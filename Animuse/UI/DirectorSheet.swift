@@ -79,6 +79,7 @@ struct DirectorSheet:View {
     @State private var sample = 0
     @State private var playing = true
     @State private var music = true
+    @State private var visualReviewEnabled = false
     @State private var player: AVAudioPlayer?
     @State private var pendingAudio: URL?
     @State private var approved = false
@@ -296,6 +297,9 @@ struct DirectorSheet:View {
         }
         Section {
             Toggle("按分镜配乐 · 本地合成",isOn:$music)
+            Toggle("云端视觉审片与自动返修",isOn:$visualReviewEnabled)
+                .disabled(busy || !cloud || !branches.isEmpty)
+            Text("仅在开启时，将本次 AI 原创镜头的中点 PNG 发给已配置的视觉模型。不会发送已有素材；可能产生额外费用。").font(.caption)
             Button("制作并检查预演") { render() }.buttonStyle(.borderedProminent)
             Text("制作独立草稿。确认审片后才会创建工程。").font(.footnote)
         }
@@ -479,8 +483,14 @@ struct DirectorSheet:View {
 
     private func render() {
         guard let b = board else { return }
+        let visualReview = visualReviewEnabled
         work("检查选角与镜头") {
             try privacy.check(draftFields,remote:false)
+            if visualReview {
+                guard cloud, branches.isEmpty, !localLegend, localStorySources.isEmpty else {
+                    throw DirectionFailure("云端视觉审片不上传已有素材，请使用本次完全原创角色。")
+                }
+            }
             _ = try b.checked(brief:visualBrief)
             try b.validateClock(seconds)
             try b.validateGestures(brief:visualBrief,seconds:seconds,imported:Set(branches.keys))
@@ -543,6 +553,24 @@ struct DirectorSheet:View {
             status = "编排动作与镜头"
             let builder = ShortFilmFrameBuilder()
             var film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets,originalProps:originalProps)
+            if visualReview {
+                status = "云端视觉审片"
+                func inspect(_ candidate:Project) async throws -> [DirectorVisualReview.Shot] {
+                    try await setClient.inspectVisual(brief:visualBrief,board:b,render:{ frames in
+                        try await builder.directorPreview(candidate,times:frames.map { Double($0)/24 })
+                    },seconds:seconds)
+                }
+                let findings = try await inspect(film)
+                if findings.contains(where:{ !$0.issues.isEmpty }) {
+                    status = "视觉资产返修"
+                    let revised = try await setClient.repairVisualAssets(findings,brief:visualBrief,board:b,sets:originalSets,props:originalProps)
+                    originalSets = revised.sets; originalProps = revised.props
+                    film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets,originalProps:originalProps)
+                    let second = try await inspect(film)
+                    guard second.allSatisfy({ $0.issues.isEmpty }) else { throw DirectionFailure("视觉返修后仍有问题，未创建工程。") }
+                    trace.step("视觉返修并复检通过 · 逐镜中点静帧")
+                } else { trace.step("视觉审片通过 · 逐镜中点静帧") }
+            }
             for (i,s) in b.shots.enumerated() {
                 if let arc = s.throwArc { trace.step("镜 \(i+1) · \(arc.title) · 掌端和逐帧轨迹已复检") }
                 if let beat = s.handshakeBeat { trace.step("镜 \(i+1) · 双侧掌端同步起落 \(beat) 次，已复检") }

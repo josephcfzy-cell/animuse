@@ -14,3 +14,10 @@
 - Separate story-fidelity request reviews fixed issue categories, permits one semantic revision and checks it again. It uses the configured model, not an independent model or a vision scorer. Existing per-response schema correction may add requests. Original production requires explicit first location and complete prop design mapping.
 - Conversation preview decodes actual mid-shot pixels locally and blocks unexplained near-solid frames before saving. This is a technical signal, not aesthetic scoring. Explicit solid-color cues are allowed; end-of-shot intentional fades are not the target of this gate.
 - Added native regression test cases for original contours, location continuity, missing sets and semantic issue validation. They have not been run. Legacy network fixtures require new original-art/review response payloads and expectations before release.
+
+## Opt-in actual-frame review
+
+- Conversation: append a separate final line 【云端视觉审片】. Standalone director: enable the visual review toggle. Text-only production is unchanged when not enabled.
+- Only a fully model-generated project without attached or existing source artwork may use this opt-in. Up to three generated preview PNGs per request, each <=768 KiB, through the same configured HTTPS model endpoint. No imported artwork or original document bytes are sent. A vision-capable model is required; failures are not silently treated as approval.
+- The reviewer inspects the midpoint of each shot in order and returns fixed issue codes. Scene/lighting and featured prop errors permit one bounded redraw pass for at most three assets; the whole scene is recompiled and reviewed again. Other errors or repeat failures block delivery. Character, motion and camera repair are not implemented by this review.
+- Review occurs before final audio, lip-sync and export. It is sampled still review, not frame-by-frame motion evaluation or a guarantee of cinematic quality. No real endpoint or native build has been run.

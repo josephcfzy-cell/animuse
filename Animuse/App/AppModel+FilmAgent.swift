@@ -512,7 +512,9 @@ extension AppModel {
 
     private func makeConversationFilm(_ request: DirectorRequest, assets: FilmAgentAssets,
                                       protocolClass: AnyClass?, resume: FilmDrawingHold?, dubbing: FilmDubbingHold?) async {
-        let raw = request.brief.trimmingCharacters(in:.whitespacesAndNewlines)
+        let fullRaw = request.brief.trimmingCharacters(in:.whitespacesAndNewlines)
+        let visualConsent = DirectorVisualConsent.split(fullRaw)
+        let raw = visualConsent.story
         let trace = request.trace
         let original = project
         let start = documentEpoch, version = revision, taskID = activeChatSessionID
@@ -617,6 +619,11 @@ extension AppModel {
             guard !raw.isEmpty, raw.utf8.count <= 4800, assets.actorIDs.count <= 3,
                   Set(assets.actorIDs).count == assets.actorIDs.count else {
                 throw DirectionFailure("请写一句不超过 4800 字节的故事，最多附三位不同的演员。")
+            }
+            if visualConsent.enabled {
+                guard assets.source == nil, assets.actorIDs.isEmpty, !assets.hasBackdrop, assets.basketID == nil, assets.decorate == nil else {
+                    throw DirectionFailure("云端视觉审片只允许本次完全原创的画面；不上传附件、已有工程素材或用户图片。")
+                }
             }
             let shotTiming = try FilmAgentStory.ShotTiming.parse(raw)
             var voicePlan = try FilmAgentStory.VoicePlan.parse(raw)
@@ -1011,6 +1018,44 @@ extension AppModel {
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
                                                 hasBackdrop:assets.hasBackdrop,deviceDraft:deviceDraft)
             try check()
+            if visualConsent.enabled {
+                guard let originalSets = script.originalSets, let originalProps = script.originalProps,
+                      script.sources.allSatisfy({ if case .drawing = $0 { return true }; return false }), deviceDraft == nil, !script.scenic else {
+                    throw DirectionFailure("视觉审片只检查本次 AI 原创分层素材。")
+                }
+                let manual = configured.trimmingCharacters(in:.whitespacesAndNewlines)
+                guard let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual, !model.isEmpty else {
+                    throw DirectionFailure("请配置支持图像输入的视觉模型。")
+                }
+                let reviewer = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                                               authorize:{ try check() },protocolClass:protocolClass)
+                phase = "视觉审片"
+                update("云端视觉审片",0.39,"仅发送本次原创成片的逐镜中点 PNG，不发送用户素材")
+                func inspect(_ candidate:Project) async throws -> [DirectorVisualReview.Shot] {
+                    try await reviewer.inspectVisual(brief:brief,board:board,render:{ frames in
+                        try await waitForRender()
+                        let images = try await worker.reviewFrames(candidate,frames:frames)
+                        try check()
+                        return images
+                    },seconds:seconds)
+                }
+                let findings = try await inspect(film)
+                if findings.contains(where:{ !$0.issues.isEmpty }) {
+                    phase = "视觉资产返修"
+                    update(phase,0.40,"按审片结果重绘至多三件原创场景或道具，再重新编译镜头")
+                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps)
+                    try check()
+                    script.originalSets = revised.sets
+                    script.originalProps = revised.props
+                    film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false,deviceDraft:nil)
+                    try check()
+                    let second = try await inspect(film)
+                    guard second.allSatisfy({ $0.issues.isEmpty }) else {
+                        throw DirectionFailure("实际画面返修后仍有视觉问题，已停止交付。")
+                    }
+                    filmAgent.steps.append("视觉返修后逐镜复检通过（中点静帧，不代表全帧质量）")
+                } else { filmAgent.steps.append("视觉审片通过（逐镜中点静帧）") }
+            }
             if deviceDraft == nil && !script.scenic {
                 let prefix = "director:shared-lift-proof:"
                 for layer in film.layers where layer.tags.contains("director:shared-lift") {
@@ -1792,6 +1837,16 @@ private actor FilmAgentWorker {
         }
         let wide = try FilmAgentStory.frameSpeech(takes,cuts:cuts,overlap:overlap,protectedRoots:roots,in:&p)
         return (p,wide)
+    }
+
+    func reviewFrames(_ project:Project,frames:[Int]) throws -> [Data] {
+        guard (1...3).contains(frames.count) else { throw DirectionFailure("视觉审片帧数超限。") }
+        try media.prepare(project)
+        defer { media.release() }
+        return try frames.map { frame in
+            try Task.checkCancellation()
+            return try media.sample(frame)
+        }
     }
 
     func prepare(_ project: Project) throws { try media.prepare(project) }
