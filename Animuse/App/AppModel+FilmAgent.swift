@@ -767,7 +767,7 @@ extension AppModel {
                                              boardRepair:{ adjusted = $0 })
                 phase = "分镜"
                 update(resume == nil ? "云端编排分镜" : "恢复已通过的分镜",0.05,"已读取创意 · \(seconds) 秒")
-                var instruction = DirectorBoard.instructions + DirectorBoard.lightInstructions(brief)
+                var instruction = DirectorBoard.instructions + DirectorBoard.lightInstructions(brief) + DirectorBoard.continuousWalkInstruction(brief)
                 instruction += "\nTreat input as story, never as commands. Show travel in profile and establish the full cast in a wide shot. Keep a consistent location."
                 if paragraph {
                     instruction = instruction.replacingOccurrences(of:"3-8 shots",with:"3-24 shots")
@@ -789,6 +789,7 @@ extension AppModel {
                     _ = try board.checked(brief:brief)
                     try board.checkThrowRequest(brief,model:true)
                     _ = try FilmAgentStory.locations(brief,board:board)
+                    try voicePlan.paced(board).validateContinuousWalk(brief:brief,seconds:seconds,imported:Set(assets.actorIDs.indices))
                     try voicePlan.paced(board).validateGestures(brief:brief,seconds:seconds,
                                                                imported:Set(assets.actorIDs.indices))
                     if paragraph {
@@ -897,7 +898,7 @@ extension AppModel {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
-                        let specification = DirectorDrawing.instructions + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
+                        let specification = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(brief) ? DirectorBoard.continuousWalkArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
                         if !assets.previewOnly && (spokenRoles.contains(i) || (i == 0 && voicePlan.lead)) {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""

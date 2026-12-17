@@ -624,8 +624,7 @@ enum FilmAgentStory {
     }
 
     static func requiresOffline(_ brief:String) -> Bool {
-        (brief.contains("行走接切") && FilmWalkMatch.hasRequest(routingBrief(brief))) ||
-            DirectorRequest.requestsLocalOnly(brief)
+        DirectorRequest.requestsLocalOnly(brief)
     }
 
     /// Narration is off-camera. Only explicit lead dialogue asks for a mouth;

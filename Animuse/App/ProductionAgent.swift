@@ -1158,6 +1158,27 @@ struct DirectorBoard: Codable, Equatable {
 
     var needsHandshakeBeat:Bool { shots.contains { $0.handshakeBeat != nil } }
 
+    static func continuousWalkInstruction(_ brief:String)->String {
+        guard FilmWalkMatch.hasRequest(brief) else { return "" }
+        return "\nFor explicit 行走接切, preserve the exact named original biped and one shot per original sentence. The marked shot and preceding shot must both use 前行, in the same named location, same signed travel direction, at least 4 stage-percent displacement each. Use full-body 全景 or 双人 framing, no prop, timed gesture, originalPerformance or action match. One original biped only. The native engine keeps the gait phase continuous through the cut. Draw both legs with explicit ankle/toe endpoints; do not substitute stock characters."
+    }
+    func validateContinuousWalk(brief:String,seconds:Int,imported:Set<Int> = []) throws {
+        guard FilmWalkMatch.hasRequest(brief) else { return }
+        _ = try checked(brief:brief)
+        try validateClock(seconds)
+        let places=try FilmAgentStory.locations(brief,board:self)
+        let staging=try FilmSceneContinuity.plan(self,brief:brief,places:places)
+        let runs=try FilmWalkMatch.runs(self,brief:brief,seconds:seconds,staging:staging,places:places)
+        guard !runs.isEmpty else { throw DirectionFailure("行走接切缺少可执行的连续镜头。") }
+        if imported.isEmpty {
+            guard cast.count==1,!FilmActionMatch.hasRequest(brief),
+                  !shots.contains(where:{$0.originalPerformance != nil || $0.prop != nil || $0.carry != nil}),
+                  runs.allSatisfy({run in run.shots.allSatisfy{["全景","双人"].contains(shots[$0].lens) && shots[$0].gestureTiming==nil && shots[$0].cameraTiming==nil}}) else {
+                throw DirectionFailure("原创行走接切目前支持单人、无道具、全身可见的连续步态，不能混入独立动作曲线。")
+            }
+        }
+    }
+    static let continuousWalkArtInstruction = "\nFor continuous walk cuts, create a standing original biped with a strict side profile, both near/far legs visibly articulated, six limb integers per leg (knee, ankle, toe), toes at the neutral floor y=0 and adequate knee flexion. Both arms separately drawn above the ground; no quadrupedal foreleg support. Use the requested screen travel direction as the artwork facing."
     func needsTimedArm(_ actor:Int) -> Bool {
         shots.contains { shot in
             shot.moves.indices.contains(actor) && shot.moves[actor] == "挥手" &&
