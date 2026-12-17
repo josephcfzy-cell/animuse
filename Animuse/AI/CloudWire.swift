@@ -57,6 +57,8 @@ public enum CloudWire {
         public var user: String
         public var feedback: [String]
         public var maxTokens = 4096
+        // Explicit, bounded generated-preview PNGs only. Empty keeps legacy text wire.
+        public var reviewPNGs: [Data] = []
 
         public init(provider: CloudProvider, baseURL: String, apiKey: String, model: String, system: String, user: String, feedback: [String] = []) {
             self.provider = provider; self.baseURL = baseURL; self.apiKey = apiKey; self.model = model
@@ -197,7 +199,23 @@ public enum CloudWire {
             ? input.user
             : input.user + "\n\nResult of your previous attempt: " + input.feedback.joined(separator: "; ")
                 + ". Fix the failed ones (check the bone and layer names) and answer again with the complete corrected action list."
-        if CloudProvider.resolved(input.provider, baseURL: input.baseURL) == .anthropic {
+        let pngMagic: [UInt8] = [137,80,78,71,13,10,26,10]
+        guard input.reviewPNGs.count <= 3, input.reviewPNGs.allSatisfy({ $0.count <= 768*1024 && Array($0.prefix(8)) == pngMagic }) else { return req }
+        let wire = CloudProvider.resolved(input.provider, baseURL: input.baseURL)
+        var userContent: Any = question
+        if !input.reviewPNGs.isEmpty {
+            var blocks: [[String:Any]] = [["type":"text","text":question]]
+            for png in input.reviewPNGs {
+                let encoded = png.base64EncodedString()
+                if wire == .anthropic {
+                    blocks.append(["type":"image","source":["type":"base64","media_type":"image/png","data":encoded]])
+                } else {
+                    blocks.append(["type":"image_url","image_url":["url":"data:image/png;base64,"+encoded]])
+                }
+            }
+            userContent = blocks
+        }
+        if wire == .anthropic {
             req.setValue(input.apiKey, forHTTPHeaderField: "x-api-key")
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -206,7 +224,7 @@ public enum CloudWire {
                 "max_tokens": input.maxTokens,
                 "temperature": 0.3,
                 "system": instructions,
-                "messages": [["role": "user", "content": question]],
+                "messages": [["role": "user", "content": userContent]],
             ]
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         } else {
@@ -215,9 +233,10 @@ public enum CloudWire {
             let body: [String: Any] = [
                 "model": input.model,
                 "temperature": 0.3,
+                "max_tokens": input.maxTokens,
                 "messages": [
                     ["role": "system", "content": instructions],
-                    ["role": "user", "content": question],
+                    ["role": "user", "content": userContent],
                 ],
             ]
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)
