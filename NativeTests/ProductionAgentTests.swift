@@ -907,3 +907,23 @@ extension ProductionAgentTests {
         XCTAssertThrowsError(try DirectorStage.originalPerformanceNotes(board,in:project))
     }
 }
+
+
+extension ProductionAgentTests {
+    func testNativeArmAvoidancePreservesHeadBodyFeetAndTime() throws {
+        typealias P=DirectorBoard.OriginalPerformance
+        let arm=P.Curve(joint:.nearShoulder,keys:[.init(at:0,degrees:0),.init(at:50,degrees:60),.init(at:100,degrees:0)])
+        let head=P.Curve(joint:.head,keys:[.init(at:0,degrees:0),.init(at:50,degrees:20),.init(at:100,degrees:0)])
+        let body:[P.BodyKey]=[.init(at:0,x:0,y:0,lean:0),.init(at:50,x:10,y:20,lean:0),.init(at:100,x:0,y:0,lean:0)]
+        let original=P(body:body,avoidSelfOverlap:true,allowOverlapRepair:true,actor:0,curves:[arm,head])
+        let revised=try original.avoidingOverlap(percent:90)
+        XCTAssertEqual(revised.curves[0].keys.map(\.degrees),[0,54,0])
+        XCTAssertEqual(revised.curves[0].keys.map(\.at),[0,50,100])
+        XCTAssertEqual(revised.curves[1],head)
+        XCTAssertEqual(revised.body,body)
+        XCTAssertEqual(revised.steps,original.steps)
+        XCTAssertEqual(revised.travel,original.travel)
+        XCTAssertThrowsError(try original.avoidingOverlap(percent:60))
+        XCTAssertThrowsError(try P(avoidSelfOverlap:true,actor:0,curves:[arm]).avoidingOverlap(percent:90))
+    }
+}

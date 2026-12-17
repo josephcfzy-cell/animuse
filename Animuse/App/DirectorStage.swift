@@ -2895,6 +2895,10 @@ enum DirectorStage {
         for perf in board.shots[shot].originalPerformance ?? [] {
             guard board.cast.indices.contains(perf.actor),
                   let root=p.layers.first(where:{$0.parentID==nil && $0.order==30+perf.actor*50 && $0.name==board.cast[perf.actor].name}) else { continue }
+            let adjustment="director:native-arm-avoidance:\(shot+1):"
+            if let tag=root.tags.first(where:{$0.hasPrefix(adjustment)}),let percent=Int(tag.dropFirst(adjustment.count)),[90,85].contains(percent) {
+                rows.append("actor \(perf.actor): applied native arm gain \(percent)% to all authored non-head arm angles, rounded; other channels unchanged")
+            }
             let prefix="director:original-overlap:\(shot+1):"
             let pairPrefix="director:original-overlap-pair:\(shot+1):"
             guard let tag=root.tags.first(where:{$0.hasPrefix(prefix)}) else { continue }
@@ -2999,6 +3003,11 @@ enum DirectorStage {
                 guard let tag=root.tags.first(where:{$0.hasPrefix(prefix)}),
                       let count=Int(tag.dropFirst(prefix.count)),count>0 else { throw DirectionFailure("原创表演缺少原生曲线验证记录。") }
                 if !perf.curves.isEmpty { notes.append("镜 \(shot+1) · \(root.name) · AI 原创 \(perf.curves.count) 条关节曲线 · \(count) 个时间采样") }
+                let adjustment="director:native-arm-avoidance:\(shot+1):"
+                if let tag=root.tags.first(where:{$0.hasPrefix(adjustment)}) {
+                    guard perf.allowOverlapRepair==true,let percent=Int(tag.dropFirst(adjustment.count)),[90,85].contains(percent) else { throw DirectionFailure("原生避让记录无效。") }
+                    notes.append("镜 \(shot+1) · \(root.name) · 原生手臂避让：幅度 \(percent)% · 身体、落脚及关键帧时刻不变")
+                }
                 let overlap="director:original-overlap:\(shot+1):"
                 if let tag=root.tags.first(where:{$0.hasPrefix(overlap)}) {
                     let fields=tag.dropFirst(overlap.count).split(separator:":")
@@ -3582,16 +3591,48 @@ enum DirectorStage {
             for original in shot.originalPerformance ?? [] {
                 let gain=shotRepair?.gestures[k]?[original.actor]
                 let performance=try gain.map { try original.revised($0) } ?? original
-                try performance.validateTiming(cut)
                 let rig=rigs[performance.actor]
-                var candidate=p
-                let samples=performance.curves.isEmpty ? 0 : try applyOriginalPerformance(performance,rig:rig,cut:cut,in:&candidate)
-                let support=try applyOriginalSupport(performance,rig:rig,cut:cut,in:&candidate)
-                let collision=try auditOriginalCollision(rig,cut:cut,in:candidate)
-                if performance.avoidSelfOverlap == true {
-                    guard let collision,collision.flagged==0 else { throw DirectionFailure("原创动作违反指定的肢体投影分离约束，请调整骨骼曲线。") }
+                // Bake from the same untouched pre-performance project each
+                // time. Rejected attempts do not leak keys or proof tags.
+                func bake(_ motion:DirectorBoard.OriginalPerformance) throws -> (project:Project,samples:Int,support:Int,collision:OriginalCollisionReport?) {
+                    try motion.validateTiming(cut)
+                    var candidate=p
+                    let samples=motion.curves.isEmpty ? 0 : try applyOriginalPerformance(motion,rig:rig,cut:cut,in:&candidate)
+                    let support=try applyOriginalSupport(motion,rig:rig,cut:cut,in:&candidate)
+                    let collision=try auditOriginalCollision(rig,cut:cut,in:candidate)
+                    return (candidate,samples,support,collision)
                 }
-                p=candidate
+                var baked=try bake(performance)
+                var appliedPercent:Int?
+                let explicitMotion=["角度","度数","幅度","定时","时序","同步","伸直","触碰","接触","精确","exact","angle","amplitude","timing","touch","reach"]
+                let routeBrief=FilmAgentStory.routingBrief(brief).lowercased()
+                if performance.avoidSelfOverlap==true,performance.allowOverlapRepair==true,gain==nil,
+                   let collision=baked.collision,collision.flagged>0,
+                   !explicitMotion.contains(where:routeBrief.contains) {
+                    for percent in [90,85] {
+                        try Task.checkCancellation()
+                        do {
+                            let trial=try bake(performance.avoidingOverlap(percent:percent))
+                            if let report=trial.collision,report.flagged==0 {
+                                baked=trial
+                                appliedPercent=percent
+                                break
+                            }
+                        } catch {
+                            try Task.checkCancellation()
+                            // An infeasible candidate must not replace the original.
+                            continue
+                        }
+                    }
+                }
+                if performance.avoidSelfOverlap == true {
+                    guard let collision=baked.collision,collision.flagged==0 else { throw DirectionFailure("原创动作违反指定的肢体投影分离约束，请调整骨骼曲线。") }
+                }
+                p=baked.project
+                let samples=baked.samples,support=baked.support,collision=baked.collision
+                if let appliedPercent {
+                    p.layers[rig.base].tags.append("director:native-arm-avoidance:\(k+1):\(appliedPercent)")
+                }
                 let collisionPrefix="director:original-overlap:\(k+1):"
                 if let collision {
                     p.layers[rig.base].tags.append(collisionPrefix+"\(collision.samples):\(collision.flagged):\(collision.worst)")
