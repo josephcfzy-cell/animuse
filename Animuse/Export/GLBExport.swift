@@ -18,9 +18,10 @@ enum GLBExport {
         var morphTargets = 0
     }
     enum Problem: LocalizedError {
-        case empty, limits, graph, transform, texture(String), timing, weights, action(String), morph(String), compositedParticles, projectedMattes, pointColored(String), fullTurn
+        case empty, limits, graph, transform, texture(String), timing, weights, action(String), morph(String), compositedParticles, projectedMattes, pointColored(String), fullTurn, planeTravel
         var errorDescription: String? {
             switch self {
+            case .planeTravel: return "GLB/FBX 画稿无法保留图层纵深移动，请改用视频或纯骨架。"
             case .fullTurn: return "GLB/FBX 仅采样变换，不能保存整圈智能骨和多圈角度。未生成文件；请保留 Animuse 工程或交付成片。"
             case .empty: return "没有可输出的骨骼或可见图层。请检查导出模式。"
             case .limits: return "工程超出引擎交付预算。请减少图层、分段或仅导出骨架。"
@@ -618,6 +619,7 @@ enum GLBExport {
         guard !source.layers.contains(where: { $0.smartChannels?.contains(where: { $0.fullTurn }) == true })
         else { throw Problem.fullTurn }
         if raster != nil {
+            guard !source.layers.contains(where:{ $0.planeTravel != nil }) else { throw Problem.planeTravel }
             let mattePlan = try CompositeMaskGraph.plan(source)
             guard !mattePlan.usesProjectedMattes else { throw Problem.projectedMattes }
             // The cutout writer omits ordinary particle artwork entirely.

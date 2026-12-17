@@ -36,6 +36,7 @@ enum JointPatch {
     @discardableResult static func apply(_ edit: Edit, in project: inout Project) throws -> UUID {
         switch edit {
         case let .create(rawName, source, bone, offset, radius, color, liveFill, above):
+            guard !project.layers.contains(where:{ $0.planeTravel != nil }) else { throw PlaneTravelEdit.Problem.target }
             let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard (1...64).contains(name.count), name.utf8.count <= 256,
                   !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw Problem.input }

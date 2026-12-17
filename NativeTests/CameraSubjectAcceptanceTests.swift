@@ -85,3 +85,93 @@ final class CameraSubjectAcceptanceTests:XCTestCase {
     }
 
 }
+
+final class PlaneTravelAcceptanceTests:XCTestCase {
+    private func fixture() -> Project {
+        var p = Project(name:"图层纵深")
+        p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2
+        p.camera.multiplane = MultiplaneCamera(aperture:0,perspective:1)
+        func disk(_ name:String, _ fill:String, _ z:Double, _ order:Int) -> Layer {
+            let art = VectorArt(shapes:[VectorShape(fillHex:fill,commands:Shapes.circle(center:Vec2(160,90),r:32))])
+            var row = Layer(name:name,kind:.vector,order:order,art:art,pivot:Vec2(160,90),bounds:art.bounds)
+            row.planeDistance = z
+            return row
+        }
+        p.layers = [disk("云","#FF0000",14,1),disk("山","#0000FF",10,2)]
+        return p
+    }
+
+    func testTravelAgentRequiresExactAddressAndBothStops() throws {
+        var p = fixture()
+        try p.setFrameRate(numerator:30000,denominator:1001)
+        let initial = p, clock = p.frameClock
+        let write = #"{"preset":"plane_depth","shape":"travel","target":"云","from":0,"to":24,"value":6}"#
+        let erase = #"{"preset":"plane_depth","shape":"removeTravel","target":"云"}"#
+        let missing = #"{"preset":"plane_depth","shape":"travel","target":"云","to":24,"value":6}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(ActionSpec.self,from:Data(missing.utf8)))
+        for (goal,raw) in [("图层纵深 云 第0至24帧 到6米",write),("移除图层纵深 云",erase)] {
+            var stage = AnimationAgent.Stage(project:p,goal:goal,at:0.25)
+            let pose = try StudioToolCall(id:"pose",name:"inspect_layer_pose",arguments:["target":"云","time":0])
+            let unrelated = try StudioToolCall(id:"other",name:"inspect_layer_pose",arguments:["target":"山","time":0])
+            let apply = try StudioToolCall(id:"write",name:"apply_edit",arguments:["action_json":raw])
+            let finish = try StudioToolCall(id:"finish",name:"finish_task",arguments:["outcome":"complete","note":"verified"])
+            _ = stage.read(unrelated)
+            let first = stage.read(try StudioToolCall(id:"discover",name:"describe_tool",arguments:["id":"plane_depth","page":1]))
+            let pages = try XCTUnwrap(first["pages"] as? Int)
+            if pages > 1 {
+                for n in 2...pages {
+                    _ = stage.read(try StudioToolCall(id:"discover",name:"describe_tool",arguments:["id":"plane_depth","page":n]))
+                }
+            }
+            XCTAssertNil(stage.prepare(apply),"wrong target before")
+            XCTAssertEqual(stage.read(pose)["ok"] as? Bool,true)
+            if raw == write {
+                let wrong = raw.replacingOccurrences(of:"24",with:"25")
+                XCTAssertNil(stage.prepare(try StudioToolCall(id:"wrong",name:"apply_edit",arguments:["action_json":wrong])))
+            }
+            let request = try XCTUnwrap(stage.prepare(apply))
+            let proposal = PreparedPlan(request,project:p,at:0.25)
+            let receipt = stage.receive(proposal,requested:request)
+            XCTAssertEqual(receipt["ok"] as? Bool,true)
+            XCTAssertNotNil(receipt["verify_with_inspect_layer_pose"])
+            _ = stage.read(unrelated)
+            XCTAssertEqual(stage.read(finish)["ok"] as? Bool,false,"wrong target after")
+            let info = try XCTUnwrap(stage.read(pose)["plane_travel"] as? [String:Any])
+            let times:[Double] = raw == write ? [0,clock.seconds(24)] : []
+            let metres:[Double] = raw == write ? [14,6] : []
+            XCTAssertEqual(info["key_seconds"] as? [Double],times)
+            XCTAssertEqual(info["key_metres"] as? [Double],metres)
+            XCTAssertEqual(info["sampled_metres"] as? [Double],metres)
+            XCTAssertEqual(stage.read(finish)["completed"] as? Bool,true)
+            p = try XCTUnwrap(stage.sealed()?.editedProject)
+            XCTAssertEqual(try ProjectFile.decode(JSONEncoder().encode(p)),p)
+            if raw == write {
+                XCTAssertThrowsError(try PSDSequence.requireIndependentPlates(p))
+                XCTAssertThrowsError(try MohoExchange.encode(p))
+                XCTAssertThrowsError(try GLBExport.encode(p,raster:{ _ in
+                    XCTFail("reject before asking for textures"); throw GLBExport.Problem.empty
+                }))
+            }
+        }
+        XCTAssertEqual(p,initial)
+    }
+
+    func testTravellingSheetOcclusionOnMetal() throws {
+        let renderer = try XCTUnwrap(Renderer.make())
+        for pinhole in [false,true] {
+            var p = fixture()
+            if pinhole { try Camera3DEdit.enable(true).apply(to:&p,at:0) }
+            let id = p.layers[0].id
+            try PlaneTravelEdit.write(id,first:0,last:24,destination:6,in:&p)
+            let loaded = try ProjectFile.decode(JSONEncoder().encode(p))
+            renderer.prepare(project:loaded)
+            for f in [24,0,13,12,11,23,12] {
+                let raw = try XCTUnwrap(renderer.renderBGRA(project:loaded,time:loaded.frameClock.seconds(f),width:320,height:180))
+                let i = (90*320+160)*4
+                XCTAssertGreaterThan(raw[i+(f <= 12 ? 0 : 2)],240)
+                XCTAssertLessThan(raw[i+(f <= 12 ? 2 : 0)],12)
+                XCTAssertEqual(raw[i+3],255)
+            }
+        }
+    }
+}

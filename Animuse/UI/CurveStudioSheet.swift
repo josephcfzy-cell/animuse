@@ -68,6 +68,10 @@ struct CurveStudioSheet: View {
     @State private var noiseFrequency = "4"
     @State private var noiseSeed = "73"
     @State private var staggerSteps = 4
+    @State private var bounceCount = 4
+    @State private var bounceHeight = "0.75"
+    @State private var elasticAmount = "0.25"
+    @State private var elasticReverse = false
     @State private var operation = Operation.scale
     @FocusState private var typing: Bool
 
@@ -776,8 +780,33 @@ struct CurveStudioSheet: View {
         }
     }
 
+    private var reboundEditing: some View {
+        DisclosureGroup("自定义弹跳与弹性") {
+            VStack(alignment:.leading,spacing:8) {
+                Stepper("弹跳 · \(bounceCount) 次",value:$bounceCount,in:SegmentMotion.bounceCounts)
+                    .accessibilityIdentifier("curves.bounceCount")
+                field("每次相对上次的高度（0.1–1）",$bounceHeight,"bounceHeight")
+                Button("预览自定义弹跳") {
+                    attempt { try draft.edit(.rebound(.bounce(count:bounceCount,height:number(bounceHeight)))) }
+                }.disabled(selection.isEmpty).accessibilityIdentifier("curves.customBounce")
+                Divider()
+                field("首次越界幅度（键值差的 0.01–1 倍）",$elasticAmount,"elasticAmount")
+                Toggle("反向：在起点前蓄力",isOn:$elasticReverse)
+                    .accessibilityIdentifier("curves.elasticReverse")
+                Button("预览自定义弹性") {
+                    attempt { try draft.edit(.rebound(.elastic(amplitude:number(elasticAmount),reverse:elasticReverse))) }
+                }.disabled(selection.isEmpty).accessibilityIdentifier("curves.customElastic")
+                Button("取消自定义回弹，恢复原曲线") {
+                    attempt { try draft.edit(.rebound(nil)) }
+                }.disabled(selection.isEmpty).accessibilityIdentifier("curves.clearRebound")
+                Text("两种效果互相替换，保留原缓动和手柄。弹跳不越过终点；弹性正向越过终点，反向先向相反方向移动。短曲段可能看不清每次回弹。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.padding(.top,6)
+        }
+    }
+
     private var segmentEditing: some View {
-        DisclosureGroup("逐键运动 · 阶梯错动、平滑、回指与噪声") {
+        DisclosureGroup("逐键运动 · 回弹、阶梯错动、平滑、回指与噪声") {
             VStack(alignment:.leading,spacing:10) {
                 Text("作用于选中的出发键。套用新缓动会替换原曲线和逐键运动。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -789,11 +818,18 @@ struct CurveStudioSheet: View {
                         switch motion.mode {
                         case .rangeCycle: cycleSource = String(key.time-motion.a); cycleEnd = String(key.time-motion.b)
                         case .customNoise: noiseAmount = String(motion.a); noiseFrequency = String(motion.b); noiseSeed = String(motion.seed)
+                        case .customBounce:
+                            if let count = Int(exactly:motion.a) { bounceCount = count }
+                            bounceHeight = String(motion.b)
+                        case .customElastic:
+                            elasticAmount = String(motion.a); elasticReverse = motion.b == 1
                         case .neighborSmooth: break
                         case .stagger: if let steps = motion.staggerCount { staggerSteps = steps }
                         }
                     }.disabled(motion.mode == .neighborSmooth)
                 }
+                reboundEditing
+                Divider()
                 staggerEditing
                 Divider()
                 Button("预览邻键平滑") { attempt { try draft.edit(.neighborSmooth) } }

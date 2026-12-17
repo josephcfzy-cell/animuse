@@ -324,6 +324,16 @@ extension StudioDynamics {
                     c.shape = a.shape
                     switch SegmentMotion.Mode(rawValue:a.shape) {
                     case .neighborSmooth: segmentEdit = .neighborSmooth
+                    case .customBounce:
+                        guard let count = Int(exactly:a.value) else { return nil }
+                        let effect = SegmentMotion.bounce(count:count,height:a.x)
+                        guard effect.valid else { return nil }
+                        segmentEdit = .rebound(effect); c.value = a.value; c.x = a.x
+                    case .customElastic:
+                        guard ["forward","reverse"].contains(a.hint) else { return nil }
+                        let effect = SegmentMotion.elastic(amplitude:a.value,reverse:a.hint == "reverse")
+                        guard effect.valid else { return nil }
+                        segmentEdit = .rebound(effect); c.value = a.value; c.hint = a.hint
                     case .stagger:
                         guard let steps = Int(exactly:a.value),
                               steps == 1 || SegmentMotion.staggerSteps.contains(steps) else { return nil }
@@ -336,6 +346,7 @@ extension StudioDynamics {
                               SegmentMotion.noise(amplitude:a.x,frequency:a.y,seed:seed).valid else { return nil }
                         segmentEdit = .customNoise(amplitude:a.x,frequency:a.y,seed:seed)
                         c.x = a.x; c.y = a.y; c.value = a.value
+                    case nil where a.shape == "clearRebound": segmentEdit = .rebound(nil)
                     case nil:
                         guard let mode = Easing(rawValue:a.shape) else { return nil }
                         ease = mode

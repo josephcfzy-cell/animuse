@@ -61,6 +61,10 @@ struct PreparedPlan {
                 report.items.append(AppliedAction(action:last,status:"bad live rig: " + detail,endTime:start))
             }
         }
+        if let last = scene.actions.last, report.items.allSatisfy(\.isOK) {
+            do { try PlaneTravelEdit.validate(in:candidate) }
+            catch { report.items.append(AppliedAction(action:last,status:"bad plane travel: " + error.localizedDescription,endTime:start)) }
+        }
         self.report = report
         let accepted = report.items.allSatisfy { $0.isOK }
         editedProject = accepted && !scene.actions.isEmpty ? candidate : nil
@@ -81,6 +85,8 @@ struct PreparedPlan {
         let names = failed.prefix(4).map { ChatPlanner.labels[$0.action.preset] ?? $0.action.preset }
         let guidance: String
         switch failed.first?.status {
+        case let failure? where failure.hasPrefix("bad plane travel: "):
+            guidance = String(failure.dropFirst("bad plane travel: ".count))
         case let failure? where failure.hasPrefix("bad cycle: "):
             guidance = String(failure.dropFirst("bad cycle: ".count))
         case let failure? where failure.hasPrefix("bad live rig: "):
@@ -187,6 +193,8 @@ struct PreparedPlan {
             guidance = "请在所有选定轨道的入点、出点先打键。步长为正整数，相位小于步长，最多 20000 个键。请避开同轨动作覆盖和实时约束。"
         case "bad curve_group","bad curve_remove","bad curve_transform","bad curve_handles","bad curve_ease","bad curve_value","bad curve_view":
             guidance = "输入「检查曲线组」。请使用已打键的唯一通道和片内时段；不能覆盖或越过其它关键帧。换画轨与外部引用仅供对照。"
+        case "bad rig_group_edit":
+            guidance = "请用「检查骨架组」核对本机组名、唯一骨名和切点。每组 2–16 个独立角度；不能移出默认或切点使用的角度，不能操作关联骨架。"
         case "bad comp_update":
             return "图层组合不存在、重名或没有可记录的图层；未改动。"
         case "bad action_cycle","bad action_cycle_clear":
@@ -334,6 +342,8 @@ struct PreparedPlan {
             guidance = "请指定新组名和 2–16 个不重叠、尚未分组的骨架分支。"
         case "bad rig duplicate":
             guidance = "请检查原骨架、新名称和组名。已分组的骨架必须加入原组，不能直接复制引用内容或与其他骨架混绑的图层。"
+        case "bad rig duplicate active action":
+            guidance = RigSetError.activeAction.localizedDescription
         case "bad rig duplicate size":
             guidance = "每次只能复制一套骨架；骨骼与图层合计超过 20 万关键帧时请在界面中操作。"
         case "bad rig cut":

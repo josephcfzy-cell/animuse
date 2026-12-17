@@ -30,7 +30,7 @@ public struct RigSet: Codable, Hashable, Identifiable {
 
 enum RigSetError: LocalizedError {
     case invalidName, duplicateName, missing, bounds, missingBone, overlap, handle, invalidCut, noCut
-    case incompleteArt, linkedSource, duplicateAngleName, sizeLimit, occupied
+    case incompleteArt, linkedSource, duplicateAngleName, sizeLimit, occupied, activeAction
     var errorDescription: String? {
         switch self {
         case .invalidName: return "请填写 1 到 48 个字的名称。"
@@ -44,6 +44,7 @@ enum RigSetError: LocalizedError {
         case .invalidCut: return "切换点超出范围、重复或顺序无效。"
         case .noCut: return "当前位置没有切换点。"
         case .incompleteArt: return "所选骨架与其他分支共用图层或控制器。请改选共同的父级，或手动分组。"
+        case .activeAction: return "切换帧有动作引用正在驱动这套骨架或画稿。复制角度不会继承动作引用，请选用该动作未生效的帧。"
         case .duplicateAngleName: return "新角度不能与现有骨骼同名，请换个名称。"
         case .sizeLimit: return "复制后将超过此工作台的图层或骨骼数量上限。"
         case .linkedSource: return "引用内容请先解除关联，再创建新角度。"
@@ -363,7 +364,7 @@ extension Project {
         guard !bones.contains(where: { $0.name.caseInsensitiveCompare(title) == .orderedSame }) else {
             throw RigSetError.duplicateAngleName
         }
-        _ = try rigTime(time)
+        let cutTime = try rigTime(time)
         let group = rigSetList.first { $0.rootIDs.contains(rootID) }
         if let group, group.rootIDs.count >= 16 { throw RigSetError.bounds }
         let tree = RigTree(bones)
@@ -425,6 +426,21 @@ extension Project {
                     throw RigSetError.incompleteArt
                 }
             } else if l.maskStencils.contains(where: { artIDs.contains($0.source) }) { throw RigSetError.incompleteArt }
+        }
+
+        // Action placements address original UUIDs only. A clone receives
+        // authored tracks, not those placements. At the snapped selection
+        // frame, refuse to silently substitute base animation for the mixed
+        // tracks. Ask the same sampler as Pose: a muted, unrelated, or
+        // out-of-window placement is not a reason to block this branch.
+        if !actionInstanceList.isEmpty || linkedSceneList.contains(where:{ $0.actionPlayback != nil }) {
+            let sampled = evaluatingActions(at:cutTime)
+            for i in bones.indices where branch.contains(bones[i].id) {
+                guard sampled.bones[i].anim == bones[i].anim else { throw RigSetError.activeAction }
+            }
+            for i in layers.indices where artIDs.contains(layers[i].id) {
+                guard sampled.layers[i].anim == layers[i].anim else { throw RigSetError.activeAction }
+            }
         }
 
         let boneMap = Dictionary(uniqueKeysWithValues: branch.map { ($0, UUID()) })

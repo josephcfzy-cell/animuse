@@ -74,3 +74,52 @@ Agent 复用原生的 `curve_ease`，只按明确指令写入。级数必须是�
 `StudioChatTests/AnimationAgent33.swift` 另含 Chat Completions、Anthropic Messages、
 Responses 三条 Agent 模拟回执路径。后续统一构建时执行
 `bash CurveStudioTests/run.sh` 与 `bash StudioChatTests/run.sh`。本节不表示已编译或通过设备验证。
+
+## 逐键自定义弹跳与弹性（T09）
+
+对照 [Moho §16.06 插值](https://manual.lostmarble.com/app/page/1H5nBqcWSrymo6DKTYfMTUXem1N3nKTXE?p=1upoA3RHGx-9S4pDkwdZ61s5VApfIwaIsdPlH-ooy1UA)
+与 [Lost Marble 官方手册第 342–343 页](https://lostmarble.com/manual/13.5/Moho%20Users%20Manual.pdf#page=353)。
+此处补的是**次数、逐次高度、弹性幅度和反向的编辑与求值**，不替换旧工程的固定 Bounce / Elastic，
+也不是把整条轨道往返播放。以下范围与数学模型是 Animuse 自身的约定，未证明与 Moho 逐帧相同。
+
+**手动**：多轨曲线中选择数值轨出发键 →「逐键运动」→「自定义弹跳与弹性」。可以读入单键参数、
+预览、撤销或重做。右上角「应用」才写回。两种效果互相替换，取消后恢复原缓动、贝塞尔手柄和曲线窗口。
+标签、关键帧标识、键值和时刻均保留。若用普通缓动直接替换，则是另一次编辑，不等同于取消。
+
+**对话**：先有命名组，再单独发送下列任何一条。起止秒数指定**哪些出发键**，不截取段长。
+
+    曲线组缓动 水青 1到1秒 自定义弹跳 4次 高度比0.75
+    曲线组缓动 水青 1到1秒 自定义弹性 幅度0.25 正向
+    曲线组缓动 水青 1到1秒 自定义弹性 幅度0.25 反向
+    曲线组缓动 水青 1到1秒 取消自定义回弹
+
+- 弹跳 1–12 次，高度比 0.1–1。先落向终点，再依次弹起。以键值差为初始高度，比例 r 时第 n 跳高度
+  为 r 的 n 次方倍，各跳用恒加速度抛物线，时长相对初次下落为 2 倍高度比的平方根。各段按原时长归一化。
+  高度比 1 为等高弹跳。短区间或很弱的后几跳可能落在两个输出帧之间；不会增键。
+- 弹性幅度 0.01–1 是首次越过目标的距离占键值差的比例，不是像素。曲段等分五段，正向依次经过
+  起点、终点加幅度、减半幅、加四分之一幅、减八分之一幅、终点；极值之间用零端点斜率的三次曲线。
+  反向将时间和进度同时镜像，先反方向蓄力。通道会越界则拒绝，不剪去峰值。两键等值时不产生位移。
+- 设置时拒绝末键、离散轨、只读通道、静音、整轨修饰、留格、不兼容的逐键运动及到达键为回指循环的曲段。
+  不兼容时整组不提交。取消仅清除选中键上的这两种效果。作用层次是标量曲线，不保证消除动作混合、约束、
+  蒙版或镜头造成的最终画面差异。
+
+**Agent**：使用现有 `curve_ease`。弹跳 `value` 为整数次数，`x` 为高度比；弹性 `value` 为幅度，
+`hint` 必须是 `forward` 或 `reverse`。恢复不带幅度或方向。三种请求均必须与原文完全相符。
+
+    {"preset":"curve_ease","target":"水青","from":1,"to":1,"shape":"customBounce","value":4,"x":0.75}
+    {"preset":"curve_ease","target":"水青","from":1,"to":1,"shape":"customElastic","value":0.25,"hint":"reverse"}
+    {"preset":"curve_ease","target":"水青","from":1,"to":1,"shape":"clearRebound"}
+
+编辑后用 `inspect_curve_rebound` 的 `group` 传入同一组名。验证会从初始工程重放单次编辑、对照整份草稿，
+逐个核对被改键的非回弹字段，再返回轨道数、键数和实际参数。错组、只抽查标量或省略验证不能完成。
+`inspect_curve_value` 也可查看指定通道与时间的采样值，含 `bounce_count` 和 `height_ratio`，或
+`elastic_amplitude` 和 `direction`。这些都是曲线核对，不是像素验收。
+
+**保存与交换**：Animuse 旧档无需迁移；使用新模式的文件需新版本读取。完整动作可带走逐键回弹；
+程序化动作不允许截取残段。SVG 取指定时刻，HTML 按导出配置取样，均不带原生可调参数。
+Moho 交换预检 `customRebound` 按工程及动作中的回弹键计数；可交换标量通道按帧采样，
+不承诺原厂可编辑 Bounce / Elastic 参数、子帧曲线或未支持的宿主通道能随之导出。
+
+**待统一构建**：已向 `CurveStudioTests/SegmentMotion.swift`、`StudioChatTests/Segment17.swift`
+和 `StudioChatTests/AnimationAgent33.swift` 添加回归用例。覆盖解析解、旧曲线比较、拒绝、工程重开、
+动作、HTML、SVG、预检、内置对话和三种拦截的模型工具协议。本轮未执行 Swift 编译、测试、设备或桌面验证。

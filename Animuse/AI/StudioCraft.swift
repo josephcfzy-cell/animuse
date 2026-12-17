@@ -30,8 +30,10 @@ enum StudioRegistry {
         return StudioActionEdit.isPlacementState(action) || supportsLongReel(action.preset)
     }
     static func supportsLongReel(_ id:String) -> Bool {
+        // Angle membership is static and cannot rewrite even a future cut.
         // A stored Action key/track is addressed in local source time; it
         // cannot add a placement, retime the master, or extend the reel.
+        id == StudioRigGroupEdit.id ||
         StudioActionEdit.isSource(id) || id == StudioLayerCompUpdate.id || id == StudioMasterLift.id || id == StudioMasterInsertSpan.id || id == StudioMasterRelocate.id || id == StudioMasterOverwrite.id || id == StudioMasterExtract.id || id == StudioMasterSlip.id || id == StudioMasterSlide.id || id == StudioMasterRoll.id || id == StudioMasterSoundTake.id || id == StudioMasterPicture.id || id == StudioShotFraming.id || id == StudioBoneSquashStretch.id || StudioBatchEdit(rawValue:id) != nil || StudioDrawing(rawValue:id) != nil || (id.hasPrefix("style_") && StudioCraft(rawValue:id) != nil) ||
         StudioPointRig(rawValue:id) != nil || StudioWorkspace(rawValue:id) != nil || StudioEditorial(rawValue:id) != nil ||
             StudioLayerEffect(rawValue:id) != nil || StudioPerformance(rawValue:id) != nil || StudioInk(rawValue:id) != nil ||
@@ -55,6 +57,7 @@ enum StudioRegistry {
         list.append(contentsOf: StudioBatchEdit.allCases.map { $0 as any StudioOperation })
         list.append(contentsOf: StudioDrawing.allCases.map { $0 as any StudioOperation })
         list.append(StudioBoneSquashStretch())
+        list.append(StudioRigGroupEdit())
         list.append(StudioLayerCompUpdate())
         list.append(StudioShotFraming())
         list.append(StudioMasterPicture())

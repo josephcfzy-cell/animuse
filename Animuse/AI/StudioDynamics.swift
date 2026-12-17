@@ -77,7 +77,7 @@ enum StudioDynamics: String, CaseIterable, StudioOperation {
         case .removeGroup: return "target group. Only on 解散曲线组; remove grouping without deleting keys."
         case .transform: return "target curve group, from/to inclusive absolute seconds. x shift seconds ±86400; y time stretch around from 0.01..100. New value=old * moveX (gain ±100) + moveY (offset ±1000000). Supply all six. No collisions or switches. Only on exact 曲线组吸附整帧 GROUP FROM到TO秒, set shape=snapFrames, x=0,y=1,moveX=1,moveY=0, from/to inclusive. Move authored scalar keys to nearest project frame, preserve values, key IDs and handles, reject collision or procedural tracks atomically. Only on exact 曲线组数值平滑 GROUP FROM到TO秒 强度 S, use shape=smoothValues, x=0,y=1,moveX=S (0<S<=1),moveY=0. Relax selected interior scalar values toward time-weighted neighbor chords, keep key times and endpoints. Exact 曲线组清理冗余键 GROUP FROM到TO秒: shape=removeRedundant,x=0,y=1,moveX=1,moveY=0; removes selected unlabelled linear plateau interior keys only; no curve change. Requires review."
         case .handles: return "target curve group. from/to inclusive absolute seconds for outgoing keys. x,y first normalized Bezier handle, moveX,moveY second (X 0..1, Y -1..2). No switches."
-        case .easeGroup: return "target curve group, from/to inclusive absolute seconds. shape outgoing interpolation linear|easeIn|easeOut|easeInOut|easeInBack|easeOutBack|easeInOutBack|easeInElastic|easeOutElastic|easeInBounce|easeOutBounce|bezier|segmentNoise|segmentOscillate|segmentSmooth|segmentStep|neighborSmooth|rangeCycle|customNoise|stagger. Exact requests for last 4. stagger value integer 2..128 steps on base curve, 1 removes stagger only. rangeCycle x,y earlier source seconds, 0<=x<y<=from. customNoise x amplitude 1e-6..100000, y Hz 0.01..240, value integer seed 0..2147483647. Outgoing only; no switches."
+        case .easeGroup: return "target curve group, from/to inclusive absolute seconds. shape outgoing interpolation linear|easeIn|easeOut|easeInOut|easeInBack|easeOutBack|easeInOutBack|easeInElastic|easeOutElastic|easeInBounce|easeOutBounce|bezier|segmentNoise|segmentOscillate|segmentSmooth|segmentStep|neighborSmooth|rangeCycle|customNoise|stagger|customBounce|customElastic|clearRebound. Exact requests for last 7. customBounce value integer count 1..12, x height ratio 0.1..1. customElastic value overshoot fraction 0.01..1, hint forward|reverse. clearRebound removes those two only. One rebound edit, verify with inspect_curve_rebound. stagger value integer 2..128 steps on base curve, 1 removes stagger only. rangeCycle x,y earlier source seconds, 0<=x<y<=from. customNoise x amplitude 1e-6..100000, y Hz 0.01..240, value integer seed 0..2147483647. Outgoing only; no switches."
         case .holdFrames: return "Exact command 曲线组留格 only, target saved curve group. from inclusive and to exclusive zero-based project frames (both already keyed on every channel), value positive integer frame step, x phase 0 (default) through step−1. At most 20000 keys total. Editable camera, free layer and independent FK tracks only, no overlapping action driving the selected channel, live constraints or sound. Show preview before commit."
         case .values: return "target curve group, from/to inclusive absolute seconds. value replaces all selected key values within each channel range; no switches."
         case .view: return "target curve group. from/to inclusive absolute seconds to select keys; shape shared|normalized|stacked. switchTo comma-separated palette indices 0..15, one per track in order. Stores graph view only."
@@ -158,6 +158,16 @@ enum StudioDynamics: String, CaseIterable, StudioOperation {
         return try MaskStackEdit.revise(target:target.id,source:source.id,edit,in:&p)
     }
 
+    static let reboundHelp = "请一次指定一个曲线组、出发键及回弹参数，例如「曲线组缓动 水青 1到1秒 自定义弹跳 4次 高度比0.75」或「曲线组缓动 水青 1到1秒 自定义弹性 幅度0.25 正向」。恢复时写「取消自定义回弹」。没有改动。"
+
+    static func isRebound(_ a:ActionSpec) -> Bool {
+        a.preset == Self.easeGroup.rawValue && ["customBounce","customElastic","clearRebound"].contains(a.shape)
+    }
+
+    static func claimsRebound(_ prompt:String) -> Bool {
+        prompt.contains("曲线组缓动") && ["自定义弹跳","自定义弹性","取消自定义回弹"].contains(where:prompt.contains)
+    }
+
     func requiresExactRequest(_ a: ActionSpec) -> Bool {
         switch self {
         case .dropProgress,.unfollow,.unmask,.dropCageKey,.removeCage,.removeGroup,.stopCycle,.resetTint: return true
@@ -165,7 +175,7 @@ enum StudioDynamics: String, CaseIterable, StudioOperation {
         case .mask: return Self.isMaskRevision(a) || a.text.contains(":expand") || a.text.contains(":composite")
         case .rigid: return a.hint == "roll" || !a.side.isEmpty
         case .transform: return ["snapFrames","smoothValues","removeRedundant"].contains(a.shape)
-        case .easeGroup: return SegmentMotion.Mode(rawValue:a.shape) != nil
+        case .easeGroup: return SegmentMotion.Mode(rawValue:a.shape) != nil || a.shape == "clearRebound"
         case .cage: return a.shape == "unbind"
         case .reflect: return a.hint == "singleFrame"
         default: return false

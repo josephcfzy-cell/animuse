@@ -272,6 +272,16 @@ enum TimelineRipple {
                         }
                     }
                 }
+                if var z = layer.planeTravel {
+                    // A splice across this two-key curve needs new boundary
+                    // keys. Only translate the entire move or leave it alone.
+                    guard let first = z.keys.first, let last = z.keys.last else { throw Problem.curve }
+                    if canonical(last.time) >= cut {
+                        guard canonical(first.time) >= right else { throw Problem.curve }
+                        try track(&z,name:layer.name,report:&report)
+                        layer.planeTravel = z
+                    }
+                }
                 if var f = layer.pathFollow {
                     try track(&f.progress, name: layer.name, report: &report)
                     f.progress.defaultValue = f.progress.keys.first?.value ?? 0

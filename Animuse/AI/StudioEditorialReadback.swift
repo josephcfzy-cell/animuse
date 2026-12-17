@@ -64,7 +64,11 @@ extension StudioEditorial {
             let context = index?.authored.contains(l.id) == false ? " · 上级或引导" : ""
             let eye = l.visible ? "开" : "关"
             let mode = allowed.contains(l.id) ? "" : " · 引用只读"
-            let depth = p.camera.multiplane?.enabled == true ? " · \(planes[l.id] ?? MultiplaneCamera.reference)m" : ""
+            var depth = p.camera.multiplane?.enabled == true ? " · \(planes[l.id] ?? MultiplaneCamera.reference)m" : ""
+            if let z = l.planeTravel, let a = z.keys.first, let b = z.keys.last {
+                let mode = p.camera.multiplane?.enabled == true ? "线性" : "暂停"
+                depth = " · 纵深\(mode) \(a.time)s=\(a.value)m → \(b.time)s=\(b.value)m"
+            }
             lines.append("\(label) · order=\(l.order) · 眼睛\(eye)" + context + mode + depth)
         }
         if layers.count > 96 { lines.append("仅显示前 96 条。") }

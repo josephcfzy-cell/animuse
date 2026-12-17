@@ -335,6 +335,7 @@ enum LayerSequencer {
             for i in block.gates.indices { block.gates[i].time = try time(block.gates[i].time) }
             l.timelineBlock = block.optional
             for prop in LayerProperty.allCases { try track(&l.anim[prop]) }
+            if var z = l.planeTravel { try track(&z); l.planeTravel = z }
             if l.kind == .switchLayer, l.stageLane?.playback == nil {
                 let anchor = CelExposure.isTrack(l)
                 try track(&l.anim.switchIndex,anchor:anchor)

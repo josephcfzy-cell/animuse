@@ -48,13 +48,15 @@ extension StudioActions {
             "面捕校准","面捕测试","合成面捕","辅助线"].contains(where: { normalized.contains($0) }) { return true }
         return ["曝光表", "摄影表", "液态形状", "液体形状", "运动跟踪", "运动追踪", "跟踪贴附", "追踪贴附", "稳像", "检查曝光表", "检查跟踪源", "检查动作库", "检查矢量层", "标记关键帧", "标记骨骼", "标记图层", "标记相机", "通道静音", "静音骨骼", "静音图层", "静音相机", "检查工程", "检查图层", "工具清单",
                 "x-sheet", "x sheet", "exposure sheet", "liquid shape", "motion tracking", "track motion",
-                "骨架组", "复制骨架", "多平面", "按真实距离排序", "按深度排序", "按图层顺序排序", "跟随工程排序", "景深", "透视强度", "移焦", "对焦", "沿路径", "沿着路径",
+                "骨架组", "复制骨架", "图层纵深", "多平面", "按真实距离排序", "按深度排序", "按图层顺序排序", "跟随工程排序", "景深", "透视强度", "移焦", "对焦", "沿路径", "沿着路径",
                 "图层组合", "画格轨", "画格层", "节点关键帧", "矢量点", "记录形状", "引用动作", "更新动作源", "动作源键", "动作源轨", "动作引用", "重定向动作", "录制动作", "复制动作",
                 "混音片段", "声音片段", "音频片段", "layer comp", "point key", "audio clip", "drawing track",
                 "rig set", "duplicate rig", "multiplane", "rack focus", "follow path"].contains { s.contains($0) }
     }
 
     static func unsafeEffect(_ plan: PlanSpec) -> ActionSpec? {
+        if let move = plan.actions.first(where:StudioPlaneTravel.isMove),
+           plan.clearFirst || plan.actions.count != 1 { return move }
         if let brush = plan.actions.first(where:StudioInk.isSelectedMagnet),
            plan.clearFirst || plan.actions.count != 1 { return brush }
         if let action = plan.actions.first(where: { StudioLocalEffect.ids.contains($0.preset) }) {
@@ -68,7 +70,7 @@ extension StudioActions {
             return StudioTool.resolve(one) != nil || StudioDiscovery.valid(one) || StudioSequence.valid(one) ||
                 StudioSequence.validEXRImport(one) || StudioWeb.soundChoice(one) != nil || StudioProRes.soundChoice(one) != nil ? nil : one
         }
-        if let update = plan.actions.first(where:{ $0.preset == StudioLayerCompUpdate.id }),
+        if let update = plan.actions.first(where:{ $0.preset == StudioLayerCompUpdate.id || $0.preset == StudioRigGroupEdit.id }),
            plan.actions.count != 1 || plan.clearFirst { return update }
         if let dedicated = plan.actions.first(where: { [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterLift.id,StudioMasterInsertSpan.id,StudioMasterRelocate.id,StudioMasterOverwrite.id,StudioMasterExtract.id,StudioMasterSlip.id,StudioMasterSlide.id].contains($0.preset) || $0.preset == "cycle" || $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
            plan.actions.count != 1 || plan.clearFirst { return dedicated }
@@ -89,6 +91,16 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if StudioRigGroupEdit.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioRigGroupEdit.id }) {
+            guard let a = StudioRigGroupEdit.command(prompt), !plan.clearFirst, plan.actions == [a]
+            else { return StudioToolScope.reply(StudioRigGroupEdit.help) }
+            return plan
+        }
+        if StudioPlaneTravel.claims(prompt) || plan.actions.contains(where:StudioPlaneTravel.isMove) {
+            guard let action = StudioPlaneTravel.command(prompt), !plan.clearFirst, plan.actions == [action]
+            else { return StudioToolScope.reply(StudioPlaneTravel.help) }
+            return plan
+        }
         // Check both directions: an omitted selection must never become a
         // whole-shape magnetic stroke, or a different edit/app effect.
         if prompt.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("选点磁笔") ||
@@ -195,6 +207,14 @@ extension StudioActions {
             guard !plan.clearFirst, let exact = StudioWorkspace.literalRigPlan(prompt), plan.actions == exact.actions
             else {
                 return StudioToolScope.reply(StudioWorkspace.rigEditHelp(prompt,attempted:plan))
+            }
+            return plan
+        }
+        if StudioDynamics.claimsRebound(prompt) || plan.actions.contains(where:StudioDynamics.isRebound) {
+            guard StudioDynamics.claimsRebound(prompt), !plan.clearFirst,
+                  let exact = StudioPhrases.plan(prompt), !exact.clearFirst, exact.actions.count == 1,
+                  let action = exact.actions.first, StudioDynamics.isRebound(action), plan.actions == exact.actions else {
+                return StudioToolScope.reply(StudioDynamics.reboundHelp)
             }
             return plan
         }
@@ -517,7 +537,9 @@ extension StudioActions {
             }
         }
         for l in p.layers where result.count < 24 {
-            if let d = l.planeDistance { result.append("plane \(l.name.prefix(80)): \(d)m") }
+            if let z = l.planeTravel, let a = z.keys.first, let b = z.keys.last {
+                result.append("plane travel \(l.name.prefix(80)): \(a.time)s=\(a.value)m -> \(b.time)s=\(b.value)m")
+            } else if let d = l.planeDistance { result.append("plane \(l.name.prefix(80)): \(d)m") }
             else if l.kind == .vector, l.boundBoneIDs.isEmpty, l.art?.shapes.count == 1, l.tags.contains("stroke") {
                 result.append("drawn guide candidate: \(l.name.prefix(80))")
             }
@@ -563,6 +585,8 @@ extension StudioActions {
                   let root = bone(a.switchTo, in: p), group.rootIDs.contains(root.id) else { return "bad rig cut" }
             try p.switchRig(id: group.id, rootID: root.id, at: t)
             return "rig cut"
+        } catch RigSetError.activeAction {
+            return "bad rig duplicate active action"
         } catch {
             if a.preset == "rig_duplicate" { return "bad rig duplicate" }
             return a.preset == "rig_set" ? "bad rig roots" : "bad rig cut"
@@ -582,7 +606,9 @@ extension StudioActions {
         var draft = p
         var lens = p.camera.multiplane ?? MultiplaneCamera()
         if a.preset == "plane_depth" {
+            if StudioPlaneTravel.isMove(a) { return StudioPlaneTravel.apply(a,in:&p) }
             guard let l = layer(a.target, in: p), let i = p.layerIndex(l.id) else { return "no unique layer" }
+            guard l.planeTravel == nil else { return "bad plane travel: " + PlaneTravelEdit.Problem.existing.localizedDescription }
             if a.shape == "inherit", a.value == 0 {
                 draft.layers[i].planeDistance = nil
             } else if a.shape.isEmpty, MultiplaneCamera.range.contains(a.value) {
@@ -626,7 +652,7 @@ extension StudioActions {
         if a.target.isEmpty { end = a.value }
         else {
             guard a.value == 0, let l = layer(a.target, in: p) else { return "no unique layer" }
-            end = p.planeDistance(for: l.id)
+            end = p.planeDistance(for:l.id,at:t+a.duration)
         }
         guard MultiplaneCamera.range.contains(start), MultiplaneCamera.range.contains(end)
         else { return "bad plane depth" }
@@ -646,5 +672,54 @@ extension StudioActions {
         lens.enabled = true
         p.camera.multiplane = lens
         return "rack focus \(start)→\(end)m"
+    }
+}
+
+/// Preserve the old static plane_depth contract. Dynamic Z is opt-in,
+/// literal and standalone: neither filling in a missing frame nor replacing
+/// an existing move is authorized.
+enum StudioPlaneTravel {
+    static let help = "请先开启多平面，单独发送「图层纵深 云 第12至48帧 到8米」或「移除图层纵深 云」。帧从 0 开始，终点 2–100 米。"
+    static func claims(_ prompt:String) -> Bool {
+        let t = prompt.trimmingCharacters(in:.whitespacesAndNewlines)
+        return t.hasPrefix("图层纵深") || t.hasPrefix("移除图层纵深")
+    }
+
+    static func isMove(_ a:ActionSpec) -> Bool {
+        a.preset == "plane_depth" && (a.shape == "travel" || a.shape == "removeTravel")
+    }
+
+    static func command(_ prompt:String) -> ActionSpec? {
+        let t = prompt.trimmingCharacters(in:.whitespacesAndNewlines)
+        let name = #"([\p{Han}A-Za-z0-9_.·#-]{1,80})"#
+        var a = ActionSpec()
+        a.preset = "plane_depth"
+        if let m = StudioPhrases.match(#"移除图层纵深\s+"# + name,t) {
+            a.target = m[1]; a.shape = "removeTravel"
+            return a
+        }
+        guard let m = StudioPhrases.match(#"图层纵深\s+"# + name +
+                #"\s+第\s*([0-9]{1,7})\s*(?:至|到)\s*([0-9]{1,7})\s*帧\s*到\s*([0-9]{1,3}(?:\.[0-9]{1,4})?)\s*米"#,t),
+              let first = Int(m[2]), let last = Int(m[3]), first < last,
+              let d = Double(m[4]), MultiplaneCamera.range.contains(d) else { return nil }
+        a.target = m[1]; a.shape = "travel"; a.from = Double(first); a.to = Double(last); a.value = d
+        return a
+    }
+
+    static func apply(_ a:ActionSpec, in p:inout Project) -> String {
+        guard let layer = StudioActions.exactLayer(a.target,in:p) else { return "no unique layer" }
+        var literal = ActionSpec()
+        literal.target = a.target; literal.preset = "plane_depth"; literal.shape = a.shape
+        do {
+            if a.shape == "removeTravel", a == literal {
+                try PlaneTravelEdit.remove(layer.id,in:&p)
+                return "已移除图层纵深 · 恢复原静态距离或继承"
+            }
+            literal.from = a.from; literal.to = a.to; literal.value = a.value
+            guard a.shape == "travel", a == literal,
+                  let first = Int(exactly:a.from), let last = Int(exactly:a.to) else { return "bad plane depth" }
+            let z = try PlaneTravelEdit.write(layer.id,first:first,last:last,destination:a.value,in:&p)
+            return "图层纵深 · 第\(first)帧 \(z.defaultValue)m → 第\(last)帧 \(a.value)m · 线性，首尾保持"
+        } catch { return "bad plane travel: " + error.localizedDescription }
     }
 }

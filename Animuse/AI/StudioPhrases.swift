@@ -13,6 +13,11 @@ enum StudioPhrases {
     }
 
     static func plan(_ prompt: String) -> PlanSpec? {
+        if StudioPlaneTravel.claims(prompt) {
+            guard let a = StudioPlaneTravel.command(prompt) else { return StudioToolScope.reply(StudioPlaneTravel.help) }
+            var result = PlanSpec(); result.title = "图层纵深"; result.actions = [a]
+            return result
+        }
         if prompt.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("选点磁笔") {
             guard let a = StudioInk.selectedCommand(prompt) else { return StudioToolScope.reply(StudioInk.selectedHelp) }
             var result = PlanSpec(); result.title = "选点磁笔"; result.actions = [a]
@@ -22,6 +27,11 @@ enum StudioPhrases {
             // User-authored source/alias labels may contain words such as
             // “刷新引用”. Do not classify those data as an external command.
             return StudioWorkspace.literalRigPlan(prompt) ?? StudioToolScope.reply(StudioWorkspace.rigEditHelp(prompt))
+        }
+        if StudioRigGroupEdit.claims(prompt) {
+            guard let a = StudioRigGroupEdit.command(prompt) else { return StudioToolScope.reply(StudioRigGroupEdit.help) }
+            var result = PlanSpec(); result.title = StudioRigGroupEdit().title; result.actions = [a]
+            return result
         }
         if StudioLayerCompUpdate.claims(prompt) {
             guard let a = StudioLayerCompUpdate.command(prompt) else { return StudioToolScope.reply(StudioLayerCompUpdate.help) }
@@ -88,6 +98,14 @@ enum StudioPhrases {
                 return StudioToolScope.reply(StudioProduction.windowHelp)
             }
             var result = PlanSpec(); result.title = "区间运动跟踪"; result.actions = [a]
+            return result
+        }
+        if StudioDynamics.claimsRebound(prompt) {
+            let text = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。.!！")))
+            guard text.utf8.count <= 2048, let a = command(text), StudioDynamics.isRebound(a) else {
+                return StudioToolScope.reply(StudioDynamics.reboundHelp)
+            }
+            var result = PlanSpec(); result.title = "曲线组回弹"; result.actions = [a]
             return result
         }
         if let cycle = ScenePlanner.cyclePlan(prompt) { return cycle }

@@ -649,7 +649,7 @@ extension CelExposure {
     /// comparing the entire editable layer. Modified art must never be replaced.
     private static func detached(_ original: Layer, to root: UUID, order: Int,
                                  tag: String, matching local: Layer? = nil) throws -> Layer {
-        guard original.boundBoneIDs.isEmpty, original.childIDs.isEmpty, original.maskLayerID == nil,
+        guard original.planeTravel == nil, original.boundBoneIDs.isEmpty, original.childIDs.isEmpty, original.maskLayerID == nil,
               original.maskStencils.isEmpty, original.memberMask == nil, original.jointPatch == nil,
               original.pathFollow == nil, !original.hasCurvers, !original.hasSmartShapes,
               original.smartChannels == nil, original.warpCage == nil, original.stageLane == nil,

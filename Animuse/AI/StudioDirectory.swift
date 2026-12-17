@@ -65,6 +65,7 @@ enum StudioDirectory {
         "view_track_seek":"定位轨道 曝光 眼神 第1轨 第2处","view_track_close":"关闭轨道筛选"
     ]
     static let editExamples = [
+        StudioRigGroupEdit.id:StudioRigGroupEdit.example,
         StudioLayerCompUpdate.id:StudioLayerCompUpdate.example,
         StudioShotFraming.id:StudioShotFraming.example,
         StudioMasterPicture.id:StudioMasterPicture.example,

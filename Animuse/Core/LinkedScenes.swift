@@ -208,6 +208,7 @@ extension LinkedScenes {
         } else { layers = Set(source.layers.filter { $0.stageLane?.clip == nil }.map(\.id)) }
         let picked = source.layers.filter { layers.contains($0.id) }
         guard picked.contains(where: \.isRenderable) else { throw Problem.noVisuals }
+        guard !picked.contains(where:{ $0.planeTravel != nil }) else { throw PlaneTravelEdit.Problem.target }
         let assets = Set(picked.compactMap(\.assetID))
         guard assets.isSubset(of: Set(source.assets.map(\.id))) else { throw Problem.invalid }
         var bones = root == nil ? Set(source.bones.map(\.id)) : Set<UUID>()

@@ -161,7 +161,7 @@ struct StereoDeliverySheet: View {
                 ForEach(StereoLayout.allCases) { Text($0.title).tag($0) }
             }.accessibilityIdentifier("stereo.layout")
             Toggle("互换左右眼", isOn: $job.settings.swapEyes)
-            if Set(vm.project.planeDistances().values).count < 2 && !vm.project.isPerspectiveCamera {
+            if Set(vm.project.planeDistances().values).count < 2 && !vm.project.isPerspectiveCamera && !vm.project.layers.contains(where:{ $0.planeTravel != nil }) {
                 Text("当前使用单一深度。请到「属性 → 多平面与景深」分别设置前后图层距离，否则双眼可能完全相同。")
                     .font(.caption).foregroundStyle(.orange)
             }

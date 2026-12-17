@@ -119,6 +119,8 @@ extension StudioEditorial {
         case .order:
             let planes = draft.planeDistances(), allowed = LayerMetadataEdit.localIDs(in:draft)
             let depth = draft.camera.multiplane?.enabled == true
+            guard !depth || !draft.layers.contains(where:{ $0.parentID == layer.parentID && $0.planeTravel != nil })
+            else { throw LayerMetadataEdit.Problem.target }
             let siblings = draft.sortedLayers.filter {
                 $0.parentID == layer.parentID && (!depth || planes[$0.id] == planes[layer.id])
             }

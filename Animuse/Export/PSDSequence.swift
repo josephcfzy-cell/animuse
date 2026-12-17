@@ -6,9 +6,10 @@ import Foundation
 /// know about siblings. Only the last draw step isolates one leaf.
 enum PSDSequence {
     enum Problem: LocalizedError {
-        case dimensions, layers, pixels, budget, range, destination, compositedMatte, legacyPointColors
+        case dimensions, layers, pixels, budget, range, destination, compositedMatte, legacyPointColors, planeTravel
         var errorDescription: String? {
             switch self {
+            case .planeTravel: return "图层纵深移动会改变前后顺序，固定层序 PSD 不支持。请改用原生视频或 PNG 序列。"
             case .dimensions: return "分层 PSD 需整数画布，最多 16777216 像素。"
             case .layers: return "请检查图层、素材、分组及名称。分层 PSD 最多 4096 条记录，组深最多 64 层。"
             case .pixels: return "分层 PSD 读取像素失败，没有保留不完整文件。"
@@ -24,6 +25,7 @@ enum PSDSequence {
     private static let budget = 96 * 1024 * 1024
 
     static func requireIndependentPlates(_ project: Project) throws {
+        guard !project.layers.contains(where:{ $0.planeTravel != nil }) else { throw Problem.planeTravel }
         guard try CompositeMaskGraph.plan(project).order.isEmpty else { throw Problem.compositedMatte }
     }
 

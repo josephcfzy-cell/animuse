@@ -74,6 +74,19 @@ extension ActionSpec: Codable {
         // Frame zero and shape zero are valid, not defaults when the model
         // failed to specify an index. Preserve this distinction on the wire.
         let kind = try c.decodeIfPresent(String.self, forKey: .preset) ?? "raw"
+        if kind == "plane_depth", let shape = try c.decodeIfPresent(String.self,forKey:.shape),
+           shape == "travel" || shape == "removeTravel" {
+            _ = try c.decode(String.self,forKey:.target)
+            if shape == "travel" {
+                _ = try c.decode(Int.self,forKey:.from)
+                _ = try c.decode(Int.self,forKey:.to)
+                _ = try c.decode(Double.self,forKey:.value)
+            }
+            let fields = try decoder.container(keyedBy:StudioField.self).allKeys
+            guard fields.allSatisfy({ CodingKeys(rawValue:$0.stringValue) != nil }) else {
+                throw DecodingError.dataCorruptedError(forKey:.preset,in:c,debugDescription:"Unknown plane travel field")
+            }
+        }
         if kind == "cycle" {
             _ = try c.decode(Int.self,forKey:.repeatCount)
             switch try c.decodeIfPresent(String.self,forKey:.shape) ?? "" {
@@ -125,7 +138,13 @@ extension ActionSpec: Codable {
         if kind == "curve_ease" {
             // Numeric fields use StudioSuite.requiredNumbers below so both
             // Agent discovery and decoding require the same mode parameters.
-            _ = try c.decode(String.self,forKey:.shape)
+            let shape = try c.decode(String.self,forKey:.shape)
+            if shape == "customElastic" {
+                let direction = try c.decode(String.self,forKey:.hint)
+                guard ["forward","reverse"].contains(direction) else {
+                    throw DecodingError.dataCorruptedError(forKey:.hint,in:c,debugDescription:"Invalid elastic direction")
+                }
+            }
         }
         if kind == "link_live_rig" {
             _ = try c.decode(String.self,forKey:.target)
@@ -567,6 +586,7 @@ public enum ActionApplier {
             let first = project.layers[i].anim.switchIndex.keys.first
             project.layers[i].anim = LayerAnimation()
             project.layers[i].pointAnimation = nil
+            project.layers[i].planeTravel = nil
             if let e = project.layers[i].effects, e.animated {
                 let firstFrame = e.staticSample(at:0)
                 project.layers[i].effects = firstFrame.isActive ? firstFrame : nil

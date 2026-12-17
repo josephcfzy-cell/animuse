@@ -195,7 +195,7 @@ enum RigidStage {
     static func candidate(_ l: Layer) -> Bool {
         l.parentID == nil && [.vector,.text,.image].contains(l.kind) &&
         l.boundBoneIDs.isEmpty && l.stageLane == nil && l.pathFollow == nil &&
-        l.jointPatch == nil && l.planeDistance == nil && l.smartChannels == nil &&
+        l.jointPatch == nil && l.planeTravel == nil && l.planeDistance == nil && l.smartChannels == nil &&
         l.pointAnimation == nil && l.curvers == nil && l.warpCage == nil && l.smartShapes == nil
     }
 

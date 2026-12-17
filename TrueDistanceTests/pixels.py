@@ -14,7 +14,7 @@ import render  # noqa: E402
 root = Path(sys.argv[1]).resolve()
 red, blue = (255, 0, 0), (0, 0, 255)
 names = ("legacy", "parallel", "perspective", "pan", "pan3D", "group", "group3D",
-         "local", "local3D", "byZ", "byZ3D", "authored", "authored3D")
+         "local", "local3D", "byZ", "byZ3D", "authored", "authored3D", "travel", "travel3D")
 errors = []
 
 

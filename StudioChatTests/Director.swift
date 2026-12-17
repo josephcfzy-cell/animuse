@@ -40,6 +40,7 @@ extension StudioChatTests {
         let path = request.url?.path ?? ""
         if path.contains("/director-axis/") { return #"[{"preset":"curver_axis","target":"叠色","from":0,"start":1,"shape":"set","text":"0,0,1 50,-12,1.6 100,0,1","ease":"linear"}]"# }
         if path.contains("/director-share/") { return #"[{"preset":"curver_link","target":"叠色","from":0,"shape":"share","switchTo":"线稿"}]"# }
+        if path.contains("/director-rig-group/") { return #"[{"preset":"rig_group_edit","target":"主角","shape":"add","switchTo":"背面"}]"# }
         if path.contains("/director-comp-update/") { return #"[{"preset":"comp_update","target":"验收夜景"}]"# }
         if path.contains("/director-create/") { return createShot }
         if path.contains("/director-remove/") { return removeShot }
@@ -165,6 +166,68 @@ extension StudioChatTests {
         return positioned
     }
 
+    static func angleGroupFixture() throws -> Project {
+        var p = Project(name:"Private-angle-fixture")
+        p.duration = 720; p.fps = 24; p.canvasWidth = 320; p.canvasHeight = 180
+        let names = ["正面","侧面","候补","背面","眼睛开","眼睛闭"]
+        for (i,name) in names.enumerated() {
+            let parent:UUID? = i >= 4 ? p.bones[0].id : nil
+            var bone = Bone(name:name,parentID:parent,head:Vec2(100,72),length:26)
+            bone.anim.rotation.setKey(time:0,value:Double(i))
+            bone.anim.rotation.setKey(time:1,value:Double(i+18))
+            p.bones.append(bone)
+            let nodes = [Vec2(100,72),Vec2(120,72),Vec2(112,94)]
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#55AB14",commands:Shapes.polygon(nodes))])
+            var layer = Layer(name:"Private-drawing-\(i)",kind:.vector,order:i,art:art,pivot:art.bounds.center,bounds:art.bounds)
+            layer.boundBoneIDs = [bone.id]; layer.bindingMode = .rigid
+            p.layers.append(layer)
+        }
+        let roots = p.bones.map(\.id)
+        let main = try p.addRigSet(name:"主角",roots:Array(roots[0...2]))
+        let nested = try p.addRigSet(name:"表情",roots:Array(roots[4...5]))
+        try p.switchRig(id:main,rootID:roots[1],at:1)
+        try p.switchRig(id:main,rootID:roots[0],at:60)
+        try p.switchRig(id:main,rootID:roots[1],at:710)
+        try p.switchRig(id:nested,rootID:roots[5],at:0.5)
+        p.markers = [Marker(time:2,name:"Private-angle-note")]
+        try ProjectFile.validate(p)
+        return p
+    }
+
+    static func directorAngleEdit(_ endpoint:CloudPlanner,wire:String) async throws -> Set<String> {
+        let source = try angleGroupFixture(), original = source.rigSetList[0]
+        var driven = source
+        var rotation = BoneAnimation()
+        rotation.rotation.setKey(time:0,value:45)
+        let clip = ActionClip(name:"表演",duration:1,bones:[source.bones[0].id:rotation],layers:[:])
+        try driven.storeAction(clip)
+        try driven.linkAction(clipID:clip.id,name:"动作",start:0.5,duration:1)
+        let copyPlan = try PlanParser.parse(#"[{"preset":"rig_duplicate","target":"正面","switchTo":"新造型","text":"主角"}]"#)
+        let blocked = PreparedPlan(copyPlan,project:driven,at:0.5)
+        check(blocked.failure?.contains("动作引用") == true && blocked.editedProject == nil && blocked.effects.isEmpty,
+              "AI cannot create a replacement angle losing the live Action at its cut")
+        let prompt = StudioRigGroupEdit.example
+        let model = try await endpoint.plan(prompt:prompt,context:PlannerContext(project:source))
+        let local = try await builtin(prompt,source)
+        let prepared = await PreparedPlan.prepareForEditor(model,project:source,at:0)
+        let epoch = UUID()
+        var history = History()
+        guard let action = StudioRigGroupEdit.command(prompt), model.actions == [action], local.actions == [action],
+              let review = StudioReview(prepared,original:source,epoch:epoch,revision:1,request:prompt,at:0,inChat:true,wasPlaying:false),
+              let accepted = review.accept(current:source,time:0,epoch:epoch,revision:1,history:&history),
+              let receipt = StudioReceipt(review,result:accepted,revision:2) else {
+            check(false,wire+" missing angle-group review: "+(prepared.failure ?? model.reply)); return []
+        }
+        var expected = source
+        expected.rigSets?[0].rootIDs.append(source.bones[3].id)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(accepted))
+        let verified = receipt.tools == [StudioRigGroupEdit.id] && prepared.effects.isEmpty &&
+            accepted == expected && reopened == expected && accepted.rigSetList[0].switches == original.switches &&
+            history.undo(current:accepted,time:0)?.0 == source && !history.canUndo
+        check(verified,wire+" one reviewed existing angle addition, including original switches, nested set, reopen and undo")
+        return verified ? Set(receipt.tools) : []
+    }
+
     static func director(session: URLSession) async throws {
         let positioned = try pinContracts()
         let shifted = try await edited("重设针骨中心 Pin 源 Art 位置180,20 半径100", positioned)
@@ -287,6 +350,7 @@ extension StudioChatTests {
                 check(unlinked.audio?.fileName == "DO_NOT_SHARE.wav" && unlinked.audio?.externalMedia == nil && history.undo(current:unlinked,time:0)?.0 == sound, "\(wire) reversible detach, no file I/O")
                 proven.formUnion(media.actions.map(\.preset))
             } else { check(false,"\(wire) missing detach review \(media.reply) \(mediaTx.failure ?? "")") }
+            proven.formUnion(try await directorAngleEdit(model("rig-group"),wire:"\(wire)"))
             // Capture a real preset, then deliberately change one eye after
             // saving it. Only a reviewed native replacement can prove this ID.
             var compSource = base

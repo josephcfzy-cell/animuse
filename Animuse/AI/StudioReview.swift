@@ -44,6 +44,9 @@ struct StudioReview: Identifiable {
               let reconciled = try? candidate.reconcilingLiveRigEdit(from:original,
                   detaching:PreparedPlan.rigDetachTargets(prepared.scene,in:original)),
               (try? ProjectFile.validate(reconciled)) != nil else { return nil }
+        if let group = prepared.scene.actions.first(where:{ $0.preset == StudioRigGroupEdit.id }) {
+            guard prepared.scene.actions == [group], StudioRigGroupEdit.verifies(group,before:original,after:reconciled) else { return nil }
+        }
         self.original = original; self.proposed = reconciled
         self.epoch = epoch; self.revision = revision
         self.request = request; self.at = at

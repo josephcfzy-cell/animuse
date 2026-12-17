@@ -47,6 +47,9 @@ extension StudioDynamics {
     曲线组缓动 轻摇 1到1秒 邻键平滑
     曲线组缓动 水青 1到1秒 阶梯错动 4级
     曲线组缓动 水青 1到1秒 取消阶梯错动
+    曲线组缓动 水青 1到1秒 自定义弹跳 4次 高度比0.75
+    曲线组缓动 水青 1到1秒 自定义弹性 幅度0.25 反向
+    曲线组缓动 水青 1到1秒 取消自定义回弹
     曲线组缓动 轻摇 2到2秒 回指循环 0.25到1.25秒
     曲线组缓动 轻摇 1到1秒 自定义噪声 幅度8 频率4 种子73
     曲线组缓动 轻摇 0到1秒 easeOutBack；曲线组赋值 轻摇 1到1秒 12
@@ -355,6 +358,17 @@ extension StudioPhrases {
         if let m = match("曲线组缓动" + group + #"\s+取消阶梯错动"#,t) {
             range(m,.easeGroup); a.shape = "stagger"; a.value = 1; return a
         }
+        if let m = match("曲线组缓动" + group + #"\s+自定义弹跳\s*([0-9]{1,2})次\s+高度比\s*"# + n,t) {
+            range(m,.easeGroup); a.shape = "customBounce"; a.value = number(m[4]); a.x = number(m[5])
+            return StudioDynamics.easeGroup.valid(a) ? a : nil
+        }
+        if let m = match("曲线组缓动" + group + #"\s+自定义弹性\s+幅度\s*"# + n + #"\s+(正向|反向)"#,t) {
+            range(m,.easeGroup); a.shape = "customElastic"; a.value = number(m[4]); a.hint = m[5] == "反向" ? "reverse" : "forward"
+            return StudioDynamics.easeGroup.valid(a) ? a : nil
+        }
+        if let m = match("曲线组缓动" + group + #"\s+取消自定义回弹"#,t) {
+            range(m,.easeGroup); a.shape = "clearRebound"; return a
+        }
         if let m = match("曲线组缓动" + group + #"\s+邻键平滑"#,t) {
             range(m,.easeGroup); a.shape = "neighborSmooth"; return a
         }
@@ -362,7 +376,9 @@ extension StudioPhrases {
             range(m,.easeGroup)
             let named = ["段内抖动":"segmentNoise","段内往复":"segmentOscillate",
                          "段内平滑":"segmentSmooth","段内弹跳":"easeOutBounce","段内留格":"segmentStep"]
-            a.shape = named[m[4]] ?? (m[4].first?.isASCII == true ? m[4] : easing(m[4])); return a
+            a.shape = named[m[4]] ?? (m[4].first?.isASCII == true ? m[4] : easing(m[4]))
+            // Bare wire identifiers must not stand in for the user's full instruction.
+            return StudioDynamics.isRebound(a) ? nil : a
         }
         if let m = match("曲线组赋值" + group + #"\s+"# + n,t) {
             range(m,.values); a.value = number(m[4]); return a

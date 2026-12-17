@@ -1127,7 +1127,7 @@ enum TimelineCycle {
             }
             for i in draft.layers.indices {
                 var layer = draft.layers[i]
-                guard layer.particle == nil, layer.stageLane == nil, layer.meshStage == nil, layer.mediaSamples == nil,
+                guard layer.planeTravel == nil, layer.particle == nil, layer.stageLane == nil, layer.meshStage == nil, layer.mediaSamples == nil,
                       layer.art?.hasAnimatedInk != true
                 else { throw Problem.unsupported }
                 for axis in LayerProperty.allCases { try edit.scalar(&layer.anim[axis]) }

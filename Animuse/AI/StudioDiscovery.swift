@@ -78,12 +78,27 @@ enum StudioDiscovery {
             var action = ActionSpec(); action.preset = "inspect_stage"; action.shape = report
             if valid(action) { var plan = PlanSpec(); plan.actions = [action]; return plan }
         }
+        let raw = prompt.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
+        // A question about a capability is not permission to open the
+        // associated hardware, render queue or file picker. Resolve exact
+        // guide names before the standalone handoff vocabulary sees them.
+        if raw.hasPrefix("检查制作流程") {
+            let key = String(raw.dropFirst("检查制作流程".count)).trimmingCharacters(in:.whitespaces)
+            var action = ActionSpec(); action.preset = "inspect_stage"; action.shape = "workflow"
+            if !key.isEmpty {
+                guard let code = StudioWorkflow.lookup(key) else {
+                    return StudioToolScope.reply("请使用一个流程编号或完整名称，例如「检查制作流程 R06」。")
+                }
+                action.target = code
+            }
+            guard valid(action) else { return StudioToolScope.reply("无法检查此流程。") }
+            var plan = PlanSpec(); plan.actions = [action]; return plan
+        }
         if let qc = StudioPictureQC.localPlan(prompt) { return qc }
         if let local = StudioMedia.localPlan(prompt) { return local }
         if let local = StudioFileDesk.localPlan(prompt) { return local }
         if let local = StudioRenderPlan.localPlan(prompt) { return local }
         if let tool = StudioTool.localPlan(prompt) { return tool }
-        let raw = prompt.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
         var a = ActionSpec(); a.preset = "inspect_stage"
         if let kind = queries[raw.lowercased()] { a.shape = kind }
         else if raw.hasPrefix(StudioWorkspaceReadback.pointInspectionCommand) {
@@ -97,11 +112,6 @@ enum StudioDiscovery {
                 return StudioToolScope.reply(StudioWorkspaceReadback.stepInspectionHelp)
             }
             a.shape = "rig_steps"; a.target = raw
-        }
-        else if raw.hasPrefix("检查制作流程") {
-            let id = String(raw.dropFirst("检查制作流程".count)).trimmingCharacters(in:.whitespaces).uppercased()
-            guard StudioWorkflow.all.contains(where:{ $0.id == id }) else { return StudioToolScope.reply("请使用流程编号，例如「检查制作流程 R06」。") }
-            a.shape = "workflow"; a.target = id
         }
         else if raw.lowercased().filter({ !$0.isWhitespace }).hasPrefix("查找ai工具") {
             guard let m = StudioPhrases.match(#"查找 *AI *工具 +(.+)"#,raw),
@@ -620,6 +630,7 @@ enum StudioDiscovery {
             删除针骨 袖扣 源 织物
             隐藏控制骨 手,肘；显示控制骨分支 胸
             骨架组 主角 默认 正面
+            编辑骨架组 《主角》 加入 《背面》、编辑骨架组 《主角》 移出 《背面》、编辑骨架组 《主角》 改名 《演员》（分别发送；不能移出默认角度或任何切点引用的角度）
             透视转身 正面 到 侧面 0到1秒 转角90 交接0.5
             移动骨架切点 主角 1到2秒；删除骨架切点 主角 2秒
             解散骨架组 主角（会删除整组切点）

@@ -273,7 +273,7 @@ extension StudioChatTests {
         }
     }
 
-    @MainActor static func staggerAgentWire(base:Project,goal:String,expected:Project,actionJSON:String) async {
+    @MainActor static func curveOverlayAgentWire(base:Project,goal:String,expected:Project,actionJSON:String,rebound:String? = nil) async {
         typealias Object = [String:Any]
         var script:[(String,Object)] = [("inspect_project",["kind":"scene","page":1])]
         let contract = StudioToolScope.contracts["curve_ease"] ?? ""
@@ -282,8 +282,9 @@ extension StudioChatTests {
             script.append(("describe_tool",["id":"curve_ease","page":page]))
         }
         script.append(("apply_edit",["action_json":actionJSON]))
-        script.append(("inspect_curve_stagger",["group":"水青"]))
-        script.append(("finish_task",["outcome":"complete","note":"阶梯错动已核对"]))
+        let inspection = rebound == nil ? "inspect_curve_stagger" : "inspect_curve_rebound"
+        script.append((inspection,["group":"水青"]))
+        script.append(("finish_task",["outcome":"complete","note":"逐键运动已核对"]))
         defer { Agent33Transport.state = nil }
         for mode in ["completions","messages","responses"] {
             let vm = AppModel(); vm.project = base
@@ -294,18 +295,24 @@ extension StudioChatTests {
             Agent33Transport.state = .init(expectedGoal:goal,reviewScript:script)
             await vm.sendChat("预演：Agent："+goal)
             let trace = Agent33Transport.state?.results ?? []
+            let verifiedParameters:Bool
+            if let rebound {
+                verifiedParameters = trace.last?["segment_motion"] as? String == rebound
+            } else {
+                verifiedParameters = trace.last?["stagger_steps"] as? Int == 4
+            }
             check(Agent33Transport.state?.errors.isEmpty == true &&
                   Agent33Transport.state?.index == script.count && trace.count == script.count-1 &&
                   trace.allSatisfy({ $0["ok"] as? Bool == true }) &&
-                  trace.last?["verified"] as? Bool == true && trace.last?["stagger_steps"] as? Int == 4,
-                  mode+" receives verified native stagger group replay")
+                  trace.last?["verified"] as? Bool == true && verifiedParameters,
+                  mode+" receives verified native curve overlay group replay")
             guard let review = vm.pendingStudioReview else {
-                check(false,mode+" missing stagger review"); continue
+                check(false,mode+" missing curve overlay review"); continue
             }
             check(vm.project == base && review.proposed == expected && !vm.history.canUndo,
-                  mode+" stagger remains private during review")
+                  mode+" curve overlay remains private during review")
             vm.finishStudioReview(review,apply:true)
-            check(vm.project == expected && vm.history.undoStack.count == 1,mode+" commit stagger once")
+            check(vm.project == expected && vm.history.undoStack.count == 1,mode+" commit curve overlay once")
             vm.undo(); check(vm.project == base,mode+" undo restores group, keys and ease")
         }
     }
@@ -2099,6 +2106,7 @@ extension StudioChatTests {
         try await lateSource439()
         try await latePlacement440()
         try await updateLayerComp441()
+        try await editAngleGroupInChat()
         let totalBefore = total, failedBefore = failures.count
         var baseline = Project(name:"Agent 原生控制")
         baseline.canvasWidth = 160; baseline.canvasHeight = 120
@@ -2133,6 +2141,32 @@ extension StudioChatTests {
         }
         defer { Agent33Transport.state = nil }
         for wire in [StudioDispatch.Wire.completions,.messages,.responses] {
+            do {
+                let probe = configured(wire)
+                for prompt in ["Agent：提取 Moho 工程动作 /private/clip.moho",
+                               "Agent: extract Moho project action C:\\Art\\Walk.MOHOPROJ",
+                               "Agent：打开面板 moho_action /private/source",
+                               "Agent：从 Moho 工程提取动作；导出 GIF",
+                               "Agent：导入秘密.asaction", "Agent：导出 walk.mohoaction",
+                               "Agent：不要从 Moho 工程提取动作", "Agent：只读检查：读取 /private/clip.moho"] {
+                    await probe.sendChat(prompt)
+                    check(probe.chatMessages.last?.text == StudioTool.mohoFileHelp &&
+                          probe.pendingStudioHandoff == nil && probe.pendingStudioReview == nil &&
+                          probe.project == baseline && probe.lookupCount == 0 && Agent33Transport.state?.index == 0,
+                          "\(wire) rejected Moho file request stays local")
+                }
+                await probe.generateAnimation("Agent：从 Moho 工程提取动作 /private/a.moho",inChat:false)
+                check(probe.pendingStudioHandoff == nil && probe.project == baseline &&
+                      probe.lookupCount == 0 && Agent33Transport.state?.index == 0,
+                      "\(wire) action drawer also refuses a path before the wire")
+                await probe.sendChat("Agent：从 Moho 工程提取动作")
+                if let handoff = probe.pendingStudioHandoff, case .tool(.mohoAction) = handoff.kind {
+                    probe.finishStudioHandoff(handoff,confirm:false)
+                } else { check(false,"\(wire) exact local action picker handoff") }
+                check(probe.project == baseline && !probe.history.canUndo && probe.imported.isEmpty &&
+                      probe.exportRequests.isEmpty && probe.lookupCount == 0 && Agent33Transport.state?.index == 0,
+                      "\(wire) local action picker still requires user confirmation")
+            }
             let prior = "之前用柔和的暖色调"
             let vm = configured(wire,prior:prior)
             await vm.sendChat(request)
@@ -6676,6 +6710,140 @@ extension StudioChatTests {
             vm.undo(); check(vm.project == p,mode+" exact whole-project undo")
         }
         if failures.count == failed { print("PASS combi original bone rotation: \(total-start) Chat and three mocked provider checks") }
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func editAngleGroupInChat() async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let source = try angleGroupFixture(), group = source.rigSetList[0]
+        let id = StudioRigGroupEdit.id
+        let commands = [StudioRigGroupEdit.example, "编辑骨架组 《主角》 移出 《候补》", "编辑骨架组 《主角》 改名 《角色 甲》"]
+        let scene:Step = ("inspect_project",["kind":"scene","page":1])
+        let complete:Step = ("finish_task",["outcome":"complete","note":"已核对角度组和原切点，待确认"])
+        defer { Agent33Transport.state = nil }
+        check(StudioToolFinder.id("编辑骨架组") == id &&
+              StudioDirectory.items.first(where:{ $0.id == id })?.prompt == commands[0] &&
+              StudioToolScope.allowsAgentEdit(id),"angle-group registry and discovery")
+        for (index,command) in commands.enumerated() {
+            guard let a = StudioRigGroupEdit.command(command), let plan = StudioPhrases.plan(command) else {
+                check(false,"angle group literal command "+command); continue
+            }
+            var native = source, ids = group.rootIDs
+            if index == 0 { ids.append(source.bones[3].id) }
+            if index == 1 { ids.remove(at:2) }
+            try native.editRigSet(id:group.id,name:index == 2 ? "角色 甲" : group.name,
+                                  roots:ids,initial:group.initialRootID)
+            let expected = native
+            check(plan.actions == [a] && StudioRigGroupEdit.verifies(a,before:source,after:expected) &&
+                  expected.rigSetList[0].switches == group.switches && expected.rigSetList[1] == source.rigSetList[1],
+                  "expected native single-field change with nested angle set")
+            for clock in [0.0,0.5,1,60,601,710,719] {
+                let old = Pose(project:source,time:clock), now = Pose(project:expected,time:clock)
+                let before = source.layers.map { old.isVisible($0) }
+                var visible = before
+                if index == 0 { visible[3] = false }
+                if index == 1 { visible[2] = true }
+                check(before[3] && !before[2] && expected.layers.map { now.isVisible($0) } == visible,
+                      "only requested artwork enters or leaves angle gating at \(clock)")
+            }
+            for fault in 0...5 {
+                var altered = expected
+                switch fault {
+                case 0: altered.rigSets?[0].switches[1].id = UUID()
+                case 1: altered.rigSets?[0].switches[1].time += 1 / source.frameRate
+                case 2: altered.rigSets?[0].switches[1].rootID = source.bones[1].id
+                case 3: altered.rigSets?[0].rootIDs.swapAt(0,1)
+                case 4: altered.rigSets?[1].initialRootID = source.bones[5].id
+                default: altered.bones[1].anim.rotation.keys[0].value += 3
+                }
+                check(!StudioRigGroupEdit.verifies(a,before:source,after:altered),
+                      "equal counts cannot certify substituted cut/rig or unrelated key \(fault)")
+            }
+            var mixed = plan; mixed.actions.append(a)
+            var cleared = plan; cleared.clearFirst = true
+            check(PreparedPlan(mixed,project:source,at:0).editedProject == nil &&
+                  PreparedPlan(cleared,project:source,at:0).editedProject == nil &&
+                  StudioActions.checkedModelPlan(plan,prompt:commands[(index+1)%commands.count]).actions.isEmpty &&
+                  StudioActions.checkedModelPlan(plan,prompt:"看看主角").actions.isEmpty,
+                  "no clearing, added actions or invented edits")
+            func inspect(_ token:String,_ target:String = "主角") -> Step {
+                ("inspect_rig_group_edit",["target":target,"shape":a.shape,"switchTo":a.switchTo,"group_id":token])
+            }
+            func write(_ name:String) -> Step {
+                ("apply_edit",["action_json":"{\"preset\":\"rig_group_edit\",\"target\":\"主角\",\"shape\":\"\(a.shape)\",\"switchTo\":\"\(name)\"}"])
+            }
+            let script:[Step] = [scene,("describe_tool",["id":id,"page":1]),inspect("","表情"),write(a.switchTo),
+                inspect(""),write("正面"),write(a.switchTo),scene,complete,inspect(""),inspect(UUID().uuidString),
+                inspect(group.id.uuidString,"表情"),inspect(group.id.uuidString),complete]
+            for mode in ["local","completions","messages","responses"] {
+                let vm = AppModel(); vm.project = source; vm.scrub(to:601)
+                vm.plannerKind = .cloud; vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                if mode == "local" {
+                    await vm.sendChat(command)
+                    check(vm.lookupCount == 0 && vm.conversationFilmRequests.isEmpty,"bare angle edit is local")
+                } else {
+                    vm.animationAgentTestTransport = Agent33Transport.self
+                    Agent33Transport.state = .init(beforeSend:{ _ in
+                        check(vm.project == source && !vm.history.canUndo && vm.pendingStudioReview == nil,
+                              mode+" no staged angle edits leak into current document")
+                    },expectedGoal:command,excluded:["Private-angle","Private-drawing-",source.rigSetList[1].id.uuidString],
+                       reviewScript:script)
+                    await vm.sendChat("Agent："+command)
+                    let results = Agent33Transport.state?.results ?? []
+                    guard results.count == script.count-1, Agent33Transport.state?.errors.isEmpty == true else {
+                        check(false,mode+" angle-group trace \(results.count) \(Agent33Transport.state?.errors ?? [])"); continue
+                    }
+                    let refused = results.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset)
+                    check(refused == [2,3,5,8,9,10,11],mode+" no preflight, substitution, generic readback or wrong group UUID: \(refused)")
+                    let receipt = results[6]["verify_with_inspect_rig_group_edit"] as? Object
+                    check(receipt?["group_id"] as? String == group.id.uuidString &&
+                          receipt?["target"] as? String == group.name && receipt?["switchTo"] as? String == a.switchTo &&
+                          receipt?["shape"] as? String == a.shape,mode+" exact readback address even after rename")
+                    check(results[4]["member_ids"] as? [String] == group.rootIDs.map(\.uuidString) &&
+                          results[12]["member_ids"] as? [String] == ids.map(\.uuidString) &&
+                          results[12]["initial_id"] as? String == group.initialRootID.uuidString &&
+                          results[12]["verified"] as? Bool == true && results[12]["all_cuts_preserved"] as? Bool == true &&
+                          results[12]["cut_count"] as? Int == group.switches.count,mode+" stable default and cut witness")
+                }
+                guard let review = vm.pendingStudioReview, review.proposed == expected, vm.project == source,
+                      !vm.history.canUndo else { check(false,mode+" expected pending group approval: \(vm.chatMessages.map(\.text))"); continue }
+                vm.finishStudioReview(review,apply:true)
+                let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+                check(vm.project == expected && reopened == expected && vm.history.undoStack.count == 1 &&
+                      vm.currentTime == 601 && !vm.isPlaying && vm.exportRequests.isEmpty,mode+" one quiet approval and reopen")
+                vm.undo()
+                check(vm.project == source && vm.currentTime == 601,mode+" one undo restores all switches and drawing states")
+            }
+        }
+        let stale = AppModel(); stale.project = source
+        await stale.sendChat(commands[0])
+        if let proposal = stale.pendingStudioReview {
+            stale.mutate(label:"重排切点") { $0.rigSets?[0].switches[1].time += 1 }
+            let revised = stale.project
+            stale.finishStudioReview(proposal,apply:true)
+            check(stale.project == revised && stale.history.undoStack.count == 1,"same-count stale cut blocks approval")
+        } else { check(false,"missing angle edit to test stale proposal") }
+        let vm = AppModel(); vm.project = source; vm.plannerKind = .cloud; vm.cloudAPIKey = Agent33Transport.key
+        for bad in ["移出 《正面》","移出 《侧面》","移出 《背面》","加入 《侧面》","加入 《眼睛开》",
+                    "改名 《表情》","改名 《主角》","清空","加入 《背面》；解散骨架组 主角"] {
+            await vm.sendChat("编辑骨架组 《主角》 "+bad)
+            check(vm.pendingStudioReview == nil && vm.project == source && !vm.history.canUndo && vm.lookupCount == 0,
+                  "blocked angle edit is local and atomic: "+bad)
+        }
+        var shortened = source
+        shortened.duration = 2
+        shortened.rigSets?[0].switches[2].rootID = source.bones[2].id
+        var duplicate = source; duplicate.bones.append(Bone(name:"背面",head:Vec2(0,0),length:12))
+        if let remove = StudioRigGroupEdit.command(commands[1]), let add = StudioRigGroupEdit.command(commands[0]) {
+            check(StudioRigGroupEdit.Row(remove,in:shortened) == nil && StudioRigGroupEdit.Row(add,in:duplicate) == nil,
+                  "hidden future cuts and duplicate labels cannot be pruned or guessed")
+        }
     }
 }
 #endif

@@ -1334,7 +1334,7 @@ enum VectorSwitchInterpolation {
     private static func drawing(_ layer: Layer, at time: Double) -> VectorArt? {
         guard layer.kind == .vector, layer.visible, layer.childIDs.isEmpty,
               layer.stageLane == nil, layer.timelineBlock == nil, layer.pathFollow == nil,
-              layer.planeDistance == nil, layer.jointPatch == nil,
+              layer.planeTravel == nil, layer.planeDistance == nil, layer.jointPatch == nil,
               layer.boundBoneIDs.isEmpty, !layer.hasPointRig, !layer.hasPoseOffsets,
               !layer.hasCurvers, !layer.hasVisualEffects, !layer.hasSmartShapes,
               !layer.hasSmartPaint, !layer.hasPaintKeys, layer.hasDynamicEffects == false,
@@ -1423,7 +1423,7 @@ extension CurveParticles {
               l.boundBoneIDs.isEmpty, l.pathFollow == nil, !l.hasPointRig, !l.hasCurvers,
               !l.hasSmartShapes, l.smartChannels == nil, l.warpCage == nil, l.jointPatch == nil,
               l.maskStencils.isEmpty, l.effects == nil, !l.hasPaintKeys, !art.hasArtTracks,
-              !art.hasLiquidShapes, !art.hasBucketRegions, !art.hasInk, l.planeDistance == nil,
+              !art.hasLiquidShapes, !art.hasBucketRegions, !art.hasInk, l.planeTravel == nil, l.planeDistance == nil,
               l.stageLane == nil, l.timelineBlock == nil, (l.blendMode ?? .normal) == .normal,
               l.pointAnimation?.clothLayout == nil else { return false }
         return art.shapes.allSatisfy { $0.styleLinks == nil }

@@ -159,6 +159,16 @@ enum StudioTool: String, CaseIterable {
         "打开lua摇摆":.luaShake, "打开lua环绕":.luaOrbit,
         "openluaworkbench":.luaBounce, "openluabounce":.luaBounce, "openluashake":.luaShake, "openluaorbit":.luaOrbit
     ]
+    // These requests belong to the local file picker even when malformed.
+    // A plain question about Moho compatibility is not a file request.
+    static func reservesMohoFile(_ text:String) -> Bool {
+        let s = text.lowercased().filter { !$0.isWhitespace }
+        return s.contains(".asaction") || s.contains(".moho") || s.contains("moho_action") ||
+            (s.contains("moho") && (s.contains("提取") || s.contains("extract") ||
+             (s.contains("动作") && ["导入","导出","载入","读取"].contains(where:s.contains))))
+    }
+    static let mohoFileHelp = "请单独发送「打开 Moho 工程交换」或「从 Moho 工程提取动作」，再手动选择 .moho 或 .mohoproj。不读写独立 .mohoaction / .asaction，也不接收路径。"
+
     static func localPlan(_ prompt: String) -> PlanSpec? {
         if prompt.hasPrefix("打开面板") {
             let key = String(prompt.dropFirst(4)).trimmingCharacters(in:.whitespaces)
@@ -175,10 +185,8 @@ enum StudioTool: String, CaseIterable {
             plan.actions = [tool.action]
             return plan
         }
-        if s.contains(".asaction") || s.contains(".mohoaction") ||
-           (s.contains("moho") && (s.contains("提取") || s.contains("extract") ||
-            (s.contains("动作") && ["导入","导出","载入","读取"].contains(where:s.contains)))) {
-            plan.reply = "请单独发送「从 Moho 工程提取动作」，再手动选择 .moho 或 .mohoproj。不读写独立 .mohoaction / .asaction，也不接收路径。"
+        if reservesMohoFile(s) {
+            plan.reply = mohoFileHelp
             return plan
         }
         if s.contains("glb") {

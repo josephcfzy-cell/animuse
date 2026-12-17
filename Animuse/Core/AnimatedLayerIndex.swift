@@ -72,7 +72,7 @@ struct AnimatedLayerIndex {
         }
 
         for layer in layers.values {
-            if layer.effectSettings.animated || layer.timelineBlock != nil || layer.pathFollow != nil || layer.stageLane != nil || layer.hasSmartShapes || layer.smartChannels != nil || layer.hasPointKeys || layer.hasPaintKeys || layer.art?.hasArtTracks == true || layer.hasCurvers || layer.art?.hasAnimatedInk == true || LayerProperty.allCases.contains(where: { animated(layer.anim[$0]) }) ||
+            if layer.planeTravel != nil || layer.effectSettings.animated || layer.timelineBlock != nil || layer.pathFollow != nil || layer.stageLane != nil || layer.hasSmartShapes || layer.smartChannels != nil || layer.hasPointKeys || layer.hasPaintKeys || layer.art?.hasArtTracks == true || layer.hasCurvers || layer.art?.hasAnimatedInk == true || LayerProperty.allCases.contains(where: { animated(layer.anim[$0]) }) ||
                 (layer.kind == .switchLayer && animated(layer.anim.switchIndex)) ||
                 layer.rigDriverIDs.contains(where: moves) {
                 authored.insert(layer.id)

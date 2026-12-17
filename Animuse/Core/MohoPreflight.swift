@@ -524,6 +524,35 @@ enum MohoPreflight {
             + "请打开 Moho 工程交换，重选同一原件并核对整份差异。保留原文件中的隐藏数据，不支持的改动会中止；只能另存副本。"
     }
 
+    /// Count authored rebound keys, not rendered samples. Keep the notice
+    /// even when a host channel is omitted or an action is not placed.
+    private static func reboundKeys(_ p:Project) -> Int {
+        var count = 0
+        func scan(_ track:Track) {
+            for key in track.keys where key.motion?.isRebound == true { count += 1 }
+        }
+        func layer(_ a:LayerAnimation) {
+            scan(a.x); scan(a.y); scan(a.rotation); scan(a.scaleX); scan(a.scaleY); scan(a.opacity)
+        }
+        func bone(_ a:BoneAnimation) {
+            scan(a.x); scan(a.y); scan(a.rotation); scan(a.scaleX); scan(a.scaleY)
+        }
+        for l in p.layers { layer(l.anim) }
+        for b in p.bones { bone(b.anim) }
+        scan(p.camera.x); scan(p.camera.y); scan(p.camera.zoom)
+        if let lens = p.camera.multiplane {
+            scan(lens.focus)
+            if let camera = lens.camera3D {
+                for c in Camera3D.Channel.allCases { scan(camera.track(c)) }
+            }
+        }
+        for action in p.actionList {
+            for a in action.layers.values { layer(a) }
+            for a in action.bones.values { bone(a) }
+        }
+        return count
+    }
+
     static func inspect(_ p: Project, includeProduction: Bool = false, output: MohoSourceCounts? = nil) -> Receipt {
         var findings: [Finding] = [], counts: [String:Int] = [:]
         func issue(_ level: Level, _ code: String, _ scope: String, _ number: Int) {
@@ -644,6 +673,7 @@ enum MohoPreflight {
         issue(.omitted,"depth","多平面、摄影效果或跟拍", p.camera.multiplane != nil ||
                 p.camera.exposure?.active == true || p.camera.subjectCues?.isEmpty == false ? 1 : 0)
         issue(.omitted,"special","专用层或三维源",layers { $0.meshStage != nil || $0.stageLane != nil })
+        issue(.approximation,"customRebound","自定义弹跳和弹性键（仅可交换通道按帧采样，不保留回弹参数）",reboundKeys(p))
         issue(.approximation,"cycle","活引用烘焙",p.actionInstanceList.count)
         issue(.approximation,"path","沿径姿态、进度及偏移", counts["pathFollowers"] ?? 0)
         issue(.approximation,"skinning","平滑权重",layers { !$0.boundBoneIDs.isEmpty && $0.bindingMode == .smooth })

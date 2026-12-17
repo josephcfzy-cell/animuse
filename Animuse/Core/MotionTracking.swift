@@ -522,7 +522,7 @@ enum MotionTracking {
         if mode == .stabilize {
             guard targetID == sourceID else { throw Problem.target }
         } else {
-            guard sourceID != targetID, targetCandidate(target),
+            guard sourceID != targetID, source.planeTravel == nil, target.planeTravel == nil, targetCandidate(target),
                   (source.planeDistance ?? MultiplaneCamera.reference) == (target.planeDistance ?? MultiplaneCamera.reference)
             else { throw Problem.target }
         }

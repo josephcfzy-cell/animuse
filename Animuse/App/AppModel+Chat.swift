@@ -453,6 +453,28 @@ extension AppModel {
             return
         }
 
+        if StudioRigGroupEdit.claims(stepInspection) {
+            func reply(_ message:String) {
+                if inChat { assistantNote(message) } else { showToast(message,error:true) }
+            }
+            guard let a = StudioRigGroupEdit.command(stepInspection) else {
+                answered = true; reply(StudioRigGroupEdit.help); return
+            }
+            // A bare or local-only request never discloses names to a model.
+            if StudioRigGroupEdit.claims(text) || localOnly {
+                answered = true
+                let source = project
+                var plan = PlanSpec(); plan.title = StudioRigGroupEdit().title; plan.actions = [a]
+                let edit = await PreparedPlan.prepareForEditor(plan,project:source,at:playhead)
+                guard !Task.isCancelled, documentEpoch == epoch, activeChatSessionID == taskID else { return }
+                guard revision == version, project == source,
+                      let review = StudioReview(edit,original:source,epoch:epoch,revision:version,request:stepInspection,
+                                                at:playhead,inChat:inChat,wasPlaying:isPlaying)
+                else { reply(edit.failure ?? "工程已变动或无法编辑骨架组，未改动。"); return }
+                pause(); pendingStudioReview = review
+                return
+            }
+        }
         if StudioLayerCompUpdate.claims(stepInspection) {
             func reply(_ message:String) {
                 if inChat { assistantNote(message) } else { showToast(message,error:true) }
@@ -483,7 +505,7 @@ extension AppModel {
             }
         }
         let agentGoal = AnimationAgent.goal(text)
-        let agentFilm = agentGoal.map { AnimationAgent.isReadOnlyGoal($0) || StudioWorkspace.reservesRigRouter($0) || StudioStereoRecipe.claims($0) || StudioLayerCompUpdate.claims($0) } == true
+        let agentFilm = agentGoal.map { AnimationAgent.isReadOnlyGoal($0) || StudioWorkspace.reservesRigRouter($0) || StudioStereoRecipe.claims($0) || StudioLayerCompUpdate.claims($0) || StudioRigGroupEdit.claims($0) } == true
             ? nil : DirectorRequest.agentFilmBrief(text)
         if let goal = agentGoal, agentFilm == nil {
             answered = true
@@ -492,11 +514,19 @@ extension AppModel {
                 if inChat { assistantNote(message) } else { showToast(message,error:true) }
                 return
             }
-            if !AnimationAgent.isReadOnlyGoal(goal), !StudioStereoRecipe.claims(goal), !StudioLayerCompUpdate.claims(goal),
+            if !AnimationAgent.isReadOnlyGoal(goal), !StudioStereoRecipe.claims(goal), !StudioLayerCompUpdate.claims(goal), !StudioRigGroupEdit.claims(goal),
                let request = StudioDirectory.localRequest(goal) ?? StudioDirectory.handoff(goal)?.plan {
                 let message = input.preview ? (request.actions.isEmpty ? request.reply : "已识别本机操作，预演不会打开面板或执行。") :
                     (request.actions.first.map { presentStudioHandoff($0,inChat:inChat) } ?? request.reply)
                 if inChat { assistantNote(message) } else { showToast(message) }
+                return
+            }
+            // The directory above accepts one exact action, not a local
+            // zero-action refusal. Never let a rejected file request (and
+            // possibly its source path) fall through to the cloud Agent.
+            if StudioTool.reservesMohoFile(goal) {
+                if inChat { assistantNote(StudioTool.mohoFileHelp) }
+                else { showToast(StudioTool.mohoFileHelp,error:true) }
                 return
             }
             guard !localOnly else {
@@ -1116,7 +1146,7 @@ extension AppModel {
             StudioProduction.trackingWindow($0) != nil ||
             StudioPointRig(rawValue:$0.preset) != nil || StudioTimeline(rawValue:$0.preset) != nil || StudioSound(rawValue:$0.preset) != nil ||
                 $0.preset == StudioDynamics.holdFrames.rawValue || $0.preset == StudioVisemeTake.id ||
-                $0.preset == StudioLayerCompUpdate.id || (review.at > 600 && StudioActionEdit.isPlacementState($0))
+                $0.preset == StudioRigGroupEdit.id || $0.preset == StudioLayerCompUpdate.id || (review.at > 600 && StudioActionEdit.isPlacementState($0))
         }
         scrub(to: quietEdit ? review.initialTime : min(review.at,result.duration))
         if review.wasPlaying || (review.inChat && !quietEdit) { play() }

@@ -559,7 +559,7 @@ public struct Pose {
             camera = resolved
         }
         if let depth = DepthPlanes(project: project, center: camera.center, time: t, smart: d,
-                                   worldTransforms: layerTransform) {
+                                   worldTransforms: layerTransform, heldTime:frameTime) {
             depthPlanes = depth
             // Apply once, after ancestry and skinning, including stencil sources.
             for l in project.layers {

@@ -1791,6 +1791,9 @@ public struct Layer: Codable, Hashable, Identifiable {
     var jointPatch: JointPatchSpec?
     /// Absolute camera distance in metres; nil inherits the nearest placed ancestor.
     public var planeDistance: Double?
+    /// Optional single, two-key linear Z move in absolute project seconds.
+    /// The static setting (including nil inheritance) remains untouched.
+    var planeTravel: Track?
     /// Keyed Bézier geometry, independent of the layer transform. Nil on v1 projects.
     public var pointAnimation: VectorPointAnimation?
     /// Live stage-space path binding, separate from authored layer animation.
@@ -3568,7 +3571,7 @@ struct LocalLayerReference: Codable, Hashable {
     fileprivate(set) var local: [Channel] = []
 
     fileprivate static func supported(_ row: Layer) -> Bool {
-        guard row.childIDs.isEmpty, row.stageLane == nil, row.psdBinding == nil,
+        guard row.childIDs.isEmpty, row.stageLane == nil, row.psdBinding == nil, row.planeTravel == nil,
               row.psdArchive == nil, row.sourceSample == nil, row.mediaSamples == nil,
               row.meshStage == nil, !row.tags.contains("animuse:mesh-frame"),
               row.jointPatch == nil, !row.hasPointRig, !row.hasPoseOffsets, row.pinOverlayCount == nil,
@@ -4478,6 +4481,7 @@ enum GroupCompositeEdit {
     static let maxDepth = 8
     static func validate(_ p: Project) throws {
         try validateHierarchy(p)
+        try PlaneTravelEdit.validate(in:p)
         let hasMembers = p.layers.contains { $0.memberMask != nil }
         if hasMembers || !CompositeMaskGraph.sources(in:p.layers).isEmpty {
             let resolved = hasMembers ? try MemberMask.resolve(p.sortedLayers) : p.sortedLayers

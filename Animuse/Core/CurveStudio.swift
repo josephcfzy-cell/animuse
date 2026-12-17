@@ -11,7 +11,7 @@ enum CurveStudio {
         "#CE96FF","#F7F1CA","#93F7CF","#CFCCFF"
     ]
     enum Problem: LocalizedError, Equatable {
-        case name, missing, duplicate, stale, locked, drivenHold, selection, range, order, value, handle, terminal, unchanged, motion, sourceRange, stagger
+        case name, missing, duplicate, stale, locked, drivenHold, selection, range, order, value, handle, terminal, unchanged, motion, sourceRange, stagger, rebound
         var errorDescription: String? {
             switch self {
             case .name: return "轨道组名称限 1–64 字，请勿使用控制字符或首尾空格。"
@@ -26,6 +26,7 @@ enum CurveStudio {
             case .value: return "新值超出通道允许范围，所有通道均未改动。"
             case .handle: return "贝塞尔控制点 X 应为 0–1，Y 应为 −1–2。"
             case .motion: return "噪声需要有效幅度、频率和整数种子；不要超出通道范围。"
+            case .rebound: return "弹跳须为 1–12 次、高度比 0.1–1；弹性幅度 0.01–1，不能越出通道范围。请选择未静音且没有修饰、留格或其他逐键运动的连续曲段。"
             case .stagger: return "阶梯错动须为 2–128 级，需选用未静音、无轨道修饰的连续曲段，不能覆盖留格或其他逐键运动。"
             case .sourceRange: return "回指区间须在本轨首键和出发键之间，且早于工程末尾。"
             case .terminal: return "末键之后没有曲段，请选择出发键。"
@@ -41,6 +42,8 @@ enum CurveStudio {
         case neighborSmooth
         /// 2...128 equal-time holds; 1 removes only this overlay.
         case stagger(steps:Int)
+        /// Nil restores the untouched underlying ease on rebound keys only.
+        case rebound(SegmentMotion?)
         case rangeCycle(from:Double,to:Double)
         case customNoise(amplitude:Double,frequency:Double,seed:Int)
         case setValue(Double)
@@ -246,6 +249,8 @@ enum CurveStudio {
         case .easing,.neighborSmooth,.snapFrames: break
         case .stagger(let steps):
             guard steps == 1 || SegmentMotion.staggerSteps.contains(steps) else { throw Problem.stagger }
+        case .rebound(let motion):
+            if let motion, !motion.isRebound || !motion.valid { throw Problem.rebound }
         case .rangeCycle(let a,let b):
             guard a >= 0, b <= p.duration, b-a >= 0.000001 else { throw Problem.sourceRange }
         case .customNoise(let a,let f,let seed):
@@ -277,6 +282,10 @@ enum CurveStudio {
             if case .stagger(let steps) = edit {
                 guard TimelineEditing.canEdit(row,in:p) else { throw Problem.locked }
                 if steps != 1 && (track.modifier != nil || track.isMuted) { throw Problem.stagger }
+            }
+            if case .rebound(let effect) = edit {
+                guard TimelineEditing.canEdit(row,in:p) else { throw Problem.locked }
+                if effect != nil && (track.modifier != nil || track.isMuted) { throw Problem.rebound }
             }
             if case .snapFrames = edit {
                 guard TimelineEditing.canEdit(row,in:p), track.modifier == nil,
@@ -323,6 +332,15 @@ enum CurveStudio {
                         else { throw Problem.stagger }
                         k.motion = .stagger(steps:steps)
                     }
+                case .rebound(let effect):
+                    if let effect {
+                        guard i+1 < track.keys.count else { throw Problem.terminal }
+                        guard k.easing != .segmentStep, k.motion == nil || k.motion?.isRebound == true,
+                              track.keys[i+1].motion?.mode != .rangeCycle else { throw Problem.rebound }
+                        k.motion = effect
+                    } else if k.motion?.isRebound == true {
+                        k.motion = nil
+                    }
                 case .neighborSmooth:
                     guard i+1 < track.keys.count else { throw Problem.terminal }
                     k.easing = .linear; k.cp1 = nil; k.cp2 = nil; k.curveWindow = nil
@@ -362,6 +380,15 @@ enum CurveStudio {
                 guard motion.valid else { throw Problem.motion }
                 if motion.mode == .rangeCycle {
                     guard i > 0, key.time - motion.a + 1e-9 >= track.keys[0].time else { throw Problem.sourceRange }
+                }
+                // The normalized elastic path stays inside the two authored
+                // values except for the first peak and smaller peaks on that
+                // same side. Check that exact bound, even on later key edits.
+                if motion.mode == .customElastic, i+1 < track.keys.count {
+                    let next = track.keys[i+1].value
+                    let shift = (next-key.value)*motion.a
+                    let peak = motion.b == 1 ? key.value-shift : next+shift
+                    guard row.valueRange.contains(next), row.valueRange.contains(peak) else { throw Problem.rebound }
                 }
                 if motion.mode == .customNoise {
                     let other = i+1 < track.keys.count ? track.keys[i+1].value : key.value
@@ -2535,7 +2562,7 @@ enum CurveStudio {
             track.modifier = nil; track.muted = nil
             let keys = track.keys.prefix(8).map { k -> String in
                 let handles = k.easing == .bezier ? [k.cp1,k.cp2].compactMap { $0 }.map { "(\($0.x),\($0.y))" }.joined() : ""
-                let base = k.motion?.mode == .stagger ? " · " + k.easing.rawValue : ""
+                let base = k.motion?.mode == .stagger || k.motion?.isRebound == true ? " · " + k.easing.rawValue : ""
                 return "\(k.time):\(k.value) " + (k.motion?.label(at:k.time) ?? k.easing.rawValue) + base + handles
             }
             let visibility = editable(row, in: p) ? "" : " read-only"

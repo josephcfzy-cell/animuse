@@ -1,6 +1,52 @@
 import Foundation
 
 extension StudioChatTests {
+    @MainActor private static func checkWorkflowGuides(_ base:Project) async {
+        let index = StudioWorkflow.answer("",in:base)
+        for row in StudioWorkflow.all {
+            let query = StudioDiscovery.localPlan("检查制作流程 " + row.id)
+            check(query?.actions.first?.target == row.id,"23 inspect " + row.id)
+            let named = StudioDiscovery.localPlan("检查制作流程 " + row.title)
+            check(named?.actions == query?.actions && index.contains(row.id + " " + row.title),
+                  "23 shared guide title " + row.id)
+        }
+        for (term,code,limit) in [("虚拟摄像头","S10","不提供系统虚拟摄像头"),
+                                  ("独立进程","O15","须另行确认"),
+                                  ("双向无损","W06","当前工程没有 Moho 原件记录")] {
+            let text = "检查制作流程 " + term
+            guard let row = StudioWorkflow.all.first(where:{ $0.id == code }),
+                  let plan = StudioDiscovery.localPlan(text), let a = plan.actions.first else {
+                check(false,"23 missing workflow " + code); continue
+            }
+            check(row.matches(term) && !index.contains(term) && !row.title.contains(term),
+                  "23 searchable boundary, not a capability " + code)
+            check(plan.actions.count == 1 && !plan.clearFirst && StudioDiscovery.valid(a) &&
+                  a.shape == "workflow" && a.target == code,"23 exact read-only alias " + code)
+            let reply = StudioDiscovery.answer(a,in:base)
+            check(reply.contains(limit) && reply.contains(row.prompt),"23 explains limit " + code)
+            for step in row.separate {
+                check(reply.contains("单独操作  " + step) && StudioDiscovery.localPlan(step)?.actions.count == 1,
+                      "23 reachable single handoff " + step)
+                check(StudioWorkflow.parse("制作流程：" + step)?.actions.isEmpty == true,
+                      "23 guide cannot append a handoff " + step)
+            }
+            #if ANIMUSE_CONTROLLER_HOST
+            let vm = AppModel()
+            vm.project = base; vm.plannerKind = .cloud
+            await vm.sendChat(text)
+            if let handoff = vm.pendingStudioHandoff,case .inspection(let report) = handoff.kind {
+                check(report == reply && vm.lookupCount == 0 && vm.project == base &&
+                      vm.pendingStudioReview == nil,"23 no provider or mutation " + code)
+                vm.finishStudioHandoff(handoff,confirm:false)
+            } else { check(false,"23 expected read-only workflow " + code) }
+            #endif
+        }
+        for extra in ["；打开面板 多人表演"," /tmp/mine.moho","；导出 MP4"," 并打开渲染队列"] {
+            let bad = StudioDiscovery.localPlan("检查制作流程 虚拟摄像头" + extra)
+            check(bad?.actions.isEmpty == true,"23 no compound guide handoff " + extra)
+        }
+    }
+
     @MainActor static func stage23() async throws -> Set<String> {
         var proven = Set<String>()
         var base = Project(name:"制作测试")
@@ -278,10 +324,7 @@ extension StudioChatTests {
         for bad in ["制作流程：导出 MP4","制作流程：打开面板 协作审片台","制作流程：区间审片 timeline 0 6 2 检查；撤销"] {
             check(StudioWorkflow.parse(bad)?.actions.isEmpty == true,"23 refuse mixed workflow")
         }
-        for row in StudioWorkflow.all {
-            let query = StudioDiscovery.localPlan("检查制作流程 " + row.id)
-            check(query?.actions.first?.target == row.id,"23 inspect " + row.id)
-        }
+        await checkWorkflowGuides(base)
         let svg = SVGScene.Motion(tag:"animateTransform",attrs:["attributeName":"transform","type":"translate","calcMode":"paced","dur":"2s","values":"0 0;3 4;3 19"])
         check(svg?.times == [0,0.25,1],"23 SMIL arc timing")
         let shutter = FilmExposure(angle:180,samples:8,grain:0,profile:.triangle)

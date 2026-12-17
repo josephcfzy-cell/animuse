@@ -53,4 +53,12 @@ ordered(controller, "let previewOnly = !inChat ||", "!inChat && FilmAgentStory.n
         "DirectorRequest(brief:filmText,localOnly:localOnly", "assets:.init(previewOnly:previewOnly,draft:raw)")
 ordered(production, "VoicePlan.parse(raw)", "!FilmAgentStory.unparsedSpeech(voicePlan.story)",
         "usesCloud = !localOnly", "client.ask(DirectorBoard.self")
-print("PASS: director UI + controller source wiring only (no build or network)")
+# An exact local handoff may reach the picker. A zero-action refusal must
+# stop locally before the generic Agent sees a rejected path.
+ordered(controller, "if let goal = agentGoal, agentFilm == nil", "StudioDirectory.handoff(goal)?.plan",
+        "if StudioTool.reservesMohoFile(goal)", "assistantNote(StudioTool.mohoFileHelp)", "return",
+        "try await runAnimationAgent(goal")
+ordered(read("AI/StudioTool.swift"), "static func reservesMohoFile", 's.contains(".asaction")',
+        's.contains(".moho")', 's.contains("moho_action")', "if let tool = names[s]",
+        "if reservesMohoFile(s)", "plan.reply = mohoFileHelp")
+print("PASS: director UI + controller and local Moho file guards (source only; no build or network)")

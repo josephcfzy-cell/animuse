@@ -35,7 +35,7 @@ func snapshot(_ p: Project, _ name: String, frames: [Int] = [0, 12, 13, 24]) thr
     check(p == opened, "reopened \(name)")
     let html = HTMExport.encode(project:opened, audio:nil, options:.init(fps:p.fps))
     check(!html.isEmpty, "HTML \(name)")
-    let expectedMode = p.camera.multiplane?.trueDistanceSort == true || p.layers.contains { $0.childPlaneOrder != nil }
+    let expectedMode = p.camera.multiplane?.trueDistanceSort == true || p.layers.contains { $0.childPlaneOrder != nil || $0.planeTravel != nil }
     check(html.contains("\"sortRows\":") == expectedMode, "player mode")
     try Data(html.utf8).write(to:folder.appendingPathComponent(name + ".html"))
     for frame in frames {
@@ -202,4 +202,95 @@ check(abs(angled.orderDistance(red.id)-hypot(100*metres+4.5,9*cos(.pi/6)-0.1)) <
 try Camera3DEdit.key(.yaw, -10).apply(to:&orbit,at:0)
 try Camera3DEdit.key(.fov, 45).apply(to:&orbit,at:0)
 check(abs(Pose(project:orbit,time:0).depthPlanes!.orderDistance(red.id)-angled.orderDistance(red.id)) < 1e-8, "orientation and zoom do not move the eye")
+// One authored layer actually moves through another sheet. The old static
+// fixture above is unchanged. Test depth, tie-breaking, projection and
+// re-opened SVG/HTML seek order without using the motion curve as oracle.
+do {
+    check(!String(decoding:legacy,as:UTF8.self).contains("planeTravel"),"no legacy movement field")
+    var clean = base
+    clean.layers[0].anim = LayerAnimation()
+    clean.layers[0].planeDistance = 14
+    clean.camera.multiplane?.perspective = 1
+    let phrase = "图层纵深 红 第0至24帧 到6米"
+    check(StudioActions.isSetupRequest(phrase),"depth command routing")
+    let plan = StudioPhrases.plan(phrase)!
+    check(plan.actions.count == 1 && plan.actions.first?.shape == "travel","depth action")
+    let move = PreparedPlan(plan,project:clean,at:0.25)
+    guard let moving = move.editedProject else { fatalError(move.failure ?? "no plane travel") }
+    let z = moving.layers[0].planeTravel!
+    check(z.keys.map(\.time) == [0,1] && z.keys.map(\.value) == [14,6],"absolute pair")
+    var restored = moving
+    try PlaneTravelEdit.remove(red.id,in:&restored)
+    check(restored == clean,"restoration")
+    let remove = StudioPhrases.plan("移除图层纵深 红")!
+    check(PreparedPlan(remove,project:moving,at:0).editedProject == clean,"explicit removal")
+    check(PreparedPlan(plan,project:moving,at:0).editedProject == nil,"no silent overwrite")
+    let bad = StudioPhrases.plan("图层 红 深度设为 8 米")!
+    check(PreparedPlan(bad,project:moving,at:0).editedProject == nil,"no base write underneath")
+    check(StudioActions.checkedModelPlan(bad,prompt:phrase).actions.isEmpty,"no static downgrade")
+    check(StudioActions.checkedModelPlan(plan,prompt:"检查图层").actions.isEmpty,"not inferred")
+    check(StudioActions.checkedModelPlan(plan,prompt:"图层纵深 红 第0至23帧 到6米").actions.isEmpty,"no frame substitution")
+    var invalid = moving
+    invalid.layers[0].planeTravel?.keys[1].easing = .easeOut
+    check((try? ProjectFile.validate(invalid)) == nil,"reject unsupported curve")
+    invalid = moving
+    invalid.layers[1].maskLayerID = red.id
+    check((try? ProjectFile.validate(invalid)) == nil,"reject travelling matte")
+    var invisible = moving
+    MultiplaneEdit.enable(false).apply(to:&invisible,at:0)
+    check(Pose(project:invisible,time:1).depthPlanes == nil && invisible.layers[0].planeTravel == z,"lens pause")
+    MultiplaneEdit.enable(true).apply(to:&invisible,at:0)
+    check(invisible == moving,"lens resume")
+    for pinhole in [false,true] {
+        var p = moving
+        if pinhole { try Camera3DEdit.enable(true).apply(to:&p,at:0) }
+        for f in Array(0..<30) + [24,0,13,12,11,14,0] {
+            let t = p.frameClock.seconds(f)
+            let pose = Pose(project:p,time:t), depth = pose.depthPlanes!
+            let expected = 14.0 - Double(min(f,24))/3
+            check(abs(depth[red.id]!.distance-expected) < 1e-9,"plane position")
+            check(depth[blue.id]!.distance == 10,"stationary neighbour")
+            check(depth.ranges(in:p.renderOrder).count == 2,"persistent independent passes at tie")
+            check(painted(pose) == (f <= 12 ? ["红","蓝"] : ["蓝","红"]),"depth crossing")
+            if pinhole {
+                check(abs(depth[red.id]!.pinhole!.signedDistance-expected) < 1e-9,"pinhole depth")
+                check(pose.perspectiveLayer(at:centre,in:p) == (f <= 12 ? blue.id : red.id),"crossing hit")
+            } else {
+                check(abs(depth[red.id]!.magnification-10/expected) < 1e-9,"perspective scale")
+            }
+        }
+        try snapshot(p,pinhole ? "travel3D" : "travel")
+    }
+    var coplanar = clean
+    coplanar.layers[0].planeDistance = nil
+    try PlaneTravelEdit.write(red.id,first:6,last:18,destination:4,in:&coplanar)
+    check(Pose(project:coplanar,time:0).depthPlanes!.ranges(in:coplanar.renderOrder).count == 2,"coplanar start")
+    check(painted(Pose(project:coplanar,time:0)) == ["红","蓝"],"initial tie")
+    check(painted(Pose(project:coplanar,time:0.5)) == ["蓝","红"],"after tie")
+    var withFocus = coplanar
+    withFocus.camera.multiplane?.aperture = 10
+    MultiplaneEdit.pull(red.id).apply(to:&withFocus,at:0)
+    check(withFocus.camera.multiplane?.focusDistance(at:1) == 4,"focus pulls to moving endpoint")
+    check(Pose(project:withFocus,time:1).depthPlanes?[red.id]?.sigma == 0,"arrival sharp")
+    try PlaneTravelEdit.remove(red.id,in:&coplanar)
+    check(coplanar.layers[0].planeDistance == nil,"inheritance restored")
+    var ntsc = clean
+    try ntsc.setFrameRate(numerator:30000,denominator:1001)
+    let clock = ntsc.frameClock
+    try PlaneTravelEdit.write(red.id,first:2,last:26,destination:6,in:&ntsc)
+    check(ntsc.layers[0].planeTravel!.keys.map(\.time) == [clock.seconds(2),clock.seconds(26)],"rational timing")
+    check(abs(ntsc.planeDistance(for:red.id,at:clock.seconds(14))-10) < 1e-9,"rational midpoint")
+    check(abs(ntsc.planeDistance(for:red.id,at:clock.seconds(2)+0.5*clock.seconds(1))-(14-1.0/6)) < 1e-8,"subframe")
+    let beforeSplice = ntsc
+    check((try? TimelineRipple.apply(atFrame:8,frames:3,in:&ntsc)) == nil && ntsc == beforeSplice,"no slicing")
+    try TimelineRipple.apply(atFrame:0,frames:3,in:&ntsc)
+    check(ntsc.layers[0].planeTravel!.keys.map(\.time) == [clock.seconds(5),clock.seconds(29)],"rational ripple")
+    check(ntsc.layers[0].planeTravel!.keys.map(\.id) == beforeSplice.layers[0].planeTravel!.keys.map(\.id),"ripple identity")
+    let invalidMoves:[(Int,Int,Double)] = [(0,30,7),(1,1,7),(-1,15,7),(0,12,14),(0,12,1.9),(1,2,.nan)]
+    for (a,b,d) in invalidMoves {
+        var denied = clean
+        check((try? PlaneTravelEdit.write(red.id,first:a,last:b,destination:d,in:&denied)) == nil &&
+              denied == clean,"atomic rejection")
+    }
+}
 print("PASS true-distance sorting: \(checks) checks, native pose, transactional AI, reopened projects, SVG + HTML")

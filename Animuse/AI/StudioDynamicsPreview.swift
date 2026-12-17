@@ -23,14 +23,15 @@ extension StudioDynamics {
             time = p.frameClock.seconds((Int(a.from) + Int(a.to))/2)
         case .easeGroup:
             time = (a.from + a.to)*0.5
-            if SegmentMotion.Mode(rawValue:a.shape) != nil,
+            if SegmentMotion.Mode(rawValue:a.shape) != nil || a.shape == "clearRebound",
                let deck = p.curveGroups?.first(where:{ $0.name == a.target }) {
                 for lane in CurveStudio.restore(deck,in:p).lanes {
                     guard let keys = lane.row.track(in:p)?.keys,
                           let index = keys.firstIndex(where:{ $0.time >= a.from && $0.time <= a.to }) else { continue }
                     let start = keys[index].time
                     let end = index+1 < keys.count ? keys[index+1].time : p.duration
-                    return min(p.duration,start+(end-start)*0.37)
+                    let phase = a.shape == "customElastic" ? (a.hint == "reverse" ? 0.8 : 0.2) : 0.37
+                    return min(p.duration,start+(end-start)*phase)
                 }
             }
         case .follow,.handles,.values,.view: time = (a.from + a.to) * 0.5
@@ -103,6 +104,9 @@ extension StudioDynamics {
             let detail:String
             switch SegmentMotion.Mode(rawValue:a.shape) {
             case .neighborSmooth: detail = "邻键平滑 · 使用相邻时值计算切线"
+            case .customBounce: detail = "自定义弹跳 \(v) 次 · 高度比 \(a.x)"
+            case .customElastic: detail = "自定义弹性 · 幅度 \(a.value) · " + (a.hint == "reverse" ? "反向" : "正向")
+            case nil where a.shape == "clearRebound": detail = "移除自定义弹跳或弹性 · 恢复原曲线"
             case .stagger:
                 detail = a.value == 1 ? "取消阶梯错动 · 恢复原曲线" : "阶梯错动 \(v) 级 · 等分原曲段时间，不增加关键帧"
             case .rangeCycle: detail = "回指循环 \(a.x)–\(a.y)s · 直到下一键或片尾"

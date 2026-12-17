@@ -192,6 +192,45 @@ var mixed = base
 mixed.layers[mixed.layerIndex(front.id)!].boundBoneIDs.append(b.id)
 reject { try mixed.duplicateRigAngle(rootID: a.id, name: "new", groupName: "bad", at: 0) }
 check(mixed.bones == base.bones && mixed.rigSets == nil)
+// At 24 fps, a request at 0.49 selects frame 12, not the last
+// unposed frame. Test a bone and a drawing independently.
+for onBone in [true,false] {
+    var playback = Project(name:"Action-driven angle")
+    playback.fps = 24; playback.duration = 2
+    let source = Bone(name:"Actor",head:Vec2(80,80),length:40)
+    let otherRoot = Bone(name:"Other",head:Vec2(140,80),length:40)
+    let drawing = Layer(name:"Actor sleeve",kind:.vector,art:shape,bounds:shape.bounds,
+                        boundBoneIDs:[source.id],bindingMode:.rigid)
+    playback.bones = [source,otherRoot]; playback.layers = [drawing]
+    var rotation = BoneAnimation()
+    var opacity = LayerAnimation()
+    rotation.rotation.setKey(time:0,value:45)
+    opacity.opacity.setKey(time:0,value:0.2)
+    let clip = ActionClip(name:"Cue",duration:1,bones:onBone ? [source.id:rotation] : [:],
+                          layers:onBone ? [:] : [drawing.id:opacity])
+    try playback.storeAction(clip)
+    let placement = try playback.linkAction(clipID:clip.id,name:"Live",start:0.5,duration:1)
+    try ProjectFile.validate(playback)
+    let mixedPose = playback.evaluatingActions(at:0.5)
+    check(onBone ? mixedPose.bones[0].anim.rotation.value(at:0.5) == 45 :
+          mixedPose.layers[0].anim.opacity.value(at:0.5) == 0.2, "fixture must be Action-driven")
+    let editor = AppModel()
+    editor.project = playback; editor.currentTime = 0.49
+    do {
+        try editor.applyRigEdit(.duplicate(root:source.id,name:"Wrong",groupName:"Turns"))
+        fatalError("Action-driven clone must not snap to its base pose")
+    } catch RigSetError.activeAction {
+        check(editor.project == playback && editor.history.undoStack.isEmpty && editor.revisions == 0 &&
+              editor.selected == nil && editor.currentTime == 0.49 && !editor.paused)
+    }
+    var muted = playback, early = playback, unrelated = playback
+    try muted.setActionInstanceMuted(id:placement,muted:true)
+    try muted.duplicateRigAngle(rootID:source.id,name:"Muted",groupName:"Turns",at:0.5)
+    try early.duplicateRigAngle(rootID:source.id,name:"Early",groupName:"Turns",at:0.45)
+    try unrelated.duplicateRigAngle(rootID:otherRoot.id,name:"Other copy",groupName:"Turns",at:0.5)
+    check(muted.rigSetList.count == 1 && early.rigSetList.count == 1 && unrelated.rigSetList.count == 1,
+          "unmixed copies remain editable")
+}
 var physics = Project()
 physics.fps = 24; physics.duration = 1
 var hair = Bone(name: "hair", head: Vec2(100, 50), restAngle: 45, dynamics: BoneDynamics(wind: 2))
