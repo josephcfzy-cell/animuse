@@ -764,16 +764,11 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     func spacingForGeneration() -> (board:Self, corrected:[Int]) {
-        guard (2...3).contains(cast.count), (3...24).contains(shots.count) else { return (self,[]) }
+        guard (2...3).contains(cast.count), (3...24).contains(shots.count),
+              !shots.contains(where:{$0.originalPerformance != nil}) else { return (self,[]) }
         var board = self
         var corrected: [Int] = []
         for (i,shot) in shots.enumerated() {
-            for perf in s.originalPerformance ?? [] {
-                let previous=i==0 ? FilmSceneContinuity.initial(cast.count) : shots[i-1].end
-                guard previous.indices.contains(perf.actor),s.end[perf.actor]-previous[perf.actor]==(perf.travel ?? 0) else {
-                    throw DirectionFailure("\(shot) 原创动作的位移必须精确等于相邻镜头站位差。")
-                }
-            }
             let gap = minimumGap(at:i)
             let x = shot.end
             guard x.count == cast.count, x.allSatisfy(Self.stage.contains),
@@ -1010,6 +1005,12 @@ struct DirectorBoard: Codable, Equatable {
             }
             guard s.end.allSatisfy(Self.stage.contains) else {
                 throw DirectionFailure("\(shot) 的站位超出范围。只修正该镜头的 end，使用 12–88 的整数百分比，如 \(sample)。")
+            }
+            for perf in s.originalPerformance ?? [] {
+                let previous=i==0 ? FilmSceneContinuity.initial(cast.count) : shots[i-1].end
+                guard previous.indices.contains(perf.actor),s.end[perf.actor]-previous[perf.actor]==(perf.travel ?? 0) else {
+                    throw DirectionFailure("\(shot) 原创动作的位移必须精确等于相邻镜头站位差。")
+                }
             }
             let gap = minimumGap(at:i)
             guard (gap==Self.gap || FilmAgentStory.requestsEmbrace(brief)),

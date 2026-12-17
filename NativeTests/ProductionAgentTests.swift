@@ -798,3 +798,19 @@ extension ProductionAgentTests {
         XCTAssertEqual(try perf.revised(.earlier).travel,2)
     }
 }
+
+
+extension ProductionAgentTests {
+    func testOriginalTravelBoardRejectsMismatchedBlocking() throws {
+        typealias P=DirectorBoard.OriginalPerformance
+        let body:[P.BodyKey]=[.init(at:0,x:0,y:0,lean:0),.init(at:50,x:19,y:20,lean:0),.init(at:100,x:38,y:0,lean:0)]
+        let steps:[P.Step]=[.init(foot:.far,start:12,end:38,x:38,lift:20),.init(foot:.near,start:62,end:88,x:38,lift:20)]
+        var walk=DirectorBoard.Shot(beat:"向右小步行走",lens:"全景",moves:["前行"],end:[36],weight:4)
+        walk.originalPerformance=[P(body:body,steps:steps,travel:2,actor:0,curves:[])]
+        let hold=DirectorBoard.Shot(beat:"停住",lens:"全景",moves:["静候"],end:[36],weight:1)
+        var board=DirectorBoard(title:"测试",setting:"庭院",cast:[.init(name:"林舟",design:"原创角色")],shots:[walk,hold,hold])
+        _ = try board.checked(brief:"角色向右小步行走，然后停下。")
+        board.shots[0].end=[37]
+        XCTAssertThrowsError(try board.checked(brief:"角色向右小步行走，然后停下。"))
+    }
+}

@@ -2707,6 +2707,51 @@ enum DirectorStage {
         return times.count
     }
 
+    /// After all cuts have been authored, verify the actual final placement.
+    /// A same-direction pair stops in a neutral planted pose at the seam.
+    /// This is positional continuity, not a continuous swing phase.
+    static func verifyOriginalTravelSeams(_ board:DirectorBoard,cuts:[Range<Int>],
+                                          blocking:[FilmSceneContinuity.Staging],locations:[String],
+                                          rigs:[Rig],in p:inout Project) throws {
+        let bad=DirectionFailure("原创行走镜头终点或连续落脚衔接不一致。")
+        guard cuts.count==board.shots.count,blocking.count==cuts.count,locations.count==cuts.count else { throw bad }
+        for (i,shot) in board.shots.enumerated() {
+            for perf in shot.originalPerformance ?? [] {
+                guard let travel=perf.travel else { continue }
+                try Task.checkCancellation()
+                guard rigs.indices.contains(perf.actor),!cuts[i].isEmpty else { throw bad }
+                let rig=rigs[perf.actor]
+                let base=p.layers[rig.base]
+                let first=p.frameClock.seconds(cuts[i].lowerBound),last=p.frameClock.seconds(cuts[i].upperBound-1)
+                let start=Double(blocking[i].start[perf.actor])*19.2
+                let end=Double(blocking[i].end[perf.actor])*19.2
+                guard abs(base.anim.x.value(at:first)-start)<1e-6,
+                      abs(base.anim.x.value(at:last)-end)<1e-6,
+                      abs(end-start-perf.travelPixels)<1e-6 else { throw bad }
+                guard i+1<cuts.count,locations[i]==locations[i+1],
+                      let next=board.shots[i+1].originalPerformance?.first(where:{$0.actor==perf.actor}),
+                      let nextTravel=next.travel,nextTravel*travel>0 else { continue }
+                let following=p.frameClock.seconds(cuts[i+1].lowerBound)
+                guard blocking[i+1].start[perf.actor]==blocking[i].end[perf.actor],
+                      abs(base.anim.x.value(at:following)-end)<1e-6,
+                      abs(base.anim.y.value(at:following)-base.anim.y.value(at:last))<1e-6,
+                      abs(base.anim.scaleX.value(at:following)-base.anim.scaleX.value(at:last))<1e-6,
+                      abs(base.anim.rotation.value(at:following)-base.anim.rotation.value(at:last))<1e-6 else { throw bad }
+                let before=Pose(project:p,time:last),after=Pose(project:p,time:following)
+                for label in ["近腿","远腿"] {
+                    guard let index=rig.joints[label],let chain=rig.drawnLimbs[label],chain.count==3 else { throw bad }
+                    let layer=p.layers[index],foot=p.bones[chain[2]]
+                    guard let a=before.layerTransform[layer.id],let b=after.layerTransform[layer.id],
+                          before.boneWorld[foot.id] != nil,after.boneWorld[foot.id] != nil,
+                          !before.inactiveBoneIDs.contains(foot.id),!after.inactiveBoneIDs.contains(foot.id),
+                          a.apply(before.boneHead(foot)).distance(to:b.apply(after.boneHead(foot)))<1e-4,
+                          a.apply(before.boneTail(foot)).distance(to:b.apply(after.boneTail(foot)))<1e-4 else { throw bad }
+                }
+                p.layers[rig.base].tags.append("director:original-travel-seam:\(i+1):\(i+2)")
+            }
+        }
+    }
+
     /// Read the native receipts shared by both director interfaces. A body
     /// proof is distinct from an arm curve count or approximate balance note.
     static func originalPerformanceNotes(_ board:DirectorBoard,in p:Project) throws -> [String] {
@@ -2724,6 +2769,9 @@ enum DirectorStage {
                 if let distance=perf.travel {
                     guard root.tags.contains("director:original-travel:\(shot+1):\(distance)") else { throw DirectionFailure("原创行走缺少站位衔接验证记录。") }
                     notes.append("镜 \(shot+1) · \(root.name) · 原创短距行走 \(distance)% 舞台宽度 · 终点站位一致")
+                    if root.tags.contains("director:original-travel-seam:\(shot+1):\(shot+2)") {
+                        notes.append("镜 \(shot+1)→\(shot+2) · 同向行走站位、脚踝与脚端衔接通过（中性停步接切）")
+                    }
                 }
                 if perf.body != nil {
                     let support="director:original-body-support:\(shot+1):"
@@ -3429,6 +3477,7 @@ enum DirectorStage {
         }
         let light = try lightProgram(board,seconds:seconds)
         p.layers.append(contentsOf:light.layers)
+        try verifyOriginalTravelSeams(board,cuts:cuts,blocking:blocking,locations:locations,rigs:rigs,in:&p)
         try ProjectFile.validate(p)
         _ = try lightNotes(board,brief:brief,seconds:seconds,in:p)
         _ = try timedLensNotes(board,brief:brief,seconds:seconds,in:p)
