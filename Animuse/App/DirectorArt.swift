@@ -543,3 +543,35 @@ struct DirectorScenery: Decodable, Sendable {
         return result
     }
 }
+
+
+/// A separately commissioned prop, not a lookup into the stock art library.
+/// Closed contours remain native vector paths and use the existing contact solver.
+struct DirectorPropDrawing: Decodable, Sendable {
+    let paths: [String]
+
+    static let instructions = """
+    Create ONE original animation prop described in the input. Return JSON only: {"paths":["AABBCC M -100 -60 L 100 -60 L 100 60 L -100 60 Z"]}.
+    Draw 4-24 closed solid-color contours, absolute integer coordinates -240...240 on both axes, with the silhouette centered at (0,0). Make the object identifiable, with accurate shape, coherent lighting and details. No text, backdrop, actor or external file. For a crate used by two actors, include a continuous rectangular solid silhouette and two reachable side-centre contact faces; no protrusions or disconnected accessories. Each contour uses six hex digits then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, ending Z.
+    """
+    static func input(name:String,brief:String,board:DirectorBoard) -> String {
+        let beats = board.shots.filter { $0.prop == name }.map(\.beat).joined(separator:" / ")
+        return "Object: \(name)\nDesign: \(board.propDesigns?[name] ?? name)\nStory data: \(brief)\nRelevant shots: \(beats)"
+    }
+    func art() throws -> VectorArt {
+        let bad = DirectionFailure("原创道具未通过轮廓和尺寸检查，未使用预设替代。")
+        guard (4...24).contains(paths.count) else { throw bad }
+        for path in paths {
+            try Task.checkCancellation()
+            guard path.utf8.count <= 900,
+                  path.range(of:#"^[A-Fa-f0-9]{6} M -?[0-9]{1,3} -?[0-9]{1,3}( (L( -?[0-9]{1,3}){2}|Q( -?[0-9]{1,3}){4}|C( -?[0-9]{1,3}){6})){2,36} Z$"#,options:.regularExpression) != nil,
+                  path.split(separator:" ").dropFirst().compactMap({ Int($0) }).allSatisfy({ (-240...240).contains($0) })
+            else { throw bad }
+        }
+        let art = DirectorPart("prop",0,0,paths.joined(separator:"\n")).art
+        let b = art.bounds
+        guard art.shapes.count == paths.count, !b.isEmpty, b.width >= 24, b.height >= 12,
+              abs(b.center.x) <= 60, abs(b.center.y) <= 60 else { throw bad }
+        return art
+    }
+}

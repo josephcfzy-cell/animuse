@@ -14,6 +14,7 @@ enum FilmAgentStory {
         var sources: [DirectorStage.Source]
         var scenic = false
         var originalSets: [String:DirectorScenery]? = nil
+        var originalProps: [String:DirectorPropDrawing]? = nil
     }
 
     /// A user-owned shot clock, separate from the prose sent to the director.

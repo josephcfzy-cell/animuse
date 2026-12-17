@@ -2199,7 +2199,7 @@ enum DirectorStage {
         return plan.notes
     }
 
-    static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil) throws -> Project {
+    static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil) throws -> Project {
         _ = try board.checked(brief:brief)
         try board.validateClock(seconds)
         guard (6...60).contains(seconds),board.shots.count <= seconds*2,sources.count == board.cast.count else { throw DirectionFailure("请确认片长和所有角色素材。") }
@@ -2238,6 +2238,19 @@ enum DirectorStage {
         if includeScenery {
             try stageLocations(locations,cuts:board.cuts(seconds),
                                cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets)
+        }
+        if let originalProps {
+            guard Set(originalProps.keys) == Set(board.shots.compactMap(\.prop)) else {
+                throw DirectionFailure("原创道具未全部完成，已停止制作。")
+            }
+        }
+        func propArt(_ name:String, color:String) throws -> VectorArt {
+            if let originalProps {
+                guard let drawing = originalProps[name] else { throw DirectionFailure("原创道具缺失。") }
+                return try drawing.art()
+            }
+            // Only historical fixture callers omit the original art contract.
+            return PropFactory.art(name,colorHex:color)
         }
         var rigs:[Rig] = []
         for i in sources.indices {
@@ -2345,7 +2358,7 @@ enum DirectorStage {
                         throw DirectionFailure("当前道具在上一镜的持有人手中。请让原持有人抛出，再换人携带。")
                     }
                     if possessions[prop] == nil {
-                        let art = PropFactory.art(prop,colorHex:"#FFDB73")
+                        let art = try propArt(prop,color:"#FFDB73")
                         let layer = PropFactory.makeLayer(name:label,art:art,position:.zero,size:125,order:220+k,
                                                          tags:["prop","film-prop:"+prop])
                         possessions[prop] = PropContinuity(layer:p.layers.count)
@@ -2361,7 +2374,7 @@ enum DirectorStage {
                 } else if possessions[prop] == nil {
                     // Decorative props keep the old fleeting reveal. An
                     // existing physical prop never spawns a decorative duplicate.
-                    let art = PropFactory.art(prop,colorHex:"#FFDB73")
+                    let art = try propArt(prop,color:"#FFDB73")
                     var layer = PropFactory.makeLayer(name:"\(k+1) · "+label,art:art,position:.zero,size:125,order:220+k)
                     let start = Double(cut.lowerBound)/24, stop = Double(cut.upperBound-1)/24
                     layer.anim.opacity.setKey(time:start,value:0)
@@ -2576,7 +2589,7 @@ enum DirectorStage {
                 }) else {
                     throw DirectionFailure("镜 \(k+1) 共同抬举只支持两位原地站立、未携带其他道具的原创角色。")
                 }
-                let crate = PropFactory.makeLayer(name:sharedCarry ? "箱子 · 共同搬运" : sharedPushPull ? "箱子 · 共同推拉" : "箱子 · 共同抬举",art:PropFactory.art("crate",colorHex:"#C99A63"),
+                let crate = PropFactory.makeLayer(name:sharedCarry ? "箱子 · 共同搬运" : sharedPushPull ? "箱子 · 共同推拉" : "箱子 · 共同抬举",art:try propArt("crate",color:"#C99A63"),
                     position:.zero,size:125,order:220+k,tags:["prop","director:shared-lift"])
                 let index = p.layers.count
                 p.layers.append(crate)

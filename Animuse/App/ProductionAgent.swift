@@ -421,6 +421,8 @@ struct DirectorBoard: Codable, Equatable {
     // Only the local user timing parser assigns this. Old saved boards and
     // ordinary relative-weight boards omit the optional field.
     var lockedShotFrames: [Int]? = nil
+    // Stable object ID -> story-specific appearance. Old boards may omit it.
+    var propDesigns: [String:String]? = nil
 
     static let lenses = ["全景","推进","双人","主角","对手","中间角色","拉远"]
 
@@ -573,6 +575,10 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("锁定镜头帧数不合规。")
             }
         }
+        let props = Set(shots.compactMap(\.prop))
+        guard props.count <= 8, propDesigns.map({ designs in Set(designs.keys).isSubset(of:props) && designs.values.allSatisfy { valid($0,180) } }) ?? true else {
+            throw DirectionFailure("最多八个不同原创道具；设计名称须对应分镜，描述最多180字。")
+        }
         let names = cast.map(\.name).joined(separator:" ").lowercased()
         let input = brief.lowercased()
         let tiger = DirectorRequest.tigerRole(FilmAgentStory.routingBrief(input))
@@ -596,8 +602,8 @@ struct DirectorBoard: Codable, Equatable {
             guard Self.lenses.contains(s.lens), s.lens != "中间角色" || cast.count == 3 else {
                 throw DirectionFailure("\(shot) 的机位 lens 不支持，请选用\(Self.lenses.joined(separator:"、"))。")
             }
-            if let prop = s.prop, !PropFactory.names.contains(prop) {
-                throw DirectionFailure("\(shot) 的道具 prop 不支持，请省略该字段或从道具列表中选择。")
+            if let prop = s.prop, !valid(prop,48) {
+                throw DirectionFailure("\(shot) 的原创道具名称需要 1–48 字。")
             }
             guard (1...8).contains(s.weight) else {
                 throw DirectionFailure("\(shot) 的时长权重 weight 必须为 1–8 的整数。")
@@ -764,7 +770,7 @@ struct DirectorBoard: Codable, Equatable {
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
     For explicit 高弧抛接 / 低弧抛接 use shot "throwArc":"high" / "low" in order on the corresponding full shot; otherwise omit. Exactly two original actors, one 抛出, one 接住, one prop, no carry. Stage them at [25,75] in a prior shot and keep both stationary; allow >=48 frames per throw. Both need near arms with palm endpoints.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
-    Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18 except the explicit embrace approach, embrace and stationary reaction described above. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
+    Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18 except the explicit embrace approach, embrace and stationary reaction described above. Each shot may have one optional "prop": an exact story-specific object name or stable ID, not a stock list. Include top-level "propDesigns" mapping each used ID to its appearance, materials and color. Reuse identical IDs for physical continuity. At most eight distinct props; omit prop when not needed. For shared crate mechanics only use the reserved ID crate and describe its original design. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
     """
 
     /// All cuts land on integer frames. At 24 fps each frame equals 2,000 stereo samples per channel.
@@ -909,9 +915,10 @@ struct DirectorService {
         guard let endpoint = CloudWire.chatURL(provider:wire,baseURL:url), endpoint.scheme?.lowercased() == "https",
               !key.isEmpty, !model.isEmpty else { throw DirectionFailure("请先配置 HTTPS 模型地址、密钥和模型。") }
         let scenery = type == DirectorScenery.self
-        let artwork = scenery || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
+        let prop = type == DirectorPropDrawing.self
+        let artwork = scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = scenery ? "原创场景绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         for attempt in 1...2 {
             try Task.checkCancellation()

@@ -269,6 +269,8 @@ private struct FilmDrawingHold {
     let board: DirectorBoard
     let adjusted: Int
     var drawings: [Int:[DirectorPart]] = [:]
+    var sets: [String:DirectorScenery] = [:]
+    var props: [String:DirectorPropDrawing] = [:]
     var mouths: [Int:[[VectorShape]]] = [:]
     var eyeGuides: [Int:DirectorDrawing.Speaking.Guide] = [:]
 
@@ -832,17 +834,30 @@ extension AppModel {
                         hasBackdrop:assets.hasBackdrop,board:board,adjusted:adjusted)
                 }
                 var sources:[DirectorStage.Source] = []
-                var originalSets = [String:DirectorScenery]()
+                var originalSets = resume?.sets ?? [:]
+                var originalProps = resume?.props ?? [:]
                 if !assets.hasBackdrop {
                     let places = try FilmAgentStory.locations(brief,board:board)
                     for name in places where originalSets[name] == nil {
                         try check()
-                        update("绘制原创场景 · " + name,0.19)
+                        phase = "绘制原创场景 · " + name
+                        update(phase,0.19)
                         let set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions,input:DirectorScenery.input(name:name,brief:brief,board:board)) { _ = try $0.layers() }
                         try check()
                         originalSets[name] = set
+                        hold?.sets[name] = set
                         filmAgent.steps.append("原创布景 · " + name)
                     }
+                }
+                for name in Set(board.shots.compactMap(\.prop)).sorted() where originalProps[name] == nil {
+                    try check()
+                    phase = "绘制原创道具 · " + name
+                    update(phase,0.20)
+                    let drawing = try await client.ask(DirectorPropDrawing.self,system:DirectorPropDrawing.instructions,input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) { _ = try $0.art() }
+                    try check()
+                    originalProps[name] = drawing
+                    hold?.props[name] = drawing
+                    filmAgent.steps.append("原创道具 · " + name)
                 }
                 if !assets.hasBackdrop && !GenerationBackgroundLease.isBackground {
                     let plate = try await worker.plate(board,brief:brief,seconds:seconds,originalSets:originalSets)
@@ -908,7 +923,7 @@ extension AppModel {
                     filmAgent.steps.append("\(role.name) · " + kind)
                 }
                 hold = nil
-                script = .init(board:board,sources:sources,originalSets:assets.hasBackdrop ? nil : originalSets)
+                script = .init(board:board,sources:sources,originalSets:assets.hasBackdrop ? nil : originalSets,originalProps:originalProps)
                 origin = "AI 原创分镜与分层布景"
             } else {
                 let cast = FilmAgentStory.cast(brief)
@@ -1635,7 +1650,7 @@ extension AppModel {
                     chatDraft = assets.draft ?? ((restore ? "只用本机，" : "") + (restoreAgent ? "Agent：" : "") + request.brief)
                 }
                 if var saved = hold, saved.matches(self), saved.draft == chatDraft, original == project,
-                   phase.hasPrefix("绘制角色") || phase == "检查本机配音" || cancelled {
+                   phase.hasPrefix("绘制角色") || phase.hasPrefix("绘制原创") || phase == "检查本机配音" || cancelled {
                     saved.id = UUID()
                     filmAgent.drawingHold = saved
                 }
@@ -1683,7 +1698,7 @@ private actor FilmAgentWorker {
             return try FilmAgentStory.scenic(script.board,seconds:seconds,hasBackdrop:hasBackdrop,brief:brief)
         }
         return try DirectorStage.compile(script.board,brief:brief,seconds:seconds,sources:script.sources,
-                                         original:source,includeScenery:!hasBackdrop,originalSets:script.originalSets)
+                                         original:source,includeScenery:!hasBackdrop,originalSets:script.originalSets,originalProps:script.originalProps)
     }
 
     private func previewStage(_ board:DirectorBoard,brief:String,seconds:Int,scenery:Bool,originalSets:[String:DirectorScenery]) throws -> Project {
