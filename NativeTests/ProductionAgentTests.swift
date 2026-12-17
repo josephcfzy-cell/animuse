@@ -548,3 +548,36 @@ extension ProductionAgentTests {
         XCTAssertEqual(DirectorVisualReview.reviewFrames(0..<0),[])
     }
 }
+
+
+extension ProductionAgentTests {
+    func testVisualShotRepairRejectsUnsupportedAndPreservesIntent() throws {
+        let board=DirectorBoard(title:"告别",setting:"车站",cast:[.init(name:"林舟",design:"原创青年")],
+            shots:[.init(beat:"站定",lens:"全景",moves:["静候"],end:[34],weight:1),
+                   .init(beat:"挥手道别",lens:"全景",moves:["挥手"],end:[34],weight:1),
+                   .init(beat:"离别",lens:"全景",moves:["静候"],end:[34],weight:1)])
+        let review=try JSONDecoder().decode(DirectorVisualReview.self,from:Data(#"{"shots":[{"shot":2,"issues":["composition","action"],"gestures":[{"actor":0,"gain":"softer"}]}]}"#.utf8))
+        try review.checked(expected:[2],castCount:1)
+        let repair=try DirectorShotRepair.plan(review.shots,board:board,brief:"林舟在车站告别")
+        XCTAssertEqual(repair.camera,[1])
+        XCTAssertEqual(repair.gestures[1]?[0]?.rawValue,"softer")
+        XCTAssertThrowsError(try repair.validate(board:board,brief:"林舟在车站告别，固定机位"))
+        var protected=board
+        protected.shots[1].gestureTiming=[.init(actor:0,start:25,end:75)]
+        XCTAssertThrowsError(try repair.validate(board:protected,brief:"林舟在车站告别"))
+        protected=board
+        protected.shots[1].moves=["扑跃"]
+        XCTAssertThrowsError(try repair.validate(board:protected,brief:"林舟在车站告别"))
+        let missing=try JSONDecoder().decode(DirectorVisualReview.self,from:Data(#"{"shots":[{"shot":2,"issues":["action"]}]}"#.utf8))
+        XCTAssertThrowsError(try DirectorShotRepair.plan(missing.shots,board:board,brief:"林舟在车站告别"))
+    }
+
+    func testVisualGestureEnvelopeUsesBoundedGain() throws {
+        let base=try XCTUnwrap(DirectorStage.visualGestureExpected("挥手",actor:0,u:0.5,gain:1))
+        let softer=try XCTUnwrap(DirectorStage.visualGestureExpected("挥手",actor:0,u:0.5,gain:0.7))
+        XCTAssertLessThan(abs(softer),abs(base))
+        XCTAssertEqual(try XCTUnwrap(DirectorStage.visualGestureExpected("挥手",actor:0,u:0,gain:1.1)),0,accuracy:1e-7)
+        XCTAssertNil(DirectorStage.visualGestureExpected("扑跃",actor:0,u:0.5,gain:1.1))
+        XCTAssertNil(DirectorStage.visualGestureExpected("挥手",actor:0,u:0.5,gain:2))
+    }
+}

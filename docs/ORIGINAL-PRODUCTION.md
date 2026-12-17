@@ -38,3 +38,9 @@
 ## Sampled temporal review
 
 Opt-in visual review now sends up to three interior frames per shot in chronological order, one request per shot (plus schema repair/review of repaired assets if required). It checks visible sampled pose progression and consistency instead of approving a single midpoint. This increases model request count compared with the old three-shot batch. It is not continuous video understanding or an all-frame dynamic proof. The three-asset redraw budget remains unchanged.
+
+## Native shot repair follow-up
+
+- Opt-in review may request a clipped-ensemble correction for automatic wide/two-shots, or stronger/softer amplitude on named stationary wave, nod, shake and bow actions. It cannot change the action token, shot clock, identity or explicit camera intent. A bounded local repair plan (at most three shot/gesture operations, separate from the three-asset redraw cap) is propagated through both directors and in-memory dubbing recovery.
+- Camera repair uses the existing evaluated framing solver with an 88% safety frame, preserves other shots and only succeeds if every requested camera edit is verified. Gesture repair uses native tracks at 70% or 110% amplitude and reads back the exact envelope, endpoints and existing bone limits. The candidate is then re-rendered and re-reviewed. Unsupported shots and unresolved findings stop delivery.
+- Deliberately excludes authored timing, imported actors, prop/contact choreography, match cuts and scene recalls. No generic camera reframe for close-ups, no action replacement, no full-body dynamics or continuous-video proof. Added plan/envelope regression cases; no compilation or tests run.

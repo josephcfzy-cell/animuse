@@ -2148,6 +2148,66 @@ enum DirectorStage {
     /// The actor-local angle is measured in the editable primary channel:
     /// the head's rigid layer, a cutout arm, or the articulated upper arm.
     /// Do not issue receipts from a model response without native evidence.
+    /// Read back the exact native track produced for a repaired stationary
+    /// gesture. Check its envelope rather than accepting a tag as evidence.
+    /// The independent formula also catches a gain accidentally ignored by
+    /// the animation writer. No inferred mass or collision claim.
+    static func visualGestureExpected(_ action:String,actor:Int,u:Double,gain:Double) -> Double? {
+        guard u.isFinite,(0...1).contains(u),gain.isFinite,(0.70...1.10).contains(gain) else { return nil }
+        let side=actor==0 ? 1.0 : -1.0
+        let pulse=sin(Double.pi*u),accent=pulse*pulse*gain
+        switch action {
+        case "挥手":
+            return side*(9*pulse-gain*min(1,pulse*pulse*2.5)*(119+17*sin(6*Double.pi*u)))
+        case "点头": return side*(-3*pulse+accent*(8-7*cos(4*Double.pi*u)))
+        case "摇头": return side*(-3*pulse+accent*sin(6*Double.pi*u)*13)
+        case "鞠躬": return side*(-3*pulse+4.8*accent)
+        default: return nil
+        }
+    }
+
+    static func verifyVisualGesture(_ action:String,actor:Int,gain:Double,cut:Range<Int>,channels:[Track],
+                                    constraints:[Bone],root:Layer) throws {
+        let bad=DirectionFailure("手势返修未通过原生关键帧、骨骼约束或边界回读。")
+        guard cut.count>=3,!channels.isEmpty else { throw bad }
+        let first=Double(cut.lowerBound)/24,last=Double(cut.upperBound-1)/24
+        var meaningful=false
+        for (j,channel) in channels.enumerated() {
+            let keys=channel.keys.filter { $0.time>=first && $0.time<=last }
+            guard !channel.isMuted,!channel.isDiscrete,channel.modifier==nil,
+                  keys.count>=3,keys.first?.time==first,keys.last?.time==last,
+                  keys.allSatisfy({$0.time.isFinite && $0.value.isFinite && abs($0.value)<=180 && $0.motion==nil}),
+                  abs(channel.value(at:first))<1e-6,abs(channel.value(at:last))<1e-6 else { throw bad }
+            for key in keys {
+                if constraints.indices.contains(j),let constraint=constraints[j].constraints,
+                   abs(constraint.clamp(key.value)-key.value)>1e-6 { throw bad }
+                let u=(key.time-first)/(last-first)
+                guard u>=0,u<=1 else { throw bad }
+                if j==0 {
+                    guard let expected=visualGestureExpected(action,actor:actor,u:u,gain:gain),
+                          abs(key.value-expected)<1e-6,
+                          let unmodified=visualGestureExpected(action,actor:actor,u:u,gain:1) else { throw bad }
+                    meaningful = meaningful || abs(expected-unmodified)>0.1
+                } else if action=="挥手" {
+                    let side=actor==0 ? 1.0 : -1.0
+                    let accent=pow(sin(Double.pi*u),2)*gain
+                    let expected=j==1 ? -side*24*accent : side*12*accent*(1+sin(6*Double.pi*u))
+                    guard j<=2,abs(key.value-expected)<1e-6 else { throw bad }
+                }
+            }
+        }
+        if action=="鞠躬" {
+            let rotation=root.anim.rotation
+            let keys=rotation.keys.filter { $0.time>=first && $0.time<=last }
+            guard keys.count>=3,keys.first?.time==first,keys.last?.time==last else { throw bad }
+            for key in keys {
+                let u=(key.time-first)/(last-first)
+                guard abs(abs(key.value)-24*gain*pow(sin(Double.pi*u),2))<1e-6 else { throw bad }
+            }
+        }
+        guard meaningful else { throw bad }
+    }
+
     static func gestureNotes(_ board:DirectorBoard,seconds:Int,in p:Project) throws -> [String] {
         guard board.shots.contains(where:{ $0.gestureTiming != nil }) else { return [] }
         try board.validateClock(seconds)
@@ -2816,12 +2876,9 @@ enum DirectorStage {
                 for (actor,gain) in actors {
                     let rig=rigs[actor],label=board.shots[shot].moves[actor]=="挥手" ? "近臂" : "头"
                     guard let index=rig.joints[label] else { throw DirectionFailure("返修缺少手势部件。") }
-                    let first=Double(cuts[shot].lowerBound)/24,last=Double(cuts[shot].upperBound-1)/24
-                    let tracks=(rig.drawnLimbs[label] ?? []).map { p.bones[$0].anim.rotation }
-                    let channels=tracks.isEmpty ? [p.layers[index].anim.rotation] : tracks
-                    guard channels.allSatisfy({ channel in
-                        channel.keys.filter { $0.time>=first && $0.time<=last }.allSatisfy { $0.value.isFinite && abs($0.value)<=180 }
-                    }) else { throw DirectionFailure("手势返修角度超出安全范围。") }
+                    let bones=(rig.drawnLimbs[label] ?? []).map { p.bones[$0] }
+                    let channels=bones.isEmpty ? [p.layers[index].anim.rotation] : bones.map { $0.anim.rotation }
+                    try verifyVisualGesture(board.shots[shot].moves[actor],actor:actor,gain:gain.value,cut:cuts[shot],channels:channels,constraints:bones,root:p.layers[rig.base])
                     p.layers[rig.base].tags.append("director:visual-gesture-repair:\(shot+1):\(gain.rawValue)")
                 }
             }

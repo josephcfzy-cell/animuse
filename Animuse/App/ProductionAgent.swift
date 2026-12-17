@@ -1239,9 +1239,10 @@ struct DirectorShotRepair: Sendable {
 
     static func plan(_ findings:[DirectorVisualReview.Shot],board:DirectorBoard,brief:String) throws -> Self {
         var result=Self()
+        guard Set(findings.map(\.shot)).count==findings.count else { throw DirectionFailure("返修镜号重复。") }
         for finding in findings {
+            guard finding.shot>0,finding.shot<=board.shots.count else { throw DirectionFailure("返修镜号无效。") }
             let i=finding.shot-1
-            guard board.shots.indices.contains(i) else { throw DirectionFailure("返修镜号无效。") }
             if finding.issues.contains(.composition) { result.camera.insert(i) }
             if finding.issues.contains(.action) {
                 guard let changes=finding.gestures,!changes.isEmpty,Set(changes.map(\.actor)).count==changes.count else {
@@ -1256,6 +1257,7 @@ struct DirectorShotRepair: Sendable {
 
     func validate(board:DirectorBoard,brief:String) throws {
         if isEmpty { return }
+        _ = try board.checked(brief:brief)
         let bad=DirectionFailure("自动镜头返修仅支持无道具、无接触、无跨镜约束的普通原创镜头。")
         let text=FilmAgentStory.routingBrief(brief)
         let contact=["握手","拥抱","共同抬举","共同搬运","共同推拉","抛出","接住"]
