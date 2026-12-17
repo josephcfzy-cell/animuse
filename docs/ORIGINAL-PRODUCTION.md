@@ -93,3 +93,5 @@ Opt-in visual review now receives the native projected overlap receipt for each 
 ## Inter-actor overlap diagnostics
 
 Original-performance shots with two or three fully articulated original actors now audit every pair using shared native bone capsule geometry, rectangular torso cores and the existing integer/half/shutter sample schedule after motion compilation. Reports identify affected actor pairs, maximum absolute overlap and flagged sample counts. Missing geometry is explicitly unavailable. This is diagnostic 2D projected overlap, not collision response, and intended occlusion is not automatically rejected. Added unexecuted geometry regression tests.
+
+Continuous walk matching now identifies named actors from the actual storyboard cast instead of requiring a recognized stock alias. The native run trajectory can be evaluated at fractional frame coordinates as well as integer frames, preserving the same Hermite interpolation through the cuts. This is preparatory infrastructure: the original drawn-rig route still requires a full-run solver and routing changes. Source-only regression added, not executed.

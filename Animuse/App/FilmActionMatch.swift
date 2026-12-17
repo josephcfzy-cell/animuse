@@ -116,16 +116,18 @@ enum FilmWalkMatch {
 
         var distance:Double { travel[travel.count-1] }
 
-        func pose(_ frame:Int) -> (x:Double, leg:Double, acting:Double) {
+        func pose(_ frame:Int) -> (x:Double, leg:Double, acting:Double) { pose(Double(frame)) }
+
+        func pose(_ frame:Double) -> (x:Double, leg:Double, acting:Double) {
             let first = times[0], last = times[times.count-1]
-            let i = times.indices.dropLast().last(where:{ times[$0] <= frame }) ?? 0
+            let i = times.indices.dropLast().last(where:{ Double(times[$0]) <= frame }) ?? 0
             let span = Double(times[i+1]-times[i])
-            let t = min(1,max(0,Double(frame-times[i])/span))
+            let t = min(1,max(0,(frame-Double(times[i]))/span))
             let u = t*t*(3-2*t)
             let a = travel[i], b = travel[i+1]
             let position = a+(b-a)*u+span*t*(1-t)*((1-t)*tangents[i]-t*tangents[i+1])
             return (firstX+direction*position,min(1,max(0,position/distance)),
-                    min(1,max(0,Double(frame-first)/Double(last-first))))
+                    min(1,max(0,(frame-Double(first))/Double(last-first))))
         }
     }
 
@@ -150,7 +152,7 @@ enum FilmWalkMatch {
 
     private static let disallowed = ["停","不要","不再","并未","转身","回头","跑","奔","跳","挥手","鞠躬","演示"]
 
-    private static func heading(_ beat:String,actor:String) -> Int? {
+    private static func heading(_ beat:String,actor:String,cast:[DirectorBoard.Role]) -> Int? {
         let phrases = beat.components(separatedBy:CharacterSet(charactersIn:"，,、"))
         // The single staged attachment is named “角色 1” by the local
         // director. This literal names it without guessing an unbound role.
@@ -159,7 +161,7 @@ enum FilmWalkMatch {
             guard let name = phrase.range(of:attached ? "附图人物" : actor), let walk = phrase.range(of:#"走|迈步|前行"#,options:.regularExpression),
                   name.upperBound <= walk.lowerBound,
                   !disallowed.contains(where:phrase.contains),
-                  FilmAgentStory.cast(phrase) == (attached ? [] : [actor]) else { return nil }
+                  (attached ? FilmAgentStory.cast(phrase).isEmpty : cast.filter { phrase.contains($0.name) }.map(\.name)==[actor]) else { return nil }
             return FilmAgentStory.walkingDirection(phrase)
         }
         return qualified.count == 1 ? qualified[0] : nil
@@ -214,7 +216,7 @@ enum FilmWalkMatch {
             } else {
                 let choices = board.cast.indices.compactMap { actor -> (Int,Int)? in
                     let name = board.cast[actor].name
-                    guard let a = heading(beats[i-1],actor:name), let b = heading(beat,actor:name),
+                    guard let a = heading(beats[i-1],actor:name,cast:board.cast), let b = heading(beat,actor:name,cast:board.cast),
                           a == b, advancing(actor,a) else { return nil }
                     return (actor,a)
                 }

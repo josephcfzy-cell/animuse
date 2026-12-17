@@ -876,3 +876,16 @@ extension ProductionAgentTests {
         XCTAssertEqual(try XCTUnwrap(DirectorStage.originalActorOverlap(G(core:c,segments:[[a]]),G(core:d,segments:[[far]]))),0,accuracy:1e-8)
     }
 }
+
+
+extension ProductionAgentTests {
+    func testContinuousWalkRunInterpolatesSubframesAcrossCut() {
+        let run=FilmWalkMatch.Run(actor:0,shots:0...1,times:[0,48,95],travel:[0,96,192],
+                                  tangents:[0,2,0],firstX:500,direction:1,alternateCadence:false)
+        XCTAssertEqual(run.pose(48).x,596,accuracy:1e-8)
+        XCTAssertGreaterThan(run.pose(48.25).x,run.pose(48).x)
+        XCTAssertLessThan(run.pose(47.75).x,run.pose(48).x)
+        XCTAssertEqual(run.pose(95).leg,1,accuracy:1e-8)
+        XCTAssertEqual(run.pose(0).leg,0,accuracy:1e-8)
+    }
+}
