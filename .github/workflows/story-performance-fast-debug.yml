@@ -6,7 +6,7 @@ on:
     paths:
       - '.github/workflows/story-performance-fast-debug.yml'
       - 'Animuse/**'
-      - 'UITests/WorkspaceInteractionUITests.swift'
+      - 'UITests/**'
       - 'NativeTests/ImmediateEditorCommandTests.swift'
   workflow_dispatch:
     inputs:

@@ -504,6 +504,10 @@ final class ButtonSweepUITests: XCTestCase {
 
     // MARK: Helpers
 
+    private func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
     private var springboard: XCUIApplication { XCUIApplication(bundleIdentifier: "com.apple.springboard") }
 
     @discardableResult
