@@ -182,6 +182,29 @@ struct ChatPlate {
     let stamps: [MediaIdentity]
     let movie: Bool
     let hold: Int
+    /// Film-only: do not lengthen a 91-tick source to 92 ticks just
+    /// because the switch cache samples every other tick.
+    var loopTicks: Int? = nil
+
+    private func playback(for span:StageLane.Span, clock:FrameClock) throws -> StageLane.Playback {
+        var play = StageLane.Playback(loop:true)
+        guard let ticks = loopTicks else { return play }
+        guard ticks > 0 else { throw ChatAttachment.Issue.plateClock }
+        let pad = frames.count * hold - ticks
+        guard (0..<hold).contains(pad),
+              let length = clock.count(seconds:span.end - span.start) else { throw ChatAttachment.Issue.plateClock }
+        guard pad > 0, length > ticks else { return play }
+        // Skip only the cache padding at each wrap, not the last picture.
+        // At 24 fps padding requires >90 ticks, hence <=15 skips in 60s.
+        // EditorialClock operates on elapsed lane time, including cutaways.
+        var edit = EditorialClock()
+        guard (length - 1) / ticks <= 256 else { throw ChatAttachment.Issue.plateClock }
+        for tick in stride(from:ticks,to:length,by:ticks) {
+            edit.steps.append(.init(at:clock.seconds(tick),delta:-clock.seconds(pad)))
+        }
+        play.clock = edit
+        return play
+    }
 
     func install(in p: inout Project, name: String, fill: Bool, order: Int? = nil,
                  span: StageLane.Span? = nil) throws -> UUID {
@@ -217,7 +240,10 @@ struct ChatPlate {
             }
             if movie {
                 try PortableMedia.identifyVideo(sequence.id,in:&p,fps:p.fps,hold:hold,stamp:stamps.first)
-                if let span { p.layers[root].stageLane = .video(span:span,playback:.init(loop:true)) }
+                if let span {
+                    let play = try playback(for:span,clock:p.frameClock)
+                    p.layers[root].stageLane = .video(span:span,playback:play)
+                }
             } else if let span {
                 for i in p.layers[root].anim.switchIndex.keys.indices {
                     p.layers[root].anim.switchIndex.keys[i].time += span.start
@@ -387,7 +413,7 @@ final class ChatAttachmentStage {
                 }
             }
             if plate.movie || plate.frames.count > 1 {
-                let samples = plate.frames.count * plate.hold
+                let samples = plate.loopTicks ?? (plate.frames.count * plate.hold)
                 let frames = Int(((span.end - span.start) * film.frameRate).rounded())
                 if samples < frames {
                     notes.append(name + (plate.movie ? " 每 \(samples) 帧循环。" : " 序列播完后停在最后一张。"))

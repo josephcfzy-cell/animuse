@@ -37,7 +37,7 @@ struct CanvasOverlay: View {
     @State private var weightCache = WeightDotCache()
 
     var body: some View {
-        let pose = vm.pose
+        let pose = vm.canvasPose
         let st = vm.viewState(pose: pose, size: size)
         let dots: [WeightDotCache.Dot] = vm.project.isPerspectiveCamera ? [] : weightDots(pose: pose)
         Canvas { ctx, _ in
@@ -162,7 +162,7 @@ struct CanvasOverlay: View {
                          at: CGPoint(x: head.x + 12, y: head.y - 12))
             }
         }
-        if let tip = vm.selectedBone, tip.ikChain != nil, tip.ikTargets(at:vm.currentTime).count > 1,
+        if let tip = vm.selectedBone, tip.ikChain != nil, tip.ikTargets(at:pose.time).count > 1,
            let goal = pose.ikGoal(tip) {
             let g = st.screen(fromWorld:goal)
             let r = 9.0
@@ -182,7 +182,7 @@ struct CanvasOverlay: View {
     private func drawToolOverlay(in ctx: inout GraphicsContext, st: AppModel.ViewState, dots: [WeightDotCache.Dot]) {
         let drawingGrid = vm.tool == .draw ? (vm.inputActive ? vm.activeDrawingGuide : vm.drawingGuide).grid : nil
         let workspaceGrid = (vm.inputActive ? vm.activeCanvasSnap : vm.canvasSnapForStage).spacing
-        let toWorld = vm.usePointGuide ? CanvasSnap.gridToWorld(vm.pose) : AffineTransform.identity
+        let toWorld = vm.usePointGuide ? CanvasSnap.gridToWorld(vm.canvasPose) : AffineTransform.identity
         if let g = drawingGrid ?? workspaceGrid, g * st.scale * toWorld.scaleX >= 6 {
             let w = vm.project.canvasWidth, h = vm.project.canvasHeight
             if w.isFinite, h.isFinite, w >= 0, h >= 0, w/g+h/g < 400 {

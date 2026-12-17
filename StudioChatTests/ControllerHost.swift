@@ -19,6 +19,8 @@ struct FilmAgentAssets { var previewOnly = false; var draft: String? = nil }
 @MainActor
 final class AppModel {
     struct Queue { var isRunning = false }
+    @MainActor final class PreviewHost { let previewFrames = PreviewFrameCache<Int>() }
+    var renderer: PreviewHost? = PreviewHost()
     // Isolated persistent domain; tests never write application preferences.
     let deskSuite = "AnimuseDeskHost." + UUID().uuidString
     lazy var deskStore = EditorDesk.Store(UserDefaults(suiteName:deskSuite)!)

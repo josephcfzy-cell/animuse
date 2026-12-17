@@ -47,3 +47,10 @@ subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
                 'color=c=0xECBD2E:s=24x24:duration=1:rate=24', '-filter_complex_threads', '1',
                 '-filter_complex', "[0:v][1:v]overlay=x='126*t':y=20", '-c:v', 'libx264',
                 '-crf', '14', '-threads', '1', '-an', str(root/'private-video.mp4')], check=True)
+
+# Picture ends after exactly 91 project ticks; audio lasts six seconds.
+# A two-tick cache must not pad the loop to 92 or sample the audio tail.
+subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                'testsrc2=s=160x90:r=24:d=3.79', '-f', 'lavfi', '-i',
+                'sine=frequency=600:sample_rate=48000:duration=6', '-c:v', 'libx264',
+                '-crf', '14', '-threads', '1', '-c:a', 'aac', str(root/'odd-loop.mp4')], check=True)

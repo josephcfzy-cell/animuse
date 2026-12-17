@@ -437,3 +437,187 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    /// The moving chain has two unlabelled endpoints and three existing
+    /// junctions. The first, second and last line are stored out of order.
+    @MainActor static func bucketSeam() async throws {
+        let start = total, bad = failures.count
+        let seed = Vec2(70,60), color = "#F34C19", name = "开口线稿"
+        func stroke(_ path:[PathCommand],_ ids:[Int:Int]? = nil) -> VectorShape {
+            var shape = VectorShape(fillHex:"#00000000",strokeHex:"#224456",strokeWidth:2,commands:path)
+            shape.pointJunctions = ids
+            return shape
+        }
+        func chain(_ gap:Double,_ dx:Double = 0,folded:Bool = false) -> VectorArt {
+            let a = Vec2(20,20), b = Vec2(120,20), c = Vec2(120,100), d = Vec2(20,100)
+            let height = folded ? 38.0 : 4.0
+            let pieces = [
+                stroke([.move(c),.line(b)],[0:3,1:2]),
+                stroke([.move(b),.cubic(c1:Vec2(90,height),c2:Vec2(50,height),to:a)],[0:2]),
+                stroke([.move(Vec2(20,20+gap)),.line(d)],[1:4]),
+                stroke([.move(c),.quad(control:Vec2(70,116),to:d)],[0:3,1:4])
+            ]
+            return VectorArt(shapes:pieces).transformed(by:.translation(Vec2(dx,0)))
+        }
+        let art = chain(1)
+        var layer = Layer(name:name,kind:.vector,art:art,bounds:art.bounds)
+        try layer.keyVectorArt(art,at:0,easing:.linear)
+        try layer.keyVectorArt(chain(2,16),at:0.5,easing:.linear)
+        try layer.keyVectorArt(chain(3,24),at:1,easing:.linear)
+        try layer.keyVectorArt(chain(1,24,folded:true),at:1.5,easing:.linear)
+        try layer.keyVectorArt(chain(0,8),at:2,easing:.linear)
+        for i in 1...3 { layer.pointAnimation!.keys[i].hold = true }
+        var project = Project(name:"微缝动态填色")
+        project.transparentBackground = true; project.canvasWidth = 180; project.canvasHeight = 136
+        project.duration = 2.5; project.fps = 24; project.layers = [layer]
+        try ProjectFile.validate(project)
+        var native = project
+        try VectorBucket.apply(layerID:layer.id,seed:seed,gap:0,color:color,mode:.seam,in:&native)
+        let saved = try ProjectFile.decode(JSONEncoder().encode(native))
+        let stored = saved.layers[0].art!
+        let sources = stored.shapes.dropFirst().map { shape -> VectorShape in
+            var s = shape; s.bucketRole = nil; return s
+        }
+        check(native == saved && stored.hasBucketSeam && !stored.hasBucketLoop &&
+              stored.shapes.first?.commands.isEmpty == true && sources == art.shapes &&
+              saved.layers[0].pointAnimation?.keys == layer.pointAnimation?.keys,
+              "seam archive: original cubic, handles, junctions and all point keys unchanged")
+        check(PointEditing.points(in:stored).count == PointEditing.points(in:art).count,
+              "no new authored point or handle")
+        let html = HTMExport.encode(project:saved,audio:nil,options:.init(fps:24,everySourceFrame:true))
+        var question = ActionSpec()
+        question.preset = "inspect_stage"; question.shape = "bucket"
+        question.target = name; question.x = seed.x; question.y = seed.y
+        for frame in 0..<60 {
+            let time = Double(frame)/24, active = !(24..<48).contains(frame)
+            let before = layer.vectorArt(at:time)!
+            let sample = try saved.layers[0].vectorArt(at:time)!.resolvingBucketRegions()
+            let fill = sample.shapes[0].commands
+            let draw = RenderInputs.pointFrame(layer:saved.layers[0],pose:Pose(project:saved,time:time))
+            check(draw?.art?.shapes.first?.commands == fill && fill.isEmpty != active &&
+                  sample.shapes.dropFirst().map(\.commands) == before.shapes.map(\.commands),
+                  "seam follows posed originals, hides over-limit/inverted poses and resumes F\(frame)")
+            if active {
+                guard case .cubic(let h,let k,let a) = before.shapes[1].commands[1],
+                      let b = before.shapes[1].commands[0].endPoint,
+                      let c = before.shapes[0].commands[0].endPoint,
+                      let e = before.shapes[2].commands[0].endPoint else { throw VectorBucket.Problem.seam }
+                let expected:[PathCommand] = [.move(a),.cubic(c1:k,c2:h,to:b),.line(c),
+                                              before.shapes[3].commands[1],.line(e),.close]
+                check(fill == expected,"preserve reversed cubic and unflattened quadratic; implicit closing chord F\(frame)")
+            }
+            let hit = try? VectorBucket.sample(layerID:layer.id,seed:seed,time:time,in:saved)
+            let local = StudioDynamicsReadback.answer(question,in:saved,at:time)
+            check(hit?.color == (active ? color : nil) && local?.contains(active ? "轮廓有效" : "色块暂隐") == true,
+                  "sample and local inspection distinguish dormant paint F\(frame)")
+            let svg = String(decoding:try StandaloneSVG.encode(saved,time:time),as:UTF8.self)
+            let d = HTMExport.pointPath(fill)
+            let row = "[" + sample.shapes.map { "\"" + HTMExport.pointPath($0.commands) + "\"" }.joined(separator:",") + "]"
+            check(svg.contains("q0\" d=\""+d+"\"") && html.contains(row),
+                  "SVG and HTML retain active and empty display slots, not stored empty paint F\(frame)")
+        }
+        check(MohoPreflight.inspect(saved).findings.contains { $0.code == "liveBucket" && $0.level == .limit },
+              "seam cannot silently vanish on Moho export")
+        #if ANIMUSE_POINT_RIG_BRIDGE
+        do { _ = try MohoExchange.encode(saved); check(false,"reject unsupported seam exchange") }
+        catch MohoPreflight.LiveBucketError.unsupported { check(true,"seam blocked before clean exchange") }
+        do { _ = try MohoOverlay.preview(saved,original:URL(fileURLWithPath:"/unused")); check(false,"reject seam overlay") }
+        catch MohoPreflight.LiveBucketError.unsupported { check(true,"seam blocked before opening original") }
+        #endif
+
+        func staticScene(_ art:VectorArt) -> Project {
+            var p = project
+            p.layers[0].pointAnimation = nil; p.layers[0].art = art; p.layers[0].bounds = art.bounds
+            return p
+        }
+        func refuse(_ source:VectorArt,_ label:String,mode:VectorBucket.Mode = .seam,
+                    gap:Double = 0,at point:Vec2 = Vec2(70,60)) {
+            var p = staticScene(source)
+            let original = p
+            do {
+                try VectorBucket.apply(layerID:layer.id,seed:point,gap:gap,color:color,mode:mode,in:&p)
+                check(false,"unexpected seam: "+label)
+            } catch { check(p == original,"atomic refusal: "+label) }
+        }
+        let single = VectorArt(shapes:[stroke([.move(Vec2(20,20)),.line(Vec2(120,20)),.line(Vec2(120,100)),
+                                               .line(Vec2(20,100)),.line(Vec2(20,22))])])
+        var plain = staticScene(single)
+        try VectorBucket.apply(layerID:layer.id,seed:seed,gap:0,color:color,mode:.seam,in:&plain)
+        try VectorBucket.apply(layerID:layer.id,seed:seed,gap:0,color:"#558833",mode:.recolor,in:&plain)
+        check(plain.layers[0].art?.hasBucketSeam == true,"recolor preserves live seam")
+        try VectorBucket.apply(layerID:layer.id,seed:seed,gap:0,color:"",mode:.bake,in:&plain)
+        check(plain.layers[0].art?.hasBucketRegions == false &&
+              plain.layers[0].art?.shapes.first?.commands == single.shapes[0].commands + [.close] &&
+              plain.layers[0].art?.shapes.last == single.shapes[0],"explicit static bake alone adds an independent contour")
+        let notch = [Vec2(20,20),Vec2(60,20),Vec2(60,72),Vec2(80,72),Vec2(80,20),
+                     Vec2(120,20),Vec2(120,100),Vec2(20,100),Vec2(20,21)]
+        let concave = VectorArt(shapes:[stroke(PathBuilder.polygonPath(notch,closed:false))])
+        var inset = staticScene(concave)
+        try VectorBucket.apply(layerID:layer.id,seed:Vec2(40,60),gap:0,color:color,mode:.seam,in:&inset)
+        let cavity = try? VectorBucket.sample(layerID:layer.id,seed:seed,time:0,in:inset)
+        check(cavity == nil && inset.layers[0].art?.hasBucketSeam == true,"concave straight seam leaves the notch clear")
+        refuse(concave,"seed in exterior notch")
+        let crossing = [Vec2(20,20),Vec2(120,20),Vec2(120,100),Vec2(20,100),Vec2(20,22),
+                        Vec2(21,21),Vec2(19,21),Vec2(19,22),Vec2(20,21.5)]
+        refuse(VectorArt(shapes:[stroke(PathBuilder.polygonPath(crossing,closed:false))]),
+               "temporary closing chord alone would cross another edge")
+        refuse(chain(2.00001),"strictly above 2 local pixels")
+        refuse(art,"closed cycle does not infer a seam",mode:.ring)
+        refuse(art,"no slider overrides explicit mode",gap:1)
+        refuse(art,"stroke or seam hit",at:Vec2(20,20.5))
+        refuse(art,"outside",at:Vec2(140,60))
+        var problem = art
+        problem.shapes[2].pointJunctions = nil; problem.shapes[3].pointJunctions = [0:3]
+        refuse(problem,"second gap, even if coincident")
+        problem = art
+        problem.shapes.append(stroke([.move(Vec2(120,20)),.line(Vec2(145,15))],[0:2]))
+        refuse(problem,"three-way junction")
+        problem = art
+        problem.shapes += [stroke([.move(Vec2(130,60)),.line(Vec2(160,80))],[0:5,1:6]),
+                           stroke([.move(Vec2(160,80)),.line(Vec2(130,60))],[0:6,1:5])]
+        refuse(problem,"detached closed component")
+        problem = single
+        problem.shapes[0].commands[1] = .line(Vec2(120,100))
+        problem.shapes[0].commands[2] = .line(Vec2(120,20))
+        refuse(problem,"bow-tie crossing")
+        problem = single
+        problem.shapes[0].commands[4] = .line(Vec2(20,19))
+        refuse(problem,"reversal at seam cannot be merged")
+        var corrupt = stored
+        corrupt.shapes[0].commands = [.move(seed)]
+        do { _ = try JSONEncoder().encode(corrupt); check(false,"nonempty stored seam") }
+        catch { check(true,"invalid seam refuses persistence") }
+
+        let goal = "微缝原线填色 开口线稿 70,60 #F34C19"
+        let action = ##"{"preset":"vector_bucket","target":"开口线稿","shape":"seam","x":70,"y":60,"value":0,"color":"#F34C19"}"##
+        let wire = "{\"request\":\""+goal+"\",\"actions\":["+action+"]}"
+        let plan = try PlanParser.parse(wire)
+        let local = try await builtin(goal,project)
+        check(local.actions == plan.actions && StudioActions.checkedModelPlan(plan,prompt:goal).actions == plan.actions,
+              "seam command, required JSON and explicit model policy agree")
+        for wrong in ["闭环原线填色 开口线稿 70,60 #F34C19","原线填色 开口线稿 70,60 补缝 2 #F34C19",
+                      "微缝原线填色 开口线稿 71,60 #F34C19","微缝原线填色 开口线稿 70,60 #F34C18",
+                      "不要"+goal,goal+"；固定填色 开口线稿 70,60"] {
+            check(StudioActions.checkedModelPlan(plan,prompt:wrong).actions.isEmpty,"no invented seam action: "+wrong)
+        }
+        for input in [goal,"工具调用 "+wire] {
+            let app = AppModel(); app.project = project
+            await app.sendChat(input)
+            guard let review = app.pendingStudioReview else { check(false,"missing seam review"); continue }
+            check(review.proposed == native && app.project == project,"seam preview changes only a draft")
+            app.finishStudioReview(review,apply:false)
+            check(app.project == project && !app.history.canUndo,"cancel seam")
+            await app.sendChat(input)
+            guard let again = app.pendingStudioReview else { check(false,"missing second seam review"); continue }
+            app.finishStudioReview(again,apply:true)
+            check(app.project == native && app.history.undoStack.count == 1,"reviewed seam edits once")
+            app.undo()
+            check(app.project == project && !app.history.canUndo,"single seam undo")
+        }
+        try await seamAgentChecks(original:project,expected:native,goal:goal,action:action)
+        if failures.count == bad { print("PASS seam bucket: \(total-start) checks including 60 posed frames") }
+    }
+}
+#endif

@@ -12,9 +12,7 @@ extension MohoReader {
         var driver: UUID
         var rotation: Series
         func angle(_ frame: Int) -> Double {
-            let a = -(rotation.at(frame) - rotation.at(0)) * Angle.rad2deg
-            // Moho writes some angles rounded to six decimal radians.
-            return abs(abs(a) - 180) < 0.0001 ? (a < 0 ? -180 : 180) : a
+            MohoPreflight.dialDegrees(rotation.at(frame), setup: rotation.at(0))
         }
     }
 

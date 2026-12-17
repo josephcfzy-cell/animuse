@@ -709,13 +709,70 @@ extension VectorArt {
         return loops
     }
 
+    /// The seam is deliberately not a junction. Only two *unlabelled*
+    /// terminals of a single explicit chain may be joined, and only in
+    /// the display copy. No nearest-neighbour search at edit or play time.
+    static let bucketSeamLimit = 2.0
+    struct BucketSeam {
+        let order:[(slot:Int,reversed:Bool)]
+        let first:PointRef
+        let last:PointRef
+        let gap:Double
+    }
+
+    func bucketSeam(_ sources:[Int]) throws -> BucketSeam {
+        let chosen = Set(sources)
+        guard (1...32).contains(sources.count), chosen.count == sources.count,
+              sources.allSatisfy(shapes.indices.contains) else { throw VectorPointError.topology }
+        var joins = [Int:[PointRef]](), free = [PointRef](), segments = 0
+        for i in sources {
+            let shape = shapes[i], path = shape.commands
+            let ids = shape.pointJunctions ?? [:]
+            guard (2...129).contains(path.count), case .move? = path.first,
+                  path.dropFirst().allSatisfy({
+                      switch $0 { case .line,.quad,.cubic: return true; default: return false }
+                  }), ids.keys.allSatisfy({ $0 == 0 || $0 == path.count-1 }),
+                  ids.values.allSatisfy({ (1...4096).contains($0) }), Set(ids.values).count == ids.count,
+                  shape.pointRig == nil, shape.ink == nil else { throw VectorPointError.topology }
+            segments += path.count-1
+            for command in [0,path.count-1] {
+                let ref = PointRef(shape:i,command:command,role:.anchor)
+                if let id = ids[command] { joins[id,default:[]].append(ref) }
+                else { free.append(ref) }
+            }
+        }
+        guard free.count == 2, (3...128).contains(segments),
+              joins.values.allSatisfy({ $0.count == 2 }),
+              shapes.indices.filter({ !chosen.contains($0) }).allSatisfy({ i in
+                  (shapes[i].pointJunctions ?? [:]).values.allSatisfy { joins[$0] == nil }
+              }) else { throw VectorPointError.topology }
+        var entry = free[0], seen = Set<Int>(), order = [(slot:Int,reversed:Bool)]()
+        while seen.insert(entry.shape).inserted {
+            let i = entry.shape, reverse = entry.command != 0
+            order.append((i,reverse))
+            let exit = PointRef(shape:i,command:reverse ? 0 : shapes[i].commands.count-1,role:.anchor)
+            guard exit != free[1] else {
+                // A detached cycle alongside a valid open chain is ambiguous.
+                guard seen == chosen, let a = shapes[free[0].shape].commands[free[0].command].endPoint,
+                      let b = shapes[i].commands[exit.command].endPoint,
+                      VectorPointAnimation.valid(a), VectorPointAnimation.valid(b)
+                else { throw VectorPointError.topology }
+                return BucketSeam(order:order,first:free[0],last:exit,gap:a.distance(to:b))
+            }
+            guard let id = shapes[i].pointJunctions?[exit.command],
+                  let next = joins[id]?.first(where:{ $0.shape != i }) else { throw VectorPointError.topology }
+            entry = next
+        }
+        throw VectorPointError.topology
+    }
+
     /// For a convex anchor polygon, each curve occupies its own exterior
     /// half-plane and stays strictly inside all other edge half-planes
     /// except at shared corners. The Bézier convex-hull property plus
     /// monotone chord controls certifies disjoint sections without chords.
     func bucketLoopPath() throws -> [PathCommand]? { try bucketLoopPath(try bucketLoopOrder()) }
 
-    func bucketLoopPath(_ order:[(slot:Int,reversed:Bool)]) throws -> [PathCommand]? {
+    func bucketLoopPath(_ order:[(slot:Int,reversed:Bool)], closingSeam:Bool = false) throws -> [PathCommand]? {
         // The persisted path evaluator is also used by the offline master
         // renderer. It needs exact authored segments, not the interactive
         // bucket splitter/arrangement or any planar-graph dependencies.
@@ -751,9 +808,46 @@ extension VectorArt {
             }
             edges += reverse ? span.reversed().map(\.reversed) : span
         }
-        guard let first = edges.first, edges.count >= 3,
-              zip(edges,Array(edges.dropFirst())+[first]).allSatisfy({ $0.0.b == $0.1.a }) else { return nil }
+        guard let first = edges.first, let last = edges.last, edges.count >= 3 else { return nil }
+        // Preserve every sampled line/handle. The final close command, not
+        // a new source point or a new visible stroke, bridges the free ends.
+        let authored = edges
         func cross(_ a:Vec2,_ b:Vec2) -> Double { a.x*b.y-a.y*b.x }
+        if closingSeam {
+            guard first.a.distance(to:last.b) <= Self.bucketSeamLimit else { return nil }
+            if last.b != first.a { edges.append(Edge(a:last.b,b:first.a,handles:[])) }
+            if edges.allSatisfy({ $0.handles.isEmpty }) {
+                // A straight chain may be concave. Test every non-adjacent
+                // pair including the temporary chord, not just the ink.
+                guard edges.allSatisfy({ $0.a.distance(to:$0.b) > 1e-5 }),
+                      zip(edges,Array(edges.dropFirst())+[first]).allSatisfy({ $0.0.b == $0.1.a }),
+                      BucketSlice.simplePolygon(edges.map(\.a)) else { return nil }
+                return [.move(first.a)] + authored.map(\.output) + [.close]
+            }
+            // A seam often continues a straight edge (e.g. the final two
+            // pixels of a rectangle). Merge only exact forward-collinear
+            // lines for the convexity proof. Never flatten a curve, round a
+            // corner, reconnect a broken junction, or erase a reversal.
+            func merges(_ l:Edge,_ r:Edge) -> Bool {
+                let d = l.b-l.a, e = r.b-r.a
+                return l.handles.isEmpty && r.handles.isEmpty && l.b == r.a &&
+                    cross(d,e) == 0 && d.dot(e) > 0
+            }
+            var proof = [Edge]()
+            for edge in edges {
+                guard edge.a.distance(to:edge.b) > 1e-5 else { return nil }
+                if let prior = proof.last, merges(prior,edge) {
+                    proof[proof.count-1] = Edge(a:prior.a,b:edge.b,handles:[])
+                } else { proof.append(edge) }
+            }
+            if proof.count >= 2, let end = proof.last, merges(end,proof[0]) {
+                proof[0] = Edge(a:end.a,b:proof[0].b,handles:[])
+                proof.removeLast()
+            }
+            edges = proof
+        }
+        guard edges.count >= 3, zip(edges,Array(edges.dropFirst())+[edges[0]]).allSatisfy({ $0.0.b == $0.1.a })
+        else { return nil }
         let turn = cross(edges[0].b-edges[0].a,edges[1].b-edges[1].a)
         guard abs(turn) > 1e-7 else { return nil }
         let sign = turn > 0 ? 1.0 : -1.0
@@ -776,7 +870,7 @@ extension VectorArt {
                 previous = u
             }
         }
-        return [.move(first.a)] + edges.map(\.output) + [.close]
+        return [.move(first.a)] + authored.map(\.output) + [.close]
     }
 }
 
@@ -784,28 +878,33 @@ extension VectorArt {
 /// Source labels, not command offsets. The generated side has no authored
 /// points: moving its original paths is the only way to change its geometry.
 enum BucketRole: String, Codable, Hashable {
-    case rim, divider, positive, negative
-    var isPaint: Bool { self == .positive || self == .negative }
+    case rim, divider, positive, negative, seam
+    var isPaint: Bool { self == .positive || self == .negative || self == .seam }
 }
 
 extension VectorArt {
     var hasBucketRegions: Bool { shapes.contains { $0.bucketRole != nil } }
+    var hasBucketSeam: Bool { shapes.contains { $0.bucketRole == .seam } }
     var hasBucketLoop: Bool {
-        !shapes.contains(where:{ $0.bucketRole == .divider }) && shapes.filter { $0.bucketRole == .rim }.count >= 2
+        !hasBucketSeam && !shapes.contains(where:{ $0.bucketRole == .divider }) &&
+            shapes.filter { $0.bucketRole == .rim }.count >= 2
     }
 
     /// Positions are deliberately not part of the graph invariant. A moving
     /// line can leave the contour and come back. Never retarget another line.
     func validateBucketRegions() throws {
         guard !hasLiquidShapes, shapes.count <= 2048 else { throw VectorPointError.topology }
-        if hasBucketLoop {
-            let paint = shapes.filter { $0.bucketRole == .positive }
+        if hasBucketSeam || hasBucketLoop {
+            let role:BucketRole = hasBucketSeam ? .seam : .positive
+            let paint = shapes.filter { $0.bucketRole == role }
             guard paint.count == 1, let slot = paint.first, slot.commands.isEmpty,
                   slot.pointRig == nil, slot.ink == nil, slot.pointJunctions == nil, slot.hiddenAnchors == nil,
                   slot.strokeHex == nil, slot.strokeWidth == 0,
-                  shapes.allSatisfy({ $0.bucketRole == nil || $0.bucketRole == .positive || $0.bucketRole == .rim })
+                  shapes.allSatisfy({ $0.bucketRole == nil || $0.bucketRole == role || $0.bucketRole == .rim })
             else { throw VectorPointError.topology }
-            _ = try bucketLoopOrder()
+            if role == .seam {
+                _ = try bucketSeam(shapes.indices.filter { shapes[$0].bucketRole == .rim })
+            } else { _ = try bucketLoopOrder() }
             return
         }
         var seen = Set<BucketRole>()
@@ -876,9 +975,14 @@ extension VectorArt {
     func resolvingBucketRegions() throws -> VectorArt {
         guard hasBucketRegions else { return self }
         try validateBucketRegions()
-        if hasBucketLoop, let slot = shapes.firstIndex(where:{ $0.bucketRole == .positive }) {
+        if hasBucketSeam || hasBucketLoop, let slot = shapes.firstIndex(where:{ $0.bucketRole?.isPaint == true }) {
             var result = self
-            result.shapes[slot].commands = try bucketLoopPath() ?? []
+            if hasBucketSeam {
+                let seam = try bucketSeam(shapes.indices.filter { shapes[$0].bucketRole == .rim })
+                result.shapes[slot].commands = try bucketLoopPath(seam.order,closingSeam:true) ?? []
+            } else {
+                result.shapes[slot].commands = try bucketLoopPath() ?? []
+            }
             for i in result.shapes.indices { result.shapes[i].bucketRole = nil }
             return result
         }
@@ -949,7 +1053,7 @@ private enum BucketSlice {
     /// Nonconvex straight-sided rims may be supported without assuming that
     /// a nonconvex Bezier control polygon certifies a simple curved boundary.
     /// Reject non-adjacent touching/overlapping edges and adjacent reversals.
-    private static func simplePolygon(_ vertices:[Vec2]) -> Bool {
+    static func simplePolygon(_ vertices:[Vec2]) -> Bool {
         let n = vertices.count, epsilon = 1e-7
         guard (3...130).contains(n) else { return false }
         func cross(_ a:Vec2,_ b:Vec2) -> Double { a.x*b.y-a.y*b.x }

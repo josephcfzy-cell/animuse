@@ -7,25 +7,48 @@ struct ChatAttachmentImporter {
     typealias Snapshot = PortableMediaFiles.Snapshot
     typealias Issue = ChatAttachment.Issue
     let still: (Data, String, Bool) throws -> Frame
-    let movie: (URL, FrameClock, Int, Int) async throws -> ([Frame], Bool)
+    let movie: (URL, MovieRequest) async throws -> (frames:[Frame], duration:Double, truncated:Bool)
     let artwork: (ChatAttachment.Kind, Snapshot, Project, Double, String) throws -> (Project, UUID?, String)
     let audioLength: (URL) throws -> Double
     let voiceLevels: (URL, FrameClock, Double) throws -> [Int]
     let render: (AudioArrangement, Double) async throws -> (URL, AudioTrack)
     var profile: ((Frame) -> FilmReferenceRig.Plan?)? = nil
 
-    /// Until the director returns, actual cuts are unknown. Use a bounded
-    /// equal share for the local reference cache, never for the final cuts.
-    /// Report the hold and any truncation; a reference is not a native-rate
-    /// movie import. Keep the non-film path's original two-tick sampling.
-    static func movieSampling(seconds:Int?, backgrounds:Int) throws -> (hold:Int, limit:Int) {
-        let maximum = 90
-        guard let seconds else { return (2,maximum) }
-        guard FilmAgentStory.storySeconds.contains(seconds) else { throw Issue.filmClock }
-        guard (1...ChatAttachment.maximum).contains(backgrounds) else { throw Issue.plateCuts }
-        let ticks = (seconds * FilmAgentStory.frameRate + backgrounds - 1) / backgrounds
-        let hold = (ticks + maximum - 1) / maximum
-        return (hold,(ticks + hold - 1) / hold)
+    /// The app-owned decoder measures the local track *before* extracting
+    /// images. A short loop should not inherit the coarse sampling of a
+    /// minute-long film. The shot allocation remains the director's job.
+    struct MovieRequest {
+        let clock: FrameClock
+        let filmTicks: Int?
+        private static let maximum = 90
+        private let encodedBudget: Int
+
+        init(clock:FrameClock, seconds:Int?, backgrounds:Int, remaining:Int = MediaIdentity.byteLimit) throws {
+            guard (1...MediaIdentity.byteLimit).contains(remaining) else { throw Issue.decodedBudget }
+            encodedBudget = remaining
+            self.clock = clock
+            guard let seconds else { filmTicks = nil; return }
+            guard FilmAgentStory.storySeconds.contains(seconds),
+                  clock == FrameClock(nominal:FilmAgentStory.frameRate) else { throw Issue.filmClock }
+            guard (1...ChatAttachment.maximum).contains(backgrounds) else { throw Issue.plateCuts }
+            filmTicks = (seconds * FilmAgentStory.frameRate + backgrounds - 1) / backgrounds
+        }
+
+        /// Also reject an over-budget cache during extraction, before
+        /// allocating base64 for frames the basket cannot accept.
+        func checkEncodedBytes(_ count:Int) throws {
+            guard (1...encodedBudget).contains(count) else { throw Issue.decodedBudget }
+        }
+
+        func sampling(duration:Double) throws -> (hold:Int, limit:Int, loopTicks:Int?, cut:Bool) {
+            guard let source = clock.count(seconds:duration) else { throw Issue.decode }
+            // A direct canvas import (including a tracking plate) keeps its
+            // existing two-tick hold and exact rational project rate.
+            guard let filmTicks else { return (2,Self.maximum,nil,false) }
+            let ticks = min(source,filmTicks)
+            let hold = (ticks + Self.maximum - 1) / Self.maximum
+            return (hold,(ticks + hold - 1) / hold,ticks,source > filmTicks)
+        }
     }
 
     /// No external name is used in an assistant message or generated layer.
@@ -121,19 +144,25 @@ struct ChatAttachmentImporter {
                 let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + input.suffix)
                 try input.bytes.write(to:cache,options:.withoutOverwriting)
                 defer { try? FileManager.default.removeItem(at:cache) }
-                let (stride,limit) = try Self.movieSampling(seconds:filmSeconds,backgrounds:count)
-                let (frames,truncated) = try await movie(cache,p.frameClock,stride,limit)
-                guard let first = frames.first, frames.count <= limit,
+                let request = try MovieRequest(clock:p.frameClock,seconds:filmSeconds,backgrounds:count,remaining:budget)
+                let (frames,duration,truncated) = try await movie(cache,request)
+                try Task.checkCancellation()
+                let sample = try request.sampling(duration:duration)
+                guard let first = frames.first, frames.count <= sample.limit,
+                      !film || frames.count == sample.limit,
                       let width = Int(exactly:first.width), let height = Int(exactly:first.height),
                       (1...16384).contains(width), (1...16384).contains(height),
                       frames.allSatisfy({ $0.width == first.width && $0.height == first.height })
                 else { throw Issue.decode }
                 for frame in frames { try account(frame.pngBase64.utf8.count) }
-                let plate = ChatPlate(frames:frames,stamps:[input.stamp],movie:true,hold:stride)
+                let plate = ChatPlate(frames:frames,stamps:[input.stamp],movie:true,hold:sample.hold,
+                                      loopTicks:sample.loopTicks)
                 try state.stage(plate,film:film,role:.background,name:label)
                 let prefix = film ? "背景 \(state.backdrops.count)" : "视频"
-                state.note("\(prefix) 为参考抽帧：\(width)×\(height)，每 \(stride) 个工程帧取 1 张，共 \(frames.count) 张，不含原声。"
-                           + (truncated ? "仅取源视频前段。" : "") + (film ? "不足时按缓存循环。" : ""))
+                let cadence = sample.hold == 1 ? "每个工程帧取 1 张" : "每 \(sample.hold) 个工程帧取 1 张"
+                state.note("\(prefix) 为参考抽帧：\(width)×\(height)，\(cadence)，共 \(frames.count) 张，不含原声。"
+                           + (truncated || sample.cut ? "仅取源视频前段。" : "")
+                           + (film ? "每段最多 90 张，不足时按缓存循环。" : ""))
             case .psd, .svg, .obj, .moho, .exr:
                 guard !(film && item.kind == .obj) else { throw Issue.combined }
                 let (next,focus,note) = try artwork(item.kind,input,p,film ? 0 : time,label)
@@ -216,10 +245,15 @@ extension ChatAttachmentImporter {
             return Frame(name:name,pngBase64:pixels.base64EncodedString(),width:Double(cutout.width),height:Double(cutout.height))
         }
         return Frame(name:name,pngBase64:png.base64EncodedString(),width:Double(image.width),height:Double(image.height))
-    }, movie:{ url,clock,step,limit in
+    }, movie:{ url,request in
         do {
-            let result = try await StudioMedia.video(url,request:.init(.video,step,limit),clock:clock,fps:clock.nominal)
-            return (result.frames,result.truncated)
+            let result = try await StudioMedia.video(url,clock:request.clock,fps:request.clock.nominal,
+                                                     measureTrack:request.filmTicks != nil,
+                                                     checkEncodedBytes:request.checkEncodedBytes) { duration in
+                let sample = try request.sampling(duration:duration)
+                return .init(.video,sample.hold,sample.limit)
+            }
+            return (result.frames,result.duration,result.truncated)
         } catch StudioMedia.Issue.bounds { throw Issue.movieBudget }
     }, artwork:{ kind,input,project,time,name in
         var p = project

@@ -102,6 +102,7 @@ func actionChecks() throws {
     let result = VectorPointPose(layer:r.layer(tail.id)!,pose:Pose(project:r,time:0.5))!
     near(PointEditing.points(in:result.posed)[1].position.y,82)
     try signedVisibilityChecks()
+    try closeVisibilityChecks()
     print("PASS Koi: named actions, signed cubic + layer + secondary bone dials, angular limits, instance retiming/weight/repeats, 49 × 13 world points, blink and FK, pack, edit, reuse and re-export")
 }
 
@@ -195,6 +196,130 @@ private func signedVisibilityChecks() throws {
               tracks.first(where:{ $0.property == .layerOpacity })?.stops.count == 2)
         check(invalid.notes.contains { $0.contains("未挂接显隐") })
     }
+}
+
+/// Verify the physical driver and target clocks, not only the visual
+/// result at integer timeline frames. The 15° cluster used to collapse
+/// to one frame, and both near-180° addresses to the same import key.
+private func closeVisibilityChecks() throws {
+    typealias Obj = MohoExchange.Object
+    let art = VectorArt(shapes:[VectorShape(fillHex:"#6499DB",
+        commands:Shapes.rect(Rect(minX:30,minY:50,maxX:80,maxY:110)))])
+    func panel(_ order: Int) -> Layer {
+        Layer(name:"Panel \(order)", kind:.vector, order:order, art:art, pivot:art.bounds.center, bounds:art.bounds)
+    }
+    let first = panel(0), second = panel(1)
+    let dial = Bone(name:"Shutter", head:Vec2(60,20), length:20, restAngle:17)
+    var base = Project(name:"Distinct cuts")
+    base.canvasWidth = 480; base.canvasHeight = 270; base.duration = 1
+    base.layers = [first, second]; base.bones = [dial]
+    let a = 15.00000005, b = 15.000000075, end = 179.99999995
+    var p = base
+    for sign in [-1.0, 1.0] {
+        try p.setSmartChannel(target:first.id,driver:dial.id,property:.layerX,angle:15*sign,delta:12*sign)
+        // An existing numeric alias still shares a single Vec3 sample.
+        try p.setSmartChannel(target:first.id,driver:dial.id,property:.layerY,angle:15.00000001*sign,delta:3*sign)
+        try p.setSmartShape(layerID:second.id,driver:dial.id,angle:15*sign,indices:[0],deltas:[Vec2(4*sign,0)])
+        try p.setSmartChannel(target:first.id,driver:dial.id,property:.layerOpacity,angle:45.00000005*sign,delta:-0.25)
+        for (id, cut, close) in [(first.id,a,end), (second.id,b,180.0)] {
+            try p.setSmartChannel(target:id,driver:dial.id,property:.layerVisibility,angle:0.01*sign,delta:1)
+            try p.setSmartChannel(target:id,driver:dial.id,property:.layerVisibility,angle:cut*sign,delta:0)
+            try p.setSmartChannel(target:id,driver:dial.id,property:.layerVisibility,angle:45*sign,delta:1)
+            try p.setSmartChannel(target:id,driver:dial.id,property:.layerVisibility,angle:close*sign,delta:0)
+        }
+    }
+    let untouched = p
+    let output = try MohoExchange.encode(p)
+    check(output.preview.receipt?.counts["smartVisibilityLayers"] == 2)
+    let doc = try MohoExchange.prepared(output.bytes).1
+    guard let wrapper = (doc["layers"] as? [Obj])?.first, let skeleton = wrapper["skeleton"] as? Obj,
+          let bone = (skeleton["bones"] as? [Obj])?.first,
+          let layers = wrapper["layers"] as? [Obj], layers.count == 2,
+          let xf = layers[0]["transforms"] as? Obj, let fx = layers[0]["layer_effects"] as? Obj,
+          let other = layers[1]["layer_effects"] as? Obj else { fatalError("incomplete gate fixture") }
+    func action(_ value: Any?, _ name: String) -> Obj {
+        guard let rows = (value as? Obj)?["actions"] as? [Obj], rows.count == 2,
+              let pose = rows.first(where: { $0["name"] as? String == name })?["pose"] as? Obj
+        else { fatalError("missing signed action: \(name)") }
+        return pose
+    }
+    let magnitudes = [0.0, 0.01, 15, a, b, 45, 45.00000005, end, 180]
+    for (title, sign) in [("Shutter",-1.0), ("Shutter 2",1.0)] {
+        let series = try MohoReader.Series(action(bone["anim_angle"],title))
+        check(series.frames == Array(magnitudes.indices), "strict driver frame order without aliases")
+        for (radians, magnitude) in zip(series.values, magnitudes) {
+            check(abs(radians + (17 + sign*magnitude)*Angle.deg2rad) < 1e-14, "literal signed driver key")
+        }
+        let left = MohoReader.VisibilityTape(action(fx["visibility"],title))
+        let right = MohoReader.VisibilityTape(action(other["visibility"],title))
+        check(left?.frames == [0,1,3,5,7] && right?.frames == [0,1,4,5,8], "only identical cuts may share a frame")
+        check(left?.values == [true,true,false,true,false] && left?.values == right?.values)
+        check(action(xf["translation"],title)["when"] as? [Int] == [0,2], "no spurious numeric key at nearby gate")
+        check(action(fx["alpha"],title)["when"] as? [Int] == [0,6], "earlier gate does not capture alpha")
+    }
+    func verify(_ q: Project) {
+        guard let driver = q.bones.first?.id, let x = q.layer(first.id), let y = q.layer(second.id),
+              let shape = y.smartShapes?.first, let xs = x.smartChannels, let ys = y.smartChannels
+        else { fatalError("coincident numeric or held channel lost") }
+        check(shape.stops.count == 2 && shape.stops.allSatisfy { abs(abs($0.angle) - 15) < 1e-12 })
+        for property in [SmartProperty.layerX, .layerY, .layerOpacity] {
+            check(xs.first(where: { $0.property == property })?.stops.count == 2)
+        }
+        for sign in [-1.0, 1.0] {
+            let moved = SmartChannelTrack.sample(xs, rotations:[driver:15*sign])
+            near(moved[.layerX] ?? 0,12*sign); near(moved[.layerY] ?? 0,3*sign)
+            let alpha = SmartChannelTrack.sample(xs, rotations:[driver:45.00000005*sign])
+            near(alpha[.layerOpacity] ?? 0,-0.25)
+            for magnitude in [15.0, a, (a+b)/2, b, 44.99999999, 45, end, (end+180)/2, 180] {
+                let rot = [driver:sign*magnitude]
+                let left = SmartChannelTrack.sample(xs,rotations:rot)[.layerVisibility]
+                let right = SmartChannelTrack.sample(ys,rotations:rot)[.layerVisibility]
+                check(left == ((magnitude >= a && magnitude < 45) || magnitude >= end ? 0 : 1))
+                check(right == ((magnitude >= b && magnitude < 45) || magnitude >= 180 ? 0 : 1))
+            }
+        }
+    }
+    let reopened = try MohoExchange.decode(output.bytes,name:"Close gates").project
+    verify(reopened)
+    let again = try MohoExchange.encode(reopened)
+    verify(again.preview.project)
+    check(p == untouched)
+    // A gate cannot silently disappear or slide to the nearest numeric
+    // stop even if a platform's serialized representation changes.
+    var shifted = reopened
+    guard let layer = shifted.layerIndex(first.id), let track = shifted.layers[layer].smartChannels?.firstIndex(
+        where: { $0.property == .layerVisibility }) else { fatalError("no held track") }
+    shifted.layers[layer].smartChannels?[track].stops[0].angle += 5e-8
+    do { try MohoExchange.verifyVisibility(p, readback:shifted); check(false, "moved gate survived readback") }
+    catch let error as MohoPreflight.GateProblem { check(error == .readback) }
+
+    func refused(_ candidate: Project, _ error: MohoPreflight.GateProblem) throws {
+        let receipt = MohoPreflight.inspect(candidate)
+        check(receipt.findings.contains { $0.level == .limit && $0.code == error.rawValue && $0.count == 1 })
+        check(receipt.summary.contains(error.scope), "inspection matches export refusal")
+        do { _ = try MohoExchange.encode(candidate); check(false, "unrepresentable clock was exported") }
+        catch let problem as MohoPreflight.GateProblem { check(problem == error) }
+    }
+    var collision = base
+    // Adding the rest angle rounds both 15° and its successor to 32°.
+    try collision.setSmartChannel(target:first.id,driver:dial.id,property:.layerVisibility,angle:15,delta:0)
+    try collision.setSmartChannel(target:second.id,driver:dial.id,property:.layerVisibility,angle:15.0.nextUp,delta:0)
+    try refused(collision,.precision)
+    var full = base
+    full.layers = []
+    for i in 0..<9 {
+        var row = panel(i)
+        let stops = (0..<(i == 8 ? 1 : 32)).map { j in
+            SmartChannelStop.displayGate(angle:Double(i*32+j+1)/2,shown:j%2 == 1)
+        }
+        row.smartChannels = [.init(driver:dial.id,property:.layerVisibility,stops:stops)]
+        full.layers.append(row)
+        if i == 7 {
+            let atLimit = try MohoExchange.encode(full)
+            check(atLimit.preview.receipt?.counts["smartVisibilityLayers"] == 8)
+        }
+    }
+    try refused(full,.frames)
 }
 
 // Exercise the public encode/decode path with an actual long editable scalar

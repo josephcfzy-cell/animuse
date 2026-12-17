@@ -89,6 +89,108 @@ enum MohoPreflight {
         return true
     }
 
+    enum GateProblem: String, LocalizedError, CaseIterable {
+        case precision = "smartVisibilityPrecision"
+        case frames = "smartVisibilityFrames"
+        case readback = "smartVisibilityReadback"
+        var scope: String {
+            switch self {
+            case .precision: return "智能骨显隐切点在弧度转换后重合或超出可还原精度，请拉开相邻角度"
+            case .frames: return "保留智能骨显隐切点后，同一驱动单向动作超过 256 档，请拆分驱动"
+            case .readback: return "交换副本未能还原智能骨显隐驱动或切点，请保留 Animuse 原稿"
+            }
+        }
+        var errorDescription: String? { scope + "。未生成 .moho 副本。" }
+    }
+
+    /// In-range near-180° keys can be genuine cuts, not rounded multiples
+    /// of pi. Tolerate six-decimal radians only for an overshooting edge.
+    static func dialDegrees(_ radians: Double, setup: Double) -> Double {
+        let angle = -(radians - setup) * Angle.rad2deg
+        let magnitude = abs(angle)
+        if magnitude > 180 && magnitude - 180 < 0.0001 { return angle < 0 ? -180 : 180 }
+        if magnitude < 0.01 && 0.01 - magnitude <= 1e-12 { return angle < 0 ? -0.01 : 0.01 }
+        return angle
+    }
+
+    struct DialKeys {
+        var continuous = Set<Double>()
+        var gates = [[SmartChannelStop]]()
+
+        /// Coalesce radian round-off on continuous channels as before. The
+        /// Bool tracks are separate: each distinct cut reserves its own
+        /// driver frame, shared only by stops at exactly the same angle.
+        func clock(positive: Bool, restAngle: Double) throws -> (angles: [Double], continuous: [Double]) {
+            var scalar = [Double]()
+            for a in continuous.filter({ ($0 > 0) == positive }).sorted(by: { abs($0) < abs($1) }) {
+                if let last = scalar.last, abs(last - a) <= 1e-7 { continue }
+                scalar.append(a)
+            }
+            let held = Set(gates.flatMap { $0 }.map(\.angle).filter { ($0 > 0) == positive })
+            guard !held.isEmpty else { return (scalar, scalar) }
+            let angles = held.union(scalar).sorted { abs($0) < abs($1) }
+            guard angles.count <= 256 else { throw GateProblem.frames }
+            // The driver must still be strictly monotone after conversion.
+            // Distinct angles can collapse when added to a nonzero rest angle.
+            let setup = -restAngle * Angle.deg2rad
+            func decoded(_ angle: Double) -> Double {
+                MohoPreflight.dialDegrees(-(restAngle + angle) * Angle.deg2rad, setup: setup)
+            }
+            var previous = 0.0
+            for angle in angles {
+                let read = decoded(angle)
+                guard (positive ? read > previous : read < previous),
+                      (0.01...180).contains(abs(read)), abs(read - angle) <= 1e-12 else {
+                    throw GateProblem.precision
+                }
+                previous = read
+            }
+            // The native minimum spacing applies within a single target
+            // only. Different layers can have arbitrarily close held cuts.
+            for gate in gates {
+                let stops = gate.filter { ($0.angle > 0) == positive }.map {
+                    SmartChannelStop.displayGate(angle: decoded($0.angle), shown: $0.delta == 1)
+                }
+                if !stops.isEmpty, (try? stops.validateDial()) == nil { throw GateProblem.precision }
+            }
+            return (angles, scalar)
+        }
+    }
+
+    /// One collection path for native export and the Agent's local preflight.
+    static func dialKeys(_ p: Project, notes: inout Set<String>) -> [UUID: DialKeys] {
+        var keys = [UUID: DialKeys]()
+        func collect(_ list: [SmartChannelTrack]?, layer:Layer? = nil) {
+            for track in list ?? [] {
+                if track.property == .layerVisibility {
+                    guard let layer, MohoPreflight.supportsSmartVisibility(layer,in:p) else {
+                        notes.insert("非矢量层、专用层或已有时间块的智能骨显隐开关未写入；不替换原显隐键或透明度。")
+                        continue
+                    }
+                    keys[track.driver, default: DialKeys()].gates.append(track.stops)
+                    continue
+                }
+                guard track.property != .boneScaleY && track.property != .layerSwitch else {
+                    notes.insert("智能骨骼的纵向骨骼缩放、切换属性暂不写入动作。")
+                    continue
+                }
+                keys[track.driver, default: DialKeys()].continuous.formUnion(track.stops.map(\.angle))
+                if track.stops.contains(where: { $0.easing != .linear }) { notes.insert("智能骨骼分档按线性角度键转换。") }
+            }
+        }
+        for bone in p.bones { collect(bone.smartChannels) }
+        for layer in p.layers {
+            collect(layer.smartChannels,layer:layer)
+            for track in layer.smartShapes ?? [] {
+                keys[track.driver, default: DialKeys()].continuous.formUnion(track.stops.map(\.angle))
+                if track.stops.contains(where: { $0.strength != 1 || $0.easing != .linear }) {
+                    notes.insert("点动作已将强度计入位置，分档之间按线性角度键转换。")
+                }
+            }
+        }
+        return keys
+    }
+
     static func maximumActionLastFrame(_ clock: FrameClock) -> Int {
         (clock.count(seconds: Double(exchangeSeconds)) ?? 0) + 1
     }
@@ -486,6 +588,21 @@ enum MohoPreflight {
         issue(.omitted,"labels","图层标签色",layers { $0.production?.color != nil })
         counts["visibilityLayers"] = layers { supportsVisibility($0,in:p) }
         counts["smartVisibilityLayers"] = layers { supportsSmartVisibility($0,in:p) }
+        if (counts["smartVisibilityLayers"] ?? 0) > 0, p.layers.count <= 1024, p.bones.count <= 512 {
+            var notes = Set<String>(), affected = [GateProblem:Int]()
+            let keys = dialKeys(p, notes: &notes)
+            for bone in p.bones {
+                guard let dial = keys[bone.id], !dial.gates.isEmpty else { continue }
+                for positive in [false, true] {
+                    do { _ = try dial.clock(positive: positive, restAngle: bone.restAngle) }
+                    catch let error as GateProblem { affected[error, default: 0] += 1 }
+                    catch { affected[.precision, default: 0] += 1 }
+                }
+            }
+            for error in GateProblem.allCases {
+                issue(.limit, error.rawValue, error.scope, affected[error] ?? 0)
+            }
+        }
         issue(.omitted,"smartVisibility","非矢量层、专用层或已有时间块的智能骨显隐开关",layers {
             $0.smartChannels?.contains(where:{ $0.property == .layerVisibility }) == true && !supportsSmartVisibility($0,in:p)
         })

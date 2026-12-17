@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 import Combine
 
@@ -32,6 +33,10 @@ struct WindowRoot: View {
             .environmentObject(model)
             .animuseAppearance()
             .animuseWindowAppearance()
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                // Do not immediately refill under memory pressure.
+                _ = model.applyPreviewCache(.limit(0))
+            }
             .onReceive(NotificationCenter.default.publisher(for: AppModel.miMoSettingsDidChange)) { _ in
                 model.objectWillChange.send()
             }
@@ -69,6 +74,7 @@ struct WindowRoot: View {
                 model.suspendSavedReferenceRefresh()
                 model.endMediaWatch()
                 model.pause()
+                model.renderer?.previewFrames.clear()
                 model.flushDocumentIfNeeded()
             }
             .onOpenURL { url in
@@ -82,6 +88,7 @@ struct WindowRoot: View {
                 if phase == .background {
                     model.endMediaWatch()
                     model.pause()
+                    model.renderer?.previewFrames.clear()
                     model.flushDocumentIfNeeded()
                 }
             }

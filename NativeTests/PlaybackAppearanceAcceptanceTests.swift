@@ -1,4 +1,5 @@
 import XCTest
+import Metal
 @testable import Animuse
 
 final class PlaybackAppearanceAcceptanceTests:XCTestCase {
@@ -85,5 +86,88 @@ extension PlaybackAppearanceAcceptanceTests {
         vm.scrub(to:base.frameClock.seconds(12))
         vm.swapPoseSides()
         XCTAssertEqual(try image(vm.project,12),swap)
+    }
+}
+
+extension PlaybackAppearanceAcceptanceTests {
+    /// Exercise real private Metal surfaces and the production completion
+    /// barrier without assuming an XCTest window is attached to a display.
+    @MainActor
+    func testPreviewFrameCachePreservesBGRAAndIgnoresStaleCompletion() async throws {
+        let vm = AppModel()
+        let renderer = try XCTUnwrap(vm.renderer)
+        let queue = try XCTUnwrap(renderer.device.makeCommandQueue())
+        let frames = renderer.previewFrames
+        var project = Project(name:"Preview")
+        project.canvasWidth = 320; project.canvasHeight = 180
+        project.duration = 2; project.transparentBackground = true
+        try project.setFrameRate(numerator:30_000,denominator:1001)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#8C55DF",commands:Shapes.circle(center:Vec2(60,90),r:13))])
+        project.layers = [Layer(name:"Marker",kind:.vector,art:art,bounds:art.bounds)]
+        vm.project = project
+        vm.onionSkin = false
+        vm.currentTime = project.frameClock.seconds(12) + 0.002
+        vm.applyPreviewCache(.limit(2))
+        XCTAssertNil(vm.previewFrame)
+        vm.isPlaying = true
+        defer { vm.isPlaying = false; frames.clear() }
+        XCTAssertEqual(vm.previewFrame?.frame,12)
+        XCTAssertEqual(vm.canvasPose.time,project.frameClock.seconds(12),accuracy:1e-10)
+        XCTAssertEqual(vm.pose.time,vm.currentTime,accuracy:1e-10)
+
+        let source = try XCTUnwrap(Renderer.make())
+        source.prepare(project:project)
+        let expected = try XCTUnwrap(source.renderBGRA(project:project,time:vm.canvasPose.time,width:320,height:180))
+        XCTAssertGreaterThan(expected[(90*320+60)*4+3],240)
+        XCTAssertEqual(expected[3],0)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
+        desc.storageMode = .shared
+        let target = try XCTUnwrap(renderer.device.makeTexture(descriptor:desc))
+        let region = MTLRegionMake2D(0,0,320,180)
+        expected.withUnsafeBytes { data in
+            target.replace(region:region,mipmapLevel:0,withBytes:data.baseAddress!,bytesPerRow:320*4)
+        }
+        let scope = PreviewFrameScope(document:vm.documentEpoch,revision:vm.revision,clock:project.frameClock,
+                                      width:320,height:180,zoom:1,center:nil,rotation:0)
+        frames.prepare(scope)
+        let capture = try XCTUnwrap(queue.makeCommandBuffer())
+        XCTAssertTrue(renderer.encodePreviewBlit(frame:12,target:target,command:capture,capture:true))
+        XCTAssertEqual(frames.saved,0)
+        XCTAssertEqual(frames.pending,1)
+        capture.commit()
+        for _ in 0..<200 where frames.pending != 0 { try await Task.sleep(nanoseconds:10_000_000) }
+        guard capture.status == .completed else { XCTFail("No completed Metal write"); return }
+        XCTAssertEqual(frames.saved,1)
+        XCTAssertGreaterThan(frames.allocatedBytes,0)
+        var actual = [UInt8](repeating:0,count:expected.count)
+        actual.withUnsafeBytes { data in
+            target.replace(region:region,mipmapLevel:0,withBytes:data.baseAddress!,bytesPerRow:320*4)
+        }
+        let replay = try XCTUnwrap(queue.makeCommandBuffer())
+        XCTAssertFalse(renderer.encodePreviewBlit(frame:13,target:target,command:replay,capture:false))
+        XCTAssertTrue(renderer.encodePreviewBlit(frame:12,target:target,command:replay,capture:false))
+        replay.commit()
+        for _ in 0..<200 where frames.hits == 0 { try await Task.sleep(nanoseconds:10_000_000) }
+        XCTAssertEqual(frames.hits,1)
+        guard replay.status == .completed else { XCTFail("No completed Metal read"); return }
+        actual.withUnsafeMutableBytes { data in
+            target.getBytes(data.baseAddress!,bytesPerRow:320*4,from:region,mipmapLevel:0)
+        }
+        XCTAssertTrue(expected == actual,"replay must preserve every BGRA byte")
+
+        let oldRevision = vm.revision
+        let late = try XCTUnwrap(queue.makeCommandBuffer())
+        XCTAssertTrue(renderer.encodePreviewBlit(frame:13,target:target,command:late,capture:true))
+        vm.project.backgroundHex = "#3377CC" // before changed()/revision bump
+        XCTAssertEqual(vm.revision,oldRevision)
+        XCTAssertEqual(frames.saved,0)
+        late.commit()
+        for _ in 0..<200 where frames.allocatedBytes != 0 { try await Task.sleep(nanoseconds:10_000_000) }
+        XCTAssertEqual(frames.saved,0)
+        XCTAssertEqual(frames.allocatedBytes,0)
+        XCTAssertEqual(frames.hits,0)
+        vm.onionSkin = true
+        XCTAssertNil(vm.previewFrame)
+        XCTAssertEqual(vm.canvasPose.time,vm.currentTime,accuracy:1e-10)
     }
 }

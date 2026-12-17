@@ -202,6 +202,77 @@ private final class LatePlacementPlanner440: URLProtocol {
 }
 
 extension StudioChatTests {
+    @MainActor static func seamAgentChecks(original:Project,expected:Project,goal:String,action:String) async throws {
+        typealias Object = [String:Any]
+        var stage = AnimationAgent.Stage(project:original,goal:goal,at:0)
+        var script:[(String,Object)] = [("inspect_project",["kind":"scene","page":1])]
+        func call(_ name:String,_ args:Object) throws -> StudioToolCall {
+            try StudioToolCall(id:UUID().uuidString,name:name,arguments:args)
+        }
+        let address:Object = ["target":"开口线稿","x":70,"y":60,"time":0,"page":1]
+        let apply = try call("apply_edit",["action_json":action])
+        let finish:Object = ["outcome":"complete","note":"核对临时闭合和原线"]
+        for page in 1...8 where !stage.discovered.contains("vector_bucket") {
+            let args:Object = ["id":"vector_bucket","page":page]
+            let contract = stage.read(try call("describe_tool",args))
+            check(contract["required_numbers"] as? [String] == ["x","y","value"],"seam numeric contract")
+            script.append(("describe_tool",args))
+        }
+        var wrong = address; wrong["time"] = 0.5
+        _ = stage.read(try call("inspect_bucket",wrong))
+        check(stage.prepare(apply) == nil && stage.draft == original,"wrong seam time cannot grant permission")
+        let before = stage.read(try call("inspect_bucket",address))
+        let initial = before["seam_endpoints"] as? [[String:Int]]
+        check(before["seam_geometry_ready"] as? Bool == true && before["seam_gap"] as? Double == 1 &&
+              initial == [["shape":1,"command":1],["shape":2,"command":0]],"original free ends in an unordered chain")
+        var substitute = stage
+        let snapshot = action.replacingOccurrences(of:"seam",with:"vector")
+        check(substitute.prepare(try call("apply_edit",["action_json":snapshot])) == nil,
+              "explicit live closure may never become a detached fill")
+        guard let request = stage.prepare(apply) else { check(false,"Agent seam unavailable"); return }
+        let receipt = stage.receive(PreparedPlan(request,project:original,at:0),requested:request)
+        check(receipt["verify_with_inspect_bucket"] != nil && stage.draft == expected && !stage.checkedAfterEdit,
+              "seam draft requires its own readback")
+        wrong = address; wrong["x"] = 71
+        _ = stage.read(try call("inspect_bucket",wrong))
+        check(stage.read(try call("finish_task",finish))["ok"] as? Bool == false,"nearby seed cannot verify seam")
+        wrong = address; wrong["time"] = 1
+        let dormant = stage.read(try call("inspect_bucket",wrong))
+        check(dormant["seam_active"] as? Bool == false && dormant["seam_gap"] as? Double == 3 &&
+              !stage.checkedAfterEdit,"dormant pose reports gap but cannot seal")
+        let result = stage.read(try call("inspect_bucket",address))
+        let updated = result["seam_endpoints"] as? [[String:Int]]
+        check(result["seam_verified"] as? Bool == true && result["seam_active"] as? Bool == true &&
+              updated == [["shape":2,"command":1],["shape":3,"command":0]] &&
+              result["seam_component"] as? [Int] == [0,1,2,3],"new source slots and exact original membership")
+        check(stage.read(try call("finish_task",finish))["ok"] as? Bool == true &&
+              stage.sealed()?.editedProject == expected,"verified seam sealed")
+        script.append(("inspect_bucket",address))
+        script.append(("apply_edit",["action_json":action]))
+        script.append(("inspect_bucket",address))
+        script.append(("finish_task",finish))
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let app = AppModel(); app.project = original
+            app.plannerKind = .cloud; app.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            app.cloudAPIKey = Agent33Transport.key; app.cloudModel = "fixture-agent-33"
+            app.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            app.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,reviewScript:script)
+            await app.sendChat("预演：Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            check(Agent33Transport.state?.errors.isEmpty == true && trace.count == script.count-1 &&
+                  trace.allSatisfy({ $0["ok"] as? Bool == true }) && trace.last?["seam_verified"] as? Bool == true,
+                  mode+" seam provider receives a native verification receipt")
+            guard let review = app.pendingStudioReview else { check(false,mode+" seam review missing"); continue }
+            check(app.project == original && review.proposed == expected && !app.history.canUndo,
+                  mode+" seam preview only")
+            app.finishStudioReview(review,apply:true)
+            check(app.project == expected && app.history.undoStack.count == 1,mode+" seam transaction")
+            app.undo(); check(app.project == original,mode+" seam undo")
+        }
+    }
+
     @MainActor static func staggerAgentWire(base:Project,goal:String,expected:Project,actionJSON:String) async {
         typealias Object = [String:Any]
         var script:[(String,Object)] = [("inspect_project",["kind":"scene","page":1])]

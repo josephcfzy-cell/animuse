@@ -14,6 +14,7 @@ struct TimelinePanel: View {
     @State private var graph: TimelineGraphDraft?
     @State private var ripple = false
     @State private var production = false
+    @State private var previewCacheSettings = false
     private struct HoldPrompt {
         let id: UUID
         let name: String
@@ -151,6 +152,9 @@ struct TimelinePanel: View {
             CurveStudioSheet(session: session, time: vm.currentTime, commit: installCurves)
         }
         .onDisappear { clearSelection() }
+        .sheet(isPresented: $previewCacheSettings) {
+            PreviewFrameSettings().environmentObject(vm)
+        }
         .sheet(isPresented: $production) {
             ProductionTimelineSheet(project:vm.project,time:vm.currentTime)
                 .environmentObject(vm)
@@ -366,6 +370,8 @@ struct TimelinePanel: View {
         let area = vm.project.previewRange
         let frame = cursor
         return Menu {
+            Button("预览帧缓存…") { previewCacheSettings = true }
+                .accessibilityIdentifier("timeline.previewCache")
             Section("预览：\(area?.label ?? "全片") · 含首尾") {
                 Button("入点设为第 \(frame) 帧") {
                     vm.setTimelinePreview(.init(first:frame,last:max(frame,area?.last ?? lastFrame)),loop:vm.project.loop)
@@ -963,5 +969,52 @@ private struct TimelineFinderPanel: View {
                 jump(row,number:row.nearest(t))
             }
         }.frame(height:20)
+    }
+}
+
+/// Keep the transport uncluttered. The selected count is a ceiling, not a
+/// promise that the GPU can keep that many full-resolution frames.
+private struct PreviewFrameSettings: View {
+    @EnvironmentObject var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var proposed = 100
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(vm.renderer?.previewFrames.report(onion:vm.onionSkin) ?? "没有可用的 Metal 画布。")
+                        .font(.callout.monospacedDigit())
+                        .accessibilityIdentifier("timeline.previewCache.status")
+                    if let frames = vm.renderer?.previewFrames {
+                        Stepper("上限 \(proposed) 帧", value:$proposed, in:1...300)
+                            .accessibilityIdentifier("timeline.previewCache.step")
+                        Picker("常用帧数", selection:$proposed) {
+                            ForEach(Array(Set([12, 24, 48, 100, 300, proposed])).sorted(), id:\.self) { count in
+                                Text("\(count)").tag(count)
+                            }
+                        }
+                        Button(frames.limit == 0 ? "开启缓存" : "应用新上限并清空") {
+                            vm.applyPreviewCache(.limit(proposed))
+                        }.disabled(proposed == frames.limit)
+                            .accessibilityIdentifier("timeline.previewCache.apply")
+                        Button("清空已存帧") { vm.applyPreviewCache(.clear) }
+                            .disabled(frames.limit == 0)
+                            .accessibilityIdentifier("timeline.previewCache.clear")
+                        Button("关闭并清空") { vm.applyPreviewCache(.limit(0)) }
+                            .disabled(frames.limit == 0)
+                            .accessibilityIdentifier("timeline.previewCache.off")
+                    }
+                } header: { Text("本窗口 · 仅播放时使用") } footer: {
+                    Text("开启后，播放画面按工程帧率取样。声音、暂停定位与导出不变。越大的画面可保留的帧数越少；画面或视图变化会重新缓存，内存紧张时自动关闭。")
+                }
+            }
+            .navigationTitle("预览帧缓存")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .onAppear {
+            if let limit = vm.renderer?.previewFrames.limit, limit > 0 { proposed = limit }
+        }
     }
 }

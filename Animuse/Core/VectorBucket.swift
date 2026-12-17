@@ -4,15 +4,16 @@ import Foundation
 /// color fields are written to the project, never the temporary raster.
 enum VectorBucket {
     enum Mode: String, CaseIterable, Identifiable {
-        case vector, linked, bake, trace = "", visible, canvas, recolor, swatch, ring
+        case vector, linked, bake, trace = "", visible, canvas, recolor, swatch, ring, seam
         var id: String { rawValue }
         var isRecolor: Bool { self == .recolor || self == .swatch }
-        var takesGap: Bool { !isRecolor && self != .linked && self != .ring && self != .bake }
+        var takesGap: Bool { !isRecolor && self != .linked && self != .ring && self != .seam && self != .bake }
         var title: String {
             switch self {
             case .vector: return "原线填色"
             case .linked: return "联动填色"
             case .ring: return "闭环原线填色"
+            case .seam: return "微缝原线填色"
             case .bake: return "固定填色"
             case .trace: return "本层描摹"
             case .visible: return "跨层描摹"
@@ -23,10 +24,11 @@ enum VectorBucket {
         }
     }
     enum Problem: LocalizedError {
-        case input, overlay, seed, open, complexity, protected, profile, canvas, occupied, trim, linked, ring
+        case input, overlay, seed, open, complexity, protected, profile, canvas, occupied, trim, linked, ring, seam
         var errorDescription: String? {
             switch self {
             case .linked: return "联动填色需要同层两条普通无填充描边：用直线贯穿凸曲线或简单多边形，或用一段单调的二次、三次曲线贯穿凸多边形。分界线须有两个明确交点；有节点动画时不能固定。"
+            case .seam: return "微缝原线填色需要同层一条无填充简单折线或凸曲线轮廓，首尾间距不超过 2 局部像素。多笔须已用焊点接成一条链；不处理分叉、交叉或多个缺口。"
             case .ring: return "闭环原线填色需要已有联动端点的凸闭环。多个闭环必须彼此分离；不处理接触、交叉、重叠、孔洞或分叉。"
             case .input: return "请检查颜色、坐标和时间；新增路径请选无形状键和布尔效果的本地矢量层。"
             case .overlay: return "没有可用的边界，或目标图层只读、隐藏、受骨骼变形控制。"
@@ -156,8 +158,9 @@ enum VectorBucket {
         guard VectorPointAnimation.valid(seed), (0...16).contains(gap),
               mode == .bake ? color.isEmpty : srgb(color),
               mode.takesGap || gap == 0 else { throw Problem.input }
-        let (i,art) = try destination(layerID,time:time,in:p,changeTopology:!mode.isRecolor && mode != .linked && mode != .ring)
-        if mode == .ring { return try linkLoop(index:i,seed:seed,color:color,time:time,in:&p) }
+        let loop = mode == .ring || mode == .seam
+        let (i,art) = try destination(layerID,time:time,in:p,changeTopology:!mode.isRecolor && mode != .linked && !loop)
+        if loop { return try linkLoop(index:i,seed:seed,color:color,time:time,closingSeam:mode == .seam,in:&p) }
         if mode == .bake {
             guard !p.layers[i].hasPointKeys, p.layers[i].boundBoneIDs.isEmpty,
                   !p.layers[i].hasCurvers, art.hasBucketRegions else { throw Problem.linked }
@@ -230,10 +233,11 @@ enum VectorBucket {
     /// Certify disjoint closed components by the separating-axis test on
     /// their control hulls. Containment, touching and intersecting control
     /// hulls fail closed, even where rendered outlines might barely miss.
-    static func ringSelection(in art:VectorArt, seed:Vec2) throws -> Set<Int> {
+    static func ringSelection(in art:VectorArt, seed:Vec2, closingSeam:Bool = false) throws -> Set<Int> {
+        let invalid:Problem = closingSeam ? .seam : .ring
         guard !art.hasBucketRegions, VectorPointAnimation.valid(seed),
               art.shapes.allSatisfy({ hasStroke($0) && !hasFill($0) && $0.strokeWidth <= 512 })
-        else { throw Problem.ring }
+        else { throw invalid }
         struct Region {
             let slots:Set<Int>
             let curves:[BucketCurve]
@@ -270,18 +274,25 @@ enum VectorBucket {
         }
         var regions = [Region]()
         do {
-            for order in try art.bucketLoopComponents(Array(art.shapes.indices)) {
-                guard let path = try art.bucketLoopPath(order) else { throw Problem.ring }
+            let slots = Array(art.shapes.indices)
+            let groups:[[(slot:Int,reversed:Bool)]]
+            if closingSeam {
+                groups = [try art.bucketSeam(slots).order]
+            } else {
+                groups = try art.bucketLoopComponents(slots)
+            }
+            for order in groups {
+                guard let path = try art.bucketLoopPath(order,closingSeam:closingSeam) else { throw invalid }
                 let curves = try BucketCurve.read(VectorShape(fillHex:"#000000",commands:path),shape:0)
                 let boundary = hull(curves.flatMap { [$0.a,$0.b]+$0.handles })
-                guard boundary.count >= 3 else { throw Problem.ring }
+                guard boundary.count >= 3 else { throw invalid }
                 let slots = Set(order.map(\.slot))
                 let radius = slots.map { art.shapes[$0].strokeWidth*0.5 }.max() ?? 0
                 let region = Region(slots:slots,curves:curves,hull:boundary,strokeRadius:radius)
-                guard regions.allSatisfy({ separated($0,region) }) else { throw Problem.ring }
+                guard regions.allSatisfy({ separated($0,region) }) else { throw invalid }
                 regions.append(region)
             }
-        } catch { throw Problem.ring }
+        } catch { throw invalid }
         var selected:Set<Int>?
         var budget = 25_000
         for region in regions {
@@ -304,7 +315,7 @@ enum VectorBucket {
             }
             for curve in region.curves { try certify(curve,12) }
             if winding != 0 {
-                guard selected == nil else { throw Problem.ring }
+                guard selected == nil else { throw invalid }
                 selected = region.slots
             }
         }
@@ -312,21 +323,23 @@ enum VectorBucket {
         return selected
     }
 
-    /// Mark the author's explicit junction cycle. The fill slot itself
-    /// has *zero* authored commands; no vertex or handle is inserted/moved.
-    private static func linkLoop(index i:Int,seed:Vec2,color:String,time:Double,in p:inout Project) throws -> Int {
+    /// Persist only source roles and one empty paint slot. A virtual
+    /// closure is a separate explicit mode, never a fallback for a broken
+    /// welded ring. The same source/animation remapping applies to both.
+    private static func linkLoop(index i:Int,seed:Vec2,color:String,time:Double,closingSeam:Bool,in p:inout Project) throws -> Int {
+        let invalid:Problem = closingSeam ? .seam : .ring
         var layer = p.layers[i]
         guard var art = layer.art, !art.hasBucketRegions, let sample = layer.vectorArt(at:time,samplingPaint:false),
               !layer.hasCurvers, layer.boundBoneIDs.isEmpty, !layer.hasPointRig,
               layer.weightOverrides?.isEmpty != false, layer.pointAnimation?.clothLayout == nil,
               !art.hasArtTracks, !art.hasInk, !layer.hasSmartPaint, !layer.hasPoseOffsets,
               art.shapes.allSatisfy({ hasStroke($0) && !hasFill($0) && $0.pointColors == nil })
-        else { throw Problem.ring }
-        let selected = try ringSelection(in:sample,seed:seed)
+        else { throw invalid }
+        let selected = try ringSelection(in:sample,seed:seed,closingSeam:closingSeam)
         for j in selected { art.shapes[j].bucketRole = .rim }
-        var paint = VectorShape(fillHex:color,commands:[]); paint.bucketRole = .positive
+        var paint = VectorShape(fillHex:color,commands:[]); paint.bucketRole = closingSeam ? .seam : .positive
         art.shapes.insert(paint,at:0)
-        do { try art.validatePointLabels() } catch { throw Problem.ring }
+        do { try art.validatePointLabels() } catch { throw invalid }
         let followers = p.layers.indices.filter { p.layers[$0].pathFollow?.guide == layer.id }
         let locked = p.paintReadOnlyLayers
         guard followers.allSatisfy({ j in
@@ -341,7 +354,7 @@ enum VectorBucket {
         try layer.remapPaintScopes { $0+1 }
         layer.art = art
         guard let shown = try layer.vectorArt(at:time)?.resolvingBucketRegions(),
-              !shown.shapes[0].commands.isEmpty else { throw Problem.ring }
+              !shown.shapes[0].commands.isEmpty else { throw invalid }
         guard try hit(shown,seed,rejectStroke:true) == 0 else { throw Problem.seed }
         p.layers[i] = layer
         for j in followers { p.layers[j].pathFollow?.shape += 1 }

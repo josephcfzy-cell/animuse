@@ -70,6 +70,49 @@ final class ChatAttachmentAcceptanceTests: XCTestCase {
         }
     }
 
+    /// Real local export -> picker snapshot -> AVFoundation decode. A
+    /// one-second moving reference in a minute must not become two stills.
+    @MainActor
+    func testShortMovieUsesSourceCadenceInLongFilm() async throws {
+        let fs = FileManager.default
+        let folder = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try fs.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? fs.removeItem(at:folder) }
+        var input = AcceptanceFixture.scene()
+        input.duration = 1
+        input.layers[0].anim.x.keys[1].time = 1
+        var options = ExportOptions()
+        options.fps = 24; options.includeAudio = false
+        let local = try await Exporter().export(project:input,options:options,workingDirectory:folder) { _ in }
+        let items = try ChatAttachment.read([local.url],sequence:false,remaining:MediaIdentity.byteLimit,available:6)
+        try fs.removeItem(at:local.url)
+        let stage = try await ChatAttachmentImporter.apple.stage(items,project:Project(),time:0,
+                                                                 filmSeconds:60,audioDirectory:folder)
+        let plate = try XCTUnwrap(stage.backdrops.first)
+        XCTAssertEqual(plate.hold,1)
+        XCTAssertEqual(plate.loopTicks,24)
+        XCTAssertEqual(plate.frames.count,24)
+        XCTAssertEqual(Set(plate.frames.map(\.pngBase64)).count,24)
+        XCTAssertTrue(stage.notes.contains { $0.contains("不含原声") && $0.contains("最多 90 张") })
+        XCTAssertFalse(stage.notes.contains { $0.contains(local.url.lastPathComponent) || $0.contains(folder.path) })
+        var film = stage.project
+        for t in [0,20,40] { film.addMarker(time:Double(t),name:"镜头 \(t)") }
+        let notes = try stage.decorate(&film)
+        XCTAssertTrue(notes.contains { $0.contains("每 24 帧循环") })
+        let copy = try ProjectFile.decode(JSONEncoder().encode(film))
+        XCTAssertEqual(copy,film)
+        XCTAssertEqual(copy.duration,60)
+        XCTAssertNil(copy.audio)
+        let layer = try XCTUnwrap(copy.layers.first { $0.mediaSamples != nil })
+        XCTAssertEqual(layer.mediaSamples?.hold,1)
+        XCTAssertEqual(layer.externalMedia,items.first?.inputs.first?.stamp)
+        guard layer.childIDs.count == 24 else { return XCTFail("Expected one 24-picture cache") }
+        for tick in [0,1,22,23,24,25,958,959,960,1439] {
+            let pose = Pose(project:copy,time:copy.frameClock.seconds(tick))
+            XCTAssertEqual(pose.activeSwitchChild(layer)?.id,layer.childIDs[tick % 24])
+        }
+    }
+
     @MainActor
     func testDraftOwnsPickedMediaBeforeRemovalAndUndo() async throws {
         let fs = FileManager.default

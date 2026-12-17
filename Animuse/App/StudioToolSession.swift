@@ -1094,7 +1094,7 @@ enum AnimationAgent {
     For master_picture, inspect_master_picture with the stated shot and candidate source before and after. Only the exact single picture take is allowed. Leave the existing original sound and all boundaries alone.
     For shot_reframe, use inspect_shot_camera with the exact (one-based) shot number before and after. Never substitute camera_move or change an adjacent shot.
     For shutter_set and exact combined stereo/shutter/legacy-aperture requests, apply only the next explicitly stated optical edit. Before any later edit or finish, read the receipt's exact inspect_project scene (camera optics) or inspect_layer_pose target (local shutter hold). These are settings, never finished pixels.
-    For 闭环原线填色 use inspect_bucket page 1 on the exact seed and clip time before and after vector_bucket shape=ring. Require ring_verified=true; never substitute a snapshot.
+    For 闭环原线填色 (ring) or 微缝原线填色 (seam), inspect_bucket page 1 at exact seed/time before and after vector_bucket. Require ring_verified or seam_verified respectively. For seam require seam_geometry_ready before applying. No snapshot or weld.
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
@@ -2113,7 +2113,10 @@ enum AnimationAgent {
                         offered.insert("plant-after")
                     }
                 }
-                if plan.actions.isEmpty, matchesRingInspection(call) { offered.insert("exact-welded-bucket") }
+                if plan.actions.isEmpty, matchesLoopInspection(call),
+                   exactLoopAction?.shape != "seam" || output["seam_geometry_ready"] as? Bool == true {
+                    offered.insert("exact-loop-bucket")
+                }
                 if call.name == "inspect_action_source", let step = output["step"] as? Int {
                     let tag = output["after_edit"] as? Bool == true ? "source-checked:" : "source-before:"
                     offered.insert(tag+String(step))
@@ -2247,8 +2250,7 @@ enum AnimationAgent {
                         verifiesLatestPupilGrowth(call,output:output) &&
                         verifiesLatestPupilRoute(call,output:output) &&
                         verifiesLatestMatteRevision(call,output:output) && verifiesLatestShutter(call,output:output) &&
-                        (plan.actions.last?.shape != "ring" ||
-                         (matchesRingInspection(call) && output["ring_verified"] as? Bool == true)) &&
+                        verifiesLoopInspection(call,output:output) &&
                         verifiesLatestSolidFill(call,output:output) && verifiesLatestInkEdge(call,output:output) &&
                         (latestSmartShape == nil || (call.name == "inspect_smart_shape_stop" &&
                             output["verified"] as? Bool == true)) &&
@@ -2268,15 +2270,23 @@ enum AnimationAgent {
             return output
         }
 
-        private var exactRingAction:ActionSpec? {
-            guard goal.hasPrefix("闭环原线填色"), let parsed = StudioPhrases.plan(goal),
-                  parsed.actions.count == 1,let action = parsed.actions.first,
-                  action.preset == "vector_bucket", action.shape == "ring" else { return nil }
+        private var exactLoopAction:ActionSpec? {
+            let text = goal.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard text.hasPrefix("闭环原线填色") || text.hasPrefix("微缝原线填色"),
+                  let parsed = StudioPhrases.plan(text), !parsed.clearFirst,
+                  parsed.actions.count == 1, let action = parsed.actions.first,
+                  action.preset == "vector_bucket", ["ring","seam"].contains(action.shape) else { return nil }
             return action
         }
 
-        private func matchesRingInspection(_ call:StudioToolCall) -> Bool {
-            guard call.name == "inspect_bucket", let action = exactRingAction,
+        private func verifiesLoopInspection(_ call:StudioToolCall,output:Object) -> Bool {
+            guard let action = plan.actions.last, action.preset == "vector_bucket",
+                  ["ring","seam"].contains(action.shape) else { return true }
+            return matchesLoopInspection(call) && output[action.shape+"_verified"] as? Bool == true
+        }
+
+        private func matchesLoopInspection(_ call:StudioToolCall) -> Bool {
+            guard call.name == "inspect_bucket", let action = exactLoopAction,
                   call.arguments["target"] as? String == action.target, page(call.arguments) == 1,
                   let x = call.arguments["x"], let y = call.arguments["y"], let t = call.arguments["time"],
                   let data = try? JSONSerialization.data(withJSONObject:[x,y,t]),
@@ -2733,6 +2743,9 @@ enum AnimationAgent {
         }
 
         private mutating func readUnchecked(_ call:StudioToolCall) -> Object {
+            if call.name.hasPrefix("request_"), exactLoopAction != nil {
+                return error("Use the exact live vector_bucket request; another review cannot replace it.")
+            }
             let a = call.arguments
             switch call.name {
             case "inspect_cast_framing":
@@ -3366,20 +3379,39 @@ enum AnimationAgent {
                 }
                 var reply:Object = ["ok":true,"layer":layer.id.uuidString,"time":numbers[0],"page":p,"page_size":6,
                     "total":indices.count,"has_linked_fill":art.hasBucketRegions,"slots":rows,"seed":hit]
-                if let exact = exactRingAction, matchesRingInspection(call),
+                // Report the current, sampled terminal addresses, not a
+                // nearest-neighbour guess. They shift by one on insertion.
+                let inspectSeam = matchesLoopInspection(call) && exactLoopAction?.shape == "seam"
+                if art.hasBucketSeam || inspectSeam {
+                    let slots = art.shapes.indices.filter { indices.isEmpty || art.shapes[$0].bucketRole == .rim }
+                    reply["seam_limit"] = VectorArt.bucketSeamLimit
+                    if let seam = try? art.bucketSeam(slots) {
+                        reply["seam_gap"] = seam.gap
+                        reply["seam_endpoints"] = [seam.first,seam.last].map { ["shape":$0.shape,"command":$0.command] }
+                    }
+                    if let i = art.shapes.firstIndex(where:{ $0.bucketRole == .seam }) {
+                        reply["seam_active"] = !resolved.shapes[i].commands.isEmpty
+                    }
+                }
+                if let exact = exactLoopAction, matchesLoopInspection(call),
                    let baseline = original.layer(layer.id), let old = baseline.art, let now = layer.art {
                     let sources = now.shapes.dropFirst().map { s -> VectorShape in
                         var copy = s; copy.bucketRole = nil; return copy
                     }
                     reply["authored_anchors"] = PointEditing.points(in:now).filter { $0.ref.role == .anchor }.count
+                    let closing = exact.shape == "seam"
                     let intended = baseline.vectorArt(at:numbers[0],samplingPaint:false)
-                        .flatMap { try? VectorBucket.ringSelection(in:$0,seed:seed) }
+                        .flatMap { try? VectorBucket.ringSelection(in:$0,seed:seed,closingSeam:closing) }
                     let persisted = Set(now.shapes.dropFirst().enumerated().compactMap { i,shape in shape.bucketRole == .rim ? i : nil })
-                    reply["ring_component"] = intended?.sorted() ?? []
-                    reply["ring_verified"] = plan.actions == [exact] && now.hasBucketLoop && now.shapes.first?.bucketRole == .positive &&
-                        now.shapes.first?.commands.isEmpty == true && intended == persisted &&
-                        sources == old.shapes && layer.pointAnimation?.keys == baseline.pointAnimation?.keys &&
-                        hit["shape"] as? Int == 0 && (hit["color"] as? String)?.uppercased() == exact.color.uppercased()
+                    let role:BucketRole = closing ? .seam : .positive
+                    let correctKind = closing ? now.hasBucketSeam : now.hasBucketLoop
+                    let correctSlot = now.shapes.first?.bucketRole == role && now.shapes.first?.commands.isEmpty == true
+                    let preserved = sources == old.shapes && layer.pointAnimation?.keys == baseline.pointAnimation?.keys
+                    let exactHit = hit["shape"] as? Int == 0 && (hit["color"] as? String)?.uppercased() == exact.color.uppercased()
+                    if closing { reply["seam_geometry_ready"] = intended != nil }
+                    reply[exact.shape+"_component"] = intended?.sorted() ?? []
+                    reply[exact.shape+"_verified"] = plan.actions == [exact] && correctKind && correctSlot &&
+                        intended == persisted && preserved && exactHit
                 }
                 return reply
             case "inspect_liquid":
@@ -5396,6 +5428,9 @@ enum AnimationAgent {
                     "required_numbers":op?.requiredNumbers.map(\.rawValue) ?? [],
                     "gate":String((op?.prerequisite(in:draft) ?? "validate_native_arguments").prefix(100))]
                 if id == "face_key" { description["required_numbers"] = ["value"] }
+                if id == "vector_bucket" || id == "vector_trim" {
+                    description["required_numbers"] = StudioSuite.requiredNumbers(id,mode:"").map(\.rawValue)
+                }
                 if let overrides = StudioSuite.requiredNumbersByShape(id) {
                     description["required_numbers_by_shape"] = overrides
                 }
@@ -5576,9 +5611,10 @@ enum AnimationAgent {
                       let source = Int(exactly:parsed.x), let start = Int(exactly:parsed.y),
                       offered.contains("inspect_master_overwrite:\(first):\(last):\(source):\(start)") else { return nil }
             }
-            if id == "vector_bucket" && parsed.actions[0].shape == "ring" {
-                guard let exact = exactRingAction, parsed.actions == [exact], plan.actions.isEmpty,
-                      offered.contains("exact-welded-bucket") else { return nil }
+            if goal.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("微缝原线填色") ||
+                (id == "vector_bucket" && ["ring","seam"].contains(parsed.actions[0].shape)) {
+                guard let exact = exactLoopAction, parsed.actions == [exact], plan.actions.isEmpty,
+                      offered.contains("exact-loop-bucket") else { return nil }
             }
             if id == StudioWorkspace.rig.rawValue && StudioWorkspace.rigCopyShapes.contains(parsed.actions[0].shape) {
                 guard offered.contains("inspect_rig_take") else { return nil }
@@ -6374,7 +6410,7 @@ enum AnimationAgent {
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
-            if id == "vector_bucket", action.shape == "ring" {
+            if id == "vector_bucket", ["ring","seam"].contains(action.shape) {
                 receipt["verify_with_inspect_bucket"] = ["target":action.target,"time":at,"page":1,"x":action.x,"y":action.y]
             }
             if id == StudioWorkspace.rig.rawValue, newCurverRig != nil {

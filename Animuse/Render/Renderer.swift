@@ -14,6 +14,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var pipeline: MTLRenderPipelineState?
     private var sampler: MTLSamplerState?
     let cache = AssetCache()
+    @MainActor private(set) lazy var previewFrames = PreviewFrameCache<MTLTexture>()
+    private var incompletePreview = false
+
+    @MainActor func projectDidChange() {
+        previewFrames.clear()
+        cache.recheckInputs()
+    }
     private let canvases = NSHashTable<MTKView>.weakObjects()
     private var drawOrder: [Layer] = []
     private var readbackTexture: MTLTexture?
@@ -110,6 +117,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         textureLoader = MTKTextureLoader(device: device)
         super.init()
         cache.onAssetReady = { [weak self] in
+            self?.previewFrames.clear()
             self?.canvases.allObjects.forEach { $0.setNeedsDisplay() }
         }
         setup()
@@ -165,6 +173,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     // MARK: MTKViewDelegate
 
     @MainActor func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        previewFrames.clear()
         view.setNeedsDisplay()
     }
 
@@ -189,11 +198,29 @@ final class Renderer: NSObject, MTKViewDelegate {
         let project = vm.project
         let size = view.drawableSize
         guard size.width > 0, size.height > 0 else { return }
-        let pose = vm.pose   // cached per (revision, time) – shared with the SwiftUI overlay
-        if cache.lastRevision != vm.revision { drawOrder = project.renderOrder }
-        cache.update(project: project, revision: vm.revision, device: device, loader: textureLoader, boneRest: pose.boneRest)
+        let sample = vm.previewFrame
+        // Blits require a readable/writable drawable. Keep the optimized
+        // framebuffer-only path for stills, onion skin and ordinary playback.
+        let renderOnly = sample == nil
+        if view.framebufferOnly != renderOnly { view.framebufferOnly = renderOnly }
         guard let rpd = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let cmd = commandQueue.makeCommandBuffer() else { return }
+        let target = drawable.texture
+        let usable = sample != nil && CGFloat(target.width) == size.width && CGFloat(target.height) == size.height &&
+            rpd.colorAttachments[0].texture === target && setupError == nil
+        if usable, let sample {
+            previewFrames.prepare(.init(document:vm.documentEpoch, revision:vm.revision, clock:project.frameClock,
+                                        width:target.width, height:target.height, zoom:vm.viewZoom,
+                                        center:vm.viewCenter, rotation:vm.viewRotation))
+            if encodePreviewBlit(frame:sample.frame, target:target, command:cmd, capture:false) {
+                cmd.present(drawable)
+                cmd.commit()
+                return
+            }
+        }
+        let pose = vm.canvasPose
+        if cache.lastRevision != vm.revision { drawOrder = project.renderOrder }
+        cache.update(project: project, revision: vm.revision, device: device, loader: textureLoader, boneRest: pose.boneRest)
         let transform = vm.viewTransform(pose: pose, pixelWidth: Double(size.width), pixelHeight: Double(size.height))
         let bg = project.transparentBackground ? HexColor.RGBA(r: 0, g: 0, b: 0, a: 0) : HexColor.parse(project.backgroundHex)
         rpd.colorAttachments[0].loadAction = .clear
@@ -216,8 +243,54 @@ final class Renderer: NSObject, MTKViewDelegate {
                           destination: rpd, command: cmd) else { return }
         if failedComposite { setupError = "合成失败：请检查蒙版素材、骨骼绑定或 Metal 支持。"; return }
         if failedPointFrame { setupError = "节点动画或液态合成失败，请简化矢量路径或缩小画布"; return }
+        // Never publish a placeholder while a visible image or text layer
+        // is still loading. Only the fully composited Metal canvas is copied;
+        // SwiftUI overlays, export and readback never enter this cache.
+        if usable, !incompletePreview, let sample {
+            _ = encodePreviewBlit(frame:sample.frame, target:target, command:cmd, capture:true)
+        }
         cmd.present(drawable)
         cmd.commit()
+    }
+
+    /// Queue completion, not CPU encoding, is the publication barrier. The
+    /// presenter must commit this buffer after a successful encode.
+    @MainActor func encodePreviewBlit(frame:Int, target:MTLTexture, command:MTLCommandBuffer, capture:Bool) -> Bool {
+        let frames = previewFrames
+        guard !target.isFramebufferOnly, target.pixelFormat == .bgra8Unorm,
+              target.sampleCount == 1, target.textureType == .type2D, target.mipmapLevelCount == 1,
+              let scope = frames.scope, scope.width == target.width, scope.height == target.height else { return false }
+        let ticket: PreviewFrameCache<MTLTexture>.Ticket?
+        if capture {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,
+                width:target.width, height:target.height, mipmapped:false)
+            desc.storageMode = .private
+            let estimate = max(target.width * target.height * 4, device.heapTextureSizeAndAlign(descriptor:desc).size)
+            ticket = frames.beginWrite(frame, requiredBytes:estimate) {
+                guard let texture = device.makeTexture(descriptor:desc) else { return nil }
+                texture.label = "Animuse · preview frame"
+                return (texture, texture.allocatedSize)
+            }
+        } else {
+            ticket = frames.beginRead(frame)
+        }
+        guard let ticket else { return false }
+        let id = ticket.id
+        guard let blit = command.makeBlitCommandEncoder() else {
+            if capture { frames.endWrite(id, success:false) } else { frames.endRead(id, success:false) }
+            return false
+        }
+        if capture { blit.copy(from:target, to:ticket.surface) }
+        else { blit.copy(from:ticket.surface, to:target) }
+        blit.endEncoding()
+        command.addCompletedHandler { buffer in
+            let complete = buffer.status == .completed
+            DispatchQueue.main.async {
+                if capture { frames.endWrite(id, success:complete) }
+                else { frames.endRead(id, success:complete) }
+            }
+        }
+        return true
     }
 
     private var whiteTexture: MTLTexture?
@@ -284,7 +357,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private func encodeBackground(project: Project, transform: ViewTransform, into enc: MTLRenderCommandEncoder) {
-        guard let pipeline, let sampler, let bg = backgroundQuad(project: project) else { return }
+        guard let pipeline, let sampler, let bg = backgroundQuad(project: project) else {
+            if project.backgroundGradient != nil { incompletePreview = true }
+            return
+        }
         enc.setCullMode(.none)
         enc.setFragmentSamplerState(sampler, index: 0)
         var proj = transform.matrix
@@ -536,6 +612,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func resetFrame() {
         failedPointFrame = false
         failedComposite = false
+        incompletePreview = false
         if setupError?.hasPrefix("合成") == true { setupError = nil }
         if setupError?.hasPrefix("节点动画") == true { setupError = nil }
         if setupError?.hasPrefix("多平面景深") == true { setupError = nil }
@@ -840,6 +917,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 // Unready or missing source assets must not convert a
                 // partially rendered alpha surface into visible artwork.
                 let intentionalBlank = layer.kind == .vector && layer.art?.isEmpty == true
+                if !intentionalBlank { incompletePreview = true }
                 if soloPlate != nil || (matte != nil && !intentionalBlank) { failedComposite = true }
                 continue
             }

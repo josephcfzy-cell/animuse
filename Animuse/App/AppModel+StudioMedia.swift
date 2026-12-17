@@ -820,35 +820,62 @@ extension StudioMedia {
     // remote URL or provider-controlled filename is ever passed to AVFoundation.
     static func video(_ url:URL,request:Request,clock:FrameClock,fps:Int) async throws ->
         (frames:[ImageSequence.Frame],stamp:MediaIdentity,truncated:Bool) {
+        let decoded = try await video(url,clock:clock,fps:fps,measureTrack:false,checkEncodedBytes:{ _ in }) { _ in request }
+        return (decoded.frames,decoded.stamp,decoded.truncated)
+    }
+
+    /// Resolve the cadence and extract frames from the same restricted
+    /// snapshot. The caller receives a duration, never the asset or its URL.
+    static func video(_ url:URL,clock:FrameClock,fps:Int,measureTrack:Bool,
+                      checkEncodedBytes:(Int) throws -> Void, sampling:(Double) throws -> Request) async throws ->
+        (frames:[ImageSequence.Frame],stamp:MediaIdentity,truncated:Bool,duration:Double) {
         let snapshot = try PortableMediaFiles.snapshot(url)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:folder) }
         let file = folder.appendingPathComponent("source."+snapshot.suffix)
         try snapshot.bytes.write(to:file,options:.withoutOverwriting)
-        let asset = AVURLAsset(url:file,options:[AVURLAssetReferenceRestrictionsKey:NSNumber(value:AVAssetReferenceRestrictions.forbidAll.rawValue),
+        let asset = AVURLAsset(url:file,options:[AVURLAssetPreferPreciseDurationAndTimingKey:measureTrack,
+                                               AVURLAssetReferenceRestrictionsKey:NSNumber(value:AVAssetReferenceRestrictions.forbidAll.rawValue),
                                                AVURLAssetAllowsCellularAccessKey:false,
                                                AVURLAssetAllowsExpensiveNetworkAccessKey:false,
                                                AVURLAssetAllowsConstrainedNetworkAccessKey:false])
-        let duration = try await asset.load(.duration).seconds
+        var duration = try await asset.load(.duration).seconds
+        guard duration.isFinite, duration > 0 else { throw Issue.format }
+        if measureTrack {
+            try Task.checkCancellation()
+            let tracks = try await asset.loadTracks(withMediaType:.video)
+            guard let first = tracks.first else { throw Issue.format }
+            // A longer (discarded) audio tail must not extend a short video.
+            // Do not guess which of several tracks the generator composites.
+            if tracks.count == 1 {
+                let range = try await first.load(.timeRange)
+                guard range.end.isNumeric, range.end.seconds > 0 else { throw Issue.format }
+                duration = min(duration,range.end.seconds)
+            }
+        }
+        try Task.checkCancellation()
+        let request = try sampling(duration)
         guard let sample = ReferenceVideoClock(duration:duration,fps:fps,hold:request.number,
                                                 limit:request.limit,denominator:clock.denominator) else { throw Issue.format }
         let generator = AVAssetImageGenerator(asset:asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width:900,height:900)
         generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
-        var result = [ImageSequence.Frame](), remaining = 96*1024*1024
+        var result = [ImageSequence.Frame](), remaining = 96*1024*1024, encoded = 0
         for i in 0..<sample.count {
             try Task.checkCancellation()
             let t = CMTime(value:Int64(i*sample.hold*clock.denominator),timescale:CMTimeScale(clock.numerator))
             let cg = try await generator.image(at:t).image
             guard let png = Exporter.pngData(cg), png.count <= remaining else { throw Issue.bounds }
             remaining -= png.count
+            encoded += ((png.count + 2) / 3) * 4
+            try checkEncodedBytes(encoded)
             let width = Double(cg.width), height = Double(cg.height)
             if let first = result.first, first.width != width || first.height != height { throw Issue.mixed }
             result.append(.init(name:String(format:"视频_%03d",i+1),pngBase64:png.base64EncodedString(),width:width,height:height))
         }
-        return (result,snapshot.stamp,sample.truncated)
+        return (result,snapshot.stamp,sample.truncated,duration)
     }
 }
 #endif

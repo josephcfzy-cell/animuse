@@ -442,6 +442,9 @@ final class AssetCache {
     var cachedCount: Int { store.cachedCount }
     func isPending(_ id: UUID) -> Bool { store.isPending(id) }
     func asset(for id: UUID) -> RenderAsset? { store.asset(for: id) }
+    /// Keep unchanged textures, but compare their exact RenderInputs on
+    /// the next draw even during an in-progress edit with the same revision.
+    func recheckInputs() { lastRevision = -1 }
     func invalidate() {
         lastRevision = -1
         store.retainOnly([])

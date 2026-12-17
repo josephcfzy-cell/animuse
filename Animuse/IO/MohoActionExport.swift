@@ -2,48 +2,28 @@ import Foundation
 
 extension MohoWriter {
     struct Branch {
-        var driver: UUID
-        var name: String
-        var angles: [Double]
-        func contains(_ angle: Double) -> Bool { angles.contains(where: { abs($0 - angle) <= 1e-7 }) }
-        func frame(_ angle: Double) -> Int { ((angles.firstIndex(where: { abs($0 - angle) <= 1e-7 }) ?? 0) + 1) * 1 }
+        let name: String
+        let angles: [Double]
+        let continuous: [Double]
+
+        // Gate addresses are literal. A continuous key may alias a canonical
+        // continuous stop, never a neighbouring gate that only shares a dial.
+        func frame(_ angle: Double) -> Int? { angles.firstIndex(of: angle).map { $0 + 1 } }
+        func continuousFrame(_ angle: Double) -> Int? {
+            guard let key = continuous.first(where: { abs($0 - angle) <= 1e-7 }) else { return nil }
+            return frame(key)
+        }
     }
 
-    /// A single frame scale per driver direction. The same angle maps to
-    /// exactly the same pose frame even when different targets key it.
+    /// A single frame scale per driver direction. Continuous channels share
+    /// canonical keys; held cuts reserve literal angles on that same clock.
     func prepareActions() throws {
         guard p.actionList.count <= 256 else { throw Problem.limit }
         try MohoPreflight.checkOrdinaryActionLimits(p)
-        var angles = [UUID: Set<Double>]()
-        func collect(_ list: [SmartChannelTrack]?, layer:Layer? = nil) {
-            for track in list ?? [] {
-                if track.property == .layerVisibility {
-                    guard let layer, MohoPreflight.supportsSmartVisibility(layer,in:p) else {
-                        notes.insert("非矢量层、专用层或已有时间块的智能骨显隐开关未写入；不替换原显隐键或透明度。")
-                        continue
-                    }
-                }
-                guard track.property != .boneScaleY && track.property != .layerSwitch else {
-                    notes.insert("智能骨骼的纵向骨骼缩放、切换属性暂不写入动作。")
-                    continue
-                }
-                angles[track.driver, default: []].formUnion(track.stops.map(\.angle))
-                if track.stops.contains(where: { $0.easing != .linear }) { notes.insert("智能骨骼分档按线性角度键转换。") }
-            }
-        }
-        for bone in p.bones { collect(bone.smartChannels) }
-        for layer in p.layers {
-            collect(layer.smartChannels,layer:layer)
-            for track in layer.smartShapes ?? [] {
-                angles[track.driver, default: []].formUnion(track.stops.map(\.angle))
-                if track.stops.contains(where: { $0.strength != 1 || $0.easing != .linear }) {
-                    notes.insert("点动作已将强度计入位置，分档之间按线性角度键转换。")
-                }
-            }
-        }
+        let keys = MohoPreflight.dialKeys(p, notes: &notes)
         var reserved = Set<String>()
-        let drivers = p.bones.filter { angles[$0.id] != nil }
-        for b in drivers + p.bones.filter({ angles[$0.id] == nil }) {
+        let drivers = p.bones.filter { keys[$0.id] != nil }
+        for b in drivers + p.bones.filter({ keys[$0.id] == nil }) {
             let base = MohoSwitch.validName(b.name) ? String(b.name.prefix(112)) : "Bone"
             var name = base, index = 1
             while reserved.contains(name.lowercased()) || reserved.contains(name.lowercased() + " 2") {
@@ -52,20 +32,14 @@ extension MohoWriter {
             if b.name != name { notes.insert("为避免动作误绑定，副本中的同名、无效或过长骨名已改为唯一名称。") }
             reserved.insert(name.lowercased()); reserved.insert(name.lowercased() + " 2")
             actionBoneNames[b.id] = name
-            guard let all = angles[b.id] else { continue }
+            guard let all = keys[b.id] else { continue }
             var branches = [Branch]()
             for positive in [false, true] {
-                // Radian round-off from another channel must not create
-                // duplicate angle stops after editing just one target.
-                var stops = [Double]()
-                for angle in all.filter({ ($0 > 0) == positive }).sorted(by: { abs($0) < abs($1) }) {
-                    if let last = stops.last, abs(last - angle) <= 1e-7 { continue }
-                    stops.append(angle)
-                }
-                guard !stops.isEmpty else { continue }
-                guard stops.count <= 256 else { throw Problem.limit }
+                let clock = try all.clock(positive: positive, restAngle: b.restAngle)
+                guard !clock.angles.isEmpty else { continue }
+                guard clock.angles.count <= 256 else { throw Problem.limit }
                 let title = branches.isEmpty ? name : name + " 2"
-                branches.append(.init(driver: b.id, name: title, angles: stops))
+                branches.append(.init(name: title, angles: clock.angles, continuous: clock.continuous))
             }
             actionDials[b.id] = branches
         }
@@ -144,9 +118,10 @@ extension MohoWriter {
             let selected = tracks.filter { $0.driver == driver }
             let used = Set(selected.flatMap { $0.stops.map(\.angle) })
             for branch in actionDials[driver] ?? [] {
-                let stops = branch.angles.filter { a in used.contains(where: { abs(a - $0) <= 1e-7 }) }
-                guard !stops.isEmpty else { continue }
-                let values: [Any] = [convert(base)] + stops.map { angle in
+                let frames = Set(used.compactMap(branch.continuousFrame)).sorted()
+                guard !frames.isEmpty else { continue }
+                let values: [Any] = [convert(base)] + frames.map { frame in
+                    let angle = branch.angles[frame - 1]
                     let deltas = SmartChannelTrack.sample(selected, rotations: [driver: angle])
                     return convert(properties.enumerated().map { i, property in
                         let d = deltas[property] ?? 0
@@ -156,7 +131,7 @@ extension MohoWriter {
                         return base[i] + d
                     })
                 }
-                let pose = channel(kind, [0] + stops.map(branch.frame), values)
+                let pose = channel(kind, [0] + frames, values)
                 try attach(pose, as: branch.name, to: &target, key: key)
                 names.insert(branch.name)
             }
@@ -174,7 +149,7 @@ extension MohoWriter {
                       clips: src.map { ($0.0,[$0.1.scaleX]) }) { $0[0] }
         for d in actionDials[b.id] ?? [] {
             let values: [Any] = ([0] + d.angles).map { -(b.restAngle + $0) * Angle.deg2rad }
-            let pose = channel("Val", [0] + d.angles.map(d.frame), values)
+            let pose = channel("Val", Array(0...d.angles.count), values)
             try attach(pose, as: d.name, to: &object, key: "anim_angle")
         }
         if let limits = b.constraints {
@@ -192,7 +167,7 @@ extension MohoWriter {
         var names = Set<String>()
         for track in layer.smartShapes ?? [] {
             for d in actionDials[track.driver] ?? [] {
-                if track.stops.contains(where: { d.contains($0.angle) }) { names.insert(d.name) }
+                if track.stops.contains(where: { d.continuousFrame($0.angle) != nil }) { names.insert(d.name) }
             }
         }
         if !src.isEmpty || smart != nil {
@@ -215,16 +190,17 @@ extension MohoWriter {
                 // into another property: that would move a discontinuity.
                 var count = 0
                 for branch in actionDials[gate.driver] ?? [] {
-                    let stops = gate.stops.filter { branch.angles.contains($0.angle) }
-                        .sorted { abs($0.angle) < abs($1.angle) }
+                    let stops = gate.stops.compactMap { stop in
+                        branch.frame(stop.angle).map { ($0, stop.delta == 1) }
+                    }.sorted { $0.0 < $1.0 }
                     guard !stops.isEmpty else { continue }
-                    let frames = [0] + stops.map { branch.frame($0.angle) }
-                    let values:[Any] = [true] + stops.map { ($0.delta == 1) as Any }
+                    let frames = [0] + stops.map { $0.0 }
+                    let values:[Any] = [true] + stops.map { $0.1 as Any }
                     try attach(channel("Bool",frames,values),as:branch.name,to:&fx,key:"visibility")
                     names.insert(branch.name)
                     count += stops.count
                 }
-                guard count == gate.stops.count else { throw Problem.malformed }
+                guard count == gate.stops.count else { throw MohoPreflight.GateProblem.precision }
                 object["animated_layer_effects"] = true
             }
             object["transforms"] = xf; object["layer_effects"] = fx

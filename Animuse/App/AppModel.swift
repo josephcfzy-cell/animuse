@@ -98,6 +98,8 @@ final class AppModel: ObservableObject {
     @Published var project: Project {
         didSet {
             // Also invalidate edits made before an undo transaction increments revision.
+            poseCache = nil
+            renderer?.projectDidChange()
             if filmAgent.hasDrawingHold { filmConfigurationID = UUID() }
             if filmDubbingHold != nil { filmDubbingHold = nil }
             guard !synchronizingLiveRigs else { return }
@@ -127,13 +129,19 @@ final class AppModel: ObservableObject {
     @Published var isPlaying = false
     @Published var selection: Selection = .none
     @Published var tool: Tool = .rotate
-    @Published var viewZoom: Double = 1
+    @Published var viewZoom: Double = 1 {
+        didSet { if viewZoom != oldValue { renderer?.previewFrames.clear() } }
+    }
     @Published var mergedTimeline = false
     var zeroReturn:(epoch:UUID,time:Double)?
-    @Published var viewCenter: Vec2?
+    @Published var viewCenter: Vec2? {
+        didSet { if viewCenter != oldValue { renderer?.previewFrames.clear() } }
+    }
     @Published var revision: Int = 0
     @Published var showBones = true
-    @Published var onionSkin = false
+    @Published var onionSkin = false {
+        didSet { if onionSkin != oldValue { renderer?.previewFrames.clear() } }
+    }
     // Brush / weight / scatter / point-editing state
     @Published var brushColor: String = "#FF9F0A"
     @Published var brushWidth: Double = 12
@@ -188,7 +196,9 @@ final class AppModel: ObservableObject {
     @Published var traceSettings = TraceSettings()
     var traceLog = StudioTrace.Log()
     // Canvas rotation (two-finger rotate)
-    @Published var viewRotation: Double = 0
+    @Published var viewRotation: Double = 0 {
+        didSet { if viewRotation != oldValue { renderer?.previewFrames.clear() } }
+    }
     // Weight heat map
     @Published var weightHeatMap = true
     // iCloud auto sync
@@ -363,6 +373,7 @@ final class AppModel: ObservableObject {
         didSet {
             // Revoke immediately, including before SwiftUI's next onChange pass.
             if documentEpoch != oldValue {
+                renderer?.previewFrames.clear()
                 unregisterDraftReferenceWindow()
                 filmDubbingHold = nil
             }
@@ -492,12 +503,20 @@ final class AppModel: ObservableObject {
     }
 
     private var poseCache: (key: Int, time: Double, pose: Pose)?
-    /// Pose is evaluated by every panel and the overlay each frame; cache it per (revision, time).
-    var pose: Pose {
+    // Only the playing canvas and its bone overlay use frame-locked time.
+    // Editing, export, audio and the display link retain the original clock.
+    var previewFrame: PreviewFrameSample? {
+        guard isPlaying, !onionSkin, (renderer?.previewFrames.limit ?? 0) > 0 else { return nil }
+        return PreviewFrameSample(clock:project.frameClock, duration:project.duration, time:currentTime)
+    }
+    var canvasPose: Pose { pose(at:previewFrame?.time ?? currentTime) }
+    var pose: Pose { pose(at:currentTime) }
+
+    private func pose(at time: Double) -> Pose {
         let key = revision &+ project.layers.count &* 31 &+ project.bones.count &* 101
-        if let c = poseCache, c.key == key, c.time == currentTime { return c.pose }
-        let p = Pose(project: project, time: currentTime)
-        poseCache = (key, currentTime, p)
+        if let c = poseCache, c.key == key, c.time == time { return c.pose }
+        let p = Pose(project: project, time: time)
+        poseCache = (key, time, p)
         return p
     }
 

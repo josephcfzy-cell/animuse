@@ -110,9 +110,11 @@ extension ChatAttachmentChecks {
         // videos. Do not allocate a 128 MiB blob to test the second budget.
         for seconds in 6...60 {
             for count in 1...6 {
-                let sampling = try ChatAttachmentImporter.movieSampling(seconds:seconds,backgrounds:count)
+                let request = try ChatAttachmentImporter.MovieRequest(clock:minute.frameClock,seconds:seconds,backgrounds:count)
+                let sampling = try request.sampling(duration:120)
                 let share = (seconds * 24 + count - 1) / count
-                check((1...90).contains(sampling.limit) && (1...16).contains(sampling.hold) &&
+                check(sampling.loopTicks == share && sampling.cut &&
+                      (1...90).contains(sampling.limit) && (1...16).contains(sampling.hold) &&
                       sampling.hold * sampling.limit >= share && (sampling.limit-1) * sampling.hold < share,
                       "bounded movie budget \(seconds)s/\(count)")
             }
@@ -120,19 +122,37 @@ extension ChatAttachmentChecks {
         await pick([movie])
         let real = try await ChatAttachmentImporter.apple.stage(draft.items,project:initial,time:0,
                                                                  filmSeconds:60,audioDirectory:directory)
-        check(real.backdrops.first?.hold == 16 && real.notes.contains {
-            $0.contains("每 16 个工程帧") && $0.contains("不含原声") && $0.contains("循环")
-        },"reference sampling and audio policy are visible")
+        let short = real.backdrops.first
+        check(short?.hold == 1 && short?.loopTicks == 24 && short?.frames.count == 24 &&
+              Set(short?.frames.map(\.pngBase64) ?? []).count == 24 && real.notes.contains {
+            $0.contains("每个工程帧取 1 张") && $0.contains("不含原声") && $0.contains("最多 90 张") &&
+            $0.contains("循环") && !$0.contains("前段") && !$0.contains(movie)
+        },"one second in a minute retains all 24 pictures, visible limits and no private name")
         let decoder = ChatAttachmentImporter.apple
-        let expensive = ChatAttachmentImporter(still:decoder.still,movie:{ _,_,_,limit in
+        let expensive = ChatAttachmentImporter(still:decoder.still,movie:{ _,request in
+            let limit = try request.sampling(duration:60).limit
             let frame = ImageSequence.Frame(name:"fixture",pngBase64:String(repeating:"A",count:2*1024*1024),
                                             width:160,height:90)
-            return (Array(repeating:frame,count:limit),false)
+            return (Array(repeating:frame,count:limit),60,false)
         },artwork:decoder.artwork,audioLength:decoder.audioLength,voiceLevels:decoder.voiceLevels,render:decoder.render)
         do {
             _ = try await expensive.stage(draft.items,project:initial,time:0,filmSeconds:60,audioDirectory:directory)
             check(false,"oversize decoded images accepted")
         } catch ChatAttachment.Issue.decodedBudget { check(true,"reject, never silently skip/downsample frames") }
+
+        for frames in [23,25] {
+            let broken = ChatAttachmentImporter(still:decoder.still,movie:{ _,_ in
+                let frame = ImageSequence.Frame(name:"fixture",pngBase64:"AAAA",width:160,height:90)
+                return (Array(repeating:frame,count:frames),1,false)
+            },artwork:decoder.artwork,audioLength:decoder.audioLength,voiceLevels:decoder.voiceLevels,render:decoder.render)
+            do {
+                _ = try await broken.stage(draft.items,project:initial,time:0,filmSeconds:60,audioDirectory:directory)
+                check(false,"incorrect cached count accepted")
+            } catch ChatAttachment.Issue.decode {
+                check(!draft.isEmpty && vm.project == minute,"partial and excessive caches fail atomically")
+            }
+        }
+        checks += try await movieCadence(root)
 
         // A → B → A. The movie keeps advancing while B is on screen. 86 mod
         // 24 is 14, so restarting the movie at the return cannot pass.
@@ -184,6 +204,77 @@ extension ChatAttachmentChecks {
             let pose = Pose(project:target,time:marker.time)
             check(pose.isVisible(longPlates[plan[i]]) && !pose.isVisible(longPlates[1-plan[i]]),
                   "only the assigned recurring still at cut \(i)")
+        }
+        return checks
+    }
+
+    @MainActor private static func movieCadence(_ root:URL) async throws -> Int {
+        let clock = FrameClock(nominal:24)
+        let request = try ChatAttachmentImporter.MovieRequest(clock:clock,seconds:60,backgrounds:1)
+        var checks = 0
+        func check(_ ok:Bool,_ why:String,line:Int = #line) {
+            guard ok else { fatalError("Movie cadence \(line): \(why)") }
+            checks += 1
+        }
+        // Test all 24 fps source lengths, including one tick either side
+        // of each step change and the full 90-sample ceiling.
+        for n in 1...1441 {
+            let sample = try request.sampling(duration:clock.seconds(n))
+            let target = min(1440,n)
+            check(sample.loopTicks == target && sample.cut == (n > 1440) &&
+                  sample.hold == (target - 1)/90 + 1 && (1...90).contains(sample.limit) &&
+                  sample.limit == (target - 1)/sample.hold + 1,"bounded densest cache \(n)")
+        }
+        let part = try request.sampling(duration:90.25 / 24)
+        check(part.hold == 2 && part.limit == 46 && part.loopTicks == 91,"partial final tick is a picture")
+        let tiny = try request.sampling(duration:0.001)
+        check(tiny.hold == 1 && tiny.limit == 1 && tiny.loopTicks == 1,"nonempty subframe asset")
+        for bad in [Double.nan,.infinity,-1,0,Double.greatestFiniteMagnitude] {
+            do {
+                _ = try request.sampling(duration:bad)
+                check(false,"invalid asset clock accepted")
+            } catch ChatAttachment.Issue.decode { check(true,"bad duration refused before extraction") }
+        }
+        let bounded = try ChatAttachmentImporter.MovieRequest(clock:clock,seconds:60,backgrounds:2,remaining:24)
+        try bounded.checkEncodedBytes(24)
+        do {
+            try bounded.checkEncodedBytes(25)
+            check(false,"decoded movie over the remaining basket was accepted")
+        } catch ChatAttachment.Issue.decodedBudget { check(true,"remaining base64 budget before allocation") }
+        let ntsc = FrameClock(nominal:30,denominator:1001)
+        let direct = try ChatAttachmentImporter.MovieRequest(clock:ntsc,seconds:nil,backgrounds:0)
+        let classic = try direct.sampling(duration:1)
+        check(direct.clock == ntsc && classic.hold == 2 && classic.limit == 90 && classic.loopTicks == nil,
+              "direct edit / face capture keeps project clock and fixed step")
+        do {
+            _ = try ChatAttachmentImporter.MovieRequest(clock:ntsc,seconds:6,backgrounds:1)
+            check(false,"film unexpectedly retimed")
+        } catch ChatAttachment.Issue.filmClock { check(true,"film requires 24 fps") }
+
+        let items = try ChatAttachment.read(["odd-loop.mp4","location-2.png"].map { root.appendingPathComponent($0) },
+                                            sequence:false,remaining:MediaIdentity.byteLimit,available:6)
+        let stage = try await ChatAttachmentImporter.apple.stage(items,project:Project(),time:0,filmSeconds:60,
+                                                                 audioDirectory:ProjectStore.audioDirectory)
+        check(stage.backdrops.first?.hold == 2 && stage.backdrops.first?.frames.count == 46 &&
+              stage.backdrops.first?.loopTicks == 91 && stage.project.audio == nil && stage.project.audioArrangement == nil,
+              "91 pictures plus longer sound do not create an audio-length cache")
+        var film = stage.project
+        for tick in [0,127,268] { film.addMarker(time:clock.seconds(tick),name:"镜头 \(tick)") }
+        let notes = try stage.decorate(&film,assignments:[0,1,0])
+        check(notes.contains { $0.contains("每 91 帧循环") } && notes.contains { $0.contains("切回不重播") },
+              "cutaway and exact loop duration are disclosed")
+        let copy = try ProjectFile.decode(JSONEncoder().encode(film))
+        let roots = copy.layers.filter { $0.parentID == nil }.sorted { $0.order < $1.order }
+        check(copy == film && roots.count == 2 && roots[0].childIDs.count == 46 && copy.assets.count == 47 &&
+              roots[0].stageLane?.playback?.clock?.steps.count == 15 && copy.duration == 60 &&
+              copy.frameClock == clock && copy.audio == nil,"one editable cache, exact wraps, no sound or retime")
+        for tick in 0..<1440 {
+            let pose = Pose(project:copy,time:clock.seconds(tick))
+            guard let child = pose.activeSwitchChild(roots[0]) else { fatalError("missing odd loop frame") }
+            let b = (127..<268).contains(tick)
+            check(child.id == roots[0].childIDs[(tick % 91)/2] &&
+                  pose.isVisible(roots[1]) == b && pose.isVisible(child) != b,
+                  "91-tick loop is neither padded nor restarted at \(tick)")
         }
         return checks
     }

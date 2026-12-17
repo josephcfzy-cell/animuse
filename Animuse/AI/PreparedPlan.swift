@@ -265,6 +265,8 @@ struct PreparedPlan {
             guidance = "请使用未做布尔运算的矢量图层，核对形状编号及排序方向。"
         case "bad linked bucket":
             guidance = "选同层无填充轮廓和贯穿线，指定一侧的局部内点。直线可贯穿凸曲线或简单多边形；单段单调贝塞尔须贯穿凸多边形。只能固定已有的静态联动填色。"
+        case "bad bucket seam":
+            guidance = VectorBucket.Problem.seam.localizedDescription
         case "bad bucket ring":
             guidance = VectorBucket.Problem.ring.localizedDescription
         case "bad bucket":

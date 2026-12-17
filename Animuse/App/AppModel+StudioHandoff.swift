@@ -199,6 +199,9 @@ extension AppModel {
                 case .change(let value):
                     kind = .desk(try EditorDesk.prepare(value,in:deskStore.load(),live:currentDeskLayout))
                 }
+            } else if StudioRenderPlan.valid(action), action.shape == "cache" {
+                let audit = try StudioRenderPlan.answer(action,in:project,at:currentTime)
+                kind = .inspection(applyPreviewCache(.inspect) + "\n\n离屏图层估算（与播放缓存分开）：\n" + audit)
             } else if action == PictureQCNotes.command {
                 kind = .pictureNotes(try preparePictureNotes())
             } else if StudioDiscovery.valid(action), action.shape == "picture_result" {

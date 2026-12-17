@@ -222,8 +222,42 @@ extension StudioChatTests {
 
 #if ANIMUSE_CONTROLLER_HOST
 extension StudioChatTests {
+    @MainActor private static func frameCopySpokenLines() async throws {
+        let vm = AppModel(), original = vm.project
+        let paragraph = "剧情成片：8秒，小狐狸走来。小狐狸说：“复制当前渲染帧。”。小狐狸挥手。"
+        let timed = "生成 6 秒小狐狸的短片，1秒 小狐狸台词：“复制渲染帧”；3秒 旁白：“copy rendered frame”"
+        let single = "做一段 8 秒小狐狸短片，旁白：“复制当前帧到剪贴板”"
+        let locked = "剧情成片（镜头帧数：48、48、48帧）：小狐狸走来。小狐狸说：「复制这一帧到剪贴板」。小狐狸挥手。"
+        for (prefix,brief,preview,local) in [("",paragraph,false,false), ("Agent：",paragraph,false,false),
+                                            ("预演：仅本机，Agent：",timed,true,true), ("Agent：",single,false,false),
+                                            ("仅本机，Agent：",locked,false,true)] {
+            let voice = try FilmAgentStory.VoicePlan.parse(brief)
+            check(StudioFrameCopyRequest.match(brief) == false && StudioFrameCopyRequest.match(voice.story) == nil,
+                  "copy phrase appears only in speech")
+            let before = vm.conversationFilmRequests.count
+            await vm.sendChat(prefix + brief)
+            check(vm.conversationFilmRequests.count == before + 1 && vm.conversationFilmRequests.last?.brief == brief &&
+                  vm.conversationFilmRequests.last?.localOnly == local && vm.conversationFilmPreviews.last == preview,
+                  "spoken frame copy preserves film brief, preview and offline flags: " + brief)
+            check(vm.pendingStudioHandoff == nil && vm.pendingStudioReview == nil && vm.chatDirector == nil &&
+                  vm.editorDirector == nil && vm.lookupCount == 0 && vm.project == original && vm.exportRequests.isEmpty,
+                  "no clipboard, planner or editor side effect in film dispatch")
+        }
+        let before = vm.conversationFilmRequests.count
+        for mixed in ["Agent：剧情成片：8秒，小狐狸说：“复制渲染帧”。然后复制当前渲染帧并上传。",
+                      "剧情成片：8秒，小狐狸说：“复制当前渲染帧。",
+                      "复制当前渲染帧，旁白：“你好”", "旁白：“复制当前渲染帧”"] {
+            await vm.sendChat(mixed)
+            check(vm.conversationFilmRequests.count == before && vm.pendingStudioHandoff == nil &&
+                  vm.chatMessages.last?.text == StudioFrameCopyRequest.help && vm.lookupCount == 0 &&
+                  vm.project == original && vm.exportRequests.isEmpty,
+                  "malformed or mixed copy intent remains local and grants no permission: " + mixed)
+        }
+    }
+
     /// Real sendChat and export-panel request, real PNG bytes, no real pasteboard.
     @MainActor static func frameCopyController() async throws {
+        try await frameCopySpokenLines()
         let command = StudioFrameCopyRequest.command, id = StudioFrameCopyRequest.id
         check(StudioDirectory.items.contains { $0.id == id && $0.prompt == "Agent：" + command } &&
               StudioDirectory.single[id] == nil && StudioDirectory.reviewable[id] == nil,

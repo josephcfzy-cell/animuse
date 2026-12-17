@@ -223,11 +223,13 @@ extension MohoWriter {
         let commands = base.shapes.reduce(0) { $0 + $1.commands.count }
         for track in tracks {
             for branch in actionDials[track.driver] ?? [] {
-                let stops = track.stops.filter { branch.contains($0.angle) }.sorted { abs($0.angle) < abs($1.angle) }
+                let stops = track.stops.compactMap { stop in
+                    branch.continuousFrame(stop.angle).map { ($0, stop) }
+                }.sorted { $0.0 < $1.0 }
                 guard !stops.isEmpty else { continue }
                 guard (all.count + stops.count) * commands <= 140_000 else { throw Problem.limit }
                 let start = all.count
-                for stop in stops {
+                for (_, stop) in stops {
                     var sample = points
                     for (index, delta) in zip(stop.indices, stop.deltas) {
                         sample[index] = sample[index] + delta * stop.strength
@@ -235,7 +237,7 @@ extension MohoWriter {
                     guard let art = base.replacingPositions(sample) else { throw Problem.malformed }
                     all.append(art)
                 }
-                list.append(.init(title: branch.name, frames: [0] + stops.map { branch.frame($0.angle) },
+                list.append(.init(title: branch.name, frames: [0] + stops.map { $0.0 },
                                   samples: start..<all.count))
             }
         }

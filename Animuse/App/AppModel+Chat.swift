@@ -130,6 +130,22 @@ extension AppModel {
         return "模型请求未完成。未收到可执行结果。"
     }
 
+    /// Only an exact user command may open a local clipboard preview. Ignore
+    /// a substring match *only* when the film parser placed it in speech.
+    /// Never turn a stripped story or a planner reply into permission.
+    private static func frameCopyIntent(_ prompt: String) -> Bool? {
+        let goal = DirectorRequest.explicitAgentGoal(prompt) ?? prompt
+        let match = StudioFrameCopyRequest.match
+        guard let exact = match(DirectorRequest.withoutLocalPrefix(goal)) else { return nil }
+        if exact { return true }
+        guard goal.utf8.count <= 4800,
+              let voice = try? FilmAgentStory.VoicePlan.parse(goal),
+              match(voice.story) == nil,
+              match(voice.line ?? "") != nil || voice.cues.contains(where:{ match($0.text) != nil }),
+              DirectorRequest.routes(prompt) else { return false }
+        return nil
+    }
+
     func sendChat(_ raw: String) async {
         DiagLog.note("提交", "控制器收到文字指令 · \(raw.count) 字")
         await generateAnimation(raw, inChat: true)
@@ -184,6 +200,16 @@ extension AppModel {
             resolvedCloudModel = ""
         }
 
+        // Use only the literal user request. A plan, repeated suggestion or
+        // rewritten follow-up cannot evict frames or change playback mode.
+        let cacheGoal = DirectorRequest.explicitAgentGoal(prompt) ?? prompt
+        if let request = StudioPreviewCacheRequest.parse(DirectorRequest.withoutLocalPrefix(cacheGoal)) {
+            answered = true
+            let reply = applyPreviewCache(request, preview:input.preview)
+            if inChat { assistantNote(reply) } else { showToast(reply) }
+            return
+        }
+
         if let immediate, !input.preview {
             answered = true
             let message = executeImmediateEditorCommand(immediate)
@@ -204,8 +230,7 @@ extension AppModel {
         let stepInspection = DirectorRequest.explicitAgentGoal(text) ?? text
         // Only the original user text may initiate a frame-copy preview.
         // Never take this request from a rewritten follow-up or model plan.
-        let copyGoal = DirectorRequest.explicitAgentGoal(prompt) ?? prompt
-        if let exact = StudioFrameCopyRequest.match(DirectorRequest.withoutLocalPrefix(copyGoal)) {
+        if let exact = Self.frameCopyIntent(prompt) {
             answered = true
             let reply: String
             if !exact { reply = StudioFrameCopyRequest.help }
@@ -1131,6 +1156,29 @@ extension AppModel {
         chatMessages.append(ChatMessage(role: .assistant, text: text))
         showReplyCard = true
         scheduleReplyHide()
+    }
+
+    /// Native controls and chat share the same per-window, non-document operation.
+    @discardableResult
+    func applyPreviewCache(_ request: StudioPreviewCacheRequest, preview: Bool = false) -> String {
+        guard request != .invalid else { return StudioPreviewCacheRequest.help }
+        guard let frames = renderer?.previewFrames else { return "本窗口没有可用的 Metal 画布，无法缓存预览帧。" }
+        if request == .inspect { return frames.report(onion:onionSkin) }
+        if preview { return "预演未修改缓存。" + frames.report(onion:onionSkin) }
+        let note: String
+        switch request {
+        case .clear:
+            frames.clear()
+            note = frames.limit == 0 ? "已清空。" : "已清空。继续播放会重新缓存。"
+        case .limit(let count):
+            guard frames.setLimit(count) else { return StudioPreviewCacheRequest.help }
+            note = count == 0 ? "已关闭并清空。" : "播放画面按工程帧率取样，不改变声音或导出。"
+        case .inspect, .invalid: return StudioPreviewCacheRequest.help
+        }
+        #if !ANIMUSE_CONTROLLER_HOST
+        objectWillChange.send()
+        #endif
+        return note + frames.report(onion:onionSkin)
     }
 
     private func executeImmediateEditorCommand(_ command: ImmediateEditorCommand) -> String {

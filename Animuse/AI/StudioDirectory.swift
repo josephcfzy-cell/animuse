@@ -126,6 +126,9 @@ enum StudioDirectory {
         // opening a draft or a handoff must not change the system pasteboard.
         list.append(Item(.chat,StudioFrameCopyRequest.id,StudioFrameCopyRequest.command,
                          "Agent：" + StudioFrameCopyRequest.command,StudioFrameCopyRequest.help))
+        for (name, prompt) in StudioPreviewCacheRequest.examples {
+            list.append(Item(.chat,"chat." + name,prompt,"Agent：" + prompt,StudioPreviewCacheRequest.help))
+        }
         let toolDialogue = "工具对话：检查图层《主角》，然后把图层《主角》移动到画布中央，持续1秒"
         list.append(Item(.chat,"chat.toolDialogue","先检查再编辑",toolDialogue,
                          "所选云端模型接收匿名操作与获准的数值（如画布尺寸、当前帧、居中偏移）。名称、素材、路径和聊天历史留在本机。"))
@@ -450,5 +453,45 @@ enum StudioFrameCopyRequest {
         if phrases.contains(where: { s.contains($0) }) ||
             (s.contains("剪贴板") && s.contains("帧") && s.contains("复制")) { return false }
         return nil
+    }
+}
+
+/// Local playback preferences, never provider-authored ActionSpecs. The
+/// pre-existing "检查渲染缓存" remains a read-only offscreen texture audit.
+enum StudioPreviewCacheRequest: Equatable {
+    case inspect, clear, limit(Int), invalid
+
+    static let examples = [
+        ("previewCacheInspect","检查预览帧缓存"),
+        ("previewCacheLimit","设置预览帧缓存 100帧"),
+        ("previewCacheClear","清空预览帧缓存"),
+        ("previewCacheOff","关闭预览帧缓存")
+    ]
+    static let help = "请单独发送「设置预览帧缓存 100帧」（1–300 帧）、「检查预览帧缓存」、「清空预览帧缓存」或「关闭预览帧缓存」。仅本窗口，最多 48 MiB。"
+
+    static func parse(_ raw: String) -> Self? {
+        let text = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        // A quoted line in a film, layer label or JSON parameter is data,
+        // not an instruction. Claim only the leading verb + noun. A leading
+        // negation can block an effect but is never removed for execution.
+        let verbs = ["设置","清空","关闭","检查","查看"]
+        let nouns = ["预览帧缓存","预览缓存"]
+        let denied = ["不要","别","先别","不允许"].first(where:text.hasPrefix)
+        let head = text.dropFirst(denied?.count ?? 0)
+        let startsCommand = verbs.contains { verb in
+            nouns.contains { head.hasPrefix(verb + $0) }
+        } || ["设置渲染缓存","清空渲染缓存","关闭渲染缓存"].contains { head.hasPrefix($0) }
+        guard startsCommand else { return nil }
+        guard denied == nil else { return .invalid }
+        guard text.utf8.count <= 128, text.rangeOfCharacter(from:.controlCharacters) == nil else { return .invalid }
+        switch text {
+        case "检查预览帧缓存","检查预览缓存","查看预览帧缓存","查看预览缓存": return .inspect
+        case "清空预览帧缓存","清空预览缓存","清空渲染缓存": return .clear
+        case "关闭预览帧缓存","关闭预览缓存","关闭渲染缓存": return .limit(0)
+        default:
+            guard let parts = StudioPhrases.match(#"设置(?:预览帧缓存|预览缓存|渲染缓存) *([1-9][0-9]{0,2}) *帧"#,text),
+                  let limit = Int(parts[1]), limit <= 300 else { return .invalid }
+            return .limit(limit)
+        }
     }
 }

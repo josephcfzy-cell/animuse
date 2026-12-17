@@ -115,9 +115,9 @@ extension StudioPhrases {
             a.shape = ["原线填色":"vector","跨层描摹":"visible","可见层填色":"visible","画面描摹":"canvas"][m[1]] ?? ""
             a.value = Double(m[5]) ?? .nan; a.color = m[6]; return a
         }
-        if let m = match(#"闭环原线填色\s*"# + name + #"\s+"# + pair + #"\s+(#[A-Fa-f0-9]{6})"#,t) {
-            a.preset = "vector_bucket"; a.shape = "ring"; a.target = m[1]
-            a.x = Double(m[2]) ?? .nan; a.y = Double(m[3]) ?? .nan; a.color = m[4]; return a
+        if let m = match(#"(闭环原线填色|微缝原线填色)\s*"# + name + #"\s+"# + pair + #"\s+(#[A-Fa-f0-9]{6})"#,t) {
+            a.preset = "vector_bucket"; a.shape = m[1] == "微缝原线填色" ? "seam" : "ring"; a.target = m[2]
+            a.x = Double(m[3]) ?? .nan; a.y = Double(m[4]) ?? .nan; a.color = m[5]; return a
         }
         if let m = match(#"固定填色\s*"# + name + #"\s+"# + pair,t) {
             a.preset = "vector_bucket"; a.shape = "bake"; a.target = m[1]
@@ -184,8 +184,13 @@ extension StudioSuite {
     /// through the real, revision-bound native preview.
     static func refusal(_ plan: PlanSpec, prompt: String, denied: Bool) -> String? {
         let studio = plan.actions.filter { edits.contains($0.preset) }
-        guard !studio.isEmpty else { return nil }
         let s = prompt.lowercased().filter { !$0.isWhitespace }
+        if s.hasPrefix("微缝原线填色") || studio.contains(where:{ $0.preset == "vector_bucket" && $0.shape == "seam" }) {
+            guard !plan.clearFirst, plan.actions.count == 1, let action = studio.first,
+                  action.preset == "vector_bucket", action.shape == "seam", bucketRequested(action,by:prompt)
+            else { return "请单独指定微缝原线填色，例如「微缝原线填色 线稿 40,30 #825AD9」。不自动改为描摹或焊接。" }
+        }
+        guard !studio.isEmpty else { return nil }
         if denied || ["无需","不必","不要","禁止","不允许","donot","never"].contains(where:s.contains) {
             return "没有执行编辑。请单独指定需要的操作。"
         }
@@ -231,9 +236,10 @@ extension StudioSuite {
         let mode: String
         switch (a.preset,a.shape) {
         case ("vector_bucket",""): mode = #"(?:矢量填色|油漆桶|本层描摹|(?<!原线)(?<!可见层)(?<!联动)(?<!固定)填色|填充|bucket|flood\s*fill)"#
-        case ("vector_bucket","ring"):
+        case ("vector_bucket","ring"), ("vector_bucket","seam"):
             let exact = prompt.trimmingCharacters(in:.whitespacesAndNewlines)
-            let pattern = #"闭环原线填色\s*"# + layer + #"\s+"# + n + #"\s*[,，]\s*"# + n + #"\s+(#[A-Fa-f0-9]{6})"#
+            let operation = a.shape == "seam" ? "微缝原线填色" : "闭环原线填色"
+            let pattern = operation + #"\s*"# + layer + #"\s+"# + n + #"\s*[,，]\s*"# + n + #"\s+(#[A-Fa-f0-9]{6})"#
             guard valid(a),let parsed = StudioPhrases.match(pattern,exact) else { return false }
             return Double(parsed[1]) == a.x && Double(parsed[2]) == a.y && parsed[3].uppercased() == a.color.uppercased()
         case ("vector_bucket","linked"): mode = "联动填色"

@@ -82,19 +82,47 @@ extension ChatAttachmentImporter {
         let w = file[16..<20].reduce(0) { $0*256+Int($1) }, h = file[20..<24].reduce(0) { $0*256+Int($1) }
         return Frame(name:name,pngBase64:file.base64EncodedString(),width:Double(w),height:Double(h))
     }
-    static let apple = Self(still:{ data,name,_ in try png(data,name) },movie:{ url,clock,step,limit in
+    /// Read the actual video time base, not a six-digit decimal or the
+    /// container duration (which can include an audio-only tail).
+    private static func videoDuration(_ url:URL) throws -> Double {
+        struct Probe:Decodable {
+            struct Stream:Decodable { let duration_ts:Int64; let time_base:String }
+            let streams:[Stream]
+        }
+        let run = Process(), pipe = Pipe()
+        run.executableURL = URL(fileURLWithPath:"/usr/bin/env")
+        run.arguments = ["ffprobe","-v","error","-protocol_whitelist","file","-select_streams","v:0",
+                         "-show_entries","stream=duration_ts,time_base","-of","json",url.path]
+        run.standardOutput = pipe
+        try run.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        run.waitUntilExit()
+        guard run.terminationStatus == 0,
+              let entry = try JSONDecoder().decode(Probe.self,from:data).streams.first else { throw Issue.decode }
+        let parts = entry.time_base.split(separator:"/")
+        guard parts.count == 2, let n = Double(parts[0]), let d = Double(parts[1]), n > 0, d > 0
+        else { throw Issue.decode }
+        return Double(entry.duration_ts) * n / d
+    }
+
+    static let apple = Self(still:{ data,name,_ in try png(data,name) },movie:{ url,request in
+        let duration = try videoDuration(url)
+        let plan = try request.sampling(duration:duration)
+        let clock = request.clock, step = plan.hold, limit = plan.limit
+        try Task.checkCancellation()
         let target = ProjectStore.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:target,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:target) }
         let run = Process()
         run.executableURL = URL(fileURLWithPath:"/usr/bin/env")
-        run.arguments = ["ffmpeg","-nostdin","-v","error","-threads","1","-i",url.path,
-                         "-vf","fps=\(clock.rate/Double(step))","-frames:v",String(limit),"-threads","1",target.appendingPathComponent("%03d.png").path]
+        run.arguments = ["ffmpeg","-nostdin","-v","error","-threads","1","-protocol_whitelist","file","-i",url.path,
+                         "-vf","fps=\(clock.numerator)/\(clock.denominator * step):round=up",
+                         "-frames:v",String(limit),"-threads","1",target.appendingPathComponent("%03d.png").path]
         try run.run(); run.waitUntilExit()
         guard run.terminationStatus == 0 else { throw Issue.decode }
         let frames = try FileManager.default.contentsOfDirectory(at:target,includingPropertiesForKeys:nil)
             .sorted { $0.path < $1.path }.map { try png(Data(contentsOf:$0),"视频") }
-        return (frames,false)
+        return (frames,duration,duration * clock.rate > Double(limit * step) + 1e-8)
     },artwork:{ _,_,_,_,_ in throw Issue.unsupported }, audioLength:{ file in
         guard let samples = VoiceSamples.readWAV(file,sampleRate:48000,channels:2) else { throw Issue.audio }
         return Double(samples.count)/96000

@@ -180,9 +180,25 @@ enum MohoExchange {
         guard json.count <= maxJSON else { throw Problem.limit }
         let bytes = try archive(json)
         var preview = try decode(bytes, name: project.name)
+        try verifyVisibility(project, readback: preview.project)
         preview.notes = Array(Set(preview.notes).union(writer.notes)).sorted()
         preview.receipt = MohoPreflight.inspect(project, includeProduction: includeProduction, output: preview.structure)
         return Output(bytes: bytes, preview: preview)
+    }
+
+    /// The plan checks Double arithmetic; the preview also sees the actual
+    /// serialized numbers and channel associations. Imported bone IDs are
+    /// fresh, so compare slots in the writer's single skeleton, not UUIDs.
+    static func verifyVisibility(_ source: Project, readback: Project) throws {
+        for layer in source.layers where MohoPreflight.supportsSmartVisibility(layer, in: source) {
+            guard let original = layer.smartChannels?.first(where: { $0.property == .layerVisibility }),
+                  let copy = readback.layer(layer.id)?.smartChannels?.first(where: { $0.property == .layerVisibility }),
+                  let driver = source.boneIndex(original.driver), readback.boneIndex(copy.driver) == driver,
+                  copy.stops.count == original.stops.count,
+                  zip(original.stops, copy.stops).allSatisfy({
+                      abs($0.angle - $1.angle) <= 1e-12 && $0.delta == $1.delta && $1.incoming?.hold == true
+                  }) else { throw MohoPreflight.GateProblem.readback }
+        }
     }
 
     static func archive(_ json: Data) throws -> Data {
