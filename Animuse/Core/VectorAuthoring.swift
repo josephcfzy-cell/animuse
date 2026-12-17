@@ -58,13 +58,17 @@ enum VectorAuthoring {
         case split(command:Int, t:Double)
         case delete(command:Int)
         case curvature(command:Int, amount:Double)
-        case magnet(samples:[Vec2], radius:Double, strength:Double, restore:Bool, falloff:Falloff = .smooth)
+        /// nil retains the whole-shape/cage tool. An empty explicit selection
+        /// must never turn into a stroke across the whole drawing.
+        case magnet(samples:[Vec2], radius:Double, strength:Double, restore:Bool,
+                    falloff:Falloff = .smooth, anchors:[Int]? = nil)
     }
     enum Problem: LocalizedError {
         case input, path, handle, lock, topology, key, radius, complex, stale
-        case contour, incompatible, weld, distance, indexed, slicing, junction, labeled
+        case contour, incompatible, weld, distance, indexed, slicing, junction, labeled, selection
         var errorDescription: String? {
             switch self {
+            case .selection: return "请指定同一形状内 1–16 个可见且未联动的锚点。重复闭合点只选一端，不能选 Z、网格或发生开合变化的接缝。"
             case .junction: return "请选择同层不同形状的开放路径锚点，可选线中节点。每组 2–32 笔，每笔一个点；请检查该节点是否已经联动。"
             case .labeled: return "请先在精调路径中解除此笔的联动并恢复隐藏锚点，再重建命令编号。"
             case .contour: return "两个形状的子路径须逐一对应且开闭一致；指定起点只适用于单条闭合参考轮廓。"
@@ -176,7 +180,8 @@ enum VectorAuthoring {
         guard time.isFinite, (0...project.duration).contains(time) else { throw VectorPointError.time }
         let i = try editable(layerID,in:project)
         var layer = project.layers[i]
-        if shape == -1, case let .magnet(path,radius,strength,restore,falloff) = operation {
+        if shape == -1, case let .magnet(path,radius,strength,restore,falloff,anchors) = operation {
+            guard anchors == nil else { throw Problem.selection }
             guard keyed, let initial = layer.warpCage else { throw Problem.key }
             var cage = initial
             try cage.validate(boneIDs:Set(project.bones.map(\.id)))
@@ -299,24 +304,47 @@ enum VectorAuthoring {
         guard var sample = layer.vectorArt(at:time,samplingPaint:false) else { throw VectorPointError.layer }
         let original = sample.shapes[shape].commands
         var result = original, count = 1
+        var restricted = false
         switch operation {
         case let .move(command,role,target,link):
             try move(&result,at:command,role:role,to:target,link:link)
         case let .curvature(command,amount):
             try curve(&result,at:command,amount:amount)
-        case let .magnet(path,radius,strength,restore,falloff):
+        case let .magnet(path,radius,strength,restore,falloff,anchors):
             guard !restore || (keyed && layer.hasPointKeys && time > 1e-7),
                   let zero = layer.vectorArt(at:0,samplingPaint:false) else { throw Problem.key }
             let brush = try Brush(path,radius:radius,strength:strength,restore:restore,falloff:falloff)
-            count = try brush.sweep(&result,rest:zero.shapes[shape].commands)
+            let selection = try anchors.map {
+                try magnetSlots($0,base:base.shapes[shape],current:sample.shapes[shape],zero:zero.shapes[shape])
+            }
+            if let selection, let track = layer.pointAnimation {
+                try verifyMagnetSeams(selection,shape:shape,base:base,track:track)
+            }
+            restricted = selection != nil
+            count = try brush.sweep(&result,rest:zero.shapes[shape].commands,selection:selection)
         case .split,.delete,.morph,.weld,.junction,.release,.visibility: throw Problem.input
         }
         guard original != result else { return 0 }
         sample.shapes[shape].commands = result
-        try sample.propagateJunctions(from:shape)
+        // Restricted selections cannot contain junctions; do not touch
+        // branches on any other shape, even to move them a zero distance.
+        if !restricted { try sample.propagateJunctions(from:shape) }
         sample.bounds = VectorArt.computeBounds(sample.shapes)
         try check(sample)
-        if keyed {
+        if keyed && restricted {
+            // Point keys share one clock. Never retime an existing key or
+            // restart a neighbouring anchor's easing when inserting a pose.
+            guard time == 0 || time > 1e-7 else { throw Problem.slicing }
+            if let near = layer.pointAnimation?.key(at:time), near.time != time { throw Problem.slicing }
+            if let first = layer.pointAnimation?.keys.first, time > 0 && time <= first.time && first.time > 0 {
+                // A track may start after frame zero. Its first pose is
+                // implicitly held backwards; keep the original at zero.
+                guard first.time > 1e-7, time > 1e-7 else { throw Problem.slicing }
+                let initial = VectorPointKey(time:0,positions:first.positions)
+                layer.pointAnimation?.keys.insert(initial,at:0)
+            }
+            try installMorph(&layer,sample,time:time)
+        } else if keyed {
             let old = layer.pointAnimation?.key(at:time)
             try layer.keyVectorArt(sample,at:time,easing:old?.easing ?? .easeInOut)
             if let old, let slot = layer.pointAnimation?.keys.firstIndex(where: { $0.id == old.id }) {
@@ -555,6 +583,82 @@ private extension VectorAuthoring {
 }
 
 extension VectorAuthoring {
+    static let magnetLimit = 16
+
+    /// A selection addresses command numbers, never a flattened point index.
+    /// Only expand a seam when M and the final endpoint are exactly the same
+    /// in the source, the displayed pose and frame zero. A coincidental overlap
+    /// at one time cannot authorize another endpoint to move.
+    static func magnetSlots(_ requested:[Int],base:VectorShape,current:VectorShape,zero:VectorShape) throws -> Set<Int> {
+        guard (1...magnetLimit).contains(requested.count) else { throw Problem.selection }
+        var slots = Set<Int>()
+        for n in requested {
+            let join = try Join(current.commands,at:n)
+            var owners = [n]
+            if join.closed && (n == join.start || n == join.last) {
+                for path in [base.commands,current.commands,zero.commands] {
+                    guard path.indices.contains(join.last),
+                          let start = path[join.start].endPoint, let end = path[join.last].endPoint,
+                          (join.repeated ? start == end : start.distance(to:end) >= 1e-7) else { throw Problem.selection }
+                }
+                if join.repeated { owners = [join.start,join.last] }
+            }
+            for owner in owners {
+                guard base.hiddenAnchors?.contains(owner) != true, base.pointJunctions?[owner] == nil,
+                      slots.insert(owner).inserted else { throw Problem.selection }
+            }
+        }
+        return slots
+    }
+
+    /// Two endpoints can also coincide at rest and frame zero but separate
+    /// in a later pose. Such a pair isn't a stable shared anchor.
+    private static func verifyMagnetSeams(_ slots:Set<Int>,shape:Int,base:VectorArt,track:VectorPointAnimation) throws {
+        let commands = base.shapes[shape].commands
+        var aliases = [(Int,Int)]()
+        for n in slots {
+            guard case .move = commands[n] else { continue }
+            let join = try Join(commands,at:n)
+            if join.repeated { aliases.append((join.start,join.last)) }
+        }
+        if aliases.isEmpty { return }
+        var offsets = [Int:Int]()
+        for (i,pt) in PointEditing.points(in:base).enumerated() where pt.ref.shape == shape && pt.ref.role == .anchor {
+            offsets[pt.ref.command] = i
+        }
+        // validate(for:) already checked every key's size against this topology.
+        for (first,last) in aliases {
+            guard let a = offsets[first], let b = offsets[last],
+                  track.keys.allSatisfy({ $0.positions[a] == $0.positions[b] }) else { throw Problem.selection }
+        }
+    }
+
+    /// Read the actual staged geometry, including the outgoing cubic stored
+    /// on the *next* command. Report touched slots beyond the generic first
+    /// eight commands and distinguish a handle-only recovery from a miss.
+    static func magnetReport(_ anchors:[Int],shape:Int,time:Double,before:Layer,after:Layer) throws -> String {
+        guard let source = before.art, source.shapes.indices.contains(shape),
+              let old = before.vectorArt(at:time,samplingPaint:false),
+              let next = after.vectorArt(at:time,samplingPaint:false),
+              let zero = before.vectorArt(at:0,samplingPaint:false),
+              source.pointTopology == old.pointTopology, source.pointTopology == next.pointTopology,
+              source.pointTopology == zero.pointTopology else { throw Problem.selection }
+        let slots = try magnetSlots(anchors,base:source.shapes[shape],current:old.shapes[shape],zero:zero.shapes[shape])
+        func number(_ x:Double) -> String { if let n = Int(exactly:x) { return String(n) }; return String(x) }
+        func xy(_ p:Vec2) -> String { "\(number(p.x)),\(number(p.y))" }
+        var edits = [Int:[String]]()
+        for (a,b) in zip(PointEditing.points(in:old),PointEditing.points(in:next)) where a.position != b.position {
+            let owner = a.ref.command - (a.ref.role == .controlOut ? 1 : 0)
+            guard a.ref.shape == shape, slots.contains(owner) else { throw Problem.selection }
+            let name = a.ref.role == .anchor ? "锚" : (a.ref.role == .controlOut ? "出柄" : "入柄")
+            edits[owner,default:[]].append("\(name) \(xy(a.position)) → \(xy(b.position))")
+        }
+        guard !edits.isEmpty else { throw Problem.selection }
+        return slots.sorted().map { slot in
+            "#\(slot) " + (edits[slot]?.joined(separator:" · ") ?? "未变")
+        }.joined(separator:"\n")
+    }
+
     /// A continuous brush, not one imprint per reported touch. Restoration
     /// takes the strongest falloff on the swept capsule. Push advects each
     /// anchor along the polyline using steps <= radius/6; collinear input
@@ -613,19 +717,20 @@ extension VectorAuthoring {
 
         /// Attached handles share the anchor's displacement or recovery
         /// factor. This keeps tangent length and angle on untouched knots.
-        func sweep(_ path:inout [PathCommand], rest:[PathCommand]) throws -> Int {
+        func sweep(_ path:inout [PathCommand], rest:[PathCommand], selection:Set<Int>? = nil) throws -> Int {
             guard path.count == rest.count else { throw VectorPointError.topology }
             let before = path
             var prior = (delta:Vec2.zero,blend:0.0)
             var changes = Set<Int>()
             func mapped(_ point:Vec2, _ target:Vec2, _ edit:(delta:Vec2,blend:Double), owner:Int) -> Vec2 {
+                if edit.blend == 0 && edit.delta == .zero { return point }
                 let next = edit.blend == 1 ? target : point.lerp(target,edit.blend)+edit.delta
                 if next != point { changes.insert(owner) }
                 return next
             }
             for i in path.indices {
                 guard let anchor = before[i].endPoint else { prior = (.zero,0); continue }
-                let edit = response(anchor)
+                let edit = selection?.contains(i) == false ? (delta:Vec2.zero,blend:0.0) : response(anchor)
                 switch (before[i],rest[i]) {
                 case (.move(let p),.move(let p0)):
                     path[i] = .move(mapped(p,p0,edit,owner:i))

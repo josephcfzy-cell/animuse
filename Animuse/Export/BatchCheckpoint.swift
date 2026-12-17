@@ -17,6 +17,7 @@ struct BatchCheckpoint: Codable, Sendable {
         let document: String? // nil → a final hard-cut reel of the preceding documents
         let title: String
         let movie: Result?
+        let itemOptions: BatchItemOptions?
     }
 
     let version: Int
@@ -25,7 +26,10 @@ struct BatchCheckpoint: Codable, Sendable {
     static let byteLimit = 512 * 1024
 
     init(jobs: [BatchJob], settings: BatchRenderSettings) throws {
-        version = 1
+        // Uniform queues keep writing v1. A reader predating v2 must refuse
+        // per-item overrides, not silently restore a muted row with sound.
+        let usesOverrides = jobs.contains { $0.itemOptions != BatchItemOptions() }
+        version = usesOverrides ? 2 : 1
         self.settings = settings
         rows = try jobs.map { job in
             var result: Result?
@@ -35,7 +39,11 @@ struct BatchCheckpoint: Codable, Sendable {
             }
             var document: String?
             if case .document(let id) = job.source { document = id }
-            return Row(id: job.id, document: document, title: job.title, movie: result)
+            guard document != nil || job.itemOptions == BatchItemOptions() else {
+                throw BatchRenderProblem.checkpoint
+            }
+            return Row(id: job.id, document: document, title: job.title, movie: result,
+                       itemOptions: usesOverrides && document != nil ? job.itemOptions : nil)
         }
         try validate()
     }
@@ -46,11 +54,18 @@ struct BatchCheckpoint: Codable, Sendable {
     }
 
     private func validate() throws {
-        guard (0...600).contains(settings.segmentSeconds ?? 0), version == 1, (1...BatchRenderQueue.maximumJobs).contains(rows.count),
+        guard (0...600).contains(settings.segmentSeconds ?? 0), (1...2).contains(version),
+              (1...BatchRenderQueue.maximumJobs).contains(rows.count),
               Set(rows.map(\.id)).count == rows.count else { throw BatchRenderProblem.checkpoint }
+        if version == 2, !rows.contains(where: { ($0.itemOptions ?? BatchItemOptions()) != BatchItemOptions() }) {
+            throw BatchRenderProblem.checkpoint
+        }
         var files = Set<String>()
         for (i, row) in rows.enumerated() {
-            guard row.title.utf8.count <= 2048 else { throw BatchRenderProblem.checkpoint }
+            guard row.title.utf8.count <= 2048,
+                  (row.itemOptions != nil) == (version == 2 && row.document != nil),
+                  row.itemOptions?.muted != true || row.movie?.spec.hasAudio != true
+            else { throw BatchRenderProblem.checkpoint }
             if let id = row.document {
                 guard Self.validID(id) else { throw BatchRenderProblem.checkpoint }
             } else if i < 2 || i != rows.count - 1 { throw BatchRenderProblem.checkpoint }
@@ -137,7 +152,8 @@ struct BatchCheckpoint: Codable, Sendable {
             try Task.checkCancellation()
             let source: BatchJob.Source = row.document.map(BatchJob.Source.document)
                 ?? .reel(result.map(\.id))
-            var job = BatchJob(id: row.id, title: row.title, source: source)
+            var job = BatchJob(id: row.id, title: row.title, source: source,
+                               itemOptions: row.itemOptions ?? BatchItemOptions())
             if let output = row.movie {
                 let url = directory.appendingPathComponent(output.file)
                 let parts = result.compactMap { item -> BatchMovie? in

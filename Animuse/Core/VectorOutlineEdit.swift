@@ -36,6 +36,7 @@ enum VectorOutlineEdit {
         else { return ink }
         for i in value.stops.indices where rgba(value.stops[i].hex) == base {
             if base.a != replacement.a { value.stops[i].pressure = nil }
+            else { value.stops[i].pressure?.pigment = nil }
             value.stops[i].hex = color
         }
         return value

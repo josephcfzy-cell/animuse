@@ -177,6 +177,117 @@ for f in V.Falloff.allCases {
 let half = try V.Brush([Vec2(0,0),Vec2(40,0)],radius:60,strength:0.5,restore:true,falloff:.linear)
 check(close(half.apply(Vec2(17,30),to:Vec2(100,100),rest:.zero),Vec2(75,75)),"strength and radial weight combine")
 
+// Restricted continuous strokes: all other knots are deliberately inside
+// the brush. Check ownership, not just the final outline or command count.
+do {
+    let host = AppModel()
+    host.project = initial
+    func commit(_ op:V.Operation,_ t:Double,_ keyed:Bool = true) throws {
+        host.currentTime = t
+        let count = try host.commitVectorEdit(layerID:id,shape:0,operation:op,time:t,keyed:keyed,
+            epoch:host.documentEpoch,revision:host.revision)
+        check(count > 0,"selected stroke changed native geometry")
+    }
+    func shifted(_ slots:[Int]) -> V.Operation {
+        .magnet(samples:[Vec2(45,96),Vec2(61,112)],radius:500,strength:1,
+                restore:false,falloff:.constant,anchors:slots)
+    }
+    try commit(shifted([2,4]),0,false)
+    let pushed = host.project.layers[0]
+    for (left,right) in zip(PointEditing.points(in:art),PointEditing.points(in:pushed.art!)) {
+        let owner = left.ref.command - (left.ref.role == .controlOut ? 1 : 0)
+        let moved = left.ref.shape == 0 && [0,2,4].contains(owner)
+        check(right.ref == left.ref && right.position == (moved ? left.position+Vec2(16,16) : left.position),
+              "selected seam and disjoint knot own only their own tangent arms")
+    }
+    let summary = try V.magnetReport([2,4],shape:0,time:0,before:initial.layers[0],after:pushed)
+    check(summary.contains("#0 锚 45,96 → 61,112") && summary.contains("#4 锚 45,96 → 61,112") &&
+          summary.contains("入柄") && summary.contains("出柄") && !summary.contains("#1 "),"seam aliases and measured arms")
+    let snapshot = host.project, revision = host.revision
+    for slots in [[],[-1],[1,1],[0,4],[5],[9],Array(0...16)] {
+        reject("invalid or duplicate magnet selection \(slots)") { try commit(shifted(slots),0,false) }
+    }
+    reject("replayed selected stroke") {
+        try host.commitVectorEdit(layerID:id,shape:0,operation:shifted([1]),time:0,keyed:false,
+                                  epoch:host.documentEpoch,revision:revision-1)
+    }
+    check(host.project == snapshot && host.history.undoStack.count == 1,"failed selected strokes are atomic")
+    try commit(.visibility(command:1,hidden:true),0,false)
+    reject("hidden magnet anchor") { try commit(shifted([1]),0,false) }
+
+    host.project = initial
+    try commit(.move(command:1,role:.anchor,target:Vec2(96,48),link:.free),0)
+    try commit(.move(command:1,role:.anchor,target:Vec2(96,104),link:.free),2)
+    try commit(.move(command:2,role:.anchor,target:Vec2(182,130),link:.free),2)
+    host.project.layers[0].pointAnimation!.keys[0].curveWindow = Vec2(0.1,0.9)
+    let original = host.project, t = 0.75
+    let source = original.layers[0], old = source.vectorArt(at:t)!, q = position(old,1)
+    var ambiguous = original
+    let seam = PointEditing.points(in:art).firstIndex(where:{ $0.ref == PointRef(shape:0,command:4,role:.anchor) })!
+    ambiguous.layers[0].pointAnimation!.keys[1].positions[seam].x += 10
+    let splitSeam = ambiguous
+    reject("a seam that separates only in a later key cannot silently select two points") {
+        try V.apply(layerID:id,shape:0,operation:shifted([0]),time:0,keyed:true,in:&ambiguous)
+    }
+    check(ambiguous == splitSeam,"ambiguous closure unchanged")
+    try commit(.magnet(samples:[q+Vec2(-80,5),q+Vec2(80,5)],radius:10,strength:0.8,
+                       restore:true,falloff:.smooth,anchors:[1]),t)
+    let output = host.project, result = output.layers[0], keys = result.pointAnimation!.keys
+    check(keys.map(\.time) == [0,t,2] && keys[0].id == source.pointAnimation!.keys[0].id &&
+          keys[2] == source.pointAnimation!.keys[1],"slice protects existing IDs and terminal key")
+    check(keys[0].curveWindow?.y == keys[1].curveWindow?.x && keys[1].curveWindow?.y == 0.9,
+          "outgoing window is split, not restarted")
+    let edited = result.vectorArt(at:t)!, zero = source.vectorArt(at:0)!
+    for (command,role) in [(1,PointRef.Role.anchor),(1,.controlIn),(2,.controlOut)] {
+        let expected = position(old,command,role).lerp(position(zero,command,role),0.4)
+        check(close(position(edited,command,role),expected),"reverse blends toward authored frame zero by smooth(1/2)*0.8")
+    }
+    for frame in 0...96 {
+        let time = Double(frame)/48
+        let lhs = PointEditing.points(in:source.vectorArt(at:time)!)
+        let rhs = PointEditing.points(in:result.vectorArt(at:time)!)
+        for (a,b) in zip(lhs,rhs) {
+            let owner = a.ref.command - (a.ref.role == .controlOut ? 1 : 0)
+            if a.ref.shape != 0 || owner != 1 {
+                check(close(a.position,b.position),"unselected source clock at \(frame), \(a.ref)")
+            }
+        }
+    }
+    try ProjectPack.save(output,audioURL:nil,to:file("Selected-Magnet.animuse-pack"))
+    let reopened = try ProjectPack.load(Data(contentsOf:file("Selected-Magnet.animuse-pack"))).0
+    check(reopened == output && host.history.undo(current:reopened,time:t)?.0 == original,"selected stroke reopen + one undo")
+    check(host.history.redo(current:original,time:t)?.0 == reopened,"selected stroke redo")
+    host.project = original
+    host.project.layers[0].pointAnimation!.keys[0].easing = .segmentStep
+    host.project.layers[0].pointAnimation!.keys[0].curveWindow = nil
+    let noSplit = host.project
+    reject("unsliceable easing fails closed") { try commit(shifted([1]),t) }
+    check(host.project == noSplit,"no partial step key")
+    host.project = original
+    host.project.layers[0].pointAnimation!.keys.removeFirst()
+    let first = host.project.layers[0].vectorArt(at:0)
+    try commit(shifted([1]),2)
+    check(host.project.layers[0].vectorArt(at:0) == first,"retain implicit frame zero before first late key is changed")
+
+    var long = Project(name:"长轮廓")
+    long.duration = 3
+    let points = (0...18).map { Vec2(10+Double($0)*8,50) }
+    let line = try V.draw(name:"长笔画",points:points,smooth:true,tolerance:0,closed:false,
+                          fill:nil,stroke:"#115599",width:2,appendTo:nil,in:&long)
+    try V.apply(layerID:line,shape:0,operation:.move(command:14,role:.controlOut,target:Vec2(119,47),link:.free),
+                time:1,keyed:true,in:&long)
+    let before = long
+    try V.apply(layerID:line,shape:0,operation:.magnet(samples:[Vec2(110,50),Vec2(120,50)],radius:4,
+                strength:1,restore:true,anchors:[13]),time:1,keyed:true,in:&long)
+    let measured = try V.magnetReport([13],shape:0,time:1,before:before.layers[0],after:long.layers[0])
+    check(measured.contains("#13 出柄 119,47 → ") && !measured.contains("锚 ") &&
+          long.layers[0].vectorArt(at:1) == before.layers[0].vectorArt(at:0),"handle-only recovery past first inspection page")
+    let complete = long
+    let miss = try V.apply(layerID:line,shape:0,operation:.magnet(samples:[.zero,.unitX],radius:3,
+                           strength:1,restore:false,anchors:[13]),time:1.5,keyed:true,in:&long)
+    check(miss == 0 && long == complete,"a miss does not split the track or create an empty key")
+}
+
 // Mesh: use actual AppModel commit, native cage fold checks and SVG exports.
 app.project = Project(name:"网格磁笔")
 app.project.canvasWidth = 300; app.project.canvasHeight = 180; app.project.duration = 3
@@ -189,6 +300,10 @@ let card = VectorArt(shapes:[
 app.project.layers = [Layer(id:id,name:"叶芯",kind:.vector,art:card,pivot:bounds.center,bounds:bounds)]
 try app.project.setWarpCage(layerID:id,columns:2,rows:2,vertex:4,offset:Vec2(4,0),time:0)
 let gridBefore = app.project
+reject("an anchor mask never falls back to all warp controls") {
+    try edit(.magnet(samples:[Vec2(154,90),Vec2(156,98)],radius:32,strength:1,restore:false,anchors:[1]),at:1,keyed:true,shape:-1)
+}
+check(app.project == gridBefore,"restricted cage rejection is atomic")
 let center = bounds.center+Vec2(4,0), destination = center+Vec2(42,-15)
 try edit(.magnet(samples:[center,destination],radius:32,strength:1,restore:false),at:1,keyed:true,shape:-1)
 let meshChanged = app.project

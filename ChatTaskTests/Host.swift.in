@@ -7,6 +7,8 @@ struct PlanSpec { var marker = "" }
 enum PlannerKind { case builtin, onDevice, cloud }
 struct FilmAgentState { var isRunning = false, hasDrawingHold = false }
 enum ChatPlanner { static let initialSuggestions = ["initial"] }
+// Only identity and invalidation matter to the extracted draft observers.
+typealias FilmDubbingHold = UUID
 typealias StudioReview = UUID
 typealias StudioHandoff = UUID
 @MainActor final class AppModel {

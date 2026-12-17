@@ -55,6 +55,8 @@ extension StudioActions {
     }
 
     static func unsafeEffect(_ plan: PlanSpec) -> ActionSpec? {
+        if let brush = plan.actions.first(where:StudioInk.isSelectedMagnet),
+           plan.clearFirst || plan.actions.count != 1 { return brush }
         if let action = plan.actions.first(where: { StudioLocalEffect.ids.contains($0.preset) }) {
             return plan.actions.count == 1 && !plan.clearFirst && StudioLocalEffect.valid(action) ? nil : action
         }
@@ -87,6 +89,15 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        // Check both directions: an omitted selection must never become a
+        // whole-shape magnetic stroke, or a different edit/app effect.
+        if prompt.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("选点磁笔") ||
+            plan.actions.contains(where:StudioInk.isSelectedMagnet) ||
+            (prompt.contains("选点磁笔") && plan.actions.contains(where:{ $0.preset == StudioInk.magnet.rawValue })) {
+            guard !plan.clearFirst, let exact = StudioInk.selectedCommand(prompt), plan.actions == [exact]
+            else { return StudioToolScope.reply(StudioInk.selectedHelp) }
+            return plan
+        }
         if StudioProduction.claimsWindow(prompt) ||
             plan.actions.contains(where:{ $0.preset == "track_motion" && !$0.side.isEmpty }) {
             guard !plan.clearFirst, let exact = StudioProduction.windowCommand(prompt), plan.actions == [exact]
@@ -262,11 +273,13 @@ extension StudioActions {
         }
         // A complete pressure command must not silently become a plain
         // stroke, another width mode or an edit of a different drawing.
-        if prompt.contains("压感透明") && (prompt.contains("矢量画笔") || prompt.contains("沿线笔压")) {
+        if (prompt.contains("压感透明") && (prompt.contains("矢量画笔") || prompt.contains("沿线笔压"))) ||
+            (prompt.contains("压感变色") && prompt.contains("沿线笔压")) ||
+            plan.actions.contains(where:{ $0.pressureInkRequest?.drift != nil }) {
             guard !plan.clearFirst, let literal = StudioPhrases.plan(prompt),
                   literal.actions.contains(where:{ $0.pressureInkRequest != nil }),
                   literal.actions == plan.actions else {
-                return StudioToolScope.reply("请核对画稿、压力、透明度与等宽设置。例：沿线笔压 潮线 0 压感透明 60。")
+                return StudioToolScope.reply("请核对画稿、压力与参数。例：沿线笔压 潮线 0 压感透明 60，或：沿线笔压 潮线 0 压感变色 45 -20 10。")
             }
         }
         let requestedInk = prompt.contains("笔刷噪声键") || prompt.contains("笔刷噪声节拍") ||

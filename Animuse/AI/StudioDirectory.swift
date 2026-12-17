@@ -133,12 +133,14 @@ enum StudioDirectory {
         list.append(Item(.chat,"chat.toolDialogue","先检查再编辑",toolDialogue,
                          "所选云端模型接收匿名操作与获准的数值（如画布尺寸、当前帧、居中偏移）。名称、素材、路径和聊天历史留在本机。"))
         for (id,prompt) in [("dispatchBatch","智能调度：把《片头》和《片尾》按顺序拼成有声短片"),
+                            ("dispatchRows","智能调度：把《片头》和《片尾》分别导出 逐段：1原尺寸、2半尺寸静音"),
                             ("dispatchRetry","智能调度：重试渲染队列中未完成的任务"),
                             ("dispatchLink","智能调度：把《布景》中的图层《远山》作为引用"),
                             ("dispatchRefresh","智能调度：逐级同步全部工程引用")] {
             list.append(Item(.chat,"chat."+id,prompt,prompt,"云端工具提案，只发送操作词和编号，确认前不执行"))
         }
         for (id,prompt) in [("batchRun","批量导出 片头、片尾 合片 有声"),("batchStart","开始渲染队列"),
+                            ("batchRows","批量导出 片头、片尾 有声 逐段：1原尺寸、2半尺寸静音"),
                             ("batchRetry","重试未完成渲染"),("batchRedo","重新渲染第2段"),("batchReplay","整批重新渲染 半尺寸 静音"),
                             ("linkScene","引用工程《布景》"),("refreshScene","刷新第1个引用"),("refreshScenes","刷新全部引用"),
                             ("linkRoot","引用工程《布景》的图层《远山》"),("relinkScene","重新关联第1个引用到《新布景》"),

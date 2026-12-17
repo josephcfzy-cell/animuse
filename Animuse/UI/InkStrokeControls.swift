@@ -29,7 +29,7 @@ struct InkStrokeControls: View {
                     .accessibilityIdentifier("ink.shape")
                     if !source.commands.isEmpty {
                         if let response = profile.pressureSummary {
-                            pressureControls(response)
+                            pressureControls(response, tone:profile.driftSummary)
                         }
                         anchor(source, profile)
                         Divider()
@@ -68,7 +68,7 @@ struct InkStrokeControls: View {
         point = max(0, ref.command - (ref.role == .controlOut ? 1 : 0))
     }
 
-    private func pressureControls(_ response: InkProfile.PressureSummary) -> some View {
+    private func pressureControls(_ response: InkProfile.PressureSummary, tone: InkProfile.DriftSummary?) -> some View {
         let slot = index
         return VStack(alignment:.leading,spacing:6) {
             Text(response.detail).monospacedDigit()
@@ -83,9 +83,49 @@ struct InkStrokeControls: View {
                 .accessibilityIdentifier("ink.pressureOpacity")
             Text("只改带原始压力的基准点，0% 恢复不透明。笔宽、手动改过透明度的点和笔锋帧不变。")
                 .foregroundStyle(Theme.secondary)
+            if let tone {
+                DisclosureGroup("压感变色") {
+                    VStack(alignment:.leading,spacing:6) {
+                        Text(tone.detail).monospacedDigit()
+                        driftSlider("色相", "hue", \.hue, 180, tone)
+                        driftSlider("饱和度", "saturation", \.saturation, 100, tone)
+                        driftSlider("明度", "value", \.value, 100, tone)
+                        Text("满压时偏移所选度数和百分点，轻按按比例减弱。只改留有原色的基准点，保留透明度、手调点和笔锋帧。")
+                            .foregroundStyle(Theme.secondary)
+                        Button("恢复压感原色") {
+                            edit("恢复压感原色 · \(slot)") { try $0.setPressureDrift(shape:slot,drift:.init()) }
+                        }
+                        .disabled(tone.drift == .init())
+                        .accessibilityIdentifier("ink.pressureDrift.reset")
+                    }
+                }
+                .accessibilityIdentifier("ink.pressureDrift")
+            }
         }
         .disabled(layer.tags.contains(where:{ $0.hasPrefix("animuse:linked:") })
                   || layer.jointPatch != nil || vm.project.layer(layer.parentID)?.meshStage != nil)
+    }
+
+    private func driftSlider(_ label: String, _ id: String, _ channel: WritableKeyPath<InkStop.Drift,Int>,
+                             _ limit: Double, _ tone: InkProfile.DriftSummary) -> some View {
+        let slot = index
+        let amount = tone.drift[keyPath:channel]
+        return HStack(spacing:6) {
+            Text(label).frame(width:48,alignment:.leading)
+            Slider(value:Binding(get:{ Double(amount) },set:{ value in
+                let next = Int(value.rounded())
+                guard next != amount else { return }
+                edit("压感\(label) · \(slot)",coalesce:0.4) { draft in
+                    guard let art = draft.art, art.shapes.indices.contains(slot),
+                          var drift = art.shapes[slot].ink?.driftSummary?.drift else { throw InkError.missing }
+                    drift[keyPath:channel] = next
+                    try draft.setPressureDrift(shape:slot,drift:drift)
+                }
+            }),in:(-limit)...limit,step:1)
+                .accessibilityLabel("压感\(label)")
+                .accessibilityIdentifier("ink.pressureDrift." + id)
+            Text("\(amount)").monospacedDigit().frame(width:36,alignment:.trailing)
+        }
     }
 
     private func anchor(_ shape: VectorShape, _ profile: InkProfile) -> some View {

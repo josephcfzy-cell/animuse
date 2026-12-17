@@ -1080,7 +1080,7 @@ enum AnimationAgent {
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     For exact 调整填色键 requests, inspect_solid_fill at the named layer, shape and frame before proposing shape_fill mode key. After writing, use its exact verification receipt to compare the authored key, not merely the sampled color or a project summary.
     For ink_edge, inspect_ink at the current clip time on the exact layer, shape and command page before editing. Afterward, read the requested command's stored hidden_edge using the receipt. A different command, shape, layer or page does not verify the edit.
-    For vector_brush pressure opacity or ink_profile 压感透明, verify each write with the receipt's exact inspect_ink page. Before retuning, inspect_ink page 1 on that shape at the playhead; only existing pressure samples qualify. Base alpha is separate from animated color.
+    For vector_brush pressure opacity or ink_profile 压感透明/压感变色, verify each write with the receipt's exact inspect_ink page. Before retuning, inspect_ink page 1 on that shape at the playhead. 压感变色 needs pressure_drift_count>0; compare pressure_hsv, pressure_example and unchanged alpha. Base colors are not timed colors.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
     Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha. For projected group-edge toggles use the returned receiver and page, not the source group. For exact 蒙版权重, 蒙版顺序 or 蒙版胶片 read all authored mask pages at the current time before applying one edit; then follow all returned verify_with_inspect_mask_stack receipts before finishing.
     For master_lift use inspect_master_lift(first,last), or inspect_master_lift_pair(first,last,second_first,second_last) with shape=two and x/y as second range. Call with the identical address before and after. Verify all black/silent slots and protected A/V boundaries at unchanged length.
@@ -1886,23 +1886,32 @@ enum AnimationAgent {
             let shape: Int
             let time: Double
             let response: InkProfile.PressureSummary
+            let tone: InkProfile.DriftSummary?
 
             var address: Object { ["target":name,"shape":shape,"page":1,"time":time] }
 
             func matches(_ call: StudioToolCall, _ result: Object) -> Bool {
-                call.name == "inspect_ink" && result["layer"] as? String == id.uuidString &&
-                result["shape"] as? Int == shape && result["page"] as? Int == 1 &&
-                result["time"] as? Double == time &&
-                result["pressure_opacity_percent"] as? Int == response.strength &&
-                result["pressure_count"] as? Int == response.count &&
-                result["pressure_alpha_min"] as? Int == response.minimum &&
-                result["pressure_alpha_max"] as? Int == response.maximum
+                guard call.name == "inspect_ink", result["layer"] as? String == id.uuidString,
+                      result["shape"] as? Int == shape, result["page"] as? Int == 1,
+                      result["time"] as? Double == time,
+                      result["pressure_opacity_percent"] as? Int == response.strength,
+                      result["pressure_count"] as? Int == response.count,
+                      result["pressure_alpha_min"] as? Int == response.minimum,
+                      result["pressure_alpha_max"] as? Int == response.maximum else { return false }
+                guard let tone else { return true }
+                guard let sample = result["pressure_example"] as? Object else { return false }
+                return result["pressure_hsv"] as? [Int] == [tone.drift.hue,tone.drift.saturation,tone.drift.value] &&
+                    result["pressure_drift_count"] as? Int == tone.count &&
+                    result["pressure_shifted"] as? Int == tone.shifted &&
+                    sample["command"] as? Int == tone.command &&
+                    sample["source_rgb"] as? String == tone.originalRGB &&
+                    sample["base_rgba"] as? String == tone.baseRGBA
             }
         }
 
         private var latestPressure: PressureReceipt?
         private var literalPressure: PlanSpec? {
-            guard goal.contains("压感透明"), let exact = StudioPhrases.plan(goal),
+            guard goal.contains("压感透明") || goal.contains("压感变色"), let exact = StudioPhrases.plan(goal),
                   !exact.clearFirst, !exact.actions.isEmpty,
                   exact.actions.allSatisfy({ $0.pressureInkRequest != nil }) else { return nil }
             return exact
@@ -1926,8 +1935,19 @@ enum AnimationAgent {
                   art.shapes.indices.contains(slot), let ink = art.shapes[slot].ink,
                   let visible = layer.vectorArt(at:time,samplingPaint:false),
                   visible.shapes.indices.contains(slot), visible.shapes[slot].ink == ink,
-                  let response = ink.pressureSummary, response.strength == edit.percent else { return nil }
-            return PressureReceipt(id:layer.id,name:name,shape:slot,time:time,response:response)
+                  let response = ink.pressureSummary else { return nil }
+            let tone = ink.driftSummary
+            if let drift = edit.drift {
+                // Replay every point, not only the representative colour.
+                // This also certifies that no alpha, key or width was changed.
+                guard tone?.drift == drift, let index = draft.layerIndex(layer.id) else { return nil }
+                var expected = draft
+                do {
+                    try expected.layers[index].setPressureDrift(shape:slot,drift:drift)
+                    guard try expected.reconcilingLiveRigEdit(from:draft) == project else { return nil }
+                } catch { return nil }
+            } else if edit.percent != response.strength { return nil }
+            return PressureReceipt(id:layer.id,name:name,shape:slot,time:time,response:response,tone:tone)
         }
 
         private var latestInkEdge:ActionSpec? { plan.actions.last.flatMap { $0.preset == "ink_edge" ? $0 : nil } }
@@ -2235,6 +2255,9 @@ enum AnimationAgent {
                    let rows = output["stops"] as? [Object] {
                     if output["page"] as? Int == 1, let count = output["pressure_count"] as? Int, count > 0 {
                         offered.insert("pressure:\(plan.actions.count):\(layer):\(shape)")
+                        if let n = output["pressure_drift_count"] as? Int, n > 0 {
+                            offered.insert("pressure-color:\(plan.actions.count):\(layer):\(shape)")
+                        }
                     }
                     for row in rows {
                         if let command = row["command"] as? Int {
@@ -3385,6 +3408,7 @@ enum AnimationAgent {
                             if let base = profile.stops.first(where:{ $0.command == i && $0.time == nil }),
                                let input = base.adjustablePressure {
                                 row["pressure"] = input.force; row["base_rgba"] = base.hex
+                                if let pigment = base.adjustablePigment { row["source_rgb"] = pigment.source }
                             }
                         }
                         return row
@@ -3401,6 +3425,13 @@ enum AnimationAgent {
                         result["pressure_count"] = pressure.count
                         result["pressure_alpha_min"] = pressure.minimum
                         result["pressure_alpha_max"] = pressure.maximum
+                        if let tone = profile.driftSummary {
+                            result["pressure_hsv"] = [tone.drift.hue,tone.drift.saturation,tone.drift.value]
+                            result["pressure_drift_count"] = tone.count
+                            result["pressure_shifted"] = tone.shifted
+                            result["pressure_example"] = ["command":tone.command,"source_rgb":tone.originalRGB,
+                                                          "base_rgba":tone.baseRGBA] as Object
+                        }
                     }
                     return result
                 }
@@ -5703,9 +5734,10 @@ enum AnimationAgent {
                       let first = Int(exactly:a.y), let last = Int(exactly:a.to),
                       offered.contains("inspect_master_insert_span:\(anchor):\(source):\(first):\(last)") else { return nil }
             }
-            if let slot = parsed.actions[0].pressureInkRequest?.shape {
+            if let edit = parsed.actions[0].pressureInkRequest, let slot = edit.shape {
+                let tag = edit.drift == nil ? "pressure" : "pressure-color"
                 guard let layer = StudioActions.exactLayer(parsed.actions[0].target,in:draft),
-                      offered.contains("pressure:\(plan.actions.count):\(layer.id.uuidString):\(slot)") else { return nil }
+                      offered.contains("\(tag):\(plan.actions.count):\(layer.id.uuidString):\(slot)") else { return nil }
             }
             if id == "ink_edge" {
                 guard let (layer,shape,command) = inkEdgeAddress(parsed.actions[0],in:draft),

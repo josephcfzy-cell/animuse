@@ -2129,36 +2129,71 @@ enum FilmAgentStory {
         return shots
     }
 
-    /// The local script owns scene boundaries even when a remote director
-    /// supplies the choreography. A repeated setting reuses its original art.
-    static func locations(_ brief:String, board:DirectorBoard) throws -> [String] {
-        guard let body = storyBody(brief) else { return Array(repeating:board.setting,count:board.shots.count) }
-        let authored = storyBeats(body),alignment = shotBeatAlignment(authored)
-        guard !authored.isEmpty,board.shots.count == alignment.count else { throw DirectionFailure("分镜与原文句数不一致，无法对齐场景。") }
-        // Resolve only real beats. Opening and closing coverage inherit
-        // the actual first/last place, never the model's synthetic text.
-        let beats = authored
-        var last = board.setting
-        var result = [String]()
-        for beat in beats {
+    /// The same resolver drives local preflight and the final render. Until a
+    /// place is actually named or recognized, nil means that the director's
+    /// opening setting is still unknown. Never invent a location to test it.
+    private static func locationTrack(_ authored:[String]) throws -> [String?] {
+        guard !authored.isEmpty else { throw DirectionFailure("请写明剧情内容。") }
+        var last:String?
+        var result = [String?]()
+        for beat in authored {
+            let malformed = DirectionFailure("每镜只写一个完整场景，例如【灯塔湾】。")
             if let open = beat.firstIndex(of:"【") {
-                guard let close = beat[open...].firstIndex(of:"】"),
-                      !beat[beat.index(after:close)...].contains("【") else {
-                    throw DirectionFailure("每镜只写一个完整场景，例如【灯塔湾】。")
+                guard let close = beat.firstIndex(of:"】"), open < close,
+                      !beat[beat.index(after:open)...].contains("【"),
+                      !beat[beat.index(after:close)...].contains("】") else {
+                    throw malformed
                 }
                 let name = String(beat[beat.index(after:open)..<close])
                 guard DirectorBoard.settings.contains(name) else {
                     throw DirectionFailure("没有这个场景，请使用【森林】【海边日落】【灯塔湾】等内置场景。")
                 }
                 last = name
-            } else if let match = DirectorBoard.settings.first(where:beat.contains) {
+            } else if beat.contains("】") { throw malformed }
+            else if let match = DirectorBoard.settings.first(where:beat.contains) {
                 last = match
             } else if let theme = SceneComposer.theme(matching:beat) { last = theme.name }
             result.append(last)
         }
-        guard Set(result).count <= 6 else { throw DirectionFailure("单片最多使用六套不同布景。") }
-        if authored.count == 1 { return [result[0],result[0],result[0]] }
-        if authored.count == 2 { return result+[result[1]] }
+        // Coverage inherits the real first/last beat, never a model-invented set.
+        if authored.count == 1 { return Array(repeating:result[0],count:3) }
+        if authored.count == 2 { return result + [result[1]] }
+        return result
+    }
+
+    private static let tooManySets = DirectionFailure("单片最多使用六套不同布景。")
+    private static let tooManyPlates = DirectionFailure("背景素材多于分镜，无法按镜头完整分配。请减少背景素材或增加分镜。")
+    private static let missingPlateLabel = DirectionFailure("多场景使用附件背景时，请在首镜和每次转场、切回时写明【场景名】，例如【森林】和【灯塔湾】。")
+
+    /// Call only on the parsed, dialogue-free script. A director can repair
+    /// a board, not an invalid local label or a missing attachment. Report
+    /// those before requesting a storyboard, not in the model retry loop.
+    static func preflightLocations(_ brief:String, backdropCount:Int) throws {
+        guard let body = storyBody(brief) else { return }
+        let track = try locationTrack(storyBeats(body))
+        let known = track.compactMap { $0 }
+        let distinct = Set(known).count
+        guard distinct <= 6 else { throw tooManySets }
+        guard backdropCount > 0 else { return }
+        guard backdropCount <= track.count else { throw tooManyPlates }
+        if known.count != track.count {
+            // With two or more known sets an unlabeled first scene can never
+            // satisfy the explicit multi-set binding rule. With zero or one,
+            // a director may still choose the same set: recheck after planning.
+            guard distinct <= 1 else { throw missingPlateLabel }
+            return
+        }
+        _ = try plateAssignments(brief,locations:known,count:backdropCount)
+    }
+
+    static func locations(_ brief:String, board:DirectorBoard) throws -> [String] {
+        guard let body = storyBody(brief) else { return Array(repeating:board.setting,count:board.shots.count) }
+        let authored = storyBeats(body)
+        guard !authored.isEmpty,board.shots.count == shotBeatAlignment(authored).count else {
+            throw DirectionFailure("分镜与原文句数不一致，无法对齐场景。")
+        }
+        let result = try locationTrack(authored).map { $0 ?? board.setting }
+        guard Set(result).count <= 6 else { throw tooManySets }
         return result
     }
 
@@ -2168,9 +2203,7 @@ enum FilmAgentStory {
     /// decide which reference to show. Call with the dialogue-free script.
     static func plateAssignments(_ brief:String, locations:[String], count:Int) throws -> [Int] {
         guard count > 0 else { return [] }
-        guard count <= locations.count else {
-            throw DirectionFailure("背景素材多于分镜，无法按镜头完整分配。请减少背景素材或增加分镜。")
-        }
+        guard count <= locations.count else { throw tooManyPlates }
         let distinct = Set(locations).count
         guard distinct > 1 else { return [] }
         guard distinct == count else {
@@ -2182,7 +2215,7 @@ enum FilmAgentStory {
         for (i,name) in locations.enumerated() {
             if i == 0 || name != locations[i-1] {
                 guard DirectorBoard.settings.contains(name), beats[i]?.contains("【\(name)】") == true else {
-                    throw DirectionFailure("多场景使用附件背景时，请在首镜和每次转场、切回时写明【场景名】，例如【森林】和【灯塔湾】。")
+                    throw missingPlateLabel
                 }
             }
             let index = order[name] ?? order.count

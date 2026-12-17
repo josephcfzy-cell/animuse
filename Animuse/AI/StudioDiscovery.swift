@@ -489,14 +489,16 @@ enum StudioDiscovery {
                     let stops = profile.stops.prefix(8).map { stop -> String in
                         let when = stop.time.map { "\($0)s" } ?? "基准"
                         let force = stop.adjustablePressure.map { " 压力\($0.force)" } ?? ""
-                        return "\(stop.command)@\(when) \(stop.width)px \(stop.hex)" + force
+                        let pigment = stop.adjustablePigment.map { " 原色" + $0.source } ?? ""
+                        return "\(stop.command)@\(when) \(stop.width)px \(stop.hex)" + force + pigment
                     }.joined(separator:"，")
                     let k = profile.sample(at:playhead), brush = profile.brush(at:playhead)
                     let phase = k.route.perPath ? " 错峰 \(k.spacing)" : ""
                     let trim = " · 描边键 \(profile.keys.count) · \(k.route.label)\(phase) · 范围 \(k.start) 到 \(k.end) · 线宽 ×\(k.widthScale)"
                     let redraw = profile.redrawEvery.map { $0 == 0 ? "随动" : "每 \($0) 帧" } ?? "每秒 \(profile.fps) 次"
                     let tone = " · 手绘强度键 \(profile.brushKeys?.count ?? 0) · 抖动 \(brush.jitter) 粗细 \(brush.widthNoise) 色差 \(brush.colorNoise) · 种子 \(profile.seed) 重绘 \(redraw)"
-                    let response = profile.pressureSummary.map { " · " + $0.detail } ?? ""
+                    let opacity = profile.pressureSummary.map { " · " + $0.detail } ?? ""
+                    let response = opacity + (profile.driftSummary.map { " · " + $0.detail } ?? "")
                     return " · 笔触 \(profile.stops.count)（\(stops)）" + response + trim + tone + " · 隐藏线段 \(profile.hiddenEdges.prefix(16))"
                 } ?? ""
                 return "\(i) \(s.commands.last == .close ? "闭" : "开") · \(op)\(s.liquidHollow == true ? "镂空" : "") · 锚点 \(anchors)\(suffix)\(ink)"
@@ -596,6 +598,7 @@ enum StudioDiscovery {
             追加矢量画笔 晚霞 星芒 宽18 #FFBE44 140,75 180,95
             新建矢量画笔 潮线 压感线 宽40 #457AFC 压感透明80 等宽 40,110,0.2 220,110,1 420,110,0.35
             沿线笔压 潮线 0 压感透明 60（0–100，按原压力重调；「检查矢量层」读回）
+            沿线笔压 潮线 0 压感变色 45 -20 10（色相、饱和度、明度；0 0 0 恢复原色）
             矢量橡皮 晚霞 宽12 140,75
             第1秒曲线变形 飘带 0 压缩 轴0,0到100,0 控制点0,0,1 40,30,1.4 70,0,1
             曲线变形 金带 0 压缩 轴32,110到288,110 静轴32,110 160,70 288,110 控制点32,110,1 160,70,1 288,110,1

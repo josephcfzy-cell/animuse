@@ -659,6 +659,7 @@ extension AppModel {
                 guard voicePlan.beatCount <= seconds*2 else {
                     throw DirectionFailure("每镜至少需要半秒，请延长片长或减少镜头。")
                 }
+                try FilmAgentStory.preflightLocations(brief,backdropCount:assets.backdropCount)
                 let source = voicePlan.miMo ? "待确认小米对白" : "本机对白"
                 update("分解剧情与对白",0.03,"剧情共 \(voicePlan.beatCount) 句 · \(source) \(voicePlan.cues.count) 句")
             }

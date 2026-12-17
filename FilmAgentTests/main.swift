@@ -727,6 +727,11 @@ enum FilmAgentTests {
     }
 
     static func main() async throws {
+        try await locationPreflightChecks()
+        if ProcessInfo.processInfo.environment["ANIMUSE_LOCATION_PREFLIGHT_ONLY"] == "1" {
+            print("PASS location preflight: \(checks) checks")
+            return
+        }
         try fullFramePresenceChecks()
         try speechCameraAuditChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_J_CUT_ONLY"] == "1" {

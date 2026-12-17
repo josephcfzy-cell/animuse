@@ -69,6 +69,12 @@ extension StudioChatTests {
           {"preset":"vector_magnet","target":"墨迹","from":0,"hint":"push","side":"smooth","size":35,"value":1,"shape":"key","moveX":1,"text":"100,40 100,64"}
         ]}
         """#),
+        ("inkSelectedPush","选点磁笔 墨迹 形状0 锚点0,2 推动 等强 半径500 强度1 1秒 坐标 45,96 61,112",#"""
+        [{"preset":"vector_magnet","target":"墨迹","from":0,"hint":"pushSelected","switchTo":"0,2","side":"constant","size":500,"value":1,"shape":"key","moveX":1,"text":"45,96 61,112"}]
+        """#),
+        ("inkSelectedRestore","选点磁笔 墨迹 形状0 锚点2 恢复 等强 半径500 强度0.5 1秒 坐标 45,96 61,112",#"""
+        [{"preset":"vector_magnet","target":"墨迹","from":0,"hint":"restoreSelected","switchTo":"2","side":"constant","size":500,"value":0.5,"shape":"key","moveX":1,"text":"45,96 61,112"}]
+        """#),
         ("inkRestore","连续磁笔 墨迹 形状0 恢复 圆形 半径32 强度1 2秒 坐标 40,64 160,64",#"""
         {"actions":[
           {"preset":"vector_magnet","target":"墨迹","from":0,"hint":"restore","side":"circular","size":32,"value":1,"shape":"key","moveX":2,"text":"40,64 160,64"}

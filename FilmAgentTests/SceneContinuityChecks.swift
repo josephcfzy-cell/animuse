@@ -1,6 +1,76 @@
 import Foundation
 
 extension FilmAgentTests {
+    /// The local storyboard owns scene identity and plate binding. A provider
+    /// cannot repair the user's label or supply a missing on-device asset.
+    static func locationPreflightChecks() async throws {
+        let overLimit = DirectorBoard.settings.prefix(7).map { "【\($0)】小狐挥手。" }.joined()
+        let failures:[(String,Int,String)] = [
+            ("剧情成片：8秒，【森林】小狐点头。【灯塔湾】小狐挥手。【森林】小狐回望。",1,"2 个不同场景"),
+            ("剧情成片：8秒，【森林】小狐点头。【灯塔湾】小狐挥手。",3,"2 个不同场景"),
+            ("剧情成片：8秒，森林里的小狐点头。【灯塔湾】小狐挥手。",2,"【场景名】"),
+            ("剧情成片：8秒，【森林】小狐点头。小狐在灯塔湾挥手。",2,"【场景名】"),
+            ("剧情成片：8秒，小狐点头。【森林】小狐挥手。【灯塔湾】小狐回望。",2,"【场景名】"),
+            ("剧情成片：8秒，小狐点头。",4,"多于分镜"),
+            ("剧情成片：8秒，【不存在的布景】小狐点头。",0,"没有这个场景"),
+            ("剧情成片：8秒，【森林】【灯塔湾】小狐点头。",0,"完整场景"),
+            ("剧情成片：8秒，【森林】】小狐点头。",0,"完整场景"),
+            ("剧情成片：8秒，】小狐点头。",0,"完整场景"),
+            ("剧情成片：8秒，" + overLimit,0,"六套"),
+            ("剧情成片（镜头帧数：29、57、58帧）：【灯塔湾】小狐点头。【森林】小狐回望。【灯塔湾】小狐挥手。",1,"2 个不同场景"),
+            ("剧情成片：8秒，用小米 MiMo 配音，【森林】小狐说：“别走”。【灯塔湾】小狐点头。",1,"2 个不同场景")
+        ]
+        for (brief,count,reason) in failures {
+            for preview in [false,true] {
+                let vm = AppModel(), draft = "Agent：" + brief
+                vm.plannerKind = .cloud
+                let original = vm.project, epoch = vm.documentEpoch
+                var finishes = [Bool]()
+                let assets = FilmAgentAssets(backdropCount:count,previewOnly:preview,
+                    decorate:{ _,_ in fatalError("invalid local input reached compositor") },
+                    finish:{ finishes.append($0) },draft:draft)
+                FilmFixture.reset(); MiMoOfflineProtocol.reset()
+                await vm.runConversationFilm(.init(brief:brief),assets:assets,protocolClass:FilmFixture.self)
+                check(vm.filmAgent.failure?.contains(reason) == true && FilmFixture.calls.isEmpty &&
+                      MiMoOfflineProtocol.calls == 0 && vm.filmAgent.voiceReview == nil,
+                      "local rejection, not a paid retry: \(reason) · \(vm.notes)")
+                check(vm.commits == 0 && vm.documentEpoch == epoch && vm.project == original &&
+                      vm.chatDraft == draft && finishes == [false] && !vm.filmAgent.hasDrawingHold &&
+                      vm.previews.isEmpty && vm.optionsUsed == nil && vm.filmAgent.outputURL == nil,
+                      "failed foreground or preview submission retains draft; media released once")
+            }
+        }
+
+        let spoken = "剧情成片：8秒，【森林】小狐狸说：“【不存在的布景】。”【灯塔湾】小狐狸点头。【森林】小狐狸挥手。"
+        let visual = try FilmAgentStory.VoicePlan.parse(spoken).story
+        try FilmAgentStory.preflightLocations(visual,backdropCount:2)
+        var board = DirectorBoard.legend
+        board.shots = Array(board.shots.prefix(3))
+        let locations = try FilmAgentStory.locations(visual,board:board)
+        let mapping = try FilmAgentStory.plateAssignments(visual,locations:locations,count:2)
+        check(locations == ["森林","灯塔湾","森林"] && mapping == [0,1,0],
+              "spoken labels cannot change location count, order or return binding")
+        try FilmAgentStory.preflightLocations("剧情成片：【森林】小狐狸点头。",backdropCount:3)
+        try FilmAgentStory.preflightLocations("生成6秒动画短片",backdropCount:4)
+
+        // The opening setting is genuinely ambiguous here. A valid same-set
+        // board may accept one plate. A different opening may not silently
+        // override that same attachment, even after the local preflight.
+        let ambiguous = "剧情成片：8秒，小狐点头。【灯塔湾】海獭回望。小狐挥手。"
+        try FilmAgentStory.preflightLocations(ambiguous,backdropCount:1)
+        board.setting = "灯塔湾"
+        let same = try FilmAgentStory.locations(ambiguous,board:board)
+        let split = try FilmAgentStory.plateAssignments(ambiguous,locations:same,count:1)
+        check(same == Array(repeating:"灯塔湾",count:3) && split.isEmpty,"retain single-set time split")
+        let vm = AppModel()
+        vm.plannerKind = .cloud
+        FilmFixture.reset()
+        await vm.runConversationFilm(.init(brief:ambiguous),assets:.init(backdropCount:1),protocolClass:FilmFixture.self)
+        check(FilmFixture.calls.count == 1 && vm.filmAgent.failure?.contains("2 个不同场景") == true &&
+              vm.commits == 0 && vm.optionsUsed == nil,"fixture chose 月夜山谷; recheck before requesting drawings")
+        FilmFixture.reset()
+    }
+
     static func sceneContinuityChecks() async throws {
         let brief = "剧情成片：8秒，【暮色竹林】固定机位小狐狸拿着星星向右走。固定机位小狐狸拿着星星向左走。【灯塔湾】固定机位小狐狸拿着星星向右走。固定机位小兔点头。切回【暮色竹林】，小狐狸拿着星星继续走。固定机位小狐狸转身向右走。"
         let old = brief.replacingOccurrences(of:"切回【",with:"【")

@@ -163,5 +163,9 @@ do {
     check(split.stops.compactMap { $0.adjustablePressure?.force } == [0.2,1,0.3],"pressure survived split")
     try p.layers[0].setPressureOpacity(shape:0,strength:45)
     check(p.layers[0].art!.shapes[0].ink!.stops[1] == split.stops[1],"preserve interpolated midpoint")
+    try p.layers[0].setPressureDrift(shape:0,drift:.init(hue:120,saturation:-20,value:-30))
+    let tinted = p.layers[0].art!.shapes[0].ink!
+    check(tinted.stops[1] == split.stops[1] && tinted.driftSummary?.count == 3,
+          "split point never inherits pressure or source pigment")
     check(try ProjectFile.decode(JSONEncoder().encode(p)) == p,"reopen pressure after split and adjustment")
 }

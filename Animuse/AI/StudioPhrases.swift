@@ -13,6 +13,11 @@ enum StudioPhrases {
     }
 
     static func plan(_ prompt: String) -> PlanSpec? {
+        if prompt.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("选点磁笔") {
+            guard let a = StudioInk.selectedCommand(prompt) else { return StudioToolScope.reply(StudioInk.selectedHelp) }
+            var result = PlanSpec(); result.title = "选点磁笔"; result.actions = [a]
+            return result
+        }
         if StudioWorkspace.rigEditCommands.contains(where:prompt.hasPrefix) {
             // User-authored source/alias labels may contain words such as
             // “刷新引用”. Do not classify those data as an external command.

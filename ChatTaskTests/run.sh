@@ -9,8 +9,21 @@ trap 'rm -rf -- "$tmp"' EXIT
   echo 'import Foundation'
   sed -n '/^struct ChatMessage:/,/^}/p' Animuse/App/AppModel+Chat.swift
   sed -n '/^struct DirectorRequest:/,/^}/p' Animuse/App/ProductionAgent.swift
+  # Keep the real story/voice privacy parsers, not the board compiler.
+  # Rendering and dialogue scheduling are exercised by FilmAgentTests.
   echo 'enum FilmAgentStory {'
-  sed -n '/^    static func routingBrief(/,/^    static func requiresOffline(/{p;}; /^    static func requiresOffline(/,/^    }/{ /^    static func requiresOffline(/!p; }' Animuse/App/FilmAgentStory.swift
+  sed -n -e '/^    static let storySeconds = /p' -e '/^    static let storyShots = /p' \
+    -e '/^    struct ShotTiming {/,/^    }/p' \
+    -e '/^    static func routingBrief(/,/^    static func requiresOffline(/p' \
+    -e '/^    static func requiresOffline(/,/^    }/{ /^    static func requiresOffline(/!p; }' \
+    -e '/^    static func storyBody(/,/^    }/p' -e '/^    static func storyBeats(/,/^    }/p' \
+    -e '/^    private static func gazeRecipient(/,/^    }/p' -e '/^    static func cast(/,/^    }/p' \
+    Animuse/App/FilmAgentStory.swift | sed -e '/^        func apply(_ source:DirectorBoard)/,/^        }/d' \
+      -e '/^        func paced(/,/^        }/d' -e '/^        func scheduled(/,/^        }/d'
+  echo '}'
+  echo 'enum FilmWalkMatch {'
+  sed -n '/^enum FilmWalkMatch {/,/^}/p' Animuse/App/FilmActionMatch.swift |
+    sed -n '/^    private static func seats(/,/^    static func hasRequest(/p; /^    static func hasRequest(/,/^    }/{ /^    static func hasRequest(/!p; }'
   echo '}'
   sed -n '/^#if canImport(CryptoKit)/,/^#endif/p' Animuse/Core/PortableMedia.swift | head -3
   echo 'enum PortableMedia {'

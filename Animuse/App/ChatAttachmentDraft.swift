@@ -167,12 +167,23 @@ final class ChatAttachmentDraft: ObservableObject {
             vm.showToast(ChatAttachment.Issue.switchTable.localizedDescription,error:true)
             return true
         }
-        let preview = info.preview || DirectorRequest.requestsPreviewOnly(info.prompt)
+        let agentFilm = DirectorRequest.agentFilmBrief(info.prompt)
+        if agentFilm == nil, let goal = DirectorRequest.explicitAgentGoal(info.prompt),
+           FilmAgentStory.storyBody(goal) != nil {
+            // A declined or ambiguous story goal is not permission to import
+            // these files into the current canvas and then resend the text.
+            vm.showToast("未能确认成片要求。请核对剧情、引号和预演选项，未添加或发送素材。",error:true)
+            return true
+        }
+        // Match the text-only route: parse dialogue on the actual film brief,
+        // not the outer Agent wrapper. The user's original local-only prefix
+        // still controls network permission below.
+        let filmPrompt = agentFilm ?? info.prompt
+        let preview = info.preview || DirectorRequest.requestsPreviewOnly(filmPrompt)
         let film = Self.filmRequest(info.prompt,preview:preview)
-        let filmPrompt = DirectorRequest.agentFilmBrief(info.prompt) ?? info.prompt
         let basketID = filmBasketID
         if continuing != nil && (!film || raw != vm.chatDraft) { return true }
-        if film && FilmAgentStory.muted(FilmAgentStory.routingBrief(info.prompt)) && items.contains(where:{ $0.kind == .audio }) {
+        if film && FilmAgentStory.muted(FilmAgentStory.routingBrief(filmPrompt)) && items.contains(where:{ $0.kind == .audio }) {
             vm.showToast("已选音频和静音要求冲突。请移除音频或取消静音。",error:true); return true
         }
         let openOnly = ["打开","打开工程","导入","导入工程","打开副本","open","import"].contains(text.lowercased())

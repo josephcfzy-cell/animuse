@@ -22,4 +22,20 @@ Moho Pro 的官方对标描述：[绘画工具](https://moho.lostmarble.com/page
 3. 也可在「笔锋与线条动画」选形状重调。0% 恢复参与节点的不透明状态，不删输入样本。调整不改几何、RGB、宽度、显露、隐藏线段和各时间键。逐点改写基准透明度会断开该点与压力的关联。旧稿、手动补点、分割插入点不会从宽度反推压力。切段和焊接仍按既有规则拒绝带线型稿件，不会偷偷去掉压感。修改基础色不等于重绘每个已有的节点颜色。
 4. Agent 使用 vector_brush 的 freehand，text 为 2–512 个 x,y,pressure 三元组，value 为整数 1–100，side 可填 constant。重调沿用 ink_profile，例如 target 为「潮线」、text 为「0 压感透明 40」。Agent 在重调前读当前时间 inspect_ink 第 1 页，写入后按回执中指定的图层、形状、时间、第 1 页核实样本数、强度和 alpha 范围；每页另列最多六个命令的样本、基准色和当时颜色。不能用工程概览替代。受现有单次参数长度、云端隐私、同名图层和预演确认限制。
 5. 每个保留锚点的 alpha 字节为 round(255 × (100 − 强度 + 强度 × 压力) / 100)，写入既有 InkStop.hex，原始归一化压力和当前强度是可选数据。再调整始终从原输入重算。合并重合点取较大压力；采样数和曲线简化仍有界。此值是源点值，渲染按沿线分段混色、叠加抗锯齿和图层透明度，不等于每一像素的最终 alpha。原生、HTML、SVG 沿用普通 RGBA 笔触展开链路；.moho 仍可能丢失逐点颜色和压力来源，不能当作无损交换。
-6. 不包括负响应、超过 100% 的响应、随机压力、HSV 漂移、独立压力强度关键帧、专门的 Smart Bone 压力轨或旧笔迹自动恢复。新增 BrushTests、VectorAuthoringTests、StudioChatTests/Freehand19 和原生 Metal 用例尚未运行；不能由源码推断 Apple Pencil 实机或最终像素已通过。
+6. 不包括负响应、超过 100% 的响应、随机压力、独立压力强度关键帧、专门的 Smart Bone 压力轨或旧笔迹自动恢复。新增 BrushTests、VectorAuthoringTests、StudioChatTests/Freehand19 和原生 Metal 用例尚未运行；不能由源码推断 Apple Pencil 实机或最终像素已通过。
+
+## 已画线条：按压力重调色相、饱和度与明度（源码，待统一编译）
+
+对应 [Moho 14.3 的 Brush Color Drift](https://moho.lostmarble.com/blogs/news/moho-14-3-mantis-shrimp-free-update-the-most-powerful-brushes-for-animation) 中的笔压驱动 HSV 偏移。这里只调整已画出的压感线，不是复刻原厂色彩实现。
+
+1. 用上节的「潮线」命令在本版新画一笔，或在画笔库选压感线并启用压感透明再用压感笔绘制。选中形状，在「笔锋与线条动画 → 压感变色」分别调色相、饱和度及明度，点「恢复压感原色」可撤掉颜色偏移。要只变色不变透明度，画好后先把压感透明调至 0。
+2. 也可明确发送下方命令，每行独立确认。第一行让重按处偏红并变暗，第二行只检查，第三行恢复留有原色的点。
+
+    沿线笔压 潮线 0 压感变色 120 -20 -30
+    检查矢量层
+    沿线笔压 潮线 0 压感变色 0 0 0
+
+3. 三个参数都是**满压时的偏移量**，为整数：H 在 −180 到 180 度之间，S、V 各在 −100 到 100 个百分点之间。各点按记录的压力等比例缩放偏移。色相循环，灰色起始色相为 0，饱和度和明度截在 0–100%。每次从落笔原色重算，不从上次结果累加。示例原色 #457AFC、压力 0.2、透明强度 80 时，第一行将 #457AFC5C 改为 #5C4AED5C；满压点为 #B0536E。预览同时显示实际偏离原色的点数，零压、灰色或截到边界时可能有参数变化但没有颜色变化。
+4. 可选来源保存在基准点的 pressure.pigment 中，颜色仍写入 InkStop.hex。变色只替换 RGB，保留 alpha、笔宽、几何、隐藏边和笔锋帧。逐点改 RGB 后该点退出压感变色，但仍可重调压感透明；逐点改 alpha 按原规则退出笔压联动。手动补点、插值点、旧版无原色记录的稿件或与记录不符的颜色都不猜测。仅有旧版透明度压力的笔迹仍可调透明度。
+5. Agent 使用 ink_profile，target 为「潮线」、text 为「0 压感变色 120 -20 -30」。先读当前时间该形状的 inspect_ink 第 1 页并确认 pressure_drift_count 大于 0；写后按回执核对 pressure_hsv、可调点数、pressure_shifted（实际偏离原色的点数）及 pressure_example（优先选择确实偏色的重按点）。source_rgb 是原色，base_rgba 是当前基准颜色，color 是给定时间的笔锋颜色，均不是最终屏幕像素。Agent 对草案再执行原生命令核对，工程仍需本机批准。
+6. 此范围没有吸管反算 HSV、随全局色板自动换底色、负向或超额压力增益、随机模式、逐点独立漂移强度键、Smart Bone 联动或 .moho 无损交换。BrushTests、StudioChatTests、VectorAuthoringTests 和 NativeTests 已补源码用例，尚未编译或执行。

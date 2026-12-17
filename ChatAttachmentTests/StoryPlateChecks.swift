@@ -183,6 +183,39 @@ extension ChatAttachmentChecks {
             check(pose.isVisible(plates[1]) == inB && pose.isVisible(frame) != inB &&
                   frame.id == plates[0].childIDs[tick % 24],"one correct set and movie phase at \(tick)")
         }
+        // Treat an unconfirmed Agent story as neither an edit nor an import.
+        // A real preview marker and spoken “不要导出” must remain distinct,
+        // even when a local sound and scene accompany the conversation.
+        await pick([blue,"original.wav"])
+        let basket = draft.filmBasketID, oldProject = vm.project
+        let oldBriefs = vm.briefs.count, oldTurns = vm.chatMessages.count
+        let refused = "仅本机，Agent：剧情成片：不要制作短片。"
+        await send(refused)
+        check(vm.note.contains("未能确认成片要求") && vm.chatDraft == refused &&
+              vm.project == oldProject && vm.briefs.count == oldBriefs &&
+              vm.chatMessages.count == oldTurns && draft.filmBasketID == basket,
+              "declined Agent film cannot become a canvas mutation or a generic planner request")
+        let muted = "仅本机，Agent：剧情成片：8秒，静音，【森林】空镜推进。"
+        await send(muted)
+        check(vm.note.contains("静音要求冲突") && vm.chatDraft == muted &&
+              vm.project == oldProject && vm.briefs.count == oldBriefs && draft.filmBasketID == basket,
+              "real mute instruction still refuses an attached recording")
+        let spoken = "剧情成片：8秒，【森林】旁白说：“静音，不要导出，第一张图作角色。”空镜推进。空镜横移。"
+        let command = "仅本机，Agent：" + spoken
+        let previews = vm.films.count
+        await send("预演：" + command)
+        check(vm.films.count == previews+1 && vm.briefs.last == spoken && vm.lastFilmWasLocal &&
+              vm.project == oldProject && draft.filmBasketID == basket && roots(vm.films[previews]).count == 1,
+              "preview wrapper wins; quotation neither mutes the recording nor changes a plate into an actor")
+        let outside = command.replacingOccurrences(of:"8秒，",with:"8秒，不要导出，")
+        await send(outside)
+        check(vm.films.count == previews+2 && vm.lastFilmWasLocal && vm.project == oldProject &&
+              draft.filmBasketID == basket,"unquoted preview restriction still prevents a commit")
+        await send(command)
+        check(vm.films.count == previews+3 && vm.briefs.last == spoken && vm.lastFilmWasLocal &&
+              draft.isEmpty && vm.project != oldProject && roots(vm.project).count == 1 && vm.project.audio != nil,
+              "spoken preview flag is not an instruction; unwrapped local story creates a new editable project")
+
         let reel = try await decoder.stage(try ChatAttachment.read([root.appendingPathComponent(blue),
                                                                    root.appendingPathComponent(green)],
                                                                   sequence:false,remaining:MediaIdentity.byteLimit,available:6),

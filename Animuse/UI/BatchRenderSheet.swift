@@ -114,6 +114,10 @@ struct BatchRenderSheet: View {
                     .accessibilityIdentifier("batch.summary")
             }
             if queue.isRunning {
+                if queue.checkingGrid {
+                    ProgressView("合片预检：正在核对各段尺寸、帧率与声音…")
+                        .accessibilityIdentifier("batch.grid")
+                }
                 Button(role: .destructive) { queue.cancelAll() } label: {
                     Label("停止全部", systemImage: "stop.circle")
                 }
@@ -148,7 +152,7 @@ struct BatchRenderSheet: View {
         } header: {
             Text("高画质 MP4 · 各工程原帧率")
         } footer: {
-            Text("仅对待渲染项应用设置。每项开始时读取本机已保存版本，不切换或保存当前工程。请保持本窗口在前台，退到后台会停止未完成任务。")
+            Text("设置用于待渲染项。展开「本段设置」可改尺寸或单独静音；队列关闭音频时所有新片段均静音。每项开始时读取本机已保存版本，不切换或保存当前工程。退到后台会停止未完成任务。")
         }
     }
 
@@ -183,6 +187,31 @@ struct BatchRenderSheet: View {
         }
     }
 
+    private func itemControls(_ job: BatchJob, index: Int) -> some View {
+        // Resolve against identity on every read: one project may occur
+        // more than once, and the list can be reordered between updates.
+        let options = Binding<BatchItemOptions>(
+            get: { queue.jobs.first(where: { $0.id == job.id })?.itemOptions ?? job.itemOptions },
+            set: { _ = queue.setItemOptions($0, for: job.id) }
+        )
+        return DisclosureGroup {
+            Picker("尺寸", selection: options.halfSize) {
+                Text("跟随队列").tag(Bool?.none)
+                Text("原尺寸").tag(Optional(false))
+                Text("半尺寸（50%）").tag(Optional(true))
+            }
+            .accessibilityIdentifier("batch.itemSize.\(index)")
+            Toggle("本段始终静音", isOn: options.muted)
+                .accessibilityIdentifier("batch.itemMute.\(index)")
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("本段设置")
+                Text(job.itemOptions.summary(settings)).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier("batch.item.\(index)")
+    }
+
     @ViewBuilder
     private func row(_ job: BatchJob, index: Int) -> some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -195,9 +224,10 @@ struct BatchRenderSheet: View {
             }
             switch job.state {
             case .pending:
+                if !job.isReel && !queue.isRunning { itemControls(job, index: index) }
                 HStack {
                     Text("等待中").foregroundStyle(.secondary)
-                    if queue.isRunning {
+                    if queue.isRunning && !queue.checkingGrid {
                         Spacer()
                         Button("跳过") { queue.cancel(job.id) }
                             .accessibilityIdentifier("batch.skip.\(index)")
@@ -218,7 +248,7 @@ struct BatchRenderSheet: View {
             case .failed(let reason): Text(reason).foregroundStyle(.red).accessibilityIdentifier("batch.error.\(index)")
             case .completed(let movie):
                 let spec = movie.spec
-                Text("\(spec.width) × \(spec.height) · \(spec.fps) fps · \(spec.frames) 帧 · \(spec.hasAudio ? "有声" : "无声")")
+                Text("\(spec.width) × \(spec.height) · \(spec.clockLabel) fps · \(spec.frames) 帧 · \(spec.hasAudio ? "有声" : "无声")")
                     .monospacedDigit().foregroundStyle(.secondary)
                     .accessibilityIdentifier("batch.done.\(index)")
                 ShareLink(item: movie.url) {

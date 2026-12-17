@@ -153,6 +153,28 @@ extension VectorBrushAcceptanceTests {
         XCTAssertGreaterThan(try alpha(vm.project,85,110),248)
         XCTAssertLessThan(try alpha(vm.project,85,136),6)
         vm.undo(); XCTAssertEqual(vm.project,original)
+
+        await vm.sendChat("沿线笔压 潮线 0 压感变色 120 -20 -30")
+        let drift = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertEqual(vm.project,original)
+        vm.finishStudioReview(drift,apply:true)
+        let tinted = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        XCTAssertEqual(tinted.layers[0].art?.shapes[0].ink?.stops[2].hex,"#B0536E")
+        XCTAssertEqual(try alpha(tinted,85,110),try alpha(original,85,110),accuracy:1)
+        XCTAssertEqual(try alpha(tinted,367,110),try alpha(original,367,110),accuracy:1)
+        func redMinusBlue(_ project:Project) throws -> Int {
+            renderer.prepare(project:project)
+            let pixels = try XCTUnwrap(renderer.renderBGRA(project:project,time:0,width:512,height:384))
+            var values = [Int]()
+            for x in 221...231 {
+                let offset = (110*512+x)*4
+                values.append(Int(pixels[offset+2]) - Int(pixels[offset]))
+            }
+            return values.sorted()[5]
+        }
+        XCTAssertLessThan(try redMinusBlue(original),0)
+        XCTAssertGreaterThan(try redMinusBlue(tinted),0)
+        vm.undo(); XCTAssertEqual(vm.project,original)
         vm.undo(); XCTAssertEqual(vm.project,p)
     }
 }

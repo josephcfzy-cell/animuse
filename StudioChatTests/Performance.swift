@@ -106,6 +106,7 @@ extension StudioChatTests {
         if job.id == "inkMorph" || job.id == "inkWeld" {
             guard payload.contains("vector_morph:"), payload.contains("vector_weld:") else { return "[]" }
         }
+        if job.id.hasPrefix("inkSelected") && !payload.contains("pushSelected|restoreSelected") { return "[]" }
         if job.id.hasPrefix("branch") {
             guard ["vector_junction:","vector_release:","vector_visibility:"].allSatisfy(payload.contains) else { return "[]" }
         }
@@ -133,6 +134,7 @@ extension StudioChatTests {
             ("D03-D06",blank,["inkRig","inkMotion","inkMorph","inkWeld","inkKnot"]),
             ("D06-Junction",blank,["branchDraw","branchLink","branchMove","branchHide","branchFree","branchSolo"]),
             ("D01-D02-D14",blank,["inkDraw","inkEdit","inkKey","inkRestore","outline","fill"]),
+            ("D14-Selected",blank,["inkDraw","inkSelectedPush","inkSelectedRestore"]),
             ("S02-S03",try audioFixture(),["clock","voice","retake"]),
             ("R23-walk",try gaitFixture(),["walk"]),
             ("R23-run",try gaitFixture(),["run"]),
@@ -214,6 +216,29 @@ extension StudioChatTests {
     static func performanceCheck(_ id:String,_ p:Project,_ previous:Project,_ expected:PlanSpec,_ review:StudioReview) throws -> String {
         func read(_ text:String,_ time:Double = 0) throws -> String { try editorialInspection(text,in:p,at:time) }
         switch id {
+        case "inkSelectedPush","inkSelectedRestore":
+            guard let layer = StudioActions.exactLayer("墨迹",in:p), let zero = layer.vectorArt(at:0),
+                  let art = layer.vectorArt(at:1), let prior = previous.layer(layer.id)?.vectorArt(at:1)
+            else { check(false,"selected anchor geometry"); return "" }
+            let restoring = id == "inkSelectedRestore"
+            check(layer.pointAnimation?.keys.map(\.time) == [0,1] && layer.art == zero && review.initialTime == 1,
+                  "selected preview time and unchanged frame zero")
+            check(art.shapes[0].commands[0].endPoint == Vec2(61,112) && art.shapes[0].commands[4].endPoint == Vec2(61,112) &&
+                  art.shapes[0].commands[2].endPoint == (restoring ? Vec2(184,98) : Vec2(192,106)),
+                  "noncontiguous selection and half recovery of one knot only")
+            for (a,b) in zip(PointEditing.points(in:prior),PointEditing.points(in:art)) {
+                let owner = a.ref.command - (a.ref.role == .controlOut ? 1 : 0)
+                let allowed = a.ref.shape == 0 && (restoring ? owner == 2 : [0,2,4].contains(owner))
+                let delta = allowed ? (restoring ? Vec2(-8,-8) : Vec2(16,16)) : .zero
+                check(b.position.distance(to:a.position+delta) < 1e-8,"only selected arm moves: \(id), \(a.ref)")
+            }
+            let summary = review.summary.joined(separator:"\n")
+            let expectedRead = restoring ? "#2 锚 192,106 → 184,98" : "#2 锚 176,90 → 192,106"
+            check(summary.contains(expectedRead) && summary.contains("出柄") && summary.contains("入柄") &&
+                  summary.contains("#4 锚") == !restoring,"measured selection in review")
+            let readback = try read("检查轮廓",1)
+            check(readback.contains(restoring ? "2C 184,98" : "2C 192,106"),"reopened coordinates in Agent inspector")
+            return readback
         case "branchDraw","branchLink","branchMove","branchHide","branchFree","branchSolo":
             guard let layer = StudioActions.exactLayer("树冠",in:p), let art = layer.vectorArt(at:1),
                   art.pointTopology == ["MCC","MCC","MCC"] else { check(false,"no editable branch"); return "" }
@@ -432,6 +457,35 @@ extension StudioChatTests {
     }
 
     static func strictPerformance(_ p:Project) async throws {
+        if let job = inkScripts.first(where:{ $0.id == "inkSelectedPush" }) {
+            let exact = try PlanParser.parse(job.wire)
+            for bad in ["","1,1","2,0","0,,1","0,8192","00","1,","-1","0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16"] {
+                var copy = exact.actions[0]; copy.switchTo = bad
+                check(!StudioInk.magnet.valid(copy),"invalid selected mask \(bad)")
+                let parsed = try await builtin(job.prompt.replacingOccurrences(of:"锚点0,2",with:"锚点"+bad),p)
+                check(parsed.actions.isEmpty,"invalid selected command cannot fall back to full shape")
+            }
+            for variant in 0...8 {
+                var changed = exact
+                switch variant {
+                case 0: changed.actions[0].hint = "push"; changed.actions[0].switchTo = ""
+                case 1: changed.actions[0].switchTo = "0,1,2"
+                case 2: changed.actions[0].target = "别层"
+                case 3: changed.actions[0].moveX = 1.5
+                case 4: changed.actions[0].text = "45,96 61,113"
+                case 5: changed.actions[0].value = 0.5
+                case 6: changed.actions.append(exact.actions[0])
+                case 7: changed.clearFirst = true
+                default: changed.actions[0].from = -1
+                }
+                check(StudioActions.checkedModelPlan(changed,prompt:job.prompt).actions.isEmpty,
+                      "selected magnet exact intent \(variant)")
+                if variant == 6 || variant == 7 {
+                    check(StudioActions.unsafeEffect(changed) != nil,"mixed selected magnet blocked before preparation")
+                }
+            }
+            check(StudioActions.checkedModelPlan(exact,prompt:"改一下轮廓").actions.isEmpty,"model cannot invent selected scope")
+        }
         for job in performanceScripts {
             let plan = try PlanParser.parse(job.wire)
             for action in plan.actions {

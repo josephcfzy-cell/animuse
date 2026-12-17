@@ -129,7 +129,9 @@ struct PreparedPlan {
             guidance = "先「检查轮廓」。指定形状号和锚点命令号；联动需不同形状的开放路径，基准和各节点帧均不能超过容差。显隐仅影响点工具，不改描边。"
         case "bad shape_fill":
             guidance = "请指定已有纯色填充的本机闭合形状，形状从 0 开始；静态改色须非透明。关键帧用「调整填色键 图层 形状0 24帧 #2271AC80」，不改设置色；支持透明度 00。渐变、点色、液态和引用画稿不会被改写。"
-        case "bad shape_outline","bad vector_morph","bad vector_weld","bad vector_draw","bad vector_move","bad vector_split","bad vector_curve","bad vector_delete","bad vector_magnet":
+        case "bad vector_magnet":
+            guidance = "请先「检查轮廓」，确认笔迹扫到目标。恢复需要已有动画和晚于第零帧的时间。选点磁笔限同一形状内 1–16 个可见、未联动的锚点；重复闭合点只选一端，不能无损切分缓动时请选已有节点帧。"
+        case "bad shape_outline","bad vector_morph","bad vector_weld","bad vector_draw","bad vector_move","bad vector_split","bad vector_curve","bad vector_delete":
             guidance = "请先「检查轮廓」。形状和路径命令从 0 起，增删锚点需要未绑定点动画的可编辑原稿。"
         case "bad draw_geometry":
             guidance = "使用新图层名，填色或描边须可见。螺旋线只用描边，星形可选 3–32 个角。"

@@ -145,3 +145,109 @@ do {
     check(beforeFailure == updated)
     print("PASS pressure opacity: \(checks-initial) capture, rendered ribbons, preset, gesture, archive, no-drift retune and rejection checks.")
 }
+
+// Independent signed pressure colour: authored RGB is the source of every
+// adjustment, while the already materialised RGBA drives existing renderers.
+do {
+    let start = checks
+    var art = blank()
+    _ = try VectorBrush.apply(layerID:nil,tip:.freehand,points:knots,pressure:forces,width:40,
+                              color:"#457AFC",pressureOpacity:80,fixedWidth:true,in:&art)
+    let base = art
+    let hsv = InkStop.Drift(hue:120,saturation:-20,value:-30)
+    let original = art.layers[0].art!.shapes[0]
+    let oldStops = original.ink!.stops
+    check(original.ink?.driftSummary?.count == 5 && original.ink?.driftSummary?.shifted == 0)
+    try art.layers[0].setPressureDrift(shape:0,drift:hsv)
+    let edited = art.layers[0].art!.shapes[0], stops = edited.ink!.stops
+    check(stops.map(\.hex) == ["#5C4AED5C","#5C4AED5C","#B0536E","#8A4DE17A","#8A4DE17A"])
+    check(stops.compactMap { $0.adjustablePigment?.source } == Array(repeating:"#457AFC",count:5))
+    check(stops.compactMap { $0.adjustablePressure?.force } == forces)
+    check(edited.commands == original.commands && edited.strokeHex == original.strokeHex &&
+          stops.map(\.width) == oldStops.map(\.width))
+    let summary = edited.ink!.driftSummary!
+    check(summary.drift == hsv && summary.shifted == 5 && summary.command == 2 && summary.baseRGBA == "#B0536E")
+    let prior = try base.layers[0].art!.drawingSlots(at:0).painted.shapes
+    let painted = try art.layers[0].art!.drawingSlots(at:0).painted.shapes
+    check(painted.map(\.commands) == prior.map(\.commands))
+    check(painted.map { HexColor.parse($0.fillHex).a } == prior.map { HexColor.parse($0.fillHex).a })
+    check(painted.contains { $0.fillHex == "#5C4AED5C" } && painted.contains { $0.fillHex == "#8A4DE17A" })
+    try save("Freehand-Drift",art)
+    let reopened = try ProjectFile.decode(JSONEncoder().encode(art))
+    var repeatEdit = reopened
+    let isolated: [(InkStop.Drift,String)] = [
+        (.init(hue:120),"#FC457A"),(.init(saturation:-100),"#FCFCFC"),
+        (.init(value:-50),"#223C7D"),(.init(hue:-120,saturation:20,value:10),"#57FF13")
+    ]
+    for (target,expected) in isolated {
+        try repeatEdit.layers[0].setPressureDrift(shape:0,drift:target)
+        check(repeatEdit.layers[0].art!.shapes[0].ink!.stops[2].hex == expected)
+    }
+    try repeatEdit.layers[0].setPressureDrift(shape:0,drift:hsv)
+    check(repeatEdit == reopened,"retuning from stored source avoids cumulative quantisation")
+    try repeatEdit.layers[0].setPressureDrift(shape:0,drift:.init())
+    check(repeatEdit == base,"zero restores authored colours and metadata")
+    try repeatEdit.layers[0].setPressureOpacity(shape:0,strength:0)
+    try repeatEdit.layers[0].setPressureDrift(shape:0,drift:hsv)
+    var reversed = reopened
+    try reversed.layers[0].setPressureOpacity(shape:0,strength:0)
+    check(reversed == repeatEdit,"opacity and pigment controls commute")
+    check(reversed.layers[0].art!.shapes[0].ink!.stops.allSatisfy { $0.hex.count == 7 })
+
+    var local = reopened
+    try local.layers[0].setInkStop(shape:0,command:0,width:10,hex:"#1122335C")
+    try local.layers[0].setInkStop(shape:0,command:1,width:20,hex:"#5C4AED00")
+    try local.layers[0].setInkStop(shape:0,command:2,width:30,hex:"#B0536EFF")
+    try local.layers[0].setInkStop(shape:0,command:4,width:2,hex:"#08F2CCAC",time:0.5)
+    try local.layers[0].setInkEdge(shape:0,command:3,hidden:true)
+    try local.layers[0].setInkKey(shape:0,time:0.5,start:0.1,end:0.7,widthScale:0.4)
+    let modified = local.layers[0].art!.shapes[0].ink!
+    check(modified.pressureSummary?.count == 4 && modified.driftSummary?.count == 3)
+    try local.layers[0].setPressureDrift(shape:0,drift:.init(hue:120))
+    let reset = local.layers[0].art!.shapes[0].ink!
+    check(reset.stops[0] == modified.stops[0] && reset.stops[1] == modified.stops[1])
+    check(reset.stops[2].hex == "#FC457AFF" && reset.stops[2].width == 30)
+    check(reset.stops.last == modified.stops.last && reset.keys == modified.keys &&
+          reset.hiddenEdges == modified.hiddenEdges)
+    try local.layers[0].setPressureOpacity(shape:0,strength:100)
+    check(local.layers[0].art!.shapes[0].ink!.stops[0].hex == "#11223333")
+    check(local.layers[0].art!.shapes[0].ink!.stops[1].hex == "#5C4AED00")
+    check(try ProjectFile.decode(JSONEncoder().encode(local)) == local)
+
+    // No defaults from the pen swatch or widths, even for previous captures
+    // that carry alpha pressure but do not store original RGB.
+    var legacy = base
+    for i in oldStops.indices { legacy.layers[0].art!.shapes[0].ink!.stops[i].pressure?.pigment = nil }
+    let old = try ProjectFile.decode(JSONEncoder().encode(legacy))
+    check(old.layers[0].art!.shapes[0].ink!.pressureSummary?.count == 5)
+    reject { try legacy.layers[0].setPressureDrift(shape:0,drift:hsv) }
+    check(legacy == old)
+    try legacy.layers[0].setPressureOpacity(shape:0,strength:30)
+    check(legacy.layers[0].art!.shapes[0].ink!.pressureSummary?.strength == 30)
+    var noForce = authored
+    reject { try noForce.layers[0].setPressureDrift(shape:0,drift:hsv) }
+    check(noForce == authored)
+    let bad: [InkStop.Drift] = [.init(hue:-181),.init(hue:181),.init(saturation:-101),
+                                .init(saturation:101),.init(value:-101),.init(value:101)]
+    for drift in bad {
+        reject { try art.layers[0].setPressureDrift(shape:0,drift:drift) }
+        check(art == reopened)
+    }
+    var clear = blank()
+    _ = try VectorBrush.apply(layerID:nil,tip:.freehand,points:knots,pressure:[0,0,1,0.35,0.35],
+                              width:40,color:"#FFFF00",pressureOpacity:100,fixedWidth:true,in:&clear)
+    try clear.layers[0].setPressureDrift(shape:0,drift:.init(hue:-60))
+    let translucent = clear.layers[0].art!.shapes[0].ink!
+    check(translucent.stops.first?.hex == "#FFFF0000" && translucent.driftSummary?.count == 5)
+    check(translucent.stops[2].hex == "#FF0000" && translucent.driftSummary?.shifted == 3)
+    check(InkStop.Pigment(source:"#808080",drift:.init(hue:-120,saturation:100)).rgb(force:1) == "#000080")
+    check(InkStop.Pigment(source:"#000000",drift:.init(value:100)).rgb(force:1) == "#FFFFFF")
+    var corrupted = art.layers[0].art!
+    corrupted.shapes[0].ink!.stops[0].pressure?.pigment = .init(source:"#12345Q")
+    reject { try corrupted.validateInk() }
+    var stale = reopened
+    stale.layers[0].art!.shapes[0].ink!.stops[1].hex = "#0111225C"
+    try stale.layers[0].setPressureDrift(shape:0,drift:.init())
+    check(stale.layers[0].art!.shapes[0].ink!.stops[1].hex == "#0111225C","stale pigment link never overrides RGBA")
+    print("PASS pressure colour: \(checks-start) signed HSV, RGBA, geometry, archives and ownership checks.")
+}

@@ -144,6 +144,47 @@ extension StudioChatTests {
         vm.undo(); check(vm.project == created,"retune one undo")
         vm.undo(); check(vm.project == source,"stroke one undo")
 
+        let drift = "沿线笔压 潮线 0 压感变色 120 -20 -30"
+        let payload = #"{"preset":"ink_profile","target":"潮线","text":"0 压感变色 120 -20 -30"}"#
+        let planned = try await builtin(drift,created)
+        let strict = "工具调用 {\"request\":\"\(drift)\",\"actions\":[\(payload)]}"
+        check(planned.actions.count == 1 && StudioBridge.literal(strict)?.actions == planned.actions,
+              "drift exact Chat and JSON")
+        guard let operation = planned.actions.first else { return }
+        for text in ["0 压感变色 20 10", "0 压感变色 181 0 0", "0 压感变色 20 101 0",
+                     "0 压感变色 20 30 -101", "0 压感变色 20.1 0 0", "0 压感变色 20 0 0 0"] {
+            var bad = operation; bad.text = text
+            check(!StudioWork.valid(bad),"reject malformed drift \(text)")
+        }
+        for text in ["0 压感变色 -120 -20 -30","0 压感变色 120 20 -30",
+                     "0 压感变色 120 -20 30","1 压感变色 120 -20 -30","0 压感透明 25"] {
+            var changed = planned; changed.actions[0].text = text
+            let rejected = StudioActions.checkedModelPlan(changed,prompt:drift)
+            check(rejected.actions.isEmpty && !rejected.clearFirst,"cannot replace requested hue, saturation, value or shape")
+        }
+        var tinted = created
+        try tinted.layers[0].setPressureDrift(shape:0,drift:.init(hue:120,saturation:-20,value:-30))
+        let stagePlan = PreparedPlan(planned,project:created,at:0)
+        check(stagePlan.editedProject == tinted && stagePlan.report.items.first?.status.contains("点 2 #457AFC → #B0536E") == true,
+              "drift preflight gives original and authored colour")
+        let brush = AppModel(); brush.project = created
+        await brush.sendChat(drift)
+        guard let rejected = brush.pendingStudioReview else { check(false,"no drift preview"); return }
+        check(brush.project == created && !brush.history.canUndo,"drift not applied without approval")
+        brush.finishStudioReview(rejected,apply:false)
+        check(brush.project == created && !brush.history.canUndo,"cancel drift")
+        await brush.sendChat(drift)
+        guard let approved = brush.pendingStudioReview else { check(false,"no repeat drift preview"); return }
+        brush.finishStudioReview(approved,apply:true)
+        let roundTrip = try ProjectFile.decode(JSONEncoder().encode(brush.project))
+        check(roundTrip == tinted && brush.lastStudioReceipt?.tools == ["ink_profile"],"drift archive and exact command")
+        if let inspectAction = inspect.actions.first {
+            let text = StudioDiscovery.answer(inspectAction,in:roundTrip)
+            check(text.contains("压感变色 H 120° · S -20 · V -30") && text.contains("#B0536E"),
+                  "vector inspection reports drift and changed sample")
+        }
+        brush.undo(); check(brush.project == created,"one undo restores colour and pressure")
+
         // Feed actual native tool decoders with synthetic envelopes only.
         // No network, cloud credentials or fixture-only editing functions.
         for kind in [StudioDispatch.Wire.completions,.messages,.responses] {
@@ -219,6 +260,44 @@ extension StudioChatTests {
             }
             check(stage.read(finish)["ok"] as? Bool == true && stage.sealed()?.editedProject?.layers.first?.art ==
                   direct.layers.first?.art,"pressure Agent verified both actions \(kind)")
+
+            var color = AnimationAgent.Stage(project:created,goal:drift,at:0)
+            _ = color.read(scene)
+            for page in 1...8 where !color.discovered.contains("ink_profile") {
+                _ = color.read(try call("describe_tool",["id":"ink_profile","page":page]))
+            }
+            let edit = try call("apply_edit",["action_json":payload])
+            let exact: Object = ["target":"潮线","shape":0,"page":1,"time":0]
+            let probe = try call("inspect_ink",exact)
+            check(color.prepare(edit) == nil && color.draft == created,"drift requires source inspection")
+            let pre = color.read(probe)
+            check(pre["pressure_hsv"] as? [Int] == [0,0,0] && pre["pressure_drift_count"] as? Int == 5,
+                  "drift inspectable before editing")
+            check(color.prepare(adjust) == nil && color.draft == created,"drift cannot be replaced by opacity")
+            guard let command = color.prepare(edit) else { check(false,"drift prepare \(kind)"); return }
+            let result = PreparedPlan(command,project:created,at:0)
+            var forged = tinted
+            try forged.layers[0].setInkStop(shape:0,command:1,width:9,hex:"#5C4AED5C")
+            let alternate = PreparedPlan(scene:command,report:result.report,verifiedProject:forged)
+            var tamper = color
+            check(tamper.receive(alternate,requested:command)["ok"] as? Bool != true && tamper.draft == created,
+                  "drift cannot smuggle a width edit past a matching summary")
+            let receipt = color.receive(result,requested:command)
+            guard let verify = receipt["verify_with_inspect_ink"] as? Object else {
+                check(false,"missing drift verification address \(receipt)"); return
+            }
+            var wrong = verify; wrong["time"] = 0.5
+            _ = color.read(try call("inspect_ink",wrong))
+            check(!color.checkedAfterEdit && color.read(finish)["ok"] as? Bool != true,"drift requires exact time")
+            let post = color.read(try call("inspect_ink",verify))
+            let sample = post["pressure_example"] as? Object
+            check(color.checkedAfterEdit && post["pressure_hsv"] as? [Int] == [120,-20,-30] &&
+                  post["pressure_shifted"] as? Int == 5 && post["pressure_alpha_min"] as? Int == 92,
+                  "drift readback with alpha intact")
+            check(sample?["command"] as? Int == 2 && sample?["source_rgb"] as? String == "#457AFC" &&
+                  sample?["base_rgba"] as? String == "#B0536E","drift strongest changed command")
+            check(color.read(finish)["ok"] as? Bool == true && color.sealed()?.editedProject == tinted,
+                  "drift verified and sealed \(kind)")
         }
     }
 }

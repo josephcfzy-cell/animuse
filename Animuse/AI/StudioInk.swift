@@ -38,7 +38,7 @@ enum StudioInk: String, CaseIterable, StudioOperation {
         case .split: return Self.source + "value t strictly between 0 and 1; exact split also on existing keys. Compatible indexed ink and signed smart shape stops migrate on ordinary affine geometry including single rigid bone binding. Unsupported mixed skin/overlay pins/shared junctions fail closed. Subsequent commands reindex. Use inspect_vector_pose to verify geometry."
         case .delete: return Self.source + "Only on exact 删除锚点. Affects rest and all point keys. Subsequent commands reindex."
         case .curve: return Self.source + Self.moment + "value 0 peak..1 round. Elevates adjacent lines and quads to editable cubics across keys."
-        case .magnet: return Self.moment + "target layer; from=zero-based shape (-1 for existing warp cage, key only). hint push|restore (restore toward frame zero, key >0 only), side smooth|linear|circular|constant, size radius 0.1..100000, value strength (0,1], text='10,30 90,40' continuous local x,y pairs."
+        case .magnet: return Self.moment + "target layer; from=zero-based shape (-1 for existing warp cage, key only). hint push|restore (restore toward frame zero, key >0 only), side smooth|linear|circular|constant, size radius 0.1..100000, value strength (0,1], text='10,30 90,40' continuous local x,y pairs. Exact 选点磁笔 alone: hint pushSelected|restoreSelected, switchTo='0,2' (1..16 ascending visible unlinked anchor commands; no cage, Z or repeated seam pair)."
         }
     }
     var requiredNumbers:[ActionSpec.CodingKeys] {
@@ -57,7 +57,21 @@ enum StudioInk: String, CaseIterable, StudioOperation {
     }
     func timed(_ mode:String) -> Bool { false }
     func requiresExactRequest(_ a:ActionSpec) -> Bool {
-        self == .delete || self == .weld || self == .junction || self == .release
+        self == .delete || self == .weld || self == .junction || self == .release || Self.isSelectedMagnet(a)
+    }
+    static func isSelectedMagnet(_ a:ActionSpec) -> Bool {
+        a.preset == Self.magnet.rawValue && (!a.switchTo.isEmpty || a.hint == "pushSelected" || a.hint == "restoreSelected")
+    }
+    private static func selectedAnchors(_ raw:String) -> [Int]? {
+        guard raw.utf8.count <= 79 else { return nil }
+        let items = raw.split(separator:",",omittingEmptySubsequences:false)
+        guard (1...VectorAuthoring.magnetLimit).contains(items.count) else { return nil }
+        var result = [Int]()
+        for token in items {
+            guard let n = Int(token), String(n) == String(token), n > (result.last ?? -1), n <= 8191 else { return nil }
+            result.append(n)
+        }
+        return result
     }
     func prerequisite(in p:Project) -> String? {
         if self == .draw { return nil }
@@ -146,12 +160,18 @@ enum StudioInk: String, CaseIterable, StudioOperation {
             guard (0...1).contains(a.value) else { return false }
             c.value = a.value
         case .magnet:
-            guard ["push","restore"].contains(a.hint), let f = VectorAuthoring.Falloff(rawValue:a.side),
+            if Self.isSelectedMagnet(a) {
+                guard a.from >= 0, ["pushSelected","restoreSelected"].contains(a.hint),
+                      Self.selectedAnchors(a.switchTo) != nil else { return false }
+                c.switchTo = a.switchTo
+            } else if !["push","restore"].contains(a.hint) { return false }
+            let restore = a.hint == "restore" || a.hint == "restoreSelected"
+            guard let f = VectorAuthoring.Falloff(rawValue:a.side),
                   a.from != -1 || a.shape == "key",
-                  a.hint != "restore" || (a.shape == "key" && a.moveX > 1e-7),
+                  !restore || (a.shape == "key" && a.moveX > 1e-7),
                   let points = Self.samples(a.text),
                   (try? VectorAuthoring.Brush(points,radius:a.size,strength:a.value,
-                                               restore:a.hint == "restore",falloff:f)) != nil else { return false }
+                                               restore:restore,falloff:f)) != nil else { return false }
             c.hint = a.hint; c.side = a.side; c.size = a.size; c.value = a.value; c.text = a.text
         }
         return c == a
@@ -230,15 +250,25 @@ enum StudioInk: String, CaseIterable, StudioOperation {
                 case .magnet:
                     guard let samples = Self.samples(a.text), let f = VectorAuthoring.Falloff(rawValue:a.side)
                     else { return (t,bad) }
-                    op = .magnet(samples:samples,radius:a.size,strength:a.value,restore:a.hint == "restore",falloff:f)
-                    intent = "\(a.hint == "restore" ? "恢复至第零帧" : "推动") · \(f.title) · 半径 \(a.size) 强度 \(a.value)\n\(a.text)"
+                    let restore = a.hint == "restore" || a.hint == "restoreSelected"
+                    let selected = Self.selectedAnchors(a.switchTo)
+                    guard !Self.isSelectedMagnet(a) || selected != nil else { return (t,bad) }
+                    op = .magnet(samples:samples,radius:a.size,strength:a.value,restore:restore,falloff:f,anchors:selected)
+                    let scope = selected == nil ? "" : "仅锚点 \(a.switchTo) 及其控制柄 · "
+                    intent = scope + "\(restore ? "恢复至第零帧" : "推动") · \(f.title) · 半径 \(a.size) 强度 \(a.value)\n\(a.text)"
                 case .draw: return (t,bad)
                 }
                 let count = try VectorAuthoring.apply(layerID:layer.id,shape:shape,operation:op,time:a.moveX,
                                                        keyed:a.shape == "key",in:&draft)
                 guard count > 0 else { return (t,bad) }
                 let moment = a.shape == "key" ? "\(a.moveX)秒" : (a.shape == "base" ? "基准" : "基准及全部节点帧")
-                result = (shape == -1 ? "变形网格" : "形状 \(shape)") + " · \(moment) · " + intent
+                var text = (shape == -1 ? "变形网格" : "形状 \(shape)") + " · \(moment) · " + intent
+                if Self.isSelectedMagnet(a) {
+                    guard let anchors = Self.selectedAnchors(a.switchTo), let after = draft.layer(layer.id) else { return (t,bad) }
+                    let measured = try VectorAuthoring.magnetReport(anchors,shape:shape,time:a.moveX,before:layer,after:after)
+                    text += "\n局部坐标（含重复闭合点）\n" + measured
+                }
+                result = text
             }
             guard draft != p else { return (t,bad) }
             try ProjectFile.validate(draft)
@@ -257,6 +287,8 @@ extension StudioInk {
     精调节点 墨迹 形状0 命令1 入柄 镜像 到78,37 基准；节点曲率 墨迹 形状0 命令2 强度0 1秒
     连续磁笔 墨迹 形状0 推动 平滑 半径35 强度1 1秒 坐标 100,40 100,64
     连续磁笔 墨迹 形状0 恢复 圆形 半径32 强度1 2秒 坐标 40,64 160,64
+    选点磁笔 墨迹 形状0 锚点0,2 推动 等强 半径500 强度1 1秒 坐标 45,96 61,112
+    选点磁笔 墨迹 形状0 锚点2 恢复 等强 半径500 强度0.5 1秒 坐标 45,96 61,112
     轮廓补间 墨迹 形状0 参考 花瓣 形状0 自动 起点0 1秒
     焊接笔画 枝条 形状0 尾接头 形状1 容差8
     联动锚点 树冠 形状0 命令1 接 形状1 命令0 容差8
@@ -265,7 +297,19 @@ extension StudioInk {
     连续磁笔 海报 网格 推动 线性 半径60 强度0.4 1秒 坐标 100,50 110,55
     """
     static func matchesVocabulary(_ s:String) -> Bool {
-        allCases.contains { s.contains($0.title) || s.contains($0.rawValue) }
+        s.contains("选点磁笔") || allCases.contains { s.contains($0.title) || s.contains($0.rawValue) }
+    }
+    static let selectedHelp = "请单独发送「选点磁笔 墨迹 形状0 锚点0,2 恢复 平滑 半径100 强度0.5 1秒 坐标 45,96 45,116」。按命令编号递增列出 1–16 个可见、未联动锚点，重复闭合点只列一端。"
+    static func selectedCommand(_ prompt:String) -> ActionSpec? {
+        guard prompt.utf8.count <= 2048, prompt.rangeOfCharacter(from:CharacterSet(charactersIn:";；\r\n")) == nil else { return nil }
+        let text = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！!")))
+        let pattern = #"选点磁笔\s+([^/\\;；]{1,160}?)\s+形状\s*([0-9]{1,4})\s+锚点\s*([0-9,，]{1,79})\s+((?:推动|恢复)\s+.+)"#
+        guard let m = StudioPhrases.match(pattern,text), let shape = Double(m[2]),
+              var a = command("连续磁笔 \(m[1]) 形状\(m[2]) \(m[4])"),
+              a.target == m[1], a.from == shape else { return nil }
+        a.hint += "Selected"
+        a.switchTo = m[3].replacingOccurrences(of:"，",with:",")
+        return Self.magnet.valid(a) ? a : nil
     }
     static func command(_ s:String) -> ActionSpec? {
         guard let kind = allCases.first(where:{ s.hasPrefix($0.title) }) else { return nil }

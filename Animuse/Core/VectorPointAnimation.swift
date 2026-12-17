@@ -1227,7 +1227,10 @@ public struct InkStop: Codable, Hashable {
     struct Pressure: Codable, Hashable {
         let force: Double
         var strength: Int
-        var valid: Bool { (0...1).contains(force) && (0...100).contains(strength) }
+        var pigment: Pigment? = nil
+        var valid: Bool {
+            (0...1).contains(force) && (0...100).contains(strength) && pigment?.valid != false
+        }
         var alpha: Int {
             guard valid else { return 0 }
             return Int(((100 - Double(strength) + Double(strength) * force) * 255 / 100).rounded())
@@ -1235,6 +1238,55 @@ public struct InkStop: Codable, Hashable {
 
         func applying(to color: String) -> String {
             String(color.prefix(7)) + (alpha == 255 ? "" : String(format:"%02X",alpha))
+        }
+    }
+    /// Signed change at full pressure. Hue wraps in degrees; saturation
+    /// and value add percentage points in encoded RGB space, not linear light.
+    struct Drift: Codable, Hashable {
+        var hue = 0
+        var saturation = 0
+        var value = 0
+        var valid: Bool {
+            (-180...180).contains(hue) && (-100...100).contains(saturation) && (-100...100).contains(value)
+        }
+        var label: String { "H \(hue)° · S \(saturation) · V \(value)" }
+    }
+
+    /// Keep a source swatch distinct from the quantised result. No source
+    /// is invented for legacy marks, interpolated points or manual colours.
+    struct Pigment: Codable, Hashable {
+        let source: String
+        var drift = Drift()
+        var valid: Bool {
+            drift.valid && source.utf8.count == 7 && source.first == "#" && source.utf8.dropFirst().allSatisfy {
+                (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+            }
+        }
+
+        func rgb(force: Double) -> String {
+            guard valid, (0...1).contains(force), force > 0, drift != Drift() else { return source }
+            let c = HexColor.parse(source)
+            let peak = max(c.r,c.g,c.b)
+            let span = peak - min(c.r,c.g,c.b)
+            // One turn is six sectors. Achromatic input starts at hue zero.
+            var h = 0.0
+            if span > 0 {
+                if peak == c.r { h = (c.g - c.b) / span }
+                else if peak == c.g { h = 2 + (c.b - c.r) / span }
+                else { h = 4 + (c.r - c.g) / span }
+            }
+            h += force * Double(drift.hue) / 60
+            h -= 6 * floor(h / 6)
+            let initial = peak > 0 ? span / peak : 0
+            let s = min(1, max(0, initial + force * Double(drift.saturation) / 100))
+            let v = min(1, max(0, peak + force * Double(drift.value) / 100))
+            func channel(_ shift: Double) -> Double {
+                let k = (h + shift).truncatingRemainder(dividingBy:6)
+                let component = v * (1 - s * max(0, min(1, k, 4-k)))
+                // Round exact half bytes up even at a sector boundary.
+                return floor(component * 255 + 0.5 + 1e-10) / 255
+            }
+            return HexColor.rgb(channel(5),channel(3),channel(1))
         }
     }
     var pressure: Pressure? = nil
@@ -1245,6 +1297,12 @@ public struct InkStop: Codable, Hashable {
         guard time == nil, let input = pressure, input.valid,
               HexColor.parse(hex).a == Double(input.alpha)/255 else { return nil }
         return input
+    }
+
+    var adjustablePigment: Pigment? {
+        guard let input = adjustablePressure, let pigment = input.pigment,
+              pigment.rgb(force:input.force).uppercased() == String(hex.prefix(7)).uppercased() else { return nil }
+        return pigment
     }
 }
 
@@ -1383,6 +1441,37 @@ public struct InkProfile: Codable, Hashable {
                                minimum:bytes.min() ?? 0,maximum:bytes.max() ?? 0)
     }
 
+    struct DriftSummary: Equatable {
+        let drift: InkStop.Drift
+        let count, shifted: Int
+        let command: Int
+        let originalRGB, baseRGBA: String
+        var detail: String {
+            "压感变色 \(drift.label) · \(count) 点中 \(shifted) 点偏离原色 · 点 \(command) \(originalRGB) → \(baseRGBA)"
+        }
+    }
+
+    /// Report a real source command, favouring the strongest affected point,
+    /// including when it is outside the first page of an Agent inspection.
+    var driftSummary: DriftSummary? {
+        var count = 0, shifted = 0
+        var sample: (InkStop,InkStop.Pigment)?
+        for stop in stops {
+            guard let pigment = stop.adjustablePigment, let force = stop.pressure?.force else { continue }
+            if let sample, sample.1.drift != pigment.drift { return nil }
+            let changed = pigment.source.uppercased() != String(stop.hex.prefix(7)).uppercased()
+            count += 1
+            if sample == nil || (changed && shifted == 0) ||
+                ((changed || shifted == 0) && force > (sample?.0.pressure?.force ?? -1)) {
+                sample = (stop,pigment)
+            }
+            if changed { shifted += 1 }
+        }
+        guard let (point,pigment) = sample else { return nil }
+        return DriftSummary(drift:pigment.drift,count:count,shifted:shifted,command:point.command,
+                            originalRGB:pigment.source,baseRGBA:point.hex)
+    }
+
     /// A static stop also sets the pressure/colour before the first key. Where
     /// the artist hasn't drawn a stop, inherit the source pen, not its neighbours.
     public func stop(_ command: Int, on source: VectorShape, at t: Double?) -> InkStop {
@@ -1490,7 +1579,10 @@ extension Layer {
             // different alpha takes this single point out of the response.
             let previous = p.stops.first { $0.command == command && InkProfile.same($0.time, time) }
             let input = previous?.adjustablePressure
-            let keep = input.flatMap { HexColor.parse(hex).a == Double($0.alpha)/255 ? $0 : nil }
+            var keep = input.flatMap { HexColor.parse(hex).a == Double($0.alpha)/255 ? $0 : nil }
+            if let previous, previous.hex.prefix(7).uppercased() != hex.prefix(7).uppercased() {
+                keep?.pigment = nil // protect a hand-picked RGB, retain pressure opacity
+            }
             p.stops.removeAll { $0.command == command && InkProfile.same($0.time, time) }
             p.stops.append(InkStop(command: command, width: width, hex: hex.uppercased(), time: time, pressure:keep))
             p.stops.sort { a, b in
@@ -1514,6 +1606,24 @@ extension Layer {
             }
             guard let after = p.pressureSummary, after.count == before.count,
                   after.maximum > 0 || after.count < p.stops.count else { throw InkError.parameter }
+        }
+    }
+
+    /// Absolute, not cumulative. Never touch the alpha spelling (including
+    /// an explicit FF), manually coloured points or timed stops.
+    mutating func setPressureDrift(shape: Int, drift: InkStop.Drift) throws {
+        guard drift.valid else { throw InkError.parameter }
+        try changeInk(shape) { p in
+            guard let before = p.driftSummary else { throw InkError.missing }
+            for i in p.stops.indices {
+                let stop = p.stops[i]
+                guard var pigment = stop.adjustablePigment, let force = stop.pressure?.force else { continue }
+                pigment.drift = drift
+                p.stops[i].hex = pigment.rgb(force:force) + String(stop.hex.dropFirst(7))
+                p.stops[i].pressure?.pigment = pigment
+            }
+            guard let after = p.driftSummary, after.drift == drift, after.count == before.count
+            else { throw InkError.parameter }
         }
     }
 

@@ -12,17 +12,43 @@ struct BatchRenderSettings: Codable, Equatable, Sendable {
     var segmentSeconds: Int? = nil
 }
 
+/// A per-occurrence override, not a document preference. Repeating the same
+/// document in a queue must allow a full master and a muted proxy. A row can
+/// take away audio, never opt back in against the entire queue's mute.
+struct BatchItemOptions: Codable, Equatable, Sendable {
+    var halfSize: Bool? = nil
+    var muted = false
+
+    func resolved(_ defaults: BatchRenderSettings) -> BatchRenderSettings {
+        var result = defaults
+        result.halfSize = halfSize ?? defaults.halfSize
+        result.includeAudio = defaults.includeAudio && !muted
+        return result
+    }
+
+    func summary(_ defaults: BatchRenderSettings) -> String {
+        let output = resolved(defaults)
+        let size = (output.halfSize ? "半尺寸" : "原尺寸") + (halfSize == nil ? "" : "（本段）")
+        let audio = muted ? "本段静音" : (output.includeAudio ? "保留已有音轨" : "队列静音")
+        return size + " · " + audio
+    }
+}
+
 enum BatchRenderProblem: LocalizedError {
-    case checkpoint, staleAudio, invalidSource, incompleteClip(Int), badMedia, incompatible, tooLong, output, unsupported
+    case checkpoint, staleAudio, retainedAudio, invalidSource, incompleteClip(Int), badMedia, incompatible, tooLong, output, unsupported
+    case gridMismatch(Int, String, String)
 
     var errorDescription: String? {
         switch self {
         case .checkpoint: return "无法读取或保存这个队列的恢复记录。请检查可用空间、版本和工程顺序。"
         case .staleAudio: return "混音已修改，尚未发布。请在混音台应用最新混音，或关闭工程音频。"
+        case .retainedAudio: return "旧片段仍带声音。请重排有声段后再静音合片，或开启队列音频。"
         case .invalidSource: return "工程不可用。请确认已保存，且没有被移除或改名。"
         case .incompleteClip(let index): return "第 \(index) 段没有完成。请先重试该段，再重试合片。"
         case .badMedia: return "片段缺失、被更改或帧时间不完整。请重新导出源工程。"
         case .incompatible: return "合片需要相同的导出尺寸、帧率和完整视频帧。请先统一工程设置。"
+        case .gridMismatch(let index, let first, let other):
+            return "第 \(index) 段为 \(other)，第 1 段为 \(first)。请统一输出尺寸和帧率，或去掉合片分别导出。"
         case .tooLong: return "单段或合片最多 60 分钟，请分批导出。"
         case .output: return "未能完整写入电影。请检查本机可用空间。"
         case .unsupported: return "此设备无法无损拼接这些音视频轨道。各段仍可单独分享。"
@@ -42,6 +68,8 @@ struct BatchMovieSpec: Codable, Equatable, Sendable {
     var frameRateDenominator: Int? = nil
     var numerator: Int { frameRateDenominator == 1001 && [24,30,60].contains(fps) ? fps * 1000 : fps }
     var denominator: Int { frameRateDenominator ?? 1 }
+    var clockLabel: String { denominator == 1 ? String(fps) : "\(numerator)/\(denominator)" }
+    var gridLabel: String { "\(width)×\(height) · \(clockLabel) fps" }
     var rate: Double { Double(numerator) / Double(denominator) }
     var maxFrames: Int { (3600 * numerator + denominator - 1) / denominator }
     func seconds(_ frame: Int) -> Double { Double(frame) * Double(denominator) / Double(numerator) }
@@ -76,24 +104,32 @@ struct BatchReelPlan: Equatable, Sendable {
     let cuts: [Cut]
     let result: BatchMovieSpec
 
-    init(_ movies: [BatchMovie]) throws {
-        guard movies.count >= 2, let first = movies.first?.spec else { throw BatchRenderProblem.incompatible }
-        var edit: [Cut] = [], cursor = 0, sound = false
-        for movie in movies {
-            let spec = movie.spec
+    /// The preflight and final hard cut must apply identical rules, including
+    /// exact 1001 clocks. Different input canvases may still fit after scaling.
+    static func grid(_ specs: [BatchMovieSpec]) throws -> BatchMovieSpec {
+        guard specs.count >= 2, let first = specs.first else { throw BatchRenderProblem.incompatible }
+        var cursor = 0, sound = false
+        for (i, spec) in specs.enumerated() {
             try spec.validate()
             guard first.width == spec.width, first.height == spec.height, first.fps == spec.fps,
                   first.frameRateDenominator == spec.frameRateDenominator else {
-                throw BatchRenderProblem.incompatible
+                throw BatchRenderProblem.gridMismatch(i + 1, first.gridLabel, spec.gridLabel)
             }
             guard cursor <= first.maxFrames - spec.frames else { throw BatchRenderProblem.tooLong }
-            edit.append(Cut(movie: movie, startFrame: cursor))
             cursor += spec.frames
             sound = sound || spec.hasAudio
         }
-        cuts = edit
-        result = BatchMovieSpec(width: first.width, height: first.height, fps: first.fps,
-                                frames: cursor, hasAudio: sound, frameRateDenominator:first.frameRateDenominator)
+        return BatchMovieSpec(width: first.width, height: first.height, fps: first.fps,
+                              frames: cursor, hasAudio: sound, frameRateDenominator:first.frameRateDenominator)
+    }
+
+    init(_ movies: [BatchMovie]) throws {
+        result = try Self.grid(movies.map(\.spec))
+        var cursor = 0
+        cuts = movies.map { movie in
+            defer { cursor += movie.spec.frames }
+            return Cut(movie: movie, startFrame: cursor)
+        }
     }
 }
 
@@ -109,6 +145,12 @@ protocol BatchRenderWorker: Sendable {
                 progress: @escaping @Sendable (Double) -> Void) async throws -> BatchMovieSpec
     func render(_ request: BatchRenderRequest, to url: URL, cache: BatchSliceCache?,
                 progress: @escaping @Sendable (Double) -> Void) async throws -> BatchMovieSpec
+}
+
+/// Only called after the user starts a queue. Read a single saved document
+/// at a time, without creating movies, opening the editor, or decoding audio.
+protocol BatchGridChecking: BatchRenderWorker {
+    func plannedSpec(id: String, settings: BatchRenderSettings) async throws -> BatchMovieSpec
 }
 
 extension BatchRenderWorker {
@@ -129,6 +171,7 @@ struct BatchJob: Identifiable, Equatable, Sendable {
     let id: UUID
     let title: String
     let source: Source
+    var itemOptions = BatchItemOptions()
     var state: State = .pending
     var progress: Double = 0
     var slices: BatchSliceCache.Event?
@@ -139,6 +182,35 @@ struct BatchJob: Identifiable, Equatable, Sendable {
 }
 
 private enum BatchOutput {
+    static func grid(_ jobs: [BatchJob], defaults: BatchRenderSettings,
+                     worker: any BatchRenderWorker) async throws -> [UUID:BatchMovieSpec] {
+        guard let checker = worker as? any BatchGridChecking,
+              let reel = jobs.last, case .reel(let ids) = reel.source,
+              ids == jobs.dropLast().map(\.id) else { throw BatchRenderProblem.unsupported }
+        var results = [UUID:BatchMovieSpec](), specs = [BatchMovieSpec]()
+        for (index, job) in jobs.dropLast().enumerated() {
+            try Task.checkCancellation()
+            guard case .document(let id) = job.source else { throw BatchRenderProblem.invalidSource }
+            let settings = job.itemOptions.resolved(defaults)
+            let spec: BatchMovieSpec
+            switch job.state {
+            case .completed(let movie):
+                // Never open the previous source, only its retained MP4.
+                guard let digest = movie.digest, try BatchCheckpoint.digest(movie.url) == digest else {
+                    throw BatchRenderProblem.badMedia
+                }
+                spec = movie.spec
+            case .pending: spec = try await checker.plannedSpec(id:id, settings:settings)
+            default: throw BatchRenderProblem.incompleteClip(index + 1)
+            }
+            guard settings.includeAudio || !spec.hasAudio else { throw BatchRenderProblem.retainedAudio }
+            results[job.id] = spec
+            specs.append(spec)
+        }
+        results[reel.id] = try BatchReelPlan.grid(specs)
+        return results
+    }
+
     static func name(_ text: String) -> String {
         // Bound UTF-8 size even for hostile file names and combining sequences.
         let accepted = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " _-"))
@@ -152,7 +224,7 @@ private enum BatchOutput {
     }
 
     static func execute(_ request: BatchRenderRequest, title: String, directory: URL,
-                        worker: any BatchRenderWorker, cache: BatchSliceCache?,
+                        worker: any BatchRenderWorker, cache: BatchSliceCache?, expected: BatchMovieSpec?,
                         progress: @escaping @Sendable (Double) -> Void) async throws -> BatchMovie {
         try Task.checkCancellation()
         let fm = FileManager.default
@@ -171,6 +243,10 @@ private enum BatchOutput {
         let spec = try await worker.render(request, to: temp, cache: cache, progress: progress)
         try Task.checkCancellation()
         try spec.validate()
+        if let expected, expected != spec { throw BatchRenderProblem.incompatible }
+        if case .document(_, let settings) = request, !settings.includeAudio && spec.hasAudio {
+            throw BatchRenderProblem.badMedia
+        }
         if case .reel(let plan) = request, plan.result != spec { throw BatchRenderProblem.badMedia }
         guard let attrs = try? fm.attributesOfItem(atPath: temp.path),
               attrs[.type] as? FileAttributeType == .typeRegular,
@@ -214,6 +290,12 @@ final class BatchRenderQueue {
     @Published
     #endif
     private(set) var isRunning = false
+
+    #if canImport(Combine)
+    @Published
+    #endif
+    private(set) var checkingGrid = false
+    private var planned = [UUID:BatchMovieSpec]()
 
     #if canImport(Combine)
     @Published
@@ -267,6 +349,9 @@ final class BatchRenderQueue {
             let snapshot = try BatchCheckpoint.read(url)
             if let ids, snapshot.rows.compactMap(\.document) != ids { throw BatchRenderProblem.checkpoint }
             if let expected, snapshot.settings != expected { throw BatchRenderProblem.checkpoint }
+            // A CLI replay with uniform requested settings cannot silently
+            // accept a native journal that also changes individual outputs.
+            if expected != nil, snapshot.version != 1 { throw BatchRenderProblem.checkpoint }
             if let expectedReel, (snapshot.rows.last?.document == nil) != expectedReel { throw BatchRenderProblem.checkpoint }
             return (snapshot.settings, try snapshot.restore(in: directory))
         }
@@ -288,6 +373,21 @@ final class BatchRenderQueue {
     func addDocument(id: String, title: String) -> Bool {
         guard !isRunning, !hasReel, hasRoom, BatchCheckpoint.validID(id) else { return false }
         jobs.append(BatchJob(id: UUID(), title: title, source: .document(id)))
+        saveCheckpoint()
+        return true
+    }
+
+    /// Editing a finished movie's metadata would misrepresent existing files.
+    /// Require a separate redo/retry before allowing changes to a row.
+    @discardableResult
+    func setItemOptions(_ options: BatchItemOptions, for id: UUID) -> Bool {
+        guard !isRunning, !isRestoring, let i = jobs.firstIndex(where: { $0.id == id }),
+              !jobs[i].isReel, jobs[i].state == .pending else { return false }
+        guard jobs[i].itemOptions != options else { return true }
+        jobs[i].itemOptions = options
+        jobs[i].slices = nil
+        // Only identically stamped slices (including dimensions, audio flag,
+        // source digest and engine) can still be reused.
         saveCheckpoint()
         return true
     }
@@ -333,7 +433,7 @@ final class BatchRenderQueue {
     func prepareAgain() {
         guard !isRunning else { return }
         for job in jobs { discardSlices(job.id) }
-        jobs = jobs.map { BatchJob(id: $0.id, title: $0.title, source: $0.source) }
+        jobs = jobs.map { BatchJob(id: $0.id, title: $0.title, source: $0.source, itemOptions: $0.itemOptions) }
         saveCheckpoint()
     }
 
@@ -374,13 +474,46 @@ final class BatchRenderQueue {
         isRunning = true
         recordEnabled = true
         saveCheckpoint()
+        // The native queue checks every joined run (including redo with
+        // retained clips). Never silently skip a check for a per-item reel on
+        // another backend. Ordinary CLI queues keep their v1 behavior.
+        if jobs.last?.isReel == true, jobs.last?.state == .pending,
+           worker is any BatchGridChecking || jobs.contains(where: { $0.itemOptions != BatchItemOptions() }) {
+            checkingGrid = true
+            let snapshot = jobs, backend = worker
+            currentTask = Task { @MainActor [weak self] in
+                do {
+                    let specs = try await BatchOutput.grid(snapshot, defaults:settings, worker:backend)
+                    try Task.checkCancellation()
+                    guard let self else { return }
+                    guard self.jobs == snapshot else { throw CancellationError() }
+                    self.planned = specs
+                } catch {
+                    guard let self else { return }
+                    let cancelled = Task.isCancelled || error is CancellationError
+                    // This reason can appear in chat. Do not echo a file URL
+                    // or document data from an underlying filesystem error.
+                    let reason = (error as? BatchRenderProblem)?.errorDescription ??
+                        "无法核对已保存工程、音轨或复用片段，请检查本机文件。"
+                    for i in self.jobs.indices where self.jobs[i].state == .pending {
+                        self.jobs[i].state = cancelled ? .cancelled : .failed("合片预检：" + reason)
+                    }
+                    self.saveCheckpoint()
+                }
+                self?.checkingGrid = false
+                self?.next()
+            }
+            return
+        }
         next()
     }
 
     func cancel(_ id: UUID) {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
         switch jobs[i].state {
-        case .pending: jobs[i].state = .cancelled
+        case .pending:
+            jobs[i].state = .cancelled
+            if checkingGrid { currentTask?.cancel() }
         case .rendering:
             jobs[i].state = .cancelling
             currentTask?.cancel()
@@ -393,9 +526,9 @@ final class BatchRenderQueue {
         for id in jobs.map(\.id) { cancel(id) }
     }
 
-    private func request(for source: BatchJob.Source) throws -> BatchRenderRequest {
-        switch source {
-        case .document(let id): return .document(id: id, settings: settings)
+    private func request(for job: BatchJob) throws -> BatchRenderRequest {
+        switch job.source {
+        case .document(let id): return .document(id: id, settings: job.itemOptions.resolved(settings))
         case .reel(let ids):
             let movies = try ids.enumerated().map { position, id -> BatchMovie in
                 guard let job = jobs.first(where: { $0.id == id }),
@@ -403,6 +536,11 @@ final class BatchRenderQueue {
                     throw BatchRenderProblem.incompleteClip(position + 1)
                 }
                 return movie
+            }
+            // Native partial retries may have retained an earlier audible
+            // clip. Never publish it inside a newly requested silent reel.
+            guard settings.includeAudio || !movies.contains(where: { $0.spec.hasAudio }) else {
+                throw BatchRenderProblem.retainedAudio
             }
             return .reel(try BatchReelPlan(movies))
         }
@@ -412,6 +550,7 @@ final class BatchRenderQueue {
         guard let i = jobs.firstIndex(where: { $0.state == .pending }) else {
             token = nil
             currentTask = nil
+            planned = [:]
             isRunning = false
             let completion = onFinished
             onFinished = nil
@@ -420,7 +559,7 @@ final class BatchRenderQueue {
         }
         let job = jobs[i]
         let input: BatchRenderRequest
-        do { input = try request(for: job.source) }
+        do { input = try request(for: job) }
         catch {
             jobs[i].state = .failed(error.localizedDescription)
             saveCheckpoint()
@@ -447,11 +586,12 @@ final class BatchRenderQueue {
                   amount > self.jobs[i].progress else { return }
             self.jobs[i].progress = amount
         }
-        let directory = self.directory, worker = self.worker
+        let directory = self.directory, worker = self.worker, expected = planned[job.id]
         currentTask = Task { @MainActor [weak self] in
             do {
                 let movie = try await BatchOutput.execute(input, title: job.title, directory: directory,
-                                                          worker: worker, cache:cache, progress: { relay.accept($0) })
+                                                          worker: worker, cache:cache, expected:expected,
+                                                          progress: { relay.accept($0) })
                 // Only this completion owns this fresh file. Cancellation after
                 // the atomic move but before publication must not leave it behind.
                 guard let self, self.token == cycle, !Task.isCancelled else {

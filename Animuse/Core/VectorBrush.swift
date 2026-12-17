@@ -333,7 +333,9 @@ enum VectorBrush {
         var ink = InkProfile()
         ink.stops = anchors.enumerated().map { i,c in
             let dab = filtered[i % filtered.count]
-            let capture = dab.force.map { InkStop.Pressure(force:$0,strength:pressureOpacity) }
+            let capture = dab.force.map {
+                InkStop.Pressure(force:$0,strength:pressureOpacity,pigment:.init(source:pen))
+            }
             return InkStop(command:c,width:2*dab.r,hex:capture?.applying(to:pen) ?? pen,time:nil,pressure:capture)
         }
         if pressureOpacity > 0 {

@@ -30,7 +30,9 @@ enum Tests {
         m.chatDraft = "雨夜草稿"
         m.lastPlanStart = 1; m.lastPlanEnd = 5; m.lastPlan.marker = "task A"
         m.lastStudioReceipt = UUID(); m.lastPictureResult = UUID()
+        m.filmDubbingHold = UUID()
         check(m.newChatSession(),"new task, save A before B: \(m.warnings)")
+        check(m.filmDubbingHold == nil,"a new conversation cannot inherit an unfinished dubbing approval")
         let b = m.activeChatSessionID
         check(b != a && m.chatDraft.isEmpty && m.chatMessages.isEmpty && m.chatSessions.count == 2,"isolated fields")
         check(m.lastPlan.marker.isEmpty && m.lastPlanEnd == 0 && m.lastPlanStart == 0 &&
@@ -55,6 +57,15 @@ enum Tests {
             reopened.rememberTaskRequest(prompt,result:.discussed,destination:destination)
             check(reopened.taskReference(destination) == context,"exclude disallowed turn \(prompt)")
         }
+        let locked = "剧情成片（镜头帧数：36、60、48帧）：小兔挥手。小兔说：“林间秘语”。小兔点头。"
+        let parsed = try FilmAgentStory.VoicePlan.parse(locked)
+        check(FilmAgentStory.hasVoiceRequest(locked) && parsed.beatCount == 3 &&
+              parsed.cues.count == 1 && !parsed.story.contains("林间秘语"),
+              "the production shot clock and paragraph parser strip speech")
+        reopened.rememberTaskRequest(locked,result:.installed,destination:destination)
+        check(reopened.taskReference(destination) == context,"timed dialogue cannot become a task fact")
+        check(FilmAgentStory.requiresOffline("剧情成片：小兔走来。行走接切，小兔继续走。小兔点头。"),
+              "walking continuity stays on the offline route")
         let story = try FilmAgentStory.VoicePlan.parse("制作一段森林动画，小米旁白：“SPOKEN_PRIVACY”")
         reopened.rememberTaskRequest(story.story,result:.installed,destination:destination)
         check(!reopened.taskReference(destination).contains("SPOKEN_PRIVACY") && reopened.taskReference(destination).contains("森林动画"),"voice scrubbed")

@@ -34,9 +34,11 @@ struct StudioDispatch {
     init?(_ text:String) {
         guard text.hasPrefix("智能调度：") || text.hasPrefix("智能调度:"), text.utf8.count <= 2048,
               text.rangeOfCharacter(from:.controlCharacters) == nil else { return nil }
-        var rest = text.dropFirst(5)
-        var tokens = [String](), names = [String](), ordinal = 0
         var opts = StudioRun.Options()
+        var body = String(text.dropFirst(5))
+        guard StudioRun.takeItemEdits(&body,into:&opts) else { return nil }
+        var rest = body[...]
+        var tokens = [String](), names = [String](), ordinal = 0
         while !rest.isEmpty {
             if rest.first?.isWhitespace == true { rest.removeFirst(); continue }
             guard tokens.count < 144 else { return nil }
@@ -109,13 +111,17 @@ struct StudioDispatch {
         } else {
             let positions = tokens.filter { ["前面","后面","之前","之后"].contains($0) }
             if any("接在") || !positions.isEmpty {
-                guard names.count == 2, positions.count == 1, tokens.filter({ $0 == "接在" }).count == 1,
+                // For per-row commands require an explicit forward list;
+                // "A after B, mute 1" could refer to either A or B.
+                guard opts.itemEdits.isEmpty, names.count == 2, positions.count == 1, tokens.filter({ $0 == "接在" }).count == 1,
                       let first = tokens.firstIndex(of:"SLOT_1"), let end = tokens.firstIndex(of:positions[0]), first < end,
                       tokens[first...end].elementsEqual(["SLOT_1","接在","SLOT_2",positions[0]])
                 else { return nil }
                 if any("后面","之后") { order.reverse() }
             }
             guard names.count != 1, names.count + (opts.reel ? 1 : 0) <= 32,
+                  names.isEmpty || opts.itemEdits.keys.allSatisfy({ $0 <= names.count }),
+                  ordinal == 0 || opts.itemEdits.keys.allSatisfy({ $0 == ordinal }),
                   !opts.reel || !any("分别","单独","各自"),
                   !any("每","分段") || (opts.seconds ?? 0) > 0 else { return nil }
         }
@@ -125,7 +131,7 @@ struct StudioDispatch {
         self.ordinal = ordinal
         options = opts
         tool = reference ? Self.reference : Self.batch
-        sanitized = tokens.joined(separator:" ")
+        sanitized = (tokens + opts.rowTokens).joined(separator:" ")
     }
 
     private struct Arguments: Decodable {
@@ -136,6 +142,7 @@ struct StudioDispatch {
         let size:String?
         let reel:Bool?
         let segment_seconds:Int?
+        let row_overrides:[String]?
     }
 
     /// Bind only positional aliases authored in the current message. Reject
@@ -143,10 +150,12 @@ struct StudioDispatch {
     /// operation. No input can contain paths, authority, a file ID or a URL.
     private func resolve(_ body:[String:Any]) throws -> StudioRun.Request {
         let fields = Set(["operation","slots","index"])
-        let required = tool == Self.batch ? fields.union(["audio","size","reel","segment_seconds"]) : fields
+        var required = tool == Self.batch ? fields.union(["audio","size","reel","segment_seconds"]) : fields
+        if !options.itemEdits.isEmpty { required.insert("row_overrides") }
         guard Set(body.keys) == required,
               let args = try? JSONDecoder().decode(Arguments.self,from:JSONSerialization.data(withJSONObject:body)),
-              args.slots == slotOrder, args.index == ordinal else { throw Problem.invalid }
+              args.slots == slotOrder, args.index == ordinal,
+              (args.row_overrides ?? []) == options.rowTokens else { throw Problem.invalid }
         func any(_ values:String...) -> Bool { !words.isDisjoint(with:values) }
         let all = any("整批","全部","所有")
         guard !all || ordinal == 0 else { throw Problem.invalid }
@@ -205,6 +214,13 @@ extension StudioDispatch {
             properties["size"] = ["type":"string","enum":["keep","half","full"]] as [String:Any]
             properties["reel"] = ["type":"boolean","description":"True only for an explicit joined film."]
             properties["segment_seconds"] = ["type":"integer","description":"-1 if unspecified, 0 for 不分段 or explicit seconds 1..600."]
+            if !options.itemEdits.isEmpty {
+                properties["row_overrides"] = [
+                    "type":"array",
+                    "items":["type":"string","enum":options.rowTokens] as [String:Any],
+                    "description":"Copy all ROW_N=... tokens verbatim, in order. N is a queue position, not index or SLOT_N. Never change global audio or size because of these tokens."
+                ] as [String:Any]
+            }
         }
         return ["type":"object","additionalProperties":false,"properties":properties,"required":properties.keys.sorted()]
     }
