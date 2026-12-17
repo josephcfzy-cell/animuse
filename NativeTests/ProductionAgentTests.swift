@@ -814,3 +814,26 @@ extension ProductionAgentTests {
         XCTAssertThrowsError(try board.checked(brief:"角色向右小步行走，然后停下。"))
     }
 }
+
+
+extension ProductionAgentTests {
+    func testOriginalProjectedOverlapUsesPairSpecificRestBaseline() throws {
+        typealias S=DirectorStage.OriginalCollisionSegment
+        let a=S(a:Vec2(0,0),b:Vec2(20,0),radius:3)
+        let cross=S(a:Vec2(10,-10),b:Vec2(10,10),radius:3)
+        let apart=S(a:Vec2(0,20),b:Vec2(20,20),radius:3)
+        XCTAssertEqual(DirectorStage.originalOverlap(a,cross),6,accuracy:1e-8)
+        XCTAssertEqual(DirectorStage.originalOverlap(a,apart),0,accuracy:1e-8)
+        XCTAssertEqual(try XCTUnwrap(DirectorStage.originalOverlapDelta(["a":0,"b":6],baseline:["a":6,"b":0])),6)
+        XCTAssertEqual(try XCTUnwrap(DirectorStage.originalOverlapDelta(["a":6],baseline:["a":6])),0)
+        XCTAssertNil(DirectorStage.originalOverlapDelta(["a":6],baseline:["b":6]))
+    }
+    func testOriginalSeparationRequirementSurvivesRepair() throws {
+        typealias P=DirectorBoard.OriginalPerformance
+        let curve=P.Curve(joint:.head,keys:[.init(at:0,degrees:0),.init(at:50,degrees:20),.init(at:100,degrees:0)])
+        let original=P(avoidSelfOverlap:true,actor:0,curves:[curve])
+        XCTAssertEqual(try original.revised(.armsSofter).avoidSelfOverlap,true)
+        XCTAssertEqual(try original.revised(.earlier).avoidSelfOverlap,true)
+        XCTAssertEqual(try original.revised(.softer).avoidSelfOverlap,true)
+    }
+}

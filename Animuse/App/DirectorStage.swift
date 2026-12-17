@@ -2752,6 +2752,102 @@ enum DirectorStage {
         }
     }
 
+    struct OriginalCollisionSegment {
+        let a:Vec2
+        let b:Vec2
+        let radius:Double
+    }
+    struct OriginalCollisionSample {
+        // Stable identities, so overlap already present in the neutral
+        // artwork cannot hide a different newly overlapping pair.
+        let scores:[String:Double]
+    }
+    struct OriginalCollisionReport {
+        let samples:Int
+        let flagged:Int
+        let worst:Double
+        let pairs:[String]
+    }
+    static func originalOverlap(_ a:OriginalCollisionSegment,_ b:OriginalCollisionSegment)->Double {
+        max(0,a.radius+b.radius-armSegmentDistance(a.a,a.b,b.a,b.b))
+    }
+    static func originalOverlapDelta(_ scores:[String:Double],baseline:[String:Double])->Double? {
+        guard Set(scores.keys)==Set(baseline.keys),scores.values.allSatisfy({$0.isFinite && $0>=0}),
+              baseline.values.allSatisfy({$0.isFinite && $0>=0}) else { return nil }
+        return scores.map { max(0,$0.value-(baseline[$0.key] ?? 0)) }.max() ?? 0
+    }
+
+    /// Evaluated vector torso core and world-space bone capsules. The
+    /// radii are conservative geometric proxies, not measured thickness.
+    /// Adjacent segments and shoulder/hip attachment to torso are excluded.
+    static func originalCollisionSample(_ rig:Rig,pose:Pose,in p:Project)->OriginalCollisionSample? {
+        guard let torso=rig.joints["躯干"],p.layers.indices.contains(torso),
+              let ink=VectorPointPose(layer:p.layers[torso],pose:pose),!ink.canvas.bounds.isEmpty else { return nil }
+        let bounds=ink.canvas.bounds
+        guard [bounds.minX,bounds.maxX,bounds.minY,bounds.maxY].allSatisfy(\.isFinite),
+              bounds.width>=8,bounds.height>=8 else { return nil }
+        let core=bounds.insetBy(bounds.width*0.25,bounds.height*0.20)
+        let labels=["近臂","远臂","近腿","远腿"]
+        var segments=[[OriginalCollisionSegment]]()
+        for label in labels {
+            guard let layerIndex=rig.joints[label],p.layers.indices.contains(layerIndex),
+                  let chain=rig.drawnLimbs[label],chain.count==3,Set(chain).count==3,
+                  chain.allSatisfy({p.bones.indices.contains($0)}) else { return nil }
+            let layer=p.layers[layerIndex]
+            guard layer.boundBoneIDs==chain.map({p.bones[$0].id}),
+                  let m=pose.layerTransform[layer.id] else { return nil }
+            var row=[OriginalCollisionSegment]()
+            for index in chain {
+                let bone=p.bones[index]
+                guard pose.boneWorld[bone.id] != nil,!pose.inactiveBoneIDs.contains(bone.id) else { return nil }
+                let a=m.apply(pose.boneHead(bone)),b=m.apply(pose.boneTail(bone))
+                let length=a.distance(to:b)
+                guard [a.x,a.y,b.x,b.y,length].allSatisfy(\.isFinite),length>=1 else { return nil }
+                row.append(.init(a:a,b:b,radius:max(2,min(8,length*0.07))))
+            }
+            segments.append(row)
+        }
+        var scores=[String:Double]()
+        for i in segments.indices {
+            let row=segments[i]
+            scores["fold:\(labels[i])"]=originalOverlap(row[0],row[2])
+            // Upper segments are intentionally attached to the torso.
+            for j in 1...2 {
+                scores["torso:\(labels[i]):\(j)"]=torsoPenetration(row[j].a,row[j].b,in:core)
+            }
+            for k in segments.indices where k>i {
+                for j in 0...2 {
+                    for l in 0...2 {
+                        // A shared hip or shoulder projection is not useful
+                        // evidence of a new distal-limb overlap.
+                        if j==0 && l==0 { continue }
+                        scores["pair:\(labels[i]):\(j):\(labels[k]):\(l)"]=originalOverlap(row[j],segments[k][l])
+                    }
+                }
+            }
+        }
+        guard scores.values.allSatisfy({$0.isFinite && $0>=0}) else { return nil }
+        return .init(scores:scores)
+    }
+
+    static func auditOriginalCollision(_ rig:Rig,cut:Range<Int>,in p:Project) throws -> OriginalCollisionReport? {
+        let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,times.count<=1440,p.layers.count+p.bones.count<=750_000/times.count,
+              let first=times.first,let rest=originalCollisionSample(rig,pose:Pose(project:p,time:first),in:p) else { return nil }
+        var flagged=0,worst=0.0,pairs=Set<String>()
+        for t in times {
+            try Task.checkCancellation()
+            guard let sample=originalCollisionSample(rig,pose:Pose(project:p,time:t),in:p),
+                  let delta=originalOverlapDelta(sample.scores,baseline:rest.scores) else { return nil }
+            worst=max(worst,delta)
+            if delta>4 {
+                flagged += 1
+                for (key,value) in sample.scores where value-(rest.scores[key] ?? 0)>4 { pairs.insert(key) }
+            }
+        }
+        return .init(samples:times.count,flagged:flagged,worst:worst,pairs:pairs.sorted())
+    }
+
     /// Read the native receipts shared by both director interfaces. A body
     /// proof is distinct from an arm curve count or approximate balance note.
     static func originalPerformanceNotes(_ board:DirectorBoard,in p:Project) throws -> [String] {
@@ -2766,6 +2862,16 @@ enum DirectorStage {
                 guard let tag=root.tags.first(where:{$0.hasPrefix(prefix)}),
                       let count=Int(tag.dropFirst(prefix.count)),count>0 else { throw DirectionFailure("原创表演缺少原生曲线验证记录。") }
                 if !perf.curves.isEmpty { notes.append("镜 \(shot+1) · \(root.name) · AI 原创 \(perf.curves.count) 条关节曲线 · \(count) 个时间采样") }
+                let overlap="director:original-overlap:\(shot+1):"
+                if let tag=root.tags.first(where:{$0.hasPrefix(overlap)}) {
+                    let fields=tag.dropFirst(overlap.count).split(separator:":")
+                    if fields.count==3,let total=Int(fields[0]),let flagged=Int(fields[1]),let worst=Double(fields[2]),
+                       total>0,flagged>=0,flagged<=total,worst.isFinite,worst>=0 {
+                        if perf.avoidSelfOverlap==true && flagged != 0 { throw DirectionFailure("原创动作投影分离验证未通过。") }
+                        notes.append("镜 \(shot+1) · \(root.name) · 二维肢体重叠代理：\(flagged)/\(total) 个采样出现新增深重叠，最大新增量 \(String(format:"%.2f",worst)) px（非三维碰撞证明）")
+                    } else if perf.avoidSelfOverlap==true { throw DirectionFailure("缺少有效的肢体分离验证记录。") }
+                    else { notes.append("镜 \(shot+1) · \(root.name) · 肢体重叠代理不可用（需四条三段骨链）") }
+                } else if perf.avoidSelfOverlap==true { throw DirectionFailure("缺少肢体分离验证记录。") }
                 if let distance=perf.travel {
                     guard root.tags.contains("director:original-travel:\(shot+1):\(distance)") else { throw DirectionFailure("原创行走缺少站位衔接验证记录。") }
                     notes.append("镜 \(shot+1) · \(root.name) · 原创短距行走 \(distance)% 舞台宽度 · 终点站位一致")
@@ -3330,7 +3436,16 @@ enum DirectorStage {
                 var candidate=p
                 let samples=performance.curves.isEmpty ? 0 : try applyOriginalPerformance(performance,rig:rig,cut:cut,in:&candidate)
                 let support=try applyOriginalSupport(performance,rig:rig,cut:cut,in:&candidate)
+                let collision=try auditOriginalCollision(rig,cut:cut,in:candidate)
+                if performance.avoidSelfOverlap == true {
+                    guard let collision,collision.flagged==0 else { throw DirectionFailure("原创动作违反指定的肢体投影分离约束，请调整骨骼曲线。") }
+                }
                 p=candidate
+                let collisionPrefix="director:original-overlap:\(k+1):"
+                if let collision {
+                    p.layers[rig.base].tags.append(collisionPrefix+"\(collision.samples):\(collision.flagged):\(collision.worst)")
+                    for pair in collision.pairs { p.layers[rig.base].tags.append("director:original-overlap-pair:\(k+1):"+pair) }
+                } else { p.layers[rig.base].tags.append(collisionPrefix+"unavailable") }
                 p.layers[rig.base].tags.append("director:original-performance:\(k+1):\(performance.curves.count):\(max(samples,support))")
                 if support>0 {
                     p.layers[rig.base].tags.append("director:original-body-support:\(k+1):\(support)")
