@@ -275,7 +275,7 @@ struct StudioShotFraming: StudioOperation {
     static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」「单镜构图 第2镜 移到中心1080,510 倍率1.4」「单镜构图 第2镜 固定中心960,540 倍率1.2」或「单镜构图 第2镜 起点中心960,540 倍率1.2 终点中心1080,510 倍率1.4」。也可说「单镜构图 第2镜 自动适配 Actor 边距20」（1–4 个唯一可绘制图层、普通角色组或切换组名称或 ID，用逗号分隔，例如 Actor,Partner）。动态跟拍请说「单镜构图 第2镜 自动跟拍 Actor 边距20」；平滑跟拍请说「单镜构图 第2镜 平滑跟拍 Actor 边距20」。加密平滑跟拍请说「单镜构图 第2镜 加密平滑跟拍 Actor 边距20」，明确允许在本镜补充逐帧相机键。使用已有硬切保护的编号平面镜头。"
     let rawValue = Self.id
     let title = "单镜构图"
-    let spec = "Standalone target=camera, from=1-based protected flat shot. 推近/拉远: shape=push/pull, value=1..80 integer %, default 12. 定镜: hold,value=0. 单镜构图 第2镜 移到中心400,205 倍率1.5: move,x/y/value=end. 固定中心: compose,x/y/value=both ends. 起点中心320,180 倍率1.2 终点中心400,205 倍率1.5: path,moveX/moveY/size=start,x/y/value=end. 自动适配/自动跟拍/平滑跟拍/加密平滑跟拍 Actor 边距20: fit/follow/smoothFollow/denseSmoothFollow,switchTo=1..4 comma-separated layers/groups,value=margin px; 120/240/240/240 frames. Dense mode explicitly permits new in-shot frame keys; retains existing IDs, cut boundaries and motion checks. Absolute px, zoom 1..6. Inspect before/after."
+    let spec = "target=camera; from=1-based protected shot. 推近/拉远: push/pull,value=1..80 %,default12; 定镜 hold,value=0. 移到中心 move,x/y/value=end; 固定中心 compose,x/y/value=both; 起点/终点 path,moveX/moveY/size=start,x/y/value=end. 自动适配/自动跟拍/平滑跟拍/加密平滑跟拍: fit/follow/smoothFollow/denseSmoothFollow,switchTo=1..4 comma-separated subjects,value=margin px; 120/240/240/240 frames. Dense permits new in-shot keys only. Absolute px, zoom1..6. Inspect before/after."
     let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.value]
     func timed(_ mode:String) -> Bool { false }
     func requiresExactRequest(_ a:ActionSpec) -> Bool { true }

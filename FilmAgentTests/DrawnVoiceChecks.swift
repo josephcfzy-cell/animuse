@@ -38,9 +38,40 @@ extension FilmAgentTests {
               p.markersList.map(\.time) == legacy.project.markersList.map(\.time) &&
               p.markersList.map { Int($0.time*24 + 0.5) } == cuts.map(\.lowerBound),
               "actual project reopening and frame spans are unchanged")
+        // Ordinary dialogue repair now prefers the smallest feasible pan or
+        // pullback, rather than resetting every wrong pick to full stage.
+        // Check the actual native mouth geometry in each speaking frame.
         check(p.audioArrangement?.fileClips.count == 3 &&
-              legacy.filmAgent.steps.contains { $0.contains("镜 2、3、4 调整为全景") },
-              "legacy controls actually widen all three mistaken picks: \(legacy.filmAgent.steps)")
+              legacy.filmAgent.steps.contains { $0.contains("镜 2、3、4 已返修对白构图") } &&
+              !legacy.filmAgent.steps.contains { $0.contains("双人正反打 ·") },
+              "ordinary dialogue repairs all three mistaken picks without opting into reverse shots: \(legacy.filmAgent.steps)")
+        func verifySpeakingMouths(_ project:Project) throws {
+            let resolved = try EvaluatedFraming.members(in:project)
+            let w = project.canvasWidth/2, h = project.canvasHeight/2
+            for shot in 1...3 {
+                let role = Fixture.board.cast[(shot-1)%2]
+                guard let mouth = project.layers.first(where:{ $0.name == role.name+" · 口型" }),
+                      let neutral = mouth.childIDs.first else { throw DirectionFailure("missing legacy mouth switch") }
+                var observed = 0
+                for frame in cuts[shot] {
+                    let pose = Pose(project:project,time:clock.seconds(frame))
+                    guard let active = pose.activeSwitchChild(mouth) else { throw DirectionFailure("missing active legacy mouth") }
+                    if active.id == neutral { continue }
+                    guard let receiver = resolved[active.id],pose.isVisible(receiver),
+                          let box = EvaluatedFraming.bounds(active.id,pose:pose) else {
+                        throw DirectionFailure("missing visible evaluated speech geometry")
+                    }
+                    let z = pose.camera.zoom,c = pose.camera.center
+                    let view = Rect(minX:c.x-w/z,minY:c.y-h/z,maxX:c.x+w/z,maxY:c.y+h/z)
+                    check(z >= 1 && view.contains(Vec2(box.minX,box.minY)) &&
+                          view.contains(Vec2(box.maxX,box.maxY)),
+                          "ordinary dialogue: whole speaking mouth stays in repaired frame \(frame)")
+                    observed += 1
+                }
+                check(observed > 0,"ordinary dialogue: speaking frames actually sampled in shot \(shot+1)")
+            }
+        }
+        try verifySpeakingMouths(legacy.project)
         let eyes = try Fixture.board.cast.map { role in
             guard let eye = p.layers.first(where:{ $0.name == role.name+" · 眼神" && $0.tags.contains("film-eyes") }) else {
                 throw DirectionFailure("missing exported eye ink")
@@ -62,8 +93,8 @@ extension FilmAgentTests {
                 } else {
                     let role = (shot-1)%2, own = role == 0 ? a : b
                     check((role == 0 ? b.x >= 1920 : a.x <= 0) && abs(own.x-(role == 0 ? 646 : 1274)) <= 54 &&
-                          abs(own.y-398) <= 32 && pose.camera.zoom == once &&
-                          Pose(project:legacy.project,time:t).camera.zoom == 1,"native per-picture eyeline and audience orientation \(f)")
+                          abs(own.y-398) <= 32 && pose.camera.zoom == once,
+                          "native per-picture eyeline and audience orientation \(f)")
                 }
                 if f == range.upperBound-1 {
                     let shutter = Pose(project:p,time:t+1/48)
@@ -77,8 +108,10 @@ extension FilmAgentTests {
         let misdrawn = await direct(brief,path:"-wrong-axis")
         check([locked,misdrawn].allSatisfy { vm in vm.commits == 1 &&
               vm.filmAgent.steps.contains { $0.contains("保留原分镜") } &&
-              vm.project.camera.zoom.value(at:clock.seconds(cuts[1].lowerBound)) == 1 },
-              "explicit common frame and incorrectly facing artwork are not re-staged or mirrored")
+              !vm.filmAgent.steps.contains { $0.contains("双人正反打 ·") } },
+              "explicit common frame and incorrectly facing artwork do not opt into reverse shots")
+        try verifySpeakingMouths(locked.project)
+        try verifySpeakingMouths(misdrawn.project)
         let mouths = try Dictionary(uniqueKeysWithValues:Fixture.board.cast.enumerated().map { i,role in
             guard let layer = p.layers.first(where:{ $0.name == role.name+" · 口型" }) else {
                 throw DirectionFailure("missing saved mouth")
