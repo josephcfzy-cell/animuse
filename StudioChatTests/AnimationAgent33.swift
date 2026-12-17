@@ -2160,6 +2160,45 @@ extension StudioChatTests {
                       "smooth follow: same native derivative evidence after edit")
             } else { check(false,"smooth follow: Agent prepare") }
         } else { check(false,"smooth follow: candidate") }
+        // Explicit densification fills only the selected shot's missing frame
+        // keys. Replay must be deterministic for the native Agent verifier.
+        let denseGoal = "单镜构图 第2镜 加密平滑跟拍 SmoothActor 边距20"
+        if let action = StudioShotFraming.command(denseGoal),let shot = StudioShotFraming.Shot(2,in:smoothProject),
+           let camera = shot.replacement(action,in:smoothProject) {
+            var fixed = smoothProject; fixed.camera = camera
+            check(action.shape == "denseSmoothFollow" && shot.replacement(action,in:smoothProject) == camera &&
+                  shot.smoothVerified(in:camera) && shot.fitOutsideCount(action,in:fixed) == 0,
+                  "dense follow: deterministic native replay with coverage and continuous derivative checks")
+            for (old,new) in zip([smoothProject.camera.x,smoothProject.camera.y,smoothProject.camera.zoom],
+                                 [camera.x,camera.y,camera.zoom]) {
+                let outside = { (track:Track) in track.keys.filter { !(shot.begin...shot.end).contains($0.time) } }
+                let inner = new.keys.filter { (shot.begin...shot.end).contains($0.time) }
+                check(outside(old) == outside(new) && inner.map(\.time) == (shot.first...shot.last).map { smoothProject.frameClock.seconds($0) } &&
+                      old.keys.allSatisfy { key in new.keys.contains { $0.id == key.id && $0.time == key.time && $0.editorialLabel == key.editorialLabel } },
+                      "dense follow: every existing key identity, label and adjacent shot is retained")
+            }
+            check((try? ProjectFile.validate(fixed)) != nil,"dense follow: native project validation")
+            var stage = AnimationAgent.Stage(project:smoothProject,goal:denseGoal,at:0)
+            let read = try StudioToolCall(id:"dense-read",name:"inspect_shot_camera",arguments:["shot":2])
+            let receipt = stage.read(read)
+            check(receipt["fit_available"] as? Bool == true &&
+                  receipt["fit_candidate_keys_xyz"] as? [Int] == [24,24,24],
+                  "dense follow: exact candidate key count is visible before applying")
+            let contract = stage.read(try StudioToolCall(id:"dense-contract1",name:"describe_tool",arguments:["id":id,"page":1]))
+            if let pages = contract["pages"] as? Int,pages > 1 {
+                for page in 2...pages {
+                    _ = stage.read(try StudioToolCall(id:"dense-contract\(page)",name:"describe_tool",arguments:["id":id,"page":page]))
+                }
+            }
+            let json = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"denseSmoothFollow","switchTo":"SmoothActor","value":20}"#
+            let call = try StudioToolCall(id:"dense-write",name:"apply_edit",arguments:["action_json":json])
+            if let requested = stage.prepare(call) {
+                let result = stage.receive(PreparedPlan(requested,project:stage.draft,at:0),requested:requested)
+                let after = stage.read(read)
+                check(result["ok"] as? Bool == true && after["fit_verified"] as? Bool == true &&
+                      stage.draft.camera == camera,"dense follow: exact native Agent edit and verification")
+            } else { check(false,"dense follow: Agent prepare") }
+        } else { check(false,"dense follow: candidate") }
         if let straight = StudioShotFraming.Shot.smoothSegments(values:[0,10,30],times:[0,1,3]),
            let m = StudioShotFraming.Shot.cubicMotionBounds(values:[0,10,30],times:[0,1,3],segments:straight) {
             check(abs(m.speed-10)<1e-8 && m.acceleration<1e-8,"smooth follow: linear motion analytic bounds")

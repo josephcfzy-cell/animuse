@@ -272,10 +272,10 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
 struct StudioShotFraming: StudioOperation {
     static let id = "shot_reframe"
     static let example = "把第2镜改成缓慢推近12%"
-    static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」「单镜构图 第2镜 移到中心1080,510 倍率1.4」「单镜构图 第2镜 固定中心960,540 倍率1.2」或「单镜构图 第2镜 起点中心960,540 倍率1.2 终点中心1080,510 倍率1.4」。也可说「单镜构图 第2镜 自动适配 Actor 边距20」（1–4 个唯一可绘制图层、普通角色组或切换组名称或 ID，用逗号分隔，例如 Actor,Partner）。动态跟拍请说「单镜构图 第2镜 自动跟拍 Actor 边距20」；平滑跟拍请说「单镜构图 第2镜 平滑跟拍 Actor 边距20」。使用已有硬切保护的编号平面镜头。"
+    static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」「单镜构图 第2镜 移到中心1080,510 倍率1.4」「单镜构图 第2镜 固定中心960,540 倍率1.2」或「单镜构图 第2镜 起点中心960,540 倍率1.2 终点中心1080,510 倍率1.4」。也可说「单镜构图 第2镜 自动适配 Actor 边距20」（1–4 个唯一可绘制图层、普通角色组或切换组名称或 ID，用逗号分隔，例如 Actor,Partner）。动态跟拍请说「单镜构图 第2镜 自动跟拍 Actor 边距20」；平滑跟拍请说「单镜构图 第2镜 平滑跟拍 Actor 边距20」。加密平滑跟拍请说「单镜构图 第2镜 加密平滑跟拍 Actor 边距20」，明确允许在本镜补充逐帧相机键。使用已有硬切保护的编号平面镜头。"
     let rawValue = Self.id
     let title = "单镜构图"
-    let spec = "Standalone target=camera, from=1-based protected flat shot. 推近/拉远: shape=push/pull, value=1..80 integer %, default 12. 定镜: hold,value=0. 单镜构图 第2镜 移到中心400,205 倍率1.5: move,x/y/value=end. 固定中心: compose,x/y/value=both ends. 起点中心320,180 倍率1.2 终点中心400,205 倍率1.5: path,moveX/moveY/size=start,x/y/value=end. 自动适配/自动跟拍/平滑跟拍 Actor 边距20: fit/follow/smoothFollow,switchTo=1..4 comma-separated layers/groups,value=margin px; 120/240/240 frames. Absolute px, zoom 1..6. Inspect before/after."
+    let spec = "Standalone target=camera, from=1-based protected flat shot. 推近/拉远: shape=push/pull, value=1..80 integer %, default 12. 定镜: hold,value=0. 单镜构图 第2镜 移到中心400,205 倍率1.5: move,x/y/value=end. 固定中心: compose,x/y/value=both ends. 起点中心320,180 倍率1.2 终点中心400,205 倍率1.5: path,moveX/moveY/size=start,x/y/value=end. 自动适配/自动跟拍/平滑跟拍/加密平滑跟拍 Actor 边距20: fit/follow/smoothFollow/denseSmoothFollow,switchTo=1..4 comma-separated layers/groups,value=margin px; 120/240/240/240 frames. Dense mode explicitly permits new in-shot frame keys; retains existing IDs, cut boundaries and motion checks. Absolute px, zoom 1..6. Inspect before/after."
     let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.value]
     func timed(_ mode:String) -> Bool { false }
     func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
@@ -312,9 +312,14 @@ struct StudioShotFraming: StudioOperation {
                   let ex = Double(m[5]), let ey = Double(m[6]), let ez = Double(m[7]) {
             a.shape = "path"; a.from = index
             a.moveX = sx; a.moveY = sy; a.size = sz; a.x = ex; a.y = ey; a.value = ez
-        } else if let m = StudioPhrases.match(#"单镜构图\s+"# + shot + #"\s+(自动适配|自动跟拍|平滑跟拍)\s+([^\s；;:：]{1,400})\s+边距\s*([0-9]{1,4})"#,s),
+        } else if let m = StudioPhrases.match(#"单镜构图\s+"# + shot + #"\s+(自动适配|自动跟拍|平滑跟拍|加密平滑跟拍)\s+([^\s；;:：]{1,400})\s+边距\s*([0-9]{1,4})"#,s),
                   let index = Double(m[1]), let margin = Double(m[4]) {
-            a.shape = m[2] == "平滑跟拍" ? "smoothFollow" : m[2] == "自动跟拍" ? "follow" : "fit"
+            switch m[2] {
+            case "加密平滑跟拍": a.shape = "denseSmoothFollow"
+            case "平滑跟拍": a.shape = "smoothFollow"
+            case "自动跟拍": a.shape = "follow"
+            default: a.shape = "fit"
+            }
             a.from = index; a.switchTo = m[3].replacingOccurrences(of:"，",with:","); a.value = margin
         } else { return nil }
         return Self().valid(a) ? a : nil
@@ -334,7 +339,7 @@ struct StudioShotFraming: StudioOperation {
                 guard (1...6).contains(a.size), (0...8192).contains(a.moveX), (0...8192).contains(a.moveY) else { return false }
                 c.moveX = a.moveX; c.moveY = a.moveY; c.size = a.size
             }
-        case "fit","follow","smoothFollow":
+        case "fit","follow","smoothFollow","denseSmoothFollow":
             guard StudioSuite.integer(a.value,0...4096), Self.fitTargets(a.switchTo) != nil else { return false }
             c.switchTo = a.switchTo; c.value = a.value
         case "hold": break
@@ -342,7 +347,8 @@ struct StudioShotFraming: StudioOperation {
         }
         return c == a
     }
-    static func isFitMode(_ shape:String) -> Bool { ["fit","follow","smoothFollow"].contains(shape) }
+    static func isFitMode(_ shape:String) -> Bool { ["fit","follow","smoothFollow","denseSmoothFollow"].contains(shape) }
+    static func isSmoothMode(_ shape:String) -> Bool { ["smoothFollow","denseSmoothFollow"].contains(shape) }
     static func fitTargets(_ literal:String) -> [String]? {
         guard literal.utf8.count <= 400 else { return nil }
         let names = literal.split(separator:",",omittingEmptySubsequences:false).map(String.init)
@@ -690,13 +696,53 @@ struct StudioShotFraming: StudioOperation {
             return m[0] <= width*1.5+1e-6 && m[1] <= width*8+1e-6 &&
                    m[2] <= height*1.5+1e-6 && m[3] <= height*8+1e-6
         }
-        private func followCamera(_ samples:[FitSample],margin:Double,smooth:Bool,in p:Project) -> CameraAnimation? {
-            // Retain existing synchronized frame-aligned camera knots, IDs
-            // and labels. Do not invent new keys or erase authored subframes.
-            let times = camera.x.keys.filter { (begin...end).contains($0.time) }.map(\.time)
+        /// Add keys only inside the explicitly selected protected shot.
+        /// Deterministic IDs allow the Agent to independently replay and compare
+        /// the exact native transaction. Existing authored IDs and labels survive.
+        private func denseCamera(in p:Project) -> CameraAnimation? {
+            let clock = p.frameClock
+            let frames = first...last
+            let times = frames.map { clock.seconds($0) }
+            let allowed = Set(times)
+            var used = Set((camera.x.keys + camera.y.keys + camera.zoom.keys).map(\.id))
+            func densify(_ track:inout Track) -> Bool {
+                let source = track
+                let inside = source.keys.filter { (begin...end).contains($0.time) }
+                guard let seed = inside.first?.id,inside.allSatisfy({ allowed.contains($0.time) }) else { return false }
+                let existing = Set(inside.map(\.time))
+                for (frame,time) in zip(frames,times) where !existing.contains(time) {
+                    // Mix the absolute frame into the final four UUID bytes;
+                    // a collision with any existing camera key fails closed.
+                    let u = seed.uuid
+                    let n = UInt32(frame) &+ 1
+                    let id = UUID(uuid:(u.0,u.1,u.2,u.3,u.4,u.5,u.6,u.7,u.8,u.9,u.10,u.11,
+                        u.12 ^ UInt8(truncatingIfNeeded:n >> 24),u.13 ^ UInt8(truncatingIfNeeded:n >> 16),
+                        u.14 ^ UInt8(truncatingIfNeeded:n >> 8),u.15 ^ UInt8(truncatingIfNeeded:n)))
+                    guard used.insert(id).inserted else { return false }
+                    let value = source.value(at:time)
+                    guard value.isFinite else { return false }
+                    track.keys.append(Keyframe(id:id,time:time,value:value,easing:.linear))
+                }
+                track.keys.sort { $0.time < $1.time }
+                return true
+            }
+            var result = camera
+            guard densify(&result.x),densify(&result.y),densify(&result.zoom) else { return nil }
+            return result
+        }
+        private func followCamera(_ samples:[FitSample],margin:Double,smooth:Bool,dense:Bool,in p:Project) -> CameraAnimation? {
+            // Legacy modes retain synchronized frame-aligned authored knots.
+            // Only the explicit dense mode adds keys; no authored subframes
+            // are removed or silently quantized.
+            let base:CameraAnimation
+            if dense {
+                guard let expanded = denseCamera(in:p) else { return nil }
+                base = expanded
+            } else { base = camera }
+            let times = base.x.keys.filter { (begin...end).contains($0.time) }.map(\.time)
             guard times.count >= 2,
-                  camera.y.keys.filter({ (begin...end).contains($0.time) }).map(\.time) == times,
-                  camera.zoom.keys.filter({ (begin...end).contains($0.time) }).map(\.time) == times else { return nil }
+                  base.y.keys.filter({ (begin...end).contains($0.time) }).map(\.time) == times,
+                  base.zoom.keys.filter({ (begin...end).contains($0.time) }).map(\.time) == times else { return nil }
             let clock = p.frameClock
             let frames = times.compactMap { t -> Int? in
                 guard let f = Int(exactly:(t*p.frameRate).rounded()),(first...last).contains(f),clock.seconds(f) == t else { return nil }
@@ -745,7 +791,7 @@ struct StudioShotFraming: StudioOperation {
                 }
                 for (cx,cy) in candidates {
                     if Task.isCancelled { return nil }
-                    var result = camera
+                    var result = base
                     func write(_ track:inout Track,_ values:[Double],segments:[(c1:Double,c2:Double)]? = nil) {
                         var j = 0
                         for i in track.keys.indices where (begin...end).contains(track.keys[i].time) {
@@ -784,7 +830,7 @@ struct StudioShotFraming: StudioOperation {
             guard StudioShotFraming.isFitMode(a.shape) else { return replacement(a) }
             guard let samples = fitSamples(a,in:p),let first = samples.first?.bounds.first else { return nil }
             if a.shape != "fit" {
-                guard let camera = followCamera(samples,margin:a.value,smooth:a.shape == "smoothFollow",in:p) else { return nil }
+                guard let camera = followCamera(samples,margin:a.value,smooth:StudioShotFraming.isSmoothMode(a.shape),dense:a.shape == "denseSmoothFollow",in:p) else { return nil }
                 var candidate = p; candidate.camera = camera
                 guard fitOutsideCount(a,in:candidate) == 0 else { return nil }
                 return camera

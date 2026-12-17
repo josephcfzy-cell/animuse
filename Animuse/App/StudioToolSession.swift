@@ -4809,14 +4809,17 @@ enum AnimationAgent {
                             result["fit_available"] = true
                             result["fit_xy_zoom"] = [camera.x.value(at:shot.begin),camera.y.value(at:shot.begin),camera.zoom.value(at:shot.begin)]
                             result["fit_last_xy_zoom"] = [camera.x.value(at:shot.end),camera.y.value(at:shot.end),camera.zoom.value(at:shot.end)]
-                            if action.shape == "smoothFollow",let bounds = shot.smoothMotion(in:camera) {
+                            result["fit_candidate_keys_xyz"] = [camera.x,camera.y,camera.zoom].map { axis in
+                                axis.keys.filter { (shot.begin...shot.end).contains($0.time) }.count
+                            }
+                            if StudioShotFraming.isSmoothMode(action.shape),let bounds = shot.smoothMotion(in:camera) {
                                 result["fit_motion_bounds_xy"] = bounds
                             }
                         } else { result["fit_available"] = false }
                     } else {
                         result["fit_verified"] = coverage?.outsideFrames == 0 &&
-                            (action.shape != "smoothFollow" || shot.smoothVerified(in:draft.camera))
-                        if action.shape == "smoothFollow",let bounds = shot.smoothMotion(in:draft.camera) {
+                            (!StudioShotFraming.isSmoothMode(action.shape) || shot.smoothVerified(in:draft.camera))
+                        if StudioShotFraming.isSmoothMode(action.shape),let bounds = shot.smoothMotion(in:draft.camera) {
                             result["fit_motion_bounds_xy"] = bounds
                         }
                     }
