@@ -355,7 +355,7 @@ struct DirectorSheet:View {
             var instruction = DirectorBoard.instructions
             if let timing {
                 instruction = instruction.replacingOccurrences(of:"3-8 shots",with:"3-24 shots")
-                instruction += "\nExactly \(timing.seconds.count) shots, one per story sentence. Do not add or remove shots or return lockedShotFrames."
+                instruction += "\nExactly \(timing.frames.count) shots, one per story sentence. Do not add or remove shots or return lockedShotFrames."
             }
             let client = try await service()
             let candidate = try await client.ask(DirectorBoard.self,system:instruction,input:input) {

@@ -1500,6 +1500,7 @@ extension StudioChatTests {
             let rows = result["items"] as? [[String:Any]]
             check(result["ok"] as? Bool == true && result["authored_total"] as? Int == 0 &&
                   result["resolved_total"] as? Int == 1 && result["inherited_or_routed"] as? Bool == true &&
+                  result["page_count"] as? Int == 1 && result["has_more"] as? Bool == false &&
                   rows?.first?["source_id"] as? String == source.uuidString &&
                   rows?.first?["composited"] as? Bool == true && rows?.first?["subtree_members"] as? Int == 3 &&
                   rows?.first?["source_display_gate"] as? Bool == false,"resolved inherited composition")

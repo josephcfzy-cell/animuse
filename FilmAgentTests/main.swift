@@ -555,7 +555,7 @@ enum FilmAgentTests {
         let shift = panRepair.camera.x.value(at:0)-240
         check(panShots == [0] && shift > 49.99 && shift < 50.01 &&
               panRepair.camera.zoom == panLens.zoom && panRepair.camera.y == panLens.y,
-              "dialogue prefers constant centre offset with original magnification")
+              "dialogue prefers constant centre offset with original magnification: shots=\(panShots), shift=\(shift), zoom=\(panRepair.camera.zoom.value(at:0)), expectedZoom=\(panLens.zoom.value(at:0)), y=\(panRepair.camera.y.value(at:0))")
         check(panRepair.camera.x.keys.map(\.id) == panLens.x.keys.map(\.id) &&
               abs(panRepair.camera.x.value(at:p.frameClock.seconds(23))-250-shift)<1e-7,
               "dialogue centre offset retains pan trajectory and key identities")

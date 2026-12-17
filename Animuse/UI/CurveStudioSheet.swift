@@ -360,12 +360,16 @@ struct CurveStudioSheet: View {
                                 maxCrossing:try number(transitionCrossing),maxVelocityDelta:try number(transitionVelocityDelta),in:p)
                             func fmt(_ value:Double?) -> String { value.map { String(format:"%.3f",$0) } ?? "不可用" }
                             let status = report.status == "within_tolerance" ? "容差内" : report.status == "incomplete" ? "样本不完整" : "超出容差"
-                            motionSummary = "衔接 F\(frame) · "+status
-                                +"\n跨帧位移 "+fmt(report.crossing)+" px"
-                                +"\n入段速度变化 "+fmt(report.incomingDelta)+" px/s"
-                                +"\n出段速度变化 "+fmt(report.outgoingDelta)+" px/s"
-                                +"\n缺失帧："+report.missing.map(String.init).joined(separator:",")
-                                +"\n仅为所选根骨骨头、其他骨尾或图层轴心的离散几何检查，不验证最终像素。"
+                            let missingFrames = report.missing.map { String($0) }.joined(separator:",")
+                            let lines: [String] = [
+                                "衔接 F\(frame) · \(status)",
+                                "跨帧位移 \(fmt(report.crossing)) px",
+                                "入段速度变化 \(fmt(report.incomingDelta)) px/s",
+                                "出段速度变化 \(fmt(report.outgoingDelta)) px/s",
+                                "缺失帧：\(missingFrames)",
+                                "仅为所选根骨骨头、其他骨尾或图层轴心的离散几何检查，不验证最终像素。"
+                            ]
+                            motionSummary = lines.joined(separator:"\n")
                         }
                     }.buttonStyle(.bordered).accessibilityIdentifier("curves.transitionCheck")
                     DisclosureGroup("多骨旋转衔接（2–16 条旋转轨）") {
@@ -628,12 +632,16 @@ struct CurveStudioSheet: View {
                             let list = foot.candidates.prefix(8).map { "F\($0.lowerBound)–\($0.upperBound)" }
                             return (list.isEmpty ? "无" : list.joined(separator:"，")) + (foot.candidates.count > 8 ? "（另有 \(foot.candidates.count-8) 段）" : "")
                         }
-                        motionSummary = "第一脚候选："+ranges(report.left)+"\n第二脚候选："+ranges(report.right)
-                            +"\n左/右/双支撑 \(report.leftOnly)/\(report.rightOnly)/\(report.doubleSupport) 帧"
-                            +"\n腾空候选 \(report.flight) · 不确定 \(report.uncertain) · 缺失 \(report.missing) 帧"
-                            +"\n累计漂移超差 左 \(report.left.driftFrames) / 右 \(report.right.driftFrames) 帧"
-                            +"\n近地快速位移 左 \(report.left.fastEdges) / 右 \(report.right.fastEdges) 个帧间隔"
-                            +"\n仅为几何候选；修正需另行确认。"
+                        let lines: [String] = [
+                            "第一脚候选：\(ranges(report.left))",
+                            "第二脚候选：\(ranges(report.right))",
+                            "左/右/双支撑 \(report.leftOnly)/\(report.rightOnly)/\(report.doubleSupport) 帧",
+                            "腾空候选 \(report.flight) · 不确定 \(report.uncertain) · 缺失 \(report.missing) 帧",
+                            "累计漂移超差 左 \(report.left.driftFrames) / 右 \(report.right.driftFrames) 帧",
+                            "近地快速位移 左 \(report.left.fastEdges) / 右 \(report.right.fastEdges) 个帧间隔",
+                            "仅为几何候选；修正需另行确认。"
+                        ]
+                        motionSummary = lines.joined(separator:"\n")
                     }
                 }.buttonStyle(.bordered).disabled(supportLeft == nil || supportRight == nil)
                     .accessibilityIdentifier("curves.gaitCandidates")

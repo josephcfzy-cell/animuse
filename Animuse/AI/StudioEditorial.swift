@@ -623,8 +623,15 @@ struct StudioShotFraming: StudioOperation {
             guard values.count >= 2,values.count == times.count,
                   values.allSatisfy(\.isFinite),times.allSatisfy(\.isFinite),
                   zip(times,times.dropFirst()).allSatisfy({ $0.0 < $0.1 }) else { return nil }
-            let secants = (0..<(values.count-1)).map { (values[$0+1]-values[$0])/(times[$0+1]-times[$0]) }
-            guard secants.allSatisfy(\.isFinite) else { return nil }
+            var secants: [Double] = []
+            secants.reserveCapacity(values.count-1)
+            for i in 0..<(values.count-1) {
+                let dv: Double = values[i+1] - values[i]
+                let dt: Double = times[i+1] - times[i]
+                let slope: Double = dv / dt
+                guard slope.isFinite else { return nil }
+                secants.append(slope)
+            }
             var tangents = [secants[0]]
             for i in 1..<secants.count {
                 let a = secants[i-1],b = secants[i]

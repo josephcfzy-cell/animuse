@@ -141,41 +141,7 @@ struct SceneReferencesView: View {
             .disabled(sources.isEmpty || links.count >= LinkedScene.liveRigLimit)
             .accessibilityIdentifier("references.liveRig.add")
             ForEach(links) { link in
-                let groupName = vm.project.layer(link.groupID)?.name ?? "角色引用"
-                DisclosureGroup(groupName + " ← " + (link.sourceLayerName ?? "角色来源")) {
-                    Text("\(link.layers.count) 层 · \(link.bones.count) 骨 · \(link.rigBoneChannelList.count + link.rigLayerChannelList.count + link.rigVisibilityChannelList.count + link.rigDrawingChannelList.count + link.rigPointOverrideList.count) 条本地轨")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button("选中角色来源") { vm.selectLayer(link.sourceLayerID) }
-                    Button("选中角色引用位置") { vm.selectLayer(link.groupID) }
-                    Button("为角色位置、旋转、缩放打键") { placing = link }
-                    Button("编辑实例骨骼轨") { rigTrackEditor = link }
-                        .accessibilityIdentifier("references.liveRig.tracks")
-                    Button("编辑实例图层轨") { rigLayerEditor = link }
-                        .accessibilityIdentifier("references.liveRig.layerTracks")
-                    Button("编辑实例显隐与换画") { rigStepEditor = link }
-                        .accessibilityIdentifier("references.liveRig.stepTracks")
-                    Button("编辑实例锚点与控制柄") { rigPointEditor = link }
-                        .accessibilityIdentifier("references.liveRig.pointOffsets")
-                    let recipients = links.filter { LinkedScenes.mayTransferRigTake(link,to:$0) }
-                    if !recipients.isEmpty {
-                        Menu("复制私有表演到另一实例") {
-                            ForEach(recipients) { target in
-                                let name = vm.project.layer(target.groupID)?.name ?? "同源实例"
-                                let index = links.firstIndex(where:{ $0.id == target.id }) ?? 0
-                                let label = name + " · 实例 \(index+1)"
-                                Button(label) {
-                                    pendingRigTake = .init(from:link.groupID,to:target.groupID,donor:groupName,recipient:label,
-                                                           before:LinkedScenes.privateTakeCount(target),
-                                                           after:LinkedScenes.privateTakeCount(link),
-                                                           epoch:vm.documentEpoch,revision:vm.revision)
-                                }
-                            }
-                        }
-                        .accessibilityIdentifier("references.liveRig.copyTake")
-                    }
-                    Button("解除角色引用，保留画面和动画") { askLocal(.releaseRig(link.groupID)) }
-                }
-                .accessibilityIdentifier("references.liveRig." + link.groupID.uuidString)
+                liveRigRow(link, links:links)
             }
         } header: { Text("本工程 · 实时角色引用") } footer: {
             Text("本工程骨架组或已载入的单角色工程引用均可单独表演。未覆盖的轨道跟随来源；跨工程以已载入的保存版本为准，不会自动授权读取文件。")
@@ -194,6 +160,47 @@ struct SceneReferencesView: View {
         } message: { change in
             Text("「\(change.recipient)」的 \(change.before) 条私有轨将替换为「\(change.donor)」的 \(change.after) 条。摆放、原稿和供体不变；未复制的轴恢复跟随。可撤销。")
         }
+    }
+
+    @ViewBuilder private func liveRigRow(_ link:LinkedScene, links:[LinkedScene]) -> some View {
+        let groupName = vm.project.layer(link.groupID)?.name ?? "角色引用"
+        let scalarCount = link.rigBoneChannelList.count + link.rigLayerChannelList.count
+        let stepCount = link.rigVisibilityChannelList.count + link.rigDrawingChannelList.count
+        let localTrackCount = scalarCount + stepCount + link.rigPointOverrideList.count
+        DisclosureGroup(groupName + " ← " + (link.sourceLayerName ?? "角色来源")) {
+            Text("\(link.layers.count) 层 · \(link.bones.count) 骨 · \(localTrackCount) 条本地轨")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("选中角色来源") { vm.selectLayer(link.sourceLayerID) }
+            Button("选中角色引用位置") { vm.selectLayer(link.groupID) }
+            Button("为角色位置、旋转、缩放打键") { placing = link }
+            Button("编辑实例骨骼轨") { rigTrackEditor = link }
+                .accessibilityIdentifier("references.liveRig.tracks")
+            Button("编辑实例图层轨") { rigLayerEditor = link }
+                .accessibilityIdentifier("references.liveRig.layerTracks")
+            Button("编辑实例显隐与换画") { rigStepEditor = link }
+                .accessibilityIdentifier("references.liveRig.stepTracks")
+            Button("编辑实例锚点与控制柄") { rigPointEditor = link }
+                .accessibilityIdentifier("references.liveRig.pointOffsets")
+            let recipients = links.filter { LinkedScenes.mayTransferRigTake(link,to:$0) }
+            if !recipients.isEmpty {
+                Menu("复制私有表演到另一实例") {
+                    ForEach(recipients) { target in
+                        let name = vm.project.layer(target.groupID)?.name ?? "同源实例"
+                        let index = links.firstIndex(where:{ $0.id == target.id }) ?? 0
+                        let label = name + " · 实例 \(index+1)"
+                        Button(label) {
+                            pendingRigTake = .init(from:link.groupID,to:target.groupID,donor:groupName,recipient:label,
+                                                   before:LinkedScenes.privateTakeCount(target),
+                                                   after:LinkedScenes.privateTakeCount(link),
+                                                   epoch:vm.documentEpoch,revision:vm.revision)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("references.liveRig.copyTake")
+            }
+            Button("解除角色引用，保留画面和动画") { askLocal(.releaseRig(link.groupID)) }
+        }
+        .accessibilityIdentifier("references.liveRig." + link.groupID.uuidString)
     }
 
     /// Current-project instances are distinct from file-backed snapshots.

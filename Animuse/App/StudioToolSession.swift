@@ -2933,8 +2933,10 @@ enum AnimationAgent {
                       let graph = try? CompositeMaskGraph.plan(draft,resolved:resolved)
                 else { return error("Specify a unique visible-to-agent layer, valid clip time and resolvable matte graph.") }
                 let entries = receiver.maskStencils
-                let window = entries.enumerated().dropFirst((p-1)*4).prefix(4)
-                guard !window.isEmpty || p == 1 else { return error("Mask page out of range.") }
+                let pageSize = 4
+                let start = (p-1)*pageSize
+                guard p == 1 || start < entries.count else { return error("Mask page out of range.") }
+                let window = entries.enumerated().dropFirst(start).prefix(pageSize)
                 let pose = Pose(project:draft,time:time)
                 let offsetSource:UUID?
                 if time == at, goal.hasPrefix("蒙版胶片偏移"),
@@ -2980,7 +2982,9 @@ enum AnimationAgent {
                     }
                     rows.append(row)
                 }
-                return ["ok":true,"layer":layer.id.uuidString,"time":time,"page":p,"page_size":4,
+                return ["ok":true,"layer":layer.id.uuidString,"time":time,"page":p,"page_size":pageSize,
+                        "page_count":max(1,(entries.count+pageSize-1)/pageSize),
+                        "has_more":start+rows.count < entries.count,
                         "authored_total":layer.maskStencils.count,"resolved_total":entries.count,
                         "inherited_or_routed":entries != layer.maskStencils,
                         "receiver_visible_gate":pose.isVisible(receiver),
@@ -4945,7 +4949,7 @@ enum AnimationAgent {
                     return result
                 } catch {
                     // No native error text: it may include a source filename.
-                    return error("Native delivery preflight rejected this project or recipe. No file was written.")
+                    return self.error("Native delivery preflight rejected this project or recipe. No file was written.")
                 }
             case "request_stereo_tiff_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
