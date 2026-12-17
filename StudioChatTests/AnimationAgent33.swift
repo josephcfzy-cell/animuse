@@ -1042,18 +1042,29 @@ extension StudioChatTests {
             var stage = AnimationAgent.Stage(project:p,goal:goal,at:0)
             let read = try call("inspect_project",["kind":"scene","page":1])
             _ = stage.read(read)
-            for page in 1...4 {
-                let result = stage.read(try call("describe_tool",["id":"curve_transform","page":page]))
-                if result["ok"] as? Bool != true { break }
+            let contract = stage.read(try call("describe_tool",["id":"curve_transform","page":1]))
+            if let pages = contract["pages"] as? Int,pages > 1 {
+                for page in 2...pages {
+                    check(stage.read(try call("describe_tool",["id":"curve_transform","page":page]))["ok"] as? Bool == true,
+                          "plateau cleanup reads the complete native contract")
+                }
             }
             let action = #"{"preset":"curve_transform","target":"Plateau","shape":"removeRedundant","from":0,"to":4,"x":0,"y":1,"moveX":1,"moveY":0}"#
             let write = try call("apply_edit",["action_json":action])
             if let plan = stage.prepare(write) {
                 let result = stage.receive(PreparedPlan(plan,project:stage.draft,at:0),requested:plan)
+                let finish = try call("finish_task",["outcome":"complete","note":"已完成清理"])
+                _ = stage.read(try call("inspect_project",["kind":"scene","page":1]))
+                check(stage.read(finish)["ok"] as? Bool == false && stage.sealed() == nil,
+                      "plateau cleanup cannot finish with unrelated project evidence")
+                check(stage.read(try call("inspect_curve_reduction",["group":"Second"]))["ok"] as? Bool == false,
+                      "plateau cleanup rejects the wrong group even when it has the same track")
                 let verification = stage.read(try call("inspect_curve_reduction",["group":"Plateau"]))
                 check(result["ok"] as? Bool == true && verification["verified"] as? Bool == true &&
                       verification["removed_keys"] as? Int == 4 && stage.draft == reduced,
                       "Agent exact plateau cleanup matches native editing")
+                check(stage.read(finish)["ok"] as? Bool == true && stage.sealed() != nil,
+                      "plateau cleanup completes only after exact native verification")
             } else { check(false,"Agent exact plateau cleanup preparation") }
         }
         let metrics = AnimationAgent.motionMetrics([[0,0],[1,0],[3,0]],rate:2)
