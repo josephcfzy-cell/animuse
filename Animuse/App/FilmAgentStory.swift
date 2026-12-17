@@ -1879,6 +1879,33 @@ enum FilmAgentStory {
             !["不要搬","不搬","没有搬","并未搬","不用搬","不要共同搬","不要一起搬","不再搬","不要一起抬"].contains(where:text.contains)
     }
 
+    /// Match affirmative handshake wording, not a bare occurrence of the
+    /// action name inside a prohibition or a quoted line of dialogue.
+    static func requestsHandshake(_ brief:String) -> Bool {
+        let text = routingBrief(brief)
+        let negated = #"(?:不要|不用|不再|不必|不能|不可|没有|并未|拒绝|禁止|不)\s*(?:互相|相互|一起|共同|再)?\s*握手"#
+        return text.contains("握手") && text.range(of:negated,options:.regularExpression)==nil
+    }
+
+    /// Only an explicit pair approach followed immediately by an
+    /// interaction may reduce the ordinary local walking gap.
+    static func contactApproachGap(_ nextBeat:String) -> Int? {
+        if requestsEmbrace(nextBeat) { return 8 }
+        if requestsHandshake(nextBeat) || requestsSharedLift(nextBeat) ||
+            requestsSharedPushPull(nextBeat) || requestsSharedCarry(nextBeat) { return 18 }
+        return nil
+    }
+
+    static func contactApproachPositions(_ positions:[Int],gap:Int) -> [Int]? {
+        guard positions.count==2,positions.allSatisfy({ (12...88).contains($0) }),
+              positions[0]<positions[1],gap==8 || gap==18 else { return nil }
+        // Never separate an already closer pair in an approach action.
+        guard positions[1]-positions[0]>gap else { return positions }
+        let centre = (positions[0]+positions[1])/2
+        let left = max(12,min(88-gap,centre-gap/2))
+        return [left,left+gap]
+    }
+
     static func requestsEmbrace(_ brief:String) -> Bool {
         let text = routingBrief(brief)
         return text.contains("拥抱") &&
@@ -1899,7 +1926,7 @@ enum FilmAgentStory {
             !["不要抬","不抬","没有抬","并未抬","不用抬","不要共同抬","不要一起抬","不再抬"].contains(where:text.contains)
     }
 
-    private static func paragraphShots(_ brief:String, names:[String]) throws -> [DirectorBoard.Shot]? {
+    static func paragraphShots(_ brief:String, names:[String]) throws -> [DirectorBoard.Shot]? {
         guard let body = storyBody(brief) else { return nil }
         let authored = storyBeats(body)
         guard !authored.isEmpty, authored.count <= 24 else {
@@ -1935,13 +1962,16 @@ enum FilmAgentStory {
                 let targets = !namedGroup.isEmpty ? namedGroup : group ? Array(names.indices) : [subject]
                 let verb: String
                 if ["没有","不再","不要","并未"].contains(where:phrase.contains) { continue }
-                if n==2,beats.indices.contains(i+1),requestsEmbrace(beats[i+1]),
+                if n==2,beats.indices.contains(i+1),let gap = contactApproachGap(beats[i+1]),
                    ["走近","靠近","相向而行"].contains(where:phrase.contains),
-                   Set(actors+namedGroup).count==2 || group || phrase.contains("互相"),
-                   moves.allSatisfy({ $0=="静候" || $0=="表情" }) {
-                    let centre = (positions[0]+positions[1])/2
-                    positions = [max(16,min(84,centre))-4,max(16,min(84,centre))+4]
-                    moves = ["前行","前行"]
+                   !["不走近","不靠近","不用走近","不用靠近","拒绝靠近"].contains(where:phrase.contains),
+                   walkingDirection(phrase)==nil,
+                   Set(actors+namedGroup).count==2 || group || phrase.contains("互相") || phrase.contains("相互"),
+                   moves.allSatisfy({ $0=="静候" || $0=="表情" }),
+                   let close = contactApproachPositions(positions,gap:gap) {
+                    let before = positions
+                    positions = close
+                    moves = before.indices.map { before[$0]==close[$0] ? "静候" : "前行" }
                     continue
                 }
                 if requestsEmbrace(phrase) {
@@ -1975,7 +2005,7 @@ enum FilmAgentStory {
                     continue
                 }
                 if requestsSharedLift(phrase) {
-                    guard n == 2,Set(actors+namedGroup).count == 2 || group || phrase.contains("共同") || phrase.contains("合力"),
+                    guard i>0,n == 2,Set(actors+namedGroup).count == 2 || group || phrase.contains("共同") || phrase.contains("合力"),
                           moves.allSatisfy({ $0 == "静候" || $0 == "表情" }),
                           walkingDirection(phrase) == nil,
                           !["行走","搬走","前行","搬到"].contains(where:phrase.contains) else {
@@ -1985,7 +2015,8 @@ enum FilmAgentStory {
                     continue
                 }
                 if phrase.contains("握手") {
-                    guard n == 2,Set(actors+namedGroup).count == 2 || group || phrase.contains("互相") else {
+                    guard requestsHandshake(phrase) else { continue }
+                    guard i>0,n == 2,Set(actors+namedGroup).count == 2 || group || phrase.contains("互相") || phrase.contains("相互") else {
                         throw DirectionFailure("请明确两位握手演员，例如林舟与阿洛握手。")
                     }
                     guard moves.allSatisfy({ $0 == "静候" || $0 == "表情" }) else {

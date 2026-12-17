@@ -106,6 +106,42 @@ extension FilmAgentTests {
               (try? liftBoard.checked(brief:"林舟与阿洛不要一起抬起箱子。")) == nil,
               "shared lift requires explicit non-negated intent")
         let legalLift = liftBoard
+        var movingLift = legalLift
+        movingLift.shots[1].end = [42,60]
+        check((try? movingLift.checked(brief:liftBrief)) == nil,"stationary lift cannot pass board then fail blocking")
+        var handshakeBoard = legalLift
+        handshakeBoard.shots[1].moves = ["握手","握手"]
+        handshakeBoard.shots[1].prop = nil
+        let handBrief = "剧情成片：小狐狸和小兔走近。两人互相握手。"
+        check((try? handshakeBoard.checked(brief:handBrief)) != nil,"stationary handshake accepted")
+        for text in ["两人不要握手","两人不互相握手","两人拒绝握手","两人禁止共同握手"] {
+            check((try? handshakeBoard.checked(brief:"剧情成片："+text+"。")) == nil,
+                  "negated handshake cannot authorize a paired action")
+        }
+        var movingHand = handshakeBoard
+        movingHand.shots[1].end = [42,60]
+        check((try? movingHand.checked(brief:handBrief)) == nil,"moving handshake rejected before compile")
+        let firstHand = handshakeBoard.shots[1]
+        movingHand = handshakeBoard
+        movingHand.shots[0] = firstHand
+        check((try? movingHand.checked(brief:handBrief)) == nil,"first shot cannot bypass staging")
+        let pairNames = ["小狐狸","小兔"]
+        for (action,beat,gap) in [("握手","两人互相握手",18),("共同抬举","两人一起抬起箱子",18),
+                                  ("共同推拉","两人一起推拉箱子",18),("拥抱","两人互相拥抱",8)] {
+            let text = "剧情成片：小狐狸和小兔走近。"+beat+"。"
+            let parsed = try FilmAgentStory.paragraphShots(text,names:pairNames)
+            check(parsed?.count==3 && parsed?[0].moves==["前行","前行"] &&
+                  parsed?[1].moves==[action,action] && parsed?[0].end==parsed?[1].end &&
+                  (parsed.map { $0[0].end[1]-$0[0].end[0] } ?? 0)==gap,
+                  "explicit paired approach uses matching contact gap")
+        }
+        let ordinary = try FilmAgentStory.paragraphShots("剧情成片：小狐狸和小兔走近。两人点头。",names:pairNames)
+        check((ordinary.map { $0[0].end[1]-$0[0].end[0] } ?? 0)>=25,
+              "ordinary walking retains the existing gap")
+        check(FilmAgentStory.contactApproachPositions([46,54],gap:8)==[46,54] &&
+              FilmAgentStory.contactApproachPositions([12,88],gap:18)==[41,59] &&
+              FilmAgentStory.contactApproachPositions([60,40],gap:18)==nil,
+              "approach never swaps cast or forces already-close actors apart")
         liftBoard.shots[1].moves[1] = "静候"
         check((try? liftBoard.checked(brief:liftBrief)) == nil,"reject unpaired lift")
         liftBoard = legalLift; liftBoard.shots[1].carry = 0

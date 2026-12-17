@@ -388,8 +388,9 @@ struct DirectorBoard: Codable, Equatable {
                 guard cast.count == 2,s.moves == ["共同抬举","共同抬举"],s.prop == "crate",s.carry == nil,
                       ["全景","双人"].contains(s.lens),
                       FilmAgentStory.requestsSharedLift(brief),
-                      shots.filter({ $0.prop == "crate" }).count == 1 else {
-                    throw DirectionFailure("\(shot) 的共同抬举需要原文明确要求、两位演员、唯一一镜箱子道具、无单人持有且使用全景或双人镜头。")
+                      shots.filter({ $0.prop == "crate" }).count == 1,
+                      i>0,s.end==shots[i-1].end else {
+                    throw DirectionFailure("\(shot) 的共同抬举需要原文明确要求、两位演员前镜就位并保持站位、唯一一镜箱子道具、无单人持有且使用全景或双人镜头。")
                 }
             }
             if s.moves.contains("拥抱") {
@@ -402,8 +403,9 @@ struct DirectorBoard: Codable, Equatable {
             if s.moves.contains("握手") {
                 guard cast.count == 2,s.moves == ["握手","握手"],s.prop == nil,s.carry == nil,
                       ["全景","双人"].contains(s.lens),
-                      FilmAgentStory.routingBrief(brief).contains("握手") else {
-                    throw DirectionFailure("\(shot) 的握手需要原文明确要求、两位演员共同执行、无道具且使用全景或双人镜头。")
+                      FilmAgentStory.requestsHandshake(brief),
+                      i>0,s.end==shots[i-1].end else {
+                    throw DirectionFailure("\(shot) 的握手需要原文明确要求、两位演员前镜就位并保持站位、无道具且使用全景或双人镜头。")
                 }
             }
             if s.moves.contains("抛出") || s.moves.contains("接住") {
@@ -445,7 +447,7 @@ struct DirectorBoard: Codable, Equatable {
     For explicit mutual embrace (拥抱), stage two original actors in the preceding approach shot, 8–12 percentage points apart, then ["拥抱","拥抱"] with identical end, no prop/carry, 全景 or 双人, >=2 seconds. Both need two three-bone arms and two authored torso embrace landmarks. A following stationary reaction may preserve the close spacing; ordinary shots retain 18% minimum. Do not use embrace for unilateral action or walking.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
-    Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
+    Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18 except the explicit embrace approach, embrace and stationary reaction described above. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
     """
 
     /// All cuts land on integer frames. At 24 fps each frame equals 2,000 stereo samples per channel.
