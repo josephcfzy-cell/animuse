@@ -1354,6 +1354,189 @@ enum DirectorStage {
         return true
     }
 
+    struct EmbraceInkCell:Hashable {
+        let x:Int
+        let y:Int
+        var centre:Vec2 { Vec2(Double(x)*4+2,Double(y)*4+2) }
+    }
+
+    /// Sample the union of the actual posed solid fills on a common
+    /// four-stage-pixel grid. Original DirectorDrawing emits one closed
+    /// contour per shape; do not silently approximate unsupported paint.
+    /// Curves are subdivided into 16 chords. This is a projection metric,
+    /// not the renderer, an alpha mask, or a physical collision test.
+    static func embraceInkMask(_ art:VectorArt) -> Set<EmbraceInkCell>? {
+        guard (1...48).contains(art.shapes.count) else { return nil }
+        var cells = Set<EmbraceInkCell>()
+        var work = 0
+        for shape in art.shapes {
+            guard shape.opacity==1,shape.fillHex.count==7,shape.fillHex.first=="#",
+                  shape.gradient==nil,shape.strokeHex==nil,shape.ink==nil,
+                  shape.liquidMode == .normal,(3...64).contains(shape.commands.count) else { return nil }
+            var points:[Vec2] = []
+            var closed = false
+            for command in shape.commands {
+                guard !closed else { return nil }
+                switch command {
+                case .move(let p):
+                    guard points.isEmpty else { return nil }
+                    points.append(p)
+                case .line(let p):
+                    guard !points.isEmpty else { return nil }
+                    points.append(p)
+                case .quad(let control,let end):
+                    guard let start = points.last else { return nil }
+                    for j in 1...16 {
+                        let t = Double(j)/16
+                        points.append(start.lerp(control,t).lerp(control.lerp(end,t),t))
+                    }
+                case .cubic(let a,let b,let end):
+                    guard let start = points.last else { return nil }
+                    for j in 1...16 {
+                        let t = Double(j)/16
+                        let u = start.lerp(a,t),v = a.lerp(b,t),w = b.lerp(end,t)
+                        points.append(u.lerp(v,t).lerp(v.lerp(w,t),t))
+                    }
+                case .close:
+                    closed = true
+                }
+            }
+            guard closed,points.count>=3,points.count<=1024,
+                  points.allSatisfy({ $0.x.isFinite && $0.y.isFinite &&
+                      abs($0.x)<=32768 && abs($0.y)<=32768 }) else { return nil }
+            let box = Rect.bounding(points:points)
+            if box.isEmpty { continue }
+            func index(_ v:Double) -> Int { Int(ceil(v/4-0.5)) }
+            let x0 = index(box.minX),x1 = index(box.maxX)
+            let y0 = index(box.minY),y1 = index(box.maxY)
+            guard (x1-x0)*(y1-y0)<=65_536 else { return nil }
+            work += (y1-y0)*points.count+(x1-x0)*(y1-y0)
+            guard work<=2_000_000 else { return nil }
+            for row in y0..<y1 {
+                let y = Double(row)*4+2
+                var hits:[(x:Double,delta:Int)] = []
+                for k in points.indices {
+                    let a = points[k],b = points[(k+1)%points.count]
+                    if (a.y<=y && y<b.y) || (b.y<=y && y<a.y) {
+                        let x = a.x+(b.x-a.x)*(y-a.y)/(b.y-a.y)
+                        hits.append((x,b.y>a.y ? 1 : -1))
+                    }
+                }
+                hits.sort { $0.x<$1.x }
+                var winding = 0
+                for k in hits.indices.dropLast() {
+                    winding += hits[k].delta
+                    if winding != 0 {
+                        for col in index(hits[k].x)..<index(hits[k+1].x) {
+                            cells.insert(.init(x:col,y:row))
+                        }
+                    }
+                }
+            }
+            guard cells.count<=65_536 else { return nil }
+        }
+        return cells
+    }
+
+    struct EmbraceInkAudit {
+        let samples:Int
+        let meanArms:Double
+        let meanCore:Double
+        let peakCombined:Double
+        let peakTime:Double
+        func noWorse(than other:Self) -> Bool {
+            samples==other.samples && meanArms<=other.meanArms+1e-8 &&
+                meanCore<=other.meanCore+1e-8 && peakCombined<=other.peakCombined+1e-8
+        }
+    }
+
+    /// Use the same dense timeline but at most 32 evenly distributed
+    /// samples. Each actual deformed fill is evaluated through the
+    /// native point-skinning path; no rest bounds substituted for ink.
+    static func auditEmbraceInk(_ rigs:[Rig],cut:Range<Int>,in p:Project) throws -> EmbraceInkAudit? {
+        guard rigs.count==2 else { return nil }
+        let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        let count = min(32,times.count)
+        guard count>=2,p.bones.count+p.layers.count<=500_000/count else { return nil }
+        var layers:[Layer] = []
+        for rig in rigs {
+            for name in ["近臂","远臂","躯干"] {
+                guard let i = rig.joints[name],p.layers.indices.contains(i) else { return nil }
+                layers.append(p.layers[i])
+            }
+        }
+        guard Set(layers.map(\.id)).count==6 else { return nil }
+        var armSum = 0.0,coreSum = 0.0,peak = -1.0,peakTime = times[0]
+        for sample in 0..<count {
+            try Task.checkCancellation()
+            let time = times[sample*(times.count-1)/(count-1)]
+            let pose = Pose(project:p,time:time)
+            var masks:[Set<EmbraceInkCell>] = [],bounds:[Rect] = []
+            for layer in layers {
+                guard pose.isVisible(layer),let evaluated = VectorPointPose(layer:layer,pose:pose) else { return nil }
+                let art = evaluated.canvas
+                guard let mask = embraceInkMask(art),!mask.isEmpty else { return nil }
+                masks.append(mask);bounds.append(art.bounds)
+            }
+            let arms = [0,1,3,4]
+            var armCells = 0,coreCells = 0
+            for (i,a) in arms.enumerated() {
+                for b in arms.dropFirst(i+1) { armCells += masks[a].intersection(masks[b]).count }
+                let torso = a<3 ? 5 : 2
+                let core = embraceTorsoCore(bounds[torso])
+                guard !core.isEmpty else { return nil }
+                coreCells += masks[a].intersection(masks[torso]).filter { core.contains($0.centre) }.count
+            }
+            let armArea = Double(armCells)*16,coreArea = Double(coreCells)*16
+            armSum += armArea;coreSum += coreArea
+            if armArea+coreArea>peak { peak = armArea+coreArea;peakTime = time }
+        }
+        return .init(samples:count,meanArms:armSum/Double(count),meanCore:coreSum/Double(count),
+                     peakCombined:peak,peakTime:peakTime)
+    }
+
+    struct EmbraceQuality {
+        let bone:EmbraceAvoidanceReport
+        let before:EmbraceInkAudit?
+        let ink:EmbraceInkAudit?
+        let decision:String
+    }
+
+    /// A second, bounded transaction: compare actual vector silhouettes
+    /// of two independently verified contact solutions. Keep the joint
+    /// route only when it does not worsen the measured ink overlap.
+    static func lockDrawnEmbraceWithInk(_ rigs:[Rig],cut:Range<Int>,in p:inout Project) throws -> EmbraceQuality? {
+        var joint = p
+        var jointBone:EmbraceAvoidanceReport?
+        let jointOK = try lockDrawnEmbrace(rigs,cut:cut,in:&joint,onAudit:{ jointBone = $0 })
+        let jointInk = jointOK ? try auditEmbraceInk(rigs,cut:cut,in:joint) : nil
+        if jointOK,let bone = jointBone,abs(bone.baseline-bone.actual)<=1e-8 {
+            p = joint
+            return .init(bone:bone,before:nil,ink:jointInk,decision:jointInk == nil ? "unavailable" : "single")
+        }
+
+        var independent = p
+        var independentBone:EmbraceAvoidanceReport?
+        let independentOK = try lockDrawnEmbrace(rigs,cut:cut,in:&independent,optimizeArms:false,
+                                                onAudit:{ independentBone = $0 })
+        let independentInk = independentOK ? try auditEmbraceInk(rigs,cut:cut,in:independent) : nil
+        if jointOK,let bone = jointBone {
+            if let baseline = independentInk,let baselineBone = independentBone {
+                if let measured = jointInk,measured.noWorse(than:baseline) {
+                    p = joint
+                    return .init(bone:bone,before:baseline,ink:measured,decision:"compared")
+                }
+                p = independent
+                return .init(bone:baselineBone,before:baseline,ink:baseline,decision:"restored")
+            }
+            p = joint
+            return .init(bone:bone,before:nil,ink:jointInk,decision:"unavailable")
+        }
+        guard independentOK,let bone = independentBone else { return nil }
+        p = independent
+        return .init(bone:bone,before:nil,ink:independentInk,decision:"recovered")
+    }
+
     private static func profileLeg(_ layer:Layer, step:ProfileStep, near:Bool, authoredFacing:Double,
                                    scale:Double, restFloor:Double) -> (angle:Double,y:Double) {
         let marker = Vec2(layer.bounds.center.x,layer.bounds.maxY)
@@ -1864,17 +2047,20 @@ enum DirectorStage {
                 p.layers[rigs[i].base].tags.append("director:drawn-foot-lock:\(k+1):"+status)
             }
             if shot.moves.contains("拥抱") {
-                var avoidance:EmbraceAvoidanceReport?
                 guard from==end,possessions.isEmpty,move.recalled==nil,matched[k]==nil,passage.isEmpty,
                       rigs.count==2,sources.allSatisfy({ source in
                           if case .drawing = source { return true }; return false
-                      }),try lockDrawnEmbrace(rigs,cut:cut,in:&p,onAudit:{ avoidance = $0 }),
-                      let audit = avoidance else {
+                      }),let quality = try lockDrawnEmbraceWithInk(rigs,cut:cut,in:&p) else {
                     throw DirectionFailure("镜 \(k+1) 拥抱未通过四臂、躯干标记或对方躯干核心穿入复检；请调整站位、手臂长度或接触标记。")
                 }
                 p.layers[rigs[0].base].tags.append("director:drawn-embrace:\(k+1):shutter")
+                let audit = quality.bone
                 let status = audit.searched ? "searched" : "baseline"
                 p.layers[rigs[0].base].tags.append("director:embrace-arm-overlap:\(k+1):\(status):\(audit.baseline):\(audit.actual)")
+                let prefix = "director:embrace-ink:\(k+1):\(quality.decision)"
+                if let ink = quality.ink {
+                    p.layers[rigs[0].base].tags.append(prefix+":\(ink.samples):\(ink.meanArms):\(ink.meanCore):\(ink.peakCombined):\(ink.peakTime)")
+                } else { p.layers[rigs[0].base].tags.append(prefix+":0") }
             }
             if shot.moves.contains("握手") {
                 guard from == end,possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in

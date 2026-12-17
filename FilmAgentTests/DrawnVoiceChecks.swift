@@ -381,6 +381,30 @@ extension FilmAgentTests {
                 bend:1,straight:true,core:Rect(minX:-100,minY:-100,maxX:100,maxY:100),
                 amounts:[0,1])
             check(blocked==nil,"unavoidable core crossing rejects all candidate routes")
+            // Same grid, union not double-counting the painter's layers,
+            // disjoint masks, mirrored negative coordinates and curves.
+            func rectangleInk(_ x:Double,_ y:Double) -> VectorShape {
+                VectorShape(fillHex:"#123456",commands:[.move(Vec2(x,y)),.line(Vec2(x+16,y)),
+                    .line(Vec2(x+16,y+16)),.line(Vec2(x,y+16)),.close])
+            }
+            let rectA = rectangleInk(0,0),rectB = rectangleInk(8,0)
+            let maskA = DirectorStage.embraceInkMask(VectorArt(shapes:[rectA]))!
+            let maskB = DirectorStage.embraceInkMask(VectorArt(shapes:[rectB]))!
+            check(maskA.count==16 && maskA.intersection(maskB).count==8 &&
+                  DirectorStage.embraceInkMask(VectorArt(shapes:[rectA,rectB]))?.count==24,
+                  "projected fill cells count overlap and painter union")
+            check(DirectorStage.embraceInkMask(VectorArt(shapes:[rectangleInk(-16,-16)]))?.count==16,
+                  "negative grid coordinates preserve coverage")
+            let curve = VectorShape(fillHex:"#123456",commands:[.move(.zero),.quad(control:Vec2(8,16),to:Vec2(16,0)),.close])
+            check((DirectorStage.embraceInkMask(VectorArt(shapes:[curve]))?.count ?? 0)>0,
+                  "quadratic fill contributes sampled silhouette")
+            var invalidInk = rectA
+            invalidInk.opacity = 0.5
+            check(DirectorStage.embraceInkMask(VectorArt(shapes:[invalidInk]))==nil,
+                  "unsupported alpha cannot masquerade as a solid fill")
+            let reportA = DirectorStage.EmbraceInkAudit(samples:32,meanArms:20,meanCore:10,peakCombined:40,peakTime:1)
+            let reportB = DirectorStage.EmbraceInkAudit(samples:32,meanArms:10,meanCore:11,peakCombined:39,peakTime:1)
+            check(!reportB.noWorse(than:reportA),"lower arm overlap cannot hide greater torso overlap")
             // Crossings, parallel clearance and collinear contact exercise
             // the same finite-radius proxy used by the route optimizer.
             check(DirectorStage.armSegmentDistance(Vec2(0,0),Vec2(10,10),Vec2(0,10),Vec2(10,0))==0 &&
@@ -407,6 +431,15 @@ extension FilmAgentTests {
                 check(jointAudit.searched && abs(oldAudit.actual-jointAudit.baseline)<1e-5 &&
                       jointAudit.actual<=oldAudit.actual+1e-5,"evaluated joint score cannot worsen independent routes")
             } else { check(false,"missing evaluated clearance receipts") }
+            let baselineInk = try DirectorStage.auditEmbraceInk([h0,h1],cut:0..<49,in:independent)
+            let jointInk = try DirectorStage.auditEmbraceInk([h0,h1],cut:0..<49,in:hug)
+            check(baselineInk?.samples==32 && jointInk?.samples==32,"native deformed contours measured on the shared sample grid")
+            var finalHug = hugBefore
+            let quality = try DirectorStage.lockDrawnEmbraceWithInk([h0,h1],cut:0..<49,in:&finalHug)
+            check(quality != nil && finalHug.layers==hugBefore.layers,"quality selection preserves original layer tracks")
+            if let baselineInk,let final = quality?.ink {
+                check(final.noWorse(than:baselineInk),"selected silhouette metrics cannot worsen verified baseline")
+            } else { check(false,"missing actual contour measurements") }
             let hugTimes = try DirectorStage.drawnWalkSampleTimes(0..<49,in:hug,shutter:true)
             for t in hugTimes where t>=0.7 && t<=1.3 {
                 let pose = Pose(project:hug,time:t),rigs = [h0,h1]

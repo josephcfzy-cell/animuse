@@ -948,6 +948,28 @@ extension AppModel {
                             filmAgent.steps.append("镜 \(shot) · 四臂\(mode) · 平均二维代理重叠分数 \(score) px²（非真实碰撞或遮挡判定）")
                         }
                     }
+                    let inkPrefix = "director:embrace-ink:"
+                    for tag in root.tags where tag.hasPrefix(inkPrefix) {
+                        let fields = tag.dropFirst(inkPrefix.count).split(separator:":")
+                        guard fields.count>=3,let shot = Int(fields[0]),let samples = Int(fields[2]) else { continue }
+                        let decision:String
+                        switch fields[1] {
+                        case "compared": decision = "联合路径轮廓未恶化"
+                        case "restored": decision = "轮廓复检后保留独立路径"
+                        case "single": decision = "单一路径复检"
+                        case "recovered": decision = "独立路径恢复"
+                        default: decision = "未完成双路径比较"
+                        }
+                        if samples>0,fields.count==7,let arms = Double(fields[3]),let core = Double(fields[4]),
+                           let peak = Double(fields[5]),let time = Double(fields[6]),
+                           [arms,core,peak,time].allSatisfy(\.isFinite) {
+                            let area = String(format:"%.1f / %.1f px²",arms,core)
+                            let high = String(format:"%.1f px² @ %.3f s",peak,time)
+                            filmAgent.steps.append("镜 \(shot) · \(decision) · \(samples) 个实际蒙皮轮廓采样，平均臂间/躯干核心投影重叠 \(area)，峰值合计 \(high)（4 px 网格；非遮挡或物理碰撞证明）")
+                        } else {
+                            filmAgent.steps.append("镜 \(shot) · \(decision) · 实际轮廓采样不可用，未证明画面重叠改善")
+                        }
+                    }
                     let handshake = "director:drawn-handshake:"
                     for tag in root.tags where tag.hasPrefix(handshake) {
                         let fields = tag.dropFirst(handshake.count).split(separator:":")
