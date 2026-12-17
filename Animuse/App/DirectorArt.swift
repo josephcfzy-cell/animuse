@@ -492,3 +492,54 @@ enum DirectorArt {
         """)
     ] }
 }
+
+
+/// A model-authored set rendered as ordinary editable native vector layers.
+/// No lookup by stock theme name and no substitution on invalid output.
+struct DirectorScenery: Decodable, Sendable {
+    struct Piece: Decodable, Sendable {
+        let name: String
+        let paths: [String]
+    }
+    let background: String
+    let pieces: [Piece]
+
+    static let instructions = """
+    Draw one ORIGINAL production background for the supplied story and location. Return strict JSON only.
+    {"background":"334455","pieces":[{"name":"distant architecture","paths":["8899AA M 0 0 L 1920 0 L 1920 450 L 0 450 Z"]}]}
+    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, actor floor near y=790. Compose story-specific architecture, terrain, props, depth, lighting and shadows; do not include actors, captions or generic placeholder objects. Use distinct silhouettes and rich lighting. Keep the actor area clear. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
+    """
+    static func input(name:String,brief:String,board:DirectorBoard) -> String {
+        "Location: \(name)\nStory data: \(brief)\nShots: " + board.shots.map(\.beat).joined(separator:" / ")
+    }
+
+    private static func validContour(_ value:String) -> Bool {
+        guard value.utf8.count <= 1200,
+              value.range(of:#"^[A-Fa-f0-9]{6} M -?[0-9]{1,4} -?[0-9]{1,4}( (L( -?[0-9]{1,4}){2}|Q( -?[0-9]{1,4}){4}|C( -?[0-9]{1,4}){6})){2,48} Z$"#,options:.regularExpression) != nil else { return false }
+        let values = value.split(separator:" ").dropFirst().compactMap { Int($0) }
+        return values.enumerated().allSatisfy { entry in
+            (entry.offset%2 == 0 ? -300...2220 : -300...1380).contains(entry.element)
+        }
+    }
+
+    func layers() throws -> [Layer] {
+        let invalid = DirectionFailure("AI 原创场景未通过图层、路径或画幅检查；未使用内置场景替代。")
+        guard background.range(of:#"^[A-Fa-f0-9]{6}$"#,options:.regularExpression) != nil,
+              (3...12).contains(pieces.count), Set(pieces.map(\.name)).count == pieces.count,
+              (12...100).contains(pieces.reduce(0) { $0+$1.paths.count }) else { throw invalid }
+        let sky = VectorShape(fillHex:"#"+background,commands:Shapes.rect(Rect(minX:-300,minY:-300,maxX:2220,maxY:1380)))
+        var result = [DirectorStage.vector("原创底色",[sky],-900)]
+        for (index,piece) in pieces.enumerated() {
+            try Task.checkCancellation()
+            guard !piece.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, piece.name.count <= 48,
+                  piece.name.rangeOfCharacter(from:.controlCharacters) == nil,
+                  (2...20).contains(piece.paths.count), piece.paths.allSatisfy(Self.validContour) else { throw invalid }
+            let art = DirectorPart(piece.name,0,0,piece.paths.joined(separator:"\n")).art
+            guard art.shapes.count == piece.paths.count, !art.bounds.isEmpty else { throw invalid }
+            var layer = DirectorStage.vector(piece.name,art.shapes,-899+index)
+            layer.tags.append("film-original-set")
+            result.append(layer)
+        }
+        return result
+    }
+}

@@ -635,7 +635,10 @@ extension AppModel {
             let explicitOffline = request.localOnly || DirectorRequest.requestsLocalOnly(brief)
             let offline = explicitOffline || FilmAgentStory.requiresOffline(brief)
             let localOnly = offline || (assets.actorIDs.isEmpty && FilmAgentStory.requestsEmptyStage(brief))
-            usesCloud = !localOnly && effectivePlannerKind == .cloud
+            usesCloud = !explicitOffline && !offline && effectivePlannerKind == .cloud
+            guard usesCloud else {
+                throw DirectionFailure("原创成片需要已配置的 AI 模型；角色、剧情、场景模板已停用。不会上传离线任务，也不会用内置样片替代。可继续本机编辑已有素材。")
+            }
             if !usesCloud && DirectorBoard.lightRequested(brief) {
                 throw DirectionFailure("光色接力需要 API 模型编排演员分镜。本次未发送请求，可去掉该独立短语后继续本机制作。")
             }
@@ -828,8 +831,20 @@ extension AppModel {
                         hasBackdrop:assets.hasBackdrop,board:board,adjusted:adjusted)
                 }
                 var sources:[DirectorStage.Source] = []
+                var originalSets = [String:DirectorScenery]()
+                if !assets.hasBackdrop {
+                    let places = try FilmAgentStory.locations(brief,board:board)
+                    for name in places where originalSets[name] == nil {
+                        try check()
+                        update("绘制原创场景 · " + name,0.19)
+                        let set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions,input:DirectorScenery.input(name:name,brief:brief,board:board)) { _ = try $0.layers() }
+                        try check()
+                        originalSets[name] = set
+                        filmAgent.steps.append("原创布景 · " + name)
+                    }
+                }
                 if !assets.hasBackdrop && !GenerationBackgroundLease.isBackground {
-                    let plate = try await worker.plate(board,brief:brief,seconds:seconds)
+                    let plate = try await worker.plate(board,brief:brief,seconds:seconds,originalSets:originalSets)
                     try check()
                     filmAgent.preview = plate
                 } else if assets.hasBackdrop {
@@ -884,7 +899,7 @@ extension AppModel {
                     phase = "角色预览"
                     if sources.count < count && !GenerationBackgroundLease.isBackground {
                         let pose = try await worker.castSample(board,brief:brief,seconds:seconds,sources:sources,
-                                                              source:source,scenery:!assets.hasBackdrop)
+                                                              source:source,scenery:!assets.hasBackdrop,originalSets:originalSets)
                         try check()
                         filmAgent.preview = pose
                     }
@@ -892,8 +907,8 @@ extension AppModel {
                     filmAgent.steps.append("\(role.name) · " + kind)
                 }
                 hold = nil
-                script = .init(board:board,sources:sources)
-                origin = "云端分镜"
+                script = .init(board:board,sources:sources,originalSets:assets.hasBackdrop ? nil : originalSets)
+                origin = "AI 原创分镜与分层布景"
             } else {
                 let cast = FilmAgentStory.cast(brief)
                 #if os(iOS) && canImport(FoundationModels)
@@ -1667,26 +1682,27 @@ private actor FilmAgentWorker {
             return try FilmAgentStory.scenic(script.board,seconds:seconds,hasBackdrop:hasBackdrop,brief:brief)
         }
         return try DirectorStage.compile(script.board,brief:brief,seconds:seconds,sources:script.sources,
-                                         original:source,includeScenery:!hasBackdrop)
+                                         original:source,includeScenery:!hasBackdrop,originalSets:script.originalSets)
     }
 
-    private func previewStage(_ board:DirectorBoard,brief:String,seconds:Int,scenery:Bool) throws -> Project {
+    private func previewStage(_ board:DirectorBoard,brief:String,seconds:Int,scenery:Bool,originalSets:[String:DirectorScenery]) throws -> Project {
         var p = FilmAgentStory.base(board,seconds:seconds,scenery:false)
         if scenery, let first = try FilmAgentStory.locations(brief,board:board).first {
-            DirectorStage.scenery(first,&p,cinematic:FilmAgentStory.cinematicSet(brief))
+            guard let drawing = originalSets[first] else { throw DirectionFailure("原创场景预览缺失。") }
+            p.layers = try drawing.layers()
         }
         return p
     }
 
-    func plate(_ board:DirectorBoard,brief:String,seconds:Int) throws -> Data {
-        let p = try previewStage(board,brief:brief,seconds:seconds,scenery:true)
+    func plate(_ board:DirectorBoard,brief:String,seconds:Int,originalSets:[String:DirectorScenery]) throws -> Data {
+        let p = try previewStage(board,brief:brief,seconds:seconds,scenery:true,originalSets:originalSets)
         try media.prepare(p)
         return try media.sample(0)
     }
 
     func castSample(_ board:DirectorBoard,brief:String,seconds:Int,sources:[DirectorStage.Source],
-                    source:Project,scenery:Bool) throws -> Data {
-        var p = try previewStage(board,brief:brief,seconds:seconds,scenery:scenery)
+                    source:Project,scenery:Bool,originalSets:[String:DirectorScenery]) throws -> Data {
+        var p = try previewStage(board,brief:brief,seconds:seconds,scenery:scenery,originalSets:originalSets)
         for (i,actor) in sources.enumerated() {
             try Task.checkCancellation()
             let rig = try DirectorStage.install(actor,name:board.cast[i].name,index:i,original:source,into:&p)

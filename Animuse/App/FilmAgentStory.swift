@@ -13,6 +13,7 @@ enum FilmAgentStory {
         var board: DirectorBoard
         var sources: [DirectorStage.Source]
         var scenic = false
+        var originalSets: [String:DirectorScenery]? = nil
     }
 
     /// A user-owned shot clock, separate from the prose sent to the director.
@@ -2222,9 +2223,8 @@ enum FilmAgentStory {
                     throw malformed
                 }
                 let name = String(beat[beat.index(after:open)..<close])
-                guard DirectorBoard.settings.contains(name) else {
-                    throw DirectionFailure("没有这个场景，请使用【森林】【海边日落】【灯塔湾】等内置场景。")
-                }
+                guard !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, name.count <= 48,
+                      name.rangeOfCharacter(from:.controlCharacters) == nil else { throw malformed }
                 last = name
             } else if beat.contains("】") { throw malformed }
             else if let match = DirectorBoard.settings.first(where:beat.contains) {
@@ -2284,14 +2284,14 @@ enum FilmAgentStory {
         let distinct = Set(locations).count
         guard distinct > 1 else { return [] }
         guard distinct == count else {
-            throw DirectionFailure("剧情有 \(distinct) 个不同场景，已附 \(count) 份背景。请按场景首次出现的顺序各附一份背景，或移除全部背景改用内置布景。")
+            throw DirectionFailure("剧情有 \(distinct) 个不同场景，已附 \(count) 份背景。请按场景首次出现的顺序各附一份背景，或移除全部背景由 AI 绘制原创布景。")
         }
         let beats = shotBeatAlignment(storyBeats(storyBody(brief) ?? ""))
         guard beats.count == locations.count else { throw DirectionFailure("背景分配与剧情镜头数不一致。") }
         var order = [String:Int](), result = [Int]()
         for (i,name) in locations.enumerated() {
             if i == 0 || name != locations[i-1] {
-                guard DirectorBoard.settings.contains(name), beats[i]?.contains("【\(name)】") == true else {
+                guard beats[i]?.contains("【\(name)】") == true else {
                     throw missingPlateLabel
                 }
             }

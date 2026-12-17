@@ -562,7 +562,7 @@ struct DirectorBoard: Codable, Equatable {
             !v.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && v.count <= n && v.utf8.count <= 6*n &&
             v.rangeOfCharacter(from:.controlCharacters) == nil
         }
-        guard valid(title,48), Self.settings.contains(setting), (1...3).contains(cast.count),
+        guard valid(title,48), valid(setting,48), (1...3).contains(cast.count),
               Set(cast.map(\.name)).count == cast.count, cast.allSatisfy({ valid($0.name,22) && valid($0.design,180) }),
               (3...(FilmAgentStory.storyBody(brief) == nil ? 8 : 24)).contains(shots.count) else { throw DirectionFailure("片名、场景、角色或镜头数不合规，请重新规划。") }
         if let locked = lockedShotFrames {
@@ -743,12 +743,12 @@ struct DirectorBoard: Codable, Equatable {
 
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only.
-    {"title":"片名","setting":"暮色竹林","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
+    {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
     For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
     Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.
     Preserve the story order, including the subject of each action. Vary wide establishing shots, reactions and closing shots. Only use travel for deliberate displacement. For dialogue the speaker should face their partner. Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
-    Choose setting from \(settings); 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
+    Invent the exact location name and visual concept from the user story, not a stock setting; 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
     For a close-up choose 主角 (cast index 0), 对手 (last cast index), or 中间角色 (index 1, only when there are exactly three actors). Never replace a named middle actor's reaction with a wide push.
     Use 前行挥手 for walking and waving simultaneously; do not overwrite either action. For screen-left walking end x must decrease, and for screen-right it must increase.
     Only if the story explicitly requests 握手, use ["握手","握手"] in a stationary 全景 or 双人 shot with exactly two original actors, no prop or carry, and the same end coordinates as the preceding shot. Place them as close as allowed in the preceding shot (18 percentage points apart). Both need explicit three-bone near-arm artwork with hand endpoints. Do not substitute a wave or a throw for handshake.

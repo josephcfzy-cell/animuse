@@ -28,9 +28,11 @@ enum DirectorStage {
         let art = VectorArt(shapes:shapes)
         return Layer(name:name,kind:.vector,order:order,art:art,pivot:art.bounds.center,bounds:art.bounds,bindingMode:.rigid)
     }
-    static func stageLocations(_ locations:[String],cuts:[Range<Int>],cinematic:Bool = false,in p:inout Project) throws {
+    static func stageLocations(_ locations:[String],cuts:[Range<Int>],cinematic:Bool = false,in p:inout Project, originalSets:[String:DirectorScenery]? = nil) throws {
         guard locations.count == cuts.count, let first = locations.first else { throw DirectionFailure("没有可用的场景。") }
-        if locations.allSatisfy({ $0 == first }) { scenery(first,&p,cinematic:cinematic); return }
+        if let originalSets {
+            guard Set(originalSets.keys) == Set(locations) else { throw DirectionFailure("原创布景未全部完成，已停止制作。") }
+        } else if locations.allSatisfy({ $0 == first }) { scenery(first,&p,cinematic:cinematic); return }
         var installed = Set<String>()
         var back = -900, front = 400
         for name in locations where installed.insert(name).inserted {
@@ -38,7 +40,10 @@ enum DirectorStage {
             var scene = Project()
             scene.duration = p.duration; scene.fps = p.fps
             scene.canvasWidth = p.canvasWidth; scene.canvasHeight = p.canvasHeight
-            scenery(name,&scene,cinematic:cinematic)
+            if let originalSets {
+                guard let drawing = originalSets[name] else { throw DirectionFailure("原创布景缺失。") }
+                scene.layers = try drawing.layers()
+            } else { scenery(name,&scene,cinematic:cinematic) }
             // The canvas background cannot switch at cuts. Store the sky in
             // each set so gradients also follow the exposure gates.
             if let gradient = scene.backgroundGradient {
@@ -2194,7 +2199,7 @@ enum DirectorStage {
         return plan.notes
     }
 
-    static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true) throws -> Project {
+    static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil) throws -> Project {
         _ = try board.checked(brief:brief)
         try board.validateClock(seconds)
         guard (6...60).contains(seconds),board.shots.count <= seconds*2,sources.count == board.cast.count else { throw DirectionFailure("请确认片长和所有角色素材。") }
@@ -2232,7 +2237,7 @@ enum DirectorStage {
         }
         if includeScenery {
             try stageLocations(locations,cuts:board.cuts(seconds),
-                               cinematic:FilmAgentStory.cinematicSet(brief),in:&p)
+                               cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets)
         }
         var rigs:[Rig] = []
         for i in sources.indices {
