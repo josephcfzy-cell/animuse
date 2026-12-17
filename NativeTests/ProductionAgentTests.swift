@@ -204,6 +204,45 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertTrue(FilmAgentStory.music(spoken.story))
     }
 
+    func testTimedLensUsesExposureEndpointsWithoutRetimingActors() throws {
+        var board = DirectorBoard.legend
+        board.lockedShotFrames = [61,40,40,50,48,49]
+        let sources:[DirectorStage.Source] = [.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)]
+        let brief = "武松打虎"
+        let original = try DirectorStage.compile(board,brief:brief,seconds:12,sources:sources,original:Project())
+        let encoded = try JSONEncoder().encode(board)
+        XCTAssertFalse(String(decoding:encoded,as:UTF8.self).contains("cameraTiming"))
+        let timing = DirectorBoard.CameraTiming(start:25,end:75,curve:.easeInOut)
+        board.shots[0].cameraTiming = timing
+        board.shots[5].cameraTiming = .init(start:0,end:100,curve:.easeIn)
+        let decoded = try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(board))
+        XCTAssertEqual(decoded,board)
+        let p = try DirectorStage.compile(decoded,brief:brief,seconds:12,sources:sources,original:Project())
+        XCTAssertEqual(try DirectorStage.timedLensNotes(decoded,brief:brief,seconds:12,in:p),
+                       ["镜 1 · 推进 · F15→F45 · 缓入缓出","镜 6 · 拉远 · F239→F287 · 渐快"])
+        XCTAssertEqual(p.camera.zoom.keys.filter { $0.time < 61.0/24 }.map(\.time),[0,15,45,60].map{Double($0)/24})
+        XCTAssertEqual(p.camera.zoom.keys.filter { $0.time >= 239.0/24 }.count,2)
+        XCTAssertEqual(p.markersList.map(\.time),original.markersList.map(\.time))
+        for label in ["武松 · 近臂","猛虎 · 尾"] {
+            let before = try XCTUnwrap(original.layers.first { $0.name == label }).anim.rotation
+            let after = try XCTUnwrap(p.layers.first { $0.name == label }).anim.rotation
+            XCTAssertEqual(before.keys.map(\.time),after.keys.map(\.time))
+            XCTAssertEqual(before.keys.map(\.value),after.keys.map(\.value))
+        }
+        for (start,end,curve) in [(Int.min,Int.max,Easing.linear),(76,100,.easeIn),(35,59,.easeOut),
+                                  (0,101,.linear),(25,80,.segmentStep),(0,100,.easeOutBack)] {
+            var bad = board
+            bad.shots[0].cameraTiming = .init(start:start,end:end,curve:curve)
+            XCTAssertThrowsError(try bad.checked(brief:brief))
+        }
+        var wrong = board
+        wrong.shots[0].lens = "双人"
+        XCTAssertThrowsError(try wrong.checked(brief:brief))
+        wrong = board
+        wrong.shots[0].beat = "固定机位"
+        XCTAssertThrowsError(try wrong.checked(brief:brief))
+    }
+
     func testLegendAndCuts() throws {
         let b = DirectorBoard.legend
         for seconds in 6...30 {

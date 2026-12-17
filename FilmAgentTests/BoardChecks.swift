@@ -111,7 +111,51 @@ extension FilmAgentTests {
         FilmFixture.reset()
     }
 
+    private static func timedLensChecks() async throws {
+        let story = "生成6秒武松打虎短片，第一镜先停20%再匀速推到80%，最后一镜渐慢拉远，不要配乐"
+        check(DirectorRequest.agentFilmBrief("Agent："+story) == story,"timed lens film route")
+        var board = DirectorBoard.legend
+        board.shots[0].cameraTiming = .init(start:20,end:80,curve:.linear)
+        board.shots[5].cameraTiming = .init(start:25,end:100,curve:.easeOut)
+        var bad = board
+        bad.shots[0].cameraTiming = .init(start:50,end:60,curve:.linear)
+        for provider in [CloudProvider.openAI,.anthropic] {
+            FilmFixture.reset(boards:[bad,board])
+            let vm = AppModel()
+            vm.plannerKind = .cloud; vm.cloudProvider = provider
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"; vm.cloudModel = "glm-5.4"
+            await vm.runConversationFilm(.init(brief:story),protocolClass:FilmFixture.self)
+            let calls = FilmFixture.calls
+            check(calls.count == 4 && calls[0].contains("cameraTiming") && calls[1].contains("镜头 1 的 cameraTiming"),
+                  "reject malformed lens timing before asking for art")
+            check(vm.commits == 1 && vm.project.audio == nil && vm.project.audioArrangement == nil,
+                  "timed shot installed without changing audio consent: \(vm.notes)")
+            let p = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(vm.project))
+            try ProjectFile.validate(p)
+            let receipts = try DirectorStage.timedLensNotes(board,brief:story,seconds:6,in:p)
+            check(receipts == ["镜 1 · 推进 · F5→F20 · 匀速","镜 6 · 拉远 · F121→F143 · 渐慢"] &&
+                  receipts.allSatisfy({ vm.filmAgent.steps.contains($0) }),"exact shot-clock receipt after reopen")
+            let track = p.camera.zoom
+            func at(_ frame:Double) -> Double { track.value(at:frame/24) }
+            let z = at(20)
+            check((1.01...1.24).contains(z) && at(0)==1 && at(5)==1 && at(25.875)==z &&
+                  abs(at(12.5)-(1+z)/2)<1e-9,"hold, ramp, hold and no next-lens bleed")
+            let near = at(114)
+            check(near > 1 && at(121)==near && abs(at(132)-(1+(near-1)/8))<1e-9 && at(143)==1,
+                  "last shot ease-out follows local phase")
+            var changed = p
+            changed.camera.x.setKey(time:5.0/24,value:1000,easing:.linear)
+            changed.camera.x.setKey(time:0,value:1000,easing:.segmentStep)
+            check((try? DirectorStage.timedLensNotes(board,brief:story,seconds:6,in:changed)) == nil,"reject a shifted pan with the same window")
+            changed = p
+            changed.camera.zoom.setKey(time:9.0/24,value:1.1)
+            check((try? DirectorStage.timedLensNotes(board,brief:story,seconds:6,in:changed)) == nil,"reject concealed key inside timed ramp")
+        }
+        FilmFixture.reset()
+    }
+
     static func boardChecks() async throws {
+        try await timedLensChecks()
         try await directedScoreChecks()
         verifyAllPlacements()
         let brief = "生成6秒武松打虎动画"

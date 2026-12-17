@@ -1339,8 +1339,20 @@ extension LinkedScenes {
         }
 
         var relativeRange:ClosedRange<Double>? {
-            guard case .bone(let channel) = self, channel == .x || channel == .y || channel == .rotation else { return nil }
+            guard case .bone(let channel) = self else { return nil }
             return channel.range
+        }
+
+        var usesRelativeRatio:Bool { self == .bone(.scaleX) || self == .bone(.scaleY) }
+
+        /// A pair is explicitly requested; a single-axis edit never changes
+        /// another channel. The Y curve keeps its own knots and timing.
+        var relativePartner:RigScalarAxis? {
+            switch self {
+            case .bone(.x): return .bone(.y)
+            case .bone(.scaleX): return .bone(.scaleY)
+            default: return nil
+            }
         }
 
         /// The renderer samples the materialized bone/layer, not the link table.
@@ -1424,7 +1436,7 @@ extension LinkedScenes {
         return result
     }
 
-    /// Relative transfer changes *one local axis*, never solver output or
+    /// Resolve one relative channel against its original bone, never solver output or
     /// skinning. Across originals, require a bijection of the full named FK
     /// topology. Do not infer a match from array position or display labels.
     static func relativeRigBone(from donor:LinkedScene, to target:LinkedScene, source:UUID,
@@ -1480,11 +1492,23 @@ extension LinkedScenes {
               let right = old.keys.firstIndex(where:{ $0.time == end }), left < right else {
             throw relative ? RigFailure.relativeSeams : RigFailure.scalarSeams
         }
-        func remap(_ value:Double) -> Double {
-            relative ? old.keys[left].value + (value - input.keys[first].value) : value
+        let ratio = relative && axis.usesRelativeRatio
+        let baseline = input.keys[first].value, anchor = old.keys[left].value
+        if ratio {
+            guard let range = axis.relativeRange, range.contains(baseline), range.contains(anchor),
+                  range.contains(input.keys[last].value), range.contains(old.keys[right].value)
+            else { throw RigFailure.relativeSeams }
         }
-        guard remap(input.keys[first].value) == old.keys[left].value,
-              remap(input.keys[last].value) == old.keys[right].value else {
+        func remap(_ value:Double) -> Double {
+            guard relative else { return value }
+            // Scale 1.0 → 1.5 on a 0.5 baseline becomes 0.75, not 1.0.
+            return ratio ? anchor * (value / baseline) : anchor + (value - baseline)
+        }
+        let mappedEnd = remap(input.keys[last].value), actualEnd = old.keys[right].value
+        // Decimal scales decoded as Double may differ by a few ULPs after
+        // division and multiplication. Never rewrite either keyed seam.
+        let matched = ratio ? abs(mappedEnd-actualEnd) <= 8 * actualEnd.ulp : mappedEnd == actualEnd
+        guard remap(input.keys[first].value) == old.keys[left].value, matched else {
             throw relative ? RigFailure.relativeSeams : RigFailure.scalarSeams
         }
         guard old.keys.count - (right-left) + (last-first) <= LinkedScene.rigChannelKeyLimit else {
@@ -1528,7 +1552,16 @@ extension LinkedScenes {
 
     static func rigScalarSpanTransferred(from donor:LinkedScene, to target:LinkedScene, source:UUID,
                                           axis:RigScalarAxis, span:RigScalarSpan, preserveOutside:Bool = false,
-                                          relative:Bool = false, in p:Project) throws -> LinkedScene {
+                                          relative:Bool = false, paired:Bool = false, in p:Project) throws -> LinkedScene {
+        if paired {
+            guard relative, preserveOutside, let partner = axis.relativePartner else { throw RigFailure.relativeSeams }
+            // Neither operation installs a copy or modifies p. If the
+            // second splice fails the first one cannot escape to the user.
+            let horizontal = try rigScalarSpanTransferred(from:donor,to:target,source:source,axis:axis,
+                                                         span:span,preserveOutside:true,relative:true,in:p)
+            return try rigScalarSpanTransferred(from:donor,to:horizontal,source:source,axis:partner,
+                                                span:span,preserveOutside:true,relative:true,in:p)
+        }
         let destination:UUID
         if relative {
             guard preserveOutside, let match = relativeRigBone(from:donor,to:target,source:source,axis:axis,in:p)
@@ -1579,7 +1612,7 @@ extension LinkedScenes {
 
     static func transferRigScalarSpan(from donor:UUID, to target:UUID, source:UUID,
                                       axis:RigScalarAxis, span:RigScalarSpan, preserveOutside:Bool = false,
-                                      relative:Bool = false, in p:inout Project) throws {
+                                      relative:Bool = false, paired:Bool = false, in p:inout Project) throws {
         guard let from = p.liveRigReferences.first(where:{ $0.groupID == donor }),
               let index = p.linkedSceneList.firstIndex(where:{ $0.isLiveRig && $0.groupID == target }) else {
             throw RigFailure.changed
@@ -1588,7 +1621,7 @@ extension LinkedScenes {
         try validateOwnership(from,in:p)
         try validateOwnership(to,in:p)
         let replacement = try rigScalarSpanTransferred(from:from,to:to,source:source,axis:axis,span:span,
-                                                        preserveOutside:preserveOutside,relative:relative,in:p)
+                                                        preserveOutside:preserveOutside,relative:relative,paired:paired,in:p)
         guard replacement != to else { throw RigFailure.changed }
         try installRigOverride(replacement,at:index,in:&p)
     }

@@ -251,3 +251,64 @@ do {
     check(stale.layers[0].art!.shapes[0].ink!.stops[1].hex == "#0111225C","stale pigment link never overrides RGBA")
     print("PASS pressure colour: \(checks-start) signed HSV, RGBA, geometry, archives and ownership checks.")
 }
+
+// A target colour sets a relative drift. Replacing the primary afterward
+// must not pin the endpoint to the original target or requantise a dab.
+do {
+    let start = checks
+    var p = blank()
+    _ = try VectorBrush.apply(layerID:nil,tip:.freehand,points:knots,pressure:forces,width:40,
+                              color:"#FF0000",pressureOpacity:80,fixedWidth:true,in:&p)
+    let before = p
+    try p.layers[0].setPressureSwatch(shape:0,choice:.full("#00ff00"))
+    let green = p
+    let initial = p.layers[0].art!.shapes[0].ink!
+    check(initial.driftSummary?.drift == InkStop.Drift(hue:120))
+    check(initial.driftSummary?.fullRGB == "#00FF00")
+    check(initial.stops.map(\.hex) == ["#FF66005C","#FF66005C","#00FF00","#FFB3007A","#FFB3007A"])
+    try p.layers[0].setPressureSwatch(shape:0,choice:.primary("#0000FF"))
+    let shifted = p.layers[0].art!.shapes[0]
+    let stops = shifted.ink!.stops
+    check(shifted.strokeHex == "#0000FF" && shifted.ink?.driftSummary?.fullRGB == "#FF0000")
+    check(stops.map(\.hex) == ["#6600FF5C","#6600FF5C","#FF0000","#B300FF7A","#B300FF7A"])
+    check(stops.map(\.width) == initial.stops.map(\.width) && stops.compactMap { $0.pressure?.force } == forces)
+    let geometry = try p.layers[0].art!.drawingSlots(at:0).painted.shapes
+    let prior = try green.layers[0].art!.drawingSlots(at:0).painted.shapes
+    check(geometry.map(\.commands) == prior.map(\.commands))
+    check(geometry.map { HexColor.parse($0.fillHex).a } == prior.map { HexColor.parse($0.fillHex).a })
+    check(geometry.contains { $0.fillHex == "#6600FF5C" })
+    var restored = try ProjectFile.decode(JSONEncoder().encode(p))
+    try restored.layers[0].setPressureSwatch(shape:0,choice:.primary("#FF0000"))
+    check(restored == green)
+    try restored.layers[0].setPressureDrift(shape:0,drift:.init())
+    check(restored == before)
+    check(InkStop.Swatch.relative(from:"#FF0000",to:"#FF00FF") == InkStop.Drift(hue:-60))
+    check(InkStop.Swatch.relative(from:"#FFFFFF",to:"#000000") == InkStop.Drift(value:-100))
+    check(InkStop.Swatch.relative(from:"#00FF00",to:"#FFFFFF") == InkStop.Drift(saturation:-100))
+    check(InkStop.Swatch.relative(from:"#FF0000",to:"#00FFFF") == InkStop.Drift(hue:180))
+    check(InkStop.Swatch.relative(from:"#FFFFFF",to:"#0000FF") == InkStop.Drift(hue:-120,saturation:100))
+    for choice: InkStop.Swatch in [.primary("#0000FF"),.primary("FFFFFF"),.primary("#11223344"),
+                                    .full("#FF0000"),.full("#Q0FF00")] {
+        let original = p
+        reject { try p.layers[0].setPressureSwatch(shape:0,choice:choice) }
+        check(original == p,"reject malformed or unchanged swatch without mutation")
+    }
+    try p.layers[0].setInkStop(shape:0,command:0,width:8,hex:"#1234565C")
+    try p.layers[0].setInkStop(shape:0,command:1,width:9,hex:"#6600FF99")
+    try p.layers[0].setInkStop(shape:0,command:4,width:12,hex:"#12345678",time:0.25)
+    try p.layers[0].setInkKey(shape:0,time:0.25,start:0.1,end:0.85,widthScale:0.8)
+    let mixed = p.layers[0].art!.shapes[0].ink!
+    try p.layers[0].setPressureSwatch(shape:0,choice:.primary("#FFFF00"))
+    let next = p.layers[0].art!.shapes[0].ink!
+    check(next.driftSummary?.count == 3 && next.stops[2].hex == "#00FFFF")
+    check(next.stops[0] == mixed.stops[0] && next.stops[1] == mixed.stops[1])
+    check(next.keys == mixed.keys && next.stops.last == mixed.stops.last)
+    try p.layers[0].removeInkStop(shape:0,command:3)
+    let incomplete = p
+    reject { try p.layers[0].setPressureSwatch(shape:0,choice:.primary("#22BBCC")) }
+    check(p == incomplete,"fallback pen would recolour an unowned anchor")
+    var mismatch = before
+    mismatch.layers[0].art!.shapes[0].strokeHex = "#F0F0F0"
+    reject { try mismatch.layers[0].setPressureSwatch(shape:0,choice:.full("#00FF00")) }
+    print("PASS pressure colour chooser and relative rebase: \(checks-start) checks")
+}

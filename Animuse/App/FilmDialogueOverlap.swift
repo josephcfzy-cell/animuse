@@ -24,6 +24,8 @@ enum FilmDialogueOverlap {
     struct Coverage {
         var offscreen: [UUID:[Range<Int>]] = [:]
         var cameraLocks = Set<Int>()
+        // Protected editorial timing never excuses an off-screen speaking mouth.
+        var timedLensLocks = Set<Int>()
         func excusesCamera(_ mouth:UUID,frame:Int) -> Bool {
             offscreen[mouth]?.contains(where:{ $0.contains(frame) }) == true
         }

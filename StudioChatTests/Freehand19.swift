@@ -185,6 +185,42 @@ extension StudioChatTests {
         }
         brush.undo(); check(brush.project == created,"one undo restores colour and pressure")
 
+        let pick = "沿线笔压 潮线 0 压感变色 满压色 #FF0000"
+        let primary = "沿线笔压 潮线 0 压感变色 主色 #0000FF"
+        var chosen = created
+        try chosen.layers[0].setPressureSwatch(shape:0,choice:.full("#FF0000"))
+        let ink = chosen.layers[0].art!.shapes[0].ink!
+        check(ink.driftSummary?.drift == InkStop.Drift(hue:137,saturation:27,value:1) &&
+              ink.driftSummary?.fullRGB == "#FF0103","integer relative HSV target, not raw RGB")
+        var moved = chosen
+        try moved.layers[0].setPressureSwatch(shape:0,choice:.primary("#0000FF"))
+        for text in ["0 压感变色 满压色 #00000000","0 压感变色 原色 #FEED00",
+                     "0 压感变色 满压色 000000","0 压感变色 主色 #FFF","0 压感变色 主色 #ffrrbb"] {
+            var bad = operation; bad.text = text
+            check(!StudioWork.valid(bad),"strict swatch rejection")
+        }
+        let selected = try await builtin(pick,created)
+        var changed = selected
+        guard changed.actions.count == 1 else { check(false,"missing swatch plan"); return }
+        changed.actions[0].text = "0 压感变色 主色 #FF0000"
+        check(StudioActions.checkedModelPlan(changed,prompt:pick).actions.isEmpty,
+              "same RGB cannot authorize a different kind of edit")
+        for (message,expected) in [(pick,chosen),(primary,moved)] {
+            let prior = brush.project
+            await brush.sendChat(message)
+            guard let proposal = brush.pendingStudioReview else { check(false,"swatch proposal"); return }
+            check(brush.project == prior && proposal.proposed == expected,"swatch review remains a draft")
+            brush.finishStudioReview(proposal,apply:true)
+            check(try ProjectFile.decode(JSONEncoder().encode(brush.project)) == expected,"swatch reopen")
+        }
+        brush.undo(); check(brush.project == chosen,"rebase undo")
+        brush.undo(); check(brush.project == created,"picker undo")
+
+        try await inkSwatchWire(base:created,goal:pick,expected:chosen,
+            actionJSON:##"{"preset":"ink_profile","target":"潮线","text":"0 压感变色 满压色 #FF0000"}"##)
+        try await inkSwatchWire(base:chosen,goal:primary,expected:moved,
+            actionJSON:##"{"preset":"ink_profile","target":"潮线","text":"0 压感变色 主色 #0000FF"}"##)
+
         // Feed actual native tool decoders with synthetic envelopes only.
         // No network, cloud credentials or fixture-only editing functions.
         for kind in [StudioDispatch.Wire.completions,.messages,.responses] {
@@ -298,6 +334,35 @@ extension StudioChatTests {
                   sample?["base_rgba"] as? String == "#B0536E","drift strongest changed command")
             check(color.read(finish)["ok"] as? Bool == true && color.sealed()?.editedProject == tinted,
                   "drift verified and sealed \(kind)")
+            for (goal,starting,expected,body) in [
+                (pick,created,chosen,##"{"preset":"ink_profile","target":"潮线","text":"0 压感变色 满压色 #FF0000"}"##),
+                (primary,chosen,moved,##"{"preset":"ink_profile","target":"潮线","text":"0 压感变色 主色 #0000FF"}"##)
+            ] {
+                var session = AnimationAgent.Stage(project:starting,goal:goal,at:0)
+                _ = session.read(scene)
+                for page in 1...8 where !session.discovered.contains("ink_profile") {
+                    _ = session.read(try call("describe_tool",["id":"ink_profile","page":page]))
+                }
+                let replace = try call("apply_edit",["action_json":body])
+                check(session.prepare(replace) == nil,"requires exact source read")
+                _ = session.read(probe)
+                check(session.prepare(edit) == nil,"reject HSV substitution for swatch")
+                guard let exactPlan = session.prepare(replace) else { check(false,"swatch prepare"); return }
+                let applied = PreparedPlan(exactPlan,project:starting,at:0)
+                let report = session.receive(applied,requested:exactPlan)
+                guard let address = report["verify_with_inspect_ink"] as? Object else {
+                    check(false,"missing swatch receipt"); return
+                }
+                _ = session.read(scene)
+                check(!session.checkedAfterEdit,"a project summary cannot verify pigment")
+                let read = session.read(try call("inspect_ink",address))
+                let pressure = expected.layers[0].art!.shapes[0].ink!.driftSummary!
+                check(read["pressure_full_rgb"] as? String == pressure.fullRGB &&
+                      read["pressure_hsv"] as? [Int] == [137,27,1] &&
+                      read["pressure_alpha_min"] as? Int == 92,"actual full-force and alpha")
+                check(session.read(finish)["ok"] as? Bool == true && session.sealed()?.editedProject == expected,
+                      "verified exact swatch via \(kind)")
+            }
         }
     }
 }

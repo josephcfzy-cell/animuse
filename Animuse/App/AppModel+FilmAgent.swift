@@ -366,7 +366,7 @@ extension AppModel {
         chatBusy = true
         chatDraft = ""
         defer { chatBusy = false }
-        await runConversationFilm(.init(brief:held.request.brief,seconds:held.request.seconds),
+        await runConversationFilm(.init(brief:held.request.brief,seconds:held.request.seconds,requiresModelAPI:held.request.requiresModelAPI),
                                   assets:.init(draft:held.draft),protocolClass:protocolClass,dubbingID:id)
     }
 
@@ -392,7 +392,8 @@ extension AppModel {
         chatBusy = true
         chatDraft = ""
         defer { chatBusy = false }
-        let request = DirectorRequest(brief:saved.request.brief,seconds:saved.request.seconds)
+        let request = DirectorRequest(brief:saved.request.brief,seconds:saved.request.seconds,
+                                      requiresModelAPI:saved.request.requiresModelAPI)
         let assets = FilmAgentAssets(previewOnly:saved.previewOnly,draft:saved.draft,continuing:id)
         await runConversationFilm(request,assets:assets,protocolClass:protocolClass)
     }
@@ -631,9 +632,25 @@ extension AppModel {
             }
             guard !brief.isEmpty else { throw DirectionFailure("请写一句故事，再附台词。") }
             let spoken = voicePlan.line
-            let offline = request.localOnly || FilmAgentStory.requiresOffline(brief)
+            let explicitOffline = request.localOnly || DirectorRequest.requestsLocalOnly(brief)
+            let offline = explicitOffline || FilmAgentStory.requiresOffline(brief)
             let localOnly = offline || (assets.actorIDs.isEmpty && FilmAgentStory.requestsEmptyStage(brief))
             usesCloud = !localOnly && effectivePlannerKind == .cloud
+            // An explicit API Agent job must not quietly become an offline
+            // film when the configured model cannot be used on this route.
+            if request.requiresModelAPI && !explicitOffline {
+                if offline {
+                    throw DirectionFailure("这套行走接切仅支持本机制作，不会发送给 API。请明确加「只用本机」，或移除行走接切要求。")
+                }
+                if localOnly {
+                    throw DirectionFailure("纯空镜走本机制作，不会发送给 API。请明确加「只用本机」，或在剧情中指定出演角色。")
+                }
+                let manual = configured.trimmingCharacters(in:.whitespacesAndNewlines)
+                let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual
+                guard usesCloud, !key.isEmpty, model?.isEmpty == false else {
+                    throw DirectionFailure(DirectorRequest.missingModelAPI)
+                }
+            }
             // Local files and dialogue can be used offline without sending
             // their contents. Reject secrets before either remote path.
             if usesCloud || (voicePlan.miMo && !assets.previewOnly) {
@@ -1151,11 +1168,12 @@ extension AppModel {
                   let markers = film.markers, markers.count == count else {
                 throw DirectionFailure("素材或镜头不完整，未替换原工程。")
             }
-            let overlap: FilmDialogueOverlap.Coverage
+            var overlap: FilmDialogueOverlap.Coverage
             if !assets.previewOnly, !edits.isEmpty {
                 overlap = try await worker.verifyDialogueOverlap(edits,board:board,roles:roles,mouths:timedSpeakers,film:film)
                 try check()
             } else { overlap = .init() }
+            overlap.timedLensLocks = Set(board.shots.indices.filter { board.shots[$0].cameraTiming != nil })
             try ProjectFile.validate(film)
             if deviceDraft == nil && !script.scenic {
                 let stock = script.sources.indices.filter { i in
@@ -1170,6 +1188,8 @@ extension AppModel {
                                                   gait.actorFrames,gait.plantedSamples,gait.maxMarkerError))
                 }
             }
+            let cameraNotes = try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film)
+            filmAgent.steps.append(contentsOf:cameraNotes)
             let starts = markers.map { Int(($0.time * 24).rounded()) } + [seconds*24]
             guard !paragraph || Array(starts.dropLast()) == board.cuts(seconds).map(\.lowerBound) else {
                 throw DirectionFailure("画面与对白镜头边界不一致，已停止交付。")
@@ -1467,6 +1487,9 @@ extension AppModel {
             }
             try check()
             try ProjectFile.validate(film)
+            guard try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film) == cameraNotes else {
+                throw DirectionFailure("声音制作后镜头时段已变化，未保存。")
+            }
             let sound = film.audio == nil ? "无声" : !slots.isEmpty ? "含 \(slots.count) 句分时台词" :
                 spoken == nil ? "含音轨" : voicePlan.lead ? "含主角台词" : "含旁白"
             phase = "保存工程"
@@ -1546,10 +1569,11 @@ extension AppModel {
             let recovery: String
             if committed == nil {
                 if chatDraft.isEmpty {
-                    // The chat router strips a leading local-only prefix. A retry
-                    // must preserve the opt-out even after a rejected voice job.
+                    // Keep explicit routing on retry even without the original
+                    // composer text, including both offline and model-required jobs.
                     let restore = request.localOnly && !DirectorRequest.requestsLocalOnly(request.brief)
-                    chatDraft = assets.draft ?? ((restore ? "只用本机，" : "") + request.brief)
+                    let restoreAgent = request.requiresModelAPI && DirectorRequest.explicitAgentGoal(request.brief) == nil
+                    chatDraft = assets.draft ?? ((restore ? "只用本机，" : "") + (restoreAgent ? "Agent：" : "") + request.brief)
                 }
                 if var saved = hold, saved.matches(self), saved.draft == chatDraft, original == project,
                    phase.hasPrefix("绘制角色") || phase == "检查本机配音" || cancelled {

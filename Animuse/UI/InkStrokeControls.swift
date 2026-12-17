@@ -87,6 +87,29 @@ struct InkStrokeControls: View {
                 DisclosureGroup("压感变色") {
                     VStack(alignment:.leading,spacing:6) {
                         Text(tone.detail).monospacedDigit()
+                        ColorPicker("主色 · 保持偏移",selection:Binding(get:{
+                            Color(hexString:tone.originalRGB)
+                        },set:{ color in
+                            let rgb = String(color.hexString.prefix(7))
+                            guard rgb != tone.originalRGB else { return }
+                            edit("压感主色 · \(slot)",coalesce:0.4) {
+                                try $0.setPressureSwatch(shape:slot,choice:.primary(rgb))
+                            }
+                        }),supportsOpacity:false)
+                        .accessibilityIdentifier("ink.pressureDrift.primary")
+                        ColorPicker("满压色 · 反算 HSV",selection:Binding(get:{
+                            Color(hexString:tone.fullRGB)
+                        },set:{ color in
+                            let rgb = String(color.hexString.prefix(7))
+                            guard rgb != tone.fullRGB,
+                                  InkStop.Swatch.relative(from:tone.originalRGB,to:rgb) != tone.drift else { return }
+                            edit("压感满压色 · \(slot)",coalesce:0.4) {
+                                try $0.setPressureSwatch(shape:slot,choice:.full(rgb))
+                            }
+                        }),supportsOpacity:false)
+                        .accessibilityIdentifier("ink.pressureDrift.full")
+                        Text("满压色按整数 HSV 偏移近似为 \(tone.fullRGB)，实际各点随笔压变化。切换主色会保留偏移。")
+                            .foregroundStyle(Theme.secondary)
                         driftSlider("色相", "hue", \.hue, 180, tone)
                         driftSlider("饱和度", "saturation", \.saturation, 100, tone)
                         driftSlider("明度", "value", \.value, 100, tone)

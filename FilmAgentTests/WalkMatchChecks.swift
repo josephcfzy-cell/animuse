@@ -3,6 +3,12 @@ import Foundation
 extension FilmAgentTests {
     static func walkMatchChecks() async throws {
         let text = "剧情成片：8秒，【暮色竹林】固定机位小狐狸拿着星星向右侧身走，小兔点头。行走接切，小狐狸拿着星星继续向右侧身走，镜头横移。行走接切，固定机位小狐狸拿着星星继续向右侧身走。固定机位小兔挥手。"
+        let api = AppModel()
+        api.plannerKind = .cloud
+        FilmFixture.reset()
+        await api.runConversationFilm(.init(brief:text,requiresModelAPI:true),protocolClass:FilmFixture.self)
+        check(api.commits == 0 && api.filmAgent.failure?.contains("请明确加「只用本机」") == true &&
+              FilmFixture.calls.isEmpty, "a model-required job cannot silently choose the walk-match local fallback")
         let ordinary = text.replacingOccurrences(of:"行走接切，",with:"")
         let opposite = "剧情成片：8秒，【暮色竹林】固定机位小狐狸向左侧身走。行走接切，固定机位小狐狸继续向左侧身走。固定机位小狐狸点头。固定机位小狐狸鞠躬。"
         var seamErrors = [Double]()

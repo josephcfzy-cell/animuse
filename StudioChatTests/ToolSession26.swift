@@ -112,7 +112,12 @@ private final class Tool26Transport:URLProtocol {
                 result = r["content"] as? String
             }
             guard let result,let parsed = try JSONSerialization.jsonObject(with:Data(result.utf8)) as? Object else { throw Probe.history }
-            if name == "inspect_camera", fixture.operations.last == "frame_subject" {
+            if name == "inspect_camera", fixture.operations.last == "follow_subject" {
+                guard Set(parsed.keys) == ["slot","first_frame","frame_count"],
+                      parsed["slot"] as? Int == 1,
+                      parsed["first_frame"] as? Int == Int(fixture.offsets["first"] ?? 24),
+                      parsed["frame_count"] as? Int == Int(fixture.offsets["count"] ?? 24) else { throw Probe.geometry }
+            } else if name == "inspect_camera", fixture.operations.last == "frame_subject" {
                 guard Set(parsed.keys) == ["slot","dx","dy","zoom"],
                       parsed["slot"] as? Int == 1, let dx = parsed["dx"] as? Double,
                       let dy = parsed["dy"] as? Double,let z = parsed["zoom"] as? Double,
@@ -145,6 +150,11 @@ private final class Tool26Transport:URLProtocol {
                   let dx = resultRows[i]["dx"] as? Double,let dy = resultRows[i]["dy"] as? Double else { throw Probe.geometry }
             args = ["dx":dx,"dy":dy,"duration_s":1]
             if current == "center_layer" { args["slot"] = 1 }
+        case "follow_subject":
+            guard let measurement = resultRows.last, let slot = measurement["slot"] as? Int,
+                  let first = measurement["first_frame"] as? Int, let count = measurement["frame_count"] as? Int
+            else { throw Probe.geometry }
+            args = ["slot":slot,"first_frame":first,"frame_count":count,"duration_s":1,"margin_percent":15]
         case "frame_subject":
             guard let measurement = resultRows.last, let slot = measurement["slot"] as? Int,
                   let dx = measurement["dx"] as? Double, let dy = measurement["dy"] as? Double,
@@ -164,6 +174,9 @@ private final class Tool26Transport:URLProtocol {
         case "coordinates": args["dx"] = (args["dx"] as? Double ?? 0)+1
         case "zoom": args["zoom"] = (args["zoom"] as? Double ?? 0)+0.001
         case "percent": args["percent"] = 49
+        case "margin": args["margin_percent"] = 16
+        case "out": args["frame_count"] = 25
+        case "in": args["first_frame"] = 23
         case "approval": args["approved"] = true
         case "wrong-color": args["color"] = "#FF0000"
         case "path": args["output"] = "file:///private"
@@ -315,6 +328,94 @@ extension StudioChatTests {
               camera.proposed.camera.zoom == p.camera.zoom && camera.proposed.layers == p.layers,"real camera keys, zoom and stage untouched")
         vm.finishStudioReview(camera,apply:true); vm.undo(); check(vm.project == p,"checked camera undo")
 
+        // Distinct from a single end-pose pan: follow every covered image,
+        // preserve everything outside the cue, including other cue IDs.
+        let followPrompt = "Agent：工具对话：检查所选图层；检查镜头；镜头跟拍它，留边15%，持续1秒"
+        let followNames = ["inspect_layer","inspect_camera","follow_subject"]
+        let followText = "检查图层 SLOT_1；检查当前镜头；镜头跟拍 SLOT_1，留边 15%，持续 1.0 秒"
+        var traveling = p
+        traveling.layers[0].anim.x.setKey(time:1,value:0,easing:.linear)
+        traveling.layers[0].anim.x.setKey(time:2,value:96,easing:.linear)
+        let followingCue = try SubjectCameraEdit.apply(.set(id:nil,targets:[curtainID],start:2,end:3,
+            mode:.frame,margin:0.1,lookAhead:0,smooth:0,blend:0),in:&traveling)
+        for wire in [StudioDispatch.Wire.completions,.messages,.responses] {
+            setup(wire,fixture:fixture(followNames,followText,[:]),source:traveling)
+            await vm.sendChat(followPrompt); network(3)
+            guard let review = vm.pendingStudioReview, let cues = review.proposed.camera.subjectCues,
+                  cues.count == 2 else { throw StudioToolSession.Problem.inconsistent }
+            var baseline = review.proposed
+            baseline.camera.subjectCues = traveling.camera.subjectCues
+            check(baseline == traveling && vm.project == traveling && review.plan.actions.map(\.preset) == ["subject_camera"] &&
+                  cues[0].targets == [mainID] && cues[0].start == 1 && cues[0].end == 2 &&
+                  cues[1].id == followingCue && cues[1] == traveling.camera.subjectCues?.first &&
+                  !vm.history.canUndo && review.initialTime == 1.5,
+                  "review only adds an editable cue, preserving neighbors, art, keys and times")
+            for frame in 0..<72 {
+                let time = Double(frame)/24
+                let camera = Pose(project:review.proposed,time:time).camera
+                if (24..<48).contains(frame) {
+                    check(abs(camera.center.x-(80+4*Double(frame-24))) < 1e-7 &&
+                          abs(camera.center.y-52) < 1e-7 && abs(camera.zoom*26/192-0.70) < 1e-7,
+                          "continuous fit at frame \(frame), not endpoint interpolation")
+                } else {
+                    let prior = Pose(project:traveling,time:time).camera
+                    check(camera.center == prior.center && camera.zoom == prior.zoom,
+                          "exact unchanged camera outside the half-open follow interval \(frame)")
+                }
+            }
+            vm.finishStudioReview(review,apply:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            check(reopened == review.proposed && vm.history.undoStack.count == 1,"editable follow reopens after one commit")
+            vm.undo(); check(vm.project == traveling && !vm.history.canUndo,"undo restores original follow window")
+            for mismatch in ["target","duration","in","out","margin","approval","path","repeat-id"] {
+                setup(wire,fixture:fixture(followNames,followText,[:],fail:mismatch,at:2),source:traveling)
+                await vm.sendChat(followPrompt); network(3)
+                check(vm.pendingStudioReview == nil && vm.project == traveling && !vm.history.canUndo,
+                      "reject changed tracking authorization: "+mismatch)
+            }
+        }
+        for invalid in [followPrompt+"；隐藏它",followPrompt.replacingOccurrences(of:"15%",with:"41%"),
+                        followPrompt.replacingOccurrences(of:"检查镜头；",with:""),"只用本机，"+followPrompt] {
+            setup(.responses,fixture:fixture(followNames,followText,[:]),source:traveling)
+            await vm.sendChat(invalid); network(0)
+            check(vm.pendingStudioReview == nil && vm.project == traveling,"no fallback after invalid or offline request")
+        }
+        for failure in 0..<4 {
+            var source = traveling
+            switch failure {
+            case 0: source.markers = [Marker(time:1.75,name:"cut")]
+            case 1: source.camera.zoom.setKey(time:1.5,value:2)
+            case 2:
+                _ = try SubjectCameraEdit.apply(.set(id:nil,targets:[curtainID],start:1,end:2,
+                        mode:.frame,margin:0.1,lookAhead:0,smooth:0,blend:0),in:&source)
+            default:
+                source.layers[0].anim.opacity.setKey(time:1,value:1)
+                source.layers[0].anim.opacity.setKey(time:1.25,value:0)
+                source.layers[0].anim.opacity.setKey(time:1.5,value:1)
+            }
+            setup(.responses,fixture:fixture(followNames,followText,[:]),source:source)
+            await vm.sendChat(followPrompt); network(failure == 3 ? 3 : 2)
+            check(vm.project == source && vm.pendingStudioReview == nil && !vm.history.canUndo,
+                  "no overlay replacement, hidden interior frame or crossed cut")
+        }
+        // At a fractional frame rate the API copies exact integer addresses
+        // while the comparable native interval uses the same clock as export.
+        var fractional = p
+        try fractional.setFrameRate(numerator:30_000,denominator:1001)
+        setup(.messages,fixture:fixture(followNames,followText,["first":30,"count":30]),source:fractional)
+        vm.currentTime = fractional.frameClock.seconds(30)
+        await vm.sendChat(followPrompt); network(3)
+        guard let fp = vm.pendingStudioReview, let cue = fp.proposed.camera.subjectCues?.first
+        else { throw StudioToolSession.Problem.inconsistent }
+        check(cue.start == fractional.frameClock.seconds(30) && cue.end == fractional.frameClock.seconds(60),
+              "half-open cue boundaries align to rational presentation timestamps")
+        for frame in [29,30,59,60] {
+            let zoom = Pose(project:fp.proposed,time:fractional.frameClock.seconds(frame)).camera.zoom
+            let expected = (30..<60).contains(frame) ? 192.0*0.7/26.0 : 1.0
+            check(abs(zoom-expected) < 1e-7,"the exact first frame follows and exact out point returns to baseline")
+        }
+        vm.finishStudioReview(fp,apply:false)
+        check(vm.project == fractional && !vm.history.canUndo,"rational cancel")
         let framing = "Agent：工具对话：检查图层《幕布-私有V7》；检查镜头；把镜头对准它，占画面50%，用时1秒"
         let fitText = "检查图层 SLOT_1；检查当前镜头；镜头对准 SLOT_1，构图占比 50%，用时 1.0 秒"
         let fitNames = ["inspect_layer","inspect_camera","frame_subject"]

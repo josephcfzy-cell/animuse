@@ -744,9 +744,10 @@ extension AppModel {
             // narration, ordinary paragraph dialogue and malformed cues.
             // Keep the complete original prompt until local voice preflight.
             let speechPreview = !inChat && FilmAgentStory.needsSpeechPreview(filmText)
-            if (inChat && (!previewOnly || voice || agentFilm != nil)) || speechPreview {
+            if (inChat && (!previewOnly || voice)) || agentFilm != nil || speechPreview {
                 trace.step(previewOnly ? "路由 · 对话预演" : "路由 · 对话制作")
-                let request = DirectorRequest(brief:filmText,localOnly:localOnly,trace:trace)
+                let request = DirectorRequest(brief:filmText,localOnly:localOnly,
+                                              requiresModelAPI:agentFilm != nil && !localOnly,trace:trace)
                 await runConversationFilm(request,assets:.init(previewOnly:previewOnly,draft:raw))
             } else {
                 trace.step("路由 · 动画导演 · 等待审片")
@@ -1225,6 +1226,7 @@ extension AppModel {
         // A timeline operation is not a transport command. In particular,
         // editing a cue must not start playback on a previously silent device.
         let quietEdit = review.plan.actions.contains {
+            $0.pressureInkRequest?.swatch != nil ||
             StudioPlaneTravel.isStop($0) ||
             StudioRigHold.isHold($0) || StudioProduction.trackingWindow($0) != nil ||
             StudioPointRig(rawValue:$0.preset) != nil || StudioTimeline(rawValue:$0.preset) != nil || StudioSound(rawValue:$0.preset) != nil ||

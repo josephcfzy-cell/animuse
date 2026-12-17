@@ -750,17 +750,26 @@ extension ActionSpec {
     /// Shared argument decoder for native validation and Agent receipts.
     /// A nil shape is the newly appended path. Never infer old pressure
     /// or original pigment from a legacy width or current RGB.
-    var pressureInkRequest: (shape:Int?,percent:Int?,drift:InkStop.Drift?)? {
+    var pressureInkRequest: (shape:Int?,percent:Int?,drift:InkStop.Drift?,swatch:InkStop.Swatch?)? {
         if preset == "vector_brush", shape == "freehand",
-           let percent = Int(exactly:value), (1...100).contains(percent) { return (nil,percent,nil) }
+           let percent = Int(exactly:value), (1...100).contains(percent) { return (nil,percent,nil,nil) }
         guard preset == "ink_profile" else { return nil }
         let fields = text.components(separatedBy:" ")
         guard let first = fields.first, let slot = Int(first), (0...16383).contains(slot) else { return nil }
         if fields.count == 3, fields[1] == "压感透明",
-           let percent = Int(fields[2]), (0...100).contains(percent) { return (slot,percent,nil) }
+           let percent = Int(fields[2]), (0...100).contains(percent) { return (slot,percent,nil,nil) }
+        if fields.count == 4, fields[1] == "压感变色" {
+            let choice:InkStop.Swatch
+            switch fields[2] {
+            case "主色": choice = .primary(fields[3])
+            case "满压色": choice = .full(fields[3])
+            default: return nil
+            }
+            return choice.valid ? (slot,nil,nil,choice) : nil
+        }
         guard fields.count == 5, fields[1] == "压感变色", let h = Int(fields[2]),
               let s = Int(fields[3]), let v = Int(fields[4]) else { return nil }
         let drift = InkStop.Drift(hue:h,saturation:s,value:v)
-        return drift.valid ? (slot,nil,drift) : nil
+        return drift.valid ? (slot,nil,drift,nil) : nil
     }
 }

@@ -525,6 +525,7 @@ struct DirectorSheet:View {
             for (i,s) in b.shots.enumerated() {
                 trace.step("镜 \(i+1) \(b.cuts(seconds)[i]) · \(s.lens) · \(s.moves.joined(separator:"/")) → \(s.end)")
             }
+            for note in try DirectorStage.timedLensNotes(b,brief:visualBrief,seconds:seconds,in:film) { trace.step(note) }
             status = "渲染并检查预演"
             let times = (0..<(seconds*4)).map { Double($0)/4 }
             let data = try await builder.directorPreview(film,times:times)
@@ -592,6 +593,41 @@ private struct DirectorShotEditor:View {
     let musicEnabled:Bool
     @Binding var beat:String
 
+    private var lensChoice:Binding<String> {
+        Binding(get:{ shot.lens },set:{ value in
+            var revised = shot
+            revised.lens = value
+            if !["推进","拉远"].contains(value) { revised.cameraTiming = nil }
+            shot = revised
+        })
+    }
+
+    private var timingOn:Binding<Bool> {
+        Binding(get:{ shot.cameraTiming != nil },set:{ enabled in
+            shot.cameraTiming = enabled ? .init(start:20,end:80,curve:.easeInOut) : nil
+        })
+    }
+
+    @ViewBuilder private var timingControls:some View {
+        Toggle("定时推拉",isOn:timingOn)
+        if let timing = shot.cameraTiming, let window = timing.window(frames) {
+            Stepper("起动 \(timing.start)% · F\(window.lowerBound)",value:Binding(
+                get:{ shot.cameraTiming?.start ?? timing.start },
+                set:{ shot.cameraTiming?.start = $0 }),in:0...(timing.end-25))
+            Stepper("到位 \(timing.end)% · F\(window.upperBound)",value:Binding(
+                get:{ shot.cameraTiming?.end ?? timing.end },
+                set:{ shot.cameraTiming?.end = $0 }),in:(timing.start+25)...100)
+            Picker("推拉曲线",selection:Binding(
+                get:{ shot.cameraTiming?.curve ?? timing.curve },
+                set:{ shot.cameraTiming?.curve = $0 })) {
+                ForEach(DirectorBoard.CameraTiming.allowed,id:\.self) { curve in
+                    Text(DirectorBoard.CameraTiming(start:0,end:100,curve:curve).title).tag(curve)
+                }
+            }
+            Text("起动前、到位后保持机位；动作仍按原镜头时长进行。").font(.caption)
+        }
+    }
+
     private var cueBinding:Binding<DirectorBoard.MusicCue?> {
         Binding(get:{ shot.cue }, set:{ value in
             var revised = shot
@@ -608,11 +644,12 @@ private struct DirectorShotEditor:View {
     var body:some View {
         DisclosureGroup {
             TextField("镜头目的",text:$beat,axis:.vertical)
-            Picker("景别",selection:$shot.lens) {
+            Picker("景别",selection:lensChoice) {
                 ForEach(DirectorBoard.lenses.filter { $0 != "中间角色" || cast.count == 3 },id:\.self) { lens in
                     Text(lens == "中间角色" ? cast[1].name+"特写" : lens).tag(lens)
                 }
             }
+            if ["推进","拉远"].contains(shot.lens) { timingControls }
             Picker("点缀道具",selection:$shot.prop) {
                 Text("无").tag(nil as String?)
                 ForEach(PropFactory.names,id:\.self) { key in

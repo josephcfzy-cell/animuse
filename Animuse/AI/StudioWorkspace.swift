@@ -139,7 +139,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .erase: return "Explicit 清除制作标注 only. target comma-separated 1..64 local layer names. Remove artist tags, note and label; never touch bindings."
         case .place: return "target existing linked wrapper by exact group name. from absolute seconds, x/y local pixel offsets ±16384, scaleX uniform scale 0.01..10, rotate ±3600 degrees, opacity 0..1. Host transform only. No source access."
         case .local: return "Explicit 引用组转本地 only. target exact existing linked wrapper name. Keep visible local snapshot, remove live association. No source access."
-        case .rig: return "Exact literal. Create target source,text name?; place from seconds,x,y,scaleX,rotate,opacity. Copy target donor,switchTo recipient (same source unless relative). copy_take 复制角色实例表演; copy_span 移植角色实例轴 replaces axis; paste_scalar_span 粘贴实例轴段 equal seams; paste_relative_span 相对粘贴实例轴段 bone.x/y/rotation FK deltas; paste_step_span 粘贴实例阶跃; paste_point_span 粘贴实例节点段. Spans text original,hint layer.opacity/visibility/drawing/0:2:controlOut,from/to frames,value dest frame. inspect_rig_take pair before/after. Review; no files."
+        case .rig: return "Exact. Create target source,text name?; place from seconds,x,y,scaleX,rotate,opacity. target→switchTo same src unless relative. copy_take 复制角色实例表演;copy_span 移植角色实例轴;paste_scalar_span 粘贴实例轴段;paste_relative_span 相对粘贴实例轴段 bone.x/y/rotation deltas, bone.scaleX/scaleY ratios, 双轴位移 bone.xy, 双轴缩放 bone.scaleXY;paste_step_span 粘贴实例阶跃;paste_point_span 粘贴实例节点段. Spans text src,hint axis/layer.opacity/visibility/drawing/0:2:controlOut,from/to frames,value dest. inspect_rig_take before/after; review."
         case .rigBoneKey: return "Explicit 角色引用骨骼键 only. target is an exact unique live instance wrapper name or group UUID; switchTo is the exact original bone name or UUID inside that instance's source. shape is rotation|x|y|scaleX|scaleY, from is a zero-based absolute frame, value is a requested track value (rotation ±180°, x/y ±800px, scale 0.1…3). Override exactly one private channel; do not move the original, other instances, or change IK/Smart controls. Always requires review." + Self.rigCurveContract
         case .rigBoneFollow: return "Explicit 角色引用骨骼恢复跟随 only. target is an exact unique live instance wrapper or group UUID, switchTo the exact original bone name or UUID, shape rotation|x|y|scaleX|scaleY. Clear all private keys of this one existing override and restore source inheritance. No other channel changes. Always requires review."
         case .rigLayerKey: return "Explicit 角色引用图层键 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact original source layer name or UUID mapped into that instance, not the copied child ID or the wrapper. shape=x|y|rotation|scaleX|scaleY|opacity. from is a zero-based absolute frame. value is parent-space pixels ±16384, rotation ±3600 degrees, scale 0.01...10, opacity 0...1. Replace just one instance layer channel, never source, siblings, wrapper placement or visibility. Always requires review." + Self.rigCurveContract
@@ -633,7 +633,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                     let relative = a.shape == "paste_relative_span"
                     let keep = relative || a.shape == "paste_scalar_span"
                     try LinkedScenes.transferRigScalarSpan(from:from.groupID,to:to.groupID,source:source,
-                                                          axis:transfer.axis,span:transfer.span,preserveOutside:keep,relative:relative,in:&draft)
+                                                          axis:transfer.axis,span:transfer.span,preserveOutside:keep,relative:relative,paired:transfer.paired,in:&draft)
                     let span = transfer.span
                     let scope:String
                     if relative {
@@ -642,7 +642,17 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                               let donorTrack = transfer.axis.privateTrack(source,in:from) else { return (t,bad) }
                         let base = prior.value(at:p.frameClock.seconds(span.destination))
                         let initial = donorTrack.value(at:p.frameClock.seconds(span.first))
-                        scope = "相对粘贴 · 本地轴起值 " + String(initial) + " → " + String(base) + "；只取变化量，保留段外"
+                        let mode = transfer.axis.usesRelativeRatio ? "按倍率" : "按变化量"
+                        var origins = String(initial) + " → " + String(base)
+                        if transfer.paired {
+                            guard let y = transfer.axis.relativePartner,
+                                  let second = y.privateTrack(source,in:from),
+                                  let recipient = y.privateTrack(dest,in:to) else { return (t,bad) }
+                            let y0 = second.value(at:p.frameClock.seconds(span.first))
+                            let y1 = recipient.value(at:p.frameClock.seconds(span.destination))
+                            origins = "X " + origins + "、Y " + String(y0) + " → " + String(y1)
+                        }
+                        scope = "相对粘贴 · 轴起值 " + origins + "；" + mode + "，保留段外"
                     } else {
                         scope = keep ? "仅替换段内表演，保留接收两端值及段外曲线" : "只替换该轴，段外保持端点"
                     }
@@ -837,12 +847,15 @@ extension StudioWorkspace {
         return (axis,span)
     }
 
-    static func rigSpan(_ a:ActionSpec) -> (axis:LinkedScenes.RigScalarAxis,span:LinkedScenes.RigScalarSpan)? {
-        guard let axis = LinkedScenes.RigScalarAxis(code:a.hint),
+    static func rigSpan(_ a:ActionSpec) -> (axis:LinkedScenes.RigScalarAxis,span:LinkedScenes.RigScalarSpan,paired:Bool)? {
+        let paired = a.hint == "bone.xy" || a.hint == "bone.scaleXY"
+        let code = paired ? (a.hint == "bone.xy" ? "bone.x" : "bone.scaleX") : a.hint
+        guard !paired || a.shape == "paste_relative_span",
+              let axis = LinkedScenes.RigScalarAxis(code:code),
               a.shape != "paste_relative_span" || axis.relativeRange != nil,
               let first = Int(exactly:a.from), let last = Int(exactly:a.to), let destination = Int(exactly:a.value),
               let span = LinkedScenes.RigScalarSpan(first:first,last:last,destination:destination) else { return nil }
-        return (axis,span)
+        return (axis,span,paired)
     }
 
     static func rigSpanOriginal(_ name:String, axis:LinkedScenes.RigScalarAxis,

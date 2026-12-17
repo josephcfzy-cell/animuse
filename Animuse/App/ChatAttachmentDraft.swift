@@ -200,7 +200,13 @@ final class ChatAttachmentDraft: ObservableObject {
                 vm.showToast("请写一句不超过 4800 字节的故事，尚未处理附件。",error:true)
                 return true
             }
-            var job = DirectorRequest(brief:filmPrompt,localOnly:DirectorRequest.requestsLocalOnly(info.prompt))
+            let local = DirectorRequest.requestsLocalOnly(info.prompt)
+            let requiresModel = agentFilm != nil && !local
+            if requiresModel && vm.effectivePlannerKind != .cloud {
+                vm.showToast(DirectorRequest.missingModelAPI,error:true)
+                return true
+            }
+            var job = DirectorRequest(brief:filmPrompt,localOnly:local,requiresModelAPI:requiresModel)
             do { job.seconds = try FilmAgentStory.checkedLength(job) }
             catch let problem as DirectionFailure {
                 vm.showToast(problem.message,error:true); return true

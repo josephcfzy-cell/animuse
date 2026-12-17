@@ -353,7 +353,7 @@ extension StudioActions {
         // stroke, another width mode or an edit of a different drawing.
         if (prompt.contains("压感透明") && (prompt.contains("矢量画笔") || prompt.contains("沿线笔压"))) ||
             (prompt.contains("压感变色") && prompt.contains("沿线笔压")) ||
-            plan.actions.contains(where:{ $0.pressureInkRequest?.drift != nil }) {
+            plan.actions.contains(where:{ $0.pressureInkRequest?.drift != nil || $0.pressureInkRequest?.swatch != nil }) {
             guard !plan.clearFirst, let literal = StudioPhrases.plan(prompt),
                   literal.actions.contains(where:{ $0.pressureInkRequest != nil }),
                   literal.actions == plan.actions else {

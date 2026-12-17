@@ -1318,7 +1318,8 @@ enum FilmAgentTests {
         FilmFixture.reset()
         let cloud = AppModel()
         cloud.plannerKind = .cloud
-        await cloud.runConversationFilm(.init(brief:"生成6秒小狐和海獭的动画，静音"),assets:assets,protocolClass:FilmFixture.self)
+        await cloud.runConversationFilm(.init(brief:"生成6秒小狐和海獭的动画，静音",requiresModelAPI:true),
+                                        assets:assets,protocolClass:FilmFixture.self)
         check(cloud.commits == 1 && cloud.project.name == "小河灯" && cloud.project.markers?.count == 3,"real cloud adapter fixture \(cloud.notes)")
         check(FilmFixture.calls.count == 2 && cloud.project.layers.contains { $0.name.contains("secret-actor") } && cloud.project.layers.contains { $0.name.contains("海獭 · 近腿") },"one staged clone plus one generated character")
         check(cloud.previews.count >= 9,"live setting and cast before final preview")
@@ -1332,6 +1333,18 @@ enum FilmAgentTests {
               restricted.filmAgent.failure?.contains("敏感信息") == true &&
               restricted.notes.allSatisfy({ !$0.contains(restricted.cloudAPIKey) }),
               "prefixed film route cannot leak the local credential or send an incomplete project")
+        for missingKey in [false,true] {
+            let missing = AppModel()
+            missing.plannerKind = missingKey ? .cloud : .builtin
+            if missingKey { missing.cloudAPIKey = "" }
+            let source = missing.project
+            await missing.runConversationFilm(.init(brief:"生成6秒小狐和海獭的动画，静音",requiresModelAPI:true),
+                                               protocolClass:FilmFixture.self)
+            check(FilmFixture.calls.isEmpty && missing.commits == 0 && missing.project == source &&
+                  missing.filmAgent.failure?.hasPrefix(DirectorRequest.missingModelAPI) == true && missing.optionsUsed == nil &&
+                  missing.chatDraft.hasPrefix("Agent："),
+                  "explicit Agent cannot fall back to local generation without a configured model")
+        }
         let bad = AppModel()
         bad.plannerKind = .cloud
         bad.cloudBaseURL = "https://example.invalid/bad-board"

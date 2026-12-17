@@ -140,6 +140,9 @@ enum StudioDirectory {
         list.append(Item(.chat,"chat.toolFrameSubject","镜头对准主体并推拉",
                          "Agent：工具对话：检查所选图层；检查镜头；把镜头对准它，占画面50%，用时1秒",
                          "所选模型 API 仅接收匿名操作、指定图层的眼睛和透明度、构图偏移及倍率。按结束时的可见几何框预演，不是逐帧跟拍。"))
+        list.append(Item(.chat,"chat.toolFollowSubject","连续跟拍与自动构图",
+                         "Agent：工具对话：检查所选图层；检查镜头；镜头跟拍它，留边15%，持续1秒",
+                         "模型 API 接收匿名检查结果、起始帧和帧数。按可见几何核验 2–120 帧，在本机创建一段可编辑跟拍。"))
         for (id,prompt) in [("dispatchBatch","智能调度：把《片头》和《片尾》按顺序拼成有声短片"),
                             ("dispatchRows","智能调度：把《片头》和《片尾》分别导出 逐段：1原尺寸、2半尺寸静音"),
                             ("dispatchRetry","智能调度：重试渲染队列中未完成的任务"),

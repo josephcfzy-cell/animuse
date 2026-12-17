@@ -8,6 +8,8 @@ struct DirectorRequest: Identifiable {
     let brief: String
     var seconds: Int = 12
     var localOnly = false
+    var requiresModelAPI = false
+    static let missingModelAPI = "Agent 成片需要已配置的 API 模型，未发送请求或修改工程。请检查设置中的模型和密钥；如果要离线制作，请明确加「只用本机」。"
     var trace = ProductionTrace()
 
     enum TigerRole { case unspecified, required, excluded }
@@ -224,6 +226,36 @@ struct DirectorBoard: Codable, Equatable {
             self = value
         }
     }
+    /// Percentages refer to the inclusive first/last exposed picture frames,
+    /// never the first frame of the next shot. Old boards omit this field.
+    struct CameraTiming: Codable, Equatable {
+        var start:Int
+        var end:Int
+        var curve:Easing
+
+        static let allowed:[Easing] = [.linear,.easeIn,.easeOut,.easeInOut]
+        var valid:Bool {
+            (0...75).contains(start) && (25...100).contains(end) &&
+            end-start >= 25 && Self.allowed.contains(curve)
+        }
+        func window(_ cut:Range<Int>) -> ClosedRange<Int>? {
+            guard valid, cut.lowerBound >= 0, cut.upperBound <= 1440, cut.count >= 12 else { return nil }
+            func address(_ percent:Int) -> Int {
+                cut.lowerBound + ((cut.count-1)*percent+50)/100
+            }
+            return address(start)...address(end)
+        }
+        var title:String {
+            switch curve {
+            case .linear: return "匀速"
+            case .easeIn: return "渐快"
+            case .easeOut: return "渐慢"
+            case .easeInOut: return "缓入缓出"
+            default: return "无效曲线"
+            }
+        }
+    }
+
     struct Shot: Codable, Equatable {
         var beat:String
         var lens:String
@@ -238,6 +270,7 @@ struct DirectorBoard: Codable, Equatable {
         // final duration, NOT an absolute timestamp or a frame count.
         var cue:MusicCue? = nil
         var cueAt:Int? = nil
+        var cameraTiming:CameraTiming? = nil
         func checkedCue(number:Int) throws {
             guard let cueAt else { return }
             guard let cue, cue != .bed, (0...75).contains(cueAt) else {
@@ -413,6 +446,12 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("\(shot) 的时长权重 weight 必须为 1–8 的整数。")
             }
             try s.checkedCue(number:i+1)
+            if let timing = s.cameraTiming {
+                guard timing.valid, ["推进","拉远"].contains(s.lens),
+                      !["固定机位","锁定机位","横移","定镜"].contains(where:s.beat.contains) else {
+                    throw DirectionFailure("\(shot) 的 cameraTiming 只用于推进或拉远，不可同时固定或横移。start、end 为 0–100 整数百分比，间隔至少 25；curve 只用 linear、easeIn、easeOut、easeInOut。")
+                }
+            }
             guard s.moves.count == cast.count else {
                 throw DirectionFailure("\(shot) 的 moves 需要按角色顺序提供 \(cast.count) 个动作，未出镜角色可用静候。")
             }
@@ -490,12 +529,29 @@ struct DirectorBoard: Codable, Equatable {
         guard shots.contains(where:{ $0.carry != nil || $0.moves.contains(where:{ $0 != "静候" }) }) else {
             throw DirectionFailure("分镜中没有表演动作，请补充动作。")
         }
+        if shots.contains(where:{ $0.cameraTiming != nil }), let body = FilmAgentStory.storyBody(brief) {
+            let beats = FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats(body))
+            for i in shots.indices where shots[i].cameraTiming != nil {
+                guard beats.indices.contains(i), let words = beats[i] else { continue }
+                guard !["固定机位","锁定机位","横移","定镜"].contains(where:words.contains) else {
+                    throw DirectionFailure("镜头 \(i+1) 的 cameraTiming 与原文机位冲突，请省略。")
+                }
+            }
+            if FilmSceneContinuity.requested(brief) {
+                let locations = try FilmAgentStory.locations(brief,board:self)
+                let staging = try FilmSceneContinuity.plan(self,brief:brief,places:locations)
+                guard !shots.indices.contains(where:{ shots[$0].cameraTiming != nil && staging[$0].matchCamera }) else {
+                    throw DirectionFailure("cameraTiming 不能覆盖场景接回的起始机位，请省略。")
+                }
+            }
+        }
         return self
     }
 
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only.
     {"title":"片名","setting":"暮色竹林","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
+    Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
     Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.
     Preserve the story order, including the subject of each action. Vary wide establishing shots, reactions and closing shots. Only use travel for deliberate displacement. For dialogue the speaker should face their partner. Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
     Choose setting from \(settings); 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).

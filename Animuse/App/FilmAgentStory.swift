@@ -971,6 +971,9 @@ enum FilmAgentStory {
         let initial = try scan(takes,project:p)
         let cropped = initial.bad
         guard !cropped.isEmpty else { return [] }
+        guard cropped.isDisjoint(with:overlap.timedLensLocks) else {
+            throw DirectionFailure("定时推拉镜头中的说话口型超出画框。请调整站位或改用自动运镜，未重写推拉曲线。")
+        }
         guard cropped.isDisjoint(with:overlap.cameraLocks) else {
             throw DirectionFailure("跨镜对白的镜头已保留，但说话口型超出画框。请调整机位或取消跨镜对白，不自动拉远。")
         }
@@ -1365,7 +1368,7 @@ enum FilmAgentStory {
             guard beats.count == cuts.count, beats.count >= 3 else { return [] }
             let protected = ["固定机位","锁定机位","定镜","横移","摇镜","推近","拉远","全景","同框","双人","越轴","俯视","仰视","大特写"]
             let staticMoves:Set<String> = ["静候","表情","点头","摇头","回望","挥手"]
-            func locked(_ i:Int) -> Bool { protected.contains(where:beats[i].contains) }
+            func locked(_ i:Int) -> Bool { board.shots[i].cameraTiming != nil || protected.contains(where:beats[i].contains) }
             var speakers = [Int:Int](), starts = Set<Int>(), occupied = Set<Int>()
             for (i,slot) in slots.enumerated() {
                 // An earlier line can continue across an editorial cut.

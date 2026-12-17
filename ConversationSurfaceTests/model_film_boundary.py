@@ -1,0 +1,24 @@
+"""Source-only Agent film routing assertions. Runtime cases live in the Swift suites."""
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+def read(name):
+    return (root / name).read_text(encoding="utf-8")
+def ordered(text, *tokens):
+    offset = 0
+    for token in tokens:
+        offset = text.index(token, offset) + len(token)
+
+chat = read("Animuse/App/AppModel+Chat.swift")
+attachments = read("Animuse/App/ChatAttachmentDraft.swift")
+film = read("Animuse/App/AppModel+FilmAgent.swift")
+ordered(chat, "|| agentFilm != nil || speechPreview", "requiresModelAPI:agentFilm != nil && !localOnly", "await runConversationFilm(request")
+ordered(attachments, "let requiresModel = agentFilm != nil && !local", "vm.effectivePlannerKind != .cloud",
+        "DirectorRequest.missingModelAPI", "requiresModelAPI:requiresModel", "try await importer.stage")
+ordered(film, "let explicitOffline = request.localOnly", "if request.requiresModelAPI && !explicitOffline", "if offline {",
+        "guard usesCloud, !key.isEmpty, model?.isEmpty == false", "var localVoices", "else if usesCloud",
+        "let client = DirectorService")
+ordered(film, "func continueFilmDubbing", "requiresModelAPI:held.request.requiresModelAPI",
+        "func continueConversationFilm", "requiresModelAPI:saved.request.requiresModelAPI")
+ordered(film, "let restoreAgent = request.requiresModelAPI", 'restoreAgent ? "Agent："')
+print("PASS: text/attachments, API preflight, explicit offline path and retry routing (source only).")

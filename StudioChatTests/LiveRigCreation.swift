@@ -1287,7 +1287,7 @@ extension StudioChatTests {
               StudioSuite.requiredNumbersByShape("link_live_rig")?["paste_relative_span"] == ["from","to","value"] &&
               StudioWorkspace.literalRigPlan(goal)?.actions.first?.shape == "paste_relative_span",
               "exact relative command and discovery")
-        for malformed in [goal+"；全部替换",goal.replacingOccurrences(of:"旋转",with:"纵向缩放"),
+        for malformed in [goal+"；全部替换",goal.replacingOccurrences(of:"旋转",with:"不透明度"),
                           goal.replacingOccurrences(of:"原骨",with:"原层"),goal.replacingOccurrences(of:"保留段外",with:"替换此轴")] {
             check(StudioWorkspace.literalRigPlan(malformed) == nil,"reject unsupported relative command")
         }
@@ -1361,6 +1361,133 @@ extension StudioChatTests {
                 }
             }
             vm.undo(); check(vm.project == p && !vm.history.canUndo,"relative single undo")
+        }
+        try await liveRigPairedChat(p,donor:donor,target:target,from:aArm.id,to:bArm.id)
+    }
+
+    @MainActor private static func liveRigPairedChat(_ source:Project,donor:UUID,target:UUID,from:UUID,to:UUID) async throws {
+        var p = source
+        let arm = p.liveRigReferences[1].bones[to]!, clock = p.frameClock
+        let span = LinkedScenes.RigScalarSpan(first:8,last:28,destination:36)!
+        // Distinct timing on the two axes. A pair is not a uniform scaling
+        // track and neither axis may be resampled at the other's keys.
+        let channels:[(BoneProperty,Int,[Double],[Double])] = [
+            (.x,14,[20,-10,10],[-100,-110]), (.y,20,[-2,6,2],[30,34]),
+            (.scaleX,14,[1,1.5,1.25],[0.5,0.625]), (.scaleY,20,[1.25,0.625,1.25],[1.5,1.5])
+        ]
+        for (channel,mid,values,edges) in channels {
+            for (f,v) in zip([8,mid,28],values) {
+                try p.editRigReferenceChannel(donor,sourceBone:from,channel:channel,
+                                              edit:.key(frame:f,value:v,outgoing:f == 8 ? .easeIn : .linear))
+            }
+            for (f,v) in zip([36,56],edges) {
+                try p.editRigReferenceChannel(target,sourceBone:to,channel:channel,
+                                              edit:.key(frame:f,value:v,outgoing:.easeOut))
+            }
+        }
+        func transfer(_ p:inout Project, _ channel:BoneProperty, paired:Bool = true) throws {
+            try LinkedScenes.transferRigScalarSpan(from:donor,to:target,source:from,axis:.bone(channel),span:span,
+                                                   preserveOutside:true,relative:true,paired:paired,in:&p)
+        }
+        var scale = p, move = p, one = p
+        try transfer(&scale,.scaleX)
+        try transfer(&move,.x)
+        try transfer(&one,.scaleY,paired:false)
+        check(scale.bone(arm)!.anim.scaleX.keys.map(\.value) == [1,0.5,0.75,0.625] &&
+              scale.bone(arm)!.anim.scaleY.keys.map(\.value) == [1,1.5,0.75,1.5] &&
+              scale.bone(arm)!.anim.y == p.bone(arm)!.anim.y,"scale uses ratios on both axes")
+        check(move.bone(arm)!.anim.x.keys.map(\.value) == [0,-100,-130,-110] &&
+              move.bone(arm)!.anim.y.keys.map(\.value) == [7,30,38,34] &&
+              move.bone(arm)!.anim.rotation == p.bone(arm)!.anim.rotation,"XY preserves distinct baselines")
+        check(one.bone(arm)!.anim.scaleY == scale.bone(arm)!.anim.scaleY &&
+              one.bone(arm)!.anim.scaleX == p.bone(arm)!.anim.scaleX,"no implicit second axis")
+        for i in 0...5 {
+            var bad = p
+            switch i {
+            case 0: try bad.editRigReferenceChannel(target,sourceBone:to,channel:.scaleY,edit:.followSource)
+            case 1: try bad.editRigReferenceChannel(target,sourceBone:to,channel:.scaleY,edit:.key(frame:56,value:1.51))
+            case 2: try bad.editRigReferenceChannel(donor,sourceBone:from,channel:.scaleY,edit:.key(frame:20,value:3))
+            case 3: try bad.editRigReferenceChannel(target,sourceBone:to,channel:.y,edit:.key(frame:56,value:35))
+            default: break
+            }
+            let prior = bad
+            let axis:BoneProperty = i == 3 ? .x : (i == 4 ? .rotation : (i == 5 ? .scaleY : .scaleX))
+            do { try transfer(&bad,axis); check(false,"reject invalid pair, missing Y seams and ratio overflow") }
+            catch { check(bad == prior,"cannot leave behind an X-only edit") }
+        }
+
+        let vm = AppModel(); vm.project = p
+        try vm.copyRigScalarSpan(from:donor,to:target,source:from,axis:.bone(.scaleX),span:span,
+                                 preserveOutside:true,relative:true,paired:true,epoch:vm.documentEpoch,revision:vm.revision)
+        check(vm.project == scale,"sheet transfers both tracks in one review")
+        vm.undo(); check(vm.project == p && !vm.history.canUndo,"native single undo for both channels")
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudAPIKey = "rig-fixture-token"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let cfg = URLSessionConfiguration.ephemeral; cfg.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:cfg)
+        defer { session.invalidateAndCancel() }
+        let read = ("inspect_rig_take",["donor":"领舞","recipient":"搭档"] as [String:Any])
+        let done = ("finish_task",["outcome":"complete","note":"已核验两轴"] as [String:Any])
+        let stop = ("finish_task",["outcome":"blocked","note":"轴不一致"] as [String:Any])
+        for (label,hint,expected) in [("双轴缩放","bone.scaleXY",scale),("双轴位移","bone.xy",move)] {
+            let isScale = hint == "bone.scaleXY"
+            let goal = "相对粘贴实例轴段 《领舞》 到《搭档》 原骨《前臂》 " + label + " 第8帧至第28帧 放到第36帧 保留段外"
+            check(StudioWorkspace.literalRigPlan(goal)?.actions.first?.hint == hint &&
+                  StudioWorkspace.literalRigPlan(goal.replacingOccurrences(of:"原骨",with:"原层")) == nil &&
+                  StudioWorkspace.literalRigPlan(goal.replacingOccurrences(of:"相对粘贴",with:"粘贴")) == nil,
+                  "pair requires original bone and explicit relative scope")
+            var fields:[String:Any] = ["preset":"link_live_rig","shape":"paste_relative_span","target":"领舞",
+                                     "switchTo":"搭档","text":"前臂","hint":hint,"from":8,"to":28,"value":36]
+            let steps = Array(try LiveRigCreationTransport.agentScript("link_live_rig",fields).dropLast(2))
+            for i in 0..<3 {
+                vm.cloudProvider = i == 1 ? .anthropic : .openAI
+                vm.cloudBaseURL = "https://example.invalid/v1"+(i == 2 ? "/responses":"")
+                vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                                  model:vm.cloudModel,provider:vm.cloudProvider,session:session)
+                if i == 0 {
+                    fields["hint"] = isScale ? "bone.scaleX" : "bone.x"
+                    let swapped = Array(try LiveRigCreationTransport.agentScript("link_live_rig",fields).dropLast(2))
+                    LiveRigCreationTransport.agentSteps = [read]+swapped+[read,done,stop]
+                    await vm.sendChat("Agent："+goal)
+                    check(vm.pendingStudioReview == nil && vm.project == p,"model cannot substitute a single axis")
+                }
+                LiveRigCreationTransport.packets = []
+                LiveRigCreationTransport.agentSteps = [read]+steps+[read,done]
+                await vm.sendChat("Agent："+goal)
+                let receipt = try LiveRigCreationTransport.lastResults().last { $0["verified"] as? Bool == true }
+                let witness = receipt?["paired_axis"] as? [String:Any]
+                let verified = isScale ? "ratios_verified" : "deltas_verified"
+                guard let review = vm.pendingStudioReview else { check(false,"missing paired-axis review"); return }
+                check(receipt?["requested_axes"] as? String == hint && receipt?[verified] as? Bool == true &&
+                      witness?[verified] as? Bool == true && witness?["materialized_tracks_match"] as? Bool == true &&
+                      witness?["outside_unchanged"] as? Bool == true,"both materialized axes checked")
+                check(vm.project == p && review.proposed == expected,"paired changes stay pending")
+                vm.finishStudioReview(review,apply:i != 0)
+                if i == 0 { check(vm.project == p && !vm.history.canUndo,"cancel both channels"); continue }
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("xy-"+UUID().uuidString+".animuse-pack")
+                defer { try? FileManager.default.removeItem(at:url) }
+                try ProjectPack.save(vm.project,audioURL:nil,to:url)
+                let scene = try ProjectPack.load(Data(contentsOf:url)).0
+                check(scene == expected,"paired channel identities survive reopen")
+                for q in 0...272 {
+                    let f = Double(q)/4
+                    let t = q%4 == 0 ? clock.seconds(q/4) : f/clock.rate
+                    let before = Pose(project:p,time:t).boneWorld[arm]!, after = Pose(project:scene,time:t).boneWorld[arm]!
+                    if f <= 36 || f >= 56 { check(after == before,"untouched external motion"); continue }
+                    func curve(_ a:Double,_ b:Double,_ c:Double,_ middle:Double) -> Double {
+                        f < middle ? a+(b-a)*pow((f-36)/(middle-36),3) : b+(c-b)*(f-middle)/(56-middle)
+                    }
+                    if isScale {
+                        check(abs(after.scaleX-curve(0.5,0.75,0.625,42)) < 1e-8 &&
+                              abs(after.scaleY-curve(1.5,0.75,1.5,48)) < 1e-8,"actual physical X/Y ratios")
+                    } else {
+                        let offset = Vec2(curve(-100,-130,-110,42),curve(30,38,34,48))
+                        let previous = Vec2(p.bone(arm)!.anim.x.value(at:t),p.bone(arm)!.anim.y.value(at:t))
+                        check((after.translation-before.translation).distance(to:offset-previous) < 1e-8,"actual XY placement")
+                    }
+                }
+                vm.undo(); check(vm.project == p && !vm.history.canUndo,"both channels undo as one")
+            }
         }
     }
 

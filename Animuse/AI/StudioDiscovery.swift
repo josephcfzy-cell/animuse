@@ -508,7 +508,7 @@ enum StudioDiscovery {
                     let redraw = profile.redrawEvery.map { $0 == 0 ? "随动" : "每 \($0) 帧" } ?? "每秒 \(profile.fps) 次"
                     let tone = " · 手绘强度键 \(profile.brushKeys?.count ?? 0) · 抖动 \(brush.jitter) 粗细 \(brush.widthNoise) 色差 \(brush.colorNoise) · 种子 \(profile.seed) 重绘 \(redraw)"
                     let opacity = profile.pressureSummary.map { " · " + $0.detail } ?? ""
-                    let response = opacity + (profile.driftSummary.map { " · " + $0.detail } ?? "")
+                    let response = opacity + (profile.driftSummary.map { " · " + $0.detail + " · 满压近似色 " + $0.fullRGB } ?? "")
                     return " · 笔触 \(profile.stops.count)（\(stops)）" + response + trim + tone + " · 隐藏线段 \(profile.hiddenEdges.prefix(16))"
                 } ?? ""
                 return "\(i) \(s.commands.last == .close ? "闭" : "开") · \(op)\(s.liquidHollow == true ? "镂空" : "") · 锚点 \(anchors)\(suffix)\(ink)"
@@ -608,7 +608,9 @@ enum StudioDiscovery {
             追加矢量画笔 晚霞 星芒 宽18 #FFBE44 140,75 180,95
             新建矢量画笔 潮线 压感线 宽40 #457AFC 压感透明80 等宽 40,110,0.2 220,110,1 420,110,0.35
             沿线笔压 潮线 0 压感透明 60（0–100，按原压力重调；「检查矢量层」读回）
-            沿线笔压 潮线 0 压感变色 45 -20 10（色相、饱和度、明度；0 0 0 恢复原色）
+            沿线笔压 潮线 0 压感变色 45 -20 10（色相、饱和度、明度；0 0 0 恢复当前主色）
+            沿线笔压 潮线 0 压感变色 满压色 #FF0000（按目标反算整数 HSV）
+            沿线笔压 潮线 0 压感变色 主色 #0000FF（换主色并保持相对偏移）
             矢量橡皮 晚霞 宽12 140,75
             第1秒曲线变形 飘带 0 压缩 轴0,0到100,0 控制点0,0,1 40,30,1.4 70,0,1
             曲线变形 金带 0 压缩 轴32,110到288,110 静轴32,110 160,70 288,110 控制点32,110,1 160,70,1 288,110,1

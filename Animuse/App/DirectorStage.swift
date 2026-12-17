@@ -1736,6 +1736,78 @@ enum DirectorStage {
         }
     }
 
+    /// Keep an authored ramp sparse and editable: hold / eased travel / hold.
+    /// Its movement envelope is independent of the actors' sampling density.
+    /// Fit the union of starting and ending blocking marks with a 168 px
+    /// allowance, not an assertion about arbitrary character silhouette pixels.
+    private static func timedLens(_ timing:DirectorBoard.CameraTiming, lens:String,
+                                  blocking:FilmSceneContinuity.Staging, cut:Range<Int>,
+                                  camera:inout CameraAnimation) throws {
+        guard let window = timing.window(cut), !blocking.matchCamera,
+              let left = (blocking.start + blocking.end).min(),
+              let right = (blocking.start + blocking.end).max() else {
+            throw DirectionFailure("镜头的运镜时段与接回机位或曝光帧数冲突。")
+        }
+        let lo = Double(left)*19.2, hi = Double(right)*19.2
+        let tight = min(1.24,960/(max(960-lo,hi-960)+168))
+        let radius = 960/tight
+        let minX = max(radius,hi+168-radius)
+        let maxX = min(1920-radius,lo-168+radius)
+        guard tight > 1, minX <= maxX+1e-7 else { throw DirectionFailure("该镜头没有安全的推拉空间。") }
+        let aim = min(maxX,max(minX,(lo+hi)*0.5))
+        func write(_ frame:Int, close:Bool, ease:Easing) {
+            let time = Double(frame)/24
+            camera.x.setKey(time:time,value:close ? aim : 960,easing:ease)
+            camera.y.setKey(time:time,value:540,easing:ease)
+            camera.zoom.setKey(time:time,value:close ? tight : 1,easing:ease)
+        }
+        let pulling = lens == "拉远"
+        if window.lowerBound > cut.lowerBound { write(cut.lowerBound,close:pulling,ease:.segmentStep) }
+        write(window.lowerBound,close:pulling,ease:timing.curve)
+        write(window.upperBound,close:!pulling,ease:.segmentStep)
+        if window.upperBound < cut.upperBound-1 { write(cut.upperBound-1,close:!pulling,ease:.segmentStep) }
+    }
+
+    /// Re-read native camera keys after other camera passes; a storyboard or
+    /// model reply alone never certifies that the timed move survived.
+    static func timedLensNotes(_ board:DirectorBoard,brief:String,seconds:Int,in film:Project) throws -> [String] {
+        guard board.shots.contains(where:{ $0.cameraTiming != nil }) else { return [] }
+        _ = try board.checked(brief:brief)
+        try board.validateClock(seconds)
+        let camera = film.camera, cuts = board.cuts(seconds)
+        let places = try FilmAgentStory.locations(brief,board:board)
+        let staging = try FilmSceneContinuity.plan(board,brief:brief,places:places)
+        var notes = [String]()
+        for (i,shot) in board.shots.enumerated() {
+            guard let timing = shot.cameraTiming else { continue }
+            let cut = cuts[i], problem = DirectionFailure("镜 \(i+1) 的定时推拉未保留，请检查机位和对白构图。")
+            guard let window = timing.window(cut), camera.useTrackCenter, camera.multiplane == nil,
+                  camera.subjectCues == nil, camera.smartChannels == nil else { throw problem }
+            let first = window.lowerBound, last = window.upperBound
+            let frames = Set([cut.lowerBound,first,last,cut.upperBound-1]).sorted()
+            var expected = CameraAnimation()
+            try timedLens(timing,lens:shot.lens,blocking:staging[i],cut:cut,camera:&expected)
+            for (track,reference) in [(camera.x,expected.x),(camera.y,expected.y),(camera.zoom,expected.zoom)] {
+                let keys = track.keys.filter { $0.time >= Double(cut.lowerBound)/24 && $0.time < Double(cut.upperBound)/24 }
+                guard !track.isMuted,!track.isDiscrete,track.modifier == nil,
+                      keys.map(\.time) == frames.map({ Double($0)/24 }),
+                      keys.map(\.value) == reference.keys.map(\.value),
+                      zip(keys,frames).allSatisfy({ key,frame in
+                          key.easing == (frame == first ? timing.curve : .segmentStep) &&
+                          key.motion == nil && key.curveWindow == nil
+                      }), let a = keys.first, let b = keys.last,
+                      a.value == track.value(at:Double(first)/24),
+                      b.value == track.value(at:Double(last)/24) else { throw problem }
+            }
+            let from = camera.zoom.value(at:Double(first)/24)
+            let to = camera.zoom.value(at:Double(last)/24)
+            guard (shot.lens == "推进" && from == 1 && to > 1 && to <= 1.24) ||
+                  (shot.lens == "拉远" && from > 1 && from <= 1.24 && to == 1) else { throw problem }
+            notes.append("镜 \(i+1) · \(shot.lens) · F\(first)→F\(last) · \(timing.title)")
+        }
+        return notes
+    }
+
     static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true) throws -> Project {
         _ = try board.checked(brief:brief)
         try board.validateClock(seconds)
@@ -1971,6 +2043,7 @@ enum DirectorStage {
                             screenFacing:directions[i])
                     }
                 }
+                if shot.cameraTiming != nil { continue }
                 let middle = (positions[0]+positions[positions.count-1])*9.6
                 var z = 1.0, cx = 960.0, cy = 540.0
                 switch shot.lens {
@@ -2042,6 +2115,9 @@ enum DirectorStage {
                 p.camera.x.setKey(time:t,value:min(1920-960/z,max(960/z,cx)),easing:.linear)
                 p.camera.y.setKey(time:t,value:min(1080-540/z,max(540/z,cy)),easing:.linear)
                 p.camera.zoom.setKey(time:t,value:z,easing:.linear)
+            }
+            if let timing = shot.cameraTiming {
+                try timedLens(timing,lens:shot.lens,blocking:move,cut:cut,camera:&p.camera)
             }
             if let match = matched[k] {
                 let i = match.actor
@@ -2215,6 +2291,7 @@ enum DirectorStage {
             }
         }
         try ProjectFile.validate(p)
+        _ = try timedLensNotes(board,brief:brief,seconds:seconds,in:p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         for actor in profilePlates.keys {

@@ -273,6 +273,47 @@ extension StudioChatTests {
         }
     }
 
+    /// The actual bare Agent request may not silently switch to an
+    /// offline tool, publish the estimate or lose the user's approval step.
+    @MainActor static func inkSwatchWire(base:Project,goal:String,expected:Project,actionJSON:String) async throws {
+        typealias Object = [String:Any]
+        var stage = AnimationAgent.Stage(project:base,goal:goal,at:0)
+        var script:[(String,Object)] = [("inspect_project",["kind":"scene","page":1])]
+        for page in 1...8 where !stage.discovered.contains("ink_profile") {
+            let args:Object = ["id":"ink_profile","page":page]
+            _ = stage.read(try StudioToolCall(id:"pigment-\(page)",name:"describe_tool",arguments:args))
+            script.append(("describe_tool",args))
+        }
+        let sample:Object = ["target":"潮线","shape":0,"page":1,"time":0]
+        script.append(("inspect_ink",sample))
+        script.append(("apply_edit",["action_json":actionJSON]))
+        script.append(("inspect_ink",sample))
+        script.append(("finish_task",["outcome":"complete","note":"笔压主色和满压色已核对"]))
+        let next = expected.layers[0].art!.shapes[0].ink!.driftSummary!
+        let previous = Agent33Transport.state
+        defer { Agent33Transport.state = previous }
+        for mode in ["completions","messages","responses"] {
+            let app = AppModel(); app.project = base
+            app.plannerKind = .cloud; app.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            app.cloudAPIKey = Agent33Transport.key; app.cloudModel = "fixture-agent-33"
+            app.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            app.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,reviewScript:script)
+            await app.sendChat("Agent："+goal)
+            let receipts = Agent33Transport.state?.results ?? []
+            let witness = receipts.last?["pressure_example"] as? Object
+            check(Agent33Transport.state?.errors.isEmpty == true && receipts.count == script.count-1 &&
+                  receipts.allSatisfy({ $0["ok"] as? Bool == true }) &&
+                  receipts.last?["pressure_full_rgb"] as? String == next.fullRGB &&
+                  witness?["source_rgb"] as? String == next.originalRGB,mode+" primary and full swatch receipt")
+            guard let review = app.pendingStudioReview else { check(false,mode+" missing swatch review"); continue }
+            check(app.project == base && review.proposed == expected && !app.history.canUndo,mode+" deferred swatch approval")
+            app.finishStudioReview(review,apply:true)
+            check(app.project == expected && app.history.undoStack.count == 1 && !app.isPlaying,mode+" swatch single transaction without playback")
+            app.undo(); check(app.project == base,mode+" swatch undo")
+        }
+    }
+
     @MainActor static func curveOverlayAgentWire(base:Project,goal:String,expected:Project,actionJSON:String,rebound:String? = nil) async {
         typealias Object = [String:Any]
         var script:[(String,Object)] = [("inspect_project",["kind":"scene","page":1])]
@@ -2074,10 +2115,21 @@ extension StudioChatTests {
             let vm = AppModel(), original = vm.project
             await vm.sendChat(typed)
             check(vm.conversationFilmRequests.count == 1 && vm.conversationFilmRequests[0].brief == expected &&
-                  vm.conversationFilmRequests[0].localOnly == local && vm.conversationFilmPreviews == [preview],
+                  vm.conversationFilmRequests[0].localOnly == local &&
+                  vm.conversationFilmRequests[0].requiresModelAPI == !local && vm.conversationFilmPreviews == [preview],
                   "exact existing film route preserves preview and offline: \(typed)")
             check(!vm.chatBusy && vm.project == original && !vm.history.canUndo && vm.exportRequests.isEmpty,
                   "film handoff does not edit or export while routing")
+        }
+        for local in [false,true] {
+            let panel = AppModel()
+            let raw = (local ? "只用本机，" : "") + "Agent：制作武松和猛虎的有声动画短片"
+            panel.expectingDrawerPreview = true
+            panel.chatDraft = raw
+            await panel.generateAnimation(raw,inChat:false)
+            check(panel.editorDirector == nil && panel.conversationFilmPreviews == [true] &&
+                  panel.conversationFilmRequests.first?.requiresModelAPI == !local,
+                  "tool panel Agent production cannot enter the automatic classic template path")
         }
         let paid = try FilmAgentStory.VoicePlan.parse(examples[4].1)
         check(paid.miMo && paid.line == "找到了","routing preserves the voice request for existing paid confirmation")
@@ -2529,7 +2581,7 @@ extension StudioChatTests {
         guard let literal = AnimationAgent.localReviewAction(goal) else {
             check(false,"no registered local literal: "+goal); return
         }
-        let variants = ["Agent：","只用本机，Agent：","预演：Agent：只用本机，"]
+        let variants = ["仅本机，Agent：","只用本机，Agent：","预演：Agent：只用本机，"]
         for (index,prefix) in variants.enumerated() {
             let vm = AppModel(); vm.project = source; vm.scrub(to:at)
             vm.cloudBaseURL = "https://example.invalid/v1"

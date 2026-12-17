@@ -32,7 +32,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case .rail: return ("曲线粒子","轨迹 花,叶 12 顺序 2 3 随向","target 是独立无填充单曲线。素材名列表(1–8个独立矢量层) 总数(素材数–160) 顺序或随机 每粒错帧±432000 更新间隔正整数帧 随向或固定 [种子0–2147483647 [速度X,速度Y,加速度X,加速度Y,角速度,寿命帧]]。速度、加速度单位为像素/秒与像素/秒²，限±8192；角速度±3600度/秒；寿命0–432000，0不循环。新建独立组，按图层顺序而非名称输入顺序。保留原图，隐藏组内引导副本；编辑副本节点或素材变换键可实时更新。")
         case .railEdit: return ("粒子节拍","轨迹·粒子 12 随机 -2 5 固定 42 0,40,0,100,30,24","target 为已有曲线粒子组。总数(素材数–160) 顺序或随机 每粒错帧±432000 间隔正整数帧 随向或固定 [种子 [速度X,速度Y,加速度X,加速度Y,角速度,寿命帧]]。整组替换，未给运动参数即归零，默认种子7，保留组内图稿和动画。")
         case .bend: return ("细分弯曲","星 0 横 35 8","形状编号 横或纵 角度±300 每条直线分段数2–32。仅独立基准稿，含闭合边。")
-        case .ink: return ("沿线笔压","星 0 1,8,3 #1565C0 #EF476F","形状编号 宽度序列(2–32值，0–512) 起色 终色。按贝塞尔弧长写基准笔触，保留基准路径及关键帧。或：形状编号 布点[@帧号] 2–32个位置,笔宽,#RRGGBB[AA]，位置从0递增到1，每条子路径按弧长补点，闭合首尾同色同宽。例：沿线笔压 星 0 布点@12 0,2,#1554AA 0.4,18,#FF5500 1,2,#1554AA。另可明确指定「沿线笔压 星 0 压感透明 60」，形状编号从0起，强度整数0–100，仅重调留有笔压的基准点，不改笔宽或笔锋帧。或明确指定「沿线笔压 星 0 压感变色 45 -20 10」，整数 H(-180…180°) S V(各-100…100百分点)，满压偏移，0 0 0 恢复原色。仅限 inspect_ink 第1页 pressure_drift_count>0 的原色点，写后按回执核对，不动透明度。")
+        case .ink: return ("沿线笔压","星 0 1,8,3 #1565C0 #EF476F","形状编号 宽度序列(2–32值，0–512) 起色 终色。按贝塞尔弧长写基准笔触，保留基准路径及关键帧。或：形状编号 布点[@帧号] 2–32个位置,笔宽,#RRGGBB[AA]，位置从0递增到1，每条子路径按弧长补点，闭合首尾同色同宽。例：沿线笔压 星 0 布点@12 0,2,#1554AA 0.4,18,#FF5500 1,2,#1554AA。另可明确指定「沿线笔压 星 0 压感透明 60」，形状编号从0起，强度整数0–100，仅重调留有笔压的基准点，不改笔宽或笔锋帧。或明确指定「沿线笔压 星 0 压感变色 45 -20 10」，整数 H(-180…180°) S V(各-100…100百分点)，满压偏移，0 0 0 恢复原色。仅限 inspect_ink 第1页 pressure_drift_count>0 的原色点，写后按回执核对，不动透明度。也可用「0 压感变色 主色 #FF8800」保留原偏移换主色，或「0 压感变色 满压色 #FF8800」按目标反算整数 HSV，回读 pressure_full_rgb 为实际近似满压色。")
         case .stamp:
             let edges = VectorBrush.ImageStamp.edges.map(String.init).joined(separator:"/")
             return ("图像印章","星 纹理 alpha 24 #3564AA 60,80 130,80","嵌入PNG层 模式 长边[,角度,间距] 色值 1–32个路径点x,y[,压力]。模式alpha/dark旧8×8；加 \(edges) 后缀保比例、256级，如 alpha64。color 加相同后缀须写原色而非色值。长边1–256，角度±360，间距0.25–4，压力0–1全填或不填。例：图像印章 星 纹理 color32 96,15,1.5 原色 60,80,1")
@@ -133,6 +133,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case ink(Int,[Double],[String])
         case pressureOpacity(Int,Int)
         case pressureDrift(Int,InkStop.Drift)
+        case pressureSwatch(Int,InkStop.Swatch)
         case profile(Int,Int?,[ContourTools.Knot])
         case stamp(StampInput)
         case paint(VectorBucket.Mode,Double,[(Vec2,String)])
@@ -229,6 +230,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             if let request = a.pressureInkRequest, let slot = request.shape {
                 if let percent = request.percent { return .pressureOpacity(slot,percent) }
                 if let drift = request.drift { return .pressureDrift(slot,drift) }
+                if let choice = request.swatch { return .pressureSwatch(slot,choice) }
             }
             if (4...34).contains(w.count), w[1] == "布点" || w[1].hasPrefix("布点@") {
                 let frame:Int? = w[1] == "布点" ? nil : try int(String(w[1].dropFirst(3)))
@@ -486,6 +488,15 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
                 guard let after = draft.layers[i].art?.shapes[index].ink?.driftSummary,
                       after.drift == drift, after.count == before.count else { throw Problem.conflict }
                 report = "形状 \(index) · 原 \(before.detail) → \(after.detail) · 不改透明度、手调点、笔宽和笔锋帧"
+            case let .pressureSwatch(index,choice):
+                let target = try layer(a.target)
+                guard let i = draft.layerIndex(target.id), let art = target.art,
+                      art.shapes.indices.contains(index),
+                      let before = art.shapes[index].ink?.driftSummary else { throw InkError.missing }
+                try draft.layers[i].setPressureSwatch(shape:index,choice:choice)
+                guard let after = draft.layers[i].art?.shapes[index].ink?.driftSummary,
+                      after.count == before.count else { throw Problem.conflict }
+                report = "形状 \(index) · 主色 \(before.originalRGB) → \(after.originalRGB) · 满压近似色 \(before.fullRGB) → \(after.fullRGB) · \(after.detail) · 不改透明度、手调点、笔宽和笔锋帧"
             case let .profile(index,frame,knots):
                 let result = try ContourTools.pressureKnots(layer(a.target).id,shape:index,knots:knots,
                                                              time:frame.map(time),in:&draft)

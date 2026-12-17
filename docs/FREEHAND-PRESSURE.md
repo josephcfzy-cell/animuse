@@ -39,3 +39,16 @@ Moho Pro 的官方对标描述：[绘画工具](https://moho.lostmarble.com/page
 4. 可选来源保存在基准点的 pressure.pigment 中，颜色仍写入 InkStop.hex。变色只替换 RGB，保留 alpha、笔宽、几何、隐藏边和笔锋帧。逐点改 RGB 后该点退出压感变色，但仍可重调压感透明；逐点改 alpha 按原规则退出笔压联动。手动补点、插值点、旧版无原色记录的稿件或与记录不符的颜色都不猜测。仅有旧版透明度压力的笔迹仍可调透明度。
 5. Agent 使用 ink_profile，target 为「潮线」、text 为「0 压感变色 120 -20 -30」。先读当前时间该形状的 inspect_ink 第 1 页并确认 pressure_drift_count 大于 0；写后按回执核对 pressure_hsv、可调点数、pressure_shifted（实际偏离原色的点数）及 pressure_example（优先选择确实偏色的重按点）。source_rgb 是原色，base_rgba 是当前基准颜色，color 是给定时间的笔锋颜色，均不是最终屏幕像素。Agent 对草案再执行原生命令核对，工程仍需本机批准。
 6. 此范围没有吸管反算 HSV、随全局色板自动换底色、负向或超额压力增益、随机模式、逐点独立漂移强度键、Smart Bone 联动或 .moho 无损交换。BrushTests、StudioChatTests、VectorAuthoringTests 和 NativeTests 已补源码用例，尚未编译或执行。
+
+## 满压色反算与主色换底（源码，待统一编译）
+
+对标 [Moho 14.3 Brush Color Drift](https://moho.lostmarble.com/blogs/news/moho-14-3-mantis-shrimp-free-update-the-most-powerful-brushes-for-animation) 中的目标色反算，以及改主色后相同相对偏移继续生效。上节第 6 点所说的反算缺项，现已支持在限定的现有笔迹上用系统取色器或六位 RGB 指定，不等同于整个色板、样式或动画通道联动。
+
+- 在上面带压感透明的「潮线」上，打开「笔锋与线条动画 → 压感变色」。选「满压色」只修改 H、S、V 相对偏移，轻按按比例衰减；再选「主色」更新笔迹本身及仍受控制的节点基色，保留偏移。例如红色笔迹选绿色作满压色会得到 H+120°；主色改为蓝色后，满压处会随之变红。撤销恢复上一组设置；「恢复压感原色」仅归零偏移，保留当前主色。
+- 也可以分别发送以下两条。由已配置的 API 模型发出工具调用，本机按原命令、形状编号和 RGB 核对并预演，确认后应用：
+
+    Agent：沿线笔压 潮线 0 压感变色 满压色 #FF0000
+    Agent：沿线笔压 潮线 0 压感变色 主色 #0000FF
+
+- 现有存储是整数 HSV；使用最短色相弧、饱和度/明度百分点取整。目标为灰色不旋转色相，黑色只调低明度。以 #457AFC 为主色选 #FF0000 时，反算 +137°、+27、+1，实际满压色约 #FF0103；不保证每个目标精确命中。inspect_ink 的 pressure_full_rgb 是满压推算值，即使实际没有满压触点；pressure_example 中的 source_rgb 是参与漂移的当前主色，base_rgba 是该触点实际存储的颜色。
+- 只操作具有一致主色和偏移的可回读压力线，不重写定时点、手调节点、线宽、透明度或几何。换主色要求每个锚点有显式基准笔锋；共享笔刷/描边、已另行改过基础描边、来源不一致时拒绝。本次不包括全局色板传播、负向压力、漂移通道关键帧、智能骨或 .moho 原厂交换。测试源码覆盖三种模拟模型协议与 Metal 读回，未运行 Swift、iOS 或真实 API。

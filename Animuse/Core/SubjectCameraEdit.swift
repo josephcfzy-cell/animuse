@@ -45,7 +45,12 @@ enum SubjectCameraEdit {
             guard (1...128).contains(covered.count), start.isFinite,end.isFinite,start>=0,end<=p.duration+1e-9,
                   (1...1000).contains(p.fps),p.duration.isFinite,p.duration>0 else { throw Problem.values }
             let fps=p.frameRate
-            let a=(start*fps).rounded()/fps,b=(end*fps).rounded()/fps
+            // Use the same rational clock as rendering. Dividing a frame
+            // by a rounded Double rate can move a 1001-based boundary one
+            // ULP past its image, shifting inclusion by a whole frame.
+            guard let first = Int(exactly:(start*fps).rounded()),
+                  let stop = Int(exactly:(end*fps).rounded()) else { throw Problem.values }
+            let a = p.frameClock.seconds(first), b = p.frameClock.seconds(stop)
             let existing = key ?? cues.first(where: { abs($0.start-a)<1e-9 && abs($0.end-b)<1e-9 })?.id
             let style = motion ?? cues.first(where:{ $0.id == existing })?.motion ?? .steady
             let item = SubjectCameraCue(id:existing ?? UUID(),targets:targets,start:a,end:b,mode:mode,

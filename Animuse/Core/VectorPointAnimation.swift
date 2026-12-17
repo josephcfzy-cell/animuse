@@ -1289,6 +1289,39 @@ public struct InkStop: Codable, Hashable {
             return HexColor.rgb(channel(5),channel(3),channel(1))
         }
     }
+    /// A target swatch is an input to *relative* HSV editing, not an
+    /// absolute colour to interpolate with. No new stored fields: old
+    /// readers still see the same source, drift and materialised RGBA.
+    enum Swatch: Equatable {
+        case primary(String), full(String)
+        var rgb: String {
+            switch self { case .primary(let v), .full(let v): return v }
+        }
+        var valid: Bool { Pigment(source:rgb).valid }
+
+        /// Reuse Pigment's achromatic convention. For greyscale targets
+        /// hue has no meaning; black also need not desaturate halfway.
+        static func relative(from source:String, to target:String) -> Drift? {
+            guard Pigment(source:source).valid, Pigment(source:target).valid else { return nil }
+            func hsv(_ hex:String) -> (h:Double,s:Double,v:Double) {
+                let c = HexColor.parse(hex)
+                let peak = max(c.r,c.g,c.b)
+                let span = peak - min(c.r,c.g,c.b)
+                guard span > 0 else { return (0,0,peak) }
+                var sector:Double
+                if peak == c.r { sector = (c.g - c.b) / span }
+                else if peak == c.g { sector = 2 + (c.b - c.r) / span }
+                else { sector = 4 + (c.r - c.g) / span }
+                return (sector * 60,span / peak,peak)
+            }
+            let a = hsv(source), b = hsv(target)
+            var h = b.s == 0 ? 0 : b.h-a.h
+            if h > 180 { h -= 360 }
+            if h < -180 { h += 360 }
+            let s = b.v == 0 ? 0 : (b.s-a.s)*100
+            return Drift(hue:Int(h.rounded()),saturation:Int(s.rounded()),value:Int(((b.v-a.v)*100).rounded()))
+        }
+    }
     var pressure: Pressure? = nil
 
     /// Never repaint an explicitly authored alpha or a timeline key, even
@@ -1446,6 +1479,8 @@ public struct InkProfile: Codable, Hashable {
         let count, shifted: Int
         let command: Int
         let originalRGB, baseRGBA: String
+        /// Hypothetical full force may not occur in the stored samples.
+        var fullRGB: String { InkStop.Pigment(source:originalRGB,drift:drift).rgb(force:1) }
         var detail: String {
             "压感变色 \(drift.label) · \(count) 点中 \(shifted) 点偏离原色 · 点 \(command) \(originalRGB) → \(baseRGBA)"
         }
@@ -1624,6 +1659,60 @@ extension Layer {
             }
             guard let after = p.driftSummary, after.drift == drift, after.count == before.count
             else { throw InkError.parameter }
+        }
+    }
+
+    private enum SwatchError: LocalizedError {
+        case unsupported, incomplete, unchanged
+        var errorDescription: String? {
+            switch self {
+            case .unsupported: return "请选择主色来源一致的压感线。共享描边、共享笔刷和已另改基础色的线条不能在这里换色。"
+            case .incomplete: return "有路径点缺少基准笔锋，修改主色会把它一起染色。请先补齐，再换主色。"
+            case .unchanged: return "主色或整数 HSV 偏移没有变化，保留原稿。"
+            }
+        }
+    }
+
+    /// Preserve manual and timed stops; never detach a shared stroke or
+    /// recolour holes in an incomplete pressure drawing via its fallback.
+    mutating func setPressureSwatch(shape: Int, choice: InkStop.Swatch) throws {
+        guard choice.valid, kind == .vector, var value = art, value.shapes.indices.contains(shape) else {
+            throw InkError.parameter
+        }
+        let original = value.shapes[shape]
+        guard original.styleLinks?.stroke == nil, original.styleLinks?.brush == nil,
+              let pen = original.strokeHex, original.strokeWidth > 0,
+              var ink = original.ink, let before = ink.driftSummary,
+              before.originalRGB.uppercased() == pen.uppercased(),
+              ink.stops.allSatisfy({ $0.adjustablePigment.map { $0.source.uppercased() == pen.uppercased() } ?? true })
+        else { throw SwatchError.unsupported }
+        let next = choice.rgb.uppercased()
+        switch choice {
+        case .full:
+            guard let drift = InkStop.Swatch.relative(from:pen,to:next), drift != before.drift
+            else { throw SwatchError.unchanged }
+            try setPressureDrift(shape:shape,drift:drift)
+        case .primary:
+            let explicit = Set(ink.stops.filter { $0.time == nil }.map(\.command))
+            guard next != pen.uppercased() else { throw SwatchError.unchanged }
+            guard original.commands.indices.allSatisfy({
+                original.commands[$0].endPoint == nil || explicit.contains($0)
+            }) else { throw SwatchError.incomplete }
+            let pigment = InkStop.Pigment(source:next,drift:before.drift)
+            for i in ink.stops.indices {
+                let stop = ink.stops[i]
+                guard stop.adjustablePigment != nil, let force = stop.pressure?.force else { continue }
+                ink.stops[i].pressure?.pigment = pigment
+                ink.stops[i].hex = pigment.rgb(force:force) + String(stop.hex.dropFirst(7))
+            }
+            guard let after = ink.driftSummary, after.count == before.count, after.drift == before.drift,
+                  after.originalRGB == next else { throw InkError.parameter }
+            value.shapes[shape].strokeHex = next
+            value.shapes[shape].ink = ink
+            guard value.shapes[shape].styleLinks == original.styleLinks else { throw InkError.parameter }
+            try value.validateInk()
+            if value.hasLiquidShapes { _ = try value.resolvingLiquidShapes() }
+            art = value
         }
     }
 
