@@ -300,6 +300,69 @@ func nativeLossWarning() throws {
     print("PASS six unsupported settings disclosed; local .moho readback excludes them; not desktop acceptance")
 }
 
+func newCopyVisibilityChecks() throws {
+    for (rate,denominator) in [(24,1),(24_000,1001),(30_000,1001)] {
+        var p = try paperFlight()
+        try p.setFrameRate(numerator:rate,denominator:denominator)
+        let clock = p.frameClock
+        p.duration = clock.seconds(96)
+        let group = p.layers[2].id, leaf = p.layers[3].id, hidden = p.layers[4].id
+        p.layers[2].timelineBlock = TimelineBlock(start:clock.seconds(8),gates:[
+            .init(time:clock.seconds(4),shown:false),
+            .init(time:clock.seconds(12),shown:true),
+            .init(time:clock.seconds(24),shown:false),
+            .init(time:clock.seconds(36),shown:true)
+        ])
+        p.layers[3].timelineBlock = TimelineBlock(gates:[
+            .init(time:0,shown:false),.init(time:clock.seconds(16),shown:true),
+            .init(time:clock.seconds(48),shown:false),.init(time:clock.seconds(60),shown:true)
+        ])
+        p.layers[3].anim.opacity = Track(keys:[
+            Keyframe(time:0,value:0.25,easing:.linear),
+            Keyframe(time:clock.seconds(95),value:0.75,easing:.linear)
+        ])
+        p.layers[4].visible = false
+        p.layers[4].timelineBlock = TimelineBlock(gates:[.init(time:clock.seconds(30),shown:false)])
+        let saved = p
+        let output = try MohoExchange.encode(p)
+        let q = try MohoExchange.decode(output.bytes,name:"Visibility")
+        let raw = try MohoExchange.prepared(output.bytes).1
+        let top = raw["layers"] as? [MohoExchange.Object] ?? []
+        let children = top.first(where:{ $0["uuid"] as? String == group.uuidString.lowercased() })?["layers"] as? [MohoExchange.Object] ?? []
+        let row = children.first(where:{ $0["uuid"] as? String == leaf.uuidString.lowercased() })
+        let fx = row?["layer_effects"] as? MohoExchange.Object
+        let tape = MohoReader.VisibilityTape(fx?["visibility"])
+        check(tape?.frames == [0,17,49,61] && tape?.values == [false,true,false,true],
+              "New copy has sparse independent native Bool exposure keys")
+        check(row?["animated_layer_effects"] as? Bool == true)
+        check(output.preview.receipt?.counts["visibilityLayers"] == 3 &&
+              output.preview.receipt?.findings.contains(where:{ $0.code == "visibility" }) == false)
+        for id in [group,leaf,hidden] {
+            guard let before = p.layer(id),let after = q.project.layer(id) else { fatalError("missing visibility layer") }
+            check(before.visible == after.visible)
+            for frame in 0..<96 {
+                for fraction in [0.0,0.25,0.5,0.75] {
+                    let time = clock.seconds(frame)+fraction/clock.rate
+                    check((before.timelineBlock?.shown(at:time) ?? true) == (after.timelineBlock?.shown(at:time) ?? true),
+                          "New copy retains exposure at whole and subframes")
+                    near(before.anim.opacity.value(at:time),after.anim.opacity.value(at:time))
+                }
+            }
+        }
+        check(saved == p,"Clean copy never mutates the native document")
+        var unsupported = p
+        unsupported.layers[3].timelineBlock = TimelineBlock(gates:[.init(time:clock.seconds(2)+0.5/clock.rate,shown:false)])
+        let preflight = MohoPreflight.inspect(unsupported)
+        check(preflight.counts["visibilityLayers"] == 2 &&
+              preflight.findings.contains(where:{ $0.code == "visibility" && $0.level == .omitted && $0.count == 1 }))
+        let downgraded = try MohoExchange.encode(unsupported)
+        check(downgraded.preview.notes.contains(where:{ $0.contains("非整帧") }) &&
+              downgraded.preview.project.layer(leaf)?.timelineBlock == nil,
+              "Unsupported subframe gate is explicitly disclosed, never rounded")
+    }
+    print("PASS clean-copy visibility: three frame clocks, sparse Bool keys, saved eye, independent alpha and unsupported gate warning; local readback only")
+}
+
 func composedMatteRefusal() throws {
     let original = try MohoExchange.encode(paperFlight()).bytes
     let url = work.appendingPathComponent("ComposedMatteSource.moho")
@@ -340,6 +403,7 @@ try composedMatteRefusal()
 try actionChecks()
 try longOrdinaryActionChecks()
 try nativeLossWarning()
+try newCopyVisibilityChecks()
 try boundaryTests()
 try sample()
 try rigCheck()

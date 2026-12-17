@@ -51,7 +51,9 @@ final class MohoWriter {
         if p.bones.contains(where: { $0.squashStretch != nil }) { nativeFeatures.append("骨骼自动挤压拉伸的宽度补偿") }
         if p.layers.contains(where: { $0.rigidBindOffset != nil }) { nativeFeatures.append("刚性绑定姿态偏移") }
         if p.layers.contains(where: { $0.smoothBindOffsets != nil }) { nativeFeatures.append("多骨保姿绑定") }
-        if p.layers.contains(where: { $0.timelineBlock != nil }) { nativeFeatures.append("序列器图层入点与显隐切点") }
+        if p.layers.contains(where: { $0.timelineBlock != nil && !MohoPreflight.supportsVisibility($0,in:p) }) {
+            nativeFeatures.append("非整帧、超出范围或不支持层的序列器图层入点与显隐切点")
+        }
         if p.layers.contains(where: { $0.stageLane != nil }) { nativeFeatures.append("专用控制层及播放设置") }
         if p.layers.contains(where: { $0.curvers?.isEmpty == false || $0.warpCage != nil }) { nativeFeatures.append("曲线变形与网格钉位") }
         if p.layers.contains(where: { $0.jointPatch != nil }) { nativeFeatures.append("关节补片及其蒙版") }
@@ -200,11 +202,21 @@ final class MohoWriter {
         let transforms: Obj = ["translation": translation, "scale": scale, "rotation_x": val(0), "rotation_y": val(0),
                                "rotation_z": angle, "flip_h": fixed("Bool", false), "flip_v": fixed("Bool", false),
                                "shear": fixed("Vec3", xyz(.zero)), "following": val(0), "physics_nudge": fixed("Vec2", xy(.zero))]
-        let effects: Obj = ["visibility": fixed("Bool", true), "blur": val(0), "alpha": opacity,
+        var visibility = fixed("Bool",true)
+        var hasVisibility = false
+        if let block = layer.timelineBlock,
+           MohoPreflight.supportsVisibility(layer,in:p),
+           let plan = MohoPreflight.visibilityPlan(block,clock:p.frameClock,pictures:end) {
+            samplesLeft -= plan.frames.count
+            guard samplesLeft >= 0 else { throw Problem.limit }
+            visibility = channel("Bool",plan.frames,plan.values.map { $0 as Any })
+            hasVisibility = true
+        }
+        let effects: Obj = ["visibility": visibility, "blur": val(0), "alpha": opacity,
                             "ambient_occlusion": val(0), "threshold": val(0), "noise": val(0), "pixelation": val(0)]
         let rigid = layer.bindingMode == .rigid ? layer.boundBoneIDs.first.flatMap { boneIndices[$0] } : nil
         var result: Obj = ["name": String(layer.name.prefix(128)), "uuid": layer.id.uuidString.lowercased(),
-                "label_col": 0, "quality_flags": 4092, "animated_layer_effects": !a.opacity.isEmpty,
+                "label_col": 0, "quality_flags": 4092, "animated_layer_effects": !a.opacity.isEmpty || hasVisibility,
                 "origin": absolute(layer.pivot), "parent_bone": rigid ?? -1, "visible": layer.visible,
                 "scale_compensation": true, "scale_normalization": 1.0, "masking": 0,
                 "blend_mode": 0, "timing_offset": 0, "follow_curve": -1, "transforms": transforms,

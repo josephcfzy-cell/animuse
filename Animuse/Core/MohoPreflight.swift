@@ -22,6 +22,49 @@ enum MohoPreflight {
     static let documentWorkBudget = 8_000_000
     static let documentReadKeyBudget = 80_000
 
+    struct VisibilityPlan {
+        let frames:[Int]
+        let values:[Bool]
+    }
+
+    /// New copies may preserve the effective exposure as a native held Bool
+    /// channel. Setup frame zero and the saved eye remain independent.
+    /// A non-frame-aligned in-point or gate cannot be represented exactly:
+    /// do not silently round it or turn it into animated alpha.
+    static func visibilityPlan(_ block:TimelineBlock,clock:FrameClock,pictures:Int) -> VisibilityPlan? {
+        guard pictures > 0,block.valid else { return nil }
+        func address(_ time:Double) -> Int? {
+            let n = time*clock.rate
+            guard n.isFinite,let f = Int(exactly:n.rounded()),f >= 0,f < pictures,
+                  clock.seconds(f) == time else { return nil }
+            return f
+        }
+        guard let start = address(block.start) else { return nil }
+        var changes = Set([0,start])
+        for gate in block.gates {
+            guard let f = address(gate.time) else { return nil }
+            changes.insert(f)
+        }
+        let initial = block.shown(at:0)
+        var frames = [0], values = [initial]
+        for f in changes.sorted() where f > 0 {
+            let shown = block.shown(at:clock.seconds(f))
+            if shown != values.last {
+                frames.append(f+1); values.append(shown)
+            }
+        }
+        guard frames.count <= actionChannelSampleLimit else { return nil }
+        return VisibilityPlan(frames:frames,values:values)
+    }
+
+    static func supportsVisibility(_ layer:Layer,in p:Project) -> Bool {
+        // Only ordinary emitted layers. Other construction/driver losses
+        // are reported separately; no claim about the composited picture.
+        guard let block = layer.timelineBlock,layer.isContainer || layer.kind == .vector,
+              layer.stageLane == nil,let pictures = exchangeFrames(p) else { return false }
+        return visibilityPlan(block,clock:p.frameClock,pictures:pictures) != nil
+    }
+
     static func maximumActionLastFrame(_ clock: FrameClock) -> Int {
         (clock.count(seconds: Double(exchangeSeconds)) ?? 0) + 1
     }
@@ -417,6 +460,10 @@ enum MohoPreflight {
             issue(.omitted,"production","制作标签与注释（默认私密）",layers { $0.production?.tags.isEmpty == false || $0.production?.note.isEmpty == false })
         }
         issue(.omitted,"labels","图层标签色",layers { $0.production?.color != nil })
+        counts["visibilityLayers"] = layers { supportsVisibility($0,in:p) }
+        issue(.omitted,"visibility","非整帧或超出交换范围的显隐、入点及不支持层的时间块",layers {
+            $0.timelineBlock != nil && !supportsVisibility($0,in:p)
+        })
         issue(.omitted,"media","图像、文字、粒子等非矢量画面", layers { !$0.isContainer && $0.kind != .vector })
         issue(.omitted,"sound","声音及混音", p.audio != nil || p.audioArrangement != nil ? 1 : 0)
         issue(.omitted,"isolation","隔离组的独立合成",layers { $0.isolatedGroup == true })

@@ -2934,7 +2934,8 @@ enum AnimationAgent {
                         "omitted":findings.filter { $0.level == .omitted }.count,
                         "approximation":findings.filter { $0.level == .approximation }.count,
                         "limit":findings.filter { $0.level == .limit }.count,
-                        "findings":rows,"verified_in_desktop_moho":false,"scope":"current_project_preflight_only"]
+                        "findings":rows,"visibility_layers":receipt.counts["visibilityLayers"] ?? 0,
+                        "verified_in_desktop_moho":false,"scope":"current_project_preflight_only"]
             case "inspect_action_source": return inspectActionSource(a)
             case "inspect_action_placement": return inspectActionPlacement(a)
             case "inspect_layer_comp_update": return inspectLayerCompUpdate(a)
