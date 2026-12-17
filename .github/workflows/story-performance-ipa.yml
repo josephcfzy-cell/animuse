@@ -1,0 +1,60 @@
+name: Story performance IPA
+
+on:
+  push:
+    branches: [editing/story-performance]
+    paths:
+      - '.github/workflows/story-performance-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build unsigned Release IPA
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Generate Xcode project
+        run: |
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: Archive unsigned iOS application
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild -project Animuse.xcodeproj -scheme Animuse -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            archive -archivePath build/Animuse.xcarchive 2>&1 | tee build/xcodebuild.log
+      - name: Package and verify IPA
+        run: |
+          set -e
+          mkdir -p build/Payload
+          ditto build/Animuse.xcarchive/Products/Applications/Animuse.app build/Payload/Animuse.app
+          cd build
+          zip -qry Animuse-unsigned.ipa Payload
+          unzip -tq Animuse-unsigned.ipa
+          test -s Animuse-unsigned.ipa
+          shasum -a 256 Animuse-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Animuse-unsigned-ipa
+          path: build/Animuse-unsigned.ipa
+          if-no-files-found: error
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: story-performance-ipa-build-log
+          path: build/xcodebuild.log
+          if-no-files-found: warn
