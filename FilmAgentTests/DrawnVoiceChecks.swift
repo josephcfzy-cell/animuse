@@ -511,8 +511,8 @@ extension FilmAgentTests {
             let untouchedPair = impossiblePair
             let failedPair = try DirectorStage.lockDrawnHandshake([p0,p1],cut:0..<49,in:&impossiblePair)
             check(!failedPair && impossiblePair == untouchedPair,"unreachable handshake rolls back both actors")
-            let point = DirectorStage.sharedHandPoint(.zero,Vec2(100,0),innerA:5,outerA:60,innerB:10,outerB:70)
-            check(point == Vec2(50,0),"analytic shared reach overlap")
+            let sharedReachPoint = DirectorStage.sharedHandPoint(.zero,Vec2(100,0),innerA:5,outerA:60,innerB:10,outerB:70)
+            check(sharedReachPoint == Vec2(50,0),"analytic shared reach overlap")
             check(DirectorStage.sharedHandPoint(.zero,Vec2(200,0),innerA:5,outerA:60,innerB:10,outerB:70)==nil,
                   "disjoint hand reach rejected")
             // The shared rigid prop uses two distinct local side grips,

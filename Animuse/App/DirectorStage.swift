@@ -516,11 +516,16 @@ enum DirectorStage {
         var legs:[Leg] = []
         for (chain,layer) in [(near,nearLayer),(far,farLayer)] {
             let a = p.bones[chain[0]],b = p.bones[chain[1]],d = p.bones[chain[2]]
+            // Check each neutral joint separately to keep Swift's constraint solver bounded.
+            for bone in [a,b,d] {
+                guard rest.boneRest[bone.id] != nil, rest.boneWorld[bone.id] != nil else { return false }
+                guard !bone.isIKTarget, bone.ikTargetID == nil else { return false }
+                let initialRotation: Double = bone.anim.rotation.value(at:first)
+                let finalRotation: Double = bone.anim.rotation.value(at:last)
+                guard abs(initialRotation) < 1e-6, abs(finalRotation) < 1e-6 else { return false }
+            }
             guard b.parentID == a.id,d.parentID == b.id,
                   p.layers[layer].boundBoneIDs == [a.id,b.id,d.id],
-                  [a,b,d].allSatisfy({ rest.boneRest[$0.id] != nil &&
-                      rest.boneWorld[$0.id] != nil && !$0.isIKTarget && $0.ikTargetID == nil &&
-                      abs($0.anim.rotation.value(at:first))<1e-6 && abs($0.anim.rotation.value(at:last))<1e-6 }),
                   let rootID = a.parentID,let root = p.bone(rootID),root.tags.contains("director:drawn-root"),
                   abs(root.restAngle)<1e-8 else { return false }
             let hip = rest.restHead(a),ankle = rest.restHead(d),toe = rest.restTail(d)
@@ -780,14 +785,19 @@ enum DirectorStage {
                   chain.allSatisfy({ p.bones.indices.contains($0) }),
                   let i = rig.joints["近臂"],p.layers.indices.contains(i) else { return false }
             let a = p.bones[chain[0]],b = p.bones[chain[1]],d = p.bones[chain[2]],layer = p.layers[i]
+            // Check each neutral joint separately to keep Swift's constraint solver bounded.
+            for bone in [a,b,d] {
+                guard rest.boneRest[bone.id] != nil, rest.boneWorld[bone.id] != nil else { return false }
+                guard !bone.isIKTarget, bone.ikTargetID == nil else { return false }
+                let initialRotation: Double = bone.anim.rotation.value(at:first)
+                let finalRotation: Double = bone.anim.rotation.value(at:last)
+                guard abs(initialRotation) < 1e-6, abs(finalRotation) < 1e-6 else { return false }
+            }
             guard b.parentID == a.id,d.parentID == b.id,
                   layer.boundBoneIDs == [a.id,b.id,d.id],
                   d.tags.contains("director:hand"),
                   let m = rest.layerTransform[layer.id],
                   abs(m.a-1)<1e-7,abs(m.d-1)<1e-7,abs(m.b)<1e-7,abs(m.c)<1e-7,
-                  [a,b,d].allSatisfy({ rest.boneRest[$0.id] != nil && rest.boneWorld[$0.id] != nil &&
-                      !$0.isIKTarget && $0.ikTargetID == nil &&
-                      abs($0.anim.rotation.value(at:first))<1e-6 && abs($0.anim.rotation.value(at:last))<1e-6 }),
                   let yaw = rest.boneRest[d.id]?.rotation,
                   let root = p.bone(a.parentID),root.tags.contains("director:drawn-root"),abs(root.restAngle)<1e-8 else { return false }
             let shoulder = rest.restHead(a),wrist = rest.restHead(d),tip = rest.restTail(d)
@@ -1211,13 +1221,17 @@ enum DirectorStage {
                       chain.allSatisfy({ p.bones.indices.contains($0) }),
                       let i = rig.joints[label],p.layers.indices.contains(i) else { return false }
                 let a = p.bones[chain[0]],b = p.bones[chain[1]],d = p.bones[chain[2]],layer = p.layers[i]
+                // Check each neutral joint separately to keep Swift's constraint solver bounded.
+                for bone in [a,b,d] {
+                    guard rest.boneRest[bone.id] != nil, rest.boneWorld[bone.id] != nil else { return false }
+                    guard !bone.isIKTarget, bone.ikTargetID == nil else { return false }
+                    let initialRotation: Double = bone.anim.rotation.value(at:first)
+                    let finalRotation: Double = bone.anim.rotation.value(at:last)
+                    guard abs(initialRotation) < 1e-6, abs(finalRotation) < 1e-6 else { return false }
+                }
                 guard a.parentID==torsos[actor].bone,b.parentID==a.id,d.parentID==b.id,
                       layer.boundBoneIDs==[a.id,b.id,d.id],d.tags.contains("director:hand"),
                       let m = rest.layerTransform[layer.id],unit(m),
-                      [a,b,d].allSatisfy({ rest.boneWorld[$0.id] != nil && rest.boneRest[$0.id] != nil &&
-                          !$0.isIKTarget && $0.ikTargetID == nil &&
-                          abs($0.anim.rotation.value(at:first))<1e-6 &&
-                          abs($0.anim.rotation.value(at:last))<1e-6 }),
                       let yaw = rest.boneRest[d.id]?.rotation else { return false }
                 let shoulder = rest.restHead(a),wrist = rest.restHead(d)
                 guard rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
