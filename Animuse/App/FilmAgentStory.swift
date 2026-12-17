@@ -1628,11 +1628,59 @@ enum FilmAgentStory {
         }
     }
 
+    /// Only external delivery marks (not spoken text) direct these keys.
+    /// Keep the pupil in the same layer as the white: later eyelid keys,
+    /// a head turn and bone edits must transform both in exactly the same way.
+    private static func keyDrawnPupil(_ eye:inout Layer, count:Int, facing:Double,
+                                      cuts:[Range<Int>], cues:[String], moods:[DrawnMood],
+                                      attending:Set<Int>, project:Project) throws {
+        guard let art = eye.art, let travel = DirectorDrawing.Speaking.PupilTravel(art:art,count:count) else { return }
+        let points = PointEditing.points(in:art)
+        var track = VectorPointAnimation(art:art)
+        var moved = false
+        for (k,cut) in cuts.enumerated() {
+            try Task.checkCancellation()
+            guard !cut.isEmpty else { continue }
+            let direction:Vec2
+            if cues[k].contains("抬眼") { direction = Vec2(0,-1) }
+            else if cues[k].contains("垂眼") { direction = Vec2(0,1) }
+            else {
+                switch moods[k] {
+                case .worried: direction = Vec2(-0.45*facing,0.84)
+                case .surprised: direction = Vec2(0.65*facing,-0.68)
+                case .angry: direction = Vec2(facing,0)
+                case .happy: direction = Vec2(0.42*facing,-0.32)
+                case .neutral: direction = attending.contains(k) ? Vec2(0.73*facing,0) : .zero
+                }
+            }
+            let start = cut.lowerBound, last = cut.upperBound-1
+            // All handles and anchors travel as one. Monotone interpolation
+            // between these translations stays in the certified inset disc.
+            func pose(_ frame:Int,_ delta:Vec2) {
+                let positions = points.map { $0.ref.shape < travel.firstShape ? $0.position : $0.position+delta }
+                track.keys.append(VectorPointKey(time:project.frameClock.seconds(frame),positions:positions,
+                                                 easing:.easeInOut,hold:frame == last))
+            }
+            pose(start,.zero)
+            guard direction != .zero, cut.count >= 7 else { continue }
+            let delta = direction*travel.radius
+            pose(start+2,delta)
+            pose(last-3,delta)
+            pose(last,.zero)
+            moved = true
+        }
+        guard moved else { return }
+        try track.validate(for:art)
+        eye.pointAnimation = track
+        eye.tags.append("film-pupil")
+    }
+
     /// Only the freshly validated director drawing is eligible. A pasted
     /// branch, even with identical names, tags or colours, has its own rig.
     static func performDrawing(_ target:UUID, for actor:Int, name:String,
                                guide:DirectorDrawing.Speaking.Guide?, cuts:[Range<Int>],
-                               slots:[VoicePlan.Slot], roles:[Int:Int], in p:inout Project) throws {
+                               slots:[VoicePlan.Slot], roles:[Int:Int], in p:inout Project) throws -> Int {
+        var pupilKeys = 0
         let invalid = DirectionFailure("原画面部结构已改变，未覆盖已有角色绑定。")
         guard let owner = p.layerIndex(target), let parent = p.layers[owner].parentID,
               let face = p.layerIndex(parent), p.layers[face].childIDs.count == 2,
@@ -1680,7 +1728,7 @@ enum FilmAgentStory {
                 let angle = facing*min(turn,max(-turn,mark.angle))
                 var samples = Set([first,first+3,beat,last-3,last])
                 if blink { samples.formUnion([beat-2,beat+1,beat+3]) }
-                for f in samples.sorted() {
+                for f in samples.sorted() where cut.contains(f) {
                     let time = p.frameClock.seconds(f)
                     let amount = min(1,Double(f-first)/3,Double(last-f)/3)
                     let shut = blink && (beat...beat+1).contains(f)
@@ -1691,16 +1739,26 @@ enum FilmAgentStory {
                     brow.anim.rotation.setKey(time:time,value:angle*amount,easing:ease)
                 }
             }
+            if let count = guide.pupilInk {
+                var attending = Set<Int>()
+                for i in slots.indices where roles[i] != nil && roles[i] != actor {
+                    for k in cuts.indices where slots[i].frames.overlaps(cuts[k]) { attending.insert(k) }
+                }
+                try keyDrawnPupil(&eye,count:count,facing:facing,cuts:cuts,cues:cues,moods:moods,
+                                  attending:attending,project:p)
+                pupilKeys = eye.pointAnimation?.keys.count ?? 0
+            }
             p.layers[h].art = VectorArt(shapes:Array(ink.shapes.dropLast(top.count)))
             p.layers[face].childIDs = [headID,eye.id,brow.id,target]
             p.layers[owner].order = p.layers[h].order+3
             p.layers += [eye,brow]
         }
-        guard moods.contains(where:{ $0 != .neutral }) else { return }
+        guard moods.contains(where:{ $0 != .neutral }) else { return pupilKeys }
         let transforms = moods.map { $0.transform(mouth:lip,in:space,facing:facing) }
         try keyMouth(owner,cuts:cuts,in:&p) { _,base in
             transforms.map { $0 == .identity ? base : base.transformed(by:$0) }
         }
+        return pupilKeys
     }
 
     /// Split only our own profile drawings. Preserve the existing animated

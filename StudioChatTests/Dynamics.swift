@@ -70,8 +70,11 @@ extension StudioChatTests {
         """#)
     ]
 
+    static let gustWire = #"[{"preset":"spring_bake","target":"浮标","switchTo":"主动","shape":"position","from":0,"to":24,"rotate":2,"intensity":1,"value":1,"stiffness":100,"moveY":1,"x":0,"y":0,"text":"4:10:360 12:16:-180"}]"#
+
     static func dynamicReply(_ request:URLRequest) -> String {
         let path = request.url?.path ?? ""
+        if path.contains("/dynamic-gust/") { return gustWire }
         #if ANIMUSE_CONTROLLER_HOST
         if path.contains("/dynamic-pose19/") { return pose19Wire }
         #endif
@@ -248,12 +251,69 @@ extension StudioChatTests {
             check(!history.canUndo && p == base && required.isSubset(of:done),"\(wire) missing registered edits \(required.subtracting(done))")
             proven.formIntersection(done)
         }
+        try await gustProof(base,session:session)
         try dynamicReject(base)
         #if ANIMUSE_CONTROLLER_HOST
         try await dynamicController(base)
         try await pose19(session:session)
         #endif
         return proven
+    }
+
+    static func gustProof(_ p:Project,session:URLSession) async throws {
+        let bare = "骨骼弹性 浮标 源 主动 平移 0到24帧 错帧2 增益1 质量1 刚度100 阻尼1 风0 重力0"
+        let prompt = bare + " 阵风 4:10:360 12:16:-180"
+        let expected = try PlanParser.parse(gustWire)
+        let local = try await builtin(prompt,p)
+        guard let plain = StudioPhrases.plan(bare), let action = expected.actions.first,
+              let baseline = PreparedPlan(plain,project:p,at:0).editedProject else {
+            check(false,"missing spring baseline"); return
+        }
+        check(local.actions == expected.actions && StudioDynamics.spring.requiresExactRequest(action),"gust grammar")
+        check(StudioActions.checkedModelPlan(expected,prompt:bare).actions.isEmpty,"invented gust")
+        check(StudioActions.checkedModelPlan(plain,prompt:prompt).actions.isEmpty,"omitted gust")
+        check(StudioDynamics.previewTime(action,in:p) == p.frameClock.seconds(10),"first gust stopping frame preview")
+        for tokens in ["4:10:360","4:10:360 12:17:-180","4:10:360 12:16:180"] {
+            var altered = expected; altered.actions[0].text = tokens
+            check(StudioActions.checkedModelPlan(altered,prompt:prompt).actions.isEmpty,"edited pulse list rejected")
+        }
+        for tokens in ["4::360","4:10:1e2","4:10:inf","4:10:0","4:10:360  12:16:-180",
+                       "4:10:360 9:16:-180","4:25:360","04:10:360","4:10:360:20"] {
+            var invalid = expected; invalid.actions[0].text = tokens
+            check(!StudioDynamics.spring.valid(invalid.actions[0]),"invalid gust contract")
+            check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"reject invalid gust atomically")
+        }
+        for wire in [CloudProvider.openAI,.anthropic] {
+            let endpoint = CloudPlanner(baseURL:"https://example.invalid/dynamic-gust/v1",apiKey:"fixture",model:"fixture",provider:wire,session:session)
+            let plan = try await endpoint.plan(prompt:prompt,context:PlannerContext(project:p))
+            let safe = StudioActions.checkedModelPlan(plan,prompt:prompt)
+            check(safe.actions == expected.actions,"\(wire) keeps wind timing")
+            let tx = await PreparedPlan.prepareForEditor(safe,project:p,at:0)
+            var history = History()
+            let epoch = UUID()
+            guard let review = StudioReview(tx,original:p,epoch:epoch,revision:0,request:prompt,at:0,inChat:true,wasPlaying:false) else {
+                check(false,"no gust review"); continue
+            }
+            check(review.accept(current:p,time:0,epoch:epoch,revision:1,history:&history) == nil && !history.canUndo,"stale gust review")
+            guard let edited = review.accept(current:p,time:0,epoch:epoch,revision:0,history:&history) else { check(false,"gust commit"); continue }
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(edited))
+            check(reopened == edited && reopened.bones[3] == p.bones[3],"reopen gust, source unchanged")
+            let b = reopened.bones[4].anim
+            check(b.x.keys.count == 25 && b.y.keys.count == 25 && b.rotation == p.bones[4].anim.rotation,"editable translation only")
+            // Both bakes have the same moving FK driver. Linearity cancels
+            // that motion, leaving only this closed-form gust response.
+            func step(_ f:Int) -> Double {
+                let t = Double(max(0,f))/24
+                return (1-(1+10*t)*exp(-10*t))/100
+            }
+            for f in 0...24 {
+                let t = Double(f)/24
+                let delta = b.x.value(at:t) - baseline.bones[4].anim.x.value(at:t)
+                let wanted = 360*(step(f-4)-step(f-10)) - 180*(step(f-12)-step(f-16))
+                check(nearly(delta,wanted),"timed gust over moving driver")
+            }
+            check(history.undo(current:edited,time:0)?.0 == p && !history.canUndo,"single gust undo")
+        }
     }
 
     static func dynamicVerify(_ script:String,_ p:Project,_ before:Project) throws {

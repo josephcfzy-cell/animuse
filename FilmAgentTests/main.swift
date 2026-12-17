@@ -67,7 +67,7 @@ final class FilmFixture: URLProtocol {
             return ["part":label,"x":x,"y":y-60,"paths":paths]
         }
         var art: [String:Any] = ["pieces":parts]
-        if body.contains("For handshakeBeat draw") {
+        if body.contains("For handshakeBeat draw") || body.contains("For throwArc draw") {
             let arm:[String:Any] = ["part":"近臂","x":0,"y":-265,"limb":[0,-165,0,-65,0,-45],
                 "paths":["FA5511 M -12 -274 L 12 -274 L 12 -42 L -12 -42 Z",
                          "FEAB91 M -11 -69 L 11 -69 L 11 -42 L -11 -42 Z"]]
@@ -83,6 +83,8 @@ final class FilmFixture: URLProtocol {
         let content: String
         if url.path.contains("drawn-acting-trail") && body.contains("pieces") {
             content = String(decoding:try! DrawnTrailFixture.data(left:body.contains("facing left")),as:UTF8.self)
+        } else if url.path.contains("drawn-acting-pupil") && body.contains("pieces") {
+            content = String(decoding:try! DrawnPupilFixture.data(left:body.contains("facing left")),as:UTF8.self)
         } else if url.path.contains("drawn-acting") {
             content = DrawnVoiceFixture.reply(body)
         } else if url.path.contains("reverse-shot") {
@@ -830,6 +832,7 @@ enum FilmAgentTests {
         }
         try await drawnVoiceChecks()
         try await drawnTrailChecks()
+        try await drawnPupilChecks()
         try await dialoguePerformanceChecks()
         try await propContinuityChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FILM_CARRY_ONLY"] == "1" {

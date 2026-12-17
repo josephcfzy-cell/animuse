@@ -311,6 +311,17 @@ extension StudioActions {
                 return StudioToolScope.reply("请先明确请求「导出有声 ProRes」或「导出无声 ProRes」。没有导出。")
             }
         }
+        // A missing gust is as significant as an invented one: otherwise
+        // a model can silently turn a timed wind change into a constant bake.
+        let gustRequested = prompt.contains("骨骼弹性") &&
+            (prompt.range(of:"阵风",options:.backwards).map { prompt[..<$0.lowerBound].contains("重力") } ?? false)
+        if gustRequested || plan.actions.contains(where:{ $0.preset == "spring_bake" && !$0.text.isEmpty }) {
+            guard !plan.clearFirst, let exact = StudioPhrases.plan(prompt),
+                  exact.actions.contains(where:{ $0.preset == "spring_bake" && !$0.text.isEmpty && StudioDynamics.spring.valid($0) }),
+                  exact.actions == plan.actions else {
+                return StudioToolScope.reply("骨骼弹性请明确阵风起帧、停帧和叠加风，例如「阵风 6:12:360 16:20:-180」。未修改工程。")
+            }
+        }
         if (prompt.contains("刚体碰撞") && (prompt.contains("定长杆") || prompt.contains("限长绳"))) ||
             plan.actions.contains(where:{ $0.preset == "rigid_bake" && !$0.shape.isEmpty }) {
             guard !plan.clearFirst, let exact = StudioPhrases.plan(prompt),

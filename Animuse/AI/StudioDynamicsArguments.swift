@@ -62,6 +62,25 @@ extension StudioDynamics {
         var rigidLink: RigidStage.Link = .free
         var clothSettings: ClothStage.Settings?
         var springMode: SpringFollow.Mode?
+        var springGusts: [SpringFollow.Gust] = []
+
+        private static func parseGusts(_ text: String) -> [SpringFollow.Gust]? {
+            if text.isEmpty { return [] }
+            let tokens = text.split(separator:" ",omittingEmptySubsequences:false)
+            guard tokens.count <= 8 else { return nil }
+            var result = [SpringFollow.Gust]()
+            for token in tokens {
+                let fields = token.split(separator:":",omittingEmptySubsequences:false)
+                guard fields.count == 3,
+                      let start = Int(fields[0]), String(start) == fields[0],
+                      let stop = Int(fields[1]), String(stop) == fields[1],
+                      fields[2].utf8.count <= 20,
+                      fields[2].utf8.allSatisfy({ $0 == 45 || $0 == 46 || (48...57).contains($0) }),
+                      let extra = Double(fields[2]) else { return nil }
+                result.append(.init(start:start,stop:stop,extra:extra))
+            }
+            return result
+        }
         var names: [String] = []
         var ease: Easing = .easeInOut
         var segmentEdit: CurveStudio.Edit?
@@ -188,7 +207,10 @@ extension StudioDynamics {
                       a.to > a.from, a.to-a.from <= 600, let delay = Int(exactly:a.rotate),
                       SpringFollow.Settings.valid(mode:mode,delay:delay,gain:a.intensity,mass:a.value,
                                                   stiffness:a.stiffness,damping:a.moveY,wind:a.x,gravity:a.y) else { return nil }
-                springMode = mode
+                guard let gusts = Self.parseGusts(a.text),
+                      SpringFollow.Gust.valid(gusts,first:Int(a.from),last:Int(a.to),mode:mode,
+                                              stiffness:a.stiffness,wind:a.x) else { return nil }
+                springMode = mode; springGusts = gusts; c.text = a.text
                 c.switchTo = a.switchTo; c.shape = a.shape; c.from = a.from; c.to = a.to
                 c.rotate = a.rotate; c.intensity = a.intensity; c.value = a.value; c.stiffness = a.stiffness
                 c.moveY = a.moveY; c.x = a.x; c.y = a.y

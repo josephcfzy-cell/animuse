@@ -24,6 +24,7 @@ struct StudioReview: Identifiable {
     }
 
     static func required(_ plan: PlanSpec, explicit: Bool, project: Project? = nil) -> Bool {
+        if plan.actions.contains(where:{ $0.preset == "replay_layer_rotation" }) { return true }
         if plan.actions.contains(where:StudioPlaneTravel.isStop) { return true }
         if explicit || plan.actions.contains(where: { $0.preset == "cycle" || $0.preset == "autorig" || StudioWork.presets.contains($0.preset) }) { return true }
         // The original save_action command can also change shared action sources.
@@ -159,6 +160,10 @@ struct StudioReview: Identifiable {
         if let stop = plan.actions.first, StudioPlaneTravel.isStop(stop), let frame = Int(exactly:stop.from) {
             return proposed.frameClock.seconds(frame)
         }
+        // Both seams are unchanged. Show the largest keyed excursion.
+        if let action = report.items.first?.action, action.preset == "replay_layer_rotation" {
+            return action.value
+        }
         // Scoped model framing verifies the destination. Open at that
         // endpoint rather than showing a half-complete pan and zoom.
         if request.hasPrefix("工具对话"), let item = report.items.last,
@@ -276,6 +281,7 @@ struct StudioReview: Identifiable {
     var summary: [String] {
         report.items.map { item in
             let a = item.action
+            if a.preset == "replay_layer_rotation" { return "跨层复用旋转表演\n" + item.status }
             if StudioRigHold.isHold(a) { return "复制动作定格\n" + item.status }
             // Exact finite rows and their source clip must remain visible.
             // The generic summary truncation hides most of a timed cue list.

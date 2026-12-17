@@ -769,6 +769,7 @@ extension AppModel {
                 func validate(_ candidate: DirectorBoard) throws {
                     let board = try shotTiming?.apply(candidate) ?? candidate
                     _ = try board.checked(brief:brief)
+                    try board.checkThrowRequest(brief,model:true)
                     try voicePlan.paced(board).validateGestures(brief:brief,seconds:seconds,
                                                                imported:Set(assets.actorIDs.indices))
                     if paragraph {
@@ -842,7 +843,7 @@ extension AppModel {
                     if assets.actorIDs.indices.contains(i) {
                         sources.append(.branch(assets.actorIDs[i]))
                     } else if let reused {
-                        try DirectorStage.requireHandshakeArm(board.needsHandshakeBeat,in:reused)
+                        try DirectorStage.requireHandshakeArm(board.needsPalm,in:reused)
                         sources.append(.drawing(reused))
                         drawnMouths[i] = resume?.mouths[i]
                         eyeGuides[i] = resume?.eyeGuides[i]
@@ -850,14 +851,14 @@ extension AppModel {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
-                        let specification = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
+                        let specification = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction
                         if !assets.previewOnly && (spokenRoles.contains(i) || (i == 0 && voicePlan.lead)) {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                 input:description) {
-                                    if board.needsHandshakeBeat { try DirectorStage.requireHandshakeArm(true,in:$0.checked().parts) }
+                                    if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.checked().parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:$0.checked().parts) }
                                 }
                             try check()
@@ -871,7 +872,7 @@ extension AppModel {
                         } else {
                             let drawing = try await client.ask(DirectorDrawing.self,
                                 system:specification,input:description) {
-                                    if board.needsHandshakeBeat { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
+                                    if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
                                     else { try DirectorDrawing.requireArm(needArm,in:$0.parts()) }
                                 }
                             try check()
@@ -1151,8 +1152,11 @@ extension AppModel {
                     for index in drawnMouths.keys.sorted() {
                         guard script.sources.indices.contains(index), case .drawing = script.sources[index],
                               let target = timedSpeakers[index] else { continue }
-                        try FilmAgentStory.performDrawing(target,for:index,name:board.cast[index].name,
+                        let pupilKeys = try FilmAgentStory.performDrawing(target,for:index,name:board.cast[index].name,
                             guide:eyeGuides[index],cuts:cuts,slots:pictureSlots,roles:roles,in:&film)
+                        if pupilKeys > 0 {
+                            filmAgent.steps.append("\(board.cast[index].name) · 瞳孔视线 · \(pupilKeys) 个节点关键帧，独立于眨眼")
+                        }
                     }
                     if !drawnMouths.isEmpty {
                         filmAgent.steps.append("原画口型 \(drawnMouths.count) 位 · 可编辑眼眉 \(eyeGuides.count) 位")
@@ -1249,7 +1253,7 @@ extension AppModel {
             await worker.release()
             try check()
             if assets.previewOnly {
-                if board.needsHandshakeBeat {
+                if board.needsPalm {
                     let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:film)
                     try check()
                     filmAgent.steps.append(contentsOf:contacts)
@@ -1524,7 +1528,7 @@ extension AppModel {
             guard try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film) == cameraNotes else {
                 throw DirectionFailure("声音制作后镜头时段已变化，未保存。")
             }
-            if board.needsHandshakeBeat {
+            if board.needsPalm {
                 let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:film)
                 try check()
                 filmAgent.steps.append(contentsOf:contacts)
@@ -1648,7 +1652,9 @@ private actor FilmAgentWorker {
     private let media = FilmAgentMedia()
 
     func handshakeNotes(_ board:DirectorBoard,seconds:Int,film:Project) throws -> [String] {
-        try DirectorStage.handshakeNotes(board,seconds:seconds,in:film)
+        let hands = try DirectorStage.handshakeNotes(board,seconds:seconds,in:film)
+        let throwsFound = try DirectorStage.throwNotes(board,seconds:seconds,in:film)
+        return hands + throwsFound
     }
 
     func voiceInventory() -> [FilmVoiceCasting.Voice] { AppModel.availableFilmVoices() }

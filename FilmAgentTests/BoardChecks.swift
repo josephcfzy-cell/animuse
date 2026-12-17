@@ -215,6 +215,87 @@ extension FilmAgentTests {
         FilmFixture.reset()
     }
 
+    private static func throwArcChecks() async throws {
+        let story = "剧情成片：8秒，无配乐，林舟与阿洛各自就位。高弧抛接，林舟把星星抛给阿洛。低弧抛接，阿洛把星星抛回给林舟。两人点头。"
+        let board = DirectorBoard(title:"一来一回",setting:DirectorBoard.settings[0],
+            cast:[.init(name:"林舟",design:"蓝衣"),.init(name:"阿洛",design:"红衣")],
+            shots:[.init(beat:"走到位置",lens:"全景",moves:["前行","前行"],end:[25,75],weight:1),
+                   .init(beat:"高抛星星",lens:"全景",moves:["抛出","接住"],end:[25,75],weight:1,prop:"star",throwArc:.high),
+                   .init(beat:"低弧回传",lens:"全景",moves:["接住","抛出"],end:[25,75],weight:1,prop:"star",throwArc:.low),
+                   .init(beat:"两人点头",lens:"全景",moves:["点头","点头"],end:[25,75],weight:1)])
+        try board.validateGestures(brief:story,seconds:8)
+        check((try? board.validateGestures(brief:story,seconds:8,imported:[1])) == nil,"no fallback imported grip")
+        var bad = board
+        bad.shots[2].moves = ["抛出","接住"]
+        check((try? bad.checked(brief:story)) == nil,"new owner must return the star")
+        bad = board
+        bad.lockedShotFrames = [49,47,48,48]
+        check((try? bad.validateGestures(brief:story,seconds:8)) == nil,"reject short paced cut")
+        bad = board
+        bad.shots[2].throwArc = nil
+        check((try? bad.checked(brief:story)) == nil,"no silent default for explicit low return")
+        let unmarked = story.replacingOccurrences(of:"高弧抛接，",with:"").replacingOccurrences(of:"低弧抛接，",with:"")
+        var old = bad
+        old.shots[1].throwArc = nil
+        _ = try old.checked(brief:unmarked)
+        let legacy = try JSONEncoder().encode(old)
+        check(!String(decoding:legacy,as:UTF8.self).contains("throwArc"),"no arc key on legacy board")
+        let quoted = "生成8秒动画，台词是“高弧抛接，低弧抛接”，林舟挥手"
+        check((try? board.checkThrowRequest(quoted,model:true)) == nil,"dialogue cannot request a new trajectory")
+        try board.checkThrowRequest(unmarked) // Manual picker remains available.
+        let unknown = Data(#""impossible""#.utf8)
+        check((try? JSONDecoder().decode(DirectorBoard.ThrowArc.self,from:unknown)) == nil,"closed vocabulary")
+        for provider in [CloudProvider.openAI,.anthropic] {
+            FilmFixture.reset(boards:[bad,board])
+            let vm = AppModel()
+            vm.plannerKind = .cloud; vm.cloudProvider = provider
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"; vm.cloudModel = "glm-5.4"
+            await vm.runConversationFilm(.init(brief:story,requiresModelAPI:true),protocolClass:FilmFixture.self)
+            let calls = FilmFixture.calls
+            check(calls.count == 4 && calls[0].contains("throwArc") && calls[1].contains("不能省略或调换") &&
+                  calls.suffix(2).allSatisfy({ $0.contains("For throwArc draw") }),"repair then request palms")
+            check(vm.commits == 1,"throw setup failed: \(vm.notes)")
+            let p = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            let notes = try DirectorStage.throwNotes(board,seconds:8,in:p)
+            check(notes.count == 2 && notes.allSatisfy({ vm.filmAgent.steps.contains($0) }),"post-audio readback after reopen")
+            let cues = try FilmPropFoley.plan(board,seconds:8,in:p)
+            check(cues.map(\.frame) == [85,133],"catch foley remains on the exact arrival frames")
+            let props = p.layers.filter { $0.tags.contains("film-prop:star") }
+            check(props.count == 1,"one physical star across both arcs")
+            let star = props[0]
+            let index = p.layers.firstIndex(where:{ $0.id == star.id })!
+            func point(_ f:Int) -> Vec2 {
+                let pose = Pose(project:p,time:Double(f)/24)
+                return pose.layerTransform[star.id]!.apply(star.pivot)
+            }
+            for (start,lift) in [(58,304.0),(106,88.0)] {
+                let a = point(start),b = point(start+27)
+                check(start == 58 ? b.x>a.x : b.x<a.x,"opposing flights")
+                for offset in 1..<27 {
+                    let u = Double(offset)/27
+                    let y = a.y+(b.y-a.y)*u-4*lift*u*(1-u)
+                    check(abs(point(start+offset).y-y)<1e-5,"lift relative to the true endpoint chord")
+                }
+            }
+            let arm = p.layers.first { $0.name == "林舟 · 近臂" }!
+            let final = Pose(project:p,time:191.0/24)
+            let hand = final.layerTransform[arm.id]!.apply(final.boneTail(p.bone(arm.boundBoneIDs[2])!))
+            check(point(191).distance(to:hand)<1e-5,"return stays with the new owner in the next shot")
+            for f in [48,58,71,85,95,106,120,133,143] {
+                var changed = p
+                changed.layers[index].anim.y.setKey(time:Double(f)/24,value:point(f).y+2,easing:.linear)
+                check((try? DirectorStage.throwNotes(board,seconds:8,in:changed)) == nil,"reject corrupted prop keys, frame \(f)")
+            }
+            var cropped = p
+            cropped.camera.x.setKey(time:71.0/24,value:3500,easing:.linear)
+            check((try? DirectorStage.throwNotes(board,seconds:8,in:cropped)) == nil,"reject hidden apex")
+            var wrong = board
+            wrong.shots[1].throwArc = .low
+            check((try? DirectorStage.throwNotes(wrong,seconds:8,in:p)) == nil,"cannot relabel a high arc")
+        }
+        FilmFixture.reset()
+    }
+
     private static func handshakeBeatChecks() async throws {
         let story = "生成6秒动画短片，林舟和阿洛走近，两人握手上下摇两次，然后停下，不要配乐"
         let board = DirectorBoard(title:"重逢",setting:DirectorBoard.settings[0],
@@ -351,6 +432,7 @@ extension FilmAgentTests {
         try await colourRelayChecks()
         try await timedGestureChecks()
         try await handshakeBeatChecks()
+        try await throwArcChecks()
         try await timedLensChecks()
         try await directedScoreChecks()
         verifyAllPlacements()

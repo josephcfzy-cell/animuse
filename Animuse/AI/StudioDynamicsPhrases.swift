@@ -68,6 +68,8 @@ extension StudioDynamics {
     末尾（滚动、边界之后）可加「定长杆」或「限长绳」。只连列表前两层中心，至少一个可动。以起始中心距为固定长度或最大长度，绳可松弛；只烘焙运动，不画杆绳。
     刚体按图层顺序写「圆/方/斜/转:质量:横向初速:纵向初速」，方是原轴对齐矩形，斜是按图层初始角度的定向矩形，例如斜:0:0:0。固定物体写 0:0:0。定向矩形仅平移；转为旋转矩形，配合滚动允许碰撞力矩和角速度；仅根级图层，区间后保持末帧。
     骨骼弹性 跟随 源 主动 全部 0到47帧 错帧2 增益1 质量1 刚度144 阻尼0.6 风0 重力120
+    骨骼弹性 跟随 源 主动 平移 0到47帧 错帧2 增益1 质量1 刚度144 阻尼0.6 风0 重力0 阵风 6:12:360 16:20:-180
+    阵风「起帧:停帧:叠加风」按项目帧起停，最多八段，按顺序不重叠。局部 X 方向，仅用于平移或全部且刚度大于零。
     骨骼弹性 跟随 源 主动 旋转 0到47帧 错帧-2 增益1 质量1 刚度0 阻尼1 风0 重力0
     洋葱皮着色 过去 #FF703D 0.35；重置洋葱皮着色 过去
     微缝原线填色 线稿 40,30 #825AD9
@@ -197,12 +199,15 @@ extension StudioPhrases {
             let shift = #"\s+错帧\s*"# + n + #"\s+增益\s*"# + n + #"\s+质量\s*"# + n
             let spring = #"\s+刚度\s*"# + n + #"\s+阻尼\s*"# + n
             let forces = #"\s+风\s*"# + n + #"\s+重力\s*"# + n
-            guard let m = match(pair + window + shift + spring + forces,t),
+            let gusts = #"(?:\s+阵风\s+([0-9.:： -]{5,320}))?"#
+            guard let m = match(pair + window + shift + spring + forces + gusts,t),
                   let mode = SpringFollow.Mode.allCases.first(where:{ $0.title == m[3] }) else { return nil }
             a.preset = "spring_bake"; a.target = m[1]; a.switchTo = m[2]; a.shape = mode.rawValue
             a.from = number(m[4]); a.to = number(m[5]); a.rotate = number(m[6]); a.intensity = number(m[7])
             a.value = number(m[8]); a.stiffness = number(m[9]); a.moveY = number(m[10])
-            a.x = number(m[11]); a.y = number(m[12]); return a
+            a.x = number(m[11]); a.y = number(m[12])
+            a.text = m[13].replacingOccurrences(of:"：",with:":")
+            return a
         }
         if t.hasPrefix("刚体碰撞") {
             let window = #"\s+([0-9]{1,8})\s*帧?\s*(?:到|至)\s*([0-9]{1,8})\s*帧"#

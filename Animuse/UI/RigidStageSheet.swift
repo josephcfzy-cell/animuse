@@ -288,6 +288,11 @@ struct PhysicsComparison: View {
     }
 }
 
+private struct SpringGustEntry: Identifiable {
+    let id = UUID()
+    var gust: SpringFollow.Gust
+}
+
 struct SpringFollowSheet: View {
     @EnvironmentObject private var vm: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -304,6 +309,7 @@ struct SpringFollowSheet: View {
     @State private var damping = 0.7
     @State private var wind = 0.0
     @State private var gravity = 0.0
+    @State private var gustEntries = [SpringGustEntry]()
     @State private var initialized = false
     @State private var proposal: PhysicsProposal?
     @State private var job: Task<Void,Never>?
@@ -314,7 +320,8 @@ struct SpringFollowSheet: View {
         let force = mode.translates && elastic
         let selected = SpringFollow.Settings(source:source,follower:follower,mode:mode,first:first,last:last,
             delay:delay,gain:gain,mass:elastic ? mass : 1,stiffness:elastic ? stiffness : 0,
-            damping:elastic ? damping : 1,wind:force ? wind : 0,gravity:force ? gravity : 0)
+            damping:elastic ? damping : 1,wind:force ? wind : 0,gravity:force ? gravity : 0,
+            gusts:force ? gustEntries.map(\.gust) : [])
         return selected.valid && (!elastic || stiffness > 0) ? selected : nil
     }
 
@@ -328,6 +335,7 @@ struct SpringFollowSheet: View {
                         PhysicsWindow(first:$first,last:$last)
                         routing
                         response
+                        if elastic && mode.translates { gustEditor }
                     }.disabled(job != nil)
                     Section {
                         if let job {
@@ -383,6 +391,41 @@ struct SpringFollowSheet: View {
             Text("普通 FK 骨骼")
         } footer: {
             Text("负数提前，正数延后，增益 0.01…3。缩放按比例计算，镜像或接近零的缩放不支持。")
+        }
+    }
+
+    private var gustEditor: some View {
+        let start = max(first,gustEntries.last?.gust.stop ?? first)
+        let valid = SpringFollow.Gust.valid(gustEntries.map(\.gust),first:first,last:last,mode:mode,
+                                           stiffness:stiffness,wind:wind)
+        return Section {
+            ForEach($gustEntries) { $entry in
+                VStack(alignment:.leading) {
+                    Stepper("起风 · \(entry.gust.start) 帧",value:$entry.gust.start,in:first...max(first,last-1))
+                    Stepper("停风 · \(entry.gust.stop) 帧",value:$entry.gust.stop,in:(first+1)...max(first+1,last))
+                    PhysicsNumber("叠加风 →",value:$entry.gust.extra)
+                    Button("移除此段",role:.destructive) {
+                        let id = entry.id
+                        gustEntries.removeAll { $0.id == id }
+                    }.buttonStyle(.borderless)
+                }
+            }
+            Button("添加阵风") {
+                guard gustEntries.count < 8, start < last else { return }
+                let delta = wind > 0 ? -360.0 : 360.0
+                let gust = SpringFollow.Gust(start:start,stop:min(start+6,last),extra:delta)
+                gustEntries.append(SpringGustEntry(gust:gust))
+            }
+            .disabled(start >= last || gustEntries.count >= 8 || !valid)
+            .accessibilityIdentifier("springFollow.addGust")
+            if !valid {
+                Text("请按先后设置区间内互不重叠的阵风，停帧须大于起帧。叠加风不能为零，叠加风和合风均不得超限。")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        } header: {
+            Text("定时阵风 · \(gustEntries.count)/8")
+        } footer: {
+            Text("按项目帧叠加到基础风，沿局部 X 轴，范围 ±4096 px/s²。起风帧起生效，停风帧起恢复基础风；惯性保留。错帧只影响源骨。")
         }
     }
 

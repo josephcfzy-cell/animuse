@@ -98,7 +98,8 @@ extension StudioDynamics {
                 guard let source = bone(a.switchTo), let follower = bone(a.target), let mode = args.springMode
                 else { return (t,bad) }
                 let settings = SpringFollow.Settings(source:source,follower:follower,mode:mode,first:Int(a.from),last:Int(a.to),
-                    delay:Int(a.rotate),gain:a.intensity,mass:a.value,stiffness:a.stiffness,damping:a.moveY,wind:a.x,gravity:a.y)
+                    delay:Int(a.rotate),gain:a.intensity,mass:a.value,stiffness:a.stiffness,damping:a.moveY,wind:a.x,gravity:a.y,
+                    gusts:args.springGusts)
                 do { status = try SpringFollow.bake(settings,in:&draft) }
                 catch { return (t,bad + ": " + error.localizedDescription) }
             case .rigid:

@@ -337,6 +337,48 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    // Midpoint lift above the *moving endpoint chord*, in a 1920×1080
+    // stage. A missing arc keeps the original distance-dependent shot.
+    enum ThrowArc:String,Codable,CaseIterable {
+        case low, high
+        var lift:Double { self == .low ? 88 : 304 }
+        var title:String { self == .low ? "低弧抛接" : "高弧抛接" }
+    }
+
+    var needsThrowArc:Bool { shots.contains { $0.throwArc != nil } }
+    var needsPalm:Bool { needsHandshakeBeat || needsThrowArc }
+
+    /// Bind standalone visual directions, never words from dialogue. Even
+    /// on non-paragraph briefs an omitted or reversed pair cannot pass.
+    func checkThrowRequest(_ brief:String,model:Bool = false) throws {
+        guard brief.contains("弧抛接") || (model && needsThrowArc) else { return }
+        let visual = FilmAgentStory.routingBrief(brief)
+        func requested(_ text:String) -> [ThrowArc] {
+            let clean = text.replacingOccurrences(
+                of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'"#,with:" ",options:.regularExpression)
+            return clean.components(separatedBy:CharacterSet(charactersIn:"，,。；;！？!?\n")).compactMap { clause in
+                let token = clause.trimmingCharacters(in:.whitespacesAndNewlines)
+                return ThrowArc.allCases.first { $0.title == token }
+            }
+        }
+        let body = FilmAgentStory.storyBody(visual)
+        let required = requested(body ?? visual)
+        if required.isEmpty {
+            if model && needsThrowArc {
+                throw DirectionFailure("未明确单列高弧抛接或低弧抛接，模型请省略 throwArc。")
+            }
+            return
+        }
+        let failure = DirectionFailure("高弧抛接 / 低弧抛接须按原文逐镜填 throwArc 为 high / low，不能省略或调换。")
+        guard shots.compactMap(\.throwArc) == required else { throw failure }
+        if let body {
+            for (i,beat) in FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats(body)).enumerated() {
+                guard let beat,let arc = requested(beat).first else { continue }
+                guard shots.indices.contains(i),shots[i].throwArc == arc else { throw failure }
+            }
+        }
+    }
+
     struct Shot: Codable, Equatable {
         var beat:String
         var lens:String
@@ -357,6 +399,7 @@ struct DirectorBoard: Codable, Equatable {
         // One or two shared up/down strokes *within* a paired grip. An
         // absent value preserves the original stationary handshake.
         var handshakeBeat:Int? = nil
+        var throwArc:ThrowArc? = nil
         func checkedCue(number:Int) throws {
             guard let cueAt else { return }
             guard let cue, cue != .bed, (0...75).contains(cueAt) else {
@@ -638,6 +681,12 @@ struct DirectorBoard: Codable, Equatable {
                     throw DirectionFailure("\(shot) 的握手需要原文明确要求、两位演员前镜就位并保持站位、无道具且使用全景或双人镜头。")
                 }
             }
+            if s.throwArc != nil {
+                guard cast.count == 2,s.moves.contains("抛出"),s.moves.contains("接住"),
+                      i>0,s.end == shots[i-1].end,s.carry == nil else {
+                    throw DirectionFailure("\(shot) 的 throwArc 只用于两人原地抛接，须先站定，不能同时指定持有。")
+                }
+            }
             if s.moves.contains("抛出") || s.moves.contains("接住") {
                 guard s.prop != nil, s.moves.filter({ $0 == "抛出" }).count == 1,
                       s.moves.filter({ $0 == "接住" }).count == 1, s.lens == "全景" else {
@@ -657,6 +706,19 @@ struct DirectorBoard: Codable, Equatable {
             }
         }
         try checkHandshakeRequest(brief)
+        try checkThrowRequest(brief)
+        if needsThrowArc {
+            // Ownership is immutable across cuts. Fail here, before the
+            // model is asked for either actor's art, not only during baking.
+            var owners = [String:Int]()
+            for (i,shot) in shots.enumerated() {
+                guard let key = shot.prop,let giver = shot.moves.firstIndex(of:"抛出") ?? shot.carry else { continue }
+                if let owner = owners[key],owner != giver {
+                    throw DirectionFailure("镜头 \(i+1) 的抛接道具必须由上一位持有人抛出，不能换人或复制。")
+                }
+                owners[key] = shot.moves.firstIndex(of:"接住") ?? giver
+            }
+        }
         guard shots.contains(where:{ $0.carry != nil || $0.moves.contains(where:{ $0 != "静候" }) }) else {
             throw DirectionFailure("分镜中没有表演动作，请补充动作。")
         }
@@ -697,6 +759,7 @@ struct DirectorBoard: Codable, Equatable {
     Only for an explicit request 共同推拉箱子 / 一起推拉箱子, use ["共同推拉","共同推拉"], prop:"crate", no carry, one stationary 全景 or 双人 shot after staging. Keep both end coordinates equal to the previous shot. Both actors need authored three-bone near arms; the crate moves horizontally back and forth then returns, not a walk or lift. Allow at least two seconds. No other shot uses that crate.
     For explicit mutual embrace (拥抱), stage two original actors in the preceding approach shot, 8–12 percentage points apart, then ["拥抱","拥抱"] with identical end, no prop/carry, 全景 or 双人, >=2 seconds. Both need two three-bone arms and two authored torso embrace landmarks. A following stationary reaction may preserve the close spacing; ordinary shots retain 18% minimum. Do not use embrace for unilateral action or walking.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
+    For explicit 高弧抛接 / 低弧抛接 use shot "throwArc":"high" / "low" in order on the corresponding full shot; otherwise omit. Exactly two original actors, one 抛出, one 接住, one prop, no carry. Stage them at [25,75] in a prior shot and keep both stationary; allow >=48 frames per throw. Both need near arms with palm endpoints.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18 except the explicit embrace approach, embrace and stationary reaction described above. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
     """
@@ -771,7 +834,7 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     func validateGestures(brief:String,seconds:Int,imported:Set<Int> = []) throws {
-        guard needsHandshakeBeat || shots.contains(where:{ $0.gestureTiming != nil }) else { return }
+        guard needsPalm || shots.contains(where:{ $0.gestureTiming != nil }) else { return }
         // Continuity indexes all cast slots; validate the entire board first,
         // including partial drafts passed directly from the editor.
         _ = try checked(brief:brief)
@@ -780,6 +843,11 @@ struct DirectorBoard: Codable, Equatable {
         let staging = try FilmSceneContinuity.plan(self,brief:brief,places:places)
         let clock = cuts(seconds)
         for (i,shot) in shots.enumerated() {
+            if shot.throwArc != nil {
+                guard imported.isEmpty,staging[i].start == staging[i].end,clock[i].count >= 48 else {
+                    throw DirectionFailure("镜头 \(i+1) 的 throwArc 需两位原创分层演员原地抛接，至少 48 帧。")
+                }
+            }
             if let beat = shot.handshakeBeat {
                 let required = beat == 1 ? 48 : 72
                 guard imported.isEmpty,staging[i].start == staging[i].end,clock[i].count >= required else {

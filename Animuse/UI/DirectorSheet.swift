@@ -475,6 +475,7 @@ struct DirectorSheet:View {
                 let checked = try timing?.apply($0) ?? $0
                 _ = try checked.checked(brief:timing == nil && !DirectorBoard.lightRequested(clean)
                     ? clean+" "+names.joined(separator:" ") : visualBrief)
+                try checked.checkThrowRequest(visualBrief,model:true)
                 try checked.validateClock(seconds)
                 try checked.validateGestures(brief:visualBrief,seconds:seconds)
                 try checked.verifyCast(names)
@@ -516,15 +517,15 @@ struct DirectorSheet:View {
                     trace.step("角色 \(i+1) · 内置分层")
                 } else {
                     let needArm = b.needsTimedArm(i)
-                    let missingHand = b.needsHandshakeBeat && drawings[i]?.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil }) != true
+                    let missingHand = b.needsPalm && drawings[i]?.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil }) != true
                     if drawings[i] == nil || missingHand || (needArm && drawings[i]?.contains(where:{ $0.joint == "近臂" }) != true) {
                         status = "绘制角色 \(i+1) / \(b.cast.count)"
                         let role = b.cast[i]
                         let client = try service()
                         let input = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")
-                        let spec = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : "")
+                        let spec = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : b.needsThrowArc ? DirectorStage.throwArmInstruction : "")
                         let response = try await client.ask(DirectorDrawing.self,system:spec,input:input) {
-                            if b.needsHandshakeBeat { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
+                            if b.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
                             else { try DirectorDrawing.requireArm(needArm,in:$0.parts()) }
                         }
                         try client.authorize?()
@@ -539,6 +540,7 @@ struct DirectorSheet:View {
             let builder = ShortFilmFrameBuilder()
             var film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project)
             for (i,s) in b.shots.enumerated() {
+                if let arc = s.throwArc { trace.step("镜 \(i+1) · \(arc.title) · 掌端和逐帧轨迹已复检") }
                 if let beat = s.handshakeBeat { trace.step("镜 \(i+1) · 双侧掌端同步起落 \(beat) 次，已复检") }
                 trace.step("镜 \(i+1) \(b.cuts(seconds)[i]) · \(s.lens) · \(s.moves.joined(separator:"/")) → \(s.end)")
             }
@@ -718,6 +720,17 @@ private struct DirectorShotEditor:View {
                 }
                 if shot.handshakeBeat != nil {
                     Text("两位原创角色需有肩、肘、腕及掌端，握住后同步起落。").font(.caption)
+                }
+            }
+            if (shot.moves.contains("抛出") && shot.moves.contains("接住")) || shot.throwArc != nil {
+                Picker("抛接弧线",selection:$shot.throwArc) {
+                    Text("按距离自动").tag(nil as DirectorBoard.ThrowArc?)
+                    ForEach(DirectorBoard.ThrowArc.allCases,id:\.self) { arc in
+                        Text(arc.title).tag(Optional(arc))
+                    }
+                }
+                if let arc = shot.throwArc {
+                    Text("中点高于掌端连线 \(Int(arc.lift)) 像素。两人先站定，保持全景至少 48 帧。").font(.caption)
                 }
             }
             if lightEnabled || shot.lightCue != nil {

@@ -19,8 +19,8 @@ extension StudioDynamics {
             guard Arguments(kind,a) != nil else { return nil }
             time = p.frameClock.seconds(Int(a.from))
         case .rigid,.spring,.holdFrames,.plant:
-            guard Arguments(kind,a) != nil else { return nil }
-            time = p.frameClock.seconds((Int(a.from) + Int(a.to))/2)
+            guard let params = Arguments(kind,a) else { return nil }
+            time = p.frameClock.seconds(params.springGusts.first?.stop ?? ((Int(a.from) + Int(a.to))/2))
         case .easeGroup:
             time = (a.from + a.to)*0.5
             if SegmentMotion.Mode(rawValue:a.shape) != nil || a.shape == "clearRebound",

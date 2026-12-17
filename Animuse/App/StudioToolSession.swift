@@ -8,8 +8,8 @@ import FoundationNetworking
 /// never receives a project dump and never authorizes committing edits.
 struct StudioToolSession {
     private static let example = "工具对话：检查图层《主角》，然后把图层《主角》移动到画布中央，持续1秒"
-    static let usage = "请把图层的名字放在《》里。例如「" + example + "」。同一条消息最多六步，可检查图层、画布、镜头，再设置图层显隐、透明度动画、中央运镜或底色。主体构图示例：检查所选图层；检查镜头；把镜头对准它，占画面50%，用时1秒。连续跟拍：检查所选图层；检查镜头；镜头跟拍它，留边15%，持续1秒。双层换位：检查图层《主角》；检查图层《搭档》；两层绕行换位，至少相隔8像素，持续1秒。双层交叉淡化：检查图层《夜景》；检查图层《晨景》；两层交叉淡化，持续1秒。错峰点头：检查图层《甲头》；检查图层《乙头》；两层错峰点头，顺时针12度，逆时针8度，错开4帧，各24帧。"
-    static let disclosure = "工具对话会把这条指令的匿名步骤和获准的少量工程数值（如尺寸、当前帧、居中偏移、主体构图所需的目标倍率或跟拍的起始帧与帧数、换位可选方向、淡化可选曲线、错峰点头可选节奏）提供给所选云端模型。不发送名称、素材、路径、备注或聊天历史。"
+    static let usage = "请把图层的名字放在《》里。例如「" + example + "」。同一条消息最多六步，可检查图层、画布、镜头，再设置图层显隐、透明度动画、中央运镜或底色。主体构图示例：检查所选图层；检查镜头；把镜头对准它，占画面50%，用时1秒。连续跟拍：检查所选图层；检查镜头；镜头跟拍它，留边15%，持续1秒。双层换位：检查图层《主角》；检查图层《搭档》；两层绕行换位，至少相隔8像素，持续1秒。双层交叉淡化：检查图层《夜景》；检查图层《晨景》；两层交叉淡化，持续1秒。错峰点头：检查图层《甲头》；检查图层《乙头》；两层错峰点头，顺时针12度，逆时针8度，错开4帧，各24帧。复用旋转：检查图层《左翼》；检查图层《右翼》；把第一层第0至24帧的旋转镜像复用到第二层当前帧，幅度80%。"
+    static let disclosure = "工具对话会把这条指令的匿名步骤和获准的少量工程数值（如尺寸、当前帧、居中偏移、主体构图所需的目标倍率或跟拍的起始帧与帧数、换位可选方向、淡化可选曲线、错峰点头可选节奏、复用旋转的帧段与幅度）提供给所选云端模型。不发送名称、素材、路径、备注或聊天历史。"
     static let unavailable = "工具对话需要配置支持工具调用的模型 API。模型返回调用，本机核对并执行；不会自动探测、换服务或改走离线指令。"
     static let stopped = "工具对话已停止，当前工程没有改动。"
     static func claims(_ text:String) -> Bool {
@@ -17,12 +17,13 @@ struct StudioToolSession {
     }
 
     enum Problem: LocalizedError {
-        case invalid, target, unsupported, stale, insufficient, inconsistent, requestBudget, fitGeometry, fitCamera, fitRange, followWindow, followGeometry, swapGeometry, fadeTracks, nodTracks
+        case invalid, target, unsupported, stale, insufficient, inconsistent, requestBudget, fitGeometry, fitCamera, fitRange, followWindow, followGeometry, swapGeometry, fadeTracks, nodTracks, replayTracks
         var errorDescription:String? {
             switch self {
             case .invalid: return "工具调用不符合本轮授权的步骤、参数或顺序。工程没有改动。"
             case .requestBudget: return "下一次模型请求超过大小上限，未发送。请按镜头或操作拆分任务后重试。"
             case .target: return "找不到唯一的本机图层，或目标属于外部引用。请使用一个完整名称或先在画布选中图层。"
+            case .replayTracks: return "复用需要独立图层。第一层的选段要以同角度的整帧键起止，中间有转动。第二层从当前整帧起需留有静止空档（含两端），不能跨标记或有其他驱动。工程未改动。"
             case .nodTracks: return "错峰点头需要两个独立可见、有枢轴的本机图层或组，从片内整帧开始。请检查前后时长、标记、缩放和已有旋转键。工程未改动。"
             case .fadeTracks: return "交叉淡化需要两个已开启显示的独立图层。第一层不透明，第二层透明（片头可用空轨），透明度轨不能有后续键或其他驱动。请检查片内时长、标记和起始曲线。工程未改动。"
             case .swapGeometry: return "换位需要两个独立可见、位置轨为空的平面图层。请检查片内时长、标记、画布边界和两层间距。工程未改动。"
@@ -39,6 +40,14 @@ struct StudioToolSession {
         }
     }
 
+    struct Replay:Equatable {
+        let first:Int
+        let last:Int
+        let direction:String
+        let percent:Int
+        var scale:Double { Double(percent) / (direction == "镜像" ? -100 : 100) }
+        var mode:String { direction == "镜像" ? "mirror" : "same" }
+    }
     struct Nod:Equatable {
         let angles:[Int]
         let delay:Int
@@ -50,6 +59,7 @@ struct StudioToolSession {
     enum Operation: Equatable {
         case scene, layer(Int), camera, swapPositions(Int,Double), crossfade(Double,String)
         case staggerNod(Nod)
+        case replayRotation(Replay)
         case frameSubject(Int,Int,Double), followSubject(Int,Int,Double)
         case eye(Int,Bool), center(Int,Double), opacity(Int,Double,Double), pan(Double), background(String)
         var isRead:Bool {
@@ -117,6 +127,7 @@ struct StudioToolSession {
         for part in parts {
             let t = part.trimmingCharacters(in:.whitespaces)
             if !clauses.isEmpty, match(#"(?:持续|用时|用)"# + duration,t) != nil ||
+                (clauses.last?.contains("复用到第二层当前帧") == true && match(#"幅度\s*[0-9]{1,3}\s*[%％]"#,t) != nil) ||
                 (clauses.last?.contains("错峰点头") == true && match(#"(?:(?:顺|逆)时针\s*[0-9]{1,2}\s*度|(?:错开|各)\s*[0-9]{1,2}\s*帧)"#,t) != nil) ||
                 match(#"至少相隔\s*[0-9]{1,3}\s*像素(?:\s*持续"# + duration + ")?",t) != nil ||
                 match(#"(?:占画面|留边)\s*[0-9]{1,3}\s*[%％](?:\s*(?:持续|用时|用)"# + duration + ")?",t) != nil {
@@ -140,6 +151,12 @@ struct StudioToolSession {
                       let slot = target(m[1]), let percent = Int(m[2]), (0...100).contains(percent), let time = bounded(m[3]) {
                 operations.append(.opacity(slot,Double(percent)/100,time))
                 phrases.append("把 SLOT_\(slot) 透明度改到 \(percent)%，持续 \(time) 秒")
+            } else if let m = match(#"把第一层第\s*([0-9]{1,5})\s*(?:至|到|–|-)\s*([0-9]{1,5})\s*帧的旋转(同向|镜像)复用到第二层当前帧\s*幅度\s*([0-9]{1,3})\s*[%％]"#,t),
+                      operations == [Operation.layer(1),.layer(2)], let first = Int(m[1]), let last = Int(m[2]),
+                      let percent = Int(m[4]), (2...120).contains(last-first), (1...150).contains(percent) {
+                let cue = Replay(first:first,last:last,direction:m[3],percent:percent)
+                operations.append(.replayRotation(cue))
+                phrases.append("把 SLOT_1 第 \(first) 至 \(last) 帧的旋转\(cue.direction)复用到 SLOT_2 当前帧，幅度 \(percent)%")
             } else if let m = match(#"两层(利落|舒展|)错峰点头\s*(顺|逆)时针\s*([0-9]{1,2})\s*度\s*(顺|逆)时针\s*([0-9]{1,2})\s*度\s*错开\s*([0-9]{1,2})\s*帧\s*各\s*([0-9]{1,2})\s*帧"#,t),
                       operations == [Operation.layer(1),.layer(2)], let a = Int(m[3]), let b = Int(m[5]),
                       let delay = Int(m[6]), let span = Int(m[7]), (1...35).contains(a), (1...35).contains(b),
@@ -195,6 +212,8 @@ struct StudioToolSession {
            operations.count != 3 { return nil }
         if operations.contains(where:{ if case .crossfade = $0 { return true }; return false }),
            operations.count != 3 { return nil }
+        if operations.contains(where:{ if case .replayRotation = $0 { return true }; return false }),
+           operations.count != 3 { return nil }
         if operations.contains(where:{ if case .staggerNod = $0 { return true }; return false }),
            operations.count != 3 { return nil }
         self.operations = operations
@@ -216,6 +235,7 @@ extension StudioToolSession.Operation {
         case .opacity: return "animate_opacity"
         case .pan: return "center_camera"
         case .frameSubject: return "frame_subject"
+        case .replayRotation: return "replay_layer_rotation"
         case .staggerNod: return "stagger_layer_nods"
         case .crossfade: return "crossfade_layers"
         case .swapPositions: return "swap_layer_positions"
@@ -237,7 +257,7 @@ extension StudioToolSession.Operation {
         if let slot { props["slot"] = ["type":"integer","enum":[slot],"description":"The authorized SLOT_N as an integer."] as [String:Any] }
         switch self {
         case .scene: description = "Inspect canvas width, height, playhead frame, frame rate, frame count and resource counts. No names or bytes."
-        case .layer: description = "Inspect one approved slot: authored eye and opacity. Return offsets only for authorized centering; for a requested exchange the second inspection adds allowed_turns; for a crossfade it adds allowed_curves; for paired nods it adds allowed_rhythms."
+        case .layer: description = "Inspect one approved slot: authored eye and opacity. Return offsets only for authorized centering; for a requested exchange the second inspection adds allowed_turns; for a crossfade it adds allowed_curves; for paired nods it adds allowed_rhythms; for replay it adds destination_frame."
         case .camera: description = "Inspect flat camera centering. Only share authorized pan offsets or the next frame_subject fit (dx, dy, zoom) or follow_subject frame window (first_frame, frame_count) for the previously inspected slot."
         case .eye(_,let shown):
             description = "Stage the authorized saved eye on or off. Do not alter authored opacity or remove the layer."
@@ -256,6 +276,12 @@ extension StudioToolSession.Operation {
             props["duration_s"] = ["type":"number","enum":[duration]] as [String:Any]
             props["dx"] = ["type":"number","description":"dx from inspect_camera."]
             props["dy"] = ["type":"number","description":"dy from inspect_camera."]
+        case .replayRotation(let cue):
+            description = "Transfer a closed local rotation gesture from SLOT_1 to SLOT_2. Copy destination_frame from the last inspect_layer. The device owns all keys and checks the two seams. Never supply key data."
+            let pinned = ["slot":1,"partner_slot":2,"source_first":cue.first,"source_last":cue.last,"percent":cue.percent]
+            for (key,value) in pinned { props[key] = ["type":"integer","enum":[value]] as [String:Any] }
+            props["direction"] = ["type":"string","enum":[cue.mode]] as [String:Any]
+            props["destination_frame"] = ["type":"integer","description":"Copy the inspected destination_frame exactly."]
         case .staggerNod(let cue):
             description = "Nod first SLOT_1, then SLOT_2, each returning to its initial angle. Positive degrees are local clockwise. Choose only from allowed_rhythms in the latest inspect_layer: balanced peaks halfway, quick peaks at one third."
             let pinned = ["slot":1,"partner_slot":2,"degrees":cue.angles[0],"partner_degrees":cue.angles[1],
@@ -304,6 +330,7 @@ extension StudioToolSession.Operation {
         case .opacity: return "预演透明度动画"
         case .pan: return "预演镜头居中"
         case .frameSubject: return "预演主体构图与推拉"
+        case .replayRotation: return "核验旋转复用、原关键帧及区间外姿态"
         case .staggerNod: return "核验双层错峰点头与逐帧回位"
         case .crossfade: return "核验双层淡入淡出与同步曲线"
         case .swapPositions: return "核验两层绕行间距与换位"
@@ -480,6 +507,158 @@ extension StudioToolSession {
             }
             guard let combined else { throw Problem.fitGeometry }
             return combined
+        }
+
+        // Transfer a real authored gesture, not a sampled/baked or regenerated
+        // one. The provider sees no key, name, UUID, geometry or control point.
+        private struct ReplayWindow {
+            let cue:Replay
+            let first:Int
+            let frames:[Int]
+            let keys:[Keyframe]
+            let base:Double
+            var last:Int { first + cue.last - cue.first }
+        }
+        private var pendingReplay:ReplayWindow?
+        private var checkedReplay:ReplayWindow?
+        private var verifiedReplay = false
+
+        private func replayWindow(_ cue:Replay) throws -> ReplayWindow {
+            let clock = draft.frameClock
+            guard draft == original, plan.actions.isEmpty, request.slots.count == 2,
+                  request.slots[0] != request.slots[1], draft.layers.count <= 256, draft.bones.count <= 256,
+                  draft.filmMaster == nil, draft.camera.multiplane?.enabled != true,
+                  let first = Int(exactly:(at*clock.rate).rounded()), abs(clock.seconds(first)-at) < 1e-8,
+                  let count = clock.count(seconds:draft.duration) else { throw Problem.replayTracks }
+            let start = clock.seconds(first), last = first+cue.last-cue.first, end = clock.seconds(last)
+            let src = clock.seconds(cue.first), out = clock.seconds(cue.last)
+            guard max(cue.last,last) < count, max(end,out) < draft.duration, max(end,out) <= 600,
+                  !draft.markersList.contains(where:{ ($0.time > start && $0.time <= end) || ($0.time > src && $0.time <= out) })
+            else { throw Problem.replayTracks }
+            let local = LayerMetadataEdit.localIDs(in:draft).subtracting(draft.linkedSceneList.map(\.groupID))
+            let masks = Set(draft.layers.flatMap { $0.maskStencils.map(\.source) })
+            for slot in 1...2 {
+                let l = try layer(slot), track = l.anim.rotation
+                let branch = Set([l.id] + draft.descendants(ofLayer:l.id))
+                guard l.kind == .vector || l.kind == .image || l.kind == .text || l.kind == .group,
+                      branch.isSubset(of:local), branch.isDisjoint(with:masks), !branch.contains(request.slots[2-slot]),
+                      l.visible, l.boundBoneIDs.isEmpty, l.memberMask == nil, l.maskStencils.isEmpty,
+                      l.timelineBlock == nil, l.planeTravel == nil, l.smartChannels?.isEmpty != false,
+                      l.jointPatch == nil, l.pathFollow == nil, l.anim.scaleX.isEmpty, l.anim.scaleY.isEmpty,
+                      !draft.smartBoneList.contains(where:{ $0.enabled && $0.targets.contains(where:{ $0.targetID == l.id }) }),
+                      !draft.actionList.contains(where:{ $0.layers[l.id] != nil }),
+                      !track.isMuted, !track.isDiscrete, track.modifier == nil,
+                      track.keys.allSatisfy({ $0.motion == nil }),
+                      (try? subjectMembers(l.id,in:draft)) != nil else { throw Problem.replayTracks }
+            }
+            let source = try layer(1).anim.rotation, target = try layer(2).anim.rotation
+            let keys = source.keys.filter { $0.time >= src-1e-8 && $0.time <= out+1e-8 }
+            // No gap surgery through a changing curve. Equal bracketing
+            // values (or an exterior hold) make the complete outside
+            // signal invariant, including subframes and the next ease.
+            guard (3...32).contains(keys.count), let opening = keys.first, let closing = keys.last,
+                  opening.value == closing.value, keys.contains(where:{ abs($0.value-opening.value) > 1e-6 }),
+                  target.keys.allSatisfy({ $0.time < start-1e-8 || $0.time > end+1e-8 }),
+                  !target.isEmpty || target.defaultValue == 0 else { throw Problem.replayTracks }
+            let left = target.keys.last(where:{ $0.time < start })
+            let right = target.keys.first(where:{ $0.time > end })
+            if let left, let right, left.value != right.value { throw Problem.replayTracks }
+            let base = left?.value ?? right?.value ?? 0
+            var frames = [Int]()
+            for key in keys {
+                guard let f = Int(exactly:(key.time*clock.rate).rounded()),
+                      abs(key.time-clock.seconds(f)) < 1e-8, f > (frames.last ?? -1)
+                else { throw Problem.replayTracks }
+                frames.append(f)
+            }
+            guard frames.first == cue.first, frames.last == cue.last else { throw Problem.replayTracks }
+            return ReplayWindow(cue:cue,first:first,frames:frames,keys:keys,base:base)
+        }
+
+        private mutating func stageReplay(_ w:ReplayWindow) throws {
+            let clock = draft.frameClock, source = try layer(1), target = try layer(2)
+            guard let j = draft.layerIndex(target.id) else { throw Problem.target }
+            var actual = target.anim.rotation
+            let cue = w.cue
+            // Native Track insertion (not raw: raw enforces 50ms, cannot
+            // transfer holds and discards layer Bézier handles).
+            for (index,k) in w.keys.enumerated() {
+                let time = clock.seconds(w.first+w.frames[index]-cue.first)
+                let value = w.base + (k.value-w.keys[0].value)*cue.scale
+                let terminal = index == w.keys.count-1
+                actual.setKey(time:time,value:value,easing:terminal ? .linear : k.easing,
+                              cp1:terminal ? nil : k.cp1,cp2:terminal ? nil : k.cp2)
+                guard let i = actual.keys.firstIndex(where:{ $0.time == time }) else { throw Problem.inconsistent }
+                actual.keys[i].editorialLabel = k.editorialLabel
+                if !terminal { actual.keys[i].curveWindow = k.curveWindow }
+            }
+            var candidate = draft
+            candidate.layers[j].anim.rotation = actual
+            candidate = try candidate.reconcilingLiveRigEdit(from:draft)
+            guard StudioWork.validCelTracks(candidate) else { throw Problem.inconsistent }
+            try PlaneTravelEdit.validate(in:candidate)
+            let track = candidate.layers[j].anim.rotation
+            let inserted = track.keys.filter { $0.time >= clock.seconds(w.first) && $0.time <= clock.seconds(w.last) }
+            guard inserted.count == w.keys.count else { throw Problem.inconsistent }
+            var ids = Set(draft.layers.flatMap { $0.anim.rotation.keys.map(\.id) })
+            var allowed = draft
+            for (i,newKey) in inserted.enumerated() {
+                var copy = w.keys[i]
+                guard ids.insert(newKey.id).inserted else { throw Problem.inconsistent }
+                copy.id = newKey.id
+                copy.time = clock.seconds(w.frames[i]-cue.first+w.first)
+                copy.value = w.base + cue.scale*(copy.value-w.keys[0].value)
+                if i == inserted.count-1 {
+                    copy.easing = .linear; copy.cp1 = nil; copy.cp2 = nil; copy.curveWindow = nil
+                }
+                allowed.layers[j].anim.rotation.keys.append(copy)
+            }
+            allowed.layers[j].anim.rotation.keys.sort { $0.time < $1.time }
+            guard allowed == candidate else { throw Problem.inconsistent }
+            let from = StudioDiscovery.label(source.name), to = StudioDiscovery.label(target.name)
+            let detail = "「\(from)」第 \(cue.first)–\(cue.last) 帧 → 「\(to)」第 \(w.first)–\(w.last) 帧 · \(cue.direction) \(cue.percent)% · \(inserted.count) 个独立旋转键，区间外不变。"
+            // Private review receipt only, not a general planner preset or
+            // permission to repeat a clipboard edit against another draft.
+            var a = ActionSpec()
+            a.preset = "replay_layer_rotation"; a.target = target.id.uuidString
+            a.duration = clock.seconds(w.last-w.first)
+            if let peak = inserted.max(by:{ abs($0.value-w.base) < abs($1.value-w.base) }) { a.value = peak.time }
+            plan.actions = [a]
+            report = ApplyReport(items:[AppliedAction(action:a,status:detail,endTime:clock.seconds(w.last))],end:clock.seconds(w.last))
+            reports.append(detail)
+            draft = candidate
+            checkedReplay = w
+        }
+
+        mutating func verifyReplay() async throws {
+            guard case .replayRotation = request.operations.last else { return }
+            guard let w = checkedReplay else { throw Problem.inconsistent }
+            let clock = draft.frameClock, target = try layer(2)
+            guard let old = original.layer(target.id), let source = original.layer(request.slots[0]) else { throw Problem.target }
+            let members = try subjectMembers(target.id,in:draft)
+            for offset in 0...(w.last-w.first) {
+                try Task.checkCancellation()
+                let time = clock.seconds(w.first+offset)
+                let sample = clock.seconds(w.cue.first+offset)
+                let delta = (source.anim.rotation.value(at:sample)-w.keys[0].value)*w.cue.scale
+                let before = Pose(project:original,time:time), after = Pose(project:draft,time:time)
+                guard abs(target.anim.rotation.value(at:time)-old.anim.rotation.value(at:time)-delta) < 1e-6,
+                      let matrix = before.layerTransform[target.id], let moved = after.layerTransform[target.id],
+                      abs(matrix.a*matrix.d-matrix.b*matrix.c) > 1e-9,
+                      (try? subjectBounds(members,pose:after)) != nil else { throw Problem.replayTracks }
+                let rotation = AffineTransform.rotation(radians:delta*Angle.deg2rad)
+                let expected = matrix * AffineTransform.translation(target.pivot) * rotation * AffineTransform.translation(-target.pivot)
+                guard zip(expected.array,moved.array).allSatisfy({ abs($0.0-$0.1) < 1e-6 }) else { throw Problem.replayTracks }
+                if target.kind == .group {
+                    let change = expected * matrix.inverted
+                    for child in members {
+                        guard let prior = before.layerTransform[child.id], let applied = after.layerTransform[child.id],
+                              zip((change * prior).array,applied.array).allSatisfy({ abs($0.0-$0.1) < 1e-6 })
+                        else { throw Problem.replayTracks }
+                    }
+                }
+            }
+            verifiedReplay = true
         }
 
         // Two independent, authored pivots. The provider chooses timing, never
@@ -975,6 +1154,7 @@ extension StudioToolSession {
             return expected
         }
         func sealed() throws -> PreparedPlan? {
+            if case .replayRotation = request.operations.last, !verifiedReplay { throw Problem.inconsistent }
             if case .staggerNod = request.operations.last, !verifiedNod { throw Problem.inconsistent }
             if case .crossfade = request.operations.last, !verifiedFade { throw Problem.inconsistent }
             if case .swapPositions = request.operations.last, !verifiedSwap { throw Problem.inconsistent }
@@ -986,6 +1166,9 @@ extension StudioToolSession {
 
         mutating func run(_ op:Operation,call:StudioToolCall,remaining:ArraySlice<Operation>) throws -> Object {
             let args = call.arguments
+            verifiedReplay = false
+            let replay = pendingReplay
+            pendingReplay = nil
             verifiedNod = false
             let nod = pendingNod
             pendingNod = nil
@@ -1024,6 +1207,12 @@ extension StudioToolSession {
                     data["centerable"] = offset != nil
                     if let offset { data["dx"] = offset.x; data["dy"] = offset.y }
                 }
+                if case .replayRotation(let cue) = remaining.first {
+                    guard slot == 2, readLayers == [1,2] else { throw Problem.invalid }
+                    let transfer = try replayWindow(cue)
+                    pendingReplay = transfer
+                    data["destination_frame"] = transfer.first
+                }
                 if case .staggerNod(let cue) = remaining.first {
                     guard slot == 2, readLayers == [1,2] else { throw Problem.invalid }
                     let timing = try nodWindow(cue)
@@ -1043,6 +1232,16 @@ extension StudioToolSession {
                     data["allowed_turns"] = route.turns.sorted()
                 }
                 return data
+            case .replayRotation(let cue):
+                guard remaining.isEmpty, readLayers == [1,2], let replay, replay.cue == cue,
+                      try Self.number(args,"slot") == 1, try Self.number(args,"partner_slot") == 2,
+                      try Self.number(args,"source_first") == Double(cue.first),
+                      try Self.number(args,"source_last") == Double(cue.last),
+                      try Self.number(args,"destination_frame") == Double(replay.first),
+                      try Self.number(args,"percent") == Double(cue.percent),
+                      args["direction"] as? String == cue.mode else { throw Problem.invalid }
+                try stageReplay(replay)
+                return ["state":"staged_only","edited_tool":op.name]
             case .staggerNod(let cue):
                 guard remaining.isEmpty, readLayers == [1,2], let nod, nod.cue == cue,
                       try Self.number(args,"slot") == 1, try Self.number(args,"partner_slot") == 2,
@@ -1465,6 +1664,7 @@ extension AppModel {
             history.append(try .init(call:call,output:output))
         }
         try current()
+        try await stage.verifyReplay()
         try await stage.verifyNod()
         try await stage.verifyFade()
         try await stage.verifySwap()
@@ -2332,6 +2532,19 @@ enum AnimationAgent {
             guard claimsRigidBoundary, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
                   exact.actions.count == 1, exact.actions.first?.preset == StudioDynamics.rigid.rawValue
             else { return nil }
+            return exact
+        }
+
+        private var claimsSpringGust:Bool {
+            let text = goal.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard text.hasPrefix("骨骼弹性"), let gust = text.range(of:"阵风",options:.backwards) else { return false }
+            return text[..<gust.lowerBound].contains("重力")
+        }
+        private var literalSpringGust:PlanSpec? {
+            guard claimsSpringGust, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                  exact.actions.count == 1, let action = exact.actions.first,
+                  action.preset == StudioDynamics.spring.rawValue, !action.text.isEmpty,
+                  StudioDynamics.spring.valid(action) else { return nil }
             return exact
         }
 
@@ -3971,7 +4184,7 @@ enum AnimationAgent {
             guard !StudioPlaneTravel.claims(goal), !StudioDynamics.claimsRebound(goal),
                   !(goal.contains("曲线组缓动") && goal.contains("阶梯错动")),
                   !claimsStyledGait, !claimsTransitionRepair, !claimsSupportRepair,
-                  !claimsPropHandoff, !claimsPlantRepair, !claimsRigidBoundary, !claimsCurveSnap
+                  !claimsPropHandoff, !claimsPlantRepair, !claimsRigidBoundary, !claimsCurveSnap, !claimsSpringGust
             else { return false }
             guard literalVisibility == nil, literalSources == nil, literalInkEdges == nil,
                   literalSolidFill == nil, literalPressure == nil, literalMohoScalar == nil,
@@ -6844,6 +7057,9 @@ enum AnimationAgent {
                     guard !claimsRigidBoundary || literalRigidBoundary?.actions == plan.actions else {
                         return error("Complete the exact rigid bake with the requested boundary and connection.")
                     }
+                    guard !claimsSpringGust || literalSpringGust?.actions == plan.actions else {
+                        return error("Complete the exact spring bake with the requested gust schedule.")
+                    }
                     if claimsRigGroupEdit {
                         guard let a = StudioRigGroupEdit.command(goal), plan.actions == [a],
                               let row = StudioRigGroupEdit.Row(a,in:original), row.matches(draft,from:original),
@@ -7093,6 +7309,11 @@ enum AnimationAgent {
                 checked = parsed
             } else if claimsRigidBoundary || (id == StudioDynamics.rigid.rawValue && !parsed.actions[0].shape.isEmpty) {
                 guard plan.actions.isEmpty, let exact = literalRigidBoundary, exact.actions == parsed.actions,
+                      StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions
+                else { return nil }
+                checked = parsed
+            } else if claimsSpringGust || (id == StudioDynamics.spring.rawValue && !parsed.actions[0].text.isEmpty) {
+                guard plan.actions.isEmpty, let exact = literalSpringGust, exact.actions == parsed.actions,
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions
                 else { return nil }
                 checked = parsed

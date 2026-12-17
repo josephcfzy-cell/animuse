@@ -1139,3 +1139,90 @@ extension FilmAgentTests {
         print("PASS model-drawn flexible strips · ordinary/speaking, two/three bones, mirror, cut holds and native readback")
     }
 }
+
+enum DrawnPupilFixture {
+    static func data(left:Bool, count:Any? = 2) throws -> Data {
+        let original = DrawnVoiceFixture.drawing(left:left)
+        var json = try JSONSerialization.jsonObject(with:original) as! [String:Any]
+        var pieces = json["pieces"] as! [[String:Any]]
+        let i = pieces.firstIndex { $0["part"] as? String == "头" }!
+        var paths = pieces[i]["paths"] as! [String]
+        let s = left ? -1 : 1
+        paths[paths.count-4] = "FFF5DF M \(35*s) -415 Q \(35*s) -429 \(57*s) -429 Q \(79*s) -429 \(79*s) -415 Q \(79*s) -401 \(57*s) -401 Q \(35*s) -401 \(35*s) -415 Z"
+        paths[paths.count-3] = "15283B M \(52*s) -416 C \(52*s) -423 \(62*s) -423 \(62*s) -416 C \(63*s) -407 \(51*s) -407 \(52*s) -416 Z"
+        paths[paths.count-2] = "FFFFEC M \(57*s) -417 L \(59*s) -420 L \(61*s) -417 Z"
+        pieces[i]["paths"] = paths
+        json["pieces"] = pieces
+        json["pupilInk"] = count
+        return try JSONSerialization.data(withJSONObject:json)
+    }
+}
+
+extension FilmAgentTests {
+    static func drawnPupilChecks() async throws {
+        typealias Drawing = DirectorDrawing.Speaking
+        for hint:Any? in [nil,"bad",0,-1,4,Int.max] {
+            let data = try DrawnPupilFixture.data(left:false,count:hint)
+            let original = try JSONDecoder().decode(Drawing.self,from:data).checked()
+            check(original.guide?.eyes == 4 && original.guide?.pupilInk == nil,
+                  "a broken pupil hint retains legacy eye and brows")
+        }
+        let white = "FFEEAA M 0 -30 L 30 -30 L 30 0 L 0 0 Z"
+        let good = "112233 M 10 -15 C 10 -20 20 -20 20 -15 L 10 -10 Z"
+        func travel(_ socket:String,_ pupil:String) -> Drawing.PupilTravel? {
+            let eye = DirectorPart("眼",0,0,socket+"\n"+pupil).art
+            return Drawing.PupilTravel(art:eye,count:1)
+        }
+        check(travel(white,good) != nil &&
+              travel(white,good.replacingOccurrences(of:"10 -20",with:"-1 -20")) == nil &&
+              travel("FFEEAA M 0 -30 L 30 -30 L 15 -15 L 30 0 L 0 0 Z",good) == nil &&
+              travel("FFEEAA M 0 -30 L 30 0 L 30 -30 L 0 0 Z",good) == nil &&
+              travel("FFEEAA M 0 -30 Q 15 -3 30 -30 L 30 0 L 0 0 Z",good) == nil,
+              "reject protruding controls, concavity, bow tie and inward curve, not just a bad box")
+        FilmFixture.reset(); MiMoOfflineProtocol.reset()
+        let vm = AppModel()
+        vm.plannerKind = .cloud
+        vm.cloudBaseURL = "https://example.invalid/drawn-acting-pupil"
+        let prompt = DrawnVoiceFixture.prompt.replacingOccurrences(of:"担心地",with:"抬眼地")
+            .replacingOccurrences(of:"惊喜地",with:"垂眼地")
+        let brief = DirectorRequest.agentFilmBrief(prompt)!
+        await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
+        let calls = FilmFixture.calls
+        check(vm.commits == 1 && calls.count == 3 && calls.filter { $0.contains("pupilInk") }.count == 2 &&
+              calls.allSatisfy { body in !DrawnVoiceFixture.lines.contains(where:body.contains) } &&
+              vm.filmAgent.steps.filter { $0.contains("瞳孔视线 · 18 个节点关键帧") }.count == 2,
+              "two guided model drawings, local acting, no extra prompt: \(vm.filmAgent.steps)")
+        let p = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let board = try FilmAgentStory.VoicePlan.parse(brief).paced(DrawnVoiceFixture.board)
+        let cuts = board.cuts(12)
+        for (actor,name) in DrawnVoiceFixture.cast.enumerated() {
+            let eye = p.layers.first { $0.name == name+" · 眼神" }!
+            let art = eye.art!, points = PointEditing.points(in:art)
+            let track = eye.pointAnimation!
+            let radius = Drawing.PupilTravel(art:art,count:2)!.radius
+            let head = p.layers.first { $0.name == name+" · 头" }!
+            check(eye.tags.contains("film-pupil") && eye.boundBoneIDs == head.boundBoneIDs &&
+                  eye.boundBoneIDs.count == 1 && eye.anim.scaleY.keys.contains { $0.value < 0.6 } &&
+                  p == vm.project,"pupil and blink stay on the same editable rigid eye after reopening")
+            let sign = actor == 0 ? 1.0 : -1.0
+            for (k,cut) in cuts.enumerated() {
+                let base = p.frameClock.seconds(cut.lowerBound), end = p.frameClock.seconds(cut.upperBound-1)
+                check(eye.vectorArt(at:base) == art && eye.vectorArt(at:end) == art,"neutral cut boundary")
+                let time = p.frameClock.seconds(cut.lowerBound+2)
+                let positions = track.positions(at:time)!
+                let delta = positions.last!-points.last!.position
+                if k == actor+1 { check((delta-Vec2(0,-sign*radius)).length < 1e-7,"external up/down cue") }
+                if k == 2-actor { check((delta-Vec2(sign*radius*0.73,0)).length < 1e-7,"listener attends to partner") }
+                for f in cut {
+                    let t = p.frameClock.seconds(f)+0.5/24
+                    let sample = PointEditing.points(in:eye.vectorArt(at:t)!)
+                    let shift = sample.last!.position-points.last!.position
+                    check(shift.length <= radius+1e-7 && zip(sample,points).allSatisfy { a,b in
+                        let expected = b.ref.shape < 2 ? Vec2.zero : shift
+                        return (a.position-b.position-expected).length < 1e-7
+                    },"white and outline fixed, every moving anchor, cubic handle and glint translated together")
+                }
+            }
+        }
+    }
+}

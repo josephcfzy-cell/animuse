@@ -25,7 +25,10 @@ enum PhysicsKeys {
     }
 
     static func writable(_ track: Track, at start: Double) throws {
-        guard !track.isDiscrete, !track.isMuted, track.modifier == nil else { throw Problem.driven }
+        // Terminal cycles and noise can affect held values even when no
+        // later keys exist. Baking must not flatten that authoring.
+        guard !track.isDiscrete, !track.isMuted, track.modifier == nil,
+              track.keys.allSatisfy({ $0.motion == nil }) else { throw Problem.driven }
         guard track.keys.allSatisfy({ $0.time >= 0 && $0.time <= start + 1e-9 && $0.value.isFinite }),
               zip(track.keys,track.keys.dropFirst()).allSatisfy({ $0.time + 1e-9 < $1.time }) else { throw Problem.occupied }
     }

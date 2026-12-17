@@ -144,7 +144,8 @@ struct DirectorDrawing:Decodable {
         let pieces: [Piece]
         let mouths: [[String]]
         private let faceInk: [Int]?
-        private enum CodingKeys: String, CodingKey { case pieces, mouths, faceInk }
+        private let pupilInk: Int?
+        private enum CodingKeys: String, CodingKey { case pieces, mouths, faceInk, pupilInk }
         init(from decoder: Decoder) throws {
             let box = try decoder.container(keyedBy:CodingKeys.self)
             pieces = try box.decode([Piece].self,forKey:.pieces)
@@ -152,24 +153,96 @@ struct DirectorDrawing:Decodable {
             // A missing or malformed hint must not trigger another art
             // request or invalidate otherwise usable legacy artwork.
             faceInk = try? box.decode([Int].self,forKey:.faceInk)
+            pupilInk = try? box.decode(Int.self,forKey:.pupilInk)
         }
         static let instructions = """
         Leave the mouth out of the head artwork. Add a second top-level JSON field named "mouths".
         This is an array of FOUR arrays of 1-4 path strings each, in order closed, slight, open, wide.
         Use the same path grammar and absolute stage coordinates as pieces. All four mouth poses
         must share a center inside the head, at least 4 units wide, increasing positive heights,
-        smaller than 65% head width and 40% head height. No words, audio or other fields.
+        smaller than 65% head width and 40% head height. No words, audio or unrequested fields.
         """
         static let actingInstructions = """
         Optional third top-level field for an editable profile: "faceInk":[E,B].
         The last E+B paths of 头 must then be ONE complete visible eye (E=1-5 contours,
         including pupil and glint), then its eyebrow (B=1-2). Place both entirely
         inside the face above all mouths. Omit faceInk for any other design.
+        For editable gaze, prefer "faceInk":[4,1],"pupilInk":2 (outline, convex eye white,
+        iris, glint, then brow). Optional top-level pupilInk counts the final 1-3 eye
+        contours moving together. Keep all their anchors and handles several units
+        inside the immediately preceding convex eye white. Omit pupilInk if unsure.
         """
 
         struct Guide {
             let eyes: Int
             let brows: Int
+            var pupilInk: Int? = nil
+        }
+
+        /// An inscribed polygon, NOT a bounding-box clip. Split each Bezier
+        /// twice by de Casteljau; the subarc's handles must remain outside
+        /// its chord. Thus it can be continuously replaced by the chord
+        /// without crossing any interior point. Test every vertex against
+        /// every chord as a convexity + winding guard, including reflections.
+        struct PupilTravel {
+            let firstShape:Int
+            let radius:Double
+
+            init?(art:VectorArt, count:Int) {
+                guard (1...3).contains(count), count < art.shapes.count else { return nil }
+                let first = art.shapes.count-count
+                let moving = PointEditing.points(in:VectorArt(shapes:Array(art.shapes.suffix(count))))
+                guard !moving.isEmpty, !Rect.bounding(points:moving.map(\.position)).isEmpty else { return nil }
+                let socket = art.shapes[first-1].commands
+                guard case .move(let origin)? = socket.first, case .close? = socket.last else { return nil }
+                var arcs = [[Vec2]](), cursor = origin
+                func split(_ points:[Vec2],_ depth:Int) {
+                    if depth == 0 { arcs.append(points); return }
+                    var left = [points[0]], right = [points[points.count-1]], level = points
+                    while level.count > 1 {
+                        level = zip(level,level.dropFirst()).map { ($0.0+$0.1)*0.5 }
+                        left.append(level[0])
+                        right.append(level[level.count-1])
+                    }
+                    split(left,depth-1)
+                    split(Array(right.reversed()),depth-1)
+                }
+                for command in socket.dropFirst().dropLast() {
+                    switch command {
+                    case .line(let p): arcs.append([cursor,p]); cursor = p
+                    case .quad(let c,let p): split([cursor,c,p],2); cursor = p
+                    case .cubic(let a,let b,let p): split([cursor,a,b,p],2); cursor = p
+                    default: return nil
+                    }
+                }
+                if cursor != origin { arcs.append([cursor,origin]) }
+                let ring = arcs.map { $0[0] }
+                guard ring.count >= 3, Set(ring).count == ring.count else { return nil }
+                let centre = ring.reduce(Vec2.zero,+)/Double(ring.count)
+                let bounds = Rect.bounding(points:ring)
+                var travel = min(6,bounds.width*0.14,bounds.height*0.18)
+                var orientation:Double?
+                for arc in arcs {
+                    let a = arc[0], normal = (arc[arc.count-1]-a).perpendicular.normalized
+                    let side = (centre-a).dot(normal)
+                    let sign = side > 0 ? 1.0 : -1.0
+                    guard abs(side) > 1e-6, orientation == nil || orientation == sign else { return nil }
+                    orientation = sign
+                    let inward = normal*sign
+                    guard ring.allSatisfy({ ($0-a).dot(inward) >= -1e-8 }),
+                          arc.dropFirst().dropLast().allSatisfy({ ($0-a).dot(inward) <= 1e-8 }) else { return nil }
+                    for point in moving {
+                        // Keep the authored outline inside too, not just
+                        // the pupil/highlight's fill and control points.
+                        let shape = art.shapes[first+point.ref.shape]
+                        guard shape.strokeHex == nil || shape.strokeWidth == 0 else { return nil }
+                        travel = min(travel,(point.position-a).dot(inward)-0.5)
+                    }
+                    guard travel >= 0.5 else { return nil }
+                }
+                firstShape = first
+                radius = travel
+            }
         }
 
         /// Never guess anatomy from an artist's colours. Split only a
@@ -187,7 +260,8 @@ struct DirectorDrawing:Decodable {
                   brow.width <= head.width*0.55, brow.height <= head.height*0.22,
                   abs(brow.center.x-eye.center.x) <= max(eye.width,brow.width)*0.6,
                   brow.maxY <= eye.minY, eye.maxY < mouths.minY else { return nil }
-            return Guide(eyes:counts[0],brows:counts[1])
+            let pupil = pupilInk.flatMap { (1...3).contains($0) && $0 < counts[0] ? $0 : nil }
+            return Guide(eyes:counts[0],brows:counts[1],pupilInk:pupil)
         }
 
         func checked() throws -> (parts:[DirectorPart],poses:[[VectorShape]],guide:Guide?) {

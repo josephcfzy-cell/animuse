@@ -53,6 +53,17 @@ do {
         }
         check(try ProjectFile.decode(JSONEncoder().encode(p)) == p,"linked keys reopen")
     }
+    for index in [1,2] {
+        var driven = source
+        driven.layers[index].anim.x.setKey(time:0,value:0)
+        driven.layers[index].anim.x.keys[0].motion = .noise(amplitude:8,frequency:2,seed:3)
+        try ProjectFile.validate(driven)
+        for mode in [RigidStage.Link.rod,.rope,.free] {
+            s.link = mode
+            rejected(driven,s,index == 2 ? "moving fixed anchor via terminal noise" : "preserve driven seam")
+        }
+    }
+    s.link = .rope
     s.bodies[1].velocity = Vec2(-40,0); s.last = 24
     var slack = source
     _ = try RigidStage.bake(s,in:&slack)

@@ -124,6 +124,15 @@ private final class Tool26Transport:URLProtocol {
                       abs(dx-(fixture.offsets["dx"] ?? 130)) < 1e-8,
                       abs(dy-(fixture.offsets["dy"] ?? 103)) < 1e-8,
                       abs(z-(fixture.offsets["zoom"] ?? 96.0/40.0)) < 1e-8 else { throw Probe.geometry }
+            } else if name == "inspect_layer", fixture.operations.last == "replay_layer_rotation" {
+                var fields:Set<String> = ["slot","visible","opacity_track"]
+                if i == 1 {
+                    fields.insert("destination_frame")
+                    guard parsed["destination_frame"] as? Int == 24 else { throw Probe.geometry }
+                }
+                guard Set(parsed.keys) == fields, parsed["slot"] as? Int == i+1,
+                      parsed["visible"] as? Bool == true, parsed["opacity_track"] as? Double == 1
+                else { throw Probe.privacy }
             } else if name == "inspect_layer", fixture.operations.last == "stagger_layer_nods" {
                 var fields:Set<String> = ["slot","visible","opacity_track"]
                 if i == 1 {
@@ -172,8 +181,12 @@ private final class Tool26Transport:URLProtocol {
         var args:Object
         switch current {
         case "inspect_layer":
-            let pair = fixture.operations.last == "stagger_layer_nods" || fixture.operations.last == "swap_layer_positions" || fixture.operations.last == "crossfade_layers"
+            let pair = fixture.operations.last == "replay_layer_rotation" || fixture.operations.last == "stagger_layer_nods" || fixture.operations.last == "swap_layer_positions" || fixture.operations.last == "crossfade_layers"
             args = ["slot":pair ? index+1 : 1]
+        case "replay_layer_rotation":
+            guard let first = resultRows.last?["destination_frame"] as? Int else { throw Probe.history }
+            args = ["slot":1,"partner_slot":2,"source_first":0,"source_last":24,"destination_frame":first,
+                    "percent":80,"direction":fixture.offsets["same"] == 1 ? "same" : "mirror"]
         case "stagger_layer_nods":
             guard let choices = resultRows.last?["allowed_rhythms"] as? [String], !choices.isEmpty else { throw Probe.history }
             args = ["slot":1,"partner_slot":2,"degrees":12,"partner_degrees":-8,
@@ -209,6 +222,10 @@ private final class Tool26Transport:URLProtocol {
         var name = current, id = "tool-\(index)"
         let fail = index == fixture.failAt ? fixture.fail : ""
         switch fail {
+        case "replay-first": args["source_first"] = 1
+        case "replay-last": args["source_last"] = 25
+        case "replay-start": args["destination_frame"] = 25
+        case "replay-sign": args["direction"] = "same"
         case "nod-sign": args["partner_degrees"] = 8
         case "nod-angle": args["degrees"] = 13
         case "nod-offset": args["delay_frames"] = 3
@@ -380,6 +397,117 @@ extension StudioChatTests {
         check(camera.proposed.camera.x.value(at:2) == 128 && camera.proposed.camera.y.value(at:2) == 96 &&
               camera.proposed.camera.zoom == p.camera.zoom && camera.proposed.layers == p.layers,"real camera keys, zoom and stage untouched")
         vm.finishStudioReview(camera,apply:true); vm.undo(); check(vm.project == p,"checked camera undo")
+
+        // Transfer one real segment, including a hold, different easing,
+        // Bézier handles and an editorial label. Preserve both tails.
+        let replayPrompt = "Agent：工具对话：检查所选图层；检查图层《幕布-私有V7》；把第一层第0至24帧的旋转镜像复用到第二层当前帧，幅度80%"
+        let replayNames = ["inspect_layer","inspect_layer","replay_layer_rotation"]
+        let replayText = "检查图层 SLOT_1；检查图层 SLOT_2；把 SLOT_1 第 0 至 24 帧的旋转镜像复用到 SLOT_2 当前帧，幅度 80%"
+        func replayExample(_ numerator:Int,_ denominator:Int) throws -> Project {
+            var example = p
+            try example.setFrameRate(numerator:numerator,denominator:denominator)
+            let rate = example.frameClock
+            example.layers[1].pivot = Vec2(210,174)
+            var input = Track(), output = Track()
+            input.setKey(time:0,value:10.5,easing:.easeIn)
+            input.setKey(time:rate.seconds(5),value:-3.5,easing:.bezier,cp1:Vec2(0.2,0.8),cp2:Vec2(0.7,0.9))
+            input.setKey(time:rate.seconds(14),value:31.5,easing:.linear)
+            input.setKey(time:rate.seconds(15),value:31.5,easing:.easeOut)
+            input.setKey(time:rate.seconds(24),value:10.5,easing:.easeInBack)
+            input.setKey(time:rate.seconds(25),value:12.5)
+            input.keys[2].editorialLabel = .red
+            output.setKey(time:rate.seconds(1),value:20)
+            output.setKey(time:rate.seconds(21),value:3.75)
+            output.setKey(time:rate.seconds(50),value:3.75,easing:.easeOut)
+            output.setKey(time:rate.seconds(53),value:-4)
+            output.keys[2].editorialLabel = .blue
+            example.layers[0].anim.rotation = input
+            example.layers[1].anim.rotation = output
+            return example
+        }
+        let replayExample24 = try replayExample(24,1)
+        for wire in [StudioDispatch.Wire.completions,.messages,.responses] {
+            let same = wire == .messages
+            let direction = same ? "同向" : "镜像"
+            let prompt = replayPrompt.replacingOccurrences(of:"镜像",with:direction)
+            let text = replayText.replacingOccurrences(of:"镜像",with:direction)
+            let scene = try replayExample(wire == .responses ? 30000 : 24,wire == .responses ? 1001 : 1)
+            setup(wire,fixture:fixture(replayNames,text,["same":same ? 1 : 0]),source:scene)
+            let clock = scene.frameClock
+            vm.currentTime = clock.seconds(24)
+            await vm.sendChat(prompt); network(3)
+            guard let review = vm.pendingStudioReview else { throw StudioToolSession.Problem.inconsistent }
+            let input = scene.layers[0].anim.rotation, old = scene.layers[1].anim.rotation
+            let track = review.proposed.layers[1].anim.rotation
+            var restored = review.proposed
+            restored.layers[1].anim.rotation = old
+            check(restored == scene && vm.project == scene && !vm.history.canUndo &&
+                  track.keys.count == old.keys.count+5 && review.summary.contains(where:{ $0.contains(direction) }),
+                  "transfer changes only proposed target track, not the document")
+            let copies = Array(track.keys.dropFirst(2).prefix(5))
+            check(Array(track.keys.prefix(2))+Array(track.keys.suffix(2)) == old.keys &&
+                  copies.map(\.time) == [24,29,38,39,48].map({clock.seconds($0)}) &&
+                  copies[1].cp1 == input.keys[1].cp1 && copies[1].cp2 == input.keys[1].cp2 &&
+                  copies[2].editorialLabel == .red && copies.last?.easing == .linear,
+                  "exact timing, local labels, handles and outside key identities")
+            check(review.initialTime == clock.seconds(38) || review.initialTime == clock.seconds(39),
+                  "review opens inside the actual gesture")
+            for halfFrame in 0...120 {
+                let t = clock.seconds(halfFrame)/2
+                var expected = old.value(at:t)
+                if (48...96).contains(halfFrame) {
+                    let sample = clock.seconds(halfFrame-48)/2
+                    expected += (input.value(at:sample)-10.5)*(same ? 0.8 : -0.8)
+                }
+                check(abs(track.value(at:t)-expected) < 1e-6,"exact replay including half-frames, hold and both tails")
+            }
+            vm.finishStudioReview(review,apply:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            check(reopened == review.proposed && vm.history.undoStack.count == 1,"one editable transfer survives reload")
+            vm.undo(); check(vm.project == scene && !vm.history.canUndo,"one replay undo")
+            for attack in ["target","partner","replay-first","replay-last","replay-start","replay-sign","percent","approval","index-type","repeat-id"] {
+                setup(wire,fixture:fixture(replayNames,replayText,[:],fail:attack,at:2),source:replayExample24)
+                await vm.sendChat(replayPrompt); network(3)
+                check(vm.project == replayExample24 && vm.pendingStudioReview == nil && !vm.history.canUndo,
+                      "untrusted replay argument rejected: "+attack)
+            }
+        }
+        for bad in [replayPrompt+"；隐藏它",replayPrompt.replacingOccurrences(of:"80%",with:"151%"),
+                    replayPrompt.replacingOccurrences(of:"0至24",with:"24至0"),
+                    replayPrompt.replacingOccurrences(of:"0至24",with:"0至121"),
+                    replayPrompt.replacingOccurrences(of:"《幕布-私有V7》",with:"《主角-内部项目V7》"),
+                    "只用本机，"+replayPrompt] {
+            setup(.messages,fixture:fixture(replayNames,replayText,[:]),source:replayExample24)
+            await vm.sendChat(bad); network(0)
+            check(vm.project == replayExample24 && vm.pendingStudioReview == nil,"malformed replay not sent")
+        }
+        for index in 0...8 {
+            var example = replayExample24
+            switch index {
+            case 0: example.layers[1].anim.rotation.setKey(time:1,value:3.75)
+            case 1: example.layers[1].anim.rotation.setKey(time:2,value:3.75)
+            case 2: example.layers[1].anim.rotation.keys[2].value = 4
+            case 3: example.layers[0].anim.rotation.keys[4].value = 0
+            case 4: example.layers[0].anim.rotation.keys[1].time += 0.001
+            case 5: example.layers[0].anim.rotation.muted = true
+            case 6: example.layers[1].anim.rotation.keys[0].motion = .smooth
+            case 7: example.layers[1].anim.rotation.setKey(time:1.333,value:3.75)
+            default: break
+            }
+            setup(.responses,fixture:fixture(replayNames,replayText,[:]),source:example)
+            if index == 8 { vm.currentTime = 1.01 }
+            await vm.sendChat(replayPrompt); network(2)
+            check(vm.project == example && vm.pendingStudioReview == nil && !vm.history.canUndo,
+                  "reject occupied seams, changing tails, nonreturning and driven motion")
+        }
+        for stale in [false,true] {
+            setup(.responses,fixture:fixture(replayNames,replayText,[:]),source:replayExample24)
+            await vm.sendChat(replayPrompt); network(3)
+            guard let review = vm.pendingStudioReview else { throw StudioToolSession.Problem.inconsistent }
+            if stale { vm.revision += 1 }
+            vm.finishStudioReview(review,apply:stale)
+            check(vm.project == replayExample24 && !vm.history.canUndo,"no stale or declined replay")
+        }
 
         // Unlike a global move, these acting cues are relative to each
         // individual pivot, even when the parent is already moving.

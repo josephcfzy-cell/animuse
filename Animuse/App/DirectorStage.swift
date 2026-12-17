@@ -830,9 +830,11 @@ enum DirectorStage {
 
     static let handshakeArmInstruction = "\nFor handshakeBeat draw a separate 近臂: the shoulder pivot near x=0, y=-300; a nearly straight downward arm reaching at least 200 units, with limb:[elbowX,elbowY,wristX,wristY,palmX,palmY] inside the artwork. Both elbow and wrist segments should be similar in length. A four-coordinate limb cannot grip."
 
+    static let throwArmInstruction = handshakeArmInstruction.replacingOccurrences(of:"handshakeBeat",with:"throwArc")
+
     static func requireHandshakeArm(_ needed:Bool,in parts:[DirectorPart]) throws {
         if needed && !parts.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil }) {
-            throw DirectionFailure("动态握手需要独立近臂，limb 需填肘、腕、掌端共六个整数并落在臂部原画内。")
+            throw DirectionFailure("动态握手或指定弧线抛接需要独立近臂，limb 需填肘、腕、掌端共六个整数并落在臂部原画内。")
         }
     }
 
@@ -2349,7 +2351,7 @@ enum DirectorStage {
                         p.layers[layer].tags.append("film-transfer")
                     }
                     if possessions[prop]!.moments.isEmpty || receiver != nil {
-                        possessions[prop]!.moments.append(.init(shot:k,holder:sender,receiver:receiver))
+                        possessions[prop]!.moments.append(.init(shot:k,holder:sender,receiver:receiver,arc:shot.throwArc))
                     }
                 } else if possessions[prop] == nil {
                     // Decorative props keep the old fleeting reveal. An
@@ -2699,6 +2701,7 @@ enum DirectorStage {
         _ = try timedLensNotes(board,brief:brief,seconds:seconds,in:p)
         _ = try gestureNotes(board,seconds:seconds,in:p)
         _ = try handshakeNotes(board,seconds:seconds,in:p)
+        _ = try throwNotes(board,seconds:seconds,in:p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         for actor in profilePlates.keys {
@@ -3009,11 +3012,94 @@ enum DirectorStage {
         }
     }
 
+    /// No trust in a cue label: the two native palm chains and editable
+    /// prop channels must reproduce the same exchange on every picture
+    /// frame. This is a 2D pivot/contact check, not a silhouette test.
+    static func throwNotes(_ board:DirectorBoard,seconds:Int,in p:Project) throws -> [String] {
+        guard board.needsThrowArc else { return [] }
+        try board.validateClock(seconds)
+        let cuts = board.cuts(seconds)
+        var notes = [String]()
+        for (i,shot) in board.shots.enumerated() {
+            guard let arc = shot.throwArc else { continue }
+            let failed = DirectionFailure("镜 \(i+1) 的\(arc.title)缺少可见掌端、有效飞程或逐帧道具轨迹，请让两位分层演员分开站定、保持全景。未保存。")
+            let cut = cuts[i]
+            guard cut.count >= 48,board.cast.count == 2,shot.moves.count == 2,
+                  let sender = shot.moves.firstIndex(of:"抛出"),let catcher = shot.moves.firstIndex(of:"接住"),
+                  let prop = shot.prop,shot.lens == "全景",shot.carry == nil,
+                  p.camera.multiplane?.enabled != true,p.frameClock.rate == 24,
+                  p.canvasWidth == 1920,p.canvasHeight == 1080,
+                  p.bones.count+p.layers.count <= 1_500_000/(seconds*24) else { throw failed }
+            let props = p.layers.filter { $0.parentID == nil && $0.tags.contains("film-prop:"+prop) }
+            guard props.count == 1,let layer = props.first,layer.tags.contains("film-transfer") else { throw failed }
+            let first = Double(cut.lowerBound)/24,last = Double(cut.upperBound-1)/24
+            for channel in [layer.anim.x,layer.anim.y] {
+                let keys = channel.keys.filter { $0.time >= first && $0.time <= last }
+                guard keys.count == cut.count,!channel.isMuted,!channel.isDiscrete,channel.modifier == nil else { throw failed }
+                for (key,frame) in zip(keys,cut) {
+                    guard key.time == Double(frame)/24,key.motion == nil,key.curveWindow == nil,
+                          key.easing == (frame == cut.upperBound-1 ? .segmentStep : .linear) else { throw failed }
+                }
+            }
+            func palm(_ actor:Int) throws -> Layer {
+                let name = board.cast[actor].name
+                let matches = p.layers.filter { $0.kind == .vector && $0.name == name+" · 近臂" && $0.boundBoneIDs.count == 3 }
+                guard matches.count == 1,let part = matches.first,let id = part.parentID,
+                      let root = p.layer(id),root.kind == .group,root.name == name,root.parentID == nil,
+                      root.childIDs.contains(part.id),root.tags.contains("director:drawn-rig") else { throw failed }
+                let bones = part.boundBoneIDs.compactMap { p.bone($0) }
+                guard bones.count == 3,bones[1].parentID == bones[0].id,bones[2].parentID == bones[1].id,
+                      bones[2].tags.contains("director:hand"),bones.allSatisfy({
+                        $0.tags.contains("director:actor:\(actor)") && $0.tags.contains("director:part:近臂")
+                      }) else { throw failed }
+                return part
+            }
+            let from = try palm(sender),to = try palm(catcher)
+            // Integer rounding is deliberately independent of the baker's
+            // floating-point fraction. Endpoints follow the final paced cut.
+            let padding = ((cut.count-1)*22+50)/100
+            let release = cut.lowerBound+padding,arrival = cut.upperBound-1-padding
+            let stamp = FilmPropFoley.tag(shot:i,frame:arrival,giver:sender,receiver:catcher,grip:.layer(to.id))
+            guard layer.tags.filter({ $0.hasPrefix("film-catch:\(i):") }) == [stamp] else { throw failed }
+            func mark(_ part:Layer,_ pose:Pose) throws -> Vec2 {
+                guard pose.isVisible(part),let placement = pose.layerTransform[part.id],
+                      let id = part.boundBoneIDs.last,let hand = p.bone(id),pose.boneWorld[id] != nil,
+                      !pose.inactiveBoneIDs.contains(id) else { throw failed }
+                return placement.apply(pose.boneTail(hand))
+            }
+            let a = try mark(from,Pose(project:p,time:Double(release)/24))
+            let b = try mark(to,Pose(project:p,time:Double(arrival)/24))
+            guard (b.x-a.x)*(sender == 0 ? 1.0 : -1.0) >= 125 else { throw failed }
+            for frame in cut {
+                try Task.checkCancellation()
+                let pose = Pose(project:p,time:Double(frame)/24)
+                guard pose.isVisible(layer),let m = pose.layerTransform[layer.id] else { throw failed }
+                let actual = m.apply(layer.pivot)
+                let expected:Vec2
+                if frame <= release { expected = try mark(from,pose) }
+                else if frame >= arrival { expected = try mark(to,pose) }
+                else {
+                    let u = Double(frame-release)/Double(arrival-release)
+                    // Equivalent quadratic Bezier, with midpoint control
+                    // offset twice the requested mid-flight chord height.
+                    let handle = (a+b)*0.5-Vec2(0,2*arc.lift)
+                    expected = (a*(1-u)+handle*u)*(1-u)+(handle*(1-u)+b*u)*u
+                }
+                guard actual.distance(to:expected) < 1e-5,pose.camera.zoom > 0,
+                      abs(actual.x-pose.camera.center.x)*pose.camera.zoom <= 0.47*p.canvasWidth,
+                      abs(actual.y-pose.camera.center.y)*pose.camera.zoom <= 0.47*p.canvasHeight else { throw failed }
+            }
+            notes.append("镜 \(i+1) · \(arc.title) · \(board.cast[sender].name) 第 \(release+1) 帧出手，\(board.cast[catcher].name) 第 \(arrival+1) 帧接住 · \(cut.count) 帧复检")
+        }
+        return notes
+    }
+
     private struct PropContinuity {
         struct Moment {
             let shot:Int
             let holder:Int
             let receiver:Int?
+            let arc:DirectorBoard.ThrowArc?
         }
         let layer:Int
         var moments:[Moment] = []
@@ -3079,7 +3165,7 @@ enum DirectorStage {
                 var flight:(a:Vec2,b:Vec2,rise:Double)?
                 if let receiver = cue.receiver {
                     let a = hand(cue.holder,release), b = hand(receiver,catchFrame)
-                    flight = (a,b,min(278,max(160,abs(b.x-a.x)*0.44)))
+                    flight = (a,b,cue.arc?.lift ?? min(278,max(160,abs(b.x-a.x)*0.44)))
                     // A sound can only be anchored at a real articulated grip.
                     // Flat legacy artwork still renders but gets no contact proof.
                     if grip(cue.holder) != nil, let binding = grip(receiver) {

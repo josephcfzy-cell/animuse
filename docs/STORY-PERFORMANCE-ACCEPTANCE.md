@@ -18,6 +18,8 @@
 
 - `python3 FilmAgentTests/trail_contract.py`、`python3 FilmAgentTests/handshake_contract.py` 与 `python3 StudioChatTests/tool_nod_contract.py`：衣带和尾巴骨链、双人握手和错峰表演的独立验证，不执行原生渲染。
 
+- `python3 Tests/staged-character-contract.py`：核对定时阵风、两种抛物弧、眼白内瞳孔活动和旋转片段复用的源码边界与独立算术。
+
 ## 收到统一编译指令后
 
 1. 先跑 `bash StudioChatTests/run.sh` 、`bash FilmAgentTests/run.sh` 、`bash MotionTrackingTests/run.sh` 和 `bash RigidStageTests/run.sh`。验证三种模型协议的拦截回放、工具回执、模型缺失/取消/错误参数无副作用、预演与撤销、成片和时间轴。拦截回放不证明实际 API 可用，不发送密钥。
