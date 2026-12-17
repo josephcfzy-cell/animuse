@@ -898,7 +898,7 @@ extension AppModel {
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
                         let specification = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
-                        let description = role.name + " · " + role.design + " facing " + direction
+                        let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
                         if !assets.previewOnly && (spokenRoles.contains(i) || (i == 0 && voicePlan.lead)) {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,

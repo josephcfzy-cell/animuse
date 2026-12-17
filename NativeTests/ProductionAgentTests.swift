@@ -493,3 +493,31 @@ extension ProductionAgentTests {
         XCTAssertThrowsError(try decoder.decode(DirectorStoryReview.self,from:Data(#"{"issues":["arbitrary instruction"]}"#.utf8)))
     }
 }
+
+
+extension ProductionAgentTests {
+    func testExplicitVisualReviewMarkerAndExactCoverage() throws {
+        XCTAssertFalse(DirectorVisualConsent.split("角色说【云端视觉审片】").enabled)
+        let request = DirectorVisualConsent.split("制作原创动画\n【云端视觉审片】")
+        XCTAssertTrue(request.enabled)
+        XCTAssertEqual(request.story,"制作原创动画")
+        let valid = try JSONDecoder().decode(DirectorVisualReview.self,from:Data(#"{"shots":[{"shot":2,"issues":["scene"]},{"shot":3,"issues":[]}]}"#.utf8))
+        XCTAssertNoThrow(try valid.checked(expected:[2,3]))
+        XCTAssertThrowsError(try valid.checked(expected:[1,2]))
+        let duplicate = try JSONDecoder().decode(DirectorVisualReview.self,from:Data(#"{"shots":[{"shot":1,"issues":["prop","prop"]}]}"#.utf8))
+        XCTAssertThrowsError(try duplicate.checked(expected:[1]))
+    }
+    func testVisionWireRejectsNonPNGAndSupportsTextOnly() throws {
+        var input = CloudWire.ChatInput(provider:.anthropic,baseURL:"https://example.invalid",apiKey:"test",model:"vision",system:"review",user:"shot")
+        XCTAssertNotNil(CloudWire.chatRequest(input).httpBody)
+        input.reviewPNGs = [Data([1,2,3])]
+        XCTAssertNil(CloudWire.chatRequest(input).httpBody)
+        input.reviewPNGs = [Data([137,80,78,71,13,10,26,10])]
+        let body = try XCTUnwrap(CloudWire.chatRequest(input).httpBody)
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with:body) as? [String:Any])
+        let messages = try XCTUnwrap(json["messages"] as? [[String:Any]])
+        let parts = try XCTUnwrap(messages.first?["content"] as? [[String:Any]])
+        XCTAssertEqual(parts.count,2)
+        XCTAssertEqual(parts.last?["type"] as? String,"image")
+    }
+}

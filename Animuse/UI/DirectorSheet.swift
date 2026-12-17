@@ -258,6 +258,7 @@ struct DirectorSheet:View {
                 Stepper("时长 \(seconds) 秒",value:$seconds,in:6...30)
             }
             TextField("原创场景",text:guarded(binding.setting))
+            Text("统一美术指导 · "+b.sharedArtDirection).font(.caption).foregroundStyle(.secondary)
             Button("修改要求或重新选角") { board = nil; drawings = [:]; branches = [:]; localStorySources = []; requiredNames = ""; notes = ""; failure = nil }
             if cloud || !notes.isEmpty || (privacy.locked && !requiredNames.isEmpty) {
                 TextField("必选角色（可选，逗号分隔）",text:guarded($requiredNames))
@@ -518,7 +519,7 @@ struct DirectorSheet:View {
                         status = "绘制角色 \(i+1) / \(b.cast.count)"
                         let role = b.cast[i]
                         let client = try service()
-                        let input = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")
+                        let input = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")+"\nShared art direction: "+b.sharedArtDirection
                         let spec = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : b.needsThrowArc ? DirectorStage.throwArmInstruction : "")
                         let response = try await client.ask(DirectorDrawing.self,system:spec,input:input) {
                             if b.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }

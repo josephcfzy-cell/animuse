@@ -21,3 +21,9 @@
 - Only a fully model-generated project without attached or existing source artwork may use this opt-in. Up to three generated preview PNGs per request, each <=768 KiB, through the same configured HTTPS model endpoint. No imported artwork or original document bytes are sent. A vision-capable model is required; failures are not silently treated as approval.
 - The reviewer inspects the midpoint of each shot in order and returns fixed issue codes. Scene/lighting and featured prop errors permit one bounded redraw pass for at most three assets; the whole scene is recompiled and reviewed again. Other errors or repeat failures block delivery. Character, motion and camera repair are not implemented by this review.
 - Review occurs before final audio, lip-sync and export. It is sampled still review, not frame-by-frame motion evaluation or a guarantee of cinematic quality. No real endpoint or native build has been run.
+
+## Original art direction and depth
+
+- The production storyboard must provide a bounded, shared artDirection; the same text conditions all original character, scenery and prop requests, including redraws.
+- Model-authored scenery may attach native editable gradients to indexed contours and add at most two foreground layers, spatially constrained to stage edges or the bottom. Cut visibility remains managed by the existing set gates. This is layered composition, not true 3D reconstruction or verified artistic excellence.
+- Added native regression cases for exact visual review coverage, consent parsing and bounded PNG wire validation. These are source-only and unexecuted.

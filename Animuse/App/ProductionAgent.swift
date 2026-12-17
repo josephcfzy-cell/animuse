@@ -423,6 +423,8 @@ struct DirectorBoard: Codable, Equatable {
     var lockedShotFrames: [Int]? = nil
     // Stable object ID -> story-specific appearance. Old boards may omit it.
     var propDesigns: [String:String]? = nil
+    var artDirection: String? = nil
+    var sharedArtDirection: String { artDirection ?? "Coherent original 2D animated-film artwork; consistent proportions, color palette and lighting across all assets." }
 
     static let lenses = ["全景","推进","双人","主角","对手","中间角色","拉远"]
 
@@ -575,6 +577,7 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("锁定镜头帧数不合规。")
             }
         }
+        if let artDirection, !valid(artDirection,360) { throw DirectionFailure("统一美术指导需要 1–360 字。") }
         let props = Set(shots.compactMap(\.prop))
         guard props.count <= 8, propDesigns.map({ designs in Set(designs.keys).isSubset(of:props) && designs.values.allSatisfy { valid($0,180) } }) ?? true else {
             throw DirectionFailure("最多八个不同原创道具；设计名称须对应分镜，描述最多180字。")
@@ -751,7 +754,7 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     static let instructions = """
-    Plan a coherent 2D animation in Chinese. Output one strict JSON object only.
+    Plan a coherent 2D animation in Chinese. Output one strict JSON object only. Include top-level artDirection (1–360 characters) describing a single story-specific art direction: visual genre, line and shape language, color palette, material, proportions and key light. All character, scene and prop artists will receive this same direction. Do not rely on generic quality adjectives.
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
     For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
@@ -1045,6 +1048,7 @@ extension DirectorService {
             guard board.shots.first?.location == board.setting else {
                 throw DirectionFailure("首镜 location 必须明确且与 setting 一致，避免套用旧场景推断。")
             }
+            guard board.artDirection != nil else { throw DirectionFailure("必须提供 artDirection 统一美术指导。") }
             let required = Set(board.shots.compactMap(\.prop))
             guard Set((board.propDesigns ?? [:]).keys) == required else {
                 throw DirectionFailure("propDesigns 必须为每件分镜道具提供原创设计。")

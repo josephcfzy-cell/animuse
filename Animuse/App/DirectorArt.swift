@@ -498,8 +498,15 @@ enum DirectorArt {
 /// No lookup by stock theme name and no substitution on invalid output.
 struct DirectorScenery: Decodable, Sendable {
     struct Piece: Decodable, Sendable {
+        struct Light: Decodable, Sendable {
+            let path: Int
+            let to: String
+            let angle: Int
+        }
         let name: String
         let paths: [String]
+        var foreground: Bool? = nil
+        var lights: [Light]? = nil
     }
     let background: String
     let pieces: [Piece]
@@ -507,10 +514,10 @@ struct DirectorScenery: Decodable, Sendable {
     static let instructions = """
     Draw one ORIGINAL production background for the supplied story and location. Return strict JSON only.
     {"background":"334455","pieces":[{"name":"distant architecture","paths":["8899AA M 0 0 L 1920 0 L 1920 450 L 0 450 Z"]}]}
-    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, actor floor near y=790. Compose story-specific architecture, terrain, props, depth, lighting and shadows; do not include actors, captions or generic placeholder objects. Use distinct silhouettes and rich lighting. Keep the actor area clear. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
+    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, actor floor near y=790. Compose story-specific architecture, terrain, props, depth, lighting and shadows; do not include actors, captions or generic placeholder objects. Use distinct silhouettes and rich lighting. Keep the actor area clear. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places small edge framing or low foreground silhouettes in front of actors. Do not cover faces or the main action; foreground must be narrow at one side or low along the bottom. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
     """
     static func input(name:String,brief:String,board:DirectorBoard) -> String {
-        "Location: \(name)\nStory data: \(brief)\nShots: " + board.shots.map(\.beat).joined(separator:" / ")
+        "Location: \(name)\nShared art direction: \(board.sharedArtDirection)\nStory data: \(brief)\nShots: " + board.shots.map(\.beat).joined(separator:" / ")
     }
 
     private static func validContour(_ value:String) -> Bool {
@@ -526,6 +533,7 @@ struct DirectorScenery: Decodable, Sendable {
         let invalid = DirectionFailure("AI 原创场景未通过图层、路径或画幅检查；未使用内置场景替代。")
         guard background.range(of:#"^[A-Fa-f0-9]{6}$"#,options:.regularExpression) != nil,
               (3...12).contains(pieces.count), Set(pieces.map(\.name)).count == pieces.count,
+              pieces.filter({ $0.foreground == true }).count <= 2,
               (12...100).contains(pieces.reduce(0) { $0+$1.paths.count }) else { throw invalid }
         let sky = VectorShape(fillHex:"#"+background,commands:Shapes.rect(Rect(minX:-300,minY:-300,maxX:2220,maxY:1380)))
         var result = [DirectorStage.vector("原创底色",[sky],-900)]
@@ -536,8 +544,22 @@ struct DirectorScenery: Decodable, Sendable {
                   (2...20).contains(piece.paths.count), piece.paths.allSatisfy(Self.validContour) else { throw invalid }
             let art = DirectorPart(piece.name,0,0,piece.paths.joined(separator:"\n")).art
             guard art.shapes.count == piece.paths.count, !art.bounds.isEmpty else { throw invalid }
-            var layer = DirectorStage.vector(piece.name,art.shapes,-899+index)
+            var shapes = art.shapes
+            let lights = piece.lights ?? []
+            guard lights.count <= 8, Set(lights.map(\.path)).count == lights.count else { throw invalid }
+            for light in lights {
+                guard shapes.indices.contains(light.path), (0...360).contains(light.angle),
+                      light.to.range(of:#"^[A-Fa-f0-9]{6}$"#,options:.regularExpression) != nil else { throw invalid }
+                shapes[light.path].gradient = Gradient(fromHex:shapes[light.path].fillHex,toHex:"#"+light.to,angleDeg:Double(light.angle))
+            }
+            let foreground = piece.foreground == true
+            if foreground {
+                let bounds = art.bounds
+                guard (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900) else { throw invalid }
+            }
+            var layer = DirectorStage.vector(piece.name,shapes,foreground ? 400+index : -899+index)
             layer.tags.append("film-original-set")
+            if foreground { layer.tags.append("film-original-foreground") }
             result.append(layer)
         }
         return result
@@ -556,7 +578,7 @@ struct DirectorPropDrawing: Decodable, Sendable {
     """
     static func input(name:String,brief:String,board:DirectorBoard) -> String {
         let beats = board.shots.filter { $0.prop == name }.map(\.beat).joined(separator:" / ")
-        return "Object: \(name)\nDesign: \(board.propDesigns?[name] ?? name)\nStory data: \(brief)\nRelevant shots: \(beats)"
+        return "Object: \(name)\nDesign: \(board.propDesigns?[name] ?? name)\nShared art direction: \(board.sharedArtDirection)\nStory data: \(brief)\nRelevant shots: \(beats)"
     }
     func art() throws -> VectorArt {
         let bad = DirectionFailure("原创道具未通过轮廓和尺寸检查，未使用预设替代。")
