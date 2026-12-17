@@ -1890,6 +1890,76 @@ extension StudioChatTests {
             try ProjectFile.validate(p)
             return p
         }
+        // Long numbered shot: the first page ends on a one-frame pan.
+        // The second page must still see the acceleration caused by stopping.
+        var long = Project(name:"Paged director audit")
+        long.canvasWidth = 640; long.canvasHeight = 360
+        try long.setFrameRate(numerator:30_000,denominator:1001)
+        let clock = long.frameClock
+        long.duration = clock.seconds(140)
+        long.markers = [(0,"01"),(5,"02"),(135,"03")].map {
+            Marker(time:clock.seconds($0.0),name:$0.1+" · PRIVATE_BEAT")
+        }
+        long.camera.useTrackCenter = true
+        for (frame,x) in [(0,200.0),(4,200),(5,320),(63,320),(64,330),(134,330),(135,400),(139,400)] {
+            let time = clock.seconds(frame)
+            let easing:Easing = [4,134].contains(frame) ? .segmentStep : .linear
+            long.camera.x.setKey(time:time,value:x,easing:easing)
+            long.camera.y.setKey(time:time,value:180,easing:easing)
+            long.camera.zoom.setKey(time:time,value:1.5,easing:easing)
+        }
+        let bounds = Rect(minX:300,minY:160,maxX:340,maxY:200)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(bounds))])
+        var actor = Layer(name:"AuditActor",kind:.vector,art:art,pivot:bounds.center,bounds:bounds)
+        actor.anim.x.setKey(time:clock.seconds(5),value:0,easing:.linear)
+        actor.anim.x.setKey(time:clock.seconds(64),value:0,easing:.linear)
+        actor.anim.x.setKey(time:clock.seconds(65),value:500,easing:.linear)
+        actor.anim.x.setKey(time:clock.seconds(66),value:0,easing:.linear)
+        long.layers = [actor]
+        var audit = AnimationAgent.Stage(project:long,goal:"只读检查：分镜构图和运动",at:0)
+        var speed = "", acceleration = "", framing = ""
+        for page in 1...3 {
+            let args:Object = ["shot":2,"page":page,"pan_speed_limit":1.0,"pan_acceleration_limit":1.0,
+                               "zoom_speed_limit":1.0,"zoom_acceleration_limit":1.0]
+            let request = try StudioToolCall(id:"motion-page-\(page)",name:"inspect_shot_motion_limits",arguments:args)
+            let motion = audit.read(request)
+            _ = try StudioToolSession.Exchange(call:request,output:motion)
+            let states = motion["states"] as? [String:String] ?? [:]
+            speed += states["pan_speed_states"] ?? ""
+            acceleration += states["pan_acceleration_states"] ?? ""
+            check(motion["ok"] as? Bool == true && motion["first_frame"] as? Int == 5+(page-1)*60 &&
+                  motion["count"] as? Int == (page == 3 ? 10 : 60) &&
+                  motion["context_frames"] as? Int == (page == 1 ? 0 : 2) &&
+                  motion["has_more"] as? Bool == (page < 3) && motion["cross_cut_derivatives"] as? Bool == false &&
+                  motion["fps_denominator"] as? Int == 1001,"shot motion page owns exact frames and does not cross cuts")
+            let read = try StudioToolCall(id:"framing-page-\(page)",name:"inspect_shot_framing",
+                arguments:["shot":2,"page":page,"targets":"AuditActor","safe_margin_px":0])
+            let receipt = audit.read(read)
+            _ = try StudioToolSession.Exchange(call:read,output:receipt)
+            framing += receipt["frame_states"] as? String ?? ""
+            check(receipt["ok"] as? Bool == true && receipt["scope_is_page"] as? Bool == true &&
+                  receipt["has_more"] as? Bool == (page < 3) &&
+                  (receipt["subjects"] as? [Object])?.first?["id"] as? String == actor.id.uuidString,
+                  "shot framing page preserves subject identity and reports its own coverage")
+        }
+        let speeds = Array(speed), accelerations = Array(acceleration), frames = Array(framing)
+        check(speeds.count == 130 && speeds.first == "-" && speeds.filter { $0 == "O" }.count == 1 &&
+              speeds.indices.contains(59) && speeds[59] == "O",
+              "shot motion: no false hard-cut speed spike or duplicated boundary sample")
+        check(accelerations.count == 130 && accelerations.filter { $0 == "O" }.count == 2 &&
+              accelerations.indices.contains(60) && accelerations[59] == "O" && accelerations[60] == "O",
+              "shot motion: cross-page acceleration is retained")
+        check(frames.count == 130 && frames.indices.contains(60) && frames[60] == "O" &&
+              frames.filter { $0 == "O" }.count == 1,"shot framing: exact crop frame survives pagination")
+        let badPage = try StudioToolCall(id:"framing-out-of-range",name:"inspect_shot_framing",
+            arguments:["shot":2,"page":4,"targets":"AuditActor","safe_margin_px":0])
+        check(audit.read(badPage)["ok"] as? Bool == false && audit.draft == long,
+              "shot audit rejects an out-of-range page and does not mutate")
+        var ordinary = AnimationAgent.Stage(project:long,goal:"检查第2镜",at:0)
+        let diagnosticRead = try StudioToolCall(id:"framing-no-write",name:"inspect_shot_framing",
+            arguments:["shot":2,"page":1,"targets":"AuditActor","safe_margin_px":0])
+        check(ordinary.read(diagnosticRead)["ok"] as? Bool == true && !ordinary.observed && !ordinary.checkedAfterEdit,
+              "shot diagnostics cannot authorize or verify edits")
         let p = try base(24,1)
         let wire = try StudioBridge.scopedPlan("{\"actions\":[" + json + "]}")
         let exact = try await builtin(goal,p)

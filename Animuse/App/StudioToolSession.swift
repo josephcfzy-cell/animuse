@@ -995,6 +995,8 @@ enum AnimationAgent {
         schema("inspect_rig_point","Read one original vector point of a live instance. Shape, path command and frame are zero-based. role=anchor (endpoint), controlIn (quadratic control or cubic C2), controlOut (cubic C1). Returns private offset, exact key if present, key count and pre-skin local source/instance pair. Not pixels.",
                ["instance":["type":"string"],"source":["type":"string"],"shape":["type":"integer"],"command":["type":"integer"],
                 "role":["type":"string","enum":["anchor","controlIn","controlOut"]],"frame":["type":"integer"]]),
+        schema("inspect_shot_framing","Audit one protected numbered flat shot (one-based) for 1–4 distinct drawable subjects, using exact comma-separated names or IDs and an explicit pixel safe margin. Pages cover 60 nonoverlapping frames; per-subject and aggregate I/C/O/H/U geometry states. No edit or pixel proof.",["shot":["type":"integer"],"targets":["type":"string"],"safe_margin_px":["type":"integer"],"page":["type":"integer"]]),
+        schema("inspect_shot_motion_limits","Audit pan and log2 zoom velocity/acceleration in a protected numbered flat shot (one-based). Positive limits in stage units/s, stage units/s², stops/s, stops/s². Pages overlap two context frames; only owned output frames are reported, so no missed or repeated derivative at a page boundary. No cross-cut derivatives, no edit or pixel proof.",["shot":["type":"integer"],"page":["type":"integer"],"pan_speed_limit":["type":"number"],"pan_acceleration_limit":["type":"number"],"zoom_speed_limit":["type":"number"],"zoom_acceleration_limit":["type":"number"]]),
         schema("inspect_shot_camera","Inspect a numbered protected flat director shot (one-based) before and after shot_reframe. Returns frames, camera values and key counts; exact auto-fit requests also return candidate and per-target outside-frame counts, never labels.",["shot":["type":"integer"]]),
         schema("inspect_master_lift","Check an inclusive master span for lift without ripple. Return whether the same span now resolves to a generated black silent slot and show both outside A/V addresses.",["first":["type":"integer"],"last":["type":"integer"]]),
         schema("inspect_master_lift_pair","Check exactly two ordered disjoint inclusive master ranges. Read both ranges together before and after a master_lift with shape=two. Returns black/silent proof and the outside A/V addresses for each; no source names.",
@@ -1045,7 +1047,9 @@ enum AnimationAgent {
             "inspect_bone_motion_scan":"骨骼运动异常扫描",
             "inspect_ik_range":"IK 关节范围检查",
             "inspect_smart_channels":"智能骨通道检查",
-            "inspect_live_rig_inventory":"实时角色实例清单与容量"
+            "inspect_live_rig_inventory":"实时角色实例清单与容量",
+            "inspect_shot_framing":"分镜逐帧主体构图质检",
+            "inspect_shot_motion_limits":"分镜内运镜超限质检"
         ]
         return inspectionSchemas.compactMap { row -> StudioDirectory.Item? in
             guard let name = row["name"] as? String, name.hasPrefix("inspect_") else { return nil }
@@ -1067,6 +1071,7 @@ enum AnimationAgent {
     Use inspect_geometry before editing numbered shapes, anchors or handles, and after an edit at its actual absolute clip time. Shape -2 lists the existing geometry keys; -1 lists shapes, then request a particular shape to read actual local coordinates. The sample is authored local geometry, not the final skinned or projected image. Distinguish the command index from the point list index. Project inspection returns IDs alongside names for duplicate-name disambiguation. Never use the redacted labels as targets.
     Use inspect_layer_pose before and after placement, parent, physics bake or camera edits. It reports the actual evaluated matrix including parent transforms and live constraints. Read rest-box bounds as a proxy only, use inspect_vector_pose or inspect_cage for deformed geometry, and do not infer pixel coverage.
     Use inspect_layer_framing before and after camera or subject placement adjustments to detect drawable rest-box proxies leaving an explicit safe frame across exact project frames. Compare the same target, frame window and margin. Hidden and unavailable frames are not verified coverage; the measurement does not establish deformed geometry, occlusion, multiplane projection or rendered pixel composition. This diagnostic cannot seal an edit.
+    Use inspect_shot_framing and inspect_shot_motion_limits for numbered protected shots. Read every page of a shot before describing its overall quality. Motion pages retain the preceding two context frames without repeating output or mixing intentional hard cuts with pan/zoom motion. These tools do not authorize or verify writes.
     Use inspect_camera_motion to diagnose abrupt pans and zooms across exact consecutive frames before and after camera adjustments. Compare the numeric peaks at matching frame windows; camera-center and logarithmic zoom rates are not screen-space or 3D optical motion. This diagnostic cannot seal an edit; verify the actual authored camera track or scene separately.
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     For exact 调整填色键 requests, inspect_solid_fill at the named layer, shape and frame before proposing shape_fill mode key. After writing, use its exact verification receipt to compare the authored key, not merely the sampled color or a project summary.
@@ -2013,7 +2018,7 @@ enum AnimationAgent {
                         offered.insert("motion-acceptance-passed")
                     }
                 }
-                if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_cast_framing","inspect_camera_motion","inspect_camera_motion_limits","inspect_live_rig_inventory","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
+                if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_cast_framing","inspect_camera_motion","inspect_camera_motion_limits","inspect_shot_framing","inspect_shot_motion_limits","inspect_live_rig_inventory","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -4800,6 +4805,88 @@ enum AnimationAgent {
                 guard p == 1 || start < total else { return error("Page out of range.") }
                 result["private_track"] = total > 0
                 result["total"] = total
+                return result
+            case "inspect_shot_framing","inspect_shot_motion_limits":
+                let motion = call.name == "inspect_shot_motion_limits"
+                let limitFields = ["pan_speed_limit","pan_acceleration_limit","zoom_speed_limit","zoom_acceleration_limit"]
+                let expected = Set(["shot","page"] + (motion ? limitFields : ["targets","safe_margin_px"]))
+                guard Set(a.keys) == expected,let p = page(a),
+                      let n = number(a["shot"],1...99),
+                      let shot = StudioShotFraming.Shot(n,in:draft) else {
+                    return error("Specify an existing protected numbered flat shot and a valid audit page.")
+                }
+                let total = shot.last-shot.first+1
+                guard !motion || total >= 3 else { return error("Motion audit requires at least three frames in this shot.") }
+                // Every page owns up to 60 consecutive frames. Subsequent
+                // motion pages read two preceding context frames to preserve
+                // second differences, but never count these frames twice.
+                let size = 60
+                let pages = (total+size-1)/size
+                guard p <= pages else { return error("Shot audit page out of range.") }
+                let ownedFirst = shot.first+(p-1)*size
+                let ownedCount = min(size,shot.last-ownedFirst+1)
+                let context = motion && p > 1 ? 2 : 0
+                let first = ownedFirst-context
+                let count = ownedCount+context
+                var result:Object
+                if motion {
+                    var args:Object = ["first_frame":first,"count":count]
+                    for field in limitFields { args[field] = a[field] }
+                    guard let request = try? StudioToolCall(id:call.id,name:"inspect_camera_motion_limits",arguments:args) else {
+                        return error("Invalid shot motion address.")
+                    }
+                    let receipt = readUnchecked(request)
+                    guard receipt["ok"] as? Bool == true else { return receipt }
+                    var states = [String:String]()
+                    for key in ["pan_speed_states","pan_acceleration_states","zoom_speed_states","zoom_acceleration_states"] {
+                        guard let raw = receipt[key] as? String,raw.count == count else {
+                            return error("Incomplete native motion receipt.")
+                        }
+                        states[key] = String(raw.dropFirst(context))
+                    }
+                    result = ["ok":true,"status":states.values.contains(where:{ $0.contains("O") }) ? "outside_limits" : "within_limits",
+                              "limits":receipt["limits"] ?? [:],"states":states,
+                              "context_frames":context,"cross_cut_derivatives":false,
+                              "scope":"in_shot_sampled_camera_center_and_log2_zoom_only","pixel_verified":false]
+                } else {
+                    guard let literal = a["targets"] as? String,literal.utf8.count <= 512,
+                          let margin = number(a["safe_margin_px"],0...4096) else { return error("Invalid subject list or safe margin.") }
+                    let targets = literal.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) }
+                    guard (1...4).contains(targets.count),targets.allSatisfy({ !$0.isEmpty }) else {
+                        return error("Choose one to four distinct drawable subjects.")
+                    }
+                    let name = targets.count == 1 ? "inspect_layer_framing" : "inspect_cast_framing"
+                    var args:Object = ["first_frame":first,"count":count,"safe_margin_px":margin]
+                    if targets.count == 1 { args["target"] = targets[0] }
+                    else { args["targets"] = literal }
+                    guard let request = try? StudioToolCall(id:call.id,name:name,arguments:args) else { return error("Invalid shot framing address.") }
+                    let receipt = readUnchecked(request)
+                    guard receipt["ok"] as? Bool == true,
+                          let states = receipt["frame_states"] as? String,states.count == count else { return receipt }
+                    let subjects:[Object]
+                    if targets.count == 1 {
+                        guard let id = receipt["id"] as? String else { return error("Incomplete subject receipt.") }
+                        var row:Object = ["id":id,"states":states]
+                        row["max_outside_fraction"] = receipt["max_outside_fraction"]
+                        row["worst_frame"] = receipt["worst_frame"]
+                        subjects = [row]
+                    } else {
+                        guard let rows = receipt["subjects"] as? [Object],rows.count == targets.count else {
+                            return error("Incomplete cast receipt.")
+                        }
+                        subjects = rows
+                    }
+                    result = ["ok":true,"subjects":subjects,"frame_states":states,"safe_margin_px":margin,
+                              "status":receipt["status"] ?? "insufficient_evidence",
+                              "bounds_kind":"evaluated_geometry_aabb_not_rendered","pixel_verified":false]
+                }
+                result["shot"] = n; result["shot_first"] = shot.first; result["shot_last"] = shot.last
+                result["first_frame"] = ownedFirst; result["count"] = ownedCount
+                result["page"] = p; result["page_count"] = pages; result["has_more"] = p < pages
+                result["fps_numerator"] = draft.frameClock.numerator
+                result["fps_denominator"] = draft.frameClock.denominator
+                // A page verdict is not a verdict on the entire shot.
+                result["scope_is_page"] = true
                 return result
             case "inspect_shot_camera":
                 guard Set(a.keys) == ["shot"], let raw = a["shot"],
