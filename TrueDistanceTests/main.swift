@@ -261,6 +261,95 @@ do {
         }
         try snapshot(p,pinhole ? "travel3D" : "travel")
     }
+    // Moving behind -> in front -> behind with an exact return to the
+    // static depth must retain the interior key, not collapse to static.
+    var turn = moving
+    let add = "图层纵深 红 第12帧 加键到6米"
+    let change = "图层纵深 红 第24帧 改键到14米"
+    let drop = "图层纵深 红 第12帧 删键"
+    for (text,kind) in [(add,"addStop"),(change,"editStop")] {
+        let exact = StudioPhrases.plan(text)!
+        check(exact.actions.first?.shape == kind,"stop command")
+        let wrong = kind == "editStop" ? add : change
+        check(StudioActions.checkedModelPlan(exact,prompt:wrong).actions.isEmpty,"no operation drift")
+        let proposal = PreparedPlan(exact,project:turn,at:0.1)
+        guard let next = proposal.editedProject else { fatalError(proposal.failure ?? "no key") }
+        let command = exact.actions[0]
+        check(StudioPlaneTravel.verifiesStop(command,before:turn,after:next),"verified changed key")
+        var altered = next
+        altered.layers[0].planeTravel?.keys[0].id = UUID()
+        check(!StudioPlaneTravel.verifiesStop(command,before:turn,after:altered),"reject neighbor reidentification")
+        altered = next
+        altered.layers[1].visible.toggle()
+        check(!StudioPlaneTravel.verifiesStop(command,before:turn,after:altered),"reject collateral edit")
+        turn = next
+        check(turn.layers[0].planeTravel!.keys.first?.id == z.keys[0].id &&
+              turn.layers[0].planeTravel!.keys.last?.id == z.keys[1].id,"endpoint identities")
+        check(PreparedPlan(exact,project:turn,at:0.1).editedProject == nil,"no upsert/no-op")
+    }
+    check(turn.layers[0].planeTravel!.keys.map(\.value) == [14,6,14],"through and back")
+    check(PreparedPlan(StudioPhrases.plan(drop)!,project:turn,at:0).editedProject == nil,"no static collapse")
+    for pinhole in [false,true] {
+        var p = turn
+        if pinhole { try Camera3DEdit.enable(true).apply(to:&p,at:0) }
+        for f in 0..<30 {
+            let pose = Pose(project:p,time:p.frameClock.seconds(f))
+            let expected = 6.0 + Double(min(12,abs(f-12))) * 2.0/3.0
+            check(abs(pose.depthPlanes![red.id]!.distance-expected)<1e-8,"return depth")
+            if f != 6 && f != 18 {
+                check(painted(pose) == ((7...17).contains(f) ? ["蓝","红"] : ["红","蓝"]),"two crossings")
+            }
+        }
+        try snapshot(p,pinhole ? "return3D" : "return")
+    }
+    let middle = turn.layers[0].planeTravel!.keys[1].id
+    try PlaneTravelEdit.edit(red.id,frame:12,change:.update(8),in:&turn)
+    check(turn.layers[0].planeTravel!.keys[1].id == middle,"edit identity")
+    try PlaneTravelEdit.edit(red.id,frame:28,change:.insert(3),in:&turn)
+    check(turn.planeDistance(for:red.id,at:turn.frameClock.seconds(29)) == 3,"tail hold")
+    try PlaneTravelEdit.edit(red.id,frame:12,change:.remove,in:&turn)
+    check(turn.layers[0].planeTravel!.keys.map(\.value) == [14,14,3],"hold retained")
+    var crowded = moving
+    for f in 1...14 { try PlaneTravelEdit.edit(red.id,frame:f,change:.insert(Double(f)+2),in:&crowded) }
+    let full = crowded
+    check((try? PlaneTravelEdit.edit(red.id,frame:15,change:.insert(16),in:&crowded)) == nil &&
+          full == crowded,"seventeenth rejected atomically")
+    var malformed = moving
+    var duplicate = z.keys[1]; duplicate.time = 0.5
+    malformed.layers[0].planeTravel?.keys.insert(duplicate,at:1)
+    check((try? ProjectFile.validate(malformed)) == nil,"duplicate key id")
+    let badStops:[(Int,PlaneTravelEdit.StopChange)] = [
+        (0,.update(9)),(0,.remove),(24,.remove),(1,.update(9)),(1,.remove),
+        (24,.insert(9)),(30,.insert(8)),(1,.insert(.nan)),(1,.insert(101))]
+    for (f,op) in badStops {
+        var denied = moving
+        check((try? PlaneTravelEdit.edit(red.id,frame:f,change:op,in:&denied)) == nil &&
+              denied == moving,"blocked key edit")
+    }
+    var shifted = moving
+    shifted.layers[0].planeTravel?.keys[1].time = 1.000000001
+    let originalShift = shifted
+    let near:[PlaneTravelEdit.StopChange] = [.insert(4),.update(4),.remove]
+    for op in near {
+        check((try? PlaneTravelEdit.edit(red.id,frame:24,change:op,in:&shifted)) == nil &&
+              originalShift == shifted,"no nearest-key mutation or duplicate")
+    }
+    // Host retime splits Z at both speed boundaries, preserving the old
+    // source-time function and IDs everywhere including subframes.
+    var rate = ActionSpec(); rate.preset = "retime"; rate.from = 0.25; rate.to = 0.75; rate.value = 2
+    var block = PlanSpec(); block.actions = [rate]
+    let split = PreparedPlan(block,project:moving,at:0).editedProject!
+    let newZ = split.layers[0].planeTravel!
+    check(newZ.keys.map(\.time) == [0,0.25,0.5,0.75],"speed boundaries")
+    check(newZ.keys.map(\.value) == [14,12,8,6] && newZ.keys[0].id == z.keys[0].id &&
+          newZ.keys[3].id == z.keys[1].id,"split identity and values")
+    for i in 0...480 {
+        let source = Double(i)/480
+        let t = source < 0.25 ? source : (source > 0.75 ? source-0.25 : 0.25 + (source-0.25)/2)
+        check(abs(newZ.value(at:t)-(14-8*source)) < 1e-9,"subframe speed equivalence")
+    }
+    check(PreparedPlan(block,project:full,at:0).editedProject == nil,"over-budget split refused")
+
     var coplanar = clean
     coplanar.layers[0].planeDistance = nil
     try PlaneTravelEdit.write(red.id,first:6,last:18,destination:4,in:&coplanar)

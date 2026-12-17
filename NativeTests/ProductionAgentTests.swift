@@ -170,6 +170,40 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertThrowsError(try timing.apply(DirectorBoard.legend))
     }
 
+    func testMusicCueFollowsFinalDialogueClock() throws {
+        let raw = "剧情成片：小兔向右走。小兔说：“等一等，别走得太快。”。小兔挥手。"
+        let voice = try FilmAgentStory.VoicePlan.parse(raw)
+        var board = try FilmAgentStory.local(voice.story,actorIDs:[],hasBackdrop:false).board
+        XCTAssertEqual(board.shots.count,3)
+        for i in board.shots.indices { board.shots[i].weight = 1 }
+        board.shots[0].cue = .bed
+        board.shots[1].cue = .pulse
+        board.shots[1].cueAt = 25
+        board.shots[2].cue = .bed
+        let paced = voice.paced(board)
+        let span = paced.cuts(12)[1]
+        XCTAssertNotEqual(span,board.cuts(12)[1])
+        let plan = try paced.musicPlan(12)
+        XCTAssertEqual(plan.mix.clips.count,2)
+        let actual = try XCTUnwrap(plan.mix.clips.last)
+        let first = span.lowerBound + Int((Double(span.count)/4).rounded())
+        XCTAssertEqual(actual.start,Double(first)/24,accuracy:1e-9)
+        XCTAssertEqual(actual.playbackFrames,(span.upperBound-first)*2_000)
+        XCTAssertEqual(try voice.scheduled(for:paced,seconds:12).cues.first?.startFrame,span.lowerBound)
+        var locked = paced
+        locked.lockedShotFrames = [72,98,118]
+        let saved = try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(locked))
+        XCTAssertEqual(saved,locked)
+        let cue = try XCTUnwrap(saved.music(12).clips.last)
+        XCTAssertEqual(cue.start,97.0/24,accuracy:1e-9)
+        XCTAssertEqual(cue.playbackFrames,146_000)
+        for off in ["无配乐","静音","不要音乐","不加背景音乐","without background music"] {
+            XCTAssertFalse(FilmAgentStory.music(off))
+        }
+        let spoken = try FilmAgentStory.VoicePlan.parse("剧情成片：小兔说：“不要音乐”。")
+        XCTAssertTrue(FilmAgentStory.music(spoken.story))
+    }
+
     func testLegendAndCuts() throws {
         let b = DirectorBoard.legend
         for seconds in 6...30 {

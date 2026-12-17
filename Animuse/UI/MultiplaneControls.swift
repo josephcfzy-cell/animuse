@@ -142,11 +142,15 @@ struct MultiplaneControls: View {
     @State private var travelFrames = 24
     @State private var travelMetres = 6.0
 
-    /// A single undo step owns both keys. Never use an inherited or static
+    /// A single undo step owns the initial pair or whole-track removal. Never use an inherited or static
     /// slider adjustment to destroy this track.
     private func editTravel(_ layer:Layer, first:Int, last:Int, removing:Bool) {
         vm.pause()
         var next = vm.project
+        guard vm.selectedLayer?.id == layer.id, next.layer(layer.id)?.planeTravel == layer.planeTravel else {
+            vm.showToast("图层或纵深轨已变化，请重新选择。",error:true)
+            return
+        }
         do {
             if removing {
                 try PlaneTravelEdit.remove(layer.id,in:&next)
@@ -157,9 +161,58 @@ struct MultiplaneControls: View {
         } catch { vm.showToast(error.localizedDescription,error:true) }
     }
 
+    private func editStop(_ layer:Layer, _ z:Track, frame:Int, change:PlaneTravelEdit.StopChange) {
+        vm.pause()
+        var next = vm.project
+        guard vm.selectedLayer?.id == layer.id, next.layer(layer.id)?.planeTravel == z else {
+            vm.showToast("图层或纵深轨已变化，请重新选择。",error:true)
+            return
+        }
+        do {
+            try PlaneTravelEdit.edit(layer.id,frame:frame,change:change,in:&next)
+            vm.mutate(label:"编辑纵深键",coalesce:0) { $0 = next }
+        } catch { vm.showToast(error.localizedDescription,error:true) }
+    }
+
+    @ViewBuilder private func stopEditor(_ layer:Layer, _ z:Track) -> some View {
+        let clock = vm.project.frameClock
+        let frame = Int(exactly:(vm.currentTime*clock.rate).rounded()) ?? -1
+        let n = clock.count(seconds:vm.project.duration) ?? 0
+        if frame >= 0 && frame < n, let first = z.keys.first {
+            let t = clock.seconds(frame)
+            if t <= first.time {
+                Text("首键固定为原距离。将播放头移到首键之后可添加或修改纵深键。")
+            } else {
+                let found = z.keys.first { $0.time == t }
+                DisclosureGroup("编辑纵深键 · 第 \(frame) 帧") {
+                    VStack(alignment:.leading,spacing:6) {
+                        let distance = z.value(at:t)
+                        Text("当前 \(distance) m · 分段线性，末键后保持")
+                        distanceSlider("新距离",travelMetres,"depth.travel.stop.distance") { travelMetres = $0 }
+                        if found != nil {
+                            Button("修改第 \(frame) 帧距离") {
+                                editStop(layer,z,frame:frame,change:.update(travelMetres))
+                            }.accessibilityIdentifier("depth.travel.stop.update")
+                                .disabled(abs(distance-travelMetres) <= 1e-7)
+                            Button("删除第 \(frame) 帧纵深键",role:.destructive) {
+                                editStop(layer,z,frame:frame,change:.remove)
+                            }.accessibilityIdentifier("depth.travel.stop.remove")
+                                .disabled(z.keys.count <= 2)
+                        } else {
+                            Button("在第 \(frame) 帧添加纵深键") {
+                                editStop(layer,z,frame:frame,change:.insert(travelMetres))
+                            }.accessibilityIdentifier("depth.travel.stop.insert")
+                                .disabled(z.keys.count >= PlaneTravelEdit.keyLimit)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func stopLabel(_ key:Keyframe) -> String {
         let clock = vm.project.frameClock
-        if let f = Int(exactly:(key.time * clock.rate).rounded()), abs(clock.seconds(f)-key.time) <= 1e-8 {
+        if let f = Int(exactly:(key.time * clock.rate).rounded()), clock.seconds(f) == key.time {
             return "第 \(f) 帧 · \(key.value) m"
         }
         return "\(key.time) s · \(key.value) m"
@@ -168,9 +221,10 @@ struct MultiplaneControls: View {
     @ViewBuilder private func travelControl(_ layer:Layer) -> some View {
         if let z = layer.planeTravel {
             VStack(alignment:.leading) {
-                Text("图层纵深 · 直线移动，首尾保持").foregroundStyle(Theme.secondary)
+                Text("图层纵深 · \(z.keys.count)/\(PlaneTravelEdit.keyLimit) 键").foregroundStyle(Theme.secondary)
+                stopEditor(layer,z)
                 ForEach(z.keys) { key in
-                    Button(stopLabel(key)) { vm.pause(); vm.scrub(to:key.time) }
+                    Button(stopLabel(key)) { vm.pause(); vm.scrub(to:key.time); travelMetres = key.value }
                         .disabled(key.time > vm.project.duration)
                 }
                 Button("移除图层纵深并恢复原距离") {

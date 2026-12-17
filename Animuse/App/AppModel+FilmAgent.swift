@@ -1225,7 +1225,8 @@ extension AppModel {
                     throw DirectionFailure("对白优先混音不改写附件原声。请先移除现有主音轨。")
                 }
                 var dry = [UUID:URL]()
-                var mix = try wantMusic ? board.music(seconds) : AudioArrangement()
+                let musicPlan = wantMusic ? try board.musicPlan(seconds) : nil
+                var mix = musicPlan?.mix ?? AudioArrangement()
                 if let ambience {
                     mix.clips.append(contentsOf:ambience.clips)
                     filmAgent.steps.append(ambience.note)
@@ -1461,6 +1462,7 @@ extension AppModel {
                     film.audioArrangement = mix
                     try AudioMixEngine.publish(audio.track,mix:mix,to:&film)
                     freshStereoMix = audio.url
+                    if let musicPlan { filmAgent.steps.append(contentsOf:musicPlan.notes) }
                 }
             }
             try check()

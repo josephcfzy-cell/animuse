@@ -204,6 +204,26 @@ struct DirectorBoard: Codable, Equatable {
         var name:String
         var design:String
     }
+    /// A model directs only the accent above the continuous local bed.
+    /// No file, free-form expression, speech, gain or permission in this schema.
+    enum MusicCue: String, Codable, CaseIterable {
+        case felt, strings, pulse, bed
+        var title:String {
+            switch self {
+            case .felt: return "柔音琴"
+            case .strings: return "弦乐"
+            case .pulse: return "低频脉冲"
+            case .bed: return "只留底乐"
+            }
+        }
+        init(from decoder:Decoder) throws {
+            let token = try decoder.singleValueContainer().decode(String.self)
+            guard let value = Self(rawValue:token) else {
+                throw DirectionFailure("cue 只支持 felt、strings、pulse、bed；自动配乐时省略该字段。")
+            }
+            self = value
+        }
+    }
     struct Shot: Codable, Equatable {
         var beat:String
         var lens:String
@@ -214,6 +234,21 @@ struct DirectorBoard: Codable, Equatable {
         // Zero-based actor holding prop from the start of this shot. Absent
         // on old boards and on shots that show a throw rather than a hold.
         var carry:Int? = nil
+        // Absent on legacy boards. cueAt is a percentage of this shot's
+        // final duration, NOT an absolute timestamp or a frame count.
+        var cue:MusicCue? = nil
+        var cueAt:Int? = nil
+        func checkedCue(number:Int) throws {
+            guard let cueAt else { return }
+            guard let cue, cue != .bed, (0...75).contains(cueAt) else {
+                throw DirectionFailure("镜头 \(number) 的 cueAt 需要 cue 为 felt、strings 或 pulse，且为 0–75 的整数百分比。")
+            }
+        }
+        func cueOffset(in frames:Range<Int>) -> Int {
+            // A bad external value is rejected before emission. Keep the
+            // inspector safe even if it is displaying an unvalidated draft.
+            (frames.count * min(75,max(0,cueAt ?? 0)) + 50) / 100
+        }
     }
     var title:String
     var setting:String
@@ -377,6 +412,7 @@ struct DirectorBoard: Codable, Equatable {
             guard (1...8).contains(s.weight) else {
                 throw DirectionFailure("\(shot) 的时长权重 weight 必须为 1–8 的整数。")
             }
+            try s.checkedCue(number:i+1)
             guard s.moves.count == cast.count else {
                 throw DirectionFailure("\(shot) 的 moves 需要按角色顺序提供 \(cast.count) 个动作，未出镜角色可用静候。")
             }
@@ -460,6 +496,7 @@ struct DirectorBoard: Codable, Equatable {
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only.
     {"title":"片名","setting":"暮色竹林","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
+    Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.
     Preserve the story order, including the subject of each action. Vary wide establishing shots, reactions and closing shots. Only use travel for deliberate displacement. For dialogue the speaker should face their partner. Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
     Choose setting from \(settings); 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
     For a close-up choose 主角 (cast index 0), 对手 (last cast index), or 中间角色 (index 1, only when there are exactly three actors). Never replace a named middle actor's reaction with a wide push.
@@ -477,22 +514,47 @@ struct DirectorBoard: Codable, Equatable {
 
     /// All cuts land on integer frames. At 24 fps each frame equals 2,000 stereo samples per channel.
     func music(_ seconds:Int) throws -> AudioArrangement {
+        try musicPlan(seconds).mix
+    }
+
+    /// Resolve cues once against the final, voice-paced board. Receipts and
+    /// native clip descriptors share the very same onset and source kind.
+    func musicPlan(_ seconds:Int) throws -> (mix:AudioArrangement, notes:[String]) {
         try validateClock(seconds)
         guard (6...60).contains(seconds), (3...24).contains(shots.count), shots.count <= seconds*2, shots.allSatisfy({(1...8).contains($0.weight)}) else {
             throw DirectionFailure("配乐时长与分镜不符。")
         }
         let bed = AudioArrangement.Score(kind:.strings,bpm:72,root:57,frames:seconds*48000,duck:0.4)
         var clips = [bed.makeClip(start:0,gain:0.33,pan:0)]
+        var notes:[String] = []
         for (i,range) in cuts(seconds).enumerated() {
-            let fast = shots[i].moves.contains { ["反击","扑跃","闪避"].contains($0) }
-            let cue = AudioArrangement.Score(kind:fast ? .pulse : .felt,bpm:fast ? 132 : 72,
-                root:fast ? 69 : [57,60,62,64,67,69,64,62][i % 8],frames:range.count*2000,duck:0.5)
-            let pan = Double(shots[i].end.first ?? 50)/160-0.3125
-            clips.append(cue.makeClip(start:Double(range.lowerBound)/24,gain:fast ? 0.66 : 0.42,pan:pan))
+            let shot = shots[i]
+            try shot.checkedCue(number:i+1)
+            let kind:AudioArrangement.Score.Kind
+            switch shot.cue {
+            case .some(.bed):
+                notes.append("镜 \(i+1) · 只留底乐")
+                continue
+            case .some(.felt): kind = .felt
+            case .some(.pulse): kind = .pulse
+            case .some(.strings): kind = .strings
+            case nil: kind = shot.moves.contains { ["反击","扑跃","闪避"].contains($0) } ? .pulse : .felt
+            }
+            let start = range.lowerBound + shot.cueOffset(in:range)
+            let fast = kind == .pulse
+            let cue = AudioArrangement.Score(kind:kind,bpm:fast ? 132 : 72,
+                root:fast ? 69 : [57,60,62,64,67,69,64,62][i % 8],frames:(range.upperBound-start)*2000,duck:0.5)
+            let pan = Double(shot.end.first ?? 50)/160-0.3125
+            var clip = cue.makeClip(start:Double(start)/24,gain:fast ? 0.66 : 0.42,pan:pan)
+            if shot.cue != nil {
+                clip.source.displayName += " · 镜\(i+1)"
+                notes.append("镜 \(i+1) · 配乐重音 · \(kind.title) · F\(start)")
+            }
+            clips.append(clip)
         }
         let mix = AudioArrangement(clips:clips)
         try mix.validate()
-        return mix
+        return (mix,notes)
     }
 
     /// Checked entry points must never silently switch a locked board to

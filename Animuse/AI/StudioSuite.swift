@@ -70,6 +70,7 @@ enum StudioSuite {
         StudioWorkspace.rig.rawValue: [
             "place": [.from, .x, .y, .scaleX, .rotate, .opacity],
             "copy_span": [.from,.to,.value], "paste_scalar_span": [.from,.to,.value],
+            "paste_relative_span": [.from,.to,.value],
             "paste_step_span": [.from,.to,.value], "paste_point_span": [.from,.to,.value]
         ],
         StudioDirector.shutter.rawValue: ["layer": [.value]],

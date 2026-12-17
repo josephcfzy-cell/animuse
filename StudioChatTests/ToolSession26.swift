@@ -112,7 +112,14 @@ private final class Tool26Transport:URLProtocol {
                 result = r["content"] as? String
             }
             guard let result,let parsed = try JSONSerialization.jsonObject(with:Data(result.utf8)) as? Object else { throw Probe.history }
-            if name == "inspect_layer" || name == "inspect_camera" {
+            if name == "inspect_camera", fixture.operations.last == "frame_subject" {
+                guard Set(parsed.keys) == ["slot","dx","dy","zoom"],
+                      parsed["slot"] as? Int == 1, let dx = parsed["dx"] as? Double,
+                      let dy = parsed["dy"] as? Double,let z = parsed["zoom"] as? Double,
+                      abs(dx-(fixture.offsets["dx"] ?? 130)) < 1e-8,
+                      abs(dy-(fixture.offsets["dy"] ?? 103)) < 1e-8,
+                      abs(z-(fixture.offsets["zoom"] ?? 96.0/40.0)) < 1e-8 else { throw Probe.geometry }
+            } else if name == "inspect_layer" || name == "inspect_camera" {
                 guard parsed.keys.allSatisfy({ ["slot","visible","opacity_track","centerable","dx","dy","flat_centerable"].contains($0) })
                 else { throw Probe.privacy }
                 if let expected = fixture.offsets[name] {
@@ -138,6 +145,11 @@ private final class Tool26Transport:URLProtocol {
                   let dx = resultRows[i]["dx"] as? Double,let dy = resultRows[i]["dy"] as? Double else { throw Probe.geometry }
             args = ["dx":dx,"dy":dy,"duration_s":1]
             if current == "center_layer" { args["slot"] = 1 }
+        case "frame_subject":
+            guard let measurement = resultRows.last, let slot = measurement["slot"] as? Int,
+                  let dx = measurement["dx"] as? Double, let dy = measurement["dy"] as? Double,
+                  let zoom = measurement["zoom"] as? Double else { throw Probe.geometry }
+            args = ["slot":slot,"dx":dx,"dy":dy,"zoom":zoom,"duration_s":1,"percent":50]
         case "animate_opacity": args = ["slot":1,"value":0.35,"duration_s":1]
         case "set_layer_eye": args = ["slot":2,"visible":false]
         case "set_background": args = ["color":"#112244"]
@@ -150,6 +162,8 @@ private final class Tool26Transport:URLProtocol {
         case "index-type": args["slot"] = true
         case "duration": args["duration_s"] = 2
         case "coordinates": args["dx"] = (args["dx"] as? Double ?? 0)+1
+        case "zoom": args["zoom"] = (args["zoom"] as? Double ?? 0)+0.001
+        case "percent": args["percent"] = 49
         case "approval": args["approved"] = true
         case "wrong-color": args["color"] = "#FF0000"
         case "path": args["output"] = "file:///private"
@@ -200,8 +214,8 @@ extension StudioChatTests {
         let cam = ["inspect_camera","center_camera"]
         let mainID = p.layers[0].id, curtainID = p.layers[1].id
         check(StudioToolSession(prompt,in:p,selected:mainID)?.sanitized == task,"six logical tools fit even when duration follows a comma")
-        func setup(_ wire:StudioDispatch.Wire,fixture:Tool26Transport.Fixture,onSend:((Int)->Void)? = nil) {
-            vm.project = p; vm.revision = 0; vm.documentEpoch = UUID(); vm.docID = "isolated"
+        func setup(_ wire:StudioDispatch.Wire,fixture:Tool26Transport.Fixture,source:Project = p,onSend:((Int)->Void)? = nil) {
+            vm.project = source; vm.revision = 0; vm.documentEpoch = UUID(); vm.docID = "isolated"
             vm.currentTime = 1; vm.selection = .layer(mainID); vm.history = History()
             vm.isPlaying = false;vm.plannerKind = .cloud;vm.cloudProvider = wire == .messages ? .anthropic : .openAI
             vm.cloudBaseURL = "https://example.invalid/v1" + (wire == .responses ? "/responses" : "")
@@ -209,7 +223,7 @@ extension StudioChatTests {
             vm.chatMessages = []; vm.notices = []; vm.chatDraft = ""
             vm.pendingStudioReview = nil; vm.lastStudioReceipt = nil
             Tool26Transport.state = .init(fixture:fixture,atSend:{ i in
-                check(vm.project == p && !vm.history.canUndo && vm.pendingStudioReview == nil &&
+                check(vm.project == source && !vm.history.canUndo && vm.pendingStudioReview == nil &&
                       vm.pendingStudioHandoff == nil && vm.exportRequests.isEmpty,
                       "transport step \(i) observes untouched live project")
                 onSend?(i)
@@ -301,6 +315,98 @@ extension StudioChatTests {
               camera.proposed.camera.zoom == p.camera.zoom && camera.proposed.layers == p.layers,"real camera keys, zoom and stage untouched")
         vm.finishStudioReview(camera,apply:true); vm.undo(); check(vm.project == p,"checked camera undo")
 
+        let framing = "Agent：工具对话：检查图层《幕布-私有V7》；检查镜头；把镜头对准它，占画面50%，用时1秒"
+        let fitText = "检查图层 SLOT_1；检查当前镜头；镜头对准 SLOT_1，构图占比 50%，用时 1.0 秒"
+        let fitNames = ["inspect_layer","inspect_camera","frame_subject"]
+        let fitExample = "Agent：工具对话：检查所选图层；检查镜头；把镜头对准它，占画面50%，用时1秒"
+        for wire in [StudioDispatch.Wire.completions,.messages,.responses] {
+            setup(wire,fixture:fixture(fitNames,fitText,[:]))
+            await vm.sendChat(framing); network(3)
+            guard let fit = vm.pendingStudioReview else { throw StudioToolSession.Problem.invalid }
+            let camera = fit.proposed.camera
+            var untouched = fit.proposed; untouched.camera = p.camera
+            check(untouched == p && vm.project == p && fit.initialTime == 2 && !vm.history.canUndo &&
+                  camera.x.keys.first == p.camera.x.keys.first && camera.y.keys.first == p.camera.y.keys.first &&
+                  fit.plan.actions.map(\.preset) == ["camera_move"] && fit.summary.first?.contains("末帧构图 50%") == true,
+                  "measured camera-only draft keeps exact previous keys, art, time and timeline")
+            for f in 0..<72 {
+                let t = Double(f)/24, ease = Easing.easeInOut.apply(max(0,min(1,t-1)))
+                let state = Pose(project:fit.proposed,time:t).camera
+                check(abs(state.center.x-(80+130*ease)) < 1e-8 && abs(state.center.y-(52+103*ease)) < 1e-8 &&
+                      abs(state.zoom-(1+(96.0/40.0-1)*ease)) < 1e-8,"subject camera authored interpolation \(f)")
+            }
+            vm.finishStudioReview(fit,apply:true)
+            check(vm.project == fit.proposed && vm.history.undoStack.count == 1,"subject camera one approved transaction")
+            vm.undo(); check(vm.project == p,"framing undo restores exact project")
+            for mismatch in ["target","duration","coordinates","zoom","percent","approval","delete","repeat-id"] {
+                setup(wire,fixture:fixture(fitNames,fitText,[:],fail:mismatch,at:2))
+                await vm.sendChat(framing); network(3)
+                check(vm.pendingStudioReview == nil && vm.project == p && !vm.history.canUndo,
+                      "reject unmeasured camera argument or tool: "+mismatch)
+            }
+        }
+        setup(.responses,fixture:fixture(fitNames,fitText,[:]))
+        vm.currentTime = 0
+        await vm.sendChat(framing);network(3)
+        guard let reuse = vm.pendingStudioReview else { throw StudioToolSession.Problem.invalid }
+        check(reuse.proposed.camera.x.keys.count == 2 && reuse.proposed.camera.x.keys.first == p.camera.x.keys.first &&
+              reuse.proposed.camera.y.keys.first == p.camera.y.keys.first && reuse.initialTime == 1,
+              "unaltered compatible starting camera keys keep UUIDs")
+        vm.finishStudioReview(reuse,apply:false)
+        // Move the target, then frame its *destination* within one review.
+        let both = "工具对话：检查所选图层；把它移到画布中央用时1秒；检查所选图层；检查镜头；把镜头对准它占画面50%用时1秒"
+        setup(.responses,fixture:fixture(["inspect_layer","center_layer"]+fitNames,
+              "检查图层 SLOT_1；把 SLOT_1 移到画布中央，持续 1.0 秒；"+fitText,
+              ["dx":48,"dy":44,"zoom":96.0/26.0]))
+        await vm.sendChat(both);network(5)
+        guard let staged = vm.pendingStudioReview else { throw StudioToolSession.Problem.invalid }
+        check(staged.proposed.camera.x.value(at:2) == 128 && staged.proposed.camera.y.value(at:2) == 96 &&
+              abs(staged.proposed.camera.zoom.value(at:2)-96.0/26.0) < 1e-8 && staged.plan.actions.map(\.preset) == ["raw","camera_move"] &&
+              vm.project == p,"camera targets the staged layer endpoint rather than original position")
+        vm.finishStudioReview(staged,apply:false); check(vm.project == p && !vm.history.canUndo,"discard compound fit")
+        setup(.messages,fixture:fixture(fitNames,fitText,["dx":0,"dy":0,"zoom":96.0/26.0]))
+        await vm.sendChat(fitExample);network(3)
+        guard let zoomOnly = vm.pendingStudioReview else { throw StudioToolSession.Problem.invalid }
+        check(zoomOnly.proposed.camera.x == p.camera.x && zoomOnly.proposed.camera.y == p.camera.y &&
+              abs(zoomOnly.proposed.camera.zoom.value(at:2)-96.0/26.0) < 1e-8,"coincident subject changes only zoom")
+        vm.finishStudioReview(zoomOnly,apply:false)
+        for bad in ["只用本机，"+framing,framing+"；隐藏它",framing.replacingOccurrences(of:"50%",with:"96%"),
+                    framing.replacingOccurrences(of:"检查镜头；",with:""),
+                    framing.replacingOccurrences(of:"对准它",with:"对准所选图层"),
+                    framing.replacingOccurrences(of:"用时1秒",with:"导出视频")] {
+            setup(.completions,fixture:fixture(fitNames,fitText,[:]))
+            await vm.sendChat(bad);network(0)
+            check(vm.project == p && vm.pendingStudioReview == nil && vm.pendingStudioHandoff == nil,
+                  "unscoped/unauthorized Agent tool dialogue cannot fall through to model or files")
+        }
+        // The native vector bounds expand each side by one pixel, even
+        // without an outline: union x=67...230, y=39...175 (height wins).
+        var grouped = p
+        let parentID = p.layers[2].id
+        grouped.layers[2].childIDs = [mainID,curtainID]
+        grouped.layers[0].parentID = parentID; grouped.layers[1].parentID = parentID
+        setup(.completions,fixture:fixture(fitNames,fitText,["dx":68.5,"dy":55,"zoom":96.0/136.0]),source:grouped)
+        vm.selection = .layer(parentID)
+        await vm.sendChat(fitExample); network(3)
+        guard let groupFit = vm.pendingStudioReview else { throw StudioToolSession.Problem.invalid }
+        let fitted = Pose(project:groupFit.proposed,time:2).camera
+        check(fitted.center == Vec2(148.5,107) && abs(fitted.zoom-96.0/136.0) < 1e-8 &&
+              groupFit.proposed.layers == grouped.layers,"fit evaluated group, not its empty rest rectangle")
+        vm.finishStudioReview(groupFit,apply:false)
+        for failure in 0..<4 {
+            var original = p
+            switch failure {
+            case 0: original.camera.zoom.setKey(time:2.5,value:2)
+            case 1: original.layers[1].visible = false
+            case 2: original.camera.x.muted = true
+            default: break
+            }
+            setup(.messages,fixture:fixture(fitNames,fitText,[:]),source:original)
+            if failure == 3 { vm.currentTime = 2 }
+            await vm.sendChat(framing);network(2)
+            check(vm.project == original && !vm.history.canUndo && vm.pendingStudioReview == nil,
+                  "unfit geometry, no camera tail or no time stops before frame_subject")
+        }
         setup(.completions,fixture:fixture(["inspect_layer"],"检查图层 SLOT_1",offsets))
         await vm.sendChat("工具对话：检查所选图层");network(1)
         check(vm.chatMessages.contains(where:{ $0.text.contains("少量工程数值") && $0.text.contains("不发送名称") }),

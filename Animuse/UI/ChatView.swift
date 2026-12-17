@@ -1081,7 +1081,7 @@ struct ChatSettingsSheet: View {
                         Text("内置指令（离线）").tag(PlannerKind.builtin)
                     }
                     .onChange(of: vm.plannerKind) { _, _ in vm.savePlannerSettings() }
-                    Label2(text: "Agent 在本机运行，负责调度、检查和执行。发「Agent：查看本机指令」可查看免 API 的编辑示例。")
+                    Label2(text: "Agent 使用你配置的 API 模型理解要求、规划和选择工具；Animuse 在本机执行工具、更新画布并保存。离线快捷指令不经过模型。")
                     if vm.plannerKind == .onDevice && !OnDevicePlannerSupport.available {
                         Label2(text: "这台设备的系统里没有端侧模型（需要 iOS 26 以上）。")
                     }

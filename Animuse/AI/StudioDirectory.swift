@@ -137,6 +137,9 @@ enum StudioDirectory {
         let toolDialogue = "工具对话：检查图层《主角》，然后把图层《主角》移动到画布中央，持续1秒"
         list.append(Item(.chat,"chat.toolDialogue","先检查再编辑",toolDialogue,
                          "所选云端模型接收匿名操作与获准的数值（如画布尺寸、当前帧、居中偏移）。名称、素材、路径和聊天历史留在本机。"))
+        list.append(Item(.chat,"chat.toolFrameSubject","镜头对准主体并推拉",
+                         "Agent：工具对话：检查所选图层；检查镜头；把镜头对准它，占画面50%，用时1秒",
+                         "所选模型 API 仅接收匿名操作、指定图层的眼睛和透明度、构图偏移及倍率。按结束时的可见几何框预演，不是逐帧跟拍。"))
         for (id,prompt) in [("dispatchBatch","智能调度：把《片头》和《片尾》按顺序拼成有声短片"),
                             ("dispatchRows","智能调度：把《片头》和《片尾》分别导出 逐段：1原尺寸、2半尺寸静音"),
                             ("dispatchRetry","智能调度：重试渲染队列中未完成的任务"),

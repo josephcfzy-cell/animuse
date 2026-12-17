@@ -43,7 +43,76 @@ extension FilmAgentTests {
         print("Board spacing · \(count) ordered placements against independent least-movement oracle")
     }
 
+    /// Only the HTTP response bytes are scripted. Use the production model
+    /// contracts, board validation, local compiler and stereo synthesis.
+    private static func directedScoreChecks() async throws {
+        let brief = "生成6秒武松打虎短片，第一镜只留底乐，第二镜过半时加入低频脉冲，第三镜后段柔音琴，第四镜弦乐"
+        check(DirectorRequest.agentFilmBrief("Agent："+brief) == brief,"agent routes a new film with music direction")
+        var board = DirectorBoard.legend
+        board.shots[0].cue = .bed
+        board.shots[1].cue = .pulse
+        board.shots[1].cueAt = 50
+        board.shots[2].cue = .felt
+        board.shots[2].cueAt = 75
+        board.shots[3].cue = .strings
+        let legacy = try DirectorBoard.legend.musicPlan(6)
+        check(legacy.notes.isEmpty && legacy.mix.clips.count == 7 &&
+              legacy.mix.clips[3].score?.kind == .pulse,"absent fields keep action-based scoring")
+        for percent in [Int.min,-1,76,Int.max] {
+            var bad = board
+            bad.shots[1].cueAt = percent
+            check((try? bad.checked(brief:brief)) == nil && (try? bad.music(6)) == nil,"out-of-range cue rejected before arithmetic")
+        }
+        var bad = board
+        bad.shots[0].cueAt = 0
+        check((try? bad.checked(brief:brief)) == nil,"bed alone has no accent offset")
+        bad.shots[0].cue = nil
+        check((try? bad.music(6)) == nil,"orphan cueAt is not an automatic cue")
+        let unknown = Data(#""untrusted-not-a-sound-path""#.utf8)
+        check((try? JSONDecoder().decode(DirectorBoard.MusicCue.self,from:unknown)) == nil,"no arbitrary instrument or resource")
+        let endpoint = "https://example.invalid/board-fixture/v1"
+        func run(_ provider:CloudProvider,_ text:String) async -> AppModel {
+            let vm = AppModel()
+            vm.plannerKind = .cloud; vm.cloudProvider = provider
+            vm.cloudBaseURL = endpoint; vm.cloudModel = "glm-5.4"
+            await vm.runConversationFilm(.init(brief:text),protocolClass:FilmFixture.self)
+            return vm
+        }
+        for provider in [CloudProvider.anthropic,.openAI] {
+            FilmFixture.reset(boards:[bad,board])
+            let vm = await run(provider,brief)
+            let calls = FilmFixture.calls
+            check(calls.count == 4 && calls[0].contains("cueAt") && calls[1].contains("镜头 1 的 cueAt") &&
+                  calls.dropFirst(2).allSatisfy({ $0.contains("pieces") }),"one board retry then two artwork requests")
+            check(vm.commits == 1 && vm.optionsUsed?.includeAudio == true,"directed music installation \(vm.notes)")
+            let again = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(vm.project))
+            try ProjectFile.validate(again)
+            guard let mix = again.audioArrangement else { fatalError("missing editable music") }
+            check(mix.isPublished(in:again) && mix.fileClips.isEmpty && mix.clips.count == 6,
+                  "one bed and five accents without files or TTS")
+            check(mix.clips.compactMap { $0.score?.kind } == [.strings,.pulse,.felt,.strings,.pulse,.felt],
+                  "explicit cues override action, automatic shots remain")
+            // Weight 4:3:3:2:3:5 allocates [26,23,23,19,23,30] frames.
+            check(mix.clips.map { Int(($0.start*48_000).rounded()) } == [0,76000,132000,144000,182000,228000] &&
+                  mix.clips.map(\.playbackFrames) == [288000,22000,12000,38000,46000,60000],
+                  "rounded onsets and exact cut ends survive reopening")
+            check(vm.filmAgent.steps.contains("镜 2 · 配乐重音 · 低频脉冲 · F38") &&
+                  vm.filmAgent.steps.contains("镜 1 · 只留底乐"),"staged native score receipt")
+            let isolate = AudioArrangement(clips:[mix.clips[1]])
+            let stem = try AudioMixEngine.render(isolate,duration:6) { _,_,_ in fatalError("must not access a file") }
+            check(stem.samples[..<152000].allSatisfy({ $0 == 0 }) &&
+                  stem.samples[152000..<196000].contains(where:{ abs($0)>0.001 }) &&
+                  stem.samples[196000...].allSatisfy({ $0 == 0 }),"pulse only spans second half of shot two")
+        }
+        FilmFixture.reset(boards:[board])
+        let muted = await run(.anthropic,"生成6秒武松打虎短片，不要配乐")
+        check(muted.commits == 1 && muted.project.audio == nil && muted.project.audioArrangement == nil &&
+              !muted.filmAgent.steps.contains(where:{ $0.contains("配乐重音") }),"provider cannot enable music")
+        FilmFixture.reset()
+    }
+
     static func boardChecks() async throws {
+        try await directedScoreChecks()
         verifyAllPlacements()
         let brief = "生成6秒武松打虎动画"
         check(DirectorRequest.routes(brief),"film chat route")

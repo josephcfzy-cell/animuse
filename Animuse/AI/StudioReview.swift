@@ -24,6 +24,7 @@ struct StudioReview: Identifiable {
     }
 
     static func required(_ plan: PlanSpec, explicit: Bool, project: Project? = nil) -> Bool {
+        if plan.actions.contains(where:StudioPlaneTravel.isStop) { return true }
         if explicit || plan.actions.contains(where: { $0.preset == "cycle" || $0.preset == "autorig" || StudioWork.presets.contains($0.preset) }) { return true }
         // The original save_action command can also change shared action sources.
         // Never let a legacy planner silently change every use of a clip.
@@ -44,6 +45,11 @@ struct StudioReview: Identifiable {
               let reconciled = try? candidate.reconcilingLiveRigEdit(from:original,
                   detaching:PreparedPlan.rigDetachTargets(prepared.scene,in:original)),
               (try? ProjectFile.validate(reconciled)) != nil else { return nil }
+        if let stop = prepared.scene.actions.first(where:StudioPlaneTravel.isStop) {
+            guard !prepared.scene.clearFirst, prepared.scene.actions == [stop],
+                  prepared.report.items.map(\.action) == [stop],
+                  StudioPlaneTravel.verifiesStop(stop,before:original,after:reconciled) else { return nil }
+        }
         if let group = prepared.scene.actions.first(where:{ $0.preset == StudioRigGroupEdit.id }) {
             guard prepared.scene.actions == [group], StudioRigGroupEdit.verifies(group,before:original,after:reconciled) else { return nil }
         }
@@ -142,6 +148,15 @@ struct StudioReview: Identifiable {
         return (before,after)
     }
     var initialTime: Double {
+        if let stop = plan.actions.first, StudioPlaneTravel.isStop(stop), let frame = Int(exactly:stop.from) {
+            return proposed.frameClock.seconds(frame)
+        }
+        // Scoped model framing verifies the destination. Open at that
+        // endpoint rather than showing a half-complete pan and zoom.
+        if request.hasPrefix("工具对话"), let item = report.items.last,
+           item.action.preset == "camera_move", item.action.value > 0, item.endTime > at {
+            return min(item.endTime,proposed.duration)
+        }
         if let held = report.items.first, StudioRigHold.isHold(held.action) { return held.endTime }
         if let lift = masterLiftRange { return proposed.frameClock.seconds(lift.lowerBound+(lift.count-1)/2) }
         if let inserted = masterInsertedSpan {
@@ -185,7 +200,7 @@ struct StudioReview: Identifiable {
         if ["point_bend","point_noise"].contains(item.action.preset) { return min(proposed.duration,item.action.to) }
         if item.action.preset == "point_snap", let t = try? CanvasSnap.frame(item.action.from,in:proposed) { return t }
         if ["group_composite","link_place","layer_snap","rig_path"].contains(item.action.preset) { return min(proposed.duration,max(0,item.action.from)) }
-        if item.action.preset == "link_live_rig", item.action.shape == "paste_scalar_span",
+        if item.action.preset == "link_live_rig", ["paste_scalar_span","paste_relative_span"].contains(item.action.shape),
            let transfer = StudioWorkspace.rigSpan(item.action) {
             // Both seams match by design; review inside the changed interval.
             let span = transfer.span

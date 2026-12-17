@@ -870,13 +870,18 @@ extension Project {
     }
 }
 
-/// A reversible, two-stop parallel-sheet move. No new LayerProperty case:
-/// these keys are edited as a pair, never as XY transform/action channels.
+/// A reversible, piecewise-linear parallel-sheet move. No new LayerProperty case:
+/// these keys are a separate channel, never part of a transform/action paste.
 /// In particular, removing the move restores inheritance, not a baked 10 m.
 enum PlaneTravelEdit {
     static let limit = 32
+    // The complete seconds + metres + evaluated sample arrays remain
+    // inspectable together under the Agent's 2 KiB receipt limit.
+    static let keyLimit = 16
+    enum StopChange { case insert(Double), update(Double), remove }
     enum Problem: LocalizedError {
         case target, window, distance, existing, missing, disabled, invalid, mask
+        case anchor, occupied, unknown, capacity, unchanged, minimum
         var errorDescription: String? {
             switch self {
             case .mask: return "图层纵深移动暂不与原始、组内或合成蒙版混用。请先移除纵深移动或蒙版。"
@@ -886,7 +891,13 @@ enum PlaneTravelEdit {
             case .existing: return "每层只保留一段纵深移动。请先移除原段，不会覆盖现有关键帧。"
             case .missing: return "该层没有可移除的纵深移动。"
             case .disabled: return "请先开启多平面，再写图层纵深。"
-            case .invalid: return "图层纵深轨不合规或超过 32 层；请保留两个线性距离键。"
+            case .invalid: return "纵深移动每层 2–16 个线性距离键，最多 32 层；至少要有一段移动。"
+            case .anchor: return "首键保留原距离，只能在它之后编辑纵深键。"
+            case .occupied: return "这里已有纵深键或太接近已有键，不会自动覆盖。"
+            case .unknown: return "该帧上没有纵深键，不会改动相邻帧。"
+            case .capacity: return "每层最多 16 个纵深键。"
+            case .unchanged: return "纵深键距离未变化。"
+            case .minimum: return "请保留至少两个纵深键，或明确移除整条纵深轨。"
             }
         }
     }
@@ -918,12 +929,17 @@ enum PlaneTravelEdit {
                 !$0.maskStencils.isEmpty || $0.memberMask != nil || $0.jointPatch != nil
             }) { throw Problem.mask }
             count += 1
-            guard count <= limit, track.keys.count == 2,
+            guard count <= limit, (2...keyLimit).contains(track.keys.count),
+                  Set(track.keys.map(\.id)).count == track.keys.count,
+                  zip(track.keys,track.keys.dropFirst()).allSatisfy({ pair in
+                      pair.1.time - pair.0.time > 1e-8
+                  }),
                   !track.isDiscrete, !track.isMuted, track.modifier == nil, track.noiseClockOffset == nil,
                   let first = track.keys.first, let last = track.keys.last,
-                  first.id != last.id, first.time >= 0, last.time < 1_000_000, last.time - first.time > 1e-8,
+                  first.time >= 0, last.time < 1_000_000,
                   first.value == (row.planeDistance ?? MultiplaneCamera.reference),
-                  first.value == track.defaultValue, abs(last.value-first.value) > 1e-7,
+                  first.value == track.defaultValue,
+                  track.keys.contains(where:{ abs($0.value-first.value) > 1e-7 }),
                   track.keys.allSatisfy({ k in
                       MultiplaneCamera.range.contains(k.value) && k.easing == .linear &&
                           k.motion == nil && k.curveWindow == nil && k.cp1 == nil && k.cp2 == nil
@@ -952,6 +968,62 @@ enum PlaneTravelEdit {
         try GroupCompositeEdit.validate(draft)
         p = draft
         return track
+    }
+
+    /// No upsert: changing a value preserves the key's ID, and inserting
+    /// never retargets an off-grid key left by a retime or rate change.
+    @discardableResult
+    static func edit(_ id:UUID, frame:Int, change:StopChange, in p:inout Project) throws -> Track {
+        guard p.camera.multiplane?.enabled == true else { throw Problem.disabled }
+        guard let i = p.layerIndex(id), var z = p.layers[i].planeTravel,
+              let first = z.keys.first else { throw Problem.missing }
+        guard let n = p.frameClock.count(seconds:p.duration), (0..<n).contains(frame) else { throw Problem.window }
+        let t = p.frameClock.seconds(frame)
+        guard t > first.time else { throw Problem.anchor }
+        let index = z.keys.firstIndex { $0.time == t }
+        switch change {
+        case .insert(let value):
+            guard MultiplaneCamera.range.contains(value) else { throw Problem.distance }
+            guard z.keys.count < keyLimit else { throw Problem.capacity }
+            guard !z.keys.contains(where:{ abs($0.time-t) <= 1e-8 }) else { throw Problem.occupied }
+            let at = z.keys.firstIndex { $0.time > t } ?? z.keys.count
+            z.keys.insert(Keyframe(time:t,value:value,easing:.linear),at:at)
+        case .update(let value):
+            guard MultiplaneCamera.range.contains(value) else { throw Problem.distance }
+            guard let index else { throw Problem.unknown }
+            guard abs(z.keys[index].value-value) > 1e-7 else { throw Problem.unchanged }
+            z.keys[index].value = value
+        case .remove:
+            guard let index else { throw Problem.unknown }
+            guard z.keys.count > 2 else { throw Problem.minimum }
+            z.keys.remove(at:index)
+        }
+        var draft = p
+        draft.layers[i].planeTravel = z
+        try GroupCompositeEdit.validate(draft)
+        p = draft
+        return z
+    }
+
+    /// A variable-rate interval can introduce a bend within a depth
+    /// segment. Split at both boundaries *in source time* before remapping.
+    /// Keep each original key identity, including exact-boundary keys.
+    static func splitForRetime(_ z:Track, from:Double, to:Double, map:(Double)->Double) -> Track? {
+        guard let first = z.keys.first, let last = z.keys.last else { return nil }
+        var result = z
+        for t in [from,to] where first.time < t && t < last.time {
+            guard !z.keys.contains(where:{ $0.time == t }) else { continue }
+            guard result.keys.count < keyLimit, let at = result.keys.firstIndex(where:{ $0.time > t })
+            else { return nil }
+            result.keys.insert(Keyframe(time:t,value:z.value(at:t),easing:.linear),at:at)
+        }
+        var previous = -1.0
+        for k in result.keys {
+            let time = map(k.time)
+            guard time >= 0, time < 1_000_000, time-previous > 1e-8 else { return nil }
+            previous = time
+        }
+        return result
     }
 
     static func remove(_ id:UUID, in p:inout Project) throws {

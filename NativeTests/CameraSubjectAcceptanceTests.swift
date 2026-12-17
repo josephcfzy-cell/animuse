@@ -109,7 +109,21 @@ final class PlaneTravelAcceptanceTests:XCTestCase {
         let erase = #"{"preset":"plane_depth","shape":"removeTravel","target":"云"}"#
         let missing = #"{"preset":"plane_depth","shape":"travel","target":"云","to":24,"value":6}"#
         XCTAssertThrowsError(try JSONDecoder().decode(ActionSpec.self,from:Data(missing.utf8)))
-        for (goal,raw) in [("图层纵深 云 第0至24帧 到6米",write),("移除图层纵深 云",erase)] {
+        let add = #"{"preset":"plane_depth","shape":"addStop","target":"云","from":12,"value":4}"#
+        let change = #"{"preset":"plane_depth","shape":"editStop","target":"云","from":12,"value":8}"#
+        let drop = #"{"preset":"plane_depth","shape":"dropStop","target":"云","from":12}"#
+        for bad in [add.replacingOccurrences(of:#""from":12,"#,with:""),
+                    drop.replacingOccurrences(of:#""from":12"#,with:#""from":12.5"#),
+                    change.replacingOccurrences(of:#","value":8"#,with:"")] {
+            XCTAssertThrowsError(try JSONDecoder().decode(ActionSpec.self,from:Data(bad.utf8)))
+        }
+        let edits:[(String,String,[Double])] = [
+            ("图层纵深 云 第0至24帧 到6米",write,[14,6]),
+            ("图层纵深 云 第12帧 加键到4米",add,[14,4,6]),
+            ("图层纵深 云 第12帧 改键到8米",change,[14,8,6]),
+            ("图层纵深 云 第12帧 删键",drop,[14,6]),
+            ("移除图层纵深 云",erase,[])]
+        for (goal,raw,metres) in edits {
             var stage = AnimationAgent.Stage(project:p,goal:goal,at:0.25)
             let pose = try StudioToolCall(id:"pose",name:"inspect_layer_pose",arguments:["target":"云","time":0])
             let unrelated = try StudioToolCall(id:"other",name:"inspect_layer_pose",arguments:["target":"山","time":0])
@@ -129,6 +143,10 @@ final class PlaneTravelAcceptanceTests:XCTestCase {
                 let wrong = raw.replacingOccurrences(of:"24",with:"25")
                 XCTAssertNil(stage.prepare(try StudioToolCall(id:"wrong",name:"apply_edit",arguments:["action_json":wrong])))
             }
+            if [add,change,drop].contains(raw) {
+                let wrong = raw.replacingOccurrences(of:"12",with:"13")
+                XCTAssertNil(stage.prepare(try StudioToolCall(id:"wrong",name:"apply_edit",arguments:["action_json":wrong])))
+            }
             let request = try XCTUnwrap(stage.prepare(apply))
             let proposal = PreparedPlan(request,project:p,at:0.25)
             let receipt = stage.receive(proposal,requested:request)
@@ -137,8 +155,8 @@ final class PlaneTravelAcceptanceTests:XCTestCase {
             _ = stage.read(unrelated)
             XCTAssertEqual(stage.read(finish)["ok"] as? Bool,false,"wrong target after")
             let info = try XCTUnwrap(stage.read(pose)["plane_travel"] as? [String:Any])
-            let times:[Double] = raw == write ? [0,clock.seconds(24)] : []
-            let metres:[Double] = raw == write ? [14,6] : []
+            let frames:[Int] = metres.count == 3 ? [0,12,24] : (metres.isEmpty ? [] : [0,24])
+            let times = frames.map { clock.seconds($0) }
             XCTAssertEqual(info["key_seconds"] as? [Double],times)
             XCTAssertEqual(info["key_metres"] as? [Double],metres)
             XCTAssertEqual(info["sampled_metres"] as? [Double],metres)

@@ -231,11 +231,40 @@ extension AppModel {
         // never unwrap an Agent prefix from a generated follow-up or a batch.
         let literalAgent = text == prompt ? DirectorRequest.explicitAgentGoal(prompt) : nil
         let stepInspection = literalAgent.map { localOnly ? DirectorRequest.withoutLocalPrefix($0) : $0 } ?? text
-        if literalAgent != nil, stepInspection == "查看本机指令" {
+        if (literalAgent != nil || text == prompt), stepInspection == "查看本机指令" {
             answered = true
             if inChat { assistantNote(AnimationAgent.localHelp) } else { showToast(AnimationAgent.localHelp) }
             return
         }
+        // Explicit bounded tool dialogue must be claimed before legacy
+        // rendering, file, director or generic context-bearing routes.
+        // Agent：工具对话 is the same restricted *model API* protocol, not
+        // permission to send a generic prompt, history or real target names.
+        if StudioToolSession.claims(stepInspection) {
+            defer {
+                if !answered, inChat, documentEpoch == epoch, activeChatSessionID == taskID, pendingStudioReview == nil {
+                    assistantNote(StudioToolSession.stopped)
+                }
+            }
+            func reply(_ message:String) {
+                answered = true
+                if inChat { assistantNote(message) } else { showToast(message) }
+            }
+            guard !localOnly, effectivePlannerKind == .cloud else { reply(StudioToolSession.unavailable); return }
+            do {
+                let message = try await runStudioToolSession(stepInspection,inChat:inChat,settingsMatch:settingsCheck())
+                guard documentEpoch == epoch, activeChatSessionID == taskID, !Task.isCancelled else { return }
+                reply(message)
+            } catch {
+                guard documentEpoch == epoch, activeChatSessionID == taskID, !Task.isCancelled, !(error is CancellationError),
+                      (error as? URLError)?.code != .cancelled else { return }
+                if let problem = error as? StudioToolSession.Problem { reply(problem.localizedDescription) }
+                else if error is StudioDispatch.Problem { reply(StudioToolSession.Problem.invalid.localizedDescription) }
+                else { reply(planningError(error)) }
+            }
+            return
+        }
+
         // Only the original user text may initiate a frame-copy preview.
         // Never take this request from a rewritten follow-up or model plan.
         if let exact = Self.frameCopyIntent(prompt) {
@@ -408,17 +437,18 @@ extension AppModel {
             return
         }
 
-        let useLocalAgent = literalAgent != nil && (localOnly || selectedAgentModel == nil)
+        // Missing model credentials are not an instruction to switch to a fixed shortcut.
+        let useLocalAgent = literalAgent != nil && localOnly
         if useLocalAgent, let action = AnimationAgent.localReviewAction(stepInspection) {
             answered = true
             let message:String
             do {
                 try await prepareLocalAgentReview(stepInspection,action:action,inChat:inChat,settingsMatch:settingsCheck())
-                message = "本机 Agent 已核对修改前后的数据。请查看预演，确认后才会应用。未调用模型 API。"
+                message = "本机快捷指令已核对修改前后的数据。请查看预演，确认后才会应用。未调用模型 API。"
             } catch {
                 guard documentEpoch == epoch, activeChatSessionID == taskID else { return }
                 message = Task.isCancelled ? "已取消，未应用修改。" :
-                    "本机 Agent 无法完成预演。请检查编辑对象、参数和当前工程状态。未调用模型 API，工程未改动。"
+                    "本机快捷指令无法完成预演。请检查编辑对象、参数和当前工程状态。未调用模型 API，工程未改动。"
             }
             if inChat { assistantNote(message) } else { showToast(message,error:pendingStudioReview == nil) }
             return
@@ -622,33 +652,6 @@ extension AppModel {
                 let message = Task.isCancelled ? "Agent 已取消，未提交临时改动。" :
                     (error is StudioToolSession.Problem ? error.localizedDescription : planningError(error)) + " Agent 未提交临时改动。"
                 if inChat { assistantNote(message) } else { showToast(message,error:true) }
-            }
-            return
-        }
-
-        // Explicit bounded tool dialogue must be claimed before legacy
-        // rendering, file, director or generic context-bearing routes.
-        if StudioToolSession.claims(text) {
-            defer {
-                if !answered, inChat, documentEpoch == epoch, pendingStudioReview == nil {
-                    assistantNote(StudioToolSession.stopped)
-                }
-            }
-            func reply(_ message:String) {
-                answered = true
-                if inChat { assistantNote(message) } else { showToast(message) }
-            }
-            guard !localOnly, effectivePlannerKind == .cloud else { reply(StudioToolSession.unavailable); return }
-            do {
-                let message = try await runStudioToolSession(text,inChat:inChat,settingsMatch:settingsCheck())
-                guard documentEpoch == epoch, !Task.isCancelled else { return }
-                reply(message)
-            } catch {
-                guard documentEpoch == epoch, !Task.isCancelled, !(error is CancellationError),
-                      (error as? URLError)?.code != .cancelled else { return }
-                if let problem = error as? StudioToolSession.Problem { reply(problem.localizedDescription) }
-                else if error is StudioDispatch.Problem { reply(StudioToolSession.Problem.invalid.localizedDescription) }
-                else { reply(planningError(error)) }
             }
             return
         }
@@ -1222,6 +1225,7 @@ extension AppModel {
         // A timeline operation is not a transport command. In particular,
         // editing a cue must not start playback on a previously silent device.
         let quietEdit = review.plan.actions.contains {
+            StudioPlaneTravel.isStop($0) ||
             StudioRigHold.isHold($0) || StudioProduction.trackingWindow($0) != nil ||
             StudioPointRig(rawValue:$0.preset) != nil || StudioTimeline(rawValue:$0.preset) != nil || StudioSound(rawValue:$0.preset) != nil ||
                 $0.preset == StudioDynamics.holdFrames.rawValue || $0.preset == StudioVisemeTake.id ||

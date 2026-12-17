@@ -1205,7 +1205,167 @@ extension StudioChatTests {
         }
     }
 
+    /// Two unrelated originals: same unique names and bind hierarchy, but
+    /// different bone lengths, rest angles and private starting poses.
+    @MainActor static func liveRigRelativeSpanChat() async throws {
+        var p = Project(name:"两位舞者共用同一段抬臂"); p.duration = 4
+        try p.setFrameRate(numerator:30_000,denominator:1001)
+        let clock = p.frameClock
+        let aParent = Bone(name:"上臂",length:40), bParent = Bone(name:"上臂",length:30)
+        let aArm = Bone(name:"前臂",parentID:aParent.id,head:Vec2(40,0),length:24)
+        let bArm = Bone(name:"前臂",parentID:bParent.id,head:Vec2(30,0),length:18,restAngle:11)
+        p.bones = [aParent,aArm,bParent,bArm]
+        var roots = [UUID]()
+        for (i,arm) in [aArm,bArm].enumerated() {
+            var root = Layer(name:"角色"+String(i),kind:.group,order:2*i)
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#307ADF",commands:Shapes.rect(Rect(minX:0,minY:0,maxX:32,maxY:8)))])
+            let hand = Layer(name:"画稿"+String(i),kind:.vector,parentID:root.id,order:2*i+1,art:art,
+                             bounds:art.bounds,boundBoneIDs:[arm.id],bindingMode:.rigid)
+            root.childIDs = [hand.id]; p.layers += [root,hand]; roots.append(root.id)
+        }
+        let donor = try p.makeRigReference(to:roots[0]), target = try p.makeRigReference(to:roots[1])
+        let a = p.liveRigReferences[0], b = p.liveRigReferences[1]
+        let arm = b.bones[bArm.id]!, original = a.bones[aArm.id]!
+        let lead:[(Int,Double,Easing)] = [(0,-7,.linear),(8,10,.easeIn),(14,50,.segmentStep),(22,-5,.linear),(28,20,.linear)]
+        let tail:[(Int,Double,Easing)] = [(0,20,.easeOut),(36,-20,.linear),(44,12,.linear),(56,-10,.easeOut),(90,5,.linear)]
+        for (id,source,rows) in [(donor,aArm.id,lead),(target,bArm.id,tail)] {
+            for (f,v,e) in rows {
+                try p.editRigReferenceChannel(id,sourceBone:source,channel:.rotation,edit:.key(frame:f,value:v,outgoing:e))
+            }
+        }
+        try p.editRigReferenceChannel(target,sourceBone:bArm.id,channel:.y,edit:.key(frame:0,value:7))
+        p.linkedScenes![0].rigBoneChannels![0].track.keys[2].time = 14.5/clock.rate
+        p.linkedScenes![0].rigBoneChannels![0].track.keys[2].editorialLabel = .turquoise
+        try p.refreshRigReferences()
+        p.layers[p.layerIndex(donor)!].name = "领舞"; p.layers[p.layerIndex(target)!].name = "搭档"
+        let span = LinkedScenes.RigScalarSpan(first:8,last:28,destination:36)!
+        func paste(_ project:inout Project, relative:Bool = true, keep:Bool = true) throws {
+            try LinkedScenes.transferRigScalarSpan(from:donor,to:target,source:aArm.id,axis:.bone(.rotation),
+                                                   span:span,preserveOutside:keep,relative:relative,in:&project)
+        }
+        var expected = p
+        try paste(&expected)
+        let old = p.bone(arm)!.anim.rotation.keys, keys = expected.bone(arm)!.anim.rotation.keys
+        check(keys.map(\.value) == [20,-20,20,-35,-10,5] && keys[0] == old[0] && keys[1].id == old[1].id &&
+              keys[4] == old[3] && keys[5] == old[4] && keys[2].editorialLabel == .turquoise &&
+              abs(keys[2].time-42.5/clock.rate) < 1e-12,"relative keys, subframe and both neighboring curves")
+        check(expected.liveRigReferences[1].rigBoneChannelList.first?.source == bArm.id &&
+              expected.bone(arm)?.anim.y == p.bone(arm)?.anim.y && expected.bone(original) == p.bone(original) &&
+              expected.bone(aArm.id) == p.bone(aArm.id) && expected.bone(bArm.id) == p.bone(bArm.id),
+              "bind to recipient source, never donor UUID or original bones")
+        for index in 0..<9 {
+            var bad = p
+            switch index {
+            case 0: bad.bones[bad.boneIndex(bParent.id)!].name = "另一骨"
+            case 1: bad.bones[bad.boneIndex(bParent.id)!].name = "前臂"
+            case 2: bad.bones[bad.boneIndex(bArm.id)!].parentID = nil
+            case 3: bad.bones[bad.boneIndex(bArm.id)!].isIKTarget = true
+            case 4: try bad.editRigReferenceChannel(target,sourceBone:bArm.id,channel:.rotation,edit:.key(frame:56,value:-9))
+            case 5:
+                try bad.editRigReferenceChannel(target,sourceBone:bArm.id,channel:.rotation,edit:.key(frame:36,value:150))
+                try bad.editRigReferenceChannel(target,sourceBone:bArm.id,channel:.rotation,edit:.key(frame:56,value:160))
+            case 6: bad = expected
+            default: break
+            }
+            let prior = bad
+            do { try paste(&bad,relative:index != 7,keep:index != 8); check(false,"unsafe or duplicate cross-rig paste") }
+            catch { check(bad == prior,"failed transfer is atomic") }
+        }
+        // The old same-source requirement must survive on both legacy modes.
+        var copy = p
+        do { try paste(&copy,relative:false,keep:false); check(false,"whole-axis retarget not authorized") }
+        catch { check(copy == p,"protected whole-axis mode") }
+        let third = try copy.makeRigReference(to:roots[0])
+        try copy.editRigReferenceChannel(third,sourceBone:aArm.id,channel:.rotation,edit:.key(frame:36,value:4))
+        try copy.editRigReferenceChannel(third,sourceBone:aArm.id,channel:.rotation,edit:.key(frame:56,value:14))
+        try LinkedScenes.transferRigScalarSpan(from:donor,to:third,source:aArm.id,axis:.bone(.rotation),
+                                               span:span,preserveOutside:true,relative:true,in:&copy)
+        let own = copy.liveRigReferences[2].bones[aArm.id]!
+        check(copy.bone(own)?.anim.rotation.keys.map(\.value) == [0,4,44,-11,14],"same-source shifted baseline")
+        let goal = "相对粘贴实例轴段 《领舞》 到《搭档》 原骨《前臂》 旋转 第8帧至第28帧 放到第36帧 保留段外"
+        check(StudioToolFinder.matches("相对粘贴实例轴段").contains { $0.id == "link_live_rig" } &&
+              StudioSuite.requiredNumbersByShape("link_live_rig")?["paste_relative_span"] == ["from","to","value"] &&
+              StudioWorkspace.literalRigPlan(goal)?.actions.first?.shape == "paste_relative_span",
+              "exact relative command and discovery")
+        for malformed in [goal+"；全部替换",goal.replacingOccurrences(of:"旋转",with:"纵向缩放"),
+                          goal.replacingOccurrences(of:"原骨",with:"原层"),goal.replacingOccurrences(of:"保留段外",with:"替换此轴")] {
+            check(StudioWorkspace.literalRigPlan(malformed) == nil,"reject unsupported relative command")
+        }
+
+        let vm = AppModel(); vm.project = p
+        try vm.copyRigScalarSpan(from:donor,to:target,source:aArm.id,axis:.bone(.rotation),span:span,
+                                 preserveOutside:true,relative:true,epoch:vm.documentEpoch,revision:vm.revision)
+        check(vm.project == expected,"sheet uses the same destination mapping")
+        vm.undo(); check(vm.project == p && !vm.history.canUndo,"relative native undo")
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudAPIKey = "rig-fixture-token"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let cfg = URLSessionConfiguration.ephemeral; cfg.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:cfg)
+        defer { session.invalidateAndCancel() }
+        LiveRigCreationTransport.packets = []
+        await vm.sendChat(goal)
+        guard let plain = vm.pendingStudioReview else { check(false,"literal review absent"); return }
+        check(plain.proposed == expected && vm.project == p && LiveRigCreationTransport.packets.isEmpty,
+              "plain exact command stays local")
+        vm.finishStudioReview(plain,apply:false)
+        let read = ("inspect_rig_take",["donor":"领舞","recipient":"搭档"] as [String:Any])
+        let done = ("finish_task",["outcome":"complete","note":"已回读接收骨"] as [String:Any])
+        let stop = ("finish_task",["outcome":"blocked","note":"尚未验证"] as [String:Any])
+        let fields:[String:Any] = ["preset":"link_live_rig","shape":"paste_relative_span","target":"领舞",
+                                   "switchTo":"搭档","text":"前臂","hint":"bone.rotation","from":8,"to":28,"value":36]
+        let steps = Array(try LiveRigCreationTransport.agentScript("link_live_rig",fields).dropLast(2))
+        for i in 0..<3 {
+            vm.cloudProvider = i == 1 ? .anthropic : .openAI
+            vm.cloudBaseURL = "https://example.invalid/v1"+(i == 2 ? "/responses":"")
+            vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                              model:vm.cloudModel,provider:vm.cloudProvider,session:session)
+            if i == 0 {
+                LiveRigCreationTransport.agentSteps = steps+[read,done,stop]
+                await vm.sendChat("Agent："+goal)
+                check(vm.pendingStudioReview == nil && vm.project == p,"no relative edit without first read")
+                LiveRigCreationTransport.agentSteps = [read]+steps+[done,stop]
+                await vm.sendChat("Agent："+goal)
+                check(vm.pendingStudioReview == nil && vm.project == p,"cannot finish on stale read")
+            }
+            LiveRigCreationTransport.packets = []
+            LiveRigCreationTransport.agentSteps = [read]+steps+[read,done]
+            await vm.sendChat("Agent："+goal)
+            let reads = try LiveRigCreationTransport.lastResults().filter { $0["verified"] != nil }
+            guard let review = vm.pendingStudioReview else { check(false,"missing relative review"); return }
+            check(reads.count == 2 && reads.first?["verified"] as? Bool == false &&
+                  reads.last?["verified"] as? Bool == true && reads.last?["cross_rig"] as? Bool == true &&
+                  reads.last?["deltas_verified"] as? Bool == true && reads.last?["outside_unchanged"] as? Bool == true &&
+                  reads.last?["materialized_tracks_match"] as? Bool == true,"both rig addresses and deltas verified")
+            check(vm.project == p && review.proposed == expected &&
+                  abs(review.initialTime-clock.seconds(46)) < 1e-12,"await approval on shifted interior frame")
+            vm.finishStudioReview(review,apply:i != 0)
+            if i == 0 { check(vm.project == p && !vm.history.canUndo,"cancel never writes pose"); continue }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("relative-"+UUID().uuidString+".animuse-pack")
+            defer { try? FileManager.default.removeItem(at:url) }
+            try ProjectPack.save(vm.project,audioURL:nil,to:url)
+            let scene = try ProjectPack.load(Data(contentsOf:url)).0
+            check(scene == expected,"all IDs, wrappers and outside curves survive reopen")
+            for quarter in 0...400 {
+                let f = Double(quarter)/4
+                let t = quarter%4 == 0 ? clock.seconds(quarter/4) : f/clock.rate
+                let pose = Pose(project:scene,time:t)
+                if f <= 36 || f >= 56 {
+                    check(pose.boneWorld[arm] == Pose(project:p,time:t).boneWorld[arm],"outside segment unchanged")
+                } else {
+                    let angle:Double
+                    if f < 42.5 { angle = -20 + 40*pow((f-36)/6.5,3) }
+                    else if f < 50 { angle = 20 }
+                    else { angle = -35 + 25*(f-50)/6 }
+                    check(abs((pose.dialRotations[arm] ?? -1000)-angle) < 1e-7,
+                          "recipient evaluated local angle, not donor values or baked sample")
+                }
+            }
+            vm.undo(); check(vm.project == p && !vm.history.canUndo,"relative single undo")
+        }
+    }
+
     @MainActor static func liveRigCreationChat() async throws {
+        try await liveRigRelativeSpanChat()
         try await liveRigCurverChat()
         try await liveRigPointSpanChat()
         try await liveRigStepSpanChat()

@@ -552,6 +552,7 @@ private struct LiveRigTracksSheet: View {
     @State private var spanLast = ""
     @State private var spanAt = ""
     @State private var keepOutside = false
+    @State private var relativePaste = false
     @State private var spanReview:SpanReview?
 
     private struct SpanReview {
@@ -561,6 +562,8 @@ private struct LiveRigTracksSheet: View {
         let axis:LinkedScenes.RigScalarAxis
         let span:LinkedScenes.RigScalarSpan
         let keepOutside:Bool
+        let relative:Bool
+        let relativeNote:String?
         let originalName:String
         let oldCount:Int
         let newCount:Int
@@ -625,20 +628,33 @@ private struct LiveRigTracksSheet: View {
               let a = Int(spanFirst), let b = Int(spanLast), let c = Int(spanAt),
               let span = LinkedScenes.RigScalarSpan(first:a,last:b,destination:c),
               b <= maxFrame, span.placedLast <= maxFrame
-        else { problem = "请选择同源实例并填写有效的整帧区间；起帧须早于末帧，接收片段不能超过片长。"; return }
+        else { problem = "请选择兼容实例并填写有效的整帧区间；起帧须早于末帧，接收片段不能超过片长。"; return }
         do {
+            let relative = keepOutside && relativePaste
+            let destination:UUID
+            var note:String?
+            if relative {
+                guard let match = LinkedScenes.relativeRigBone(from:donor,to:recipient,source:original,axis:spanAxis,in:vm.project),
+                      let from = spanAxis.privateTrack(original,in:donor),
+                      let to = spanAxis.privateTrack(match,in:recipient) else { throw LinkedScene.LiveRigFailure.relativeSeams }
+                destination = match
+                let clock = vm.project.frameClock
+                let before = from.value(at:clock.seconds(span.first)), after = to.value(at:clock.seconds(span.destination))
+                note = (match == original ? "同源" : "跨原稿") + "相对粘贴，轴起值 " + String(before) + " → " + String(after) + "，保留段外。"
+            } else { destination = original }
             let next = try LinkedScenes.rigScalarSpanTransferred(from:donor,to:recipient,source:original,
                                                                   axis:spanAxis,span:span,preserveOutside:keepOutside,
-                                                                  in:vm.project)
-            guard next != recipient, let track = spanAxis.privateTrack(original,in:next) else {
+                                                                  relative:relative,in:vm.project)
+            guard next != recipient, let track = spanAxis.privateTrack(destination,in:next) else {
                 problem = "接收轴已是同一段表演，没有改动。"; return
             }
-            let before = spanAxis.privateTrack(original,in:recipient)?.keys.count ?? 0
+            let before = spanAxis.privateTrack(destination,in:recipient)?.keys.count ?? 0
             let originalName = choices.first(where:{ $0.id == original })?.name ?? "原稿"
             let name = vm.project.layer(recipient.groupID)?.name ?? "同源实例"
             problem = ""
             spanReview = .init(target:recipient.groupID,name:name,original:original,axis:spanAxis,span:span,
-                               keepOutside:keepOutside,originalName:originalName,oldCount:before,newCount:track.keys.count,
+                               keepOutside:keepOutside,relative:relative,relativeNote:note,originalName:originalName,
+                               oldCount:before,newCount:track.keys.count,
                                epoch:epoch,revision:start)
         } catch { problem = error.localizedDescription }
     }
@@ -646,14 +662,30 @@ private struct LiveRigTracksSheet: View {
     @ViewBuilder private var spanTransferSection:some View {
         if let donor = link, let original = source, local != nil {
             let all = vm.project.liveRigReferences
-            let candidates = all.filter { LinkedScenes.mayTransferRigTake(donor,to:$0) }
-            if !candidates.isEmpty {
+            let same = all.filter { LinkedScenes.mayTransferRigTake(donor,to:$0) }
+            let compatible = all.filter { target in
+                guard let match = LinkedScenes.relativeRigBone(from:donor,to:target,source:original,axis:spanAxis,in:vm.project)
+                else { return false }
+                return spanAxis.privateTrack(match,in:target) != nil
+            }
+            let candidates = keepOutside && relativePaste ? compatible : same
+            if !same.isEmpty || !compatible.isEmpty {
                 Section {
                     DisclosureGroup("移植所选私有轴") {
-                        Picker("同源接收实例",selection:$spanRecipient) {
+                        if same.isEmpty && !(keepOutside && relativePaste) {
+                            Text("目前只有跨原稿可选。请打开保留段外，再选择相对粘贴。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Toggle("只粘贴段内，保留段外",isOn:$keepOutside)
+                            .accessibilityIdentifier("references.liveRig.keepOutside")
+                        if keepOutside && spanAxis.relativeRange != nil {
+                            Toggle("相对粘贴 · 从接收起值开始",isOn:$relativePaste)
+                                .accessibilityIdentifier("references.liveRig.relativePaste")
+                        }
+                        Picker(keepOutside && relativePaste ? "兼容骨架接收实例" : "同源接收实例",selection:$spanRecipient) {
                             Text("选一个接收实例").tag(Optional<UUID>.none)
                             ForEach(candidates) { target in
-                                let name = vm.project.layer(target.groupID)?.name ?? "同源实例"
+                                let name = vm.project.layer(target.groupID)?.name ?? "接收实例"
                                 let order = (all.firstIndex(where:{ $0.id == target.id }) ?? 0) + 1
                                 Text(name + " · 实例 \(order)").tag(Optional(target.groupID))
                             }
@@ -661,16 +693,15 @@ private struct LiveRigTracksSheet: View {
                         TextField("原段起始帧（0–\(maxFrame)）",text:$spanFirst).keyboardType(.numberPad)
                         TextField("原段末帧（含）",text:$spanLast).keyboardType(.numberPad)
                         TextField("接收起始帧",text:$spanAt).keyboardType(.numberPad)
-                        Toggle("只粘贴段内，保留段外",isOn:$keepOutside)
-                            .accessibilityIdentifier("references.liveRig.keepOutside")
                         Button("审阅轴片段移植") {
                             reviewSpan(donor,original:original,candidates:candidates)
                         }
                         .accessibilityIdentifier("references.liveRig.copySpan")
-                        .disabled(spanRecipient == nil)
-                        Text(keepOutside ?
-                             "双方同一轴在起点和末点都要有实键，且两端值分别相同。保留接收段外的键和曲线。" :
-                             "将替换接收实例的整条轴，段外保持端点值，原有的段外动作也会被覆盖。")
+                        .disabled(!candidates.contains { $0.groupID == spanRecipient })
+                        Text(keepOutside && relativePaste ?
+                             "仅取原骨骼的局部变化量。两边起止实键总变化必须相同；跨原稿只列同名同层级、已有该轴私有轨的简单 FK 骨架。" :
+                             (keepOutside ? "双方同一轴在起点和末点都要有实键，且两端值分别相同。保留接收段外的键和曲线。" :
+                             "将替换接收实例的整条轴，段外保持端点值，原有的段外动作也会被覆盖。"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -754,6 +785,7 @@ private struct LiveRigTracksSheet: View {
                     do {
                         try vm.copyRigScalarSpan(from:wrapper,to:review.target,source:review.original,
                                                  axis:review.axis,span:review.span,preserveOutside:review.keepOutside,
+                                                 relative:review.relative,
                                                  epoch:review.epoch,revision:review.revision)
                         start = vm.revision; problem = ""
                         vm.showToast(review.keepOutside ? "已粘贴段内，段外保留，可撤销" : "已移植轴片段，可撤销")
@@ -761,7 +793,7 @@ private struct LiveRigTracksSheet: View {
                 }
                 Button("取消",role:.cancel) {}
             } message: { review in
-                let scope = review.keepOutside ? "仅替换段内，保留接收端点值和段外曲线。" : "替换整条轴，段外保持端点值。"
+                let scope = review.relativeNote ?? (review.keepOutside ? "仅替换段内，保留接收端点值和段外曲线。" : "替换整条轴，段外保持端点值。")
                 Text("「\(review.name)」\(review.originalName) / \(review.axis.code)：F\(review.span.first)–F\(review.span.last) → F\(review.span.destination)–F\(review.span.placedLast)。该轴共 \(review.oldCount) → \(review.newCount) 键。\(scope)")
             }
             .navigationTitle(title)
@@ -774,8 +806,12 @@ private struct LiveRigTracksSheet: View {
                 frame = String(min(maxFrame,max(0,nearestFrame(vm.currentTime))))
                 readValue()
             }
-            .onChange(of:source) { _,_ in readValue() }
-            .onChange(of:channel) { _,_ in readValue() }
+            .onChange(of:source) { _,_ in spanRecipient = nil; readValue() }
+            .onChange(of:channel) { _,_ in spanRecipient = nil; relativePaste = false; readValue() }
+            .onChange(of:keepOutside) { _,enabled in
+                if !enabled && relativePaste { relativePaste = false; spanRecipient = nil }
+            }
+            .onChange(of:relativePaste) { _,_ in spanRecipient = nil }
             .onChange(of:vm.documentEpoch) { _,_ in dismiss() }
             .confirmationDialog("移除该轴全部本地关键帧？",isPresented:$confirmFollow) {
                 Button("恢复跟随",role:.destructive) { if apply(.followSource) { readValue() } }

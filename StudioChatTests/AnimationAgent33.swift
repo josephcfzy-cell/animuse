@@ -2266,7 +2266,78 @@ extension StudioChatTests {
         }
     }
 
+    /// A full 16-key rational sheet must pass both wire receipts; the
+    /// planner's proposed centre key is checked against an independent draft.
+    @MainActor static func planeStopWire() async throws {
+        typealias Object = [String:Any]
+        let goal = "图层纵深 云 第12帧 改键到4.125米"
+        let action = #"{"preset":"plane_depth","shape":"editStop","target":"云","from":12,"value":4.125}"#
+        var base = Project(name:"纵深折返")
+        base.canvasWidth = 320; base.canvasHeight = 180; base.duration = 2
+        try base.setFrameRate(numerator:30000,denominator:1001)
+        base.camera.multiplane = MultiplaneCamera(aperture:0,perspective:1)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:Shapes.circle(center:Vec2(160,90),r:32))])
+        var layer = Layer(name:"云",kind:.vector,order:1,art:art,pivot:Vec2(160,90),bounds:art.bounds)
+        layer.planeDistance = 14; base.layers = [layer]
+        try PlaneTravelEdit.write(layer.id,first:0,last:24,destination:6,in:&base)
+        for frame in 1...14 {
+            let d = 14.0 - Double(frame) / 3.1
+            try PlaneTravelEdit.edit(layer.id,frame:frame,change:.insert(d),in:&base)
+        }
+        var expected = base
+        expected.layers[0].planeTravel?.keys[12].value = 4.125
+        let old = base.layers[0].planeTravel!.keys
+        let new = expected.layers[0].planeTravel!.keys
+        var stage = AnimationAgent.Stage(project:base,goal:goal,at:0)
+        var script:[(String,Object)] = [("inspect_project",["kind":"scene","page":1])]
+        for page in 1...8 where !stage.discovered.contains("plane_depth") {
+            let args:Object = ["id":"plane_depth","page":page]
+            _ = stage.read(try StudioToolCall(id:"desc",name:"describe_tool",arguments:args))
+            script.append(("describe_tool",args))
+        }
+        let address:Object = ["target":"云","time":0]
+        script.append(("inspect_layer_pose",address))
+        script.append(("apply_edit",["action_json":action]))
+        script.append(("inspect_layer_pose",address))
+        script.append(("finish_task",["outcome":"complete","note":"纵深键已核对"]))
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let app = AppModel(); app.project = base
+            app.plannerKind = .cloud; app.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            app.cloudAPIKey = Agent33Transport.key; app.cloudModel = "fixture-agent-33"
+            app.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            app.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,reviewScript:script)
+            // Bare Agent requests must not auto-commit a stop either.
+            await app.sendChat((mode == "messages" ? "预演：Agent：" : "Agent：")+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            let reads = trace.compactMap { $0["plane_travel"] as? Object }
+            check(Agent33Transport.state?.errors.isEmpty == true && trace.count == script.count-1 &&
+                  trace.allSatisfy({ $0["ok"] as? Bool == true }) && reads.count == 2,
+                  mode+" full depth receipts fit both request and tool budgets")
+            for (item,reference) in zip(reads,[old,new]) {
+                // JSONSerialization may round decimal strings at the last
+                // binary digit. Native document equality below stays exact.
+                func same(_ field:String,_ values:[Double]) -> Bool {
+                    guard let actual = item[field] as? [Double], actual.count == values.count else { return false }
+                    return zip(actual,values).allSatisfy { abs($0.0-$0.1) <= 1e-12 }
+                }
+                check(same("key_seconds",reference.map(\.time)) &&
+                      same("key_metres",reference.map(\.value)) &&
+                      same("sampled_metres",reference.map(\.value)),mode+" all depths read")
+            }
+            guard let review = app.pendingStudioReview else { check(false,mode+" depth review missing"); continue }
+            check(app.project == base && review.proposed == expected && !app.history.canUndo &&
+                  review.initialTime == base.frameClock.seconds(12),mode+" preview at edited frame only")
+            app.finishStudioReview(review,apply:true)
+            let opened = try ProjectFile.decode(JSONEncoder().encode(app.project))
+            check(opened == expected && app.history.undoStack.count == 1,mode+" one reversible depth transaction")
+            app.undo(); check(app.project == base,mode+" depth undo")
+        }
+    }
+
     @MainActor static func animationAgent33() async throws {
+        try await planeStopWire()
         try agentEditReviewIsolation()
         try agentRequestBudgetChecks()
         try await lateSource439()
@@ -2504,8 +2575,10 @@ extension StudioChatTests {
         vm.cloudBaseURL = "https://example.invalid/v1"
         vm.animationAgentTestTransport = Agent33Transport.self
         Agent33Transport.state = .init(expectedGoal:goal,reviewScript:[])
-        await vm.sendChat("Agent：查看本机指令")
-        check(vm.chatMessages.last?.text == AnimationAgent.localHelp,"local command help does not invoke an LLM")
+        for help in ["查看本机指令","Agent：查看本机指令"] {
+            await vm.sendChat(help)
+            check(vm.chatMessages.last?.text == AnimationAgent.localHelp,"local command help does not invoke an LLM")
+        }
         for denied in [goal+"；清空画布",goal+"；导出 MP4","只读检查："+goal,"请勿"+goal,
                        "让画面更好看","母片滑移镜头 镜2 后移0帧","把第2镜改成推近81%"] {
             await vm.sendChat("Agent：只用本机，"+denied)
@@ -2520,12 +2593,15 @@ extension StudioChatTests {
         vm.inputActive = false
         vm.cloudModel = " "; vm.detectedModels = ["audio-only"]
         await vm.sendChat("Agent："+goal)
-        guard let pending = vm.pendingStudioReview else { check(false,"no usable selected API model"); return }
-        vm.finishStudioReview(pending,apply:false)
+        check(vm.pendingStudioReview == nil && vm.chatMessages.last?.text == AnimationAgent.needsModel,
+              "no usable API model must not silently stage a fixed shortcut")
         vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = ""
         await vm.sendChat("Agent："+goal)
-        guard let missingKey = vm.pendingStudioReview else { check(false,"cloud selected with no key"); return }
-        vm.finishStudioReview(missingKey,apply:false)
+        check(vm.pendingStudioReview == nil && vm.chatMessages.last?.text == AnimationAgent.needsModel,
+              "missing API key must not silently stage a fixed shortcut")
+        await vm.sendChat("只用本机，Agent："+goal)
+        guard let explicitShortcut = vm.pendingStudioReview else { check(false,"explicit offline shortcut without key"); return }
+        vm.finishStudioReview(explicitShortcut,apply:false)
         check(vm.lookupCount == 0 && Agent33Transport.state?.index == 0 && vm.project == source &&
               vm.exportRequests.isEmpty && !vm.history.canUndo,"no discovery, request or automatic switch to another API")
         guard let a = AnimationAgent.localReviewAction(goal) else { check(false,"exact shot missing"); return }

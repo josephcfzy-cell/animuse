@@ -49,7 +49,8 @@ final class FilmFixture: URLProtocol {
                      "fixture detected forbidden project or actor identifier")
         Self.lock.lock()
         Self.recorded.append(body)
-        let scripted = anthropic && !body.contains("pieces") && !Self.boards.isEmpty ? Self.boards.removeFirst() : nil
+        let boardRoute = anthropic || url.absoluteString == "https://example.invalid/board-fixture/v1/chat/completions"
+        let scripted = boardRoute && !body.contains("pieces") && !Self.boards.isEmpty ? Self.boards.removeFirst() : nil
         Self.lock.unlock()
         let board = """
         {"title":"小河灯","setting":"月夜山谷","cast":[{"name":"小狐","design":"披风和铜铃"},{"name":"海獭","design":"棕色绒毛"}],"shots":[

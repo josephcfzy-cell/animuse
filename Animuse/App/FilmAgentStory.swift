@@ -201,7 +201,9 @@ enum FilmAgentStory {
     }
 
     static func music(_ brief:String) -> Bool {
-        !muted(brief) && !["不要配乐","不要背景音乐","不加配乐","不加音乐","无配乐","no music","without music"].contains(where:brief.lowercased().contains)
+        !muted(brief) && !["不要配乐","不要背景音乐","不要音乐","不用配乐","不需要音乐","不需要配乐",
+                            "不加配乐","不加音乐","不加背景音乐","无配乐","无背景音乐",
+                            "no music","without music","no background music","without background music"].contains(where:brief.lowercased().contains)
     }
 
     /// Parse before the first planner request. Only this explicit user field can

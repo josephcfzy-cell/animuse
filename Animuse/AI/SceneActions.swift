@@ -501,13 +501,13 @@ extension ActionApplier {
                 if time < f0 { return time }
                 return time > f1 ? time + shift : f0 + (time - f0) / factor
             }
-            // A bend inside a linear two-key depth move would require an
-            // additional key. Reject before changing any channel.
-            for layer in project.layers {
-                guard let z = layer.planeTravel else { continue }
-                guard let lo = z.keys.first?.time, let hi = z.keys.last?.time,
-                      !(lo < f0 && f0 < hi), !(lo < f1 && f1 < hi),
-                      mapped(hi)-mapped(lo) > 1e-8 else { return (t0, "bad retime collision") }
+            // Preflight *all* sheet splits before modifying any channel.
+            var depthSplits = [Int:Track]()
+            for i in project.layers.indices {
+                guard let z = project.layers[i].planeTravel else { continue }
+                guard let split = PlaneTravelEdit.splitForRetime(z,from:f0,to:f1,map:mapped)
+                else { return (t0, "bad retime collision") }
+                depthSplits[i] = split
             }
             guard StudioWork.retimeExtra(&project, map: mapped) else { return (t0, "bad retime collision") }
             func retimeTrack(_ track: inout Track) {
@@ -553,7 +553,7 @@ extension ActionApplier {
                 retimeTrack(&project.layers[i].anim.scaleX)
                 retimeTrack(&project.layers[i].anim.scaleY)
                 retimeTrack(&project.layers[i].anim.opacity)
-                if var z = project.layers[i].planeTravel {
+                if var z = depthSplits[i] {
                     retimeTrack(&z)
                     project.layers[i].planeTravel = z
                 }

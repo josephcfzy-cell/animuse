@@ -75,12 +75,12 @@ extension ActionSpec: Codable {
         // failed to specify an index. Preserve this distinction on the wire.
         let kind = try c.decodeIfPresent(String.self, forKey: .preset) ?? "raw"
         if kind == "plane_depth", let shape = try c.decodeIfPresent(String.self,forKey:.shape),
-           shape == "travel" || shape == "removeTravel" {
+           ["travel","removeTravel","addStop","editStop","dropStop"].contains(shape) {
             _ = try c.decode(String.self,forKey:.target)
-            if shape == "travel" {
+            if shape != "removeTravel" {
                 _ = try c.decode(Int.self,forKey:.from)
-                _ = try c.decode(Int.self,forKey:.to)
-                _ = try c.decode(Double.self,forKey:.value)
+                if shape == "travel" { _ = try c.decode(Int.self,forKey:.to) }
+                if shape != "dropStop" { _ = try c.decode(Double.self,forKey:.value) }
             }
             let fields = try decoder.container(keyedBy:StudioField.self).allKeys
             guard fields.allSatisfy({ CodingKeys(rawValue:$0.stringValue) != nil }) else {

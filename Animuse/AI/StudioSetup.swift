@@ -592,7 +592,7 @@ extension StudioActions {
         }
         for l in p.layers where result.count < 24 {
             if let z = l.planeTravel, let a = z.keys.first, let b = z.keys.last {
-                result.append("plane travel \(l.name.prefix(80)): \(a.time)s=\(a.value)m -> \(b.time)s=\(b.value)m")
+                result.append("plane travel \(l.name.prefix(80)) (\(z.keys.count) keys): \(a.time)s=\(a.value)m -> \(b.time)s=\(b.value)m")
             } else if let d = l.planeDistance { result.append("plane \(l.name.prefix(80)): \(d)m") }
             else if l.kind == .vector, l.boundBoneIDs.isEmpty, l.art?.shapes.count == 1, l.tags.contains("stroke") {
                 result.append("drawn guide candidate: \(l.name.prefix(80))")
@@ -733,14 +733,51 @@ extension StudioActions {
 /// literal and standalone: neither filling in a missing frame nor replacing
 /// an existing move is authorized.
 enum StudioPlaneTravel {
-    static let help = "请先开启多平面，单独发送「图层纵深 云 第12至48帧 到8米」或「移除图层纵深 云」。帧从 0 开始，终点 2–100 米。"
+    static let help = "先开启多平面，单独发送「图层纵深 云 第0至24帧 到6米」。再用「图层纵深 云 第12帧 加键到8米」「图层纵深 云 第12帧 改键到9米」「图层纵深 云 第12帧 删键」或「移除图层纵深 云」。帧从 0 开始，距离 2–100 米。"
     static func claims(_ prompt:String) -> Bool {
         let t = prompt.trimmingCharacters(in:.whitespacesAndNewlines)
         return t.hasPrefix("图层纵深") || t.hasPrefix("移除图层纵深")
     }
 
     static func isMove(_ a:ActionSpec) -> Bool {
-        a.preset == "plane_depth" && (a.shape == "travel" || a.shape == "removeTravel")
+        isStop(a) || (a.preset == "plane_depth" && (a.shape == "travel" || a.shape == "removeTravel"))
+    }
+
+    static func isStop(_ a:ActionSpec) -> Bool {
+        a.preset == "plane_depth" && ["addStop","editStop","dropStop"].contains(a.shape)
+    }
+
+    /// Independently reconstruct a one-key delta, including the IDs of
+    /// neighboring keys. Never let reconciliation change another layer.
+    static func verifiesStop(_ action:ActionSpec,before:Project,after:Project) -> Bool {
+        guard isStop(action), before.camera.multiplane?.enabled == true,
+              let old = StudioActions.exactLayer(action.target,in:before),
+              let i = before.layerIndex(old.id),
+              var wanted = old.planeTravel, let actual = after.layer(old.id)?.planeTravel,
+              let start = wanted.keys.first, let frame = Int(exactly:action.from),
+              let n = before.frameClock.count(seconds:before.duration), (0..<n).contains(frame)
+        else { return false }
+        let t = before.frameClock.seconds(frame)
+        guard t > start.time else { return false }
+        let index = wanted.keys.firstIndex { $0.time == t }
+        switch action.shape {
+        case "addStop":
+            guard index == nil,
+                  let inserted = actual.keys.first(where:{ $0.time == t }),
+                  !wanted.keys.contains(where:{ $0.id == inserted.id }) else { return false }
+            let next = wanted.keys.firstIndex { $0.time > t } ?? wanted.keys.count
+            let fresh = Keyframe(id:inserted.id,time:t,value:action.value,easing:.linear)
+            wanted.keys.insert(fresh,at:next)
+        case "editStop":
+            guard let index else { return false }
+            wanted.keys[index].value = action.value
+        default:
+            guard let index else { return false }
+            wanted.keys.remove(at:index)
+        }
+        var expected = before
+        expected.layers[i].planeTravel = wanted
+        return before != after && after == expected
     }
 
     static func command(_ prompt:String) -> ActionSpec? {
@@ -750,6 +787,17 @@ enum StudioPlaneTravel {
         a.preset = "plane_depth"
         if let m = StudioPhrases.match(#"移除图层纵深\s+"# + name,t) {
             a.target = m[1]; a.shape = "removeTravel"
+            return a
+        }
+        let key = #"图层纵深\s+"# + name + #"\s+第\s*([0-9]{1,7})\s*帧\s*"#
+        if let m = StudioPhrases.match(key + #"(加键|改键)到\s*([0-9]{1,3}(?:\.[0-9]{1,4})?)\s*米"#,t),
+           let frame = Int(m[2]), let value = Double(m[4]), MultiplaneCamera.range.contains(value) {
+            a.target = m[1]; a.from = Double(frame); a.value = value
+            a.shape = m[3] == "加键" ? "addStop" : "editStop"
+            return a
+        }
+        if let m = StudioPhrases.match(key + #"删键"#,t), let frame = Int(m[2]) {
+            a.target = m[1]; a.from = Double(frame); a.shape = "dropStop"
             return a
         }
         guard let m = StudioPhrases.match(#"图层纵深\s+"# + name +
@@ -768,6 +816,22 @@ enum StudioPlaneTravel {
             if a.shape == "removeTravel", a == literal {
                 try PlaneTravelEdit.remove(layer.id,in:&p)
                 return "已移除图层纵深 · 恢复原静态距离或继承"
+            }
+            if isStop(a) {
+                literal.from = a.from
+                if a.shape != "dropStop" { literal.value = a.value }
+                guard literal == a, let frame = Int(exactly:a.from) else { return "bad plane depth" }
+                let change:PlaneTravelEdit.StopChange
+                let label:String
+                switch a.shape {
+                case "addStop": change = .insert(a.value); label = "加键"
+                case "editStop": change = .update(a.value); label = "改键"
+                default: change = .remove; label = "删键"
+                }
+                let z = try PlaneTravelEdit.edit(layer.id,frame:frame,change:change,in:&p)
+                let t = p.frameClock.seconds(frame)
+                let old = layer.planeTravel?.value(at:t) ?? z.defaultValue
+                return "图层纵深 · 第\(frame)帧 \(label) · \(old)m → \(z.value(at:t))m · 共 \(z.keys.count) 键，分段线性"
             }
             literal.from = a.from; literal.to = a.to; literal.value = a.value
             guard a.shape == "travel", a == literal,

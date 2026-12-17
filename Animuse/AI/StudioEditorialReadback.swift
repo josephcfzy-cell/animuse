@@ -67,7 +67,7 @@ extension StudioEditorial {
             var depth = p.camera.multiplane?.enabled == true ? " · \(planes[l.id] ?? MultiplaneCamera.reference)m" : ""
             if let z = l.planeTravel, let a = z.keys.first, let b = z.keys.last {
                 let mode = p.camera.multiplane?.enabled == true ? "线性" : "暂停"
-                depth = " · 纵深\(mode) \(a.time)s=\(a.value)m → \(b.time)s=\(b.value)m"
+                depth = " · 纵深\(mode) \(z.keys.count) 键 · \(a.time)s=\(a.value)m → \(b.time)s=\(b.value)m"
             }
             lines.append("\(label) · order=\(l.order) · 眼睛\(eye)" + context + mode + depth)
         }
