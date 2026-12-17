@@ -405,7 +405,8 @@ enum StudioDiscovery {
     static func productionHints(_ p: Project) -> [String] {
         var hints = [String]()
         for l in p.layers.lazy.filter(MotionTracking.isSequence).prefix(3) {
-            hints.append("track_motion source \(label(l.name)) frame layers=\(l.childIDs.count); user seed required; value=0 unless user specifies 遮挡补间最多N张 (1–8)")
+            let span = MotionTracking.frameExtent(l,in:p).map { "; project ticks \($0.lowerBound)...\($0.upperBound)" } ?? ""
+            hints.append("track_motion source \(label(l.name)) frame layers=\(l.childIDs.count)\(span); user seed required; value=0 unless user specifies 遮挡补间最多N张 (1–8)")
         }
         for l in p.layers.lazy.filter({ $0.kind == .vector && ($0.art?.shapes.count ?? 0) > 1 }).prefix(3) {
             hints.append(vectorHint(l))
@@ -487,14 +488,16 @@ enum StudioDiscovery {
                 let ink = s.ink.map { profile -> String in
                     let stops = profile.stops.prefix(8).map { stop -> String in
                         let when = stop.time.map { "\($0)s" } ?? "基准"
-                        return "\(stop.command)@\(when) \(stop.width)px \(stop.hex)"
+                        let force = stop.adjustablePressure.map { " 压力\($0.force)" } ?? ""
+                        return "\(stop.command)@\(when) \(stop.width)px \(stop.hex)" + force
                     }.joined(separator:"，")
                     let k = profile.sample(at:playhead), brush = profile.brush(at:playhead)
                     let phase = k.route.perPath ? " 错峰 \(k.spacing)" : ""
                     let trim = " · 描边键 \(profile.keys.count) · \(k.route.label)\(phase) · 范围 \(k.start) 到 \(k.end) · 线宽 ×\(k.widthScale)"
                     let redraw = profile.redrawEvery.map { $0 == 0 ? "随动" : "每 \($0) 帧" } ?? "每秒 \(profile.fps) 次"
                     let tone = " · 手绘强度键 \(profile.brushKeys?.count ?? 0) · 抖动 \(brush.jitter) 粗细 \(brush.widthNoise) 色差 \(brush.colorNoise) · 种子 \(profile.seed) 重绘 \(redraw)"
-                    return " · 笔触 \(profile.stops.count)（\(stops)）" + trim + tone + " · 隐藏线段 \(profile.hiddenEdges.prefix(16))"
+                    let response = profile.pressureSummary.map { " · " + $0.detail } ?? ""
+                    return " · 笔触 \(profile.stops.count)（\(stops)）" + response + trim + tone + " · 隐藏线段 \(profile.hiddenEdges.prefix(16))"
                 } ?? ""
                 return "\(i) \(s.commands.last == .close ? "闭" : "开") · \(op)\(s.liquidHollow == true ? "镂空" : "") · 锚点 \(anchors)\(suffix)\(ink)"
             }.joined(separator: "，")
@@ -591,6 +594,8 @@ enum StudioDiscovery {
             \(StudioCraft.examples)
             新建矢量画笔 晚霞 粉彩 宽24 #A1723D 间距0.8 种子44 80,120,0.33 300,80,0.8
             追加矢量画笔 晚霞 星芒 宽18 #FFBE44 140,75 180,95
+            新建矢量画笔 潮线 压感线 宽40 #457AFC 压感透明80 等宽 40,110,0.2 220,110,1 420,110,0.35
+            沿线笔压 潮线 0 压感透明 60（0–100，按原压力重调；「检查矢量层」读回）
             矢量橡皮 晚霞 宽12 140,75
             第1秒曲线变形 飘带 0 压缩 轴0,0到100,0 控制点0,0,1 40,30,1.4 70,0,1
             曲线变形 金带 0 压缩 轴32,110到288,110 静轴32,110 160,70 288,110 控制点32,110,1 160,70,1 288,110,1
@@ -776,10 +781,14 @@ enum StudioDiscovery {
                 (vectors.count > 16 ? "\n仅列出前 16 层。可用「检查图层 名称」单查。" : "")
         case "tracking":
             let sources = p.layers.filter(MotionTracking.isSequence)
-            let names = sources.prefix(16).map { "\(label($0.name)) · \($0.childIDs.count) 张画面 · \($0.anim.switchIndex.keys.count) 个切点" }
+            let names = sources.prefix(16).map { source in
+                let span = MotionTracking.frameExtent(source,in:p).map { " · 工程帧 \($0.lowerBound)–\($0.upperBound)" } ?? ""
+                return "\(label(source.name)) · \(source.childIDs.count) 张画面 · \(source.anim.switchIndex.keys.count) 个切点" + span
+            }
             return list(names, empty: "未找到跟踪源。请先导入视频或序列帧。") +
                 (sources.count > 16 ? "\n仅列出前 16 层。" : "") +
-                "\n需明确指定首帧中的归一化坐标；系统不会猜测主体。默认丢点即停；可明确加上「遮挡补间最多3张」（1–8 张，须有前后实测，可检查橙色键）。"
+                "\n需明确指定首帧中的归一化坐标；系统不会猜测主体。默认丢点即停；可明确加上「遮挡补间最多3张」（1–8 张，须有前后实测，可检查橙色键）。" +
+                "\n可在末尾加「范围24到71帧」，按工程帧从 0 起、含首尾，在第 24 帧选点。所列为时间范围，实际需连续可见、2–180 次曝光；区间外恢复原位。"
         case "layer":
             guard let l = StudioActions.layer(a.target, in: p) else { return "未找到唯一匹配项。同名图层可加 #2 等序号。" }
             let title = "\(label(l.name)) · \(l.kind.displayName) · \(l.visible ? "显示" : "隐藏")\n"

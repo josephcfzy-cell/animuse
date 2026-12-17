@@ -161,7 +161,12 @@ struct PreparedPlan {
         case "bad link_rig_point_offset","bad link_rig_point_follow","bad link_rig_point_key","bad link_rig_point_delete":
             guidance = "请选择唯一实例与原矢量层中的现有锚点或控制柄。帧号、坐标或拓扑不合规，或指定键未变化时，整组不写入。 " + StudioWorkspace.rigPointHelp
         case "bad link_live_rig":
-            guidance = "请指定唯一的顶层角色组、已载入的单角色工程引用组或其 UUID。实例名称不能重复；位置时间须在片内。不能引用另一个表演实例。 " + StudioWorkspace.rigCommandHelp
+            if let a = failed.first?.action, StudioWorkspace.rigCopyShapes.contains(a.shape) {
+                var attempt = PlanSpec(); attempt.actions = [a]
+                guidance = StudioWorkspace.rigEditHelp("",attempted:attempt)
+            } else {
+                guidance = "请指定唯一的顶层角色组、已载入的单角色工程引用组或其 UUID。实例名称不能重复；位置时间须在片内。不能引用另一个表演实例。 " + StudioWorkspace.rigCommandHelp
+            }
         case "bad link_place","bad link_local":
             guidance = "请「检查引用组」，指定已存在的本机引用组完整名称。本次编辑不读来源；如需更新，单独发送「刷新第1个引用」并核对来源。"
         case "bad render_checkpoint","bad render_checkpoint_clear":
@@ -297,6 +302,8 @@ struct PreparedPlan {
             guidance = "请核对闭合路径及从 0 开始的形状编号，运算形状前需有底形。已有节点帧或手绘权重时不能添加形状。"
         case "bad tracking source", "bad tracking result":
             guidance = "请先导入连续画面，选未绑骨、无位置动画的独立图层，并在首帧指定清晰且不靠边的跟踪点。跟踪不可靠时不会写入位置键。"
+        case let failure? where failure.hasPrefix("bad tracking window: "):
+            guidance = String(failure.dropFirst("bad tracking window: ".count))
         case "bad action modifier":
             guidance = "修饰器和静音属于整条轨道。请选完整源范围，或改用「引用动作」以保留目标键。"
         case "bad source_key", "bad source_track", "bad instance_action", "bad retarget_action":

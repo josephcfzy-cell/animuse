@@ -11,8 +11,11 @@ extension StudioChatTests {
         let p = try ProjectPack.load(Data(contentsOf:URL(fileURLWithPath:input))).0
         let strict = "跟踪贴附 序列 0.2,0.24 + 0.5,0.44 到 星星"
         let prompt = strict + " 遮挡补间最多3张"
+        let rangePrompt = prompt + " 范围1到43帧"
         let context = PlannerContext(project:p)
         let local = try await builtin(prompt,p)
+        let rangeLocal = try await builtin(rangePrompt,p)
+        check(rangeLocal.actions.first?.side == "frames:1:43","bounded recovery, held first frame")
         check(local.actions.first?.value == 3 && local.actions.first?.shape == "pin","L23 local action")
         let brief = StudioDeviceBrief.make(prompt:prompt,context:context)
         check(brief?.instructions.contains("遮挡补间最多N张") == true && brief?.instructions.contains("track_motion:") == true,
@@ -22,6 +25,16 @@ extension StudioChatTests {
                                        provider:provider,session:session)
             let model = try await planner.plan(prompt:prompt,context:context)
             check(model.actions == local.actions,"L23 mocked \(provider) exact parameters")
+            let rangePlanner = CloudPlanner(baseURL:"https://example.invalid/track-window/v1",apiKey:"fixture",
+                                            model:"unit",provider:provider,session:session)
+            let rangeModel = try await rangePlanner.plan(prompt:rangePrompt,context:context)
+            check(rangeModel.actions == rangeLocal.actions,"L23 \(provider) exact range + recovery")
+            let omitted = try await planner.plan(prompt:rangePrompt,context:context)
+            check(omitted.actions.isEmpty,"L23 \(provider) no fallback to whole track")
+            for mismatch in [prompt,prompt+" 范围0到43帧",strict+" 范围1到43帧",rangePrompt+"；导出视频"] {
+                let denied = try await rangePlanner.plan(prompt:mismatch,context:context)
+                check(denied.actions.isEmpty,"L23 \(provider) no changed scope \(mismatch)")
+            }
             let staged = await PreparedPlan.prepareForEditor(model,project:p,at:0)
             check(staged.editedProject?.layers.last?.anim.rotation.keys.count == 47 &&
                   staged.effects.isEmpty && staged.failure == nil,"L23 mocked \(provider) actually ran solver")
@@ -38,6 +51,18 @@ extension StudioChatTests {
             func send(_ text: String) async {
                 if inChat { await vm.sendChat(text) } else { await vm.generateAnimation(text,inChat:false) }
             }
+            await send(rangePrompt)
+            guard let range = vm.pendingStudioReview else { check(false,label+" no range preview"); return }
+            check(vm.project == p && range.plan.actions == rangeLocal.actions && nearly(range.initialTime,8.0/24) &&
+                  range.summary.joined().contains("工程帧 1–43") && range.summary.joined().contains("补间 6 张"),
+                  label+" bounded estimate and review")
+            if let anim = range.proposed.layers.last?.anim {
+                check(anim.x.keys.count == 45 && anim.x.value(at:44.0/24) == 0 &&
+                      anim.scaleX.value(at:44.0/24) == 1 && anim.rotation.value(at:44.0/24) == 0,
+                      label+" paired rest at next tick")
+            } else { check(false,label+" missing target") }
+            vm.finishStudioReview(range,apply:false)
+            check(vm.project == p && !vm.history.canUndo,label+" canceled window")
             await send(strict)
             check(vm.pendingStudioReview == nil && vm.project == p && !vm.history.canUndo,label+" strict refuses")
             await send(strict+" 遮挡补间最多2张")

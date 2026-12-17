@@ -91,7 +91,7 @@ enum StudioDirector: String, CaseIterable {
         case .pin: return "Exact local vector/static PNG. No shape: legacy create, target NEW pin, switchTo layer, x,y rest pixels, size radius. Explicit shape: target layer, switchTo NEW pin for create or existing pin name/UUID on that layer. create x,y rest + value radius; optional hint overlay. move x,y absolute world at relative start seconds. radius value only. center x,y rest + value radius, keeps displacement keys. Static except move. Unique names 1–40 chars, coordinates ±100000, radius 8..2048 covering art. Up to 16 overlay pins or 3 classic. No deletion."
         case .movePin: return "target existing pin, x,y absolute position ±100000, timed strictly before clip end. Write initial and destination keys for motion."
         case .chain: return "target new chain prefix (1–40 chars), text='20,20 40,25 65,40' 2–17 world points, segment lengths 3..4096, coordinates ±100000. Creates one bone per segment, not a binding or IK constraint."
-        case .brush: return "target layer, hint new (unique name) or append (local vector/active cel). Timed. shape freehand|blob|chisel|chalk|bristle|leaf|star|stamp|eraser (freehand creates an editable pressure centreline, 2+ samples, no angle/spacing/texture), text='x,y x,y' or all x,y,pressure triples (world px, 1–512 pts, pressure 0..1). size width 1..256, color #RRGGBB except eraser. Optional scaleX spacing 0.25..4, rotate ±360°, to integer seed 0..1e6. stamp only switchTo=64 digits 0..3 alpha mask. Eraser: append only; require user's exact layer/width/path."
+        case .brush: return "target layer, hint new (unique name) or append (local vector/active cel). Timed. shape freehand|blob|chisel|chalk|bristle|leaf|star|stamp|eraser (freehand creates an editable pressure centreline, 2+ samples, no angle/spacing/texture; on triples only, optional value integer 1..100 for pressure opacity %, add side=constant to keep width fixed), text='x,y x,y' or all x,y,pressure triples (world px, 1–512 pts, pressure 0..1). size width 1..256, color #RRGGBB except eraser. Optional scaleX spacing 0.25..4, rotate ±360°, to integer seed 0..1e6. stamp only switchTo=64 digits 0..3 alpha mask. Eraser: append only; require user's exact layer/width/path."
         case .bend: return "target local vector/image; from index 0..4 (count appends), shape bend|compress, x,y bind start, moveX,moveY bind end. Optional hint='0,0 40,10 70,0' curved rest XY, 3–16 pairs matching controls and bind ends. Omit on subsequent keys. text='0,0,1 40,30,1.4 70,0,1' 2–16 layer-local x,y,width triples, width 0.05..8. Timed. Optional size falloff px (0=all), switchTo comma-separated exact bones or - per control, ease, hold 0/1. Keep bind axis, count, radius and mode unchanged on later keys."
         case .curverDial: return "target layer with existing curve, from=zero-based curve index, switchTo=exact driver bone, rotate=signed stop angle ±0.01..180 degrees. shape set: text='0,0,1 0,-20,1.4 0,0,1' dx,dy,width-factor triples, one per control; ease. shape remove: explicit 删除曲线拨杆 only. Preserves timeline and all other stops."
         case .curverAxis: return "Only exact request, target existing curve layer, from=0..4, start=seconds from review origin (0..600). shape set, text=3..16 triples x,y,tangentFactor (0.05..2) ordered along bind axis with unchanged endpoints. Independent source axis, does not set control or width keys. ease linear|easeIn|easeOut|easeInOut; hold 0|1. shape tangent: to=one-based point, value=0.05..2. Keep sampled XY and other gains at this time. shape remove: explicit time required in request, exact key, no text. All linked layers."
@@ -277,7 +277,11 @@ enum StudioDirector: String, CaseIterable {
             }
             if tip == .freehand {
                 guard let path = Samples(a.text,curve:false), path.points.count >= 2,
-                      a.scaleX == 1, a.rotate == 0, a.to == 0 else { return false }
+                      a.scaleX == 1, a.rotate == 0, a.to == 0,
+                      StudioSuite.integer(a.value,0...100),
+                      a.value == 0 || path.scalars.count == path.points.count,
+                      a.side.isEmpty || (a.value > 0 && a.side == "constant") else { return false }
+                c.value = a.value; c.side = a.side
             }
             if tip != .eraser {
                 guard StudioSuite.color(a.color) else { return false }
@@ -522,10 +526,16 @@ enum StudioDirector: String, CaseIterable {
                 let id = try VectorBrush.apply(layerID:a.hint == "new" ? nil : existing?.id, tip:tip,
                     points:samples.points, pressure:samples.scalars, width:a.size, color:tip == .eraser ? "#252937" : a.color,
                     spacing:a.scaleX, angle:a.rotate, seed:Int(a.to), texture:tip == .stamp ? a.switchTo : nil,
-                    time:t, in:&draft)
+                    pressureOpacity:Int(a.value),fixedWidth:a.side == "constant",time:t, in:&draft)
                 guard let i = draft.layerIndex(id) else { return (t,"bad vector_brush") }
                 if a.hint == "new" { draft.layers[i].name = a.target }
-                result = String(draft.layers[i].art?.shapes.count ?? 0)
+                let shapes = draft.layers[i].art?.shapes ?? []
+                result = String(shapes.count)
+                if a.value > 0 {
+                    guard let response = shapes.last?.ink?.pressureSummary,
+                          response.strength == Int(a.value) else { return (t,"bad vector_brush") }
+                    result = "形状 \(shapes.count-1) · " + response.detail
+                }
             case .curverAxis:
                 guard let layer = existing, let easing = Easing(rawValue:a.ease) else { return (t,"bad curver_axis") }
                 if a.shape == "tangent" {
@@ -688,7 +698,8 @@ enum StudioDirector: String, CaseIterable {
             let label = a.hint == "new" ? "新图层" : "已有画稿"
             let tip = a.shape == "eraser" ? "擦除" : a.shape + " " + a.color
             let count = Samples(a.text,curve:false)?.points.count ?? 0
-            return "\(label) · \(tip) · 宽 \(a.size) px · \(count) 个世界坐标点 · 结果 \(result) 个形状\n" + String(a.text.prefix(240)) + (a.text.count > 240 ? "…" : "")
+            let output = a.value > 0 ? (a.side == "constant" ? "等宽 · " : "变宽 · ") + result : "\(result) 个形状"
+            return "\(label) · \(tip) · 宽 \(a.size) px · \(count) 个世界坐标点 · 结果 \(output)\n" + String(a.text.prefix(240)) + (a.text.count > 240 ? "…" : "")
         case .curverAxis:
             let affected = result == "ok" ? "" : result
             if a.shape == "remove" { return "删除曲线 \(index) 的原轴帧。最后一帧移除后恢复原始绑定" + affected }
@@ -732,5 +743,21 @@ enum StudioDirector: String, CaseIterable {
         case .mono: return "只清除立体输出设置，不删除深度和相机键"
         case .detach: return "解除槽位 \(a.target) 的外部关联；保留已嵌入的素材，不读写文件"
         }
+    }
+}
+
+extension ActionSpec {
+    /// Shape nil means the single newly appended path. Only read after
+    /// native action validation; neither legacy pressure widths nor RGB
+    /// provide evidence of a pressure-to-opacity capture.
+    var pressureInkRequest: (shape:Int?,percent:Int)? {
+        if preset == "vector_brush", shape == "freehand",
+           let percent = Int(exactly:value), (1...100).contains(percent) { return (nil,percent) }
+        guard preset == "ink_profile" else { return nil }
+        let fields = text.components(separatedBy:" ")
+        guard fields.count == 3, fields[1] == "压感透明",
+              let slot = Int(fields[0]), (0...16383).contains(slot),
+              let percent = Int(fields[2]), (0...100).contains(percent) else { return nil }
+        return (slot,percent)
     }
 }

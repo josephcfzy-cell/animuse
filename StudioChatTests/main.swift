@@ -115,6 +115,8 @@ private final class StudioTransport: URLProtocol {
             actions = #"[{"preset":"export","shape":"psd","text":"range","from":2,"to":5,"hint":"psd16"}]"#
         } else if url.path.contains("/sequence/") {
             actions = #"[{"preset":"export","shape":"exr","target":"acescg","hint":"float32","text":"allComps"}]"#
+        } else if url.path.contains("/track-window/") {
+            actions = #"[{"preset":"track_motion","target":"星星","switchTo":"序列","shape":"pin","from":0.2,"to":0.24,"moveX":0.5,"moveY":0.44,"value":3,"side":"frames:1:43"}]"#
         } else if url.path.contains("/track14/") {
             actions = #"[{"preset":"track_motion","target":"星星","switchTo":"序列","shape":"pin","from":0.2,"to":0.24,"moveX":0.5,"moveY":0.44,"value":3}]"#
         } else if url.path.contains("/track/") {

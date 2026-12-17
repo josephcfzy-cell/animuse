@@ -155,7 +155,7 @@ struct StudioDeviceBrief {
         ("快门 运动模糊 颗粒 shutter motionblur","shutter_set"),
         ("立体 双目 双眼 stereo","stereo_set stereo_clear"),
         ("媒体关联 解除关联 detachmedia","media_detach"),
-        ("画笔 橡皮 印章 粉彩 brush eraser","vector_brush"),
+        ("画笔 压感线 压感透明 橡皮 印章 粉彩 brush eraser","vector_brush"),
         ("笔触 线段 描边 线宽 笔刷噪声 ink","ink_stop ink_key ink_brush ink_edge ink_delete ink_clear"),
         ("填色 油漆桶 颜色填充 bucket","vector_bucket"),
         ("形状排序 形状顺序 shapestack","shape_stack"),

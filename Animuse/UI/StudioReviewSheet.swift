@@ -393,9 +393,7 @@ actor ReviewPainter {
         }
         let pose = Pose(project: project, time: time)
         var ids = Set<UUID>()
-        for l in project.layers where pose.isVisible(l) {
-            // Blank vector cels intentionally have no raster asset.
-            if l.kind == .vector && l.art == nil && l.tags.contains(CelExposure.drawingTag) { continue }
+        for l in project.layers where pose.isVisible(l) && !pose.isBlankRenderDrawing(l) {
             ids.insert(l.id)
             for m in l.maskStencils where pose.layerAt(m.source)?.isRenderable == true { ids.insert(m.source) }
         }

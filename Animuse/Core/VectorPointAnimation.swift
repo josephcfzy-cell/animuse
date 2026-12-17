@@ -1220,6 +1220,32 @@ public struct InkStop: Codable, Hashable {
     public var width: Double
     public var hex: String
     public var time: Double?
+
+    /// Only opted-in pressure strokes record the input at retained base
+    /// anchors. The ordinary RGBA remains authoritative for all readers.
+    /// Neither a width nor a colour is sufficient to infer missing pressure.
+    struct Pressure: Codable, Hashable {
+        let force: Double
+        var strength: Int
+        var valid: Bool { (0...1).contains(force) && (0...100).contains(strength) }
+        var alpha: Int {
+            guard valid else { return 0 }
+            return Int(((100 - Double(strength) + Double(strength) * force) * 255 / 100).rounded())
+        }
+
+        func applying(to color: String) -> String {
+            String(color.prefix(7)) + (alpha == 255 ? "" : String(format:"%02X",alpha))
+        }
+    }
+    var pressure: Pressure? = nil
+
+    /// Never repaint an explicitly authored alpha or a timeline key, even
+    /// if another editing route copied the provenance along with its value.
+    var adjustablePressure: Pressure? {
+        guard time == nil, let input = pressure, input.valid,
+              HexColor.parse(hex).a == Double(input.alpha)/255 else { return nil }
+        return input
+    }
 }
 
 /// Path order is independent of authored geometry. In particular a pressure
@@ -1339,6 +1365,24 @@ public struct InkProfile: Codable, Hashable {
                      colorNoise: a.colorNoise + (b.colorNoise-a.colorNoise)*u)
     }
 
+    struct PressureSummary {
+        let strength: Int
+        let count: Int
+        let minimum: Int
+        let maximum: Int
+        var detail: String {
+            "压感透明 \(strength)% · \(count) 个基准点 · α \(minimum)–\(maximum)/255"
+        }
+    }
+
+    var pressureSummary: PressureSummary? {
+        let inputs = stops.compactMap(\.adjustablePressure)
+        guard let first = inputs.first, inputs.allSatisfy({ $0.strength == first.strength }) else { return nil }
+        let bytes = inputs.map(\.alpha)
+        return PressureSummary(strength:first.strength,count:inputs.count,
+                               minimum:bytes.min() ?? 0,maximum:bytes.max() ?? 0)
+    }
+
     /// A static stop also sets the pressure/colour before the first key. Where
     /// the artist hasn't drawn a stop, inherit the source pen, not its neighbours.
     public func stop(_ command: Int, on source: VectorShape, at t: Double?) -> InkStop {
@@ -1402,7 +1446,7 @@ public struct InkProfile: Codable, Hashable {
         for s in stops {
             guard cmds.indices.contains(s.command), cmds[s.command].endPoint != nil else { throw InkError.path }
             let hex = s.hex.utf8
-            guard (0...512).contains(s.width), s.hex.hasPrefix("#"), [7,9].contains(hex.count),
+            guard s.pressure?.valid != false, (0...512).contains(s.width), s.hex.hasPrefix("#"), [7,9].contains(hex.count),
                   hex.dropFirst().allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
             else { throw InkError.parameter }
             if let t = s.time, !(0..<1_000_000).contains(t) { throw InkError.parameter }
@@ -1442,12 +1486,34 @@ extension Layer {
 
     public mutating func setInkStop(shape: Int, command: Int, width: Double, hex: String, time: Double? = nil) throws {
         try changeInk(shape) { p in
+            // A width or RGB edit keeps the pressure link. Authoring a
+            // different alpha takes this single point out of the response.
+            let previous = p.stops.first { $0.command == command && InkProfile.same($0.time, time) }
+            let input = previous?.adjustablePressure
+            let keep = input.flatMap { HexColor.parse(hex).a == Double($0.alpha)/255 ? $0 : nil }
             p.stops.removeAll { $0.command == command && InkProfile.same($0.time, time) }
-            p.stops.append(InkStop(command: command, width: width, hex: hex.uppercased(), time: time))
+            p.stops.append(InkStop(command: command, width: width, hex: hex.uppercased(), time: time, pressure:keep))
             p.stops.sort { a, b in
                 if a.command != b.command { return a.command < b.command }
                 return (a.time ?? -1) < (b.time ?? -1)
             }
+        }
+    }
+
+    /// Re-evaluate from original samples, never from a quantised previous
+    /// alpha. Zero disables modulation without discarding the input samples.
+    mutating func setPressureOpacity(shape: Int, strength: Int) throws {
+        guard (0...100).contains(strength) else { throw InkError.parameter }
+        try changeInk(shape) { p in
+            guard let before = p.pressureSummary else { throw InkError.missing }
+            for i in p.stops.indices {
+                guard var input = p.stops[i].adjustablePressure else { continue }
+                input.strength = strength
+                p.stops[i].hex = input.applying(to:p.stops[i].hex)
+                p.stops[i].pressure = input
+            }
+            guard let after = p.pressureSummary, after.count == before.count,
+                  after.maximum > 0 || after.count < p.stops.count else { throw InkError.parameter }
         }
     }
 

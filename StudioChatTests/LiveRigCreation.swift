@@ -499,6 +499,218 @@ extension StudioChatTests {
         if failures.count == failed { print("PASS scalar span: "+String(total-start)+" checks, 1371 native fractional-clock samples, 3 intercepted Agent wires, exact pack/review/undo") }
     }
 
+    /// Independently evaluate the donor's cropped cubic, subframe hold and
+    /// outgoing ease, checking the *placed* contour and opacity after reopen.
+    @MainActor private static func checkScalarSplicePose(_ scene:Project, before:Project, copy:UUID,
+                                                        arm:UUID, moved:Bool) {
+        let clock = scene.frameClock
+        guard let art = scene.layer(copy)?.art else { check(false,"missing private artwork"); return }
+        for q in 0...448 {
+            let f = Double(q)/4, t = q%4 == 0 ? clock.seconds(q/4) : f/clock.rate
+            let pose = Pose(project:scene,time:t), old = Pose(project:before,time:t)
+            let matrix = pose.layerTransform[copy]! * pose.skinMatrix(forBone:arm)
+            let original = old.layerTransform[copy]! * old.skinMatrix(forBone:arm)
+            let path = art.transformed(by:matrix).shapes[0].commands
+            guard case .quad(let c,let tip) = path[1] else { check(false,"missing quadratic segment"); return }
+            if f < 36 || f >= 56 {
+                check(path == art.transformed(by:original).shapes[0].commands &&
+                      pose.layerOpacity[copy] == old.layerOpacity[copy],"exact recipient before/after interval")
+                continue
+            }
+            if moved {
+                let x:Double
+                if f < 42.5 {
+                    let u = 0.25 + 0.5*(f-36)/6.5
+                    let phase = (u*u*u-0.015625)/(0.421875-0.015625)
+                    x = 2+40*phase
+                } else if f < 50 { x = 42 }
+                else { x = -10+16*(1-pow(1-(f-50)/6,3)) }
+                let offset = Vec2(120+x,3)
+                check(c.distance(to:offset+Vec2(12,-3)) < 1e-7 && tip.distance(to:offset+Vec2(24,0)) < 1e-7 &&
+                      pose.layerOpacity[copy] == old.layerOpacity[copy],"native placed curve and held edge")
+            } else {
+                let u = (f-36)/10
+                let alpha = f < 46 ? 0.4+0.52*u*u*u*(10-15*u+6*u*u) : 0.92-0.32*(f-46)/10
+                check(abs((pose.layerOpacity[copy] ?? -1)-alpha) < 1e-8 &&
+                      path == art.transformed(by:original).shapes[0].commands,"alpha edit leaves original contour")
+            }
+        }
+    }
+
+    @MainActor static func liveRigScalarSpliceChat() async throws {
+        var p = Project(name:"替身只换中间动作"); p.duration = 2
+        try p.setFrameRate(numerator:60_000,denominator:1001)
+        let clock = p.frameClock
+        var root = Layer(name:"舞者",kind:.group)
+        let arm = Bone(name:"前臂",head:.zero,length:24)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#DF9C33",commands:[
+            .move(.zero),.quad(control:Vec2(12,-3),to:Vec2(24,0)),.line(Vec2(24,12)),.line(Vec2(0,12)),.close])])
+        let scarf = Layer(name:"围巾",kind:.vector,parentID:root.id,order:1,art:art,bounds:art.bounds,
+                          boundBoneIDs:[arm.id],bindingMode:.rigid)
+        root.childIDs = [scarf.id]; p.layers = [root,scarf]; p.bones = [arm]
+        let donor = try p.makeRigReference(to:root.id), target = try p.makeRigReference(to:root.id)
+        let observer = try p.makeRigReference(to:root.id)
+        let a = p.liveRigReferences[0], b = p.liveRigReferences[1], c = p.liveRigReferences[2]
+        let bArm = b.bones[arm.id]!, bScarf = b.layers[scarf.id]!
+        let lead:[(Int,Double,Easing)] = [(0,-3,.linear),(8,2,.easeIn),(14,42,.segmentStep),(22,-10,.easeOut),(28,6,.linear)]
+        let tail:[(Int,Double,Easing)] = [(0,-7,.linear),(36,2,.easeOut),(50,14,.linear),(56,6,.easeIn),(100,50,.linear)]
+        for (id,rows) in [(donor,lead),(target,tail)] {
+            for (f,v,e) in rows {
+                try p.editRigReferenceChannel(id,sourceBone:arm.id,channel:.x,edit:.key(frame:f,value:v,outgoing:e))
+            }
+        }
+        try p.editRigReferenceChannel(target,sourceBone:arm.id,channel:.y,edit:.key(frame:0,value:11))
+        let fade:[(Int,Double,Easing)] = [(0,0.8,.linear),(8,0.4,.segmentSmooth),(18,0.92,.linear),(28,0.6,.linear)]
+        let oldFade:[(Int,Double,Easing)] = [(0,1,.easeIn),(36,0.4,.linear),(44,0.7,.linear),(56,0.6,.easeOut),(94,0.98,.linear)]
+        for (id,rows) in [(donor,fade),(target,oldFade)] {
+            for (f,v,e) in rows {
+                try p.editRigReferenceLayerChannel(id,sourceLayer:scarf.id,channel:.opacity,edit:.key(frame:f,value:v,outgoing:e))
+            }
+        }
+        p.linkedScenes![0].rigBoneChannels![0].track.keys[1].curveWindow = Vec2(0.25,0.75)
+        p.linkedScenes![0].rigBoneChannels![0].track.keys[2].time = 14.5/clock.rate
+        p.linkedScenes![0].rigBoneChannels![0].track.keys[2].editorialLabel = .turquoise
+        p.linkedScenes![1].rigBoneChannels![0].track.keys[1].editorialLabel = .violet
+        try p.refreshRigReferences()
+        try LinkedScenes.place(a.id,at:0,x:14,y:6,scale:1,rotation:0,opacity:1,in:&p)
+        try LinkedScenes.place(b.id,at:0,x:120,y:-8,scale:1,rotation:0,opacity:1,in:&p)
+        for (id,name) in [(donor,"领舞"),(target,"替身"),(observer,"旁观")] { p.layers[p.layerIndex(id)!].name = name }
+        let span = LinkedScenes.RigScalarSpan(first:8,last:28,destination:36)!
+        func splice(_ base:Project,_ moved:Bool) throws -> Project {
+            var copy = base
+            try LinkedScenes.transferRigScalarSpan(from:donor,to:target,source:moved ? arm.id : scarf.id,
+                                                   axis:moved ? .bone(.x) : .layer(.opacity),span:span,
+                                                   preserveOutside:true,in:&copy)
+            return copy
+        }
+        let bone = try splice(p,true), layer = try splice(p,false)
+        let old = p.bone(bArm)!.anim.x.keys, keys = bone.bone(bArm)!.anim.x.keys
+        guard keys.count == 6 else { check(false,"private axis not spliced"); return }
+        check(keys[0] == old[0] && keys[1].id == old[1].id && keys[1].editorialLabel == .violet &&
+              keys[1].curveWindow == Vec2(0.25,0.75) && keys[1].easing == .easeIn &&
+              keys[4] == old[3] && keys[5] == old[4],"seam IDs, incoming and outgoing neighborhoods retained")
+        check(abs(keys[2].time-42.5/clock.rate) < 1e-12 && keys[2].editorialLabel == .turquoise &&
+              keys[2].easing == .segmentStep && keys[3].id == old[2].id && keys[3].time == clock.seconds(50) &&
+              keys[2].id != p.bone(a.bones[arm.id]!)!.anim.x.keys[2].id,"scoped new key and retained coincident recipient key")
+        check(bone.liveRigReferences[1].rigBoneChannelList.map(\.channel) == [.x,.y] &&
+              bone.bone(bArm)!.anim.y == p.bone(bArm)!.anim.y,"other axes and ordering intact")
+        var mismatch = p
+        try mismatch.editRigReferenceChannel(target,sourceBone:arm.id,channel:.x,edit:.key(frame:56,value:Double(6).nextUp))
+        var near = p
+        near.linkedScenes![1].rigBoneChannels![0].track.keys[1].time += 1e-5
+        try near.refreshRigReferences()
+        var stale = p
+        stale.bones[stale.boneIndex(bArm)!].anim.x.keys[0].value += 1
+        var crowded = p
+        let extra = (1...1019).map { Keyframe(time:Double($0)/3000,value:0,easing:.linear) }
+        crowded.linkedScenes![1].rigBoneChannels![0].track.keys.insert(contentsOf:extra,at:1)
+        try crowded.refreshRigReferences()
+        for bad in [mismatch,near,stale,crowded,bone] {
+            var copy = bad
+            do {
+                try LinkedScenes.transferRigScalarSpan(from:donor,to:target,source:arm.id,axis:.bone(.x),
+                                                       span:span,preserveOutside:true,in:&copy)
+                check(false,"accepted mismatched seam, stale child, overflow or duplicate")
+            } catch { check(copy == bad,"unsafe splice never partially replaces an axis") }
+        }
+
+        let vm = AppModel(); vm.project = p
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudAPIKey = "rig-fixture-token"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let cfg = URLSessionConfiguration.ephemeral; cfg.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:cfg)
+        defer { session.invalidateAndCancel() }
+        func configure(_ provider:CloudProvider,responses:Bool = false) {
+            vm.cloudProvider = provider; vm.cloudBaseURL = "https://example.invalid/v1"+(responses ? "/responses":"")
+            vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                              model:vm.cloudModel,provider:provider,session:session)
+        }
+        configure(.openAI)
+        do {
+            try vm.copyRigScalarSpan(from:donor,to:target,source:arm.id,axis:.bone(.x),span:span,
+                                     preserveOutside:true,epoch:vm.documentEpoch,revision:vm.revision+1)
+            check(false,"stale dialog applied splice")
+        } catch { check(vm.project == p && !vm.history.canUndo,"revision mismatch is nonmutating") }
+        try vm.copyRigScalarSpan(from:donor,to:target,source:arm.id,axis:.bone(.x),span:span,
+                                 preserveOutside:true,epoch:vm.documentEpoch,revision:vm.revision)
+        check(vm.project == bone,"native UI applies same isolated scalar splice")
+        vm.undo(); check(vm.project == p && !vm.history.canUndo,"single native undo")
+        let prefix = "粘贴实例轴段 《领舞》 到《替身》 ", suffix = " 第8帧至第28帧 放到第36帧 保留段外"
+        let boneGoal = prefix+"原骨《前臂》 横移"+suffix, layerGoal = prefix+"原层《围巾》 不透明度"+suffix
+        check(StudioToolFinder.matches("粘贴实例轴段").contains { $0.id == "link_live_rig" } &&
+              StudioSuite.requiredNumbersByShape("link_live_rig")?["paste_scalar_span"] == ["from","to","value"],
+              "discoverable splice with required wire frame addresses")
+        LiveRigCreationTransport.packets = []
+        for invalid in [boneGoal.replacingOccurrences(of:"保留段外",with:"替换此轴"),
+                        boneGoal.replacingOccurrences(of:"第36帧",with:"第37帧"),
+                        boneGoal.replacingOccurrences(of:"替身",with:"旁观"),
+                        layerGoal.replacingOccurrences(of:"不透明度",with:"旋转")] {
+            await vm.sendChat(invalid)
+            check(vm.pendingStudioReview == nil && vm.project == p && LiveRigCreationTransport.packets.isEmpty,
+                  "missing private row, unsafe mode and misaligned spans refused locally")
+        }
+        await vm.sendChat(boneGoal)
+        guard let local = vm.pendingStudioReview else { check(false,"local scalar splice absent"); return }
+        check(local.proposed == bone && vm.project == p && LiveRigCreationTransport.packets.isEmpty &&
+              abs(local.initialTime-clock.seconds(46)) < 1e-12,"literal review inside interval; no provider")
+        vm.finishStudioReview(local,apply:false)
+        check(vm.project == p && !vm.history.canUndo,"cancel leaves both takes untouched")
+        let exact = ("inspect_rig_take",["donor":"领舞","recipient":"替身"] as [String:Any])
+        let wrong = ("inspect_rig_take",["donor":"领舞","recipient":"旁观"] as [String:Any])
+        let generic = ("inspect_project",["kind":"scene","page":1] as [String:Any])
+        let finish = ("finish_task",["outcome":"complete","note":"已核对段外"] as [String:Any])
+        let stop = ("finish_task",["outcome":"blocked","note":"未完成段内核验"] as [String:Any])
+        for i in 0..<3 {
+            configure(i == 1 ? .anthropic : .openAI,responses:i == 2)
+            let moved = i != 1, goal = moved ? boneGoal : layerGoal
+            let fields:[String:Any] = ["preset":"link_live_rig","shape":"paste_scalar_span","target":"领舞","switchTo":"替身",
+                                       "text":moved ? "前臂":"围巾","hint":moved ? "bone.x":"layer.opacity",
+                                       "from":8,"to":28,"value":36]
+            let lead = Array(try LiveRigCreationTransport.agentScript("link_live_rig",fields).dropLast(2))
+            if i == 0 {
+                for missing in ["from","to","value"] {
+                    var incomplete = fields; incomplete[missing] = nil
+                    let data = try JSONSerialization.data(withJSONObject:incomplete)
+                    check((try? JSONDecoder().decode(ActionSpec.self,from:data)) == nil,"must supply all splice frames")
+                }
+                var unsafe = fields; unsafe["shape"] = "copy_span"
+                let escalated = Array(try LiveRigCreationTransport.agentScript("link_live_rig",unsafe).dropLast(2))
+                LiveRigCreationTransport.agentSteps = [exact]+escalated+[exact,finish,stop]
+                await vm.sendChat("Agent："+goal)
+                check(vm.pendingStudioReview == nil && vm.project == p,"cannot upgrade protected splice into whole-axis replacement")
+                LiveRigCreationTransport.agentSteps = lead+[generic,finish,stop]
+                await vm.sendChat("Agent："+goal)
+                check(vm.pendingStudioReview == nil && vm.project == p,"exact pair inspection required before edit")
+            }
+            LiveRigCreationTransport.packets = []
+            LiveRigCreationTransport.agentSteps = [exact]+lead+[generic,finish,wrong,finish,exact,finish]
+            await vm.sendChat("Agent："+goal)
+            let results = try LiveRigCreationTransport.lastResults()
+            let reads = results.filter { $0["verified"] != nil }
+            check(reads.count == 2 && reads.first?["verified"] as? Bool == false &&
+                  reads.last?["verified"] as? Bool == true && reads.last?["materialized_tracks_match"] as? Bool == true &&
+                  reads.last?["outside_unchanged"] as? Bool == true && reads.last?["destination_first"] as? Int == 36 &&
+                  reads.last?["destination_last"] as? Int == 56 && reads.last?["destination_interior_keys"] as? Int == (moved ? 2:1) &&
+                  results.filter({$0["ok"] as? Bool == false}).count == 3,
+                  "inspect exact pair and materialized channels; reject generic and wrong-pair witnesses")
+            guard let review = vm.pendingStudioReview else { check(false,"missing protected splice review"); return }
+            let native = moved ? bone : layer
+            check(review.proposed == native && vm.project == p && !vm.history.canUndo,"staged native result, approval not assumed")
+            vm.finishStudioReview(review,apply:true)
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("scalar-paste-"+UUID().uuidString+".animuse-pack")
+            defer { try? FileManager.default.removeItem(at:path) }
+            try ProjectPack.save(vm.project,audioURL:nil,to:path)
+            let saved = try ProjectPack.load(Data(contentsOf:path)).0
+            check(saved == native && saved.layer(scarf.id) == p.layer(scarf.id) && saved.bone(arm.id) == p.bone(arm.id) &&
+                  saved.layer(a.layers[scarf.id]!) == p.layer(a.layers[scarf.id]!) &&
+                  saved.bone(a.bones[arm.id]!) == p.bone(a.bones[arm.id]!) &&
+                  saved.layer(c.layers[scarf.id]!) == p.layer(c.layers[scarf.id]!) &&
+                  saved.layer(target) == p.layer(target),"pack reopen retains donor, sibling, master and wrapper")
+            checkScalarSplicePose(saved,before:p,copy:bScarf,arm:bArm,moved:moved)
+            vm.undo(); check(vm.project == p && !vm.history.canUndo,"single undo after reviewed splice")
+        }
+    }
+
     /// Check native display at every quarter frame; don't use the splice
     /// implementation as the oracle for where a blink/stroke starts and ends.
     @MainActor static func liveRigStepSpanChat() async throws {
@@ -997,6 +1209,7 @@ extension StudioChatTests {
         try await liveRigPointSpanChat()
         try await liveRigStepSpanChat()
         try await liveRigScalarSpanChat()
+        try await liveRigScalarSpliceChat()
         try await liveRigTakeChat()
         let start = total, beforeFailures = failures.count
         var scene = Project(name:"实时角色工作区")

@@ -298,6 +298,7 @@ struct StudioReceipt {
     let deltaLayers: Int
     let deltaBones: Int
     let deltaAssets: Int
+    private let tracking: [String:Int]?
 
     init?(_ review: StudioReview, result: Project, revision: Int) {
         let executed = review.report.items
@@ -310,6 +311,13 @@ struct StudioReceipt {
         deltaLayers = result.layers.count - review.original.layers.count
         deltaBones = result.bones.count - review.original.bones.count
         deltaAssets = result.assets.count - review.original.assets.count
+        if executed.count == 1, let action = executed.first?.action,
+           let window = StudioProduction.trackingWindow(action) {
+            guard let layer = StudioActions.exactLayer(action.target,in:result),
+                  let data = MotionTracking.windowReadback(window,targetID:layer.id,pair:action.moveX != 0,
+                                                            before:review.original,after:result) else { return nil }
+            tracking = data
+        } else { tracking = nil }
     }
 
     func matches(_ epoch: UUID, _ revision: Int) -> Bool { self.epoch == epoch && self.revision == revision }
@@ -317,9 +325,11 @@ struct StudioReceipt {
     var hint: String { "committed_edit_ids (past, do not replay): " + tools.joined(separator:",") }
 
     var json: String {
-        StudioInventory.json(["protocol":"animuse.receipt.v1","state":"committed_in_document","revision":revision,
-                              "tools":tools,"layerDelta":deltaLayers,"boneDelta":deltaBones,"assetDelta":deltaAssets,
-                              "fileWritten":false,"providerVerified":false])
+        var fields: [String:Any] = ["protocol":"animuse.receipt.v1","state":"committed_in_document","revision":revision,
+                                   "tools":tools,"layerDelta":deltaLayers,"boneDelta":deltaBones,"assetDelta":deltaAssets,
+                                   "fileWritten":false,"providerVerified":false]
+        if let tracking { fields["trackingWindow"] = tracking }
+        return StudioInventory.json(fields)
     }
 
     static let none = #"{"protocol":"animuse.receipt.v1","state":"no_current_commit"}"#

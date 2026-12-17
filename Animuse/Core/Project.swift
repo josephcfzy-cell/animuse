@@ -2920,7 +2920,7 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     var ownerTag: String { "animuse:linked:" + id.uuidString }
 
     enum LiveRigFailure: LocalizedError {
-        case source, conflict, limit, invalid, changed, channelValue, channelRemoved, drawing, point, pointIdentity, pointTiming
+        case source, conflict, limit, invalid, changed, channelValue, channelRemoved, drawing, point, pointIdentity, pointTiming, scalarSeams
         var errorDescription: String? {
             switch self {
             case .source: return "请选择含已绑定画稿的顶层角色组，或仅引用一个骨架根组的已载入工程引用。不能从另一个表演实例创建引用。"
@@ -2932,6 +2932,7 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
             case .channelRemoved: return "这次编辑会移除含本地轨道的来源骨骼、图层或正在使用的原稿。请先让该轨恢复跟随，或解除角色引用。"
             case .drawing: return "请选择来源普通切换组的直接子图层；不能用外部工程、列表索引或引用副本。"
             case .point: return "请选择原层中可唯一定位的锚点或贝塞尔控制柄。每轴限 ±4096 像素，不支持共用节点和混合蒙皮。"
+            case .scalarSeams: return "保留段外需要双方同一私有轴在起止帧各有实键，且起点值和终点值分别相同。不会改为整轴替换。"
             case .pointTiming: return "节点已有动画或来源缓动无法无损分割。请编辑对应帧、恢复跟随，或先切换来源分段为线性。"
             case .pointIdentity: return "无法定位原轮廓，或所选控制柄的曲线段已改变。请先让实例节点恢复跟随，或解除引用，再编辑来源。"
             }

@@ -803,6 +803,7 @@ private extension TimelineRipple.Splice {
                     var stop = key.stop
                     if first.time > 0 && key.time == 0 && stop.width == base.width && stop.hex == base.hex { continue }
                     stop.time = key.time
+                    stop.pressure = nil // a generated time key is never a captured base sample
                     output.append(stop)
                 }
             }

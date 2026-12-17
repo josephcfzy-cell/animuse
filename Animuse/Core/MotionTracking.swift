@@ -6,6 +6,20 @@ enum MotionTracking {
     static let limit = 180
     static let markerLimit = 32
     static let recoveryLimit = 8
+    static let scanLimit = 43_200
+
+    /// A closed interval of *project* frame numbers. Never interpreted as
+    /// ordinals in a switch, seconds from the playhead or original movie ticks.
+    struct Window: Equatable, Sendable {
+        let first: Int
+        let last: Int
+        init?(first: Int, last: Int) {
+            guard first >= 0, last > first, last < 86_400 * 240,
+                  last - first < MotionTracking.scanLimit else { return nil }
+            self.first = first; self.last = last
+        }
+        var label: String { "工程帧 \(first)–\(last)（含首尾）" }
+    }
     enum Mode: String, CaseIterable {
         case follow, pin, stabilize
         var title: String {
@@ -18,12 +32,14 @@ enum MotionTracking {
     }
 
     enum Problem: LocalizedError {
-        case inconsistent(Int)
+        case inconsistent(Int), window, hidden
         case source, duration, image, target, limit, seed, flat, lost(Int), ambiguous(Int), size, driver, changed, baseline, transforms, recoveryRange, continuity(Int)
         var errorDescription: String? {
             switch self {
             case .inconsistent(let i): return "第 \(i+1) 张的多点运动不一致。请在同一刚体上选取分离的特征，或缩短片段。没有写入。"
             case .source: return "请选择从第 0 帧起的图片序列，或有有效片段区间的视频轨，不能已变换。"
+            case .window: return "请在素材和工程内指定 2–43,200 个连续工程帧（从 0 起，含首尾），至少包含两张不同曝光。"
+            case .hidden: return "跟踪区间内的参考画面须直接可见，不能有显隐切换、透明度动画、蒙版或变形。请缩短区间或用原始序列。"
             case .duration: return "曝光需要落在工程帧格内，时间不能重叠或超出工程。"
             case .image: return "无法分析这张图片。需完整、尺寸适中的 PNG，分析后短边至少 24 像素。"
             case .target: return "请选择顶层未绑骨、未设 X/Y 动画的图像、文字或矢量层，与参考素材使用相同景深。"
@@ -77,6 +93,14 @@ enum MotionTracking {
         let samples: [Sample]
         let targetID: UUID
         let keyCount: Int
+        let window: Window?
+        // Immutable references to the original encoded bytes, not a second
+        // decoded reel. Scrubbing must not rescan 43,200 clock ticks per tap.
+        fileprivate let pictures: [String]
+        func previewPNG(at index: Int) throws -> Data {
+            guard pictures.indices.contains(index) else { throw Problem.source }
+            return try TrackingFrame.pngData(pictures[index])
+        }
         var estimateReport: String {
             let indices = samples.indices.filter { samples[$0].estimated }
             if indices.isEmpty { return "无补间" }
@@ -105,22 +129,78 @@ enum MotionTracking {
         abs(layer.pivot.x) <= 1_000_000 && abs(layer.pivot.y) <= 1_000_000
     }
 
+    /// Metadata only. The real solver also checks the selector, frame gates,
+    /// drivers, exposure count and PNG budget. A movie's out-point is exclusive.
+    static func frameExtent(_ root: Layer, in p: Project) -> ClosedRange<Int>? {
+        guard isSequence(root), (1...240).contains(p.fps), p.duration <= 86_400,
+              let count = p.frameClock.count(seconds:p.duration) else { return nil }
+        guard let lane = root.stageLane else { return 0...(count - 1) }
+        guard case .video(let span, _) = lane, span.valid, span.start < p.duration else { return nil }
+        var first = Int(floor(span.start * p.frameRate))
+        var last = min(count - 1, Int(floor(min(span.end, p.duration) * p.frameRate)))
+        if !span.contains(p.frameClock.seconds(first)) { first += 1 }
+        if !span.contains(p.frameClock.seconds(last)) { last -= 1 }
+        guard first <= last, span.contains(p.frameClock.seconds(first)),
+              span.contains(p.frameClock.seconds(last)) else { return nil }
+        return first...last
+    }
+
     // Keep local times, including holds, from the actual switch curve rather than
     // assuming that asset order, file naming, or a nominal 30 Hz clock is correct.
-    private static func exposures(_ id: UUID, in p: Project) throws -> [(time: Double, png: String)] {
+    private static func exposures(_ id: UUID, window: Window? = nil, verifyPose: Bool = false,
+                                  in p: Project) throws -> [(time: Double, png: String)] {
         guard let root = p.layer(id), isSequence(root), root.parentID == nil,
               (1...240).contains(p.fps), p.duration.isFinite, p.duration > 0, p.duration <= 86_400,
               root.boundBoneIDs.isEmpty, staticTransform(root), root.anim.switchIndex.isDiscrete,
-              root.anim.switchIndex.modifier == nil,
+              !root.anim.switchIndex.isMuted, root.anim.switchIndex.modifier == nil,
               root.bounds.width > 0, root.bounds.height > 0,
               [root.bounds.minX, root.bounds.minY, root.bounds.maxX, root.bounds.maxY].allSatisfy({ abs($0) <= 1_000_000 })
         else { throw Problem.source }
         let keys = root.anim.switchIndex.keys
-        guard (2...limit).contains(keys.count), root.childIDs.count <= 16_384 else { throw Problem.limit }
+        guard (2...(window == nil ? limit : 16_384)).contains(keys.count), root.childIDs.count <= 16_384 else { throw Problem.limit }
         guard keys[0].time == 0, root.anim.switchIndex.defaultValue == keys[0].value else { throw Problem.source }
         var result = [(Double,String)](), last = -1, total = 0
         var visible = [(time:Double,value:Double)]()
-        if case .video(let span,let play) = root.stageLane {
+        if let window {
+            guard let extent = frameExtent(root, in:p), extent.contains(window.first), extent.contains(window.last)
+            else { throw Problem.window }
+            // An invalid lane must not silently use layer-local time. A video
+            // can loop for much longer than its <=180 cached source images.
+            if let lane = root.stageLane {
+                guard let m = root.mediaSamples, (try? m.validate()) != nil,
+                      m.count == root.childIDs.count, (try? lane.validate(storage:root)) != nil
+                else { throw Problem.source }
+            }
+            guard Set(root.childIDs).count == root.childIDs.count, root.meshStage == nil,
+                  root.switchChildInterpolation != true, root.timelineBlock?.valid != false else { throw Problem.source }
+            guard plainSource(root) else { throw Problem.hidden }
+            // A discrete selector is binary searched. Validate its chronology
+            // before sampling; never sort, repair or rebase a user's track.
+            var previous = -1.0
+            for key in keys {
+                guard key.time.isFinite, key.time > previous, key.time >= 0,
+                      let ordinal = Int(exactly:key.value), root.childIDs.indices.contains(ordinal)
+                else { throw Problem.source }
+                if root.stageLane == nil {
+                    let tick = key.time * p.frameRate
+                    guard key.time < p.duration, abs(tick - tick.rounded()) < 1e-6 else { throw Problem.duration }
+                }
+                previous = key.time
+            }
+            // The first tick may land *inside* a hold. Use the same source
+            // clock and switch sampling as Pose, then collapse adjacent repeats.
+            for frame in window.first...window.last {
+                if frame.isMultiple(of:128) { try Task.checkCancellation() }
+                let t = p.frameClock.seconds(frame)
+                guard root.timelineBlock?.shown(at:t) != false, root.stageLane?.span?.contains(t) != false
+                else { throw Problem.hidden }
+                let value = root.anim.switchIndex.value(at:root.stageSwitchTime(at:t))
+                if visible.last?.value == value { continue }
+                guard visible.count < limit else { throw Problem.limit }
+                visible.append((t,value))
+            }
+            guard visible.count > 1 else { throw Problem.window }
+        } else if case .video(let span,let play) = root.stageLane {
             // Track the pictures that actually reach the timeline. The switch
             // keys use source seconds; a slip, reverse, loop, speed change or
             // ripple must not be mistaken for a sequence starting at zero.
@@ -128,7 +208,7 @@ enum MotionTracking {
                   play.clock?.valid != false,
                   let first = Int(exactly:ceil(span.start*p.frameRate-1e-8)),
                   let stop = Int(exactly:ceil(min(span.end,p.duration)*p.frameRate-1e-8)),
-                  first >= 0, stop > first, stop-first <= 43_200 else { throw Problem.duration }
+                  first >= 0, stop > first, stop-first <= scanLimit else { throw Problem.duration }
             for frame in first..<stop {
                 if frame.isMultiple(of:128) { try Task.checkCancellation() }
                 let t = p.frameClock.seconds(frame)
@@ -143,6 +223,7 @@ enum MotionTracking {
             visible = keys.map { ($0.time,$0.value) }
         }
         for key in visible {
+            try Task.checkCancellation()
             let pos = key.time * p.frameRate
             guard key.time >= 0, key.time < p.duration, let frame = Int(exactly: pos.rounded()),
                   frame > last, abs(pos - Double(frame)) < 1e-6 else { throw Problem.duration }
@@ -155,11 +236,27 @@ enum MotionTracking {
                 throw Problem.source
             }
             guard asset.pngBase64.utf8.count <= 12 * 1024 * 1024 else { throw Problem.image }
+            if window != nil {
+                guard child.timelineBlock == nil, child.stageLane == nil, plainSource(child) else { throw Problem.hidden }
+                // Each held run already passed every output tick's time gate.
+                // Remaining visibility/selector drivers are statically excluded.
+                // Check the renderer's evaluated choice before decoding a frame.
+                if verifyPose {
+                    let pose = Pose.unprojected(project:p, time:key.time)
+                    guard pose.activeChild[id] == child.id, pose.isVisible(child) else { throw Problem.hidden }
+                }
+            }
             total += asset.pngBase64.utf8.count
             guard total <= 192 * 1024 * 1024 else { throw Problem.limit }
             result.append((key.time,asset.pngBase64))
         }
         return result
+    }
+
+    private static func plainSource(_ layer:Layer) -> Bool {
+        layer.visible && layer.anim.opacity == Track(defaultValue:1) && layer.rigDriverIDs.isEmpty &&
+        layer.maskLayerID == nil && layer.memberMask == nil && layer.jointPatch == nil &&
+        !layer.hasVisualEffects && !layer.hasCurvers && layer.pathFollow == nil
     }
 
     /// Share exactly the movie trim/rate/reverse and source checks with
@@ -176,8 +273,8 @@ enum MotionTracking {
                a.scaleX == Track(defaultValue: 1) && a.scaleY == Track(defaultValue: 1)
     }
 
-    static func previewPNG(sourceID: UUID, index: Int, in p: Project) throws -> Data {
-        let all = try exposures(sourceID, in: p)
+    static func previewPNG(sourceID: UUID, index: Int, window: Window? = nil, in p: Project) throws -> Data {
+        let all = try exposures(sourceID, window:window, in: p)
         guard all.indices.contains(index) else { throw Problem.source }
         return try TrackingFrame.pngData(all[index].png)
     }
@@ -200,6 +297,65 @@ enum MotionTracking {
                   guard let a = link.actionPlayback else { return false }
                   return interferes(a.clips, a.instances)
               }) else { throw Problem.driver }
+    }
+
+    private static func validateWindowDrivers(source: Layer, target: Layer, in p: Project) throws {
+        let ids = Set(source.childIDs + [source.id, target.id])
+        // A key on a source of a local reference can implicitly write to an
+        // unrequested second layer. A reference instance may detach instead.
+        guard !p.localLayerReferences.contains(where: { ids.contains($0.key) || ids.contains($0.value.source) }),
+              !p.linkedSceneList.contains(where: { !ids.isDisjoint(with:$0.layers.values) }),
+              !p.liveRigReferences.contains(where: { !ids.isDisjoint(with:$0.layers.keys) }),
+              !p.layers.contains(where: { row in
+                  ids.contains(row.id) && (row.pathFollow != nil || row.smartChannels?.isEmpty == false)
+              }) else { throw Problem.driver }
+    }
+
+    /// Validate the actual authored tracks, not a planner assertion. All
+    /// unrequested channels, IDs, clips and original pictures must survive.
+    /// The local receipt stores counts and clock values only, never a name,
+    /// seed, filename, identifier, or image byte.
+    static func windowReadback(_ window:Window, targetID:UUID, pair:Bool,
+                               before:Project, after:Project) -> [String:Int]? {
+        guard let i = before.layerIndex(targetID), after.layers.indices.contains(i),
+              after.layers[i].id == targetID, let count = before.frameClock.count(seconds:before.duration),
+              window.last < count else { return nil }
+        let a = after.layers[i].anim, original = before.layers[i].anim
+        guard original.x == Track(), original.y == Track(), !pair || staticTransform(before.layers[i]) else { return nil }
+        var expected = before
+        expected.layers[i].anim.x.keys = a.x.keys; expected.layers[i].anim.y.keys = a.y.keys
+        var tracks: [(Track,Double)] = [(a.x,0),(a.y,0)]
+        if pair {
+            expected.layers[i].anim.rotation.keys = a.rotation.keys
+            expected.layers[i].anim.scaleX.keys = a.scaleX.keys
+            expected.layers[i].anim.scaleY.keys = a.scaleY.keys
+            tracks += [(a.rotation,0),(a.scaleX,1),(a.scaleY,1)]
+        }
+        let clock = before.frameClock
+        let times = a.x.keys.map(\.time)
+        guard expected == after, (2...(2*limit+2)).contains(times.count),
+              times.first == clock.seconds(max(0,window.first-1)),
+              times.last == clock.seconds(min(count-1,window.last+1)),
+              times.contains(clock.seconds(window.first)), times.contains(clock.seconds(window.last)) else { return nil }
+        var previous = -1.0
+        for t in times {
+            guard t > previous, let frame = Int(exactly:(t*clock.rate).rounded()),
+                  t == clock.seconds(frame) else { return nil }
+            previous = t
+        }
+        for (track,rest) in tracks {
+            guard track.keys.map(\.time) == times, track.keys.allSatisfy({ $0.value.isFinite }) else { return nil }
+            if window.first > 0 {
+                guard track.keys.first?.value == rest, track.keys.first?.easing == .segmentStep else { return nil }
+            }
+            if window.last+1 < count {
+                guard track.keys.last?.value == rest, track.keys[times.count-2].easing == .segmentStep else { return nil }
+            }
+        }
+        return ["firstFrame":window.first, "lastFrameInclusive":window.last,
+                "rateNumerator":clock.numerator, "rateDenominator":clock.denominator,
+                "channels":tracks.count, "keysPerChannel":times.count,
+                "estimatedKeysPerChannel":a.x.keys.filter { $0.editorialLabel == .orange }.count]
     }
 
     /// Each anchor has its own confidence and gaps. An occluded second
@@ -352,7 +508,8 @@ enum MotionTracking {
 
     static func prepare(sourceID: UUID, targetID: UUID, seed: Vec2, mode: Mode = .follow,
                         secondSeed: Vec2? = nil, maxGap: Int = 0,
-                        extraSeeds:[Vec2] = [], rejectOne:Bool = false, in p: Project) throws -> Preview {
+                        extraSeeds:[Vec2] = [], rejectOne:Bool = false, window: Window? = nil,
+                        in p: Project) throws -> Preview {
         guard !rejectOne || extraSeeds.count >= 2 else { throw Problem.seed }
         guard extraSeeds.count <= markerLimit-2, extraSeeds.isEmpty || secondSeed != nil else { throw Problem.seed }
         let seeds = [seed] + (secondSeed.map { [$0] } ?? []) + extraSeeds
@@ -369,9 +526,10 @@ enum MotionTracking {
                   (source.planeDistance ?? MultiplaneCamera.reference) == (target.planeDistance ?? MultiplaneCamera.reference)
             else { throw Problem.target }
         }
-        let frames = try exposures(sourceID, in: p)
         try validateDrivers(source: source, target: target, in: p)
+        if window != nil { try validateWindowDrivers(source:source, target:target, in:p) }
         guard secondSeed == nil || staticTransform(target) else { throw Problem.transforms }
+        let frames = try exposures(sourceID, window:window, verifyPose:true, in: p)
         var primary = Trace(seed:seed,maxGap:maxGap)
         var secondary = secondSeed.map { Trace(seed:$0,maxGap:maxGap) }
         var samples = [Sample]()
@@ -430,7 +588,6 @@ enum MotionTracking {
         var x = [Keyframe](), y = [Keyframe](), rotations = [Keyframe]()
         var scalesX = [Keyframe](), scalesY = [Keyframe]()
         var previous = 0.0
-        let fps = p.frameRate
         for (i,s) in samples.enumerated() {
             let delta: Vec2
             var turn = 0.0, scale = 1.0
@@ -480,8 +637,32 @@ enum MotionTracking {
             }
             append(s.time)
             if i + 1 < samples.count {
-                let lastHeld = ((samples[i+1].time * fps).rounded() - 1) / fps
+                let next = Int((samples[i+1].time * p.frameRate).rounded())
+                let lastHeld = p.frameClock.seconds(next - 1)
                 if lastHeld > s.time + 1e-8 { append(lastHeld) }
+            } else if let window {
+                // Keep the last measured transform until the actual out tick,
+                // even if the final exposure started many frames earlier.
+                let lastHeld = p.frameClock.seconds(window.last)
+                if lastHeld > s.time + 1e-8 { append(lastHeld) }
+            }
+        }
+        if let window, let count = p.frameClock.count(seconds:p.duration) {
+            // Continuous tracks extend their first/last value indefinitely.
+            // Guard both sides with the exact original unkeyed transform and
+            // step into/out of the selected interval (including shutter rays).
+            func fence(_ keys: inout [Keyframe], rest: Double) {
+                if window.first > 0 {
+                    keys.insert(Keyframe(time:p.frameClock.seconds(window.first-1), value:rest, easing:.segmentStep), at:0)
+                }
+                if window.last + 1 < count {
+                    keys[keys.count-1].easing = .segmentStep
+                    keys.append(Keyframe(time:p.frameClock.seconds(window.last+1), value:rest, easing:.linear))
+                }
+            }
+            fence(&x,rest:0); fence(&y,rest:0)
+            if secondSeed != nil {
+                fence(&rotations,rest:0); fence(&scalesX,rest:1); fence(&scalesY,rest:1)
             }
         }
         try Task.checkCancellation()
@@ -493,14 +674,18 @@ enum MotionTracking {
             draft.layers[index].anim.scaleX.keys = scalesX
             draft.layers[index].anim.scaleY.keys = scalesY
         }
-        return Preview(project: draft, samples: samples, targetID: targetID, keyCount: x.count)
+        if let window, windowReadback(window,targetID:targetID,pair:secondSeed != nil,before:p,after:draft) == nil {
+            throw Problem.changed
+        }
+        return Preview(project: draft, samples: samples, targetID: targetID, keyCount: x.count,
+                       window:window, pictures:frames.map(\.png))
     }
 
     /// The model and the UI use the same calibrated, all-or-nothing solver.
     @discardableResult static func bake(sourceID: UUID, targetID: UUID, seed: Vec2,
                                         mode: Mode = .follow, secondSeed: Vec2? = nil, maxGap: Int = 0,
-                                        extraSeeds: [Vec2] = [], in p: inout Project) throws -> Int {
-        let trial = try prepare(sourceID: sourceID, targetID: targetID, seed: seed, mode: mode, secondSeed: secondSeed, maxGap: maxGap, extraSeeds: extraSeeds, in: p)
+                                        extraSeeds: [Vec2] = [], window:Window? = nil, in p: inout Project) throws -> Int {
+        let trial = try prepare(sourceID: sourceID, targetID: targetID, seed: seed, mode: mode, secondSeed: secondSeed, maxGap: maxGap, extraSeeds: extraSeeds, window:window, in: p)
         p = trial.project
         return trial.samples.count
     }

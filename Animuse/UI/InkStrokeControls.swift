@@ -28,6 +28,9 @@ struct InkStrokeControls: View {
                     }), in: 0...(shapes.count-1))
                     .accessibilityIdentifier("ink.shape")
                     if !source.commands.isEmpty {
+                        if let response = profile.pressureSummary {
+                            pressureControls(response)
+                        }
                         anchor(source, profile)
                         Divider()
                         brush(profile)
@@ -63,6 +66,26 @@ struct InkStrokeControls: View {
         guard shapes.indices.contains(ref.shape), shapes[ref.shape].commands.indices.contains(ref.command) else { return }
         selection = ref.shape
         point = max(0, ref.command - (ref.role == .controlOut ? 1 : 0))
+    }
+
+    private func pressureControls(_ response: InkProfile.PressureSummary) -> some View {
+        let slot = index
+        return VStack(alignment:.leading,spacing:6) {
+            Text(response.detail).monospacedDigit()
+            Slider(value:Binding(get:{ Double(response.strength) },set:{ value in
+                let percent = Int(value.rounded())
+                guard percent != response.strength else { return }
+                edit("压感透明 · \(slot)",coalesce:0.4) {
+                    try $0.setPressureOpacity(shape:slot,strength:percent)
+                }
+            }),in:0...100,step:1)
+                .accessibilityLabel("重调压感透明")
+                .accessibilityIdentifier("ink.pressureOpacity")
+            Text("只改带原始压力的基准点，0% 恢复不透明。笔宽、手动改过透明度的点和笔锋帧不变。")
+                .foregroundStyle(Theme.secondary)
+        }
+        .disabled(layer.tags.contains(where:{ $0.hasPrefix("animuse:linked:") })
+                  || layer.jointPatch != nil || vm.project.layer(layer.parentID)?.meshStage != nil)
     }
 
     private func anchor(_ shape: VectorShape, _ profile: InkProfile) -> some View {

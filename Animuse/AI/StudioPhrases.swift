@@ -78,6 +78,13 @@ enum StudioPhrases {
             var result = PlanSpec(); result.title = StudioShotFraming().title; result.actions = [a]
             return result
         }
+        if StudioProduction.claimsWindow(prompt) {
+            guard let a = StudioProduction.windowCommand(prompt) else {
+                return StudioToolScope.reply(StudioProduction.windowHelp)
+            }
+            var result = PlanSpec(); result.title = "区间运动跟踪"; result.actions = [a]
+            return result
+        }
         if let cycle = ScenePlanner.cyclePlan(prompt) { return cycle }
         if let lookup = StudioDiscovery.localPlan(prompt) { return lookup }
         if let qc = StudioPictureQC.natural(prompt) { return qc }
@@ -132,6 +139,37 @@ enum StudioPhrases {
         return plan
     }
 
+    /// Keep one grammar for the original command and the body of a
+    /// frame-limited edit. Never recursively parse a general plan here.
+    static func tracking(_ t:String) -> ActionSpec? {
+        if StudioProduction.multiRequest(t) { return StudioProduction.multiCommand(t) }
+        let name = #"([\p{Han}A-Za-z0-9_.·#-]{1,80}?)"#
+        var a = ActionSpec()
+        let point = #"((?:0)?\.\d{1,12})\s*[,，]\s*((?:0)?\.\d{1,12})"#
+        let anchors = point + #"(?:\s*\+\s*"# + point + #")?"#
+        let recovery = #"(?:\s+遮挡补间最多\s*([1-8])\s*张)?"#
+        if let m = match(#"(运动跟踪|运动追踪|跟踪贴附|追踪贴附)\s*"# + name + #"\s+"# + anchors + #"\s*(?:到|至)\s*"# + name + recovery, t) {
+            a.value = Double(m[8]) ?? 0
+            a.preset = "track_motion"; a.switchTo = m[2]; a.target = m[7]
+            if !m[5].isEmpty {
+                a.moveX = Double(m[5]) ?? -1; a.moveY = Double(m[6]) ?? -1
+                guard a.moveX > 0, a.moveY > 0 else { return nil }
+            }
+            a.shape = m[1].contains("贴附") ? "pin" : "follow"
+            a.from = Double(m[3]) ?? -1; a.to = Double(m[4]) ?? -1; return a
+        }
+        if let m = match(#"(?:运动稳像|跟踪稳像|追踪稳像)\s*"# + name + #"\s+"# + anchors + recovery, t) {
+            a.value = Double(m[6]) ?? 0
+            if !m[4].isEmpty {
+                a.moveX = Double(m[4]) ?? -1; a.moveY = Double(m[5]) ?? -1
+                guard a.moveX > 0, a.moveY > 0 else { return nil }
+            }
+            a.preset = "track_motion"; a.target = m[1]; a.switchTo = m[1]; a.shape = "stabilize"
+            a.from = Double(m[2]) ?? -1; a.to = Double(m[3]) ?? -1; return a
+        }
+        return nil
+    }
+
     private static func command(_ t: String) -> ActionSpec? {
         // Exact Chinese and common imported rig names. Never reinterpret a partial match
         // such as "missing_head" as "head", or a quoted file label as another command.
@@ -139,7 +177,8 @@ enum StudioPhrases {
         let n = #"([0-9]{1,6}(?:\.[0-9]{1,6})?)"#
         let time = #"(?:在?第?\s*"# + n + #"\s*秒(?:时|处|的时候)?[，,]?\s*)?"#
         let length = #"(?:[，,]?\s*(?:持续|用时|用)\s*"# + n + #"\s*秒)?"#
-        if StudioProduction.multiRequest(t) { return StudioProduction.multiCommand(t) }
+        if let action = tracking(t) { return action }
+        if StudioProduction.multiRequest(t) { return nil }
         if let action = StudioBatchEdit.command(t) { return action }
         if let action = StudioDrawing.command(t) { return action }
         if let action = StudioPointRig.command(t) { return action }
@@ -167,22 +206,6 @@ enum StudioPhrases {
         if let m = match(sheet + #"(用稿|复用稿|复制到)\s*(?:第)?\s*([0-9]{1,6})\s*帧?"#, t) {
             a.preset = m[4] == "复制到" ? "copy_sheet" : "expose_drawing"
             a.target = m[1]; a.from = Double(m[2]) ?? -1; a.to = Double(m[3]) ?? -1; a.switchTo = m[5]; return a
-        }
-        let point = #"((?:0)?\.\d{1,12})\s*[,，]\s*((?:0)?\.\d{1,12})"#
-        let anchors = point + #"(?:\s*\+\s*"# + point + #")?"#
-        let recovery = #"(?:\s+遮挡补间最多\s*([1-8])\s*张)?"#
-        if let m = match(#"(运动跟踪|运动追踪|跟踪贴附|追踪贴附)\s*"# + name + #"\s+"# + anchors + #"\s*(?:到|至)\s*"# + name + recovery, t) {
-            a.value = Double(m[8]) ?? 0
-            a.preset = "track_motion"; a.switchTo = m[2]; a.target = m[7]
-            if !m[5].isEmpty { a.moveX = Double(m[5]) ?? -1; a.moveY = Double(m[6]) ?? -1 }
-            a.shape = m[1].contains("贴附") ? "pin" : "follow"
-            a.from = Double(m[3]) ?? -1; a.to = Double(m[4]) ?? -1; return a
-        }
-        if let m = match(#"(?:运动稳像|跟踪稳像|追踪稳像)\s*"# + name + #"\s+"# + anchors + recovery, t) {
-            a.value = Double(m[6]) ?? 0
-            if !m[4].isEmpty { a.moveX = Double(m[4]) ?? -1; a.moveY = Double(m[5]) ?? -1 }
-            a.preset = "track_motion"; a.target = m[1]; a.switchTo = m[1]; a.shape = "stabilize"
-            a.from = Double(m[2]) ?? -1; a.to = Double(m[3]) ?? -1; return a
         }
         let liquid = #"(?:液态形状|液体形状)\s*"# + name
         if let m = match(time + liquid + #"\s+([0-9]{1,5})\s*(?:融合半径键|半径键|圆角键)\s*"# + n + #"\s*(?:px|像素)?(?:\s*(线性|缓入|缓出|缓入缓出))?"#, t) {

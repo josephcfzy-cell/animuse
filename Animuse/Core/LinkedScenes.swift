@@ -1337,6 +1337,19 @@ extension LinkedScenes {
             }
         }
 
+        /// The renderer samples the materialized bone/layer, not the link table.
+        /// A matching private row alone is not a valid splice or review witness.
+        func materializedTrack(_ source:UUID, in link:LinkedScene, project:Project) -> Track? {
+            switch self {
+            case .bone(let axis):
+                guard project.bone(source) != nil, let id = link.bones[source] else { return nil }
+                return project.bone(id)?.anim[axis]
+            case .layer(let axis):
+                guard project.layer(source) != nil, let id = link.layers[source] else { return nil }
+                return project.layer(id)?.anim[axis]
+            }
+        }
+
         func privateTrack(_ source:UUID, in link:LinkedScene) -> Track? {
             switch self {
             case .bone(let axis):
@@ -1405,13 +1418,82 @@ extension LinkedScenes {
         return result
     }
 
+    /// Splice only a complete sequence of native private segments. Matching
+    /// *authored* seam values prevent any change to the recipient's incoming
+    /// or following interpolation. In particular the left key owns its outgoing
+    /// curve; the right key must keep the recipient's curve, not the donor's.
+    private static func rigScalarSplice(_ input:Track, replacing old:Track, source:UUID, axis:RigScalarAxis,
+                                        span:RigScalarSpan, clock:FrameClock, owner:UUID) throws -> Track {
+        let lo = clock.seconds(span.first), hi = clock.seconds(span.last)
+        let start = clock.seconds(span.destination), end = clock.seconds(span.placedLast)
+        guard let first = input.keys.firstIndex(where:{ $0.time == lo }),
+              let last = input.keys.firstIndex(where:{ $0.time == hi }), first < last,
+              let left = old.keys.firstIndex(where:{ $0.time == start }),
+              let right = old.keys.firstIndex(where:{ $0.time == end }), left < right,
+              input.keys[first].value == old.keys[left].value,
+              input.keys[last].value == old.keys[right].value else { throw RigFailure.scalarSeams }
+        guard old.keys.count - (right-left) + (last-first) <= LinkedScene.rigChannelKeyLimit else {
+            throw RigFailure.channelValue
+        }
+
+        var result = old
+        result.keys[left].easing = input.keys[first].easing
+        result.keys[left].curveWindow = input.keys[first].curveWindow
+        let scope = "scalar-paste/\(source)/\(axis.code)/\(span.first):\(span.last):\(span.destination)"
+        var interior = [Keyframe]()
+        var prior = left+1
+        for authored in input.keys[(first+1)..<last] {
+            var key = authored
+            if lo != start {
+                // Whole-frame keys stay on the rational project clock. Do not
+                // round imported subframes, re-ease or sample them into keys.
+                guard let f = Int(exactly:(authored.time*clock.rate).rounded()) else {
+                    throw RigFailure.channelValue
+                }
+                key.time = clock.seconds(f) == authored.time ?
+                    clock.seconds(span.destination+f-span.first) : start + (authored.time-lo)
+            }
+            guard key.time > start, key.time < end else { throw RigFailure.channelValue }
+            while prior < right && old.keys[prior].time < key.time { prior += 1 }
+            // Keep an existing destination key's identity when editing at the
+            // same instant. Repeating a paste must not only churn private IDs.
+            key.id = prior < right && old.keys[prior].time == key.time ?
+                old.keys[prior].id : scoped(authored.id,in:owner,domain:scope)
+            interior.append(key)
+        }
+        result.keys.replaceSubrange((left+1)..<right,with:interior)
+        guard zip(result.keys,result.keys.dropFirst()).allSatisfy({ $0.1.time > $0.0.time+1e-8 }),
+              Set(result.keys.map(\.id)).count == result.keys.count else { throw RigFailure.channelValue }
+        return result
+    }
+
     static func rigScalarSpanTransferred(from donor:LinkedScene, to target:LinkedScene, source:UUID,
-                                          axis:RigScalarAxis, span:RigScalarSpan, in p:Project) throws -> LinkedScene {
+                                          axis:RigScalarAxis, span:RigScalarSpan, preserveOutside:Bool = false,
+                                          in p:Project) throws -> LinkedScene {
         guard mayTransferRigTake(donor,to:target), p.layerCompRestore == nil,
               let count = p.frameClock.count(seconds:p.duration), span.last < count, span.placedLast < count,
               let track = axis.privateTrack(source,in:donor) else { throw RigFailure.changed }
-        let clip = try rigScalarClip(track,source:source,axis:axis,span:span,clock:p.frameClock,owner:target.id)
         var replacement = target
+        if preserveOutside {
+            guard let old = axis.privateTrack(source,in:target) else { throw RigFailure.scalarSeams }
+            guard axis.materializedTrack(source,in:donor,project:p) == track,
+                  axis.materializedTrack(source,in:target,project:p) == old else { throw RigFailure.changed }
+            let pasted = try rigScalarSplice(track,replacing:old,source:source,axis:axis,
+                                             span:span,clock:p.frameClock,owner:target.id)
+            // Updating in place preserves row order, including unrelated axes.
+            switch axis {
+            case .bone(let b):
+                guard let i = target.rigBoneChannelList.firstIndex(where:{ $0.source == source && $0.channel == b })
+                else { throw RigFailure.changed }
+                replacement.rigBoneChannels?[i].track = pasted
+            case .layer(let l):
+                guard let i = target.rigLayerChannelList.firstIndex(where:{ $0.source == source && $0.channel == l })
+                else { throw RigFailure.changed }
+                replacement.rigLayerChannels?[i].track = pasted
+            }
+            return replacement
+        }
+        let clip = try rigScalarClip(track,source:source,axis:axis,span:span,clock:p.frameClock,owner:target.id)
         switch axis {
         case .bone(let b):
             guard target.bones[source] != nil else { throw RigFailure.changed }
@@ -1426,7 +1508,8 @@ extension LinkedScenes {
     }
 
     static func transferRigScalarSpan(from donor:UUID, to target:UUID, source:UUID,
-                                      axis:RigScalarAxis, span:RigScalarSpan, in p:inout Project) throws {
+                                      axis:RigScalarAxis, span:RigScalarSpan, preserveOutside:Bool = false,
+                                      in p:inout Project) throws {
         guard let from = p.liveRigReferences.first(where:{ $0.groupID == donor }),
               let index = p.linkedSceneList.firstIndex(where:{ $0.isLiveRig && $0.groupID == target }) else {
             throw RigFailure.changed
@@ -1434,7 +1517,8 @@ extension LinkedScenes {
         let to = p.linkedSceneList[index]
         try validateOwnership(from,in:p)
         try validateOwnership(to,in:p)
-        let replacement = try rigScalarSpanTransferred(from:from,to:to,source:source,axis:axis,span:span,in:p)
+        let replacement = try rigScalarSpanTransferred(from:from,to:to,source:source,axis:axis,span:span,
+                                                        preserveOutside:preserveOutside,in:p)
         guard replacement != to else { throw RigFailure.changed }
         try installRigOverride(replacement,at:index,in:&p)
     }

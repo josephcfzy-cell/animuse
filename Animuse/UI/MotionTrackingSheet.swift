@@ -17,6 +17,9 @@ struct MotionTrackingSheet: View {
     @State private var rejectOne = false
     @State private var more: [Vec2] = []
     @State private var image: CGImage?
+    @State private var range = RangeFields()
+    @State private var reading: Task<Void, Never>?
+    @State private var readToken = UUID()
     @State private var index = 0
     @State private var proposal: Proposal?
     @State private var failure: String?
@@ -28,6 +31,19 @@ struct MotionTrackingSheet: View {
         let source: Project
         let epoch: UUID
         let revision: Int
+    }
+    private struct RangeFields: Equatable {
+        var enabled = false
+        var first = ""
+        var last = ""
+        var window: MotionTracking.Window? {
+            func number(_ s:String) -> Int? {
+                guard (1...8).contains(s.utf8.count), s.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+                return Int(s)
+            }
+            guard enabled, let a = number(first), let b = number(last) else { return nil }
+            return MotionTracking.Window(first:a,last:b)
+        }
     }
     private var sources: [Layer] { vm.project.layers.filter(MotionTracking.isSequence) }
     private var targets: [Layer] { vm.project.layers.filter(MotionTracking.targetCandidate) }
@@ -43,6 +59,7 @@ struct MotionTrackingSheet: View {
                     }.accessibilityIdentifier("tracking.empty")
                 } else {
                     configuration
+                    if reading != nil { ProgressView("正在读取区间首帧…") }
                     if let image {
                         Section(proposal == nil ? "轻点首帧中的清晰角点" : "核对跟踪位置") {
                             photo(image)
@@ -118,18 +135,38 @@ struct MotionTrackingSheet: View {
                 targetID = targets.first(where: { $0.id == selected })?.id
                 if targets.isEmpty { mode = .stabilize }
             }
-            .onDisappear { stop() }
+            .onDisappear { cancelRead(); stop() }
             .onChange(of: vm.documentEpoch) { _,_ in stop(); dismiss() }
-            .onChange(of: vm.revision) { _,_ in
-                reset(); seed = nil; second = nil; more = []; loadImage()
-            }
-            .onChange(of: sourceID) { _,_ in reset(); seed = nil; second = nil; more = []; loadImage() }
+            .onChange(of: vm.revision) { _,_ in changeReference() }
+            .onChange(of: sourceID) { _,_ in changeReference() }
+            .onChange(of: range) { _,_ in changeReference() }
             .onChange(of: targetID) { _,_ in reset() }
             .onChange(of: mode) { _,_ in reset() }
             .onChange(of: maxGap) { _,_ in reset() }
             .onChange(of: twoPoints) { _,_ in reset(); second = nil; more = []; pointCount = 2 }
             .onChange(of: pointCount) { _,_ in reset(); more = Array(more.prefix(pointCount-2)) }
             .onChange(of: index) { _,_ in loadImage() }
+        }
+    }
+
+    @ViewBuilder private var windowControls: some View {
+        Toggle("只跟踪指定区间", isOn:$range.enabled)
+            .accessibilityIdentifier("tracking.window")
+        if range.enabled {
+            if let source = vm.project.layer(sourceID), let span = MotionTracking.frameExtent(source,in:vm.project) {
+                Text("工程帧 \(span.lowerBound)–\(span.upperBound) · \(vm.project.frameClock.label) fps")
+                    .font(.caption.monospacedDigit())
+            }
+            HStack {
+                TextField("起始帧", text:$range.first).accessibilityIdentifier("tracking.window.first")
+                Text("到")
+                TextField("结束帧", text:$range.last).accessibilityIdentifier("tracking.window.last")
+            }.textFieldStyle(.roundedBorder).keyboardType(.numberPad)
+            Text("工程帧从 0 起，含首尾。请在区间首帧选点。最多 43,200 帧、180 次曝光。首尾外的相邻帧会写入恢复键，区间外保持原位。")
+                .font(.caption).foregroundStyle(.secondary)
+            if range.window == nil && !range.first.isEmpty && !range.last.isEmpty {
+                Text("请输入递增的整数帧号，区间长度为 2–43,200 帧。").font(.caption).foregroundStyle(.red)
+            }
         }
     }
 
@@ -141,6 +178,7 @@ struct MotionTrackingSheet: View {
                     Text("\(layer.name) · \(layer.anim.switchIndex.keys.count) 张").tag(Optional(layer.id))
                 }
             }.accessibilityIdentifier("tracking.source")
+            windowControls
             Picker("写入方式", selection: $mode) {
                 ForEach(MotionTracking.Mode.allCases, id: \.self) { Text($0.title).tag($0) }
             }.pickerStyle(.segmented)
@@ -247,6 +285,10 @@ struct MotionTrackingSheet: View {
         let shots = entry.preview.samples
         if shots.indices.contains(index) {
             let shot = shots[index]
+            if let window = entry.preview.window {
+                Text("\(window.label) · 当前曝光起于第 \(Int((shot.time * entry.source.frameRate).rounded())) 帧")
+                    .font(.caption.monospacedDigit()).accessibilityIdentifier("tracking.window.review")
+            }
             if !shot.extraUV.isEmpty {
                 Text("最大拟合误差 \(shot.fitError, specifier:"%.2f") 分析像素").font(.caption.monospacedDigit())
             }
@@ -271,9 +313,49 @@ struct MotionTrackingSheet: View {
         }
     }
 
+    private func changeReference() {
+        reset(); seed = nil; second = nil; more = []; loadImage()
+    }
+
+    private func cancelRead() {
+        readToken = UUID(); reading?.cancel(); reading = nil
+    }
+
     private func loadImage() {
+        cancelRead()
         image = nil
         guard let sourceID else { return }
+        if let proposal {
+            do {
+                image = try TrackingFrame.thumbnail(proposal.preview.previewPNG(at:index))
+            } catch {
+                reset(); failure = error.localizedDescription
+            }
+            return
+        }
+        if range.enabled {
+            guard let window = range.window else { return }
+            let p = vm.project, token = readToken
+            // Range typing and scrub changes never synchronously scan a long
+            // movie on the UI actor. Discard superseded frames and seeds.
+            reading = Task { @MainActor in
+                defer { if token == readToken { reading = nil } }
+                do {
+                    try await Task.sleep(nanoseconds:150_000_000)
+                    let worker = Task.detached(priority:.userInitiated) {
+                        try MotionTracking.previewPNG(sourceID:sourceID,index:0,window:window,in:p)
+                    }
+                    let data = try await withTaskCancellationHandler(operation:{ try await worker.value },
+                                                                      onCancel:{ worker.cancel() })
+                    guard !Task.isCancelled, token == readToken, range.window == window else { return }
+                    image = try TrackingFrame.thumbnail(data)
+                } catch {
+                    guard !Task.isCancelled, token == readToken else { return }
+                    failure = error.localizedDescription
+                }
+            }
+            return
+        }
         do {
             let data = try MotionTracking.previewPNG(sourceID: sourceID, index: index, in: vm.project)
             image = try TrackingFrame.thumbnail(data)
@@ -294,6 +376,8 @@ struct MotionTrackingSheet: View {
 
     private func analyze() {
         guard let sourceID, let target, let seed, job == nil else { return }
+        let window = range.window
+        guard reading == nil, image != nil, !range.enabled || window != nil else { return }
         guard !twoPoints || second != nil else { return }
         let other = twoPoints ? second : nil, gap = maxGap
         let extras = twoPoints ? more : []
@@ -305,7 +389,7 @@ struct MotionTrackingSheet: View {
         generation = token
         job = Task { @MainActor in
             let worker = Task.detached(priority: .userInitiated) {
-                try MotionTracking.prepare(sourceID: sourceID, targetID: target, seed: seed, mode: currentMode, secondSeed: other, maxGap: gap, extraSeeds:extras, rejectOne:robust, in: p)
+                try MotionTracking.prepare(sourceID: sourceID, targetID: target, seed: seed, mode: currentMode, secondSeed: other, maxGap: gap, extraSeeds:extras, rejectOne:robust, window:window, in: p)
             }
             defer { if token == generation { job = nil } }
             do {
@@ -325,7 +409,8 @@ struct MotionTrackingSheet: View {
     }
 
     private func apply(_ entry: Proposal) {
-        guard entry.epoch == vm.documentEpoch, entry.revision == vm.revision, vm.project == entry.source,
+        guard entry.preview.window == range.window, range.enabled == (entry.preview.window != nil),
+              entry.epoch == vm.documentEpoch, entry.revision == vm.revision, vm.project == entry.source,
               (try? ProjectFile.validate(entry.preview.project)) != nil else {
             reset(); failure = MotionTracking.Problem.changed.localizedDescription; return
         }

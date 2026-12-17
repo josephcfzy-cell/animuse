@@ -4,6 +4,19 @@ import ImageIO
 import QuartzCore
 import simd
 
+extension Pose {
+    /// A new exposure is a nil-art vector; an erased drawing can instead
+    /// retain an empty VectorArt. Both intentionally contribute no pixels.
+    /// Missing pictures, malformed drawing sources and interpolated switch
+    /// artwork must still go through the normal asset checks.
+    func isBlankRenderDrawing(_ layer: Layer) -> Bool {
+        guard layer.kind == .vector, switchDrawings[layer.id] == nil,
+              layer.jointPatch == nil, !layer.hasPointKeys, !layer.hasSmartShapes else { return false }
+        if let art = layer.art { return art.isEmpty }
+        return layer.assetID == nil && (layer.tags.contains(CelExposure.drawingTag) || layer.bounds == .zero)
+    }
+}
+
 /// Metal renderer for skinned 2D cut-out layers. Everything (vector art, images) is a textured mesh
 /// deformed by up to four bones per vertex; unbound layers are simple quads.
 final class Renderer: NSObject, MTKViewDelegate {
@@ -15,7 +28,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var sampler: MTLSamplerState?
     let cache = AssetCache()
     @MainActor private(set) lazy var previewFrames = PreviewFrameCache<MTLTexture>()
-    private var incompletePreview = false
+    private var incompleteFrame = false
 
     @MainActor func projectDidChange() {
         previewFrames.clear()
@@ -165,6 +178,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             sd.sAddressMode = .clampToEdge
             sd.tAddressMode = .clampToEdge
             sampler = device.makeSamplerState(descriptor: sd)
+            if sampler == nil { setupError = "Metal sampler unavailable" }
         } catch {
             setupError = "Metal pipeline: \(error.localizedDescription)"
         }
@@ -246,7 +260,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // Never publish a placeholder while a visible image or text layer
         // is still loading. Only the fully composited Metal canvas is copied;
         // SwiftUI overlays, export and readback never enter this cache.
-        if usable, !incompletePreview, let sample {
+        if usable, !incompleteFrame, let sample {
             _ = encodePreviewBlit(frame:sample.frame, target:target, command:cmd, capture:true)
         }
         cmd.present(drawable)
@@ -358,7 +372,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func encodeBackground(project: Project, transform: ViewTransform, into enc: MTLRenderCommandEncoder) {
         guard let pipeline, let sampler, let bg = backgroundQuad(project: project) else {
-            if project.backgroundGradient != nil { incompletePreview = true }
+            if project.backgroundGradient != nil { incompleteFrame = true }
             return
         }
         enc.setCullMode(.none)
@@ -612,7 +626,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func resetFrame() {
         failedPointFrame = false
         failedComposite = false
-        incompletePreview = false
+        incompleteFrame = false
         if setupError?.hasPrefix("合成") == true { setupError = nil }
         if setupError?.hasPrefix("节点动画") == true { setupError = nil }
         if setupError?.hasPrefix("多平面景深") == true { setupError = nil }
@@ -913,18 +927,19 @@ final class Renderer: NSObject, MTKViewDelegate {
             // without walking the parent/switch chain twice for each visible layer.
             let effective = drawOpacity(layer,pose:pose,isolated:isolated,matte:matte)
             guard effective > 0.001 else { continue }
+            let optical = pose.depthPlanes?[layer.id]?.pinhole
+            if optical?.edgeOn == true || pose.isBlankRenderDrawing(layer) { continue }
+            if layer.kind == .particle, let instances = pose.particleTransforms[layer.id],
+               !instances.contains(where:{ $0.opacity > 0 }) { continue }
             guard let asset = frameAsset(layer, pose: pose) else {
                 // Unready or missing source assets must not convert a
                 // partially rendered alpha surface into visible artwork.
-                let intentionalBlank = layer.kind == .vector && layer.art?.isEmpty == true
-                if !intentionalBlank { incompletePreview = true }
-                if soloPlate != nil || (matte != nil && !intentionalBlank) { failedComposite = true }
+                incompleteFrame = true
+                if soloPlate != nil || matte != nil { failedComposite = true }
                 continue
             }
             // Preserve W until Metal clips each triangle and does perspective-
             // correct interpolation, including the animated mesh's UV and mask.
-            let optical = pose.depthPlanes?[layer.id]?.pinhole
-            if optical?.edgeOn == true { continue }
             proj = optical.map { viewMatrix * simd_float4x4(columns: $0.columns) } ?? viewMatrix
             let opacity = Float(min(1, effective)) * tint.w
             let base = (pose.layerTransform[layer.id] ?? .identity).simd4
@@ -1232,7 +1247,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         encodeBackground(project: project, transform: transform, into: enc)
         guard finishFrame(pose: pose, transform: transform, initial: enc,
                           destination: rpd, command: cmd) else { return nil }
-        guard !failedPointFrame, !failedComposite else { return nil }
+        // Canvas draws may present a placeholder while an asynchronous
+        // texture loads. Readback is synchronous: the same omission here is
+        // a failed frame, never a successful movie, clipboard or paint input.
+        guard !failedPointFrame, !failedComposite, !incompleteFrame else { return nil }
         cmd.commit()
         cmd.waitUntilCompleted()
         guard cmd.status == .completed else { return nil }

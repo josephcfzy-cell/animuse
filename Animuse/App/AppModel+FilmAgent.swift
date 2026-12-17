@@ -2348,7 +2348,7 @@ private final class FilmAgentMedia {
                 throw DirectionFailure("预演第 \(frame) 帧渲染失败。")
             }
             let pose = Pose(project:project,time:t)
-            let visible = project.layers.filter { pose.isVisible($0) }
+            let visible = project.layers.filter { pose.isVisible($0) && !pose.isBlankRenderDrawing($0) }
             guard !visible.isEmpty, visible.allSatisfy({ renderer.cache.asset(for:$0.id) != nil }) else {
                 throw DirectionFailure("预演中有缺失或不可见的素材。")
             }

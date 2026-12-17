@@ -1391,7 +1391,7 @@ actor ShortFilmFrameBuilder {
         for t in times {
             try Task.checkCancellation()
             let pose = Pose(project: project, time: t)
-            for layer in project.layers where pose.isVisible(layer) {
+            for layer in project.layers where pose.isVisible(layer) && !pose.isBlankRenderDrawing(layer) {
                 required.insert(layer.id)
                 for m in layer.maskStencils where pose.layerAt(m.source)?.isRenderable == true { required.insert(m.source) }
             }

@@ -60,6 +60,9 @@ struct VectorBrushInput: UIViewRepresentable {
             active = t
             previousPressure = t.type == .pencil ? 0.25 : 1
             model.toolBegan(at:point(t),size:bounds.size,force:pressure(t))
+            if t.type != .pencil || t.maximumPossibleForce <= 0 {
+                model.vectorTouch = model.vectorTouch?.withoutForceSensor()
+            }
             start = (model.documentEpoch,model.revision,model.currentTime,model.useVectorBrush)
         }
 

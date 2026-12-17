@@ -130,13 +130,8 @@ extension ActionSpec: Codable {
         if kind == "link_live_rig" {
             _ = try c.decode(String.self,forKey:.target)
             let shape = try c.decodeIfPresent(String.self,forKey:.shape)
-            if ["copy_span","paste_step_span","paste_point_span"].contains(shape ?? "") {
-                for field in [CodingKeys.from,.to,.value] { _ = try c.decode(Double.self,forKey:field) }
-            }
-            if shape == "place" {
-                for field in StudioSuite.requiredNumbers(kind,mode:"place") {
-                    _ = try c.decode(Double.self,forKey:field)
-                }
+            for field in StudioSuite.requiredNumbers(kind,mode:shape ?? "") {
+                _ = try c.decode(Double.self,forKey:field)
             }
         }
         if kind == "liquid_move", try c.decodeIfPresent(String.self, forKey:.shape) == "radius" {

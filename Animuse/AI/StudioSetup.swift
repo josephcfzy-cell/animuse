@@ -87,6 +87,12 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if StudioProduction.claimsWindow(prompt) ||
+            plan.actions.contains(where:{ $0.preset == "track_motion" && !$0.side.isEmpty }) {
+            guard !plan.clearFirst, let exact = StudioProduction.windowCommand(prompt), plan.actions == [exact]
+            else { return StudioToolScope.reply(StudioProduction.windowHelp) }
+            return plan
+        }
         if let exact = StudioPhrases.exactDisplayGate(prompt), plan.clearFirst || plan.actions != exact.actions {
             return StudioToolScope.reply("显隐开关须与指定图层、驱动骨、角度和状态一致，不能替换成透明度或省略恢复档位。")
         }
@@ -250,9 +256,18 @@ extension StudioActions {
         if StudioProduction.multiRequest(prompt) || plan.actions.contains(where:{ $0.preset == "track_motion" && !$0.text.isEmpty }) {
             guard !plan.clearFirst, plan.actions.count == 1, let tracking = plan.actions.first,
                   tracking == StudioProduction.multiCommand(prompt) else {
-                return StudioToolScope.reply("请单独指定 3 到 8 个首帧点，例如「多点跟踪 序列 0.2,0.3+0.5,0.7+0.8,0.3 到 星」。未改动工程。")
+                return StudioToolScope.reply("请单独指定 3 到 \(MotionTracking.markerLimit) 个首帧点，例如「多点跟踪 序列 0.2,0.3+0.5,0.7+0.8,0.3 到 星」。未改动工程。")
             }
             return plan
+        }
+        // A complete pressure command must not silently become a plain
+        // stroke, another width mode or an edit of a different drawing.
+        if prompt.contains("压感透明") && (prompt.contains("矢量画笔") || prompt.contains("沿线笔压")) {
+            guard !plan.clearFirst, let literal = StudioPhrases.plan(prompt),
+                  literal.actions.contains(where:{ $0.pressureInkRequest != nil }),
+                  literal.actions == plan.actions else {
+                return StudioToolScope.reply("请核对画稿、压力、透明度与等宽设置。例：沿线笔压 潮线 0 压感透明 60。")
+            }
         }
         let requestedInk = prompt.contains("笔刷噪声键") || prompt.contains("笔刷噪声节拍") ||
             ((prompt.contains("描边进度") || prompt.contains("动态描边")) &&

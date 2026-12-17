@@ -19,10 +19,15 @@ extension StudioDirector: StudioOperation {}
 
 enum StudioRegistry {
     static func supportsLongReel(_ action:ActionSpec) -> Bool {
+        // Bounded tracking is an absolute-frame edit. Full-source tracking
+        // retains its existing late-playhead restriction.
+        if action.preset == "track_motion" {
+            return StudioProduction.trackingWindow(action) != nil && StudioProduction.valid(action)
+        }
         // A late edit may only change the on/off state, or remove one
         // existing local reference. Do not whitelist the entire operation:
         // it also has modes that change the clock, blend order or source.
-        StudioActionEdit.isPlacementState(action) || supportsLongReel(action.preset)
+        return StudioActionEdit.isPlacementState(action) || supportsLongReel(action.preset)
     }
     static func supportsLongReel(_ id:String) -> Bool {
         // A stored Action key/track is addressed in local source time; it

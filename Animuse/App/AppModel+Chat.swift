@@ -1116,6 +1116,7 @@ extension AppModel {
         // A timeline operation is not a transport command. In particular,
         // editing a cue must not start playback on a previously silent device.
         let quietEdit = review.plan.actions.contains {
+            StudioProduction.trackingWindow($0) != nil ||
             StudioPointRig(rawValue:$0.preset) != nil || StudioTimeline(rawValue:$0.preset) != nil || StudioSound(rawValue:$0.preset) != nil ||
                 $0.preset == StudioDynamics.holdFrames.rawValue || $0.preset == StudioVisemeTake.id ||
                 $0.preset == StudioLayerCompUpdate.id || (review.at > 600 && StudioActionEdit.isPlacementState($0))

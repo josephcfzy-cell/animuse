@@ -142,3 +142,26 @@ do {
     }
     print("PASS D09 \(checks-initial) tests: 25 animated poses × 132 Bernstein samples; worst displacement \(peak) px; closure, RGBA, keys and pack re-open.")
 }
+
+// Capture data moves with original anchors, never onto an interpolated
+// anchor or another path. An indexed weld must fail without dropping ink.
+do {
+    var p = Project(name:"压感线 · 分段")
+    p.canvasWidth = 480; p.canvasHeight = 256; p.duration = 2
+    let target = try VectorBrush.apply(layerID:nil,tip:.freehand,
+        points:[Vec2(12,50),Vec2(224,50),Vec2(414,50)],pressure:[0.2,1,0.3],
+        width:8,color:"#334455",pressureOpacity:80,fixedWidth:true,in:&p)
+    let before = p
+    reject("weld must not erase pressure metadata") {
+        try V.apply(layerID:target,shape:0,operation:.weld(other:0,ends:.endStart,tolerance:512),
+                    time:0,keyed:false,in:&p)
+    }
+    check(p == before,"failed weld did not detach pressure")
+    try V.apply(layerID:target,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&p)
+    let split = p.layers[0].art!.shapes[0].ink!
+    check(split.stops.count == 4 && split.stops[1].pressure == nil,"new midpoint is not an input sample")
+    check(split.stops.compactMap { $0.adjustablePressure?.force } == [0.2,1,0.3],"pressure survived split")
+    try p.layers[0].setPressureOpacity(shape:0,strength:45)
+    check(p.layers[0].art!.shapes[0].ink!.stops[1] == split.stops[1],"preserve interpolated midpoint")
+    check(try ProjectFile.decode(JSONEncoder().encode(p)) == p,"reopen pressure after split and adjustment")
+}

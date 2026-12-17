@@ -66,7 +66,11 @@ enum StudioSuite {
         StudioShotFraming.id: ["move":[.from,.x,.y,.value],"compose":[.from,.x,.y,.value],
                                "path":[.from,.moveX,.moveY,.size,.x,.y,.value]],
         "depth_lens":["pupil":[.from,.to,.value,.x,.rotate,.y]],
-        StudioWorkspace.rig.rawValue: ["place": [.from, .x, .y, .scaleX, .rotate, .opacity]],
+        StudioWorkspace.rig.rawValue: [
+            "place": [.from, .x, .y, .scaleX, .rotate, .opacity],
+            "copy_span": [.from,.to,.value], "paste_scalar_span": [.from,.to,.value],
+            "paste_step_span": [.from,.to,.value], "paste_point_span": [.from,.to,.value]
+        ],
         StudioDirector.shutter.rawValue: ["layer": [.value]],
         StudioDirector.pin.rawValue: [
             "create": [.x, .y, .value], "move": [.x, .y],

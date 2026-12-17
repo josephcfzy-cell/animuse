@@ -18,7 +18,7 @@ struct GeneratedAction {
     var repeatCount: Int
     @Guide(description: "Use the preset contract first: cloth_bake damping 0…20 or spring_bake gain 0.01…3. Otherwise 1 for editor tools, 0.3 subtle to 2 exaggerated for motion.")
     var intensity: Double
-    @Guide(description: "left, right, or empty")
+    @Guide(description: "For track_motion with explicit 范围A到B帧 use frames:A:B, otherwise empty. For sided motions use left, right, or empty.")
     var side: String
     @Guide(description: "Extra hint such as look direction: left, right, up, down")
     var hint: String

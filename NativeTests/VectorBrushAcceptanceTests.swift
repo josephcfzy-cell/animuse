@@ -121,3 +121,38 @@ final class LiquidClipInkAcceptanceTests: XCTestCase {
         XCTAssertEqual(app.project,project)
     }
 }
+
+extension VectorBrushAcceptanceTests {
+    @MainActor func testPressureOpacityChatPreviewRetuneAndMetal() async throws {
+        let vm = AppModel()
+        var p = Project(name:"等宽压感透明")
+        p.canvasWidth = 512; p.canvasHeight = 384; p.duration = 2; p.fps = 24; p.transparentBackground = true
+        vm.project = p
+        await vm.sendChat("新建矢量画笔 潮线 压感线 宽40 #457AFC 压感透明80 等宽 40,110,0.2 132,110,0.2 226,110,1 324,110,0.35 420,110,0.35")
+        let first = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertEqual(vm.project,p)
+        vm.finishStudioReview(first,apply:true)
+        let original = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let renderer = try XCTUnwrap(Renderer.make())
+        // Interior plateaux, not a single antialiased ribbon seam.
+        func alpha(_ project:Project, _ x:Int, _ y:Int) throws -> Int {
+            renderer.prepare(project:project)
+            let pixels = try XCTUnwrap(renderer.renderBGRA(project:project,time:0,width:512,height:384))
+            let samples = (x-10...x+10).map { Int(pixels[(y*512+$0)*4+3]) }
+            return samples.sorted()[10]
+        }
+        XCTAssertEqual(try alpha(original,85,110),92,accuracy:6)
+        XCTAssertEqual(try alpha(original,367,110),122,accuracy:6)
+        XCTAssertGreaterThan(try alpha(original,226,110),220)
+        XCTAssertGreaterThan(try alpha(original,85,124),75)
+        XCTAssertLessThan(try alpha(original,85,136),6)
+        await vm.sendChat("沿线笔压 潮线 0 压感透明 0")
+        let retune = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertEqual(vm.project,original)
+        vm.finishStudioReview(retune,apply:true)
+        XCTAssertGreaterThan(try alpha(vm.project,85,110),248)
+        XCTAssertLessThan(try alpha(vm.project,85,136),6)
+        vm.undo(); XCTAssertEqual(vm.project,original)
+        vm.undo(); XCTAssertEqual(vm.project,p)
+    }
+}

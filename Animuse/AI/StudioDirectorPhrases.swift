@@ -25,12 +25,17 @@ extension StudioPhrases {
         }
         let tip = #"(压感线|融合笔|扁锋|粉彩|干刷|叶片|星芒|自绘印章|freehand|blob|chisel|chalk|bristle|leaf|star|stamp)"#
         let stroke = time + #"(新建|追加)矢量画笔\s*"# + name + #"\s+"# + tip + #"\s+宽\s*"# + n + #"\s+"# + color
-        let brushArgs = #"(?:\s+间距\s*"# + n + #")?(?:\s+角度\s*"# + n + #")?(?:\s+种子\s*([0-9]{1,7}))?(?:\s+纹理\s*([0-3]{64}))?\s+"#
+        let brushArgs = #"(?:\s+间距\s*"# + n + #")?(?:\s+角度\s*"# + n + #")?(?:\s+种子\s*([0-9]{1,7}))?(?:\s+纹理\s*([0-3]{64}))?(?:\s+压感透明\s*([0-9]{1,3})%?(?:\s+(等宽))?)?\s+"#
         if let m = match(stroke + brushArgs + path,t) {
             a.preset = "vector_brush"; a.start = Double(m[1]) ?? 0; a.hint = m[2] == "新建" ? "new" : "append"
             a.target = m[3]; a.shape = VectorBrush.Tip.allCases.first { $0.title == m[4] }?.rawValue ?? m[4].lowercased()
             a.size = Double(m[5]) ?? .nan; a.color = m[6]; a.scaleX = Double(m[7]) ?? 1; a.rotate = Double(m[8]) ?? 0
-            a.to = Double(m[9]) ?? 0; a.switchTo = m[10]; a.text = m[11]; return a
+            a.to = Double(m[9]) ?? 0; a.switchTo = m[10]
+            if !m[11].isEmpty {
+                guard a.shape == "freehand", let value = Int(m[11]), (1...100).contains(value) else { return nil }
+                a.value = Double(value); a.side = m[12].isEmpty ? "" : "constant"
+            }
+            a.text = m[13]; return a
         }
         if let m = match(time + #"矢量橡皮\s*"# + name + #"\s+宽\s*"# + n + #"\s+"# + path,t) {
             a.preset = "vector_brush"; a.hint = "append"; a.shape = "eraser"; a.start = Double(m[1]) ?? 0

@@ -551,6 +551,7 @@ private struct LiveRigTracksSheet: View {
     @State private var spanFirst = ""
     @State private var spanLast = ""
     @State private var spanAt = ""
+    @State private var keepOutside = false
     @State private var spanReview:SpanReview?
 
     private struct SpanReview {
@@ -559,6 +560,10 @@ private struct LiveRigTracksSheet: View {
         let original:UUID
         let axis:LinkedScenes.RigScalarAxis
         let span:LinkedScenes.RigScalarSpan
+        let keepOutside:Bool
+        let originalName:String
+        let oldCount:Int
+        let newCount:Int
         let epoch:UUID
         let revision:Int
     }
@@ -611,6 +616,33 @@ private struct LiveRigTracksSheet: View {
         }
     }
 
+    private func reviewSpan(_ donor:LinkedScene, original:UUID, candidates:[LinkedScene]) {
+        guard let epoch, vm.documentEpoch == epoch, vm.revision == start else {
+            problem = LinkedScenes.Problem.stale.localizedDescription
+            return
+        }
+        guard let recipient = candidates.first(where:{ $0.groupID == spanRecipient }),
+              let a = Int(spanFirst), let b = Int(spanLast), let c = Int(spanAt),
+              let span = LinkedScenes.RigScalarSpan(first:a,last:b,destination:c),
+              b <= maxFrame, span.placedLast <= maxFrame
+        else { problem = "请选择同源实例并填写有效的整帧区间；起帧须早于末帧，接收片段不能超过片长。"; return }
+        do {
+            let next = try LinkedScenes.rigScalarSpanTransferred(from:donor,to:recipient,source:original,
+                                                                  axis:spanAxis,span:span,preserveOutside:keepOutside,
+                                                                  in:vm.project)
+            guard next != recipient, let track = spanAxis.privateTrack(original,in:next) else {
+                problem = "接收轴已是同一段表演，没有改动。"; return
+            }
+            let before = spanAxis.privateTrack(original,in:recipient)?.keys.count ?? 0
+            let originalName = choices.first(where:{ $0.id == original })?.name ?? "原稿"
+            let name = vm.project.layer(recipient.groupID)?.name ?? "同源实例"
+            problem = ""
+            spanReview = .init(target:recipient.groupID,name:name,original:original,axis:spanAxis,span:span,
+                               keepOutside:keepOutside,originalName:originalName,oldCount:before,newCount:track.keys.count,
+                               epoch:epoch,revision:start)
+        } catch { problem = error.localizedDescription }
+    }
+
     @ViewBuilder private var spanTransferSection:some View {
         if let donor = link, let original = source, local != nil {
             let all = vm.project.liveRigReferences
@@ -629,19 +661,16 @@ private struct LiveRigTracksSheet: View {
                         TextField("原段起始帧（0–\(maxFrame)）",text:$spanFirst).keyboardType(.numberPad)
                         TextField("原段末帧（含）",text:$spanLast).keyboardType(.numberPad)
                         TextField("接收起始帧",text:$spanAt).keyboardType(.numberPad)
+                        Toggle("只粘贴段内，保留段外",isOn:$keepOutside)
+                            .accessibilityIdentifier("references.liveRig.keepOutside")
                         Button("审阅轴片段移植") {
-                            guard let recipient = candidates.first(where:{ $0.groupID == spanRecipient }),
-                                  let a = Int(spanFirst), let b = Int(spanLast), let c = Int(spanAt),
-                                  let span = LinkedScenes.RigScalarSpan(first:a,last:b,destination:c),
-                                  b <= maxFrame, span.placedLast <= maxFrame
-                            else { problem = "请选择同源实例并填写有效的整帧区间；起帧须早于末帧，接收片段不能超过片长。"; return }
-                            let name = vm.project.layer(recipient.groupID)?.name ?? "同源实例"
-                            spanReview = .init(target:recipient.groupID,name:name,original:original,axis:spanAxis,span:span,
-                                               epoch:vm.documentEpoch,revision:vm.revision)
+                            reviewSpan(donor,original:original,candidates:candidates)
                         }
                         .accessibilityIdentifier("references.liveRig.copySpan")
                         .disabled(spanRecipient == nil)
-                        Text("只替换接收实例的同一轴。原段两端外保持值，其他轨、摆放与来源不动。")
+                        Text(keepOutside ?
+                             "双方同一轴在起点和末点都要有实键，且两端值分别相同。保留接收段外的键和曲线。" :
+                             "将替换接收实例的整条轴，段外保持端点值，原有的段外动作也会被覆盖。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -718,19 +747,22 @@ private struct LiveRigTracksSheet: View {
                 }
                 if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
             }
-            .confirmationDialog("替换接收实例的这一轴？",
+            .confirmationDialog(spanReview?.keepOutside == true ? "仅粘贴这一段，保留段外？" : "替换接收实例的整条轴？",
                                 isPresented:Binding(get:{ spanReview != nil },set:{ if !$0 { spanReview = nil } }),
                                 titleVisibility:.visible,presenting:spanReview) { review in
-                Button("移植并只替换此轴",role:.destructive) {
+                Button(review.keepOutside ? "粘贴段内表演" : "替换整条轴",role:.destructive) {
                     do {
                         try vm.copyRigScalarSpan(from:wrapper,to:review.target,source:review.original,
-                                                 axis:review.axis,span:review.span,epoch:review.epoch,revision:review.revision)
-                        vm.showToast("已移植轴片段，可撤销")
+                                                 axis:review.axis,span:review.span,preserveOutside:review.keepOutside,
+                                                 epoch:review.epoch,revision:review.revision)
+                        start = vm.revision; problem = ""
+                        vm.showToast(review.keepOutside ? "已粘贴段内，段外保留，可撤销" : "已移植轴片段，可撤销")
                     } catch { problem = error.localizedDescription }
                 }
                 Button("取消",role:.cancel) {}
             } message: { review in
-                Text("「\(review.name)」\(review.axis.code)：F\(review.span.first)–F\(review.span.last) 移至 F\(review.span.destination)–F\(review.span.placedLast)。片段两端外持有端点值。")
+                let scope = review.keepOutside ? "仅替换段内，保留接收端点值和段外曲线。" : "替换整条轴，段外保持端点值。"
+                Text("「\(review.name)」\(review.originalName) / \(review.axis.code)：F\(review.span.first)–F\(review.span.last) → F\(review.span.destination)–F\(review.span.placedLast)。该轴共 \(review.oldCount) → \(review.newCount) 键。\(scope)")
             }
             .navigationTitle(title)
             .toolbar {

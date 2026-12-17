@@ -1080,6 +1080,7 @@ enum AnimationAgent {
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     For exact 调整填色键 requests, inspect_solid_fill at the named layer, shape and frame before proposing shape_fill mode key. After writing, use its exact verification receipt to compare the authored key, not merely the sampled color or a project summary.
     For ink_edge, inspect_ink at the current clip time on the exact layer, shape and command page before editing. Afterward, read the requested command's stored hidden_edge using the receipt. A different command, shape, layer or page does not verify the edit.
+    For vector_brush pressure opacity or ink_profile 压感透明, verify each write with the receipt's exact inspect_ink page. Before retuning, inspect_ink page 1 on that shape at the playhead; only existing pressure samples qualify. Base alpha is separate from animated color.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
     Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha. For projected group-edge toggles use the returned receiver and page, not the source group. For exact 蒙版权重, 蒙版顺序 or 蒙版胶片 read all authored mask pages at the current time before applying one edit; then follow all returned verify_with_inspect_mask_stack receipts before finishing.
     For master_lift use inspect_master_lift(first,last), or inspect_master_lift_pair(first,last,second_first,second_last) with shape=two and x/y as second range. Call with the identical address before and after. Verify all black/silent slots and protected A/V boundaries at unchanged length.
@@ -1138,7 +1139,7 @@ enum AnimationAgent {
     For exact 时间块 visibility keys, apply only the stated layer, operation and frame in order. Read the returned verify_with_inspect_track (layer visibility) before the next edit or finish; the saved eye, opacity and ancestor visibility are independent.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
     For a standalone explicit 导出立体 TIFF goal, inspect_project, find_capabilities query output.stereo_tiff, then call request_stereo_tiff_review with the exact goal literal. Do not edit the project, change any option, or use other delivery tools. Human confirmation remains local.
-    For 复制角色实例表演, 移植角色实例轴, 粘贴实例阶跃 or 粘贴实例节点段 call inspect_rig_take for the exact donor and recipient before and after proposing link_live_rig. Require verified=true before finish.
+    For 复制角色实例表演, 移植角色实例轴, 粘贴实例轴段, 粘贴实例阶跃 or 粘贴实例节点段 call inspect_rig_take for the exact donor and recipient before and after proposing link_live_rig. Require verified=true before finish.
     When creating a live Curver rig, obey verify_with_inspect_rig_curvers: check every remapped vector curve clock and control on the exact staged copy before finish.
     For a live-instance bone or layer scalar key or restore, call inspect_rig_channel with every exact verify_with_inspect_rig_channel field from that edit. Only the same instance, original, kind, axis and frame verify it. A generic project read or interpolated sample is not proof of a key.
     For live-instance points use the explicit original command and role. For each stated beat apply one edit in order. Verify EVERY write with inspect_rig_point using its exact verify_with_inspect_rig_point address, role and frame. An interpolated sample is not a key.
@@ -1879,6 +1880,56 @@ enum AnimationAgent {
             return VectorOutlineEdit.rgba(found) == VectorOutlineEdit.rgba(latestSolidFill.color)
         }
 
+        private struct PressureReceipt {
+            let id: UUID
+            let name: String
+            let shape: Int
+            let time: Double
+            let response: InkProfile.PressureSummary
+
+            var address: Object { ["target":name,"shape":shape,"page":1,"time":time] }
+
+            func matches(_ call: StudioToolCall, _ result: Object) -> Bool {
+                call.name == "inspect_ink" && result["layer"] as? String == id.uuidString &&
+                result["shape"] as? Int == shape && result["page"] as? Int == 1 &&
+                result["time"] as? Double == time &&
+                result["pressure_opacity_percent"] as? Int == response.strength &&
+                result["pressure_count"] as? Int == response.count &&
+                result["pressure_alpha_min"] as? Int == response.minimum &&
+                result["pressure_alpha_max"] as? Int == response.maximum
+            }
+        }
+
+        private var latestPressure: PressureReceipt?
+        private var literalPressure: PlanSpec? {
+            guard goal.contains("压感透明"), let exact = StudioPhrases.plan(goal),
+                  !exact.clearFirst, !exact.actions.isEmpty,
+                  exact.actions.allSatisfy({ $0.pressureInkRequest != nil }) else { return nil }
+            return exact
+        }
+
+        private func pressureReceipt(_ action: ActionSpec, in project: Project) -> PressureReceipt? {
+            guard let edit = action.pressureInkRequest,
+                  AnimationAgent.safeLabel(action.target,keys:keys) != nil,
+                  var layer = StudioActions.exactLayer(action.target,in:project) else { return nil }
+            var time = at + action.start
+            // A stroke on a held cel may have created a new drawing. Never
+            // verify the old drawing, an alias, or the exposure switch itself.
+            if edit.shape == nil, let root = CelExposure.parent(for:layer.id,in:project) {
+                guard let frame = try? CelExposure.frameTime(time,in:project),
+                      let child = CelExposure.active(rootID:root,at:frame,in:project) else { return nil }
+                layer = child; time = frame
+            }
+            guard let name = AnimationAgent.safeLabel(layer.name,keys:keys),
+                  StudioActions.exactLayer(name,in:project)?.id == layer.id,
+                  let art = layer.art, let slot = edit.shape ?? art.shapes.indices.last,
+                  art.shapes.indices.contains(slot), let ink = art.shapes[slot].ink,
+                  let visible = layer.vectorArt(at:time,samplingPaint:false),
+                  visible.shapes.indices.contains(slot), visible.shapes[slot].ink == ink,
+                  let response = ink.pressureSummary, response.strength == edit.percent else { return nil }
+            return PressureReceipt(id:layer.id,name:name,shape:slot,time:time,response:response)
+        }
+
         private var latestInkEdge:ActionSpec? { plan.actions.last.flatMap { $0.preset == "ink_edge" ? $0 : nil } }
         private var literalInkEdges:PlanSpec? {
             guard goal.hasPrefix("隐藏线段") || goal.hasPrefix("显示线段"),
@@ -2182,6 +2233,9 @@ enum AnimationAgent {
                 if call.name == "inspect_ink", output["time"] as? Double == at,
                    let layer = output["layer"] as? String, let shape = output["shape"] as? Int,
                    let rows = output["stops"] as? [Object] {
+                    if output["page"] as? Int == 1, let count = output["pressure_count"] as? Int, count > 0 {
+                        offered.insert("pressure:\(plan.actions.count):\(layer):\(shape)")
+                    }
                     for row in rows {
                         if let command = row["command"] as? Int {
                             offered.insert("ink-edge:\(layer):\(shape):\(command)")
@@ -2252,6 +2306,7 @@ enum AnimationAgent {
                         verifiesLatestMatteRevision(call,output:output) && verifiesLatestShutter(call,output:output) &&
                         verifiesLoopInspection(call,output:output) &&
                         verifiesLatestSolidFill(call,output:output) && verifiesLatestInkEdge(call,output:output) &&
+                        (latestPressure?.matches(call,output) ?? true) &&
                         (latestSmartShape == nil || (call.name == "inspect_smart_shape_stop" &&
                             output["verified"] as? Bool == true)) &&
                         (latestSmartScalar == nil || (call.name == "inspect_smart_channel_stop" &&
@@ -2740,6 +2795,36 @@ enum AnimationAgent {
                 values["grain"] as? Double == last.value && values["seed"] as? Int == Int(exactly:last.to) &&
                 values["phase"] as? Double == last.x && values["readout_frames"] as? Double == last.y &&
                 values["transmission"] as? String == (last.hint.isEmpty ? "box" : last.hint)
+        }
+
+        /// Independent witness, in addition to the full expected link equality.
+        /// Compare actual child channels and exact unedited key objects, not just
+        /// a sampled pose or the number of stored private tracks.
+        private func rigScalarPasteDetails(source:UUID, axis:LinkedScenes.RigScalarAxis,
+                                           span:LinkedScenes.RigScalarSpan, donor:LinkedScene,
+                                           recipient:LinkedScene, current:LinkedScene) -> Object? {
+            let clock = original.frameClock
+            let lo = clock.seconds(span.first), hi = clock.seconds(span.last)
+            let start = clock.seconds(span.destination), end = clock.seconds(span.placedLast)
+            guard let input = axis.privateTrack(source,in:donor),
+                  let old = axis.privateTrack(source,in:recipient),
+                  let now = axis.privateTrack(source,in:current),
+                  axis.materializedTrack(source,in:donor,project:draft) == input,
+                  axis.materializedTrack(source,in:current,project:draft) == now,
+                  old.keys.filter({ $0.time < start || $0.time >= end }) ==
+                    now.keys.filter({ $0.time < start || $0.time >= end }),
+                  let left = old.keys.first(where:{ $0.time == start }),
+                  let seam = now.keys.first(where:{ $0.time == start }),
+                  left.id == seam.id, left.value == seam.value, left.editorialLabel == seam.editorialLabel,
+                  old.defaultValue == now.defaultValue else { return nil }
+            switch axis {
+            case .bone: guard original.bone(source) == draft.bone(source) else { return nil }
+            case .layer: guard original.layer(source) == draft.layer(source) else { return nil }
+            }
+            return ["outside_unchanged":true,"materialized_tracks_match":true,
+                    "donor_interior_keys":input.keys.filter { $0.time > lo && $0.time < hi }.count,
+                    "destination_interior_keys":now.keys.filter { $0.time > start && $0.time < end }.count,
+                    "start_outgoing":seam.easing.rawValue]
         }
 
         private mutating func readUnchecked(_ call:StudioToolCall) -> Object {
@@ -3297,16 +3382,27 @@ enum AnimationAgent {
                         if source.commands[i].endPoint != nil {
                             let sample = profile.stop(i,on:source,at:time)
                             row["width"] = sample.width; row["color"] = sample.hex
+                            if let base = profile.stops.first(where:{ $0.command == i && $0.time == nil }),
+                               let input = base.adjustablePressure {
+                                row["pressure"] = input.force; row["base_rgba"] = base.hex
+                            }
                         }
                         return row
                     }
                     let reveal = profile.sample(at:time), brush = profile.brush(at:time)
-                    return ["ok":true,"layer":layer.id.uuidString,"shape":index,"time":time,"page":p,"page_size":6,
+                    var result: Object = ["ok":true,"layer":layer.id.uuidString,"shape":index,"time":time,"page":p,"page_size":6,
                             "total":indices.count,"has_ink":source.ink != nil,"has_stroke":source.strokeHex != nil && source.strokeWidth > 0,
                             "reveal_start":reveal.start,"reveal_end":reveal.end,"width_scale":reveal.widthScale,
                             "flow":reveal.route.rawValue,"stagger":reveal.spacing,
                             "jitter":brush.jitter,"width_noise":brush.widthNoise,"color_noise":brush.colorNoise,
                             "stops":rows]
+                    if let pressure = profile.pressureSummary {
+                        result["pressure_opacity_percent"] = pressure.strength
+                        result["pressure_count"] = pressure.count
+                        result["pressure_alpha_min"] = pressure.minimum
+                        result["pressure_alpha_max"] = pressure.maximum
+                    }
+                    return result
                 }
                 if index == -2 {
                     let keys = layer.pointAnimation?.keys ?? []
@@ -4856,17 +4952,25 @@ enum AnimationAgent {
                     if original.frameClock.seconds(span.resume) <= original.duration {
                         details["resume_frame"] = span.resume
                     }
-                } else if exact.shape == "copy_span" {
+                } else if exact.shape == "copy_span" || exact.shape == "paste_scalar_span" {
                     guard AnimationAgent.safeLabel(exact.text,keys:keys) != nil,
                           let requested = StudioWorkspace.rigSpan(exact),
                           let source = StudioWorkspace.rigSpanOriginal(exact.text,axis:requested.axis,from:donor,in:original)
                     else { return error("Unknown exact original scalar channel.") }
                     let span = requested.span
+                    let keep = exact.shape == "paste_scalar_span"
                     expected = try? LinkedScenes.rigScalarSpanTransferred(from:donor,to:recipient,source:source,
-                                                                            axis:requested.axis,span:span,in:original)
+                                                                            axis:requested.axis,span:span,
+                                                                            preserveOutside:keep,in:original)
                     details = ["axis":requested.axis.code,"source_first":span.first,"source_last":span.last,
                                "destination_first":span.destination,"destination_last":span.placedLast,
                                "destination_keys":requested.axis.privateTrack(source,in:current)?.keys.count ?? 0]
+                    if keep {
+                        guard let witness = rigScalarPasteDetails(source:source,axis:requested.axis,span:span,
+                                                                 donor:donor,recipient:recipient,current:current)
+                        else { return error("Private seams, outside controls or materialized channels do not match.") }
+                        for (field,value) in witness { details[field] = value }
+                    }
                     if let track = requested.axis.privateTrack(source,in:current) {
                         let low = original.frameClock.seconds(span.destination), high = original.frameClock.seconds(span.placedLast)
                         details["start_sample"] = track.value(at:low)
@@ -5510,6 +5614,9 @@ enum AnimationAgent {
                     guard literalMohoBoneStops.map({ $0.actions == plan.actions }) ?? true else {
                         return error("Finish and verify each authored imported Smart Bone position stop.")
                     }
+                    guard literalPressure.map({ $0.actions == plan.actions }) ?? true else {
+                        return error("Finish the requested pressure strokes and verify the exact ink on each drawing.")
+                    }
                     guard literalInkEdges.map({ $0.actions == plan.actions }) ?? true else {
                         return error("Finish and read back each requested stroke segment in exact order.")
                     }
@@ -5566,6 +5673,7 @@ enum AnimationAgent {
             guard !ended, observed, !StudioStereoRecipe.claims(goal), call.name == "apply_edit",
                   !(StudioShotFraming.claims(goal) || StudioMasterPicture.claims(goal) || StudioMasterSoundTake.claims(goal) || StudioMasterRoll.claims(goal) || StudioMasterLift.claims(goal) || StudioMasterInsertSpan.claims(goal) || StudioMasterRelocate.claims(goal) || StudioMasterOverwrite.claims(goal) || StudioMasterExtract.claims(goal) || StudioMasterSlip.claims(goal) || StudioMasterSlide.claims(goal)) || plan.actions.isEmpty,
                   report.items.count < AnimationAgent.maximumEdits,
+                  latestPressure == nil || checkedAfterEdit,
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
                      latestPupilGrowth == nil && latestPupilRoute == nil && latestMatteRevision == nil && latestSolidFill == nil && latestInkEdge == nil && latestMohoBoneStop == nil && latestSmartShape == nil && latestSmartScalar == nil &&
@@ -5594,6 +5702,10 @@ enum AnimationAgent {
                 guard let anchor = Int(exactly:a.from), let source = Int(exactly:a.x),
                       let first = Int(exactly:a.y), let last = Int(exactly:a.to),
                       offered.contains("inspect_master_insert_span:\(anchor):\(source):\(first):\(last)") else { return nil }
+            }
+            if let slot = parsed.actions[0].pressureInkRequest?.shape {
+                guard let layer = StudioActions.exactLayer(parsed.actions[0].target,in:draft),
+                      offered.contains("pressure:\(plan.actions.count):\(layer.id.uuidString):\(slot)") else { return nil }
             }
             if id == "ink_edge" {
                 guard let (layer,shape,command) = inkEdgeAddress(parsed.actions[0],in:draft),
@@ -5737,6 +5849,11 @@ enum AnimationAgent {
                       StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
                 else { return nil }
                 checked = parsed
+            } else if let literal = literalPressure {
+                guard literal.actions.starts(with:plan.actions+parsed.actions),
+                      StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
+                else { return nil }
+                checked = parsed
             } else if let literal = literalInkEdges {
                 guard literal.actions.starts(with:plan.actions+parsed.actions),
                       StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
@@ -5821,6 +5938,15 @@ enum AnimationAgent {
                   (try? ProjectFile.validate(result)) != nil else {
                 rejectedID = id
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
+            }
+            var pressureCheck: PressureReceipt?
+            if requested.actions[0].pressureInkRequest != nil {
+                guard prepared.scene.actions == requested.actions,
+                      let sample = pressureReceipt(requested.actions[0],in:result) else {
+                    rejectedID = id
+                    return error("Cannot identify a unique inspectable pressure stroke. No edit staged.")
+                }
+                pressureCheck = sample
             }
             var smartDriverCheck:SmartDriverCheck?
             var smartRecordCheck:SmartRecordCheck?
@@ -6263,6 +6389,7 @@ enum AnimationAgent {
                 pointVerification = ["instance":action.target,"source":action.switchTo,
                                      "shape":node.shape,"command":node.command,"role":node.role.rawValue,"frame":frame]
             }
+            latestPressure = pressureCheck
             latestSmartShape = smartShapeCheck
             latestSmartScalar = smartScalarCheck
             inspectedDisplayGate = nil
@@ -6395,6 +6522,7 @@ enum AnimationAgent {
                 receipt["verify_with_inspect_moho_bone_stop"] = [
                     "target":action.target,"driver":action.switchTo,"channel":action.shape,"angle":read.stop.angle] as Object
             }
+            if let pressureCheck { receipt["verify_with_inspect_ink"] = pressureCheck.address }
             if action.preset == "ink_edge", let (_,shape,command) = inkEdgeAddress(action,in:draft) {
                 receipt["verify_with_inspect_ink"] = ["target":action.target,"shape":shape,"page":command/6+1,"time":at] as Object
             }

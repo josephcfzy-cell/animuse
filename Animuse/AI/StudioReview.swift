@@ -166,6 +166,13 @@ struct StudioReview: Identifiable {
         if ["point_bend","point_noise"].contains(item.action.preset) { return min(proposed.duration,item.action.to) }
         if item.action.preset == "point_snap", let t = try? CanvasSnap.frame(item.action.from,in:proposed) { return t }
         if ["group_composite","link_place","layer_snap","rig_path"].contains(item.action.preset) { return min(proposed.duration,max(0,item.action.from)) }
+        if item.action.preset == "link_live_rig", item.action.shape == "paste_scalar_span",
+           let transfer = StudioWorkspace.rigSpan(item.action) {
+            // Both seams match by design; review inside the changed interval.
+            let span = transfer.span
+            let left = proposed.frameClock.seconds(span.destination), right = proposed.frameClock.seconds(span.placedLast)
+            return min(proposed.duration,left+(right-left)*0.5)
+        }
         if item.action.preset == "link_live_rig", item.action.shape == "place" {
             return min(proposed.duration,max(0,item.action.from))
         }
@@ -208,6 +215,11 @@ struct StudioReview: Identifiable {
         if item.action.preset == "track_motion" {
             let keys = StudioActions.layer(item.action.target,in:proposed)?.anim.x.keys ?? []
             let firstEstimate = keys.first(where:{ $0.editorialLabel == .orange })?.time
+            if let window = StudioProduction.trackingWindow(item.action) {
+                // A boundary key just outside the edit is not a measurement.
+                let frame = window.first + (window.last-window.first+1)/2
+                return firstEstimate ?? proposed.frameClock.seconds(frame)
+            }
             let midpoint = ((keys.first?.time ?? 0) + item.endTime) * 0.5
             return max(0,min(proposed.duration,firstEstimate ?? midpoint))
         }

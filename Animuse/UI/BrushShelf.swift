@@ -145,7 +145,10 @@ struct BrushShelf: View {
                 return Vec2(23 + length*t,Double(size.height)/2 - 15*sin(t*Double.pi*2))
             }
             let forces = (0...16).map { 0.22 + 0.77*sin(Double($0)*Double.pi/16) }
-            if let art = try? swatch.preview(points:dots,pressure:forces) {
+            // Match CanvasOverlay: the authored centreline alone does not
+            // show variable widths or alpha. Expand it to the real ribbons.
+            if let source = try? swatch.preview(points:dots,pressure:forces),
+               let art = try? source.drawingSlots(at:0).painted {
                 VectorBrushPreview.draw(art,erasing:swatch.tip == .eraser,in:&context)
             } else {
                 context.draw(Text("纹理为空或过密").font(.caption),at:CGPoint(x:size.width/2,y:size.height/2))
@@ -180,6 +183,24 @@ struct BrushShelf: View {
             if recipe.activeImage?.channel != .color { BrushColorControl(recipe:$recipe) }
             if vm.selectedCelTrack == nil {
                 Toggle("追加到所选矢量层",isOn:$append)
+            }
+        }
+        if recipe.tip == .freehand {
+            HStack {
+                Text("压感透明")
+                Slider(value:Binding(get:{ Double(recipe.activePressureOpacity) },set:{ value in
+                    recipe.pressureOpacity = Int(value.rounded())
+                }),in:0...100,step:1)
+                    .accessibilityLabel("压力控制不透明度")
+                    .accessibilityIdentifier("brush.pressureOpacity")
+                Text("\(recipe.activePressureOpacity)%").monospacedDigit()
+            }
+            if recipe.activePressureOpacity > 0 {
+                Toggle("等宽，只用压力控制透明度", isOn:Binding(
+                    get:{ recipe.activeFixedWidth },set:{ recipe.fixedWidth = $0 }))
+                    .accessibilityIdentifier("brush.fixedWidth")
+                Text("轻按更淡，重按更实。手指保持满压。落笔后可在「笔锋与线条动画」重调。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         if recipe.tip.usesSpace {
