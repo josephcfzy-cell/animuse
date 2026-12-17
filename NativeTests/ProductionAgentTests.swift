@@ -686,3 +686,25 @@ extension ProductionAgentTests {
         XCTAssertEqual(try DirectorStage.originalPerformanceNotes(board,in:project).count,1)
     }
 }
+
+
+extension ProductionAgentTests {
+    func testOriginalStepSchedulePreservesSupportAndReturnsToOrigin() throws {
+        typealias P=DirectorBoard.OriginalPerformance
+        let steps:[P.Step]=[.init(foot:.near,start:12,end:38,x:24,lift:16),
+                            .init(foot:.near,start:62,end:88,x:0,lift:16)]
+        XCTAssertTrue(P.validSteps(steps))
+        let spans=try P.stepFrames(steps,cut:0..<121)
+        let swing=try XCTUnwrap(P.footSample(steps,spans:spans,foot:.near,frame:30))
+        XCTAssertFalse(swing.planted)
+        XCTAssertLessThan(swing.y,0)
+        let support=try XCTUnwrap(P.footSample(steps,spans:spans,foot:.far,frame:30))
+        XCTAssertTrue(support.planted);XCTAssertEqual(support.x,0)
+        let hold=try XCTUnwrap(P.footSample(steps,spans:spans,foot:.near,frame:60))
+        XCTAssertTrue(hold.planted);XCTAssertEqual(hold.x,24)
+        XCTAssertEqual(try XCTUnwrap(P.footSample(steps,spans:spans,foot:.near,frame:120)).x,0)
+        XCTAssertThrowsError(try P.stepFrames(steps,cut:0..<24))
+        XCTAssertFalse(P.validSteps([steps[0],.init(foot:.far,start:30,end:56,x:24,lift:16)]))
+        XCTAssertFalse(P.validSteps([steps[0],.init(foot:.near,start:62,end:88,x:12,lift:16)]))
+    }
+}

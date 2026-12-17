@@ -443,6 +443,67 @@ struct DirectorBoard: Codable, Equatable {
             var neutral:Bool { x==0 && y==0 && lean==0 }
         }
         var body:[BodyKey]? = nil
+        /// Foot goal is a world-space horizontal offset from the first
+        /// planted foot. During a swing the other foot stays fixed.
+        enum Foot: String, Codable, Equatable { case near, far }
+        struct Step: Codable, Equatable {
+            let foot:Foot
+            let start:Int
+            let end:Int
+            let x:Int
+            let lift:Int
+        }
+        var steps:[Step]? = nil
+        static func validSteps(_ steps:[Step]) -> Bool {
+            guard (2...6).contains(steps.count) else { return false }
+            var near=0,far=0,previous=0
+            for step in steps {
+                guard (8...92).contains(step.start),(8...92).contains(step.end),
+                      step.start>=previous+4,step.end-step.start>=12,
+                      (-64...64).contains(step.x),(12...40).contains(step.lift) else { return false }
+                let old=step.foot == .near ? near : far
+                guard abs(step.x-old)<=64,abs(step.x-old)>=8 else { return false }
+                if step.foot == .near { near=step.x } else { far=step.x }
+                previous=step.end
+            }
+            return near==0 && far==0
+        }
+        struct FootSample {
+            let x:Double
+            let y:Double
+            let planted:Bool
+        }
+        static func stepFrames(_ steps:[Step],cut:Range<Int>) throws -> [Range<Int>] {
+            let bad=DirectionFailure("原创迈步的时间或速度超出范围。")
+            guard validSteps(steps),cut.lowerBound>=0,cut.count>=24,cut.count<=240 else { throw bad }
+            var spans=[Range<Int>](),near=0,far=0,previous=cut.lowerBound
+            for step in steps {
+                let a=cut.lowerBound+((cut.count-1)*step.start+50)/100
+                let b=cut.lowerBound+((cut.count-1)*step.end+50)/100
+                let old=step.foot == .near ? near : far
+                let dt=Double(b-a)/24
+                guard a-previous>=2,b-a>=6,1.5*Double(abs(step.x-old))<=180*dt,
+                      Double.pi*Double(step.lift)<=200*dt else { throw bad }
+                spans.append(a..<b)
+                previous=b
+                if step.foot == .near { near=step.x } else { far=step.x }
+            }
+            guard cut.upperBound-1-previous>=2 else { throw bad }
+            return spans
+        }
+        static func footSample(_ steps:[Step],spans:[Range<Int>],foot:Foot,frame:Double) -> FootSample? {
+            guard validSteps(steps),spans.count==steps.count,frame.isFinite,
+                  spans.allSatisfy({$0.count>=6}) else { return nil }
+            var x=0.0
+            for (step,span) in zip(steps,spans) where step.foot==foot {
+                if frame<=Double(span.lowerBound) { break }
+                if frame>=Double(span.upperBound) { x=Double(step.x);continue }
+                let t=(frame-Double(span.lowerBound))/Double(span.count)
+                let u=t*t*(3-2*t)
+                return .init(x:x+(Double(step.x)-x)*u,y:-Double(step.lift)*pow(sin(Double.pi*t),2),planted:false)
+            }
+            return .init(x:x,y:0,planted:true)
+        }
         static func validBody(_ keys:[BodyKey]) -> Bool {
             guard (3...9).contains(keys.count),keys.first?.at==0,keys.last?.at==100,
                   keys.first?.neutral==true,keys.last?.neutral==true,
@@ -490,12 +551,14 @@ struct DirectorBoard: Codable, Equatable {
             })
             func adjust(_ n:Int)->Int { Int((Double(n)*gain).rounded()) }
             result.body=body?.map { BodyKey(at:$0.at,x:adjust($0.x),y:adjust($0.y),lean:adjust($0.lean)) }
+            result.steps=steps?.map { Step(foot:$0.foot,start:$0.start,end:$0.end,x:adjust($0.x),lift:adjust($0.lift)) }
             guard result.valid,result != self else { throw DirectionFailure("原创动作幅度返修超出关节范围或没有实际改变。") }
             return result
         }
         var valid:Bool {
             (!curves.isEmpty || body != nil) && curves.count<=Joint.allCases.count &&
-                Set(curves.map(\.joint)).count==curves.count && curves.allSatisfy(\.valid) && (body.map(Self.validBody) ?? true)
+                Set(curves.map(\.joint)).count==curves.count && curves.allSatisfy(\.valid) && (body.map(Self.validBody) ?? true) &&
+                (steps.map { body != nil && Self.validSteps($0) } ?? true)
         }
     }
 
@@ -919,7 +982,7 @@ struct DirectorBoard: Codable, Equatable {
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only. Include top-level artDirection (1–360 characters) describing a single story-specific art direction: visual genre, line and shape language, color palette, material, proportions and key light. All character, scene and prop artists will receive this same direction. Do not rely on generic quality adjectives.
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
-    For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] only with body. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist.
+    For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] only with body. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy.
     For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
     Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.

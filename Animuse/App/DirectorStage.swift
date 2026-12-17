@@ -878,7 +878,8 @@ enum DirectorStage {
         return value.isFinite ? value : nil
     }
 
-    static func auditDrawnBalance(_ rig:Rig,cut:Range<Int>,in p:Project) throws -> BalanceReport? {
+    static func auditDrawnBalance(_ rig:Rig,cut:Range<Int>,in p:Project,
+                                  contact:((Int,Int)->Bool)? = nil) throws -> BalanceReport? {
         guard cut.count>=3,cut.count<=240,p.frameClock.rate==24,
               p.layers.count+p.bones.count<=350_000/cut.count,
               rig.joints["尾"]==nil else { return nil }
@@ -924,7 +925,9 @@ enum DirectorStage {
                 guard [heel.x,heel.y,toe.x,toe.y].allSatisfy(\.isFinite) else { return nil }
                 if frame==cut.lowerBound { floor.append(toe.y) }
                 guard toe.y<=floor[i]+4 else { return nil }
-                if abs(toe.y-floor[i])<=4 {
+                let planted=contact?(frame,i) ?? (abs(toe.y-floor[i])<=4)
+                if planted {
+                    guard abs(toe.y-floor[i])<=4 else { return nil }
                     contactX += [heel.x,toe.x]; contactY.append(floor[i])
                 }
             }
@@ -2535,7 +2538,15 @@ enum DirectorStage {
                                      cut:Range<Int>,in p:inout Project) throws -> Int {
         guard let keys=performance.body else { return 0 }
         let bad=DirectionFailure("原创身体动作无法同时满足双脚接地、骨骼可达性与关节约束。")
-        let frames=try DirectorBoard.OriginalPerformance.bodyFrames(keys,cut:cut)
+        typealias Performance=DirectorBoard.OriginalPerformance
+        let frames=try Performance.bodyFrames(keys,cut:cut)
+        let steps=performance.steps ?? []
+        let spans=steps.isEmpty ? [] : try Performance.stepFrames(steps,cut:cut)
+        func footGoal(_ j:Int,_ t:Double) throws -> Performance.FootSample {
+            if steps.isEmpty { return .init(x:0,y:0,planted:true) }
+            guard let value=Performance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:t*24) else { throw bad }
+            return value
+        }
         guard rig.scale==1,p.layers.indices.contains(rig.base),p.layers.indices.contains(rig.shadow),
               rig.joints["尾"]==nil else { throw bad }
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
@@ -2576,6 +2587,7 @@ enum DirectorStage {
         guard Set(legs.flatMap(\.chain)).count==6 else { throw bad }
         var candidate=p
         var prior=[[0.0,0,0],[0.0,0,0]]
+        var previousTime:Double?
         var meaningful=false
         for t in times {
             try Task.checkCancellation()
@@ -2592,7 +2604,9 @@ enum DirectorStage {
             for (j,leg) in legs.enumerated() {
                 let a=p.bones[leg.chain[0]],b=p.bones[leg.chain[1]],foot=p.bones[leg.chain[2]]
                 guard let m=placement.layerTransform[p.layers[leg.layer].id] else { throw bad }
-                let ankle=m.inverted.apply(leg.ankle),toe=m.inverted.apply(leg.toe)
+                let goal=try footGoal(j,t)
+                let offset=Vec2(goal.x,goal.y)
+                let ankle=m.inverted.apply(leg.ankle+offset),toe=m.inverted.apply(leg.toe+offset)
                 let d=ankle.distance(to:leg.hip),yaw=(toe-ankle).angle
                 let neutral=t==first || t==last
                 guard d.isFinite,d>=abs(a.length-b.length)-1e-6,d<=a.length+b.length+1e-6,
@@ -2604,13 +2618,19 @@ enum DirectorStage {
                     let angle=prior[j][k]+Angle.difference(raw[k]*Angle.deg2rad,prior[j][k]*Angle.deg2rad)*Angle.rad2deg
                     guard angle.isFinite,abs(angle)<=180,
                           abs((candidate.bones[index].constraints?.clamp(angle) ?? angle)-angle)<1e-6 else { throw bad }
+                    if !steps.isEmpty,let previousTime {
+                        let dt=t-previousTime
+                        guard dt>0,abs(angle-prior[j][k])<=540*dt+1e-6 else { throw bad }
+                    }
                     prior[j][k]=angle
                     candidate.bones[index].anim.rotation.setKey(time:t,value:angle,easing:.linear)
                 }
             }
+            previousTime=t
         }
-        guard meaningful else { throw bad }
+        guard meaningful || !steps.isEmpty else { throw bad }
         let root=candidate.layers[rig.base]
+        var singleSupport=0,doubleSupport=0
         for t in times {
             try Task.checkCancellation()
             guard let target=DirectorBoard.OriginalPerformance.bodySample(keys,frames:frames,frame:t*24),
@@ -2620,15 +2640,21 @@ enum DirectorStage {
                   abs(root.anim.scaleX.value(at:t)-sx)<1e-6,
                   abs(root.anim.scaleY.value(at:t)-1)<1e-6 else { throw bad }
             let pose=Pose(project:candidate,time:t)
-            for leg in legs {
+            var contacts=0
+            for (j,leg) in legs.enumerated() {
+                let goal=try footGoal(j,t),offset=Vec2(goal.x,goal.y)
+                if goal.planted { contacts += 1 }
                 let layer=candidate.layers[leg.layer],foot=candidate.bones[leg.chain[2]]
                 guard let m=pose.layerTransform[layer.id],pose.boneWorld[foot.id] != nil,
                       !pose.inactiveBoneIDs.contains(foot.id),
-                      m.apply(pose.boneHead(foot)).distance(to:leg.ankle)<1e-4,
-                      m.apply(pose.boneTail(foot)).distance(to:leg.toe)<1e-4,
+                      m.apply(pose.boneHead(foot)).distance(to:leg.ankle+offset)<1e-4,
+                      m.apply(pose.boneTail(foot)).distance(to:leg.toe+offset)<1e-4,
                       let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty,
-                      ink.canvas.bounds.maxY.isFinite,ink.canvas.bounds.maxY<=leg.floor+8 else { throw bad }
+                      ink.canvas.bounds.maxY.isFinite,ink.canvas.bounds.maxY<=leg.floor+8,
+                      goal.y > -12 || ink.canvas.bounds.maxY<=leg.floor+goal.y+8 else { throw bad }
             }
+            guard contacts>=1 else { throw bad }
+            if contacts==1 { singleSupport += 1 } else { doubleSupport += 1 }
             for label in ["近臂","远臂"] {
                 guard let index=rig.joints[label],let ink=VectorPointPose(layer:candidate.layers[index],pose:pose),
                       !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite,
@@ -2637,8 +2663,15 @@ enum DirectorStage {
         }
         // The existing balance estimator is an approximate diagnostic,
         // not a force proof. A missing diagnostic must not become a pass.
-        guard let report=try auditDrawnBalance(rig,cut:cut,in:candidate),
+        let contact:((Int,Int)->Bool)? = steps.isEmpty ? nil : { frame,j in
+            Performance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:Double(frame))?.planted == true
+        }
+        guard let report=try auditDrawnBalance(rig,cut:cut,in:candidate,contact:contact),
               report.supported==cut.count,report.outside==0 else { throw bad }
+        if !steps.isEmpty {
+            guard singleSupport>0,doubleSupport>0 else { throw bad }
+            candidate.layers[rig.base].tags.append("director:original-step-support:\(cut.lowerBound):\(singleSupport):\(doubleSupport)")
+        }
         p=candidate
         return times.count
     }
@@ -2660,7 +2693,17 @@ enum DirectorStage {
                 if perf.body != nil {
                     let support="director:original-body-support:\(shot+1):"
                     guard let tag=root.tags.first(where:{$0.hasPrefix(support)}),let samples=Int(tag.dropFirst(support.count)),samples>0 else { throw DirectionFailure("原创身体动作缺少双脚接地验证记录。") }
-                    notes.append("镜 \(shot+1) · \(root.name) · 原创身体平移/倾斜 + 双腿联合 IK · \(samples) 个时间采样脚踝与脚端锁定，静态支撑代理通过")
+                    if let steps=perf.steps {
+                        let cuts=board.cuts(Int(p.duration.rounded()))
+                        guard cuts.indices.contains(shot) else { throw DirectionFailure("迈步镜头时钟无效。") }
+                        let key="director:original-step-support:\(cuts[shot].lowerBound):"
+                        guard let tag=root.tags.first(where:{$0.hasPrefix(key)}) else { throw DirectionFailure("原创迈步缺少单脚支撑验证记录。") }
+                        let fields=tag.dropFirst(key.count).split(separator:":")
+                        guard fields.count==2,let single=Int(fields[0]),let double=Int(fields[1]),single>0,double>0,single+double==samples else { throw DirectionFailure("原创迈步支撑记录不完整。") }
+                        notes.append("镜 \(shot+1) · \(root.name) · \(steps.count) 段原创脚部摆动 · 单支撑 \(single)、双支撑 \(double) 个时间采样 · 目标脚点与静态支撑代理通过")
+                    } else {
+                        notes.append("镜 \(shot+1) · \(root.name) · 原创身体平移/倾斜 + 双腿联合 IK · \(samples) 个时间采样脚踝与脚端锁定，静态支撑代理通过")
+                    }
                 }
             }
         }
