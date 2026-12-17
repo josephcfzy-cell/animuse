@@ -495,10 +495,13 @@ struct DirectorBoard: Codable, Equatable {
             guard validSteps(steps),spans.count==steps.count,frame.isFinite,
                   spans.allSatisfy({$0.count>=6}) else { return nil }
             var x=0.0
+            // Normalise only round-off at integer frame boundaries, not
+            // actual subframe shutter times.
+            let time=abs(frame-frame.rounded())<1e-8 ? frame.rounded() : frame
             for (step,span) in zip(steps,spans) where step.foot==foot {
-                if frame<=Double(span.lowerBound) { break }
-                if frame>=Double(span.upperBound) { x=Double(step.x);continue }
-                let t=(frame-Double(span.lowerBound))/Double(span.count)
+                if time<=Double(span.lowerBound) { break }
+                if time>=Double(span.upperBound) { x=Double(step.x);continue }
+                let t=(time-Double(span.lowerBound))/Double(span.count)
                 let u=t*t*(3-2*t)
                 return .init(x:x+(Double(step.x)-x)*u,y:-Double(step.lift)*pow(sin(Double.pi*t),2),planted:false)
             }

@@ -962,6 +962,9 @@ enum DirectorStage {
 
     private static func tagDrawnBalance(_ rig:Rig,shot:Int,cut:Range<Int>,in p:inout Project) throws {
         let prefix="director:balance-proxy:\(shot):"
+        // Authored steps already carry a contact-aware diagnostic. Never
+        // overwrite it using the old near-ground heuristic.
+        if p.layers[rig.base].tags.contains(where:{$0.hasPrefix(prefix)}) { return }
         if let r=try auditDrawnBalance(rig,cut:cut,in:p) {
             p.layers[rig.base].tags.append(prefix+"\(r.supported):\(r.outside):\(r.dynamicSamples):\(r.dynamicOutside):\(r.worstMargin)")
         } else { p.layers[rig.base].tags.append(prefix+"unavailable") }
@@ -2530,6 +2533,15 @@ enum DirectorStage {
         return plan.notes
     }
 
+    /// Reject a crossing when two feet start at distinct horizontal goals.
+    /// A profile can have overlapping projections, so do not invent a
+    /// left/right ordering for feet with an initially ambiguous separation.
+    static func originalFootOrder(_ initial:Double,_ current:Double)->Bool {
+        guard initial.isFinite,current.isFinite else { return false }
+        if abs(initial)<4 { return true }
+        return initial*current>0 && abs(current)>=min(4,abs(initial))
+    }
+
     /// Resolve an authored root path while keeping both original toe and
     /// ankle goals in world space. Each leg sees the SAME root placement.
     /// Recompute both chains from the inverse evaluated layer transform,
@@ -2631,6 +2643,8 @@ enum DirectorStage {
         guard meaningful || !steps.isEmpty else { throw bad }
         let root=candidate.layers[rig.base]
         var singleSupport=0,doubleSupport=0
+        var worstSupport=Double.infinity
+        let balanceWeights:[(String,Double)]=[("躯干",0.50),("头",0.08),("近腿",0.16),("远腿",0.16),("近臂",0.05),("远臂",0.05)]
         for t in times {
             try Task.checkCancellation()
             guard let target=DirectorBoard.OriginalPerformance.bodySample(keys,frames:frames,frame:t*24),
@@ -2641,6 +2655,7 @@ enum DirectorStage {
                   abs(root.anim.scaleY.value(at:t)-1)<1e-6 else { throw bad }
             let pose=Pose(project:candidate,time:t)
             var contacts=0
+            var contactX=[Double](),footX=[Double]()
             for (j,leg) in legs.enumerated() {
                 let goal=try footGoal(j,t),offset=Vec2(goal.x,goal.y)
                 if goal.planted { contacts += 1 }
@@ -2652,8 +2667,23 @@ enum DirectorStage {
                       let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty,
                       ink.canvas.bounds.maxY.isFinite,ink.canvas.bounds.maxY<=leg.floor+8,
                       goal.y > -12 || ink.canvas.bounds.maxY<=leg.floor+goal.y+8 else { throw bad }
+                let ankle=m.apply(pose.boneHead(foot)),toe=m.apply(pose.boneTail(foot))
+                footX.append(toe.x)
+                if goal.planted { contactX += [ankle.x,toe.x] }
             }
             guard contacts>=1 else { throw bad }
+            if !steps.isEmpty {
+                guard footX.count==2,originalFootOrder(legs[1].toe.x-legs[0].toe.x,footX[1]-footX[0]),
+                      let low=contactX.min(),let high=contactX.max(),high-low>=1 else { throw bad }
+                var centre=0.0
+                for (label,weight) in balanceWeights {
+                    guard let i=rig.joints[label],let ink=VectorPointPose(layer:candidate.layers[i],pose:pose),
+                          !ink.canvas.bounds.isEmpty,ink.canvas.bounds.center.x.isFinite else { throw bad }
+                    centre += ink.canvas.bounds.center.x*weight
+                }
+                guard let margin=supportMargin(centre,low:low,high:high),margin>=0 else { throw bad }
+                worstSupport=min(worstSupport,margin)
+            }
             if contacts==1 { singleSupport += 1 } else { doubleSupport += 1 }
             for label in ["近臂","远臂"] {
                 guard let index=rig.joints[label],let ink=VectorPointPose(layer:candidate.layers[index],pose:pose),
@@ -2669,8 +2699,8 @@ enum DirectorStage {
         guard let report=try auditDrawnBalance(rig,cut:cut,in:candidate,contact:contact),
               report.supported==cut.count,report.outside==0 else { throw bad }
         if !steps.isEmpty {
-            guard singleSupport>0,doubleSupport>0 else { throw bad }
-            candidate.layers[rig.base].tags.append("director:original-step-support:\(cut.lowerBound):\(singleSupport):\(doubleSupport)")
+            guard singleSupport>0,doubleSupport>0,worstSupport.isFinite else { throw bad }
+            candidate.layers[rig.base].tags.append("director:original-step-support:\(cut.lowerBound):\(singleSupport):\(doubleSupport):\(worstSupport)")
         }
         p=candidate
         return times.count
@@ -2699,8 +2729,9 @@ enum DirectorStage {
                         let key="director:original-step-support:\(cuts[shot].lowerBound):"
                         guard let tag=root.tags.first(where:{$0.hasPrefix(key)}) else { throw DirectionFailure("原创迈步缺少单脚支撑验证记录。") }
                         let fields=tag.dropFirst(key.count).split(separator:":")
-                        guard fields.count==2,let single=Int(fields[0]),let double=Int(fields[1]),single>0,double>0,single+double==samples else { throw DirectionFailure("原创迈步支撑记录不完整。") }
-                        notes.append("镜 \(shot+1) · \(root.name) · \(steps.count) 段原创脚部摆动 · 单支撑 \(single)、双支撑 \(double) 个时间采样 · 目标脚点与静态支撑代理通过")
+                        guard fields.count==3,let single=Int(fields[0]),let double=Int(fields[1]),let margin=Double(fields[2]),
+                              single>0,double>0,single<=samples,double==samples-single,margin.isFinite,margin>=0 else { throw DirectionFailure("原创迈步支撑记录不完整。") }
+                        notes.append("镜 \(shot+1) · \(root.name) · \(steps.count) 段原创脚部摆动 · 单支撑 \(single)、双支撑 \(double) 个时间采样 · 最小静态支撑余量 \(String(format:"%.2f",margin)) px（二维代理）")
                     } else {
                         notes.append("镜 \(shot+1) · \(root.name) · 原创身体平移/倾斜 + 双腿联合 IK · \(samples) 个时间采样脚踝与脚端锁定，静态支撑代理通过")
                     }
@@ -3245,7 +3276,13 @@ enum DirectorStage {
                 p.layers[rig.base].tags.append("director:original-performance:\(k+1):\(performance.curves.count):\(max(samples,support))")
                 if support>0 {
                     p.layers[rig.base].tags.append("director:original-body-support:\(k+1):\(support)")
-                    try tagDrawnBalance(rig,shot:k+1,cut:cut,in:&p)
+                    if let steps=performance.steps {
+                        let spans=try DirectorBoard.OriginalPerformance.stepFrames(steps,cut:cut)
+                        guard let r=try auditDrawnBalance(rig,cut:cut,in:p,contact:{frame,j in
+                            DirectorBoard.OriginalPerformance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:Double(frame))?.planted == true
+                        }) else { throw DirectionFailure("原创迈步缺少有效支撑诊断。") }
+                        p.layers[rig.base].tags.append("director:balance-proxy:\(k+1):\(r.supported):\(r.outside):\(r.dynamicSamples):\(r.dynamicOutside):\(r.worstMargin)")
+                    } else { try tagDrawnBalance(rig,shot:k+1,cut:cut,in:&p) }
                 }
                 if let gain { p.layers[rigs[performance.actor].base].tags.append("director:visual-original-performance-repair:\(k+1):\(gain.rawValue)") }
             }

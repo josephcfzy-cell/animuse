@@ -708,3 +708,23 @@ extension ProductionAgentTests {
         XCTAssertFalse(P.validSteps([steps[0],.init(foot:.near,start:62,end:88,x:12,lift:16)]))
     }
 }
+
+
+extension ProductionAgentTests {
+    func testOriginalFootOrderProtectsDistinctFootPlacement() {
+        XCTAssertTrue(DirectorStage.originalFootOrder(18,6))
+        XCTAssertFalse(DirectorStage.originalFootOrder(18,-6))
+        XCTAssertFalse(DirectorStage.originalFootOrder(-18,-2))
+        XCTAssertTrue(DirectorStage.originalFootOrder(0,-5))
+        XCTAssertFalse(DirectorStage.originalFootOrder(18,.infinity))
+    }
+    func testOriginalStepLandingBoundaryIsNotAnAirborneContact() throws {
+        typealias P=DirectorBoard.OriginalPerformance
+        let steps:[P.Step]=[.init(foot:.near,start:12,end:38,x:24,lift:16),.init(foot:.near,start:62,end:88,x:0,lift:16)]
+        let spans=try P.stepFrames(steps,cut:0..<121)
+        let f=Double(spans[0].upperBound)
+        XCTAssertTrue(try XCTUnwrap(P.footSample(steps,spans:spans,foot:.near,frame:f-1e-10)).planted)
+        XCTAssertFalse(try XCTUnwrap(P.footSample(steps,spans:spans,foot:.near,frame:f-0.25)).planted)
+        XCTAssertEqual(try XCTUnwrap(P.footSample(steps,spans:spans,foot:.near,frame:f)).x,24)
+    }
+}
