@@ -300,7 +300,7 @@ struct DirectorSheet:View {
             Toggle("按分镜配乐 · 本地合成",isOn:$music)
             Toggle("云端视觉审片与自动返修",isOn:$visualReviewEnabled)
                 .disabled(busy || !cloud || !branches.isEmpty)
-            Text("仅在开启时，将本次 AI 原创镜头的中点 PNG 发给已配置的视觉模型。不会发送已有素材；可能产生额外费用。").font(.caption)
+            Text("仅在开启时，将本次 AI 原创镜头的最多三张时序 PNG 发给已配置的视觉模型（每镜一次请求，返修后再检）。不会发送已有素材；可能产生额外费用。").font(.caption)
             Button("制作并检查预演") { render() }.buttonStyle(.borderedProminent)
             Text("制作独立草稿。确认审片后才会创建工程。").font(.footnote)
         }
@@ -578,8 +578,8 @@ struct DirectorSheet:View {
                     for i in sources.indices {
                         if case .drawing(let parts) = sources[i] { drawings[i] = parts }
                     }
-                    trace.step("视觉返修并复检通过 · 逐镜中点静帧")
-                } else { trace.step("视觉审片通过 · 逐镜中点静帧") }
+                    trace.step("视觉返修并复检通过 · 逐镜三点时序采样")
+                } else { trace.step("视觉审片通过 · 逐镜三点时序采样") }
             }
             for (i,s) in b.shots.enumerated() {
                 if let arc = s.throwArc { trace.step("镜 \(i+1) · \(arc.title) · 掌端和逐帧轨迹已复检") }

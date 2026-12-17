@@ -34,3 +34,7 @@
 - The same three-asset repair budget applies across sets, props and actors. Composition, action and global style findings still block rather than claim automatic repair.
 - Original stationary crouches with two explicit three-bone legs now attempt a coupled root-height solve. A common admissible interval constrains both ankle goals; planted toe positions and terminal orientation are independently verified at integer, half-frame and default shutter samples. Unsupported anatomy or infeasible motion keeps the prior ordinary pose and records unavailable, never a false proof. This is planar kinematics, not rigid-body mass/force simulation or full-body IK.
 - Added source-only regression checks for shared support intervals and actor-index validation. No build or tests run.
+
+## Sampled temporal review
+
+Opt-in visual review now sends up to three interior frames per shot in chronological order, one request per shot (plus schema repair/review of repaired assets if required). It checks visible sampled pose progression and consistency instead of approving a single midpoint. This increases model request count compared with the old three-shot batch. It is not continuous video understanding or an all-frame dynamic proof. The three-asset redraw budget remains unchanged.

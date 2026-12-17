@@ -1030,7 +1030,7 @@ extension AppModel {
                 let reviewer = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
                                                authorize:{ try check() },protocolClass:protocolClass)
                 phase = "视觉审片"
-                update("云端视觉审片",0.39,"仅发送本次原创成片的逐镜中点 PNG，不发送用户素材")
+                update("云端视觉审片",0.39,"仅发送本次原创成片的逐镜最多三张时序 PNG，不发送用户素材")
                 func inspect(_ candidate:Project) async throws -> [DirectorVisualReview.Shot] {
                     try await reviewer.inspectVisual(brief:brief,board:board,render:{ frames in
                         try await waitForRender()
@@ -1067,8 +1067,8 @@ extension AppModel {
                     guard second.allSatisfy({ $0.issues.isEmpty }) else {
                         throw DirectionFailure("实际画面返修后仍有视觉问题，已停止交付。")
                     }
-                    filmAgent.steps.append("视觉返修后逐镜复检通过（中点静帧，不代表全帧质量）")
-                } else { filmAgent.steps.append("视觉审片通过（逐镜中点静帧）") }
+                    filmAgent.steps.append("视觉返修后逐镜复检通过（三点时序采样，不代表全帧质量）")
+                } else { filmAgent.steps.append("视觉审片通过（逐镜三点时序采样）") }
             }
             if deviceDraft == nil && !script.scenic {
                 let prefix = "director:shared-lift-proof:"

@@ -539,3 +539,12 @@ extension ProductionAgentTests {
         XCTAssertThrowsError(try missing.checked(expected:[1],castCount:2))
     }
 }
+
+
+extension ProductionAgentTests {
+    func testVisualSequenceUsesOrderedInteriorSamples() {
+        XCTAssertEqual(DirectorVisualReview.reviewFrames(100..<125),[106,112,118])
+        XCTAssertEqual(DirectorVisualReview.reviewFrames(4..<5),[4])
+        XCTAssertEqual(DirectorVisualReview.reviewFrames(0..<0),[])
+    }
+}
