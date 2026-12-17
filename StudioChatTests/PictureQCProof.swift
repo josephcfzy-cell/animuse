@@ -84,6 +84,14 @@ extension StudioChatTests {
         check(whole.countsByKind.values.reduce(0,+) == whole.findings.count &&
               whole.countsByKind[.flash] == 1 && whole.plannerHints.count <= 3,
               "QC long report has complete local category totals and bounded model hints")
+        for kind in PictureQC.Kind.allCases {
+            check(whole.filteredFindings(kind).count == (whole.countsByKind[kind] ?? 0) &&
+                  whole.filteredFindings(kind).allSatisfy { $0.kind == kind },
+                  "QC local filtering matches full untruncated category totals")
+        }
+        check(whole.filteredFindings(nil) == whole.findings && whole.readback.contains("全部候选分类：") &&
+              whole.plannerHints.allSatisfy { !$0.contains("全部候选分类") },
+              "QC local full report totals do not expand cloud disclosure")
         do {
             _ = try PictureQC.measure(minute) { frame in frame == 1439 ? nil : flat(100) }
             check(false,"QC long sequence must reject a missing last frame")

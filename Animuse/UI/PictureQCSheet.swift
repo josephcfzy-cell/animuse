@@ -10,6 +10,7 @@ struct PictureQCSheet: View {
     @State private var run: UUID?
     @State private var report: PictureQC.Report?
     @State private var selected: PictureQC.Finding?
+    @State private var kindFilter: PictureQC.Kind?
     @State private var notice: String?
     @State private var noteDraft: PictureQCNotes.Draft?
 
@@ -42,6 +43,7 @@ struct PictureQCSheet: View {
             do {
                 let result = try await vm.confirmPicture(handoff)
                 guard !Task.isCancelled, valid, token == run else { return }
+                kindFilter = nil
                 selected = result.findings.first(where:{ $0.kind != .still }) ?? result.findings.first
                 report = result
             } catch is CancellationError {
@@ -83,6 +85,12 @@ struct PictureQCSheet: View {
         }
     }
 
+    private func filter(_ kind:PictureQC.Kind?,in result:PictureQC.Report) {
+        kindFilter = kind
+        let visible = result.filteredFindings(kind)
+        if selected.map(visible.contains) != true { selected = visible.first }
+    }
+
     @ViewBuilder private func review(_ result: PictureQC.Report) -> some View {
         Section("画面信号") {
             Text(verbatim:result.summary).font(.headline).monospacedDigit()
@@ -104,7 +112,22 @@ struct PictureQCSheet: View {
             }
         }
         Section {
-            ForEach(result.findings,id:\.self) { issue in
+            if !result.findings.isEmpty {
+                Menu {
+                    Button("全部候选") { filter(nil,in:result) }
+                    ForEach(PictureQC.Kind.allCases,id:\.self) { kind in
+                        if let count = result.countsByKind[kind],count > 0 {
+                            Button("\(kind.label)（\(count)）") { filter(kind,in:result) }
+                        }
+                    }
+                } label: {
+                    Label(kindFilter?.label ?? "全部候选",systemImage:"line.3.horizontal.decrease.circle")
+                }
+                .accessibilityIdentifier("pictureQC.kindFilter")
+                Text("当前显示 \(result.filteredFindings(kindFilter).count) / \(result.findings.count) 处")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(result.filteredFindings(kindFilter),id:\.self) { issue in
                 VStack(alignment:.leading,spacing:10) {
                     Button {
                         selected = selected == issue ? nil : issue
@@ -131,6 +154,10 @@ struct PictureQCSheet: View {
             }
         }
         Section("复核标记") {
+            if kindFilter != nil {
+                Text("分类筛选仅改变显示；复核标记仍依据整份报告。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if let draft=noteDraft {
                 PictureNoteRows(draft:draft,clock:vm.project.frameClock)
                 Button("确认写入复核标记") {

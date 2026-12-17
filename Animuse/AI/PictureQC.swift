@@ -93,9 +93,20 @@ enum PictureQC {
             }
         }
 
+        func filteredFindings(_ kind:Kind?) -> [Finding] {
+            guard let kind else { return findings }
+            return findings.filter { $0.kind == kind }
+        }
+
         var readback: String {
             let rows = findings.prefix(24).map(\.label)
-            return ([summary] + rows + [findings.count > 24 ? "仅列出前 24 处。可分段复查。" : "这些是画面信号，不是错误判定。"]).joined(separator:"\n")
+            let counts = countsByKind
+            let categories = Kind.allCases.compactMap { kind -> String? in
+                guard let count = counts[kind],count > 0 else { return nil }
+                return "\(kind.label) \(count) 处"
+            }
+            let totals = categories.isEmpty ? [] : ["全部候选分类：" + categories.joined(separator:" · ")]
+            return ([summary] + totals + rows + [findings.count > 24 ? "仅列出前 24 处。可在本机按类别复查全部候选。" : "这些是画面信号，不是错误判定。"]).joined(separator:"\n")
         }
     }
 
