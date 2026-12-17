@@ -113,6 +113,8 @@ struct FilmAgentState {
     var steps: [String] = []
     var preview: Data?
     var progress: Double?
+    var startedAt: Date? = nil
+    var stageStartedAt: Date? = nil
     var outputURL: URL?
     var failure: String?
     var voiceReview: FilmVoiceReview?
@@ -425,7 +427,15 @@ extension AppModel {
             dubbing = held
         } else { dubbing = nil }
         filmDubbingHold = nil
-        filmAgent = FilmAgentState(isRunning:true,status:"读取故事与素材",progress:0)
+        filmAgent = FilmAgentState(isRunning:true,status:"读取故事与素材",progress:0,startedAt:Date(),stageStartedAt:Date())
+        let lease = GenerationBackgroundLease { [weak self] in self?.cancelFilmAgent(.background) }
+        lease.start()
+        let reporting = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self, self.filmAgent.isRunning {
+                lease.report(self.filmAgent.status, self.filmAgent.progress ?? 0)
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+            }
+        }
         let job = Task { @MainActor in
             await self.makeConversationFilm(request,assets:assets,protocolClass:protocolClass,resume:resume,dubbing:dubbing)
         }
@@ -441,6 +451,8 @@ extension AppModel {
         }
         await withTaskCancellationHandler(operation:{ await job.value },onCancel:{ job.cancel() })
         expiry?.cancel()
+        reporting.cancel()
+        lease.finish(success: filmAgent.failure == nil && (filmAgent.progress ?? 0) >= 1)
         filmAgentTask = nil
         filmAgentExportID = nil
         filmAgent.preview = nil
@@ -565,8 +577,24 @@ extension AppModel {
             }
         }
 
+        func waitForRender() async throws {
+            if UIApplication.shared.applicationState == .background {
+                let previous = filmAgent.status
+                filmAgent.status = "等待前台继续 GPU 渲染"
+                filmAgent.stageStartedAt = Date()
+                try await GenerationBackgroundLease.waitForForegroundGPU()
+                filmAgent.status = previous
+                filmAgent.stageStartedAt = Date()
+            }
+            try check()
+        }
+
         func update(_ status:String,_ fraction:Double,_ completed:String? = nil) {
             if let completed { filmAgent.steps.append(completed) }
+            if filmAgent.status != status {
+                filmAgent.stageStartedAt = Date()
+                trace.step("工作流 · " + status)
+            }
             filmAgent.status = status
             filmAgent.progress = max(filmAgent.progress ?? 0,fraction)
         }
@@ -764,7 +792,7 @@ extension AppModel {
                         hasBackdrop:assets.hasBackdrop,board:board,adjusted:adjusted)
                 }
                 var sources:[DirectorStage.Source] = []
-                if !assets.hasBackdrop {
+                if !assets.hasBackdrop && UIApplication.shared.applicationState != .background {
                     let plate = try await worker.plate(board,brief:brief,seconds:seconds)
                     try check()
                     filmAgent.preview = plate
@@ -808,7 +836,7 @@ extension AppModel {
                         }
                     }
                     phase = "角色预览"
-                    if sources.count < count {
+                    if sources.count < count && UIApplication.shared.applicationState != .background {
                         let pose = try await worker.castSample(board,brief:brief,seconds:seconds,sources:sources,
                                                               source:source,scenery:!assets.hasBackdrop)
                         try check()
@@ -1137,12 +1165,14 @@ extension AppModel {
             }
             phase = "检查镜头"
             update("检查镜头与构图",0.42,"已写入 \(film.layers.count) 层可编辑草稿")
+            try await waitForRender()
             try await worker.prepare(film)
             for i in 0..<count {
                 let startFrame = starts[i], last = starts[i+1]-1
                 update("预演 \(i+1)/\(count) · \(board.shots[i].beat)",0.42+0.16*Double(i)/Double(count))
                 for frame in [startFrame,(startFrame+last)/2,last] {
                     try check()
+                    try await waitForRender()
                     let image = try await worker.sample(frame)
                     try check()
                     filmAgent.preview = image
@@ -1225,8 +1255,10 @@ extension AppModel {
                         let levels = try FilmAgentStory.exposures(voice.motion.levels,target:speaker,generated:drawn,in:&film)
                         try FilmAgentStory.applySpeech(levels,target:speaker,active:voice.motion.active,to:&film)
                         filmAgent.steps.append("已按独立人声写入主角口型 · " + voice.motion.source.rawValue)
+                        try await waitForRender()
                         try await worker.prepare(film)
                         if let frame = levels.firstIndex(of:3) ?? levels.firstIndex(where:{ $0 > 0 }) {
+                            try await waitForRender()
                             let image = try await worker.sample(frame)
                             try check()
                             filmAgent.preview = image
@@ -1367,10 +1399,12 @@ extension AppModel {
                     filmAgent.steps.append("独立音轨与逐帧口型已校对")
                     if let first = performance.first,
                        let active = first.levels.firstIndex(where:{ $0 > 0 }) {
+                        try await waitForRender()
                         try await worker.prepare(film)
                         let frame = first.frame+active
                         let hidden = overlap.offscreen[first.target]?.first(where:{ $0.contains(frame) })
                         let onscreen = hidden.map { first.frame < $0.lowerBound ? $0.lowerBound-1 : $0.upperBound } ?? frame
+                        try await waitForRender()
                         let image = try await worker.sample(onscreen)
                         try check()
                         filmAgent.preview = image
@@ -1423,6 +1457,8 @@ extension AppModel {
             filmAgent.preview = nil
             fitView()
             phase = "导出视频"
+            try await GenerationBackgroundLease.waitForForegroundGPU()
+            try Task.checkCancellation()
             update("正在导出 MP4",0.68,"可编辑工程已保存")
             var options = ExportOptions()
             options.format = .mp4
@@ -1479,7 +1515,7 @@ extension AppModel {
                 exportMessage = nil
             }
             let cancelled = Task.isCancelled || error is CancellationError
-            let stopped = filmAgent.interruption == .background ? "进入后台，已停止。" : "已停止。"
+            let stopped = filmAgent.interruption == .background ? "系统后台执行时间已结束，生成已停止；返回前台可查看已保留的进度。" : "已停止。"
             let reason = cancelled ? stopped : (error as? DirectionFailure)?.message ??
                 (error as? FilmSoundDeliveryAudit.Problem)?.errorDescription ?? "生成中断，请检查模型、素材或设备空间。"
             let recovery: String

@@ -262,9 +262,12 @@ struct ChatView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 cancelVoice()
-                if vm.filmAgent.isRunning { vm.cancelFilmAgent(.background) }
-                else { cancelSubmission() }
-                vm.filmDubbingHold = nil
+                if vm.filmAgent.isRunning {
+                    DiagLog.note("后台制作", "已切到后台，继续当前生成任务（受系统执行时间限制）")
+                } else {
+                    cancelSubmission()
+                    vm.filmDubbingHold = nil
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for:AppModel.miMoSettingsDidChange)) { _ in
@@ -834,6 +837,17 @@ private struct AgentFilmCard: View {
                         Image(systemName:"xmark").frame(width:44,height:44)
                     }.accessibilityLabel("收起制作结果")
                 }
+            }
+            if film.isRunning, let started = film.startedAt {
+                TimelineView(.periodic(from: started, by: 1)) { tick in
+                    let total = max(0, Int(tick.date.timeIntervalSince(started)))
+                    let stage = max(0, Int(tick.date.timeIntervalSince(film.stageStartedAt ?? started)))
+                    Text("总耗时 \(total / 60):\(String(format: "%02d", total % 60)) · 当前阶段 \(stage) 秒 · \(Int((film.progress ?? 0) * 100))%")
+                        .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                        .accessibilityIdentifier("chat.agent.elapsed")
+                }
+                Text("云端请求可能等待较久；切换 App 后由系统分配后台时间。")
+                    .font(.caption2).foregroundStyle(Theme.secondary)
             }
             if expanded {
                 ScrollView {

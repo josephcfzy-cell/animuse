@@ -544,6 +544,9 @@ final class Exporter {
         writer.startSession(atSourceTime: .zero)
         for f in 0..<frames {
             try Task.checkCancellation()
+            // Avoid submitting Metal commands from an unsigned build while
+            // iOS has backgrounded the app. Resume the same frame in front.
+            try await GenerationBackgroundLease.waitForForegroundGPU()
             let waitStart = ProcessInfo.processInfo.systemUptime
             while !input.isReadyForMoreMediaData {
                 guard writer.status == .writing else {
