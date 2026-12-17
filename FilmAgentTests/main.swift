@@ -28,11 +28,28 @@ final class FilmFixture: URLProtocol {
         guard let url = request.url, let client, url.host == "example.invalid", request.httpMethod == "POST", validKey else {
             fatalError("unexpected network access")
         }
-        let body = String(decoding:request.httpBody ?? Data(),as:UTF8.self)
-        precondition(!body.isEmpty && !body.contains("secret-project") && !body.contains("secret-actor"))
+        let bytes: Data
+        if let body = request.httpBody { bytes = body }
+        else if let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var buffer = [UInt8](repeating:0,count:4096), collected = Data()
+            while true {
+                let n = stream.read(&buffer,maxLength:buffer.count)
+                guard n >= 0, collected.count+n <= 512*1024 else {
+                    fatalError("fixture request stream invalid or oversized")
+                }
+                if n == 0 { break }
+                collected.append(contentsOf:buffer.prefix(n))
+            }
+            bytes = collected
+        } else { fatalError("fixture request has no HTTP body or stream") }
+        let body = String(decoding:bytes,as:UTF8.self)
+        precondition(!body.isEmpty,"fixture request body is empty")
+        precondition(!body.contains("secret-project") && !body.contains("secret-actor"),
+                     "fixture detected forbidden project or actor identifier")
         Self.lock.lock()
         Self.recorded.append(body)
-        let scripted = anthropic && !body.contains("pieces") ? Self.boards.removeFirst() : nil
+        let scripted = anthropic && !body.contains("pieces") && !Self.boards.isEmpty ? Self.boards.removeFirst() : nil
         Self.lock.unlock()
         let board = """
         {"title":"小河灯","setting":"月夜山谷","cast":[{"name":"小狐","design":"披风和铜铃"},{"name":"海獭","design":"棕色绒毛"}],"shots":[

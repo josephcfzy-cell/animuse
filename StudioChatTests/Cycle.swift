@@ -12,6 +12,7 @@ private final class TailCycleWire: URLProtocol {
     struct State {
         var step = 0
         var observed: [Object] = []
+        var errors: [String] = []
     }
     @MainActor static var state: State?
     static let names = ["inspect_project","describe_tool","apply_edit","inspect_project","finish_task"]
@@ -24,8 +25,22 @@ private final class TailCycleWire: URLProtocol {
         Task { @MainActor in
             do {
                 guard let url = request.url, url.host == "example.invalid", var state = Self.state,
-                      Self.names.indices.contains(state.step), let data = request.httpBody,
-                      let input = try JSONSerialization.jsonObject(with:data) as? Object
+                      Self.names.indices.contains(state.step)
+                else { throw URLError(.badServerResponse) }
+                let data:Data
+                if let body = request.httpBody { data = body }
+                else if let stream = request.httpBodyStream {
+                    stream.open(); defer { stream.close() }
+                    var buffer = [UInt8](repeating:0,count:4096), collected = Data()
+                    while true {
+                        let n = stream.read(&buffer,maxLength:buffer.count)
+                        guard n >= 0,collected.count+n <= 96*1024 else { throw URLError(.badServerResponse) }
+                        if n == 0 { break }
+                        collected.append(contentsOf:buffer.prefix(n))
+                    }
+                    data = collected
+                } else { throw URLError(.badServerResponse) }
+                guard let input = try JSONSerialization.jsonObject(with:data) as? Object
                 else { throw URLError(.badServerResponse) }
                 let response: StudioDispatch.Wire
                 switch url.path {
@@ -75,7 +90,10 @@ private final class TailCycleWire: URLProtocol {
                                     cacheStoragePolicy:.notAllowed)
                 client?.urlProtocol(self,didLoad:try JSONSerialization.data(withJSONObject:value))
                 client?.urlProtocolDidFinishLoading(self)
-            } catch { client?.urlProtocol(self,didFailWithError:error) }
+            } catch {
+                Self.state?.errors.append(String(describing:type(of:error)))
+                client?.urlProtocol(self,didFailWithError:error)
+            }
         }
     }
 }
@@ -331,7 +349,7 @@ extension StudioChatTests {
                 let wire=TailCycleWire.state!
                 check(wire.step==5 && wire.observed.count==4 && wire.observed[1]["id"] as? String == "cycle" &&
                       wire.observed[2]["ok"] as? Bool == positive &&
-                      (wire.observed[3]["duration"] as? Double)==(positive ? 3 : 1),"real mocked Agent cycle report \(format) \(positive)")
+                      (wire.observed[3]["duration"] as? Double)==(positive ? 3 : 1),"real mocked Agent cycle report \(format) \(positive): steps=\(wire.step), receipts=\(wire.observed.map { $0["ok"] as? Bool ?? false }), errors=\(wire.errors), reply=\(vm.chatMessages.last?.text ?? "")")
                 if positive {
                     check(vm.lastStudioReceipt?.tools==["cycle"] && vm.project.duration==3 && vm.history.undoStack.count==1 &&
                           vm.chatMessages.last?.text.contains("已额外循环 2 次")==true,"Agent readback/commit \(format)")

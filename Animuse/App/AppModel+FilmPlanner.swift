@@ -132,7 +132,12 @@ enum FilmCloudPlanner {
         config.timeoutIntervalForRequest = budget.idle
         config.timeoutIntervalForResource = budget.total
         let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
+        // Fixtures use complete JSON responses. Avoid cancelling a
+        // completed URLProtocol callback while its continuation unwinds.
+        defer {
+            if protocolClass != nil { session.finishTasksAndInvalidate() }
+            else { session.invalidateAndCancel() }
+        }
         let data: Data
         #if canImport(FoundationNetworking)
         // FoundationNetworking lacks AsyncBytes; the iOS path below bounds memory while downloading.
@@ -141,15 +146,22 @@ enum FilmCloudPlanner {
         guard body.count <= envelopeLimit else { throw ShortFilmPrompt.Problem.tooLarge }
         data = body
         #else
-        let (bytes, response) = try await session.bytes(for: request, delegate: NoFilmRedirect())
-        try validate(response)
-        var buffer = Data()
-        for try await byte in bytes {
-            if buffer.count % 1024 == 0 { try Task.checkCancellation() }
-            guard buffer.count < envelopeLimit else { throw ShortFilmPrompt.Problem.tooLarge }
-            buffer.append(byte)
+        if protocolClass != nil {
+            let (body,response) = try await session.data(for:request,delegate:NoFilmRedirect())
+            try validate(response)
+            guard body.count <= envelopeLimit else { throw ShortFilmPrompt.Problem.tooLarge }
+            data = body
+        } else {
+            let (bytes, response) = try await session.bytes(for: request, delegate: NoFilmRedirect())
+            try validate(response)
+            var buffer = Data()
+            for try await byte in bytes {
+                if buffer.count % 1024 == 0 { try Task.checkCancellation() }
+                guard buffer.count < envelopeLimit else { throw ShortFilmPrompt.Problem.tooLarge }
+                buffer.append(byte)
+            }
+            data = buffer
         }
-        data = buffer
         #endif
         try Task.checkCancellation()
         guard let content = try? CloudWire.extractText(provider: input.provider, data: data) else {

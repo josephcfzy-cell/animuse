@@ -340,6 +340,19 @@ extension StudioDispatch {
         config.urlCredentialStorage = nil
         config.timeoutIntervalForResource = resourceTimeout
         let session = URLSession(configuration:config)
+        // Injected URLProtocol fixtures deliver complete, bounded JSON. On
+        // Darwin, AsyncBytes uses a streaming task which may change the
+        // request-body representation and race a fixture's callbacks.
+        // Keep the streaming memory bound for real provider requests.
+        if protocolClass != nil {
+            defer { session.finishTasksAndInvalidate() }
+            let (data,response) = try await session.data(for:req,delegate:NoDispatchRedirect())
+            guard let http = response as? HTTPURLResponse, response.expectedContentLength <= 65536,
+                  data.count <= 65536 else { throw Problem.invalid }
+            guard (200..<300).contains(http.statusCode) else { throw PlannerError.badStatus(String(http.statusCode)) }
+            try Task.checkCancellation()
+            return data
+        }
         #if canImport(FoundationNetworking)
         // data(for:) already cancels its URLSessionTask on Task.cancel().
         // Corelibs may resume the Swift continuation before its completion
@@ -356,6 +369,7 @@ extension StudioDispatch {
         #if canImport(FoundationNetworking)
         let (data,response) = try await session.data(for:req,delegate:NoDispatchRedirect())
         try validate(response)
+        guard data.count <= 65536 else { throw Problem.invalid }
         #else
         let (bytes,response) = try await session.bytes(for:req,delegate:NoDispatchRedirect())
         try validate(response)
