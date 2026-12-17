@@ -27,8 +27,10 @@ extension StudioWorkspace {
     粘贴实例轴段 《领舞》 到《替身》 原骨《前臂》 横移 第8帧至第28帧 放到第36帧 保留段外
     新建实时角色引用 《小狐狸骨架》 命名《小狐狸分身》 1秒 位移90,0 缩放1 旋转0 不透明度1
     角色引用骨骼键 《小狐狸分身》 原骨《前腿》 第24帧 旋转 30
+    角色引用骨骼删键 《小狐狸分身》 原骨《前腿》 第24帧 旋转
     角色引用骨骼恢复跟随 《小狐狸分身》 原骨《前腿》 旋转
     角色引用图层键 《小狐狸分身》 原层《围巾》 第24帧 不透明度 0.5
+    角色引用图层删键 《小狐狸分身》 原层《围巾》 第24帧 不透明度
     角色引用图层恢复跟随 《小狐狸分身》 原层《围巾》 不透明度
     角色引用显隐键 《小狐狸分身》 原层《围巾》 第24帧 隐藏
     角色引用显隐恢复跟随 《小狐狸分身》 原层《围巾》
@@ -60,13 +62,10 @@ extension StudioWorkspace {
     static let rigStepSpanHelp = "例如「粘贴实例阶跃 《领舞》 到《替身》 原层《嘴形》 换画 第12帧至第15帧 放到第48帧 保留段外」。同源且双方需有同层私有轨，可只粘一帧。显隐和换画分开。"
     static let rigSpanHelp = "例如「移植角色实例轴 《领舞》 到《替身》 原骨《前臂》 横移 第12帧至第36帧 放到第48帧 替换此轴」。先有私有轨，同源，目标段需在片长内。只替换接收的同一轴，段外保持端点。也可用原层与不透明度。"
     static let rigTakeHelp = "例如「复制角色实例表演 《领舞》 到《替身》 替换私有轨」。两个现有实例必须跟随同一原稿，领舞须有私有轨。替换只在确认后发生，不复制摆放。"
-    static let rigBoneKeyCommand = "角色引用骨骼键"
-    static let rigBoneFollowCommand = "角色引用骨骼恢复跟随"
-    static let rigLayerKeyCommand = "角色引用图层键"
-    static let rigLayerFollowCommand = "角色引用图层恢复跟随"
+    static let rigScalarDeleteHelp = "例如「角色引用骨骼删键 《分身》 原骨《前腿》 第24帧 旋转」或「角色引用图层删键 《分身》 原层《围巾》 第24帧 不透明度」。帧号从 0 起，须有精确落在该帧的私有键。最后一键删除后该轴恢复跟随。非整帧键请在实例轨面板按原键删除，重名请填写 UUID。"
     static let rigSteppedTools = allCases.filter { $0.rigStepKind != nil }
-    static let rigEditCommands = [rigCommand,rigTakeCommand,rigSpanCommand,rigScalarPasteCommand,rigStepSpanCommand,rigPointSpanCommand,rigBoneKeyCommand,rigBoneFollowCommand,rigLayerKeyCommand,rigLayerFollowCommand] +
-        rigSteppedTools.map(\.title) + rigPointTools.map(\.title)
+    static let rigEditCommands = [rigCommand,rigTakeCommand,rigSpanCommand,rigScalarPasteCommand,rigStepSpanCommand,rigPointSpanCommand] +
+        allCases.filter { $0 != .rig && $0.alwaysReviewsLiveRig }.map(\.title)
     static let rigPointTools = allCases.filter(\.isRigPointEdit)
     static let rigPointHelp = "例如「角色引用节点键 《分身》 原层《围巾》 形状0 锚点1 第12帧 偏移10,-4；第24帧 偏移0,0」。每次可为同一点按时间顺序写 1–8 键。形状、路径命令、帧从 0 起；可把锚点换成入柄（二次控制点或三次 C2）、出柄（三次 C1）。「角色引用节点删键」加地址和帧号，只删该帧；「角色引用节点恢复跟随」只加地址，清除该点的全部本地偏移。无键时用「角色引用节点偏移」加地址和偏移设置常量。重名请填 UUID。"
 
@@ -93,7 +92,9 @@ extension StudioWorkspace {
         if prompt.hasPrefix(rigCommand) || operations.contains(.rig) { return rigCommandHelp }
         if rigPointTools.contains(where:{ prompt.hasPrefix($0.title) || operations.contains($0) }) { return rigPointHelp }
         if rigSteppedTools.contains(where:{ prompt.hasPrefix($0.title) || operations.contains($0) }) { return rigStepHelp }
-        if [rigLayerKeyCommand,rigLayerFollowCommand].contains(where:prompt.hasPrefix) ||
+        if prompt.hasPrefix(rigBoneDelete.title) || prompt.hasPrefix(rigLayerDelete.title) ||
+           operations.contains(where:\.isRigScalarDelete) { return rigScalarDeleteHelp }
+        if prompt.hasPrefix(rigLayerKey.title) || prompt.hasPrefix(rigLayerFollow.title) ||
            operations.contains(.rigLayerKey) || operations.contains(.rigLayerFollow) { return rigLayerHelp }
         return rigBoneHelp
     }
@@ -236,8 +237,8 @@ extension StudioPhrases {
             if tool == .rigDrawingKey { a.text = m[4] }
             return a
         }
-        let layerOverride = [StudioWorkspace.rigLayerKeyCommand,StudioWorkspace.rigLayerFollowCommand].contains(where:source.hasPrefix)
-        if layerOverride || [StudioWorkspace.rigBoneKeyCommand,StudioWorkspace.rigBoneFollowCommand].contains(where:source.hasPrefix) {
+        if let scalar = StudioWorkspace.allCases.first(where:{ $0.rigScalarKind != nil && source.hasPrefix($0.title) }) {
+            let layerOverride = scalar.rigScalarKind == "layer"
             let wrapper = #"\s+《([^《》/\\;；\n\r]{1,160})》"#
             let original = (layerOverride ? #"\s+原(?:图)?层"# : #"\s+原骨"#) + #"\s*《([^《》/\\;；\n\r]{1,160})》"#
             let axis = #"\s+(旋转|横移|纵移|横向缩放|纵向缩放|rotation|x|y|scaleX|scaleY"# +
@@ -246,6 +247,11 @@ extension StudioPhrases {
                 let labels = ["旋转":"rotation","横移":"x","纵移":"y","横向缩放":"scaleX","纵向缩放":"scaleY","不透明度":"opacity"]
                 if let raw = labels[axis] { return raw }
                 return LayerProperty.allCases.first { $0.rawValue.lowercased() == axis.lowercased() }?.rawValue ?? ""
+            }
+            if scalar.isRigScalarDelete {
+                guard let m = match(scalar.title + wrapper + original + #"\s+第([0-9]{1,7})帧"# + axis,source) else { return nil }
+                a.preset = scalar.rawValue; a.target = m[1]; a.switchTo = m[2]
+                a.from = number(m[3]); a.shape = code(m[4]); return a
             }
             let key:StudioWorkspace = layerOverride ? .rigLayerKey : .rigBoneKey
             let follow:StudioWorkspace = layerOverride ? .rigLayerFollow : .rigBoneFollow

@@ -908,7 +908,7 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_smart_shape_point","Inspect one global zero-based vector control point and one corrective track from inspect_smart_shapes. Four signed stops per page; returns shape/command/role address, authored local coordinate, stored sparse delta, strength, easing and sampled weight, selected track contribution and native combined corrective offset before skinning and camera. Not pixels or edit verification.",
                ["target":["type":"string"],"track":["type":"integer"],"point":["type":"integer"],"time":["type":"number"],"page":["type":"integer"]]),
-        schema("inspect_smart_channel_stop","Read one exact authored modern Smart Bone scalar stop by target, driver, property, signed angle and scope (empty for whole target; shape:2 or shape:2/stop:1 for scoped paint). Camera target must be camera. For layerVisibility read the exact address immediately before writing too. Reports authored stops, not pixels. After ordinary smart_channel or smart_channel_remove use the exact verify_with address and require verified=true. Imported Moho position and protected matte dial edits retain their specialized receipts.",
+        schema("inspect_smart_channel_stop","Read one exact authored modern Smart Bone scalar stop by target, driver, property, signed angle and scope (empty for whole target; shape:2 or shape:2/stop:1 for scoped paint). Camera target must be camera. For layerVisibility and turn:on or turn:off read the exact address before writing. Turns use angle=180, scope empty; check full_turn and turn_ready. Reports authored stops, not pixels. After ordinary smart_channel or smart_channel_remove use the exact verify_with address and require verified=true. Imported Moho position and protected matte dial edits retain their specialized receipts.",
                ["target":["type":"string"],"driver":["type":"string"],"property":["type":"string"],"angle":["type":"number"],"scope":["type":"string"]]),
         schema("inspect_smart_channels","List stored modern Smart Bone scalar tracks of one exact layer, bone or camera (empty target for camera), three per page. Each row includes the zero-based track index, property, paint scope, stop count, safe driver ID, actual driver angle and contribution at absolute time (layerVisibility: held gate, not additive). This is not the final property value, legacy Smart Bone actions, shape offsets or rendered pixels. Diagnostic only.",
                ["kind":["type":"string","enum":["layer","bone","camera"]],"target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
@@ -979,7 +979,7 @@ enum AnimationAgent {
                ["target":["type":"string"],"comp_id":["type":"string"]]),
         schema("inspect_edit_timeline","Inspect the CURRENT staged markers or mix. Page from 1. Returns numeric times and levels only, no marker text, paths or audio. Slot indices are 1-based, frames zero-based.",["kind":["type":"string","enum":["markers","mix"]],"page":["type":"integer"]]),
         schema("inspect_track","Read staged authored scalar keys and interpolation at seconds, not a world pose. kind layer or bone with exact target and channel x/y/rotation/scaleX/scaleY (layer also opacity, switchIndex, or held visibility), or camera with empty target and x/y/zoom/focus/yaw/pitch/roll/orbitYaw/orbitPitch/dolly/fov. Page from 1.",["kind":["type":"string"],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
-        schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: read via the named read_tool (use its existing schema), edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable to the model. Search inspect_ to enumerate actual native inspection tools.",["query":["type":"string"],"page":["type":"integer"]]),
+        schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: read via the named read_tool (use its existing schema), edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable within this Agent session. Search inspect_ to enumerate actual native inspection tools.",["query":["type":"string"],"page":["type":"integer"]]),
         schema("describe_capability","Read a native review capability's finite templates, four per page, starting at 1. Copy one exact template; only # permits a numeric substitution.",["id":["type":"string"],"page":["type":"integer"]]),
         schema("request_numeric_review","Propose one discovered template review for human confirmation. Copy a listed template exactly, replacing each # with a number explicitly requested by the user. Templates without # are literal choices. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
         schema("request_stereo_tiff_review","Propose a local stereo TIFF archive with the exact layout, TV standard, inclusive frame range, transparency and channel split from the current user command. Copy the entire literal request as one string. Saved optical calibration is not editable; no paths, execution or sharing.",["request":["type":"string"]]),
@@ -1101,6 +1101,7 @@ enum AnimationAgent {
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
     For ordinary smart_driver, inspect_smart_driver_key before and after the exact time. For smart_record, inspect_smart_record at the exact source, driver and signed endpoint. Follow the native verify_with receipt and require verified=true before any further edit or finish. Protected matte and imported rotation edits retain their existing specialized receipts.
     For smart_shape, smart_capture or smart_shape_remove, inspect_smart_shape_stop at the exact target, driver and signed angle before and after writing. After the write follow verify_with_inspect_smart_shape_stop and require verified=true before any later edit or finish. An unrelated project, pose or point inspection is not proof. This verifies authored corrective data, not pixels.
+    For exact 开启整圈/关闭整圈 read inspect_smart_channel_stop at +180 scope empty before and after. Confirm full_turn equals the requested mode. Read inspect_smart_channel for actual driver_angle versus sample_angle. Never turn this into a stop-value edit.
     For ordinary smart_channel and smart_channel_remove use inspect_smart_channel_stop before and after writing, with exact target, driver, property, signed angle and scope. Require verified=true at the returned verify_with address before another edit or finish. Do not substitute an unscoped paint channel, a different axis or a sampled pose. For the protected matte dial and imported Moho position workflows use their existing specialized receipts.
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
@@ -1141,7 +1142,7 @@ enum AnimationAgent {
     For a standalone explicit 导出立体 TIFF goal, inspect_project, find_capabilities query output.stereo_tiff, then call request_stereo_tiff_review with the exact goal literal. Do not edit the project, change any option, or use other delivery tools. Human confirmation remains local.
     For 复制角色实例表演, 移植角色实例轴, 粘贴实例轴段, 粘贴实例阶跃 or 粘贴实例节点段 call inspect_rig_take for the exact donor and recipient before and after proposing link_live_rig. Require verified=true before finish.
     When creating a live Curver rig, obey verify_with_inspect_rig_curvers: check every remapped vector curve clock and control on the exact staged copy before finish.
-    For a live-instance bone or layer scalar key or restore, call inspect_rig_channel with every exact verify_with_inspect_rig_channel field from that edit. Only the same instance, original, kind, axis and frame verify it. A generic project read or interpolated sample is not proof of a key.
+    For a live-instance scalar key, deletion or restore, call inspect_rig_channel with every exact verify_with_inspect_rig_channel field from that edit. For deletion also inspect the same instance, original, kind, channel and frame BEFORE applying; require has_key=true. Never substitute a whole-axis restore.
     For live-instance points use the explicit original command and role. For each stated beat apply one edit in order. Verify EVERY write with inspect_rig_point using its exact verify_with_inspect_rig_point address, role and frame. An interpolated sample is not a key.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
     Only for explicit user requests you may propose a discovered local file dialog or export recipe for review. Do not access files, delete documents, publish, run scripts, activate hardware, buy anything, execute an export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently.
@@ -1259,7 +1260,7 @@ enum AnimationAgent {
         private enum RigStepExpectation {
             case visibility(Bool), drawing(UUID), noKey, follows
             case pointOffset(Vec2), pointKey(Vec2), pointDelete(remaining:Int), pointFollows
-            case scalarKey(Double,Easing), scalarFollows
+            case scalarKey(Double,Easing), scalarDelete(remaining:Int,sample:Double), scalarFollows
             func matches(_ output:Object) -> Bool {
                 switch self {
                 case .visibility(let state):
@@ -1286,6 +1287,10 @@ enum AnimationAgent {
                         output["has_key"] as? Bool == true && output["key_value"] as? Double == value &&
                         output["outgoing"] as? String == outgoing.rawValue &&
                         output["instance_sample"] as? Double == value
+                case .scalarDelete(let remaining,let sample):
+                    return output["private_track"] as? Bool == true && output["authored_track_matches"] as? Bool == true &&
+                        output["has_key"] as? Bool == false && output["key_count"] as? Int == remaining &&
+                        output["instance_sample"] as? Double == sample
                 case .scalarFollows:
                     guard let source = output["source_sample"] as? Double else { return false }
                     return output["private_track"] as? Bool == false && output["key_count"] as? Int == 0 &&
@@ -1304,6 +1309,7 @@ enum AnimationAgent {
                 return abs(ix - sx - delta.x) <= 1e-7 && abs(iy - sy - delta.y) <= 1e-7
             }
         }
+        private var inspectedScalarKeys = Set<RigStepCheck>()
         private var unreadRigSteps = [RigStepCheck:RigStepExpectation]()
 
         private(set) var discovered = Set<String>()
@@ -1373,7 +1379,7 @@ enum AnimationAgent {
             let action:ActionSpec
         }
         private var latestSmartScalar:SmartScalarCheck?
-        private var inspectedDisplayGate:SmartScalarAddress?
+        private var inspectedGateOrTurn:SmartScalarAddress?
 
         private struct SmartDriverCheck {
             let driver:UUID
@@ -2026,7 +2032,7 @@ enum AnimationAgent {
         }
 
         private func mohoRotationKey(_ action:ActionSpec,in project:Project) -> (Bone,Keyframe,Int)? {
-            guard project.mohoOrigin != nil, action.preset == "smart_driver", action.ease == "linear",
+            guard project.mohoOrigin != nil, action.preset == "smart_driver", action.text.isEmpty, action.ease == "linear",
                   AnimationAgent.safeLabel(action.target,keys:keys) != nil,
                   let bone = StudioActions.exactBone(action.target,in:project),
                   AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
@@ -2138,10 +2144,11 @@ enum AnimationAgent {
                 if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_cast_framing","inspect_camera_motion","inspect_camera_motion_limits","inspect_shot_framing","inspect_shot_motion_limits","inspect_live_rig_inventory","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_smart_channel_stop",
-                   output["property"] as? String == SmartProperty.layerVisibility.rawValue,
+                   let property = output["property"] as? String,
+                   property == SmartProperty.layerVisibility.rawValue || SmartProperty(rawValue:property)?.supportsFullTurn == true,
                    let target = call.arguments["target"] as? String, let driver = call.arguments["driver"] as? String,
                    let angle = output["requested_angle"] as? Double {
-                    inspectedDisplayGate = smartScalarAddress(target,driver,SmartProperty.layerVisibility.rawValue,angle,"",in:draft)
+                    inspectedGateOrTurn = smartScalarAddress(target,driver,property,angle,"",in:draft)
                 }
                 if call.name == "inspect_curve_stagger", output["verified"] as? Bool == true {
                     offered.insert("curve-stagger-after")
@@ -2304,6 +2311,10 @@ enum AnimationAgent {
                     else { address = nil }
                     if let address {
                         let check = RigStepCheck(instance:instanceID,source:sourceID,address:address)
+                        if plan.actions.isEmpty, case .scalar = address,
+                           output["has_key"] as? Bool == true, output["authored_track_matches"] as? Bool == true {
+                            inspectedScalarKeys.insert(check)
+                        }
                         if unreadRigSteps[check]?.matches(output) == true { unreadRigSteps[check] = nil }
                     }
                 }
@@ -4013,6 +4024,12 @@ enum AnimationAgent {
                                      "requested_angle":angle,"present":!stops.isEmpty,
                                      "track_count":tracks.count,"stop_count":matches.first?.stops.count ?? 0,
                                      "verified":false,"space":"authored_scalar_stop_not_final_value_or_pixels"]
+                if address.property.supportsFullTurn {
+                    result["full_turn"] = matches.first?.fullTurn == true
+                    result["turn_ready"] = matches.first?.canLoop(on:draft.layer(address.target)) == true
+                    let ends = (matches.first?.stops ?? []).filter { abs($0.angle) == 180 }
+                    result["paired_endpoints"] = ends.map { [$0.angle,$0.delta] }
+                }
                 if let stop = stops.first {
                     result["angle"] = stop.angle; result["delta"] = stop.delta; result["easing"] = stop.easing.rawValue
                     result["hold"] = stop.incoming?.hold == true
@@ -4067,7 +4084,9 @@ enum AnimationAgent {
                     guard !pose.inactiveBoneIDs.contains(driver.id),pose.boneWorld[driver.id] != nil,
                           let angle = pose.dialRotations[driver.id],angle.isFinite else { return (row,nil) }
                     var amount = 0.0,weights = Array(repeating:0.0,count:track.stops.count)
-                    track.stops.sampleDial(at:angle) { stop,weight in
+                    let sampleAngle = track.sampleAngle(angle)
+                    row["full_turn"] = track.fullTurn; row["sample_angle"] = sampleAngle
+                    track.stops.sampleDial(at:sampleAngle) { stop,weight in
                         amount += stop.delta*weight
                         if let index = track.stops.firstIndex(where:{ $0.angle == stop.angle }) { weights[index] += weight }
                     }
@@ -5424,6 +5443,11 @@ enum AnimationAgent {
                                         "route":"read","read_tool":item.id])
                         continue
                     }
+                    if item.separateRequest {
+                        entries.append(["id":item.id,"group":item.group.rawValue,"title":String(item.title.prefix(40)),
+                                        "route":"local_only","reason":"Separate user request required; not an Agent edit."])
+                        continue
+                    }
                     let review = StudioDirectory.reviewable[item.id] != nil
                     let recipe = StudioDirectory.numericRecipes[item.id]
                     if review || recipe != nil { offered.insert(item.id) }
@@ -5537,12 +5561,14 @@ enum AnimationAgent {
             case "find_tools":
                 guard Set(a.keys) == Set(["query","page"]),let p = page(a),let q = a["query"] as? String,
                       q.utf8.count <= 96 else { return error("Invalid search.") }
-                let items = q.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? StudioToolFinder.entries : StudioToolFinder.matches(q)
+                let matches = q.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? StudioToolFinder.entries : StudioToolFinder.matches(q)
+                let items = matches.filter { StudioToolScope.allowsAgentEdit($0.id) }
                 let entries = items.dropFirst((p-1)*8).prefix(8).map { ["id":$0.id,"title":String($0.title.prefix(48))] }
                 return ["ok":true,"total":items.count,"page":p,"tools":Array(entries)]
             case "describe_tool":
                 guard Set(a.keys) == Set(["id","page"]), let p = page(a), let id = a["id"] as? String,
-                      let contract = StudioToolScope.contracts[id], !ActionApplier.appPresets.contains(id) else { return error("Tool is not a native document edit.") }
+                      StudioToolScope.allowsAgentEdit(id), let contract = StudioToolScope.contracts[id]
+                else { return error("Not an available Agent edit. Do not substitute another tool.") }
                 // Bound by UTF-8, not grapheme count: Chinese and escaping
                 // can otherwise exceed the tool result's transport budget.
                 var parts = [String](), chunk = ""
@@ -5639,6 +5665,9 @@ enum AnimationAgent {
                     guard literalMohoRotation.map({ $0.actions == plan.actions }) ?? true else {
                         return error("Finish and verify the requested authored rotation key.")
                     }
+                    if let literal = StudioPhrases.exactFullTurn(goal), literal.actions != plan.actions {
+                        return error("Finish the requested dial settings and multi-turn keys in exact order.")
+                    }
                     if let literal = StudioPhrases.exactDisplayGate(goal), literal.actions != plan.actions {
                         return error("Finish each requested signed display gate and driver key in order.")
                     }
@@ -5714,9 +5743,7 @@ enum AnimationAgent {
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
                   let object = try? StudioDispatch.object(Data(raw.utf8)),
                   let id = object["preset"] as? String, discovered.contains(id),
-                  StudioToolScope.contracts[id] != nil, !ActionApplier.appPresets.contains(id),
-                  rejectedID == nil || rejectedID == id,
-                  !["remove","template","media_detach"].contains(id),
+                  StudioToolScope.allowsAgentEdit(id), rejectedID == nil || rejectedID == id,
                   let data = try? JSONSerialization.data(withJSONObject:["actions":[object],"clearFirst":false]),
                   let parsed = try? StudioBridge.scopedPlan(String(decoding:data,as:UTF8.self)),
                   parsed.actions.count == 1, StudioBridge.allowed(parsed) else { return nil }
@@ -5760,6 +5787,15 @@ enum AnimationAgent {
                 guard let exact = exactLoopAction, parsed.actions == [exact], plan.actions.isEmpty,
                       offered.contains("exact-loop-bucket") else { return nil }
             }
+            if let op = StudioWorkspace(rawValue:id), op.isRigScalarDelete {
+                let action = parsed.actions[0]
+                guard plan.actions.isEmpty, StudioWorkspace.literalRigPlan(goal)?.actions == [action],
+                      let kind = op.rigScalarKind, let axis = RigScalarChannel(kind:kind,channel:action.shape),
+                      let deletion = StudioWorkspace.RigScalarDeletion(action,in:draft),
+                      inspectedScalarKeys.contains(.init(instance:deletion.instance,source:deletion.source,
+                                                         address:.scalar(axis,deletion.frame)))
+                else { return nil }
+            }
             if id == StudioWorkspace.rig.rawValue && StudioWorkspace.rigCopyShapes.contains(parsed.actions[0].shape) {
                 guard offered.contains("inspect_rig_take") else { return nil }
             }
@@ -5797,9 +5833,9 @@ enum AnimationAgent {
             }
             let change = parsed.actions[0]
             if (id == "smart_channel" || id == "smart_channel_remove") &&
-                change.shape == SmartProperty.layerVisibility.rawValue {
-                guard let address = smartScalarAddress(change.target,change.switchTo,change.shape,change.rotate,change.text,in:draft),
-                      inspectedDisplayGate == address else { return nil }
+                (change.shape == SmartProperty.layerVisibility.rawValue || StudioCraft.turnMode(change) != nil) {
+                guard let address = smartScalarAddress(change.target,change.switchTo,change.shape,change.rotate,"",in:draft),
+                      inspectedGateOrTurn == address else { return nil }
             }
             let checked:PlanSpec
             if claimsStyledGait || (id == StudioPerformance.gait.rawValue && !parsed.actions[0].hint.isEmpty) {
@@ -5939,7 +5975,7 @@ enum AnimationAgent {
                       StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
                 else { return nil }
                 checked = parsed
-            } else if let literal = StudioPhrases.exactDisplayGate(goal) {
+            } else if let literal = StudioPhrases.exactDisplayGate(goal) ?? StudioPhrases.exactFullTurn(goal) {
                 guard plan.actions.isEmpty || checkedAfterEdit, StudioBridge.allowed(literal),
                       literal.actions.starts(with:plan.actions + parsed.actions),
                       StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
@@ -6045,9 +6081,10 @@ enum AnimationAgent {
             if ["smart_channel","smart_channel_remove"].contains(id),
                literalMatteDial == nil,mohoBoneStop(requested.actions[0],in:original) == nil {
                 let edit = requested.actions[0]
+                let scope = StudioCraft.turnMode(edit) == nil ? edit.text : ""
                 guard prepared.scene.actions == [edit],let op = StudioCraft(rawValue:id),
-                      let address = smartScalarAddress(edit.target,edit.switchTo,edit.shape,edit.rotate,edit.text,in:draft),
-                      smartScalarAddress(edit.target,edit.switchTo,edit.shape,edit.rotate,edit.text,in:result) == address,
+                      let address = smartScalarAddress(edit.target,edit.switchTo,edit.shape,edit.rotate,scope,in:draft),
+                      smartScalarAddress(edit.target,edit.switchTo,edit.shape,edit.rotate,scope,in:result) == address,
                       address.tracks(in:result) != address.tracks(in:draft) else {
                     rejectedID = id; return error("The exact scalar driver, property or scope was not retained.")
                 }
@@ -6339,12 +6376,11 @@ enum AnimationAgent {
                 }
             }
             var stepVerification:Object = [:], pointVerification:Object = [:], scalarVerification:Object = [:]
-            if ["link_rig_bone_key","link_rig_bone_follow","link_rig_layer_key","link_rig_layer_follow"].contains(id) {
-                let bone = id.hasPrefix("link_rig_bone_"), keying = id.hasSuffix("_key")
-                guard let axis = RigScalarChannel(kind:bone ? "bone" : "layer",channel:action.shape),
+            if let op = StudioWorkspace(rawValue:id), let kind = op.rigScalarKind {
+                guard let axis = RigScalarChannel(kind:kind,channel:action.shape),
                       let binding = RigScalarBinding(wrapper:action.target,source:action.switchTo,axis:axis,in:result,keys:keys),
                       let frame = { () -> Int? in
-                          if keying { return Int(exactly:action.from) }
+                          if op.hasRigScalarFrame { return Int(exactly:action.from) }
                           // Restoring clears the whole track. Read where its last
                           // authored beat fell, clamped after duration/rate changes.
                           guard let before = RigScalarBinding(wrapper:action.target,source:action.switchTo,
@@ -6357,15 +6393,30 @@ enum AnimationAgent {
                       }()
                 else { rejectedID = id; return error("The native scalar edit did not identify one reviewed original and frame.") }
                 let time = result.frameClock.seconds(frame)
-                let before = RigScalarBinding(wrapper:action.target,source:action.switchTo,axis:axis,in:draft,keys:keys)
-                let outgoing = Easing(rawValue:action.hint) ?? before?.local?.key(at:time)?.easing ?? .linear
-                let expected:RigStepExpectation = keying ? .scalarKey(action.value,outgoing) : .scalarFollows
-                guard binding.authoredMatches,
-                      keying ? binding.local?.keys.contains(where:{
-                          $0.time == time && $0.value == action.value && $0.easing == outgoing
-                      }) == true : binding.local == nil
-                else { rejectedID = id; return error("The native result does not contain the exact private scalar change.") }
-                unreadRigSteps[.init(instance:binding.instance,source:binding.original,address:.scalar(axis,frame))] = expected
+                let check = RigStepCheck(instance:binding.instance,source:binding.original,address:.scalar(axis,frame))
+                guard binding.authoredMatches else {
+                    rejectedID = id; return error("The mapped scalar channel does not match the authored track.")
+                }
+                if op.isRigScalarDelete {
+                    guard inspectedScalarKeys.contains(check), prepared.scene.actions == requested.actions,
+                          let deletion = StudioWorkspace.RigScalarDeletion(action,in:draft),
+                          deletion.instance == binding.instance, deletion.source == binding.original,
+                          deletion.matches(result,original:draft)
+                    else { rejectedID = id; return error("Expected exactly the inspected private key to be removed.") }
+                    let curve = deletion.remaining
+                    unreadRigSteps[check] = curve.isEmpty ? .scalarFollows :
+                        .scalarDelete(remaining:curve.keys.count,sample:curve.value(at:time))
+                } else if op.hasRigScalarFrame {
+                    let before = RigScalarBinding(wrapper:action.target,source:action.switchTo,axis:axis,in:draft,keys:keys)
+                    let outgoing = Easing(rawValue:action.hint) ?? before?.local?.key(at:time)?.easing ?? .linear
+                    guard binding.local?.keys.contains(where:{
+                        $0.time == time && $0.value == action.value && $0.easing == outgoing
+                    }) == true else { rejectedID = id; return error("The native result does not contain the exact private scalar change.") }
+                    unreadRigSteps[check] = .scalarKey(action.value,outgoing)
+                } else {
+                    guard binding.local == nil else { rejectedID = id; return error("The private scalar channel still exists.") }
+                    unreadRigSteps[check] = .scalarFollows
+                }
                 scalarVerification = ["instance":action.target,"source":action.switchTo,
                                       "kind":axis.kind,"channel":axis.name,"frame":frame]
             }
@@ -6424,7 +6475,7 @@ enum AnimationAgent {
             latestPressure = pressureCheck
             latestSmartShape = smartShapeCheck
             latestSmartScalar = smartScalarCheck
-            inspectedDisplayGate = nil
+            inspectedGateOrTurn = nil
             latestSmartDriver = smartDriverCheck
             latestSmartRecord = smartRecordCheck
             draft = result; rejectedID = nil; unresolvedRejection = false
@@ -6444,7 +6495,7 @@ enum AnimationAgent {
             if let check = smartScalarCheck {
                 receipt["verify_with_inspect_smart_channel_stop"] = ["target":check.action.target,
                     "driver":check.action.switchTo,"property":check.action.shape,"angle":check.address.angle,
-                    "scope":check.action.text] as Object
+                    "scope":StudioCraft.turnMode(check.action) == nil ? check.action.text : ""] as Object
             }
             if let check = smartShapeCheck {
                 receipt["verify_with_inspect_smart_shape_stop"] = ["target":check.action.target,

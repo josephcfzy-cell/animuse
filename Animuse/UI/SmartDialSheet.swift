@@ -75,12 +75,19 @@ struct SmartDialSheet: View {
         return SmartPaintScope(shape:paintShape,stop:property.supportsColorStop ? paintStop : nil)
     }
 
-    private var channelStops: [SmartChannelStop] {
+    private var channelTrack: SmartChannelTrack? {
         let tracks: [SmartChannelTrack]?
         if property.isCamera { tracks = vm.project.camera.smartChannels }
         else if property.isBone { tracks = vm.project.bone(driven)?.smartChannels }
         else { tracks = vm.project.layer(layer)?.smartChannels }
-        return tracks?.first { $0.driver == driver && $0.property == property && $0.scope == paintScope }?.stops ?? []
+        return tracks?.first { $0.driver == driver && $0.property == property && $0.scope == paintScope }
+    }
+    private var channelStops: [SmartChannelStop] { channelTrack?.stops ?? [] }
+    private var looping: Bool { !editingShape && channelTrack?.fullTurn == true }
+    private var angleShortcuts: [Double] {
+        var common: [Double] = [-90,-45,45,90]
+        if !editingShape && property.supportsFullTurn { common += [-180,180] }
+        return Array(Set(recorded + common)).sorted()
     }
     private var recorded: [Double] { editingShape ? shapeStops.map(\.angle) : channelStops.map(\.angle) }
     private func degrees(_ x: Double) -> String { String(format: "%+.2f°", x) }
@@ -109,7 +116,7 @@ struct SmartDialSheet: View {
                 routing.disabled(changed)
                 if driver != nil {
                     endpoint
-                    if editingShape { sculpt } else { channel }
+                    if editingShape { sculpt } else { channel; fullTurnControls }
                     actions
                     transport
                 } else { Text("请先在本地建立一根控制骨。") }
@@ -217,7 +224,7 @@ struct SmartDialSheet: View {
             }.disabled(changed)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
-                    ForEach(Array(Set(recorded + [-90,-45,45,90])).sorted(), id: \.self) { a in
+                    ForEach(angleShortcuts, id: \.self) { a in
                         Button(degrees(a)) { angle = a; loadEndpoint() }.buttonStyle(.bordered)
                             .tint(recorded.contains(a) ? Color.orange : Color.blue)
                     }
@@ -310,6 +317,25 @@ struct SmartDialSheet: View {
         }
     }
 
+    @ViewBuilder private var fullTurnControls: some View {
+        if property.supportsFullTurn, let track = channelTrack, let layer, let driver {
+            Section {
+                Button(track.fullTurn ? "关闭整圈" : "开启整圈") {
+                    let enable = !track.fullTurn
+                    commit(enable ? "开启整圈" : "关闭整圈") { project in
+                        try project.setSmartFullTurn(target:layer,driver:driver,property:property,enabled:enable)
+                    }
+                }
+                .disabled(changed || (!track.fullTurn && !track.canLoop(on:vm.project.layer(layer))))
+                .accessibilityIdentifier("smartDial.fullTurn")
+            } footer: {
+                Text(track.fullTurn
+                    ? "270° 读取 −90°，每圈回到原姿。仅此通道循环；关闭不删键。整圈不能写入 .moho。"
+                    : "录制增量相同的 −180° 与 +180°，至少一档非零。仅普通矢量、图片、文字层；只用线性或普通缓动。")
+            }
+        }
+    }
+
     @ViewBuilder private var actions: some View {
         Section {
             Button(recorded.contains(angle) ? "更新当前角度" : "录制当前角度") { store() }
@@ -331,10 +357,20 @@ struct SmartDialSheet: View {
                 Button { vm.stepFrames(1) } label: { Image(systemName: "forward.frame") }
             }.buttonStyle(.borderless)
             HStack {
-                Slider(value: $preview, in: -180...180, step: 1)
+                Slider(value: $preview, in: looping ? (-3600...3600) : (-180...180), step: 1)
                 Text(degrees(preview)).font(.caption.monospacedDigit())
             }
-            if editingShape, let art = mixedShape {
+            if looping, let driver, let track = channelTrack {
+                HStack {
+                    Button("−360°") { preview = max(-3600, preview - 360) }
+                    Text("采样角 " + degrees(track.sampleAngle(preview)))
+                        .font(.caption.monospacedDigit()).frame(maxWidth:.infinity)
+                    Button("+360°") { preview = min(3600, preview + 360) }
+                }.buttonStyle(.borderless)
+                SmartActionImage(project:vm.project,driver:driver,time:vm.currentTime,angle:preview)
+                    .id(revision)
+                    .accessibilityIdentifier("smartDial.fullTurnPreview")
+            } else if editingShape, let art = mixedShape {
                 SmartDialDrawing(art: art, bounds: board?.base.bounds ?? art.bounds).frame(height: 140)
             } else if !editingShape && property.isCamera, let driver, canSave {
                 SmartActionImage(project:vm.project, driver:driver, time:vm.currentTime, angle:preview,
@@ -363,7 +399,9 @@ struct SmartDialSheet: View {
             }.buttonStyle(.borderless)
         } header: { Text("试拨与动画") }
         footer: {
-            if !editingShape && property == .layerVisibility {
+            if looping {
+                Text("试演只用已录制档位。写入完整旋转角会影响同一驱动骨的其他通道，但不会把它们改成循环。")
+            } else if !editingShape && property == .layerVisibility {
                 Text("预演包含当前输入的显隐档位。先录制档位，再写驱动骨旋转键。其他图层与时间线仍可遮挡此层。")
             } else if !editingShape && property.isCamera {
                 Text("镜头试演包含当前输入的档位、其他拨杆及已有动画。先录制档位，再写旋转键；写键本身不会录制该档。")

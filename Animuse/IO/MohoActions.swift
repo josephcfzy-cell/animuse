@@ -1,10 +1,186 @@
 import Foundation
+import CoreFoundation
 
 /// Moho names are local to a rig, including the ubiquitous "blink" or
 /// "walk". Never let an identically named action animate another character.
 struct MohoActionID: Hashable {
     let rig: UUID?
     let name: String
+}
+
+/// Extract a *copy* of one ordinary action from a user-selected project. This
+/// is deliberately not a decoder for the independent .mohoaction/.asaction
+/// formats. Never open a linked file, adopt the other document or attach its
+/// archive to the recipient. A fresh read creates fresh selection identities.
+struct MohoActionShelf {
+    private typealias Obj = MohoExchange.Object
+    struct Entry: Identifiable {
+        let id: UUID
+        let name: String
+        let duration: Double
+        let bones: Int
+        let layers: Int
+    }
+    enum Problem: LocalizedError {
+        case noAction, stale, unknownVersion
+        var errorDescription: String? {
+            switch self {
+            case .noAction: return "没有可单独提取的普通动作。智能拨杆、引用、混合不支持的通道和有歧义的动作不做部分导入。"
+            case .stale: return "源动作已变更，请重新选择。"
+            case .unknownVersion: return "此工程版本尚未验证动作提取。请保留原件。"
+            }
+        }
+    }
+    let entries: [Entry]
+    let notes: [String]
+    let skipped: Int
+    private let source: Project
+    private let allowed: [UUID: ActionClip]
+
+    static func load(_ url: URL) throws -> Self {
+        try Task.checkCancellation()
+        let bytes = try MohoExchange.readSource(url)
+        try Task.checkCancellation()
+        return try Self(bytes)
+    }
+
+    init(_ bytes: Data) throws {
+        let (_, doc, version) = try MohoExchange.prepared(bytes)
+        guard version <= 1045 else { throw Problem.unknownVersion }
+        let reader = MohoReader()
+        let draft = try reader.read(doc, version: version, name: "Moho")
+        try Task.checkCancellation()
+        var audit = Inventory()
+        try audit.visit(doc, key: "")
+        // Smart Bone fallback rows can look just like a short ActionClip.
+        // Reserve both branches, including malformed/non-monotone dials.
+        let reserved = Set(draft.project.bones.flatMap { [$0.name, $0.name + " 2"] })
+        let counts = Dictionary(grouping: reader.actionOrder, by: { $0.name.lowercased() })
+        var result = [Entry](), picked = [UUID: ActionClip]()
+        for key in reader.actionOrder {
+            guard let clip = reader.actionClips[key], clip.name == key.name,
+                  counts[key.name.lowercased()]?.count == 1, reader.dials[key] == nil,
+                  !reserved.contains(key.name), !audit.blocked.contains(key.name),
+                  let seen = audit.channels[key.name], !seen.isEmpty,
+                  seen == Inventory.channels(of: clip) else { continue }
+            result.append(Entry(id: clip.id, name: clip.name, duration: clip.duration,
+                                bones: clip.bones.count, layers: clip.layers.count))
+            picked[clip.id] = clip
+        }
+        guard !result.isEmpty else { throw Problem.noAction }
+        entries = result
+        skipped = audit.titles.count - result.count
+        notes = draft.notes
+        allowed = picked
+        // Retain only the identities required to resolve paths, detect
+        // duplicates and scale displacement. Discard all art, mainline
+        // keys, media, paths, scripts and the rest of the source document.
+        var tree = Project()
+        tree.bones = draft.project.bones.map {
+            Bone(id:$0.id, name:$0.name, parentID:$0.parentID, length:$0.length, isIKTarget:$0.isIKTarget)
+        }
+        tree.layers = draft.project.layers.map {
+            Layer(id:$0.id, name:$0.name, kind:$0.kind, parentID:$0.parentID, childIDs:$0.childIDs)
+        }
+        source = tree
+    }
+
+    func pick(_ id: UUID) throws -> (clip: ActionClip, project: Project) {
+        guard let clip = allowed[id] else { throw Problem.stale }
+        return (clip, source)
+    }
+
+    /// The regular document importer can skip unsupported subtrees or keep
+    /// a partial action. For extraction, compare a second inventory of *all*
+    /// channel poses with what survived. A missing row blocks that title,
+    /// not unrelated ordinary actions in the same archive.
+    private struct Inventory {
+        var channels = [String: [String: Int]]()
+        var blocked = Set<String>()
+        var titles = Set<String>()
+
+        var remaining = MohoExchange.maxJSONNodes
+
+        mutating func visit(_ value: Any, key: String, depth: Int = 0) throws {
+            guard depth <= MohoExchange.maxJSONDepth, remaining > 0 else { throw MohoExchange.Problem.limit }
+            remaining -= 1
+            if remaining.isMultiple(of: 4096) { try Task.checkCancellation() }
+            if let object = value as? Obj {
+                if let raw = object["actions"] {
+                    guard let rows = raw as? [Obj], rows.count <= 256 else { throw MohoExchange.Problem.malformed }
+                    guard rows.count <= remaining else { throw MohoExchange.Problem.limit }
+                    remaining -= rows.count
+                    for row in rows {
+                        guard let name = row["name"] as? String, MohoSwitch.validName(name) else {
+                            throw MohoExchange.Problem.malformed
+                        }
+                        titles.insert(name)
+                        guard titles.count <= 512 else { throw MohoExchange.Problem.limit }
+                        // A layer's action catalogue stores integer flags, not keys.
+                        if (object["type"] as? String)?.hasSuffix("Layer") == true,
+                           row["pose"] as? Int == 0, Set(row.keys) == ["name","pose"] { continue }
+                        guard Set(row.keys) == ["name","pose"], let pose = row["pose"] as? Obj,
+                              Self.supported(pose, on: object, key: key) else {
+                            blocked.insert(name); continue
+                        }
+                        channels[name, default: [:]][key, default: 0] += 1
+                    }
+                }
+                for (child, nested) in object where child != "actions" {
+                    try visit(nested, key: child, depth: depth + 1)
+                }
+            } else if let rows = value as? [Any] {
+                for row in rows { try visit(row, key: key, depth: depth + 1) }
+            }
+        }
+
+        private static func supported(_ pose: Obj, on parent: Obj, key: String) -> Bool {
+            let types = ["anim_pos":"Vec2", "anim_angle":"Val", "anim_scale":"Val",
+                         "translation":"Vec3", "scale":"Vec3", "rotation_z":"Val",
+                         "alpha":"Val", "switch_keys":"String"]
+            guard let type = types[key], parent["type"] as? String == type, pose["type"] as? String == type,
+                  Set(pose.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+                  [parent,pose].allSatisfy({ channel in
+                      ["ref","mute"].allSatisfy { channel[$0] == nil || MohoReader.styleFlag(channel[$0], false) }
+                  }), let frames = pose["when"] as? [NSNumber], let values = pose["val"] as? [Any],
+                  frames.count == values.count, let last = frames.last, last.intValue > 0,
+                  frames.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && $0 as? Int != nil }) else { return false }
+            func number(_ raw: Any?) -> Double? {
+                guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                      n.doubleValue.isFinite else { return nil }
+                return n.doubleValue
+            }
+            return values.allSatisfy { value in
+                switch type {
+                case "String": return value is String
+                case "Val":
+                    guard let n = number(value) else { return false }
+                    return key != "alpha" || (0...1).contains(n)
+                default:
+                    guard let xy = value as? Obj, number(xy["x"]) != nil, number(xy["y"]) != nil else { return false }
+                    if type == "Vec2" { return Set(xy.keys) == ["x","y"] }
+                    return Set(xy.keys) == ["x","y","z"] && number(xy["z"]) == (key == "scale" ? 1.0 : 0.0)
+                }
+            }
+        }
+
+        static func channels(of clip: ActionClip) -> [String: Int] {
+            var seen = [String: Int]()
+            for b in clip.bones.values {
+                if !b.x.isEmpty && !b.y.isEmpty { seen["anim_pos", default: 0] += 1 }
+                if !b.rotation.isEmpty { seen["anim_angle", default: 0] += 1 }
+                if !b.scaleX.isEmpty { seen["anim_scale", default: 0] += 1 }
+            }
+            for l in clip.layers.values {
+                if !l.x.isEmpty && !l.y.isEmpty { seen["translation", default: 0] += 1 }
+                if !l.scaleX.isEmpty && !l.scaleY.isEmpty { seen["scale", default: 0] += 1 }
+                if !l.rotation.isEmpty { seen["rotation_z", default: 0] += 1 }
+                if !l.opacity.isEmpty { seen["alpha", default: 0] += 1 }
+                if !l.switchIndex.isEmpty { seen["switch_keys", default: 0] += 1 }
+            }
+            return seen
+        }
+    }
 }
 
 extension MohoReader {

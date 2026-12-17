@@ -104,6 +104,10 @@ extension StudioActions {
             else { return StudioToolScope.reply(StudioProduction.windowHelp) }
             return plan
         }
+        if StudioPhrases.claimsFullTurn(prompt) || plan.actions.contains(where:StudioCraft.isTurnCommand) {
+            guard let exact = StudioPhrases.exactFullTurn(prompt), !plan.clearFirst, plan.actions == exact.actions
+            else { return StudioToolScope.reply("请逐项指定整圈通道及驱动骨，不得把开关替换成写档或省略驱动键。") }
+        }
         if let exact = StudioPhrases.exactDisplayGate(prompt), plan.clearFirst || plan.actions != exact.actions {
             return StudioToolScope.reply("显隐开关须与指定图层、驱动骨、角度和状态一致，不能替换成透明度或省略恢复档位。")
         }

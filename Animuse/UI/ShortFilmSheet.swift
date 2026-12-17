@@ -19,6 +19,8 @@ struct ShortFilmSheet: View {
     @State private var format = "portrait"
     @State private var continuity = "auto"
     @State private var offline = false
+    @State private var privacy = DirectorDraftPrivacy()
+    private var localTemplate: Bool { offline || privacy.locked }
     @State private var external = false
     @State private var importedJSON = ""
     @State private var copied = false
@@ -71,7 +73,7 @@ struct ShortFilmSheet: View {
 
     private var source: String {
         if external { return "外部分镜" }
-        if offline || vm.plannerKind == .builtin { return "离线模板" }
+        if localTemplate || vm.plannerKind == .builtin { return "离线模板" }
         return vm.plannerKind == .onDevice ? "端侧模型" : "云端模型"
     }
 
@@ -267,7 +269,7 @@ struct ShortFilmSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("讲个故事").font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Button("动画导演 · 原创角色与多角色互动") {
-                director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:offline)
+                director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:localTemplate)
             }
             Text("经典短片仅支持猫、机器人或团子。其他角色请用动画导演。")
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -279,7 +281,12 @@ struct ShortFilmSheet: View {
             .accessibilityIdentifier("film.restore")
         }
         VStack(alignment: .leading, spacing: 10) {
-            TextField("例如：雨夜里，小机器人要把迷路的星星送回天上。", text: $brief, axis: .vertical)
+            TextField("例如：雨夜里，小机器人要把迷路的星星送回天上。", text: Binding(
+                get: { brief }, set: { value in
+                    privacy.observe(value)
+                    if privacy.locked { offline = true; useMiMo = false; miMoApproval = nil }
+                    brief = value
+                }), axis: .vertical)
                 .lineLimit(4...10)
                 .focused($editing)
                 .accessibilityLabel("故事创意")
@@ -329,6 +336,7 @@ struct ShortFilmSheet: View {
                     Text("离线模板").tag(true)
                 }
                 .pickerStyle(.segmented)
+                .disabled(privacy.locked)
                 .accessibilityIdentifier("film.mode")
                 Text(sourceDescription).font(.footnote).foregroundStyle(.secondary)
             }
@@ -343,6 +351,7 @@ struct ShortFilmSheet: View {
     }
 
     private var sourceDescription: String {
+        if privacy.locked { return "已按要求锁定本次草稿仅限本机，修改故事也不会开启云端分镜或小米配音。" }
         if offline { return "按角色、场景和动作关键词套用本地故事模板，故事不会发送到模型服务。" }
         switch vm.plannerKind {
         case .builtin: return "当前使用内置指令，分镜会按离线模板编排，故事不会发送到模型服务。"
@@ -391,6 +400,7 @@ struct ShortFilmSheet: View {
 
     private func copyInstructions() {
         do {
+            try privacy.check([brief],remote:true,keys:[vm.cloudAPIKey,vm.miMoAPIKey])
             let story = try ShortFilmPrompt.validateBrief(brief, seconds: seconds)
             let text = ShortFilmPrompt.externalInstructions(brief: story, requestedSeconds: seconds, format: format,
                                                             continuity: continuity == "auto" ? nil : continuity)
@@ -554,6 +564,7 @@ struct ShortFilmSheet: View {
             Text("系统语音").tag(false)
             Text("小米 MiMo").tag(true)
         }
+        .disabled(privacy.locked)
         .accessibilityIdentifier("film.provider")
     }
 
@@ -917,14 +928,14 @@ struct ShortFilmSheet: View {
         trace.begin(external ? "" : brief,route:"经典短片 · \(source) · \(seconds)s")
         if !external && (DirectorRequest.routes(brief) || DirectorRequest.legend(brief)) {
             trace.step("转入动画导演")
-            director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:offline,trace:trace)
+            director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:localTemplate,trace:trace)
             return
         }
         let requested = seconds
         let selectedFormat = format
         let selectedContinuity = continuity == "auto" ? nil : continuity
         let origin = source
-        let useTemplate = offline
+        let useTemplate = localTemplate
         let input = brief
         let pasted = external ? importedJSON : nil
         phase = .planning
@@ -938,6 +949,8 @@ struct ShortFilmSheet: View {
                                                      continuity: selectedContinuity)
                 } else {
                     let story = try ShortFilmPrompt.validateBrief(input, seconds: requested)
+                    let remote = !useTemplate && vm.plannerKind == .cloud
+                    try privacy.check([story],remote:remote,keys:remote ? [vm.cloudAPIKey,vm.miMoAPIKey] : [])
                     plan = try await vm.requestShortFilmDraft(brief: story, seconds: requested, offline: useTemplate,
                                                               format: selectedFormat, continuity: selectedContinuity)
                 }
@@ -977,6 +990,7 @@ struct ShortFilmSheet: View {
         let includeVoice = narrate && hasSpeech
         let includeScore = score
         if includeVoice && useMiMo {
+            guard !privacy.locked else { failure = "本次草稿仅限本机，请使用系统语音。"; return }
             if needsMiMoKey { openMiMoSettings(); return }
             let approval = MiMoFilmApproval(story: checked, score: includeScore,
                                            directExport: directExport, configuration: vm.miMoConfigurationVersion, voice: vm.miMoVoice,
@@ -989,7 +1003,7 @@ struct ShortFilmSheet: View {
     }
 
     private func isCurrent(_ approval: MiMoFilmApproval) -> Bool {
-        !vm.miMoAPIKey.isEmpty && approval.matches(configuration: vm.miMoConfigurationVersion,
+        !privacy.locked && !vm.miMoAPIKey.isEmpty && approval.matches(configuration: vm.miMoConfigurationVersion,
                                                    voice: vm.miMoVoice, epoch: vm.documentEpoch, revision: vm.revision)
     }
 

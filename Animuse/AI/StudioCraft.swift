@@ -132,6 +132,20 @@ struct StudioBoneSquashStretch: StudioOperation {
 enum StudioCraft: String, CaseIterable, StudioOperation {
     case subject = "subject_camera", removeSubject = "subject_remove"
     case lens = "depth_lens", legacy = "depth_legacy"
+    // Keep toggle semantics separate from a real +180° stop write. A
+    // positive seam address is used by the existing scalar receipt only.
+    static func turnMode(_ a: ActionSpec) -> Bool? {
+        guard a.preset == "smart_channel" else { return nil }
+        switch a.text {
+        case "turn:on": return true
+        case "turn:off": return false
+        default: return nil
+        }
+    }
+    static func isTurnCommand(_ a: ActionSpec) -> Bool {
+        turnMode(a) != nil || (a.preset == "smart_driver" && a.text == "turn:key")
+    }
+
     case driver = "smart_driver", record = "smart_record"
     case map = "mesh_map", unmap = "mesh_unmap"
     case ripple = "timeline_ripple"
@@ -193,7 +207,7 @@ enum StudioCraft: String, CaseIterable, StudioOperation {
         case .lens: return "target camera; from focal length 18..200 mm, to f-number 1.2..22, value sensor width 16..70 mm. For the literal 有限光圈景深 only, shape pupil, x blades 0 or 3..11, rotate -180..180 degrees, y squeeze 0.5..2. Exact lowercase fields; verify receipt with inspect_project scene. Projected mattes use bounded correlated pupil rays for raster delivery; can integrate a requested shutter, never Web/SVG. Unshaped legacy lens does not create an iris."
         case .legacy: return "target camera. Only on 恢复传统景深. Clear physical lens calibration, keep focus and current multiplane mode."
         case .record: return "target exact named action source, switchTo driver name, shape new|existing, rotate signed 0.01..180 degrees. Convert unmuted changes relative to the action's first pose to editable additive controls; no source or key deletion, never overwrite an occupied branch. No modifiers. Use smart_driver separately for playback."
-        case .driver: return "target independent driver bone; from absolute seconds, rotate degrees -180..180 including neutral zero, ease linear|easeIn|easeOut|easeInOut. Validates resolved pose."
+        case .driver: return "target independent driver bone; from absolute seconds, rotate degrees -180..180 including neutral zero, ease linear|easeIn|easeOut|easeInOut. Validates resolved pose. Only for exact 整圈角度 requests on a driver with a looping layer channel: text=turn:key, 180 < abs(rotate) <= 3600. Never wrap the key."
         case .map: return "target projection, from object index 0..15, switchTo existing local embedded PNG layer. Keep OBJ UV, auto box UV when absent; preserves projective quads. Never read files."
         case .unmap: return "target projection, from object index 0..15. Only on 解除面片贴图 or 解除网格贴图. Source and UV remain."
         case .subject: return "target camera; switchTo 1..8 comma-separated exact layers. from,to absolute seconds. shape pan|frame; size margin 0.02..0.4, x lookAhead and y smooth 0..0.5s, value blend 0..0.8. Optional hint steady|handheld|impact for camera movement; omitted preserves an existing preset. Tracks flat, multiplane or perspective artwork bounds; respects existing depth/FOV/eye disparity. Re-save a legacy paused shot to enable depth tracking. Same snapped window updates; others must not overlap."
@@ -208,7 +222,7 @@ enum StudioCraft: String, CaseIterable, StudioOperation {
         case .shape: return Self.dial + " text='0,8,0 2,-3,6' up to 512 unique zero-based pointIndex,dx,dy triples, local offsets. Inspect smart before picking points."
         case .capture: return Self.dial + " text exact compatible local vector source layer, from absolute seconds for snapshot; same layer permitted."
         case .removeShape: return "target vector layer, switchTo driver, rotate exact signed angle. Remove one corrective stop only on 删除智能骨形变."
-        case .channel: return "target layer, bone, or camera; switchTo driver bone; rotate signed degrees from rest (magnitude 0.01..180); shape=effectBlur|effectGlowRadius|effectOutlineWidth|effectShadowBlur|effectShadowX|effectShadowY (local unbound vector/image/text, px additive ±64 radius, ±32 outline, ±128 offset; enable glow/outline/shadow first) or layerX|layerY|layerRotation|layerScaleX|layerScaleY|layerOpacity|layerSwitch|boneX|boneY|boneRotation|boneScaleX|boneScaleY|cameraX|cameraY|cameraZoom. target=camera, active multiplane: cameraFocus ±98m, cameraBlur ±36 (legacy; projected group mattes resolve per eye and shutter ray; inspect_bone_pose verifies dial stop and key), cameraPerspective ±1 (not 3D); 3D only: cameraYaw ±130, cameraPitch ±120, cameraRoll ±1440, cameraOrbitYaw ±140, cameraOrbitPitch ±110, cameraFOV ±110 (degrees), cameraDolly ±81.75m; physical defocus: cameraIris ±20.8 f-number, cameraFocalMM ±182, cameraSensorMM ±54. Vector layer only: fillR|fillG|fillB|strokeR|strokeG|strokeB ±255; fillGain|strokeGain ±1 (alpha × 1+delta); strokeWidth ±512; rampX|rampY ±4 box units, rampRotation ±3600 degrees, rampScale -0.99..9. Existing paint only; preserves shared styles. Omit text for the entire layer. For paint only: text=shape:2 targets zero-based source shape 2. For fillR/G/B or fillGain, text=shape:2/stop:1 targets only gradient stop 1 on that shape. Never broaden a requested scope. value additive delta above existing keys: XY ±16384, rotation ±3600, scale/zoom -0.99..9, opacity ±1, switch integer. ease linear|easeIn|easeOut|easeInOut. Exception: shape=layerVisibility, local vector/image/text, one driver, no text, ease=linear only; held Bool value 0=hide, 1=follow authored eye/gates; never opacity."
+        case .channel: return "target layer, bone, or camera; switchTo driver bone; rotate signed degrees from rest (magnitude 0.01..180); shape=effectBlur|effectGlowRadius|effectOutlineWidth|effectShadowBlur|effectShadowX|effectShadowY (local unbound vector/image/text, px additive ±64 radius, ±32 outline, ±128 offset; enable glow/outline/shadow first) or layerX|layerY|layerRotation|layerScaleX|layerScaleY|layerOpacity|layerSwitch|boneX|boneY|boneRotation|boneScaleX|boneScaleY|cameraX|cameraY|cameraZoom. target=camera, active multiplane: cameraFocus ±98m, cameraBlur ±36 (legacy; projected group mattes resolve per eye and shutter ray; inspect_bone_pose verifies dial stop and key), cameraPerspective ±1 (not 3D); 3D only: cameraYaw ±130, cameraPitch ±120, cameraRoll ±1440, cameraOrbitYaw ±140, cameraOrbitPitch ±110, cameraFOV ±110 (degrees), cameraDolly ±81.75m; physical defocus: cameraIris ±20.8 f-number, cameraFocalMM ±182, cameraSensorMM ±54. Vector layer only: fillR|fillG|fillB|strokeR|strokeG|strokeB ±255; fillGain|strokeGain ±1 (alpha × 1+delta); strokeWidth ±512; rampX|rampY ±4 box units, rampRotation ±3600 degrees, rampScale -0.99..9. Existing paint only; preserves shared styles. Omit text for the entire layer. For paint only: text=shape:2 targets zero-based source shape 2. For fillR/G/B or fillGain, text=shape:2/stop:1 targets only gradient stop 1 on that shape. Never broaden a requested scope. value additive delta above existing keys: XY ±16384, rotation ±3600, scale/zoom -0.99..9, opacity ±1, switch integer. ease linear|easeIn|easeOut|easeInOut. Exception: shape=layerVisibility, local vector/image/text, one driver, no text, ease=linear only; held Bool value 0=hide, 1=follow authored eye/gates; never opacity. Exact 开启整圈/关闭整圈 only: text=turn:on or text=turn:off, shape=layerX|layerY|layerRotation, rotate=180, value=0, ease=linear. Toggle the existing track, not the stop. First inspect +180 scope empty; require turn_ready before enabling. Both signed endpoints must match. Repeat that inspection after."
         case .removeChannel: return "target, switchTo, shape, rotate and same optional text=shape:2 or shape:2/stop:1 identify one smart_channel stop. Only on 删除智能骨通道."
         case .clearPaint: return "target vector layer, from zero-based shape. Only on 清除渐变覆盖. Removes gradient on this shape, not all linked shapes."
         case .styleNew: return "Create unused local style. " + Self.styleFields
@@ -255,6 +269,7 @@ enum StudioCraft: String, CaseIterable, StudioOperation {
         switch self {
         case .legacy,.unmap,.clearPaint,.removeSubject,.removeMesh,.removeVertex,.removeShape,.removeChannel,.removeKey,.detach: return true
         case .paintEdge,.styleDetach,.styleRename,.styleDelete: return true
+        case .driver,.channel: return Self.isTurnCommand(a)
         case .lens: return a.shape == "pupil"
         case .styleCapture: return a.shape == "matches"
         case .ripple: return a.value < 0

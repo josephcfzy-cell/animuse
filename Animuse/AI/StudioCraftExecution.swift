@@ -192,7 +192,11 @@ extension StudioCraft {
                       (0.01...180).contains(abs(a.rotate)), a.shape != "new" || Bone.validControlLabel(a.switchTo) else { return nil }
                 c.shape = a.shape; c.switchTo = a.switchTo; c.rotate = a.rotate
             case .driver:
-                guard validTime.contains(a.from), abs(a.rotate) <= 180 else { return nil }
+                guard validTime.contains(a.from) else { return nil }
+                if a.text == "turn:key" {
+                    guard abs(a.rotate) > 180, abs(a.rotate) <= 3600 else { return nil }
+                    c.text = a.text
+                } else if !(abs(a.rotate) <= 180) { return nil }
                 c.from = a.from; c.rotate = a.rotate
             case .shape,.capture,.removeShape,.channel,.removeChannel:
                 guard StudioSuite.validName(a.switchTo), (0.01...180).contains(abs(a.rotate)) else { return nil }
@@ -207,7 +211,10 @@ extension StudioCraft {
                 } else if op == .channel || op == .removeChannel {
                     guard let key = SmartProperty(rawValue:a.shape), !key.isCamera || a.target == "camera" else { return nil }
                     c.shape = a.shape; property = key
-                    if !a.text.isEmpty {
+                    if StudioCraft.turnMode(a) != nil {
+                        guard key.supportsFullTurn, a.rotate == 180, a.value == 0, easing == .linear else { return nil }
+                        c.text = a.text
+                    } else if !a.text.isEmpty {
                         guard let address = StudioCraft.paintScope(a.text), address.valid(for:key) else { return nil }
                         scope = address
                         c.text = a.text
@@ -350,6 +357,7 @@ extension StudioCraft {
                 } catch { return (t,bad + ": " + error.localizedDescription) }
             case .driver:
                 guard let bone = StudioActions.exactBone(a.target,in:p) else { return (t,"no unique bone") }
+                if a.text == "turn:key" && !draft.hasSmartFullTurn(bone.id) { return (t,bad + ": 请先为该驱动骨开启整圈通道。") }
                 try draft.keySmartDriver(driver:bone.id,angle:a.rotate,time:a.from,easing:args.easing)
             case .shape,.capture,.removeShape,.channel,.removeChannel:
                 guard let driver = StudioActions.exactBone(a.switchTo,in:p) else { return (t,"no unique driver") }
@@ -363,7 +371,9 @@ extension StudioCraft {
                         guard let layer else { return (t,"no unique layer") }
                         id = layer.id
                     }
-                    if self == .removeChannel {
+                    if let enabled = Self.turnMode(a), let id {
+                        try draft.setSmartFullTurn(target:id,driver:driver.id,property:property,enabled:enabled)
+                    } else if self == .removeChannel {
                         try draft.removeSmartChannel(target:id,driver:driver.id,property:property,angle:a.rotate,scope:args.scope)
                     } else {
                         if let reason = property.optic?.issue(p.camera.multiplane) {
@@ -432,6 +442,8 @@ extension StudioCraft {
                 let name = self == .removeKey ? original?.name ?? "" : a.switchTo
                 result = String(max(1,draft.paintUseCount(name)))
             }
+        } catch SmartDialError.fullTurn {
+            return (t,bad + ": " + SmartDialError.fullTurn.localizedDescription)
         } catch SmartDialError.paintAddress {
             return (t,bad + ": " + SmartDialError.paintAddress.localizedDescription)
         } catch {

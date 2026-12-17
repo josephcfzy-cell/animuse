@@ -13,6 +13,7 @@ enum StudioTool: String, CaseIterable {
     case master = "film_master"
     case batch, review = "review_desk"
     case media, stereo, face, moho, luaBounce, luaShake, luaOrbit, frames, mesh, cast
+    case mohoAction = "moho_action"
 
     var title: String {
         switch self {
@@ -73,6 +74,7 @@ enum StudioTool: String, CaseIterable {
         case .cast: return "多人表演"
         case .face: return "实时面捕"
         case .moho: return "Moho 工程交换"
+        case .mohoAction: return "从 Moho 工程提取动作"
         case .luaBounce: return "Lua 脚本工作台 · 弹跳"
         case .luaShake: return "Lua 脚本工作台 · 摇摆"
         case .luaOrbit: return "Lua 脚本工作台 · 环绕"
@@ -113,6 +115,7 @@ enum StudioTool: String, CaseIterable {
         case .cast: return "仅打开多人表演面板。请手动选择演员、绑定与输入；不自动录制、启用设备或导入动作。"
         case .face: return "进入后手动选择输入和绑定。不会自动启用摄像头、麦克风或记录动作。"
         case .moho: return "仅打开交换面板。手动选择文件或准备导出，先看兼容性说明。只支持部分可编辑内容，不会自动读写工程。"
+        case .mohoAction: return "只打开本机选择面板。请手选 .moho 或 .mohoproj 和一个普通动作，核对接收目标并确认。不会替换工程、读取外部素材或把源文件发送给模型。不支持独立 .mohoaction / .asaction。"
         case .luaBounce, .luaShake, .luaOrbit:
             let goal = self == .luaShake ? "首根可编辑骨骼的旋转" :
                 self == .luaOrbit ? "首个可编辑顶层图层的横纵位移" : "首个可编辑顶层图层的纵向位移"
@@ -150,6 +153,8 @@ enum StudioTool: String, CaseIterable {
         "打开多人面捕":.cast, "打开多人表演":.cast, "openlivecast":.cast,
         "打开视频面捕":.face, "打开实时面捕":.face, "打开面捕":.face, "打开面部捕捉":.face, "openfacecapture":.face,
         "打开moho工程交换":.moho, "打开moho交换":.moho, "打开moho导入":.moho, "打开moho导出":.moho, "openmohoexchange":.moho,
+        "从moho工程提取动作":.mohoAction, "提取moho工程动作":.mohoAction,
+        "打开moho动作提取":.mohoAction, "extractmohoprojectaction":.mohoAction,
         "打开lua脚本工作台":.luaBounce, "打开lua工作台":.luaBounce, "打开lua弹跳":.luaBounce,
         "打开lua摇摆":.luaShake, "打开lua环绕":.luaOrbit,
         "openluaworkbench":.luaBounce, "openluabounce":.luaBounce, "openluashake":.luaShake, "openluaorbit":.luaOrbit
@@ -168,6 +173,12 @@ enum StudioTool: String, CaseIterable {
         var plan = PlanSpec()
         if let tool = names[s] {
             plan.actions = [tool.action]
+            return plan
+        }
+        if s.contains(".asaction") || s.contains(".mohoaction") ||
+           (s.contains("moho") && (s.contains("提取") || s.contains("extract") ||
+            (s.contains("动作") && ["导入","导出","载入","读取"].contains(where:s.contains)))) {
+            plan.reply = "请单独发送「从 Moho 工程提取动作」，再手动选择 .moho 或 .mohoproj。不读写独立 .mohoaction / .asaction，也不接收路径。"
             return plan
         }
         if s.contains("glb") {

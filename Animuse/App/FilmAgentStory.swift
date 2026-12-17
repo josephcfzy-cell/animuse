@@ -171,6 +171,22 @@ enum FilmAgentStory {
         text.utf8.count <= 4800 && (storyBody(text) != nil || VoicePlan.voiceStart(text) != nil)
     }
 
+    /// A line in unstructured prose or an edited shot is not necessarily
+    /// a valid VoicePlan field. Never treat a leftover speech marker as art
+    /// direction, nor infer an actor, payment or export from it.
+    static func unparsedSpeech(_ visual: String) -> Bool {
+        visual.range(of:#"(?:说道|回答|说|问|答|喊|台词|对白|旁白|配音|\b(?:says?|asks?|replies|dialogue|narration|voiceover|tts)\b)\s*(?:[:：]|[“「『"‘])"#,
+                     options:[.regularExpression,.caseInsensitive]) != nil
+    }
+
+    /// The shot-only editor cannot dub. Malformed speech also belongs on
+    /// the production preflight path, never in a best-effort visual request.
+    static func needsSpeechPreview(_ text: String) -> Bool {
+        guard text.utf8.count <= 4800 else { return true }
+        guard let voice = try? VoicePlan.parse(text) else { return true }
+        return voice.line != nil || !voice.cues.isEmpty || voice.miMo || unparsedSpeech(voice.story)
+    }
+
     /// A scenic request does not need a model inventing an actor. The storyboard
     /// schema intentionally requires a cast for character-driven films.
     static func requestsEmptyStage(_ brief:String) -> Bool {
@@ -604,9 +620,7 @@ enum FilmAgentStory {
 
     static func requiresOffline(_ brief:String) -> Bool {
         (brief.contains("行走接切") && FilmWalkMatch.hasRequest(routingBrief(brief))) ||
-            DirectorRequest.requestsLocalOnly(brief) ||
-            brief.range(of:#"离线|只用本地|仅本地|本地生成|本地完成|只在本机|仅本机|不上传|别上传|不上云|不走云端|不开网络|不用网络|不发云端|不要云端|\boffline\b|\bwithout (?:cloud|internet|network)\b"#,
-                        options:[.regularExpression,.caseInsensitive]) != nil
+            DirectorRequest.requestsLocalOnly(brief)
     }
 
     /// Narration is off-camera. Only explicit lead dialogue asks for a mouth;

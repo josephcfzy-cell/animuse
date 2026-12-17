@@ -56,6 +56,10 @@ extension StudioCraft {
             return "驱动骨 \(a.switchTo) · \(a.rotate)° · 强度 \(a.value) · \(a.ease) · \(info)"
         case .removeShape: return "只移除 \(a.switchTo) 在 \(a.rotate)° 的修形；保留原稿"
         case .channel:
+            if let enabled = Self.turnMode(a) {
+                let label = enabled ? "开启整圈，270° 读取 −90°；暂停 .moho 交换" : "关闭整圈，回到正负分支末档保持"
+                return "图层 \(a.target) · \(a.shape) ← \(a.switchTo) · \(label)；所有档位和时间键不变"
+            }
             if a.shape == SmartProperty.layerVisibility.rawValue {
                 let mode = a.value == 0 ? "隐藏" : "跟随原显隐"
                 return "图层 \(a.target) · 驱动骨 \(a.switchTo) · 到达 \(a.rotate)° → \(mode) · 保持至同侧下一档，不改透明度"

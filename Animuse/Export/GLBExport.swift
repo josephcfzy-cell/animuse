@@ -18,9 +18,10 @@ enum GLBExport {
         var morphTargets = 0
     }
     enum Problem: LocalizedError {
-        case empty, limits, graph, transform, texture(String), timing, weights, action(String), morph(String), compositedParticles, projectedMattes, pointColored(String)
+        case empty, limits, graph, transform, texture(String), timing, weights, action(String), morph(String), compositedParticles, projectedMattes, pointColored(String), fullTurn
         var errorDescription: String? {
             switch self {
+            case .fullTurn: return "GLB/FBX 仅采样变换，不能保存整圈智能骨和多圈角度。未生成文件；请保留 Animuse 工程或交付成片。"
             case .empty: return "没有可输出的骨骼或可见图层。请检查导出模式。"
             case .limits: return "工程超出引擎交付预算。请减少图层、分段或仅导出骨架。"
             case .graph: return "存在循环父级、重复标识或丢失的绑定。请先检查工程。"
@@ -611,6 +612,11 @@ enum GLBExport {
                       to writer:StageWriter) throws -> Output {
         try Task.checkCancellation()
         try ProjectFile.validate(source)
+        // Matrices/quaternions lose turn count and these formats carry no
+        // editable dial. Refuse before baking either mainline or named takes,
+        // even in skeleton-only mode where the target layers are omitted.
+        guard !source.layers.contains(where: { $0.smartChannels?.contains(where: { $0.fullTurn }) == true })
+        else { throw Problem.fullTurn }
         if raster != nil {
             let mattePlan = try CompositeMaskGraph.plan(source)
             guard !mattePlan.usesProjectedMattes else { throw Problem.projectedMattes }

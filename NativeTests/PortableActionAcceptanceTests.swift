@@ -4,6 +4,65 @@ import XCTest
 /// No software rasterizer or model endpoint: the app's native placement
 /// controller, reviewed local commands, stored project and Metal only.
 final class PortableActionAcceptanceTests: XCTestCase {
+    @MainActor func testOneMohoProjectActionIsAnIndependentRetargetableCopy() throws {
+        let donor = Bone(name:"原臂",head:Vec2(160,120),length:40,restAngle:12)
+        func move(_ dx:Double) -> BoneAnimation {
+            var keys = BoneAnimation()
+            keys.x = Track(keys:[Keyframe(time:0,value:0,easing:.linear),
+                                 Keyframe(time:1,value:dx,easing:.linear)])
+            keys.rotation = Track(keys:[Keyframe(time:0,value:0,easing:.linear),
+                                        Keyframe(time:1,value:-28,easing:.linear)])
+            return keys
+        }
+        var source = Project(name:"private donor project")
+        source.canvasWidth = 320; source.canvasHeight = 240; source.fps = 24
+        source.bones = [donor]
+        source.actions = [ActionClip(name:"挥手",duration:1,bones:[donor.id:move(10)],layers:[:]),
+                          ActionClip(name:"另一动作",duration:1,bones:[donor.id:move(-20)],layers:[:])]
+        let bytes = try MohoExchange.encode(source).bytes
+        let library = try MohoActionShelf(bytes)
+        XCTAssertEqual(library.entries.count,2)
+        let entry = try XCTUnwrap(library.entries.first { $0.name == "挥手" })
+        let chosen = try library.pick(entry.id)
+        let packet = try PortableAction.export(chosen.clip,from:chosen.project)
+        let body = String(decoding:packet,as:UTF8.self)
+        XCTAssertFalse(body.contains("另一动作"))
+        XCTAssertFalse(body.contains("private donor project"))
+        XCTAssertFalse(body.contains(donor.id.uuidString))
+        let receiver = Bone(name:"新臂",head:Vec2(80,100),length:80,restAngle:-17)
+        var current = Project(name:"手绘片")
+        current.bones = [receiver]; current.fps = 30
+        let app = AppModel(); app.project = current
+        XCTAssertThrowsError(try PortableAction.prepare(packet,in:current,scaleTranslations:true))
+        var mapping = PortableAction.Mapping()
+        mapping.bones[["原臂"]] = receiver.id
+        let preview = try PortableAction.prepare(packet,in:current,scaleTranslations:true,mapping:mapping)
+        XCTAssertEqual(app.project,current)
+        XCTAssertFalse(app.history.canUndo)
+        let motion = try XCTUnwrap(preview.action.bones[receiver.id])
+        XCTAssertEqual(motion.x.value(at:1),20,accuracy:0.00001)
+        XCTAssertEqual(motion.rotation.value(at:1),-28,accuracy:0.00001)
+        var changed = current
+        changed.bones[0].length = 88
+        let before = changed
+        XCTAssertThrowsError(try PortableAction.install(preview,name:"待审",in:&changed))
+        XCTAssertEqual(changed,before)
+        try app.installPortableAction(preview,name:"本地挥手")
+        let installed = app.project
+        XCTAssertEqual(installed.actionList.map(\.name),["本地挥手"])
+        XCTAssertNil(installed.mohoOrigin)
+        XCTAssertEqual(installed.bones,current.bones)
+        XCTAssertTrue(installed.actionInstanceList.isEmpty)
+        XCTAssertThrowsError(try app.installPortableAction(preview,name:"不应重复加入"))
+        XCTAssertEqual(app.project,installed)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".animuse-pack")
+        defer { try? FileManager.default.removeItem(at:file) }
+        try ProjectPack.save(installed,audioURL:nil,to:file)
+        XCTAssertEqual(try ProjectPack.load(Data(contentsOf:file)).0, installed)
+        app.undo(); XCTAssertEqual(app.project,current)
+        app.redo(); XCTAssertEqual(app.project,installed)
+    }
+
     @MainActor func testMappedSwitchRetargetCopyAndSourceEditMetal() async throws {
         func mouth(_ from:Bool) -> [Layer] {
             var sw = Layer(name:from ? "原嘴" : "侧嘴",kind:.switchLayer,order:from ? 0 : 4,visible:!from)

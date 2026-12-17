@@ -23,6 +23,23 @@ func actionChecks() throws {
         poly("#407E7A",[(52,47),(135,46),(172,50),(80,50)]),
         poly("#2F6C72",[(293,205),(426,203),(390,207),(282,206)])
     ]),0)
+    do {
+        var stage = p
+        let control = Bone(name:"Turn",head:Vec2(10,10))
+        stage.bones = [control]; stage.layers = [water]
+        for degree in [-180.0,180] {
+            try stage.setSmartChannel(target:water.id,driver:control.id,property:.layerY,angle:degree,delta:10)
+        }
+        try stage.setSmartFullTurn(target:water.id,driver:control.id,property:.layerY,enabled:true)
+        check(MohoPreflight.inspect(stage).findings.contains { $0.code == "smartFullTurn" && $0.level == .limit })
+        check(MohoPreflight.overlaySummary(stage).contains("整圈"))
+        do { _ = try MohoExchange.encode(stage); check(false,"full turn exported as signed") }
+        catch is MohoPreflight.FullTurnError {}
+        do {
+            _ = try MohoOverlay.preview(stage,original:URL(fileURLWithPath:"/not-read.moho"))
+            check(false,"full turn overlay should refuse before reading a source")
+        } catch is MohoPreflight.FullTurnError {}
+    }
     var fish = Layer(name:"锦鲤",kind:.group,order:1,pivot:Vec2(120,135))
     func tailArt(_ y: Double) -> VectorArt {
         VectorArt(shapes:[VectorShape(fillHex:"#FF8870", commands:[
@@ -71,6 +88,7 @@ func actionChecks() throws {
     try p.linkAction(clipID:lean.id,name:"轻转",start:0,duration:2,weight:0.5)
     let output = try MohoExchange.encode(p)
     try output.bytes.write(to:work.appendingPathComponent("Koi.moho"))
+    try actionShelfChecks(output.bytes)
     let pack = work.appendingPathComponent("Koi.animuse-pack")
     try ProjectPack.save(output.preview.project, audioURL:nil,to:pack)
     var q = try ProjectPack.load(Data(contentsOf:pack)).0
@@ -320,6 +338,69 @@ private func closeVisibilityChecks() throws {
         }
     }
     try refused(full,.frames)
+}
+
+/// Exercise the real archive, then alter the JSON independently from the
+/// exporter. This is not a fixture for either standalone action format.
+private func actionShelfChecks(_ archive: Data) throws {
+    typealias Obj = MohoExchange.Object
+    let file = work.appendingPathComponent("Koi.moho")
+    let shelf = try MohoActionShelf.load(file)
+    check(Set(shelf.entries.map(\.name)) == ["摆尾","顺流","转身"], "exclude both Smart Bone branches")
+    check(shelf.skipped >= 2, "count distinct skipped titles, not pose rows")
+    guard let entry = shelf.entries.first(where: { $0.name == "摆尾" }) else {
+        throw MohoActionShelf.Problem.noAction
+    }
+    let chosen = try shelf.pick(entry.id)
+    check(chosen.clip.name == "摆尾" && chosen.clip.bones.count == 1 && chosen.clip.layers.count == 1)
+    check(chosen.clip.layers.values.first?.switchIndex.isDiscrete == true)
+    near(chosen.clip.duration, 1)
+    check(chosen.project.mohoOrigin == nil && chosen.project.actionInstanceList.isEmpty &&
+          chosen.project.actionList.isEmpty && chosen.project.layers.allSatisfy { $0.art == nil && $0.anim.isEmpty },
+          "only a target name tree is retained, never the original project")
+    let (raw, source, _) = try MohoExchange.prepared(archive)
+    let openedAgain = try MohoActionShelf(raw)
+    check(Set(openedAgain.entries.map(\.name)) == Set(shelf.entries.map(\.name)))
+    check((try? openedAgain.pick(entry.id)) == nil, "selection belongs to one file read")
+    for ext in ["asaction", "mohoaction", "json"] {
+        let fake = work.appendingPathComponent("Koi." + ext)
+        try archive.write(to:fake)
+        check((try? MohoActionShelf.load(fake)) == nil, "extension is not a format conversion")
+    }
+    var unknown = source
+    unknown["version"] = 1046
+    check((try? MohoActionShelf(JSONSerialization.data(withJSONObject:unknown))) == nil)
+    let deep = Data(("{\"ignored\":" + String(repeating:"[",count:MohoExchange.maxJSONDepth) + "0" +
+                     String(repeating:"]",count:MohoExchange.maxJSONDepth) + "}").utf8)
+    do { _ = try MohoActionShelf(deep); check(false, "excess depth reached action scanner") }
+    catch MohoExchange.Problem.limit { }
+    // The document reader ignores unhandled channels; action extraction
+    // must not silently drop half of a mixed move. Unaffected titles remain.
+    var mixed = source
+    let opaque: Obj = ["type":"Val", "when":[0,1], "val":[1,2]]
+    mixed["unsupported"] = ["actions":[["name":"顺流","pose":opaque]]]
+    let restricted = try MohoActionShelf(JSONSerialization.data(withJSONObject:mixed))
+    check(Set(restricted.entries.map(\.name)) == ["转身","摆尾"])
+    let partial = try MohoExchange.decode(JSONSerialization.data(withJSONObject:mixed), name:"partial")
+    check(partial.project.actionList.contains(where: { $0.name == "顺流" }), "ordinary import can retain the partial title")
+    check((try? restricted.pick(UUID())) == nil, "unknown clip ID cannot bypass the shelf")
+    for field in ["ref","mute","actions"] {
+        var doc = source
+        var roots = doc["layers"] as! [Obj]
+        var skeleton = roots[0]["skeleton"] as! Obj
+        var bones = skeleton["bones"] as! [Obj]
+        var rotation = bones[0]["anim_angle"] as! Obj
+        var rows = rotation["actions"] as! [Obj]
+        let i = rows.firstIndex { $0["name"] as? String == "摆尾" }!
+        var pose = rows[i]["pose"] as! Obj
+        if field == "actions" { pose[field] = [Obj]() } else { pose[field] = true }
+        rows[i]["pose"] = pose; rotation["actions"] = rows; bones[0]["anim_angle"] = rotation
+        skeleton["bones"] = bones; roots[0]["skeleton"] = skeleton; doc["layers"] = roots
+        let safe = try MohoActionShelf(JSONSerialization.data(withJSONObject:doc))
+        check(Set(safe.entries.map(\.name)) == ["顺流","转身"], "reject mixed \(field) even if the switch survived")
+    }
+    let unchanged = try Data(contentsOf:file)
+    check(unchanged == archive, "no changes to the original archive")
 }
 
 // Exercise the public encode/decode path with an actual long editable scalar

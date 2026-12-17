@@ -43,10 +43,11 @@ struct StudioDirectorySheet:View {
     @State private var request = ""
     @State private var replacement:String?
     private enum Access: String, CaseIterable {
-        case all = "全部", edit = "工程编辑", review = "请求确认", local = "仅本机"
+        case all = "全部", edit = "工程编辑", review = "请求确认", scoped = "需指定", local = "仅本机"
     }
     @State private var access = Access.all
     private func route(_ item:StudioDirectory.Item) -> Access {
+        if item.separateRequest { return .scoped }
         if StudioDirectory.reviewable[item.id] != nil || StudioDirectory.numericRecipes[item.id] != nil { return .review }
         return item.group == .edit ? .edit : .local
     }

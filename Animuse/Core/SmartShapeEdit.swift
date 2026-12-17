@@ -178,13 +178,31 @@ extension Project {
         }
     }
 
+    /// Toggle only the requested scalar track, retaining all stops and keys.
+    /// editSmartChannels validates the copy before publication, including
+    /// subsequent edits/removals that might otherwise break the seam.
+    mutating func setSmartFullTurn(target: UUID, driver: UUID, property: SmartProperty, enabled: Bool) throws {
+        try checkSmartDriver(driver)
+        guard property.supportsFullTurn else { throw SmartDialError.fullTurn }
+        try editSmartChannels(target:target,property:property) { tracks in
+            guard let i = tracks.firstIndex(where: { $0.driver == driver && $0.property == property && $0.scope == nil })
+            else { throw SmartDialError.missing }
+            tracks[i].fullTurn = enabled
+        }
+    }
+
+    func hasSmartFullTurn(_ driver: UUID) -> Bool {
+        layers.contains { $0.smartChannels?.contains(where: { $0.driver == driver && $0.fullTurn }) == true }
+    }
+
     /// Exact-time upsert: the editor's ordinary 1/60s hit slop would clobber
     /// adjacent keys in 120-fps materials. Verify the actual IK/FK result on
     /// a draft instead of reporting a key that an existing solver overrides.
     mutating func keySmartDriver(driver: UUID, angle: Double, time: Double, easing: Easing = .linear) throws {
         try checkSmartDriver(driver)
         guard time.isFinite, time >= 0, time <= duration else { throw SmartDialError.time }
-        guard abs(angle) <= 180, let i = boneIndex(driver) else { throw SmartDialError.angle }
+        guard angle.isFinite, abs(angle) <= 180 || (abs(angle) <= 3600 && hasSmartFullTurn(driver)),
+              let i = boneIndex(driver) else { throw SmartDialError.angle }
         var draft = self
         var track = bones[i].anim.rotation
         guard !track.isMuted else { throw SmartDialError.invalidKey }

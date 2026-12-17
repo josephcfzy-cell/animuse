@@ -843,8 +843,119 @@ extension StudioChatTests {
         }
     }
 
+    @MainActor static func smartFullTurnWorkflow() async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        var base = Project(name:"Turn")
+        base.fps = 24; base.duration = 2
+        var driver = Bone(name:"风",head:Vec2(30,30))
+        driver.anim.rotation.setKey(time:0,value:0,easing:.linear)
+        driver.anim.rotation.setKey(time:2,value:360,easing:.linear)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#AABBCC",commands:Shapes.circle(center:Vec2(100,100),r:25))])
+        let layer = Layer(name:"云",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        base.bones = [driver]; base.layers = [layer]
+        for (angle,delta) in [(-180.0,8.0),(-90,-12),(90,24),(180,8)] {
+            try base.setSmartChannel(target:layer.id,driver:driver.id,property:.layerX,angle:angle,delta:delta)
+        }
+        let mode = "智能骨通道 云 驱动 风 layerX 开启整圈"
+        let goal = mode + "；智能骨转盘 风 2秒 整圈角度720 线性"
+        var expected = base
+        try expected.setSmartFullTurn(target:layer.id,driver:driver.id,property:.layerX,enabled:true)
+        try expected.keySmartDriver(driver:driver.id,angle:720,time:2)
+        guard let exact = StudioPhrases.exactFullTurn(goal), exact.actions.count == 2 else {
+            check(false,"full-turn request not recognized"); return
+        }
+        check(PreparedPlan(exact,project:base,at:0).editedProject == expected,"toggle + unwrapped driver literal")
+        var wrong = exact; wrong.actions[0].text = ""
+        check(StudioActions.checkedModelPlan(wrong,prompt:goal).actions.isEmpty,"do not rewrite seam as zero")
+        wrong = exact; wrong.actions.removeLast()
+        check(StudioActions.checkedModelPlan(wrong,prompt:goal).actions.isEmpty,"do not drop driver")
+        wrong = exact; wrong.actions[0].value = 3
+        check(!StudioCraft.channel.valid(wrong.actions[0]),"no parallel stop mutation")
+        check(StudioActions.checkedModelPlan(exact,prompt:"让云动起来").actions.isEmpty,"no unsolicited mode")
+        if let off = StudioPhrases.exactFullTurn("智能骨通道 云 驱动 风 layerX 关闭整圈") {
+            let disabled = PreparedPlan(off,project:expected,at:0).editedProject
+            check(disabled?.layers == base.layers && disabled?.bones == expected.bones,"off preserves rotation track")
+        } else { check(false,"turn off parse") }
+
+        let start:Step = ("inspect_project",["kind":"scene","page":1])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"已核对整圈和旋转键"])
+        func read(_ angle:Int) -> Step {
+            ("inspect_smart_channel_stop",["target":"云","driver":"风","property":"layerX","angle":angle,"scope":""])
+        }
+        let toggle:Step = ("apply_edit",["action_json":#"{"preset":"smart_channel","target":"云","switchTo":"风","shape":"layerX","rotate":180,"value":0,"ease":"linear","text":"turn:on"}"#])
+        let write:Step = ("apply_edit",["action_json":#"{"preset":"smart_driver","target":"风","from":2,"rotate":720,"ease":"linear","text":"turn:key"}"#])
+        let key:Step = ("inspect_smart_driver_key",["target":"风","time":2])
+        let detail:Step = ("inspect_smart_channel",["kind":"layer","target":"云","track":0,"time":0.75,"page":1])
+        func call(_ step:Step) throws -> StudioToolCall { try .init(id:"turn",name:step.0,arguments:step.1) }
+        var stage = AnimationAgent.Stage(project:base,goal:goal,at:0)
+        _ = stage.read(try call(start))
+        var script = [start]
+        for id in ["smart_channel","smart_driver"] {
+            let contract:Step = ("describe_tool",["id":id,"page":1])
+            let first = stage.read(try call(contract)); script.append(contract)
+            if let count = first["pages"] as? Int,count > 1 {
+                for page in 2...count {
+                    let next:Step = ("describe_tool",["id":id,"page":page])
+                    _ = stage.read(try call(next)); script.append(next)
+                }
+            }
+        }
+        _ = stage.read(try call(read(-180)))
+        check(stage.prepare(try call(toggle)) == nil,"must inspect the canonical seam")
+        let before = stage.read(try call(read(180)))
+        check(before["full_turn"] as? Bool == false && before["turn_ready"] as? Bool == true,"eligible paired seam")
+        guard let togglePlan = stage.prepare(try call(toggle)) else { check(false,"toggle not prepared"); return }
+        let receipt = stage.receive(PreparedPlan(togglePlan,project:base,at:0),requested:togglePlan)
+        check((receipt["verify_with_inspect_smart_channel_stop"] as? Object)?["scope"] as? String == "","turn marker isn't a paint scope")
+        check(stage.read(try call(read(-180)))["verified"] as? Bool == false,"negative branch cannot verify mode")
+        let after = stage.read(try call(read(180)))
+        check(after["verified"] as? Bool == true && after["full_turn"] as? Bool == true && after["delta"] as? Double == 8,"enabled and unchanged seam")
+        check(stage.read(try call(finish))["ok"] as? Bool == false,"incomplete request stays open")
+        _ = stage.read(try call(key))
+        guard let keyPlan = stage.prepare(try call(write)) else { check(false,"turn key not prepared"); return }
+        let draft = stage.draft
+        _ = stage.receive(PreparedPlan(keyPlan,project:draft,at:0),requested:keyPlan)
+        let readback = stage.read(try call(key))
+        check(readback["verified"] as? Bool == true && readback["key_angle"] as? Double == 720,"raw key receipt")
+        let row = stage.read(try call(detail))["channel"] as? Object
+        check(row?["driver_angle"] as? Double == 270 && row?["sample_angle"] as? Double == -90 &&
+              row?["additive_delta"] as? Double == -12,"live phase is not authored rotation")
+        check(stage.read(try call(finish))["completed"] as? Bool == true && stage.draft == expected,"verified turn")
+        script += [read(180),toggle,read(180),key,write,key,detail,finish]
+        defer { Agent33Transport.state = nil }
+        for transport in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = base
+            if transport == "Chat" {
+                await vm.sendChat(goal)
+                guard let review = vm.pendingStudioReview else { check(false,"no full turn review"); continue }
+                vm.finishStudioReview(review,apply:false)
+                check(vm.project == base && !vm.history.canUndo,"cancel turn")
+                await vm.sendChat(goal)
+            } else {
+                vm.plannerKind = .cloud; vm.cloudProvider = transport == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (transport == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(expectedGoal:goal,reviewScript:script)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                check(Agent33Transport.state?.errors.isEmpty == true && trace.count == script.count-1 &&
+                      trace.allSatisfy { $0["ok"] as? Bool == true } &&
+                      trace.compactMap { $0["full_turn"] as? Bool } == [false,true],transport+" inspected full-turn state")
+            }
+            guard let review = vm.pendingStudioReview else { check(false,transport+" missing full turn draft"); continue }
+            check(vm.project == base && review.proposed == expected && !vm.history.canUndo,transport+" preview")
+            vm.finishStudioReview(review,apply:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            check(reopened == expected && vm.history.undoStack.count == 1,transport+" one full-turn commit")
+            vm.undo(); check(vm.project == base && !vm.history.canUndo,transport+" turn undo")
+        }
+    }
+
     @MainActor static func agentFilmRouting33() async throws {
         try await smartVisibilityWorkflow()
+        try await smartFullTurnWorkflow()
         typealias Object = [String:Any]
         let start = total, failed = failures.count
         let batch = AppModel()

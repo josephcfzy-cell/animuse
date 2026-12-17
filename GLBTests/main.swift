@@ -10,6 +10,24 @@ func save(_ value: GLBExport.Output, _ file: String) throws {
 func reject(_ caseName: String, _ block: () throws -> GLBExport.Output) {
     do { _ = try block(); fatalError("Unexpected success: \(caseName)") } catch { print("Rejected: \(caseName)") }
 }
+// Even a complete matrix bake cannot carry the editable full-turn dial.
+do {
+    var stage = Project(name:"Periodic")
+    let driver = Bone(name:"Turn",head:Vec2(10,10))
+    let layer = Layer(name:"Plate",kind:.image,bounds:Rect(center:Vec2(20,20),size:Vec2(30,30)))
+    stage.bones = [driver]; stage.layers = [layer]
+    for angle in [-180.0,180] {
+        try stage.setSmartChannel(target:layer.id,driver:driver.id,property:.layerRotation,angle:angle,delta:35)
+    }
+    try stage.setSmartFullTurn(target:layer.id,driver:driver.id,property:.layerRotation,enabled:true)
+    func noBake(_ output:() throws -> GLBExport.Output) throws {
+        do { _ = try output(); fatalError("full turn silently baked") }
+        catch GLBExport.Problem.fullTurn {}
+    }
+    try noBake { try GLBExport.encode(stage) }
+    try noBake { try GLBExport.encode(stage,includeActions:true,raster:texture) }
+    try noBake { try FBXExport.encode(stage,raster:texture) }
+}
 var p = Project(name: "Private title must not escape")
 p.canvasWidth = 640; p.canvasHeight = 480; p.duration = 2; p.fps = 24
 var root = Bone(name: "肩", head: Vec2(160, 260), length: 96, restAngle: 13)

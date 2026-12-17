@@ -46,6 +46,16 @@ struct StudioToolScope: Equatable {
         return table
     }()
 
+    // A selected-tool contract is not an apply_edit grant. Keep discovery
+    // and execution on the same boundary without removing the user's own
+    // explicit, intent-checked command and review routes.
+    static let excludedAgentEdits:Set<String> = ["remove","template","media_detach"]
+    static let separateRequestNote = "通用 Agent 不能直接调用。请另发「仅用工具」指令，核对预演后再应用。"
+
+    static func allowsAgentEdit(_ id:String) -> Bool {
+        contracts[id] != nil && !ActionApplier.appPresets.contains(id) && !excludedAgentEdits.contains(id)
+    }
+
     static func validID(_ id: String) -> Bool {
         (1...64).contains(id.utf8.count) && id.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 95 }
     }
@@ -134,6 +144,10 @@ struct StudioToolScope: Equatable {
             "scope": "ordered_document_edits_only", "requiresReview": true,
             "example": "仅用工具 " + id + "：说明编辑目标和参数"
         ]
+        if excludedAgentEdits.contains(id) {
+            fields["agentApplyEdit"] = false
+            fields["agentRestriction"] = separateRequestNote
+        }
         if let overrides = StudioSuite.requiredNumbersByShape(id) {
             fields["requiredNumbersByShape"] = overrides
         }

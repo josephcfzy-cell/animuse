@@ -474,6 +474,16 @@ enum MohoPreflight {
         }
     }
 
+    struct FullTurnError: LocalizedError {
+        var errorDescription: String? {
+            "当前交换器仅写双向智能骨，不能保留整圈循环。未生成 .moho 或回写副本；请保留 Animuse 工程或交付成片。"
+        }
+    }
+    static func checkFullTurns(_ p: Project) throws {
+        guard !p.layers.contains(where: { $0.smartChannels?.contains(where: { $0.fullTurn }) == true })
+        else { throw FullTurnError() }
+    }
+
     enum LiveBucketError: LocalizedError {
         case unsupported, pointColors
         var errorDescription: String? {
@@ -497,7 +507,7 @@ enum MohoPreflight {
     /// Never disclose a digest, filename, tag, URL or file permission to a model.
     static func overlaySummary(_ p: Project, layerID: UUID? = nil) -> String {
         let head = "Moho 原件回写预检 · 未读取原件，未保存文件。"
-        do { try checkLiveBuckets(p) } catch { return head + error.localizedDescription }
+        do { try checkFullTurns(p); try checkLiveBuckets(p) } catch { return head + error.localizedDescription }
         guard p.mohoOrigin != nil else {
             return head + "缺少原件指纹。请从原件新建工程，编辑后重新选择同一原件。"
         }
@@ -603,6 +613,9 @@ enum MohoPreflight {
                 issue(.limit, error.rawValue, error.scope, affected[error] ?? 0)
             }
         }
+        issue(.limit,"smartFullTurn","整圈智能骨所在图层（拒绝生成 .moho 或回写副本）",layers {
+            $0.smartChannels?.contains(where: { $0.fullTurn }) == true
+        })
         issue(.omitted,"smartVisibility","非矢量层、专用层或已有时间块的智能骨显隐开关",layers {
             $0.smartChannels?.contains(where:{ $0.property == .layerVisibility }) == true && !supportsSmartVisibility($0,in:p)
         })

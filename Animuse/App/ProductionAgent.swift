@@ -10,13 +10,32 @@ struct DirectorRequest: Identifiable {
     var localOnly = false
     var trace = ProductionTrace()
 
-    static func legend(_ text: String) -> Bool {
+    enum TigerRole { case unspecified, required, excluded }
+
+    /// Keep the offline demo selector and the board validator in agreement.
+    /// These are common non-actor compounds, not a general entity recognizer.
+    static func tigerRole(_ text:String) -> TigerRole {
         let s = text.lowercased()
-        return (s.contains("武松") || s.contains("wu song") || s.contains("wusong"))
-            && (s.contains("虎") || s.contains("tiger"))
+        guard s.contains("虎") || s.contains("tiger") else { return .unspecified }
+        let other = #"虎丘|虎门|虎跳峡|爬山虎|壁虎|虎鲸|虎鲨|虎斑猫|虎皮鹦鹉|虎皮兰|虎头鞋|虎虎生威|马马虎虎|虎背熊腰|\btiger (?:hill|lilies|lily|sharks?|moths?|prawns?)\b"#
+        let story = s.replacingOccurrences(of:other,with:" ",options:.regularExpression)
+        let excluded = #"(?:不要|没有|别用|不需要|不出现|不加|不画|禁止)\s*(?:出现|加入|添加|画|有|用)?\s*(?:一只)?(?:老|猛)?虎(?:出现|入镜|出场)?(?=$|[\s，,。；;！!？?])|\b(?:without|no|exclude)\s+(?:(?:a|the|any)\s+)?tigers?\b"#
+        if story.range(of:excluded,options:.regularExpression) != nil { return .excluded }
+        if story.contains("虎") || story.range(of:#"(?<![a-z])tigers?(?![a-z])"#,options:.regularExpression) != nil {
+            return .required
+        }
+        return .unspecified
     }
 
-    private static let localPrefix = #"^(?:(?:请|请用|用)?(?:只用本机|仅在本机|仅本机|本机|离线模式|离线|不联网|不要联网|别联网|不要上传|不上传|别上传|不发云端|不要发到云端|不要发到云|不要云端|不用云端|不使用云|仅本地|本地|local only\b|fully offline\b|offline\b|no cloud\b)[\s：:，,。；;]*)+"#
+    static func legend(_ text: String) -> Bool {
+        let s = text.lowercased()
+        guard s.contains("武松") || s.contains("wu song") || s.contains("wusong") else { return false }
+        let visual = FilmAgentStory.routingBrief(s)
+        return (visual.contains("武松") || visual.contains("wu song") || visual.contains("wusong"))
+            && tigerRole(visual) == .required
+    }
+
+    private static let localPrefix = #"^(?:(?:请|请用|用)?(?:只用本机|仅在本机|仅本机|只在本机|本机|保持离线|离线模式|离线|不联网|不要联网|别联网|不要上传|不上传|别上传|不发云端|不要发到云端|不要发到云|不要云端|不用云端|不使用云|不上云|不走云端|不要发送云端|不用网络|不开网络|只用本地|仅本地|本地|local only\b|fully offline\b|offline\b|no cloud\b)[\s：:，,。；;]*)+"#
 
     static func requestsLocalOnly(_ text: String) -> Bool {
         let raw = text.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
@@ -27,8 +46,12 @@ struct DirectorRequest: Identifiable {
         if goal.lowercased().range(of:localPrefix,options:.regularExpression) != nil { return true }
         let s = FilmAgentStory.routingBrief(goal).trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         if s.range(of:localPrefix,options:.regularExpression) != nil { return true }
-        return ["只用本机","仅在本机","保持离线","不联网","不要联网","别联网","不要上传","不要发到云","不要发送云端",
+        // A trailing offline direction is just as binding as a prefix, even
+        // in the action drawer. Only inspect the dialogue-free controls.
+        return ["只用本机","仅在本机","不联网","不要联网","别联网","不要上传","不要发到云","不要发送云端",
                 "不用云端","不使用云","do not upload","don't upload","do not use the cloud","no cloud","local only"].contains(where:s.contains)
+            || s.range(of:#"离线|只用本地|仅本地|本地生成|本地完成|只在本机|仅本机|不上传|别上传|不上云|不走云端|不开网络|不用网络|不发云端|不要云端|\boffline\b|\bwithout (?:cloud|internet|network)\b"#,
+                       options:.regularExpression) != nil
     }
 
     static func withoutLocalPrefix(_ text: String) -> String {
@@ -329,8 +352,10 @@ struct DirectorBoard: Codable, Equatable {
         }
         let names = cast.map(\.name).joined(separator:" ").lowercased()
         let input = brief.lowercased()
+        let tiger = DirectorRequest.tigerRole(FilmAgentStory.routingBrief(input))
+        let hasTiger = cast.contains { DirectorRequest.tigerRole($0.name) == .required }
         if (input.contains("武松") && !names.contains("武松")) ||
-            ((input.contains("虎") || input.contains("tiger")) && !(names.contains("虎") || names.contains("tiger"))) ||
+            (tiger == .required && !hasTiger) || (tiger == .excluded && hasTiger) ||
             cast.contains(where:{ DirectorRequest.conflict($0.name,with:input) }) {
             throw DirectionFailure("选角与原文不符，已拦截替代角色。请明确列出主角再试。")
         }

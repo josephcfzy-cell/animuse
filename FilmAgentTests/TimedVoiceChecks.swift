@@ -46,6 +46,14 @@ extension FilmAgentTests {
         }
 
         FilmFixture.reset(); MiMoOfflineProtocol.reset()
+        let refused = AppModel()
+        refused.plannerKind = .cloud
+        let unsupported = film + "，小兔说：“别传给画师。”"
+        await refused.runConversationFilm(.init(brief:unsupported),assets:.init(previewOnly:true,draft:unsupported),
+                                          protocolClass:FilmFixture.self)
+        check(refused.commits == 0 && refused.filmAgent.failure != nil && refused.chatDraft == unsupported &&
+              FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0,
+              "unparsed direct speech remains in draft: no visual, drawing or speech request")
         let vm = AppModel()
         vm.plannerKind = .cloud // A real privacy selection overrides a saved cloud model and MiMo key.
         if let path = ProcessInfo.processInfo.environment["ANIMUSE_FILM_TIMED_EXPORT"], !path.isEmpty {

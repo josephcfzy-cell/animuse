@@ -177,7 +177,7 @@ struct StudioReview: Identifiable {
             return min(proposed.duration,max(0,item.action.from))
         }
         if let op = StudioWorkspace(rawValue:item.action.preset),
-           op == .rigBoneKey || op == .rigLayerKey || op.hasRigStepFrame || op.hasRigPointFrame,
+           op.hasRigScalarFrame || op.hasRigStepFrame || op.hasRigPointFrame,
            let frame = Int(exactly:item.action.from) {
             return min(proposed.duration,proposed.frameClock.seconds(frame))
         }

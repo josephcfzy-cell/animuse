@@ -30,6 +30,83 @@ final class ProductionAgentTests:XCTestCase {
         }
     }
 
+    func testTigerCastGroundingIsSharedWithTheDemoSelector() throws {
+        var friends = DirectorBoard.legend
+        friends.cast[1].name = "李逵"
+        for brief in ["武松在虎丘遇见李逵", "武松与李逵在虎门看壁虎", "武松和李逵种爬山虎",
+                      "武松和李逵看虎鲸", "Wu Song meets Li Kui at Tiger Hill",
+                      "剧情成片：武松看向李逵。李逵说：“山上有猛虎。”。武松点头。"] {
+            XCTAssertFalse(DirectorRequest.legend(brief),brief)
+            XCTAssertNoThrow(try friends.checked(brief:brief),brief)
+        }
+        for brief in ["武松与李逵，不要老虎", "武松和李逵，不出现猛虎", "Wu Song without a tiger"] {
+            XCTAssertFalse(DirectorRequest.legend(brief))
+            XCTAssertNoThrow(try friends.checked(brief:brief))
+            XCTAssertThrowsError(try DirectorBoard.legend.checked(brief:brief))
+        }
+        for brief in ["武松打虎", "武松与虎", "武松在虎丘遇见猛虎", "武松别让老虎逃跑", "Wu Song and a tiger"] {
+            XCTAssertTrue(DirectorRequest.legend(brief))
+            XCTAssertNoThrow(try DirectorBoard.legend.checked(brief:brief))
+            XCTAssertThrowsError(try friends.checked(brief:brief))
+        }
+    }
+
+    func testManualDirectorUsesOriginalAndCurrentLocalPolicy() throws {
+        let story = "剧情成片：小兔在海边走。小兔挥手。小兔回家。"
+        for raw in ["只用本机，"+story, "预演：Agent：仅本机，"+story, "预览：离线，Agent："+story,
+                    story+"不上云。", story+"不要上传。", "offline: make a short film", "make a short film without internet"] {
+            let request = DirectorDraftPrivacy.manualRequest(raw)
+            XCTAssertEqual(request.brief,raw)
+            XCTAssertTrue(request.localOnly,raw)
+            var gate = DirectorDraftPrivacy()
+            gate.observe(raw)
+            gate.observe("已经改过要求")
+            XCTAssertTrue(gate.locked)
+            XCTAssertThrowsError(try gate.check([story],remote:true))
+            XCTAssertNoThrow(try gate.check([story],remote:false))
+        }
+        let gate = DirectorDraftPrivacy()
+        let safe = DirectorDraftPrivacy.fields(brief:story,requiredNames:"小兔",notes:"第二镜推近",board:.legend)
+        XCTAssertNoThrow(try gate.check(safe,remote:true))
+        XCTAssertFalse(DirectorDraftPrivacy.manualRequest(story).localOnly)
+        XCTAssertFalse(DirectorRequest.requestsLocalOnly("剧情成片：小兔说：“不要上传，只用本机。”。小兔走了。"))
+        for index in safe.indices {
+            for blocked in ["仅本机，第二镜推近","第三镜不要上传","旁白：“私密内容”","改为小兔说：“私密内容”",
+                            "配音：未加引号","小米旁白：『未闭合","token: demo","当前凭据"] {
+                var draft = safe
+                draft[index] = blocked
+                XCTAssertThrowsError(try gate.check(draft,remote:true,keys:["当前凭据"])) { error in
+                    XCTAssertFalse(error.localizedDescription.contains("私密内容"))
+                    XCTAssertFalse(error.localizedDescription.contains("当前凭据"))
+                }
+            }
+        }
+        XCTAssertEqual(safe.count,4 + 2*DirectorBoard.legend.cast.count + DirectorBoard.legend.shots.count)
+        XCTAssertTrue(safe.contains(DirectorBoard.legend.shots[0].beat))
+        XCTAssertTrue(safe.contains(DirectorBoard.legend.cast[0].design))
+        XCTAssertTrue(safe.contains(DirectorBoard.legend.title))
+    }
+
+    func testManualDirectorNeverStripsOrForwardsSpeech() throws {
+        let regular = "做一段 8 秒小兔短片"
+        let voices = [regular+"，旁白：“请等等。”", regular+"，小米旁白：『请等等。』",
+                      regular+"，0秒 小兔台词：“请等等。”", "剧情成片：小兔走来。小兔说：“请等等。”。小兔挥手。",
+                      "剧情成片（镜头时长：2、3、3秒）：小兔走来。小兔说：“请等等。”。小兔挥手。"]
+        for raw in voices {
+            let voice = try FilmAgentStory.VoicePlan.parse(raw)
+            XCTAssertEqual(voice.line ?? voice.cues.first?.text,"请等等。")
+            XCTAssertFalse(voice.story.contains("请等等"))
+            XCTAssertTrue(FilmAgentStory.needsSpeechPreview(raw))
+            for remote in [false,true] {
+                XCTAssertThrowsError(try DirectorDraftPrivacy().check(["预演：Agent："+raw],remote:remote))
+            }
+        }
+        XCTAssertFalse(FilmAgentStory.needsSpeechPreview(regular))
+        XCTAssertFalse(FilmAgentStory.needsSpeechPreview("剧情成片（镜头时长：2、3、3秒）：小兔走来。小兔停下。小兔挥手。"))
+        XCTAssertTrue(FilmAgentStory.needsSpeechPreview(regular+"，旁白：“没结束"))
+        XCTAssertTrue(FilmAgentStory.needsSpeechPreview(regular+"，小兔说：“别传给画师。”"))
+    }
+
     func testNaturalStoryDeliveryRouting() throws {
         let body = "小狐狸走来。小兔说：“不要导出，等我回来！”。小狐狸挥手。"
         for prefix in ["根据以下剧情生成视频：", "帮我把这段故事制作成影视级动画短片：",

@@ -13,6 +13,7 @@ enum StudioDirectory {
         let title:String
         let description:String
         let prompt:String
+        var separateRequest:Bool { group == .edit && StudioToolScope.excludedAgentEdits.contains(id) }
         init(_ group:Group,_ id:String,_ title:String,_ prompt:String,_ description:String = "") {
             self.group = group; self.id = id; self.title = title; self.prompt = prompt; self.description = description
         }
@@ -76,6 +77,8 @@ enum StudioDirectory {
         StudioMasterExtract.id:StudioMasterExtract.example,
         StudioMasterSlip.id:StudioMasterSlip.example,
         StudioMasterSlide.id:StudioMasterSlide.example,
+        "link_rig_bone_delete":"角色引用骨骼删键 《分身》 原骨《前腿》 第24帧 旋转",
+        "link_rig_layer_delete":"角色引用图层删键 《分身》 原层《围巾》 第24帧 不透明度",
         "link_rig_point_offset":"角色引用节点偏移 《分身》 原层《围巾》 形状0 锚点1 偏移8,-4",
         "link_rig_point_key":"角色引用节点键 《分身》 原层《围巾》 形状0 入柄1 第12帧 偏移0,-6；第24帧 偏移0,0",
         "link_rig_point_delete":"角色引用节点删键 《分身》 原层《围巾》 形状0 入柄1 第12帧",
@@ -88,7 +91,8 @@ enum StudioDirectory {
 
     static let items:[Item] = {
         var list = StudioToolFinder.entries.map { e in
-            Item(.edit,e.id,e.title,StudioBatchEdit(rawValue:e.id)?.example ?? editExamples[e.id] ?? "仅用工具 " + e.id + "：",e.contract)
+            let note = StudioToolScope.excludedAgentEdits.contains(e.id) ? StudioToolScope.separateRequestNote + "\n" : ""
+            return Item(.edit,e.id,e.title,StudioBatchEdit(rawValue:e.id)?.example ?? editExamples[e.id] ?? "仅用工具 " + e.id + "：",note + e.contract)
         }
         for id in StudioDiscovery.inspectionNames {
             let names = StudioDiscovery.queries.filter { $0.value == id }.map(\.key).sorted()

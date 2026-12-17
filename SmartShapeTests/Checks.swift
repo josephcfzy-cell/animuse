@@ -290,6 +290,103 @@ check(props.layers[0].smartChannels?.map(\.driver) == [b])
 check(props.bones.last?.smartChannels == nil && props.camera.smartChannels == nil)
 try ProjectFile.validate(props)
 
+// Opt-in periodic scalar. Reference uses a forward-only 0…360 polygon,
+// independent of the production signed-remainder and interpolation paths.
+do {
+    var base = legacy
+    for (angle,x) in [(-180.0,8.0),(-90,-12),(90,24),(180,8)] {
+        try base.setSmartChannel(target:id,driver:a,property:.layerX,angle:angle,delta:x)
+    }
+    for s in [-1.0,1.0] {
+        try base.setSmartChannel(target:id,driver:a,property:.layerY,angle:180*s,delta:9*s)
+    }
+    let original = base.layers[0].smartChannels![0]
+    check(!original.fullTurn && original.canLoop)
+    near(SmartChannelTrack.sample([original],rotations:[a:270])[.layerX]!,8)
+    let oldWire = try JSONEncoder().encode(original)
+    check(!String(decoding:oldWire,as:UTF8.self).contains("fullTurnProperty"))
+    check(try JSONDecoder().decode(SmartChannelTrack.self,from:oldWire) == original)
+    reject { try base.keySmartDriver(driver:a,angle:720,time:1) }
+    reject { try base.setSmartFullTurn(target:id,driver:a,property:.layerY,enabled:true) }
+    reject { try base.setSmartFullTurn(target:id,driver:a,property:.layerOpacity,enabled:true) }
+
+    let editor = AppModel()
+    editor.project = base
+    try editor.commitSmartDial("360",epoch:editor.documentEpoch,revision:editor.revision) { draft in
+        try draft.setSmartFullTurn(target:id,driver:a,property:.layerX,enabled:true)
+    }
+    var scene = editor.project
+    check(editor.history.undo(current:scene,time:0)?.0 == base)
+    let track = scene.layers[0].smartChannels![0]
+    check(track.fullTurn && track.stops == original.stops)
+    check(SmartChannelTrack.remap([track],{ _ in b })?.first?.fullTurn == true)
+    for angle in [-720.0,-360,0,360,720,1080] { check(track.sampleAngle(angle) == 0) }
+    for angle in [-900.0,-540,-180,180,540,900] { check(track.sampleAngle(angle) == 180) }
+    for angle in [Double.nan,.infinity,-Double.infinity] {
+        check(SmartChannelTrack.sample([track],rotations:[a:angle]).isEmpty)
+    }
+    func reference(_ angle:Double) -> Double {
+        let x = angle - floor(angle / 360) * 360
+        let lut = [0.0,24,8,-12,0]
+        let i = min(3,Int(x / 90))
+        return lut[i] + (lut[i+1] - lut[i]) * ((x-Double(i*90))/90)
+    }
+    for tick in -2880...2880 {
+        let degrees = Double(tick)/2
+        let actual = SmartChannelTrack.sample([track],rotations:[a:degrees])[.layerX] ?? 0
+        near(actual,reference(degrees))
+    }
+    for corner in [-720.0,-540,-360,-180,0,180,360,540,720] {
+        for angle in [corner.nextDown,corner.nextUp,corner-1e-8,corner+1e-8] {
+            near(SmartChannelTrack.sample([track],rotations:[a:angle])[.layerX] ?? 0,reference(corner))
+        }
+    }
+    var imported = track
+    imported.stops[1].incoming = .init(hold:false,cp1:nil,cp2:nil,window:Vec2(0.3,0.7))
+    reject { try SmartChannelTrack.validate([imported],bones:[a],layer:slat) }
+    reject { _ = try JSONEncoder().encode(imported) }
+    let unchanged = scene
+    reject { try scene.setSmartChannel(target:id,driver:a,property:.layerX,angle:180,delta:7) }
+    reject { try scene.removeSmartChannel(target:id,driver:a,property:.layerX,angle:-180) }
+    reject { try scene.setSmartChannel(target:id,driver:a,property:.layerX,angle:25,delta:2,easing:.segmentStep) }
+    reject { try scene.keySmartDriver(driver:a,angle:3600.01,time:1) }
+    check(scene == unchanged)
+    var malformed = try JSONSerialization.jsonObject(with:JSONEncoder().encode(track)) as! [String:Any]
+    check(malformed["property"] == nil && malformed["fullTurnProperty"] as? String == "layerX")
+    for field in ["property","scopedProperty","scope"] {
+        var broken = malformed; broken[field] = "layerX"
+        reject { _ = try JSONDecoder().decode(SmartChannelTrack.self,from:JSONSerialization.data(withJSONObject:broken)) }
+    }
+    malformed["fullTurnProperty"] = "boneX"
+    reject { _ = try JSONDecoder().decode(SmartChannelTrack.self,from:JSONSerialization.data(withJSONObject:malformed)) }
+
+    // Mix a named action first, then wrap this one target, not its driver.
+    var take = scene, source = BoneAnimation()
+    source.rotation.setKey(time:0,value:0,easing:.linear)
+    source.rotation.setKey(time:2,value:-1440,easing:.linear)
+    let action = ActionClip(name:"Counterspin",duration:2,bones:[a:source],layers:[:])
+    try take.storeAction(action)
+    try take.linkAction(clipID:action.id,name:"half",start:0,duration:2,weight:0.5)
+    let sample = Pose(project:take,time:0.75)
+    near(sample.dialRotations[a]!, -270)
+    near(sample.layerTransform[id]!.apply(slat.pivot),slat.pivot + Vec2(24,-9))
+
+    try scene.keySmartDriver(driver:a,angle:-720,time:0)
+    try scene.keySmartDriver(driver:a,angle:720,time:2)
+    let restored = try ProjectFile.decode(JSONEncoder().encode(scene))
+    check(restored == scene)
+    for frame in 0...48 {
+        let pose = Pose(project:restored,time:Double(frame)/24)
+        let degrees = Double(frame*30-720)
+        near(pose.dialRotations[a]!,degrees)
+        near(pose.layerTransform[id]!.apply(slat.pivot),
+             slat.pivot + Vec2(reference(degrees),max(-9,min(9,degrees/20))))
+    }
+    try scene.setSmartFullTurn(target:id,driver:a,property:.layerX,enabled:false)
+    check(scene.layers == base.layers && scene.bones == restored.bones)
+    near(Pose(project:scene,time:2).layerTransform[id]!.apply(slat.pivot),slat.pivot + Vec2(8,9))
+}
+
 // A held Bool gate is independent of opacity, even when the same angle
 // also edits alpha. Neither interpolation nor a new frame may be invented.
 do {

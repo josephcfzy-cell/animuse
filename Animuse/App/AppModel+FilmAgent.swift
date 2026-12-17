@@ -611,6 +611,9 @@ extension AppModel {
             }
             let shotTiming = try FilmAgentStory.ShotTiming.parse(raw)
             var voicePlan = try FilmAgentStory.VoicePlan.parse(raw)
+            guard !FilmAgentStory.unparsedSpeech(voicePlan.story) else {
+                throw DirectionFailure("对白格式不明确，未发送。请用「剧情成片：小兔说：“出发！”。」或在故事末尾写「旁白：“出发！”」。")
+            }
             let duck = FilmAgentStory.storyBody(voicePlan.story) == nil ? (voicePlan.story,false) :
                 FilmDialogueMix.directive(voicePlan.story)
             let room = FilmAtmosphereBridge.directive(duck.0)

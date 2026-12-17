@@ -317,6 +317,7 @@ private struct StudioHandoffSheet: View {
         case .face: FacePerformanceSheet()
         case .styles: StyleBookSheet()
         case .moho: MohoExchangeSheet()
+        case .mohoAction: NavigationStack { ImportPortableAction(moho: true) }
         case .luaBounce: NavigationStack { LuaWorkbench(template: .bounce) }
         case .luaShake: NavigationStack { LuaWorkbench(template: .shake) }
         case .luaOrbit: NavigationStack { LuaWorkbench(template: .orbit) }

@@ -26,6 +26,7 @@ enum StudioInventory {
         }
         return json(["protocol":"animuse.studio.v1","scope":"registered_dispatch_not_device_or_provider_verification",
                      "explicitOrderedEditToolIDs":StudioToolScope.contracts.keys.sorted(),
+                     "excludedAgentEditToolIDs":StudioToolScope.excludedAgentEdits.sorted(),
                      "directory":StudioDirectory.items.map { ["id":$0.id,"group":$0.group.rawValue,"title":$0.title,"draft":$0.prompt] },
                      "unmappedDocumentIDs":StudioBridge.documentIDs.subtracting(StudioToolScope.contracts.keys).sorted(),
                      "routerHandoffs":StudioDirectory.single.keys.sorted(),

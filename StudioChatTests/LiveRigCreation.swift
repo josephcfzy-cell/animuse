@@ -48,12 +48,13 @@ private final class LiveRigCreationTransport: URLProtocol {
             }
             steps.append(("inspect_rig_point",["instance":instance,"source":source,"shape":shape,"role":role,
                                                "command":command,"frame":frame]))
-        } else if ["link_rig_bone_key","link_rig_bone_follow","link_rig_layer_key","link_rig_layer_follow"].contains(tool),
+        } else if let op = StudioWorkspace(rawValue:tool), let kind = op.rigScalarKind,
                   let instance = fields["target"] as? String, let source = fields["switchTo"] as? String,
                   let channel = fields["shape"] as? String {
-            steps.append(("inspect_rig_channel",["instance":instance,"source":source,
-                                                "kind":tool.hasPrefix("link_rig_bone_") ? "bone" : "layer",
-                                                "channel":channel,"frame":fields["from"] as? Int ?? scalarFollowFrame]))
+            let read:(String,[String:Any]) = ("inspect_rig_channel",["instance":instance,"source":source,"kind":kind,
+                                                                    "channel":channel,"frame":fields["from"] as? Int ?? scalarFollowFrame])
+            if op.isRigScalarDelete { steps.insert(read,at:steps.count-1) }
+            steps.append(read)
         } else { steps.append(("inspect_project",["kind":"scene","page":1])) }
         steps.append(finish)
         return steps
@@ -1724,6 +1725,190 @@ extension StudioChatTests {
         if failures.count == before { print("PASS private rig timing: \(total-begin) checks, 579 quarter-frame samples and 110 retained seam samples, all three mocked Agent wires.") }
     }
 
+    /// Two original objects share a name. Two instances carry the same
+    /// rotation, and their X keys can pose as it. The inherited Action is
+    /// moving even when the private keys on that axis hold still.
+    @MainActor static func liveRigScalarDeleteChat(scene:Project,arm:UUID,paw:UUID) async throws {
+        typealias Fields = [String:Any]
+        let link = scene.liveRigReferences[0]
+        let cfg = URLSessionConfiguration.ephemeral; cfg.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:cfg)
+        defer { session.invalidateAndCancel() }
+        for bone in [true,false] {
+            let op:StudioWorkspace = bone ? .rigBoneDelete : .rigLayerDelete
+            let source = bone ? arm : paw
+            let axis:LinkedScenes.RigScalarAxis = bone ? .bone(.rotation) : .layer(.rotation)
+            let prefix = op.title+" 《第一分身》 "+(bone ? "原骨" : "原层")+"《前爪》"
+            func edit(_ e:LinkedScenes.LiveRigChannelEdit,_ p:inout Project) throws {
+                if bone { try p.editRigReferenceChannel(link.groupID,sourceBone:arm,channel:.rotation,edit:e) }
+                else { try p.editRigReferenceLayerChannel(link.groupID,sourceLayer:paw,channel:.rotation,edit:e) }
+            }
+            for last in [false,true] {
+                var p = scene
+                if last {
+                    try edit(.followSource,&p)
+                    try edit(.key(frame:0,value:-27),&p)
+                } else {
+                    try edit(.key(frame:41,value:33,outgoing:.easeOut),&p)
+                    try edit(.key(frame:42,value:-27),&p)
+                    try edit(.key(frame:74,value:11),&p)
+                    if bone {
+                        p.linkedScenes![0].rigBoneChannels![0].track.keys[1].curveWindow = Vec2(0.25,0.75)
+                        p.linkedScenes![0].rigBoneChannels![0].track.keys[1].editorialLabel = .turquoise
+                    } else {
+                        p.linkedScenes![0].rigLayerChannels![0].track.keys[1].curveWindow = Vec2(0.25,0.75)
+                        p.linkedScenes![0].rigLayerChannels![0].track.keys[1].editorialLabel = .turquoise
+                    }
+                    try p.refreshRigReferences()
+                }
+                let frame = last ? 0 : 42, time = p.frameClock.seconds(frame)
+                let goal = prefix+" 第\(frame)帧 旋转"
+                guard let track = axis.privateTrack(source,in:p.liveRigReferences[0]),
+                      let key = track.keys.first(where:{ $0.time == time }),
+                      let literal = StudioWorkspace.literalRigPlan(goal), let action = literal.actions.first
+                else { check(false,"missing exact private scalar fixture "+goal); return }
+                if !last {
+                    var subframe = p
+                    // Deliberately inside Track.key's hit tolerance, but not
+                    // the exact frame address exposed by inspect_rig_channel.
+                    if bone { subframe.linkedScenes![0].rigBoneChannels![0].track.keys[2].time += 1e-10 }
+                    else { subframe.linkedScenes![0].rigLayerChannels![0].track.keys[2].time += 1e-10 }
+                    try subframe.refreshRigReferences()
+                    check(PreparedPlan(literal,project:subframe,at:0).editedProject == nil,
+                          "subframe key must not be rounded onto a destructive command")
+                    var copied = action
+                    copied.switchTo = (bone ? link.bones[arm]! : link.layers[paw]!).uuidString
+                    check(StudioWorkspace.RigScalarDeletion(copied,in:p) == nil,"no copied-child substitution")
+                    var extra = action; extra.hint = "easeOut"
+                    check(!op.valid(extra),"a delete cannot also author easing")
+                    extra = action; extra.value = 17
+                    check(!op.valid(extra),"a delete cannot change a value")
+                }
+                let untouched = track.keys.filter { $0.id != key.id }
+                var native = p
+                try edit(.deleteKey(key.id),&native)
+                let kept = axis.privateTrack(source,in:native.liveRigReferences[0])
+                check((kept?.keys ?? []) == untouched && (kept == nil) == last &&
+                      native.liveRigReferences[1] == p.liveRigReferences[1] &&
+                      native.bone(arm) == p.bone(arm) && native.layer(paw) == p.layer(paw),
+                      "native scalar deletion keeps every other authored key and the sibling "+goal)
+                let fields:Fields = ["preset":op.rawValue,"target":"第一分身","switchTo":"前爪",
+                                     "shape":"rotation","from":frame]
+                let calls = try LiveRigCreationTransport.agentScript(op.rawValue,fields)
+                let vm = AppModel()
+                vm.project = p; vm.plannerKind = .cloud; vm.cloudAPIKey = "rig-fixture-token"
+                vm.cloudModel = "rig-fixture"; vm.animationAgentTestTransport = LiveRigCreationTransport.self
+                vm.cloudProvider = bone ? .openAI : .anthropic
+                vm.cloudBaseURL = "https://example.invalid/v1" + (last && bone ? "/responses" : "")
+                vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                                  model:vm.cloudModel,provider:vm.cloudProvider,session:session)
+                LiveRigCreationTransport.packets = []; LiveRigCreationTransport.agentSteps = []
+                for bad in [goal+" 0",goal+" 出段 保持",goal+"；"+goal,prefix+" 第43帧 旋转",prefix+" 第999帧 旋转"] {
+                    await vm.sendChat(bad)
+                    check(vm.pendingStudioReview == nil && vm.project == p && LiveRigCreationTransport.packets.isEmpty,
+                          "literal missing/extra or interpolated key stays local "+bad)
+                }
+                await vm.sendChat((last ? "只用本机，Agent：" : "")+goal)
+                guard let local = vm.pendingStudioReview else { check(false,"missing local scalar delete "+goal); return }
+                check(local.initialTime == time && local.proposed == native && local.original == p &&
+                      local.summary.joined().contains(last ? "恢复跟随来源" : "保留该轴其余") &&
+                      LiveRigCreationTransport.packets.isEmpty,"show actual scalar key and final-key impact "+goal)
+                if last { vm.revision += 1 }
+                vm.finishStudioReview(local,apply:last)
+                check(vm.project == p && !vm.history.canUndo,"cancel/stale review leaves private tracks intact")
+                try scalarDeleteWitnessChecks(p,goal:goal,action:action,steps:calls,native:native)
+                LiveRigCreationTransport.agentSteps = calls
+                await vm.sendChat("Agent："+goal)
+                guard let review = vm.pendingStudioReview else {
+                    check(false,"missing agent scalar delete "+goal+" "+(vm.chatMessages.last?.text ?? "")); return
+                }
+                let results = try LiveRigCreationTransport.lastResults()
+                let reads = results.filter { $0["authored_track_matches"] as? Bool == true }
+                let before = reads.first, after = reads.last
+                check(reads.count == 2 && before?["has_key"] as? Bool == true &&
+                      before?["key_value"] as? Double == key.value && after?["has_key"] as? Bool == false &&
+                      after?["key_count"] as? Int == untouched.count && after?["private_track"] as? Bool == !last,
+                      "wire observes exact private key then its disappearance "+goal)
+                check(LiveRigCreationTransport.packets.count == calls.count && LiveRigCreationTransport.agentSteps.isEmpty &&
+                      review.proposed == native && review.initialTime == time && vm.project == p && !vm.history.canUndo,
+                      "Agent native-equal review before mutation "+goal)
+                vm.finishStudioReview(review,apply:true)
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("one-private-"+UUID().uuidString+".animuse-pack")
+                defer { try? FileManager.default.removeItem(at:file) }
+                try ProjectPack.save(vm.project,audioURL:nil,to:file)
+                let reopened = try ProjectPack.load(Data(contentsOf:file)).0
+                check(reopened == native && vm.lastStudioReceipt?.tools == [op.rawValue] && vm.history.undoStack.count == 1,
+                      "approved scalar delete survives pack reopen "+goal)
+                for f in [0,3,41,42,43,59,74,88] {
+                    let at = reopened.frameClock.seconds(f), evaluated = reopened.evaluatingActions(at:at)
+                    let original = bone ? evaluated.bone(arm)!.anim.rotation : evaluated.layer(paw)!.anim.rotation
+                    let sampled = axis.materializedTrack(source,in:link,project:evaluated)?.value(at:at)
+                    check(sampled == (kept ?? original).value(at:at),"surviving curve or restored Action sample F\(f) "+goal)
+                }
+                vm.undo()
+                check(vm.project == p && !vm.history.canUndo && vm.exportRequests.isEmpty,"one undo restores the private key")
+            }
+        }
+    }
+
+    @MainActor static func scalarDeleteWitnessChecks(_ p:Project,goal:String,action:ActionSpec,
+                                                     steps:[(String,[String:Any])],native:Project) throws {
+        typealias Fields = [String:Any]
+        func call(_ name:String,_ args:Fields) throws -> StudioToolCall {
+            try StudioToolCall(id:UUID().uuidString,name:name,arguments:args)
+        }
+        guard let index = steps.firstIndex(where:{ $0.0 == "apply_edit" }), index > 0 else {
+            check(false,"missing scalar delete tool call"); return
+        }
+        let address = steps[index-1].1
+        let write = try call("apply_edit",steps[index].1)
+        let finish = try call("finish_task",["outcome":"complete","note":"checked"])
+        var session = AnimationAgent.Stage(project:p,goal:goal,at:0.1)
+        for entry in steps.prefix(index-1) { _ = session.read(try call(entry.0,entry.1)) }
+        check(session.prepare(write) == nil && session.draft == p,"no private deletion without a pre-read")
+        let swaps:[(String,Any)] = [("instance","第二分身"),("source","后爪"),("channel","x"),
+                                    ("kind",action.preset == "link_rig_bone_delete" ? "layer" : "bone"),
+                                    ("frame",action.from == 0 ? 41 : 43)]
+        var incorrect = [StudioToolCall]()
+        for (field,value) in swaps {
+            var args = address; args[field] = value
+            let read = try call("inspect_rig_channel",args)
+            incorrect.append(read)
+            _ = session.read(read)
+            check(session.prepare(write) == nil,"wrong \(field) pre-read cannot authorize "+goal)
+        }
+        let exact = try call("inspect_rig_channel",address)
+        _ = session.read(exact)
+        guard let plan = session.prepare(write), plan.actions == [action] else {
+            check(false,"missing exact scalar deletion preflight "+goal); return
+        }
+        let prepared = PreparedPlan(plan,project:p,at:0.1)
+        var altered = native
+        try altered.editRigReferenceChannel(p.liveRigReferences[1].groupID,
+            sourceBone:p.liveRigReferences[1].bones.keys.first!,channel:.scaleY,edit:.key(frame:0,value:1.25))
+        let forged = PreparedPlan(scene:plan,report:prepared.report,verifiedProject:altered)
+        var attacked = session
+        check(attacked.receive(forged,requested:plan)["ok"] as? Bool == false && attacked.draft == p,
+              "even a valid native result cannot also change another replica")
+        let receipt = session.receive(prepared,requested:plan)
+        let proof = receipt["verify_with_inspect_rig_channel"] as? Fields
+        check(proof?["channel"] as? String == action.shape && proof?["frame"] as? Int == Int(action.from) &&
+              session.draft == native && !session.checkedAfterEdit,"exact pre-read cannot complete a deletion")
+        for read in incorrect {
+            _ = session.read(read)
+            check(session.read(finish)["ok"] as? Bool == false && !session.ended,
+                  "different address cannot verify a disappearance")
+        }
+        _ = session.read(exact)
+        check(session.read(finish)["ok"] as? Bool == true && session.sealed()?.editedProject == native,
+              "only exact post-read seals the correct clip")
+        var wrong = action
+        wrong.preset = action.preset.replacingOccurrences(of:"_delete",with:"_follow"); wrong.from = 0
+        var widened = PlanSpec(); widened.actions = [wrong]
+        check(StudioActions.checkedModelPlan(widened,prompt:goal).actions.isEmpty,
+              "no implicit whole-axis clear, even when deleting the last private key")
+    }
+
     @MainActor static func liveRigScalarAgentChat() async throws {
         try await privateRigCurveChat()
         typealias Fields = [String:Any]
@@ -1771,6 +1956,7 @@ extension StudioChatTests {
         for (owner,id,property,f) in layerKeys {
             try scene.editRigReferenceLayerChannel(owner,sourceLayer:id,channel:property,edit:.key(frame:f,value:angle))
         }
+        try await liveRigScalarDeleteChat(scene:scene,arm:arm.id,paw:paw.id)
         let settings = URLSessionConfiguration.ephemeral
         settings.protocolClasses = [LiveRigCreationTransport.self]
         let session = URLSession(configuration:settings)

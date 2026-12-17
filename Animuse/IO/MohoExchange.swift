@@ -13,6 +13,7 @@ enum MohoExchange {
     static let member = "Project.mohoproj"
     static let maxBytes = 32 * 1_048_576
     static let maxJSON = 16 * 1_048_576
+    static let maxJSONDepth = 96, maxJSONNodes = 1_200_000
 
     struct Draft {
         var project: Project
@@ -153,7 +154,7 @@ enum MohoExchange {
             case 0: throw Problem.format
             default: continue
             }
-            guard (0...96).contains(depth), nodes <= 1_200_000 else { throw Problem.limit }
+            guard (0...maxJSONDepth).contains(depth), nodes <= maxJSONNodes else { throw Problem.limit }
         }
         guard let doc = try? JSONSerialization.jsonObject(with: json) as? Object,
               doc["mime_type"] as? String == mime, doc["major_version"] as? Int == 1,
@@ -167,6 +168,7 @@ enum MohoExchange {
 
     static func encode(_ project: Project, includeProduction: Bool = false) throws -> Output {
         try requireRepresentableMatte(project)
+        try MohoPreflight.checkFullTurns(project)
         try MohoPreflight.checkLiveBuckets(project)
         try ProjectFile.validate(project)
         let writer = MohoWriter(project)

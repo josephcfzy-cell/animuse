@@ -30,6 +30,8 @@ extension StudioCraft {
     智能骨通道 光 驱动 日照 角度60 渐变旋转 增量90 线性
     智能骨通道 光 驱动 日照 角度60 形状1 色标0 填色红 增量80 线性；智能骨通道 光 驱动 日照 角度-60 形状0 线宽 增量4
     删除智能骨通道 光 驱动 日照 角度60 形状1 色标0 填色红
+    智能骨通道 云 驱动 风 角度-180 layerX 增量8 线性；智能骨通道 云 驱动 风 角度180 layerX 增量8 线性；智能骨通道 云 驱动 风 layerX 开启整圈；智能骨转盘 风 2秒 整圈角度720 线性
+    智能骨通道 云 驱动 风 layerX 关闭整圈
     智能骨通道 光 驱动 日照 角度30 图层显隐 隐藏；智能骨通道 光 驱动 日照 角度60 图层显隐 跟随原显隐
     删除智能骨通道 光 驱动 日照 角度30 图层显隐
     智能骨通道 相机 驱动 运镜 角度60 水平环绕 增量15 线性；智能骨通道 相机 驱动 运镜 角度60 对焦距离 增量4 线性
@@ -66,6 +68,24 @@ extension StudioPhrases {
                   StudioDirector.shutter.valid(held) else { return nil }
         }
         return plan
+    }
+
+    static func claimsFullTurn(_ text: String) -> Bool {
+        (text.contains("智能骨通道") && (text.contains("开启整圈") || text.contains("关闭整圈"))) ||
+            (text.contains("智能骨转盘") && text.contains("整圈角度"))
+    }
+
+    /// The existing +180° stop is NOT permission to overwrite it. For a
+    /// multi-step request require the literal list, including any setup keys.
+    static func exactFullTurn(_ text: String) -> PlanSpec? {
+        guard claimsFullTurn(text), let exact = plan(text), !exact.clearFirst,
+              exact.actions.contains(where:StudioCraft.isTurnCommand),
+              exact.actions.allSatisfy({ a in
+                  if a.preset == "smart_driver" { return StudioCraft.driver.valid(a) }
+                  return a.preset == "smart_channel" && SmartProperty(rawValue:a.shape)?.supportsFullTurn == true &&
+                      StudioCraft.channel.valid(a)
+              }) else { return nil }
+        return exact
     }
 
     /// Preserve the complete requested list when a provider proposes a
@@ -154,6 +174,18 @@ extension StudioPhrases {
         }
         if let m = match(#"智能骨转盘\s+"# + name + #"\s+"# + n + "秒" + angle + ease,t) {
             a.preset = "smart_driver"; a.target = m[1]; a.from = number(m[2]); a.rotate = number(m[3]); a.ease = easing(m[4]); return a
+        }
+        if let m = match(#"智能骨转盘\s+"# + name + #"\s+"# + n + #"秒\s+整圈角度\s*"# + n + #"(?:度|°)?"# + ease,t) {
+            a.preset = "smart_driver"; a.target = m[1]; a.from = number(m[2]); a.rotate = number(m[3])
+            a.ease = easing(m[4]); a.text = "turn:key"
+            return StudioCraft.driver.valid(a) ? a : nil
+        }
+        let turn = #"智能骨通道\s+"# + name + #"\s+驱动\s*"# + name + #"\s+(layerX|layerY|layerRotation)\s+(开启整圈|关闭整圈)"#
+        if let m = match(turn,t),
+           let property = SmartProperty.allCases.first(where:{ $0.rawValue.caseInsensitiveCompare(m[3]) == .orderedSame }) {
+            a.preset = "smart_channel"; a.target = m[1]; a.switchTo = m[2]; a.shape = property.rawValue
+            a.rotate = 180; a.value = 0; a.ease = "linear"; a.text = m[4] == "开启整圈" ? "turn:on" : "turn:off"
+            return a
         }
         let corrective = "智能骨形变" + dial + #"\s+强度\s*"# + n + ease
         if let m = match(corrective + #"\s+节点\s*([0-9.+,， \-]{5,1800})"#,t) {

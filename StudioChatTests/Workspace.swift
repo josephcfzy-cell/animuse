@@ -47,11 +47,17 @@ extension StudioChatTests {
         ("rig-key","角色引用骨骼键 《狐影》 原骨《前腿》 第24帧 旋转 38",#"""
         {"actions":[{"preset":"link_rig_bone_key","target":"狐影","switchTo":"前腿","shape":"rotation","from":24,"value":38}]}
         """#),
+        ("rig-delete","角色引用骨骼删键 《狐影》 原骨《前腿》 第24帧 旋转",#"""
+        {"actions":[{"preset":"link_rig_bone_delete","target":"狐影","switchTo":"前腿","shape":"rotation","from":24}]}
+        """#),
         ("rig-follow","角色引用骨骼恢复跟随 《狐影》 原骨《前腿》 旋转",#"""
         {"actions":[{"preset":"link_rig_bone_follow","target":"狐影","switchTo":"前腿","shape":"rotation"}]}
         """#),
         ("rig-layer-key","角色引用图层键 《狐影》 原层《狐爪》 第24帧 不透明度 0.35",#"""
         {"actions":[{"preset":"link_rig_layer_key","target":"狐影","switchTo":"狐爪","shape":"opacity","from":24,"value":0.35}]}
+        """#),
+        ("rig-layer-delete","角色引用图层删键 《狐影》 原层《狐爪》 第24帧 不透明度",#"""
+        {"actions":[{"preset":"link_rig_layer_delete","target":"狐影","switchTo":"狐爪","shape":"opacity","from":24}]}
         """#),
         ("rig-layer-follow","角色引用图层恢复跟随 《狐影》 原层《狐爪》 不透明度",#"""
         {"actions":[{"preset":"link_rig_layer_follow","target":"狐影","switchTo":"狐爪","shape":"opacity"}]}
@@ -292,6 +298,21 @@ extension StudioChatTests {
                               link.rigLayerChannelList.first?.channel == .opacity)) &&
                   replica.anim.opacity.value(at:t) == (keyed ? 0.35 : 0.8),
                   "only the mapped layer opacity changes and then follows the source again")
+        case "rig-delete","rig-layer-delete":
+            guard let link = prior.liveRigReferences.first else { check(false,"no private channels"); return }
+            var manual = prior
+            if id == "rig-delete", let row = link.rigBoneChannelList.first, row.track.keys.count == 2 {
+                try manual.editRigReferenceChannel(link.groupID,sourceBone:row.source,channel:row.channel,
+                                                   edit:.deleteKey(row.track.keys[1].id))
+                check(p.liveRigReferences.first?.rigBoneChannelList.first?.track.keys == [row.track.keys[0]],
+                      "only the exact second private bone key was removed")
+            } else if id == "rig-layer-delete", let row = link.rigLayerChannelList.first, row.track.keys.count == 2 {
+                try manual.editRigReferenceLayerChannel(link.groupID,sourceLayer:row.source,channel:row.channel,
+                                                        edit:.deleteKey(row.track.keys[1].id))
+                check(p.liveRigReferences.first?.rigLayerChannelList.first?.track.keys == [row.track.keys[0]],
+                      "only the exact second private opacity key was removed")
+            } else { check(false,"expected seeded frame zero and explicit frame 24"); return }
+            check(p == manual,"scoped deletion matches the native editor and retains frame zero")
         case "rig-vis-delete":
             check(p.liveRigReferences.first?.rigVisibilityChannelList.first?.keys.count == 1,
                   "delete keeps the authoritative frame-zero visibility exposure")

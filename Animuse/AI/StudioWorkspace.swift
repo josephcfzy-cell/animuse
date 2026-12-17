@@ -14,6 +14,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
     case place = "link_place", local = "link_local", rig = "link_live_rig"
     case rigBoneKey = "link_rig_bone_key", rigBoneFollow = "link_rig_bone_follow"
     case rigLayerKey = "link_rig_layer_key", rigLayerFollow = "link_rig_layer_follow"
+    case rigBoneDelete = "link_rig_bone_delete", rigLayerDelete = "link_rig_layer_delete"
     case rigVisibilityKey = "link_rig_visibility_key", rigVisibilityFollow = "link_rig_visibility_follow"
     case rigVisibilityDelete = "link_rig_visibility_delete"
     case rigDrawingKey = "link_rig_drawing_key", rigDrawingFollow = "link_rig_drawing_follow"
@@ -23,7 +24,8 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
     case segment = "render_checkpoint", whole = "render_checkpoint_clear"
 
     var alwaysReviewsLiveRig: Bool {
-        [.rig,.rigBoneKey,.rigBoneFollow,.rigLayerKey,.rigLayerFollow,.rigVisibilityKey,
+        [.rig,.rigBoneKey,.rigBoneFollow,.rigBoneDelete,.rigLayerKey,.rigLayerFollow,.rigLayerDelete,
+         .rigVisibilityKey,
          .rigVisibilityFollow,.rigVisibilityDelete,.rigDrawingKey,.rigDrawingFollow,.rigDrawingDelete,
          .rigPointOffset,.rigPointFollow,.rigPointKey,.rigPointDelete].contains(self)
     }
@@ -36,6 +38,16 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         switch self {
         case .rigVisibilityKey,.rigVisibilityFollow,.rigVisibilityDelete: return .visibility
         case .rigDrawingKey,.rigDrawingFollow,.rigDrawingDelete: return .drawing
+        default: return nil
+        }
+    }
+
+    var isRigScalarDelete: Bool { self == .rigBoneDelete || self == .rigLayerDelete }
+    var hasRigScalarFrame: Bool { self == .rigBoneKey || self == .rigLayerKey || isRigScalarDelete }
+    var rigScalarKind: String? {
+        switch self {
+        case .rigBoneKey,.rigBoneFollow,.rigBoneDelete: return "bone"
+        case .rigLayerKey,.rigLayerFollow,.rigLayerDelete: return "layer"
         default: return nil
         }
     }
@@ -93,6 +105,8 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .rigBoneFollow: return "角色引用骨骼恢复跟随"
         case .rigLayerKey: return "角色引用图层键"
         case .rigLayerFollow: return "角色引用图层恢复跟随"
+        case .rigBoneDelete: return "角色引用骨骼删键"
+        case .rigLayerDelete: return "角色引用图层删键"
         case .rigVisibilityKey: return "角色引用显隐键"
         case .rigVisibilityFollow: return "角色引用显隐恢复跟随"
         case .rigVisibilityDelete: return "角色引用显隐删键"
@@ -130,6 +144,13 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .rigBoneFollow: return "Explicit 角色引用骨骼恢复跟随 only. target is an exact unique live instance wrapper or group UUID, switchTo the exact original bone name or UUID, shape rotation|x|y|scaleX|scaleY. Clear all private keys of this one existing override and restore source inheritance. No other channel changes. Always requires review."
         case .rigLayerKey: return "Explicit 角色引用图层键 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact original source layer name or UUID mapped into that instance, not the copied child ID or the wrapper. shape=x|y|rotation|scaleX|scaleY|opacity. from is a zero-based absolute frame. value is parent-space pixels ±16384, rotation ±3600 degrees, scale 0.01...10, opacity 0...1. Replace just one instance layer channel, never source, siblings, wrapper placement or visibility. Always requires review." + Self.rigCurveContract
         case .rigLayerFollow: return "Explicit 角色引用图层恢复跟随 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact mapped original layer name or UUID. shape=x|y|rotation|scaleX|scaleY|opacity. Clear one existing private channel and restore its inherited animation. Never edit the original, other instances or other axes. Always requires review."
+        case .rigBoneDelete,.rigLayerDelete:
+            let kind = self == .rigBoneDelete ? "bone" : "layer"
+            let axes = "rotation|x|y|scaleX|scaleY" + (self == .rigLayerDelete ? "|opacity" : "")
+            return "Explicit " + title + " only. target exact live instance wrapper; switchTo exact original " + kind +
+                ", not copy. shape=" + axes + ". from=absolute zero-based project frame of one private key. No value or hint. " +
+                "Delete only that key; the last key resumes inheritance. Agent: inspect_rig_channel at this instance, source, kind=" +
+                kind + ", channel and frame before AND after. Review required."
         case .rigVisibilityKey: return "Explicit 角色引用显隐键 only. target is the exact live instance wrapper name or group UUID; switchTo is its exact mapped original layer name or UUID, not the copy. from is a zero-based absolute frame; shape=show|hide. Step this instance's visibility only, not opacity, wrapper placement or the original. Always requires review."
         case .rigVisibilityFollow: return "Explicit 角色引用显隐恢复跟随 only. target is the exact live instance wrapper; switchTo its unique original layer. Names or UUIDs. Clear its existing private visibility keys and resume the source's visibility. Keep opacity, other tracks and instances. Always requires review."
         case .rigVisibilityDelete: return "Explicit 角色引用显隐删键 only. exact instance target, original layer switchTo, from zero-based absolute frame of the existing private key. Delete only that key, never a source key; removing the last resumes source inheritance. Always requires review."
@@ -149,6 +170,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         switch self {
         case .group: return [.from,.opacity]
         case .rigBoneKey,.rigLayerKey: return [.from,.value]
+        case .rigBoneDelete,.rigLayerDelete: return [.from]
         case .rigPointOffset: return [.to,.value,.x,.y]
         case .rigPointKey: return [.to,.value,.from,.x,.y]
         case .rigPointDelete: return [.to,.value,.from]
@@ -208,9 +230,9 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         } ? nil : "needs_existing_live_rig_switch"
         case .rigDrawingFollow,.rigDrawingDelete: return p.liveRigReferences.contains { !$0.rigDrawingChannelList.isEmpty } ?
             nil : "needs_existing_live_rig_drawing_override"
-        case .rigLayerFollow: return p.liveRigReferences.contains { !$0.rigLayerChannelList.isEmpty } ?
+        case .rigLayerFollow,.rigLayerDelete: return p.liveRigReferences.contains { !$0.rigLayerChannelList.isEmpty } ?
             nil : "needs_existing_live_rig_layer_channel_override"
-        case .rigBoneFollow: return p.liveRigReferences.contains { !$0.rigBoneChannelList.isEmpty } ?
+        case .rigBoneFollow,.rigBoneDelete: return p.liveRigReferences.contains { !$0.rigBoneChannelList.isEmpty } ?
             nil : "needs_existing_live_rig_channel_override"
         case .rig:
             let links = p.liveRigReferences
@@ -253,6 +275,11 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
             guard BlendMode(rawValue:a.shape) != nil, (0...86400).contains(a.from),
                   a.opacity == -1 || (0...1).contains(a.opacity) else { return false }
             c.shape = a.shape; c.from = a.from; c.opacity = a.opacity
+        case .rigBoneDelete,.rigLayerDelete:
+            guard StudioSuite.validName(a.switchTo), StudioSuite.integer(a.from,0...FrameClock.maxProductionFrames),
+                  let kind = rigScalarKind, LinkedScenes.RigScalarAxis(code:kind+"."+a.shape) != nil
+            else { return false }
+            c.switchTo = a.switchTo; c.shape = a.shape; c.from = a.from
         case .rigBoneKey,.rigBoneFollow:
             if self == .rigBoneKey && !a.hint.isEmpty {
                 guard let e = Easing(rawValue:a.hint), LinkedScene.rigInterpolations.contains(e) else { return false }
@@ -445,6 +472,11 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
             case .gaussian:
                 try PhotographicDepthEdit.apply(.gaussian,in:&draft)
                 result = "只重置散焦形状；保留焦距、光圈及对焦轨"
+            case .rigBoneDelete,.rigLayerDelete:
+                guard let deletion = RigScalarDeletion(a,in:p) else { return (t,bad) }
+                try deletion.apply(in:&draft)
+                guard deletion.matches(draft,original:p) else { return (t,bad) }
+                result = deletion.summary
             case .rigBoneKey,.rigBoneFollow:
                 guard let link = StudioActions.exactLiveRig(a.target,in:p),
                       let bone = StudioActions.exactLiveRigSourceBone(a.switchTo,of:link,in:p),
@@ -697,6 +729,79 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
 
 
 extension StudioWorkspace {
+    /// Key identity comes from the private curve, never from the (possibly
+    /// identical) inherited sample or the editor's nearest-key tolerance.
+    struct RigScalarDeletion {
+        let instance, source:UUID
+        let axis:LinkedScenes.RigScalarAxis
+        let frame:Int
+        let key:Keyframe
+        let remaining:Track
+        let summary:String
+
+        init?(_ a:ActionSpec,in p:Project) {
+            guard let op = StudioWorkspace(rawValue:a.preset), op.isRigScalarDelete, op.valid(a),
+                  let kind = op.rigScalarKind, let axis = LinkedScenes.RigScalarAxis(code:kind+"."+a.shape),
+                  let frame = Int(exactly:a.from), let count = p.frameClock.count(seconds:p.duration),
+                  (0..<count).contains(frame), let link = StudioActions.exactLiveRig(a.target,in:p),
+                  let source = StudioWorkspace.rigSpanOriginal(a.switchTo,axis:axis,from:link,in:p),
+                  var track = axis.privateTrack(source,in:link),
+                  axis.materializedTrack(source,in:link,project:p) == track,
+                  let i = track.keys.firstIndex(where:{ $0.time == p.frameClock.seconds(frame) })
+            else { return nil }
+            let key = track.keys.remove(at:i)
+            let label:String
+            switch axis {
+            case .bone(let property): label = "原骨「\(p.bone(source)?.name ?? a.switchTo)」 · " + property.title
+            case .layer(let property): label = "原层「\(p.layer(source)?.name ?? a.switchTo)」 · " + property.title
+            }
+            self.instance = link.groupID; self.source = source; self.axis = axis
+            self.frame = frame; self.key = key; self.remaining = track
+            let effect = track.isEmpty ? "该轴最后一键，删除后恢复跟随来源" : "保留该轴其余 \(track.keys.count) 键，按剩余曲线采样"
+            summary = "「\(p.layer(link.groupID)?.name ?? a.target)」 · \(label) · 只删第 \(frame) 帧私有键（原值 \(key.value)）；\(effect)"
+        }
+
+        func apply(in p:inout Project) throws {
+            switch axis {
+            case .bone(let property):
+                try p.editRigReferenceChannel(instance,sourceBone:source,channel:property,edit:.deleteKey(key.id))
+            case .layer(let property):
+                try p.editRigReferenceLayerChannel(instance,sourceLayer:source,channel:property,edit:.deleteKey(key.id))
+            }
+        }
+
+        /// Compare all metadata and all materialized content, not just the
+        /// sample at the gap. The last key also restores inherited Actions;
+        /// derive those from the original with the one row removed.
+        func matches(_ result:Project,original:Project) -> Bool {
+            guard let i = original.linkedSceneList.firstIndex(where:{ $0.isLiveRig && $0.groupID == instance })
+            else { return false }
+            var expected = original, link = original.linkedSceneList[i]
+            switch axis {
+            case .bone(let property):
+                var rows = link.rigBoneChannelList
+                guard let j = rows.firstIndex(where:{ $0.source == source && $0.channel == property }),
+                      let copy = link.bones[source], let k = expected.boneIndex(copy) else { return false }
+                if remaining.isEmpty { rows.remove(at:j) }
+                else { rows[j].track = remaining; expected.bones[k].anim[property] = remaining }
+                link.rigBoneChannels = rows.isEmpty ? nil : rows
+            case .layer(let property):
+                var rows = link.rigLayerChannelList
+                guard let j = rows.firstIndex(where:{ $0.source == source && $0.channel == property }),
+                      let copy = link.layers[source], let k = expected.layerIndex(copy) else { return false }
+                if remaining.isEmpty { rows.remove(at:j) }
+                else { rows[j].track = remaining; expected.layers[k].anim[property] = remaining }
+                link.rigLayerChannels = rows.isEmpty ? nil : rows
+            }
+            expected.linkedScenes?[i] = link
+            if remaining.isEmpty {
+                do { try expected.refreshRigReferences(previous:original) }
+                catch { return false }
+            }
+            return expected == result
+        }
+    }
+
     static let rigCopyShapes: Set<String> = ["copy_take","copy_span","paste_scalar_span","paste_step_span","paste_point_span"]
 
     static func rigPointSpan(_ a:ActionSpec) -> (point:PointRef,span:LinkedScenes.RigScalarSpan)? {

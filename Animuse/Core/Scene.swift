@@ -1812,11 +1812,12 @@ extension Project {
 // their destination: editing a layer or removing it cannot orphan a target.
 
 enum SmartDialError: LocalizedError {
-    case angle, driver, channel, point, topology, time, ownership, limit, missing, capture, invalidKey, paintAddress, dependencyCycle, gateDriver
+    case angle, driver, channel, point, topology, time, ownership, limit, missing, capture, invalidKey, paintAddress, dependencyCycle, gateDriver, fullTurn
     var errorDescription: String? {
         switch self {
         case .angle: return "修形角须在 −180°…−0.01° 或 0.01°…180°。零度是自动保留的原姿。"
         case .driver: return "请选择有效的驱动骨。骨骼不能驱动自身。"
+        case .fullTurn: return "整圈仅支持图层 X、Y、旋转。请录制增量相同的 −180° 与 +180°，至少一档非零，只用普通线性或缓动；修改接缝前先关闭整圈。"
         case .gateDriver: return "同一层的显隐开关只能由一根骨控制。请先删除已有显隐档位，或沿用原驱动骨。"
         case .dependencyCycle: return "智能骨骼旋转驱动形成循环。请先解除反馈路径，再建立控制关系。"
         case .paintAddress: return "请检查原稿形状和色标编号（从 0 开始）。色标只支持渐变填色的红、绿、蓝和透明增益。改变绑定的画稿结构前请先删除对应拨杆。"
@@ -1871,6 +1872,8 @@ enum SmartProperty: String, Codable, Hashable, CaseIterable {
     case fillR, fillG, fillB, fillGain, strokeR, strokeG, strokeB, strokeGain, strokeWidth
     case rampX, rampY, rampRotation, rampScale
     case effectBlur, effectGlowRadius, effectOutlineWidth, effectShadowBlur, effectShadowX, effectShadowY
+
+    var supportsFullTurn: Bool { self == .layerX || self == .layerY || self == .layerRotation }
 
     var effectTitle: String? {
         switch self {
@@ -2193,6 +2196,38 @@ struct SmartChannelTrack: Codable, Hashable {
     var property: SmartProperty
     var stops: [SmartChannelStop]
     var scope: SmartPaintScope? = nil
+    /// Opt-in per target, never inferred from a driver's mainline keys.
+    var fullTurn = false
+
+    /// The two half-turns can have different silhouettes. They must meet at
+    /// the same displacement, not necessarily with the same angular velocity.
+    /// Only curves with continuous, exact endpoints are admitted here.
+    var canLoop: Bool {
+        guard property.supportsFullTurn, scope == nil,
+              let start = stops.first, let end = stops.last, start.angle == -180, end.angle == 180,
+              start.delta == end.delta, stops.contains(where: { $0.delta != 0 }) else { return false }
+        return stops.allSatisfy {
+            $0.incoming == nil && [.linear, .easeIn, .easeOut, .easeInOut].contains($0.easing)
+        }
+    }
+
+    func canLoop(on layer: Layer?) -> Bool {
+        guard let layer else { return false }
+        return canLoop && [.vector, .image, .text].contains(layer.kind) && layer.jointPatch == nil &&
+            layer.sourceSample == nil && layer.mediaSamples == nil && layer.meshStage == nil &&
+            !layer.tags.contains("animuse:mesh-frame")
+    }
+
+    /// Never reduce the authored key or the driver itself. A legacy channel
+    /// on the very same bone must still hold beyond its signed last stop.
+    func sampleAngle(_ degrees: Double) -> Double {
+        guard fullTurn, degrees.isFinite else { return degrees }
+        let phase = degrees.truncatingRemainder(dividingBy: 360)
+        if phase == 0 { return 0 }
+        if phase > 180 { return phase - 360 }
+        if phase <= -180 { return phase + 360 }
+        return phase
+    }
 
     private struct Key: Hashable {
         let driver: UUID
@@ -2226,6 +2261,7 @@ struct SmartChannelTrack: Codable, Hashable {
                 guard let layer, track.scope == nil, track.property.acceptsEffectLayer(layer) else { throw SmartDialError.channel }
             }
             try track.stops.validateDial()
+            if track.fullTurn && !track.canLoop(on:layer) { throw SmartDialError.fullTurn }
             guard track.stops.allSatisfy({ track.property.accepts($0.delta, layer: layer) && $0.validSegment(for: track.property) }) else { throw SmartDialError.channel }
         }
     }
@@ -2325,7 +2361,7 @@ struct SmartChannelTrack: Codable, Hashable {
         var result: [SmartProperty: Double] = [:]
         for track in tracks where track.scope == nil {
             guard let angle = rotations[track.driver] else { continue }
-            track.stops.sampleDial(at: angle) { stop, weight in
+            track.stops.sampleDial(at: track.sampleAngle(angle)) { stop, weight in
                 if track.property == .layerVisibility {
                     // The absence of a hit is distinct from a held 0 (hide).
                     result[.layerVisibility] = stop.delta
@@ -2342,13 +2378,23 @@ struct SmartChannelTrack: Codable, Hashable {
 // on scoped entries so that it refuses the file instead of recolouring an
 // entire layer. Existing whole-target entries retain the old wire format.
 extension SmartChannelTrack {
-    private enum Fields: String, CodingKey { case driver, property, stops, scopedProperty, scope }
+    private enum Fields: String, CodingKey { case driver, property, stops, scopedProperty, scope, fullTurnProperty }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy:Fields.self)
         driver = try c.decode(UUID.self,forKey:.driver)
         stops = try c.decode([SmartChannelStop].self,forKey:.stops)
-        if c.contains(.scope) || c.contains(.scopedProperty) {
+        if c.contains(.fullTurnProperty) {
+            // Like scoped paint, this deliberately fails on older readers.
+            // A lost mode flag would change every frame past 180 degrees.
+            guard !c.contains(.property), !c.contains(.scopedProperty), !c.contains(.scope)
+            else { throw SmartDialError.fullTurn }
+            property = try c.decode(SmartProperty.self,forKey:.fullTurnProperty)
+            fullTurn = true
+            try stops.validateDial()
+            guard canLoop, stops.allSatisfy({ property.accepts($0.delta,layer:nil) })
+            else { throw SmartDialError.fullTurn }
+        } else if c.contains(.scope) || c.contains(.scopedProperty) {
             guard !c.contains(.property) else { throw SmartDialError.paintAddress }
             property = try c.decode(SmartProperty.self,forKey:.scopedProperty)
             scope = try c.decode(SmartPaintScope.self,forKey:.scope)
@@ -2362,7 +2408,12 @@ extension SmartChannelTrack {
         var c = encoder.container(keyedBy:Fields.self)
         try c.encode(driver,forKey:.driver)
         try c.encode(stops,forKey:.stops)
-        if let scope {
+        if fullTurn {
+            try stops.validateDial()
+            guard canLoop, stops.allSatisfy({ property.accepts($0.delta,layer:nil) })
+            else { throw SmartDialError.fullTurn }
+            try c.encode(property,forKey:.fullTurnProperty)
+        } else if let scope {
             try c.encode(property,forKey:.scopedProperty)
             try c.encode(scope,forKey:.scope)
         } else {

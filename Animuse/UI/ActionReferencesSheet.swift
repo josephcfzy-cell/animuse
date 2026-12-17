@@ -53,6 +53,12 @@ struct ActionReferencesSheet: View {
                             Label("导入动作包", systemImage: "square.and.arrow.down")
                         }
                         .accessibilityIdentifier("actionpack.import")
+                        NavigationLink {
+                            ImportPortableAction(moho: true)
+                        } label: {
+                            Label("从 Moho 工程提取动作", systemImage: "square.and.arrow.down.on.square")
+                        }
+                        .accessibilityIdentifier("actionpack.moho")
                         ForEach(vm.project.actionList) { clip in
                             NavigationLink {
                                 SourceActionEditor(clipID: clip.id)

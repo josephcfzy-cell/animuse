@@ -435,7 +435,7 @@ struct ChatView: View {
         .accessibilityHint("预览分镜，确认后创建独立工程")
         Button {
             prepareMenuAction()
-            vm.chatDirector = DirectorRequest(brief:vm.chatDraft)
+            vm.chatDirector = DirectorDraftPrivacy.manualRequest(vm.chatDraft)
         } label: {
             Label("选角与预演", systemImage:"movieclapper.fill")
         }

@@ -153,6 +153,8 @@ struct PreparedPlan {
             guidance = "「检查光阑」可查看当前摄影景深。先校准镜头，叶片数 0 或 3–11，宽高比 0.5–2。"
         case "bad layer_metadata","bad layer_metadata_clear":
             guidance = "请输入「检查制作标注」。一次可选 1–64 个明确、不重复的本机图层；不能改引用内部。"
+        case "bad link_rig_bone_delete","bad link_rig_layer_delete":
+            guidance = StudioWorkspace.rigScalarDeleteHelp
         case "bad link_rig_bone_key","bad link_rig_bone_follow":
             guidance = "请选择唯一的实例组和其原骨，指定实际已有的通道。 " + StudioWorkspace.rigBoneHelp
         case "bad link_rig_layer_key","bad link_rig_layer_follow":
