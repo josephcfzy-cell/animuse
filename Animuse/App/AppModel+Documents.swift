@@ -27,13 +27,13 @@ extension AppModel {
         }
         // Existing unreadable documents must not be overwritten by a stale global snapshot.
         let legacy = documents.isEmpty ? ProjectStore.loadAutosave() : nil
-        let p = legacy ?? SampleProject.make()
+        let p = legacy ?? SampleProject.blank()
         let handle = DocumentLibrary.draft(name: p.name)
         do {
             try library.save(p, to: handle)
             activateDocument(p, handle: handle)
             if wanted != nil || !documents.isEmpty {
-                let fallback = legacy == nil ? "已打开独立演示工程" : "已从旧自动保存恢复副本"
+                let fallback = legacy == nil ? "已打开独立空白工程" : "已从旧自动保存恢复副本"
                 showToast("原工程暂时打不开，原文件未改动。\(fallback)。", error: true)
             }
         } catch {
@@ -121,11 +121,10 @@ extension AppModel {
     func newDocument(_ kind: String) -> Bool {
         let p: Project
         switch kind {
-        case "robot": p = SampleProject.character(.robot)
-        case "cat": p = SampleProject.character(.cat)
-        case "blank": p = SampleProject.blank()
-        case "blob": p = SampleProject.character(.blob)
-        default: p = SampleProject.make()
+        case "blank", "": p = SampleProject.blank()
+        default:
+            showToast("内置角色和场景模板已停用，请用 AI 原创制作。", error: true)
+            return false
         }
         guard createDocument(p) else { return false }
         DiagLog.note("工程", "新建 \(kind)")
@@ -182,7 +181,7 @@ extension AppModel {
             }
             let created = replacement == nil
             let next = replacement ?? {
-                let demo = SampleProject.make()
+                let demo = SampleProject.blank()
                 return (demo, DocumentLibrary.draft(name: demo.name))
             }()
             if created { try library.save(next.0, to: next.1) }
@@ -435,10 +434,8 @@ extension AppModel {
 
     @discardableResult
     func newDocumentFromTemplate(_ id: String) -> Bool {
-        var p = Project()
-        guard SceneTemplates.instantiate(id, into: &p), createDocument(p) else { return false }
-        showToast("已从模板新建 \(p.name)")
-        return true
+        showToast("内置工程模板已停用，请新建空白工程。", error: true)
+        return false
     }
 
     // MARK: - Physics / lipsync options

@@ -221,18 +221,7 @@ private struct TopBar: View {
             Button { dismissKeyboard(); vm.showChatProjects = true } label: {
                 Label("我的工程", systemImage:"folder")
             }
-            Menu("从模板新建") {
-                ForEach(SceneTemplates.all(), id: \.id) { t in
-                    Button(t.name) { vm.newDocumentFromTemplate(t.id) }
-                }
-            }
-            Menu("新建工程") {
-                Button("Blob 角色 (演示动画)") { vm.newDocument("blob") }
-                Button("Robot 角色") { vm.newDocument("robot") }
-                Button("Cat 角色") { vm.newDocument("cat") }
-                Divider()
-                Button("空白画布") { vm.newDocument("blank") }
-            }
+            Button("新建空白工程") { vm.newDocument("blank") }
             Button {
                 dismissKeyboard()
                 switch vm.selection {

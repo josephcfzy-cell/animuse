@@ -830,7 +830,7 @@ extension AppModel {
             if (inChat && (!previewOnly || voice)) || agentFilm != nil || speechPreview {
                 trace.step(previewOnly ? "路由 · 对话预演" : "路由 · 对话制作")
                 let request = DirectorRequest(brief:filmText,localOnly:localOnly,
-                                              requiresModelAPI:agentFilm != nil && !localOnly,trace:trace)
+                                              requiresModelAPI:!localOnly,trace:trace)
                 await runConversationFilm(request,assets:.init(previewOnly:previewOnly,draft:raw))
             } else {
                 trace.step("路由 · 动画导演 · 等待审片")
@@ -1093,6 +1093,10 @@ extension AppModel {
                 finish("历史要求不会自动执行。请单独指出本轮要执行的操作。",error:true)
                 return
             }
+            if plan.actions.contains(where: { ["character","scene","template","dressup"].contains($0.preset) || ($0.preset == "project" && $0.text.lowercased() == "new" && !["","blank"].contains($0.shape.lowercased())) }) {
+                finish("已拦截内置模板。请让 AI 绘制原创 SVG 图层、绑定骨骼，或使用动画导演；原工程未改动。", error: true)
+                return
+            }
             for a in plan.actions where a.preset == "character" || (a.preset == "project" && a.text.lowercased() == "new") {
                 let shape = a.shape.isEmpty && a.preset == "character" ? a.target : a.shape
                 if DirectorRequest.conflict(shape,with:text) {
@@ -1136,7 +1140,7 @@ extension AppModel {
             if let creating {
                 // Never apply a combined “new project + edit” to the previous document.
                 guard let fresh = Self.chatDocument(creating.shape) else {
-                    finish("未找到对应的工程模板，后续操作未执行。", error: true)
+                    finish("只允许新建空白工程，后续操作未执行。", error: true)
                     return
                 }
                 base = fresh
@@ -1333,13 +1337,8 @@ extension AppModel {
 
     private static func chatDocument(_ rawShape: String) -> Project? {
         switch rawShape.lowercased() {
-        case "blank": return SampleProject.blank()
-        case "cat": return SampleProject.character(.cat)
-        case "robot": return SampleProject.character(.robot)
-        case "blob", "": return SampleProject.character(.blob)
-        default:
-            var template = Project()
-            return SceneTemplates.instantiate(rawShape.lowercased(), into: &template) ? template : nil
+        case "blank", "": return SampleProject.blank()
+        default: return nil
         }
     }
 

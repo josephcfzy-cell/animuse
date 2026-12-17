@@ -441,15 +441,7 @@ public enum ChatPlanner {
         return nil
     }
 
-    static func templateID(_ text: String) -> String {
-        let map: [(String, String)] = [("夜空", "night_stage"), ("星空", "night_stage"), ("晴空", "sunny_field"), ("草地", "sunny_field"),
-                                       ("实验室", "robot_lab"), ("标题", "title_card"), ("布料", "cloth_flag"), ("斗篷", "cloth_flag"),
-                                       ("空白", "psd_stage"), ("16:9", "psd_stage"), ("横屏", "psd_stage")]
-        for (k, v) in map where text.contains(k) { return v }
-        if text.contains("猫") { return "cat" }
-        if text.contains("机器人") { return "robot" }
-        return "blob"
-    }
+    static func templateID(_ text: String) -> String { "blank" }
 
     // MARK: - Reply helpers
 

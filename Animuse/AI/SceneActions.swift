@@ -134,6 +134,7 @@ extension ActionApplier {
     }
 
     static func applyScene(_ a: ActionSpec, project: inout Project, at t0: Double) -> (end: Double, status: String)? {
+        if ["character","scene","template","dressup"].contains(a.preset) { return (t0, "bad action: stock templates disabled; draw original layers instead") }
         let cx = project.canvasWidth / 2, cy = project.canvasHeight / 2
         if StudioWork.presets.contains(a.preset) { return StudioWork.apply(a, at: t0, in: &project) }
         switch a.preset {
