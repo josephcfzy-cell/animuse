@@ -1,14 +1,9 @@
 name: Story performance source checks
 
+# Development batches are compiled explicitly, not on every source push.
 on:
-  push:
-    branches: [editing/story-performance]
-    paths:
-      - 'Animuse/**'
-      - 'FilmAgentTests/**'
-      - 'NativeTests/DrawnVoiceFixture.swift'
-      - '.github/workflows/story-performance-source.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
