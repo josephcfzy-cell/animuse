@@ -1,0 +1,22 @@
+name: Story performance Fast Debug IPA
+
+on:
+  push:
+    branches: [editing/story-performance]
+    paths:
+      - '.github/workflows/story-performance-fast-debug.yml'
+  workflow_dispatch:
+    inputs:
+      clean:
+        description: Ignore previous incremental build cache
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  debug-ipa:
+    uses: ./.github/workflows/fast-debug.yml
+    with:
+      clean: ${{ inputs.clean || false }}
