@@ -694,6 +694,90 @@ final class MohoOverlay {
         }
     }
 
+    /// A native Vec2/Vec3 has one clock shared by both axes. When retouching
+    /// existing keys, never densify that clock or re-encode the other axis.
+    /// Local bone offsets are relative to F0, NOT the first visible key.
+    /// A terminal cycle is opaque to our reader: preserve it and never edit
+    /// its value, insert another key, or implicitly bake a linear substitute.
+    private func position(_ before:[Track], _ after:[Track], channel:Any?, path:Path,
+                          bone:Bool, label:String, read:@escaping (Project) -> [Track],
+                          sampleValue:(Double) -> Any) throws {
+        let kind = bone ? "Vec2" : "Vec3"
+        guard let raw = channel as? Obj, raw["type"] as? String == kind,
+              Self.off(raw["ref"]), Self.off(raw["mute"]),
+              let times = raw["when"] as? [Any], let frames = raw["when"] as? [Int],
+              times.allSatisfy({ Self.integer($0) != nil }),
+              let values = raw["val"] as? [Obj], let curves = raw["interp"] as? [Obj],
+              !frames.isEmpty, frames.count == values.count, values.count == curves.count,
+              zip(frames,frames.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Failure.dependency }
+        let cycle = curves.contains { Self.integer($0["im"]) == 5 }
+        let visible = frames.indices.filter { (start...end).contains(frames[$0]) }
+        let clock = p.frameClock, count = frameCount
+        func sameGrid(_ prior:Track, _ target:Track) -> Bool {
+            guard prior.keys.count == visible.count, target.keys.count == visible.count,
+                  !prior.isMuted, !prior.isDiscrete, prior.modifier == nil else { return false }
+            var copy = target
+            for (index,slot) in visible.enumerated() {
+                let key = prior.keys[index]
+                guard key.time == clock.seconds(frames[slot]-start), key.easing == .linear,
+                      key.curveWindow == nil else { return false }
+                copy.keys[index].value = key.value
+            }
+            return copy == prior
+        }
+        guard frames.first == 0, let first = visible.first, frames[first] == start,
+              sameGrid(before[0],after[0]), sameGrid(before[1],after[1]) else {
+            // Keep the existing explicit whole-track writer for ordinary
+            // linear tracks, including newly inserted and synthesized keys.
+            guard !cycle else { throw Failure.unsupported }
+            try sample(after,into:channel,kind:kind,path:path,label:label+"位置 XY",read:read,value:sampleValue)
+            return
+        }
+        guard Set(raw.keys).isSubset(of:["type","when","val","interp","ref","mute","actions"]) else {
+            throw Failure.dependency
+        }
+        let axes:Set<String> = bone ? ["x","y"] : ["x","y","z"]
+        for (j,c) in curves.enumerated() {
+            let sentinel = cycle && j == curves.count-1
+            guard Set(c.keys) == Set(interp.keys), Self.integer(c["im"]) == (sentinel ? 5 : 1),
+                  Self.integer(c["in"]) == 1, Self.integer(c["h"]) == 0, Self.integer(c["t"]) == 0, Self.off(c["s"]),
+                  let v1 = Self.smartValue(c["v1"],limit:2_000_000), let v2 = Self.smartValue(c["v2"],limit:2_000_000),
+                  sentinel || (v1 == 0.1 && v2 == 0.5),
+                  Set(values[j].keys) == axes,
+                  values[j].values.allSatisfy({ Self.smartValue($0,limit:120) != nil }) else { throw Failure.dependency }
+        }
+        try reserve(count)
+        var writes = 0
+        for (axis,name) in ["x","y"].enumerated() {
+            let factor = axis == 0 ? unit : -unit
+            guard let setup = Self.smartValue(values[0][name],limit:120) else { throw Failure.dependency }
+            let origin = bone ? setup : 0
+            for (index,slot) in visible.enumerated() {
+                let previous = before[axis].keys[index].value, target = after[axis].keys[index].value
+                guard let original = Self.smartValue(values[slot][name],limit:120),
+                      abs((original-origin)*factor-previous) <= 1e-8 else { throw Failure.dependency }
+                if previous == target { continue }
+                guard slot > 0, !cycle || slot < curves.count-1 else { throw Failure.unsupported }
+                let value = ((origin+target/factor)*1e12).rounded()/1e12
+                guard value.isFinite, abs(value) <= 120, value != original,
+                      abs((value-origin)*factor-target) <= 1e-8 else { throw Failure.invalidTrack }
+                try splice.replace(path+["val",String(slot),name],value)
+                writes += 1
+            }
+        }
+        guard writes > 0 else { throw Failure.unsupported }
+        changes.append(label+"原轴位置 · 修改 \(writes) 个分量，保留设置帧、原时刻和插值" + (cycle ? "，保留原循环（本机不模拟）" : ""))
+        checks.append { copy in
+            let returned = read(copy)
+            for (a,b) in zip(after,returned) {
+                guard a.keys.map(\.time) == b.keys.map(\.time),
+                      zip(a.keys,b.keys).allSatisfy({ x,y in x.easing == y.easing && abs(x.value-y.value) <= 1e-8 })
+                else { throw Failure.verification }
+            }
+            try Self.verify(after,against:returned,count:count,clock:clock)
+        }
+    }
+
     private func fixedZ(_ input: Any?) throws -> Double {
         guard let c = input as? Obj, let vals = c["val"] as? [Obj], let z = vals.first?["z"] as? Double,
               z.isFinite, vals.allSatisfy({ $0["z"] as? Double == z }) else { throw Failure.dependency }
@@ -807,8 +891,8 @@ final class MohoOverlay {
         }
         if a.x != b.x || a.y != b.y {
             let z = try fixedZ(xf["translation"])
-            try sample([b.x,b.y],into:xf["translation"],kind:"Vec3",path:path+["transforms","translation"],
-                       label:prefix+"位置 XY",read:{ [$0.layers[i].anim.x,$0.layers[i].anim.y] }) { t in
+            try position([a.x,a.y],[b.x,b.y],channel:xf["translation"],path:path+["transforms","translation"],
+                         bone:false,label:prefix,read:{ [$0.layers[i].anim.x,$0.layers[i].anim.y] }) { t in
                 ["x":b.x.value(at:t)/scale,"y":-b.y.value(at:t)/scale,"z":z]
             }
         }
@@ -2030,8 +2114,8 @@ final class MohoOverlay {
         let scale = unit
         if a.x != b.x || a.y != b.y {
             let head = old.head - (old.parentID == nil ? Vec2(p.canvasWidth/2,scale) : .zero)
-            try sample([b.x,b.y],into:raw["anim_pos"],kind:"Vec2",path:path+["anim_pos"],
-                       label:prefix+"位置 XY",read:{ [$0.bones[i].anim.x,$0.bones[i].anim.y] }) { t in
+            try position([a.x,a.y],[b.x,b.y],channel:raw["anim_pos"],path:path+["anim_pos"],
+                         bone:true,label:prefix,read:{ [$0.bones[i].anim.x,$0.bones[i].anim.y] }) { t in
                 ["x":(head.x + b.x.value(at:t))/scale,"y":-(head.y + b.y.value(at:t))/scale]
             }
         }

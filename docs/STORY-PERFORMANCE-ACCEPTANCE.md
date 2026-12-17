@@ -4,13 +4,17 @@
 
 ## 不编译也能检查的部分
 
+用 `bash Tests/check-story-performance-source.sh` 一次运行以下静态和独立数值检查。可选加 `--cairo`，在装有对应库时另核对图像结果。这一命令不会启动 Swift、Xcode 或模型 API。
+
 - `python3 AppleAcceptance/run.py --extended --list`：验证列出的 XCTest 名称确实有源码。
 - `python3 ConversationSurfaceTests/model_film_boundary.py`：对话、附件、工具面板、重试不丢失模型要求或本机限定。
 - `python3 StudioChatTests/tool_follow_contract.py`、`python3 StudioChatTests/relative_pair_oracle.py`、`python3 BrushTests/swatches.py`：独立数值或源码核对，不执行 Swift。
 - `python3 FilmAgentTests/score_contract.py`、`python3 FilmAgentTests/timed_lens_contract.py`：独立核对入点、镜头时钟及可编辑曲线的数据路径，不代表 iPhone 渲染。
-
 - `python3 StudioChatTests/tool_swap_contract.py`、`python3 MotionTrackingTests/reseed_reference.py`、`python3 FilmAgentTests/gesture_contract.py`：交换轨迹、重选模板及逐角色情绪动作的独立核对。
 - `python3 ProjectedMatteTests/oblique_contract.py --cairo`：用已有 librsvg/Cairo 交叉核对斜角透明胶片的边缘；不代替 Metal。
+
+- `python3 StudioChatTests/tool_fade_contract.py` 与 `python3 FilmAgentTests/light_contract.py`：双层不透明度曲线及逐镜光色层的数值核对。
+- `python3 MohoExchangeTests/sparse_position_proof.py <公开样本目录>`：有 [固定哈希公开样本](MOHO-EXCHANGE.md) 时独立比较原稿的位置键及字节差异。此命令只读，不执行 Swift。
 
 ## 收到统一编译指令后
 

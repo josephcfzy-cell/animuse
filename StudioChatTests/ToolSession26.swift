@@ -124,6 +124,17 @@ private final class Tool26Transport:URLProtocol {
                       abs(dx-(fixture.offsets["dx"] ?? 130)) < 1e-8,
                       abs(dy-(fixture.offsets["dy"] ?? 103)) < 1e-8,
                       abs(z-(fixture.offsets["zoom"] ?? 96.0/40.0)) < 1e-8 else { throw Probe.geometry }
+            } else if name == "inspect_layer", fixture.operations.last == "crossfade_layers" {
+                var fields:Set<String> = ["slot","visible","opacity_track"]
+                if i == 1 {
+                    fields.insert("allowed_curves")
+                    let expected = fixture.offsets["linear"] == 1 ? ["linear"] : ["linear","easeInOut"]
+                    guard parsed["allowed_curves"] as? [String] == expected else { throw Probe.geometry }
+                }
+                let opacity = i == 0 || fixture.offsets["empty"] == 1 ? 1.0 : 0.0
+                guard Set(parsed.keys) == fields, parsed["slot"] as? Int == i+1,
+                      parsed["visible"] as? Bool == true, parsed["opacity_track"] as? Double == opacity
+                else { throw Probe.privacy }
             } else if name == "inspect_layer", fixture.operations.last == "swap_layer_positions" {
                 var fields:Set<String> = ["slot","visible","opacity_track"]
                 if i == 1 {
@@ -150,7 +161,12 @@ private final class Tool26Transport:URLProtocol {
 
         var args:Object
         switch current {
-        case "inspect_layer": args = ["slot":fixture.operations.last == "swap_layer_positions" ? index+1 : 1]
+        case "inspect_layer":
+            let pair = fixture.operations.last == "swap_layer_positions" || fixture.operations.last == "crossfade_layers"
+            args = ["slot":pair ? index+1 : 1]
+        case "crossfade_layers":
+            guard let curves = resultRows.last?["allowed_curves"] as? [String], !curves.isEmpty else { throw Probe.history }
+            args = ["slot":1,"partner_slot":2,"duration_s":1,"curve":curves[wire == .messages ? 0 : curves.count-1]]
         case "swap_layer_positions":
             guard let choices = resultRows.last?["allowed_turns"] as? [String], !choices.isEmpty else { throw Probe.history }
             args = ["slot":1,"partner_slot":2,"gap_px":8,"duration_s":1,"turn":choices[wire == .messages && choices.count == 2 ? 1 : 0]]
@@ -181,6 +197,8 @@ private final class Tool26Transport:URLProtocol {
         switch fail {
         case "partner": args["partner_slot"] = 1
         case "turn": args["turn"] = "straight"
+        case "curve": args["curve"] = "easeInBack"
+        case "wrong-curve": args["curve"] = "easeInOut"
         case "forbidden-turn": args["turn"] = "counterclockwise"
         case "gap": args["gap_px"] = 7
         case "target": args["slot"] = 2
@@ -345,6 +363,118 @@ extension StudioChatTests {
 
         // The second read discloses viable turns, not positions or sizes.
         // Both native axes on both layers must be authorized in the same draft.
+        let fadePrompt = "Agent：工具对话：检查所选图层；检查图层《幕布-私有V7》；两层交叉淡化，持续1秒"
+        let fadeNames = ["inspect_layer","inspect_layer","crossfade_layers"]
+        let fadeText = "检查图层 SLOT_1；检查图层 SLOT_2；SLOT_1 淡出、SLOT_2 淡入，交叉淡化，持续 1.0 秒"
+        var paired = p
+        paired.layers[0].anim.opacity.setKey(time:0,value:0.25)
+        paired.layers[0].anim.opacity.setKey(time:0.75,value:1)
+        paired.layers[1].anim.opacity.setKey(time:0.25,value:0)
+        paired.layers[1].anim.x.setKey(time:1.5,value:3)
+        for wire in [StudioDispatch.Wire.completions,.messages,.responses] {
+            setup(wire,fixture:fixture(fadeNames,fadeText,[:]),source:paired)
+            await vm.sendChat(fadePrompt); network(3)
+            guard let review = vm.pendingStudioReview else { throw StudioToolSession.Problem.inconsistent }
+            let curve:Easing = wire == .messages ? .linear : .easeInOut
+            var untouched = review.proposed
+            for j in 0...1 {
+                let track = untouched.layers[j].anim.opacity, old = paired.layers[j].anim.opacity
+                let prior = Array(track.keys.dropLast(2)), new = Array(track.keys.suffix(2))
+                check(prior == old.keys && new.map(\.time) == [1,2] && new.first?.easing == curve &&
+                      new.map(\.value) == (j == 0 ? [1.0,0.0] : [0.0,1.0]),"shared model curve, preserved original IDs")
+                untouched.layers[j].anim.opacity = old
+            }
+            check(untouched == paired && vm.project == paired && !vm.history.canUndo && review.plan.actions.count == 2,
+                  "only the two approved opacity channels differ in the draft")
+            for n in 0...240 {
+                let time = Double(n)/80, pose = Pose(project:review.proposed,time:time)
+                let alpha = pose.effectiveOpacity(review.proposed.layers[0])
+                let beta = pose.effectiveOpacity(review.proposed.layers[1])
+                if time < 1 {
+                    check(alpha == paired.layers[0].anim.opacity.value(at:time) && beta == 0,"no pre-roll damage")
+                } else {
+                    let u = min(1,time-1)
+                    let v = 1-u
+                    let cubic:Double = u <= 0.5 ? 4*u*u*u : 1-4*v*v*v
+                    let expected = curve == .linear ? u : cubic
+                    check(abs(beta-expected) < 1e-8 && abs(alpha+beta-1) < 1e-8,"independent complementary envelope")
+                }
+            }
+            vm.finishStudioReview(review,apply:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            check(reopened == review.proposed && vm.history.undoStack.count == 1,"editable pair persists, one review")
+            vm.undo(); check(vm.project == paired && !vm.history.canUndo,"one undo restores both prior timelines")
+            for mismatch in ["partner","target","curve","duration","coordinates","approval","repeat-id","index-type"] {
+                setup(wire,fixture:fixture(fadeNames,fadeText,[:],fail:mismatch,at:2),source:paired)
+                await vm.sendChat(fadePrompt); network(3)
+                check(vm.pendingStudioReview == nil && vm.project == paired && !vm.history.canUndo,
+                      "cannot expand opacity authorization: "+mismatch)
+            }
+        }
+        // A newly inserted first key holds backwards: initialize the
+        // incoming layer only at zero, never by erasing existing pre-roll.
+        setup(.responses,fixture:fixture(fadeNames,fadeText,["empty":1]))
+        vm.currentTime = 0
+        await vm.sendChat(fadePrompt); network(3)
+        guard let fromZero = vm.pendingStudioReview else { throw StudioToolSession.Problem.inconsistent }
+        check(fromZero.proposed.layers[1].anim.opacity.keys.map(\.value) == [0,1],"empty incoming layer starts transparent")
+        vm.finishStudioReview(fromZero,apply:false)
+        check(vm.project == p && !vm.history.canUndo,"decline restores the empty track")
+        var ntsc = paired
+        try ntsc.setFrameRate(numerator:30000,denominator:1001)
+        let origin = ntsc.frameClock.seconds(30)
+        setup(.completions,fixture:fixture(fadeNames,fadeText,[:]),source:ntsc)
+        vm.currentTime = origin
+        await vm.sendChat(fadePrompt); network(3)
+        guard let rationalFade = vm.pendingStudioReview else { throw StudioToolSession.Problem.inconsistent }
+        for j in 0...1 {
+            let times = rationalFade.proposed.layers[j].anim.opacity.keys.suffix(2).map(\.time)
+            check(times == [origin,origin+1],"one second is not thirty NTSC frames")
+        }
+        vm.finishStudioReview(rationalFade,apply:false)
+        let forcedPrompt = fadePrompt.replacingOccurrences(of:"交叉淡化",with:"线性交叉淡化")
+        let forcedText = fadeText.replacingOccurrences(of:"交叉淡化",with:"线性交叉淡化")
+        for mismatch in ["","wrong-curve"] {
+            var source = paired
+            source.layers[1].anim.opacity.setKey(time:1,value:0,easing:.linear)
+            source.layers[1].anim.opacity.keys[1].editorialLabel = .red
+            setup(.messages,fixture:fixture(fadeNames,forcedText,["linear":1],fail:mismatch,at:2),source:source)
+            await vm.sendChat(forcedPrompt); network(3)
+            check((vm.pendingStudioReview != nil) == mismatch.isEmpty,"requested easing must match")
+            if let review = vm.pendingStudioReview {
+                check(review.proposed.layers[1].anim.opacity.keys[1] == source.layers[1].anim.opacity.keys[1],
+                      "reused ordinary boundary keeps ID, interpolation and label")
+                vm.revision += 1; vm.finishStudioReview(review,apply:true)
+            }
+            check(vm.project == source && !vm.history.canUndo,"stale or forged pair never commits")
+        }
+        for invalid in [fadePrompt+"；隐藏它",fadePrompt.replacingOccurrences(of:"1秒",with:"13秒"),
+                        fadePrompt.replacingOccurrences(of:"《幕布-私有V7》",with:"《主角-内部项目V7》"),
+                        fadePrompt.replacingOccurrences(of:"检查所选图层；",with:""),"只用本机，"+fadePrompt] {
+            setup(.responses,fixture:fixture(fadeNames,fadeText,[:]),source:paired)
+            await vm.sendChat(invalid); network(0)
+            check(vm.project == paired && vm.pendingStudioReview == nil,"no implicit partner or extra action")
+        }
+        for reason in 0...8 {
+            var source = paired
+            switch reason {
+            case 0: source = p
+            case 1: source.layers[1].visible = false
+            case 2: source.layers[1].anim.opacity.setKey(time:2.5,value:0.25)
+            case 3: source.layers[1].anim.opacity.isDiscrete = true
+            case 4: source.layers[1].anim.opacity.muted = true
+            case 5: source.layers[1].anim.opacity.setKey(time:1-5e-9,value:0)
+            case 6: source.layers[1].anim.opacity.setKey(time:1,value:0,easing:.easeOutBounce)
+            case 7: source.layers[1].anim.opacity.setKey(time:0.9,value:0.1)
+            default: source.layers[0].anim.opacity.setKey(time:1,value:1,easing:.linear)
+                source.layers[1].anim.opacity.setKey(time:1,value:0,easing:.easeInOut)
+            }
+            setup(.completions,fixture:fixture(fadeNames,fadeText,[:]),source:source)
+            await vm.sendChat(fadePrompt); network(2)
+            check(vm.project == source && vm.pendingStudioReview == nil && !vm.history.canUndo,
+                  "incompatible tracks fail before the third API call")
+        }
+
         let swapPrompt = "Agent：工具对话：检查所选图层；检查图层《幕布-私有V7》；两层绕行换位，至少相隔8像素，持续1秒"
         let swapNames = ["inspect_layer","inspect_layer","swap_layer_positions"]
         let swapText = "检查图层 SLOT_1；检查图层 SLOT_2；SLOT_1 与 SLOT_2 绕行换位，至少相隔 8 像素，持续 1.0 秒"
@@ -629,7 +759,8 @@ extension StudioChatTests {
                   "refuse without partial writes: "+bad)
         }
         setup(.completions,fixture:fixture())
-        for bad in ["仅本机："+prompt,"工具对话：检查画布；导出 MP4","工具对话：检查画布；打开 file:///private",
+        for bad in ["仅本机："+prompt,"工具对话：检查画布；导出 MP4",
+                    "Agent：请工具对话：检查图层《幕布-私有V7》；导出 MP4","工具对话：检查画布；打开 file:///private",
                     "工具对话：检查图层《../秘密》","工具对话：检查画布；直接审批",
                     "工具对话：检查图层《幕布-私有V7》；删除图层《幕布-私有V7》",
                     "工具对话：检查画布；照片来自 https://example.invalid",
@@ -654,7 +785,7 @@ extension StudioChatTests {
               vm.pendingStudioReview == nil && vm.pendingStudioHandoff == nil && vm.project == p &&
               vm.exportRequests.isEmpty,
               "quoted tool words stay in the dedicated non-exporting speech preview, not the tool session")
-        for change in 0..<5 {
+        for change in 0..<7 {
             setup(.completions,fixture:fixture(),onSend:{ i in
                 guard i == 3 else { return }
                 switch change {
@@ -662,7 +793,19 @@ extension StudioChatTests {
                 case 1: vm.currentTime += 0.5
                 case 2: vm.selection = .layer(curtainID)
                 case 3: vm.cloudAPIKey = "user changed settings mid-tool session"
-                default: vm.documentEpoch = UUID()
+                case 4: vm.documentEpoch = UUID()
+                // Settings look identical by the time the API response
+                // arrives, but in the app these edits change their IDs.
+                case 5:
+                    let key = vm.cloudAPIKey
+                    vm.cloudAPIKey = "temporary credential"
+                    vm.cloudAPIKey = key
+                    vm.chatCloudScope = UUID()
+                default:
+                    let model = vm.cloudModel
+                    vm.cloudModel = "temporary model"
+                    vm.cloudModel = model
+                    vm.filmConfigurationID = UUID()
                 }
             })
             await vm.sendChat(prompt);network(4)

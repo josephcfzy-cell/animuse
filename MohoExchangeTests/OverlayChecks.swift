@@ -266,6 +266,7 @@ func overlayChecks() throws {
 }
 
 func overlayPublic(_ root: URL, names: [String]) throws {
+    if names.contains("virus.moho") { try sparsePositionChecks(root) }
     for name in names {
         let url = root.appendingPathComponent(name)
         var p = try MohoExchange.load(url).project
@@ -649,4 +650,69 @@ func pointDeformationChecks() throws {
     try f.layers[2].keyPoint(alias.ref,to:origin+Vec2(5,7),at:1)
     do { _ = try MohoOverlay.preview(f,original:foreign); check(false,"erased foreign position component") }
     catch MohoOverlay.Failure.dependency {}
+}
+
+// Pinned public v1040 projects, not the freshly generated clean writer.
+// Both have an authored F24 and start at F1. The bone also has a cycle at F48.
+private func sparsePositionChecks(_ root:URL) throws {
+    for name in ["hand puppet.moho","virus.moho"] {
+        let url = root.appendingPathComponent(name), isBone = name == "virus.moho"
+        let base = try MohoExchange.load(url).project
+        let time = base.frameClock.seconds(23)
+        let slot = isBone ? base.bones.firstIndex(where:{ $0.name == "prawa reka" })!
+                          : base.layers.firstIndex(where:{ $0.name == "kości" })!
+        func trackPair(_ p:Project) -> (Track,Track) {
+            if isBone { return (p.bones[slot].anim.x,p.bones[slot].anim.y) }
+            return (p.layers[slot].anim.x,p.layers[slot].anim.y)
+        }
+        let (x,y) = trackPair(base)
+        let index = x.keys.firstIndex(where:{ $0.time == time })!
+        let count = isBone ? 144 : 168
+        var draft = base
+        if isBone {
+            let change = PoseKeys.Change(base.bones[slot].id,.x,116.39844)
+            let report = try PoseKeys.write([change],at:time,in:&draft)
+            check(report.replaced == 1 && report.inserted == 0)
+        } else {
+            draft.layers[slot].anim.x.keys[index].value += 18
+        }
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(draft))
+        let patch = try MohoOverlay.preview(reopened,original:url)
+        let copy = patch.output.preview.project
+        check(patch.receipt.changedValues == 1 && patch.receipt.sampledFrames == count)
+        check(patch.receipt.originalJSONBytes-patch.receipt.preservedJSONBytes == 9)
+        check(patch.receipt.changes.first?.contains("原轴位置") == true)
+        let out = work.appendingPathComponent("SparseXY-"+name)
+        try patch.output.bytes.write(to:out)
+        let (xx,yy) = trackPair(copy)
+        check(xx.keys.map(\.time) == x.keys.map(\.time) && yy.keys.map(\.time) == y.keys.map(\.time))
+        for frame in 0..<count {
+            let t = base.frameClock.seconds(frame)
+            near(xx.value(at:t),trackPair(draft).0.value(at:t))
+            near(yy.value(at:t),y.value(at:t))
+        }
+        var inverse = try MohoExchange.load(out).project
+        if isBone { inverse.bones[slot].anim.x.keys[index].value = x.keys[index].value }
+        else { inverse.layers[slot].anim.x.keys[index].value = x.keys[index].value }
+        let recovered = try MohoOverlay.preview(inverse,original:out)
+        let originalBytes = try MohoExchange.prepared(Data(contentsOf:url)).0
+        let recoveredBytes = try MohoExchange.prepared(recovered.output.bytes).0
+        check(originalBytes == recoveredBytes)
+        if isBone {
+            var altered = draft
+            altered.bones[slot].anim.y.keys[index].value -= 9
+            let dual = try MohoOverlay.preview(altered,original:url)
+            check(dual.receipt.changedValues == 2)
+            near(trackPair(dual.output.preview.project).1.keys[index].value,y.keys[index].value-9)
+            altered = draft
+            altered.bones[slot].anim.x.keys[x.keys.count-1].value += 1
+            rejected { _ = try MohoOverlay.preview(altered,original:url) }
+            altered = draft
+            altered.bones[slot].anim.x.keys.remove(at:index)
+            rejected { _ = try MohoOverlay.preview(altered,original:url) }
+            altered = draft
+            altered.bones[slot].anim.y.keys[index].easing = .easeOut
+            rejected { _ = try MohoOverlay.preview(altered,original:url) }
+        }
+    }
 }

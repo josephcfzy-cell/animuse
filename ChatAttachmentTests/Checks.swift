@@ -1,5 +1,26 @@
 import Foundation
 
+private actor AttachmentDecodeGate {
+    private var entered = false
+    private var released = false
+
+    func hold() async {
+        entered = true
+        while !released { await Task.yield() }
+    }
+
+    func waitUntilEntered() async -> Bool {
+        let limit = Date().addingTimeInterval(2)
+        while !entered {
+            if Date() >= limit { return false }
+            await Task.yield()
+        }
+        return true
+    }
+
+    func resume() { released = true }
+}
+
 @main struct ChatAttachmentChecks {
     @MainActor static func main() async throws {
         let vm = AppModel(), draft = ChatAttachmentDraft(), root = ProjectStore.root
@@ -25,6 +46,37 @@ import Foundation
         let picture = "secret-hero.png", video = "private-video.mp4", audio = "original.wav"
         let first = "location-2.png", second = "location-10.png"
         let film = "做一段六秒的动画短片，角色向右走过草地"
+        for setting in 0..<3 {
+            let gate = AttachmentDecodeGate(), base = ChatAttachmentImporter.apple
+            let controlled = ChatAttachmentImporter(still:base.still,movie:{ _,request in
+                await gate.hold()
+                let sample = try ChatAttachmentImporter.png(Data(contentsOf:root.appendingPathComponent(first)),"scene")
+                return ([sample],request.clock.seconds(1),false)
+            },artwork:base.artwork,audioLength:base.audioLength,voiceLevels:base.voiceLevels,render:base.render)
+            let attachment = ChatAttachmentDraft(importer:controlled)
+            let cloud = AppModel()
+            cloud.effectivePlannerKind = .cloud
+            attachment.files([url(video)],sequence:false,epoch:cloud.documentEpoch,vm:cloud)
+            while attachment.isBusy { await Task.yield() }
+            guard !attachment.isEmpty else { check(false,"setting gate fixture owns a video"); return }
+            let command = "Agent：做一段6秒动画短片，小猫走进森林。"
+            let cloudOriginal = cloud.project
+            cloud.chatDraft = command
+            let submission = Task { @MainActor in await attachment.submit(command,to:cloud) }
+            let started = await gate.waitUntilEntered()
+            switch setting {
+            case 0: cloud.chatCloudScope = UUID()
+            case 1: cloud.filmConfigurationID = UUID()
+            default: cloud.miMoConfigurationVersion = UUID()
+            }
+            await gate.resume()
+            check(started,"decoder reached the settings-change barrier")
+            let consumed = await submission.value
+            check(consumed && cloud.note == ChatAttachment.Issue.changed.localizedDescription &&
+                  cloud.films.isEmpty && cloud.briefs.isEmpty && cloud.chatMessages.isEmpty &&
+                  !attachment.isEmpty && cloud.chatDraft == command && cloud.project == cloudOriginal,
+                  "configuration change during decoding cannot submit old media to a new model")
+        }
         check(await send("hello") == false,"text alone falls through")
         check(await draft.submit("hello",to:vm,continuing:UUID()) && vm.briefs.isEmpty,
               "missing basket on resume must not become a text-only request")

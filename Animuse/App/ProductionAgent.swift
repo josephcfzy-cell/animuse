@@ -293,6 +293,50 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    /// A target at the last exposed frame, not a new colour on the cut.
+    /// Missing targets hold the previous hue; the initial look is neutral.
+    enum LightCue:String,Codable,CaseIterable,Hashable {
+        case amber, cool, neutral
+        var title:String {
+            switch self {
+            case .amber: return "暖琥珀"
+            case .cool: return "冷月蓝"
+            case .neutral: return "原色"
+            }
+        }
+        init(from decoder:Decoder) throws {
+            let token = try decoder.singleValueContainer().decode(String.self)
+            guard let cue = Self(rawValue:token) else {
+                throw DirectionFailure("lightCue 只支持 amber、cool、neutral。沿用上一镜时省略该字段。")
+            }
+            self = cue
+        }
+    }
+
+    static func lightRequested(_ brief:String) -> Bool {
+        guard brief.contains("光色接力") else { return false }
+        let visual = FilmAgentStory.routingBrief(brief)
+        let text = (FilmAgentStory.storyBody(visual) ?? visual).replacingOccurrences(
+            of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'"#,with:" ",options:.regularExpression)
+        return text.components(separatedBy:CharacterSet(charactersIn:"，,。；;！？!?\n"))
+            .contains { $0.trimmingCharacters(in:.whitespacesAndNewlines) == "光色接力" }
+    }
+
+    static func lightInstructions(_ brief:String) -> String {
+        guard lightRequested(brief) else { return "" }
+        return "\n光色接力 is requested. Use shot field \"lightCue\":\"amber\" (warm) or \"cool\" (moonlight) at least once, guided by the story. \"neutral\" restores original colours. Start neutral; each target fades in over its shot, then holds across cuts until changed. Omit on holds. Do not add shots."
+    }
+
+    func validateLight(_ brief:String) throws {
+        if Self.lightRequested(brief) {
+            guard shots.contains(where:{ $0.lightCue == .amber || $0.lightCue == .cool }) else {
+                throw DirectionFailure("光色接力至少需要一镜 lightCue 为 amber 或 cool，回原色用 neutral。")
+            }
+        } else if shots.contains(where:{ $0.lightCue != nil }) {
+            throw DirectionFailure("未单独指定光色接力，所有镜头都请省略 lightCue。")
+        }
+    }
+
     struct Shot: Codable, Equatable {
         var beat:String
         var lens:String
@@ -309,6 +353,7 @@ struct DirectorBoard: Codable, Equatable {
         var cueAt:Int? = nil
         var cameraTiming:CameraTiming? = nil
         var gestureTiming:[GestureTiming]? = nil
+        var lightCue:LightCue? = nil
         func checkedCue(number:Int) throws {
             guard let cueAt else { return }
             guard let cue, cue != .bed, (0...75).contains(cueAt) else {
@@ -465,6 +510,7 @@ struct DirectorBoard: Codable, Equatable {
             cast.contains(where:{ DirectorRequest.conflict($0.name,with:input) }) {
             throw DirectionFailure("选角与原文不符，已拦截替代角色。请明确列出主角再试。")
         }
+        try validateLight(brief)
         let carryRun = try sharedCarryRun(brief:brief)
         let sample = cast.count == 1 ? "[50]" : cast.count == 2 ? "[30,70]" : "[20,50,80]"
         for (i,s) in shots.enumerated() {

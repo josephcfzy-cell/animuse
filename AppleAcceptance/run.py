@@ -35,6 +35,7 @@ EXTRA = (
     "AnimuseNativeTests/ProductionAgentTests/testMusicCueFollowsFinalDialogueClock",
     "AnimuseNativeTests/ProductionAgentTests/testTimedLensUsesExposureEndpointsWithoutRetimingActors",
     "AnimuseNativeTests/ProductionAgentTests/testStationaryGestureTimingKeepsShotCameraAndPartnerClock",
+    "AnimuseNativeTests/ProductionAgentTests/testColourRelayIsOptInAndSharesTheLockedShotClock",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testExpressiveParagraphThroughSendChat",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testDrawnDialogueRestoresInkAndExpressiveCels",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testShotReverseShotUsesNamedSpeakerAndEstablishesAxis",

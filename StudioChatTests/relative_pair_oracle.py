@@ -17,7 +17,10 @@ assert {pattern.fullmatch(p)[5] for p in goals} >= {"双轴位移","双轴缩放
 for goal in goals:
     for bad in [goal+"；改别的角色", goal.replace("保留段外","替换此轴"), goal.replace("8帧","8.25帧")]:
         assert not pattern.fullmatch(bad)
-assert '!m[5].hasPrefix("双轴") || (relative && m[3] == "骨")' in grammar
+assert '!m[5].hasPrefix("双轴") || relative' in grammar
+assert {(pattern.fullmatch(p)[3],pattern.fullmatch(p)[5]) for p in goals} >= {
+    ("骨","双轴位移"),("骨","双轴缩放"),("层","双轴位移"),("层","双轴缩放"),("层","不透明度")
+}
 
 workspace = read("Animuse/AI/StudioWorkspace.swift")
 core = read("Animuse/Core/LinkedScenes.swift")
@@ -26,7 +29,7 @@ ui = read("Animuse/UI/SceneReferencesView.swift")
 test = read("StudioChatTests/LiveRigCreation.swift")
 contract = "- link_live_rig: " + workspace.split('case .rig: return "')[2].split('"')[0]
 assert len(contract.encode()) <= 620, "Avoid a new API round trip for an existing rig edit."
-for hint in ("bone.xy","bone.scaleXY"):
+for hint in ("bone.xy","bone.scaleXY","layer.xy","layer.scaleXY"):
     assert hint in contract and hint in test
 assert '!paired || a.shape == "paste_relative_span"' in workspace
 assert "paired:transfer.paired" in workspace and "paired:requested.paired" in agent
@@ -39,6 +42,18 @@ assert "actual.value * first.value" in agent and 'details["paired_axis"] = secon
 assert "guard offered.contains(\"inspect_rig_take\")" in agent
 assert 'call.name == "inspect_rig_take" && output["verified"] as? Bool == true' in agent
 assert "liveRigPairedChat(p,donor:donor" in test and 'witness?["outside_unchanged"]' in test
+
+# Same original UUID, not just compatible FK names, for all layer modes.
+resolver = core.split("static func relativeRigDestination(")[1].split("func skeleton(")[0]
+assert resolver.index("if case .layer = axis") < resolver.index("let original = p.bone(source)")
+assert "mayTransferRigTake(donor,to:target), donor.layers[source] != nil" in resolver
+assert "target.layers[source] != nil, p.layer(source) != nil" in resolver
+assert "case .layer(let channel): return channel.rigOverrideRange" in core
+assert "case .layer(.x): return .layer(.y)" in core
+assert "case .layer(.scaleX): return .layer(.scaleY)" in core
+assert "return restored == before" in agent and "lead == draft.layer(a)" in agent
+assert 'details["same_source_layer"] = true' in agent and 'details["other_layer_channels_unchanged"] = true' in agent
+assert "liveRigRelativeLayerChat(p,donor:donor" in test and "relativeRigDestination(from:a,to:b" in test
 
 # Two independently timed native channels through a parent with arbitrary
 # rotation: unequal X/Y peaks remain at different instants. Compare mapping
@@ -61,6 +76,10 @@ cases = [
     ([Q(-2), Q(6), Q(2)], Q(30), Q(41,2), False),
     ([Q(1), Q(3,2), Q(5,4)], Q(1,2), 14, True),
     ([Q(5,4), Q(5,8), Q(5,4)], Q(3,2), 20, True),
+    ([Q(1200), Q(1220), Q(1240)], Q(-400), 14, False),
+    ([Q(450), Q(810), Q(490)], Q(-300), 16, False),
+    ([Q(4), Q(6), Q(5)], Q(1,2), 14, True),
+    ([Q(4,10), Q(92,100), Q(6,10)], Q(1,10), 18, False),
 ]
 count = 0
 for rate in (Q(24),Q(24000,1001),Q(30000,1001),Q(60000,1001),Q(120)):
@@ -98,4 +117,21 @@ for baseline in range(1,31):
                 lhs,rhs = target*(baseline/10),(anchor/10)*(end/10)
                 assert abs(lhs-rhs) <= 24*max(ulp(lhs),ulp(rhs))
                 ends += 1
+# Judge decimal opacity seam cancellation against a rational oracle. An
+# adjacent but incompatible end value must not pass either layer witness.
+alpha = 0
+for first in range(21):
+    for last in range(21):
+        for start in range(21):
+            end = start + last - first
+            if 0 <= end <= 20:
+                a,b,x,y = (float(Q(i,20)) for i in (first,last,start,end))
+                unit = max(ulp(z) for z in (a,b,x,y))
+                assert abs((x+(b-a))-y) <= 4*unit
+                assert abs((y-x)-(b-a)) <= 6*unit
+                wrong = y + (1e-9 if y < 0.5 else -1e-9)
+                assert abs((x+(b-a))-wrong) > 4*unit
+                assert abs((wrong-x)-(b-a)) > 6*unit
+                alpha += 1
+print("PASS",alpha,"decimal layer seams and incompatible controls")
 print("PASS source gates,",count,"independent rational samples,",ends,"decimal seam cases; no Swift, provider or device execution")

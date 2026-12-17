@@ -1901,6 +1901,80 @@ enum DirectorStage {
         return notes
     }
 
+    // Native art, not a proprietary grading filter: two small world-space
+    // gradient plates at most. Overscan is centred on the director's gate.
+    // Neither the source drawings nor the user's imported art are modified.
+    private static let lightTag = "director:colour-relay"
+    private static func lightProgram(_ board:DirectorBoard,seconds:Int) throws -> (layers:[Layer],notes:[String]) {
+        let hues = [DirectorBoard.LightCue.amber,.cool].filter { hue in
+            board.shots.contains(where:{ $0.lightCue == hue })
+        }
+        guard !hues.isEmpty else { return ([],[]) }
+        try board.validateClock(seconds)
+        let cuts = board.cuts(seconds)
+        var layers:[Layer] = []
+        for hue in hues {
+            let warm = hue == .amber
+            let rgb = warm ? "#FFAE54" : "#5E8DEB"
+            let ramp = CinemaLighting.ramp([(0,rgb),(0.55,rgb+"9C"),(1,rgb+"37")],
+                from:Vec2(warm ? 0.18 : 0.82,0.18),to:Vec2(warm ? 0.82 : 0.18,0.82))
+            let gate = Rect(minX:480,minY:270,maxX:1440,maxY:810)
+            let shape = VectorShape(fillHex:rgb,commands:Shapes.rect(gate),gradient:ramp)
+            let art = VectorArt(shapes:[shape])
+            var layer = Layer(name:"光色接力 · "+hue.title,kind:.vector,order:warm ? 880 : 881,
+                art:art,pivot:Vec2(960,540),bounds:art.bounds,bindingMode:.rigid,tags:[lightTag,lightTag+":"+hue.rawValue])
+            layer.anim.scaleX.setKey(time:0,value:4,easing:.linear)
+            layer.anim.scaleY.setKey(time:0,value:4,easing:.linear)
+            // Muting the channel must remove the tint, not make it opaque.
+            layer.anim.opacity = Track(defaultValue:0)
+            layers.append(layer)
+        }
+        var previous = DirectorBoard.LightCue.neutral
+        var notes:[String] = []
+        for i in cuts.indices {
+            let start = cuts[i].lowerBound, end = cuts[i].upperBound-1
+            let target = board.shots[i].lightCue ?? previous
+            for j in layers.indices {
+                let a = previous == hues[j] ? 0.12 : 0
+                let b = target == hues[j] ? 0.12 : 0
+                layers[j].anim.opacity.keys.append(Keyframe(time:Double(start)/24,value:a,easing:.easeInOut))
+                layers[j].anim.opacity.keys.append(Keyframe(time:Double(end)/24,value:b,easing:.linear))
+            }
+            if target != previous {
+                notes.append("镜 \(i+1) · 光色接力 · \(previous.title)→\(target.title) · F\(start)→F\(end)")
+            }
+            previous = target
+        }
+        return (layers,notes)
+    }
+
+    /// Compare the actual persisted plate and all keys, including any
+    /// concealed insertions, muting or modifiers. Ignore only fresh IDs.
+    static func lightNotes(_ board:DirectorBoard,brief:String,seconds:Int,in p:Project) throws -> [String] {
+        try board.validateLight(brief)
+        guard board.shots.contains(where:{ $0.lightCue != nil }) else { return [] }
+        let plan = try lightProgram(board,seconds:seconds)
+        let actual = p.layers.filter { $0.tags.contains(lightTag) }.sorted { $0.order < $1.order }
+        let failure = DirectionFailure("光色接力的时钟、图层或关键帧与分镜不一致，未交付。")
+        guard p.canvasWidth == 1920,p.canvasHeight == 1080,p.frameRate == 24,p.duration == Double(seconds),
+              p.markersList.map(\.time) == board.cuts(seconds).map({ Double($0.lowerBound)/24 }),
+              actual.count == plan.layers.count,
+              !p.layers.contains(where:{ $0.parentID == nil && $0.order >= 880 && !$0.tags.contains(lightTag) }) else { throw failure }
+        func matchIDs(_ track:inout Track,_ saved:Track) throws {
+            guard track.keys.count == saved.keys.count else { throw failure }
+            for k in track.keys.indices { track.keys[k].id = saved.keys[k].id }
+        }
+        for (index,layer) in actual.enumerated() {
+            var expected = plan.layers[index]
+            expected.id = layer.id
+            try matchIDs(&expected.anim.scaleX,layer.anim.scaleX)
+            try matchIDs(&expected.anim.scaleY,layer.anim.scaleY)
+            try matchIDs(&expected.anim.opacity,layer.anim.opacity)
+            guard layer == expected else { throw failure }
+        }
+        return plan.notes
+    }
+
     static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true) throws -> Project {
         _ = try board.checked(brief:brief)
         try board.validateClock(seconds)
@@ -2400,7 +2474,10 @@ enum DirectorStage {
                 }
             }
         }
+        let light = try lightProgram(board,seconds:seconds)
+        p.layers.append(contentsOf:light.layers)
         try ProjectFile.validate(p)
+        _ = try lightNotes(board,brief:brief,seconds:seconds,in:p)
         _ = try timedLensNotes(board,brief:brief,seconds:seconds,in:p)
         _ = try gestureNotes(board,seconds:seconds,in:p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)

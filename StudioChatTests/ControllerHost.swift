@@ -64,6 +64,7 @@ final class AppModel {
     var selection = Selection.none, selectedPoint: PointRef?, selectedKeys: Set<TimelineKey> = []
     var currentTime = 0.0, lastPlanEnd = 0.0, lastPlanStart = 0.0
     var isPlaying = false, chatBusy = false, isPlanning = false, showReplyCard = false, showChatProjects = false
+    var filmConfigurationID = UUID()
     var plannerKind = PlannerKind.builtin, cloudProvider = CloudProvider.openAI, cloudAPIKey = "", cloudModel = ""
     var resolvedCloudModel = "", cloudBaseURL = "", detecting = false, lookupCount = 0
     var keyboardDismissRequest = 0, chatDraft = "", chatMessages: [ChatMessage] = [], chatImportKind = ""

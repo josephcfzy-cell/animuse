@@ -1338,12 +1338,19 @@ extension LinkedScenes {
             }
         }
 
-        var relativeRange:ClosedRange<Double>? {
-            guard case .bone(let channel) = self else { return nil }
-            return channel.range
+        var relativeRange:ClosedRange<Double> {
+            switch self {
+            case .bone(let channel): return channel.range
+            case .layer(let channel): return channel.rigOverrideRange
+            }
         }
 
-        var usesRelativeRatio:Bool { self == .bone(.scaleX) || self == .bone(.scaleY) }
+        var usesRelativeRatio:Bool {
+            switch self {
+            case .bone(.scaleX), .bone(.scaleY), .layer(.scaleX), .layer(.scaleY): return true
+            default: return false
+            }
+        }
 
         /// A pair is explicitly requested; a single-axis edit never changes
         /// another channel. The Y curve keeps its own knots and timing.
@@ -1351,6 +1358,8 @@ extension LinkedScenes {
             switch self {
             case .bone(.x): return .bone(.y)
             case .bone(.scaleX): return .bone(.scaleY)
+            case .layer(.x): return .layer(.y)
+            case .layer(.scaleX): return .layer(.scaleY)
             default: return nil
             }
         }
@@ -1436,14 +1445,20 @@ extension LinkedScenes {
         return result
     }
 
-    /// Resolve one relative channel against its original bone, never solver output or
-    /// skinning. Across originals, require a bijection of the full named FK
-    /// topology. Do not infer a match from array position or display labels.
-    static func relativeRigBone(from donor:LinkedScene, to target:LinkedScene, source:UUID,
-                                axis:RigScalarAxis, in p:Project) -> UUID? {
-        guard axis.relativeRange != nil, donor.isLiveRig, target.isLiveRig,
-              donor.groupID != target.groupID, donor.bones[source] != nil,
-              let original = p.bone(source) else { return nil }
+    /// Match authored channels, not solver output. Layer curves are in the
+    /// source parent's space: even an identical FK skeleton says nothing about
+    /// the local space or pivot of a similarly named drawing in another rig.
+    static func relativeRigDestination(from donor:LinkedScene, to target:LinkedScene, source:UUID,
+                                       axis:RigScalarAxis, in p:Project) -> UUID? {
+        guard donor.isLiveRig, target.isLiveRig, donor.groupID != target.groupID else { return nil }
+        if case .layer = axis {
+            guard mayTransferRigTake(donor,to:target), donor.layers[source] != nil,
+                  target.layers[source] != nil, p.layer(source) != nil else { return nil }
+            return source
+        }
+        // Only bone channels can cross originals. Require a bijection of the
+        // full named FK topology; never infer a match from array position.
+        guard donor.bones[source] != nil, let original = p.bone(source) else { return nil }
         if mayTransferRigTake(donor,to:target) { return source }
         guard let lhs = donor.sourceLayerID, let rhs = target.sourceLayerID, lhs != rhs,
               donor.bones.count == target.bones.count, donor.smartBones.isEmpty, target.smartBones.isEmpty,
@@ -1494,8 +1509,9 @@ extension LinkedScenes {
         }
         let ratio = relative && axis.usesRelativeRatio
         let baseline = input.keys[first].value, anchor = old.keys[left].value
-        if ratio {
-            guard let range = axis.relativeRange, range.contains(baseline), range.contains(anchor),
+        if relative {
+            let range = axis.relativeRange
+            guard range.contains(baseline), range.contains(anchor),
                   range.contains(input.keys[last].value), range.contains(old.keys[right].value)
             else { throw RigFailure.relativeSeams }
         }
@@ -1507,7 +1523,17 @@ extension LinkedScenes {
         let mappedEnd = remap(input.keys[last].value), actualEnd = old.keys[right].value
         // Decimal scales decoded as Double may differ by a few ULPs after
         // division and multiplication. Never rewrite either keyed seam.
-        let matched = ratio ? abs(mappedEnd-actualEnd) <= 8 * actualEnd.ulp : mappedEnd == actualEnd
+        let matched:Bool
+        if ratio {
+            matched = abs(mappedEnd-actualEnd) <= 8 * actualEnd.ulp
+        } else if relative, case .layer = axis {
+            // Decimal alpha and multi-turn keys may incur cancellation near
+            // zero. Bound error by the operands, not a fixed pixel tolerance.
+            let unit = max(anchor.ulp,baseline.ulp,input.keys[last].value.ulp,actualEnd.ulp)
+            matched = abs(mappedEnd-actualEnd) <= 4 * unit
+        } else {
+            matched = mappedEnd == actualEnd
+        }
         guard remap(input.keys[first].value) == old.keys[left].value, matched else {
             throw relative ? RigFailure.relativeSeams : RigFailure.scalarSeams
         }
@@ -1525,7 +1551,7 @@ extension LinkedScenes {
             var key = authored
             if relative {
                 key.value = remap(authored.value)
-                guard axis.relativeRange?.contains(key.value) == true else { throw RigFailure.relativeSeams }
+                guard axis.relativeRange.contains(key.value) else { throw RigFailure.relativeSeams }
             }
             if lo != start {
                 // Whole-frame keys stay on the rational project clock. Do not
@@ -1564,7 +1590,7 @@ extension LinkedScenes {
         }
         let destination:UUID
         if relative {
-            guard preserveOutside, let match = relativeRigBone(from:donor,to:target,source:source,axis:axis,in:p)
+            guard preserveOutside, let match = relativeRigDestination(from:donor,to:target,source:source,axis:axis,in:p)
             else { throw RigFailure.relativeSeams }
             destination = match
         } else {
@@ -1590,7 +1616,7 @@ extension LinkedScenes {
                 else { throw RigFailure.changed }
                 replacement.rigBoneChannels?[i].track = pasted
             case .layer(let l):
-                guard let i = target.rigLayerChannelList.firstIndex(where:{ $0.source == source && $0.channel == l })
+                guard let i = target.rigLayerChannelList.firstIndex(where:{ $0.source == destination && $0.channel == l })
                 else { throw RigFailure.changed }
                 replacement.rigLayerChannels?[i].track = pasted
             }

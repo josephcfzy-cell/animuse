@@ -8,8 +8,8 @@ import FoundationNetworking
 /// never receives a project dump and never authorizes committing edits.
 struct StudioToolSession {
     private static let example = "工具对话：检查图层《主角》，然后把图层《主角》移动到画布中央，持续1秒"
-    static let usage = "请把图层的名字放在《》里。例如「" + example + "」。同一条消息最多六步，可检查图层、画布、镜头，再设置图层显隐、透明度动画、中央运镜或底色。主体构图示例：检查所选图层；检查镜头；把镜头对准它，占画面50%，用时1秒。连续跟拍：检查所选图层；检查镜头；镜头跟拍它，留边15%，持续1秒。双层换位：检查图层《主角》；检查图层《搭档》；两层绕行换位，至少相隔8像素，持续1秒。"
-    static let disclosure = "工具对话会把这条指令的匿名步骤和获准的少量工程数值（如尺寸、当前帧、居中偏移、主体构图所需的目标倍率或跟拍的起始帧与帧数、换位可选方向）提供给所选云端模型。不发送名称、素材、路径、备注或聊天历史。"
+    static let usage = "请把图层的名字放在《》里。例如「" + example + "」。同一条消息最多六步，可检查图层、画布、镜头，再设置图层显隐、透明度动画、中央运镜或底色。主体构图示例：检查所选图层；检查镜头；把镜头对准它，占画面50%，用时1秒。连续跟拍：检查所选图层；检查镜头；镜头跟拍它，留边15%，持续1秒。双层换位：检查图层《主角》；检查图层《搭档》；两层绕行换位，至少相隔8像素，持续1秒。双层交叉淡化：检查图层《夜景》；检查图层《晨景》；两层交叉淡化，持续1秒。"
+    static let disclosure = "工具对话会把这条指令的匿名步骤和获准的少量工程数值（如尺寸、当前帧、居中偏移、主体构图所需的目标倍率或跟拍的起始帧与帧数、换位可选方向、淡化可选曲线）提供给所选云端模型。不发送名称、素材、路径、备注或聊天历史。"
     static let unavailable = "工具对话需要配置支持工具调用的模型 API。模型返回调用，本机核对并执行；不会自动探测、换服务或改走离线指令。"
     static let stopped = "工具对话已停止，当前工程没有改动。"
     static func claims(_ text:String) -> Bool {
@@ -17,12 +17,13 @@ struct StudioToolSession {
     }
 
     enum Problem: LocalizedError {
-        case invalid, target, unsupported, stale, insufficient, inconsistent, requestBudget, fitGeometry, fitCamera, fitRange, followWindow, followGeometry, swapGeometry
+        case invalid, target, unsupported, stale, insufficient, inconsistent, requestBudget, fitGeometry, fitCamera, fitRange, followWindow, followGeometry, swapGeometry, fadeTracks
         var errorDescription:String? {
             switch self {
             case .invalid: return "工具调用不符合本轮授权的步骤、参数或顺序。工程没有改动。"
             case .requestBudget: return "下一次模型请求超过大小上限，未发送。请按镜头或操作拆分任务后重试。"
             case .target: return "找不到唯一的本机图层，或目标属于外部引用。请使用一个完整名称或先在画布选中图层。"
+            case .fadeTracks: return "交叉淡化需要两个已开启显示的独立图层。第一层不透明，第二层透明（片头可用空轨），透明度轨不能有后续键或其他驱动。请检查片内时长、标记和起始曲线。工程未改动。"
             case .swapGeometry: return "换位需要两个独立可见、位置轨为空的平面图层。请检查片内时长、标记、画布边界和两层间距。工程未改动。"
             case .followWindow: return "请选择片内 2–120 帧的空闲平面镜头，播放头需在整帧上，不能覆盖现有跟拍、镜头键或跨越标记。工程未改动。"
             case .followGeometry: return "跟拍区间内有帧看不到主体、几何不符或倍率超限，请检查遮罩、留边和图层可见性。工程未改动。"
@@ -38,7 +39,7 @@ struct StudioToolSession {
     }
 
     enum Operation: Equatable {
-        case scene, layer(Int), camera, swapPositions(Int,Double)
+        case scene, layer(Int), camera, swapPositions(Int,Double), crossfade(Double,String)
         case frameSubject(Int,Int,Double), followSubject(Int,Int,Double)
         case eye(Int,Bool), center(Int,Double), opacity(Int,Double,Double), pan(Double), background(String)
         var isRead:Bool {
@@ -128,6 +129,11 @@ struct StudioToolSession {
                       let slot = target(m[1]), let percent = Int(m[2]), (0...100).contains(percent), let time = bounded(m[3]) {
                 operations.append(.opacity(slot,Double(percent)/100,time))
                 phrases.append("把 SLOT_\(slot) 透明度改到 \(percent)%，持续 \(time) 秒")
+            } else if let m = match(#"两层(线性|柔和|)交叉淡化\s*持续"# + duration,t),
+                      let time = bounded(m[2]), operations == [Operation.layer(1),.layer(2)] {
+                let curve = m[1] == "线性" ? "linear" : (m[1] == "柔和" ? "easeInOut" : "")
+                operations.append(.crossfade(time,curve))
+                phrases.append("SLOT_1 淡出、SLOT_2 淡入，\(m[1])交叉淡化，持续 \(time) 秒")
             } else if let m = match(#"两层绕行换位\s*至少相隔\s*([0-9]{1,3})\s*像素\s*持续"# + duration,t),
                       let gap = Int(m[1]), (0...256).contains(gap), let time = bounded(m[2]), time >= 0.1,
                       operations == [Operation.layer(1),.layer(2)] {
@@ -168,6 +174,8 @@ struct StudioToolSession {
            operations.count != 3 { return nil }
         if operations.contains(where:{ if case .swapPositions = $0 { return true }; return false }),
            operations.count != 3 { return nil }
+        if operations.contains(where:{ if case .crossfade = $0 { return true }; return false }),
+           operations.count != 3 { return nil }
         self.operations = operations
         self.slots = slots
         sanitized = phrases.joined(separator:"；")
@@ -187,6 +195,7 @@ extension StudioToolSession.Operation {
         case .opacity: return "animate_opacity"
         case .pan: return "center_camera"
         case .frameSubject: return "frame_subject"
+        case .crossfade: return "crossfade_layers"
         case .swapPositions: return "swap_layer_positions"
         case .followSubject: return "follow_subject"
         case .background: return "set_background"
@@ -206,7 +215,7 @@ extension StudioToolSession.Operation {
         if let slot { props["slot"] = ["type":"integer","enum":[slot],"description":"The authorized SLOT_N as an integer."] as [String:Any] }
         switch self {
         case .scene: description = "Inspect canvas width, height, playhead frame, frame rate, frame count and resource counts. No names or bytes."
-        case .layer: description = "Inspect one approved slot: authored eye and opacity. Return offsets only for authorized centering; for a requested exchange the second inspection returns allowed_turns only in addition to eye and opacity."
+        case .layer: description = "Inspect one approved slot: authored eye and opacity. Return offsets only for authorized centering; for a requested exchange the second inspection adds allowed_turns; for a crossfade it adds allowed_curves."
         case .camera: description = "Inspect flat camera centering. Only share authorized pan offsets or the next frame_subject fit (dx, dy, zoom) or follow_subject frame window (first_frame, frame_count) for the previously inspected slot."
         case .eye(_,let shown):
             description = "Stage the authorized saved eye on or off. Do not alter authored opacity or remove the layer."
@@ -225,6 +234,12 @@ extension StudioToolSession.Operation {
             props["duration_s"] = ["type":"number","enum":[duration]] as [String:Any]
             props["dx"] = ["type":"number","description":"dx from inspect_camera."]
             props["dy"] = ["type":"number","description":"dy from inspect_camera."]
+        case .crossfade(let duration,let curve):
+            description = "Fade SLOT_1 from opaque to transparent and SLOT_2 from transparent to opaque. Choose one shared curve from allowed_curves in the last inspect_layer. Prefer easeInOut for a gentle transition."
+            props["slot"] = ["type":"integer","enum":[1]] as [String:Any]
+            props["partner_slot"] = ["type":"integer","enum":[2]] as [String:Any]
+            props["duration_s"] = ["type":"number","enum":[duration]] as [String:Any]
+            props["curve"] = ["type":"string","enum":curve.isEmpty ? ["linear","easeInOut"] : [curve]] as [String:Any]
         case .swapPositions(let gap,let duration):
             description = "Exchange SLOT_1 and SLOT_2 via two synchronized eased legs. Choose one turn from allowed_turns on the latest inspect_layer. No coordinates."
             props["slot"] = ["type":"integer","enum":[1]] as [String:Any]
@@ -261,6 +276,7 @@ extension StudioToolSession.Operation {
         case .opacity: return "预演透明度动画"
         case .pan: return "预演镜头居中"
         case .frameSubject: return "预演主体构图与推拉"
+        case .crossfade: return "核验双层淡入淡出与同步曲线"
         case .swapPositions: return "核验两层绕行间距与换位"
         case .followSubject: return "核验逐帧跟拍与自动构图"
         case .background: return "预演画布底色"
@@ -435,6 +451,119 @@ extension StudioToolSession {
             }
             guard let combined else { throw Problem.fitGeometry }
             return combined
+        }
+
+        // The API may propose one compatible interpolation, never a key,
+        // new endpoint, eye change, or an edit to another channel.
+        private var pendingCurves:[String]?
+        private var checkedFade:Easing?
+        private var verifiedFade = false
+
+        private func fadeOptions(_ duration:Double,_ choice:String) throws -> [String] {
+            guard draft == original, plan.actions.isEmpty, request.slots.count == 2,
+                  draft.filmMaster == nil, draft.layers.count <= 256, draft.bones.count <= 256,
+                  (2...120).contains(duration*draft.frameRate), at+duration < draft.duration, at+duration <= 600,
+                  !draft.markersList.contains(where:{ $0.time > at && $0.time <= at+duration })
+            else { throw Problem.fadeTracks }
+            var options = ["linear","easeInOut"].filter { choice.isEmpty || $0 == choice }
+            for slot in 1...2 {
+                let l = try layer(slot), t = l.anim.opacity
+                guard l.visible, l.parentID == nil, l.childIDs.isEmpty, l.boundBoneIDs.isEmpty,
+                      l.kind == .vector || l.kind == .image || l.kind == .text,
+                      l.memberMask == nil, l.maskStencils.isEmpty, l.timelineBlock == nil,
+                      l.planeTravel == nil, l.smartChannels?.isEmpty != false, l.jointPatch == nil,
+                      !draft.layers.contains(where:{ $0.maskStencils.contains(where:{ $0.source == l.id }) }),
+                      !draft.smartBoneList.contains(where:{ $0.enabled && $0.targets.contains(where:{ $0.targetID == l.id }) }),
+                      !draft.actionList.contains(where:{ $0.layers[l.id] != nil }),
+                      !t.isDiscrete, !t.isMuted, t.modifier == nil,
+                      t.keys.allSatisfy({ $0.motion == nil && ($0.time == at || $0.time < at-1e-8) })
+                else { throw Problem.fadeTracks }
+                if t.isEmpty {
+                    // Continuous keys hold backwards to frame zero. Starting
+                    // the incoming layer at zero later would erase pre-roll.
+                    guard t.defaultValue == 1, slot == 1 || at == 0 else { throw Problem.fadeTracks }
+                } else {
+                    guard t.keys.last?.value == (slot == 1 ? 1.0 : 0.0) else { throw Problem.fadeTracks }
+                    if let k = t.keys.last, k.time == at {
+                        guard k.curveWindow == nil, k.cp1 == nil, k.cp2 == nil else { throw Problem.fadeTracks }
+                        options = options.filter { $0 == k.easing.rawValue }
+                    }
+                }
+            }
+            guard !options.isEmpty else { throw Problem.fadeTracks }
+            return options
+        }
+
+        private mutating func stageFade(_ duration:Double,_ curve:Easing) throws {
+            var seed = draft, step = PlanSpec()
+            for slot in 1...2 {
+                let l = try layer(slot)
+                if slot == 2, at == 0, l.anim.opacity.isEmpty, let i = seed.layerIndex(l.id) {
+                    seed.layers[i].anim.opacity.setKey(time:0,value:0)
+                }
+                var a = ActionSpec()
+                a.preset = "raw"; a.shape = "layer"; a.target = l.id.uuidString
+                a.duration = duration; a.opacity = slot == 1 ? 0 : 1; a.ease = curve.rawValue
+                step.actions.append(a)
+            }
+            let result = PreparedPlan(step,project:seed,at:at)
+            guard result.failure == nil, result.effects.isEmpty, result.report.items.count == 2,
+                  var next = result.editedProject, next.layers.count == draft.layers.count
+            else { throw Problem.inconsistent }
+            var allowed = draft
+            var reserved = Set<UUID>()
+            for slot in 1...2 {
+                let l = try layer(slot)
+                reserved.formUnion(l.anim.opacity.keys.map(\.id))
+            }
+            let label = curve == .linear ? "线性" : "柔和"
+            report = result.report
+            for slot in 1...2 {
+                let l = try layer(slot)
+                guard let i = draft.layerIndex(l.id) else { throw Problem.target }
+                var expected = l.anim.opacity, actual = next.layers[i].anim.opacity
+                let reuse = expected.keys.last?.time == at
+                guard actual.keys.count == expected.keys.count + (reuse ? 1 : 2),
+                      let start = actual.keys.dropLast().last, let finish = actual.keys.last,
+                      reserved.insert(finish.id).inserted else { throw Problem.inconsistent }
+                if !reuse {
+                    guard reserved.insert(start.id).inserted else { throw Problem.inconsistent }
+                    expected.keys.append(Keyframe(id:start.id,time:at,value:slot == 1 ? 1 : 0,easing:curve))
+                }
+                // Raw opacity uses default easing. Set the outgoing segment
+                // using the native timeline tool; keep the end key ordinary.
+                actual.update(id:start.id,easing:curve)
+                expected.keys.append(Keyframe(id:finish.id,time:at+duration,value:slot == 1 ? 0 : 1))
+                next.layers[i].anim.opacity = actual
+                allowed.layers[i].anim.opacity = expected
+                report.items[slot-1].action.target = StudioDiscovery.label(l.name)
+                let path = slot == 1 ? "淡出 100% → 0%" : "淡入 0% → 100%"
+                report.items[slot-1].status = "\(path) · \(label) · \(duration) 秒 · 结束后保持"
+            }
+            guard next == allowed else { throw Problem.inconsistent }
+            reports.append("双层\(label)交叉淡化 · \(duration) 秒 · 两条不透明度曲线互补，不保证合成像素亮度恒定。")
+            plan.actions = step.actions
+            checkedFade = curve
+            draft = next
+        }
+
+        mutating func verifyFade() async throws {
+            guard case .crossfade(let duration,_) = request.operations.last else { return }
+            guard let curve = checkedFade else { throw Problem.inconsistent }
+            let a = try layer(1), b = try layer(2), end = at+duration
+            // Account for tiny binary conversion errors at rational frame boundaries.
+            let first = Int(ceil(at*draft.frameRate-1e-8)), last = Int(floor(end*draft.frameRate+1e-8))
+            guard first <= last, last-first <= 120 else { throw Problem.inconsistent }
+            var samples = [at,at+duration/4,at+duration/2,at+duration*0.75,end]
+            samples.append(contentsOf:(first...last).map { draft.frameClock.seconds($0) })
+            for time in samples {
+                try Task.checkCancellation()
+                let pose = Pose(project:draft,time:time)
+                let incoming = curve.apply((time-at)/duration)
+                guard abs(pose.effectiveOpacity(a)-(1-incoming)) < 1e-7,
+                      abs(pose.effectiveOpacity(b)-incoming) < 1e-7 else { throw Problem.fadeTracks }
+            }
+            verifiedFade = true
         }
 
         /// An anonymous two-layer blocking operation. Only the feasible
@@ -672,6 +801,7 @@ extension StudioToolSession {
             return expected
         }
         func sealed() throws -> PreparedPlan? {
+            if case .crossfade = request.operations.last, !verifiedFade { throw Problem.inconsistent }
             if case .swapPositions = request.operations.last, !verifiedSwap { throw Problem.inconsistent }
             if case .followSubject = request.operations.last, !verifiedFollow { throw Problem.inconsistent }
             guard !plan.actions.isEmpty else { return nil }
@@ -681,6 +811,9 @@ extension StudioToolSession {
 
         mutating func run(_ op:Operation,call:StudioToolCall,remaining:ArraySlice<Operation>) throws -> Object {
             let args = call.arguments
+            verifiedFade = false
+            let curves = pendingCurves
+            pendingCurves = nil
             verifiedSwap = false
             let swap = pendingSwap
             pendingSwap = nil
@@ -713,6 +846,12 @@ extension StudioToolSession {
                     data["centerable"] = offset != nil
                     if let offset { data["dx"] = offset.x; data["dy"] = offset.y }
                 }
+                if case .crossfade(let duration,let choice) = remaining.first {
+                    guard slot == 2, readLayers == [1,2] else { throw Problem.invalid }
+                    let options = try fadeOptions(duration,choice)
+                    pendingCurves = options
+                    data["allowed_curves"] = options
+                }
                 if case .swapPositions(let gap,let duration) = remaining.first {
                     guard slot == 2, readLayers == [1,2] else { throw Problem.invalid }
                     let route = try exchange(gap:gap,duration:duration)
@@ -720,6 +859,15 @@ extension StudioToolSession {
                     data["allowed_turns"] = route.turns.sorted()
                 }
                 return data
+            case .crossfade(let duration,let choice):
+                guard remaining.isEmpty, readLayers == [1,2], let curves,
+                      try Self.number(args,"slot") == 1, try Self.number(args,"partner_slot") == 2,
+                      try Self.number(args,"duration_s") == duration,
+                      let raw = args["curve"] as? String, curves.contains(raw),
+                      choice.isEmpty || raw == choice, let curve = Easing(rawValue:raw)
+                else { throw Problem.invalid }
+                try stageFade(duration,curve)
+                return ["state":"staged_only","edited_tool":op.name]
             case .swapPositions(let gap,let duration):
                 guard remaining.isEmpty, readLayers == [1,2], let swap, swap.gap == gap, swap.duration == duration,
                       try Self.number(args,"slot") == 1, try Self.number(args,"partner_slot") == 2,
@@ -1066,17 +1214,20 @@ extension StudioToolSession {
 extension AppModel {
     func runStudioToolSession(_ text:String, inChat:Bool, settingsMatch:() -> Bool) async throws -> String {
         let manual = cloudModel.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard plannerKind == .cloud,let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual else {
+        guard plannerKind == .cloud, !cloudAPIKey.isEmpty,
+              let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual else {
             return StudioToolSession.unavailable
         }
         let epoch = documentEpoch,version = revision,at = currentTime, sessionID = activeChatSessionID
         let source = project,selected = selection.layerID
+        let scope = chatCloudScope, configuration = filmConfigurationID
         func current() throws {
             try Task.checkCancellation()
             guard epoch == documentEpoch,version == revision, sessionID == activeChatSessionID,
                   (selected == selection.layerID),source == project,
                   at == currentTime,
-                  settingsMatch(),(!manual.isEmpty || CloudWire.pickModel(detectedModels) == model),
+                  settingsMatch(), scope == chatCloudScope, configuration == filmConfigurationID,
+                  (!manual.isEmpty || CloudWire.pickModel(detectedModels) == model),
                   !isRecording, !inputActive, !baking, !filmInstallationInProgress, !filmAgent.isRunning,
                   exportTask == nil, !renderQueue.isRunning, (inChat ? chatBusy : isPlanning),
                   fileDeskSession.active == nil, pendingStudioReview == nil,pendingStudioHandoff == nil
@@ -1119,6 +1270,7 @@ extension AppModel {
             history.append(try .init(call:call,output:output))
         }
         try current()
+        try await stage.verifyFade()
         try await stage.verifySwap()
         try await stage.verifyFollow()
         guard ProcessInfo.processInfo.systemUptime - time <= 90 else { throw URLError(.timedOut) }
@@ -1471,7 +1623,7 @@ enum AnimationAgent {
         schema("inspect_rig_step","Read one same-document live instance's authored visibility or drawing track and exact key at a zero-based project frame. Choose exact unique instance and original source layer names. Page from 1. Not rendered pixel coverage.",
                ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["visibility","drawing"]],"frame":["type":"integer"],"page":["type":"integer"]]),
         schema("inspect_rig_curvers","Read authored Curver controls, clocks and mappings of the newly staged live rig from this exact original source. Numeric summary only; validates copied bindings, not rendered art.",["source":["type":"string"]]),
-        schema("inspect_rig_take","Inspect exact donor and recipient. Same source except paste_relative_span (compatible FK; bone.xy or bone.scaleXY require paired_axis). Call before and after apply_edit; require verified=true, not counts.",
+        schema("inspect_rig_take","Inspect exact donor and recipient. Only compatible FK bones may cross sources in paste_relative_span. For bone/layer xy or scaleXY check paired_axis. Call before and after apply_edit; require verified=true, not counts.",
                ["donor":["type":"string"],"recipient":["type":"string"]]),
         schema("inspect_rig_channel","Read one live-rig replica's private scalar key and sampled source/instance channel at a zero-based project frame. Use the unique wrapper and original (not copied) bone or layer. opacity is layer only. Samples include action clips, not IK, Smart Bones or world transforms.",
                ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["bone","layer"]],
@@ -1623,7 +1775,7 @@ enum AnimationAgent {
     For exact 开启整圈/关闭整圈 read inspect_smart_channel_stop at +180 scope empty before and after. Confirm full_turn equals the requested mode. Read inspect_smart_channel for actual driver_angle versus sample_angle. Never turn this into a stop-value edit.
     For ordinary smart_channel and smart_channel_remove use inspect_smart_channel_stop before and after writing, with exact target, driver, property, signed angle and scope. Require verified=true at the returned verify_with address before another edit or finish. Do not substitute an unscoped paint channel, a different axis or a sampled pose. For the protected matte dial and imported Moho position workflows use their existing specialized receipts.
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
-    For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
+    For an imported 智能骨转盘 or existing 姿势打键 X/Y retouch, use describe_tool.required_before_inspect_track to read the bone key first (pose_key.from is a zero-based frame; inspect_track.time is seconds). Recheck the returned verify_with_inspect_track address. A pose is not the authored key. No file access.
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
     For exact 支撑参照修正 with explicit 脚限移, use inspect_support_balance with identical schedule, floor, width and tolerance before and after. Require outside_tolerance and zero missing, then support_repair shape contactSupport with exact moveY foot shift cap and moveX center shift cap. Afterward require within_tolerance, zero sliding and off_floor. Original stance anchors and swing endpoints are independently checked; do not split into separate edits.
     For exact 支撑参照修正 without 脚限移 use inspect_support_balance with the literal schedule, floor, width and tolerance. Before edit require outside_count > 0, zero missing/sliding/off_floor. Apply only support_repair with literal max shift. After edit require the same receipt within_tolerance. Native edit verifies both original foot endpoints and center height.
@@ -2632,43 +2784,65 @@ enum AnimationAgent {
             return true
         }
 
-        private func mohoRotationKey(_ action:ActionSpec,in project:Project) -> (Bone,Keyframe,Int)? {
-            guard project.mohoOrigin != nil, action.preset == "smart_driver", action.text.isEmpty, action.ease == "linear",
+        private struct ImportedBoneKey {
+            let bone:Bone
+            let key:Keyframe
+            let channel:BoneProperty
+            let page:Int
+            let desired:Double
+            func address(_ target:String) -> Object {
+                ["kind":"bone","target":target,"channel":channel.rawValue,"time":key.time,"page":page]
+            }
+        }
+        private func mohoScalarKey(_ action:ActionSpec,in project:Project) -> ImportedBoneKey? {
+            guard project.mohoOrigin != nil,
                   AnimationAgent.safeLabel(action.target,keys:keys) != nil,
                   let bone = StudioActions.exactBone(action.target,in:project),
-                  AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
-                  bone.anim.rotation.keys.count >= 2, !bone.anim.rotation.isMuted,
-                  let index = bone.anim.rotation.keys.firstIndex(where:{ abs($0.time-action.from) <= 1e-7 })
-            else { return nil }
-            let key = bone.anim.rotation.keys[index]
+                  AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return nil }
+            let channel:BoneProperty, time:Double, desired:Double
+            if action.preset == "smart_driver", action.text.isEmpty, action.ease == "linear" {
+                channel = .rotation; time = action.from; desired = action.rotate
+            } else if action.preset == "pose_key", project.autoFreezePoses != true,
+                      StudioTimeline.pose.valid(action), let axis = BoneProperty(rawValue:action.shape),
+                      axis == .x || axis == .y {
+                channel = axis; time = project.frameClock.seconds(Int(action.from)); desired = action.value
+            } else { return nil }
+            let track = bone.anim[channel]
+            guard track.keys.count >= 2, !track.isMuted,
+                  let index = track.keys.firstIndex(where:{ abs($0.time-time) <= 1e-7 }) else { return nil }
+            let key = track.keys[index]
             guard key.easing == .linear, key.curveWindow == nil else { return nil }
-            return (bone,key,index/6+1)
+            return ImportedBoneKey(bone:bone,key:key,channel:channel,page:index/6+1,desired:desired)
         }
 
-        private var literalMohoRotation:PlanSpec? {
-            guard goal.hasPrefix("智能骨转盘"), let exact = StudioPhrases.plan(goal), !exact.clearFirst,
-                  exact.actions.count == 1, let edit = exact.actions.first, mohoRotationKey(edit,in:original) != nil
+        private var literalMohoScalar:PlanSpec? {
+            guard goal.hasPrefix("智能骨转盘") || goal.hasPrefix("姿势打键"),
+                  let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                  exact.actions.count == 1, let edit = exact.actions.first, mohoScalarKey(edit,in:original) != nil
             else { return nil }
             return exact
         }
 
-        private func mohoRotationInspection(_ action:ActionSpec,call:StudioToolCall,output:Object,in project:Project) -> Bool {
+        private func mohoScalarInspection(_ action:ActionSpec,call:StudioToolCall,output:Object,in project:Project) -> Bool {
             guard call.name == "inspect_track", call.arguments["kind"] as? String == "bone",
                   call.arguments["target"] as? String == action.target,
-                  let (bone,key,page) = mohoRotationKey(action,in:project),
-                  output["bone_id"] as? String == bone.id.uuidString, output["channel"] as? String == "rotation",
-                  output["page"] as? Int == page, let seconds = output["time"] as? Double, abs(seconds-key.time) <= 1e-12,
+                  let source = mohoScalarKey(action,in:project),
+                  output["bone_id"] as? String == source.bone.id.uuidString,
+                  output["channel"] as? String == source.channel.rawValue,
+                  output["page"] as? Int == source.page, let seconds = output["time"] as? Double,
+                  abs(seconds-source.key.time) <= 1e-12,
                   let rows = output["keys"] as? [Object] else { return false }
+            let key = source.key
             return rows.contains { line in
                 line["time"] as? Double == key.time && line["value"] as? Double == key.value &&
                 line["easing"] as? String == key.easing.rawValue
             }
         }
 
-        private func verifiesMohoRotation(_ call:StudioToolCall,output:Object) -> Bool {
-            guard let edit = literalMohoRotation?.actions.first, !plan.actions.isEmpty else { return true }
-            return mohoRotationKey(edit,in:draft)?.1.value == edit.rotate &&
-                mohoRotationInspection(edit,call:call,output:output,in:draft)
+        private func verifiesMohoScalar(_ call:StudioToolCall,output:Object) -> Bool {
+            guard let edit = literalMohoScalar?.actions.first, !plan.actions.isEmpty else { return true }
+            guard let source = mohoScalarKey(edit,in:draft), source.key.value == source.desired else { return false }
+            return mohoScalarInspection(edit,call:call,output:output,in:draft)
         }
 
         init(project:Project,goal:String,at:Double,keys:[String] = []) {
@@ -2889,9 +3063,9 @@ enum AnimationAgent {
                    let driver = call.arguments["driver"] as? String,
                    let channel = output["channel"] as? String, let angle = output["angle"] as? Double,
                    let address = mohoBoneStop(target,driver,channel,angle,in:draft) { offered.insert(address.witness) }
-                if let edit = literalMohoRotation?.actions.first, plan.actions.isEmpty,
-                   mohoRotationInspection(edit,call:call,output:output,in:draft) {
-                    offered.insert("moho-rotation-before")
+                if let edit = literalMohoScalar?.actions.first, plan.actions.isEmpty,
+                   mohoScalarInspection(edit,call:call,output:output,in:draft) {
+                    offered.insert("moho-scalar-before")
                 }
                 // For face_key a generic project inspection or unrelated
                 // track cannot prove the authored value. Absolute time and
@@ -2967,7 +3141,7 @@ enum AnimationAgent {
                         (latestCompUpdate == nil || (call.name == "inspect_layer_comp_update" &&
                             output["after_edit"] as? Bool == true && output["matches_current"] as? Bool == true)) &&
                         (newCurverRig == nil || (call.name == "inspect_rig_curvers" && output["verified"] as? Bool == true)) &&
-                        verifiesLatestMohoBoneStop(call,output:output) && verifiesMohoRotation(call,output:output) &&
+                        verifiesLatestMohoBoneStop(call,output:output) && verifiesMohoScalar(call,output:output) &&
                         (!StudioWorkspace.rigCopyShapes.contains(plan.actions.last?.shape ?? "") ||
                          (call.name == "inspect_rig_take" && output["verified"] as? Bool == true))))
             }
@@ -3504,12 +3678,31 @@ enum AnimationAgent {
                   old.defaultValue == now.defaultValue else { return nil }
             switch axis {
             case .bone: guard original.bone(source) == draft.bone(source), original.bone(destination) == draft.bone(destination) else { return nil }
-            case .layer: guard original.layer(source) == draft.layer(source) else { return nil }
+            case .layer:
+                guard source == destination, let artwork = original.layer(source),
+                      artwork == draft.layer(source) else { return nil }
             }
             return ["outside_unchanged":true,"materialized_tracks_match":true,
                     "donor_interior_keys":input.keys.filter { $0.time > lo && $0.time < hi }.count,
                     "destination_interior_keys":now.keys.filter { $0.time > start && $0.time < end }.count,
                     "start_outgoing":seam.easing.rawValue]
+        }
+
+        /// Both instances must address the same original artwork. Revert the
+        /// proposed axes on a scratch layer; the rest must equal the untouched
+        /// recipient, including its drawing, rig bindings and all other axes.
+        private func sameRigArtwork(source:UUID, axis:LinkedScenes.RigScalarAxis, paired:Bool,
+                                    donor:LinkedScene, recipient:LinkedScene, current:LinkedScene) -> Bool {
+            guard case .layer(let channel) = axis, let a = donor.layers[source],
+                  let b = recipient.layers[source], current.layers[source] == b,
+                  let lead = original.layer(a), lead == draft.layer(a),
+                  let before = original.layer(b), var restored = draft.layer(b) else { return false }
+            restored.anim[channel] = before.anim[channel]
+            if paired {
+                guard let second = axis.relativePartner, case .layer(let other) = second else { return false }
+                restored.anim[other] = before.anim[other]
+            }
+            return restored == before
         }
 
         /// Check the requested *physical channels*, not just a change in
@@ -3535,6 +3728,16 @@ enum AnimationAgent {
                 if axis.usesRelativeRatio {
                     let lhs = actual.value * first.value, rhs = start.value * key.value
                     guard abs(lhs-rhs) <= 24 * max(lhs.ulp,rhs.ulp) else { return nil }
+                } else if case .layer = axis {
+                    // Compare differences independently. Only the author's
+                    // existing end key may differ by round-off at the seam.
+                    let delta = key.value - first.value
+                    if key.time == last {
+                        let unit = max(first.value.ulp,start.value.ulp,key.value.ulp,actual.value.ulp)
+                        guard abs((actual.value - start.value) - delta) <= 6 * unit else { return nil }
+                    } else {
+                        guard actual.value == start.value + delta else { return nil }
+                    }
                 } else {
                     guard actual.value == start.value + (key.value-first.value) else { return nil }
                 }
@@ -3574,7 +3777,7 @@ enum AnimationAgent {
                   !claimsPropHandoff, !claimsPlantRepair, !claimsRigidBoundary, !claimsCurveSnap
             else { return false }
             guard literalVisibility == nil, literalSources == nil, literalInkEdges == nil,
-                  literalSolidFill == nil, literalPressure == nil, literalMohoRotation == nil,
+                  literalSolidFill == nil, literalPressure == nil, literalMohoScalar == nil,
                   literalMohoBoneStops == nil, literalMatteDial == nil, literalShutterRequest == nil,
                   StudioPhrases.exactFullTurn(goal) == nil, StudioPhrases.exactDisplayGate(goal) == nil
             else { return false }
@@ -5764,8 +5967,8 @@ enum AnimationAgent {
                     let keep = relative || exact.shape == "paste_scalar_span"
                     let destination:UUID
                     if relative {
-                        guard let match = LinkedScenes.relativeRigBone(from:donor,to:recipient,source:source,axis:requested.axis,in:original)
-                        else { return error("Relative transfer requires compatible bone hierarchies.") }
+                        guard let match = LinkedScenes.relativeRigDestination(from:donor,to:recipient,source:source,axis:requested.axis,in:original)
+                        else { return error("Relative transfer requires the same source layer or compatible bone hierarchies.") }
                         destination = match
                     } else { destination = source }
                     expected = try? LinkedScenes.rigScalarSpanTransferred(from:donor,to:recipient,source:source,
@@ -5787,6 +5990,14 @@ enum AnimationAgent {
                         for (field,value) in primary { details[field] = value }
                         details["relative"] = true
                         details["cross_rig"] = destination != source
+                        if case .layer = requested.axis {
+                            guard sameRigArtwork(source:source,axis:requested.axis,paired:requested.paired,
+                                                 donor:donor,recipient:recipient,current:current) else {
+                                return error("Unexpected donor or layer changes outside this transfer.")
+                            }
+                            details["same_source_layer"] = true
+                            details["other_layer_channels_unchanged"] = true
+                        }
                         if requested.paired {
                             guard let second = requested.axis.relativePartner,
                                   let secondSeams = rigScalarPasteDetails(source:source,destination:destination,axis:second,
@@ -6368,6 +6579,13 @@ enum AnimationAgent {
                     "required_numbers":op?.requiredNumbers.map(\.rawValue) ?? [],
                     "gate":String((op?.prerequisite(in:draft) ?? "validate_native_arguments").prefix(100))]
                 if id == "face_key" { description["required_numbers"] = ["value"] }
+                // Return a bounded native address, never a path, original
+                // document metadata or the stored value. The model must still
+                // inspect this specific key; discovery alone is not evidence.
+                if (id == "pose_key" || id == "smart_driver"), let action = literalMohoScalar?.actions.first,
+                   action.preset == id, let key = mohoScalarKey(action,in:draft) {
+                    description["required_before_inspect_track"] = key.address(action.target)
+                }
                 if id == "vector_bucket" || id == "vector_trim" {
                     description["required_numbers"] = StudioSuite.requiredNumbers(id,mode:"").map(\.rawValue)
                 }
@@ -6453,8 +6671,8 @@ enum AnimationAgent {
                     else { return error("Read each authored face key with inspect_track at the returned layer, channel and absolute time. A later edit must not invalidate a verified key.") }
                     guard unreadRigSteps.isEmpty
                     else { return error("No verified completed edit. Use every exact verify_with inspection in the live-rig write receipts before finishing.") }
-                    guard literalMohoRotation.map({ $0.actions == plan.actions }) ?? true else {
-                        return error("Finish and verify the requested authored rotation key.")
+                    guard literalMohoScalar.map({ $0.actions == plan.actions }) ?? true else {
+                        return error("Finish and verify the requested authored bone key.")
                     }
                     if let literal = StudioPhrases.exactFullTurn(goal), literal.actions != plan.actions {
                         return error("Finish the requested dial settings and multi-turn keys in exact order.")
@@ -6712,9 +6930,9 @@ enum AnimationAgent {
                       entries.count <= 4 || offered.contains("authored-mask:\(owner.id.uuidString):2")
                 else { return nil }
                 checked = parsed
-            } else if let literal = literalMohoRotation {
+            } else if let literal = literalMohoScalar {
                 guard plan.actions.isEmpty, literal.actions == parsed.actions,
-                      offered.contains("moho-rotation-before"),
+                      offered.contains("moho-scalar-before"),
                       StudioToolScope(ids:[id],body:goal).checked(literal).actions == literal.actions
                 else { return nil }
                 checked = parsed
@@ -6826,7 +7044,7 @@ enum AnimationAgent {
             }
             var smartDriverCheck:SmartDriverCheck?
             var smartRecordCheck:SmartRecordCheck?
-            if id == "smart_driver",literalMatteDial == nil,literalMohoRotation == nil {
+            if id == "smart_driver",literalMatteDial == nil,literalMohoScalar == nil {
                 let edit = requested.actions[0]
                 guard prepared.scene.actions == [edit],let op = StudioCraft(rawValue:id),
                       let bone = StudioActions.exactBone(edit.target,in:draft),
@@ -7067,19 +7285,18 @@ enum AnimationAgent {
                     return error("The stored source edit was not isolated to the requested clip row.")
                 }
             }
-            if literalMohoRotation != nil {
+            if literalMohoScalar != nil {
                 let edit = requested.actions[0]
-                guard let (bone,key,_) = mohoRotationKey(edit,in:draft),
-                      let (after,new,_) = mohoRotationKey(edit,in:result),
-                      after.id == bone.id, new.id == key.id, new.value == edit.rotate,
-                      let slot = draft.boneIndex(bone.id),
-                      let index = bone.anim.rotation.keys.firstIndex(where:{ $0.id == key.id }) else {
-                    rejectedID = id; return error("The exact existing rotation key was not retained.")
+                guard let old = mohoScalarKey(edit,in:draft), let new = mohoScalarKey(edit,in:result),
+                      new.bone.id == old.bone.id, new.key.id == old.key.id, new.key.value == old.desired,
+                      let slot = draft.boneIndex(old.bone.id),
+                      let index = old.bone.anim[old.channel].keys.firstIndex(where:{ $0.id == old.key.id }) else {
+                    rejectedID = id; return error("The exact existing bone key was not retained.")
                 }
                 var expected = draft
-                expected.bones[slot].anim.rotation.keys[index].value = edit.rotate
+                expected.bones[slot].anim[old.channel].keys[index].value = old.desired
                 guard expected == result else {
-                    rejectedID = id; return error("The rotation edit would change another key or property.")
+                    rejectedID = id; return error("The bone edit would change another key or property.")
                 }
             }
             var rigGroupVerification:Object?
@@ -7400,9 +7617,8 @@ enum AnimationAgent {
             if let inspection = AnimationAgent.editorialInspection(action) {
                 receipt["verify_with_" + inspection.name] = inspection.arguments
             }
-            if literalMohoRotation != nil, let (_,key,page) = mohoRotationKey(action,in:draft) {
-                receipt["verify_with_inspect_track"] = ["kind":"bone","target":action.target,
-                    "channel":"rotation","time":key.time,"page":page] as Object
+            if literalMohoScalar != nil, let source = mohoScalarKey(action,in:draft) {
+                receipt["verify_with_inspect_track"] = source.address(action.target)
             }
             if let read = mohoBoneStop(action,in:draft), mohoBoneStop(action,in:original) != nil {
                 receipt["verify_with_inspect_moho_bone_stop"] = [

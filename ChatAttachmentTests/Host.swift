@@ -25,6 +25,7 @@ enum PlannerKind { case builtin, cloud }
     var waveform: Int?, audioRequestID = UUID(), speakerChanges = 0
     var selection: Selection = .none, selectedKeys = Set<TimelineKey>(), selectedPoint: Int?
     var history = History(), note = "", briefs = [String](), films = [Project]()
+    var chatCloudScope = UUID(), filmConfigurationID = UUID(), miMoConfigurationVersion = UUID()
     var failSave = false
     var lastFilmWasLocal = false
     func pause() {}

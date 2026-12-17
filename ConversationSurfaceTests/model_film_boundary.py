@@ -21,6 +21,14 @@ ordered(film, "let explicitOffline = request.localOnly", "if request.requiresMod
 ordered(film, "func continueFilmDubbing", "requiresModelAPI:held.request.requiresModelAPI",
         "func continueConversationFilm", "requiresModelAPI:saved.request.requiresModelAPI")
 ordered(film, "let restoreAgent = request.requiresModelAPI", 'restoreAgent ? "Agent："')
+ordered(attachments, "let scope = vm.chatCloudScope", "try await job.value",
+        "scope == vm.chatCloudScope", "voiceConfiguration == vm.miMoConfigurationVersion",
+        "await vm.runConversationFilm")
+tool = read("Animuse/App/StudioToolSession.swift")
+ordered(tool, "func runStudioToolSession", "let scope = chatCloudScope, configuration = filmConfigurationID",
+        "scope == chatCloudScope, configuration == filmConfigurationID",
+        "for (i,operation) in task.operations.enumerated()", "try current()",
+        "await StudioDispatch.send", "try current()", "pendingStudioReview = review")
 director = read("Animuse/App/ProductionAgent.swift")
 ordered(director, "static func agentFilmBrief", "FilmAgentStory.routingBrief(goal)", '"不要制作"',
         'if FilmAgentStory.ShotTiming.claims(goal) { return goal }')

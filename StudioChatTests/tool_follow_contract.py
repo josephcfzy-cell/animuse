@@ -17,8 +17,8 @@ def ordered(body, *parts):
         start = body.index(part, start) + len(part)
 
 
-ordered(entry, 'StudioToolSession.claims(stepInspection)', 'guard !localOnly, effectivePlannerKind == .cloud',
-        'runStudioToolSession(stepInspection', 'let agentGoal = AnimationAgent.goal(text)')
+ordered(entry, 'StudioToolSession.claims(boundedToolInput)', 'guard !localOnly, effectivePlannerKind == .cloud',
+        'runStudioToolSession(boundedToolInput', 'let agentGoal = AnimationAgent.goal(text)')
 ordered(tool, 'operations == [Operation.layer(slot),.camera]', 'operations.append(.followSubject(',
         'case .followSubject: return "follow_subject"', 'let previous = draft.camera.subjectCues',
         'allowed.camera.subjectCues = (previous+[expected])', 'guard next == resolved')

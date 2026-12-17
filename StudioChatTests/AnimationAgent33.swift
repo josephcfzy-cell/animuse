@@ -7322,3 +7322,71 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
+extension StudioChatTests {
+    @MainActor static func mohoCyclicPositionInChat(source:URL) async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let p = try MohoExchange.load(source).project
+        let target = "prawa reka", time = p.frameClock.seconds(23)
+        let goal = "姿势打键 prawa reka 第23帧 X 116.39844"
+        guard let bone = StudioActions.exactBone(target,in:p),
+              StudioPhrases.plan(goal)?.actions.first?.preset == "pose_key" else {
+            check(false,"public imported position target"); return
+        }
+        var exact = p
+        try PoseKeys.write([.init(bone.id,.x,116.39844)],at:time,in:&exact)
+        func read(_ channel:String, _ seconds:Double, _ page:Int = 1) -> Step {
+            ("inspect_track",["kind":"bone","target":target,"channel":channel,"time":seconds,"page":page])
+        }
+        let edit:Step = ("apply_edit",["action_json":#"{"preset":"pose_key","target":"prawa reka","from":23,"shape":"x","value":116.39844}"#])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"复核右手骨第23帧 X 位移"])
+        let calls:[Step] = [("inspect_project",["kind":"scene","page":1]),
+            ("find_capabilities",["query":"pose_key","page":1]),("describe_tool",["id":"pose_key","page":1]),
+            read("y",time),edit,read("x",time,2),edit,read("x",time),edit,read("x",0),finish,read("x",time),finish]
+        defer { Agent33Transport.state = nil }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            if mode == "Chat" {
+                await vm.sendChat(goal)
+                guard let first = vm.pendingStudioReview else { check(false,"missing position draft"); continue }
+                vm.finishStudioReview(first,apply:false)
+                check(vm.project == p && !vm.history.canUndo,"cancel position edit")
+                await vm.sendChat(goal)
+            } else {
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(vm.project == p && !vm.history.canUndo,mode+" no writes before review")
+                },expectedGoal:goal,excluded:["virus.moho",p.mohoOrigin!.sha256],reviewScript:calls)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == calls.count-1 else { check(false,mode+" position trace incomplete");continue }
+                check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [4,6,10],
+                      mode+" wrong axis/page before and wrong time after cannot verify")
+                let required = trace[2]["required_before_inspect_track"] as? Object
+                check(required?["time"] as? Double == time && required?["channel"] as? String == "x" &&
+                      required?["page"] as? Int == 1,mode+" discovery provides exact seconds and page, not authority")
+                let receipt = trace[8]["verify_with_inspect_track"] as? Object
+                check(receipt?["target"] as? String == target && receipt?["kind"] as? String == "bone" &&
+                      receipt?["channel"] as? String == "x" && receipt?["page"] as? Int == 1 &&
+                      receipt?["time"] as? Double == time,mode+" returns seconds rather than source or local frame")
+                check(trace[11]["bone_id"] as? String == bone.id.uuidString &&
+                      trace[11]["sample"] as? Double == 116.39844,mode+" exact stored bone key")
+            }
+            guard let review = vm.pendingStudioReview else { check(false,mode+" position review missing");continue }
+            check(review.proposed == exact && vm.project == p,mode+" only the selected key is staged")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == exact && vm.history.undoStack.count == 1 && vm.exportRequests.isEmpty,
+                  mode+" no model file access")
+            let proof = try MohoOverlay.preview(vm.project,original:source)
+            check(proof.receipt.changedValues == 1 && proof.receipt.preservedJSONBytes == 416708,
+                  mode+" one numeric token on cyclic source")
+            vm.undo(); check(vm.project == p,mode+" position edit undo")
+        }
+    }
+}
+#endif

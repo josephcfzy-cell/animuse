@@ -538,6 +538,149 @@ extension StudioChatTests {
         }
     }
 
+    /// Same source artwork, different private values. Test the layer path
+    /// independently of FK bone transfer, including source and sibling safety.
+    @MainActor private static func liveRigRelativeLayerChat(_ source:Project, donor:UUID, target:UUID,
+                                                            artwork:UUID) async throws {
+        var p = source
+        let clock = p.frameClock
+        let lead = p.liveRigReferences[0].layers[artwork]!, child = p.liveRigReferences[1].layers[artwork]!
+        let observer = p.liveRigReferences[2].layers[artwork]!
+        let span = LinkedScenes.RigScalarSpan(first:8,last:28,destination:36)!
+        let rows:[(LayerProperty,Int,[Double],[Double])] = [
+            (.x,14,[1200,1220,1240],[-400,-360]), (.y,20,[-2,6,2],[30,34]),
+            (.scaleX,14,[4,6,5],[0.5,0.625]), (.scaleY,20,[1.25,0.625,1.25],[1.5,1.5]),
+            (.rotation,16,[450,810,490],[-300,-260])
+        ]
+        for (channel,mid,values,edges) in rows {
+            for (frame,value) in zip([8,mid,28],values) {
+                try p.editRigReferenceLayerChannel(donor,sourceLayer:artwork,channel:channel,
+                    edit:.key(frame:frame,value:value,outgoing:frame == 8 ? .easeIn : .linear))
+            }
+            for (frame,value) in zip([36,56],edges) {
+                try p.editRigReferenceLayerChannel(target,sourceLayer:artwork,channel:channel,
+                    edit:.key(frame:frame,value:value,outgoing:.easeOut))
+            }
+        }
+        // Existing 0.4 → 0.92 → 0.6 becomes 0.1 → 0.62 → 0.3,
+        // despite 0.1 + (0.6 - 0.4) and 0.3 differing by a few ULPs.
+        for (f,v) in [(36,0.1),(56,0.3)] {
+            try p.editRigReferenceLayerChannel(target,sourceLayer:artwork,channel:.opacity,edit:.key(frame:f,value:v))
+        }
+        func paste(_ input:inout Project, _ channel:LayerProperty, _ paired:Bool) throws {
+            try LinkedScenes.transferRigScalarSpan(from:donor,to:target,source:artwork,axis:.layer(channel),span:span,
+                                                   preserveOutside:true,relative:true,paired:paired,in:&input)
+        }
+        for i in 0..<5 {
+            var bad = p
+            switch i {
+            case 0: try bad.editRigReferenceLayerChannel(target,sourceLayer:artwork,channel:.y,edit:.followSource)
+            case 1: try bad.editRigReferenceLayerChannel(target,sourceLayer:artwork,channel:.y,edit:.key(frame:56,value:34.00001))
+            case 2: try bad.editRigReferenceLayerChannel(donor,sourceLayer:artwork,channel:.scaleY,edit:.key(frame:20,value:10))
+            case 3:
+                try bad.editRigReferenceLayerChannel(target,sourceLayer:artwork,channel:.opacity,edit:.key(frame:36,value:0.6))
+                try bad.editRigReferenceLayerChannel(target,sourceLayer:artwork,channel:.opacity,edit:.key(frame:56,value:0.8))
+            default: bad.layers[bad.layerIndex(child)!].anim.y.keys[0].value += 1
+            }
+            let prior = bad
+            do { try paste(&bad,i == 3 ? .opacity : (i == 2 ? .scaleX : .x),i != 3)
+                check(false,"reject missing second axis, seam mismatch, overflow or stale materialization") }
+            catch { check(bad == prior,"invalid private layer transfer is atomic") }
+        }
+        let vm = AppModel(); vm.project = p
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudAPIKey = "rig-fixture-token"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let cfg = URLSessionConfiguration.ephemeral; cfg.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:cfg)
+        defer { session.invalidateAndCancel() }
+        let read = ("inspect_rig_take",["donor":"领舞","recipient":"替身"] as [String:Any])
+        let done = ("finish_task",["outcome":"complete","note":"已核对接收图层"] as [String:Any])
+        let stop = ("finish_task",["outcome":"blocked","note":"图层不匹配"] as [String:Any])
+        let cases:[(String,String,LayerProperty,Bool,Double,Int)] = [
+            ("双轴缩放","layer.scaleXY",.scaleX,true,0.75,42),("双轴位移","layer.xy",.x,true,-380,42),
+            ("旋转","layer.rotation",.rotation,false,60,44),("不透明度","layer.opacity",.opacity,false,0.62,46),
+            ("纵移","layer.y",.y,false,38,48),("纵向缩放","layer.scaleY",.scaleY,false,0.75,48)
+        ]
+        for (label,hint,channel,paired,peak,frame) in cases {
+            var expected = p
+            try paste(&expected,channel,paired)
+            let scope = LinkedScenes.RigScalarAxis.layer(channel)
+            let anim = expected.layer(child)!.anim
+            check(abs(anim[channel].value(at:clock.seconds(frame))-peak) < 1e-12,"relative layer peak")
+            if paired {
+                let b:LayerProperty = channel == .x ? .y : .scaleY
+                check(anim[b].value(at:clock.seconds(48)) == (channel == .x ? 38 : 0.75),"independent paired phase")
+            } else {
+                for other in LayerProperty.allCases where other != channel {
+                    check(anim[other] == p.layer(child)!.anim[other],"no implicit companion axis")
+                }
+            }
+            check(expected.layer(artwork) == p.layer(artwork) && expected.layer(observer) == p.layer(observer) &&
+                  expected.layer(lead) == p.layer(lead) && expected.bones == p.bones,"no edits to siblings, bones or artwork")
+            try vm.copyRigScalarSpan(from:donor,to:target,source:artwork,axis:scope,span:span,
+                preserveOutside:true,relative:true,paired:paired,epoch:vm.documentEpoch,revision:vm.revision)
+            check(vm.project == expected,"native sheet and layer splice agree")
+            vm.undo(); check(vm.project == p && !vm.history.canUndo,"one-step layer undo")
+            let goal = "相对粘贴实例轴段 《领舞》 到《替身》 原层《围巾》 " + label + " 第8帧至第28帧 放到第36帧 保留段外"
+            LiveRigCreationTransport.packets = []
+            await vm.sendChat(goal)
+            guard let plain = vm.pendingStudioReview else { check(false,"missing literal layer proposal"); return }
+            check(plain.proposed == expected && vm.project == p && LiveRigCreationTransport.packets.isEmpty,
+                  "local layer transfer requests no network")
+            vm.finishStudioReview(plain,apply:false)
+            var fields:[String:Any] = ["preset":"link_live_rig","shape":"paste_relative_span","target":"领舞",
+                                      "switchTo":"替身","text":"围巾","hint":hint,"from":8,"to":28,"value":36]
+            let steps = Array(try LiveRigCreationTransport.agentScript("link_live_rig",fields).dropLast(2))
+            for i in 0..<3 {
+                vm.cloudProvider = i == 1 ? .anthropic : .openAI
+                vm.cloudBaseURL = "https://example.invalid/v1"+(i == 2 ? "/responses":"")
+                vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                                  model:vm.cloudModel,provider:vm.cloudProvider,session:session)
+                if i == 0 && paired {
+                    fields["hint"] = hint.replacingOccurrences(of:"layer.",with:"bone.")
+                    fields["text"] = "前臂"
+                    let invalid = Array(try LiveRigCreationTransport.agentScript("link_live_rig",fields).dropLast(2))
+                    LiveRigCreationTransport.agentSteps = [read]+invalid+[read,done,stop]
+                    await vm.sendChat("Agent："+goal)
+                    check(vm.pendingStudioReview == nil && vm.project == p,"cannot swap a drawing for a bone")
+                }
+                LiveRigCreationTransport.packets = []
+                LiveRigCreationTransport.agentSteps = [read]+steps+[read,done]
+                await vm.sendChat("Agent："+goal)
+                let receipt = try LiveRigCreationTransport.lastResults().last { $0["verified"] as? Bool == true }
+                let proof = scope.usesRelativeRatio ? "ratios_verified" : "deltas_verified"
+                let partner = receipt?["paired_axis"] as? [String:Any]
+                guard let review = vm.pendingStudioReview else { check(false,"missing API layer proposal"); return }
+                check(receipt?["same_source_layer"] as? Bool == true && receipt?[proof] as? Bool == true &&
+                      receipt?["other_layer_channels_unchanged"] as? Bool == true &&
+                      receipt?["outside_unchanged"] as? Bool == true && receipt?["axis"] as? String == scope.code,
+                      "native layer and each authored segment verified")
+                check(paired ? (partner?[proof] as? Bool == true && partner?["axis"] as? String == scope.relativePartner?.code)
+                             : partner == nil,"partner independently verified only for pairs")
+                check(vm.project == p && review.proposed == expected,"review before commit")
+                vm.finishStudioReview(review,apply:i != 0)
+                if i == 0 { check(vm.project == p && !vm.history.canUndo,"cancel layer paste"); continue }
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("layer-"+UUID().uuidString+".animuse-pack")
+                defer { try? FileManager.default.removeItem(at:url) }
+                try ProjectPack.save(vm.project,audioURL:nil,to:url)
+                let scene = try ProjectPack.load(Data(contentsOf:url)).0
+                check(scene == expected,"layer edits survive reopen")
+                for n in 0...188 {
+                    let t = n % 2 == 0 ? clock.seconds(n/2) : Double(n)/(2*clock.rate)
+                    let before = Pose(project:p,time:t), after = Pose(project:scene,time:t)
+                    if n <= 72 || n >= 112 {
+                        check(before.layerTransform[child] == after.layerTransform[child] &&
+                              before.layerOpacity[child] == after.layerOpacity[child],"untouched outside layer motion")
+                    } else if n == frame*2 {
+                        if channel == .opacity { check(abs((after.layerOpacity[child] ?? -1)-peak)<1e-10,"physical fade") }
+                        else { check(before.layerTransform[child] != after.layerTransform[child],"physical transform changed") }
+                    }
+                }
+                vm.undo(); check(vm.project == p && !vm.history.canUndo,"restore pre-transfer project")
+            }
+        }
+    }
+
     @MainActor static func liveRigScalarSpliceChat() async throws {
         var p = Project(name:"替身只换中间动作"); p.duration = 2
         try p.setFrameRate(numerator:60_000,denominator:1001)
@@ -577,6 +720,7 @@ extension StudioChatTests {
         try LinkedScenes.place(b.id,at:0,x:120,y:-8,scale:1,rotation:0,opacity:1,in:&p)
         for (id,name) in [(donor,"领舞"),(target,"替身"),(observer,"旁观")] { p.layers[p.layerIndex(id)!].name = name }
         let span = LinkedScenes.RigScalarSpan(first:8,last:28,destination:36)!
+        try await liveRigRelativeLayerChat(p,donor:donor,target:target,artwork:scarf.id)
         func splice(_ base:Project,_ moved:Bool) throws -> Project {
             var copy = base
             try LinkedScenes.transferRigScalarSpan(from:donor,to:target,source:moved ? arm.id : scarf.id,
@@ -1225,6 +1369,8 @@ extension StudioChatTests {
         }
         let donor = try p.makeRigReference(to:roots[0]), target = try p.makeRigReference(to:roots[1])
         let a = p.liveRigReferences[0], b = p.liveRigReferences[1]
+        check(LinkedScenes.relativeRigDestination(from:a,to:b,source:p.layer(roots[0])!.childIDs[0],
+                                                 axis:.layer(.x),in:p) == nil,"even matching FK topology cannot authorize layer transfer")
         let arm = b.bones[bArm.id]!, original = a.bones[aArm.id]!
         let lead:[(Int,Double,Easing)] = [(0,-7,.linear),(8,10,.easeIn),(14,50,.segmentStep),(22,-5,.linear),(28,20,.linear)]
         let tail:[(Int,Double,Easing)] = [(0,20,.easeOut),(36,-20,.linear),(44,12,.linear),(56,-10,.easeOut),(90,5,.linear)]
@@ -1288,7 +1434,7 @@ extension StudioChatTests {
               StudioWorkspace.literalRigPlan(goal)?.actions.first?.shape == "paste_relative_span",
               "exact relative command and discovery")
         for malformed in [goal+"；全部替换",goal.replacingOccurrences(of:"旋转",with:"不透明度"),
-                          goal.replacingOccurrences(of:"原骨",with:"原层"),goal.replacingOccurrences(of:"保留段外",with:"替换此轴")] {
+                          goal.replacingOccurrences(of:"原骨",with:"副本"),goal.replacingOccurrences(of:"保留段外",with:"替换此轴")] {
             check(StudioWorkspace.literalRigPlan(malformed) == nil,"reject unsupported relative command")
         }
 
@@ -1433,9 +1579,9 @@ extension StudioChatTests {
             let isScale = hint == "bone.scaleXY"
             let goal = "相对粘贴实例轴段 《领舞》 到《搭档》 原骨《前臂》 " + label + " 第8帧至第28帧 放到第36帧 保留段外"
             check(StudioWorkspace.literalRigPlan(goal)?.actions.first?.hint == hint &&
-                  StudioWorkspace.literalRigPlan(goal.replacingOccurrences(of:"原骨",with:"原层")) == nil &&
+                  StudioWorkspace.literalRigPlan(goal.replacingOccurrences(of:"原骨",with:"副本")) == nil &&
                   StudioWorkspace.literalRigPlan(goal.replacingOccurrences(of:"相对粘贴",with:"粘贴")) == nil,
-                  "pair requires original bone and explicit relative scope")
+                  "pair requires original subject and explicit relative scope")
             var fields:[String:Any] = ["preset":"link_live_rig","shape":"paste_relative_span","target":"领舞",
                                      "switchTo":"搭档","text":"前臂","hint":hint,"from":8,"to":28,"value":36]
             let steps = Array(try LiveRigCreationTransport.agentScript("link_live_rig",fields).dropLast(2))

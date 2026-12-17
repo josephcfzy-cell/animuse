@@ -215,7 +215,59 @@ extension FilmAgentTests {
         FilmFixture.reset()
     }
 
+    private static func colourRelayChecks() async throws {
+        let story = "生成6秒武松打虎短片，光色接力，首镜暖，第三镜冷，尾镜还原，不要配乐"
+        check(DirectorRequest.agentFilmBrief("Agent："+story) == story,"relay follows normal delivery route")
+        var board = DirectorBoard.legend
+        board.shots[0].lightCue = .amber
+        board.shots[2].lightCue = .cool
+        board.shots[5].lightCue = .neutral
+        for provider in [CloudProvider.openAI,.anthropic] {
+            FilmFixture.reset(boards:[.legend,board])
+            let vm = AppModel()
+            vm.plannerKind = .cloud; vm.cloudProvider = provider
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"; vm.cloudModel = "glm-5.4"
+            await vm.runConversationFilm(.init(brief:story,requiresModelAPI:true),protocolClass:FilmFixture.self)
+            let calls = FilmFixture.calls
+            check(calls.count == 4 && calls[0].contains("lightCue") && calls[1].contains("光色接力至少需要一镜"),
+                  "repair omitted grading plan before any artwork request")
+            check(vm.commits == 1 && vm.project.audio == nil && vm.project.audioArrangement == nil,
+                  "relay has no audio permission: \(vm.notes)")
+            let p = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(vm.project))
+            try ProjectFile.validate(p)
+            let notes = try DirectorStage.lightNotes(board,brief:story,seconds:6,in:p)
+            check(notes == ["镜 1 · 光色接力 · 原色→暖琥珀 · F0→F25",
+                            "镜 3 · 光色接力 · 暖琥珀→冷月蓝 · F49→F71",
+                            "镜 6 · 光色接力 · 冷月蓝→原色 · F114→F143"] &&
+                  notes.allSatisfy({ vm.filmAgent.steps.contains($0) }),"exact post-pacing gradient receipts")
+            guard let i = p.layers.firstIndex(where:{ $0.tags.contains("director:colour-relay:amber") }),
+                  let j = p.layers.firstIndex(where:{ $0.tags.contains("director:colour-relay:cool") }) else {
+                throw DirectionFailure("光色接力图层缺失")
+            }
+            let a = p.layers[i].anim.opacity, b = p.layers[j].anim.opacity
+            check(a.value(at:0)==0 && a.value(at:25.5/24)==0.12 && a.value(at:48.75/24)==0.12 &&
+                  abs(a.value(at:60.0/24)-0.06)<1e-8 && abs(b.value(at:60.0/24)-0.06)<1e-8 &&
+                  b.value(at:98.0/24)==0.12 && b.value(at:143.0/24)==0,"hold, crossfade, hold and restore")
+            var damaged = p
+            damaged.layers[i].anim.opacity.setKey(time:42.0/24,value:1)
+            check((try? DirectorStage.lightNotes(board,brief:story,seconds:6,in:damaged)) == nil,
+                  "reject hidden flash during hold")
+            let before = vm.project.layers.map(\.id)
+            FilmFixture.reset(boards:[board,board])
+            let denied = story.replacingOccurrences(of:"光色接力",with:"不要光色接力")
+            await vm.runConversationFilm(.init(brief:denied,requiresModelAPI:true),protocolClass:FilmFixture.self)
+            let retries = FilmFixture.calls
+            check(retries.count == 2 && !retries[0].contains("lightCue") && retries[1].contains("请省略 lightCue")
+                  && vm.commits == 1 && vm.project.layers.map(\.id) == before,"provider cannot opt in or replace the film")
+            FilmFixture.reset()
+            await vm.runConversationFilm(.init(brief:story,localOnly:true),protocolClass:FilmFixture.self)
+            check(FilmFixture.calls.isEmpty && vm.commits == 1,"offline never routes to provider")
+        }
+        FilmFixture.reset()
+    }
+
     static func boardChecks() async throws {
+        try await colourRelayChecks()
         try await timedGestureChecks()
         try await timedLensChecks()
         try await directedScoreChecks()

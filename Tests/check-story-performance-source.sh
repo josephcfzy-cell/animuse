@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Reproducible source/independent math checks. No Swift, Xcode, CI or model API.
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1
+case "${1:-}" in
+    '') ;;
+    --cairo) ;;
+    *) printf 'usage: %s [--cairo]\n' "$0" >&2; exit 2 ;;
+esac
+if (( $# > 1 )); then exit 2; fi
+if git rev-parse --verify HEAD >/dev/null 2>&1; then
+    printf 'Source snapshot: %s\n' "$(git rev-parse HEAD)"
+    git diff --check
+    git diff --cached --check
+fi
+for check in \
+    ConversationSurfaceTests/director_privacy.py ConversationSurfaceTests/model_film_boundary.py \
+    Stage23Tests/verify.py RenderTests/check_stencil.py \
+    BrushTests/swatches.py StudioChatTests/relative_pair_oracle.py \
+    StudioChatTests/tool_follow_contract.py StudioChatTests/tool_swap_contract.py \
+    StudioChatTests/tool_fade_contract.py \
+    MotionTrackingTests/reseed_reference.py \
+    FilmAgentTests/score_contract.py FilmAgentTests/timed_lens_contract.py FilmAgentTests/gesture_contract.py \
+    FilmAgentTests/light_contract.py
+do
+    python3 "$check"
+done
+python3 ProjectedMatteTests/oblique_contract.py "$@"
+manifest="$(python3 AppleAcceptance/run.py --extended --list)"
+printf 'Apple acceptance manifest: %s source entries (not run).\n' "$(printf '%s\n' "$manifest" | wc -l | tr -d '[:space:]')"
+(cd AppleAcceptance; python3 -m unittest -q test_runner)
+printf 'Source checks complete; no Swift/Metal, device or API run.\n'

@@ -204,6 +204,88 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertTrue(FilmAgentStory.music(spoken.story))
     }
 
+    func testColourRelayIsOptInAndSharesTheLockedShotClock() throws {
+        var board = DirectorBoard.legend
+        board.lockedShotFrames = [61,40,40,50,48,49]
+        let original = "武松打虎"
+        let request = "武松打虎，光色接力，先暖后冷，末镜还原"
+        let sources:[DirectorStage.Source] = [.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)]
+        let first = try DirectorStage.compile(board,brief:original,seconds:12,sources:sources,original:Project())
+        let prior = try JSONEncoder().encode(board)
+        XCTAssertFalse(String(decoding:prior,as:UTF8.self).contains("lightCue"))
+        XCTAssertThrowsError(try board.checked(brief:request))
+        XCTAssertTrue(DirectorBoard.lightRequested("剧情成片：光色接力，阿若挥手。"))
+        XCTAssertTrue(DirectorBoard.lightRequested("剧情成片（镜头时长：1、2、3秒）：光色接力，小兔点头。小兔挥手。小兔点头。"))
+        XCTAssertFalse(DirectorBoard.lightRequested("剧情成片：阿若说：“先走，光色接力，回家。”。"))
+        XCTAssertFalse(DirectorBoard.lightRequested("生成短片，不要光色接力，保持原色"))
+        XCTAssertFalse(DirectorBoard.lightRequested("拍一个名为「春天，光色接力，秋天」的短片"))
+        XCTAssertThrowsError(try JSONDecoder().decode(DirectorBoard.LightCue.self,from:Data("\"red\"".utf8)))
+        board.shots[0].lightCue = .amber
+        board.shots[2].lightCue = .cool
+        board.shots[5].lightCue = .neutral
+        XCTAssertThrowsError(try board.checked(brief:original))
+        let copy = try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(board))
+        XCTAssertEqual(copy,board)
+        let film = try DirectorStage.compile(copy,brief:request,seconds:12,sources:sources,original:Project())
+        let p = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(film))
+        try ProjectFile.validate(p)
+        let notes = try DirectorStage.lightNotes(copy,brief:request,seconds:12,in:p)
+        XCTAssertEqual(notes,["镜 1 · 光色接力 · 原色→暖琥珀 · F0→F60",
+                              "镜 3 · 光色接力 · 暖琥珀→冷月蓝 · F101→F140",
+                              "镜 6 · 光色接力 · 冷月蓝→原色 · F239→F287"])
+        XCTAssertEqual(first.layers.count+2,p.layers.count)
+        XCTAssertEqual(first.markersList.map(\.time),p.markersList.map(\.time))
+        for (a,b) in [(first.camera.x,p.camera.x),(first.camera.y,p.camera.y),(first.camera.zoom,p.camera.zoom)] {
+            XCTAssertEqual(a.keys.map(\.time),b.keys.map(\.time))
+            XCTAssertEqual(a.keys.map(\.value),b.keys.map(\.value))
+        }
+        let warm = try XCTUnwrap(p.layers.first { $0.tags.contains("director:colour-relay:amber") })
+        let cool = try XCTUnwrap(p.layers.first { $0.tags.contains("director:colour-relay:cool") })
+        XCTAssertEqual(warm.art?.shapes.first?.gradient?.stops?.count,3)
+        XCTAssertEqual(warm.anim.opacity.keys.count,12)
+        for f in [0.0,30,60,60.5,85,100.875,101,120.5,140,175,239,263,287] {
+            let pose = Pose(project:p,time:f/24)
+            let a = pose.effectiveOpacity(warm), b = pose.effectiveOpacity(cool)
+            if f == 0 || f == 287 { XCTAssertEqual(a+b,0,accuracy:1e-8) }
+            else if f == 30 || f == 263 { XCTAssertEqual(a+b,0.06,accuracy:1e-8) }
+            else { XCTAssertEqual(a+b,0.12,accuracy:1e-8) }
+            if f == 120.5 { XCTAssertEqual(a,b,accuracy:1e-8) }
+            let m = try XCTUnwrap(pose.layerTransform[warm.id])
+            let lo = m.apply(Vec2(480,270)), hi = m.apply(Vec2(1440,810))
+            XCTAssertLessThanOrEqual(lo.x,pose.camera.center.x-960/pose.camera.zoom)
+            XCTAssertGreaterThanOrEqual(hi.x,pose.camera.center.x+960/pose.camera.zoom)
+            XCTAssertLessThanOrEqual(lo.y,pose.camera.center.y-540/pose.camera.zoom)
+            XCTAssertGreaterThanOrEqual(hi.y,pose.camera.center.y+540/pose.camera.zoom)
+        }
+        var damaged = p
+        let i = try XCTUnwrap(p.layers.firstIndex { $0.id == warm.id })
+        damaged.layers[i].anim.opacity.muted = true
+        XCTAssertThrowsError(try DirectorStage.lightNotes(copy,brief:request,seconds:12,in:damaged))
+        damaged = p
+        damaged.layers[i].visible = false
+        XCTAssertThrowsError(try DirectorStage.lightNotes(copy,brief:request,seconds:12,in:damaged))
+        damaged = p
+        damaged.markers?[1].time = 60.0/24
+        XCTAssertThrowsError(try DirectorStage.lightNotes(copy,brief:request,seconds:12,in:damaged))
+        board.shots[2].lightCue = nil
+        let single = try DirectorStage.compile(board,brief:request,seconds:12,sources:sources,original:Project())
+        XCTAssertEqual(single.layers.count,first.layers.count+1)
+
+        // Dialogue can redistribute an unlocked board after API validation.
+        // The relay must inherit the paced picture clock, not initial weights.
+        let voice = try FilmAgentStory.VoicePlan.parse("剧情成片：光色接力，武松入林。武松说：“等一下，别急着走。”。猛虎跃出。武松转身。武松反击。猛虎退走。")
+        board.lockedShotFrames = nil
+        board.shots[1].lightCue = .cool
+        let paced = voice.paced(board)
+        let after = paced.cuts(12)[1]
+        XCTAssertNotEqual(after,board.cuts(12)[1])
+        let retimed = try DirectorStage.compile(paced,brief:voice.story,seconds:12,sources:sources,original:Project())
+        let moon = try XCTUnwrap(retimed.layers.first { $0.tags.contains("director:colour-relay:cool") })
+        XCTAssertEqual(moon.anim.opacity.keys[2].time,Double(after.lowerBound)/24,accuracy:1e-8)
+        XCTAssertEqual(moon.anim.opacity.keys[3].time,Double(after.upperBound-1)/24,accuracy:1e-8)
+        XCTAssertThrowsError(try DirectorStage.lightNotes(board,brief:voice.story,seconds:12,in:retimed))
+    }
+
     func testStationaryGestureTimingKeepsShotCameraAndPartnerClock() throws {
         var board = DirectorBoard.legend
         board.lockedShotFrames = [61,40,40,50,48,49]

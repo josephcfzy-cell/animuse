@@ -195,7 +195,7 @@ extension StudioChatTests {
             vm.cloudAPIKey = "fixture-credential"
             vm.animationAgentTestTransport = ReseedTransport.self
             ReseedTransport.packets = []
-            await vm.sendChat(agent.replacingOccurrences(of:"第4帧",with:"第5帧"))
+            await vm.sendChat(("Agent：请"+request).replacingOccurrences(of:"第4帧",with:"第5帧"))
             check(vm.pendingStudioReview == nil && ReseedTransport.packets.isEmpty,"hold not sent")
             await vm.sendChat("只用本机，"+agent)
             guard let local = vm.pendingStudioReview else { check(false,"no local reseed"); return }
@@ -209,7 +209,7 @@ extension StudioChatTests {
             await vm.sendChat(agent)
             ReseedTransport.whileSending = nil
             check(vm.pendingStudioReview == nil && vm.project == p,"reject changed provider scope")
-            await vm.sendChat(agent)
+            await vm.sendChat("Agent：请帮我"+request)
             guard let review = vm.pendingStudioReview else { check(false,"no inspected reseed"); return }
             check(ReseedTransport.packets.count == 3 && ReseedTransport.packets.allSatisfy {
                 $0.contains("track_motion") && !$0.contains("星星") && !$0.contains("0.2375") &&

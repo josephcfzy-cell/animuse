@@ -56,7 +56,7 @@ extension StudioWorkspace {
     static let rigTakeCommand = "复制角色实例表演"
     static let rigSpanCommand = "移植角色实例轴"
     static let rigRelativeCommand = "相对粘贴实例轴段"
-    static let rigRelativeHelp = "例如「相对粘贴实例轴段 《领舞》 到《搭档》 原骨《前臂》 旋转 第8帧至第28帧 放到第36帧 保留段外」。位移、旋转按变化量；横向缩放、纵向缩放按倍率。双轴位移或双轴缩放一次粘贴两轴。各轴起止实键需匹配变化量或倍率。跨原稿限同名同层级简单 FK 骨架。"
+    static let rigRelativeHelp = "例如「相对粘贴实例轴段 《领舞》 到《搭档》 原骨《前臂》 旋转 第8帧至第28帧 放到第36帧 保留段外」。同源图层用「原层《围巾》」。位移、旋转和图层不透明度按变化量；横向缩放、纵向缩放按倍率。双轴位移或双轴缩放一次粘贴两轴。各轴起止实键需匹配变化量或倍率。跨原稿限同名同层级简单 FK 骨架。"
     static let rigScalarPasteCommand = "粘贴实例轴段"
     static let rigScalarPasteHelp = "例如「粘贴实例轴段 《领舞》 到《替身》 原骨《前臂》 横移 第8帧至第28帧 放到第36帧 保留段外」。同源同私有轴，两端各有对应的同值实键。只替换段内，不能用插值代替实键，也可用原层与不透明度。"
     static let rigStepSpanCommand = "粘贴实例阶跃"
@@ -316,7 +316,7 @@ extension StudioPhrases {
             let labels = ["旋转":"rotation","横移":"x","纵移":"y","横向缩放":"scaleX","纵向缩放":"scaleY","不透明度":"opacity",
                           "双轴位移":"xy","双轴缩放":"scaleXY"]
             guard let key = labels[m[5]],
-                  !m[5].hasPrefix("双轴") || (relative && m[3] == "骨") else { return nil }
+                  !m[5].hasPrefix("双轴") || relative else { return nil }
             a.preset = StudioWorkspace.rig.rawValue
             a.shape = relative ? "paste_relative_span" : (pasteScalar ? "paste_scalar_span" : "copy_span")
             a.target = m[1].trimmingCharacters(in:.whitespaces); a.switchTo = m[2].trimmingCharacters(in:.whitespaces)

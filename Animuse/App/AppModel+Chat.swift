@@ -275,7 +275,13 @@ extension AppModel {
         // rendering, file, director or generic context-bearing routes.
         // Agent：工具对话 is the same restricted *model API* protocol, not
         // permission to send a generic prompt, history or real target names.
-        if StudioToolSession.claims(stepInspection) {
+        // Normalise politeness only for the restricted parsers. This
+        // prevents a conventional “请” from bypassing their anonymous wire
+        // route; it does not rewrite generic Agent goals or film stories.
+        let boundedToolInput = stepInspection.replacingOccurrences(
+            of:#"^(?:请帮我|请帮忙|请你|麻烦你|帮我|烦请|请|麻烦)[\s，,：:]*"#,
+            with:"",options:.regularExpression)
+        if StudioToolSession.claims(boundedToolInput) {
             defer {
                 if !answered, inChat, documentEpoch == epoch, activeChatSessionID == taskID, pendingStudioReview == nil {
                     assistantNote(StudioToolSession.stopped)
@@ -287,7 +293,7 @@ extension AppModel {
             }
             guard !localOnly, effectivePlannerKind == .cloud else { reply(StudioToolSession.unavailable); return }
             do {
-                let message = try await runStudioToolSession(stepInspection,inChat:inChat,settingsMatch:settingsCheck())
+                let message = try await runStudioToolSession(boundedToolInput,inChat:inChat,settingsMatch:settingsCheck())
                 guard documentEpoch == epoch, activeChatSessionID == taskID, !Task.isCancelled else { return }
                 reply(message)
             } catch {
@@ -573,7 +579,7 @@ extension AppModel {
 
         // Existing exact selections and malformed requests stay local.
         // For explicit Agent reseeds, preflight before sending frame numbers (never pictures).
-        let trackingRequest = DirectorRequest.withoutLocalPrefix(stepInspection)
+        let trackingRequest = DirectorRequest.withoutLocalPrefix(boundedToolInput)
         if StudioProduction.localWindow(trackingRequest) {
             answered = true
             func refuse(_ message:String) {

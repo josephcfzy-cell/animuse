@@ -24,6 +24,10 @@ extension StudioChatTests {
         try await mohoSmartPositionInChat(source:course.appendingPathComponent("combi.moho"),scratch:scratch)
         try await mohoSparseActionInChat(source:course.appendingPathComponent("Kusi.moho"),scratch:scratch)
         try await mohoCyclicRotationInChat(source:course.appendingPathComponent("combi.moho"),scratch:scratch)
+        if let fixtures = env["MOHO_FIXTURES"] {
+            let source = URL(fileURLWithPath:fixtures,isDirectory:true).appendingPathComponent("virus.moho")
+            try await mohoCyclicPositionInChat(source:source)
+        }
         try await deformInChat(scratch:scratch)
         for (name, target, pin, flex, index, palette) in [
             ("Kusi", "hand 1", "B25", "B26,B27", 24, [25,26]),

@@ -218,6 +218,9 @@ final class ChatAttachmentDraft: ObservableObject {
         let seconds = request?.seconds
         let epoch = vm.documentEpoch, revision = vm.revision, source = vm.project, position = vm.currentTime
         let planner = vm.effectivePlannerKind
+        let scope = vm.chatCloudScope, configuration = vm.filmConfigurationID, voiceConfiguration = vm.miMoConfigurationVersion
+        let modelBound = planner == .cloud && !DirectorRequest.requestsLocalOnly(info.prompt) && !text.isEmpty && !openOnly
+        let voiceBound = film && !preview
         let draft = vm.chatDraft, importer = self.importer, audioDirectory = ProjectStore.audioDirectory
         let nonce = UUID()
         token = nonce
@@ -233,7 +236,9 @@ final class ChatAttachmentDraft: ObservableObject {
             try Task.checkCancellation()
             guard token == nonce, vm.documentEpoch == epoch, vm.activeChatSessionID == session else { return true }
             guard basketID == filmBasketID, vm.revision == revision, vm.project == source, vm.chatDraft == draft,
-                  vm.effectivePlannerKind == planner, ready() else {
+                  vm.effectivePlannerKind == planner,
+                  (!modelBound || (scope == vm.chatCloudScope && configuration == vm.filmConfigurationID)),
+                  (!voiceBound || voiceConfiguration == vm.miMoConfigurationVersion), ready() else {
                 throw ChatAttachment.Issue.changed
             }
             preparation = nil

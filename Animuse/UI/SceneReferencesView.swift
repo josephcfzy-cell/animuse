@@ -637,7 +637,7 @@ private struct LiveRigTracksSheet: View {
             let destination:UUID
             var note:String?
             if relative {
-                guard let match = LinkedScenes.relativeRigBone(from:donor,to:recipient,source:original,axis:spanAxis,in:vm.project),
+                guard let match = LinkedScenes.relativeRigDestination(from:donor,to:recipient,source:original,axis:spanAxis,in:vm.project),
                       let from = spanAxis.privateTrack(original,in:donor),
                       let to = spanAxis.privateTrack(match,in:recipient) else { throw LinkedScene.LiveRigFailure.relativeSeams }
                 destination = match
@@ -680,14 +680,14 @@ private struct LiveRigTracksSheet: View {
             let all = vm.project.liveRigReferences
             let same = all.filter { LinkedScenes.mayTransferRigTake(donor,to:$0) }
             let compatible = all.filter { target in
-                guard let match = LinkedScenes.relativeRigBone(from:donor,to:target,source:original,axis:spanAxis,in:vm.project)
+                guard let match = LinkedScenes.relativeRigDestination(from:donor,to:target,source:original,axis:spanAxis,in:vm.project)
                 else { return false }
                 return spanAxis.privateTrack(match,in:target) != nil
             }
             let candidates = keepOutside && relativePaste ? compatible.filter { target in
                 guard pairedPaste else { return true }
                 guard let y = spanAxis.relativePartner,
-                      let match = LinkedScenes.relativeRigBone(from:donor,to:target,source:original,axis:y,in:vm.project)
+                      let match = LinkedScenes.relativeRigDestination(from:donor,to:target,source:original,axis:y,in:vm.project)
                 else { return false }
                 return y.privateTrack(original,in:donor) != nil && y.privateTrack(match,in:target) != nil
             } : same
@@ -700,18 +700,18 @@ private struct LiveRigTracksSheet: View {
                         }
                         Toggle("只粘贴段内，保留段外",isOn:$keepOutside)
                             .accessibilityIdentifier("references.liveRig.keepOutside")
-                        if keepOutside && spanAxis.relativeRange != nil {
+                        if keepOutside {
                             Toggle("相对粘贴 · 从接收起值开始",isOn:$relativePaste)
                                 .accessibilityIdentifier("references.liveRig.relativePaste")
                             if relativePaste, spanAxis.relativePartner != nil {
                                 Toggle(spanAxis.usesRelativeRatio ? "双轴缩放 · X 和 Y 分别按倍率" : "双轴位移 · 同时粘贴 X 和 Y",isOn:$pairedPaste)
                                     .accessibilityIdentifier("references.liveRig.pairedPaste")
                                 if pairedPaste && candidates.isEmpty {
-                                    Text("需要双方同一根骨骼都已记录 X 和 Y 私有轨。").font(.footnote)
+                                    Text(layerTracks ? "同源图层在两个实例都需要 X 和 Y 私有轨。" : "需要双方同一根骨骼都已记录 X 和 Y 私有轨。").font(.footnote)
                                 }
                             }
                         }
-                        Picker(keepOutside && relativePaste ? "兼容骨架接收实例" : "同源接收实例",selection:$spanRecipient) {
+                        Picker(!layerTracks && keepOutside && relativePaste ? "兼容骨架接收实例" : "同源接收实例",selection:$spanRecipient) {
                             Text("选一个接收实例").tag(Optional<UUID>.none)
                             ForEach(candidates) { target in
                                 let name = vm.project.layer(target.groupID)?.name ?? "接收实例"
@@ -728,7 +728,8 @@ private struct LiveRigTracksSheet: View {
                         .accessibilityIdentifier("references.liveRig.copySpan")
                         .disabled(!candidates.contains { $0.groupID == spanRecipient })
                         Text(keepOutside && relativePaste ?
-                             "位移与旋转取变化量，缩放取倍率。每轴起止都要有实键并匹配。跨原稿限同名同层级简单 FK 骨架。" :
+                             (layerTracks ? "同源原层的位移、旋转与不透明度取变化量，缩放取倍率。每轴起止实键须匹配，越界时整次取消。" :
+                              "位移与旋转取变化量，缩放取倍率。每轴起止都要有实键并匹配。跨原稿限同名同层级简单 FK 骨架。") :
                              (keepOutside ? "双方同一轴在起点和末点都要有实键，且两端值分别相同。保留接收段外的键和曲线。" :
                              "将替换接收实例的整条轴，段外保持端点值，原有的段外动作也会被覆盖。"))
                             .font(.footnote).foregroundStyle(.secondary)
