@@ -350,6 +350,44 @@ enum FilmAgentTests {
         p.layers = [actor]
         try DirectorStage.validateShotPresence(cuts:[0..<24],members:[[actor]],required:[[0]],project:p)
         check(true,"every-frame presence accepts a visible actor")
+        // Native camera-only repair preserves independent shot keys and
+        // catches a body clipped by a tight lens, not just total absence.
+        var ensembleCamera = p
+        ensembleCamera.duration = 2
+        ensembleCamera.camera.x.keys.removeAll()
+        ensembleCamera.camera.y.keys.removeAll()
+        ensembleCamera.camera.zoom.keys.removeAll()
+        for f in 0..<48 {
+            let t = p.frameClock.seconds(f),ease:Easing = f==23 || f==47 ? .segmentStep : .linear
+            ensembleCamera.camera.x.setKey(time:t,value:f<24 ? 240 : 250,easing:ease)
+            ensembleCamera.camera.y.setKey(time:t,value:135,easing:ease)
+            ensembleCamera.camera.zoom.setKey(time:t,value:2,easing:ease)
+        }
+        ensembleCamera.layers = [actor]
+        let originalCamera = ensembleCamera
+        let repairs = try DirectorStage.repairEnsembleCamera(cuts:[0..<24,24..<48],members:[[actor]],eligible:[0],in:&ensembleCamera)
+        check(repairs.count==1 && repairs[0].shot==0,"auto ensemble repair changes only the eligible clipped shot")
+        check(ensembleCamera.layers==originalCamera.layers && ensembleCamera.bones==originalCamera.bones &&
+              ensembleCamera.camera.x.keys.map(\.id)==originalCamera.camera.x.keys.map(\.id),
+              "repair preserves actor animation and camera key identities")
+        for frame in 0..<48 {
+            let t = p.frameClock.seconds(frame)
+            let pose = Pose(project:ensembleCamera,time:t)
+            if frame<24 {
+                let box = EvaluatedFraming.bounds(actor.id,pose:pose)!
+                check(box.minX>=pose.camera.center.x-240/pose.camera.zoom-1e-6 &&
+                      box.maxX<=pose.camera.center.x+240/pose.camera.zoom+1e-6,
+                      "repaired shot contains actual vector body")
+            } else {
+                check(ensembleCamera.camera.x.value(at:t)==originalCamera.camera.x.value(at:t) &&
+                      ensembleCamera.camera.zoom.value(at:t)==originalCamera.camera.zoom.value(at:t),
+                      "protected next shot unchanged")
+            }
+        }
+        let impossibleLens = try DirectorStage.ensembleLens([
+            .init(time:0,centre:Vec2(240,135),zoom:2,box:Rect(minX:-20,minY:10,maxX:80,maxY:60))
+        ],width:480,height:270)
+        check(impossibleLens==nil,"camera never expands outside the stage to hide impossible geometry")
         // Layer coordinates remain unchanged; only evaluated skeletal art moves.
         var skinned = p
         var bone = Bone(name:"PresenceBone",head:bounds.center,length:40)

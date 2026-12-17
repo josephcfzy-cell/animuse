@@ -930,6 +930,16 @@ extension AppModel {
                 for (i,role) in board.cast.enumerated() {
                     guard script.sources.indices.contains(i),case .drawing = script.sources[i],
                           let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else { continue }
+                    let cameraPrefix = "director:ensemble-camera:"
+                    for tag in root.tags where tag.hasPrefix(cameraPrefix) {
+                        let fields = tag.dropFirst(cameraPrefix.count).split(separator:":")
+                        if fields.count==4,let shot = Int(fields[0]),let r = Double(fields[1]),
+                           let x = Double(fields[2]),let y = Double(fields[3]),r>=1,
+                           [r,x,y].allSatisfy(\.isFinite) {
+                            let result = String(format:"原倍率保留 %.1f%%，平移 (%.1f, %.1f) px",100/r,x,y)
+                            filmAgent.steps.append("镜 \(shot) · 自动群像构图返修 · \(result) · 全身矢量边界及默认快门采样复检通过")
+                        }
+                    }
                     let embrace = "director:drawn-embrace:"
                     for tag in root.tags where tag.hasPrefix(embrace) {
                         let fields = tag.dropFirst(embrace.count).split(separator:":")

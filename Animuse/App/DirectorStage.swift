@@ -2132,6 +2132,26 @@ enum DirectorStage {
             for shot in walk.shots.dropLast() { handSeams[cuts[shot].upperBound-1,default:[]].insert(walk.actor) }
         }
         try bakeProps(possessions.values.sorted(by:{ $0.layer < $1.layer }),cuts:cuts,rigs:rigs,handSeams:handSeams,into:&p)
+        // Do not disturb any camera-dependent contact/recall/match proof.
+        // Ordinary automatically composed wide/two-shots may be repaired
+        // before the existing presence audit. A later dialogue pass retains
+        // its own independent camera validation.
+        let cameraIntent = FilmAgentStory.routingBrief(brief)
+        let explicitCamera = ["固定机位","横移","推近","拉远","特写","俯拍","仰拍","镜头","机位","全景","双人景"]
+            .contains(where:cameraIntent.contains)
+        if !explicitCamera,walks.isEmpty,matches.isEmpty,carryRun==nil,
+           !blocking.contains(where:{ $0.recalled != nil || $0.matchCamera }),
+           board.shots.allSatisfy({ $0.prop==nil && $0.carry==nil &&
+               !$0.moves.contains(where:{ ["握手","拥抱","共同抬举","共同搬运","共同推拉","抛出","接住"].contains($0) }) }),
+           sources.allSatisfy({ if case .drawing = $0 { return true }; return false }) {
+            let members = framingMembers(rigs,in:p)
+            let eligible = board.shots.indices.filter { ["全景","双人"].contains(board.shots[$0].lens) }
+            let repairs = try repairEnsembleCamera(cuts:cuts,members:members,eligible:eligible,in:&p)
+            for repair in repairs {
+                let tag = "director:ensemble-camera:\(repair.shot+1):\(repair.expansion):\(repair.shift.x):\(repair.shift.y)"
+                p.layers[rigs[0].base].tags.append(tag)
+            }
+        }
         try ProjectFile.validate(p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
@@ -2438,11 +2458,170 @@ enum DirectorStage {
 
     /// A camera can deliberately exclude a supporting actor in a close-up.
     /// Check projected layer bounds, leaving silhouette and occlusion review to the artist.
-    private static func checkFraming(_ board:DirectorBoard,cuts:[Range<Int>],rigs:[Rig],project p:Project) throws {
-        let members = rigs.map { rig -> [Layer] in
+    private static func framingMembers(_ rigs:[Rig],in p:Project) -> [[Layer]] {
+        rigs.map { rig in
             let ids = Set(p.descendants(ofLayer:p.layers[rig.base].id))
             return p.layers.filter { ids.contains($0.id) && $0.isRenderable }
         }
+    }
+
+    struct EnsembleFrame {
+        let time:Double
+        let centre:Vec2
+        let zoom:Double
+        let box:Rect
+    }
+    struct EnsembleRepair {
+        let shot:Int
+        let expansion:Double
+        let shift:Vec2
+    }
+
+    /// Fit every evaluated subject box, keeping the original relative
+    /// camera movement: new zoom = old zoom / r, centre = old centre+d.
+    /// A constant shift alone is preferred. Otherwise reuse the exact
+    /// continuous reciprocal-zoom feasibility solver used by dialogue.
+    static func ensembleLens(_ frames:[EnsembleFrame],width:Double,height:Double) throws
+        -> (expansion:Double,shift:Vec2)? {
+        guard !frames.isEmpty,frames.count<=1440,width.isFinite,height.isFinite,width>0,height>0 else { return nil }
+        let w = width/2,h = height/2
+        typealias Bound = FilmAgentStory.AffineLensBound
+        var xl:[Bound] = [],xu:[Bound] = [],yl:[Bound] = [],yu:[Bound] = []
+        var lowest = Double.infinity
+        for f in frames {
+            let c = f.centre,z = f.zoom,b = f.box
+            guard [c.x,c.y,z,b.minX,b.minY,b.maxX,b.maxY].allSatisfy(\.isFinite),
+                  z>=1,!b.isEmpty,b.minX>=0,b.minY>=0,b.maxX<=width,b.maxY<=height else { return nil }
+            lowest = min(lowest,z)
+            // The viewport stays on the existing stage.
+            xl.append(.init(intercept:-c.x,slope:w/z))
+            xu.append(.init(intercept:width-c.x,slope:-w/z))
+            yl.append(.init(intercept:-c.y,slope:h/z))
+            yu.append(.init(intercept:height-c.y,slope:-h/z))
+            // The full evaluated box must stay inside that viewport.
+            xl.append(.init(intercept:b.maxX-c.x,slope:-w/z))
+            xu.append(.init(intercept:b.minX-c.x,slope:w/z))
+            yl.append(.init(intercept:b.maxY-c.y,slope:-h/z))
+            yu.append(.init(intercept:b.minY-c.y,slope:h/z))
+        }
+        guard let x = try FilmAgentStory.lensExpansionRange(lower:xl,upper:xu,maximum:lowest),
+              let y = try FilmAgentStory.lensExpansionRange(lower:yl,upper:yu,maximum:lowest) else { return nil }
+        let lo = max(x.lowerBound,y.lowerBound),hi = min(x.upperBound,y.upperBound)
+        guard lo<=hi else { return nil }
+        let r = lo+min(1e-9,(hi-lo)/2)
+        func nearest(_ lows:[Bound],_ highs:[Bound]) -> Double? {
+            let a = lows.map { $0.intercept+$0.slope*r }.max() ?? .infinity
+            let b = highs.map { $0.intercept+$0.slope*r }.min() ?? -.infinity
+            guard a<=b+1e-8 else { return nil }
+            return max(a,min(b,0))
+        }
+        guard let dx = nearest(xl,xu),let dy = nearest(yl,yu) else { return nil }
+        return (r,Vec2(dx,dy))
+    }
+
+    static func repairEnsembleCamera(cuts:[Range<Int>],members:[[Layer]],eligible:[Int],in p:inout Project) throws -> [EnsembleRepair] {
+        let original = p,clock = p.frameClock
+        guard !members.isEmpty,members.allSatisfy({ !$0.isEmpty }),
+              let total = clock.count(seconds:p.duration),total>0,total<=1440,
+              !cuts.isEmpty,cuts.first?.lowerBound==0,cuts.last?.upperBound==total,
+              cuts.allSatisfy({ !$0.isEmpty }),
+              zip(cuts,cuts.dropFirst()).allSatisfy({ $0.upperBound==$1.lowerBound }),
+              p.camera.useTrackCenter,p.camera.multiplane==nil,p.camera.smartChannels==nil,p.camera.subjectCues==nil else { return [] }
+        let resolved = try EvaluatedFraming.members(in:p)
+        guard members.allSatisfy({ $0.allSatisfy { resolved[$0.id] != nil } }) else { return [] }
+        let w = p.canvasWidth/2,h = p.canvasHeight/2
+        guard w.isFinite,h.isFinite,w>0,h>0 else { return [] }
+        func keys(_ track:Track,cut:Range<Int>) -> ClosedRange<Int>? {
+            let first = clock.seconds(cut.lowerBound),last = clock.seconds(cut.upperBound-1)
+            guard !track.isMuted,!track.isDiscrete,track.modifier==nil,
+                  track.keys.allSatisfy({ $0.motion==nil }),
+                  let lo = track.keys.firstIndex(where:{ $0.time==first }),
+                  let hi = track.keys.lastIndex(where:{ $0.time==last }),lo<=hi,
+                  (lo==0 || track.keys[lo-1].easing == .segmentStep),
+                  (hi==track.keys.count-1 || track.keys[hi].easing == .segmentStep),
+                  track.keys[lo...hi].allSatisfy({ $0.easing == .linear || $0.easing == .segmentStep }) else { return nil }
+            return lo...hi
+        }
+        func fits(_ box:Rect,centre:Vec2,zoom:Double) -> Bool {
+            guard zoom.isFinite,zoom>=1,centre.x.isFinite,centre.y.isFinite else { return false }
+            let x = w/zoom,y = h/zoom,e = 1e-6
+            return box.minX>=centre.x-x-e && box.maxX<=centre.x+x+e &&
+                box.minY>=centre.y-y-e && box.maxY<=centre.y+y+e &&
+                centre.x-x >= -e && centre.x+x<=2*w+e && centre.y-y >= -e && centre.y+y<=2*h+e
+        }
+        var candidate = p,reports:[EnsembleRepair] = []
+        for shot in Set(eligible).sorted() {
+            try Task.checkCancellation()
+            guard cuts.indices.contains(shot),cuts[shot].count<=240,reports.count<4 else { continue }
+            let cut = cuts[shot]
+            guard let xkeys = keys(candidate.camera.x,cut:cut),
+                  let ykeys = keys(candidate.camera.y,cut:cut),
+                  let zkeys = keys(candidate.camera.zoom,cut:cut) else { continue }
+            let times = try drawnWalkSampleTimes(cut,in:candidate,shutter:true)
+            guard !times.isEmpty,times.count<=1440,
+                  candidate.bones.count+candidate.layers.count<=500_000/times.count else { continue }
+            var evidence:[EnsembleFrame] = []
+            var clipped = false
+            for time in times {
+                try Task.checkCancellation()
+                let pose = Pose(project:candidate,time:time)
+                guard pose.depthPlanes==nil else { break }
+                var ensemble:Rect?
+                var complete = true
+                for actor in members {
+                    var subject:Rect?
+                    for layer in actor {
+                        guard let receiver = resolved[layer.id],pose.isVisible(receiver) else { continue }
+                        guard let b = EvaluatedFraming.bounds(layer.id,pose:pose),!b.isEmpty,
+                              [b.minX,b.minY,b.maxX,b.maxY].allSatisfy(\.isFinite) else {
+                            complete = false;break
+                        }
+                        subject = subject.map { $0.union(b) } ?? b
+                    }
+                    guard complete,let subject else { complete = false;break }
+                    ensemble = ensemble.map { $0.union(subject) } ?? subject
+                }
+                guard complete,let box = ensemble else { break }
+                let c = pose.camera.center,z = pose.camera.zoom
+                if !fits(box,centre:c,zoom:z) { clipped = true }
+                evidence.append(.init(time:time,centre:c,zoom:z,box:box))
+            }
+            guard evidence.count==times.count,clipped,
+                  let solution = try ensembleLens(evidence,width:2*w,height:2*h) else { continue }
+            var trial = candidate
+            for i in xkeys { trial.camera.x.keys[i].value += solution.shift.x }
+            for i in ykeys { trial.camera.y.keys[i].value += solution.shift.y }
+            for i in zkeys { trial.camera.zoom.keys[i].value /= solution.expansion }
+            var verified = true
+            for item in evidence {
+                try Task.checkCancellation()
+                let pose = Pose(project:trial,time:item.time)
+                guard pose.depthPlanes==nil,
+                      pose.camera.center.distance(to:item.centre+solution.shift)<1e-6,
+                      abs(pose.camera.zoom-item.zoom/solution.expansion)<1e-7,
+                      fits(item.box,centre:pose.camera.center,zoom:pose.camera.zoom) else {
+                    verified = false;break
+                }
+            }
+            if verified {
+                candidate = trial
+                reports.append(.init(shot:shot,expansion:solution.expansion,shift:solution.shift))
+            }
+        }
+        guard !reports.isEmpty else { return [] }
+        // Reuse the independent camera-only invariant audit, including
+        // protected inter-frame times at both ends of every other shot.
+        do {
+            try FilmAgentStory.validateSpeechCameraRepair(original:original,candidate:candidate,
+                cuts:[0]+cuts.map(\.upperBound),repaired:Set(reports.map(\.shot)))
+        } catch is CancellationError { throw CancellationError() }
+        catch { return [] }
+        p = candidate
+        return reports
+    }
+
+    private static func checkFraming(_ board:DirectorBoard,cuts:[Range<Int>],rigs:[Rig],project p:Project) throws {
+        let members = framingMembers(rigs,in:p)
         let required = board.shots.map { shot in
             DirectorBoard.focusIndex(shot.lens,count:rigs.count).map { [$0] } ?? Array(rigs.indices)
         }
