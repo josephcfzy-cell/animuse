@@ -60,8 +60,19 @@ enum MohoPreflight {
     static func supportsVisibility(_ layer:Layer,in p:Project) -> Bool {
         // Only ordinary emitted layers. Other construction/driver losses
         // are reported separately; no claim about the composited picture.
-        guard let block = layer.timelineBlock,layer.isContainer || layer.kind == .vector,
-              layer.stageLane == nil,let pictures = exchangeFrames(p) else { return false }
+        guard let block = layer.timelineBlock,layer.stageLane == nil,layer.jointPatch == nil,
+              let pictures = exchangeFrames(p) else { return false }
+        let emitted = layer.isContainer || (layer.kind == .vector &&
+            (layer.art?.isEmpty == false || p.layer(layer.parentID)?.kind == .switchLayer))
+        guard emitted else { return false }
+        // A child of an omitted or broken hierarchy is not independently
+        // emitted by the clean-copy writer, even if its own kind is vector.
+        var parent = layer.parentID,seen:Set<UUID> = [layer.id],depth = 0
+        while let id = parent {
+            guard depth < 31,seen.insert(id).inserted,
+                  let ancestor = p.layer(id),ancestor.isContainer else { return false }
+            parent = ancestor.parentID; depth += 1
+        }
         return visibilityPlan(block,clock:p.frameClock,pictures:pictures) != nil
     }
 

@@ -334,6 +334,10 @@ final class MohoReader {
                       parentID: parent, order: project.layers.count, visible: obj["visible"] as? Bool ?? true,
                       pivot: point(origin), anim: try animation(obj,independentVisibility:visibility != nil))
         l.timelineBlock = visibility?.visible(first,last,clock:project.frameClock)
+        if let block = l.timelineBlock {
+            keysLeft -= block.gates.count
+            guard keysLeft >= 0 else { throw Problem.limit }
+        }
         readProduction(obj, into: &l)
         if let rawGuide = obj["follow_layer_uuid"] as? String, !rawGuide.isEmpty {
             if let guide = UUID(uuidString: rawGuide), let curve = obj["follow_curve"] as? Int, curve >= 0 {

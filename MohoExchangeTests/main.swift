@@ -302,11 +302,23 @@ func nativeLossWarning() throws {
 
 func newCopyVisibilityChecks() throws {
     for (rate,denominator) in [(24,1),(24_000,1001),(30_000,1001)] {
-        var p = try paperFlight()
+        // Static geometry isolates the visibility clock from unrelated
+        // point/transform resampling at the three different frame rates.
+        var p = Project(name:"Held exposure exchange")
+        p.canvasWidth = 640; p.canvasHeight = 360
         try p.setFrameRate(numerator:rate,denominator:denominator)
         let clock = p.frameClock
         p.duration = clock.seconds(96)
-        let group = p.layers[2].id, leaf = p.layers[3].id, hidden = p.layers[4].id
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#C34F31",
+            commands:Shapes.rect(Rect(minX:100,minY:80,maxX:200,maxY:160)))])
+        let plate = Layer(name:"Plate",kind:.vector,order:0,art:art,bounds:art.bounds)
+        let backdrop = Layer(name:"Backdrop",kind:.vector,order:1,art:art,bounds:art.bounds)
+        var container = Layer(name:"Exposure group",kind:.group,order:2)
+        let drawing = Layer(name:"Actor",kind:.vector,parentID:container.id,order:3,art:art,bounds:art.bounds)
+        let alternate = Layer(name:"Hidden actor",kind:.vector,parentID:container.id,order:4,art:art,bounds:art.bounds)
+        container.childIDs = [drawing.id,alternate.id]
+        p.layers = [plate,backdrop,container,drawing,alternate]
+        let group = container.id, leaf = drawing.id, hidden = alternate.id
         p.layers[2].timelineBlock = TimelineBlock(start:clock.seconds(8),gates:[
             .init(time:clock.seconds(4),shown:false),
             .init(time:clock.seconds(12),shown:true),
@@ -350,11 +362,19 @@ func newCopyVisibilityChecks() throws {
             }
         }
         check(saved == p,"Clean copy never mutates the native document")
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(q.project))
+        check(reopened == q.project,"Imported native visibility tracks survive document reopening")
         var unsupported = p
         unsupported.layers[3].timelineBlock = TimelineBlock(gates:[.init(time:clock.seconds(2)+0.5/clock.rate,shown:false)])
         let preflight = MohoPreflight.inspect(unsupported)
         check(preflight.counts["visibilityLayers"] == 2 &&
               preflight.findings.contains(where:{ $0.code == "visibility" && $0.level == .omitted && $0.count == 1 }))
+        var empty = unsupported
+        empty.layers[4].art = VectorArt(shapes:[])
+        let emptyReview = MohoPreflight.inspect(empty)
+        check(emptyReview.counts["visibilityLayers"] == 1 &&
+              emptyReview.findings.contains(where:{ $0.code == "visibility" && $0.count == 2 }),
+              "An omitted empty vector cannot be counted as exported visibility")
         let downgraded = try MohoExchange.encode(unsupported)
         check(downgraded.preview.notes.contains(where:{ $0.contains("非整帧") }) &&
               downgraded.preview.project.layer(leaf)?.timelineBlock == nil,
