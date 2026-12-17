@@ -399,6 +399,76 @@ enum CurveStudio {
         return report
     }
 
+    /// Exact plateau simplification. Only remove selected, unlabelled interior
+    /// keys whose incoming and outgoing segments are ordinary linear and
+    /// whose immediate neighbours carry the identical value. This retains
+    /// the complete continuous authored curve, including subframe samples.
+    /// Never simplify a procedural track, a held cut or a non-linear span.
+    @discardableResult
+    static func removeRedundantKeys(selection:Set<TimelineKey>,in p:inout Project) throws -> Report {
+        guard !selection.isEmpty,selection.count <= CurveDeck.keyLimit else { throw Problem.selection }
+        _ = try interval(0,p.duration,in:p)
+        let groups = Dictionary(grouping:selection,by:\.row)
+        guard groups.count <= CurveDeck.trackLimit else { throw Problem.duplicate }
+        var updates = [TimelineChannel:Track](), removed = [String:Set<UUID>](), report = Report()
+        for (row,refs) in groups {
+            guard editable(row,in:p),TimelineEditing.canEdit(row,in:p),
+                  let track = row.track(in:p),track.modifier == nil,
+                  !track.keys.contains(where:{ $0.motion != nil }) else { throw Problem.locked }
+            let keys = track.keys, wanted = Set(refs.map(\.keyID))
+            guard wanted.isSubset(of:Set(keys.map(\.id))),
+                  Set(keys.map(\.id)).count == keys.count else { throw Problem.stale }
+            guard zip(keys,keys.dropFirst()).allSatisfy({ $0.1.time-$0.0.time > TimelineEditing.epsilon }) else {
+                throw Problem.order
+            }
+            var deletions = Set<UUID>()
+            if keys.count >= 3 {
+                for i in 1..<(keys.count-1) {
+                    let left = keys[i-1],key = keys[i],right = keys[i+1]
+                    guard wanted.contains(key.id),key.editorialLabel == nil,
+                          left.easing == .linear,key.easing == .linear,
+                          left.curveWindow == nil,key.curveWindow == nil,
+                          left.cp1 == nil,left.cp2 == nil,key.cp1 == nil,key.cp2 == nil,
+                          key.value.isFinite,left.value == key.value,key.value == right.value else { continue }
+                    deletions.insert(key.id)
+                }
+            }
+            if !deletions.isEmpty {
+                var next = track
+                next.keys.removeAll { deletions.contains($0.id) }
+                updates[row] = next; removed[row.id] = deletions
+                report.keys += deletions.count; report.tracks += 1
+            }
+        }
+        guard report.keys > 0 else { throw Problem.unchanged }
+        var draft = p
+        for (row,track) in updates { row.edit(in:&draft) { $0 = track } }
+        // Remove only deleted addresses from all saved curve-group selections.
+        // Do not discard unrelated stale references or reorder surviving keys.
+        if var decks = draft.curveGroups {
+            for i in decks.indices {
+                for j in decks[i].rows.indices {
+                    if let ids = removed[decks[i].rows[j].id] {
+                        decks[i].rows[j].keys.removeAll { ids.contains($0) }
+                    }
+                }
+            }
+            draft.curveGroups = decks
+        }
+        try ProjectFile.validate(draft)
+        p = draft
+        return report
+    }
+
+    static func removeRedundantGroup(_ name:String,from:Double,to:Double,in p:inout Project) throws -> String {
+        guard let deck = p.curveGroups?.first(where:{ $0.name == name }) else { throw Problem.missing }
+        let restored = restore(deck,in:p)
+        guard restored.lostTracks == 0 else { throw Problem.stale }
+        let keys = try selection(restored.lanes.map(\.row),from:from,to:to,in:p)
+        let report = try removeRedundantKeys(selection:keys,in:&p)
+        return "「\(name)」· 已清理 \(report.tracks) 轨 \(report.keys) 个冗余静止键；连续标量曲线不变"
+    }
+
     static func smoothGroup(_ name:String, from:Double, to:Double, strength:Double, in p:inout Project) throws -> String {
         guard let deck = p.curveGroups?.first(where:{ $0.name == name }) else { throw Problem.missing }
         let restored = restore(deck,in:p)

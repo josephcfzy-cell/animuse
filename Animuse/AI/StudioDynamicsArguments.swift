@@ -296,7 +296,7 @@ extension StudioDynamics {
             case .transform,.handles:
                 guard time.contains(a.from), time.contains(a.to), a.from <= a.to else { return nil }
                 if kind == .transform {
-                    if a.shape == "snapFrames" {
+                    if ["snapFrames","removeRedundant"].contains(a.shape) {
                         guard a.x == 0,a.y == 1,a.moveX == 1,a.moveY == 0 else { return nil }
                         c.shape = a.shape
                     } else if a.shape == "smoothValues" {

@@ -959,6 +959,7 @@ enum AnimationAgent {
                ["target":["type":"string"],"kind":["type":"string","enum":["layerPivot","boneHead","boneTail","vectorPoint"]],
                 "shape":["type":"integer"],"point":["type":"integer"],"first":["type":"integer"],"last":["type":"integer"],"step":["type":"integer"]]),
         schema("inspect_curve_smoothing_candidates","Only for explicit 曲线组数值平滑 GROUP FROM到TO秒 强度 自动；运动验收 BONE head|tail FIRST COUNT. Before editing, try four native private candidates and choose the improved candidate with lowest peak acceleration, then speed, then strength. Use selected_strength in curve_transform. No document changes.",["group":["type":"string"]]),
+        schema("inspect_curve_reduction","Verify the exact explicitly requested redundant plateau key removal by deterministic native replay. Read after the edit with the exact group. Reports actual removed key count and continuous authored scalar curve preservation, not pixel or rig motion proof.",["group":["type":"string"]]),
         schema("inspect_curve_smoothing","Verify the exact explicit curve value smoothing edit against the original project by native deterministic replay. Call after the edit, with its exact group name. Authored data verification, not visual or world motion approval.",["group":["type":"string"]]),
         schema("inspect_curve_value","Compare one keyed channel's authored value and read-only sampled evaluation at absolute clip time. channel syntax layer:NAME:x, bone:NAME:rotation or camera:zoom. Scope distinguishes resolved bone and layer local inputs, actual camera/switch evaluation, and action-mixed optical tracks. Layer values are before parent, binding, path and visibility; not pixels.",
                ["channel":["type":"string"],"time":["type":"number"]]),
@@ -1049,7 +1050,8 @@ enum AnimationAgent {
             "inspect_smart_channels":"智能骨通道检查",
             "inspect_live_rig_inventory":"实时角色实例清单与容量",
             "inspect_shot_framing":"分镜逐帧主体构图质检",
-            "inspect_shot_motion_limits":"分镜内运镜超限质检"
+            "inspect_shot_motion_limits":"分镜内运镜超限质检",
+            "inspect_curve_reduction":"冗余静止关键帧清理验证"
         ]
         return inspectionSchemas.compactMap { row -> StudioDirectory.Item? in
             guard let name = row["name"] as? String, name.hasPrefix("inspect_") else { return nil }
@@ -1120,6 +1122,7 @@ enum AnimationAgent {
     For exact IK锁地修正, first inspect_planted_contact with the literal tip, boneTail, frame range and tolerance; an outside_tolerance result with no missing frames is required. Apply only ik_plant_repair and inspect the exact same address again with within_tolerance before finishing.
     For a declared planted foot/hand interval use inspect_planted_contact at the exact named bone endpoint, inclusive frame range and user tolerance. Never guess a planted interval from speed alone. Missing samples are incomplete, not a pass; outside_tolerance identifies measured drift, not a rendered contact defect. Read the same parameters after any approved edit.
     Use inspect_motion_path for frame-indexed pre-camera trajectories of bone heads/tails, layer affine pivots and stable vector control points. Inspect the same address before and after motion edits. Peak speed and acceleration are sampled measurements, not an automatic quality verdict; missing samples break intervals. Use consecutive frames to investigate suspected discontinuities. Do not infer pixels or contact from a pivot.
+    For explicit 曲线组清理冗余键, use curve_transform shape=removeRedundant with the literal group and range; after the write require inspect_curve_reduction verified=true before finishing. This preserves continuous authored scalar plateaus, not rendered pixels.
     For explicit automatic curve smoothing (强度 自动 with 运动验收), first call inspect_curve_smoothing_candidates on the exact group, then use its selected_strength in the described curve_transform smoothValues action. If no improved candidate exists, finish blocked. If the user appends 偏差上限 N to 运动验收, require corresponding endpoint trajectory deviation <= N stage units, both for candidate selection and final acceptance. Optional 保护骨骼 A,B (1–4 exact names without spaces or UUIDs) after the deviation limit protects both endpoints of those bones over the same frames. Recheck both exact smoothing and motion acceptance after editing.
     Use inspect_curve_value for authored versus evaluated curve comparisons. Read the returned scope; do not equate action-mixed local values with world transforms or pixels. Use inspect_layer_pose and inspect_bone_pose for world geometry.
     Use inspect_bone_pose after smart-bone, parenting or rig changes. For a cameraBlur dial and its keys, verify every write with the exact verify_with_inspect_bone_pose target and time from the receipt before proceeding.
@@ -1615,12 +1618,13 @@ enum AnimationAgent {
             return true
         }
 
-        private var claimsCurveSnap:Bool { goal.hasPrefix("曲线组吸附整帧") || goal.hasPrefix("曲线组数值平滑") }
+        private var claimsCurveSnap:Bool { goal.hasPrefix("曲线组吸附整帧") || goal.hasPrefix("曲线组数值平滑") || claimsCurveReduction }
+        private var claimsCurveReduction:Bool { goal.hasPrefix("曲线组清理冗余键") }
         private var literalCurveSnap:PlanSpec? {
             guard claimsCurveSnap, (!claimsMotionAcceptance || motionAcceptance != nil),
                   let body = curveEditBody, let exact = StudioPhrases.plan(body),!exact.clearFirst,
                   exact.actions.count == 1,exact.actions.first?.preset == StudioDynamics.transform.rawValue,
-                  let shape = exact.actions.first?.shape, ["snapFrames","smoothValues"].contains(shape) else { return nil }
+                  let shape = exact.actions.first?.shape, ["snapFrames","smoothValues","removeRedundant"].contains(shape) else { return nil }
             return exact
         }
 
@@ -2020,6 +2024,9 @@ enum AnimationAgent {
                 }
                 if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_cast_framing","inspect_camera_motion","inspect_camera_motion_limits","inspect_shot_framing","inspect_shot_motion_limits","inspect_live_rig_inventory","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
                 observed = true
+                if call.name == "inspect_curve_reduction", output["verified"] as? Bool == true {
+                    offered.insert("curve-reduction-after")
+                }
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
                 }
@@ -4314,6 +4321,30 @@ enum AnimationAgent {
                 receipt["selected_strength"] = best?.strength
                 receipt["max_position_deviation_limit"] = request.maxDeviation
                 return receipt
+            case "inspect_curve_reduction":
+                guard Set(a.keys) == ["group"],let group = a["group"] as? String,
+                      AnimationAgent.safeLabel(group,keys:keys) != nil,claimsCurveReduction,
+                      let exact = literalCurveSnap,plan.actions == exact.actions,
+                      let action = exact.actions.first,action.shape == "removeRedundant",action.target == group,
+                      let deck = original.curveGroups?.first(where:{ $0.name == group }) else {
+                    return error("Inspect only the exact staged redundant-key cleanup.")
+                }
+                let lanes = CurveStudio.restore(deck,in:original).lanes
+                var replay = original
+                guard (try? CurveStudio.removeRedundantGroup(group,from:action.from,to:action.to,in:&replay)) != nil,
+                      replay != original,replay == draft else {
+                    return error("Native plateau cleanup replay does not match the staged project.")
+                }
+                var removed = 0
+                for lane in lanes {
+                    guard let old = lane.row.track(in:original),let next = lane.row.track(in:draft) else {
+                        return error("Missing curve reduction track.")
+                    }
+                    removed += old.keys.count-next.keys.count
+                }
+                guard removed > 0 else { return error("No redundant keys removed.") }
+                return ["ok":true,"verified":true,"removed_keys":removed,"from":action.from,"to":action.to,
+                        "scope":"exact_authored_scalar_plateau_replay","pixel_verified":false]
             case "inspect_curve_smoothing":
                 guard Set(a.keys) == ["group"], let group = a["group"] as? String,
                       AnimationAgent.safeLabel(group,keys:keys) != nil,
@@ -5323,6 +5354,9 @@ enum AnimationAgent {
                     guard !claimsMotionAcceptance || offered.contains("motion-acceptance-passed") else {
                         return error("The explicitly requested bone endpoint and frame window must show improved motion peaks before completion. Otherwise finish blocked; do not commit.")
                     }
+                    guard !claimsCurveReduction || offered.contains("curve-reduction-after") else {
+                        return error("Inspect the exact staged plateau cleanup with inspect_curve_reduction before finishing.")
+                    }
                     guard !claimsCurveSmoothing || offered.contains("curve-smoothing-after") else {
                         return error("Inspect the exact staged curve smoothing with inspect_curve_smoothing before finishing.")
                     }
@@ -5513,7 +5547,7 @@ enum AnimationAgent {
                       offered.contains("plant-before"),
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions else { return nil }
                 checked = parsed
-            } else if claimsCurveSnap || ["snapFrames","smoothValues"].contains(parsed.actions[0].shape) {
+            } else if claimsCurveSnap || ["snapFrames","smoothValues","removeRedundant"].contains(parsed.actions[0].shape) {
                 guard plan.actions.isEmpty,let exact = literalCurveSnap,exact.actions == parsed.actions,
                       !["不要","禁止","无需","do not","don't"].contains(where:goal.lowercased().contains),
                       let body = curveEditBody, StudioToolScope(ids:[id],body:body).checked(exact).actions == exact.actions
@@ -6114,6 +6148,9 @@ enum AnimationAgent {
             if let check = smartShapeCheck {
                 receipt["verify_with_inspect_smart_shape_stop"] = ["target":check.action.target,
                     "driver":check.action.switchTo,"angle":check.angle] as Object
+            }
+            if id == StudioDynamics.transform.rawValue, action.shape == "removeRedundant" {
+                receipt["verify_with_inspect_curve_reduction"] = ["group":action.target]
             }
             if id == StudioDynamics.transform.rawValue, action.shape == "smoothValues" {
                 receipt["verify_with_inspect_curve_smoothing"] = ["group":action.target]

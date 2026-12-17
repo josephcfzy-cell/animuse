@@ -204,6 +204,8 @@ extension StudioDynamics {
             case .transform:
                 if a.shape == "snapFrames" {
                     status = try CurveStudio.apply(.snapFrames,a.target,from:a.from,to:a.to,in:&draft)
+                } else if a.shape == "removeRedundant" {
+                    status = try CurveStudio.removeRedundantGroup(a.target,from:a.from,to:a.to,in:&draft)
                 } else if a.shape == "smoothValues" {
                     status = try CurveStudio.smoothGroup(a.target,from:a.from,to:a.to,strength:a.moveX,in:&draft)
                 } else {

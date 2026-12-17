@@ -94,6 +94,7 @@ extension StudioDynamics {
         case .rebind: return "点 \(i) 的原始位置 → (\(a.x),\(a.y)) px · 保留各帧偏移 · \(result)"
         case .curves: return "\(result)\n\(a.switchTo)"
         case .transform:
+            if a.shape == "removeRedundant" { return "\(window) · 清理无标签线性静止内部键，连续标量曲线不变\n\(result)" }
             if a.shape == "smoothValues" { return "\(window) · 数值平滑强度 \(a.moveX) · 保留键时刻与首尾键\n\(result)" }
             if a.shape == "snapFrames" { return "\(window) · 吸附最近项目整帧，保留值与关键帧 ID；冲突整批拒绝\n\(result)" }
             return "\(window) · 时间 ×\(a.y) 再移 \(a.x)s · 数值 ×\(a.moveX) 再加 \(a.moveY)\n\(result)"

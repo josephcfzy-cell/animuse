@@ -784,6 +784,10 @@ struct CurveStudioSheet: View {
                 Button("预览关键帧数值平滑") {
                     attempt { try draft.smoothValues(strength:number(smoothingStrength)) }
                 }.disabled(selection.isEmpty).accessibilityIdentifier("curves.smoothValues")
+                Button("预览清理冗余静止键") { attempt { try draft.removeRedundantKeys() } }
+                    .disabled(selection.isEmpty).accessibilityIdentifier("curves.removeRedundantKeys")
+                Text("仅删除相邻线性段数值完全相同的无标签内部选键，保留首尾及切镜；不改连续标量曲线。")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("按相邻键时间间隔调整选中内部键的数值；保留时间、首尾键及未选键。不会修改程序化轨道。")
                     .font(.caption).foregroundStyle(.secondary)
                 Divider()

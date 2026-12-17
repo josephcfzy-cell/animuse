@@ -31,6 +31,7 @@ extension StudioDynamics {
     曲线组 轻摇 layer:星:x,bone:手:rotation
     曲线组变换 轻摇 0到1秒 平移0.25 倍时1.5 增益1 偏移2
     曲线组吸附整帧 轻摇 0到1秒
+    曲线组清理冗余键 轻摇 0到1秒
     曲线组手柄 轻摇 0到1秒 0.2,0.1 0.8,0.9
     曲线组留格 纸船组 6到30帧 每3帧 相位1
     IK锁地修正 左脚 24到72帧 容差2
@@ -322,6 +323,10 @@ extension StudioPhrases {
         }
         if let m = match("曲线组数值平滑" + group + #"\s+强度\s*"# + n,t) {
             range(m,.transform); a.shape = "smoothValues"; a.x = 0; a.y = 1; a.moveX = number(m[4]); a.moveY = 0
+            return a
+        }
+        if let m = match("曲线组清理冗余键" + group,t) {
+            range(m,.transform); a.shape = "removeRedundant"; a.x = 0; a.y = 1; a.moveX = 1; a.moveY = 0
             return a
         }
         if let m = match("曲线组吸附整帧" + group,t) {

@@ -1009,6 +1009,53 @@ extension StudioChatTests {
                   AnimationAgent.framingFraction([0,0,0,10],width:480,height:270,margin:0) == nil,
                   "safe-frame fraction uses intersection of canvas-space AABBs")
         }
+        do {
+            var p = Project(name:"Exact plateau reduction")
+            p.duration = 4
+            let box = Rect(minX:0,minY:0,maxX:20,maxY:20)
+            var layer = Layer(name:"PlateauActor",kind:.vector,art:.init(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(box))]),pivot:box.center,bounds:box)
+            for i in 0...8 {
+                layer.anim.x.setKey(time:Double(i)/2,value:i <= 6 ? 20 : 40,easing:.linear)
+            }
+            layer.anim.x.keys[3].editorialLabel = .green
+            p.layers = [layer]
+            _ = try CurveStudio.group("Plateau",channels:["layer:PlateauActor:x"],in:&p)
+            let row = try CurveStudio.resolve("layer:PlateauActor:x",in:p)
+            let selected = try CurveStudio.selection([row],from:0,to:4,in:p)
+            _ = try CurveStudio.save("Second",lanes:[.init(row:row,color:1)],selected:selected,scale:.normalized,in:&p)
+            var reduced = p
+            let report = try CurveStudio.removeRedundantKeys(selection:selected,in:&reduced)
+            guard let before = row.track(in:p),let after = row.track(in:reduced) else { throw StudioToolSession.Problem.invalid }
+            check(report.keys == 4 && after.keys.map(\.id) == [0,3,6,7,8].map { before.keys[$0].id } &&
+                  after.keys[1].editorialLabel == .green,
+                  "plateau cleanup preserves endpoints, labelled key and moving segment")
+            check((0...400).allSatisfy { before.value(at:Double($0)/100) == after.value(at:Double($0)/100) },
+                  "plateau cleanup preserves every sampled subframe")
+            let saved = reduced.curveGroups?.first(where:{ $0.name == "Second" })
+            check(saved?.rows.first?.keys == after.keys.map(\.id),"plateau cleanup removes only deleted saved selection IDs")
+            var locked = p
+            locked.layers[0].anim.x.keys[1].motion = .smooth
+            let lockedBefore = locked
+            do { _ = try CurveStudio.removeRedundantKeys(selection:selected,in:&locked); check(false,"plateau cleanup rejects procedural track") }
+            catch { check(locked == lockedBefore,"plateau cleanup failure is atomic") }
+            let goal = "曲线组清理冗余键 Plateau 0到4秒"
+            var stage = AnimationAgent.Stage(project:p,goal:goal,at:0)
+            let read = try call("inspect_project",["kind":"scene","page":1])
+            _ = stage.read(read)
+            for page in 1...4 {
+                let result = stage.read(try call("describe_tool",["id":"curve_transform","page":page]))
+                if result["ok"] as? Bool != true { break }
+            }
+            let action = #"{"preset":"curve_transform","target":"Plateau","shape":"removeRedundant","from":0,"to":4,"x":0,"y":1,"moveX":1,"moveY":0}"#
+            let write = try call("apply_edit",["action_json":action])
+            if let plan = stage.prepare(write) {
+                let result = stage.receive(PreparedPlan(plan,project:stage.draft,at:0),requested:plan)
+                let verification = stage.read(try call("inspect_curve_reduction",["group":"Plateau"]))
+                check(result["ok"] as? Bool == true && verification["verified"] as? Bool == true &&
+                      verification["removed_keys"] as? Int == 4 && stage.draft == reduced,
+                      "Agent exact plateau cleanup matches native editing")
+            } else { check(false,"Agent exact plateau cleanup preparation") }
+        }
         let metrics = AnimationAgent.motionMetrics([[0,0],[1,0],[3,0]],rate:2)
         check(metrics?["distance"] as? Double == 3 && metrics?["max_speed"] as? Double == 4 &&
               metrics?["max_acceleration"] as? Double == 4,"native motion finite differences")

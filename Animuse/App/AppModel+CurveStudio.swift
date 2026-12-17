@@ -115,6 +115,14 @@ struct CurveSession: Identifiable {
         }
     }
 
+    mutating func removeRedundantKeys() throws {
+        try change { draft in
+            let report = try CurveStudio.removeRedundantKeys(selection:draft.selected,in:&draft.project)
+            draft.selected = TimelineEditing.validSelection(draft.selected,in:draft.project)
+            return "已清理 \(report.tracks) 条轨道的 \(report.keys) 个冗余静止键"
+        }
+    }
+
     mutating func smoothValues(strength: Double) throws {
         try change { draft in
             let report = try CurveStudio.smoothValues(selection:draft.selected,strength:strength,in:&draft.project)
