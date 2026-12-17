@@ -24,7 +24,7 @@ final class VoiceInput: ObservableObject {
     private var onText: (@MainActor (String) -> Void)?
     private var onFinal: (@MainActor (String) -> Void)?
 
-    func clearError() { errorMessage = nil }
+    func clearError() { if errorMessage != nil { errorMessage = nil } }
 
     func start(onText: @escaping @MainActor (String) -> Void, onFinal: @escaping @MainActor (String) -> Void) {
         guard turn == nil else { return }
@@ -129,6 +129,8 @@ final class VoiceInput: ObservableObject {
     }
 
     func cancel() {
+        guard turn != nil || pending != nil || task != nil || tapInstalled ||
+              session != nil || isPreparing || isListening || isFinishing else { return }
         turn = nil
         pending?.cancel()
         pending = nil

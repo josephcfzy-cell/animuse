@@ -27,6 +27,7 @@ struct ChatView: View {
     @State private var movie: AgentMovie?
     @State private var resumeMoviePlayback: UUID?
     @State private var submitting = false
+    @State private var submissionCancelling = false
     @State private var submission: Task<Void, Never>?
     @FocusState private var inputFocused: Bool
     @SceneStorage("animuse.chat.canvasFraction") private var canvasFraction = 0.55
@@ -520,9 +521,7 @@ struct ChatView: View {
                     .disabled(vm.filmAgent.isRunning)
             }
             if !compressed, !sending, inputFocused, vm.effectivePlannerKind == .cloud {
-                Text(DirectorRequest.routes(StudioReview.request(vm.chatDraft).prompt)
-                     ? "云端将收到故事文字和角色描述，可参考本任务近期创作请求。最多 8 次请求，可能计费。"
-                     : "同一云端可参考本任务近期创作请求，不会发送完整对话记录。")
+                Text("云端可参考本任务近期创作请求；短片制作可能发送角色描述及多次模型请求，可能计费。")
                     .font(.caption2).foregroundStyle(Theme.secondary).padding(.horizontal, 8)
                     .accessibilityIdentifier("chat.agent.cloudNotice")
             }
@@ -554,15 +553,16 @@ struct ChatView: View {
                     .accessibilityLabel("取消导出").accessibilityIdentifier("chat.xmark.circle")
             }
             .padding(.leading, 14).animuseGlass()
-        } else if vm.chatBusy || vm.isPlanning {
+        } else if submitting || vm.chatBusy || vm.isPlanning {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(submission?.isCancelled == true ? "正在停止…" : "正在处理请求…")
+                Text(submissionCancelling ? "正在停止…" : (vm.chatBusy || vm.isPlanning ? "正在处理请求…" : "正在提交指令…"))
                     .font(.footnote).foregroundStyle(Theme.text)
-                if let submission {
+                    .accessibilityIdentifier("chat.request.status")
+                if submission != nil {
                     Button("取消", action: cancelSubmission)
                         .font(.footnote).frame(minWidth:44,minHeight:44)
-                        .disabled(submission.isCancelled)
+                        .disabled(submissionCancelling)
                         .accessibilityIdentifier("chat.request.cancel")
                 }
             }
@@ -615,6 +615,7 @@ struct ChatView: View {
                     sendFromComposer(vm.chatDraft)
                 }
                 .id(session)
+                .disabled(submitting || sending)
             Button { toggleVoice() } label: {
                 chatIcon(voice.isListening ? "waveform" : (voice.isPreparing || voice.isFinishing ? "hourglass" : "mic.fill"))
                     .foregroundStyle(voice.isListening ? Theme.red : Theme.text)
@@ -653,7 +654,7 @@ struct ChatView: View {
 
     private func cancelVoice() {
         resumeVoicePlayback = nil
-        voice.cancel()
+        if voice.isPreparing || voice.isListening || voice.isFinishing { voice.cancel() }
         voice.clearError()
     }
 
@@ -668,26 +669,51 @@ struct ChatView: View {
         guard !submitting, !showTasks, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         closeMoreMenu()
-        // A return key and a tap can arrive before the async importer enters
-        // its busy state. Reserve this exact draft now, not inside the Task.
+        let epoch = vm.documentEpoch, session = vm.activeChatSessionID, draft = vm.chatDraft
+        let revision = vm.revision, resumePlayback = vm.isPlaying
+        let media = attachments.items.map(\.id)
+        let immediate = ImmediateEditorCommand.parse(text, previous: vm.chatMessages)
+        let ticket = String(UUID().uuidString.prefix(8))
+        let started = ProcessInfo.processInfo.systemUptime
         submitting = true
+        submissionCancelling = false
+        DiagLog.note("提交", "\(ticket) 已接收 · \(text.count) 字 · 附件=\(media.count)")
+        // Freeze playback-driven redraws before keyboard/audio work. Do not
+        // stop an active film/export (canSubmit already rejects a running film).
+        if resumePlayback { vm.pause() }
         inputFocused = false
         cancelVoice()
         if continuing == nil && resumingDubbing == nil { receiptVisible = false }
-        let epoch = vm.documentEpoch, session = vm.activeChatSessionID, draft = vm.chatDraft
-        let media = attachments.items.map(\.id)
         submission = Task { @MainActor in
             defer {
                 if Task.isCancelled, media.isEmpty, vm.documentEpoch == epoch,
                    vm.activeChatSessionID == session, vm.chatDraft.isEmpty {
-                    vm.chatDraft = draft
+                    vm.chatDraft = draft.isEmpty ? text : draft
                 }
                 submission = nil
                 submitting = false
+                submissionCancelling = false
+                if resumePlayback && immediate != .pause && immediate != .clearCanvas &&
+                    vm.documentEpoch == epoch && vm.revision == revision &&
+                    vm.activeChatSessionID == session && scenePhase == .active &&
+                    vm.pendingStudioReview == nil && vm.pendingStudioHandoff == nil &&
+                    vm.chatDirector == nil && vm.editorDirector == nil &&
+                    !vm.filmAgent.isRunning && !vm.isPlaying && !vm.isRecording {
+                    vm.play()
+                }
+                DiagLog.note("提交", "\(ticket) 结束 · \(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))ms")
             }
-            guard !Task.isCancelled, vm.documentEpoch == epoch, vm.activeChatSessionID == session,
+            // Give the progress/cancel controls a chance to appear before
+            // starting parsing or any network/attachment preparation.
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            guard vm.documentEpoch == epoch, vm.activeChatSessionID == session,
                   !showTasks, vm.chatDraft == draft, canSubmit,
-                  attachments.items.map(\.id) == media else { return }
+                  attachments.items.map(\.id) == media else {
+                DiagLog.error("提交", "\(ticket) 提交前状态已变化")
+                vm.showToast("输入或工程状态已变化，指令未发送，请重试。", error: true)
+                return
+            }
             if let id = resumingDubbing {
                 guard scenePhase == .active, text == draft, media.isEmpty,
                       vm.filmDubbingOffer(basketID:attachments.filmBasketID)?.id == id else { return }
@@ -695,28 +721,28 @@ struct ChatView: View {
                 return
             }
             if let id = continuing {
-                // Never fall through to a fresh board or a text-only run if a
-                // picker, provider, project or draft changed since the tap.
                 guard scenePhase == .active, text == draft,
                       vm.filmDrawingOffer(basketID:attachments.filmBasketID)?.id == id else { return }
                 if media.isEmpty { await vm.continueConversationFilm(id) }
                 else { _ = await attachments.submit(text,to:vm,continuing:id) }
                 return
             }
-            if await attachments.submit(text, to: vm) { return }
-            // A caption is never a standalone instruction, even if the picker
-            // was cleared by a document change or cancellation.
-            guard !Task.isCancelled, media.isEmpty, attachments.isEmpty, vm.documentEpoch == epoch,
-                  vm.activeChatSessionID == session, !showTasks,
-                  vm.chatDraft == draft, canSubmit else { return }
-            await vm.sendChat(text)
+            // Text-only turns do not enter the attachment importer at all.
+            if media.isEmpty {
+                DiagLog.note("提交", "\(ticket) 进入文字指令路由")
+                await vm.sendChat(text)
+                return
+            }
+            DiagLog.note("提交", "\(ticket) 进入附件处理")
+            _ = await attachments.submit(text, to: vm)
         }
     }
 
     private func cancelSubmission() {
-        // Cancellation does not release the single-flight guard until the
-        // controller/importer has actually returned and finished cleanup.
-        submission?.cancel()
+        guard let submission, !submission.isCancelled else { return }
+        submissionCancelling = true
+        DiagLog.note("提交", "用户取消当前请求")
+        submission.cancel()
     }
 
     private func toggleVoice() {

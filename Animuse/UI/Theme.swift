@@ -29,16 +29,65 @@ enum AnimuseAppearance: String, CaseIterable, Identifiable {
     }
 }
 
-/// Each presentation boundary reads the same preference. System mode leaves
-/// the appearance unset, so live iOS appearance changes propagate normally.
+/// Presentation boundaries inherit the actual window appearance, never set a
+/// competing preferredColorScheme. This also keeps UIKit-backed control tint
+/// in sync when switching from an explicit appearance to the system.
 private struct AnimuseAppearanceModifier: ViewModifier {
-    @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        content
-            .tint(Theme.controlTint(appearance.colorScheme ?? colorScheme))
-            .preferredColorScheme(appearance.colorScheme)
+        content.tint(Theme.controlTint(colorScheme))
+    }
+}
+
+/// The window is the only owner of the override. .unspecified explicitly
+/// restores the scene's system appearance, including live system changes.
+/// Do not infer the system scheme from an already overridden SwiftUI view.
+private struct AnimuseWindowAppearance: UIViewRepresentable {
+    let appearance: AnimuseAppearance
+
+    final class Probe: UIView {
+        var desired: UIUserInterfaceStyle = .unspecified
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            guard let window, window.overrideUserInterfaceStyle != desired else { return }
+            window.overrideUserInterfaceStyle = desired
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) {
+        switch appearance {
+        case .system: view.desired = .unspecified
+        case .light: view.desired = .light
+        case .dark: view.desired = .dark
+        }
+        view.apply()
+    }
+}
+
+private struct AnimuseWindowAppearanceModifier: ViewModifier {
+    @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
+
+    func body(content: Content) -> some View {
+        content.background {
+            AnimuseWindowAppearance(appearance: appearance)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -170,6 +219,7 @@ private struct AnimuseGlassSurface: ViewModifier {
 
 extension View {
     func animuseAppearance() -> some View { modifier(AnimuseAppearanceModifier()) }
+    func animuseWindowAppearance() -> some View { modifier(AnimuseWindowAppearanceModifier()) }
 
     /// Apply after sizing and padding. Use on control groups, not on the artwork.
     func animuseGlass(cornerRadius: CGFloat = 22) -> some View {

@@ -34,6 +34,25 @@ final class WorkspaceInteractionUITests: XCTestCase {
         keep(app, "clear-board-result")
     }
 
+    func testSecondTextCommandAfterClearWhilePlaying() {
+        let app = launch("light", playing: true)
+        let input = app.descendants(matching: .any).matching(identifier: "chat.input").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("清空画板")
+        app.buttons["chat.send"].tap()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in input.isEnabled }, object: input)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 15), .completed)
+        input.tap()
+        input.typeText("播放")
+        app.buttons["chat.send"].tap()
+        let command = app.staticTexts.matching(NSPredicate(format: "label == %@", "播放")).firstMatch
+        XCTAssertTrue(command.waitForExistence(timeout: 15))
+        let unlocked = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in input.isEnabled }, object: input)
+        XCTAssertEqual(XCTWaiter().wait(for: [unlocked], timeout: 15), .completed)
+        keep(app, "second-command-after-clear")
+    }
+
     func testMoreMenuIsolatedDuringPlayback() {
         let app = launch("light", playing: true)
         for _ in 0..<3 {

@@ -31,6 +31,7 @@ struct WindowRoot: View {
         ChatView()
             .environmentObject(model)
             .animuseAppearance()
+            .animuseWindowAppearance()
             .onReceive(NotificationCenter.default.publisher(for: AppModel.miMoSettingsDidChange)) { _ in
                 model.objectWillChange.send()
             }

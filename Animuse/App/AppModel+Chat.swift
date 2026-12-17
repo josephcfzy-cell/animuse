@@ -131,11 +131,17 @@ extension AppModel {
     }
 
     func sendChat(_ raw: String) async {
+        DiagLog.note("提交", "控制器收到文字指令 · \(raw.count) 字")
         await generateAnimation(raw, inChat: true)
     }
 
     /// The conversation and optional tool drawer share a transaction and cannot interleave.
     func generateAnimation(_ raw: String, inChat: Bool) async {
+        guard !chatBusy, !isPlanning, pendingStudioReview == nil,
+              pendingStudioHandoff == nil, !Task.isCancelled else {
+            if inChat { DiagLog.note("提交", "控制器拒绝：忙碌、待确认或已取消") }
+            return
+        }
         let input = StudioReview.request(raw)
         let localOnly = DirectorRequest.requestsLocalOnly(input.prompt)
         let prompt = localOnly ? DirectorRequest.withoutLocalPrefix(input.prompt) : input.prompt
@@ -149,6 +155,7 @@ extension AppModel {
             return goal
         }
         let text = literal ?? qcFollowUp ?? prompt
+        if inChat { DiagLog.note("提交", "指令预解析完成") }
         guard !text.isEmpty, !chatBusy, !isPlanning, pendingStudioReview == nil, pendingStudioHandoff == nil, !Task.isCancelled else { return }
         let immediate = ImmediateEditorCommand.parse(text, previous: inChat ? chatMessages : [])
         // The synchronous clear checks portableMediaBusy, which includes both
