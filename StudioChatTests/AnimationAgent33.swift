@@ -877,6 +877,34 @@ extension StudioChatTests {
                       "camera scan rejects invalid range or external input")
             }
             var cameraAudit = AnimationAgent.Stage(project:cameraProject,goal:"只读检查：镜头运动",at:0)
+            let limitArgs:Object = ["first_frame":2,"count":10,"pan_speed_limit":1.0,"pan_acceleration_limit":1.0,
+                                    "zoom_speed_limit":0.01,"zoom_acceleration_limit":0.01]
+            let limitCall = try call("inspect_camera_motion_limits",limitArgs)
+            let limitReceipt = cameraAudit.read(limitCall)
+            _ = try StudioToolSession.Exchange(call:limitCall,output:limitReceipt)
+            let panStates = limitReceipt["pan_speed_states"] as? String
+            let zoomStates = limitReceipt["zoom_speed_states"] as? String
+            check(limitReceipt["status"] as? String == "outside_limits" &&
+                  panStates?.count == 10 && panStates?.first == "-" && panStates?.contains("O") == true &&
+                  zoomStates?.count == 10 && zoomStates?.contains("O") == true &&
+                  limitReceipt["fps_denominator"] as? Int == 1001 &&
+                  limitReceipt["cut_boundaries_inferred"] as? Bool == false,
+                  "camera limits locate violations on the exact clock without inventing cut boundaries")
+            var relaxed = limitArgs
+            for key in ["pan_speed_limit","pan_acceleration_limit","zoom_speed_limit","zoom_acceleration_limit"] { relaxed[key] = 1e9 }
+            let relaxedReceipt = cameraAudit.read(try call("inspect_camera_motion_limits",relaxed))
+            check(relaxedReceipt["status"] as? String == "within_limits" &&
+                  relaxedReceipt["pan_speed_states"] as? String == "-WWWWWWWWW" &&
+                  relaxedReceipt["zoom_acceleration_states"] as? String == "--WWWWWWWW",
+                  "camera limit evidence marks undefined first differences")
+            for invalid:Any in [true,0,-1,"10"] {
+                var args = limitArgs; args["zoom_speed_limit"] = invalid
+                check(cameraAudit.read(try call("inspect_camera_motion_limits",args))["ok"] as? Bool == false,
+                      "camera limits reject invalid numeric thresholds")
+            }
+            check(cameraStage.read(limitCall)["ok"] as? Bool == true &&
+                  !cameraStage.observed && !cameraStage.checkedAfterEdit && cameraStage.draft == cameraProject,
+                  "motion-limit diagnostics cannot grant edit verification")
             check(AnimationAgent.inspectionNames.contains("inspect_camera_motion") &&
                   cameraAudit.read(request)["ok"] as? Bool == true &&
                   cameraAudit.draft == cameraProject,"camera scan available in read-only audit")

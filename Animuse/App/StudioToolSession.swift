@@ -869,6 +869,7 @@ enum AnimationAgent {
         schema("inspect_layer_framing","Measure a drawable layer or character/switch group against the canvas safe frame over 1–120 existing frames. Groups union visible evaluated descendant geometry, at most 64 drawable leaves and 256 descendants. Reports counts, first frames, worst outside fraction and frame_states (I=inside,C=clipped,O=outside,H=hidden,U=unavailable), one character per frame. Margin in canvas pixels. Not occlusion, effects, rendered pixels or multiplane projection. Read-only diagnostic, not edit verification.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"safe_margin_px":["type":"integer"]]),
         schema("inspect_cast_framing","Measure 2–4 distinct drawable layers or character groups together over 1–60 existing project frames. targets is a comma-separated list of exact names or IDs. Reuses native evaluated single-subject bounds. Returns one I/C/O/H/U state per frame for each subject and aggregate: O if any outside, else C if any clipped, else U if any unavailable, else H if any hidden, else I. No pixel, occlusion, edit or contact proof.",["targets":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"safe_margin_px":["type":"integer"]]),
         schema("inspect_camera_motion","Measure evaluated camera center and zoom over 3–120 consecutive existing frames. Exact project clock; pan in stage units and log2 zoom in stops. Returns sampled distance, peak speed and acceleration with absolute end frames. No pixel or 3D optical verification, and no edit authorization.",["first_frame":["type":"integer"],"count":["type":"integer"]]),
+        schema("inspect_camera_motion_limits","Audit one explicitly chosen continuous shot window of 3–120 existing frames against positive pan speed (stage units/s), pan acceleration (stage units/s²), zoom speed (stops/s), and zoom acceleration (stops/s²). Reports compact violation states by absolute ending frame. Cut boundaries are not inferred. Not optical or pixel verification; cannot authorize or verify edits.",["first_frame":["type":"integer"],"count":["type":"integer"],"pan_speed_limit":["type":"number"],"pan_acceleration_limit":["type":"number"],"zoom_speed_limit":["type":"number"],"zoom_acceleration_limit":["type":"number"]]),
         schema("inspect_frame_address","Resolve a zero-based project frame to exact native seconds and SMPTE timecode. Does not move the playhead or verify an edit.",
                ["frame":["type":"integer"]]),
         schema("inspect_moho_exchange","Read the current staged document's native Moho exchange preflight by page (1-based): omitted, approximation and limit finding codes and counts. No files, names or source fingerprints. Does not prove compatibility with desktop Moho or verify an edit.",
@@ -1037,6 +1038,7 @@ enum AnimationAgent {
             "inspect_layer_framing":"角色与图层安全构图",
             "inspect_cast_framing":"多人同镜安全构图检查",
             "inspect_camera_motion":"镜头运动与速度",
+            "inspect_camera_motion_limits":"镜头运镜速度与加速度超限检查",
             "inspect_moho_exchange":"Moho 交换风险预检",
             "inspect_master_timeline":"母片时间轴与剪辑",
             "inspect_bone_motion_scan":"骨骼运动异常扫描",
@@ -2009,7 +2011,7 @@ enum AnimationAgent {
                         offered.insert("motion-acceptance-passed")
                     }
                 }
-                if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_cast_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
+                if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_cast_framing","inspect_camera_motion","inspect_camera_motion_limits","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -2821,17 +2823,30 @@ enum AnimationAgent {
                     result["worst_frame"] = worstFrame
                 }
                 return result
-            case "inspect_camera_motion":
+            case "inspect_camera_motion","inspect_camera_motion_limits":
                 let clock = draft.frameClock
-                guard Set(a.keys) == ["first_frame","count"],
+                let limited = call.name == "inspect_camera_motion_limits"
+                let fields = ["pan_speed_limit","pan_acceleration_limit","zoom_speed_limit","zoom_acceleration_limit"]
+                let required = Set(["first_frame","count"] + (limited ? fields : []))
+                guard Set(a.keys) == required,
                       let total = clock.count(seconds:draft.duration), total >= 3,
                       let first = number(a["first_frame"],0...(total-1)),
                       let count = number(a["count"],3...120), count <= total-first else {
                     return error("Specify 3–120 existing consecutive project frames.")
                 }
+                var limits = [String:Double]()
+                if limited {
+                    for field in fields {
+                        guard let value = a[field],let data = try? JSONSerialization.data(withJSONObject:[value]),
+                              let n = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                              n.isFinite,n > 0 else { return error("All four limits must be positive finite numbers.") }
+                        limits[field] = n
+                    }
+                }
                 var centers = [[Double]?](), stops = [[Double]?](), zooms = [Double]()
                 var multiplaneFrames = 0
                 for frame in first..<(first+count) {
+                    if Task.isCancelled { return error("Camera motion inspection cancelled.") }
                     let pose = Pose(project:draft,time:clock.seconds(frame))
                     let camera = pose.camera
                     guard [camera.center.x,camera.center.y,camera.zoom].allSatisfy(\.isFinite),
@@ -2842,19 +2857,43 @@ enum AnimationAgent {
                     stops.append([stop,0]); zooms.append(camera.zoom)
                     if pose.depthPlanes != nil { multiplaneFrames += 1 }
                 }
-                guard let pan = AnimationAgent.motionMetrics(centers,rate:clock.rate,firstFrame:first),
-                      let zoom = AnimationAgent.motionMetrics(stops,rate:clock.rate,firstFrame:first),
+                guard var pan = AnimationAgent.motionMetrics(centers,rate:clock.rate,firstFrame:first,
+                          speedLimit:limits["pan_speed_limit"],accelerationLimit:limits["pan_acceleration_limit"]),
+                      var zoom = AnimationAgent.motionMetrics(stops,rate:clock.rate,firstFrame:first,
+                          speedLimit:limits["zoom_speed_limit"],accelerationLimit:limits["zoom_acceleration_limit"]),
                       let firstCenter = centers.first ?? nil, let lastCenter = centers.last ?? nil,
                       let firstZoom = zooms.first, let lastZoom = zooms.last,
                       let minZoom = zooms.min(), let maxZoom = zooms.max() else {
                     return error("Camera motion metrics are unavailable.")
                 }
-                return ["ok":true,"first_frame":first,"count":count,
+                var evidence = Object()
+                if limited {
+                    // A character per project frame per metric is bounded and
+                    // lossless even if every sample exceeds its threshold.
+                    func compactStates(_ metric:inout Object,key:String,minimumOffset:Int) -> String {
+                        let violations = Set(metric.removeValue(forKey:key) as? [Int] ?? [])
+                        return (0..<count).map { offset in
+                            offset < minimumOffset ? "-" : violations.contains(first+offset) ? "O" : "W"
+                        }.joined()
+                    }
+                    let ps = compactStates(&pan,key:"speed_violation_end_frames",minimumOffset:1)
+                    let pa = compactStates(&pan,key:"acceleration_violation_end_frames",minimumOffset:2)
+                    let zs = compactStates(&zoom,key:"speed_violation_end_frames",minimumOffset:1)
+                    let za = compactStates(&zoom,key:"acceleration_violation_end_frames",minimumOffset:2)
+                    let states = [ps,pa,zs,za]
+                    evidence = ["limits":limits,"pan_speed_states":ps,"pan_acceleration_states":pa,
+                                "zoom_speed_states":zs,"zoom_acceleration_states":za,
+                                "status":states.contains(where:{ $0.contains("O") }) ? "outside_limits" : "within_limits",
+                                "cut_boundaries_inferred":false]
+                }
+                var result:Object = ["ok":true,"first_frame":first,"count":count,
                         "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
                         "first_center":firstCenter,"last_center":lastCenter,
                         "first_zoom":firstZoom,"last_zoom":lastZoom,"min_zoom":minZoom,"max_zoom":maxZoom,
                         "pan":pan,"zoom_stops":zoom,"multiplane_frames":multiplaneFrames,
                         "scope":"evaluated_camera_center_and_log2_zoom_only","pixel_verified":false]
+                for (key,value) in evidence { result[key] = value }
+                return result
             case "inspect_frame_address":
                 let clock = draft.frameClock
                 guard Set(a.keys) == ["frame"],
