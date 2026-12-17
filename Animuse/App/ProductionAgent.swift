@@ -433,31 +433,92 @@ struct DirectorBoard: Codable, Equatable {
                 return mapped
             }
         }
+        /// Stage-independent pixel offsets relative to the initial pelvis.
+        /// y grows down. Lean rotates the whole root, not an invented spine.
+        struct BodyKey: Codable, Equatable {
+            let at:Int
+            let x:Int
+            let y:Int
+            let lean:Int
+            var neutral:Bool { x==0 && y==0 && lean==0 }
+        }
+        var body:[BodyKey]? = nil
+        static func validBody(_ keys:[BodyKey]) -> Bool {
+            guard (3...9).contains(keys.count),keys.first?.at==0,keys.last?.at==100,
+                  keys.first?.neutral==true,keys.last?.neutral==true,
+                  keys.allSatisfy({(0...100).contains($0.at) && (-36...36).contains($0.x) &&
+                    (-12...48).contains($0.y) && (-16...16).contains($0.lean)}),
+                  keys.contains(where:{!$0.neutral}) else { return false }
+            return zip(keys,keys.dropFirst()).allSatisfy { $1.at-$0.at>=8 }
+        }
+        struct BodySample {
+            let x:Double
+            let y:Double
+            let lean:Double
+        }
+        static func bodyFrames(_ keys:[BodyKey],cut:Range<Int>) throws -> [Int] {
+            let bad=DirectionFailure("原创身体曲线时间或速度超出范围。")
+            guard validBody(keys),cut.lowerBound>=0,cut.count>=12,cut.count<=1440 else { throw bad }
+            let frames=keys.map { cut.lowerBound+((cut.count-1)*$0.at+50)/100 }
+            for i in 1..<keys.count {
+                let dt=Double(frames[i]-frames[i-1])/24
+                let a=keys[i-1],b=keys[i]
+                // Smoothstep peak speed is 1.5 times the secant.
+                guard dt>=2.0/24,1.5*hypot(Double(b.x-a.x),Double(b.y-a.y))<=120*dt,
+                      1.5*Double(abs(b.lean-a.lean))<=90*dt else { throw bad }
+            }
+            return frames
+        }
+        static func bodySample(_ keys:[BodyKey],frames:[Int],frame:Double) -> BodySample? {
+            guard validBody(keys),frames.count==keys.count,frame.isFinite,
+                  zip(frames,frames.dropFirst()).allSatisfy({$0<$1}),
+                  let first=frames.first,let last=frames.last,
+                  frame>=Double(first)-1e-7,frame<=Double(last)+1e-7 else { return nil }
+            let right=frames.firstIndex(where:{Double($0)>=frame}) ?? frames.count-1
+            let left=max(0,right-1)
+            let t=left==right ? 0 : max(0,min(1,(frame-Double(frames[left]))/Double(frames[right]-frames[left])))
+            let u=t*t*(3-2*t),a=keys[left],b=keys[right]
+            return .init(x:Double(a.x)+Double(b.x-a.x)*u,y:Double(a.y)+Double(b.y-a.y)*u,
+                         lean:Double(a.lean)+Double(b.lean-a.lean)*u)
+        }
         let actor:Int
         let curves:[Curve]
         func scaled(_ gain:Double) throws -> Self {
             guard valid,gain.isFinite,(0.70...1.10).contains(gain) else { throw DirectionFailure("原创动作返修幅度无效。") }
-            let result=Self(actor:actor,curves:curves.map { curve in
+            var result=Self(actor:actor,curves:curves.map { curve in
                 Curve(joint:curve.joint,keys:curve.keys.map { Key(at:$0.at,degrees:Int((Double($0.degrees)*gain).rounded())) })
             })
+            func adjust(_ n:Int)->Int { Int((Double(n)*gain).rounded()) }
+            result.body=body?.map { BodyKey(at:$0.at,x:adjust($0.x),y:adjust($0.y),lean:adjust($0.lean)) }
             guard result.valid,result != self else { throw DirectionFailure("原创动作幅度返修超出关节范围或没有实际改变。") }
             return result
         }
         var valid:Bool {
-            (1...Joint.allCases.count).contains(curves.count) &&
-                Set(curves.map(\.joint)).count==curves.count && curves.allSatisfy(\.valid)
+            (!curves.isEmpty || body != nil) && curves.count<=Joint.allCases.count &&
+                Set(curves.map(\.joint)).count==curves.count && curves.allSatisfy(\.valid) && (body.map(Self.validBody) ?? true)
         }
     }
 
     func performanceJoints(_ actor:Int) -> Set<OriginalPerformance.Joint> {
         Set(shots.flatMap { ($0.originalPerformance ?? []).filter { $0.actor==actor }.flatMap { $0.curves.map(\.joint) } })
     }
+    func needsPerformanceSupport(_ actor:Int)->Bool {
+        shots.contains { shot in shot.originalPerformance?.contains(where:{$0.actor==actor && $0.body != nil}) == true }
+    }
     func performanceArtInstruction(_ actor:Int) -> String {
         let joints=performanceJoints(actor).filter { $0 != .head }
-        guard !joints.isEmpty else { return "" }
-        return "\nFor the original upper-body animation, draw actual non-weight-bearing arm pieces (\(Set(joints.map(\.part)).sorted().joined(separator:","))). Include six limb integers per required arm for shoulder, elbow, wrist and palm articulation. Arm artwork must not be a ground-supporting limb. Do not invent landmarks."
+        var text = joints.isEmpty ? "" : "\nFor the original upper-body animation, draw actual non-weight-bearing arm pieces (\(Set(joints.map(\.part)).sorted().joined(separator:","))). Include six limb integers per required arm for shoulder, elbow, wrist and palm articulation. Arm artwork must not be a ground-supporting limb. Do not invent landmarks."
+        if needsPerformanceSupport(actor) { text += "\nThe requested body motion needs a standing biped with explicit near and far three-bone legs, both toe endpoints at ground level, natural knee bend and six limb integers for each leg. Draw both arms separately above the ground and a visible torso/head. No tail or quadrupedal support." }
+        return text
     }
     func requirePerformanceArt(_ actor:Int,parts:[DirectorPart]) throws {
+        if needsPerformanceSupport(actor) {
+            guard !parts.contains(where:{$0.joint=="尾"}),["近臂","远臂","近腿","远腿","头","躯干"].allSatisfy({label in parts.contains(where:{$0.joint==label})}) else { throw DirectionFailure("原创身体动作需要完整双足角色。") }
+            for label in ["近腿","远腿"] {
+                guard let leg=parts.first(where:{$0.joint==label}),let limb=leg.limb,let toe=limb.end,abs(toe.y)<=8 else { throw DirectionFailure("原创身体动作需要双侧三段腿骨和明确地面脚端。") }
+            }
+            guard parts.filter({$0.joint.hasSuffix("臂")}).allSatisfy({$0.art.bounds.maxY < -36}) else { throw DirectionFailure("不支持以手臂承担地面支撑的身体动作。") }
+        }
         for joint in performanceJoints(actor) {
             guard let part=parts.first(where:{$0.joint==joint.part}) else {
                 throw DirectionFailure("原创表演缺少指定部件。")
@@ -858,7 +919,7 @@ struct DirectorBoard: Codable, Equatable {
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only. Include top-level artDirection (1–360 characters) describing a single story-specific art direction: visual genre, line and shape language, color palette, material, proportions and key light. All character, scene and prop artists will receive this same direction. Do not rely on generic quality adjectives.
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
-    For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming.
+    For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] only with body. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist.
     For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
     Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.

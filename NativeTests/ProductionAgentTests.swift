@@ -646,3 +646,25 @@ extension ProductionAgentTests {
         XCTAssertThrowsError(try original.scaled(1))
     }
 }
+
+
+extension ProductionAgentTests {
+    func testOriginalBodyCurvesAreBoundedAndNeutral() throws {
+        typealias P=DirectorBoard.OriginalPerformance
+        let keys:[P.BodyKey]=[.init(at:0,x:0,y:0,lean:0),.init(at:50,x:16,y:20,lean:-6),.init(at:100,x:0,y:0,lean:0)]
+        XCTAssertTrue(P.validBody(keys))
+        let frames=try P.bodyFrames(keys,cut:0..<49)
+        XCTAssertEqual(frames,[0,24,48])
+        let middle=try XCTUnwrap(P.bodySample(keys,frames:frames,frame:24))
+        XCTAssertEqual(middle.x,16);XCTAssertEqual(middle.y,20);XCTAssertEqual(middle.lean,-6)
+        let quarter=try XCTUnwrap(P.bodySample(keys,frames:frames,frame:12))
+        XCTAssertEqual(quarter.y,10,accuracy:1e-7)
+        XCTAssertThrowsError(try P.bodyFrames(keys,cut:0..<12))
+        var body=P(actor:0,curves:[])
+        body.body=keys
+        XCTAssertTrue(body.valid)
+        XCTAssertEqual(try body.scaled(0.7).body?[1].y,14)
+        body.body=[keys[0],.init(at:50,x:37,y:0,lean:0),keys[2]]
+        XCTAssertFalse(body.valid)
+    }
+}

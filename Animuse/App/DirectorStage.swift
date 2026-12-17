@@ -2527,6 +2527,115 @@ enum DirectorStage {
         return plan.notes
     }
 
+    /// Resolve an authored root path while keeping both original toe and
+    /// ankle goals in world space. Each leg sees the SAME root placement.
+    /// Recompute both chains from the inverse evaluated layer transform,
+    /// including root lean and mirrored facing. No independent target clamp.
+    static func applyOriginalSupport(_ performance:DirectorBoard.OriginalPerformance,rig:Rig,
+                                     cut:Range<Int>,in p:inout Project) throws -> Int {
+        guard let keys=performance.body else { return 0 }
+        let bad=DirectionFailure("原创身体动作无法同时满足双脚接地、骨骼可达性与关节约束。")
+        let frames=try DirectorBoard.OriginalPerformance.bodyFrames(keys,cut:cut)
+        guard rig.scale==1,p.layers.indices.contains(rig.base),p.layers.indices.contains(rig.shadow),
+              rig.joints["尾"]==nil else { throw bad }
+        let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,times.count<=1440,p.layers.count+p.bones.count<=500_000/times.count,
+              let first=times.first,let last=times.last else { throw bad }
+        let base=p.layers[rig.base]
+        let x=base.anim.x.value(at:first),y=base.anim.y.value(at:first),sx=base.anim.scaleX.value(at:first)
+        guard base.parentID==nil,base.pivot == .zero,abs(abs(sx)-1)<1e-7,
+              abs(base.anim.scaleY.value(at:first)-1)<1e-7,abs(base.anim.rotation.value(at:first))<1e-7,
+              abs(base.anim.x.value(at:last)-x)<1e-7,abs(base.anim.y.value(at:last)-y)<1e-5 else { throw bad }
+        let rest=Pose(project:p,time:first)
+        struct Leg {
+            let chain:[Int]
+            let layer:Int
+            let hip:Vec2
+            let ankle:Vec2
+            let toe:Vec2
+            let floor:Double
+            let bend:Double
+        }
+        var legs=[Leg]()
+        for label in ["近腿","远腿"] {
+            guard let chain=rig.drawnLimbs[label],chain.count==3,Set(chain).count==3,
+                  chain.allSatisfy({p.bones.indices.contains($0)}),let i=rig.joints[label],
+                  p.layers.indices.contains(i) else { throw bad }
+            let a=p.bones[chain[0]],b=p.bones[chain[1]],foot=p.bones[chain[2]],layer=p.layers[i]
+            guard layer.boundBoneIDs==[a.id,b.id,foot.id],b.parentID==a.id,foot.parentID==b.id,
+                  foot.tags.contains("director:foot"),[a,b,foot].allSatisfy({!$0.isIKTarget && $0.ikTargetID==nil && abs($0.anim.rotation.value(at:first))<1e-6}),
+                  let m=rest.layerTransform[layer.id],let ink=VectorPointPose(layer:layer,pose:rest),
+                  !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite else { throw bad }
+            let hip=rest.restHead(a),ankle=m.apply(rest.boneHead(foot)),toe=m.apply(rest.boneTail(foot))
+            let bend=abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : 1
+            guard rest.restHead(foot).y>hip.y,rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
+                  rest.restTail(b).distance(to:rest.restHead(foot))<1e-7,
+                  abs(toe.y-(869+Double(performance.actor)*11))<=12 else { throw bad }
+            legs.append(.init(chain:chain,layer:i,hip:hip,ankle:ankle,toe:toe,floor:ink.canvas.bounds.maxY,bend:bend))
+        }
+        guard Set(legs.flatMap(\.chain)).count==6 else { throw bad }
+        var candidate=p
+        var prior=[[0.0,0,0],[0.0,0,0]]
+        var meaningful=false
+        for t in times {
+            try Task.checkCancellation()
+            guard let sample=DirectorBoard.OriginalPerformance.bodySample(keys,frames:frames,frame:t*24) else { throw bad }
+            meaningful = meaningful || abs(sample.x)+abs(sample.y)+abs(sample.lean)>1
+            candidate.layers[rig.base].anim.x.setKey(time:t,value:x+sample.x,easing:.linear)
+            candidate.layers[rig.base].anim.y.setKey(time:t,value:y+sample.y,easing:.linear)
+            candidate.layers[rig.base].anim.rotation.setKey(time:t,value:sample.lean,easing:.linear)
+            candidate.layers[rig.base].anim.scaleX.setKey(time:t,value:sx,easing:.linear)
+            candidate.layers[rig.base].anim.scaleY.setKey(time:t,value:1,easing:.linear)
+            candidate.layers[rig.shadow].anim.x.setKey(time:t,value:x+sample.x,easing:.linear)
+            for leg in legs { candidate.layers[leg.layer].anim.y.setKey(time:t,value:0,easing:.linear) }
+            let placement=Pose(project:candidate,time:t)
+            for (j,leg) in legs.enumerated() {
+                let a=p.bones[leg.chain[0]],b=p.bones[leg.chain[1]],foot=p.bones[leg.chain[2]]
+                guard let m=placement.layerTransform[p.layers[leg.layer].id] else { throw bad }
+                let ankle=m.inverted.apply(leg.ankle),toe=m.inverted.apply(leg.toe)
+                let d=ankle.distance(to:leg.hip),yaw=(toe-ankle).angle
+                let neutral=t==first || t==last
+                guard d.isFinite,d>=abs(a.length-b.length)-1e-6,d<=a.length+b.length+1e-6,
+                      abs(toe.distance(to:ankle)-foot.length)<1e-5 else { throw bad }
+                let sol=IK.solve(root:leg.hip,l1:a.length,l2:b.length,target:ankle,bend:leg.bend)
+                let raw=neutral ? [0.0,0,0] : [sol.a*Angle.rad2deg-a.restAngle,
+                    (sol.b-sol.a)*Angle.rad2deg-b.restAngle,(yaw-sol.b)*Angle.rad2deg-foot.restAngle]
+                for (k,index) in leg.chain.enumerated() {
+                    let angle=prior[j][k]+Angle.difference(raw[k]*Angle.deg2rad,prior[j][k]*Angle.deg2rad)*Angle.rad2deg
+                    guard angle.isFinite,abs(angle)<=180,
+                          abs((candidate.bones[index].constraints?.clamp(angle) ?? angle)-angle)<1e-6 else { throw bad }
+                    prior[j][k]=angle
+                    candidate.bones[index].anim.rotation.setKey(time:t,value:angle,easing:.linear)
+                }
+            }
+        }
+        guard meaningful else { throw bad }
+        for t in times {
+            try Task.checkCancellation()
+            let pose=Pose(project:candidate,time:t)
+            for leg in legs {
+                let layer=candidate.layers[leg.layer],foot=candidate.bones[leg.chain[2]]
+                guard let m=pose.layerTransform[layer.id],pose.boneWorld[foot.id] != nil,
+                      !pose.inactiveBoneIDs.contains(foot.id),
+                      m.apply(pose.boneHead(foot)).distance(to:leg.ankle)<1e-4,
+                      m.apply(pose.boneTail(foot)).distance(to:leg.toe)<1e-4,
+                      let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty,
+                      ink.canvas.bounds.maxY.isFinite,ink.canvas.bounds.maxY<=leg.floor+8 else { throw bad }
+            }
+            for label in ["近臂","远臂"] {
+                guard let index=rig.joints[label],let ink=VectorPointPose(layer:candidate.layers[index],pose:pose),
+                      !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite,
+                      ink.canvas.bounds.maxY<=869+Double(performance.actor)*11+2 else { throw bad }
+            }
+        }
+        // The existing balance estimator is an approximate diagnostic,
+        // not a force proof. A missing diagnostic must not become a pass.
+        guard let report=try auditDrawnBalance(rig,cut:cut,in:candidate),
+              report.supported==cut.count,report.outside==0 else { throw bad }
+        p=candidate
+        return times.count
+    }
+
     /// Install independently authored upper-body curves into native
     /// animation tracks. The original stationary root and leg tracks remain
     /// untouched. Work on a copy and commit only after evaluated readback.
@@ -3054,8 +3163,16 @@ enum DirectorStage {
             for original in shot.originalPerformance ?? [] {
                 let gain=shotRepair?.gestures[k]?[original.actor]
                 let performance=try gain.map { try original.scaled($0.value) } ?? original
-                let samples=try applyOriginalPerformance(performance,rig:rigs[performance.actor],cut:cut,in:&p)
-                p.layers[rigs[performance.actor].base].tags.append("director:original-performance:\(k+1):\(performance.curves.count):\(samples)")
+                let rig=rigs[performance.actor]
+                var candidate=p
+                let samples=performance.curves.isEmpty ? 0 : try applyOriginalPerformance(performance,rig:rig,cut:cut,in:&candidate)
+                let support=try applyOriginalSupport(performance,rig:rig,cut:cut,in:&candidate)
+                p=candidate
+                p.layers[rig.base].tags.append("director:original-performance:\(k+1):\(performance.curves.count):\(max(samples,support))")
+                if support>0 {
+                    p.layers[rig.base].tags.append("director:original-body-support:\(k+1):\(support)")
+                    try tagDrawnBalance(rig,shot:k+1,cut:cut,in:&p)
+                }
                 if let gain { p.layers[rigs[performance.actor].base].tags.append("director:visual-original-performance-repair:\(k+1):\(gain.rawValue)") }
             }
             if k + 1 < board.shots.count {
