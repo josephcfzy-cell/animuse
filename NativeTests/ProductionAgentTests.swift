@@ -581,3 +581,24 @@ extension ProductionAgentTests {
         XCTAssertNil(DirectorStage.visualGestureExpected("挥手",actor:0,u:0.5,gain:2))
     }
 }
+
+
+extension ProductionAgentTests {
+    func testBallisticLeapHasPlantedPreparationAndLanding() throws {
+        let flight=try XCTUnwrap(DirectorStage.LeapEnvelope(2))
+        XCTAssertEqual(flight.sample(0).height,0)
+        XCTAssertEqual(flight.sample(flight.launch).height,0,accuracy:1e-8)
+        XCTAssertEqual(flight.sample(flight.landing).height,0,accuracy:1e-8)
+        XCTAssertEqual(flight.sample(2).compression,0,accuracy:1e-8)
+        XCTAssertGreaterThan(flight.sample(flight.launch/2).compression,0.8)
+        XCTAssertGreaterThan(flight.sample((flight.landing+2)/2).compression,0.95)
+        let apex=(flight.launch+flight.landing)/2
+        let height=flight.sample(apex).height
+        XCTAssertGreaterThan(height,100)
+        XCTAssertEqual(flight.sample(apex-0.1).height,flight.sample(apex+0.1).height,accuracy:1e-8)
+        let dt=0.01
+        let acceleration=(flight.sample(apex+dt).height-2*height+flight.sample(apex-dt).height)/(dt*dt)
+        XCTAssertEqual(acceleration,-DirectorStage.LeapEnvelope.gravity,accuracy:1e-6)
+        XCTAssertNil(DirectorStage.LeapEnvelope(0.5))
+    }
+}

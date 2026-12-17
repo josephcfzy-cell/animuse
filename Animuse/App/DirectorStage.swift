@@ -707,21 +707,53 @@ enum DirectorStage {
         return max(low,min(high,desired))
     }
 
+    /// A stage-space ballistic model. Gravity is in pixels/sec² (not SI);
+    /// the flight interval is chosen from the existing shot clock.
+    struct LeapEnvelope {
+        let duration:Double
+        let launch:Double
+        let landing:Double
+        static let gravity=950.0
+        init?(_ duration:Double) {
+            guard duration.isFinite,duration>=0.95,duration<=60 else { return nil }
+            self.duration=duration
+            let flight=min(1.20,duration*0.52)
+            launch=(duration-flight)*0.45
+            landing=launch+flight
+        }
+        func sample(_ time:Double) -> (height:Double,compression:Double) {
+            let t=max(0,min(duration,time))
+            if t<launch {
+                return (0,0.85*pow(sin(Double.pi*t/launch),2))
+            }
+            if t<=landing {
+                let elapsed=t-launch
+                return (max(0,0.5*Self.gravity*elapsed*(landing-t)),0)
+            }
+            return (0,pow(sin(Double.pi*(t-landing)/(duration-landing)),2))
+        }
+    }
+
     /// Coupled bilateral planted crouch for a stationary original biped.
     /// Authored toe markers are independent fixed world goals. One root
     /// displacement serves both 3-bone legs, preserving foot headings.
     /// All keys and verification are transactional. This is planar IK,
     /// not a claim of inertial dynamics or a true mass-distribution model.
-    static func lockDrawnCrouch(_ rig:Rig,cut:Range<Int>,in p:inout Project) throws -> Int? {
+    static func lockDrawnCrouch(_ rig:Rig,cut:Range<Int>,in p:inout Project,leap:Bool = false) throws -> Int? {
         guard cut.count>=12,rig.scale==1,p.layers.indices.contains(rig.base),
               let near = rig.drawnLimbs["近腿"],let far = rig.drawnLimbs["远腿"],
               near.count==3,far.count==3,Set(near+far).count==6,
               (near+far).allSatisfy({ p.bones.indices.contains($0) }),
               let ni=rig.joints["近腿"],let fi=rig.joints["远腿"],
               [ni,fi].allSatisfy({p.layers.indices.contains($0)}) else { return nil }
-        let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
-        guard !times.isEmpty,times.count<=3600,p.layers.count+p.bones.count<=750_000/times.count,
-              let first=times.first,let last=times.last else { return nil }
+        var times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,let first=times.first,let last=times.last,last>first else { return nil }
+        let flight=leap ? LeapEnvelope(last-first) : nil
+        if leap {
+            guard let flight,p.layers.indices.contains(rig.shadow) else { return nil }
+            times=Set(times+[first+flight.launch,first+flight.landing,first+(flight.launch+flight.landing)*0.5]).sorted()
+        }
+        guard times.count<=3600,p.layers.count+p.bones.count<=750_000/times.count else { return nil }
         let base=p.layers[rig.base]
         let x=base.anim.x.value(at:first),y=base.anim.y.value(at:first)
         let sx=base.anim.scaleX.value(at:first)
@@ -738,6 +770,7 @@ enum DirectorStage {
             let ankle:Vec2
             let toe:Vec2
             let goal:Vec2
+            let floor:Double
             let bend:Double
             let yaw:Double
         }
@@ -749,17 +782,19 @@ enum DirectorStage {
                   b.parentID==a.id,foot.parentID==b.id,
                   foot.tags.contains("director:foot"),
                   [a,b,foot].allSatisfy({ !$0.isIKTarget && $0.ikTargetID==nil && abs($0.anim.rotation.value(at:first))<1e-6 }),
-                  let m=rest.layerTransform[layer.id],let yaw=rest.boneRest[foot.id]?.rotation else { return nil }
+                  let m=rest.layerTransform[layer.id],let yaw=rest.boneRest[foot.id]?.rotation,
+                  let ink=VectorPointPose(layer:layer,pose:rest),!ink.canvas.bounds.isEmpty,
+                  ink.canvas.bounds.maxY.isFinite else { return nil }
             let hip=rest.restHead(a),ankle=rest.restHead(foot),toe=rest.restTail(foot)
             guard ankle.y>hip.y,rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
                   rest.restTail(b).distance(to:ankle)<1e-7 else { return nil }
             let bend=abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : 1.0
-            legs.append(.init(indices:chain,layer:index,hip:hip,ankle:ankle,toe:toe,goal:m.apply(rest.boneTail(foot)),bend:bend,yaw:yaw))
+            legs.append(.init(indices:chain,layer:index,hip:hip,ankle:ankle,toe:toe,goal:m.apply(rest.boneTail(foot)),floor:ink.canvas.bounds.maxY,bend:bend,yaw:yaw))
         }
         let limit=min(48,legs.map { (p.bones[$0.indices[0]].length+p.bones[$0.indices[1]].length)*0.20 }.min() ?? 0)
         guard limit>=6 else { return nil }
         var candidate=p
-        var peak=0.0
+        var peak=0.0,apex=0.0
         for t in times {
             try Task.checkCancellation()
             let u=(t-first)/(last-first),endpoint=t==first || t==last
@@ -769,19 +804,26 @@ enum DirectorStage {
                     upper:p.bones[leg.indices[0]].length,lower:p.bones[leg.indices[1]].length) else { return nil }
                 intervals.append(span)
             }
-            let desired=limit*pow(sin(.pi*u),2)
-            guard endpoint || coupledSupportDrop(intervals,desired:desired,limit:limit) != nil else { return nil }
-            let drop=endpoint ? 0 : (coupledSupportDrop(intervals,desired:desired,limit:limit) ?? 0)
-            peak=max(peak,drop)
+            let phase=flight?.sample(t-first)
+            let height=phase?.height ?? 0
+            let desired=limit*(phase?.compression ?? pow(sin(.pi*u),2))
+            let neutral=endpoint || desired<1e-8
+            guard neutral || coupledSupportDrop(intervals,desired:desired,limit:limit) != nil else { return nil }
+            let drop=neutral ? 0 : (coupledSupportDrop(intervals,desired:desired,limit:limit) ?? 0)
+            peak=max(peak,drop); apex=max(apex,height)
             candidate.layers[rig.base].anim.x.setKey(time:t,value:x,easing:.linear)
-            candidate.layers[rig.base].anim.y.setKey(time:t,value:y+drop,easing:.linear)
+            candidate.layers[rig.base].anim.y.setKey(time:t,value:y+drop-height,easing:.linear)
+            if leap {
+                candidate.layers[rig.shadow].anim.scaleX.setKey(time:t,value:1-height/430,easing:.linear)
+                candidate.layers[rig.shadow].anim.opacity.setKey(time:t,value:1-height/250,easing:.linear)
+            }
             candidate.layers[rig.base].anim.rotation.setKey(time:t,value:0,easing:.linear)
             candidate.layers[rig.base].anim.scaleX.setKey(time:t,value:sx,easing:.linear)
             candidate.layers[rig.base].anim.scaleY.setKey(time:t,value:1,easing:.linear)
             for leg in legs {
                 let a=p.bones[leg.indices[0]],b=p.bones[leg.indices[1]],foot=p.bones[leg.indices[2]]
                 let sol=IK.solve(root:leg.hip,l1:a.length,l2:b.length,target:leg.ankle-Vec2(0,drop),bend:leg.bend)
-                let angles=endpoint ? [0.0,0,0] : [sol.a*Angle.rad2deg-a.restAngle,
+                let angles=neutral ? [0.0,0,0] : [sol.a*Angle.rad2deg-a.restAngle,
                     (sol.b-sol.a)*Angle.rad2deg-b.restAngle,(leg.yaw-sol.b)*Angle.rad2deg-foot.restAngle]
                 for (j,index) in leg.indices.enumerated() {
                     let angle=Angle.difference(angles[j]*Angle.deg2rad,0)*Angle.rad2deg
@@ -791,16 +833,22 @@ enum DirectorStage {
                 candidate.layers[leg.layer].anim.y.setKey(time:t,value:0,easing:.linear)
             }
         }
-        guard peak>=6 else { return nil }
+        guard peak>=6,!leap || apex>=12 else { return nil }
         for t in times {
             try Task.checkCancellation()
+            let height=flight?.sample(t-first).height ?? 0
             let pose=Pose(project:candidate,time:t)
             for leg in legs {
                 let foot=candidate.bones[leg.indices[2]],layer=candidate.layers[leg.layer]
                 guard let m=pose.layerTransform[layer.id],let transform=pose.boneWorld[foot.id],
                       !pose.inactiveBoneIDs.contains(foot.id),
                       abs(Angle.difference(transform.rotation,leg.yaw))<1e-6,
-                      m.apply(pose.boneTail(foot)).distance(to:leg.goal)<1e-4 else { return nil }
+                      m.apply(pose.boneTail(foot)).distance(to:leg.goal-Vec2(0,height))<1e-4 else { return nil }
+                if leap {
+                    guard let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty,
+                          ink.canvas.bounds.maxY.isFinite,ink.canvas.bounds.maxY<=leg.floor+8,
+                          height<24 || ink.canvas.bounds.maxY<=leg.floor-height+8 else { return nil }
+                }
             }
         }
         p=candidate
@@ -2746,6 +2794,13 @@ enum DirectorStage {
                 if let samples = try lockDrawnCrouch(rigs[i],cut:cut,in:&p) {
                     p.layers[rigs[i].base].tags.append("director:coupled-crouch:\(k+1):\(samples)")
                 } else { p.layers[rigs[i].base].tags.append("director:coupled-crouch:\(k+1):unavailable") }
+            }
+            for i in rigs.indices where shot.moves[i]=="扑跃" && from[i]==end[i] && passage[i]==nil && matched[k]?.actor != i {
+                guard case .drawing = sources[i],shot.prop==nil,shot.carry==nil,
+                      !shot.moves.contains(where:{ ["握手","拥抱","共同抬举","共同搬运","共同推拉","抛出","接住"].contains($0) }) else { continue }
+                if let samples=try lockDrawnCrouch(rigs[i],cut:cut,in:&p,leap:true) {
+                    p.layers[rigs[i].base].tags.append("director:ballistic-leap:\(k+1):\(samples)")
+                } else { p.layers[rigs[i].base].tags.append("director:ballistic-leap:\(k+1):unavailable") }
             }
             if shot.moves.contains("拥抱") {
                 guard from==end,possessions.isEmpty,move.recalled==nil,matched[k]==nil,passage.isEmpty,

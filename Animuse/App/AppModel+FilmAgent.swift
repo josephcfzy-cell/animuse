@@ -1124,6 +1124,14 @@ extension AppModel {
                             filmAgent.steps.append("镜 \(shot) · \(role.name) · 双腿共享根节点下沉、双脚锁定 · \(samples) 个时间采样复检通过（二维运动学）")
                         } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 双脚耦合蓄力求解不可用，保留普通动作；未证明双脚锁定") }
                     }
+                    let leapPrefix="director:ballistic-leap:"
+                    for tag in root.tags where tag.hasPrefix(leapPrefix) {
+                        let fields=tag.dropFirst(leapPrefix.count).split(separator:":")
+                        guard fields.count==2,let shot=Int(fields[0]) else { continue }
+                        if let samples=Int(fields[1]),samples>0 {
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 起跳准备、抛物线腾空、双脚落地缓冲 · \(samples) 个采样复检（二维舞台运动学）")
+                        } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 原地跳跃约束不可用，保留普通动作，未证明接地") }
+                    }
                     let shadowPrefix = "director:foot-shadow-proof:"
                     for tag in root.tags where tag.hasPrefix(shadowPrefix) {
                         if let count = Int(tag.dropFirst(shadowPrefix.count)),count>0 {
