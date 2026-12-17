@@ -64,35 +64,116 @@ public enum CloudWire {
         }
     }
 
-    static func trimmedBase(_ baseURL: String) -> String {
-        var s = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while s.hasSuffix("/") { s.removeLast() }
-        // Accept a full endpoint pasted from the docs.
-        for suffix in ["/chat/completions", "/messages"] where s.hasSuffix(suffix) { s.removeLast(suffix.count) }
-        return s
+    /// Accept base URLs or full chat/model endpoints; preserve custom API prefixes.
+    private static func endpoint(provider: CloudProvider, baseURL: String, models: Bool) -> URL? {
+        guard var parts = URLComponents(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = parts.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else { return nil }
+        var path = parts.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        for suffix in ["/chat/completions", "/messages", "/models"] where path.hasSuffix(suffix) {
+            path.removeLast(suffix.count)
+            break
+        }
+        let wire = CloudProvider.resolved(provider, baseURL: baseURL)
+        if wire == .anthropic && !path.hasSuffix("/v1") { path += "/v1" }
+        if wire == .openAI && host.lowercased() == "api.openai.com" && path.isEmpty { path = "/v1" }
+        parts.percentEncodedPath = path + (models ? "/models" : (wire == .anthropic ? "/messages" : "/chat/completions"))
+        return parts.url
     }
 
-    /// Chat-completions or Messages endpoint, tolerating a base with or without "/v1".
     public static func chatURL(provider: CloudProvider, baseURL: String) -> URL? {
-        let base = trimmedBase(baseURL)
-        guard !base.isEmpty else { return nil }
-        switch provider {
-        case .anthropic:
-            return URL(string: base + (base.hasSuffix("/v1") ? "/messages" : "/v1/messages"))
-        case .openAI, .auto:
-            return URL(string: base + "/chat/completions")
-        }
+        endpoint(provider: provider, baseURL: baseURL, models: false)
     }
 
     public static func modelsURL(provider: CloudProvider, baseURL: String) -> URL? {
-        let base = trimmedBase(baseURL)
-        guard !base.isEmpty else { return nil }
-        switch provider {
-        case .anthropic:
-            return URL(string: base + (base.hasSuffix("/v1") ? "/models" : "/v1/models"))
-        case .openAI, .auto:
-            return URL(string: base + "/models")
+        endpoint(provider: provider, baseURL: baseURL, models: true)
+    }
+
+    // Diagnostic metadata only: never serialize headers, URL credentials/query,
+    // arbitrary gateway messages, prompt text, model output or error userInfo.
+    public static func endpointDiagnostic(_ url: URL?) -> String {
+        guard let url, let host = url.host else { return "无效地址" }
+        let known: Set<String> = ["api", "coding", "paas", "v1", "v2", "v3", "v4", "anthropic", "openai", "chat", "completions", "messages", "models"]
+        let route = url.path.split(separator: "/").map { known.contains(String($0)) ? String($0) : "…" }.joined(separator: "/")
+        return "\(url.scheme ?? "?")://\(host)\(url.port.map { ":\($0)" } ?? "")/\(route)"
+    }
+
+    public static func statusHint(_ status: Int) -> String {
+        switch status {
+        case 400, 422: return "请求参数或协议不匹配"
+        case 401: return "认证失败，请核对 Key 和认证协议"
+        case 402: return "账户额度或付款限制"
+        case 403: return "权限、套餐或访问策略限制"
+        case 404, 405, 501: return "接口不存在或不支持此方法；模型列表可能未开放，可手填模型"
+        case 408: return "服务端请求超时"
+        case 429: return "限流或额度限制"
+        case 500...599: return "服务端或网关故障"
+        case 300...399: return "接口发生重定向"
+        default: return "检查接口地址与所选协议"
         }
+    }
+
+    public static func responseDiagnostic(_ response: URLResponse, data: Data) -> String {
+        guard let http = response as? HTTPURLResponse else { return "非 HTTP 响应 · \(data.count) B" }
+        var shape = "非 JSON"
+        var errorFields: [String] = []
+        if data.count <= 1_048_576, let obj = try? JSONSerialization.jsonObject(with: data) {
+            if let dict = obj as? [String: Any] {
+                if let error = dict["error"] as? [String: Any] {
+                    shape = "JSON error"
+                    let allowed: Set<String> = ["authentication_error", "permission_error", "invalid_request_error", "not_found_error", "rate_limit_error", "api_error", "overloaded_error", "model_not_found", "invalid_api_key", "insufficient_quota", "invalid_request", "rate_limit_exceeded", "billing_error"]
+                    for field in ["type", "code"] {
+                        if let value = error[field] as? String, allowed.contains(value) {
+                            errorFields.append("\(field)=\(value)")
+                        } else if field == "code", let number = error[field] as? Int, (0...999999).contains(number) {
+                            errorFields.append("code=\(number)")
+                        } else if field == "code", let value = error[field] as? String,
+                                  let number = Int(value), (0...999999).contains(number) {
+                            errorFields.append("code=\(number)")
+                        }
+                    }
+                } else if dict["error"] != nil { shape = "JSON error" }
+                else if dict["data"] is [Any] { shape = "JSON data[]" }
+                else if dict["models"] is [Any] { shape = "JSON models[]" }
+                else if dict["choices"] is [Any] { shape = "JSON choices[]" }
+                else if dict["content"] is [Any] { shape = "JSON content[]" }
+                else { shape = "JSON 对象（结构未知）" }
+            } else if obj is [Any] { shape = "JSON 数组" }
+            else { shape = "JSON（非对象）" }
+        }
+        if data.isEmpty { shape = "空响应" }
+        let extra = errorFields.isEmpty ? "" : " · " + errorFields.joined(separator: " · ")
+        return "HTTP \(http.statusCode) · \(data.count) B · \(shape)\(extra)"
+    }
+
+    public static func errorDiagnostic(_ error: Error) -> String {
+        if error is CancellationError { return "请求取消" }
+        if let network = error as? URLError {
+            let reason: String
+            switch network.code {
+            case .timedOut: reason = "超时"
+            case .cannotFindHost, .dnsLookupFailed: reason = "DNS 解析失败"
+            case .cannotConnectToHost: reason = "连接主机失败"
+            case .notConnectedToInternet, .networkConnectionLost: reason = "网络不可用或中断"
+            case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid: reason = "TLS/证书失败"
+            case .cancelled: reason = "请求取消"
+            default: reason = "网络请求失败"
+            }
+            return "URLSession \(network.code.rawValue) · \(reason)"
+        }
+        if let failure = error as? PlannerError {
+            switch failure {
+            case .notConfigured: return "云端配置不完整"
+            case .unavailable: return "模型不可用"
+            case .badStatus(let status): return Int(status).map { "HTTP \($0) · \(statusHint($0))" } ?? "非 HTTP 响应"
+            case .parse: return "响应或计划 JSON 解析失败"
+            case .empty: return "模型未返回可用文本"
+            }
+        }
+        return "其他请求错误"
     }
 
     public static func chatRequest(_ input: ChatInput) -> URLRequest {
@@ -105,7 +186,7 @@ public enum CloudWire {
             ? input.user
             : input.user + "\n\nResult of your previous attempt: " + input.feedback.joined(separator: "; ")
                 + ". Fix the failed ones (check the bone and layer names) and answer again with the complete corrected action list."
-        if input.provider == .anthropic {
+        if CloudProvider.resolved(input.provider, baseURL: input.baseURL) == .anthropic {
             req.setValue(input.apiKey, forHTTPHeaderField: "x-api-key")
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")

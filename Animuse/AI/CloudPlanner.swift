@@ -49,12 +49,13 @@ public final class CloudPlanner: Planner {
     public var model: String
     public let name = "Cloud"
     private let session: URLSession
+    private let diagnostic: ((String) -> Void)?
 
     /// Which protocol to speak (.auto = decided from the host name).
     public var provider: CloudProvider = .auto
 
-    public init(baseURL: String, apiKey: String, model: String, provider: CloudProvider = .auto, session: URLSession = .shared) {
-        self.baseURL = baseURL; self.apiKey = apiKey; self.model = model; self.provider = provider; self.session = session
+    public init(baseURL: String, apiKey: String, model: String, provider: CloudProvider = .auto, session: URLSession = .shared, diagnostic: ((String) -> Void)? = nil) {
+        self.baseURL = baseURL; self.apiKey = apiKey; self.model = model; self.provider = provider; self.session = session; self.diagnostic = diagnostic
     }
 
     public var isConfigured: Bool {
@@ -111,16 +112,33 @@ public final class CloudPlanner: Planner {
             try Task.checkCancellation()
             var req = CloudWire.chatRequest(input)
             req.url = url
-            let (data, response) = try await session.data(for: req)
+            let id = String(UUID().uuidString.prefix(8))
+            let started = ProcessInfo.processInfo.systemUptime
+            func elapsed() -> Int { Int((ProcessInfo.processInfo.systemUptime - started) * 1000) }
+            diagnostic?("\(id) POST · \(wire.rawValue) · \(CloudWire.endpointDiagnostic(url)) · 请求 \(req.httpBody?.count ?? 0) B")
+            let data: Data, response: URLResponse
+            do {
+                (data, response) = try await session.data(for: req)
+            } catch {
+                diagnostic?("\(id) +\(elapsed())ms · \(CloudWire.errorDiagnostic(error))")
+                throw error
+            }
             try Task.checkCancellation()
+            diagnostic?("\(id) +\(elapsed())ms · \(CloudWire.responseDiagnostic(response, data: data))")
             guard let http = response as? HTTPURLResponse else { throw PlannerError.badStatus("no HTTP response") }
             guard (200..<300).contains(http.statusCode) else {
                 // Gateways may echo the prompt or credential in their error payload.
                 throw PlannerError.badStatus(String(http.statusCode))
             }
-            let content = try CloudWire.extractText(provider: wire, data: data)
-            guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PlannerError.empty }
-            return content
+            do {
+                let content = try CloudWire.extractText(provider: wire, data: data)
+                guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PlannerError.empty }
+                diagnostic?("\(id) · 文本提取成功 · \(content.utf8.count) B")
+                return content
+            } catch {
+                diagnostic?("\(id) · \(CloudWire.errorDiagnostic(error))")
+                throw error
+            }
         }
         if let job {
             var query = CloudWire.ChatInput(provider:wire,baseURL:baseURL,apiKey:apiKey,model:model,

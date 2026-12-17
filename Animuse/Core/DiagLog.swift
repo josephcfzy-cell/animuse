@@ -12,7 +12,7 @@ public final class DiagLog {
     }
 
     public static let shared = DiagLog()
-    public static let maxLines = 400
+    public static let maxLines = 1200
 
     public let fileURL: URL
     private let queue = DispatchQueue(label: "animuse.diaglog", qos: .utility)
@@ -105,12 +105,14 @@ public final class DiagLog {
             let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
             guard parts.count == 3, parts[1].hasPrefix("["), parts[1].hasSuffix("]") else { continue }
             nextID += 1
-            loaded.append(Entry(id: nextID, stamp: parts[0], category: String(parts[1].dropFirst().dropLast()), message: parts[2]))
+            loaded.append(Entry(id: nextID, stamp: parts[0], category: String(parts[1].dropFirst().dropLast()), message: DiagLog.redacted(parts[2])))
         }
         entries = loaded
     }
 
     private static let patterns: [(pattern: String, template: String)] = [
+        (#"(?i)((?:x-api-key|access_token|refresh_token|client_secret|api-key|api_key)\s*[:=]\s*["']?)[^\s,;"'&]+"#, "$1…"),
+        (#"(?i)(https?://)[^/\s@]+:[^/\s@]+@"#, "$1…@"),
         (#"(?i)((?:api[_\- ]?key|token|secret|password|authorization|密钥|密码)["']?\s*[:=：]\s*["']?)(?:bearer\s+)?[^\s,;"']+"#, "$1…"),
         (#"sk-[A-Za-z0-9_\-]{6,}"#, "sk-…"),
         (#"(?i)(bearer\s+)[A-Za-z0-9._\-]{6,}"#, "$1…"),

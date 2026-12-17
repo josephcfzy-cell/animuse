@@ -82,7 +82,8 @@ extension AppModel {
             if let taskTestPlanner { return taskTestPlanner }
             #endif
             return CloudPlanner(baseURL: cloudBaseURL, apiKey: cloudAPIKey,
-                                model: resolvedCloudModel, provider: cloudProvider)
+                                model: resolvedCloudModel, provider: cloudProvider,
+                                diagnostic: { DiagLog.note("云端·请求", $0) })
         case .builtin: return BuiltInPlannerService()
         }
     }
@@ -812,7 +813,8 @@ extension AppModel {
 
         for pass in 0..<attempts {
             guard current() else { return }
-            trace.step("规划 · \(kind.rawValue) · \(ProductionTrace.token(resolvedCloudModel)) · 第 \(pass+1) 次")
+            let modelLabel = kind == .cloud ? ProductionTrace.token(resolvedCloudModel) : "本地"
+            trace.step("规划 · \(kind.rawValue) · \(modelLabel) · 第 \(pass+1) 次")
             var plan: PlanSpec
             do {
                 if let literalBatch {
@@ -828,6 +830,7 @@ extension AppModel {
             } catch {
                 guard current(), !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
                 let message = planningError(error)
+                if kind == .cloud { trace.step("云端诊断 · " + CloudWire.errorDiagnostic(error), failed: true) }
                 trace.step(kind.rawValue+" · "+message,failed:true)
                 if kind != .builtin && pass + 1 < attempts {
                     kind = .builtin
@@ -1321,6 +1324,7 @@ extension AppModel {
         detectedModels = []
         resolvedCloudModel = ""
         cloudStatus = ""
+        lastCloudProbeAt = nil
     }
 
     /// Asks the endpoint for its model list (trying both protocols when the choice is "auto").
@@ -1331,25 +1335,56 @@ extension AppModel {
             cloudStatus = "先填写地址和 API Key。"
             return false
         }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last = lastCloudProbeAt, now - last < 3 { return !detectedModels.isEmpty }
+        lastCloudProbeAt = now
         detecting = true
         defer { detecting = false }
         let matches = settingsCheck()
         let primary = CloudProvider.resolved(cloudProvider, baseURL: cloudBaseURL)
         let attempts: [CloudProvider] = cloudProvider == .auto ? [primary, primary == .openAI ? .anthropic : .openAI] : [cloudProvider]
+        var failures: [String] = []
         for candidate in attempts {
             guard matches(), !Task.isCancelled else { return false }
-            guard let req = CloudWire.modelsRequest(provider: candidate, baseURL: cloudBaseURL, apiKey: cloudAPIKey) else { continue }
+            let id = String(UUID().uuidString.prefix(8))
+            guard let req = CloudWire.modelsRequest(provider: candidate, baseURL: cloudBaseURL, apiKey: cloudAPIKey) else {
+                failures.append("\(candidate.rawValue)：地址无效")
+                DiagLog.error("云端·探测", "\(id) · \(candidate.rawValue) · 地址无效（需要完整 HTTP(S) API 地址）")
+                continue
+            }
+            let started = ProcessInfo.processInfo.systemUptime
+            func elapsed() -> Int { Int((ProcessInfo.processInfo.systemUptime - started) * 1000) }
+            DiagLog.note("云端·探测", "\(id) GET · \(candidate.rawValue) · \(CloudWire.endpointDiagnostic(req.url))")
             let data: Data, response: URLResponse
             do {
                 (data, response) = try await URLSession.shared.data(for: req)
             } catch {
-                guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return false }
+                guard matches(), !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return false }
+                let reason = CloudWire.errorDiagnostic(error)
+                failures.append("\(candidate.rawValue)：\(reason)")
+                DiagLog.error("云端·探测", "\(id) +\(elapsed())ms · \(reason)")
                 continue
             }
             guard matches(), !Task.isCancelled else { return false }
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
+            let detail = CloudWire.responseDiagnostic(response, data: data)
+            guard let http = response as? HTTPURLResponse else {
+                failures.append("\(candidate.rawValue)：非 HTTP 响应")
+                DiagLog.error("云端·探测", "\(id) +\(elapsed())ms · \(detail)")
+                continue
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                let hint = CloudWire.statusHint(http.statusCode)
+                failures.append("\(candidate.rawValue)：HTTP \(http.statusCode) · \(hint)")
+                DiagLog.error("云端·探测", "\(id) +\(elapsed())ms · \(detail) · \(hint)")
+                continue
+            }
             let models = CloudWire.parseModels(data: data)
-            if models.isEmpty { continue }
+            if models.isEmpty {
+                failures.append("\(candidate.rawValue)：HTTP \(http.statusCode)，列表为空或格式不兼容")
+                DiagLog.error("云端·探测", "\(id) +\(elapsed())ms · \(detail) · 无有效模型 ID")
+                continue
+            }
+            DiagLog.note("云端·探测", "\(id) +\(elapsed())ms · \(detail) · \(models.count) 个模型")
             // Preserve Auto when the default protocol works. A provider change invalidates the old cache.
             if cloudProvider == .auto && candidate != primary { cloudProvider = candidate }
             detectedModels = models
@@ -1362,8 +1397,8 @@ extension AppModel {
             return true
         }
         guard matches(), !Task.isCancelled else { return false }
-        cloudStatus = "没探测到模型：检查地址和 Key，或直接手填模型名。"
-        DiagLog.note("云端", "没探测到模型 · \(attempts.map { $0.rawValue }.joined(separator: "/"))")
+        cloudStatus = "模型探测失败：" + failures.joined(separator: "；") + "。若服务不提供模型列表，可手填模型名；探测成功也不代表模型可调用。"
+        DiagLog.error("云端·探测", cloudStatus)
         return false
     }
 

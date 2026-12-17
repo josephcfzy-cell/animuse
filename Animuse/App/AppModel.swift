@@ -297,6 +297,7 @@ final class AppModel: ObservableObject {
     }
     @Published var cloudStatus = ""
     @Published var detecting = false
+    var lastCloudProbeAt: TimeInterval?
     /// Model chosen by auto-detection for the request in flight (empty = use the saved model name).
     var resolvedCloudModel = ""
     @Published var cloudBaseURL: String {

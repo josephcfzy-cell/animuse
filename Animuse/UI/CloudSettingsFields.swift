@@ -150,7 +150,7 @@ struct CloudStatusRow: View {
 
     var body: some View {
         Label2(text: vm.cloudStatus.isEmpty
-            ? "协议：OpenAI = OpenAI 兼容接口，Anthropic = Anthropic 协议；选「自动」时按地址判断。模型留「自动探测」时，第一次使用会向接口查询可用模型并挑一个合适的。Key 只存在钥匙串里。"
+            ? "协议：OpenAI = OpenAI 兼容接口，Anthropic = Anthropic 协议；选「自动」时按地址判断。模型留「自动探测」时，第一次使用会向接口查询可用模型并挑一个合适的。探测失败不等于无法对话；部分兼容服务不提供模型列表，可手填模型。Key 只存在钥匙串里。"
             : vm.cloudStatus)
     }
 }

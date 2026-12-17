@@ -27,6 +27,8 @@ jobs:
           xcodebuild -version
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
+      - name: Run cloud diagnostic regression tests
+        run: bash CloudDiagnosticsTests/run.sh
       - name: Archive unsigned iOS application
         run: |
           set -o pipefail
