@@ -754,3 +754,22 @@ extension ProductionAgentTests {
         XCTAssertThrowsError(try P(actor:0,curves:[curve]).revised(.stepsHigher))
     }
 }
+
+
+extension ProductionAgentTests {
+    func testReviewSamplesAuthoredSwingAndLandingRatherThanOnlyQuartiles() throws {
+        typealias P=DirectorBoard.OriginalPerformance
+        let body:[P.BodyKey]=[.init(at:0,x:0,y:0,lean:0),.init(at:50,x:10,y:20,lean:0),.init(at:100,x:0,y:0,lean:0)]
+        let steps:[P.Step]=[.init(foot:.near,start:12,end:38,x:24,lift:20),.init(foot:.near,start:62,end:88,x:0,lift:20)]
+        let perf=P(body:body,steps:steps,actor:0,curves:[])
+        let cut=0..<121
+        let spans=try P.stepFrames(steps,cut:cut)
+        let expected=[spans[0].lowerBound+spans[0].count/2,spans[0].upperBound+1,spans[1].lowerBound+spans[1].count/2].sorted()
+        XCTAssertEqual(try DirectorVisualReview.reviewFrames(cut,performances:[perf]),expected)
+        let early=try perf.revised(.earlier)
+        let revised=try DirectorVisualReview.reviewFrames(cut,performances:[early])
+        XCTAssertEqual(revised.count,3)
+        XCTAssertNotEqual(revised,expected)
+        XCTAssertEqual(try DirectorVisualReview.reviewFrames(cut,performances:[]),DirectorVisualReview.reviewFrames(cut))
+    }
+}

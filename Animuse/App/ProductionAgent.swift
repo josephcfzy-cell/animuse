@@ -1107,6 +1107,11 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("锁定镜头帧数与片长不一致，不会重新分配时长。")
             }
         }
+        let ranges=cuts(seconds)
+        guard ranges.count==shots.count else { throw DirectionFailure("原创动作镜头时钟不完整。") }
+        for (shot,cut) in zip(shots,ranges) {
+            for performance in shot.originalPerformance ?? [] { try performance.validateTiming(cut) }
+        }
     }
 
     var needsHandshakeBeat:Bool { shots.contains { $0.handshakeBeat != nil } }
@@ -1380,6 +1385,59 @@ struct DirectorVisualReview: Decodable {
         let span=cut.count-1
         return Set([1,2,3].map { cut.lowerBound+span*$0/4 }).sorted()
     }
+    /// Select three chronologically ordered stills, with motion events
+    /// taking precedence over generic quartiles. At most one sequence is
+    /// sent per shot; this is not an exhaustive video or physics review.
+    static func reviewFrames(_ cut:Range<Int>,performances:[DirectorBoard.OriginalPerformance]) throws -> [Int] {
+        let baseline=reviewFrames(cut)
+        guard cut.count>=4,!performances.isEmpty else { return baseline }
+        typealias Performance=DirectorBoard.OriginalPerformance
+        var peaks=Set<Int>(),landings=Set<Int>(),poses=Set<Int>()
+        for performance in performances {
+            try performance.validateTiming(cut)
+            if let steps=performance.steps {
+                let spans=try Performance.stepFrames(steps,cut:cut)
+                for span in spans {
+                    peaks.insert(span.lowerBound+span.count/2)
+                    landings.insert(span.upperBound+1)
+                }
+            }
+            if let body=performance.body {
+                let frames=try Performance.bodyFrames(body,cut:cut)
+                for (key,frame) in zip(body,frames) where !key.neutral { poses.insert(frame) }
+            }
+            for curve in performance.curves {
+                let keys=try curve.frames(cut)
+                if let peak=keys.max(by:{abs($0.angle)<abs($1.angle)}),abs(peak.angle)>0 { poses.insert(peak.frame) }
+            }
+        }
+        func interior(_ frames:Set<Int>)->[Int] {
+            frames.filter { $0>cut.lowerBound && $0<cut.upperBound-1 }.sorted()
+        }
+        let swings=interior(peaks),holds=interior(landings),authored=interior(poses)
+        var selected=Set<Int>()
+        // Sample first/last swing when several are present. Reserve a still
+        // for an actual landing/hold when possible instead of three midair poses.
+        if let first=swings.first { selected.insert(first) }
+        if let last=swings.last { selected.insert(last) }
+        if let hold=holds.first(where:{!selected.contains($0)}) { selected.insert(hold) }
+        if selected.isEmpty,let first=authored.first { selected.insert(first) }
+        if selected.count<3,let last=authored.last { selected.insert(last) }
+        // Farthest-first completion improves temporal coverage; tie-break
+        // by frame number to keep the review deterministic across retries.
+        let pool=Set(authored+baseline+swings+holds)
+        while selected.count<3 {
+            let remaining=pool.subtracting(selected).sorted()
+            guard let next=remaining.max(by:{ a,b in
+                let da=selected.map{abs($0-a)}.min() ?? 0
+                let db=selected.map{abs($0-b)}.min() ?? 0
+                return da==db ? a>b : da<db
+            }) else { break }
+            selected.insert(next)
+        }
+        return selected.sorted()
+    }
+
     func checked(expected:[Int],castCount:Int = 0) throws {
         guard shots.map(\.shot) == expected, shots.allSatisfy({ item in
             let actors = item.actors ?? []
@@ -1404,15 +1462,15 @@ extension DirectorService {
         for i in cuts.indices {
             try Task.checkCancellation()
             try authorize?()
-            let frames = DirectorVisualReview.reviewFrames(cuts[i])
-            let images = try await render(frames)
-            guard !frames.isEmpty, images.count == frames.count else { throw DirectionFailure("视觉审片缺少实际渲染帧。") }
             let shot=board.shots[i]
             let shotData = "Shot \(i+1): \(shot.beat) / \(shot.lens) / \(shot.moves.joined(separator:",")) / prop \(shot.prop ?? "none")"
             let authored=try (shot.originalPerformance ?? []).map { performance in
                 if let gain=shotRepair?.gestures[i]?[performance.actor] { return try performance.revised(gain) }
                 return performance
             }
+            let frames=try DirectorVisualReview.reviewFrames(cuts[i],performances:authored)
+            let images=try await render(frames)
+            guard !frames.isEmpty,images.count==frames.count else { throw DirectionFailure("视觉审片缺少实际渲染帧。") }
             let choreography=String(decoding:try JSONEncoder().encode(authored),as:UTF8.self)
             let input = "Story data:\n\(brief)\nCast: "+board.cast.enumerated().map { "\($0.offset): \($0.element.name) \($0.element.design)" }.joined(separator:" / ")+"\n"+shotData+"\nIntended originalPerformance local joint curves: "+choreography+"\nAll images belong to this SAME shot. Frame indices in chronological order: "+frames.map(String.init).joined(separator:",")
             let sequence = "\nOverride image grouping: return exactly ONE shot entry for the entire provided chronological sequence. Compare sampled pose progression, identity, composition, grounding and gross discontinuities between these visible samples. Do not treat expected stationary holds as action defects. Do not infer full motion or unseen intermediate frames."
