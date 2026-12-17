@@ -773,6 +773,7 @@ extension AppModel {
                     let board = try shotTiming?.apply(candidate) ?? candidate
                     _ = try board.checked(brief:brief)
                     try board.checkThrowRequest(brief,model:true)
+                    _ = try FilmAgentStory.locations(brief,board:board)
                     try voicePlan.paced(board).validateGestures(brief:brief,seconds:seconds,
                                                                imported:Set(assets.actorIDs.indices))
                     if paragraph {

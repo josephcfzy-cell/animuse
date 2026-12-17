@@ -20,7 +20,7 @@ extension AppModel {
         let epoch = documentEpoch
         let selection = plannerKind
         if offline || selection == .builtin {
-            throw DirectionFailure("固定剧情模板已停用。请配置 AI 模型进行原创制作；离线时可继续编辑已有素材。")
+            throw FilmRequestError.originalRequired
         }
 
         let draft: ShortFilmDraft
@@ -74,11 +74,12 @@ extension AppModel {
 }
 
 enum FilmRequestError: LocalizedError {
-    case busy, noModel, notConfigured, unavailable, timeout, failed, stale, status(Int)
+    case busy, noModel, notConfigured, unavailable, timeout, failed, stale, originalRequired, status(Int)
 
     var errorDescription: String? {
         switch self {
         case .busy: return "另一条生成任务尚未结束，请稍后再试。"
+        case .originalRequired: return "固定剧情模板已停用。请配置 AI 模型进行原创制作；离线时可继续编辑已有素材。"
         case .noModel: return "请先在设置里探测或手填对话模型，并重新尝试原创分镜。"
         case .notConfigured: return "请在设置中填写有效的 HTTPS 云端地址和密钥。"
         case .unavailable: return "端侧模型暂不可用。不会自动套用固定剧情。"

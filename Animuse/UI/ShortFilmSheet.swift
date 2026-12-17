@@ -281,7 +281,7 @@ struct ShortFilmSheet: View {
             .accessibilityIdentifier("film.restore")
         }
         VStack(alignment: .leading, spacing: 10) {
-            TextField("例如：雨夜里，小机器人要把迷路的星星送回天上。", text: Binding(
+            TextField("输入原创剧情、人物、场景、动作和画面风格…", text: Binding(
                 get: { brief }, set: { value in
                     privacy.observe(value)
                     if privacy.locked { offline = true; useMiMo = false; miMoApproval = nil }
@@ -292,15 +292,6 @@ struct ShortFilmSheet: View {
                 .accessibilityLabel("故事创意")
                 .accessibilityIdentifier("film.brief")
             HStack {
-                Button {
-                    brief = "雨夜里，小机器人遇到一颗迷路的星星。它跑上屋顶，向星空挥手，送星星回家。"
-                    editing = false
-                } label: {
-                    Label("填入示例", systemImage: "wand.and.stars").font(.subheadline)
-                        .frame(minHeight: 44)
-                }
-                .disabled(!brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier("film.example")
                 Spacer()
                 counter(brief, limit: ShortFilmPrompt.briefLimit)
             }

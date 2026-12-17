@@ -2264,12 +2264,21 @@ enum FilmAgentStory {
     }
 
     static func locations(_ brief:String, board:DirectorBoard) throws -> [String] {
-        guard let body = storyBody(brief) else { return Array(repeating:board.setting,count:board.shots.count) }
+        var last = board.setting
+        let planned = board.shots.map { shot -> String in
+            if let name = shot.location { last = name }
+            return last
+        }
+        guard let body = storyBody(brief) else {
+            guard Set(planned).count <= 6 else { throw tooManySets }
+            return planned
+        }
         let authored = storyBeats(body)
         guard !authored.isEmpty,board.shots.count == shotBeatAlignment(authored).count else {
             throw DirectionFailure("分镜与原文句数不一致，无法对齐场景。")
         }
-        let result = try locationTrack(authored).map { $0 ?? board.setting }
+        let authoredTrack = try locationTrack(authored)
+        let result = zip(authoredTrack,planned).map { pair in pair.0 ?? pair.1 }
         guard Set(result).count <= 6 else { throw tooManySets }
         return result
     }

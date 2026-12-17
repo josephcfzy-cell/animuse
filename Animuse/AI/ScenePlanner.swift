@@ -155,16 +155,7 @@ public enum ScenePlanner {
             a.returnToRest = true
             out.append(SceneMatch(range: r, spec: a, advance: 0))
         } }
-        let wantsTemplate = text.contains("模板") || text.contains("template")
-        for t in SceneTemplates.all() where wantsTemplate || !t.id.hasPrefix("scene_") { for r in all(t.name) {
-            var a = ActionSpec(); a.preset = "template"; a.shape = t.id
-            out.append(SceneMatch(range: r, spec: a, advance: 0))
-        } }
-        for word in ["模板", "template"] { for r in all(word) where !out.contains(where: { $0.spec.preset == "template" && $0.range.lowerBound <= r.lowerBound && $0.range.upperBound >= r.upperBound }) {
-            let tail = String(text[r.upperBound...].prefix(12))
-            var a = ActionSpec(); a.preset = "template"; a.shape = tail.replacingOccurrences(of: " ", with: "")
-            out.append(SceneMatch(range: r, spec: a, advance: 0))
-        } }
+        // Stock scene templates are no longer planned by the editor.
         // Weight / curve / retime / IK / blend / mask / cutout helpers
         for word in ["修一下权重", "权重修一下", "平滑权重", "自动权重", "autoweights", "fix weights", "smooth weights"] { for r in all(word) {
             var a = ActionSpec(); a.preset = "autoweights"; a.target = layerTarget; a.value = 2

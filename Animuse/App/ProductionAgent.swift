@@ -385,6 +385,8 @@ struct DirectorBoard: Codable, Equatable {
         var moves:[String]
         var end:[Int]
         var weight:Int
+        // Original scene name; omitted means continue the preceding location.
+        var location:String? = nil
         var prop:String? = nil
         // Zero-based actor holding prop from the start of this shot. Absent
         // on old boards and on shots that show a throw rather than a hold.
@@ -587,6 +589,7 @@ struct DirectorBoard: Codable, Equatable {
             // This feedback is also the schema retry hint. Use fixed field names
             // and indices, never raw provider text, actor names, or the brief.
             let shot = "镜头 \(i+1)"
+            if let location = s.location, !valid(location,48) { throw DirectionFailure("\(shot) 的原创场景名 location 需要 1–48 字。") }
             guard valid(s.beat,90) else {
                 throw DirectionFailure("\(shot) 的描述 beat 需要 1–90 字，不可换行。")
             }
@@ -748,7 +751,7 @@ struct DirectorBoard: Codable, Equatable {
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
     Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.
     Preserve the story order, including the subject of each action. Vary wide establishing shots, reactions and closing shots. Only use travel for deliberate displacement. For dialogue the speaker should face their partner. Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
-    Invent the exact location name and visual concept from the user story, not a stock setting; 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
+    Invent the exact location name and visual concept from the user story, not a stock setting. When a shot changes location, set optional "location" to the exact new scene name; omit to continue the preceding setting. Reuse identical names for returning to the same place. Preserve explicit 【场景名】 exactly. At most six distinct places. 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
     For a close-up choose 主角 (cast index 0), 对手 (last cast index), or 中间角色 (index 1, only when there are exactly three actors). Never replace a named middle actor's reaction with a wide push.
     Use 前行挥手 for walking and waving simultaneously; do not overwrite either action. For screen-left walking end x must decrease, and for screen-right it must increase.
     Only if the story explicitly requests 握手, use ["握手","握手"] in a stationary 全景 or 双人 shot with exactly two original actors, no prop or carry, and the same end coordinates as the preceding shot. Place them as close as allowed in the preceding shot (18 percentage points apart). Both need explicit three-bone near-arm artwork with hand endpoints. Do not substitute a wave or a throw for handshake.
@@ -905,16 +908,17 @@ struct DirectorService {
         let wire = CloudProvider.resolved(provider,baseURL:url)
         guard let endpoint = CloudWire.chatURL(provider:wire,baseURL:url), endpoint.scheme?.lowercased() == "https",
               !key.isEmpty, !model.isEmpty else { throw DirectionFailure("请先配置 HTTPS 模型地址、密钥和模型。") }
-        let artwork = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
+        let scenery = type == DirectorScenery.self
+        let artwork = scenery || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = artwork ? "角色绘制" : "分镜"
+        let stage = scenery ? "原创场景绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         for attempt in 1...2 {
             try Task.checkCancellation()
             if let authorize { try await authorize() }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+hint,user:input)
-            request.maxTokens = 4096
+            request.maxTokens = scenery ? 8192 : 4096
             let raw:String
             do { raw = try await FilmCloudPlanner.text(request, budget:budget, protocolClass:protocolClass) }
             catch {
