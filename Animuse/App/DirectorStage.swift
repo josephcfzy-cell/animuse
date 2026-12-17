@@ -2780,7 +2780,11 @@ enum DirectorStage {
     /// Evaluated vector torso core and world-space bone capsules. The
     /// radii are conservative geometric proxies, not measured thickness.
     /// Adjacent segments and shoulder/hip attachment to torso are excluded.
-    static func originalCollisionSample(_ rig:Rig,pose:Pose,in p:Project)->OriginalCollisionSample? {
+    struct OriginalCollisionGeometry {
+        let core:Rect
+        let segments:[[OriginalCollisionSegment]]
+    }
+    static func originalCollisionGeometry(_ rig:Rig,pose:Pose,in p:Project)->OriginalCollisionGeometry? {
         guard let torso=rig.joints["躯干"],p.layers.indices.contains(torso),
               let ink=VectorPointPose(layer:p.layers[torso],pose:pose),!ink.canvas.bounds.isEmpty else { return nil }
         let bounds=ink.canvas.bounds
@@ -2807,6 +2811,12 @@ enum DirectorStage {
             }
             segments.append(row)
         }
+        return .init(core:core,segments:segments)
+    }
+    static func originalCollisionSample(_ rig:Rig,pose:Pose,in p:Project)->OriginalCollisionSample? {
+        guard let geometry=originalCollisionGeometry(rig,pose:pose,in:p) else { return nil }
+        let core=geometry.core,segments=geometry.segments
+        let labels=["近臂","远臂","近腿","远腿"]
         var scores=[String:Double]()
         for i in segments.indices {
             let row=segments[i]
@@ -2875,9 +2885,77 @@ enum DirectorStage {
 
     /// Read the native receipts shared by both director interfaces. A body
     /// proof is distinct from an arm curve count or approximate balance note.
+    static func originalCoreOverlap(_ a:Rect,_ b:Rect)->Double {
+        max(0,min(min(a.maxX,b.maxX)-max(a.minX,b.minX),
+                  min(a.maxY,b.maxY)-max(a.minY,b.minY)))
+    }
+
+    static func originalActorOverlap(_ a:OriginalCollisionGeometry,_ b:OriginalCollisionGeometry)->Double? {
+        var worst=originalCoreOverlap(a.core,b.core)
+        let aa=a.segments.flatMap{$0},bb=b.segments.flatMap{$0}
+        for segment in aa {
+            worst=max(worst,torsoPenetration(segment.a,segment.b,in:b.core))
+            for other in bb { worst=max(worst,originalOverlap(segment,other)) }
+        }
+        for segment in bb { worst=max(worst,torsoPenetration(segment.a,segment.b,in:a.core)) }
+        return worst.isFinite && worst>=0 ? worst : nil
+    }
+
+    // Absolute projected overlap between actors, never subtract a rest-pose
+    // baseline. Intended occlusion is possible, so this is diagnostic only.
+    static func auditOriginalActorOverlap(_ rigs:[Rig],cut:Range<Int>,in p:Project) throws -> OriginalCollisionReport? {
+        guard (2...3).contains(rigs.count) else { return nil }
+        let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,times.count<=1440,p.layers.count+p.bones.count<=500_000/times.count else { return nil }
+        var flagged=0,worst=0.0,pairs=Set<String>()
+        for t in times {
+            try Task.checkCancellation()
+            let pose=Pose(project:p,time:t)
+            let geometry=rigs.compactMap{originalCollisionGeometry($0,pose:pose,in:p)}
+            guard geometry.count==rigs.count else { return nil }
+            var hit=false
+            for i in geometry.indices {
+                for j in geometry.indices where j>i {
+                    guard let score=originalActorOverlap(geometry[i],geometry[j]) else { return nil }
+                    worst=max(worst,score)
+                    if score>4 { hit=true;pairs.insert("\(i+1)-\(j+1)") }
+                }
+            }
+            if hit { flagged += 1 }
+        }
+        return .init(samples:times.count,flagged:flagged,worst:worst,pairs:pairs.sorted())
+    }
+
+    static func auditOriginalActorShots(_ board:DirectorBoard,cuts:[Range<Int>],rigs:[Rig],
+                                        sources:[Source],in p:inout Project) throws {
+        guard rigs.count>=2 else { return }
+        for (i,shot) in board.shots.enumerated() where shot.originalPerformance != nil {
+            try Task.checkCancellation()
+            let allDrawn=sources.allSatisfy { if case .drawing = $0 { return true };return false }
+            let report=allDrawn ? try auditOriginalActorOverlap(rigs,cut:cuts[i],in:p) : nil
+            let prefix="director:actor-overlap:\(i+1):"
+            if let report {
+                p.layers[rigs[0].base].tags.append(prefix+"\(report.samples):\(report.flagged):\(report.worst)")
+                for pair in report.pairs { p.layers[rigs[0].base].tags.append("director:actor-overlap-pair:\(i+1):"+pair) }
+            } else { p.layers[rigs[0].base].tags.append(prefix+"unavailable") }
+        }
+    }
+
     static func originalPerformanceNotes(_ board:DirectorBoard,in p:Project) throws -> [String] {
         var notes=[String]()
         for (shot,item) in board.shots.enumerated() {
+            if board.cast.count>=2,item.originalPerformance != nil {
+                let prefix="director:actor-overlap:\(shot+1):"
+                let tags=p.layers.filter{$0.parentID==nil && $0.tags.contains(where:{$0.hasPrefix(prefix)})}.flatMap(\.tags)
+                let fields=tags.first(where:{$0.hasPrefix(prefix)})?.dropFirst(prefix.count).split(separator:":") ?? []
+                if fields.count==3,let total=Int(fields[0]),let flagged=Int(fields[1]),let worst=Double(fields[2]),
+                   total>0,flagged>=0,flagged<=total,worst.isFinite,worst>=0 {
+                    let pairPrefix="director:actor-overlap-pair:\(shot+1):"
+                    let pairs=tags.filter{$0.hasPrefix(pairPrefix)}.map{String($0.dropFirst(pairPrefix.count))}.sorted()
+                    let detail=pairs.isEmpty ? "" : " · 角色对 "+pairs.joined(separator:",")
+                    notes.append("镜 \(shot+1) · 多角色二维重叠代理 \(flagged)/\(total) · 最大重叠 \(String(format:"%.2f",worst)) px"+detail)
+                } else { notes.append("镜 \(shot+1) · 多角色重叠代理不可用（需原创四肢骨链）") }
+            }
             for perf in item.originalPerformance ?? [] {
                 guard board.cast.indices.contains(perf.actor),
                       let root=p.layers.first(where:{$0.parentID==nil && $0.order==30+perf.actor*50 && $0.name==board.cast[perf.actor].name}) else {
@@ -3618,6 +3696,7 @@ enum DirectorStage {
         let light = try lightProgram(board,seconds:seconds)
         p.layers.append(contentsOf:light.layers)
         try verifyOriginalTravelSeams(board,cuts:cuts,blocking:blocking,locations:locations,rigs:rigs,in:&p)
+        try auditOriginalActorShots(board,cuts:cuts,rigs:rigs,sources:sources,in:&p)
         try ProjectFile.validate(p)
         _ = try lightNotes(board,brief:brief,seconds:seconds,in:p)
         _ = try timedLensNotes(board,brief:brief,seconds:seconds,in:p)

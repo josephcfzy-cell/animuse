@@ -858,3 +858,21 @@ extension ProductionAgentTests {
         XCTAssertEqual(DirectorStage.originalOverlapReview(board,in:project,shot:1),"")
     }
 }
+
+
+extension ProductionAgentTests {
+    func testOriginalActorOverlapMeasuresAbsoluteSeparation() throws {
+        typealias S=DirectorStage.OriginalCollisionSegment
+        typealias G=DirectorStage.OriginalCollisionGeometry
+        let a=S(a:Vec2(0,0),b:Vec2(20,0),radius:3)
+        let b=S(a:Vec2(10,-10),b:Vec2(10,10),radius:3)
+        let far=S(a:Vec2(0,40),b:Vec2(20,40),radius:3)
+        let c=Rect.bounding(points:[Vec2(100,100),Vec2(120,120)])
+        let d=Rect.bounding(points:[Vec2(200,200),Vec2(220,220)])
+        let e=Rect.bounding(points:[Vec2(115,115),Vec2(135,135)])
+        XCTAssertEqual(DirectorStage.originalCoreOverlap(c,e),5,accuracy:1e-8)
+        XCTAssertEqual(DirectorStage.originalCoreOverlap(c,d),0,accuracy:1e-8)
+        XCTAssertEqual(try XCTUnwrap(DirectorStage.originalActorOverlap(G(core:c,segments:[[a]]),G(core:d,segments:[[b]]))),6,accuracy:1e-8)
+        XCTAssertEqual(try XCTUnwrap(DirectorStage.originalActorOverlap(G(core:c,segments:[[a]]),G(core:d,segments:[[far]]))),0,accuracy:1e-8)
+    }
+}
