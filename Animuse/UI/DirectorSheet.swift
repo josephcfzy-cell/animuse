@@ -182,7 +182,6 @@ struct DirectorSheet:View {
             seconds = request.seconds
             syncDuration()
             trace.step("打开动画导演 · \(brief.count) 字")
-            if !timedStory && DirectorRequest.legend(clean) { useLegend() }
             if !FilmAgentStory.music(FilmAgentStory.routingBrief(clean)) { music = false }
         }
         .onChange(of:scenePhase) { _,state in if state != .active { job?.cancel(); playing = false } }
@@ -226,15 +225,8 @@ struct DirectorSheet:View {
             }
             if timedStory {
                 Text("逐镜时长锁定 · \(seconds) 秒").font(.caption)
-                Button("本机按剧情生成锁时分镜") { makeTimedLocal() }
             } else {
                 Stepper("时长 \(seconds) 秒",value:$seconds,in:6...30)
-            }
-            if !timedStory && (clean.isEmpty || DirectorRequest.legend(clean)) {
-                Button("载入《武松打虎》· 双角色六镜") {
-                    if clean.isEmpty { brief = "武松打虎，暮色竹林，六个镜头" }
-                    useLegend()
-                }
             }
             if cloud || !requiredNames.isEmpty {
                 TextField("必选角色（可选，逗号分隔）",text:guarded($requiredNames))
@@ -243,16 +235,12 @@ struct DirectorSheet:View {
                 Button("AI 编排分镜") { plan() }.disabled(clean.isEmpty || clean.utf8.count > 4800)
                 Text("向已配置的云端模型发送要求、必选角色和时长。每次规划或绘制每个角色最多请求两次，可能产生费用。").font(.caption)
             } else if localOnly {
-                Text("本次草稿仅限本机，修改文字也不会开启云端。可用本地样片或自选素材。").font(.footnote)
+                Text("本次草稿仅限本机，修改文字也不会开启云端。原创模型不可用时停止制作。").font(.footnote)
             } else {
-                Text("本地可用武松打虎样片或自选素材。自由故事自动分镜与绘制需要在 AI 设置中选择云端模型。").font(.footnote)
+                Text("原创分镜、角色和场景需要在 AI 设置中选择云端模型，不会自动套用样片。").font(.footnote)
             }
         }
-        Section("用已有素材排戏") {
-            TextField("角色名，逗号分隔，最多三位",text:guarded($localCast))
-            Button("建立本地三镜草稿") { makeLocal() }.disabled(localCast.isEmpty || timedStory)
-            Text("先在编辑器中导入 PSD、PNG 或矢量，下一步按角色指定顶层图层或组。只在设备上复制素材和已有绑定。").font(.caption)
-        }
+        // Fixed local storyboards are not available in original production.
     }
 
     @ViewBuilder private func edit(_ binding:Binding<DirectorBoard>) -> some View {
@@ -268,9 +256,7 @@ struct DirectorSheet:View {
             } else {
                 Stepper("时长 \(seconds) 秒",value:$seconds,in:6...30)
             }
-            Picker("场景",selection:binding.setting) {
-                ForEach(DirectorBoard.settings,id:\.self) { Text($0).tag($0) }
-            }
+            TextField("原创场景",text:guarded(binding.setting))
             Button("修改要求或重新选角") { board = nil; drawings = [:]; branches = [:]; localStorySources = []; requiredNames = ""; notes = ""; failure = nil }
             if cloud || !notes.isEmpty || (privacy.locked && !requiredNames.isEmpty) {
                 TextField("必选角色（可选，逗号分隔）",text:guarded($requiredNames))
@@ -536,9 +522,19 @@ struct DirectorSheet:View {
                     trace.step("角色 \(i+1) · 云端矢量 · \(parts.count) 部件")
                 }
             }
+            guard cloud else { throw DirectionFailure("原创场景需要 AI 模型，不会替换为内置场景。") }
+            status = "绘制原创场景"
+            let setClient = try service()
+            var originalSets = [String:DirectorScenery]()
+            for name in try FilmAgentStory.locations(visualBrief,board:b) where originalSets[name] == nil {
+                let set = try await setClient.ask(DirectorScenery.self,system:DirectorScenery.instructions,input:DirectorScenery.input(name:name,brief:visualBrief,board:b)) { _ = try $0.layers() }
+                try setClient.authorize?()
+                originalSets[name] = set
+                trace.step("原创布景 · " + name)
+            }
             status = "编排动作与镜头"
             let builder = ShortFilmFrameBuilder()
-            var film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project)
+            var film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets)
             for (i,s) in b.shots.enumerated() {
                 if let arc = s.throwArc { trace.step("镜 \(i+1) · \(arc.title) · 掌端和逐帧轨迹已复检") }
                 if let beat = s.handshakeBeat { trace.step("镜 \(i+1) · 双侧掌端同步起落 \(beat) 次，已复检") }

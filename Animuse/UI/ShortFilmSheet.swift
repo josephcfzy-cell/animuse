@@ -73,7 +73,7 @@ struct ShortFilmSheet: View {
 
     private var source: String {
         if external { return "外部分镜" }
-        if localTemplate || vm.plannerKind == .builtin { return "离线模板" }
+        if localTemplate || vm.plannerKind == .builtin { return "本机（原创模型不可用时停止）" }
         return vm.plannerKind == .onDevice ? "端侧模型" : "云端模型"
     }
 
@@ -271,7 +271,7 @@ struct ShortFilmSheet: View {
             Button("动画导演 · 原创角色与多角色互动") {
                 director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:localTemplate)
             }
-            Text("经典短片仅支持猫、机器人或团子。其他角色请用动画导演。")
+            Text("所有角色、场景及剧情由 AI 原创，不再套用预设角色或故事。")
                 .font(.subheadline).foregroundStyle(.secondary)
         }
         if draft != nil {
@@ -333,7 +333,7 @@ struct ShortFilmSheet: View {
                 Text("分镜来源").font(.headline)
                 Picker("分镜来源", selection: $offline) {
                     Text("当前模型").tag(false)
-                    Text("离线模板").tag(true)
+                    Text("仅本机").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .disabled(privacy.locked)
@@ -341,22 +341,16 @@ struct ShortFilmSheet: View {
                 Text(sourceDescription).font(.footnote).foregroundStyle(.secondary)
             }
         }
-        DisclosureGroup(isExpanded: $external) {
-            externalInput
-        } label: {
-            Label("用外部大模型", systemImage: "doc.on.doc").font(.headline)
-        }
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+        // Legacy fixed-cast storyboard import is intentionally not exposed.
     }
 
     private var sourceDescription: String {
         if privacy.locked { return "已按要求锁定本次草稿仅限本机，修改故事也不会开启云端分镜或小米配音。" }
-        if offline { return "按角色、场景和动作关键词套用本地故事模板，故事不会发送到模型服务。" }
+        if offline { return "本机模式不会上传故事，也不会使用固定剧情替代原创制作。" }
         switch vm.plannerKind {
-        case .builtin: return "当前使用内置指令，分镜会按离线模板编排，故事不会发送到模型服务。"
+        case .builtin: return "当前是内置编辑指令，请配置 AI 模型进行原创分镜。"
         case .onDevice: return "使用这台设备上的模型，不会把故事转发到云端。"
-        case .cloud: return "点“生成分镜”会向设置中的云端模型发送故事、片长、画幅和分镜要求，不发送当前工程。也可改用离线模板。"
+        case .cloud: return "点“生成分镜”会向设置中的云端模型发送故事、片长、画幅和分镜要求，不发送当前工程。不会自动套用模板。"
         }
     }
 
@@ -926,7 +920,7 @@ struct ShortFilmSheet: View {
         let trace = ProductionTrace()
         filmTrace = trace
         trace.begin(external ? "" : brief,route:"经典短片 · \(source) · \(seconds)s")
-        if !external && (DirectorRequest.routes(brief) || DirectorRequest.legend(brief)) {
+        if !external {
             trace.step("转入动画导演")
             director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:localTemplate,trace:trace)
             return
@@ -1336,8 +1330,8 @@ private struct FilmMotionWindow: Sendable {
 /// Independent serial Metal previews never contend for the editor's live renderer.
 /// Only bounded PNG data crosses the actor boundary.
 actor ShortFilmFrameBuilder {
-    func stage(_ board:DirectorBoard,brief:String,seconds:Int,sources:[DirectorStage.Source],original:Project) throws -> Project {
-        try DirectorStage.compile(board,brief:brief,seconds:seconds,sources:sources,original:original)
+    func stage(_ board:DirectorBoard,brief:String,seconds:Int,sources:[DirectorStage.Source],original:Project, originalSets:[String:DirectorScenery]? = nil) throws -> Project {
+        try DirectorStage.compile(board,brief:brief,seconds:seconds,sources:sources,original:original,originalSets:originalSets)
     }
 
     func directorPreview(_ project:Project,times:[Double]) throws -> [Data] {

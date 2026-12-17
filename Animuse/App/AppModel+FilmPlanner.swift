@@ -20,10 +20,7 @@ extension AppModel {
         let epoch = documentEpoch
         let selection = plannerKind
         if offline || selection == .builtin {
-            // The UI labels this deterministic path “离线模板”. Never contact a model from here.
-            let template = ShortFilmDirector.offline(brief: story, seconds: seconds, format: format, continuity: continuity)
-            try Task.checkCancellation()
-            return try ShortFilmPrompt.validatedDraft(template, requestedSeconds: seconds, format: format, continuity: continuity)
+            throw DirectionFailure("固定剧情模板已停用。请配置 AI 模型进行原创制作；离线时可继续编辑已有素材。")
         }
 
         let draft: ShortFilmDraft
@@ -82,14 +79,14 @@ enum FilmRequestError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .busy: return "另一条生成任务尚未结束，请稍后再试。"
-        case .noModel: return "请先在设置里探测或手填对话模型，或改用离线模板。"
+        case .noModel: return "请先在设置里探测或手填对话模型，并重新尝试原创分镜。"
         case .notConfigured: return "请在设置中填写有效的 HTTPS 云端地址和密钥。"
-        case .unavailable: return "端侧模型暂不可用。可以选择离线模板，故事不会上传。"
-        case .timeout: return "云端请求超时，未自动重试。请检查网络或改用离线模板。"
-        case .failed: return "没有取得完整分镜。请精简故事后重试，或选择离线模板。"
+        case .unavailable: return "端侧模型暂不可用。不会自动套用固定剧情。"
+        case .timeout: return "云端请求超时，未自动重试。请检查网络并重新尝试原创分镜。"
+        case .failed: return "没有取得完整分镜。请精简故事后重试，并重新尝试原创分镜。"
         case .stale: return "工程或模型设置已改变，请重新生成分镜。"
         case .status(401), .status(403): return "云端认证失败，请核对密钥和模型访问权限。"
-        case .status(429): return "云端请求受限，请稍后重试或选择离线模板。"
+        case .status(429): return "云端请求受限，请稍后重试并重新尝试原创分镜。"
         case .status(let code): return "模型服务未能返回分镜（HTTP \(code)）。"
         }
     }
