@@ -10,17 +10,18 @@ struct StudioToolSession {
     private static let example = "工具对话：检查图层《主角》，然后把图层《主角》移动到画布中央，持续1秒"
     static let usage = "请把图层的名字放在《》里。例如「" + example + "」。同一条消息最多六步，可检查图层、画布、镜头，再设置图层显隐、透明度动画、中央运镜或底色。"
     static let disclosure = "工具对话会把这条指令的匿名步骤和获准的少量工程数值（如尺寸、当前帧或选定图层的居中偏移）提供给所选云端模型。不发送名称、素材、路径、备注或聊天历史。"
-    static let unavailable = "工具对话需要已经选定、支持工具调用的云端模型。不会自动发现模型或切换服务。"
+    static let unavailable = "此「工具对话」入口需要先选定支持工具调用的外接模型。Agent 在本机执行，不会自动探测或切换服务。"
     static let stopped = "工具对话已停止，当前工程没有改动。"
     static func claims(_ text:String) -> Bool {
         text.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("工具对话")
     }
 
     enum Problem: LocalizedError {
-        case invalid, target, unsupported, stale, insufficient, inconsistent
+        case invalid, target, unsupported, stale, insufficient, inconsistent, requestBudget
         var errorDescription:String? {
             switch self {
             case .invalid: return "工具调用不符合本轮授权的步骤、参数或顺序。工程没有改动。"
+            case .requestBudget: return "下一次模型请求超过大小上限，未发送。请按镜头或操作拆分任务后重试。"
             case .target: return "找不到唯一的本机图层，或目标属于外部引用。请使用一个完整名称或先在画布选中图层。"
             case .unsupported: return "当前图层或摄影机使用其他驱动，不能安全执行这类定位。未修改工程。"
             case .stale: return "工程、游标或模型设置已变化。请重新发起工具对话。"
@@ -492,15 +493,30 @@ extension StudioToolSession {
             return try toolRequest(task, system: system, schemas: schemas, history: history, maxBytes: 32768, tokens: 512)
         }
 
+        private func tools(_ schemas:[Object]) -> [Object] {
+            switch kind {
+            case .completions: return schemas.map { ["type":"function","function":$0] as Object }
+            case .messages:
+                return schemas.map { schema in
+                    var tool = schema; tool["input_schema"] = tool.removeValue(forKey:"parameters"); return tool
+                }
+            case .responses:
+                return schemas.map { schema in
+                    var tool = schema; tool["type"] = "function"; tool["strict"] = true; return tool
+                }
+            }
+        }
+
         /// Shared wire encoder for fixed-scope and goal-directed sessions.
-        func toolRequest(_ task:String, system contract:String, schemas:[Object], history:[Exchange], maxBytes:Int, tokens:Int) throws -> URLRequest {
+        func toolRequest(_ task:String, system contract:String, schemas:[Object], history:[Exchange], maxBytes:Int,
+                         tokens:Int, pageInspectionHelp:Bool = false) throws -> URLRequest {
             // The three tool-wire encoders replace the initial JSON, so the
             // trusted operating manual must be included in their final body.
             let system = AnimuseTaskManual.instructions(contract)
             var req = CloudWire.chatRequest(.init(provider:provider,baseURL:base,apiKey:key,model:model,system:system,user:task))
             req.url = url
             req.timeoutInterval = 30
-            var input:Object = ["model":model]
+            var input:Object = ["model":model,"tools":tools(schemas)]
             switch kind {
             case .completions:
                 var messages:[Object] = [["role":"system","content":system],["role":"user","content":task]]
@@ -511,14 +527,10 @@ extension StudioToolSession {
                     messages.append(["role":"tool","tool_call_id":e.call.id,"content":e.result])
                 }
                 input["messages"] = messages
-                input["tools"] = schemas.map { ["type":"function","function":$0] as Object }
                 input["tool_choice"] = "auto"
                 input["parallel_tool_calls"] = false
                 input["max_tokens"] = tokens
             case .messages:
-                let tools = schemas.map { schema -> Object in
-                    var tool = schema; tool["input_schema"] = tool.removeValue(forKey:"parameters"); return tool
-                }
                 var messages:[Object] = [["role":"user","content":task]]
                 for e in history {
                     messages.append(["role":"assistant","content":[["type":"tool_use","id":e.call.id,"name":e.call.name,"input":e.call.arguments] as Object]])
@@ -526,13 +538,9 @@ extension StudioToolSession {
                 }
                 input["system"] = system
                 input["messages"] = messages
-                input["tools"] = tools
                 input["tool_choice"] = ["type":"auto","disable_parallel_tool_use":true] as Object
                 input["max_tokens"] = tokens
             case .responses:
-                let tools = schemas.map { schema -> Object in
-                    var tool = schema; tool["type"] = "function"; tool["strict"] = true; return tool
-                }
                 var items:[Object] = [["role":"user","content":task]]
                 for e in history {
                     items.append(["type":"function_call","call_id":e.call.id,"name":e.call.name,"arguments":e.call.wireArguments])
@@ -540,14 +548,20 @@ extension StudioToolSession {
                 }
                 input["instructions"] = system
                 input["input"] = items
-                input["tools"] = tools
                 input["tool_choice"] = "auto"
                 input["parallel_tool_calls"] = false
                 input["store"] = false
                 input["max_output_tokens"] = max(1536,tokens)
             }
-            let body = try JSONSerialization.data(withJSONObject:input)
-            guard body.count <= maxBytes else { throw Problem.invalid }
+            var body = try JSONSerialization.data(withJSONObject:input)
+            if body.count > maxBytes, pageInspectionHelp,
+               let paged = AnimationAgent.pagingUnusedHelp(schemas,task:task,history:history,excess:body.count-maxBytes) {
+                input["tools"] = tools(paged)
+                body = try JSONSerialization.data(withJSONObject:input)
+            }
+            // Check the actual encoded bytes, never an estimate. No truncated
+            // history, skipped checks, or best-effort request on overflow.
+            guard body.count <= maxBytes else { throw Problem.requestBudget }
             req.httpBody = body
             return req
         }
@@ -830,8 +844,10 @@ enum AnimationAgent {
     static let maximumCalls = 24
     static let maximumEdits = 8
     static let maximumSeconds: Double = 240
-    static let usage = "例如「Agent：画一只猫，绑定骨骼，制作挥手动作，再调整镜头」。本轮只自动编辑当前工程；可用「预演：Agent：…」先看副本。"
-    static let disclosure = "Agent 会将本轮目标、经过筛选的工程标签、数值和工具回执发给当前配置的云模型；可参考同任务近期创作请求，不发送素材原文件、文件路径、密钥或完整聊天记录。最多 24 次调用，可能计费。成功后一次提交，可撤销。"
+    static let usage = "本机 Agent 没有发送这条请求。请缩短目标并去掉敏感信息，或发送「Agent：查看本机指令」。"
+    static let disclosure = "Agent 在本机调度和执行工具。本轮会把目标、筛选过的工程标签、数值和工具回执发给所选模型 API，可参考同任务近期创作请求。不发送素材原文件、文件路径、密钥或完整聊天记录。最多 24 次调用，可能计费。需确认的操作会先预演，其他编辑成功后一次提交，可撤销。"
+    static let localHelp = "Agent 在本机运行。以下指令无需模型 API，每次单发一条：\n只用本机，Agent：检查单镜构图 第2镜\n只用本机，Agent：把第2镜改成缓慢推近12%\n只用本机，Agent：母片滚动切点 镜2 后移6帧\n只用本机，Agent：更新图层组合 《夜景》 用当前显隐\n只用本机，Agent：编辑骨架组 《主角》 加入 《背面》\n编辑先在副本上核对，确认才应用。自由描述的多步规划另需支持工具调用的模型 API。"
+    static let unmatchedLocal = "Agent 在本机运行。这句话没有匹配到可直接执行的本机指令，未发送或修改。发「Agent：查看本机指令」看示例；自由描述的多步规划另需支持工具调用的模型 API。"
     static func goal(_ input: String) -> String? { DirectorRequest.explicitAgentGoal(input) }
     static func isReadOnlyGoal(_ goal: String) -> Bool {
         let text = goal.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
@@ -983,7 +999,7 @@ enum AnimationAgent {
         schema("inspect_edit_timeline","Inspect the CURRENT staged markers or mix. Page from 1. Returns numeric times and levels only, no marker text, paths or audio. Slot indices are 1-based, frames zero-based.",["kind":["type":"string","enum":["markers","mix"]],"page":["type":"integer"]]),
         schema("inspect_track","Read staged authored scalar keys and interpolation at seconds, not a world pose. kind layer or bone with exact target and channel x/y/rotation/scaleX/scaleY (layer also opacity, switchIndex, or held visibility), or camera with empty target and x/y/zoom/focus/yaw/pitch/roll/orbitYaw/orbitPitch/dolly/fov. Page from 1.",["kind":["type":"string"],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: read via the named read_tool (use its existing schema), edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable within this Agent session. Search inspect_ to enumerate actual native inspection tools.",["query":["type":"string"],"page":["type":"integer"]]),
-        schema("describe_capability","Read a native review capability's finite templates, four per page, starting at 1. Copy one exact template; only # permits a numeric substitution.",["id":["type":"string"],"page":["type":"integer"]]),
+        schema("describe_capability","For an inspect_ tool ID, page 1 returns its full read-only help, not evidence. For native review IDs read four templates per page from 1. Copy one exact template; only # permits a numeric substitution.",["id":["type":"string"],"page":["type":"integer"]]),
         schema("request_numeric_review","Propose one discovered template review for human confirmation. Copy a listed template exactly, replacing each # with a number explicitly requested by the user. Templates without # are literal choices. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
         schema("request_stereo_tiff_review","Propose a local stereo TIFF archive with the exact layout, TV standard, inclusive frame range, transparency and channel split from the current user command. Copy the entire literal request as one string. Saved optical calibration is not editable; no paths, execution or sharing.",["request":["type":"string"]]),
         schema("inspect_live_rig_inventory","List existing same-document live character instances, four per page, with stable wrapper/source layer IDs and counts of mapped layers, bones and private tracks. Reports remaining structural instance slots and shared reference budget, not device performance or source compatibility. Read-only diagnostic, no file access, not edit proof.",["page":["type":"integer"]]),
@@ -1066,6 +1082,38 @@ enum AnimationAgent {
             return StudioDirectory.Item(.inspect,name,titles[name] ?? name,"",description)
         }.sorted { $0.id < $1.id }
     }()
+    // Only opt-in sessions can page help. Keep every tool and full parameter
+    // contract, user input, operating manual, policy, call and native receipt.
+    // Never page a write, review, discovery, project read, or an inspection
+    // used or named anywhere in the goal or this session's evidence.
+    static let requestLimit = 96 * 1024
+    static let inspectionHelpHint = "Read only. Get full help via describe_capability(id=this tool name,page=1)."
+    static func pagingUnusedHelp(_ catalog:[Object], task:String, history:[StudioToolSession.Exchange],
+                                 excess:Int) -> [Object]? {
+        guard excess > 0, !history.isEmpty,
+              catalog.contains(where:{ $0["name"] as? String == "describe_capability" }) else { return nil }
+        let mentions = ([task] + history.flatMap { [$0.call.name,$0.call.wireArguments,$0.result] })
+            .joined(separator:"\n").lowercased()
+        var candidates = [(index:Int, savings:Int)]()
+        for (index,row) in catalog.enumerated() {
+            guard let id = row["name"] as? String, id.hasPrefix("inspect_"), id != "inspect_project",
+                  !mentions.contains(id), let text = row["description"] as? String,
+                  nativeInspectionItems.contains(where:{ $0.id == id && $0.description == text }) else { continue }
+            // JSON escaping can only increase the savings vs this ASCII hint.
+            let savings = text.utf8.count - inspectionHelpHint.utf8.count
+            if savings > 0 { candidates.append((index,savings)) }
+        }
+        // Largest first; original position breaks ties. Keep the tool order.
+        candidates.sort { $0.savings == $1.savings ? $0.index < $1.index : $0.savings > $1.savings }
+        var result = catalog, remaining = excess
+        for row in candidates {
+            result[row.index]["description"] = inspectionHelpHint
+            remaining -= row.savings
+            if remaining <= 0 { break }
+        }
+        return candidates.isEmpty ? nil : result
+    }
+
     static let inspectionInstructions = """
     You are the Animuse read-only audit agent. The user explicitly selected read-only mode. Call one tool at a time.
     Inspect actual native project data and relevant precise numeric or geometry receipts, and page through relevant results.
@@ -2974,6 +3022,34 @@ enum AnimationAgent {
                     "donor_interior_keys":input.keys.filter { $0.time > lo && $0.time < hi }.count,
                     "destination_interior_keys":now.keys.filter { $0.time > start && $0.time < end }.count,
                     "start_outgoing":seam.easing.rawValue]
+        }
+
+        /// Discovery of a panel or template cannot turn a literal document
+        /// edit into an unrelated handoff, even before the first write or
+        /// when the requested target is unavailable. The stereo TIFF path
+        /// independently requires an exact match to the user's own recipe.
+        private var mayRequestGeneralReview:Bool {
+            guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
+                  !StudioDynamics.claimsMaskRevision(goal), !claimsLatePlacements, !claimsCompUpdate,
+                  !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal),
+                  !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal),
+                  !StudioMasterRoll.claims(goal), !StudioMasterLift.claims(goal),
+                  !StudioMasterInsertSpan.claims(goal), !StudioMasterRelocate.claims(goal),
+                  !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal),
+                  !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
+                  !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix),
+                  !StudioStereoRecipe.claims(goal) else { return false }
+            guard !StudioPlaneTravel.claims(goal), !StudioDynamics.claimsRebound(goal),
+                  !(goal.contains("曲线组缓动") && goal.contains("阶梯错动")),
+                  !claimsStyledGait, !claimsTransitionRepair, !claimsSupportRepair,
+                  !claimsPropHandoff, !claimsPlantRepair, !claimsRigidBoundary, !claimsCurveSnap
+            else { return false }
+            guard literalVisibility == nil, literalSources == nil, literalInkEdges == nil,
+                  literalSolidFill == nil, literalPressure == nil, literalMohoRotation == nil,
+                  literalMohoBoneStops == nil, literalMatteDial == nil, literalShutterRequest == nil,
+                  StudioPhrases.exactFullTurn(goal) == nil, StudioPhrases.exactDisplayGate(goal) == nil
+            else { return false }
+            return true
         }
 
         private mutating func readUnchecked(_ call:StudioToolCall) -> Object {
@@ -5608,9 +5684,16 @@ enum AnimationAgent {
                         "page_count":max(1,(items.count+4)/5),
                         "has_more":(p-1)*5+entries.count < items.count,"items":entries]
             case "describe_capability":
-                guard Set(a.keys) == ["id","page"],let p = page(a),
-                      let id = a["id"] as? String,StudioDirectory.numericRecipes[id] != nil
-                else { return error("Unknown template review capability.") }
+                guard Set(a.keys) == ["id","page"],let p = page(a),let id = a["id"] as? String
+                else { return error("Invalid capability or page.") }
+                if let item = AnimationAgent.nativeInspectionItems.first(where:{ $0.id == id }) {
+                    guard p == 1 else { return error("Inspection help has one page.") }
+                    // Static catalog text only. Never mark observed, discovered,
+                    // offered, or verified, even when an edit awaits this read.
+                    return ["ok":true,"id":id,"page":1,"pages":1,
+                            "state":"help_only","description":item.description]
+                }
+                guard StudioDirectory.numericRecipes[id] != nil else { return error("Unknown template review capability.") }
                 let templates = StudioDirectory.numericTemplates(id)
                 let window = Array(templates.dropFirst((p-1)*4).prefix(4))
                 guard !window.isEmpty else { return error("Template page out of range.") }
@@ -5670,10 +5753,7 @@ enum AnimationAgent {
                 return ["ok":true,"state":"review_requested","layout":job.settings.layout.rawValue,"standard":job.standard.rawValue,
                         "first":plan.range.lowerBound,"last":plan.range.upperBound-1,"images":plan.images]
             case "request_numeric_review":
-                guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !StudioDynamics.claimsMaskRevision(goal), !claimsLatePlacements, !claimsCompUpdate,
-                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterLift.claims(goal), !StudioMasterInsertSpan.claims(goal), !StudioMasterRelocate.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
-                      !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
+                guard mayRequestGeneralReview,
                       Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),
                       let request = a["request"] as? String,
                       let action = StudioDirectory.numericReview(id,request:request) else {
@@ -5683,10 +5763,7 @@ enum AnimationAgent {
                 ended = true
                 return ["ok":true,"state":"review_requested"]
             case "request_native_review":
-                guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !StudioDynamics.claimsMaskRevision(goal), !claimsLatePlacements, !claimsCompUpdate,
-                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterLift.claims(goal), !StudioMasterInsertSpan.claims(goal), !StudioMasterRelocate.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
-                      !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
+                guard mayRequestGeneralReview,
                       Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
                       let action = StudioDirectory.reviewable[id] else { return error("Requires a discovered standalone review item and an unmodified session.") }
                 nativeReview = action
@@ -6752,32 +6829,9 @@ enum AnimationAgent {
                 receipt["verify_with_inspect_bone_pose"] = ["target":first.switchTo,
                     "time":id == "smart_driver" ? action.from : at] as Object
             }
-            if id == StudioMasterLift.id, let ranges = StudioMasterLift.ranges(action) {
-                receipt["verify_with_"+StudioMasterLift.inspection(ranges)] = StudioMasterLift.inspectionParameters(ranges)
+            if let inspection = AnimationAgent.editorialInspection(action) {
+                receipt["verify_with_" + inspection.name] = inspection.arguments
             }
-            if id == StudioMasterInsertSpan.id {
-                receipt["verify_with_inspect_master_insert_span"] = [
-                    "before":Int(action.from),"source":Int(action.x),"first":Int(action.y),"last":Int(action.to)]
-            }
-            if id == StudioMasterRelocate.id {
-                receipt["verify_with_inspect_master_relocate"] = [
-                    "first":Int(action.from),"last":Int(action.to),"landing":Int(action.x)]
-            }
-            if id == StudioMasterOverwrite.id {
-                receipt["verify_with_inspect_master_overwrite"] = [
-                    "first":Int(action.from),"last":Int(action.to),"source":Int(action.x),"start":Int(action.y)]
-            }
-            if id == StudioMasterExtract.id { receipt["verify_with_inspect_master_extract"] = ["first":Int(action.from),"last":Int(action.to)] }
-            if id == StudioMasterSlip.id { receipt["verify_with_inspect_master_slip"] = ["shot":Int(action.from)] }
-            if id == StudioMasterSlide.id { receipt["verify_with_inspect_master_slide"] = ["shot":Int(action.from)] }
-            if id == StudioMasterRoll.id { receipt["verify_with_inspect_master_roll"] = ["shot":Int(action.from)] }
-            if id == StudioMasterSoundTake.id {
-                receipt["verify_with_inspect_master_sound_take"] = ["shot":Int(action.from),"candidate":Int(action.to)]
-            }
-            if id == StudioMasterPicture.id {
-                receipt["verify_with_inspect_master_picture"] = ["shot":Int(action.from),"candidate":Int(action.to)]
-            }
-            if id == StudioShotFraming.id { receipt["verify_with_inspect_shot_camera"] = ["shot":Int(action.from)] }
             if literalMohoRotation != nil, let (_,key,page) = mohoRotationKey(action,in:draft) {
                 receipt["verify_with_inspect_track"] = ["kind":"bone","target":action.target,
                     "channel":"rotation","time":key.time,"page":page] as Object
@@ -6860,17 +6914,157 @@ enum AnimationAgent {
     }
 }
 
+// A deterministic local planner for narrowly specified user edits only.
+// It selects neither tools nor targets from project text, model output, or
+// task history. No fallback from a failed inference can enter this path.
+extension AnimationAgent {
+    static func localReviewAction(_ goal:String) -> ActionSpec? {
+        guard goal.utf8.count <= 1024, !isReadOnlyGoal(goal) else { return nil }
+        let parsers:[(String) -> ActionSpec?] = [
+            StudioShotFraming.command, StudioMasterPicture.command, StudioMasterSoundTake.command,
+            StudioMasterRoll.command, StudioMasterSlide.command, StudioMasterSlip.command,
+            StudioMasterExtract.command, { StudioMasterOverwrite.command($0) }, { StudioMasterRelocate.command($0) },
+            { StudioMasterInsertSpan.command($0) }, { StudioMasterLift.command($0) },
+            StudioLayerCompUpdate.command, StudioRigGroupEdit.command
+        ]
+        for parse in parsers {
+            if let action = parse(goal) { return action }
+        }
+        return nil
+    }
+
+    // Same address for the local first read and every planner's mandatory
+    // readback receipt. A shot number is not a timeline frame.
+    static func editorialInspection(_ a:ActionSpec) -> (name:String,arguments:[String:Int])? {
+        guard let from = Int(exactly:a.from), let to = Int(exactly:a.to) else { return nil }
+        switch a.preset {
+        case StudioShotFraming.id: return ("inspect_shot_camera",["shot":from])
+        case StudioMasterPicture.id: return ("inspect_master_picture",["shot":from,"candidate":to])
+        case StudioMasterSoundTake.id: return ("inspect_master_sound_take",["shot":from,"candidate":to])
+        case StudioMasterRoll.id: return ("inspect_master_roll",["shot":from])
+        case StudioMasterSlide.id: return ("inspect_master_slide",["shot":from])
+        case StudioMasterSlip.id: return ("inspect_master_slip",["shot":from])
+        case StudioMasterExtract.id: return ("inspect_master_extract",["first":from,"last":to])
+        case StudioMasterOverwrite.id:
+            guard let source = Int(exactly:a.x), let start = Int(exactly:a.y) else { return nil }
+            return ("inspect_master_overwrite",["first":from,"last":to,"source":source,"start":start])
+        case StudioMasterRelocate.id:
+            guard let landing = Int(exactly:a.x) else { return nil }
+            return ("inspect_master_relocate",["first":from,"last":to,"landing":landing])
+        case StudioMasterInsertSpan.id:
+            guard let source = Int(exactly:a.x), let first = Int(exactly:a.y) else { return nil }
+            return ("inspect_master_insert_span",["before":from,"source":source,"first":first,"last":to])
+        case StudioMasterLift.id:
+            guard let ranges = StudioMasterLift.ranges(a) else { return nil }
+            return (StudioMasterLift.inspection(ranges),StudioMasterLift.inspectionParameters(ranges))
+        default: return nil
+        }
+    }
+}
+
+extension AnimationAgent.Stage {
+    /// No simulated model responses. Invoke the real local tool contracts,
+    /// requiring the original address, read evidence and strict action parser.
+    mutating func beginLiteralEdit(_ a:ActionSpec) throws -> (plan:PlanSpec,inspection:String) {
+        guard !readOnly, draft == original, AnimationAgent.localReviewAction(goal) == a,
+              !ChatTaskPrivacy.sensitive(goal,keys:keys) else { throw StudioToolSession.Problem.invalid }
+        let name:String, args:AnimationAgent.Object, body:Data
+        if a.preset == StudioRigGroupEdit.id {
+            name = "inspect_rig_group_edit"
+            args = ["target":a.target,"shape":a.shape,"switchTo":a.switchTo,"group_id":""]
+            body = try JSONSerialization.data(withJSONObject:["preset":a.preset,"target":a.target,"shape":a.shape,"switchTo":a.switchTo])
+        } else if a.preset == StudioLayerCompUpdate.id {
+            name = "inspect_layer_comp_update"
+            args = ["target":a.target,"comp_id":""]
+            body = try JSONSerialization.data(withJSONObject:["preset":a.preset,"target":a.target])
+        } else if let inspection = AnimationAgent.editorialInspection(a) {
+            name = inspection.name
+            args = inspection.arguments
+            body = try JSONEncoder().encode(a)
+        } else { throw StudioToolSession.Problem.invalid }
+
+        // Reserve four calls for the two reads, one write and finish.
+        for page in 1...(AnimationAgent.maximumCalls - 4) {
+            let contract = read(try StudioToolCall(id:"local-describe-\(page)",name:"describe_tool",
+                                                    arguments:["id":a.preset,"page":page]))
+            guard contract["ok"] as? Bool == true else { throw StudioToolSession.Problem.unsupported }
+            if discovered.contains(a.preset) { break }
+        }
+        guard discovered.contains(a.preset) else { throw StudioToolSession.Problem.insufficient }
+        let before = read(try StudioToolCall(id:"local-before",name:name,arguments:args))
+        guard before["ok"] as? Bool == true else { throw StudioToolSession.Problem.target }
+        let apply = try StudioToolCall(id:"local-edit",name:"apply_edit",
+                                       arguments:["action_json":String(decoding:body,as:UTF8.self)])
+        guard let request = prepare(apply), !request.clearFirst, request.actions == [a]
+        else { throw StudioToolSession.Problem.invalid }
+        return (request,name)
+    }
+
+    mutating func verifyLiteralEdit(_ edit:PreparedPlan, request:PlanSpec, inspection:String) throws -> PreparedPlan {
+        guard request.actions.count == 1, !request.clearFirst, edit.scene.actions == request.actions,
+              let exact = AnimationAgent.localReviewAction(goal), request.actions == [exact]
+        else { throw StudioToolSession.Problem.invalid }
+        let result = receive(edit,requested:request)
+        guard result["ok"] as? Bool == true,
+              let args = result["verify_with_" + inspection] as? AnimationAgent.Object
+        else { throw StudioToolSession.Problem.inconsistent }
+        let after = read(try StudioToolCall(id:"local-after",name:inspection,arguments:args))
+        guard after["ok"] as? Bool == true, checkedAfterEdit else { throw StudioToolSession.Problem.inconsistent }
+        let finish = read(try StudioToolCall(id:"local-finish",name:"finish_task",arguments:["outcome":"complete","note":""]))
+        guard finish["completed"] as? Bool == true, let prepared = sealed(),
+              prepared.scene.actions == [exact] else { throw StudioToolSession.Problem.inconsistent }
+        return prepared
+    }
+}
+
+extension AppModel {
+    /// Reading the saved choice never probes a service. A provider *error*
+    /// is not permission to reinterpret a message with the local grammar.
+    var selectedAgentModel:String? {
+        guard plannerKind == .cloud, !cloudAPIKey.isEmpty else { return nil }
+        let manual = cloudModel.trimmingCharacters(in:.whitespacesAndNewlines)
+        return manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual
+    }
+
+    func prepareLocalAgentReview(_ goal:String,action:ActionSpec,inChat:Bool,settingsMatch:() -> Bool) async throws {
+        let epoch = documentEpoch, version = revision, task = activeChatSessionID, at = currentTime
+        let source = project, selected = selection.layerID, wasPlaying = isPlaying
+        func current() throws {
+            try Task.checkCancellation()
+            guard documentEpoch == epoch, revision == version, activeChatSessionID == task,
+                  project == source, currentTime == at, selection.layerID == selected, settingsMatch(),
+                  (inChat ? chatBusy && !isPlanning : isPlanning && !chatBusy),
+                  !inputActive, !baking, !portableMediaConflict, !filmAgent.isRunning,
+                  fileDeskSession.active == nil, pendingStudioHandoff == nil, pendingStudioReview == nil
+            else { throw StudioToolSession.Problem.stale }
+        }
+        try current()
+        pause()
+        defer {
+            if wasPlaying, documentEpoch == epoch, revision == version, currentTime == at,
+               pendingStudioReview == nil, pendingStudioHandoff == nil, !isPlaying { play() }
+        }
+        var stage = AnimationAgent.Stage(project:source,goal:goal,at:at,keys:[cloudAPIKey,miMoAPIKey])
+        let request = try stage.beginLiteralEdit(action)
+        let edit = await PreparedPlan.prepareForEditor(request.plan,project:source,at:at)
+        try current()
+        let prepared = try stage.verifyLiteralEdit(edit,request:request.plan,inspection:request.inspection)
+        guard let review = StudioReview(prepared,original:source,epoch:epoch,revision:version,request:goal,
+                                        at:at,inChat:inChat,wasPlaying:wasPlaying),
+              review.proposed == stage.draft else { throw StudioToolSession.Problem.inconsistent }
+        // Not an inference: never add the text to a model's task reference.
+        pendingStudioReview = review
+    }
+}
+
 // The host exercises this controller without opening a real connection.
 extension AppModel {
     func runAnimationAgent(_ goal:String, inChat:Bool, preview:Bool, settingsMatch:() -> Bool) async throws -> String? {
         let keys = [cloudAPIKey,miMoAPIKey]
-        guard plannerKind == .cloud, !cloudAPIKey.isEmpty, !goal.isEmpty, goal.utf8.count <= 1800,
-              !ChatTaskPrivacy.sensitive(goal,keys:keys),
+        guard !goal.isEmpty, goal.utf8.count <= 1800, !ChatTaskPrivacy.sensitive(goal,keys:keys),
               !FilmAgentStory.requiresOffline(goal) else { return AnimationAgent.usage }
+        guard let model = selectedAgentModel else { return AnimationAgent.unmatchedLocal }
         let manual = cloudModel.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual else {
-            return "Agent 需要在设置中选定支持工具调用的云端模型。请先探测并选择模型；不会自动降级。"
-        }
         let epoch = documentEpoch, version = revision, task = activeChatSessionID, at = currentTime
         let source = project, selected = selection.layerID, wasPlaying = isPlaying
         let scope = chatCloudScope
@@ -6914,7 +7108,8 @@ extension AppModel {
             var request = try wire.toolRequest(userInput,
                                                system:readOnly ? AnimationAgent.inspectionInstructions : AnimationAgent.instructions,
                                                schemas:readOnly ? AnimationAgent.inspectionSchemas : AnimationAgent.schemas,
-                                               history:history,maxBytes:96*1024,tokens:2048)
+                                               history:history,maxBytes:AnimationAgent.requestLimit,tokens:2048,
+                                               pageInspectionHelp:true)
             request.timeoutInterval = remaining
             let data = try await StudioDispatch.send(request,protocolClass:transport,resourceTimeout:remaining)
             try current()

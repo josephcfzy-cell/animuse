@@ -12,6 +12,7 @@ extension StudioChatTests {
         let strict = "跟踪贴附 序列 0.2,0.24 + 0.5,0.44 到 星星"
         let prompt = strict + " 遮挡补间最多3张"
         let rangePrompt = prompt + " 范围1到43帧"
+        let perPoint = prompt + " 半径8/17+自动 范围1到43帧"
         let context = PlannerContext(project:p)
         let local = try await builtin(prompt,p)
         let rangeLocal = try await builtin(rangePrompt,p)
@@ -31,6 +32,8 @@ extension StudioChatTests {
             check(rangeModel.actions == rangeLocal.actions,"L23 \(provider) exact range + recovery")
             let omitted = try await planner.plan(prompt:rangePrompt,context:context)
             check(omitted.actions.isEmpty,"L23 \(provider) no fallback to whole track")
+            let radiiOmitted = try await rangePlanner.plan(prompt:perPoint,context:context)
+            check(radiiOmitted.actions.isEmpty,"L23 \(provider) cannot drop manual radius list")
             for mismatch in [prompt,prompt+" 范围0到43帧",strict+" 范围1到43帧",rangePrompt+"；导出视频"] {
                 let denied = try await rangePlanner.plan(prompt:mismatch,context:context)
                 check(denied.actions.isEmpty,"L23 \(provider) no changed scope \(mismatch)")
@@ -51,6 +54,40 @@ extension StudioChatTests {
             func send(_ text: String) async {
                 if inChat { await vm.sendChat(text) } else { await vm.generateAnimation(text,inChat:false) }
             }
+            vm.plannerKind = .cloud; vm.cloudAPIKey = "fixture"
+            vm.animationAgentTestTransport = session.configuration.protocolClasses?.first
+            vm.taskTestPlanner = CloudPlanner(baseURL:"https://example.invalid/track-window/v1",apiKey:"fixture",
+                                              model:"unit",provider:.openAI,session:session)
+            for bad in [perPoint.replacingOccurrences(of:"8/17+自动",with:"8/17"),prompt+" 半径8/17+自动",
+                        perPoint.replacingOccurrences(of:"8/17",with:"9/25"),perPoint+"；导出视频"] {
+                await send("Agent："+bad)
+                check(vm.lookupCount == 0 && vm.pendingStudioReview == nil && vm.pendingStudioHandoff == nil &&
+                      vm.project == p && !vm.history.canUndo && vm.conversationFilmRequests.isEmpty && vm.exportRequests.isEmpty,
+                      label+" local radius refusal, no alternative")
+            }
+            await send("Agent："+perPoint)
+            guard let sizes = vm.pendingStudioReview else { check(false,label+" missing radii review"); return }
+            check(sizes.plan.actions.first?.side == "frames:1:43|r:8/17+auto" && vm.lookupCount == 0 &&
+                  sizes.summary.joined().contains("1:8/17、2:自动 8/20") && sizes.summary.joined().contains("补间 6 张") &&
+                  vm.project == p && vm.lastStudioReceipt == nil && !vm.history.canUndo,
+                  label+" exact local Agent with provider configured")
+            vm.finishStudioReview(sizes,apply:false)
+            check(vm.project == p && !vm.history.canUndo,label+" radii cancel")
+            await send(perPoint)
+            guard let old = vm.pendingStudioReview else { check(false,label+" no stale radius proposal"); return }
+            vm.revision += 1; vm.finishStudioReview(old,apply:true)
+            check(vm.project == p && !vm.history.canUndo && vm.lastStudioReceipt == nil,label+" radii stale")
+            await send("仅本机，Agent："+perPoint)
+            guard let tuned = vm.pendingStudioReview else { check(false,label+" no tuned radius proposal"); return }
+            vm.finishStudioReview(tuned,apply:true)
+            let receipt = vm.lastStudioReceipt?.json ?? ""
+            check(vm.lookupCount == 0 && !vm.isPlaying && vm.history.undoStack.count == 1 && vm.project == tuned.proposed &&
+                  receipt.contains("requestedSearchRadius1") && !receipt.contains("requestedSearchRadius2") &&
+                  !receipt.contains("星星") && !receipt.contains("0.44") && vm.project.assets == p.assets,
+                  label+" radii commit and local receipt")
+            vm.undo()
+            check(vm.project == p && !vm.history.canUndo,label+" radii single undo")
+            vm.plannerKind = .builtin; vm.cloudAPIKey = ""; vm.taskTestPlanner = nil
             await send(rangePrompt)
             guard let range = vm.pendingStudioReview else { check(false,label+" no range preview"); return }
             check(vm.project == p && range.plan.actions == rangeLocal.actions && nearly(range.initialTime,8.0/24) &&

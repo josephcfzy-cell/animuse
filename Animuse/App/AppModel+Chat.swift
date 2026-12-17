@@ -227,7 +227,15 @@ extension AppModel {
         // Source labels are local data, even when an Agent prefix is present.
         // This small readout belongs in the conversation and must not open a
         // modal or fall through to film, file or cloud routing.
-        let stepInspection = DirectorRequest.explicitAgentGoal(text) ?? text
+        // Only a literal user goal can select an offline edit. In particular
+        // never unwrap an Agent prefix from a generated follow-up or a batch.
+        let literalAgent = text == prompt ? DirectorRequest.explicitAgentGoal(prompt) : nil
+        let stepInspection = literalAgent.map { localOnly ? DirectorRequest.withoutLocalPrefix($0) : $0 } ?? text
+        if literalAgent != nil, stepInspection == "查看本机指令" {
+            answered = true
+            if inChat { assistantNote(AnimationAgent.localHelp) } else { showToast(AnimationAgent.localHelp) }
+            return
+        }
         // Only the original user text may initiate a frame-copy preview.
         // Never take this request from a rewritten follow-up or model plan.
         if let exact = Self.frameCopyIntent(prompt) {
@@ -400,6 +408,22 @@ extension AppModel {
             return
         }
 
+        let useLocalAgent = literalAgent != nil && (localOnly || selectedAgentModel == nil)
+        if useLocalAgent, let action = AnimationAgent.localReviewAction(stepInspection) {
+            answered = true
+            let message:String
+            do {
+                try await prepareLocalAgentReview(stepInspection,action:action,inChat:inChat,settingsMatch:settingsCheck())
+                message = "本机 Agent 已核对修改前后的数据。请查看预演，确认后才会应用。未调用模型 API。"
+            } catch {
+                guard documentEpoch == epoch, activeChatSessionID == taskID else { return }
+                message = Task.isCancelled ? "已取消，未应用修改。" :
+                    "本机 Agent 无法完成预演。请检查编辑对象、参数和当前工程状态。未调用模型 API，工程未改动。"
+            }
+            if inChat { assistantNote(message) } else { showToast(message,error:pendingStudioReview == nil) }
+            return
+        }
+
         if StudioStereoRecipe.claims(stepInspection) {
             // Refuse malformed, mixed or impossible requests before a model
             // can substitute otherwise valid but unrequested export options.
@@ -410,7 +434,7 @@ extension AppModel {
             }
             do {
                 let (_,plan) = try recipe.production(in:project)
-                if AnimationAgent.goal(text) == nil || localOnly {
+                if AnimationAgent.goal(text) == nil || useLocalAgent {
                     answered = true
                     let reply: String
                     if input.preview {
@@ -453,6 +477,61 @@ extension AppModel {
             return
         }
 
+        // Only the literal user request can grant a single cut-time hold.
+        // Never send names to a planner, even with an explicit Agent prefix.
+        let holdRequest = DirectorRequest.withoutLocalPrefix(cacheGoal)
+        if StudioRigHold.claims(holdRequest) {
+            answered = true
+            func refuse(_ message:String) {
+                if inChat { assistantNote(message) } else { showToast(message,error:true) }
+            }
+            guard StudioRigHold.command(holdRequest) != nil else { refuse(StudioRigHold.help); return }
+            guard !portableMediaConflict, !inputActive, !baking, !filmAgent.isRunning,
+                  fileDeskSession.active == nil else { refuse("请先完成当前录音、制作或导出。"); return }
+            let source = project
+            let worker = Task.detached(priority:.userInitiated) {
+                try StudioRigHold.prepare(holdRequest,project:source)
+            }
+            let outcome = await withTaskCancellationHandler(operation:{ await worker.result },onCancel:{ worker.cancel() })
+            guard !Task.isCancelled, documentEpoch == epoch, activeChatSessionID == taskID else { return }
+            do {
+                let edit = try outcome.get()
+                guard revision == version, project == source, pendingStudioReview == nil, pendingStudioHandoff == nil,
+                      !portableMediaConflict, !inputActive, !baking, !filmAgent.isRunning, fileDeskSession.active == nil,
+                      let review = StudioReview(edit,original:source,epoch:epoch,revision:version,request:holdRequest,
+                                                at:playhead,inChat:inChat,wasPlaying:isPlaying)
+                else { refuse("工程状态已变，请重新预演动作定格。"); return }
+                pause(); pendingStudioReview = review
+            } catch { refuse(error.localizedDescription) }
+            return
+        }
+
+        // Exact frame selections (including per-point radii) already contain
+        // the full instruction. Keep even malformed requests on this device.
+        let trackingRequest = DirectorRequest.withoutLocalPrefix(stepInspection)
+        if StudioProduction.localWindow(trackingRequest) {
+            answered = true
+            func refuse(_ message:String) {
+                if inChat { assistantNote(message) } else { showToast(message,error:true) }
+            }
+            guard let action = StudioProduction.windowCommand(trackingRequest) else {
+                refuse(StudioProduction.windowHelp); return
+            }
+            guard !portableMediaConflict, !inputActive, !baking, !filmAgent.isRunning, fileDeskSession.active == nil else {
+                refuse("请先完成当前录音、制作或导出。"); return
+            }
+            let source = project
+            var plan = PlanSpec(); plan.title = "区间运动跟踪"; plan.actions = [action]
+            let edit = await PreparedPlan.prepareForEditor(plan,project:source,at:playhead)
+            guard !Task.isCancelled, documentEpoch == epoch, activeChatSessionID == taskID else { return }
+            guard revision == version, project == source, !portableMediaConflict, !inputActive, !baking,
+                  !filmAgent.isRunning, fileDeskSession.active == nil,
+                  let review = StudioReview(edit,original:source,epoch:epoch,revision:version,request:trackingRequest,
+                                            at:playhead,inChat:inChat,wasPlaying:isPlaying)
+            else { refuse(edit.failure ?? "请检查选点及跟踪区间，未改动工程。"); return }
+            pause(); pendingStudioReview = review
+            return
+        }
         if StudioRigGroupEdit.claims(stepInspection) {
             func reply(_ message:String) {
                 if inChat { assistantNote(message) } else { showToast(message,error:true) }
@@ -523,15 +602,15 @@ extension AppModel {
             }
             // The directory above accepts one exact action, not a local
             // zero-action refusal. Never let a rejected file request (and
-            // possibly its source path) fall through to the cloud Agent.
+            // possibly its source path) fall through to a model request.
             if StudioTool.reservesMohoFile(goal) {
                 if inChat { assistantNote(StudioTool.mohoFileHelp) }
                 else { showToast(StudioTool.mohoFileHelp,error:true) }
                 return
             }
             guard !localOnly else {
-                if inChat { assistantNote("通用 Agent 目前需要云端工具模型；离线时请使用本地原生指令。") }
-                else { showToast("通用 Agent 目前需要云端工具模型。", error:true) }
+                if inChat { assistantNote(AnimationAgent.unmatchedLocal) }
+                else { showToast(AnimationAgent.unmatchedLocal,error:true) }
                 return
             }
             do {
@@ -1143,12 +1222,16 @@ extension AppModel {
         // A timeline operation is not a transport command. In particular,
         // editing a cue must not start playback on a previously silent device.
         let quietEdit = review.plan.actions.contains {
-            StudioProduction.trackingWindow($0) != nil ||
+            StudioRigHold.isHold($0) || StudioProduction.trackingWindow($0) != nil ||
             StudioPointRig(rawValue:$0.preset) != nil || StudioTimeline(rawValue:$0.preset) != nil || StudioSound(rawValue:$0.preset) != nil ||
                 $0.preset == StudioDynamics.holdFrames.rawValue || $0.preset == StudioVisemeTake.id ||
                 $0.preset == StudioRigGroupEdit.id || $0.preset == StudioLayerCompUpdate.id || (review.at > 600 && StudioActionEdit.isPlacementState($0))
         }
         scrub(to: quietEdit ? review.initialTime : min(review.at,result.duration))
+        if let action = review.plan.actions.first, StudioRigHold.isHold(action),
+           let copy = result.bones.first(where:{ $0.name == action.switchTo }) {
+            selectBone(copy.id)
+        }
         if review.wasPlaying || (review.inChat && !quietEdit) { play() }
         if review.inChat { suggestions = ChatPlanner.suggestions(after: review.plan.actions.map(\.preset)) }
         let mixer = review.plan.actions.contains {

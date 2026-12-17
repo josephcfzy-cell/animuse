@@ -164,6 +164,22 @@ struct TrackingAcceptance {
                 secondSeed:seeds[1],extraSeeds:Array(seeds.dropFirst(2)),rejectOne:true,in:grid)
             check(gridFit.samples.count == 4 && gridFit.samples.allSatisfy { $0.extraUV.count == 30 && !$0.estimated && $0.fitError < 0.01 },"32 anchors measured on the PNG sequence")
             check(abs((gridFit.project.layer(dst)?.anim.x.keys.last?.value ?? -1) - 3) < 0.01,"32-point translation")
+            let manual = TrackingRadii(template:5,search:11)!
+            let mixed: [TrackingRadii?] = (0..<32).map { $0 == 31 ? manual : nil }
+            let ordered = mixed.map { $0?.label ?? "自动" }.joined(separator:"+")
+            let request32 = prompt + " 半径" + ordered + " 范围1到6帧"
+            guard let ranged = StudioProduction.windowCommand(request32),
+                  let selected = StudioProduction.trackingSelection(ranged) else { fatalError("32 radii") }
+            check(selected.radii == mixed && ranged.hint == "rejectOne","32nd point ordinal and opt-in")
+            let selectedFit = try MotionTracking.prepare(sourceID:src,targetID:dst,seed:seeds[0],secondSeed:seeds[1],
+                extraSeeds:Array(seeds.dropFirst(2)),rejectOne:true,window:selected.window,radii:selected.radii,in:grid)
+            check(selectedFit.measuredRadii == Array(repeating:TrackingRadii(width:128,height:100),count:31) + [manual],
+                  "extra marker uses requested size, not primary")
+            let mixedPlan = StudioPhrases.plan(request32)!
+            let mixedEdit = await PreparedPlan.prepareForEditor(mixedPlan,project:grid,at:0)
+            check(mixedEdit.report.items.first?.status.contains("32:5/11") == true &&
+                  mixedEdit.editedProject?.layer(dst)?.anim.x.keys.map(\.value) == selectedFit.project.layer(dst)?.anim.x.keys.map(\.value),
+                  "actual multi-anchor apply and report")
             var noisy = seeds
             noisy[30] += Vec2(0.2,0.1)
             let robust = try MotionTracking.consensus(seeds,noisy,weights:Array(repeating:1,count:32),pixels:Vec2(128,100),at:1)
@@ -323,12 +339,107 @@ struct TrackingAcceptance {
         }
         print("PASS checked model JSON + built-in prompt -> PreparedPlan -> review -> stale guard -> undo/redo -> pack -> 48 HTML samples")
         try await windows()
+        try await markerRadii()
         try await occlusion()
         print("PASS \(checks) checks; fixture inputs are synthetic images, not a live video provider or iOS run")
     }
 }
 
 extension TrackingAcceptance {
+    static func markerRadii() async throws {
+        let start = checks
+        var (p,source,target) = try project(count:2)
+        for i in 0..<2 { p.assets[i].pngBase64 = try png("radii-\(i)") }
+        let window = MotionTracking.Window(first:1,last:2)!
+        let small = TrackingRadii(template:4,search:20)!, large = TrackingRadii(template:8,search:24)!
+        let a = Vec2(0.046875,0.24), b = Vec2(0.625,0.64)
+        for (r,s) in [(3,10),(10,20),(4,9),(9,25),(-1,16),(4,Int.max),(Int.min,16)] {
+            check(TrackingRadii(template:r,search:s) == nil,"no radius clamping \(r)/\(s)")
+        }
+        check(TrackingRadii(width:128,height:100).label == "8/16" &&
+              TrackingRadii(width:24,height:24).label == "4/10" &&
+              TrackingRadii(width:448,height:448).label == "9/24","original automatic rules")
+        let edge = small.bounds(x:6,y:24,width:128,height:100)
+        check(edge?.x == (4...26) && edge?.y == (4...44),"candidate centres clipped, inclusive outer edge")
+        check(large.bounds(x:6,y:24,width:128,height:100) == nil,"template never clipped")
+        let trial = try MotionTracking.prepare(sourceID:source,targetID:target,seed:a,secondSeed:b,
+                                               window:window,radii:[small,large],in:p)
+        check(trial.measuredRadii == [small,large] && trial.samples.count == 2 && trial.samples.allSatisfy { $0.score > 0.999999 },
+              "both independently measured at 20 pixels")
+        let first = try TrackingFrame.decode(p.assets[0].pngBase64)
+        let second = try TrackingFrame.decode(p.assets[1].pngBase64)
+        var endpoint = try MotionMatcher(frame:first,seed:a,radii:small)
+        let measured = try endpoint.locate(second,index:1,near:a)
+        check(measured.point == Vec2(26.0/128,0.24),"bounded predicted search includes last centre")
+        do {
+            _ = try endpoint.locate(second,index:2,near:Vec2(3.0/128,0.24))
+            fatalError("prediction centre outside full patch")
+        } catch MotionTracking.Problem.continuity { check(true,"reject unsafe prediction before clipping") }
+        func reject(_ radii:[TrackingRadii?], _ range:MotionTracking.Window?, _ reason:String) {
+            var copy = p
+            do {
+                try MotionTracking.bake(sourceID:source,targetID:target,seed:a,secondSeed:b,window:range,radii:radii,in:&copy)
+                fatalError("accepted \(reason) \(radii)")
+            } catch {
+                check(String(describing:error).hasPrefix(reason) && copy == p,"\(reason), no partial bake: \(error)")
+            }
+        }
+        reject([small,large],nil,"radii")
+        reject([small],window,"radii")
+        reject([nil,nil],window,"radii")
+        reject([nil,large],window,"seed")
+        reject([large,small],window,"seed")
+        reject([TrackingRadii(template:4,search:19),large],window,"lost")
+        reject([small,nil],window,"lost")
+        reject([small,small],window,"ambiguous")
+        let prefix = "运动跟踪 序列 0.046875,0.24+0.625,0.64 到 星星"
+        let prompt = prefix + " 半径4/20+8/24 范围1到2帧"
+        let local = try await BuiltInPlannerService().plan(prompt:prompt,context:PlannerContext(project:p))
+        let wire = try PlanParser.parse(#"{"actions":[{"preset":"track_motion","target":"星星","switchTo":"序列","shape":"follow","from":0.046875,"to":0.24,"moveX":0.625,"moveY":0.64,"side":"frames:1:2|r:4/20+8/24"}]}"#)
+        check(local.actions == wire.actions && StudioActions.checkedModelPlan(wire,prompt:prompt) == wire,
+              "literal coordinates and radii survive wire")
+        let json = #"工具调用{"request":"\#(prompt)","actions":[{"preset":"track_motion","target":"星星","switchTo":"序列","shape":"follow","from":0.046875,"to":0.24,"moveX":0.625,"moveY":0.64,"side":"frames:1:2|r:4/20+8/24"}]}"#
+        check(StudioBridge.literal(json)?.actions == wire.actions,"local tool JSON")
+        check(StudioBridge.literal(json.replacingOccurrences(of:"|r:4/20+8/24",with:""))?.actions.isEmpty == true,
+              "no dropped radii from literal batch")
+        for bad in ["4/20","4/20+","4/20+8/24+自动","4/20+自动+","3/20+8/24","4/20+8/25",
+                    "04/20+8/24","4/020+8/24","4/20+8/24.0","自动+自动","4/20++8/24"] {
+            let request = prefix + " 半径" + bad + " 范围1到2帧"
+            check(StudioProduction.windowCommand(request) == nil && StudioPhrases.plan(request)?.actions.isEmpty == true,
+                  "bad literal \(bad)")
+        }
+        for side in ["","frames:1:2","frames:0:2|r:4/20+8/24","frames:1:2|r:8/24+4/20","frames:1:2|r:4/21+8/24",
+                     "frames:1:2|r:4/20+auto","frames:1:2|r:4/20+8/24|r:4/20+8/24"] {
+            var wrong = wire; wrong.actions[0].side = side
+            check(StudioActions.checkedModelPlan(wrong,prompt:prompt).actions.isEmpty,"no substitution \(side)")
+        }
+        for text in [prefix+" 范围1到2帧",prefix+" 半径4/20+8/24",prompt+"；导出视频","不要"+prompt] {
+            check(StudioActions.checkedModelPlan(wire,prompt:text).actions.isEmpty,"no added radii or effects")
+        }
+        let prepared = await PreparedPlan.prepareForEditor(local,project:p,at:0)
+        let epoch = UUID()
+        let review = StudioReview(prepared,original:p,epoch:epoch,revision:1,request:prompt,at:0,inChat:true,wasPlaying:false)!
+        check(review.summary.joined().contains("1:4/20、2:8/24"),"review actual radii")
+        var history = History()
+        let applied = review.accept(current:p,time:0,epoch:epoch,revision:1,history:&history)!
+        for f in 0..<4 {
+            let time = p.frameClock.seconds(f)
+            let expected = Vec2(f == 2 ? 20 : 0,0)
+            let pose = Pose(project:applied,time:time)
+            check(pose.layerTransform[target]!.apply(.zero).distance(to:expected) < 1e-6 &&
+                  pose.activeChild[source] == p.layer(source)!.childIDs[f/2],"measured motion or exact rest \(f)")
+        }
+        let receipt = StudioReceipt(review,result:applied,revision:2)!
+        let payload = try JSONSerialization.jsonObject(with:Data(receipt.json.utf8)) as! [String:Any]
+        let stats = payload["trackingWindow"] as? [String:Int]
+        check(stats?["requestedTemplateRadius1"] == 4 && stats?["requestedSearchRadius2"] == 24 &&
+              !receipt.json.contains("0.046875") && !receipt.json.contains("星星"),"reviewed numeric inputs only")
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(applied))
+        check(reopened == applied && reopened.assets == p.assets && history.undo(current:applied,time:0)?.0 == p,
+              "reopen, preserve source and single undo")
+        print("PASS \(checks-start) independent template/search tests")
+    }
+
     /// More authored cuts than a whole-source analysis permits. The chosen
     /// opening frame is a hold; the preceding picture must not be measured.
     static func windows() async throws {

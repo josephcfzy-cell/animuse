@@ -277,6 +277,7 @@ private struct RigDuplicateEditor: View {
     @State private var name = ""
     @State private var groupName = ""
     @State private var errorMessage = ""
+    @State private var holdAction = false
 
     var body: some View {
         let group = vm.project.rigSetList.first { $0.rootIDs.contains(source.id) }
@@ -286,17 +287,32 @@ private struct RigDuplicateEditor: View {
                 if let group { LabeledContent("添加到", value: group.name) }
                 else { TextField("新组名，例如：角色视角", text: $groupName).accessibilityIdentifier("rigSets.newGroup") }
                 TextField("新角度骨骼名，例如：侧面", text: $name).accessibilityIdentifier("rigSets.newAngle")
+                Toggle("复制动作定格", isOn: $holdAction)
+                    .accessibilityIdentifier("rigSets.holdAction")
+                if holdAction {
+                    if vm.isPlaying { Button("暂停并选定当前帧") { vm.pause() } }
+                    if let t = try? vm.project.rigTime(vm.currentTime),
+                       let frame = Int(exactly:(t * vm.project.frameRate).rounded()) {
+                        LabeledContent("切换帧（从 0 起）", value: String(frame))
+                    }
+                }
                 if !errorMessage.isEmpty { Text(errorMessage).foregroundStyle(Theme.red) }
             } footer: {
-                Text("当前帧将切到副本。它起初与原造型相同，请在画布或图层里修改姿势和绘图。复制保留原来的层级、绑定和关键帧，图片沿用原素材。")
+                Text(holdAction
+                     ? "在当前帧切到副本。只将动作引用驱动的通道替换为各一个可编辑的定格键，其他动画仍会播放。原稿和动作不变，副本不继承后续动作或循环。"
+                     : "当前帧将切到副本。复制保留原来的层级、绑定和普通关键帧，图片沿用原素材。不会复制动作引用或自动画出新视角。")
             }
-            Button("复制并切换") {
+            Button(holdAction ? "定格动作并切换到副本" : "复制并切换") {
                 do {
-                    try vm.applyRigEdit(.duplicate(root: source.id, name: name, groupName: groupName))
+                    if holdAction {
+                        try vm.applyRigEdit(.duplicateHeld(root:source.id,name:name,groupName:group?.name ?? groupName))
+                    } else {
+                        try vm.applyRigEdit(.duplicate(root: source.id, name: name, groupName: groupName))
+                    }
                     dismiss()
                 } catch { errorMessage = error.localizedDescription }
             }
-            .disabled(name.isEmpty || (group == nil && groupName.isEmpty))
+            .disabled(name.isEmpty || (group == nil && groupName.isEmpty) || (holdAction && vm.isPlaying))
             .accessibilityIdentifier("rigSets.makeCopy")
         }
         .navigationTitle("复制为新角度")

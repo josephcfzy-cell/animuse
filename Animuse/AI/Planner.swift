@@ -423,6 +423,10 @@ public enum ActionApplier {
             return report
         }
         let duplicates = plan.actions.filter { $0.preset == "rig_duplicate" }
+        if let held = duplicates.first(where:StudioRigHold.isHold) {
+            report.items = [AppliedAction(action:held,status:"bad rig duplicate",endTime:start)]
+            return report
+        }
         if duplicates.count > 1 {
             report.items = [AppliedAction(action: duplicates[1], status: "bad rig duplicate size", endTime: start)]
             return report

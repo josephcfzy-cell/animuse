@@ -343,7 +343,7 @@ struct PreparedPlan {
         case "bad rig duplicate":
             guidance = "请检查原骨架、新名称和组名。已分组的骨架必须加入原组，不能直接复制引用内容或与其他骨架混绑的图层。"
         case "bad rig duplicate active action":
-            guidance = RigSetError.activeAction.localizedDescription
+            guidance = RigSetError.activeAction.localizedDescription + "\n" + StudioRigHold.help
         case "bad rig duplicate size":
             guidance = "每次只能复制一套骨架；骨骼与图层合计超过 20 万关键帧时请在界面中操作。"
         case "bad rig cut":

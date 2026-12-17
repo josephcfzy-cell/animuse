@@ -32,13 +32,14 @@ enum MotionTracking {
     }
 
     enum Problem: LocalizedError {
-        case inconsistent(Int), window, hidden
+        case inconsistent(Int), window, hidden, radii
         case source, duration, image, target, limit, seed, flat, lost(Int), ambiguous(Int), size, driver, changed, baseline, transforms, recoveryRange, continuity(Int)
         var errorDescription: String? {
             switch self {
             case .inconsistent(let i): return "第 \(i+1) 张的多点运动不一致。请在同一刚体上选取分离的特征，或缩短片段。没有写入。"
             case .source: return "请选择从第 0 帧起的图片序列，或有有效片段区间的视频轨，不能已变换。"
             case .window: return "请在素材和工程内指定 2–43,200 个连续工程帧（从 0 起，含首尾），至少包含两张不同曝光。"
+            case .radii: return "请指定工程帧范围，并按选点顺序为每一点写明模板/搜索半径（4–9/10–24 分析像素），其余点写“自动”。"
             case .hidden: return "跟踪区间内的参考画面须直接可见，不能有显隐切换、透明度动画、蒙版或变形。请缩短区间或用原始序列。"
             case .duration: return "曝光需要落在工程帧格内，时间不能重叠或超出工程。"
             case .image: return "无法分析这张图片。需完整、尺寸适中的 PNG，分析后短边至少 24 像素。"
@@ -94,6 +95,18 @@ enum MotionTracking {
         let targetID: UUID
         let keyCount: Int
         let window: Window?
+        /// Empty request = legacy automatic selection. Results always carry
+        /// the actual sizes retained by each matcher, in seed order.
+        let requestedRadii: [TrackingRadii?]
+        let measuredRadii: [TrackingRadii]
+        var radiiReport: String {
+            guard !requestedRadii.isEmpty else { return "" }
+            let entries = measuredRadii.indices.map { i in
+                let prefix = requestedRadii[i] == nil ? "自动 " : ""
+                return "\(i+1):" + prefix + measuredRadii[i].label
+            }
+            return "模板/搜索半径（分析像素）" + entries.joined(separator:"、")
+        }
         // Immutable references to the original encoded bytes, not a second
         // decoded reel. Scrubbing must not rescan 43,200 clock ticks per tap.
         fileprivate let pictures: [String]
@@ -369,20 +382,23 @@ enum MotionTracking {
         }
         let seed: Vec2
         let maxGap: Int
+        let requestedRadii: TrackingRadii?
+        var measuredRadii: TrackingRadii? { matcher?.radii }
         private var matcher: MotionMatcher?
         private var gap = 0
         private var awaitingConfirmation = false
         private var closingVelocity = Vec2.zero
         private(set) var marks = [Mark]()
 
-        init(seed: Vec2, maxGap: Int) {
+        init(seed: Vec2, maxGap: Int, radii: TrackingRadii?) {
             self.seed = seed
             self.maxGap = maxGap
+            self.requestedRadii = radii
         }
 
         mutating func consume(_ image: TrackingFrame, at i: Int, times: [Double]) throws {
             guard var running = matcher else {
-                matcher = try MotionMatcher(frame:image,seed:seed)
+                matcher = try MotionMatcher(frame:image,seed:seed,radii:requestedRadii)
                 marks.append(Mark(uv:seed,score:1))
                 return
             }
@@ -509,12 +525,18 @@ enum MotionTracking {
     static func prepare(sourceID: UUID, targetID: UUID, seed: Vec2, mode: Mode = .follow,
                         secondSeed: Vec2? = nil, maxGap: Int = 0,
                         extraSeeds:[Vec2] = [], rejectOne:Bool = false, window: Window? = nil,
+                        radii: [TrackingRadii?] = [],
                         in p: Project) throws -> Preview {
         guard !rejectOne || extraSeeds.count >= 2 else { throw Problem.seed }
         guard extraSeeds.count <= markerLimit-2, extraSeeds.isEmpty || secondSeed != nil else { throw Problem.seed }
         let seeds = [seed] + (secondSeed.map { [$0] } ?? []) + extraSeeds
         guard seeds.allSatisfy({ $0.x > 0 && $0.y > 0 && $0.x < 1 && $0.y < 1 }) else { throw Problem.seed }
-        var additional = extraSeeds.map { Trace(seed:$0,maxGap:maxGap) }
+        guard radii.isEmpty || (window != nil && radii.count == seeds.count && radii.contains(where:{ $0 != nil }))
+        else { throw Problem.radii }
+        let choices: [TrackingRadii?] = radii.isEmpty ? Array(repeating:nil,count:seeds.count) : radii
+        var additional = extraSeeds.enumerated().map { i, point in
+            Trace(seed:point,maxGap:maxGap,radii:choices[i+2])
+        }
         guard (0...recoveryLimit).contains(maxGap) else { throw Problem.recoveryRange }
         guard let source = p.layer(sourceID), source.childIDs.count <= 16_384 else { throw Problem.source }
         guard let index = p.layerIndex(targetID) else { throw Problem.target }
@@ -530,8 +552,8 @@ enum MotionTracking {
         if window != nil { try validateWindowDrivers(source:source, target:target, in:p) }
         guard secondSeed == nil || staticTransform(target) else { throw Problem.transforms }
         let frames = try exposures(sourceID, window:window, verifyPose:true, in: p)
-        var primary = Trace(seed:seed,maxGap:maxGap)
-        var secondary = secondSeed.map { Trace(seed:$0,maxGap:maxGap) }
+        var primary = Trace(seed:seed,maxGap:maxGap,radii:choices[0])
+        var secondary = secondSeed.map { Trace(seed:$0,maxGap:maxGap,radii:choices[1]) }
         var samples = [Sample]()
         let times = frames.map(\.time)
         var imageSize = Vec2.zero
@@ -549,6 +571,10 @@ enum MotionTracking {
         try primary.finish(times.count)
         try secondary?.finish(times.count)
         for j in additional.indices { try additional[j].finish(times.count) }
+        let measured = ([primary.measuredRadii,secondary?.measuredRadii] + additional.map(\.measuredRadii)).compactMap { $0 }
+        guard measured.count == seeds.count,
+              choices.indices.allSatisfy({ choices[$0] == nil || choices[$0] == measured[$0] })
+        else { throw Problem.radii }
         let b = source.bounds
         func world(_ q: Vec2) -> Vec2 { Vec2(b.minX + q.x*b.width, b.minY + q.y*b.height) }
         var fits = [Fit]()
@@ -678,14 +704,15 @@ enum MotionTracking {
             throw Problem.changed
         }
         return Preview(project: draft, samples: samples, targetID: targetID, keyCount: x.count,
-                       window:window, pictures:frames.map(\.png))
+                       window:window, requestedRadii:radii, measuredRadii:measured, pictures:frames.map(\.png))
     }
 
     /// The model and the UI use the same calibrated, all-or-nothing solver.
     @discardableResult static func bake(sourceID: UUID, targetID: UUID, seed: Vec2,
                                         mode: Mode = .follow, secondSeed: Vec2? = nil, maxGap: Int = 0,
-                                        extraSeeds: [Vec2] = [], window:Window? = nil, in p: inout Project) throws -> Int {
-        let trial = try prepare(sourceID: sourceID, targetID: targetID, seed: seed, mode: mode, secondSeed: secondSeed, maxGap: maxGap, extraSeeds: extraSeeds, window:window, in: p)
+                                        extraSeeds: [Vec2] = [], window:Window? = nil, radii:[TrackingRadii?] = [],
+                                        in p: inout Project) throws -> Int {
+        let trial = try prepare(sourceID: sourceID, targetID: targetID, seed: seed, mode: mode, secondSeed: secondSeed, maxGap: maxGap, extraSeeds: extraSeeds, window:window, radii:radii, in: p)
         p = trial.project
         return trial.samples.count
     }

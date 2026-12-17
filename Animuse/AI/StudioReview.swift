@@ -39,13 +39,28 @@ struct StudioReview: Identifiable {
         guard prepared.effects.isEmpty, prepared.failure == nil, let candidate = prepared.editedProject,
               !prepared.report.items.isEmpty, prepared.report.items.count <= 8, (0...3600).contains(at),
               at <= 600 || (at <= original.duration && prepared.report.items.allSatisfy {
-                  $0.action.preset == StudioVisemeTake.id || StudioRegistry.supportsLongReel($0.action)
+                  $0.action.preset == StudioVisemeTake.id || StudioRigHold.isHold($0.action) || StudioRegistry.supportsLongReel($0.action)
               }),
               let reconciled = try? candidate.reconcilingLiveRigEdit(from:original,
                   detaching:PreparedPlan.rigDetachTargets(prepared.scene,in:original)),
               (try? ProjectFile.validate(reconciled)) != nil else { return nil }
         if let group = prepared.scene.actions.first(where:{ $0.preset == StudioRigGroupEdit.id }) {
             guard prepared.scene.actions == [group], StudioRigGroupEdit.verifies(group,before:original,after:reconciled) else { return nil }
+        }
+        if let held = prepared.scene.actions.first(where:StudioRigHold.isHold) {
+            guard !prepared.scene.clearFirst, prepared.scene.actions == [held], StudioRigHold.command(request) == held,
+                  prepared.report.items.count == 1, prepared.report.items[0].action == held,
+                  let frame = Int(exactly:held.from), prepared.report.items[0].endTime == original.frameClock.seconds(frame),
+                  candidate == reconciled else { return nil }
+        }
+        if let action = prepared.scene.actions.first(where:{ $0.preset == "track_motion" && !$0.side.isEmpty }) {
+            // A live reference reconciliation cannot expand a selected bake
+            // to other layers after the worker's initial readback.
+            guard prepared.scene.actions == [action], prepared.report.items.map(\.action) == [action],
+                  let window = StudioProduction.trackingWindow(action),
+                  let layer = StudioActions.exactLayer(action.target,in:original),
+                  MotionTracking.windowReadback(window,targetID:layer.id,pair:action.moveX != 0,
+                                                before:original,after:reconciled) != nil else { return nil }
         }
         self.original = original; self.proposed = reconciled
         self.epoch = epoch; self.revision = revision
@@ -127,6 +142,7 @@ struct StudioReview: Identifiable {
         return (before,after)
     }
     var initialTime: Double {
+        if let held = report.items.first, StudioRigHold.isHold(held.action) { return held.endTime }
         if let lift = masterLiftRange { return proposed.frameClock.seconds(lift.lowerBound+(lift.count-1)/2) }
         if let inserted = masterInsertedSpan {
             return proposed.frameClock.seconds(inserted.lowerBound+(inserted.count-1)/2)
@@ -234,6 +250,7 @@ struct StudioReview: Identifiable {
     var summary: [String] {
         report.items.map { item in
             let a = item.action
+            if StudioRigHold.isHold(a) { return "复制动作定格\n" + item.status }
             // Exact finite rows and their source clip must remain visible.
             // The generic summary truncation hides most of a timed cue list.
             if a.preset == StudioVisemeTake.id {

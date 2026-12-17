@@ -313,10 +313,20 @@ struct StudioReceipt {
         deltaBones = result.bones.count - review.original.bones.count
         deltaAssets = result.assets.count - review.original.assets.count
         if executed.count == 1, let action = executed.first?.action,
-           let window = StudioProduction.trackingWindow(action) {
+           let selection = StudioProduction.trackingSelection(action) {
             guard let layer = StudioActions.exactLayer(action.target,in:result),
-                  let data = MotionTracking.windowReadback(window,targetID:layer.id,pair:action.moveX != 0,
+                  var data = MotionTracking.windowReadback(selection.window,targetID:layer.id,pair:action.moveX != 0,
                                                             before:review.original,after:result) else { return nil }
+            // These are reviewed matcher inputs, not inferred from baked
+            // positions. Never put coordinates or project labels in the hint.
+            if !selection.radii.isEmpty {
+                data["radiusSlots"] = selection.radii.count
+                for (index, item) in selection.radii.enumerated() {
+                    guard let item else { continue }
+                    data["requestedTemplateRadius\(index+1)"] = item.template
+                    data["requestedSearchRadius\(index+1)"] = item.search
+                }
+            }
             tracking = data
         } else { tracking = nil }
     }

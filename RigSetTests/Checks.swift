@@ -230,6 +230,137 @@ for onBone in [true,false] {
     try unrelated.duplicateRigAngle(rootID:otherRoot.id,name:"Other copy",groupName:"Turns",at:0.5)
     check(muted.rigSetList.count == 1 && early.rigSetList.count == 1 && unrelated.rigSetList.count == 1,
           "unmixed copies remain editable")
+
+    // The ordinary action above refused. Only an explicit hold can create
+    // a copy from the effective cut without transferring the placement.
+    try editor.applyRigEdit(.duplicateHeld(root:source.id,name:"Hold",groupName:"Turns"))
+    let snap = editor.project, copy = snap.bones.last!, sleeve = snap.layers.last!
+    let held = onBone ? copy.anim.rotation : sleeve.anim.opacity
+    let originalSeed = onBone ? rotation.rotation.keys[0].id : opacity.opacity.keys[0].id
+    check(held.keys.count == 1 && held.keys[0].time == 0.5 && held.keys[0].id != originalSeed)
+    check(held.keys[0].value == (onBone ? 45 : 0.2) && held.value(at:1.9) == held.keys[0].value)
+    check(editor.currentTime == 0.5 && editor.selected == copy.id && editor.paused && editor.revisions == 1)
+    check(snap.rigSetList[0].activeRoot(at:0.49) == source.id && snap.rigSetList[0].activeRoot(at:0.5) == copy.id)
+    check(snap.bone(source.id) == source && snap.layer(drawing.id) == drawing && snap.bone(otherRoot.id) == otherRoot)
+    check(snap.actions == playback.actions && snap.actionInstances == playback.actionInstances)
+    let pose = Pose(project:playback,time:0.5), heldPose = Pose(project:snap,time:0.5)
+    check(heldPose.boneWorld[copy.id] == pose.boneWorld[source.id] && heldPose.boneWorld[source.id] == nil)
+    check(heldPose.effectiveOpacity(sleeve) == pose.effectiveOpacity(drawing) && !heldPose.isVisible(drawing))
+    check(try ProjectFile.decode(JSONEncoder().encode(snap)) == snap)
+    let step = editor.history.undo(current:snap,time:editor.currentTime)
+    check(step?.0 == playback && step?.1 == 0.49 && !editor.history.canUndo)
+    let silent = AppModel()
+    silent.project = playback; silent.currentTime = 0.45
+    reject { try silent.applyRigEdit(.duplicateHeld(root:source.id,name:"Silent",groupName:"Turns")) }
+    check(silent.project == playback && !silent.history.canUndo && !silent.paused && silent.selected == nil)
+}
+
+// Two mixed placements, an independent animated X, and a categorical
+// Switch. At 24000/1001, 9/rate can be one ULP before the correct key.
+for (numerator,denominator) in [(24,1),(24_000,1001),(30_000,1001),(120,1)] {
+    var p = Project(name:"Switch hold")
+    try p.setFrameRate(numerator:numerator,denominator:denominator)
+    p.duration = 3
+    let t = p.frameClock.seconds(9)
+    var actor = Bone(name:"Actor",head:Vec2(92,75),length:42)
+    actor.anim.rotation.setKey(time:0,value:10)
+    actor.anim.x.setKey(time:0,value:5,easing:.linear)
+    actor.anim.x.setKey(time:2,value:25)
+    let sideRoot = Bone(name:"Side")
+    let separate = Bone(name:"Other")
+    p.bones = [actor,sideRoot,separate]
+    var face = Layer(name:"face",kind:.switchLayer,order:10)
+    let eyes = (0...1).map { slot in
+        Layer(name:"eyes\(slot)",kind:.vector,parentID:face.id,order:slot,art:shape,
+              bounds:shape.bounds,boundBoneIDs:[actor.id],bindingMode:.rigid)
+    }
+    face.childIDs = eyes.map(\.id)
+    p.layers = [face]+eyes
+    let angles = try p.addRigSet(name:"Views",roots:[actor.id,sideRoot.id])
+    try p.switchRig(id:angles,rootID:sideRoot.id,at:2.25)
+    let nextCut = p.rigSetList[0].switches[0]
+    var rotate = BoneAnimation(), offset = BoneAnimation(), expression = LayerAnimation()
+    rotate.rotation.setKey(time:0,value:45,easing:.linear)
+    rotate.rotation.setKey(time:1,value:105)
+    rotate.y.setKey(time:0,value:8)
+    rotate.scaleX.setKey(time:0,value:1.5)
+    rotate.scaleY.setKey(time:0,value:0.5)
+    offset.rotation.setKey(time:0,value:-12.5)
+    expression.x.setKey(time:0,value:6)
+    expression.y.setKey(time:0,value:-2)
+    expression.rotation.setKey(time:0,value:-16)
+    expression.scaleX.setKey(time:0,value:0.5)
+    expression.scaleY.setKey(time:0,value:1.5)
+    expression.switchIndex.setKey(time:0,value:1)
+    expression.switchIndex.setKey(time:0.5,value:0)
+    expression.opacity.setKey(time:0,value:0.25)
+    let main = ActionClip(name:"Turn",duration:1,bones:[actor.id:rotate,separate.id:rotate],layers:[face.id:expression])
+    let correction = ActionClip(name:"Offset",duration:1,bones:[actor.id:offset],layers:[:])
+    try p.storeAction(main); try p.storeAction(correction)
+    let live = try p.linkAction(clipID:main.id,name:"Loop",start:t,duration:2,weight:0.5,repeats:2)
+    try p.linkAction(clipID:correction.id,name:"Correction",start:t,duration:1,weight:0.25)
+    let original = p
+    let result = try p.duplicateHeldRigAngle(rootID:actor.id,name:"Held",groupName:"Views",at:t)
+    let clone = p.bone(result.root)!, copiedFace = p.layers[3]
+    check(result.time == t && result.boneKeys == 4 && result.layerKeys == 7)
+    check(p.rigSetList[0].switches[0].time == t && p.rigSetList[0].switches[1] == nextCut)
+    check(p.rigSetList[0].initialRootID == actor.id && p.rigSetList[0].rootIDs == [actor.id,sideRoot.id,result.root])
+    check(clone.anim.rotation.keys.count == 1 && clone.anim.rotation.keys[0].value == 17.5)
+    check(clone.anim.y.value(at:t) == 4 && clone.anim.scaleX.value(at:t) == 1.25 && clone.anim.scaleY.value(at:t) == 0.75)
+    check(clone.anim.x.keys.count == 2 && clone.anim.x.keys.map(\.value) == [5,25])
+    check(Set(clone.anim.x.keys.map(\.id)).isDisjoint(with:actor.anim.x.keys.map(\.id)))
+    check(copiedFace.anim.switchIndex.isDiscrete && copiedFace.anim.switchIndex.keys[0].time == t)
+    check(copiedFace.anim.switchIndex.defaultValue == 1 && copiedFace.anim.opacity.keys[0].value == 0.625)
+    check(copiedFace.anim.rotation.value(at:t) == -8 && copiedFace.anim.x.value(at:t) == 3 && copiedFace.anim.y.value(at:t) == -1)
+    check(copiedFace.anim.scaleX.value(at:t) == 0.75 && copiedFace.anim.scaleY.value(at:t) == 1.25)
+    check(p.actions == original.actions && p.actionInstances == original.actionInstances)
+    let onset = Pose(project:p,time:t), later = Pose(project:p,time:t+0.75)
+    check(onset.activeChild[copiedFace.id] == p.layers[5].id && onset.isVisible(p.layers[5]))
+    check(!onset.isVisible(p.layers[4]) && !onset.isVisible(eyes[1]) && later.isVisible(p.layers[5]))
+    check(later.boneWorld[separate.id] == Pose(project:original,time:t+0.75).boneWorld[separate.id])
+    check(later.boneWorld[result.root] != onset.boneWorld[result.root], "unowned channels still animate")
+    check(Pose(project:original,time:t+0.75).activeChild[face.id] == eyes[0].id)
+    check(Pose(project:p,time:nextCut.time).boneWorld[result.root] == nil &&
+          p.rigSetList[0].activeRoot(at:nextCut.time) == sideRoot.id)
+    try p.setActionInstanceMuted(id:live,muted:true)
+    check(Pose(project:p,time:t).boneWorld[result.root] == onset.boneWorld[result.root])
+    check(try ProjectFile.decode(JSONEncoder().encode(p)) == p)
+    for mode in 0..<5 {
+        var unsafe = original
+        switch mode {
+        case 0:
+            try unsafe.setActionInstanceMuted(id:live,muted:true)
+            try unsafe.setActionInstanceMuted(id:original.actionInstanceList[1].id,muted:true)
+        case 1: try unsafe.switchRig(id:angles,rootID:actor.id,at:t)
+        case 2: try unsafe.switchRig(id:angles,rootID:sideRoot.id,at:0)
+        case 3: unsafe.layers[0].switchChildInterpolation = true
+        default: unsafe.bones[2].fkFollow = FKFollowSpec(source:actor.id,frames:1,mix:0.2)
+        }
+        let prior = unsafe
+        reject { try unsafe.duplicateHeldRigAngle(rootID:actor.id,name:"No",groupName:"Views",at:t) }
+        check(unsafe == prior, "no stale, inactive, shared, interpolated or occupied hold")
+    }
+}
+do {
+    // Identical order: a rename would move the visible actor behind a
+    // different drawing even if the skeletal matrices remain unchanged.
+    var p = Project()
+    let arm = Bone(name:"Arm")
+    p.bones = [arm]
+    p.layers = [Layer(name:"A",kind:.vector,art:shape,bounds:shape.bounds,boundBoneIDs:[arm.id],bindingMode:.rigid),
+                Layer(name:"M",kind:.vector,art:shape,bounds:shape.bounds)]
+    var shift = BoneAnimation()
+    shift.x.setKey(time:0,value:7)
+    let clip = ActionClip(name:"Shift",duration:1,bones:[arm.id:shift],layers:[:])
+    try p.storeAction(clip)
+    try p.linkAction(clipID:clip.id,name:"Slide",start:0,duration:1)
+    let before = p
+    do {
+        try p.duplicateHeldRigAngle(rootID:arm.id,name:"Z",groupName:"Angles",at:0.5)
+        fatalError("renaming a tied layer must not silently change painter order")
+    } catch RigSetError.holdMismatch { check(p == before) }
+    let safe = try p.duplicateHeldRigAngle(rootID:arm.id,name:"B",groupName:"Angles",at:0.5)
+    check(p.bone(safe.root)?.anim.x.keys.first?.value == 7)
 }
 var physics = Project()
 physics.fps = 24; physics.duration = 1

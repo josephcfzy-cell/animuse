@@ -519,6 +519,17 @@ extension StudioChatTests {
                   "native local recipe uses independent PAL output frame clock and never contacts a model")
             local.finishStudioHandoff(panel,confirm:false)
         } else { check(false,"missing standalone PAL TIFF review") }
+        StereoDeliverySpy.requests = 0
+        await local.sendChat("预演：Agent："+offline)
+        check(local.pendingStudioHandoff == nil && StereoDeliverySpy.requests == 0 &&
+              local.chatMessages.last?.text.contains("立体 TIFF 预检") == true,"Agent TIFF preflight never exports")
+        await local.sendChat("Agent："+offline)
+        if let panel = local.pendingStudioHandoff, case .frames(let action) = panel.kind {
+            check(StudioStereoRecipe.decode(action) == StudioStereoRecipe.literal(offline) &&
+                  local.lookupCount == 0 && StereoDeliverySpy.requests == 0 && local.exportTask == nil,
+                  "no configured model: exact TIFF review still requires independent approval")
+            local.finishStudioHandoff(panel,confirm:false)
+        } else { check(false,"missing local Agent TIFF review") }
 
         let sceneRead:Step = ("inspect_project",["kind":"scene","page":1])
         let discovery:Step = ("find_capabilities",["query":StudioStereoRecipe.id,"page":1])
@@ -2102,7 +2113,162 @@ extension StudioChatTests {
         if failures.count == failed { print("PASS agent film routing: \(total-start) checks; same controller; guarded preview, offline, and paid intent.") }
     }
 
+    /// Exercise the production encoders only: no transport and no provider.
+    /// Compare all three paged bodies to an unconstrained local encoding,
+    /// changing back only the disused inspection descriptions before equality.
+    @MainActor static func agentRequestBudgetChecks() throws {
+        typealias Object = AnimationAgent.Object
+        let limit = AnimationAgent.requestLimit
+        let goal = "检查云的纵深，稍后使用 inspect_gait_candidates"
+        var p = Project(name:"大回执")
+        p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2
+        p.camera.multiplane = MultiplaneCamera(aperture:0,perspective:1)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:Shapes.circle(center:Vec2(160,90),r:32))])
+        var layer = Layer(name:"云",kind:.vector,order:1,art:art,pivot:Vec2(160,90),bounds:art.bounds)
+        layer.planeDistance = 14; p.layers = [layer]
+        try PlaneTravelEdit.write(layer.id,first:0,last:24,destination:6,in:&p)
+        var stage = AnimationAgent.Stage(project:p,goal:goal,at:0)
+        var history = [StudioToolSession.Exchange]()
+        func append(_ name:String,_ args:Object) throws {
+            let id = "inspect-fixture-" + String(repeating:"a",count:42) + String(history.count)
+            let call = try StudioToolCall(id:id,name:name,arguments:args)
+            let result = stage.read(call)
+            check(result["ok"] as? Bool == true,"actual inspection for request budget " + name)
+            if name == "inspect_layer_pose" {
+                check((result["plane_travel"] as? Object)?["sampled_metres"] as? [Double] == [14,6],
+                      "full sampled plane receipt included")
+            }
+            history.append(try .init(call:call,output:result))
+        }
+        try append("inspect_project",["kind":"scene","page":1])
+        try append("find_capabilities",["query":"inspect_smart_channel_stop","page":1])
+        for i in 0..<(AnimationAgent.maximumCalls-3) {
+            try append("inspect_layer_pose",["target":"云","time":Double(i)/24])
+        }
+        check(history.count == 23 && stage.draft == p,"23 original exchanges before the last call")
+        let keep = ["inspect_gait_candidates","inspect_smart_channel_stop","inspect_project","inspect_layer_pose"]
+        func canonical(_ value:Object) throws -> Data {
+            try JSONSerialization.data(withJSONObject:value,options:.sortedKeys)
+        }
+        for mode in [StudioDispatch.Wire.completions,.messages,.responses] {
+            let base = "https://example.invalid/v1" + (mode == .responses ? "/responses" : "")
+            let wire = try StudioToolSession.ToolWire(provider:mode == .messages ? .anthropic : .openAI,
+                baseURL:base,key:Agent33Transport.key,model:"fixture-agent-33")
+            func body(_ bytes:Int,_ paging:Bool,_ exchanges:[StudioToolSession.Exchange]) throws -> Data {
+                let req = try wire.toolRequest(goal,system:AnimationAgent.instructions,schemas:AnimationAgent.schemas,
+                    history:exchanges,maxBytes:bytes,tokens:2048,pageInspectionHelp:paging)
+                guard let data = req.httpBody else { throw Agent33Transport.Wrong.request }
+                return data
+            }
+            func refusal(_ bytes:Int,_ paging:Bool,_ exchanges:[StudioToolSession.Exchange]) throws {
+                do {
+                    _ = try body(bytes,paging,exchanges)
+                    check(false,"\(mode) over-limit request was produced")
+                } catch StudioToolSession.Problem.requestBudget {
+                    check(true,"\(mode) over-limit request stopped before transport")
+                }
+            }
+            let first = try body(limit,true,[])
+            let unpaged = try body(256*1024,false,history) // comparison only; never sent
+            check(first.count < limit && unpaged.count > limit,"\(mode) exercise real request limit")
+            try refusal(limit,false,history)
+            try refusal(first.count-1,true,[])
+            try refusal(1024,true,history)
+            let compact = try body(limit,true,history)
+            guard let reference = try JSONSerialization.jsonObject(with:unpaged) as? Object,
+                  var actual = try JSONSerialization.jsonObject(with:compact) as? Object,
+                  let tools = reference["tools"] as? [Object],
+                  var rows = actual["tools"] as? [Object], rows.count == tools.count
+            else { throw Agent33Transport.Wrong.schema }
+            var replaced = 0
+            for i in rows.indices {
+                let original = tools[i]["function"] as? Object ?? tools[i]
+                var row = rows[i]["function"] as? Object ?? rows[i]
+                guard let id = row["name"] as? String else { throw Agent33Transport.Wrong.schema }
+                if row["description"] as? String == AnimationAgent.inspectionHelpHint {
+                    check(id.hasPrefix("inspect_") && !keep.contains(id),"\(mode) unused help only: " + id)
+                    row["description"] = original["description"]
+                    if mode == .completions { rows[i]["function"] = row } else { rows[i] = row }
+                    replaced += 1
+                }
+            }
+            actual["tools"] = rows
+            check(compact.count <= limit && replaced > 0,"\(mode) smaller, still bounded")
+            check(try canonical(reference) == canonical(actual),
+                  "\(mode) unchanged fields, IDs, strict schemas, manual, requests and exact ordered receipts")
+        }
+        for goalText in ["检查接口","只读检查：接口"] {
+            var probe = AnimationAgent.Stage(project:p,goal:goalText,at:0)
+            for item in AnimationAgent.nativeInspectionItems {
+                let call = try StudioToolCall(id:"help",name:"describe_capability",arguments:["id":item.id,"page":1])
+                let result = probe.read(call)
+                _ = try StudioToolSession.Exchange(call:call,output:result)
+                check(result["state"] as? String == "help_only" && result["description"] as? String == item.description,
+                      "full help fits the original receipt limit: " + item.id)
+            }
+            for id in ["inspect_project","inspect_made_up","apply_edit"] {
+                let page = id == "inspect_project" ? 2 : 1
+                let call = try StudioToolCall(id:"bad",name:"describe_capability",arguments:["id":id,"page":page])
+                check(probe.read(call)["ok"] as? Bool == false,"no invented help page: " + id)
+            }
+            let name = probe.readOnly ? "finish_inspection" : "finish_task"
+            let finish = try StudioToolCall(id:"end",name:name,arguments:["outcome":"complete","note":"done"])
+            check(probe.read(finish)["ok"] as? Bool == false && !probe.observed && !probe.checkedAfterEdit &&
+                  probe.discovered.isEmpty && probe.nativeReview == nil && probe.draft == p && probe.sealed() == nil,
+                  "static help grants neither audit evidence nor editing authority")
+        }
+    }
+
+    /// The same successful discovery should offer a panel for a real panel
+    /// request, but not replace a reserved edit when no change was staged.
+    @MainActor static func agentEditReviewIsolation() throws {
+        typealias Object = AnimationAgent.Object
+        let p = Project(name:"不替换明确命令")
+        let edits = [
+            "图层纵深 云 第0至24帧 到6米", "移除图层纵深 云", "图层纵深 云 第0至24帧",
+            "曲线组缓动 水青 1到1秒 自定义弹跳 4次 高度比0.75",
+            "曲线组缓动 水青 1到1秒 自定义弹性 幅度0.25 反向",
+            "曲线组缓动 水青 1到1秒 取消自定义回弹", "曲线组清理冗余键 轻摇 0到1秒",
+            "根骨衔接修正 髋 10到20帧 接缝15 位移10 速度差120 限移30",
+            "支撑参照修正 髋 左脚 左脚骨 0到18帧 右脚 右脚骨 6到24帧 地面100 半宽10 容差2 限移30",
+            "道具骨交接 道具骨 从 左手 到 右手 第48帧 容差2",
+            "IK锁地修正 左脚 24到72帧 容差2",
+            "落地步态 Walker 小腿 NearShin,FarShin 脚 NearFoot,FarFoot 臂 NearArm,FarArm 0到48帧 4步 距离160 踝高169 抬脚12 起伏2 重叠0.1 摆臂20 先远脚 缓起缓停",
+            "刚体碰撞 赤球 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:0:0:180 滚动 边界仅地面",
+            "曲线组缓动 水青 1到1秒 阶梯错动 4级", "编辑骨架组《风》加入《前景》",
+            "动作源键 摇摆 骨骼 左臂 旋转 1秒 设为 80", "时间块 hand 2 隐藏 24帧；时间块 hand 2 显示 36帧",
+            "智能骨通道 云 驱动 风 layerX 开启整圈；智能骨转盘 风 2秒 整圈角度720 线性",
+            "智能骨通道 光 驱动 日照 角度15 图层显隐 隐藏；智能骨通道 光 驱动 日照 角度45 图层显隐 跟随原显隐",
+            "隐藏线段 nose 0:3", "调整填色键 can6 形状0 24帧 #2271AC80"
+        ]
+        let reviews:[(String,String,String)] = [
+            ("request_native_review","output.mp4","导出 MP4"),
+            ("request_numeric_review","desk.guide_sampling","描摹采样 相邻帧 每侧3张 不透明度0.5")
+        ]
+        let inspect = try StudioToolCall(id:"scene",name:"inspect_project",arguments:["kind":"scene","page":1])
+        for (name,id,validGoal) in reviews {
+            let discovery = try StudioToolCall(id:"search",name:"find_capabilities",arguments:["query":id,"page":1])
+            var args:Object = ["id":id]
+            if name == "request_numeric_review" { args["request"] = validGoal }
+            let request = try StudioToolCall(id:"ask",name:name,arguments:args)
+            for goal in [validGoal]+edits {
+                var stage = AnimationAgent.Stage(project:p,goal:goal,at:0)
+                let measured = stage.read(inspect)
+                let rows = stage.read(discovery)["items"] as? [Object]
+                check(measured["ok"] as? Bool == true && stage.observed &&
+                      rows?.contains(where:{ $0["id"] as? String == id }) == true,"discovered before review: "+id)
+                let permitted = goal == validGoal
+                let reply = stage.read(request)
+                check(reply["ok"] as? Bool == permitted && stage.ended == permitted &&
+                      (stage.nativeReview != nil) == permitted && stage.draft == p && stage.sealed() == nil,
+                      "general review cannot replace an edit: "+goal+" / "+id)
+            }
+        }
+    }
+
     @MainActor static func animationAgent33() async throws {
+        try agentEditReviewIsolation()
+        try agentRequestBudgetChecks()
         try await lateSource439()
         try await latePlacement440()
         try await updateLayerComp441()
@@ -2283,6 +2449,95 @@ extension StudioChatTests {
 
 #if ANIMUSE_CONTROLLER_HOST
 extension StudioChatTests {
+    /// Exercise the real chat controller and native proof loop. With a
+    /// configured, intercepted endpoint, zero requests is part of the result.
+    @MainActor static func localLiteralReview(_ goal:String,_ source:Project,_ expected:Project,
+                                               at:Double = 0) async {
+        let previous = Agent33Transport.state
+        defer { Agent33Transport.state = previous }
+        guard let literal = AnimationAgent.localReviewAction(goal) else {
+            check(false,"no registered local literal: "+goal); return
+        }
+        let variants = ["Agent：","只用本机，Agent：","预演：Agent：只用本机，"]
+        for (index,prefix) in variants.enumerated() {
+            let vm = AppModel(); vm.project = source; vm.scrub(to:at)
+            vm.cloudBaseURL = "https://example.invalid/v1"
+            vm.animationAgentTestTransport = Agent33Transport.self
+            if index > 0 {
+                vm.plannerKind = .cloud; vm.cloudModel = "fixture-agent-33"
+                vm.cloudAPIKey = Agent33Transport.key
+            }
+            Agent33Transport.state = .init(expectedGoal:goal,reviewScript:[])
+            await vm.sendChat(prefix + goal)
+            let label = prefix + literal.preset
+            check(Agent33Transport.state?.index == 0 && vm.lookupCount == 0 && vm.chatTaskReview == nil &&
+                  vm.exportRequests.isEmpty && vm.pendingStudioHandoff == nil && vm.conversationFilmRequests.isEmpty,
+                  label+" local only; no inference, task reference, film or export")
+            guard let review = vm.pendingStudioReview else {
+                check(false,label+" no local Agent draft: \(vm.chatMessages.map(\.text))");continue
+            }
+            check(review.plan.actions == [literal] && review.original == source && review.proposed == expected &&
+                  review.at == at && review.request == goal && vm.project == source && !vm.history.canUndo &&
+                  vm.chatMessages.last?.text.contains("未调用模型 API") == true,
+                  label+" same native copy is pending, never auto-applied")
+            if index == 1 { vm.revision += 1 }
+            vm.finishStudioReview(review,apply:index != 2)
+            vm.finishStudioReview(review,apply:true)
+            if index == 0 {
+                check(vm.project == expected && vm.history.undoStack.count == 1 && vm.lastStudioReceipt?.tools == [literal.preset],
+                      label+" approval publishes one transaction")
+                vm.undo()
+            } else {
+                check(vm.lastStudioReceipt == nil,label+" cancel/stale and replay do not publish")
+            }
+            check(vm.project == source && !vm.history.canUndo && vm.pendingStudioReview == nil,
+                  label+" original project and history after rejection or undo")
+        }
+    }
+
+    @MainActor static func localAgentBoundaries(_ source:Project) async throws {
+        let goal = StudioShotFraming.example
+        let previous = Agent33Transport.state
+        defer { Agent33Transport.state = previous }
+        let vm = AppModel(); vm.project = source; vm.plannerKind = .cloud
+        vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+        vm.cloudBaseURL = "https://example.invalid/v1"
+        vm.animationAgentTestTransport = Agent33Transport.self
+        Agent33Transport.state = .init(expectedGoal:goal,reviewScript:[])
+        await vm.sendChat("Agent：查看本机指令")
+        check(vm.chatMessages.last?.text == AnimationAgent.localHelp,"local command help does not invoke an LLM")
+        for denied in [goal+"；清空画布",goal+"；导出 MP4","只读检查："+goal,"请勿"+goal,
+                       "让画面更好看","母片滑移镜头 镜2 后移0帧","把第2镜改成推近81%"] {
+            await vm.sendChat("Agent：只用本机，"+denied)
+            check(vm.pendingStudioReview == nil && vm.pendingStudioHandoff == nil && vm.project == source &&
+                  vm.exportRequests.isEmpty && !vm.history.canUndo && vm.conversationFilmRequests.isEmpty,
+                  "rejected local Agent text cannot publish, hand off or implicitly render: "+denied)
+        }
+        vm.inputActive = true
+        await vm.sendChat("仅本机，Agent："+goal)
+        check(vm.pendingStudioReview == nil && vm.project == source && !vm.history.canUndo,
+              "busy editor cannot stage")
+        vm.inputActive = false
+        vm.cloudModel = " "; vm.detectedModels = ["audio-only"]
+        await vm.sendChat("Agent："+goal)
+        guard let pending = vm.pendingStudioReview else { check(false,"no usable selected API model"); return }
+        vm.finishStudioReview(pending,apply:false)
+        vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = ""
+        await vm.sendChat("Agent："+goal)
+        guard let missingKey = vm.pendingStudioReview else { check(false,"cloud selected with no key"); return }
+        vm.finishStudioReview(missingKey,apply:false)
+        check(vm.lookupCount == 0 && Agent33Transport.state?.index == 0 && vm.project == source &&
+              vm.exportRequests.isEmpty && !vm.history.canUndo,"no discovery, request or automatic switch to another API")
+        guard let a = AnimationAgent.localReviewAction(goal) else { check(false,"exact shot missing"); return }
+        var audit = AnimationAgent.Stage(project:source,goal:"只读检查："+goal,at:0)
+        check((try? audit.beginLiteralEdit(a)) == nil && audit.draft == source,"read-only cannot use native edit loop")
+        var stage = AnimationAgent.Stage(project:source,goal:goal,at:0)
+        let request = try stage.beginLiteralEdit(a)
+        let copy = PreparedPlan(request.plan,project:source,at:0)
+        check((try? stage.verifyLiteralEdit(copy,request:request.plan,inspection:"inspect_project")) == nil &&
+              stage.sealed() == nil,"a generic read cannot stand in for same-shot verification")
+    }
+
     @MainActor static func shotCameraProof() async throws -> Set<String> {
         typealias Object = Agent33Transport.Object
         typealias Step = (String,Object)
@@ -2836,6 +3091,8 @@ extension StudioChatTests {
         guard let preview = local.pendingStudioReview else { check(false,"numbered shot: no local preview \(local.chatMessages.map(\.text))");return [] }
         check(local.lookupCount == 0 && local.project == p && preview.initialTime == p.frameClock.seconds(47) &&
               preview.summary.first?.contains("第24–47帧") == true,"numbered shot: preview targets actual shot, not playhead")
+        try await localAgentBoundaries(p)
+        await localLiteralReview(goal,p,preview.proposed)
         local.finishStudioReview(preview,apply:false)
         check(local.project == p && !local.history.canUndo && local.pendingStudioReview == nil,"numbered shot: cancel")
         await local.sendChat("Agent：检查单镜构图 第2镜")
@@ -3119,6 +3376,7 @@ extension StudioChatTests {
         check(noPicture == p && vm.project == p && vm.lookupCount == 0 &&
               preview.initialTime == p.frameClock.seconds(25) && preview.summary[0].contains("声音源0 入点27"),
               "picture retake: exact local preview and preserved old audio, no network")
+        await localLiteralReview(goal,p,preview.proposed)
         vm.finishStudioReview(preview,apply:false)
         check(vm.project == p && !vm.history.canUndo && vm.pendingStudioReview == nil,"picture retake: cancel")
         for frame in 0..<next.frames {
@@ -3338,6 +3596,7 @@ extension StudioChatTests {
             let a = p.filmMaster!.index(at:frame)!, b = preview.proposed.filmMaster!.index(at:frame)!
             check(a.source == b.source && a.frame == b.frame && a.cut == b.cut,"sound take: no picture shifts")
         }
+        await localLiteralReview(goal,p,preview.proposed)
         local.finishStudioReview(preview,apply:false)
         check(local.project == p && local.pendingStudioReview == nil && !local.history.canUndo,"sound take cancel")
         for input in ["母片换声音 镜2 源1 入2帧","母片换声音 镜2 源1 入26帧","母片换声音 镜2 源0 入24帧"] {
@@ -3548,6 +3807,7 @@ extension StudioChatTests {
         check(pair.before.right.start == 34 && pair.after.right.start == 40 &&
               preview.initialTime == p.frameClock.seconds(34) && local.project == p && local.lookupCount == 0,
               "roll exact preview shows changed part")
+        await localLiteralReview(goal,p,preview.proposed)
         local.finishStudioReview(preview,apply:false)
         check(local.project == p && local.pendingStudioReview == nil && !local.history.canUndo,"roll cancel")
         await local.sendChat(goal)
@@ -3756,6 +4016,7 @@ extension StudioChatTests {
               windows.before.right.start == 34 && windows.after.right.start == 40 &&
               preview.initialTime == p.frameClock.seconds(12) && local.project == p,
               "slide two reviewed cut points")
+        await localLiteralReview(goal,p,preview.proposed)
         local.finishStudioReview(preview,apply:false)
         check(local.project == p && local.pendingStudioReview == nil && !local.history.canUndo,"slide cancel")
         await local.sendChat(goal)
@@ -3988,6 +4249,7 @@ extension StudioChatTests {
         check(row.start == 12 && row.cut.count == 22 && row.cut.pictureStart == 37 && row.cut.soundStart == 26 &&
               preview.initialTime == p.frameClock.seconds(23) && local.project == p,
               "slip review starts at fixed slot midpoint")
+        await localLiteralReview(goal,p,preview.proposed)
         local.finishStudioReview(preview,apply:false)
         check(local.project == p && local.pendingStudioReview == nil && !local.history.canUndo,"slip cancel")
         await local.sendChat(goal)
@@ -4285,6 +4547,7 @@ extension StudioChatTests {
         }
         check(proposal.proposed == expected && proposal.masterExtractRange == 31..<41 &&
               proposal.initialTime == p.frameClock.seconds(31) && local.project == p,"local correct extract preview")
+        await localLiteralReview(goal,p,proposal.proposed)
         local.finishStudioReview(proposal,apply:false)
         check(local.project == p && !local.history.canUndo,"extract cancel")
         await local.sendChat(goal)
@@ -4610,6 +4873,7 @@ extension StudioChatTests {
         }
         check(proposal.proposed == expected && proposal.masterOverwriteRange == 31..<41 &&
               proposal.initialTime == p.frameClock.seconds(35) && local.project == p,"local correct overwrite preview")
+        await localLiteralReview(goal,p,proposal.proposed)
         local.finishStudioReview(proposal,apply:false)
         check(local.project == p && !local.history.canUndo,"overwrite cancel")
         await local.sendChat(goal)
@@ -5024,6 +5288,7 @@ extension StudioChatTests {
         check(proposal.proposed == expected && proposal.masterRelocateRanges?.original == 31..<41 &&
               proposal.masterRelocateRanges?.destination == 50..<60 &&
               proposal.initialTime == p.frameClock.seconds(50) && local.project == p,"local correct relocate preview")
+        await localLiteralReview(goal,p,proposal.proposed)
         local.finishStudioReview(proposal,apply:false)
         check(local.project == p && !local.history.canUndo,"relocate cancel")
         await local.sendChat(goal)
@@ -5252,6 +5517,7 @@ extension StudioChatTests {
         }
         check(proposal.proposed == expected && proposal.masterInsertedSpan == 31..<41 &&
               proposal.initialTime == p.frameClock.seconds(35) && local.project == p,"local correct insert preview")
+        await localLiteralReview(goal,p,proposal.proposed)
         local.finishStudioReview(proposal,apply:false)
         check(local.project == p && !local.history.canUndo,"insert cancel")
         await local.sendChat(goal)
@@ -5583,6 +5849,7 @@ extension StudioChatTests {
         }
         check(proposal.proposed == expected && proposal.masterLiftRange == 31..<41 &&
               proposal.initialTime == p.frameClock.seconds(35) && local.project == p,"local correct lift preview")
+        await localLiteralReview(goal,p,proposal.proposed)
         local.finishStudioReview(proposal,apply:false)
         check(local.project == p && !local.history.canUndo,"lift cancel")
         await local.sendChat(goal)
@@ -5679,6 +5946,7 @@ extension StudioChatTests {
             check(review.masterLiftRanges == spans && review.proposed == expected && local.project == p,"pair one native review")
             local.finishStudioReview(review,apply:false)
         } else { check(false,"pair local review absent: \(local.chatMessages.map(\.text))") }
+        await localLiteralReview(goal,p,expected)
         check(!local.history.canUndo && local.project == p,"pair cancellation makes no edit")
         let a:Step = ("inspect_master_lift_pair",["first":5,"last":8,"second_first":31,"second_last":40])
         let b:Step = ("inspect_master_lift_pair",["first":5,"last":8,"second_first":30,"second_last":40])
@@ -6331,6 +6599,7 @@ extension StudioChatTests {
         try vm.editLayerComp(.update(wantedID))
         check(vm.history.undoStack.count == 1,"native repeated update preserves undo")
         vm.undo(); check(vm.project == p,"native undo restores original preset and stale membership")
+        await localLiteralReview(literal,p,expected,at:601)
         check(StudioLayerCompUpdate.verifies(a,before:p,after:expected),"native full data witness")
         var dirty = expected
         try dirty.updateLayerComp(id:otherID)
@@ -6716,7 +6985,82 @@ extension StudioChatTests {
 
 #if ANIMUSE_CONTROLLER_HOST
 extension StudioChatTests {
+    @MainActor static func holdRigActionInChat() async throws {
+        var p = Project(name:"Local hold")
+        p.fps = 24; p.duration = 720
+        let root = Bone(name:"正面",head:Vec2(100,100),length:30)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#824F2A",commands:Shapes.circle(center:Vec2(120,105),r:20))])
+        let arm = Layer(name:"手臂",kind:.vector,art:art,bounds:art.bounds,boundBoneIDs:[root.id],bindingMode:.rigid)
+        p.bones = [root]; p.layers = [arm]
+        var pose = BoneAnimation()
+        pose.rotation.setKey(time:0,value:45)
+        let clip = ActionClip(name:"动作",duration:1,bones:[root.id:pose],layers:[:])
+        try p.storeAction(clip)
+        try p.linkAction(clipID:clip.id,name:"抬手动作",start:0.5,duration:1)
+        let command = StudioRigHold.example
+        for prefix in ["","Agent：","只用本机，Agent：","Agent：只用本机，","预演：Agent："] {
+            let vm = AppModel()
+            vm.project = p; vm.currentTime = 601
+            vm.plannerKind = .cloud; vm.cloudAPIKey = Agent33Transport.key
+            await vm.sendChat(prefix+command)
+            guard let review = vm.pendingStudioReview,
+                  let action = review.plan.actions.first, let copy = review.proposed.bones.last else {
+                check(false,prefix+" expected local hold review: \(vm.chatMessages.map(\.text))"); continue
+            }
+            check(vm.lookupCount == 0 && vm.project == p && vm.exportRequests.isEmpty &&
+                  !vm.history.canUndo && vm.lastStudioReceipt == nil && vm.conversationFilmRequests.isEmpty,
+                  prefix+" no network, playback, mutation or receipt before review")
+            check(StudioRigHold.isHold(action) && review.initialTime == 0.5 && copy.name == "抬手" &&
+                  review.summary.joined().contains("副本不继承") && review.summary.joined().contains("第12帧") &&
+                  copy.anim.rotation.keys.count == 1 && copy.anim.rotation.keys[0].value == 45 &&
+                  review.proposed.layers.last?.boundBoneIDs == [copy.id] &&
+                  review.proposed.rigSetList.first?.activeRoot(at:0.5) == copy.id,
+                  prefix+" single declared frame, checked copy, independent bindings and preview")
+            let replay = PreparedPlan(review.plan,project:p,at:0)
+            var forged = review.plan, untouched = p
+            forged.clearFirst = true
+            let rejected = ActionApplier.apply(forged,to:&untouched,at:0)
+            check(replay.editedProject == nil && replay.effects.isEmpty &&
+                  rejected.items.first?.isOK == false && untouched == p &&
+                  StudioActions.checkedModelPlan(review.plan,prompt:command).actions.isEmpty,
+                  prefix+" a private hold report is never a replayable tool")
+            vm.finishStudioReview(review,apply:false)
+            check(vm.project == p && vm.currentTime == 601 && !vm.history.canUndo && vm.pendingStudioReview == nil,
+                  prefix+" cancel leaves project and transport alone")
+            await vm.sendChat(prefix+command)
+            guard let accepted = vm.pendingStudioReview else { check(false,"missing second hold preview"); continue }
+            vm.finishStudioReview(accepted,apply:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            if case .bone(let id) = vm.selection { check(id == vm.project.bones.last?.id,"hold selects the visible copy") }
+            else { check(false,"expected new root selection") }
+            check(vm.project == accepted.proposed && reopened == vm.project && vm.project.actions == p.actions &&
+                  vm.project.actionInstances == p.actionInstances && vm.lastStudioReceipt?.tools == ["rig_duplicate"] &&
+                  vm.history.undoStack.count == 1 && vm.currentTime == 0.5 && !vm.isPlaying && vm.lookupCount == 0,
+                  prefix+" exact reviewed IDs, reopen and original Action preserved")
+            vm.undo()
+            check(vm.project == p && vm.currentTime == 601 && !vm.history.canUndo,prefix+" one undo")
+        }
+        let vm = AppModel()
+        vm.project = p; vm.plannerKind = .cloud; vm.cloudAPIKey = Agent33Transport.key
+        for bad in ["不要"+command,command+"；导出视频",command+"清空",command.replacingOccurrences(of:"12",with:"11"),
+                    command.replacingOccurrences(of:"12",with:"12.5"),command.replacingOccurrences(of:"12",with:"17280"),
+                    command.replacingOccurrences(of:"正面",with:"正面#1"),command.replacingOccurrences(of:"抬手",with:"正面")] {
+            await vm.sendChat("Agent："+bad)
+            check(vm.pendingStudioReview == nil && vm.exportRequests.isEmpty && vm.lookupCount == 0 &&
+                  vm.project == p && !vm.history.canUndo,"malformed, ambiguous or inactive hold blocked locally: "+bad)
+        }
+        await vm.sendChat(command)
+        if let stale = vm.pendingStudioReview {
+            vm.mutate(label:"改动作") { $0.actionInstances?[0].weight = 0.5 }
+            let changed = vm.project
+            vm.finishStudioReview(stale,apply:true)
+            check(vm.project == changed && vm.history.undoStack.count == 1 && vm.lastStudioReceipt == nil,
+                  "same-count Action change invalidates the hold")
+        } else { check(false,"missing hold for stale test") }
+    }
+
     @MainActor static func editAngleGroupInChat() async throws {
+        try await holdRigActionInChat()
         typealias Object = [String:Any]
         typealias Step = (String,Object)
         let source = try angleGroupFixture(), group = source.rigSetList[0]
@@ -6738,6 +7082,7 @@ extension StudioChatTests {
             try native.editRigSet(id:group.id,name:index == 2 ? "角色 甲" : group.name,
                                   roots:ids,initial:group.initialRootID)
             let expected = native
+            await localLiteralReview(command,source,expected,at:601)
             check(plan.actions == [a] && StudioRigGroupEdit.verifies(a,before:source,after:expected) &&
                   expected.rigSetList[0].switches == group.switches && expected.rigSetList[1] == source.rigSetList[1],
                   "expected native single-field change with nested angle set")

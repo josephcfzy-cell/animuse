@@ -16,6 +16,9 @@ struct MotionTrackingSheet: View {
     @State private var pointCount = 2
     @State private var rejectOne = false
     @State private var more: [Vec2] = []
+    @State private var radiusOverrides: [Int:TrackingRadii] = [:]
+    @State private var radiusSlot = 0
+    @State private var showRadii = false
     @State private var image: CGImage?
     @State private var range = RangeFields()
     @State private var reading: Task<Void, Never>?
@@ -48,6 +51,14 @@ struct MotionTrackingSheet: View {
     private var sources: [Layer] { vm.project.layers.filter(MotionTracking.isSequence) }
     private var targets: [Layer] { vm.project.layers.filter(MotionTracking.targetCandidate) }
     private var target: UUID? { mode == .stabilize ? sourceID : targetID }
+    private var anchors: [Vec2] {
+        guard let seed else { return [] }
+        guard twoPoints, let second else { return [seed] }
+        return [seed,second] + more
+    }
+    private var requestedRadii: [TrackingRadii?] {
+        radiusOverrides.isEmpty ? [] : anchors.indices.map { radiusOverrides[$0] }
+    }
 
     var body: some View {
         NavigationStack {
@@ -92,11 +103,16 @@ struct MotionTrackingSheet: View {
                                     if twoPoints && second != nil {
                                         Button("撤销上一个点") {
                                             if more.isEmpty { second = nil } else { more.removeLast() }
+                                            trimRadii()
                                             failure = nil
                                         }
                                     }
-                                    Button("清除选点") { seed = nil; second = nil; more = []; failure = nil }
+                                    Button("清除选点") { clearPoints(); failure = nil }
                                 }
+                            }
+                            if seed != nil && proposal == nil && job == nil {
+                                if range.window != nil { radiusControls(image) }
+                                else { Text("要为各点调整模板和搜索半径，请先指定跟踪区间。").font(.caption).foregroundStyle(.secondary) }
                             }
                             if let proposal { review(proposal) }
                             else if job != nil {
@@ -143,8 +159,8 @@ struct MotionTrackingSheet: View {
             .onChange(of: targetID) { _,_ in reset() }
             .onChange(of: mode) { _,_ in reset() }
             .onChange(of: maxGap) { _,_ in reset() }
-            .onChange(of: twoPoints) { _,_ in reset(); second = nil; more = []; pointCount = 2 }
-            .onChange(of: pointCount) { _,_ in reset(); more = Array(more.prefix(pointCount-2)) }
+            .onChange(of: twoPoints) { _,_ in reset(); second = nil; more = []; pointCount = 2; trimRadii() }
+            .onChange(of: pointCount) { _,_ in reset(); more = Array(more.prefix(pointCount-2)); trimRadii() }
             .onChange(of: index) { _,_ in loadImage() }
         }
     }
@@ -213,6 +229,85 @@ struct MotionTrackingSheet: View {
         }.disabled(job != nil)
     }
 
+    private func clearPoints() {
+        seed = nil; second = nil; more = []
+        radiusOverrides = [:]; radiusSlot = 0; showRadii = false
+    }
+
+    private func trimRadii() {
+        let keep = anchors.indices
+        radiusOverrides = radiusOverrides.filter { keep.contains($0.key) }
+        radiusSlot = min(radiusSlot,max(0,keep.count-1))
+    }
+
+    private func radiusControls(_ cg:CGImage) -> some View {
+        let automatic = TrackingRadii(width:cg.width,height:cg.height)
+        let slots = anchors.indices
+        let slot = min(radiusSlot,max(0,slots.count-1))
+        let manual = Binding<Bool>(get:{ radiusOverrides[slot] != nil },set:{ enabled in
+            guard job == nil, proposal == nil, anchors.indices.contains(slot) else { return }
+            radiusOverrides[slot] = enabled ? automatic : nil
+            failure = nil
+        })
+        let current = radiusOverrides[slot] ?? automatic
+        return DisclosureGroup("逐点半径 · \(radiusOverrides.count) 个手动",isExpanded:$showRadii) {
+            if slots.count > 1 {
+                Picker("调整跟踪点",selection:$radiusSlot) {
+                    ForEach(slots,id:\.self) { i in
+                        Text("第 \(i+1) 点 · " + (radiusOverrides[i]?.label ?? "自动")).tag(i)
+                    }
+                }.accessibilityIdentifier("tracking.radii.marker")
+            }
+            Toggle("手动设置第 \(slot+1) 点",isOn:manual).accessibilityIdentifier("tracking.radii.manual")
+            if manual.wrappedValue {
+                Stepper("模板半径 \(current.template)",value:radiusValue(slot,template:true,automatic:automatic),
+                        in:TrackingRadii.templates).accessibilityIdentifier("tracking.radii.template")
+                Stepper("搜索半径 \(current.search)",value:radiusValue(slot,template:false,automatic:automatic),
+                        in:TrackingRadii.searches).accessibilityIdentifier("tracking.radii.search")
+            } else {
+                Text("自动 · 模板 \(current.template) / 搜索 \(current.search)").font(.caption)
+            }
+            if slots.contains(slot) {
+                let p = anchors[slot]
+                let x = Int(p.x * Double(cg.width)), y = Int(p.y * Double(cg.height))
+                if current.bounds(x:x,y:y,width:cg.width,height:cg.height) == nil {
+                    Text("模板超出首帧，请减小模板半径或重新选点。").font(.caption).foregroundStyle(.red)
+                }
+            }
+            Text("分析图 \(cg.width) × \(cg.height) 像素。实线是首帧模板，虚线是首轮候选中心范围，靠边会裁短。缩小搜索会忽略框外的相似目标，请逐张核对。")
+                .font(.caption).foregroundStyle(.secondary)
+        }.accessibilityIdentifier("tracking.radii")
+    }
+
+    private func radiusValue(_ slot:Int, template:Bool, automatic:TrackingRadii) -> Binding<Int> {
+        Binding(get:{
+            let r = radiusOverrides[slot] ?? automatic
+            return template ? r.template : r.search
+        },set:{ value in
+            guard job == nil, proposal == nil, anchors.indices.contains(slot), let r = radiusOverrides[slot],
+                  let next = TrackingRadii(template:template ? value : r.template,search:template ? r.search : value)
+            else { return }
+            radiusOverrides[slot] = next; failure = nil
+        })
+    }
+
+    @ViewBuilder private func radiusOverlay(_ cg:CGImage, size:CGSize) -> some View {
+        if showRadii && range.window != nil && proposal == nil && anchors.indices.contains(radiusSlot) {
+            let point = anchors[radiusSlot]
+            let x = Int(point.x * Double(cg.width)), y = Int(point.y * Double(cg.height))
+            let spec = radiusOverrides[radiusSlot] ?? TrackingRadii(width:cg.width,height:cg.height)
+            if let region = spec.bounds(x:x,y:y,width:cg.width,height:cg.height) {
+                let sx = size.width / CGFloat(cg.width), sy = size.height / CGFloat(cg.height)
+                let side = CGFloat(2*spec.template+1)
+                let patch = CGRect(x:CGFloat(x-spec.template)*sx,y:CGFloat(y-spec.template)*sy,width:side*sx,height:side*sy)
+                let search = CGRect(x:CGFloat(region.x.lowerBound)*sx,y:CGFloat(region.y.lowerBound)*sy,
+                                    width:CGFloat(region.x.count)*sx,height:CGFloat(region.y.count)*sy)
+                Path(search).stroke(Color.white,style:StrokeStyle(lineWidth:1.5,dash:[3,2])).shadow(radius:1)
+                Path(patch).stroke(Color.cyan,lineWidth:2).shadow(radius:1)
+            }
+        }
+    }
+
     private func photo(_ cg: CGImage) -> some View {
         Image(decorative: cg, scale: 1).resizable().aspectRatio(contentMode: .fit)
             .overlay {
@@ -257,16 +352,18 @@ struct MotionTrackingSheet: View {
                                 .foregroundStyle(firstEstimated ? Color.orange : Color.yellow).shadow(color: .black, radius: 2)
                                 .position(map(marker, size))
                         }
+                        radiusOverlay(cg,size:size)
                     }
                     .contentShape(Rectangle())
                     .onTapGesture(coordinateSpace: .local) { loc in
                         guard proposal == nil, job == nil, size.width > 0, size.height > 0 else { return }
                         let tapped = Vec2(Double(loc.x/size.width),Double(loc.y/size.height))
                         if twoPoints && seed != nil {
-                            if second == nil || pointCount == 2 { second = tapped }
+                            if second == nil || pointCount == 2 { second = tapped; radiusOverrides[1] = nil }
                             else if more.count < pointCount-2 { more.append(tapped) }
                             else { failure = "选点已满。需要更换请清除选点。"; return }
-                        } else { seed = tapped }
+                        } else { seed = tapped; radiusOverrides[0] = nil }
+                        radiusSlot = max(0,anchors.count-1)
                         failure = nil
                     }
                 }
@@ -288,6 +385,11 @@ struct MotionTrackingSheet: View {
             if let window = entry.preview.window {
                 Text("\(window.label) · 当前曝光起于第 \(Int((shot.time * entry.source.frameRate).rounded())) 帧")
                     .font(.caption.monospacedDigit()).accessibilityIdentifier("tracking.window.review")
+                if !entry.preview.requestedRadii.isEmpty {
+                    Text(entry.preview.radiiReport).font(.caption.monospacedDigit())
+                        .accessibilityIdentifier("tracking.radii.review")
+                }
+                Button("调整跟踪半径") { reset(); showRadii = true }
             }
             if !shot.extraUV.isEmpty {
                 Text("最大拟合误差 \(shot.fitError, specifier:"%.2f") 分析像素").font(.caption.monospacedDigit())
@@ -309,12 +411,12 @@ struct MotionTrackingSheet: View {
             let channels = twoPoints ? "X、Y、旋转及双轴缩放" : "X、Y"
             Text("\(channels)各 \(entry.preview.keyCount) 个关键帧，含保持帧。写入后可一次撤销。")
                 .font(.footnote)
-            Button("重新选点") { reset(); seed = nil; second = nil; more = [] }
+            Button("重新选点") { reset(); clearPoints() }
         }
     }
 
     private func changeReference() {
-        reset(); seed = nil; second = nil; more = []; loadImage()
+        reset(); clearPoints(); loadImage()
     }
 
     private func cancelRead() {
@@ -382,6 +484,7 @@ struct MotionTrackingSheet: View {
         let other = twoPoints ? second : nil, gap = maxGap
         let extras = twoPoints ? more : []
         let robust = twoPoints && pointCount >= 4 && rejectOne
+        let radii = requestedRadii
         guard !twoPoints || extras.count == pointCount-2 else { return }
         let p = vm.project, rev = vm.revision, epoch = vm.documentEpoch, currentMode = mode
         failure = nil
@@ -389,7 +492,9 @@ struct MotionTrackingSheet: View {
         generation = token
         job = Task { @MainActor in
             let worker = Task.detached(priority: .userInitiated) {
-                try MotionTracking.prepare(sourceID: sourceID, targetID: target, seed: seed, mode: currentMode, secondSeed: other, maxGap: gap, extraSeeds:extras, rejectOne:robust, window:window, in: p)
+                try MotionTracking.prepare(sourceID: sourceID, targetID: target, seed: seed, mode: currentMode,
+                                           secondSeed: other, maxGap: gap, extraSeeds:extras, rejectOne:robust,
+                                           window:window, radii:radii, in: p)
             }
             defer { if token == generation { job = nil } }
             do {
@@ -410,7 +515,9 @@ struct MotionTrackingSheet: View {
 
     private func apply(_ entry: Proposal) {
         guard entry.preview.window == range.window, range.enabled == (entry.preview.window != nil),
+              entry.preview.requestedRadii == requestedRadii,
               entry.epoch == vm.documentEpoch, entry.revision == vm.revision, vm.project == entry.source,
+              (try? entry.preview.project.reconcilingLiveRigEdit(from:entry.source)) == entry.preview.project,
               (try? ProjectFile.validate(entry.preview.project)) != nil else {
             reset(); failure = MotionTracking.Problem.changed.localizedDescription; return
         }

@@ -455,6 +455,9 @@ public enum ChatPlanner {
 
     /// "好了：挥手 ×3、跳跃 ×2。" – what the app says when the model gave no reply of its own.
     public static func summary(for report: ApplyReport) -> String {
+        if report.items.count == 1, let item = report.items.first, item.isOK, StudioRigHold.isHold(item.action) {
+            return "已复制动作定格并切到副本，未复制动作引用。"
+        }
         if report.items.count == 1, let item = report.items.first, item.isOK,
            let window = StudioProduction.trackingWindow(item.action) {
             return window.label + "：" + item.status + "。"

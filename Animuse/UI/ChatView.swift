@@ -524,7 +524,7 @@ struct ChatView: View {
                     .disabled(vm.filmAgent.isRunning)
             }
             if !compressed, !sending, inputFocused, vm.effectivePlannerKind == .cloud {
-                Text("云端可参考本任务近期创作请求；短片制作可能发送角色描述及多次模型请求，可能计费。")
+                Text("Agent 在本机运行。外接模型可参考本任务近期创作请求；短片可能发送角色描述，多次调用可能计费。")
                     .font(.caption2).foregroundStyle(Theme.secondary).padding(.horizontal, 8)
                     .accessibilityIdentifier("chat.agent.cloudNotice")
             }
@@ -846,7 +846,7 @@ private struct AgentFilmCard: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
                         .accessibilityIdentifier("chat.agent.elapsed")
                 }
-                Text("云端请求可能等待较久；切换 App 后由系统分配后台时间。")
+                Text("制作由本机调度；切换 App 后，系统可能暂停任务。")
                     .font(.caption2).foregroundStyle(Theme.secondary)
             }
             if expanded {
@@ -1081,6 +1081,7 @@ struct ChatSettingsSheet: View {
                         Text("内置指令（离线）").tag(PlannerKind.builtin)
                     }
                     .onChange(of: vm.plannerKind) { _, _ in vm.savePlannerSettings() }
+                    Label2(text: "Agent 在本机运行，负责调度、检查和执行。发「Agent：查看本机指令」可查看免 API 的编辑示例。")
                     if vm.plannerKind == .onDevice && !OnDevicePlannerSupport.available {
                         Label2(text: "这台设备的系统里没有端侧模型（需要 iOS 26 以上）。")
                     }
@@ -1091,7 +1092,7 @@ struct ChatSettingsSheet: View {
                         CloudQuickButtonsRow()
                         CloudModelRow()
                         CloudStatusRow()
-                        Label2(text: "云端短片会向你配置的服务发送故事文字和角色描述。含重试最多 8 次请求，可能计费。")
+                        Label2(text: "短片使用外接模型时，会向你配置的服务发送故事文字和角色描述。含重试最多 8 次请求，可能计费。")
                     }
                 } header: { Text("AI") }
                 .listRowBackground(Theme.card)
@@ -1263,7 +1264,7 @@ private struct ChatTaskSheet: View {
             } header: {
                 Text("本工程 · \(sessions.count) 个任务")
             } footer: {
-                Text("同一云端可参考本任务此前发给它的近期创作请求。不会把完整对话、草稿、附件或台词作为历史发送。")
+                Text("同一模型服务可参考本任务此前发给它的近期创作请求。不会把完整对话、草稿、附件或台词作为历史发送。")
             }
         }
         .accessibilityIdentifier("chat.tasks.list")

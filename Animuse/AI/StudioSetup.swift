@@ -1,5 +1,53 @@
 import Foundation
 
+/// The local Agent recognizes a literal, user-authored frame and three
+/// exact names. This report shape is never an executable model preset.
+enum StudioRigHold {
+    static let example = "复制动作定格 第12帧 《正面》 为 《抬手》 加入骨架组 《主角》"
+    static let help = "单独发送「" + example + "」。帧从 0 起，需指定当前生效的原稿与原组名（未分组则填新组名）。只定格动作驱动的通道，不复制引用。"
+    static func claims(_ text:String) -> Bool {
+        text.contains("复制动作定格") || text.contains("privateActionHold")
+    }
+    static func isHold(_ action:ActionSpec) -> Bool {
+        action.preset == "rig_duplicate" && action.shape == "privateActionHold"
+    }
+    static func command(_ prompt:String) -> ActionSpec? {
+        let text = prompt.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard text.utf8.count <= 1280, text.rangeOfCharacter(from:.newlines) == nil,
+              let fields = StudioPhrases.match(#"复制动作定格\s*第\s*([0-9]{1,6})\s*帧\s*《([^《》]{1,80})》\s*为\s*《([^《》]{1,48})》\s*加入骨架组\s*《([^《》]{1,48})》[。]?"#,text),
+              let frame = Int(fields[1]), frame < FrameClock.maxProductionFrames,
+              fields.dropFirst(2).allSatisfy({ name in
+                  StudioSuite.validName(name) && name.utf8.count <= 384 &&
+                  !name.unicodeScalars.contains(where:{ $0.properties.isBidiControl })
+              }) else { return nil }
+        var a = ActionSpec()
+        a.preset = "rig_duplicate"; a.shape = "privateActionHold"; a.from = Double(frame)
+        a.target = fields[2]; a.switchTo = fields[3]; a.text = fields[4]
+        return a
+    }
+
+    static func prepare(_ prompt:String,project:Project) throws -> PreparedPlan {
+        guard let a = command(prompt), let frame = Int(exactly:a.from),
+              let count = project.frameClock.count(seconds:project.duration), frame < count
+        else { throw RigSetError.invalidCut }
+        let roots = project.bones.filter { $0.name.caseInsensitiveCompare(a.target) == .orderedSame }
+        guard roots.count == 1, let root = roots.first, root.name == a.target else { throw RigSetError.missingBone }
+        let t = project.frameClock.seconds(frame)
+        var next = project
+        let copy = try next.duplicateHeldRigAngle(rootID:root.id,name:a.switchTo,groupName:a.text,at:t)
+        guard copy.time == t, next.bone(copy.root)?.name == a.switchTo,
+              next.rigSetList.contains(where:{ $0.name == a.text && $0.rootIDs.contains(root.id) && $0.activeRoot(at:t) == copy.root }),
+              StudioWork.validCelTracks(next) else { throw RigSetError.holdMismatch }
+        var plan = PlanSpec()
+        plan.title = "复制动作定格"; plan.actions = [a]
+        let detail = "第\(frame)帧（从 0 起）· 骨架组《\(a.text)》\n《\(a.target)》→《\(a.switchTo)》" +
+            "\n定格 \(copy.boneKeys) 条骨骼通道、\(copy.layerKeys) 条画稿通道，每条替换为一个可编辑键。" +
+            "\n切到副本后，其他动画仍会播放。原稿和动作引用不变，副本不继承后续动作或循环。"
+        let report = ApplyReport(items:[AppliedAction(action:a,status:detail,endTime:t)],end:t)
+        return PreparedPlan(scene:plan,report:report,verifiedProject:next)
+    }
+}
+
 extension StudioActions {
     /// In-document operations only. None of these names is an app effect.
     static let setupPresets = StudioWork.presets + ["rig_set", "rig_cut", "rig_duplicate", "plane_depth", "multiplane", "rack_focus", "follow_path"]
@@ -55,6 +103,9 @@ extension StudioActions {
     }
 
     static func unsafeEffect(_ plan: PlanSpec) -> ActionSpec? {
+        // A held angle's report is not an instruction. Never replay it as
+        // an ordinary copy, including through "again" or a model tool call.
+        if let held = plan.actions.first(where:StudioRigHold.isHold) { return held }
         if let move = plan.actions.first(where:StudioPlaneTravel.isMove),
            plan.clearFirst || plan.actions.count != 1 { return move }
         if let brush = plan.actions.first(where:StudioInk.isSelectedMagnet),
@@ -91,6 +142,9 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if StudioRigHold.claims(prompt) || plan.actions.contains(where:StudioRigHold.isHold) {
+            return StudioToolScope.reply(StudioRigHold.help)
+        }
         if StudioRigGroupEdit.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioRigGroupEdit.id }) {
             guard let a = StudioRigGroupEdit.command(prompt), !plan.clearFirst, plan.actions == [a]
             else { return StudioToolScope.reply(StudioRigGroupEdit.help) }
@@ -553,7 +607,7 @@ extension StudioActions {
         do {
             if a.preset == "rig_duplicate" {
                 let groupName = a.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let root = bone(name, in: p), !groupName.isEmpty, groupName.count <= 48,
+                guard a.shape.isEmpty, let root = bone(name, in: p), !groupName.isEmpty, groupName.count <= 48,
                       !a.switchTo.isEmpty, a.switchTo.count <= 48 else { return "bad rig duplicate" }
                 if let current = p.rigSetList.first(where: { $0.rootIDs.contains(root.id) }),
                    current.name.caseInsensitiveCompare(groupName) != .orderedSame { return "bad rig duplicate" }

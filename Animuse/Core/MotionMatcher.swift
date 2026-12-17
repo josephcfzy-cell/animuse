@@ -77,23 +77,56 @@ struct TrackingFrame {
     #endif
 }
 
+/// Half-widths in the actual analysis image, not canvas or original movie pixels.
+/// "search" bounds candidate centres, not the outer edge of the candidate patch.
+/// Manual settings cannot exceed the automatic matcher's previous worst case.
+struct TrackingRadii: Equatable, Sendable {
+    static let templates = 4...9
+    static let searches = 10...24
+    let template: Int
+    let search: Int
+
+    init?(template: Int, search: Int) {
+        guard Self.templates.contains(template), Self.searches.contains(search) else { return nil }
+        self.template = template; self.search = search
+    }
+
+    init(width: Int, height: Int) {
+        template = max(Self.templates.lowerBound, min(Self.templates.upperBound, min(width,height)/12))
+        search = max(Self.searches.lowerBound, min(Self.searches.upperBound, max(width,height)/8))
+    }
+
+    /// The first-frame overlay and the matcher clip the same square of centres.
+    /// Never shrink a requested template or move its centre to accommodate an edge.
+    func bounds(x: Int, y: Int, width: Int, height: Int) -> (x:ClosedRange<Int>,y:ClosedRange<Int>)? {
+        guard (24...TrackingFrame.analysisSide).contains(width), (24...TrackingFrame.analysisSide).contains(height),
+              x >= template, x < width-template, y >= template, y < height-template else { return nil }
+        return (max(template,x-search)...min(width-template-1,x+search),
+                max(template,y-search)...min(height-template-1,y+search))
+    }
+
+    var label: String { "\(template)/\(search)" }
+}
+
 /// Translation tracker. Match the *immutable first patch* at every cut so small
 /// changes cannot compound into drift. NCC ignores uniform exposure shifts;
 /// ambiguity or a bad image always aborts. An opt-in recovery may try a
 /// prediction-centred *search*, but this matcher never returns a prediction.
 struct MotionMatcher {
     private let w: Int, h: Int, radius: Int
+    let radii: TrackingRadii
     private let patch: [Int], sum: Int, norm: Double
     private let seed: Vec2
     private var x: Int, y: Int
 
-    init(frame: TrackingFrame, seed: Vec2) throws {
+    init(frame: TrackingFrame, seed: Vec2, radii requested: TrackingRadii? = nil) throws {
         guard (0...1).contains(seed.x), (0...1).contains(seed.y) else { throw MotionTracking.Problem.seed }
         let w = frame.width, h = frame.height
-        let r = max(4, min(9, min(w, h) / 12))
+        let radii = requested ?? TrackingRadii(width:w,height:h)
+        let r = radii.template
         let x = Int((seed.x * Double(w)).rounded(.down))
         let y = Int((seed.y * Double(h)).rounded(.down))
-        guard x >= r, y >= r, x < w - r, y < h - r else { throw MotionTracking.Problem.seed }
+        guard radii.bounds(x:x,y:y,width:w,height:h) != nil else { throw MotionTracking.Problem.seed }
         var patch = [Int](), sum = 0, squares = 0
         for j in (y-r)...(y+r) {
             for i in (x-r)...(x+r) {
@@ -104,13 +137,12 @@ struct MotionMatcher {
         let n = patch.count
         let norm = sqrt(Double(n * squares - sum * sum))
         guard norm >= 7 * Double(n) else { throw MotionTracking.Problem.flat }
-        self.w = w; self.h = h; self.radius = r; self.seed = seed
+        self.w = w; self.h = h; self.radius = r; self.seed = seed; self.radii = radii
         self.x = x; self.y = y; self.patch = patch; self.sum = sum; self.norm = norm
     }
 
     mutating func locate(_ frame: TrackingFrame, index: Int, near prediction: Vec2? = nil) throws -> (point: Vec2, score: Double) {
         guard w == frame.width, h == frame.height else { throw MotionTracking.Problem.size }
-        let reach = max(10, min(24, max(w,h)/8))
         var cx = x, cy = y
         if let prediction {
             // The user's touch is subpixel. The template is centred on the
@@ -123,8 +155,9 @@ struct MotionMatcher {
             else { throw MotionTracking.Problem.continuity(index) }
             cx = px; cy = py
         }
-        let x0 = max(radius,cx-reach), x1 = min(w-radius-1,cx+reach)
-        let y0 = max(radius,cy-reach), y1 = min(h-radius-1,cy+reach)
+        guard let region = radii.bounds(x:cx,y:cy,width:w,height:h) else { throw MotionTracking.Problem.continuity(index) }
+        let x0 = region.x.lowerBound, x1 = region.x.upperBound
+        let y0 = region.y.lowerBound, y1 = region.y.upperBound
         let stride = x1 - x0 + 1, count = patch.count
         var scores = [Double](repeating: -1, count: stride*(y1-y0+1))
         var best = -1.0, bx = x, by = y
