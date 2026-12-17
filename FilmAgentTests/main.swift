@@ -388,6 +388,40 @@ enum FilmAgentTests {
             .init(time:0,centre:Vec2(240,135),zoom:2,box:Rect(minX:-20,minY:10,maxX:80,maxY:60))
         ],width:480,height:270)
         check(impossibleLens==nil,"camera never expands outside the stage to hide impossible geometry")
+        // Subject margin is distinct from the stage viewport. With a
+        // 93.9% safe box, an already edge-fitting subject needs pullback.
+        let edgeBox = Rect(minX:120,minY:80,maxX:360,maxY:190)
+        let edgeFrame = DirectorStage.EnsembleFrame(time:0,centre:Vec2(240,135),zoom:2,box:edgeBox)
+        let edgeLens = try DirectorStage.ensembleLens([edgeFrame],width:480,height:270,safeFraction:0.939)
+        check(edgeLens != nil && (edgeLens?.expansion ?? 0)>1 &&
+              DirectorStage.ensembleFits(edgeBox,centre:edgeFrame.centre+(edgeLens?.shift ?? .zero),
+                zoom:2/(edgeLens?.expansion ?? 1),width:480,height:270,safeFraction:0.939),
+              "contact safe margin causes bounded pullback")
+        check(!DirectorStage.ensembleFits(edgeBox,centre:edgeFrame.centre,zoom:2,width:480,height:270,safeFraction:0.939),
+              "ordinary edge fit does not certify contact safe margin")
+        let noMargin = try DirectorStage.ensembleLens([edgeFrame],width:480,height:270,safeFraction:1)
+        check(abs((noMargin?.expansion ?? 0)-1)<1e-7,"old no-margin behavior preserved")
+        let badFraction = try DirectorStage.ensembleLens([edgeFrame],width:480,height:270,safeFraction:0)
+        check(badFraction==nil,"invalid safe fraction rejected")
+        // An actual bone tail beyond the painted rectangle must participate
+        // in the independent contact box and cannot be hidden by its art.
+        var contactScene = originalCamera
+        var contactBone = Bone(name:"Contact palm",head:Vec2(240,135),length:100)
+        contactBone.restAngle = 0
+        contactScene.bones = [contactBone]
+        let contactSpec = DirectorStage.ContactFrameSpec(layers:[actor.id],palms:[(actor.id,contactBone.id)])
+        let contactBox = DirectorStage.contactFrameBox(contactSpec,pose:Pose(project:contactScene,time:0))
+        check((contactBox?.maxX ?? 0)>=340,"contact geometry includes palm tail outside art")
+        let beforeContact = contactScene
+        let contactReports = try DirectorStage.repairEnsembleCamera(cuts:[0..<24,24..<48],members:[[actor]],
+            eligible:[0],in:&contactScene,safeFraction:0.939,
+            focusBox:{ pose,_ in DirectorStage.contactFrameBox(contactSpec,pose:pose) })
+        check(contactReports.count==1 && contactScene.bones==beforeContact.bones &&
+              contactScene.layers==beforeContact.layers,"contact crop repair changes only camera")
+        let contactSamples = try DirectorStage.contactCameraSamples(contactSpec,cut:0..<24,in:contactScene)
+        check((contactSamples ?? 0)>24,"contact margin re-read at subframe samples")
+        check(contactScene.camera.zoom.value(at:1)==beforeContact.camera.zoom.value(at:1),
+              "contact reframe preserves next shot")
         // Layer coordinates remain unchanged; only evaluated skeletal art moves.
         var skinned = p
         var bone = Bone(name:"PresenceBone",head:bounds.center,length:40)

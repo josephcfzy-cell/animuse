@@ -1814,6 +1814,7 @@ enum DirectorStage {
         var exitDirections: [[Double?]] = []
         var exitCamera: [(x:Double,y:Double,z:Double)] = []
         var possessions: [String: PropContinuity] = [:]
+        var contactProps:[Int:UUID] = [:]
         let cuts = board.cuts(seconds)
         let carryRun = try board.sharedCarryRun(brief:brief)
         if let run = carryRun {
@@ -2096,7 +2097,10 @@ enum DirectorStage {
                     : sharedPushPull ? "director:shared-push-pull-proof:" : "director:shared-lift-proof:"
                 if carryRunMember {
                     p.layers[index].tags.append("director:shared-carry-cut-proof:\(k):\(k+1):shutter")
-                } else { p.layers[index].tags.append(proof+"\(k+1):shutter") }
+                } else {
+                    p.layers[index].tags.append(proof+"\(k+1):shutter")
+                    contactProps[k] = p.layers[index].id
+                }
             }
             if k + 1 < board.shots.count {
                 // A cut marker limits shutter rays to their shot, but the
@@ -2150,6 +2154,39 @@ enum DirectorStage {
             for repair in repairs {
                 let tag = "director:ensemble-camera:\(repair.shot+1):\(repair.expansion):\(repair.shift.x):\(repair.shift.y)"
                 p.layers[rigs[0].base].tags.append(tag)
+            }
+        }
+        // Contact shots already have verified IK. Do not invalidate that
+        // proof with a generic full-body reframe: include the actual palms,
+        // both heads/torsos, acting arm art and the shared prop instead.
+        if !explicitCamera,walks.isEmpty,matches.isEmpty,carryRun==nil,
+           !blocking.contains(where:{ $0.recalled != nil || $0.matchCamera }),
+           rigs.count==2,sources.allSatisfy({ if case .drawing = $0 { return true }; return false }) {
+            let members = framingMembers(rigs,in:p)
+            var inspected = 0
+            for k in board.shots.indices {
+                let shot = board.shots[k]
+                guard ["全景","双人"].contains(shot.lens),
+                      let action = shot.moves.first,shot.moves==[action,action],
+                      ["握手","拥抱","共同抬举","共同搬运","共同推拉"].contains(action) else { continue }
+                let prefix = "director:contact-camera:\(k+1)"
+                guard inspected<4,let spec = contactFrameSpec(rigs,embrace:action=="拥抱",
+                    prop:contactProps[k],in:p),
+                    (["握手","拥抱"].contains(action) || contactProps[k] != nil) else {
+                    p.layers[rigs[0].base].tags.append(prefix+":unavailable")
+                    continue
+                }
+                inspected += 1
+                var trial = p
+                let reports = try repairEnsembleCamera(cuts:cuts,members:members,eligible:[k],in:&trial,
+                    safeFraction:0.939,focusBox:{ pose,_ in contactFrameBox(spec,pose:pose) })
+                if let count = try contactCameraSamples(spec,cut:cuts[k],in:trial) {
+                    p = trial
+                    let state = reports.isEmpty ? "kept" : "repaired"
+                    p.layers[rigs[0].base].tags.append(prefix+":\(state):\(count)")
+                } else {
+                    p.layers[rigs[0].base].tags.append(prefix+":unavailable")
+                }
             }
         }
         try ProjectFile.validate(p)
@@ -2481,9 +2518,10 @@ enum DirectorStage {
     /// camera movement: new zoom = old zoom / r, centre = old centre+d.
     /// A constant shift alone is preferred. Otherwise reuse the exact
     /// continuous reciprocal-zoom feasibility solver used by dialogue.
-    static func ensembleLens(_ frames:[EnsembleFrame],width:Double,height:Double) throws
+    static func ensembleLens(_ frames:[EnsembleFrame],width:Double,height:Double,safeFraction:Double = 1) throws
         -> (expansion:Double,shift:Vec2)? {
-        guard !frames.isEmpty,frames.count<=1440,width.isFinite,height.isFinite,width>0,height>0 else { return nil }
+        guard !frames.isEmpty,frames.count<=1440,width.isFinite,height.isFinite,width>0,height>0,
+              safeFraction.isFinite,safeFraction>0,safeFraction<=1 else { return nil }
         let w = width/2,h = height/2
         typealias Bound = FilmAgentStory.AffineLensBound
         var xl:[Bound] = [],xu:[Bound] = [],yl:[Bound] = [],yu:[Bound] = []
@@ -2499,10 +2537,10 @@ enum DirectorStage {
             yl.append(.init(intercept:-c.y,slope:h/z))
             yu.append(.init(intercept:height-c.y,slope:-h/z))
             // The full evaluated box must stay inside that viewport.
-            xl.append(.init(intercept:b.maxX-c.x,slope:-w/z))
-            xu.append(.init(intercept:b.minX-c.x,slope:w/z))
-            yl.append(.init(intercept:b.maxY-c.y,slope:-h/z))
-            yu.append(.init(intercept:b.minY-c.y,slope:h/z))
+            xl.append(.init(intercept:b.maxX-c.x,slope:-safeFraction*w/z))
+            xu.append(.init(intercept:b.minX-c.x,slope:safeFraction*w/z))
+            yl.append(.init(intercept:b.maxY-c.y,slope:-safeFraction*h/z))
+            yu.append(.init(intercept:b.minY-c.y,slope:safeFraction*h/z))
         }
         guard let x = try FilmAgentStory.lensExpansionRange(lower:xl,upper:xu,maximum:lowest),
               let y = try FilmAgentStory.lensExpansionRange(lower:yl,upper:yu,maximum:lowest) else { return nil }
@@ -2519,9 +2557,94 @@ enum DirectorStage {
         return (r,Vec2(dx,dy))
     }
 
-    static func repairEnsembleCamera(cuts:[Range<Int>],members:[[Layer]],eligible:[Int],in p:inout Project) throws -> [EnsembleRepair] {
+    static func ensembleFits(_ box:Rect,centre:Vec2,zoom:Double,width:Double,height:Double,
+                             safeFraction:Double = 1) -> Bool {
+        guard [box.minX,box.minY,box.maxX,box.maxY,centre.x,centre.y,zoom,width,height,safeFraction]
+            .allSatisfy(\.isFinite),!box.isEmpty,zoom>=1,width>0,height>0,
+              safeFraction>0,safeFraction<=1 else { return false }
+        let x = width/(2*zoom),y = height/(2*zoom),e = 1e-6
+        return box.minX>=centre.x-safeFraction*x-e && box.maxX<=centre.x+safeFraction*x+e &&
+            box.minY>=centre.y-safeFraction*y-e && box.maxY<=centre.y+safeFraction*y+e &&
+            centre.x-x >= -e && centre.x+x<=width+e && centre.y-y >= -e && centre.y+y<=height+e
+    }
+
+    struct ContactFrameSpec {
+        let layers:[UUID]
+        let palms:[(layer:UUID,bone:UUID)]
+    }
+
+    static func contactFrameSpec(_ rigs:[Rig],embrace:Bool,prop:UUID?,in p:Project) -> ContactFrameSpec? {
+        guard rigs.count==2 else { return nil }
+        var layers:[UUID] = [],palms:[(layer:UUID,bone:UUID)] = []
+        let arms = embrace ? ["近臂","远臂"] : ["近臂"]
+        for rig in rigs {
+            for name in ["头","躯干"]+arms {
+                guard let i = rig.joints[name],p.layers.indices.contains(i) else { return nil }
+                let layer = p.layers[i]
+                layers.append(layer.id)
+                if arms.contains(name) {
+                    guard let chain = rig.drawnLimbs[name],chain.count==3,
+                          let tip = chain.last,p.bones.indices.contains(tip),
+                          layer.boundBoneIDs.last==p.bones[tip].id else { return nil }
+                    palms.append((layer.id,p.bones[tip].id))
+                }
+            }
+        }
+        if let prop {
+            guard let layer = p.layer(prop),layer.tags.contains("director:shared-lift") else { return nil }
+            layers.append(prop)
+        }
+        guard Set(layers).count==layers.count,Set(palms.map { $0.bone }).count==palms.count else { return nil }
+        return .init(layers:layers,palms:palms)
+    }
+
+    /// Include evaluated art, not merely the group bounds, plus exact
+    /// palm head/tail positions even if those lie beyond the painted hand.
+    static func contactFrameBox(_ spec:ContactFrameSpec,pose:Pose) -> Rect? {
+        guard pose.depthPlanes==nil,!spec.layers.isEmpty,!spec.palms.isEmpty else { return nil }
+        var box:Rect?
+        for id in spec.layers {
+            guard let layer = pose.project.layer(id),pose.isVisible(layer),
+                  let b = EvaluatedFraming.bounds(id,pose:pose),!b.isEmpty,
+                  [b.minX,b.minY,b.maxX,b.maxY].allSatisfy(\.isFinite) else { return nil }
+            box = box.map { $0.union(b) } ?? b
+        }
+        guard var result = box else { return nil }
+        for mark in spec.palms {
+            guard let bone = pose.project.bone(mark.bone),
+                  pose.boneWorld[bone.id] != nil,!pose.inactiveBoneIDs.contains(bone.id),
+                  let m = pose.layerTransform[mark.layer] else { return nil }
+            for point in [m.apply(pose.boneHead(bone)),m.apply(pose.boneTail(bone))] {
+                guard point.x.isFinite,point.y.isFinite else { return nil }
+                result = result.union(Rect(minX:point.x,minY:point.y,maxX:point.x,maxY:point.y))
+            }
+        }
+        return result
+    }
+
+    /// Read back the final camera and evaluated art again, even if the
+    /// optimizer made no edits. A missing proof is not a passing audit.
+    static func contactCameraSamples(_ spec:ContactFrameSpec,cut:Range<Int>,in p:Project) throws -> Int? {
+        guard cut.count<=240,p.camera.useTrackCenter,p.camera.multiplane==nil,
+              p.camera.smartChannels==nil,p.camera.subjectCues==nil else { return nil }
+        let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,times.count<=1440,
+              p.bones.count+p.layers.count<=500_000/times.count else { return nil }
+        for time in times {
+            try Task.checkCancellation()
+            let pose = Pose(project:p,time:time)
+            guard let box = contactFrameBox(spec,pose:pose),
+                  ensembleFits(box,centre:pose.camera.center,zoom:pose.camera.zoom,
+                               width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.939) else { return nil }
+        }
+        return times.count
+    }
+
+    static func repairEnsembleCamera(cuts:[Range<Int>],members:[[Layer]],eligible:[Int],in p:inout Project,
+                                     safeFraction:Double = 1,focusBox:((Pose,Int)->Rect?)? = nil) throws -> [EnsembleRepair] {
         let original = p,clock = p.frameClock
-        guard !members.isEmpty,members.allSatisfy({ !$0.isEmpty }),
+        guard safeFraction.isFinite,safeFraction>0,safeFraction<=1,
+              !members.isEmpty,members.allSatisfy({ !$0.isEmpty }),
               let total = clock.count(seconds:p.duration),total>0,total<=1440,
               !cuts.isEmpty,cuts.first?.lowerBound==0,cuts.last?.upperBound==total,
               cuts.allSatisfy({ !$0.isEmpty }),
@@ -2543,11 +2666,7 @@ enum DirectorStage {
             return lo...hi
         }
         func fits(_ box:Rect,centre:Vec2,zoom:Double) -> Bool {
-            guard zoom.isFinite,zoom>=1,centre.x.isFinite,centre.y.isFinite else { return false }
-            let x = w/zoom,y = h/zoom,e = 1e-6
-            return box.minX>=centre.x-x-e && box.maxX<=centre.x+x+e &&
-                box.minY>=centre.y-y-e && box.maxY<=centre.y+y+e &&
-                centre.x-x >= -e && centre.x+x<=2*w+e && centre.y-y >= -e && centre.y+y<=2*h+e
+            ensembleFits(box,centre:centre,zoom:zoom,width:2*w,height:2*h,safeFraction:safeFraction)
         }
         var candidate = p,reports:[EnsembleRepair] = []
         for shot in Set(eligible).sorted() {
@@ -2568,6 +2687,9 @@ enum DirectorStage {
                 guard pose.depthPlanes==nil else { break }
                 var ensemble:Rect?
                 var complete = true
+                if let focusBox {
+                    ensemble = focusBox(pose,shot)
+                } else {
                 for actor in members {
                     var subject:Rect?
                     for layer in actor {
@@ -2581,13 +2703,14 @@ enum DirectorStage {
                     guard complete,let subject else { complete = false;break }
                     ensemble = ensemble.map { $0.union(subject) } ?? subject
                 }
+                }
                 guard complete,let box = ensemble else { break }
                 let c = pose.camera.center,z = pose.camera.zoom
                 if !fits(box,centre:c,zoom:z) { clipped = true }
                 evidence.append(.init(time:time,centre:c,zoom:z,box:box))
             }
             guard evidence.count==times.count,clipped,
-                  let solution = try ensembleLens(evidence,width:2*w,height:2*h) else { continue }
+                  let solution = try ensembleLens(evidence,width:2*w,height:2*h,safeFraction:safeFraction) else { continue }
             var trial = candidate
             for i in xkeys { trial.camera.x.keys[i].value += solution.shift.x }
             for i in ykeys { trial.camera.y.keys[i].value += solution.shift.y }
@@ -2599,7 +2722,8 @@ enum DirectorStage {
                 guard pose.depthPlanes==nil,
                       pose.camera.center.distance(to:item.centre+solution.shift)<1e-6,
                       abs(pose.camera.zoom-item.zoom/solution.expansion)<1e-7,
-                      fits(item.box,centre:pose.camera.center,zoom:pose.camera.zoom) else {
+                      fits(item.box,centre:pose.camera.center,zoom:pose.camera.zoom),
+                      focusBox.map({ $0(pose,shot)==item.box }) ?? true else {
                     verified = false;break
                 }
             }

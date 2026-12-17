@@ -940,6 +940,18 @@ extension AppModel {
                             filmAgent.steps.append("镜 \(shot) · 自动群像构图返修 · \(result) · 全身矢量边界及默认快门采样复检通过")
                         }
                     }
+                    let contactCamera = "director:contact-camera:"
+                    for tag in root.tags where tag.hasPrefix(contactCamera) {
+                        let fields = tag.dropFirst(contactCamera.count).split(separator:":")
+                        guard fields.count>=2,let shot = Int(fields[0]) else { continue }
+                        if fields.count==3,let samples = Int(fields[2]),samples>0,
+                           fields[1]=="kept" || fields[1]=="repaired" {
+                            let status = fields[1]=="repaired" ? "自动返修" : "原机位保留"
+                            filmAgent.steps.append("镜 \(shot) · 接触构图\(status) · 双方头躯干、参与手臂、实际掌端及相关道具 93.9% 安全框 · \(samples) 个时间采样复检通过（不含遮挡证明）")
+                        } else {
+                            filmAgent.steps.append("镜 \(shot) · 接触安全框未能确认，保留已验证的 IK 接触；未证明轮廓完整入镜")
+                        }
+                    }
                     let embrace = "director:drawn-embrace:"
                     for tag in root.tags where tag.hasPrefix(embrace) {
                         let fields = tag.dropFirst(embrace.count).split(separator:":")

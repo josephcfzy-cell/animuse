@@ -951,6 +951,22 @@ enum FilmAgentStory {
         guard cropped.isDisjoint(with:overlap.cameraLocks) else {
             throw DirectionFailure("跨镜对白的镜头已保留，但说话口型超出画框。请调整机位或取消跨镜对白，不自动拉远。")
         }
+        // A later speech pass must not overwrite a contact camera proof.
+        // Other shots remain eligible for the existing speech repair.
+        let contactPrefix = "director:contact-camera:"
+        let contactLocks = Set(p.layers.filter { $0.parentID==nil }.flatMap { layer in
+            layer.tags.compactMap { tag -> Int? in
+                guard tag.hasPrefix(contactPrefix) else { return nil }
+                let fields = tag.dropFirst(contactPrefix.count).split(separator:":")
+                guard fields.count==3,["kept","repaired"].contains(String(fields[1])),
+                      let shot = Int(fields[0]),shot>0,shot<=shots.count,
+                      let count = Int(fields[2]),count>0 else { return nil }
+                return shot-1
+            }
+        })
+        guard cropped.isDisjoint(with:contactLocks) else {
+            throw DirectionFailure("接触镜头已完成安全构图复检，但对白口型需要另行调整；保留接触机位，不自动覆盖。")
+        }
         // Film Agent owns this simple 2D generated camera, not a user's 3D
         // camera, subject-follow rig or multi-plane lens. Never reset those.
         guard p.camera.useTrackCenter, p.camera.multiplane == nil,
