@@ -1079,6 +1079,7 @@ extension AppModel {
                 } else { filmAgent.steps.append("视觉审片通过（逐镜三点时序采样）") }
             }
             if deviceDraft == nil && !script.scenic {
+                filmAgent.steps.append(contentsOf:try DirectorStage.originalPerformanceNotes(board,in:film))
                 let prefix = "director:shared-lift-proof:"
                 for layer in film.layers where layer.tags.contains("director:shared-lift") {
                     let pushPrefix = "director:shared-push-pull-proof:"
@@ -1145,10 +1146,6 @@ extension AppModel {
                             let formatted=String(format:"%.1f",margin)
                             filmAgent.steps.append("镜 \(shot) · \(role.name) · 估算重心越界 \(outside)/\(support) 接地帧，动态投影越界 \(unstable)/\(dynamic)，最小静态余量 \(formatted) px（二维近似诊断，非受力证明）")
                         } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 重心诊断不适用当前骨架或采样预算") }
-                    }
-                    for tag in root.tags where tag.hasPrefix("director:original-performance:") {
-                        let fields=tag.split(separator:":")
-                        if fields.count==5 { filmAgent.steps.append("镜 \(fields[2]) · \(role.name) · AI 原创 \(fields[3]) 条关节曲线 · \(fields[4]) 个时间采样回读通过") }
                     }
                     let shadowPrefix = "director:foot-shadow-proof:"
                     for tag in root.tags where tag.hasPrefix(shadowPrefix) {

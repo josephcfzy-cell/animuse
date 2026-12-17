@@ -2610,8 +2610,15 @@ enum DirectorStage {
             }
         }
         guard meaningful else { throw bad }
+        let root=candidate.layers[rig.base]
         for t in times {
             try Task.checkCancellation()
+            guard let target=DirectorBoard.OriginalPerformance.bodySample(keys,frames:frames,frame:t*24),
+                  abs(root.anim.x.value(at:t)-x-target.x)<1e-6,
+                  abs(root.anim.y.value(at:t)-y-target.y)<1e-6,
+                  abs(root.anim.rotation.value(at:t)-target.lean)<1e-6,
+                  abs(root.anim.scaleX.value(at:t)-sx)<1e-6,
+                  abs(root.anim.scaleY.value(at:t)-1)<1e-6 else { throw bad }
             let pose=Pose(project:candidate,time:t)
             for leg in legs {
                 let layer=candidate.layers[leg.layer],foot=candidate.bones[leg.chain[2]]
@@ -2634,6 +2641,30 @@ enum DirectorStage {
               report.supported==cut.count,report.outside==0 else { throw bad }
         p=candidate
         return times.count
+    }
+
+    /// Read the native receipts shared by both director interfaces. A body
+    /// proof is distinct from an arm curve count or approximate balance note.
+    static func originalPerformanceNotes(_ board:DirectorBoard,in p:Project) throws -> [String] {
+        var notes=[String]()
+        for (shot,item) in board.shots.enumerated() {
+            for perf in item.originalPerformance ?? [] {
+                guard board.cast.indices.contains(perf.actor),
+                      let root=p.layers.first(where:{$0.parentID==nil && $0.order==30+perf.actor*50 && $0.name==board.cast[perf.actor].name}) else {
+                    throw DirectionFailure("原创表演记录缺少演员图层。")
+                }
+                let prefix="director:original-performance:\(shot+1):\(perf.curves.count):"
+                guard let tag=root.tags.first(where:{$0.hasPrefix(prefix)}),
+                      let count=Int(tag.dropFirst(prefix.count)),count>0 else { throw DirectionFailure("原创表演缺少原生曲线验证记录。") }
+                if !perf.curves.isEmpty { notes.append("镜 \(shot+1) · \(root.name) · AI 原创 \(perf.curves.count) 条关节曲线 · \(count) 个时间采样") }
+                if perf.body != nil {
+                    let support="director:original-body-support:\(shot+1):"
+                    guard let tag=root.tags.first(where:{$0.hasPrefix(support)}),let samples=Int(tag.dropFirst(support.count)),samples>0 else { throw DirectionFailure("原创身体动作缺少双脚接地验证记录。") }
+                    notes.append("镜 \(shot+1) · \(root.name) · 原创身体平移/倾斜 + 双腿联合 IK · \(samples) 个时间采样脚踝与脚端锁定，静态支撑代理通过")
+                }
+            }
+        }
+        return notes
     }
 
     /// Install independently authored upper-body curves into native
@@ -3311,6 +3342,7 @@ enum DirectorStage {
         _ = try gestureNotes(board,seconds:seconds,in:p)
         _ = try handshakeNotes(board,seconds:seconds,in:p)
         _ = try throwNotes(board,seconds:seconds,in:p)
+        _ = try originalPerformanceNotes(board,in:p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         for actor in profilePlates.keys {

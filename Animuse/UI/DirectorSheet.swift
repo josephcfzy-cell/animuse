@@ -591,6 +591,7 @@ struct DirectorSheet:View {
             }
             for note in try DirectorStage.lightNotes(b,brief:visualBrief,seconds:seconds,in:film) { trace.step(note) }
             for note in try DirectorStage.gestureNotes(b,seconds:seconds,in:film) { trace.step(note) }
+            for note in try DirectorStage.originalPerformanceNotes(b,in:film) { trace.step(note) }
             for note in try DirectorStage.timedLensNotes(b,brief:visualBrief,seconds:seconds,in:film) { trace.step(note) }
             status = "渲染并检查预演"
             let times = (0..<(seconds*4)).map { Double($0)/4 }

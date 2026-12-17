@@ -668,3 +668,21 @@ extension ProductionAgentTests {
         XCTAssertFalse(body.valid)
     }
 }
+
+
+extension ProductionAgentTests {
+    func testOriginalBodyRejectsMissingSupportReceipt() throws {
+        var perf=DirectorBoard.OriginalPerformance(actor:0,curves:[])
+        perf.body=[.init(at:0,x:0,y:0,lean:0),.init(at:50,x:0,y:18,lean:0),.init(at:100,x:0,y:0,lean:0)]
+        var shot=DirectorBoard.Shot(beat:"屈身",lens:"全景",moves:["表情"],end:[34],weight:1)
+        shot.originalPerformance=[perf]
+        let board=DirectorBoard(title:"测试",setting:"庭院",cast:[.init(name:"林舟",design:"原创角色")],shots:[shot])
+        var project=Project()
+        var layer=Layer(name:"林舟",kind:.group,order:30,tags:["director:original-performance:1:0:48"])
+        project.layers=[layer]
+        XCTAssertThrowsError(try DirectorStage.originalPerformanceNotes(board,in:project))
+        layer.tags.append("director:original-body-support:1:48")
+        project.layers=[layer]
+        XCTAssertEqual(try DirectorStage.originalPerformanceNotes(board,in:project).count,1)
+    }
+}
