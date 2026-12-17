@@ -1321,8 +1321,8 @@ private struct FilmMotionWindow: Sendable {
 /// Independent serial Metal previews never contend for the editor's live renderer.
 /// Only bounded PNG data crosses the actor boundary.
 actor ShortFilmFrameBuilder {
-    func stage(_ board:DirectorBoard,brief:String,seconds:Int,sources:[DirectorStage.Source],original:Project, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil) throws -> Project {
-        try DirectorStage.compile(board,brief:brief,seconds:seconds,sources:sources,original:original,originalSets:originalSets,originalProps:originalProps)
+    func stage(_ board:DirectorBoard,brief:String,seconds:Int,sources:[DirectorStage.Source],original:Project, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil, shotRepair:DirectorShotRepair? = nil) throws -> Project {
+        try DirectorStage.compile(board,brief:brief,seconds:seconds,sources:sources,original:original,originalSets:originalSets,originalProps:originalProps,shotRepair:shotRepair)
     }
 
     func directorPreview(_ project:Project,times:[Double]) throws -> [Data] {

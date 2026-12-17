@@ -1043,8 +1043,9 @@ extension AppModel {
                 if findings.contains(where:{ !$0.issues.isEmpty }) {
                     phase = "视觉资产返修"
                     update(phase,0.40,"按审片结果重绘至多三件原创角色、场景或道具，再重新编排镜头")
+                    let shotRepair=try DirectorShotRepair.plan(findings,board:board,brief:brief)
                     var revisedSources = script.sources
-                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,redrawActor:{ i in
+                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i in
                         let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil)
                         try check()
                         revisedSources[i] = .drawing(art.parts)
@@ -1056,16 +1057,21 @@ extension AppModel {
                     script.originalSets = revised.sets
                     script.originalProps = revised.props
                     script.sources = revisedSources
+                    script.shotRepair = shotRepair
                     // Preserve the original unpaced clock for dubbing recovery,
                     // but never restore rejected art or mismatched mouth shapes.
                     voiceScript.originalSets = revised.sets
                     voiceScript.originalProps = revised.props
                     voiceScript.sources = revisedSources
+                    voiceScript.shotRepair = shotRepair
                     film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false,deviceDraft:nil)
                     try check()
                     let second = try await inspect(film)
                     guard second.allSatisfy({ $0.issues.isEmpty }) else {
                         throw DirectionFailure("实际画面返修后仍有视觉问题，已停止交付。")
+                    }
+                    if !shotRepair.isEmpty {
+                        filmAgent.steps.append("原生镜头返修 · \(shotRepair.camera.count) 镜构图、\(shotRepair.gestures.values.reduce(0){$0+$1.count}) 项手势幅度 · 已复检")
                     }
                     filmAgent.steps.append("视觉返修后逐镜复检通过（三点时序采样，不代表全帧质量）")
                 } else { filmAgent.steps.append("视觉审片通过（逐镜三点时序采样）") }
@@ -1781,7 +1787,7 @@ private actor FilmAgentWorker {
             return try FilmAgentStory.scenic(script.board,seconds:seconds,hasBackdrop:hasBackdrop,brief:brief)
         }
         return try DirectorStage.compile(script.board,brief:brief,seconds:seconds,sources:script.sources,
-                                         original:source,includeScenery:!hasBackdrop,originalSets:script.originalSets,originalProps:script.originalProps)
+                                         original:source,includeScenery:!hasBackdrop,originalSets:script.originalSets,originalProps:script.originalProps,shotRepair:script.shotRepair)
     }
 
     private func previewStage(_ board:DirectorBoard,brief:String,seconds:Int,scenery:Bool,originalSets:[String:DirectorScenery]) throws -> Project {

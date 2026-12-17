@@ -2310,12 +2310,16 @@ enum DirectorStage {
         return plan.notes
     }
 
-    static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil) throws -> Project {
+    static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil, shotRepair:DirectorShotRepair? = nil) throws -> Project {
         _ = try board.checked(brief:brief)
         try board.validateClock(seconds)
         guard (6...60).contains(seconds),board.shots.count <= seconds*2,sources.count == board.cast.count else { throw DirectionFailure("请确认片长和所有角色素材。") }
         let imported = Set(sources.indices.filter { if case .branch = sources[$0] { return true }; return false })
         try board.validateGestures(brief:brief,seconds:seconds,imported:imported)
+        if let shotRepair, !shotRepair.isEmpty {
+            try shotRepair.validate(board:board,brief:brief)
+            guard sources.allSatisfy({ if case .drawing = $0 { return true }; return false }) else { throw DirectionFailure("镜头返修仅支持原创角色。") }
+        }
         var p = Project(name:board.title)
         p.canvasWidth = 1920
         p.canvasHeight = 1080
@@ -2571,8 +2575,15 @@ enum DirectorStage {
                         if carryRunMember,let run = carryRun {
                             travel = Double(blocking[run.upperBound-1].end[i]-blocking[run.lowerBound].start[i])*19.2
                         } else { travel = Double(end[i]-from[i])*19.2 }
+                        let gain=shotRepair?.gestures[k]?[i]?.value ?? 1
+                        if gain != 1 {
+                            let joint=shot.moves[i]=="挥手" ? "近臂" : "头"
+                            guard passage[i]==nil,matched[k]?.actor != i,rigs[i].joints[joint] != nil else {
+                                throw DirectionFailure("手势返修缺少可编辑骨骼或独立部件。")
+                            }
+                        }
                         act(rigs[i],shot.moves[i],i,x,actionPhase,t,&p,travel:travel,
-                            screenFacing:directions[i])
+                            screenFacing:directions[i],profileProgress:nil,gestureGain:gain)
                     }
                 }
                 if shot.cameraTiming != nil { continue }
@@ -2784,6 +2795,35 @@ enum DirectorStage {
             for repair in repairs {
                 let tag = "director:ensemble-camera:\(repair.shot+1):\(repair.expansion):\(repair.shift.x):\(repair.shift.y)"
                 p.layers[rigs[0].base].tags.append(tag)
+            }
+        }
+        if let shotRepair, !shotRepair.isEmpty {
+            guard walks.isEmpty,matches.isEmpty,carryRun==nil,
+                  !blocking.contains(where:{$0.recalled != nil || $0.matchCamera}) else {
+                throw DirectionFailure("镜头含连续动作或场景接回保护，不执行视觉返修。")
+            }
+            if !shotRepair.camera.isEmpty {
+                let members=framingMembers(rigs,in:p)
+                let reports=try repairEnsembleCamera(cuts:cuts,members:members,eligible:shotRepair.camera.sorted(),in:&p,safeFraction:0.88)
+                guard Set(reports.map(\.shot))==shotRepair.camera else {
+                    throw DirectionFailure("视觉构图问题无法通过安全框平移与缩放修正，未保存工程。")
+                }
+                for repair in reports {
+                    p.layers[rigs[0].base].tags.append("director:visual-camera-repair:\(repair.shot+1)")
+                }
+            }
+            for (shot,actors) in shotRepair.gestures {
+                for (actor,gain) in actors {
+                    let rig=rigs[actor],label=board.shots[shot].moves[actor]=="挥手" ? "近臂" : "头"
+                    guard let index=rig.joints[label] else { throw DirectionFailure("返修缺少手势部件。") }
+                    let first=Double(cuts[shot].lowerBound)/24,last=Double(cuts[shot].upperBound-1)/24
+                    let tracks=(rig.drawnLimbs[label] ?? []).map { p.bones[$0].anim.rotation }
+                    let channels=tracks.isEmpty ? [p.layers[index].anim.rotation] : tracks
+                    guard channels.allSatisfy({ channel in
+                        channel.keys.filter { $0.time>=first && $0.time<=last }.allSatisfy { $0.value.isFinite && abs($0.value)<=180 }
+                    }) else { throw DirectionFailure("手势返修角度超出安全范围。") }
+                    p.layers[rig.base].tags.append("director:visual-gesture-repair:\(shot+1):\(gain.rawValue)")
+                }
             }
         }
         // Contact shots already have verified IK. Do not invalidate that

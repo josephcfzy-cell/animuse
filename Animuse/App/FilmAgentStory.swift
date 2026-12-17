@@ -15,6 +15,7 @@ enum FilmAgentStory {
         var scenic = false
         var originalSets: [String:DirectorScenery]? = nil
         var originalProps: [String:DirectorPropDrawing]? = nil
+        var shotRepair: DirectorShotRepair? = nil
     }
 
     /// A user-owned shot clock, separate from the prose sent to the director.
