@@ -64,6 +64,17 @@ public enum CloudWire {
         }
     }
 
+    /// Compatibility helper for callers that also support the Responses API.
+    static func trimmedBase(_ baseURL: String) -> String {
+        var s = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasSuffix("/") { s.removeLast() }
+        for suffix in ["/chat/completions", "/messages", "/models"] where s.hasSuffix(suffix) {
+            s.removeLast(suffix.count)
+            break
+        }
+        return s
+    }
+
     /// Accept base URLs or full chat/model endpoints; preserve custom API prefixes.
     private static func endpoint(provider: CloudProvider, baseURL: String, models: Bool) -> URL? {
         guard var parts = URLComponents(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines)),

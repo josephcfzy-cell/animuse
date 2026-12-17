@@ -30,4 +30,6 @@ require(CloudWire.errorDiagnostic(URLError(.timedOut)).contains("超时"), "time
 require(!CloudWire.endpointDiagnostic(URL(string: "https://user:secret@example.com/private-secret/v1/models?key=hidden")).contains("secret"), "endpoint privacy")
 require(CloudWire.parseModels(data: Data(#"{"data":[{"id":"a"},{"id":"a"},{"id":"b"}]}"#.utf8)) == ["a","b"], "model list deduplication")
 require(!DiagLog.redacted("x-api-key: fixture-secret").contains("fixture-secret"), "header redaction")
+require(CloudWire.trimmedBase(glm + "/chat/completions/") == glm, "StudioDispatch compatibility")
+require(CloudWire.trimmedBase(open + "/v1/responses") == open + "/v1/responses", "preserve Responses endpoint")
 print("Cloud diagnostics tests passed")

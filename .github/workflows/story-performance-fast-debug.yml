@@ -1,4 +1,5 @@
 name: Story performance Fast Debug IPA
+# Rebuild after restoring CloudWire compatibility with StudioDispatch.
 
 on:
   push:
