@@ -18,6 +18,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: story-performance-workspace-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   simulator:
     name: iPhone simulator regression

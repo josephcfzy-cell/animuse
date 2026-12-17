@@ -54,7 +54,7 @@ struct CloudAddressRow: View {
     @EnvironmentObject var vm: AppModel
 
     var body: some View {
-        TextField("地址", text: $vm.cloudBaseURL, prompt: Text("地址").foregroundStyle(Theme.secondary))
+        TextField("地址", text: $vm.cloudBaseURL, prompt: Text("地址").foregroundColor(Theme.secondary))
             .foregroundStyle(Theme.text)
             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
             .onChange(of: vm.cloudBaseURL) { _, _ in vm.savePlannerSettings() }
@@ -68,7 +68,7 @@ struct CloudKeyRow: View {
         SecureField("API Key", text: Binding(get: { vm.cloudAPIKey }, set: { value in
             vm.cloudAPIKey = value
             vm.savePlannerSettings(credentialChanged: true)
-        }), prompt: Text("API Key").foregroundStyle(Theme.secondary))
+        }), prompt: Text("API Key").foregroundColor(Theme.secondary))
         .foregroundStyle(Theme.text)
         .accessibilityIdentifier("cloud.key")
     }
@@ -146,7 +146,7 @@ struct CloudModelRow: View {
             .disabled(vm.detecting || vm.cloudAPIKey.isEmpty)
             .accessibilityLabel("探测模型")
         }
-        TextField("手填模型名（留空自动探测）", text: modelSelection, prompt: Text("手填模型名（留空自动探测）").foregroundStyle(Theme.secondary))
+        TextField("手填模型名（留空自动探测）", text: modelSelection, prompt: Text("手填模型名（留空自动探测）").foregroundColor(Theme.secondary))
             .foregroundStyle(Theme.text)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()

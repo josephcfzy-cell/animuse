@@ -24,6 +24,13 @@ struct ContentView: View {
     let dismissKeyboard: () -> Void
     let openMore: () -> Void
 
+    init(typing: Bool, locked: Bool, dismissKeyboard: @escaping () -> Void, openMore: @escaping () -> Void) {
+        self.typing = typing
+        self.locked = locked
+        self.dismissKeyboard = dismissKeyboard
+        self.openMore = openMore
+    }
+
     private var inspecting: Bool { vm.showsToolDrawer && !typing && !vm.filmAgent.isRunning }
 
     var body: some View {
