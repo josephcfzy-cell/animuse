@@ -180,7 +180,25 @@ final class ChatAttachmentDraft: ObservableObject {
             vm.showToast(ChatAttachment.Issue.document.localizedDescription,error:true); return true
         }
         guard !preview || film else { vm.showToast(ChatAttachment.Issue.preview.localizedDescription,error:true); return true }
-        let seconds = FilmAgentStory.length(DirectorRequest(brief:filmPrompt))
+        let request: DirectorRequest?
+        if film {
+            // Resolve the *same* clock as the film agent before decoding a
+            // movie, staging a mix or touching the conversation. Only this
+            // local clock parser may surface a DirectionFailure verbatim.
+            guard !filmPrompt.isEmpty, filmPrompt.utf8.count <= 4800 else {
+                vm.showToast("请写一句不超过 4800 字节的故事，尚未处理附件。",error:true)
+                return true
+            }
+            var job = DirectorRequest(brief:filmPrompt,localOnly:DirectorRequest.requestsLocalOnly(info.prompt))
+            do { job.seconds = try FilmAgentStory.checkedLength(job) }
+            catch let problem as DirectionFailure {
+                vm.showToast(problem.message,error:true); return true
+            } catch {
+                vm.showToast(ChatAttachment.Issue.filmClock.localizedDescription,error:true); return true
+            }
+            request = job
+        } else { request = nil }
+        let seconds = request?.seconds
         let epoch = vm.documentEpoch, revision = vm.revision, source = vm.project, position = vm.currentTime
         let planner = vm.effectivePlannerKind
         let draft = vm.chatDraft, importer = self.importer, audioDirectory = ProjectStore.audioDirectory
@@ -191,7 +209,7 @@ final class ChatAttachmentDraft: ObservableObject {
         do {
             let basket = film ? try ChatAttachment.filmInputs(items,prompt:filmPrompt) : items
             let job = Task.detached(priority:.userInitiated) {
-                try await importer.stage(basket,project:source,time:position,filmSeconds:film ? seconds : nil,audioDirectory:audioDirectory)
+                try await importer.stage(basket,project:source,time:position,filmSeconds:seconds,audioDirectory:audioDirectory)
             }
             preparation = job
             let result = try await withTaskCancellationHandler(operation:{ try await job.value },onCancel:{ job.cancel() })
@@ -202,7 +220,7 @@ final class ChatAttachmentDraft: ObservableObject {
                 throw ChatAttachment.Issue.changed
             }
             preparation = nil
-            if film {
+            if let request {
                 vm.chatBusy = true
                 enter(vm,text,presenting:basket)
                 defer { vm.chatBusy = false }
@@ -212,9 +230,13 @@ final class ChatAttachmentDraft: ObservableObject {
                 assets.continuing = continuing
                 assets.source = result.project
                 assets.actorIDs = result.actorIDs
-                assets.hasBackdrop = !result.backdrops.isEmpty
+                assets.backdropCount = result.backdrops.count
                 assets.previewOnly = preview
-                assets.decorate = { film in try result.decorate(&film) }
+                assets.decorate = { film,placements in
+                    do { return try result.decorate(&film,assignments:placements) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch { throw DirectionFailure(Self.message(error)) }
+                }
                 assets.finish = { [weak self,weak vm] committed in
                     result.finish(committed,adopted:committed ? vm?.project : nil)
                     if committed, let self, self.token == nonce { self.reset() }
@@ -223,8 +245,6 @@ final class ChatAttachmentDraft: ObservableObject {
                 // Keep the basket on failure/preview. The agent owns cancel and
                 // progress while the local import spinner is hidden.
                 activity = nil
-                let request = DirectorRequest(brief:filmPrompt,seconds:seconds,
-                                              localOnly:DirectorRequest.requestsLocalOnly(info.prompt))
                 request.trace.begin(filmPrompt,route:"对话附件")
                 await vm.runConversationFilm(request,assets:assets)
                 if vm.documentEpoch == epoch && vm.activeChatSessionID == session && vm.chatDraft.isEmpty { vm.chatDraft = text }

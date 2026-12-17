@@ -425,7 +425,11 @@ public struct Pose {
             let inactive = rigs.hides(layer)
             if inactive { inactiveRigLayers.insert(layer.id) }
             let onStage = (layer.stageLane?.span?.contains(t) ?? true) && layer.timelineBlock?.shown(at:t) != false
-            layerOpacity[layer.id] = layer.visible && !inactive && onStage ? op : 0
+            // A dial can suppress display, never override an eye, an inactive
+            // rig, a cut or an ancestor. Keep the direct matte's authored
+            // stencil alpha intact, just like an ordinary hidden source.
+            let gateOpen = (d[.layerVisibility] ?? 1) == 1
+            layerOpacity[layer.id] = layer.visible && !inactive && onStage && gateOpen ? op : 0
             if layer.kind == .switchLayer, !layer.childIDs.isEmpty {
                 // The source clock affects only the picture selector. Placement,
                 // masks, rigging, and camera tracks remain in project time.

@@ -56,6 +56,10 @@ extension StudioCraft {
             return "驱动骨 \(a.switchTo) · \(a.rotate)° · 强度 \(a.value) · \(a.ease) · \(info)"
         case .removeShape: return "只移除 \(a.switchTo) 在 \(a.rotate)° 的修形；保留原稿"
         case .channel:
+            if a.shape == SmartProperty.layerVisibility.rawValue {
+                let mode = a.value == 0 ? "隐藏" : "跟随原显隐"
+                return "图层 \(a.target) · 驱动骨 \(a.switchTo) · 到达 \(a.rotate)° → \(mode) · 保持至同侧下一档，不改透明度"
+            }
             if let optic = SmartProperty(rawValue:a.shape)?.optic {
                 return "驱动骨 \(a.switchTo) · \(a.rotate)° · 相机\(optic.title) (\(a.shape)) 叠加 \(a.value)\(optic.unit) · \(a.ease) · 保留镜头键" + (result == "ok" ? "" : " · " + result)
             }
@@ -65,6 +69,9 @@ extension StudioCraft {
             }
             return "驱动骨 \(a.switchTo) · \(a.rotate)° · \(a.shape) 叠加 \(a.value) · \(a.ease)"
         case .removeChannel:
+            if a.shape == SmartProperty.layerVisibility.rawValue {
+                return "图层 \(a.target) · 仅移除 \(a.switchTo) 在 \(a.rotate)° 的显隐开关；保留原显隐键和透明度"
+            }
             let scope = Self.paintScope(a.text).map { $0.label + " · " } ?? ""
             return "只移除 \(a.switchTo) → \(scope)\(a.shape) 在 \(a.rotate)° 的增量"
         case .styleNew: return "\(a.target) · \(a.text) · 仅存入工程样式库"

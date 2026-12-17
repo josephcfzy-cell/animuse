@@ -122,6 +122,10 @@ enum StudioDirectory {
             list.append(Item(.delivery,"output."+key,s,s))
         }
         list.append(Item(.delivery,StudioStereoRecipe.id,"立体 TIFF 通道包",StudioStereoRecipe.example,StudioStereoRecipe.help))
+        // Local user request, never an ID-only provider capability. Merely
+        // opening a draft or a handoff must not change the system pasteboard.
+        list.append(Item(.chat,StudioFrameCopyRequest.id,StudioFrameCopyRequest.command,
+                         "Agent：" + StudioFrameCopyRequest.command,StudioFrameCopyRequest.help))
         let toolDialogue = "工具对话：检查图层《主角》，然后把图层《主角》移动到画布中央，持续1秒"
         list.append(Item(.chat,"chat.toolDialogue","先检查再编辑",toolDialogue,
                          "所选云端模型接收匿名操作与获准的数值（如画布尺寸、当前帧、居中偏移）。名称、素材、路径和聊天历史留在本机。"))
@@ -427,5 +431,24 @@ struct StudioStereoRecipe: Equatable {
         let recipe = Self(layout:layout,standard:String(fields[2]),first:first,last:last,
                           transparent:request.transparent,channels:request.split)
         return decode(recipe.action) != nil && recipe.review == request ? recipe : nil
+    }
+}
+
+/// The general pasteboard is not the editor's internal branch clipboard.
+/// No ActionSpec or generic approval may authorize a system pasteboard write.
+enum StudioFrameCopyRequest {
+    static let id = "chat.copyRenderedFrame"
+    static let command = "复制当前渲染帧"
+    static let help = "单独发送「" + command + "」。仅在本机预览，点「确认复制 PNG」后才替换系统剪贴板。"
+
+    /// Claim malformed combinations locally instead of interpreting an extra
+    /// path / destination / confirmation as a separate instruction.
+    static func match(_ text: String) -> Bool? {
+        let s = text.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        let phrases = [command, "复制渲染帧", "复制当前帧到剪贴板", "copy rendered frame"]
+        if phrases.contains(s) { return true }
+        if phrases.contains(where: { s.contains($0) }) ||
+            (s.contains("剪贴板") && s.contains("帧") && s.contains("复制")) { return false }
+        return nil
     }
 }

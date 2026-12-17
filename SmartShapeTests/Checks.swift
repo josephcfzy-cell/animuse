@@ -241,7 +241,8 @@ let offsets: [SmartProperty: Double] = [
     .boneX: -8, .boneY: 15, .boneRotation: -20, .boneScaleX: -0.5, .boneScaleY: 0.8,
     .cameraX: 14, .cameraY: -3, .cameraZoom: 0.15
 ]
-for key in SmartProperty.allCases where !key.isPaint && key.optic == nil {
+check(offsets.count == 15)
+for key in SmartProperty.allCases where !key.isPaint && !key.isEffect && key.optic == nil && key != .layerVisibility {
     let target: UUID? = key.isCamera ? nil : key.isBone ? dest.id : key == .layerSwitch ? choice : id
     try props.setSmartChannel(target:target,driver:a,property:key,angle:60,delta:offsets[key]!)
 }
@@ -288,6 +289,106 @@ check(props.layers[0].smartShapes?.map(\.driver) == [b])
 check(props.layers[0].smartChannels?.map(\.driver) == [b])
 check(props.bones.last?.smartChannels == nil && props.camera.smartChannels == nil)
 try ProjectFile.validate(props)
+
+// A held Bool gate is independent of opacity, even when the same angle
+// also edits alpha. Neither interpolation nor a new frame may be invented.
+do {
+    var source = legacy
+    source.layers[0].anim.opacity.setKey(time:0,value:0.65)
+    try source.setSmartChannel(target:id,driver:a,property:.layerOpacity,angle:60,delta:0.2)
+    try source.keySmartDriver(driver:a,angle:-60,time:0)
+    try source.keySmartDriver(driver:a,angle:60,time:2)
+    let editor = AppModel()
+    editor.project = source
+    try editor.commitSmartDial("held visibility",epoch:editor.documentEpoch,revision:editor.revision) { trial in
+        for (angle,state) in [(15.0,0.0),(-60,1),(-45,0),(45,1)] {
+            try trial.setSmartChannel(target:id,driver:a,property:.layerVisibility,angle:angle,delta:state)
+        }
+    }
+    let saved = editor.project
+    check(editor.history.undo(current:saved,time:0)?.0 == source)
+    check(editor.history.redo(current:source,time:0)?.0 == saved)
+    let restored = try ProjectFile.decode(JSONEncoder().encode(saved))
+    check(restored == saved && restored.layers[0].anim == source.layers[0].anim)
+    let stops = restored.layers[0].smartChannels!.last!.stops
+    check(stops.map(\.angle) == [-60,-45,15,45] && stops.allSatisfy { $0.incoming?.hold == true })
+    let tracks = restored.layers[0].smartChannels
+    func gate(_ angle:Double) -> Double? {
+        SmartChannelTrack.sample(tracks,rotations:[a:angle])[.layerVisibility]
+    }
+    check(gate(0) == nil && gate(14.99999) == nil && gate(-44.99999) == nil)
+    check(gate(15) == 0 && gate(44.99999) == 0 && gate(45) == 1 && gate(165) == 1)
+    check(gate(-45) == 0 && gate(-59.99999) == 0 && gate(-60) == 1 && gate(-170) == 1)
+    check(SmartChannelTrack.sample(tracks,rotations:[b:60])[.layerVisibility] == nil)
+    for f in 0...48 {
+        let time = Double(f)/24, pose = Pose(project:restored,time:time)
+        let hide = (1...6).contains(f) || (30...41).contains(f)
+        let alpha = 0.65 + 0.2 * max(0,time-1)
+        near(pose.effectiveOpacity(restored.layers[0]), hide ? 0 : alpha)
+        near(pose.compositeMatteOpacity(restored.layers[0]),alpha)
+        let svg = try StandaloneSVG.encode(restored,time:time)
+        check(String(decoding:svg,as:UTF8.self).uppercased().contains("FFD851") == !hide,
+              "standalone artwork respects the same held exposure at frame \(f)")
+    }
+    var hidden = saved
+    hidden.layers[0].visible = false
+    check(!Pose(project:hidden,time:2).isVisible(hidden.layers[0]))
+    hidden.layers[0].visible = true
+    hidden.layers[0].timelineBlock = TimelineBlock(gates:[.init(time:1.75,shown:false)])
+    check(!Pose(project:hidden,time:2).isVisible(hidden.layers[0]))
+    let other = drawing("Other",[rectangle],order:2)
+    let parent = Layer(name:"Choice",kind:.switchLayer,childIDs:[other.id,id])
+    hidden = saved
+    hidden.layers[0].parentID = parent.id
+    hidden.layers += [other,parent]; hidden.layers[1].parentID = parent.id
+    check(!Pose(project:hidden,time:2).isVisible(hidden.layers[0]))
+    hidden.layers[2].anim.switchIndex.setKey(time:0,value:1)
+    check(Pose(project:hidden,time:2).isVisible(hidden.layers[0]))
+    hidden.layers[2].visible = false
+    check(!Pose(project:hidden,time:2).isVisible(hidden.layers[0]))
+    reject { try hidden.setSmartChannel(target:parent.id,driver:a,property:.layerVisibility,angle:15,delta:0) }
+    var test = saved
+    for invalid in [0.5,-1.0,2.0,.nan,.infinity] {
+        reject { try test.setSmartChannel(target:id,driver:a,property:.layerVisibility,angle:15,delta:invalid) }
+    }
+    reject { try test.setSmartChannel(target:id,driver:a,property:.layerVisibility,angle:15,delta:0,easing:.easeIn) }
+    reject { try test.setSmartChannel(target:id,driver:a,property:.layerVisibility,angle:15,delta:0,scope:.init(shape:0)) }
+    reject { try test.setSmartChannel(target:id,driver:b,property:.layerVisibility,angle:22,delta:1) }
+    check(test == saved)
+    test.layers[0].smartChannels![1].stops[0].incoming = nil
+    reject { _ = try ProjectFile.decode(JSONEncoder().encode(test)) }
+    test = saved
+    test.layers[0].smartChannels![1].stops[0].delta = 0.2
+    reject { _ = try ProjectFile.decode(JSONEncoder().encode(test)) }
+    test = saved
+    try test.removeSmartChannel(target:id,driver:a,property:.layerVisibility,angle:15)
+    check(Pose(project:test,time:1.5).isVisible(test.layers[0]))
+    check(!Pose(project:test,time:0.25).isVisible(test.layers[0]))
+    try test.removeSmartChannel(target:id,driver:a,property:.layerVisibility)
+    check(test == source)
+
+    // A same-document copy owns its remapped driver and its private eye;
+    // gate releases never punch through a private hidden frame.
+    var linked = saved
+    let root = Layer(name:"Rig",kind:.group,childIDs:[id])
+    linked.layers[0].parentID = root.id
+    linked.layers[0].order = 1
+    linked.layers.insert(root,at:0)
+    let wrapper = try linked.makeRigReference(to:root.id)
+    let link = linked.liveRigReferences[0]
+    let copy = link.layers[id]!, driver = link.bones[a]!
+    check(linked.layer(copy)?.smartChannels?.last?.driver == driver && driver != a)
+    check(!Pose(project:linked,time:1.5).isVisible(linked.layer(copy)!))
+    reject { try linked.setSmartChannel(target:copy,driver:a,property:.layerVisibility,angle:15,delta:1) }
+    try linked.editRigReferenceVisibility(wrapper,sourceLayer:id,edit:.key(frame:42,visible:false))
+    let base = linked
+    try linked.removeSmartChannel(target:id,driver:a,property:.layerVisibility,angle:15)
+    linked = try linked.reconcilingLiveRigEdit(from:base)
+    check(Pose(project:linked,time:1.5).isVisible(linked.layer(copy)!))
+    check(!Pose(project:linked,time:2).isVisible(linked.layer(copy)!))
+    check(Pose(project:linked,time:2).isVisible(linked.layer(id)!))
+    check(try ProjectFile.decode(JSONEncoder().encode(linked)) == linked)
+}
 
 // An actual three-stage control chain, additive drivers, saved source
 // keys, reordered storage and legacy feedback are independent of draw order.

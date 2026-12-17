@@ -150,6 +150,11 @@ extension Project {
         try editSmartChannels(target: target, property: property) { tracks in
             let i = tracks.firstIndex(where: { $0.driver == driver && $0.property == property && $0.scope == scope }) ?? tracks.count
             if i == tracks.count { tracks.append(SmartChannelTrack(driver: driver, property: property, stops: [], scope: scope)) }
+            if property == .layerVisibility {
+                guard easing == .linear, property.accepts(delta,layer:nil) else { throw SmartDialError.channel }
+                try tracks[i].stops.putStop(.displayGate(angle:angle,shown:delta == 1))
+                return
+            }
             var replacement = SmartChannelStop(angle:angle, delta:delta, easing:easing)
             // Changing a value must not silently replace an action's held cut
             // with an interpolated index, or discard an unchanged custom curve.

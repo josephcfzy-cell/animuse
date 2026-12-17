@@ -123,12 +123,9 @@ extension ActionSpec: Codable {
             }
         }
         if kind == "curve_ease" {
-            let shape = try c.decode(String.self,forKey:.shape)
-            if shape == "rangeCycle" || shape == "customNoise" {
-                _ = try c.decode(Double.self,forKey:.x)
-                _ = try c.decode(Double.self,forKey:.y)
-            }
-            if shape == "customNoise" { _ = try c.decode(Double.self,forKey:.value) }
+            // Numeric fields use StudioSuite.requiredNumbers below so both
+            // Agent discovery and decoding require the same mode parameters.
+            _ = try c.decode(String.self,forKey:.shape)
         }
         if kind == "link_live_rig" {
             _ = try c.decode(String.self,forKey:.target)

@@ -1750,8 +1750,9 @@ enum DirectorStage {
         p.loop = false
         p.camera.useTrackCenter = true
         p.markers = []
-        let locations = try (includeScenery || FilmSceneContinuity.requested(brief))
-            ? FilmAgentStory.locations(brief,board:board) : Array(repeating:board.setting,count:board.shots.count)
+        // Custom backgrounds replace the set artwork, never the locations
+        // used for blocking and walk/action continuity across cuts.
+        let locations = try FilmAgentStory.locations(brief,board:board)
         let blocking = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
         let matches = try FilmActionMatch.pairs(board,brief:brief,seconds:seconds,staging:blocking)
         let walks = try FilmWalkMatch.runs(board,brief:brief,seconds:seconds,staging:blocking,places:locations)
@@ -2352,8 +2353,7 @@ enum DirectorStage {
         guard p.duration == Double(seconds),p.frameClock.rate == 24,
               Set(stockActors).count == stockActors.count,stockActors.allSatisfy({ board.cast.indices.contains($0) })
         else { throw DirectionFailure("步态验收无法对齐原分镜帧钟。") }
-        let places = try (includeScenery || FilmSceneContinuity.requested(brief))
-            ? FilmAgentStory.locations(brief,board:board) : Array(repeating:board.setting,count:board.shots.count)
+        let places = try FilmAgentStory.locations(brief,board:board)
         let blocking = try FilmSceneContinuity.plan(board,brief:brief,places:places)
         let walks = try FilmWalkMatch.runs(board,brief:brief,seconds:seconds,staging:blocking,places:places)
         let cuts = board.cuts(seconds),tolerance = 0.005

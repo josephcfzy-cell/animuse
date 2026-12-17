@@ -324,6 +324,10 @@ extension StudioDynamics {
                     c.shape = a.shape
                     switch SegmentMotion.Mode(rawValue:a.shape) {
                     case .neighborSmooth: segmentEdit = .neighborSmooth
+                    case .stagger:
+                        guard let steps = Int(exactly:a.value),
+                              steps == 1 || SegmentMotion.staggerSteps.contains(steps) else { return nil }
+                        segmentEdit = .stagger(steps:steps); c.value = a.value
                     case .rangeCycle:
                         guard a.x >= 0, a.y-a.x >= 0.000001, a.y <= a.from else { return nil }
                         segmentEdit = .rangeCycle(from:a.x,to:a.y); c.x = a.x; c.y = a.y

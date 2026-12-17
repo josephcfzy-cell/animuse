@@ -67,6 +67,7 @@ struct CurveStudioSheet: View {
     @State private var noiseAmount = "8"
     @State private var noiseFrequency = "4"
     @State private var noiseSeed = "73"
+    @State private var staggerSteps = 4
     @State private var operation = Operation.scale
     @FocusState private var typing: Bool
 
@@ -760,10 +761,25 @@ struct CurveStudioSheet: View {
         }
     }
 
+    private var staggerEditing: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Stepper("阶梯错动 · \(staggerSteps) 级",value:$staggerSteps,in:SegmentMotion.staggerSteps)
+                .accessibilityIdentifier("curves.staggerSteps")
+            HStack {
+                Button("预览阶梯错动") { attempt { try draft.edit(.stagger(steps:staggerSteps)) } }
+                    .accessibilityIdentifier("curves.stagger")
+                Button("取消错动，恢复原曲线") { attempt { try draft.edit(.stagger(steps:1)) } }
+                    .accessibilityIdentifier("curves.clearStagger")
+            }.disabled(selection.isEmpty)
+            Text("按时间等分每个出发键到下一键的原曲线，保持每级起点值。不加键，不移动其他轨道。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     private var segmentEditing: some View {
-        DisclosureGroup("逐键运动 · 平滑、回指与噪声") {
+        DisclosureGroup("逐键运动 · 阶梯错动、平滑、回指与噪声") {
             VStack(alignment:.leading,spacing:10) {
-                Text("作用于选中的出发键。要取消运动，选回出发键并套用线性。")
+                Text("作用于选中的出发键。套用新缓动会替换原曲线和逐键运动。")
                     .font(.caption).foregroundStyle(.secondary)
                 if selection.count == 1, let ref = selection.first,
                    let key = ref.row.track(in:p)?.keys.first(where:{ $0.id == ref.keyID }),
@@ -774,9 +790,12 @@ struct CurveStudioSheet: View {
                         case .rangeCycle: cycleSource = String(key.time-motion.a); cycleEnd = String(key.time-motion.b)
                         case .customNoise: noiseAmount = String(motion.a); noiseFrequency = String(motion.b); noiseSeed = String(motion.seed)
                         case .neighborSmooth: break
+                        case .stagger: if let steps = motion.staggerCount { staggerSteps = steps }
                         }
                     }.disabled(motion.mode == .neighborSmooth)
                 }
+                staggerEditing
+                Divider()
                 Button("预览邻键平滑") { attempt { try draft.edit(.neighborSmooth) } }
                     .disabled(selection.isEmpty).accessibilityIdentifier("curves.neighborSmooth")
                 Divider()

@@ -328,9 +328,12 @@ struct FilmDubbingOffer {
 struct FilmAgentAssets {
     var source: Project? = nil
     var actorIDs: [UUID] = []
-    var hasBackdrop = false
+    var backdropCount = 0
+    var hasBackdrop: Bool { backdropCount > 0 }
     var previewOnly = false
-    var decorate: (@MainActor (inout Project) throws -> Void)? = nil
+    // Local-only, shot-indexed plate binding. The provider never sees
+    // material names, indices, filenames, samples or a destination.
+    var decorate: (@MainActor (inout Project, [Int]) throws -> [String])? = nil
     var finish: (@MainActor (Bool) -> Void)? = nil
     var draft: String? = nil
     var basketID: UUID? = nil
@@ -770,6 +773,12 @@ extension AppModel {
                     board = try shotTiming?.apply(candidate) ?? candidate
                 }
                 try check()
+                // Check local material once the board is frozen, before paid
+                // drawing requests. A local mismatch is not a model retry.
+                if assets.hasBackdrop {
+                    let places = try FilmAgentStory.locations(brief,board:board)
+                    _ = try FilmAgentStory.plateAssignments(brief,locations:places,count:assets.backdropCount)
+                }
                 slots = try voicePlan.scheduled(for:board,seconds:seconds).slots(seconds:seconds)
                 let resolved = try timedRoles(board.cast)
                 if !assets.previewOnly, voiceSetup == nil, resume == nil {
@@ -796,6 +805,8 @@ extension AppModel {
                     let plate = try await worker.plate(board,brief:brief,seconds:seconds)
                     try check()
                     filmAgent.preview = plate
+                } else if assets.hasBackdrop {
+                    filmAgent.steps.append("角色草图单独预览，\(assets.backdropCount) 份本机背景将在整片预演中按镜头显示")
                 }
                 for (i, role) in board.cast.enumerated() {
                     try check()
@@ -888,10 +899,12 @@ extension AppModel {
             // Camera, markers, music, speech and mouth keys must share one clock.
             script.board = board
             let locations = try FilmAgentStory.locations(brief,board:board)
+            let plates = try FilmAgentStory.plateAssignments(brief,locations:locations,count:assets.backdropCount)
             let ambience = room.enabled ? try FilmAtmosphereBridge.plan(locations,cuts:board.cuts(seconds)) : nil
             if Set(locations).count > 1 {
-                guard !assets.hasBackdrop else { throw DirectionFailure("单张参考背景无法分场，请移除背景或只写一个场景。") }
-                filmAgent.steps.append("复用 \(Set(locations).count) 套布景，角色轨道贯穿全片")
+                filmAgent.steps.append(assets.hasBackdrop
+                    ? "按首次出场顺序绑定 \(assets.backdropCount) 份附件背景，切回时复用原图层"
+                    : "复用 \(Set(locations).count) 套布景，角色轨道贯穿全片")
             }
             let edits = try FilmDialogueOverlap.edits(voicePlan,board:board,seconds:seconds)
             slots = try voicePlan.scheduled(for:board,seconds:seconds).slots(seconds:seconds)
@@ -1061,7 +1074,12 @@ extension AppModel {
                film.layers.contains(where:{ $0.tags.contains("cinema-harbor") && $0.tags.contains("harbor-ferry") }) {
                 filmAgent.steps.append("灯塔湾电影布景 · 归船、灯光与鸥群跨镜连续")
             }
-            try assets.decorate?(&film)
+            if let decorate = assets.decorate {
+                let notes = try decorate(&film,plates)
+                filmAgent.steps.append(contentsOf:notes)
+            } else if assets.hasBackdrop {
+                throw DirectionFailure("没有可用的背景素材，未生成替代画面。")
+            }
             if ambience != nil {
                 try FilmAtmosphereBridge.check(brief,hasImportedMaster:film.audio != nil)
             }

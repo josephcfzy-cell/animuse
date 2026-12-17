@@ -1,12 +1,75 @@
 import XCTest
 import Combine
 import CoreGraphics
+import ImageIO
 @preconcurrency import AVFoundation
 @testable import Animuse
 
 /// Exercise the actual iOS decoders and GPU. No provider, subscription or
 /// prepopulated project is required. PhotosPicker itself needs a UI pass.
 final class ChatAttachmentAcceptanceTests: XCTestCase {
+    /// A real local Agent preview across both former cutoffs. Holding the
+    /// *last* preview for each status avoids counting a stale previous image
+    /// published during the transition to a new shot.
+    @MainActor
+    func testLongStoryPreviewMaintainsSelectedSetsInShotOrder() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud,"Use an isolated test project without iCloud.")
+        vm.plannerKind = .builtin
+        let original = vm.project, id = vm.docID
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:base,withIntermediateDirectories:false)
+        defer { try? fm.removeItem(at:base) }
+        var files = [URL]()
+        let colours:[[UInt8]] = [[255,0,220,255],[0,255,40,255]]
+        for (i,colour) in colours.enumerated() {
+            let pixels = Array(Array(repeating:colour,count:160*90).joined())
+            let file = base.appendingPathComponent("set-\(i).png")
+            try SequencePNG.encodeStraight(pixels,width:160,height:90,color:.linearSRGB).write(to:file)
+            files.append(file)
+        }
+        let draft = ChatAttachmentDraft()
+        draft.files(files,sequence:false,epoch:vm.documentEpoch,vm:vm)
+        for _ in 0..<1000 where draft.isBusy { try await Task.sleep(nanoseconds:10_000_000) }
+        XCTAssertEqual(draft.items.map(\.role),[.background,.background])
+        let basket = draft.filmBasketID
+        var previews = [Int:Data]()
+        let observation = vm.$filmAgent.sink { state in
+            guard state.isRunning, state.status.hasPrefix("预演 "), let image = state.preview,
+                  let shot = Int(state.status.dropFirst("预演 ".count).prefix(while:{ $0.isNumber })) else { return }
+            previews[shot] = image
+        }
+        defer { observation.cancel(); vm.pause() }
+        let command = "预演：仅本机，Agent：剧情成片：31秒，" +
+            (0..<13).map { $0.isMultiple(of:2) ? "【灯塔湾】空镜推进。" : "【森林】空镜横移。" }.joined()
+        vm.chatDraft = command
+        let handled = await draft.submit(command,to:vm)
+        XCTAssertTrue(handled)
+        XCTAssertNil(vm.filmAgent.failure)
+        XCTAssertNil(vm.filmAgent.outputURL)
+        XCTAssertEqual(vm.docID,id)
+        XCTAssertEqual(vm.project,original)
+        XCTAssertEqual(draft.filmBasketID,basket)
+        XCTAssertEqual(previews.keys.sorted(),Array(1...13))
+        for shot in 1...13 {
+            let bytes = try XCTUnwrap(previews[shot])
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData,nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source,0,nil))
+            let ctx = try XCTUnwrap(CGContext(data:nil,width:8,height:8,bitsPerComponent:8,bytesPerRow:32,
+                                              space:CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.draw(image,in:CGRect(x:0,y:0,width:8,height:8))
+            let px = try XCTUnwrap(ctx.data?.assumingMemoryBound(to:UInt8.self))
+            let i = (4*8+4)*4
+            if shot.isMultiple(of:2) {
+                XCTAssertTrue(px[i] < 90 && px[i+1] > 160,"Expected the second attachment in shot \(shot)")
+            } else {
+                XCTAssertTrue(px[i] > 160 && px[i+1] < 90,"Expected the first attachment in shot \(shot)")
+            }
+        }
+    }
+
     @MainActor
     func testDraftOwnsPickedMediaBeforeRemovalAndUndo() async throws {
         let fs = FileManager.default

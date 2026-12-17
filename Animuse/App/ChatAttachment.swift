@@ -5,6 +5,7 @@ import Foundation
 struct ChatAttachment: Identifiable {
     enum Issue: LocalizedError {
         case unsupported, limit, sequence, audio, voice, reference, document, roles, ambiguous, changed, decode, preview, busy, combined, plateCuts, switchTable
+        case filmClock, plateClock, actorSource, decodedBudget, movieBudget
         var errorDescription: String? {
             switch self {
             case .unsupported: return "支持照片、视频、音频、SVG、PSD、EXR、OBJ、口型切换表 .dat、Moho 和 Animuse 工程。"
@@ -15,6 +16,11 @@ struct ChatAttachment: Identifiable {
             case .reference: return "请只附一段参考视频或图片序列，或在「视频面捕」后明确指定序列名。"
             case .document: return "工程请单独发送，打开后再输入制作要求。不会覆盖原工程。"
             case .roles: return "短片最多支持 3 个素材角色。可点附件改为背景，或移除多余素材。"
+            case .actorSource: return "角色素材没有可独立引用的顶层图层。请检查分层结构，或先单独导入到画布。"
+            case .filmClock: return "附件与成片时钟不符。剧情成片支持 6–60 整秒、24 fps；请检查片长或逐镜时长。"
+            case .plateClock: return "背景无法对齐分镜。需要 3–24 镜，第一镜从第 0 帧开始，切点须按帧递增且在片长内。"
+            case .decodedBudget: return "素材转换成工程内嵌图片后合计超过 128 MiB，本次未导入。请降低分辨率或减少素材。"
+            case .movieBudget: return "视频抽帧无法生成完整的 96 MiB 以内 PNG 缓存，本次未导入。请缩小视频或改用静帧。"
             case .ambiguous: return "请点图片选择角色或背景，也可以写「第 1 张图作角色，第 2 张图作背景」。"
             case .changed: return "编辑内容或草稿已变化，未应用附件。请检查后重新发送。"
             case .decode: return "素材未能完整解码，未写入。请检查格式、尺寸和可用空间。"
@@ -265,7 +271,8 @@ final class ChatAttachmentStage {
     func replace(_ p: Project, focus: UUID? = nil) { project = p; self.focus = focus ?? self.focus }
     func note(_ text: String) { notes.append(text) }
     func useActor(_ id: UUID) throws {
-        guard actorIDs.count < 3, let l = project.layer(id), l.parentID == nil else { throw ChatAttachment.Issue.roles }
+        guard actorIDs.count < 3 else { throw ChatAttachment.Issue.roles }
+        guard let l = project.layer(id), l.parentID == nil else { throw ChatAttachment.Issue.actorSource }
         _ = try LayerTransfer(id,from:project)
         actorIDs.append(id)
     }
@@ -306,21 +313,24 @@ final class ChatAttachmentStage {
     /// Choose the nearest existing cut to an even allocation (ties earlier),
     /// reserving one shot per remaining source. Never cut within a shot.
     static func backdropSpans(_ count:Int, in film:Project) throws -> [StageLane.Span] {
-        guard count > 0 else { return [] }
+        guard count != 0 else { return [] }
         let clock = film.frameClock
-        guard let ticks = clock.count(seconds:film.duration), ticks <= 720,
-              let markers = film.markers, !markers.isEmpty, markers.count <= 12 else {
-            throw ChatAttachment.Issue.changed
+        guard clock == FrameClock(nominal:FilmAgentStory.frameRate),
+              let seconds = Int(exactly:film.duration), FilmAgentStory.storySeconds.contains(seconds),
+              let ticks = clock.count(seconds:film.duration) else { throw ChatAttachment.Issue.filmClock }
+        guard count > 0, let markers = film.markers, FilmAgentStory.storyShots.contains(markers.count),
+              markers.count <= seconds * 2 else {
+            throw ChatAttachment.Issue.plateClock
         }
         let starts = try markers.map { marker -> Int in
             guard let frame = Int(exactly:(marker.time * clock.rate).rounded()),
                   (0..<ticks).contains(frame), abs(clock.seconds(frame) - marker.time) < 1e-7 else {
-                throw ChatAttachment.Issue.changed
+                throw ChatAttachment.Issue.plateClock
             }
             return frame
         }
         guard starts.first == 0, zip(starts,starts.dropFirst()).allSatisfy({ $0 < $1 }) else {
-            throw ChatAttachment.Issue.changed
+            throw ChatAttachment.Issue.plateClock
         }
         guard count <= starts.count else { throw ChatAttachment.Issue.plateCuts }
         let cuts = starts + [ticks]
@@ -340,19 +350,57 @@ final class ChatAttachmentStage {
     }
 
     /// Native actors and contact shadows stay ahead of the shot-aligned plates.
-    func decorate(_ film: inout Project) throws {
-        guard film.frameClock == project.frameClock, abs(film.duration - project.duration) <= 1e-6 else {
-            throw ChatAttachment.Issue.changed
+    @discardableResult
+    func decorate(_ film: inout Project, assignments:[Int] = []) throws -> [String] {
+        guard film.frameClock == project.frameClock, film.duration == project.duration else {
+            throw ChatAttachment.Issue.filmClock
         }
-        let spans = try Self.backdropSpans(backdrops.count,in:film)
+        let named = !assignments.isEmpty
+        if named {
+            guard FilmAgentStory.storyShots.contains(assignments.count),
+                  assignments.count == film.markers?.count, Set(assignments) == Set(backdrops.indices)
+            else { throw ChatAttachment.Issue.plateClock }
+        }
+        let spans = try Self.backdropSpans(named ? assignments.count : backdrops.count,in:film)
+        var notes = [String]()
         var p = film
         for (i,plate) in backdrops.enumerated() {
-            _ = try plate.install(in:&p,name:"对话背景 \(i+1)",fill:true,order:-354+i,span:spans[i])
+            try Task.checkCancellation()
+            // One image/cache per attachment. A returning set reuses the
+            // very same layer; its native source clock runs while off camera.
+            let first = assignments.firstIndex(of:i) ?? i
+            let last = assignments.lastIndex(of:i) ?? i
+            let span = StageLane.Span(start:spans[first].start,end:spans[last].end)
+            let name = "对话背景 \(i+1)"
+            let id = try plate.install(in:&p,name:name,fill:true,order:-354+i,span:span)
+            if named {
+                guard let root = p.layerIndex(id) else { throw ChatAttachment.Issue.decode }
+                var gates = [TimelineBlock.Gate]()
+                var visible = true
+                for j in first...last where (assignments[j] == i) != visible {
+                    visible = assignments[j] == i
+                    gates.append(.init(time:spans[j].start,shown:visible))
+                }
+                if !gates.isEmpty {
+                    p.layers[root].timelineBlock = TimelineBlock(gates:gates)
+                    if plate.movie || plate.frames.count > 1 { notes.append(name + " 切出后继续计时，切回不重播。") }
+                }
+            }
+            if plate.movie || plate.frames.count > 1 {
+                let samples = plate.frames.count * plate.hold
+                let frames = Int(((span.end - span.start) * film.frameRate).rounded())
+                if samples < frames {
+                    notes.append(name + (plate.movie ? " 每 \(samples) 帧循环。" : " 序列播完后停在最后一张。"))
+                } else if samples > frames {
+                    notes.append(name + " 按切点显示前 \(frames) 帧，保留其余已导入画面。")
+                }
+            }
         }
         if let audio = project.audio {
             p.audio = audio; p.audioArrangement = project.audioArrangement
         }
         try ProjectFile.validate(p)
         film = p
+        return notes
     }
 }

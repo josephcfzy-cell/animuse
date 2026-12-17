@@ -54,13 +54,20 @@ enum PlannerKind { case builtin, cloud }
         briefs.append(request.brief)
         lastFilmWasLocal = request.localOnly
         do {
-            let story = try FilmAgentStory.local(request.brief,actorIDs:assets.actorIDs,hasBackdrop:assets.hasBackdrop)
-            let seconds = FilmAgentStory.length(request)
+            let plan = try FilmAgentStory.VoicePlan.parse(request.brief)
+            let seconds = try FilmAgentStory.checkedLength(request)
+            var story = try FilmAgentStory.local(plan.story,actorIDs:assets.actorIDs,hasBackdrop:assets.hasBackdrop)
+            if let timing = try FilmAgentStory.ShotTiming.parse(request.brief) {
+                story.board = try timing.apply(story.board)
+            }
+            story.board = plan.paced(story.board)
+            let places = try FilmAgentStory.locations(plan.story,board:story.board)
+            let assignments = try FilmAgentStory.plateAssignments(plan.story,locations:places,count:assets.backdropCount)
             var movie = try story.scenic
-                ? FilmAgentStory.scenic(story.board,seconds:seconds,hasBackdrop:assets.hasBackdrop)
-                : DirectorStage.compile(story.board,brief:request.brief,seconds:seconds,sources:story.sources,
+                ? FilmAgentStory.scenic(story.board,seconds:seconds,hasBackdrop:assets.hasBackdrop,brief:plan.story)
+                : DirectorStage.compile(story.board,brief:plan.story,seconds:seconds,sources:story.sources,
                                         original:assets.source ?? project,includeScenery:!assets.hasBackdrop)
-            try assets.decorate?(&movie)
+            if let notes = try assets.decorate?(&movie,assignments), !notes.isEmpty { note = notes.joined(separator:" ") }
             films.append(movie)
             if !assets.previewOnly { committed = createDocument(movie) }
         } catch { note = error.localizedDescription }

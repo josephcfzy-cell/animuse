@@ -265,6 +265,16 @@ struct ExportPanel: View {
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("export.frames")
                 .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress || vm.renderQueue.isRunning)
+                Button {
+                    let note = vm.requestRenderedFrameCopy(inChat:false)
+                    if vm.pendingStudioHandoff == nil { vm.showToast(note,error:true) }
+                } label: {
+                    Label(StudioFrameCopyRequest.command, systemImage:"doc.on.clipboard")
+                        .frame(maxWidth:.infinity)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("export.copyRenderedFrame")
+                .disabled(!vm.canRequestFrameCopy || vm.chatBusy || vm.isPlanning)
                 Picker("格式", selection: $options.format) {
                     ForEach(ExportFormat.allCases) { Text($0.title).tag($0) }
                 }

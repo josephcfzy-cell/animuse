@@ -72,6 +72,7 @@ enum StudioCraftReadback {
             }.joined(separator:",")
             let address = track.scope.map { $0.label + " · " } ?? "整层"
             var scope = track.property.paintTitle.map { " [" + address + $0 + "]" } ?? ""
+            if track.property == .layerVisibility { scope = " [整层显隐 0=隐藏 1=跟随原显隐，不改透明度]" }
             if let optic = track.property.optic {
                 let status = optic.issue(p.camera.multiplane).map { "暂停：" + $0.localizedDescription } ?? "启用"
                 scope = " [相机" + optic.title + " " + optic.unit + " " + status + "]"

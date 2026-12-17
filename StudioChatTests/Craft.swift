@@ -335,6 +335,9 @@ extension StudioChatTests {
             #"{"preset":"smart_record","target":"迎风","shape":"overwrite","switchTo":"风","rotate":61}"#,
             #"{"preset":"smart_shape","target":"云","switchTo":"风","rotate":10,"value":1,"text":"0,0,1 0,0,3"}"#,
             #"{"preset":"smart_channel","target":"云","switchTo":"风","shape":"layerOpacity","rotate":10,"value":2}"#,
+            #"{"preset":"smart_channel","target":"云","switchTo":"风","shape":"layerVisibility","rotate":10,"value":0.5,"ease":"linear"}"#,
+            #"{"preset":"smart_channel","target":"云","switchTo":"风","shape":"layerVisibility","rotate":10,"value":0,"ease":"easeIn"}"#,
+            #"{"preset":"smart_channel","target":"云","switchTo":"风","shape":"layerVisibility","rotate":10,"value":0,"ease":"linear","text":"shape:0"}"#,
             #"{"preset":"subject_camera","target":"camera","switchTo":"云,云","from":0,"to":2,"shape":"frame","size":0.15,"x":0.1,"y":0.12,"value":0.2}"#,
             #"{"preset":"depth_lens","target":"camera","from":5,"to":2.8,"value":36}"#,
             ##"{"preset":"paint_style","target":"云","from":0,"switchTo":"朝霞","shape":"linear","x":0,"y":0,"moveX":1,"moveY":1,"text":"0.8:#112233 0.5:#224466"}"##

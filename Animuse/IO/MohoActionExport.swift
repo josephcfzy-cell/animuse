@@ -15,8 +15,14 @@ extension MohoWriter {
         guard p.actionList.count <= 256 else { throw Problem.limit }
         try MohoPreflight.checkOrdinaryActionLimits(p)
         var angles = [UUID: Set<Double>]()
-        func collect(_ list: [SmartChannelTrack]?) {
+        func collect(_ list: [SmartChannelTrack]?, layer:Layer? = nil) {
             for track in list ?? [] {
+                if track.property == .layerVisibility {
+                    guard let layer, MohoPreflight.supportsSmartVisibility(layer,in:p) else {
+                        notes.insert("非矢量层、专用层或已有时间块的智能骨显隐开关未写入；不替换原显隐键或透明度。")
+                        continue
+                    }
+                }
                 guard track.property != .boneScaleY && track.property != .layerSwitch else {
                     notes.insert("智能骨骼的纵向骨骼缩放、切换属性暂不写入动作。")
                     continue
@@ -27,7 +33,7 @@ extension MohoWriter {
         }
         for bone in p.bones { collect(bone.smartChannels) }
         for layer in p.layers {
-            collect(layer.smartChannels)
+            collect(layer.smartChannels,layer:layer)
             for track in layer.smartShapes ?? [] {
                 angles[track.driver, default: []].formUnion(track.stops.map(\.angle))
                 if track.stops.contains(where: { $0.strength != 1 || $0.easing != .linear }) {
@@ -202,6 +208,25 @@ extension MohoWriter {
             names.formUnion(try poses("alpha", "Val", [.layerOpacity], in: &fx, base: [a.opacity.value(at: 0)],
                                       smart: smart, clips: src.map { ($0.0,[$0.1.opacity]) }) { max(0,min(1,$0[0])) })
             if (fx["alpha"] as? Obj)?["actions"] != nil { object["animated_layer_effects"] = true }
+            if let gate = smart?.first(where:{ $0.property == .layerVisibility }),
+               MohoPreflight.supportsSmartVisibility(layer,in:p) {
+                // This is an absolute Bool pose with an open setup, NOT an
+                // additive numeric pose. Do not merge a nearly equal stop
+                // into another property: that would move a discontinuity.
+                var count = 0
+                for branch in actionDials[gate.driver] ?? [] {
+                    let stops = gate.stops.filter { branch.angles.contains($0.angle) }
+                        .sorted { abs($0.angle) < abs($1.angle) }
+                    guard !stops.isEmpty else { continue }
+                    let frames = [0] + stops.map { branch.frame($0.angle) }
+                    let values:[Any] = [true] + stops.map { ($0.delta == 1) as Any }
+                    try attach(channel("Bool",frames,values),as:branch.name,to:&fx,key:"visibility")
+                    names.insert(branch.name)
+                    count += stops.count
+                }
+                guard count == gate.stops.count else { throw Problem.malformed }
+                object["animated_layer_effects"] = true
+            }
             object["transforms"] = xf; object["layer_effects"] = fx
             for (clip, anim) in src where !anim.switchIndex.isEmpty {
                 if anim.switchIndex.isMuted {

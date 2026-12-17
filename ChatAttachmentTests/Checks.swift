@@ -163,7 +163,7 @@ import Foundation
         do {
             _ = try ChatAttachmentStage.backdropSpans(2,in:unaligned)
             check(false,"sub-frame cuts must not be rounded away")
-        } catch ChatAttachment.Issue.changed { check(true,"reject off-frame cut atomically") }
+        } catch ChatAttachment.Issue.plateClock { check(true,"reject off-frame cut atomically") }
         guard let master = p.audio else { fatalError("missing mix") }
         let source = ProjectStore.audioDirectory
         let mix = source.appendingPathComponent(master.fileName)
@@ -273,6 +273,7 @@ import Foundation
         while draft.isBusy { await Task.yield() }
         check(!vm.note.contains("secret-file") && draft.isEmpty,"provider messages are sanitized")
         count += try await profile(root)
+        count += try await storyPlates(root)
         print("Attachment entry: \(count) passed, 144 in-app Pose frames, 24 unique decoded frames, audio pack + mixed document + undo")
     }
 }

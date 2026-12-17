@@ -172,6 +172,61 @@ extension MohoReader {
         }
     }
 
+    /// Keep native Bool stops separate from the numeric alpha actions.
+    /// A safe gate needs an open setup, a single monotone driver and an
+    /// explicit driver key at every cut. Never guess an angle between keys.
+    private func visibilityActions(_ raw:Obj, layer:Layer, rig:UUID?, value:Any?,
+                                   channels:inout [SmartChannelTrack]) throws {
+        guard var base = value as? Obj, base["actions"] != nil else { return }
+        let rows = try motions(base,kind:"Bool")
+        var ordinary = [Obj](), signed = [(MohoActionID,Dial,Obj)]()
+        for (name,pose) in rows {
+            let id = MohoActionID(rig:rig,name:name)
+            if let dial = dials[id] {
+                signed.append((id,dial,pose))
+            } else if actionClips[id]?.layers[layer.id]?.opacity.isEmpty == false {
+                notes.insert("普通动作中的显隐与透明度重叠，仅保留原透明度轨。")
+            } else {
+                ordinary.append(["name":name,"pose":pose])
+            }
+        }
+        if !ordinary.isEmpty {
+            // Preserve the pre-existing approximation for ordinary clips,
+            // but never let a Bool track overwrite a matching alpha track.
+            notes.insert("普通动作中的可见性近似为透明度渐变。")
+            let source:Obj = ["actions":ordinary]
+            try action(source,kind:"Bool",rig:rig,layer:layer,
+                       properties:[.layerOpacity],channels:&channels) { s,_,f in s.at(f) }
+        }
+        guard !signed.isEmpty else { return }
+        let warning = "智能骨显隐含不支持的图层、主轨、驱动或角度；未挂接显隐，未替换原透明度轨。"
+        base.removeValue(forKey:"actions")
+        guard let setup = VisibilityTape(base), setup.frames == [0], setup.values == [true],
+              Self.styleFlag(raw["animated_layer_effects"],true),
+              layer.kind == .vector, SmartProperty.layerVisibility.accepts(0,layer:layer),
+              signed.count <= 2, channels.count < 128, let owner = signed.first?.1.driver
+        else { notes.insert(warning); return }
+        var stops = [SmartChannelStop]()
+        for (_,dial,pose) in signed {
+            guard dial.driver == owner, let tape = VisibilityTape(pose),
+                  (2...33).contains(tape.frames.count), tape.values.first == true,
+                  Set(tape.frames).isSubset(of:Set(dial.rotation.frames)) else {
+                notes.insert(warning); return
+            }
+            let readKeys = tape.frames.count + 1
+            guard readKeys <= keysLeft else { throw Problem.limit }
+            keysLeft -= readKeys
+            for i in tape.frames.indices.dropFirst() {
+                let angle = dial.angle(tape.frames[i])
+                stops.append(.displayGate(angle:angle,shown:tape.values[i]))
+            }
+        }
+        stops.sort { $0.angle < $1.angle }
+        guard (try? stops.validateDial()) != nil else { notes.insert(warning); return }
+        channels.append(SmartChannelTrack(driver:owner,property:.layerVisibility,stops:stops))
+        for (id,_,_) in signed { activeDials.insert(id) }
+    }
+
     func layerActions(_ raw: Obj, at index: Int, rig: UUID?) throws {
         let l = project.layers[index]
         let xf = raw["transforms"] as? Obj ?? [:], fx = raw["layer_effects"] as? Obj ?? [:]
@@ -184,11 +239,7 @@ extension MohoReader {
                    properties: [.layerRotation], channels: &tracks) { s, _, f in -s.at(f) * Angle.rad2deg }
         try action(fx["alpha"], kind: "Val", rig: rig, layer: l,
                    properties: [.layerOpacity], channels: &tracks) { s, _, f in max(0, min(1,s.at(f))) }
-        if (fx["visibility"] as? Obj)?["actions"] != nil {
-            notes.insert("动作中的可见性近似为透明度渐变；与同名透明度轨重合时只保留一条。")
-            try action(fx["visibility"], kind: "Bool", rig: rig, layer: l,
-                       properties: [.layerOpacity], channels: &tracks) { s, _, f in s.at(f) }
-        }
+        try visibilityActions(raw,layer:l,rig:rig,value:fx["visibility"],channels:&tracks)
         if !tracks.isEmpty { project.layers[index].smartChannels = tracks }
         if (raw["layer_ordering"] as? Obj)?["actions"] != nil { notes.insert("动作中的图层重排未转换。") }
         for (name, pose) in try motions(raw["switch_keys"], kind: "String") {

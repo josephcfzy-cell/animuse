@@ -793,7 +793,7 @@ extension FilmAgentTests {
             }
         }
         let custom = AppModel()
-        _ = try await partial(custom,assets:.init(decorate:{ _ in }))
+        _ = try await partial(custom,assets:.init(decorate:{ _,_ in [] }))
         check(custom.filmDubbingHold == nil && HTTP.calls == 2,"custom/staged pipeline cannot replay ephemeral media")
         // The already generated visual board is a different paid service.
         // Reuse it exactly; a speech resume may not reissue even an identical

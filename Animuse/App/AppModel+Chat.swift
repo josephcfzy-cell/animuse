@@ -202,6 +202,18 @@ extension AppModel {
         // This small readout belongs in the conversation and must not open a
         // modal or fall through to film, file or cloud routing.
         let stepInspection = DirectorRequest.explicitAgentGoal(text) ?? text
+        // Only the original user text may initiate a frame-copy preview.
+        // Never take this request from a rewritten follow-up or model plan.
+        let copyGoal = DirectorRequest.explicitAgentGoal(prompt) ?? prompt
+        if let exact = StudioFrameCopyRequest.match(DirectorRequest.withoutLocalPrefix(copyGoal)) {
+            answered = true
+            let reply: String
+            if !exact { reply = StudioFrameCopyRequest.help }
+            else if input.preview { reply = "已识别复制当前渲染帧。预演不渲染、不改剪贴板。" }
+            else { reply = requestRenderedFrameCopy(inChat:inChat) }
+            if inChat { assistantNote(reply) } else { showToast(reply) }
+            return
+        }
         let pointInspection = stepInspection.hasPrefix(StudioWorkspaceReadback.pointInspectionCommand)
         if pointInspection || StudioWorkspaceReadback.isStepInspection(stepInspection) {
             answered = true

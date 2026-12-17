@@ -62,6 +62,19 @@ enum MohoPreflight {
         // are reported separately; no claim about the composited picture.
         guard let block = layer.timelineBlock,layer.stageLane == nil,layer.jointPatch == nil,
               let pictures = exchangeFrames(p) else { return false }
+        guard emittedForVisibility(layer,in:p) else { return false }
+        return visibilityPlan(block,clock:p.frameClock,pictures:pictures) != nil
+    }
+
+    /// Ordinary keyed visibility and signed gates have independent clocks
+    /// in Animuse. Never overwrite one with the other in the exchange copy.
+    static func supportsSmartVisibility(_ layer:Layer,in p:Project) -> Bool {
+        layer.kind == .vector && layer.timelineBlock == nil && layer.stageLane == nil &&
+        layer.smartChannels?.contains(where:{ $0.property == .layerVisibility }) == true &&
+        SmartProperty.layerVisibility.accepts(0,layer:layer) && emittedForVisibility(layer,in:p)
+    }
+
+    private static func emittedForVisibility(_ layer:Layer,in p:Project) -> Bool {
         let emitted = layer.isContainer || (layer.kind == .vector &&
             (layer.art?.isEmpty == false || p.layer(layer.parentID)?.kind == .switchLayer))
         guard emitted else { return false }
@@ -73,7 +86,7 @@ enum MohoPreflight {
                   let ancestor = p.layer(id),ancestor.isContainer else { return false }
             parent = ancestor.parentID; depth += 1
         }
-        return visibilityPlan(block,clock:p.frameClock,pictures:pictures) != nil
+        return true
     }
 
     static func maximumActionLastFrame(_ clock: FrameClock) -> Int {
@@ -472,6 +485,10 @@ enum MohoPreflight {
         }
         issue(.omitted,"labels","图层标签色",layers { $0.production?.color != nil })
         counts["visibilityLayers"] = layers { supportsVisibility($0,in:p) }
+        counts["smartVisibilityLayers"] = layers { supportsSmartVisibility($0,in:p) }
+        issue(.omitted,"smartVisibility","非矢量层、专用层或已有时间块的智能骨显隐开关",layers {
+            $0.smartChannels?.contains(where:{ $0.property == .layerVisibility }) == true && !supportsSmartVisibility($0,in:p)
+        })
         issue(.omitted,"visibility","非整帧或超出交换范围的显隐、入点及不支持层的时间块",layers {
             $0.timelineBlock != nil && !supportsVisibility($0,in:p)
         })

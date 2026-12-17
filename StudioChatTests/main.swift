@@ -27,6 +27,7 @@ private final class StudioTransport: URLProtocol {
         else if url.path.contains("/continuity11/") { actions = StudioChatTests.continuityWire }
         else if url.path.contains("/t09/") { actions = StudioChatTests.segmentWire }
         else if url.path.contains("/t09motion/") { actions = StudioChatTests.motionWire20 }
+        else if url.path.contains("/t09stagger/") { actions = StudioChatTests.staggerWire }
         else if url.path.contains("/effect21/") { actions = LayerEffectFixture.wire }
         else if url.path.contains("/pressure19/") { actions = StudioChatTests.freehand19Wire }
         else if url.path.contains("/hold18/") { actions = StudioChatTests.holdFrames18Wire }

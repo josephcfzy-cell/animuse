@@ -21,6 +21,7 @@ extension StudioChatTests {
 
     @MainActor static func segment17(session:URLSession) async throws {
         try await motion20(session:session)
+        try await staggerReview(session:session)
         let originalCheckCount = total, previousFailures = failures.count
         var base = Project(name:"四路节奏 · 分段校准")
         base.canvasWidth = 240; base.canvasHeight = 160; base.fps = 24; base.duration = 3
@@ -240,6 +241,123 @@ extension StudioChatTests {
         if failures.count == failed {
             print("PASS T09 AI20: \(total-initial) checks; native draft and both production controllers, two mocked model adapters, precise readback, cancel/stale/undo, saved HTML and SVG.")
         }
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    static let staggerAction = #"{"preset":"curve_ease","target":"水青","from":1,"to":1,"shape":"stagger","value":4}"#
+    static let staggerWire = "{\"actions\":[" + staggerAction + "]}"
+
+    @MainActor private static func staggerReview(session:URLSession) async throws {
+        let initial = total, failed = failures.count
+        let goal = "曲线组缓动 水青 1到1秒 阶梯错动 4级"
+        let clear = "曲线组缓动 水青 1到1秒 取消阶梯错动"
+        var base = try MotionFixture.project()
+        base.layers[0].anim.x.keys[1].easing = .easeIn
+        let local = try await builtin(goal,base)
+        let exact = try PlanParser.parse(staggerWire)
+        check(local.actions == exact.actions && local.actions.count == 1,"stagger exact local action")
+        let brief = StudioDeviceBrief.make(prompt:goal,context:PlannerContext(project:base))
+        check(brief?.instructions.contains("customNoise|stagger") == true,"stagger discoverable on device")
+        check(StudioSuite.requiredNumbersByShape("curve_ease")?["stagger"] == ["from","to","value"],
+              "stagger mandatory fields published to Agent")
+        let missing = #"{"preset":"curve_ease","target":"水青","from":1,"to":1,"shape":"stagger"}"#
+        check((try? JSONDecoder().decode(ActionSpec.self,from:Data(missing.utf8))) == nil,"stagger missing count")
+        for count in [-1.0,0,1.5,129] {
+            var bad = exact
+            bad.actions[0].value = count
+            check(PreparedPlan(bad,project:base,at:0).editedProject == nil,"stagger invalid count \(count)")
+        }
+        var substituted = exact
+        substituted.actions[0].shape = "linear"; substituted.actions[0].value = 0
+        check(StudioActions.checkedModelPlan(substituted,prompt:goal).actions.isEmpty,
+              "ordinary ease cannot erase the original curve instead of staggering")
+        for provider in [CloudProvider.openAI,.anthropic] {
+            let planner = CloudPlanner(baseURL:"https://example.invalid/t09stagger/v1",apiKey:"fixture",
+                                       model:"fixture",provider:provider,session:session)
+            let cloud = try await planner.plan(prompt:goal,context:PlannerContext(project:base))
+            check(cloud.actions == exact.actions,"stagger intercepted planner \(provider)")
+            let wrong = try await planner.plan(prompt:clear,context:PlannerContext(project:base))
+            check(wrong.actions.isEmpty,"stagger set cannot substitute for restore \(provider)")
+        }
+        var expected = base
+        _ = try CurveStudio.apply(.stagger(steps:4),"水青",from:1,to:1,in:&expected)
+        let vm = AppModel(); vm.project = base
+        await vm.sendChat("预演：" + goal)
+        guard let preview = vm.pendingStudioReview else { check(false,"stagger preview"); return }
+        check(preview.proposed == expected && vm.project == base && !vm.history.canUndo,"stagger private preview")
+        vm.finishStudioReview(preview,apply:false)
+        check(vm.project == base && vm.pendingStudioReview == nil,"stagger preview cancelled")
+        await vm.sendChat("预演：" + goal)
+        guard let stale = vm.pendingStudioReview else { check(false,"stagger stale review"); return }
+        vm.revision += 1; vm.finishStudioReview(stale,apply:true)
+        check(vm.project == base && vm.lastStudioReceipt == nil,"stagger stale review refused")
+        await vm.sendChat("预演：" + goal)
+        guard let offer = vm.pendingStudioReview else { check(false,"stagger commit review"); return }
+        vm.finishStudioReview(offer,apply:true)
+        check(vm.project == expected && vm.history.undoStack.count == 1 &&
+              vm.lastStudioReceipt?.tools == ["curve_ease"],"stagger native and chat result")
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let digest = try await builtin("检查曲线组",reopened)
+        if let query = digest.actions.first {
+            let status = StudioDiscovery.answer(query,in:reopened,at:1.375)
+            check(status.contains("阶梯错动 4 级 · easeIn"),"stagger readback retains original easing")
+        } else { check(false,"stagger readback query") }
+        let restored = try await edited(clear,reopened)
+        check(restored.layers == base.layers,"stagger clear via local chat restores all authored channels")
+        var history = vm.history
+        check(history.undo(current:vm.project,time:0)?.0 == base,"stagger undo restores group and channels")
+        check(history.redo(current:base,time:0)?.0 == expected,"stagger redo")
+        try staggerStage(base:base,goal:goal,expected:expected)
+        await staggerAgentWire(base:base,goal:goal,expected:expected,actionJSON:staggerAction)
+        if failures.count == failed {
+            print("PASS T09 STAGGER Agent: \(total-initial) checks, planner fixtures, chat, inspection, cancellation, history and private Agent stage.")
+        }
+    }
+
+    @MainActor private static func staggerStage(base:Project,goal:String,expected:Project) throws {
+        func call(_ name:String,_ args:[String:Any]) throws -> StudioToolCall {
+            try .init(id:"stagger",name:name,arguments:args)
+        }
+        var stage = AnimationAgent.Stage(project:base,goal:goal,at:0)
+        let read = try call("inspect_curve_value",["channel":"layer:水青:x","time":1.375])
+        let before = stage.read(read)
+        check(before["stagger_steps"] as? Int == 0,"Agent sees original curve")
+        let contract = stage.read(try call("describe_tool",["id":"curve_ease","page":1]))
+        if let pages = contract["pages"] as? Int,pages > 1 {
+            for page in 2...pages {
+                let reply = stage.read(try call("describe_tool",["id":"curve_ease","page":page]))
+                check(reply["ok"] as? Bool == true,"Agent sees whole curve contract")
+            }
+        }
+        var rejected = stage
+        let swapped = staggerAction.replacingOccurrences(of:"\"value\":4",with:"\"value\":8")
+        let wrong = try call("apply_edit",["action_json":swapped])
+        check(rejected.prepare(wrong) == nil && rejected.draft == base,"Agent cannot swap stagger count")
+        let write = try call("apply_edit",["action_json":staggerAction])
+        guard let plan = stage.prepare(write) else { check(false,"Agent stagger preparation"); return }
+        let proposal = PreparedPlan(plan,project:stage.draft,at:0)
+        let receipt = stage.receive(proposal,requested:plan)
+        check(receipt["ok"] as? Bool == true && stage.draft == expected && !stage.checkedAfterEdit,
+              "Agent native result, still needs inspection")
+        let after = stage.read(read)
+        let target = 24.0 + 88.0/64.0  // easeIn on the plateau at 1.25, not 1.375
+        check(after["base_easing"] as? String == "easeIn" && after["segment_motion"] as? String == "stagger" &&
+              after["stagger_steps"] as? Int == 4 && after["authored"] as? Double == target &&
+              after["evaluated"] as? Double == target && after["pixel_verified"] as? Bool == false,
+              "Agent observes both the authored step and its actual layer-local evaluation")
+        let finish = try call("finish_task",["outcome":"complete","note":"已按原缓动预演四级阶梯错动"])
+        check(stage.read(finish)["ok"] as? Bool == false && stage.sealed() == nil,
+              "one scalar sample cannot prove every changed key")
+        let other = stage.read(try call("inspect_curve_stagger",["group":"琥珀"]))
+        check(other["ok"] as? Bool == false,"unrelated curve group cannot verify the edit")
+        let proof = stage.read(try call("inspect_curve_stagger",["group":"水青"]))
+        check(proof["verified"] as? Bool == true && proof["changed_keys"] as? Int == 1 &&
+              proof["base_curves_preserved"] as? Bool == true,"exact private native stagger replay")
+        check(stage.read(finish)["ok"] as? Bool == true && stage.sealed()?.editedProject == expected,
+              "Agent offers native stagger candidate for local review")
     }
 }
 #endif

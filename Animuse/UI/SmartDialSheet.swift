@@ -16,6 +16,7 @@ private extension SmartProperty {
         case .layerScaleY: return "图层 · 垂直缩放"
         case .layerOpacity: return "图层 · 不透明度"
         case .layerSwitch: return "图层 · 切图序号"
+        case .layerVisibility: return "图层 · 显隐开关"
         case .cameraX: return "相机 · X"
         case .cameraY: return "相机 · Y"
         case .cameraZoom: return "相机 · 变焦"
@@ -83,8 +84,14 @@ struct SmartDialSheet: View {
     }
     private var recorded: [Double] { editingShape ? shapeStops.map(\.angle) : channelStops.map(\.angle) }
     private func degrees(_ x: Double) -> String { String(format: "%+.2f°", x) }
+    private var gateConflict: Bool {
+        guard !editingShape, property == .layerVisibility, let driver else { return false }
+        return vm.project.layer(layer)?.smartChannels?.contains {
+            $0.property == .layerVisibility && $0.driver != driver
+        } == true
+    }
     private var canSave: Bool {
-        driver != nil && (0.01...180).contains(abs(angle)) &&
+        driver != nil && !gateConflict && (0.01...180).contains(abs(angle)) &&
         (editingShape ? board != nil : (property.isCamera || target != nil)) &&
         (editingShape || !property.isCamera ||
             (property.optic?.issue(vm.project.camera.multiplane) == nil && property.accepts(delta,layer:nil))) &&
@@ -171,7 +178,7 @@ struct SmartDialSheet: View {
                     paintAddress(l)
                 }
             }
-        } footer: { Text("每个角度独立录制。负角和正角分开插值；0° 保留原姿。") }
+        } footer: { Text("每个角度独立录制。负角和正角分别求值；0° 保留原姿。") }
     }
 
     /// Keep the simple chat surface unchanged. These two controls appear
@@ -216,9 +223,11 @@ struct SmartDialSheet: View {
                     }
                 }
             }.disabled(changed)
-            Picker("进入此角度的缓动", selection: $easing) {
-                ForEach(Easing.allCases.filter { $0 != .bezier || easing == .bezier }, id: \.self) { e in
-                    Text(e.displayName).tag(e)
+            if editingShape || property != .layerVisibility {
+                Picker("进入此角度的缓动", selection: $easing) {
+                    ForEach(Easing.allCases.filter { $0 != .bezier || easing == .bezier }, id: \.self) { e in
+                        Text(e.displayName).tag(e)
+                    }
                 }
             }
         }
@@ -260,18 +269,28 @@ struct SmartDialSheet: View {
 
     @ViewBuilder private var channel: some View {
         Section {
-            HStack {
-                Text("相对偏移")
-                TextField("偏移", value: $delta, format: .number)
-                    .multilineTextAlignment(.trailing)
-                    .accessibilityIdentifier("smartDial.delta")
-                Button("±") { delta = -delta }.buttonStyle(.bordered)
+            if property == .layerVisibility {
+                Picker("到达此角度", selection:$delta) {
+                    Text("隐藏").tag(0.0)
+                    Text("跟随原显隐").tag(1.0)
+                }.pickerStyle(.segmented).accessibilityIdentifier("smartDial.visibility")
+            } else {
+                HStack {
+                    Text("相对偏移")
+                    TextField("偏移", value: $delta, format: .number)
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityIdentifier("smartDial.delta")
+                    Button("±") { delta = -delta }.buttonStyle(.bordered)
+                }
             }
         } footer: {
-            if let curve = channelStops.first(where: { abs($0.angle - angle) <= 1e-7 })?.incoming {
+            if property != .layerVisibility, let curve = channelStops.first(where: { abs($0.angle - angle) <= 1e-7 })?.incoming {
                 Text(curve.hold ? "此档按原动作保持到切点，不插入中间画稿。" : "此档包含源曲线；修改缓动会重设此段曲线。")
             }
-            if let optic = property.optic {
+            if property == .layerVisibility {
+                Text("从零度向任一侧拨过档位即切换，保持到同侧下一档。跟随原显隐不会打开已隐藏的图层或改动透明度。")
+                if gateConflict { Text(SmartDialError.gateDriver.localizedDescription).foregroundStyle(.orange) }
+            } else if let optic = property.optic {
                 Text(optic.hint + "与镜头键及其他拨杆叠加，不改原关键帧。")
                 if let reason = optic.issue(vm.project.camera.multiplane) {
                     Text(reason.localizedDescription + "当前模式不使用该通道；可删除已录制档位。").foregroundStyle(.orange)
@@ -321,6 +340,11 @@ struct SmartDialSheet: View {
                 SmartActionImage(project:vm.project, driver:driver, time:vm.currentTime, angle:preview,
                                  proposal:.init(property:property, angle:angle, delta:delta, easing:easing, revision:revision))
                     .accessibilityIdentifier("smartDial.cameraPreview")
+            } else if !editingShape && property == .layerVisibility, let driver, let layer, canSave {
+                SmartActionImage(project:vm.project, driver:driver, time:vm.currentTime, angle:preview,
+                                 proposal:.init(property:property, angle:angle, delta:delta, easing:.linear,
+                                                revision:revision, target:layer))
+                    .accessibilityIdentifier("smartDial.visibilityPreview")
             } else if !editingShape && property.isPaint, let art = trialPaint {
                 SmartDialDrawing(art:art,bounds:art.bounds).frame(height:140)
                     .accessibilityIdentifier("smartDial.paintPreview")
@@ -339,7 +363,9 @@ struct SmartDialSheet: View {
             }.buttonStyle(.borderless)
         } header: { Text("试拨与动画") }
         footer: {
-            if !editingShape && property.isCamera {
+            if !editingShape && property == .layerVisibility {
+                Text("预演包含当前输入的显隐档位。先录制档位，再写驱动骨旋转键。其他图层与时间线仍可遮挡此层。")
+            } else if !editingShape && property.isCamera {
                 Text("镜头试演包含当前输入的档位、其他拨杆及已有动画。先录制档位，再写旋转键；写键本身不会录制该档。")
             } else {
                 Text("试拨显示已录制的局部修形，叠加当前帧其他驱动，不含蒙皮及镜头。写旋转键后回画布查看完整场景。")
@@ -610,20 +636,21 @@ private struct SmartActionImage: View {
     let driver:UUID
     let time:Double
     let angle:Double
-    struct LensProposal: Equatable {
+    struct DialProposal: Equatable {
         let property:SmartProperty
         let angle:Double
         let delta:Double
         let easing:Easing
         let revision:Int
+        var target:UUID? = nil
     }
     private struct Sample: Equatable {
         let driver:UUID
         let time:Double
         let angle:Double
-        let proposal:LensProposal?
+        let proposal:DialProposal?
     }
-    var proposal:LensProposal? = nil
+    var proposal:DialProposal? = nil
     @State private var meter = ""
     @State private var painter = ReviewPainter()
     @State private var frame:UIImage?
@@ -648,10 +675,13 @@ private struct SmartActionImage: View {
                 try await Task.sleep(nanoseconds:100_000_000)
                 var trial = project
                 if let proposal {
-                    try trial.setSmartChannel(target:nil,driver:driver,property:proposal.property,
+                    try trial.setSmartChannel(target:proposal.target,driver:driver,property:proposal.property,
                                               angle:proposal.angle,delta:proposal.delta,easing:proposal.easing)
                 }
                 try trial.keySmartDriver(driver:driver,angle:angle,time:time)
+                if !project.liveRigReferences.isEmpty {
+                    trial = try trial.reconcilingLiveRigEdit(from:project)
+                }
                 if let optic = proposal?.property.optic,
                    let lens = Pose(project:trial,time:time).depthPlanes?.resolvedLens,
                    let v = optic.value(in:lens,at:time) {

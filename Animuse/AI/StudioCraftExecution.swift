@@ -213,6 +213,7 @@ extension StudioCraft {
                         c.text = a.text
                     }
                     if op == .channel {
+                        guard key != .layerVisibility || easing == .linear else { return nil }
                         guard key == .layerSwitch ? StudioSuite.integer(a.value,-65535...65535) : key.accepts(a.value,layer:nil) else { return nil }
                         c.value = a.value
                     }

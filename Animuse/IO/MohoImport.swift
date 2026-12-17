@@ -326,7 +326,13 @@ final class MohoReader {
         let origin = Vec2(pivot["x"] as? Double ?? 0, pivot["y"] as? Double ?? 0)
         guard origin.length <= 120 else { throw Problem.malformed }
         let curve = (obj["layer_effects"] as? Obj)?["visibility"]
-        let candidate = VisibilityTape(curve)
+        // Named actions have their own clock. Validate only the main tape
+        // here; layerActions checks the actions separately. Do not change
+        // the stricter VisibilityTape gate used for source-file overlays.
+        let candidate:VisibilityTape?
+        if var base = curve as? Obj, base.removeValue(forKey:"actions") != nil {
+            candidate = VisibilityTape(base)
+        } else { candidate = VisibilityTape(curve) }
         let visibility = candidate.flatMap {
             $0.frames.count <= 1 || Self.styleFlag(obj["animated_layer_effects"],true) ? $0 : nil
         }

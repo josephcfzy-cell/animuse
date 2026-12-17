@@ -28,6 +28,7 @@ struct StudioHandoff: Identifiable {
         case viewport(StudioViewport.Proposal)
         case tool(StudioTool)
         case frames(StudioFrames)
+        case copyFrame(RenderedFrameCopy)
         case web(ExportOptions, Int)
         case proResMovie(ExportOptions, Int)
         case sequence(ExportOptions, passes: Int)
@@ -230,6 +231,7 @@ extension AppModel {
             case .picture: return "请确认要检查的帧和切点。画面留在本机，尚未渲染。"
             case .pictureNotes(let draft): return "请核对 \(draft.additions.count) 个复核位置。确认前不修改时间轴。"
             case .inspection: return "已打开本机只读检查。"
+            case .copyFrame: return StudioFrameCopyRequest.help
             case .frames(let request):
                 if let recipe = StudioStereoRecipe.decode(request) {
                     let (_,plan) = try recipe.production(in:project)
@@ -321,6 +323,10 @@ extension AppModel {
         case .studioRun(let run):
             if run.didStartQueue && run.queue.isRunning { resume = false }
             if confirm { note("请在来源核对页执行；没有启动其他任务。",error:true) }
+        case .copyFrame:
+            // A generic confirmation has neither the reviewed PNG nor the
+            // dedicated foreground user gesture. Never copy here.
+            if confirm { note("请在画面预览中确认复制，没有修改剪贴板。",error:true) }
         case .renderPlan, .picture, .inspection, .tool: break
         case .frames(let request):
             guard let recipe = StudioStereoRecipe.decode(request) else { return }
@@ -604,5 +610,121 @@ extension StudioFrames {
         let passes = split ? " · 全部组合分目录" : ""
         let view = requirePerspective ? "透视 · 现有纯色、线性或径向渐变与矢量蒙版。路径逐帧投影，渐变用分区矢量近似，保留同位置硬切色标。近裁面、精度超限、图层特效或非矢量素材会中止整组输出。\n" : ""
         return "\(view)\(format.uppercased()) · \(encoding) · \(Int(scale * 100))% · \(range)\(alpha)\(passes)，从 0 开始。仅打开设置，需手动确认生成，不会自动写入文件或分享。"
+    }
+}
+
+/// A frozen render job. No PNG is persisted in chat, history or projects;
+/// the sole outward destination is the explicitly confirmed pasteboard.
+final class RenderedFrameCopy {
+    let frame: Int
+    let width: Int
+    let height: Int
+    let time: Double
+    fileprivate let snapshot: Project
+    fileprivate let playhead: Double
+    fileprivate let session: UUID
+    @MainActor fileprivate var previewID: UUID?
+
+    fileprivate init(project: Project, playhead: Double, session: UUID) throws {
+        // Reuse the original-size raster preflight (lens, shutter, memory,
+        // rational frame clock and inclusive last frame), not a TIFF writer.
+        let plan = try FrameDeliveryRecipe(format:.tiff).plan(project:project,playhead:playhead)
+        frame = plan.range.lowerBound
+        width = plan.width
+        height = plan.height
+        time = project.frameClock.seconds(plan.range.lowerBound)
+        self.snapshot = project
+        self.playhead = playhead
+        self.session = session
+    }
+
+    struct Preview {
+        fileprivate let ticket: UUID
+        let id: UUID
+        let png: Data
+    }
+}
+
+extension AppModel {
+    var canRequestFrameCopy: Bool {
+        !renderQueue.isRunning && exportTask == nil && !isRecording && !baking &&
+        !inputActive && !filmInstallationInProgress && !filmAgent.isRunning &&
+        pictureRunID == nil && pendingStudioReview == nil && pendingStudioHandoff == nil
+    }
+
+    /// Called only by an exact local user request or the native export panel.
+    func requestRenderedFrameCopy(inChat: Bool) -> String {
+        guard canRequestFrameCopy else { return "请先结束当前编辑、录制、审片或导出。" }
+        do {
+            let job = try RenderedFrameCopy(project:project,playhead:currentTime,session:activeChatSessionID)
+            let ticket = StudioHandoff(kind:.copyFrame(job),epoch:documentEpoch,revision:revision,
+                                       inChat:inChat,wasPlaying:isPlaying)
+            pause()
+            pendingStudioHandoff = ticket
+            return "请核对第 \(job.frame) 帧（\(job.width)×\(job.height)），确认前不会修改剪贴板。"
+        } catch { return error.localizedDescription }
+    }
+
+    func frameCopyCurrent(_ ticket: StudioHandoff) -> Bool {
+        guard case .copyFrame(let job) = ticket.kind else { return false }
+        return pendingStudioHandoff?.id == ticket.id && ticket.matches(epoch:documentEpoch,revision:revision) &&
+            currentTime == job.playhead && activeChatSessionID == job.session &&
+            !isPlaying && !renderQueue.isRunning && exportTask == nil && !isRecording &&
+            !baking && !inputActive && !filmInstallationInProgress && !filmAgent.isRunning &&
+            pendingStudioReview == nil && (pictureRunID == nil || pictureRunID == ticket.id)
+    }
+
+    /// A scene transition invalidates even a previously rendered preview with
+    /// the same bytes. A late worker cannot reinstate it on its way out.
+    func discardFrameCopyPreview(_ ticket: StudioHandoff) {
+        guard pendingStudioHandoff?.id == ticket.id, case .copyFrame(let job) = ticket.kind else { return }
+        job.previewID = nil
+    }
+
+    /// Same code in the controller harness and on iOS except for the Metal
+    /// boundary. The encoding, preview and final write all use one PNG.
+    func prepareFrameCopy(_ ticket: StudioHandoff,
+                          render: @escaping @Sendable (Project, Double, Int, Int) throws -> [UInt8]) async throws -> RenderedFrameCopy.Preview {
+        try Task.checkCancellation()
+        guard case .copyFrame(let job) = ticket.kind, frameCopyCurrent(ticket),
+              project == job.snapshot else { throw PictureQC.Problem.stale }
+        guard pictureRunID == nil else { throw PictureQC.Problem.busy }
+        let previewID = UUID()
+        job.previewID = previewID
+        pictureRunID = ticket.id
+        defer { if pictureRunID == ticket.id { pictureRunID = nil } }
+        let snapshot = job.snapshot, time = job.time, width = job.width, height = job.height
+        let worker = Task.detached(priority:.userInitiated) {
+            try Task.checkCancellation()
+            try ProjectFile.validate(snapshot)
+            try Task.checkCancellation()
+            let pixels = try render(snapshot,time,width,height)
+            try Task.checkCancellation()
+            return try SequencePNG.encode(bgra:pixels,width:width,height:height,color:.linearSRGB)
+        }
+        let png = try await withTaskCancellationHandler(operation:{ try await worker.value },
+                                                        onCancel:{ worker.cancel() })
+        try Task.checkCancellation()
+        guard frameCopyCurrent(ticket), pictureRunID == ticket.id,
+              job.previewID == previewID, project == snapshot else {
+            throw PictureQC.Problem.stale
+        }
+        return RenderedFrameCopy.Preview(ticket:ticket.id,id:previewID,png:png)
+    }
+
+    /// A synchronous main-actor commit only after the user saw this ticket's
+    /// exact PNG. Never schedule a delayed clipboard write on render completion.
+    func commitFrameCopy(_ ticket: StudioHandoff, preview: RenderedFrameCopy.Preview,
+                         foreground: Bool, write: (Data, Date) -> Void) -> Bool {
+        guard foreground, ticket.id == preview.ticket, frameCopyCurrent(ticket),
+              case .copyFrame(let job) = ticket.kind, pictureRunID == nil, preview.id == job.previewID,
+              !chatBusy, !isPlanning, project == job.snapshot else { return false }
+        job.previewID = nil
+        pendingStudioHandoff = nil
+        write(preview.png, Date().addingTimeInterval(300))
+        let message = "已复制第 \(job.frame) 帧 PNG 到本机剪贴板，5 分钟后过期。"
+        if ticket.inChat { assistantNote(message) } else { showToast(message) }
+        if ticket.wasPlaying && !isPlaying { play() }
+        return true
     }
 }

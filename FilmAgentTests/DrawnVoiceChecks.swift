@@ -986,7 +986,7 @@ extension FilmAgentTests {
         let reference = DirectorStage.vector("本机参考布景",[.init(fillHex:"#482663",
             commands:Shapes.rect(Rect(minX:0,minY:0,maxX:1920,maxY:1080)))],-800)
         await mixed.runConversationFilm(.init(brief:brief),
-            assets:.init(source:source,actorIDs:[actor],hasBackdrop:true,decorate:{ $0.layers.append(reference) }),
+            assets:.init(source:source,actorIDs:[actor],backdropCount:1,decorate:{ p,_ in p.layers.append(reference); return [] }),
             protocolClass:FilmFixture.self)
         let retained = mixed.project.layers.first { $0.name.hasSuffix(expected.name) }
         check(mixed.commits == 1 && FilmFixture.calls.count == 2 &&

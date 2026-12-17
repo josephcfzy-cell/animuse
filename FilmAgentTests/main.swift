@@ -962,9 +962,13 @@ enum FilmAgentTests {
         }
         let spoken = try visual.scheduled(for:board,seconds:8).slots(seconds:8)
         check(spoken.map(\.frames.lowerBound) == [board.cuts(8)[2].lowerBound,board.cuts(8)[3].lowerBound],"speech starts on camera cuts")
-        let automatic = "剧情成片：小狐狸说：“" + String(repeating:"光",count:44) + "。”小兔点头。"
-        check(FilmAgentStory.length(.init(brief:automatic)) == 17 &&
-              FilmAgentStory.length(.init(brief:automatic+"8秒")) == 8,"estimate dialogue duration, preserve explicit time")
+        let longSpokenBeat = "小狐狸说：“" + String(repeating:"光",count:44) + "。”小兔点头。"
+        let automatic = "剧情成片：" + longSpokenBeat
+        check((try? FilmAgentStory.checkedLength(.init(brief:automatic))) == 17 &&
+              (try? FilmAgentStory.checkedLength(.init(brief:automatic+"8秒"))) == 17,
+              "estimate dialogue duration; a bare tail is not a delivery clock")
+        check((try? FilmAgentStory.checkedLength(.init(brief:"剧情成片：8秒，" + longSpokenBeat))) == 8,
+              "only an explicit leading total overrides the dialogue estimate")
         let directed = AppModel()
         await directed.runConversationFilm(.init(brief:story,localOnly:true))
         let filmed = directed.project
@@ -1121,6 +1125,7 @@ enum FilmAgentTests {
         // A duration belonging to a character action is not a master duration.
         for brief in ["剧情成片：小兔等待2秒。小狐狸点头。小兔挥手。",
                       "剧情成片：小兔等待三秒。小狐狸点头。小兔挥手。",
+                      "剧情成片：小兔说：“8秒。”小狐狸点头。小兔挥手。",
                       "根据一段剧情文字直出视频：小兔等待45秒。小狐狸点头。小兔挥手。"] {
             check((try? FilmAgentStory.checkedLength(.init(brief:brief,seconds:18))) == 18,
                   "story action timing does not override master duration")
@@ -1268,12 +1273,12 @@ enum FilmAgentTests {
 
         let stale = AppModel()
         var receipt:[Bool] = []
-        await stale.runConversationFilm(.init(brief:text),assets:.init(decorate:{ _ in stale.revision += 1 },finish:{ receipt.append($0) }))
+        await stale.runConversationFilm(.init(brief:text),assets:.init(decorate:{ _,_ in stale.revision += 1; return [] },finish:{ receipt.append($0) }))
         check(stale.commits == 0 && receipt == [false] && stale.optionsUsed == nil,"stale document")
 
         let cancel = AppModel()
         var cancelled:[Bool] = []
-        await cancel.runConversationFilm(.init(brief:text),assets:.init(decorate:{ _ in cancel.cancelFilmAgent() },finish:{ cancelled.append($0) }))
+        await cancel.runConversationFilm(.init(brief:text),assets:.init(decorate:{ _,_ in cancel.cancelFilmAgent(); return [] },finish:{ cancelled.append($0) }))
         check(cancel.commits == 0 && cancelled == [false] && cancel.filmAgent.failure?.contains("停止") == true,"cancel before save")
         let after = AppModel()
         after.waitForCancel = true
@@ -1301,7 +1306,7 @@ enum FilmAgentTests {
         check(actor.commits == 1 && actor.project.layers.contains { $0.name.contains("secret-actor") },"native single-layer actor \(actor.notes)")
 
         let scenic = AppModel()
-        await scenic.runConversationFilm(.init(brief:"制作此照片的六秒无声动画"),assets:.init(hasBackdrop:true,decorate:{ p in p.layers.append(layer) }))
+        await scenic.runConversationFilm(.init(brief:"制作此照片的六秒无声动画"),assets:.init(backdropCount:1,decorate:{ p,_ in p.layers.append(layer); return [] }))
         check(scenic.commits == 1 && scenic.project.layers.count == 1 && scenic.project.camera.zoom.keys.count == 5,"camera-only backdrop, no stock leaves \(scenic.notes)")
 
         FilmFixture.reset()
@@ -1336,7 +1341,7 @@ enum FilmAgentTests {
         check(FilmFixture.calls.count == 2 && offline.commits == 1,"explicit privacy request overrides account settings")
         let glide = AppModel()
         glide.plannerKind = .cloud
-        await glide.runConversationFilm(.init(brief:"制作照片六秒无声动画，只做运镜，不要角色"),assets:.init(hasBackdrop:true,decorate:{ p in p.layers.append(layer) }),protocolClass:FilmFixture.self)
+        await glide.runConversationFilm(.init(brief:"制作照片六秒无声动画，只做运镜，不要角色"),assets:.init(backdropCount:1,decorate:{ p,_ in p.layers.append(layer); return [] }),protocolClass:FilmFixture.self)
         check(FilmFixture.calls.count == 2 && glide.commits == 1 && glide.project.layers.count == 1,"camera-only backdrop bypasses cast generation")
         let missing = AppModel()
         missing.plannerKind = .cloud

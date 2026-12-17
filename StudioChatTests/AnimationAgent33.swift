@@ -202,6 +202,43 @@ private final class LatePlacementPlanner440: URLProtocol {
 }
 
 extension StudioChatTests {
+    @MainActor static func staggerAgentWire(base:Project,goal:String,expected:Project,actionJSON:String) async {
+        typealias Object = [String:Any]
+        var script:[(String,Object)] = [("inspect_project",["kind":"scene","page":1])]
+        let contract = StudioToolScope.contracts["curve_ease"] ?? ""
+        let count = max(1,(contract.utf8.count + 619) / 620)
+        for page in 1...count {
+            script.append(("describe_tool",["id":"curve_ease","page":page]))
+        }
+        script.append(("apply_edit",["action_json":actionJSON]))
+        script.append(("inspect_curve_stagger",["group":"水青"]))
+        script.append(("finish_task",["outcome":"complete","note":"阶梯错动已核对"]))
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = base
+            vm.plannerKind = .cloud; vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+            vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,reviewScript:script)
+            await vm.sendChat("预演：Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            check(Agent33Transport.state?.errors.isEmpty == true &&
+                  Agent33Transport.state?.index == script.count && trace.count == script.count-1 &&
+                  trace.allSatisfy({ $0["ok"] as? Bool == true }) &&
+                  trace.last?["verified"] as? Bool == true && trace.last?["stagger_steps"] as? Int == 4,
+                  mode+" receives verified native stagger group replay")
+            guard let review = vm.pendingStudioReview else {
+                check(false,mode+" missing stagger review"); continue
+            }
+            check(vm.project == base && review.proposed == expected && !vm.history.canUndo,
+                  mode+" stagger remains private during review")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1,mode+" commit stagger once")
+            vm.undo(); check(vm.project == base,mode+" undo restores group, keys and ease")
+        }
+    }
+
     /// Replay the verified, paginated fixture through sendChat, intercepting
     /// only provider I/O. A valid draft remains inert until local approval.
     @MainActor static func dialMatteWire(master:Project,expected:Project,
@@ -629,7 +666,114 @@ extension StudioChatTests {
         check(!StudioProfessional.valid(bad),"refuse extreme aperture")
     }
 
+    /// Test both signed stop receipts and the three intercepted transports.
+    /// The model never gets to substitute an opacity fade for a display cut.
+    @MainActor static func smartVisibilityWorkflow() async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        var base = Project(name:"Daylight")
+        base.fps = 24; base.duration = 2
+        let driver = Bone(name:"日照",head:Vec2(30,30))
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FFA000",commands:Shapes.circle(center:Vec2(100,100),r:25))])
+        var layer = Layer(name:"光",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        layer.anim.opacity.setKey(time:0,value:0.7)
+        base.bones = [driver]; base.layers = [layer]
+        try base.keySmartDriver(driver:driver.id,angle:0,time:0)
+        try base.keySmartDriver(driver:driver.id,angle:60,time:1)
+        let goal = "智能骨通道 光 驱动 日照 角度15 图层显隐 隐藏；智能骨通道 光 驱动 日照 角度45 图层显隐 跟随原显隐"
+        var expected = base
+        try expected.setSmartChannel(target:layer.id,driver:driver.id,property:.layerVisibility,angle:15,delta:0)
+        try expected.setSmartChannel(target:layer.id,driver:driver.id,property:.layerVisibility,angle:45,delta:1)
+        guard let exact = StudioPhrases.exactDisplayGate(goal), exact.actions.count == 2 else {
+            check(false,"Smart visibility literal was not parsed"); return
+        }
+        check(PreparedPlan(exact,project:base,at:0).editedProject == expected,"Smart visibility literal native replay")
+        var changed = exact
+        changed.actions[0].shape = "layerOpacity"
+        check(StudioActions.checkedModelPlan(changed,prompt:goal).actions.isEmpty,"refuse substituted opacity")
+        changed = exact; changed.actions.removeLast()
+        check(StudioActions.checkedModelPlan(changed,prompt:goal).actions.isEmpty,"refuse missing release")
+        let id = "smart_channel"
+        let start:Step = ("inspect_project",["kind":"scene","page":1])
+        let describe:Step = ("describe_tool",["id":id,"page":1])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"已核对两个显隐角度"])
+        func read(_ angle:Int) -> Step {
+            ("inspect_smart_channel_stop",["target":"光","driver":"日照","property":"layerVisibility","angle":angle,"scope":""])
+        }
+        let hide:Step = ("apply_edit",["action_json":#"{"preset":"smart_channel","target":"光","switchTo":"日照","shape":"layerVisibility","rotate":15,"value":0,"ease":"linear"}"#])
+        let release:Step = ("apply_edit",["action_json":#"{"preset":"smart_channel","target":"光","switchTo":"日照","shape":"layerVisibility","rotate":45,"value":1,"ease":"linear"}"#])
+        func call(_ step:Step) throws -> StudioToolCall {
+            try .init(id:"gate",name:step.0,arguments:step.1)
+        }
+        var stage = AnimationAgent.Stage(project:base,goal:goal,at:0)
+        _ = stage.read(try call(start))
+        let first = stage.read(try call(describe))
+        var script = [start,describe]
+        if let count = first["pages"] as? Int,count > 1 {
+            for page in 2...count {
+                let step:Step = ("describe_tool",["id":id,"page":page])
+                _ = stage.read(try call(step)); script.append(step)
+            }
+        }
+        _ = stage.read(try call(read(-15)))
+        check(stage.prepare(try call(hide)) == nil && stage.draft == base,"opposite branch cannot authorize a hide")
+        _ = stage.read(try call(read(15)))
+        guard let firstEdit = stage.prepare(try call(hide)) else { check(false,"first held gate not prepared"); return }
+        _ = stage.receive(PreparedPlan(firstEdit,project:base,at:0),requested:firstEdit)
+        check(stage.read(try call(read(15)))["verified"] as? Bool == true,"verify exact visibility stop")
+        check(stage.read(try call(finish))["ok"] as? Bool == false,"cannot finish before requested release")
+        _ = stage.read(try call(read(45)))
+        guard let next = stage.prepare(try call(release)) else { check(false,"release not prepared"); return }
+        let draft = stage.draft
+        _ = stage.receive(PreparedPlan(next,project:draft,at:0),requested:next)
+        check(stage.read(try call(read(45)))["visibility_mode"] as? String == "follow_authored","release readback")
+        for (time,state) in [(0.0,"no_stop"),(0.25,"hide"),(0.5,"hide"),(0.75,"follow_authored")] {
+            let detail:Step = ("inspect_smart_channel",["kind":"layer","target":"光","track":0,"time":time,"page":1])
+            let row = stage.read(try call(detail))["channel"] as? Object
+            check(row?["visibility_mode"] as? String == state && row?["additive_delta"] == nil &&
+                  row?["gate_open"] as? Bool == (state != "hide"),"gate read is not an additive value")
+        }
+        let complete = stage.read(try call(finish))
+        check(stage.draft == expected && complete["completed"] as? Bool == true,
+              "exact authored gate list can finish")
+        script += [read(15),hide,read(15),read(45),release,read(45),finish]
+        defer { Agent33Transport.state = nil }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = base
+            if mode == "Chat" {
+                await vm.sendChat(goal)
+                guard let cancel = vm.pendingStudioReview else { check(false,"missing gate preview"); continue }
+                vm.finishStudioReview(cancel,apply:false)
+                check(vm.project == base && !vm.history.canUndo,"cancel gate preview")
+                await vm.sendChat(goal)
+            } else {
+                vm.plannerKind = .cloud; vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(expectedGoal:goal,reviewScript:script)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                check(Agent33Transport.state?.errors.isEmpty == true && trace.count == script.count-1 &&
+                      trace.allSatisfy { $0["ok"] as? Bool == true } &&
+                      trace.compactMap { $0["visibility_mode"] as? String } == ["hide","follow_authored"],
+                      mode+" receives both verified held stops")
+            }
+            guard let review = vm.pendingStudioReview else { check(false,mode+" missing gate review"); continue }
+            check(vm.project == base && !vm.history.canUndo && review.proposed == expected &&
+                  vm.exportRequests.isEmpty,mode+" gate is still a draft")
+            vm.finishStudioReview(review,apply:true)
+            let opened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            check(opened == expected && vm.history.undoStack.count == 1 &&
+                  Pose(project:opened,time:0.5).effectiveOpacity(layer) == 0 &&
+                  Pose(project:opened,time:0.75).effectiveOpacity(layer) == 0.7,
+                  mode+" held gate changes only the display window")
+            vm.undo(); check(vm.project == base && !vm.history.canUndo,mode+" one undo restores both stops")
+        }
+    }
+
     @MainActor static func agentFilmRouting33() async throws {
+        try await smartVisibilityWorkflow()
         typealias Object = [String:Any]
         let start = total, failed = failures.count
         let batch = AppModel()

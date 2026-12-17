@@ -45,6 +45,8 @@ extension StudioDynamics {
     双脚衔接修正 髋 左脚 左踝 右脚 右踝 10到20帧 接缝15 位移10 速度差120 限移30 锁地0.5
     支撑参照修正 髋 左脚 左脚骨 0到18帧 右脚 右脚骨 6到24帧 地面100 半宽10 容差2 限移30
     曲线组缓动 轻摇 1到1秒 邻键平滑
+    曲线组缓动 水青 1到1秒 阶梯错动 4级
+    曲线组缓动 水青 1到1秒 取消阶梯错动
     曲线组缓动 轻摇 2到2秒 回指循环 0.25到1.25秒
     曲线组缓动 轻摇 1到1秒 自定义噪声 幅度8 频率4 种子73
     曲线组缓动 轻摇 0到1秒 easeOutBack；曲线组赋值 轻摇 1到1秒 12
@@ -344,6 +346,13 @@ extension StudioPhrases {
         }
         if let m = match("曲线组缓动" + group + #"\s+回指循环"# + span,t) {
             range(m,.easeGroup); a.shape = "rangeCycle"; a.x = number(m[4]); a.y = number(m[5]); return a
+        }
+        if let m = match("曲线组缓动" + group + #"\s+阶梯错动\s*([0-9]{1,3})级"#,t) {
+            guard let steps = Int(m[4]), SegmentMotion.staggerSteps.contains(steps) else { return nil }
+            range(m,.easeGroup); a.shape = "stagger"; a.value = Double(steps); return a
+        }
+        if let m = match("曲线组缓动" + group + #"\s+取消阶梯错动"#,t) {
+            range(m,.easeGroup); a.shape = "stagger"; a.value = 1; return a
         }
         if let m = match("曲线组缓动" + group + #"\s+邻键平滑"#,t) {
             range(m,.easeGroup); a.shape = "neighborSmooth"; return a

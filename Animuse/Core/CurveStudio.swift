@@ -11,7 +11,7 @@ enum CurveStudio {
         "#CE96FF","#F7F1CA","#93F7CF","#CFCCFF"
     ]
     enum Problem: LocalizedError, Equatable {
-        case name, missing, duplicate, stale, locked, drivenHold, selection, range, order, value, handle, terminal, unchanged, motion, sourceRange
+        case name, missing, duplicate, stale, locked, drivenHold, selection, range, order, value, handle, terminal, unchanged, motion, sourceRange, stagger
         var errorDescription: String? {
             switch self {
             case .name: return "轨道组名称限 1–64 字，请勿使用控制字符或首尾空格。"
@@ -26,6 +26,7 @@ enum CurveStudio {
             case .value: return "新值超出通道允许范围，所有通道均未改动。"
             case .handle: return "贝塞尔控制点 X 应为 0–1，Y 应为 −1–2。"
             case .motion: return "噪声需要有效幅度、频率和整数种子；不要超出通道范围。"
+            case .stagger: return "阶梯错动须为 2–128 级，需选用未静音、无轨道修饰的连续曲段，不能覆盖留格或其他逐键运动。"
             case .sourceRange: return "回指区间须在本轨首键和出发键之间，且早于工程末尾。"
             case .terminal: return "末键之后没有曲段，请选择出发键。"
             case .unchanged: return "参数与当前曲线相同，没有修改。"
@@ -38,6 +39,8 @@ enum CurveStudio {
         case handles(Vec2, Vec2)
         case easing(Easing)
         case neighborSmooth
+        /// 2...128 equal-time holds; 1 removes only this overlay.
+        case stagger(steps:Int)
         case rangeCycle(from:Double,to:Double)
         case customNoise(amplitude:Double,frequency:Double,seed:Int)
         case setValue(Double)
@@ -241,6 +244,8 @@ enum CurveStudio {
         case .setValue(let value):
             guard value.isFinite else { throw Problem.value }
         case .easing,.neighborSmooth,.snapFrames: break
+        case .stagger(let steps):
+            guard steps == 1 || SegmentMotion.staggerSteps.contains(steps) else { throw Problem.stagger }
         case .rangeCycle(let a,let b):
             guard a >= 0, b <= p.duration, b-a >= 0.000001 else { throw Problem.sourceRange }
         case .customNoise(let a,let f,let seed):
@@ -269,6 +274,10 @@ enum CurveStudio {
             try validate(edit, in: p)
             guard var track = row.track(in: p) else { throw Problem.stale }
             guard editable(row, in: p) else { throw Problem.locked }
+            if case .stagger(let steps) = edit {
+                guard TimelineEditing.canEdit(row,in:p) else { throw Problem.locked }
+                if steps != 1 && (track.modifier != nil || track.isMuted) { throw Problem.stagger }
+            }
             if case .snapFrames = edit {
                 guard TimelineEditing.canEdit(row,in:p), track.modifier == nil,
                       !track.keys.contains(where:{ $0.motion != nil }),
@@ -303,6 +312,17 @@ enum CurveStudio {
                     // merge or reorder a key that would cross a neighbor.
                     k.time = try snappedTime(k.time,in:p)
                 case .setValue(let v): k.value = v
+                case .stagger(let steps):
+                    // Do not reset the underlying ease or its control points.
+                    // A clear can also recover an orphan after next-key deletion.
+                    if steps == 1 {
+                        if k.motion?.mode == .stagger { k.motion = nil }
+                    } else {
+                        guard i+1 < track.keys.count else { throw Problem.terminal }
+                        guard k.easing != .segmentStep, k.motion == nil || k.motion?.mode == .stagger
+                        else { throw Problem.stagger }
+                        k.motion = .stagger(steps:steps)
+                    }
                 case .neighborSmooth:
                     guard i+1 < track.keys.count else { throw Problem.terminal }
                     k.easing = .linear; k.cp1 = nil; k.cp2 = nil; k.curveWindow = nil
@@ -2515,7 +2535,8 @@ enum CurveStudio {
             track.modifier = nil; track.muted = nil
             let keys = track.keys.prefix(8).map { k -> String in
                 let handles = k.easing == .bezier ? [k.cp1,k.cp2].compactMap { $0 }.map { "(\($0.x),\($0.y))" }.joined() : ""
-                return "\(k.time):\(k.value) " + (k.motion?.label(at:k.time) ?? k.easing.rawValue) + handles
+                let base = k.motion?.mode == .stagger ? " · " + k.easing.rawValue : ""
+                return "\(k.time):\(k.value) " + (k.motion?.label(at:k.time) ?? k.easing.rawValue) + base + handles
             }
             let visibility = editable(row, in: p) ? "" : " read-only"
             lines.append("\(label(external(row, in: p)))\(modifiers)\(visibility) v=\(track.value(at: time)) keys=\(track.keys.count) [\(keys.joined(separator: ","))]")

@@ -1812,11 +1812,12 @@ extension Project {
 // their destination: editing a layer or removing it cannot orphan a target.
 
 enum SmartDialError: LocalizedError {
-    case angle, driver, channel, point, topology, time, ownership, limit, missing, capture, invalidKey, paintAddress, dependencyCycle
+    case angle, driver, channel, point, topology, time, ownership, limit, missing, capture, invalidKey, paintAddress, dependencyCycle, gateDriver
     var errorDescription: String? {
         switch self {
         case .angle: return "修形角须在 −180°…−0.01° 或 0.01°…180°。零度是自动保留的原姿。"
         case .driver: return "请选择有效的驱动骨。骨骼不能驱动自身。"
+        case .gateDriver: return "同一层的显隐开关只能由一根骨控制。请先删除已有显隐档位，或沿用原驱动骨。"
         case .dependencyCycle: return "智能骨骼旋转驱动形成循环。请先解除反馈路径，再建立控制关系。"
         case .paintAddress: return "请检查原稿形状和色标编号（从 0 开始）。色标只支持渐变填色的红、绿、蓝和透明增益。改变绑定的画稿结构前请先删除对应拨杆。"
         case .channel: return "不支持的目标通道、偏移越界，或该切图由画格／媒体管理。"
@@ -1860,6 +1861,9 @@ struct SmartShapeTrack: Codable, Hashable {
 
 enum SmartProperty: String, Codable, Hashable, CaseIterable {
     case layerX, layerY, layerRotation, layerScaleX, layerScaleY, layerOpacity, layerSwitch
+    /// Independent display gate. 0 hides; 1 releases to the authored eye and
+    /// all other gates. This is deliberately not a second opacity channel.
+    case layerVisibility
     case boneX, boneY, boneRotation, boneScaleX, boneScaleY
     case cameraX, cameraY, cameraZoom
     case cameraYaw, cameraPitch, cameraRoll, cameraOrbitYaw, cameraOrbitPitch, cameraDolly, cameraFOV
@@ -1956,6 +1960,12 @@ enum SmartProperty: String, Codable, Hashable, CaseIterable {
         case .effectShadowX, .effectShadowY:
             return abs(delta) <= 128 && (layer.map(acceptsEffectLayer) ?? true)
         case .layerOpacity, .fillGain, .strokeGain: return abs(delta) <= 1
+        case .layerVisibility:
+            guard delta == 0 || delta == 1 else { return false }
+            guard let layer else { return true } // wire validation; owner checked at application
+            return [.vector,.image,.text].contains(layer.kind) && layer.jointPatch == nil &&
+                layer.sourceSample == nil && layer.mediaSamples == nil && layer.meshStage == nil &&
+                !layer.tags.contains("animuse:mesh-frame")
         case .fillR, .fillG, .fillB, .strokeR, .strokeG, .strokeB: return abs(delta) <= 255
         case .strokeWidth: return abs(delta) <= 512
         case .rampX, .rampY: return abs(delta) <= 4
@@ -2153,7 +2163,18 @@ struct SmartChannelStop: Codable, Hashable, DialStop {
         return (phase(w.x + fraction * (w.y - w.x)) - lo) / span
     }
 
+    /// Native Bool stop, never a fade or a fractional switch index. Reuse
+    /// sampleDial's signed, ulp-stable held cuts for both playback and reads.
+    static func displayGate(angle: Double, shown: Bool) -> Self {
+        Self(angle:angle,delta:shown ? 1 : 0,easing:.linear,
+             incoming:.init(hold:true,cp1:nil,cp2:nil,window:nil))
+    }
+
     func validSegment(for property: SmartProperty) -> Bool {
+        if property == .layerVisibility {
+            return easing == .linear && incoming?.hold == true &&
+                incoming?.cp1 == nil && incoming?.cp2 == nil && incoming?.window == nil
+        }
         guard let s = incoming else { return true }
         if s.hold { return property == .layerSwitch && s.cp1 == nil && s.cp2 == nil && s.window == nil }
         if s.cp1 != nil || s.cp2 != nil {
@@ -2183,6 +2204,9 @@ struct SmartChannelTrack: Codable, Hashable {
         guard let tracks else { return }
         guard (1...128).contains(tracks.count) else { throw SmartDialError.limit }
         var used = Set<Key>()
+        // Additive channels can have several drivers. A gate has exactly
+        // one owner, so two drivers can never add into an accidental "show".
+        guard tracks.filter({ $0.property == .layerVisibility }).count <= 1 else { throw SmartDialError.gateDriver }
         for track in tracks {
             guard bones.contains(track.driver), track.driver != bone,
                   used.insert(Key(driver:track.driver, property:track.property, scope:track.scope)).inserted else { throw SmartDialError.driver }
@@ -2302,7 +2326,12 @@ struct SmartChannelTrack: Codable, Hashable {
         for track in tracks where track.scope == nil {
             guard let angle = rotations[track.driver] else { continue }
             track.stops.sampleDial(at: angle) { stop, weight in
-                result[track.property, default: 0] += stop.delta * weight
+                if track.property == .layerVisibility {
+                    // The absence of a hit is distinct from a held 0 (hide).
+                    result[.layerVisibility] = stop.delta
+                } else {
+                    result[track.property, default: 0] += stop.delta * weight
+                }
             }
         }
         return result

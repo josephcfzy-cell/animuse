@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct StudioHandoffPresenter: ViewModifier {
@@ -135,6 +136,8 @@ private struct StudioHandoffSheet: View {
                 case .sequence(let o, let passes):
                     sequence(o, passes: passes).navigationTitle(o.format == .mp4 ? "确认 MP4 导出" : o.format.isAnimated ? "确认动图导出" :
                         (o.format == .psd ? "确认分层 PSD" : (o.singlePNG ? "确认单帧 PNG" : "确认序列导出")))
+                case .copyFrame(let job):
+                    RenderedFrameCopySheet(handoff:handoff, job:job).id(handoff.id)
                 case .frames(let request):
                     if let recipe = StudioStereoRecipe.decode(request) {
                         stereoReview(recipe)
@@ -395,5 +398,110 @@ private struct StudioHandoffSheet: View {
                     .disabled(!valid || (o.requiresEXRBackplate && plateURL == nil) || vm.renderQueue.isRunning || vm.exportTask != nil)
             }
         }
+    }
+}
+
+/// This is the only production renderer for the clipboard review. Read the
+/// final camera composition, not the view hierarchy, selection or overlays.
+extension AppModel {
+    func renderFrameCopyPreview(_ handoff: StudioHandoff) async throws -> RenderedFrameCopy.Preview {
+        try await prepareFrameCopy(handoff) { project, time, width, height in
+            try autoreleasepool {
+                guard let renderer = Renderer.make(), renderer.setupError == nil else { throw ExportError.noRenderer }
+                renderer.prepare(project:project,streamingShotAssets:true)
+                try Task.checkCancellation()
+                guard let pixels = renderer.renderBGRA(project:project,time:time,width:width,height:height)
+                else { throw ExportError.renderFailed }
+                return pixels
+            }
+        }
+    }
+}
+
+/// Kept separate for hosted iOS tests: intercept the exact item and options
+/// without reading from or changing a developer's system pasteboard.
+@MainActor
+enum FrameCopyPasteboard {
+    static func write(_ png: Data, until expiry: Date,
+                      submit: ([[String:Any]], [UIPasteboard.OptionsKey:Any]) -> Void) {
+        submit([[UTType.png.identifier:png]],[.localOnly:true,.expirationDate:expiry])
+    }
+}
+
+private struct RenderedFrameCopySheet: View {
+    @EnvironmentObject private var vm: AppModel
+    @Environment(\.scenePhase) private var phase
+    let handoff: StudioHandoff
+    let job: RenderedFrameCopy
+    @State private var run: UUID? = UUID()
+    @State private var ready: RenderedFrameCopy.Preview?
+    @State private var image: UIImage?
+    @State private var notice: String?
+
+    private var current: Bool { vm.frameCopyCurrent(handoff) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:16) {
+                Text("第 \(job.frame) 帧 · \(job.width) × \(job.height)")
+                    .font(.headline).monospacedDigit()
+                Text("从第 0 帧算起，按工程原尺寸渲染当前画面，保留工程背景或透明度。不含编辑标记和声音。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if !current {
+                    Text("工程、会话、播放头或任务状态已改变，请取消后重试。").foregroundStyle(.red)
+                } else if let image, let ready, phase == .active {
+                    Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:360)
+                        .accessibilityLabel("将复制的画面")
+                        .accessibilityIdentifier("copyFrame.preview")
+                    Text("确认后会替换系统剪贴板。本机其他 App 可以粘贴这张图，5 分钟后过期。不会同步到其他设备、保存到相册或发给模型。")
+                        .font(.footnote)
+                    Button("确认复制 PNG") { copy(ready) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("copyFrame.confirm")
+                        .disabled(vm.chatBusy || vm.isPlanning || vm.pictureRunID != nil)
+                } else if run != nil {
+                    ProgressView("正在本机渲染…")
+                } else {
+                    Button("重新渲染预览") { notice = nil; run = UUID() }
+                        .accessibilityIdentifier("copyFrame.retry")
+                        .disabled(phase != .active)
+                }
+                if let notice { Text(verbatim:notice).font(.footnote).foregroundStyle(.red) }
+            }.padding().frame(maxWidth:.infinity,alignment:.leading)
+        }
+        .navigationTitle("复制当前渲染帧")
+        .onChange(of:phase) { _, next in
+            if next != .active {
+                vm.discardFrameCopyPreview(handoff)
+                run = nil; ready = nil; image = nil
+            }
+        }
+        .task(id:run) {
+            guard let token = run else { return }
+            defer { if run == token { run = nil } }
+            guard phase == .active, current else { return }
+            do {
+                let result = try await vm.renderFrameCopyPreview(handoff)
+                guard !Task.isCancelled, token == run, current, phase == .active else { return }
+                guard let decoded = UIImage(data:result.png), decoded.cgImage?.width == job.width,
+                      decoded.cgImage?.height == job.height else { throw FrameDeliveryProblem.pixels }
+                image = decoded
+                ready = result
+            } catch {
+                guard !Task.isCancelled, token == run else { return }
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func copy(_ preview: RenderedFrameCopy.Preview) {
+        guard phase == .active, current, ready?.id == preview.id else { return }
+        let copied = vm.commitFrameCopy(handoff,preview:preview,
+                                         foreground:UIApplication.shared.applicationState == .active) { png, expiry in
+            FrameCopyPasteboard.write(png,until:expiry) { items, options in
+                UIPasteboard.general.setItems(items,options:options)
+            }
+        }
+        if !copied { notice = "当前预览已失效，没有修改剪贴板。请取消后重试。" }
     }
 }

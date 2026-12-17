@@ -9,6 +9,11 @@ extension AppModel {
         var draft = project
         try update(&draft)
         guard draft != project else { return }
+        // Validate the same remapped source and live copies the canvas will
+        // receive. A rejected reference update must not look like a save.
+        if !project.liveRigReferences.isEmpty {
+            draft = try draft.reconcilingLiveRigEdit(from:project)
+        }
         try ProjectFile.validate(draft)
         pause()
         mutate(label: label, coalesce: 0) { $0 = draft }

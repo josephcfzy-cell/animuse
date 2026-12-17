@@ -14,6 +14,20 @@ struct ChatAttachmentImporter {
     let render: (AudioArrangement, Double) async throws -> (URL, AudioTrack)
     var profile: ((Frame) -> FilmReferenceRig.Plan?)? = nil
 
+    /// Until the director returns, actual cuts are unknown. Use a bounded
+    /// equal share for the local reference cache, never for the final cuts.
+    /// Report the hold and any truncation; a reference is not a native-rate
+    /// movie import. Keep the non-film path's original two-tick sampling.
+    static func movieSampling(seconds:Int?, backgrounds:Int) throws -> (hold:Int, limit:Int) {
+        let maximum = 90
+        guard let seconds else { return (2,maximum) }
+        guard FilmAgentStory.storySeconds.contains(seconds) else { throw Issue.filmClock }
+        guard (1...ChatAttachment.maximum).contains(backgrounds) else { throw Issue.plateCuts }
+        let ticks = (seconds * FilmAgentStory.frameRate + backgrounds - 1) / backgrounds
+        let hold = (ticks + maximum - 1) / maximum
+        return (hold,(ticks + hold - 1) / hold)
+    }
+
     /// No external name is used in an assistant message or generated layer.
     private func name(_ stem: String, in p: Project) -> String {
         let taken = Set(p.layers.map(\.name))
@@ -29,15 +43,15 @@ struct ChatAttachmentImporter {
         let film = filmSeconds != nil
         let state = ChatAttachmentStage(film ? Project(name:"对话素材") : project)
         if let seconds = filmSeconds {
-            guard (6...30).contains(seconds),
-                  items.filter({ $0.role == .actor }).count <= 3 else { throw Issue.roles }
+            guard FilmAgentStory.storySeconds.contains(seconds) else { throw Issue.filmClock }
+            guard items.filter({ $0.role == .actor }).count <= 3 else { throw Issue.roles }
             var source = state.project
             source.canvasWidth = 1920; source.canvasHeight = 1080
-            source.fps = 24; source.duration = Double(seconds)
+            source.fps = FilmAgentStory.frameRate; source.duration = Double(seconds)
             state.replace(source)
         }
-        let count = max(1,items.filter { $0.role == .background }.count)
-        var budget = 128 * 1_048_576
+        let count = items.filter { $0.role == .background }.count
+        var budget = MediaIdentity.byteLimit
         var audio = [AudioTrack]()
         var speech: URL?
         if items.contains(where:{ $0.role == .voice }) {
@@ -49,7 +63,8 @@ struct ChatAttachmentImporter {
             else { throw Issue.voice }
         }
         func account(_ size: Int) throws {
-            guard size > 0, size <= budget else { throw Issue.limit }
+            guard size > 0 else { throw Issue.decode }
+            guard size <= budget else { throw Issue.decodedBudget }
             budget -= size
         }
         for item in items {
@@ -106,15 +121,19 @@ struct ChatAttachmentImporter {
                 let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + input.suffix)
                 try input.bytes.write(to:cache,options:.withoutOverwriting)
                 defer { try? FileManager.default.removeItem(at:cache) }
-                let span = film ? p.duration / Double(count) : 0
-                let stride = film ? max(1,Int(ceil(span * p.frameRate / 90))) : 2
-                let limit = film ? min(90,Int(ceil(span * p.frameRate / Double(stride)))) : 90
+                let (stride,limit) = try Self.movieSampling(seconds:filmSeconds,backgrounds:count)
                 let (frames,truncated) = try await movie(cache,p.frameClock,stride,limit)
-                guard !frames.isEmpty, frames.count <= limit else { throw Issue.decode }
+                guard let first = frames.first, frames.count <= limit,
+                      let width = Int(exactly:first.width), let height = Int(exactly:first.height),
+                      (1...16384).contains(width), (1...16384).contains(height),
+                      frames.allSatisfy({ $0.width == first.width && $0.height == first.height })
+                else { throw Issue.decode }
                 for frame in frames { try account(frame.pngBase64.utf8.count) }
                 let plate = ChatPlate(frames:frames,stamps:[input.stamp],movie:true,hold:stride)
                 try state.stage(plate,film:film,role:.background,name:label)
-                state.note("视频抽取\(frames.count)张画面，不含原声" + (truncated ? "，已截短。" : film ? "，短片段循环播放。" : "。"))
+                let prefix = film ? "背景 \(state.backdrops.count)" : "视频"
+                state.note("\(prefix) 为参考抽帧：\(width)×\(height)，每 \(stride) 个工程帧取 1 张，共 \(frames.count) 张，不含原声。"
+                           + (truncated ? "仅取源视频前段。" : "") + (film ? "不足时按缓存循环。" : ""))
             case .psd, .svg, .obj, .moho, .exr:
                 guard !(film && item.kind == .obj) else { throw Issue.combined }
                 let (next,focus,note) = try artwork(item.kind,input,p,film ? 0 : time,label)
@@ -128,7 +147,7 @@ struct ChatAttachmentImporter {
                 } else if film {
                     var source = next
                     let roots = source.layers.indices.filter { $0 >= p.layers.count && source.layers[$0].parentID == nil }
-                    guard let first = roots.first else { throw Issue.roles }
+                    guard let first = roots.first else { throw Issue.actorSource }
                     let actor: UUID
                     if roots.count == 1 { actor = source.layers[first].id }
                     else {
@@ -198,8 +217,10 @@ extension ChatAttachmentImporter {
         }
         return Frame(name:name,pngBase64:png.base64EncodedString(),width:Double(image.width),height:Double(image.height))
     }, movie:{ url,clock,step,limit in
-        let result = try await StudioMedia.video(url,request:.init(.video,step,limit),clock:clock,fps:clock.nominal)
-        return (result.frames,result.truncated)
+        do {
+            let result = try await StudioMedia.video(url,request:.init(.video,step,limit),clock:clock,fps:clock.nominal)
+            return (result.frames,result.truncated)
+        } catch StudioMedia.Issue.bounds { throw Issue.movieBudget }
     }, artwork:{ kind,input,project,time,name in
         var p = project
         switch kind {

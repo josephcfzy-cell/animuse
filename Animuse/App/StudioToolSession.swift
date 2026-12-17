@@ -908,9 +908,9 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_smart_shape_point","Inspect one global zero-based vector control point and one corrective track from inspect_smart_shapes. Four signed stops per page; returns shape/command/role address, authored local coordinate, stored sparse delta, strength, easing and sampled weight, selected track contribution and native combined corrective offset before skinning and camera. Not pixels or edit verification.",
                ["target":["type":"string"],"track":["type":"integer"],"point":["type":"integer"],"time":["type":"number"],"page":["type":"integer"]]),
-        schema("inspect_smart_channel_stop","Read one exact authored modern Smart Bone scalar stop by target, driver, property, signed angle and scope (empty for whole target; shape:2 or shape:2/stop:1 for scoped paint). Camera target must be camera. Reports presence and stored value/easing, not final property or pixels. After ordinary smart_channel or smart_channel_remove use the exact verify_with address and require verified=true. Imported Moho position and protected matte dial edits retain their specialized receipts.",
+        schema("inspect_smart_channel_stop","Read one exact authored modern Smart Bone scalar stop by target, driver, property, signed angle and scope (empty for whole target; shape:2 or shape:2/stop:1 for scoped paint). Camera target must be camera. For layerVisibility read the exact address immediately before writing too. Reports authored stops, not pixels. After ordinary smart_channel or smart_channel_remove use the exact verify_with address and require verified=true. Imported Moho position and protected matte dial edits retain their specialized receipts.",
                ["target":["type":"string"],"driver":["type":"string"],"property":["type":"string"],"angle":["type":"number"],"scope":["type":"string"]]),
-        schema("inspect_smart_channels","List stored modern Smart Bone scalar tracks of one exact layer, bone or camera (empty target for camera), three per page. Each row includes the zero-based track index, property, paint scope, stop count, safe driver ID, actual evaluated driver angle and interpolated additive contribution at absolute time. This is not the final property value, legacy Smart Bone actions, shape offsets or rendered pixels. Diagnostic only.",
+        schema("inspect_smart_channels","List stored modern Smart Bone scalar tracks of one exact layer, bone or camera (empty target for camera), three per page. Each row includes the zero-based track index, property, paint scope, stop count, safe driver ID, actual driver angle and contribution at absolute time (layerVisibility: held gate, not additive). This is not the final property value, legacy Smart Bone actions, shape offsets or rendered pixels. Diagnostic only.",
                ["kind":["type":"string","enum":["layer","bone","camera"]],"target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_smart_channel","Inspect one modern Smart Bone scalar track on an exact layer, bone or camera (empty target for camera). Use the zero-based track index from inspect_smart_channels, and a 1-based page of four signed stops. Returns angles, deltas, easing, imported hold/Bezier/window metadata and current interpolation weights; does not edit or prove pixels.",
                ["kind":["type":"string","enum":["layer","bone","camera"]],"target":["type":"string"],"track":["type":"integer"],"time":["type":"number"],"page":["type":"integer"]]),
@@ -959,9 +959,10 @@ enum AnimationAgent {
                ["target":["type":"string"],"kind":["type":"string","enum":["layerPivot","boneHead","boneTail","vectorPoint"]],
                 "shape":["type":"integer"],"point":["type":"integer"],"first":["type":"integer"],"last":["type":"integer"],"step":["type":"integer"]]),
         schema("inspect_curve_smoothing_candidates","Only for explicit 曲线组数值平滑 GROUP FROM到TO秒 强度 自动；运动验收 BONE head|tail FIRST COUNT. Before editing, try four native private candidates and choose the improved candidate with lowest peak acceleration, then speed, then strength. Use selected_strength in curve_transform. No document changes.",["group":["type":"string"]]),
+        schema("inspect_curve_stagger","After a single explicit curve_ease stagger edit, replay the exact group and verify the original key times, values and base curves. Authored metadata only, not a pixel check.",["group":["type":"string"]]),
         schema("inspect_curve_reduction","Verify the exact explicitly requested redundant plateau key removal by deterministic native replay. Read after the edit with the exact group. Reports actual removed key count and continuous authored scalar curve preservation, not pixel or rig motion proof.",["group":["type":"string"]]),
         schema("inspect_curve_smoothing","Verify the exact explicit curve value smoothing edit against the original project by native deterministic replay. Call after the edit, with its exact group name. Authored data verification, not visual or world motion approval.",["group":["type":"string"]]),
-        schema("inspect_curve_value","Compare one keyed channel's authored value and read-only sampled evaluation at absolute clip time. channel syntax layer:NAME:x, bone:NAME:rotation or camera:zoom. Scope distinguishes resolved bone and layer local inputs, actual camera/switch evaluation, and action-mixed optical tracks. Layer values are before parent, binding, path and visibility; not pixels.",
+        schema("inspect_curve_value","Compare authored and evaluated values at absolute clip time. Continuous segments include base_easing, segment_motion and stagger_steps (0 if off). channel syntax layer:NAME:x, bone:NAME:rotation or camera:zoom. Scope distinguishes resolved bone and layer local inputs, actual camera/switch evaluation, and action-mixed optical tracks. Layer values are before parent, binding, path and visibility; not pixels.",
                ["channel":["type":"string"],"time":["type":"number"]]),
         schema("inspect_bone_motion_comparison","Compare the same evaluated bone endpoint on the original and edited project across 3–8 consecutive frames. Requires a staged edit and identical project clocks. Reports numeric peak improvement, regression, mixed or insufficient evidence; not artistic approval.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"endpoint":["type":"string","enum":["head","tail"]]]),
         schema("inspect_bone_motion_scan","Scan 3–120 consecutive existing frames of one evaluated bone endpoint against explicit positive speed and acceleration limits. Returns the strongest normalized violation and a contiguous 3–8 frame suggested repair window when available. Read-only diagnostic; does not approve or perform an edit.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"endpoint":["type":"string","enum":["head","tail"]],"speed_limit":["type":"number"],"acceleration_limit":["type":"number"]]),
@@ -1051,6 +1052,7 @@ enum AnimationAgent {
             "inspect_live_rig_inventory":"实时角色实例清单与容量",
             "inspect_shot_framing":"分镜逐帧主体构图质检",
             "inspect_shot_motion_limits":"分镜内运镜超限质检",
+            "inspect_curve_stagger":"曲线组阶梯错动验证",
             "inspect_curve_reduction":"冗余静止关键帧清理验证"
         ]
         return inspectionSchemas.compactMap { row -> StudioDirectory.Item? in
@@ -1122,6 +1124,7 @@ enum AnimationAgent {
     For exact IK锁地修正, first inspect_planted_contact with the literal tip, boneTail, frame range and tolerance; an outside_tolerance result with no missing frames is required. Apply only ik_plant_repair and inspect the exact same address again with within_tolerance before finishing.
     For a declared planted foot/hand interval use inspect_planted_contact at the exact named bone endpoint, inclusive frame range and user tolerance. Never guess a planted interval from speed alone. Missing samples are incomplete, not a pass; outside_tolerance identifies measured drift, not a rendered contact defect. Read the same parameters after any approved edit.
     Use inspect_motion_path for frame-indexed pre-camera trajectories of bone heads/tails, layer affine pivots and stable vector control points. Inspect the same address before and after motion edits. Peak speed and acceleration are sampled measurements, not an automatic quality verdict; missing samples break intervals. Use consecutive frames to investigate suspected discontinuities. Do not infer pixels or contact from a pivot.
+    For explicit 曲线组缓动 GROUP FROM到TO秒 阶梯错动 N级 use curve_ease shape=stagger value=N; for 取消阶梯错动 use value=1. After the edit require inspect_curve_stagger verified=true on that group before finishing.
     For explicit 曲线组清理冗余键, use curve_transform shape=removeRedundant with the literal group and range; after the write require inspect_curve_reduction verified=true before finishing. This preserves continuous authored scalar plateaus, not rendered pixels.
     For explicit automatic curve smoothing (强度 自动 with 运动验收), first call inspect_curve_smoothing_candidates on the exact group, then use its selected_strength in the described curve_transform smoothValues action. If no improved candidate exists, finish blocked. If the user appends 偏差上限 N to 运动验收, require corresponding endpoint trajectory deviation <= N stage units, both for candidate selection and final acceptance. Optional 保护骨骼 A,B (1–4 exact names without spaces or UUIDs) after the deviation limit protects both endpoints of those bones over the same frames. Recheck both exact smoothing and motion acceptance after editing.
     Use inspect_curve_value for authored versus evaluated curve comparisons. Read the returned scope; do not equate action-mixed local values with world transforms or pixels. Use inspect_layer_pose and inspect_bone_pose for world geometry.
@@ -1369,6 +1372,7 @@ enum AnimationAgent {
             let action:ActionSpec
         }
         private var latestSmartScalar:SmartScalarCheck?
+        private var inspectedDisplayGate:SmartScalarAddress?
 
         private struct SmartDriverCheck {
             let driver:UUID
@@ -1616,6 +1620,44 @@ enum AnimationAgent {
                   output["reference_kind"] as? String == "layerPivot",
                   output["shape"] as? Int == -1,output["point"] as? Int == -1 else { return false }
             return true
+        }
+
+        private var hasStaggerEdit:Bool {
+            plan.actions.contains { $0.preset == "curve_ease" && $0.shape == "stagger" }
+        }
+
+        /// Replay one exact edit against the original, then independently
+        /// compare every changed key with only the overlay field removed.
+        private func staggerReceipt(_ group:String) -> Object? {
+            guard hasStaggerEdit, plan.actions.count == 1, let action = plan.actions.first,
+                  action.target == group, let steps = Int(exactly:action.value),
+                  let exact = StudioPhrases.plan(goal), !exact.clearFirst, exact.actions == plan.actions,
+                  let deck = original.curveGroups?.first(where:{ $0.name == group }) else { return nil }
+            var replay = original
+            guard (try? CurveStudio.apply(.stagger(steps:steps),group,from:action.from,to:action.to,in:&replay)) != nil,
+                  let reconciled = try? replay.reconcilingLiveRigEdit(from:original),
+                  reconciled == draft else { return nil }
+            var tracks = 0, changes = 0
+            for lane in CurveStudio.restore(deck,in:original).lanes {
+                guard let old = lane.row.track(in:original), let current = lane.row.track(in:draft),
+                      old.keys.count == current.keys.count else { return nil }
+                let prior = changes
+                for (key,new) in zip(old.keys,current.keys) where key != new {
+                    guard key.time >= action.from, key.time <= action.to else { return nil }
+                    var expected = key
+                    if steps == 1 {
+                        guard key.motion?.mode == .stagger else { return nil }
+                        expected.motion = nil
+                    } else { expected.motion = .stagger(steps:steps) }
+                    guard new == expected else { return nil }
+                    changes += 1
+                }
+                if changes > prior { tracks += 1 }
+            }
+            guard changes > 0 else { return nil }
+            return ["ok":true,"verified":true,"tracks":tracks,"changed_keys":changes,
+                    "stagger_steps":steps == 1 ? 0 : steps,"base_curves_preserved":true,
+                    "scope":"authored_stagger_replay","pixel_verified":false]
         }
 
         private var claimsCurveSnap:Bool { goal.hasPrefix("曲线组吸附整帧") || goal.hasPrefix("曲线组数值平滑") || claimsCurveReduction }
@@ -2024,6 +2066,15 @@ enum AnimationAgent {
                 }
                 if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_cast_framing","inspect_camera_motion","inspect_camera_motion_limits","inspect_shot_framing","inspect_shot_motion_limits","inspect_live_rig_inventory","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
                 observed = true
+                if call.name == "inspect_smart_channel_stop",
+                   output["property"] as? String == SmartProperty.layerVisibility.rawValue,
+                   let target = call.arguments["target"] as? String, let driver = call.arguments["driver"] as? String,
+                   let angle = output["requested_angle"] as? Double {
+                    inspectedDisplayGate = smartScalarAddress(target,driver,SmartProperty.layerVisibility.rawValue,angle,"",in:draft)
+                }
+                if call.name == "inspect_curve_stagger", output["verified"] as? Bool == true {
+                    offered.insert("curve-stagger-after")
+                }
                 if call.name == "inspect_curve_reduction", output["verified"] as? Bool == true {
                     offered.insert("curve-reduction-after")
                 }
@@ -2935,6 +2986,7 @@ enum AnimationAgent {
                         "approximation":findings.filter { $0.level == .approximation }.count,
                         "limit":findings.filter { $0.level == .limit }.count,
                         "findings":rows,"visibility_layers":receipt.counts["visibilityLayers"] ?? 0,
+                        "smart_visibility_layers":receipt.counts["smartVisibilityLayers"] ?? 0,
                         "verified_in_desktop_moho":false,"scope":"current_project_preflight_only"]
             case "inspect_action_source": return inspectActionSource(a)
             case "inspect_action_placement": return inspectActionPlacement(a)
@@ -3805,6 +3857,9 @@ enum AnimationAgent {
                 if let stop = stops.first {
                     result["angle"] = stop.angle; result["delta"] = stop.delta; result["easing"] = stop.easing.rawValue
                     result["hold"] = stop.incoming?.hold == true
+                    if address.property == .layerVisibility {
+                        result["visibility_mode"] = stop.delta == 0 ? "hide" : "follow_authored"
+                    }
                     if let segment = stop.incoming {
                         if let cp1 = segment.cp1,let cp2 = segment.cp2 { result["bezier"] = [cp1.x,cp1.y,cp2.x,cp2.y] }
                         if let window = segment.window { result["window"] = [window.x,window.y] }
@@ -3859,7 +3914,15 @@ enum AnimationAgent {
                     }
                     guard amount.isFinite,weights.allSatisfy(\.isFinite) else { return (row,nil) }
                     row["driver_available"] = true; row["driver_angle"] = angle
-                    row["additive_delta"] = amount
+                    if track.property == .layerVisibility {
+                        // A gate with no reached stop follows setup, not a
+                        // zero-valued stop. No claim about ancestor visibility.
+                        let reached = weights.contains { $0 != 0 }
+                        row["gate_open"] = !reached || amount == 1
+                        row["visibility_mode"] = !reached ? "no_stop" : (amount == 0 ? "hide" : "follow_authored")
+                    } else {
+                        row["additive_delta"] = amount
+                    }
                     return (row,weights)
                 }
                 var result:Object = ["ok":true,"kind":kind,"target_id":targetID,"time":time,"page":p,
@@ -4322,6 +4385,13 @@ enum AnimationAgent {
                 receipt["selected_strength"] = best?.strength
                 receipt["max_position_deviation_limit"] = request.maxDeviation
                 return receipt
+            case "inspect_curve_stagger":
+                guard Set(a.keys) == ["group"], let group = a["group"] as? String,
+                      AnimationAgent.safeLabel(group,keys:keys) != nil,
+                      let receipt = staggerReceipt(group) else {
+                    return error("Inspect the exact staged stagger group only.")
+                }
+                return receipt
             case "inspect_curve_reduction":
                 guard Set(a.keys) == ["group"],let group = a["group"] as? String,
                       AnimationAgent.safeLabel(group,keys:keys) != nil,claimsCurveReduction,
@@ -4370,8 +4440,20 @@ enum AnimationAgent {
                 else { return error("Specify a unique keyed channel and an absolute clip time.") }
                 let evaluation = CurveStudio.Evaluator(draft,time:time,rows:[row])
                 guard let sample = evaluation.sample(row) else { return error("Evaluated channel unavailable.") }
-                return ["ok":true,"time":time,"authored":sample.authored,"evaluated":sample.evaluated,
-                        "scope":sample.scope,"read_only":true,"pixel_verified":false]
+                var result:Object = ["ok":true,"time":time,"authored":sample.authored,"evaluated":sample.evaluated,
+                                     "scope":sample.scope,"read_only":true,"pixel_verified":false]
+                // An unchanged sampled value is not enough to distinguish an
+                // authored step from a constant pose. Read the actual segment.
+                if let track = row.track(in:draft), !track.isDiscrete,
+                   let i = track.keys.lastIndex(where:{ $0.time <= time }), i+1 < track.keys.count {
+                    let key = track.keys[i], next = track.keys[i+1]
+                    result["segment_start"] = key.time
+                    result["segment_end"] = next.time
+                    result["base_easing"] = key.easing.rawValue
+                    result["segment_motion"] = key.motion?.mode.rawValue ?? "none"
+                    result["stagger_steps"] = key.motion?.staggerCount ?? 0
+                }
+                return result
             case "inspect_bone_motion_comparison":
                 let clock = draft.frameClock, oldClock = original.frameClock
                 guard Set(a.keys) == ["target","first_frame","count","endpoint"],
@@ -5355,6 +5437,9 @@ enum AnimationAgent {
                     guard !claimsMotionAcceptance || offered.contains("motion-acceptance-passed") else {
                         return error("The explicitly requested bone endpoint and frame window must show improved motion peaks before completion. Otherwise finish blocked; do not commit.")
                     }
+                    guard !hasStaggerEdit || (plan.actions.count == 1 && offered.contains("curve-stagger-after")) else {
+                        return error("Verify the staged group with inspect_curve_stagger before finishing.")
+                    }
                     guard !claimsCurveReduction || offered.contains("curve-reduction-after") else {
                         return error("Inspect the exact staged plateau cleanup with inspect_curve_reduction before finishing.")
                     }
@@ -5383,6 +5468,9 @@ enum AnimationAgent {
                     else { return error("No verified completed edit. Use every exact verify_with inspection in the live-rig write receipts before finishing.") }
                     guard literalMohoRotation.map({ $0.actions == plan.actions }) ?? true else {
                         return error("Finish and verify the requested authored rotation key.")
+                    }
+                    if let literal = StudioPhrases.exactDisplayGate(goal), literal.actions != plan.actions {
+                        return error("Finish each requested signed display gate and driver key in order.")
                     }
                     guard literalMohoBoneStops.map({ $0.actions == plan.actions }) ?? true else {
                         return error("Finish and verify each authored imported Smart Bone position stop.")
@@ -5458,6 +5546,10 @@ enum AnimationAgent {
                   let data = try? JSONSerialization.data(withJSONObject:["actions":[object],"clearFirst":false]),
                   let parsed = try? StudioBridge.scopedPlan(String(decoding:data,as:UTF8.self)),
                   parsed.actions.count == 1, StudioBridge.allowed(parsed) else { return nil }
+            if id == StudioDynamics.easeGroup.rawValue, parsed.actions[0].shape == "stagger" {
+                guard plan.actions.isEmpty, AnimationAgent.safeLabel(parsed.actions[0].target,keys:keys) != nil
+                else { return nil }
+            }
             if id == StudioMasterLift.id {
                 guard let ranges = StudioMasterLift.ranges(parsed.actions[0]),
                       offered.contains(StudioMasterLift.inspectionTag(ranges)) else { return nil }
@@ -5522,6 +5614,12 @@ enum AnimationAgent {
                 if StudioShotFraming.isFitMode(parsed.actions[0].shape) {
                     guard offered.contains("fit-shot:\(shot)") else { return nil }
                 }
+            }
+            let change = parsed.actions[0]
+            if (id == "smart_channel" || id == "smart_channel_remove") &&
+                change.shape == SmartProperty.layerVisibility.rawValue {
+                guard let address = smartScalarAddress(change.target,change.switchTo,change.shape,change.rotate,change.text,in:draft),
+                      inspectedDisplayGate == address else { return nil }
             }
             let checked:PlanSpec
             if claimsStyledGait || (id == StudioPerformance.gait.rawValue && !parsed.actions[0].hint.isEmpty) {
@@ -5652,6 +5750,12 @@ enum AnimationAgent {
                 checked = parsed
             } else if StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix) {
                 guard let literal = StudioWorkspace.literalRigPlan(goal), StudioBridge.allowed(literal),
+                      literal.actions.starts(with:plan.actions + parsed.actions),
+                      StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
+                else { return nil }
+                checked = parsed
+            } else if let literal = StudioPhrases.exactDisplayGate(goal) {
+                guard plan.actions.isEmpty || checkedAfterEdit, StudioBridge.allowed(literal),
                       literal.actions.starts(with:plan.actions + parsed.actions),
                       StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
                 else { return nil }
@@ -6125,6 +6229,7 @@ enum AnimationAgent {
             }
             latestSmartShape = smartShapeCheck
             latestSmartScalar = smartScalarCheck
+            inspectedDisplayGate = nil
             latestSmartDriver = smartDriverCheck
             latestSmartRecord = smartRecordCheck
             draft = result; rejectedID = nil; unresolvedRejection = false
@@ -6149,6 +6254,9 @@ enum AnimationAgent {
             if let check = smartShapeCheck {
                 receipt["verify_with_inspect_smart_shape_stop"] = ["target":check.action.target,
                     "driver":check.action.switchTo,"angle":check.angle] as Object
+            }
+            if id == StudioDynamics.easeGroup.rawValue, action.shape == "stagger" {
+                receipt["verify_with_inspect_curve_stagger"] = ["group":action.target]
             }
             if id == StudioDynamics.transform.rawValue, action.shape == "removeRedundant" {
                 receipt["verify_with_inspect_curve_reduction"] = ["group":action.target]

@@ -87,6 +87,9 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if let exact = StudioPhrases.exactDisplayGate(prompt), plan.clearFirst || plan.actions != exact.actions {
+            return StudioToolScope.reply("显隐开关须与指定图层、驱动骨、角度和状态一致，不能替换成透明度或省略恢复档位。")
+        }
         if StudioLayerCompUpdate.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioLayerCompUpdate.id }) {
             guard let a = StudioLayerCompUpdate.command(prompt), !plan.clearFirst, plan.actions == [a]
             else { return StudioToolScope.reply(StudioLayerCompUpdate.help) }
@@ -173,6 +176,15 @@ extension StudioActions {
                 return StudioToolScope.reply(StudioWorkspace.rigEditHelp(prompt,attempted:plan))
             }
             return plan
+        }
+        // A syntactically valid plain ease is not a safe replacement: it
+        // would erase the original handles the stagger request must retain.
+        if prompt.contains("曲线组缓动") && prompt.contains("阶梯错动") {
+            guard !plan.clearFirst, let exact = StudioPhrases.plan(prompt),
+                  exact.actions.contains(where:{ $0.preset == "curve_ease" && $0.shape == "stagger" }),
+                  exact.actions == plan.actions else {
+                return StudioToolScope.reply("请按原曲线组、出发键和级数操作。例如「曲线组缓动 水青 1到1秒 阶梯错动 4级」，恢复时写「取消阶梯错动」。没有改动。")
+            }
         }
         if StudioDynamics.claimsMaskRevision(prompt) || plan.actions.contains(where:StudioDynamics.isMaskRevision) {
             guard !plan.clearFirst, let exact = StudioPhrases.plan(prompt), exact.actions.count == 1,

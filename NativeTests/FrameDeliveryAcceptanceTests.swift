@@ -1,10 +1,73 @@
 import XCTest
 import ImageIO
 import CoreGraphics
+import UIKit
+import UniformTypeIdentifiers
 @testable import Animuse
 
 /// Hosted iOS test. The Linux controller harness cannot substitute for this.
 final class FrameDeliveryAcceptanceTests: XCTestCase {
+    /// Exercise Metal, PNG, ImageIO and the exact iOS dictionary, but never
+    /// inspect or replace the test device's current pasteboard.
+    @MainActor
+    func testCopyRenderedFrameFromAgentUsesReviewedPixels() async throws {
+        let vm = AppModel()
+        var p = Project(name:"Private render")
+        p.canvasWidth = 160; p.canvasHeight = 96; p.fps = 24; p.duration = 2
+        p.transparentBackground = true
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:
+            Shapes.rect(Rect(minX:10,minY:10,maxX:70,maxY:70)))])
+        var layer = Layer(name:"Animated red",kind:.vector,art:art,bounds:art.bounds)
+        layer.anim.x.setKey(time:0,value:0,easing:.linear)
+        layer.anim.x.setKey(time:1,value:48)
+        p.layers = [layer]
+        vm.project = p
+        vm.currentTime = 0.52
+        vm.plannerKind = .builtin
+        await vm.sendChat("Agent：复制当前渲染帧")
+        let ticket = try XCTUnwrap(vm.pendingStudioHandoff)
+        guard case .copyFrame(let job) = ticket.kind else { return XCTFail("Expected clipboard review") }
+        XCTAssertEqual(job.frame,12)
+        XCTAssertEqual(job.time,0.5,accuracy:1e-12)
+        let preview = try await vm.renderFrameCopyPreview(ticket)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(preview.png as CFData,nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source,0,nil))
+        XCTAssertEqual(image.width,160); XCTAssertEqual(image.height,96)
+        XCTAssertEqual(image.bitsPerComponent,8)
+        var rgba = [UInt8](repeating:0,count:160*96*4)
+        try rgba.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            let context = try XCTUnwrap(CGContext(data:bytes.baseAddress,width:160,height:96,bitsPerComponent:8,
+                bytesPerRow:160*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:info))
+            context.draw(image,in:CGRect(x:0,y:0,width:160,height:96))
+        }
+        // At F12 the x-offset is +24, so the shape spans x=34…94.
+        XCTAssertEqual(rgba[(48*160+20)*4+3],0)
+        XCTAssertGreaterThan(rgba[(48*160+84)*4],220)
+        XCTAssertEqual(rgba[(48*160+84)*4+3],255)
+        XCTAssertEqual(vm.project,p)
+        var writes = 0
+        let start = Date()
+        let accepted = vm.commitFrameCopy(ticket,preview:preview,foreground:true) { png, deadline in
+            FrameCopyPasteboard.write(png,until:deadline) { items,options in
+                writes += 1
+                XCTAssertEqual(items.count,1)
+                XCTAssertEqual(items.first?.count,1)
+                XCTAssertEqual(items.first?[UTType.png.identifier] as? Data,preview.png)
+                XCTAssertEqual(options.count,2)
+                XCTAssertEqual(options[.localOnly] as? Bool,true)
+                XCTAssertEqual(options[.expirationDate] as? Date,deadline)
+                XCTAssertGreaterThanOrEqual(deadline,start.addingTimeInterval(300))
+                XCTAssertLessThanOrEqual(deadline,Date().addingTimeInterval(300))
+            }
+        }
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(writes,1)
+        XCTAssertNil(vm.pendingStudioHandoff)
+        XCTAssertFalse(vm.commitFrameCopy(ticket,preview:preview,foreground:true) { _,_ in XCTFail("replayed") })
+        XCTAssertEqual(vm.project,p)
+    }
+
     func testNativeFrameRangeAndBitmaps() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

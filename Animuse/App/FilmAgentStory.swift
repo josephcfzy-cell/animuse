@@ -3,6 +3,12 @@ import Foundation
 /// Local, deterministic directing is a distinct path, not a claim that a model responded.
 /// The short-film character rig and DirectorStage remain editable in the project after export.
 enum FilmAgentStory {
+    // The composer, attachment importer and final plate layout must agree
+    // with the director. Plain short-film prompts still use a 30s ceiling.
+    static let storySeconds = 6...60
+    static let storyShots = 3...24
+    static let frameRate = 24
+
     struct Script {
         var board: DirectorBoard
         var sources: [DirectorStage.Source]
@@ -41,7 +47,7 @@ enum FilmAgentStory {
             let normalized = fields.durations.applyingTransform(.fullwidthToHalfwidth,reverse:false) ?? fields.durations
             let parts = normalized.components(separatedBy:CharacterSet(charactersIn:"、,，､"))
                 .map { $0.trimmingCharacters(in:.whitespaces) }
-            guard (3...24).contains(parts.count), parts.last?.hasSuffix(unit) == true else { throw problem }
+            guard FilmAgentStory.storyShots.contains(parts.count), parts.last?.hasSuffix(unit) == true else { throw problem }
             let values = parts.compactMap { token -> Int? in
                 let s = (token.hasSuffix(unit) ? String(token.dropLast(unit.count)) : token).trimmingCharacters(in:.whitespaces)
                 if frameMode {
@@ -60,7 +66,8 @@ enum FilmAgentStory {
                 return numerator/scale
             }
             let total = values.reduce(0,+)
-            guard values.count == parts.count, (144...1440).contains(total), total % 24 == 0 else { throw problem }
+            guard values.count == parts.count, total % 24 == 0,
+                  FilmAgentStory.storySeconds.contains(total / 24) else { throw problem }
             return Self(frames:values)
         }
 
@@ -103,7 +110,7 @@ enum FilmAgentStory {
                 value = n
             } else { throw problem }
         }
-        guard (6...60).contains(value) else { throw problem }
+        guard storySeconds.contains(value) else { throw problem }
         return value
     }
 
@@ -118,7 +125,7 @@ enum FilmAgentStory {
         if let declared = try? declaredStorySeconds(request.brief) { return declared }
         let text = routingBrief(request.brief).lowercased()
         let isStory = storyBody(request.brief) != nil
-        let maximum = isStory ? 60 : 30
+        let maximum = isStory ? storySeconds.upperBound : 30
         // In a paragraph only a declared leading total or exact shot schedule
         // owns the master clock. A duration within an action is not a film length.
         if !isStory, let range = text.range(of: #"[零一二两三四五六七八九十]{1,3}(?=\s*秒)"#, options: .regularExpression) {
@@ -469,7 +476,7 @@ enum FilmAgentStory {
             guard !cloud || !lines.isEmpty else { throw DirectionFailure("小米配音需要至少一句带引号的台词，未发送。") }
             guard lines.isEmpty || !FilmAgentStory.muted(visual) else { throw DirectionFailure("静音和对白不能同时使用。") }
             let count = FilmAgentStory.storyBeats(visual).count
-            guard count > 0, count <= 24 else { throw DirectionFailure("剧情成片支持 1–24 镜，请将长故事分场制作。") }
+            guard count > 0, count <= FilmAgentStory.storyShots.upperBound else { throw DirectionFailure("剧情成片支持 1–24 镜，请将长故事分场制作。") }
             return .init(story:"剧情成片：" + visual,miMo:cloud,cues:lines,speakingBeats:indices,beatCount:count)
         }
 
@@ -2152,6 +2159,36 @@ enum FilmAgentStory {
         guard Set(result).count <= 6 else { throw DirectionFailure("单片最多使用六套不同布景。") }
         if authored.count == 1 { return [result[0],result[0],result[0]] }
         if authored.count == 2 { return result+[result[1]] }
+        return result
+    }
+
+    /// A single set keeps the existing, cut-aligned time split. For multiple
+    /// sets a shot owns the plate for its named location, not the nth upload
+    /// per cut. Never let a model's setting or a keyword in prose silently
+    /// decide which reference to show. Call with the dialogue-free script.
+    static func plateAssignments(_ brief:String, locations:[String], count:Int) throws -> [Int] {
+        guard count > 0 else { return [] }
+        guard count <= locations.count else {
+            throw DirectionFailure("背景素材多于分镜，无法按镜头完整分配。请减少背景素材或增加分镜。")
+        }
+        let distinct = Set(locations).count
+        guard distinct > 1 else { return [] }
+        guard distinct == count else {
+            throw DirectionFailure("剧情有 \(distinct) 个不同场景，已附 \(count) 份背景。请按场景首次出现的顺序各附一份背景，或移除全部背景改用内置布景。")
+        }
+        let beats = shotBeatAlignment(storyBeats(storyBody(brief) ?? ""))
+        guard beats.count == locations.count else { throw DirectionFailure("背景分配与剧情镜头数不一致。") }
+        var order = [String:Int](), result = [Int]()
+        for (i,name) in locations.enumerated() {
+            if i == 0 || name != locations[i-1] {
+                guard DirectorBoard.settings.contains(name), beats[i]?.contains("【\(name)】") == true else {
+                    throw DirectionFailure("多场景使用附件背景时，请在首镜和每次转场、切回时写明【场景名】，例如【森林】和【灯塔湾】。")
+                }
+            }
+            let index = order[name] ?? order.count
+            order[name] = index
+            result.append(index)
+        }
         return result
     }
 

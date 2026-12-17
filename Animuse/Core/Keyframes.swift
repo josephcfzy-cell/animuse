@@ -102,12 +102,21 @@ public enum Easing: String, Codable, CaseIterable, Hashable {
 /// interval, not document coordinates: moving a take and its source together
 /// (or capturing it in an action) preserves the cycle's phase.
 struct SegmentMotion: Codable, Hashable {
-    enum Mode: String, Codable { case neighborSmooth, rangeCycle, customNoise }
+    enum Mode: String, Codable { case neighborSmooth, rangeCycle, customNoise, stagger }
     let mode: Mode
     let a: Double, b: Double
     let seed: Int
 
     static let smooth = SegmentMotion(.neighborSmooth)
+    /// The count is per segment, not seconds or frames. One is the edit
+    /// command to remove the overlay and is never a saved mode.
+    static let staggerSteps = 2...128
+    static func stagger(steps:Int) -> Self { .init(.stagger,Double(steps)) }
+    var staggerCount:Int? {
+        guard mode == .stagger, let count = Int(exactly:a), Self.staggerSteps.contains(count),
+              b == 0, seed == 0 else { return nil }
+        return count
+    }
     static func noise(amplitude:Double, frequency:Double, seed:Int) -> Self {
         .init(.customNoise,amplitude,frequency,seed)
     }
@@ -119,6 +128,7 @@ struct SegmentMotion: Codable, Hashable {
     var valid: Bool {
         switch mode {
         case .neighborSmooth: return a == 0 && b == 0 && seed == 0
+        case .stagger: return staggerCount != nil
         case .rangeCycle: return (0...86_400).contains(a) && b >= 0 && a-b >= 0.000001 && seed == 0
         case .customNoise: return (0.000001...100_000).contains(a) && (0.01...240).contains(b)
                                       && (0...2_147_483_647).contains(seed)
@@ -134,6 +144,7 @@ struct SegmentMotion: Codable, Hashable {
     func label(at t:Double) -> String {
         switch mode {
         case .neighborSmooth: return "邻键平滑"
+        case .stagger: return "阶梯错动 \(staggerCount ?? 0) 级"
         case .rangeCycle: return "回指循环 \(t-a)–\(t-b)秒"
         case .customNoise: return "自定义噪声 幅度\(a) 频率\(b)Hz 种子\(seed)"
         }
@@ -306,6 +317,16 @@ public struct Track: Codable, Hashable {
             if let motion, motion.valid {
                 switch motion.mode {
                 case .neighborSmooth: return neighborValue(index,phase:phase)
+                case .stagger:
+                    // Quantize *time*, not the value: the existing ease,
+                    // handles and split window still shape each plateau.
+                    // Exact rational frame boundaries can arrive a few ULP
+                    // early. Never round onto the next key until its time.
+                    let count = motion.a
+                    let tolerance = min(1e-8, 8 * max(t.ulp,k.time.ulp,next.time.ulp) * count / duration)
+                    let step = min(count-1, floor(phase*count + tolerance))
+                    guard step > 0 else { return k.value }
+                    return k.value + (next.value-k.value)*k.curveValue(step/count)
                 case .customNoise:
                     let center = k.value+(next.value-k.value)*phase
                     return center + motion.noiseValue(elapsed:t-k.time,remaining:next.time-t)

@@ -59,6 +59,8 @@ enum StudioSuite {
         "support_repair":["contactSupport":[.from,.to,.x,.y,.floorY,.size,.value,.moveX,.moveY]],
         "transition_repair":["plantedRoot":[.from,.to,.value,.x,.y,.size,.moveX]],
         "source_key":["mohoEndpoint":[.from,.value]],
+        "curve_ease":["rangeCycle":[.from,.to,.x,.y], "customNoise":[.from,.to,.x,.y,.value],
+                      "stagger":[.from,.to,.value]],
         "shape_fill":["key":[.from,.to]],
         StudioMasterLift.id: ["two":[.from,.to,.x,.y]],
         StudioShotFraming.id: ["move":[.from,.x,.y,.value],"compose":[.from,.x,.y,.value],

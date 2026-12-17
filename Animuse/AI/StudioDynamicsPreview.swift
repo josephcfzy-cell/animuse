@@ -103,6 +103,8 @@ extension StudioDynamics {
             let detail:String
             switch SegmentMotion.Mode(rawValue:a.shape) {
             case .neighborSmooth: detail = "邻键平滑 · 使用相邻时值计算切线"
+            case .stagger:
+                detail = a.value == 1 ? "取消阶梯错动 · 恢复原曲线" : "阶梯错动 \(v) 级 · 等分原曲段时间，不增加关键帧"
             case .rangeCycle: detail = "回指循环 \(a.x)–\(a.y)s · 直到下一键或片尾"
             case .customNoise: detail = "自定义噪声 · 幅度 \(a.x) · \(a.y) Hz · 种子 \(Int(exactly:a.value) ?? 0)"
             default: detail = a.shape

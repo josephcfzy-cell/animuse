@@ -30,6 +30,8 @@ extension StudioCraft {
     智能骨通道 光 驱动 日照 角度60 渐变旋转 增量90 线性
     智能骨通道 光 驱动 日照 角度60 形状1 色标0 填色红 增量80 线性；智能骨通道 光 驱动 日照 角度-60 形状0 线宽 增量4
     删除智能骨通道 光 驱动 日照 角度60 形状1 色标0 填色红
+    智能骨通道 光 驱动 日照 角度30 图层显隐 隐藏；智能骨通道 光 驱动 日照 角度60 图层显隐 跟随原显隐
+    删除智能骨通道 光 驱动 日照 角度30 图层显隐
     智能骨通道 相机 驱动 运镜 角度60 水平环绕 增量15 线性；智能骨通道 相机 驱动 运镜 角度60 对焦距离 增量4 线性
     删除智能骨形变 嘴 驱动 表情 角度30；删除智能骨通道 嘴 驱动 表情 角度30 layerX
     检查共享样式；打开共享样式库（手动导入或导出）
@@ -64,6 +66,23 @@ extension StudioPhrases {
                   StudioDirector.shutter.valid(held) else { return nil }
         }
         return plan
+    }
+
+    /// Preserve the complete requested list when a provider proposes a
+    /// sequence of held gates and the corresponding driver keys.
+    static func exactDisplayGate(_ text:String) -> PlanSpec? {
+        guard text.contains("智能骨通道"),
+              text.contains("图层显隐") || text.lowercased().contains("layervisibility"),
+              let exact = plan(text), !exact.clearFirst else { return nil }
+        let gates = exact.actions.filter {
+            ($0.preset == "smart_channel" || $0.preset == "smart_channel_remove") &&
+                $0.shape == SmartProperty.layerVisibility.rawValue
+        }
+        let drivers = Set(gates.map { $0.switchTo })
+        guard !gates.isEmpty, exact.actions.allSatisfy({ a in
+            gates.contains(a) || (a.preset == "smart_driver" && drivers.contains(a.target))
+        }) else { return nil }
+        return exact
     }
 
     /// Keep literals case-sensitive for document names. Property/channel names
@@ -148,11 +167,24 @@ extension StudioPhrases {
         if let m = match("删除智能骨形变" + dial,t) {
             a.preset = "smart_shape_remove"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3]); return a
         }
+        let gate = "智能骨通道" + dial + #"\s+(?:图层显隐|layerVisibility)"#
+        if let m = match(gate + #"\s+(隐藏|跟随原显隐)"#,t) {
+            a.preset = "smart_channel"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3])
+            a.shape = SmartProperty.layerVisibility.rawValue; a.ease = "linear"
+            a.value = m[4] == "隐藏" ? 0 : 1
+            return a
+        }
+        if let m = match("删除" + gate,t) {
+            a.preset = "smart_channel_remove"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3])
+            a.shape = SmartProperty.layerVisibility.rawValue
+            return a
+        }
         let scope = #"(?:\s+形状\s*"# + num + #"(?:\s+色标\s*"# + num + #")?)?"#
         let channel = "智能骨通道" + dial + scope + #"\s+([a-z\p{Han}]{1,20})"#
         let remove = t.hasPrefix("删除")
         if let m = match(remove ? "删除" + channel : channel + #"\s+增量\s*"# + n + ease,t),
            let prop = SmartProperty.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(m[6]) == .orderedSame || $0.paintTitle == m[6] || $0.effectTitle == m[6] || $0.optic?.title == m[6] }) {
+            guard prop != .layerVisibility else { return nil } // Never parse a gate as an additive delta.
             a.preset = remove ? "smart_channel_remove" : "smart_channel"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3])
             if prop.isCamera && ["相机","镜头"].contains(m[1]) { a.target = "camera" }
             a.shape = prop.rawValue

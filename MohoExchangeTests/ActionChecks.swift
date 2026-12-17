@@ -101,7 +101,100 @@ func actionChecks() throws {
     let r = try MohoExchange.encode(q).preview.project
     let result = VectorPointPose(layer:r.layer(tail.id)!,pose:Pose(project:r,time:0.5))!
     near(PointEditing.points(in:result.posed)[1].position.y,82)
+    try signedVisibilityChecks()
     print("PASS Koi: named actions, signed cubic + layer + secondary bone dials, angular limits, instance retiming/weight/repeats, 49 × 13 world points, blink and FK, pack, edit, reuse and re-export")
+}
+
+/// The Bool channel must occupy the literal driver key, not a compacted
+/// index or alpha sample. A second property deliberately adds a gap.
+private func signedVisibilityChecks() throws {
+    typealias Obj = MohoExchange.Object
+    for (num,den) in [(24,1),(24_000,1001),(30_000,1001)] {
+        var p = Project(name:"Independent Smart Bone visibility")
+        try p.setFrameRate(numerator:num,denominator:den)
+        let clock = p.frameClock
+        p.canvasWidth = 480; p.canvasHeight = 270; p.duration = clock.seconds(49)
+        let dial = Bone(name:"Hood",head:Vec2(50,50),length:30,restAngle:17)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF8044",
+            commands:Shapes.rect(Rect(minX:100,minY:80,maxX:150,maxY:120)))])
+        var light = Layer(name:"Lamp",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        light.anim.opacity.setKey(time:0,value:0.68,easing:.linear)
+        light.anim.opacity.setKey(time:clock.seconds(48),value:0.42,easing:.linear)
+        p.layers = [light]; p.bones = [dial]
+        try p.keySmartDriver(driver:dial.id,angle:-60,time:0)
+        try p.keySmartDriver(driver:dial.id,angle:60,time:clock.seconds(48))
+        for sign in [-1.0,1.0] {
+            try p.setSmartChannel(target:light.id,driver:dial.id,property:.layerVisibility,angle:15*sign,delta:0)
+            try p.setSmartChannel(target:light.id,driver:dial.id,property:.layerX,angle:30*sign,delta:3*sign)
+            try p.setSmartChannel(target:light.id,driver:dial.id,property:.layerVisibility,angle:45*sign,delta:1)
+            try p.setSmartChannel(target:light.id,driver:dial.id,property:.layerOpacity,angle:60*sign,delta:-0.1*sign)
+        }
+        let original = p
+        let output = try MohoExchange.encode(p)
+        check(output.preview.receipt?.counts["smartVisibilityLayers"] == 1)
+        var raw = try MohoExchange.prepared(output.bytes).1
+        guard var top = raw["layers"] as? [Obj], top.count == 1,
+              var layers = top[0]["layers"] as? [Obj], layers.count == 1,
+              var fx = layers[0]["layer_effects"] as? Obj, var gate = fx["visibility"] as? Obj,
+              var actions = gate["actions"] as? [Obj], actions.count == 2 else { fatalError("missing Bool actions") }
+        check(layers[0]["animated_layer_effects"] as? Bool == true)
+        check(Set(actions.compactMap { $0["name"] as? String }) == Set(["Hood","Hood 2"]))
+        for row in actions {
+            let tape = MohoReader.VisibilityTape(row["pose"])
+            check(tape?.frames == [0,1,3] && tape?.values == [true,false,true],"Bool action shares driver clock")
+        }
+        let imported = try MohoExchange.decode(output.bytes,name:"Smart gate").project
+        let q = try ProjectFile.decode(JSONEncoder().encode(imported))
+        guard let target = q.layer(light.id),
+              let track = target.smartChannels?.first(where:{ $0.property == .layerVisibility }) else {
+            fatalError("lost Smart Bone visibility")
+        }
+        check(track.stops.map(\.delta) == [1,0,0,1] && track.stops.allSatisfy { $0.incoming?.hold == true })
+        check(target.smartChannels?.filter { $0.property == .layerOpacity }.count == 1)
+        for (stop,angle) in zip(track.stops,[-45.0,-15,15,45]) { near(stop.angle,angle) }
+        for quarter in 0...192 {
+            let t = Double(quarter)/(4*clock.rate)
+            let x = Pose(project:p,time:t), y = Pose(project:q,time:t)
+            let magnitude = abs(Double(quarter) * 0.625 - 60)
+            let hidden = magnitude >= 15 && magnitude < 45
+            check(y.isVisible(target) == !hidden,"held Bool cut on both signs and fractional frames")
+            near(x.effectiveOpacity(light),y.effectiveOpacity(target))
+            near(x.compositeMatteOpacity(light),y.compositeMatteOpacity(target))
+        }
+        var mixed = p
+        mixed.layers[0].timelineBlock = TimelineBlock(gates:[.init(time:clock.seconds(12),shown:false)])
+        let mixedCopy = try MohoExchange.encode(mixed)
+        check(mixedCopy.preview.receipt?.findings.contains(where:{ $0.code == "smartVisibility" && $0.count == 1 }) == true)
+        check(mixedCopy.preview.project.layer(light.id)?.smartChannels?.contains(where:{ $0.property == .layerVisibility }) == false)
+        check(mixedCopy.preview.project.layer(light.id)?.timelineBlock?.shown(at:clock.seconds(12)) == false)
+        check(p == original,"copy leaves live native visibility untouched")
+
+        // When a file supplies both clocks, preserve the validated main
+        // Bool gate without multiplying it into the authored alpha track.
+        var overlapping = gate
+        guard let interpolation = (gate["interp"] as? [Obj])?.first else { fatalError("missing Bool interpolation") }
+        overlapping["when"] = [0,13]; overlapping["val"] = [true,false]
+        overlapping["interp"] = [interpolation,interpolation]
+        fx["visibility"] = overlapping; layers[0]["layer_effects"] = fx
+        top[0]["layers"] = layers; raw["layers"] = top
+        let both = try MohoExchange.decode(JSONSerialization.data(withJSONObject:raw),name:"Two clocks")
+        guard let kept = both.project.layer(light.id) else { fatalError("missing separate main track") }
+        check(kept.timelineBlock?.shown(at:clock.seconds(12)) == false)
+        check(kept.smartChannels?.contains(where:{ $0.property == .layerVisibility }) == false)
+        near(kept.anim.opacity.value(at:clock.seconds(12)),light.anim.opacity.value(at:clock.seconds(12)))
+
+        // One branch has non-open setup; fail the whole gate, not just that
+        // branch. The same driver's genuine alpha data must still survive.
+        guard var pose = actions[0]["pose"] as? Obj else { fatalError("missing gate pose") }
+        pose["val"] = [false,false,true]; actions[0]["pose"] = pose
+        gate["actions"] = actions; fx["visibility"] = gate; layers[0]["layer_effects"] = fx
+        top[0]["layers"] = layers; raw["layers"] = top
+        let invalid = try MohoExchange.decode(JSONSerialization.data(withJSONObject:raw),name:"Invalid gate")
+        let tracks = invalid.project.layer(light.id)?.smartChannels ?? []
+        check(!tracks.contains { $0.property == .layerVisibility } &&
+              tracks.first(where:{ $0.property == .layerOpacity })?.stops.count == 2)
+        check(invalid.notes.contains { $0.contains("未挂接显隐") })
+    }
 }
 
 // Exercise the public encode/decode path with an actual long editable scalar

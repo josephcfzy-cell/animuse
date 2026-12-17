@@ -11,6 +11,10 @@
 
 ## 自动化证据范围
 
+统一编译时运行本目录脚本。StoryPlateChecks.swift 包含带背景的 30 秒 12/13 镜、31/45 秒 3 镜、60 秒 24 镜，逐帧回切、重开、坏切点和时钟、角色超限、预算和失败保留附件用例。FilmAgentTests/run.sh 另检验总片长前缀、裸写末尾时长、对白和动作时间的区别。iOS 的 testLongStoryPreviewMaintainsSelectedSetsInShotOrder 在 31 秒 13 镜本机预演中检查两份不同背景的实绘颜色、草稿和原工程。以上是复测入口，不是本次已经通过的执行记录。
+
+参考视频的缓存按总帧数除以背景数量向上取整，按最多 90 张等间隔采样，实际合成仍按镜头切点。60 秒只附一段视频时每 16 个工程帧取 1 张，不是 24 fps 源片导入；源片短时按缓存循环，切出后时钟不停。iOS 单视频缩至最长边不超过 900 像素，PNG 缓存最多 96 MiB；整篮内嵌图片编码合计另限 128 MiB。超限失败，不逐个跳过素材或再次降采样。
+
 测试通过生产 `ChatAttachmentDraft.files/submit`、附件校验与事务、`FilmAgentStory.local`、`DirectorStage`、`Pose`、`AudioMixEngine`、工程包和 HTML 导出。测试替换 iOS 编解码器、窗口状态和导出调度器：FFmpeg 从导入器实际写出的私有临时副本解码，PNG 和 WAV 使用自建夹具。逐帧检查 6 秒 × 24 fps 交接，独立读取网页回放 8 帧并核对前景、背景切换和运动标记，逐样本核对工程包中的双声道混音与尾部静音。该主机测试不调用任何付费模型，不证明 iOS PhotosPicker、Vision、AVFoundation、Metal 或真实模型已通过验收。
 
 Xcode 运行 `NativeTests/ChatAttachmentAcceptanceTests.swift`，另在 iPhone / iPad 实测照片权限、iCloud 下载后切换工程、取消选择、草稿恢复、失效文件和语音输入焦点。测试使用原生导出器制作短视频，再从附件导入后删除输入源，验证画面变化、撤销重做和声音副本回滚；不会读取相册或使用线上密钥。
