@@ -59,6 +59,7 @@ extension StudioDynamics {
         }
         var colliders = [Collider]()
         var rigidBoundary: RigidStage.Boundary = .closed
+        var rigidLink: RigidStage.Link = .free
         var clothSettings: ClothStage.Settings?
         var springMode: SpringFollow.Mode?
         var names: [String] = []
@@ -192,7 +193,8 @@ extension StudioDynamics {
                 c.rotate = a.rotate; c.intensity = a.intensity; c.value = a.value; c.stiffness = a.stiffness
                 c.moveY = a.moveY; c.x = a.x; c.y = a.y
             case .rigid:
-                guard ["","roll"].contains(a.hint),
+                guard let link = RigidStage.Link(rawValue:a.shape),
+                      ["","roll"].contains(a.hint),
                       ["","floor","open"].contains(a.side) else { return nil }
                 rigidBoundary = RigidStage.Boundary(rawValue:a.side) ?? .closed
                 c.hint = a.hint; c.side = a.side
@@ -207,7 +209,10 @@ extension StudioDynamics {
                     guard let item = Collider(part), !item.explicitSpin || a.hint == "roll" else { return nil }
                     colliders.append(item)
                 }
-                guard colliders.contains(where:{ $0.mass > 0 }) else { return nil }
+                guard colliders.contains(where:{ $0.mass > 0 }),
+                      link == .free || (colliders.count >= 2 && colliders.prefix(2).contains(where:{ $0.mass > 0 }))
+                else { return nil }
+                rigidLink = link; c.shape = a.shape
                 c.switchTo = a.switchTo; c.text = a.text; c.from = a.from; c.to = a.to
                 c.x = a.x; c.y = a.y; c.value = a.value; c.moveX = a.moveX
             case .follow,.editFollow:

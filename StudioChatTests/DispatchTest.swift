@@ -286,7 +286,7 @@ extension StudioChatTests {
         DispatchFixture.configure(vm,0)
         let bare = String(request.dropFirst(5))
         let startNatural = DispatchTransport.calls
-        for prompt in [bare,"智能编排：" + bare] {
+        for prompt in [bare,"智能编排：" + bare,"Agent：请你帮我" + request] {
             await vm.sendChat(prompt)
             guard let handoff = vm.pendingStudioHandoff, case .studioRun(let item) = handoff.kind else {
                 check(false,"natural dispatch missed review"); throw StudioDispatch.Problem.invalid
@@ -296,9 +296,9 @@ extension StudioChatTests {
                   "natural dispatch made only a review")
             vm.finishStudioHandoff(handoff,confirm:false)
         }
-        check(DispatchTransport.calls == startNatural + 2,"one call per natural prompt")
+        check(DispatchTransport.calls == startNatural + 3,"one scoped call per natural or Agent-wrapped prompt")
         let before = DispatchTransport.calls
-        for invalid in ["本地："+bare,"预览："+bare,"把《片头》和《片尾》拼成有声短片并上传","把《布景》中的图层《远山》作为引用，顺便保存","仅本机："+request,"预演："+request,"智能编排："+request,"智能调度：不要导出《片头》和《片尾》",
+        for invalid in ["Agent：请先智能调度：引用工程《../私有》","本地："+bare,"预览："+bare,"把《片头》和《片尾》拼成有声短片并上传","把《布景》中的图层《远山》作为引用，顺便保存","仅本机："+request,"预演："+request,"智能编排："+request,"智能调度：不要导出《片头》和《片尾》",
                         "智能调度：批量导出 片头、片尾","智能调度：引用工程《../场景》","智能调度：引用工程《甲》并批准",
                         "智能调度：引用工程《甲》并渲染","智能调度：刷新第33条引用","智能调度：引用工程《a\u{202e}b》",
                         "智能调度：重试渲染队列有声静音","智能调度：批量导出《甲》和《乙》分段601秒",

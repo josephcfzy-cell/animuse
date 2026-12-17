@@ -87,6 +87,18 @@ enum RigidStage {
         var hasFloor: Bool { self != .open }
         var hasSides: Bool { self == .closed }
     }
+    /// The two endpoints are the first two bodies in *selection* order, not
+    /// the first two in the document. The span comes from the start pose.
+    enum Link: String, CaseIterable {
+        case free = "", rod, rope
+        var title: String {
+            switch self {
+            case .free: return "不连接"
+            case .rod: return "定长杆"
+            case .rope: return "限长绳"
+            }
+        }
+    }
     struct Settings: Equatable {
         var first = 0
         var last = 47
@@ -97,13 +109,15 @@ enum RigidStage {
         var bodies = [Body]()
         var rolling = false
         var boundary: Boundary = .closed
+        var link: Link = .free
         var valid:Bool {
             first >= 0 && first < last && last-first <= 600 &&
             abs(wind) <= 4096 && abs(gravity) <= 4096 &&
             (0...1).contains(restitution) && (0...1).contains(friction) &&
             (1...12).contains(bodies.count) && bodies.allSatisfy(\.valid) &&
             bodies.contains(where: { $0.mass > 0 }) && Set(bodies.map(\.id)).count == bodies.count &&
-            (rolling || bodies.allSatisfy { $0.spin == 0 })
+            (rolling || bodies.allSatisfy { $0.spin == 0 }) &&
+            (link == .free || (bodies.count >= 2 && bodies.prefix(2).contains { $0.mass > 0 }))
         }
     }
     enum Problem: LocalizedError {
@@ -134,6 +148,7 @@ enum RigidStage {
         let rotationKeys: Int
         let peakNormalLoad: ContactLoad?
         let peakFrictionLoad: ContactLoad?
+        var jointSummary = ""
         var summary: String {
             func load(_ peak:ContactLoad?) -> String {
                 guard let peak else { return "0" }
@@ -141,7 +156,7 @@ enum RigidStage {
             }
             return "\(moving) 层 × \(frames) 帧 · \(moving*frames*2) 个 XY 采样键" +
             (rotationKeys > 0 ? " · \(rotationKeys) 个旋转键" : "") +
-            " · \(impacts) 次碰撞冲量" +
+            " · \(impacts) 次碰撞冲量" + jointSummary +
             " · 帧均接触载荷峰值（质量单位·px/s²）：法向 \(load(peakNormalLoad)) / 摩擦 \(load(peakFrictionLoad))"
         }
     }
@@ -391,9 +406,15 @@ enum RigidStage {
         return ContactImpulse(impact:impact,normal:impulse,friction:abs(slide))
     }
 
+    private struct ContactCoupling {
+        var normal = 0.0
+        var tangent = 0.0
+        var cross = 0.0
+    }
+
     /// Sequential impulses and position projection. Static surfaces use zero
     /// inverse mass. Suppress micro-bounces under gravity at resting contacts.
-    private static func resolve(_ a: inout Item, _ b: inout Item, _ normal: Vec2, _ overlap: Double, _ settings: Settings, wall:Bool = false) -> ContactImpulse {
+    private static func resolve(_ a: inout Item, _ b: inout Item, _ normal: Vec2, _ overlap: Double, _ settings: Settings, wall:Bool = false, coupled: ContactCoupling = ContactCoupling()) -> ContactImpulse {
         if (a.rotatingBox && a.angular) || (b.rotatingBox && b.angular) {
             return angularResolve(&a,&b,normal,overlap,settings,wall:wall)
         }
@@ -403,20 +424,111 @@ enum RigidStage {
         b.center += shift*b.invMass
         let relative = b.velocity-a.velocity, speed = -relative.dot(normal)
         guard speed > 0 else { return .zero }
-        let impulse = (1 + (speed > 6 ? settings.restitution : 0))*speed/inverse
+        // A central impact on a linked body can accelerate its partner
+        // too. Solve using the inverse mass after projection. A nearly
+        // singular contact is left to substep iteration / refusal.
+        let effective = inverse-coupled.normal
+        let impulse = (1 + (speed > 6 ? settings.restitution : 0))*speed /
+            (effective > 1e-8*inverse ? effective : inverse)
         let limit = impulse*settings.friction, tangent = normal.perpendicular
         // Both contact points have opposite lever arms, hence identical
         // torque signs after applying the pair of opposing tangential impulses.
         let ia = settings.rolling && a.circle ? 2*a.invMass : 0
         let ib = settings.rolling && b.circle ? 2*b.invMass : 0
-        let slip = relative.dot(tangent) - a.omega*a.half.x - b.omega*b.half.x
-        let slide = min(limit,max(-limit,-slip/(inverse + ia + ib)))
+        // A tilted link couples normal momentum into tangential slip.
+        let slip = relative.dot(tangent) - a.omega*a.half.x - b.omega*b.half.x - coupled.cross*impulse
+        let tangentMass = max(1e-8*inverse,inverse + ia + ib - coupled.tangent)
+        let slide = min(limit,max(-limit,-slip/tangentMass))
         a.omega -= slide*ia/a.half.x
         b.omega -= slide*ib/b.half.x
         let change = normal*impulse + tangent*slide
         a.velocity -= change*a.invMass
         b.velocity += change*b.invMass
         return ContactImpulse(impact:speed > 6,normal:impulse,friction:abs(slide))
+    }
+
+    /// One centre-to-centre distance constraint. A rod transmits tension and
+    /// compression; a slack rope transmits neither. No moment at either centre.
+    private struct Joint {
+        let i: Int
+        let j: Int
+        let mode: Link
+        let length: Double
+        let shareA: Double
+        let shareB: Double
+
+        init(_ settings: Settings, items: [Item], project: Project) throws {
+            guard settings.bodies.count >= 2,
+                  let first = items.firstIndex(where:{ project.layers[$0.index].id == settings.bodies[0].id }),
+                  let second = items.firstIndex(where:{ project.layers[$0.index].id == settings.bodies[1].id })
+            else { throw Problem.settings }
+            let a = items[first], b = items[second]
+            let span = a.center.distance(to:b.center)
+            let sum = a.invMass+b.invMass
+            guard first != second, sum > 0, span.isFinite, span > 1e-6 else { throw Problem.settings }
+            i = first; j = second; mode = settings.link; length = span
+            shareA = a.invMass/sum; shareB = b.invMass/sum
+        }
+
+        /// Schur complement of the distance row in a normal impact on
+        /// ONE endpoint. The other collider may be a third body or a wall.
+        /// An inward hit on a taut rope merely releases it. Coupling in
+        /// frictional and angular contacts remains iterative.
+        func reduction(_ items: [Item], a: Int, b: Int?, normal: Vec2) -> ContactCoupling {
+            let first = a == i || a == j
+            let second = b == i || b == j
+            guard first != second else { return ContactCoupling() }
+            let end = first ? a : (b ?? a)
+            let other = end == i ? j : i
+            let delta = items[end].center-items[other].center
+            let span = delta.length
+            guard span > 1e-8 else { return ContactCoupling() }
+            let dot = (delta/span).dot(first ? -normal : normal)
+            if mode == .rope && (span < length-1e-8 || dot <= 0) { return ContactCoupling() }
+            let w = items[end].invMass
+            let tangent = normal.perpendicular
+            let along = (delta/span).dot(first ? -tangent : tangent)
+            let rate = w*(end == i ? shareA : shareB)
+            return ContactCoupling(normal:rate*dot*dot,tangent:rate*along*along,cross:rate*dot*along)
+        }
+
+        /// RATTLE drift correction along the OLD normal before the final
+        /// velocity projection. Simple radial renormalization would bleed
+        /// tangential speed even on a free circular orbit. Keep the nearby
+        /// root only; the adaptive step must resolve any larger turn.
+        func drift(_ items: inout [Item], from old: Vec2, dt: Double) throws {
+            let d = items[j].center-items[i].center
+            if mode == .rope && (old.length < length-1e-8 || d.length <= length) { return }
+            let normal = old.normalized
+            let along = d.dot(normal), across = d.dot(normal.perpendicular)
+            guard along > 0, abs(across) < length else { throw PhysicsKeys.Problem.unstable }
+            let error = along-sqrt(max(0,(length-across)*(length+across)))
+            let correction = normal*error
+            items[i].center += correction*shareA
+            items[j].center -= correction*shareB
+            items[i].velocity += correction*(shareA/dt)
+            items[j].velocity -= correction*(shareB/dt)
+        }
+
+        /// Project again after contact impulses so obstacles and walls
+        /// influence BOTH bodies. Rope engagement consumes outward relative
+        /// velocity only. Return a residual in pixels for the iteration cap.
+        func project(_ items: inout [Item], dt: Double) throws -> Double {
+            let d = items[j].center-items[i].center
+            let span = d.length
+            guard span.isFinite, span > 1e-8 else { throw PhysicsKeys.Problem.unstable }
+            if mode == .rope && span < length-1e-8 { return 0 }
+            let normal = d/span
+            let gap = mode == .rope ? max(0,span-length) : span-length
+            let radial = (items[j].velocity-items[i].velocity).dot(normal)
+            let speed = mode == .rope ? max(0,radial) : radial
+            guard speed.isFinite else { throw PhysicsKeys.Problem.unstable }
+            items[i].center += normal*(gap*shareA)
+            items[j].center -= normal*(gap*shareB)
+            items[i].velocity += normal*(speed*shareA)
+            items[j].velocity -= normal*(speed*shareB)
+            return max(abs(gap),abs(speed)*dt)
+        }
     }
 
     @discardableResult
@@ -447,6 +559,10 @@ enum RigidStage {
                 pairs.append((i,j))
             }
         }
+        let joint: Joint?
+        if settings.link == .free { joint = nil }
+        else { joint = try Joint(settings,items:items,project:p) }
+        if let joint { _ = try joint.project(&items,dt:0) }
         let canvas = Vec2(p.canvasWidth,p.canvasHeight)
         let maxTravel = 0.35 * (items.map { min($0.half.x,$0.half.y) }.min() ?? 2)
         let acceleration = Vec2(settings.wind,settings.gravity)
@@ -471,6 +587,7 @@ enum RigidStage {
                 let dt = min(remaining,1.0/120.0,maxTravel/max(1,speed+acceleration.length/120))
                 guard dt > 1e-12, speed < 1e6 else { throw PhysicsKeys.Problem.unstable }
                 remaining -= dt
+                let axis = joint.map { items[$0.j].center-items[$0.i].center } ?? .zero
                 for i in moving {
                     let v = items[i].velocity
                     items[i].center += (v + acceleration*(0.5*dt))*dt
@@ -480,17 +597,26 @@ enum RigidStage {
                         items[i].axis = Vec2.unitX.rotated(by:items[i].angle)
                     }
                 }
-                for iteration in 0..<16 {
+                if let joint {
+                    try joint.drift(&items,from:axis,dt:dt)
+                    _ = try joint.project(&items,dt:dt)
+                }
+                let iterations = joint == nil ? 16 : 48
+                for iteration in 0..<iterations {
                     var penetration = 0.0
                     for (i,j) in pairs {
                         guard let (normal,depth) = contact(items[i],items[j]) else { continue }
                         penetration = max(penetration,depth)
                         var right = items[j]
-                        let impulse = resolve(&items[i],&right,normal,depth,settings)
+                        let coupled = joint?.reduction(items,a:i,b:j,normal:normal) ?? ContactCoupling()
+                        let impulse = resolve(&items[i],&right,normal,depth,settings,coupled:coupled)
                         if impulse.impact { impacts += 1; if firstImpact == nil { firstImpact = f } }
                         normalTotals[i] += impulse.normal; normalTotals[j] += impulse.normal
                         frictionTotals[i] += impulse.friction; frictionTotals[j] += impulse.friction
                         items[j] = right
+                        if let joint, impulse.normal > 0 {
+                            penetration = max(penetration,try joint.project(&items,dt:dt))
+                        }
                     }
                     for i in moving where settings.boundary.hasFloor {
                         let extent = items[i].wallExtent
@@ -505,14 +631,21 @@ enum RigidStage {
                         for (normal,depth) in faces where depth >= 0 {
                             penetration = max(penetration,depth)
                             var wall = items[i]; wall.invMass = 0; wall.velocity = .zero; wall.omega = 0; wall.angular = false
-                            let impulse = resolve(&items[i],&wall,normal,depth,settings,wall:true)
+                            let coupled = joint?.reduction(items,a:i,b:nil,normal:normal) ?? ContactCoupling()
+                            let impulse = resolve(&items[i],&wall,normal,depth,settings,wall:true,coupled:coupled)
                             if impulse.impact { impacts += 1; if firstImpact == nil { firstImpact = f } }
                             normalTotals[i] += impulse.normal
                             frictionTotals[i] += impulse.friction
                         }
                     }
+                    if let joint {
+                        let residual = try joint.project(&items,dt:dt)
+                        penetration = max(penetration,residual)
+                    }
                     if penetration < 1e-6 { break }
-                    if iteration == 15 && penetration > 0.025 { throw PhysicsKeys.Problem.unstable }
+                    if iteration == iterations-1 && (joint != nil || penetration > 0.025) {
+                        throw PhysicsKeys.Problem.unstable
+                    }
                 }
             }
             for i in moving {
@@ -554,7 +687,13 @@ enum RigidStage {
         guard changed else { throw PhysicsKeys.Problem.unchanged }
         try ProjectFile.validate(draft)
         p = draft
-        return Report(moving:moving.count,frames:frames.count,impacts:impacts,firstImpact:firstImpact,steps:steps,
+        var report = Report(moving:moving.count,frames:frames.count,impacts:impacts,firstImpact:firstImpact,steps:steps,
                       rotationKeys:rotationKeys,peakNormalLoad:peakNormal,peakFrictionLoad:peakFriction)
+        if let joint {
+            let a = p.layers[items[joint.i].index], b = p.layers[items[joint.j].index]
+            let span = String(format:"%.3f",joint.length)
+            report.jointSummary = " · \(joint.mode.title) \(a.name) ↔ \(b.name) · 起始中心距 \(span) px（连接冲量不计入接触载荷）"
+        }
+        return report
     }
 }

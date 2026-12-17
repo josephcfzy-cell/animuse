@@ -16,6 +16,11 @@ enum DirectorStage {
         // Only the newly constructed explicit limb chains. Do not adopt
         // imported bones or alter legacy single-bone head/face tracks.
         var drawnLimbs:[String:[Int]] = [:]
+        struct Trail {
+            let bones:[Int]
+            let flex:Int
+        }
+        var drawnTrails:[String:Trail] = [:]
         var embraceMarks:[Vec2] = []
         var authoredFacing:Double? { reference?.facing ?? profileFacing }
     }
@@ -235,11 +240,18 @@ enum DirectorStage {
         guard labels.count == parts.count, (4...9).contains(parts.count),
               let torso = parts.first(where:{ $0.joint == "躯干" }), labels.contains("头"),
               p.bones.count <= 8192-parts.count-parts.reduce(0,{ count,part in
-                  count+(part.limb.map { $0.end == nil ? 1 : 2 } ?? 0)
+                  count+(part.skinChain.map { $0.end == nil ? 1 : 2 } ?? 0)
               }),
               parts.allSatisfy({ !$0.art.isEmpty && !$0.art.bounds.isEmpty && $0.art.bounds.contains($0.pivot) &&
                   $0.pivot.x.isFinite && $0.pivot.y.isFinite }) else {
             throw DirectionFailure("原画部件或轴点不完整，不能建立原生绑定。")
+        }
+        for part in parts {
+            if let trail = part.trail {
+                guard ["衣带","尾"].contains(part.joint), part.limb == nil, part.embrace == nil,
+                      (1...100).contains(trail.flex), trail.chain.valid(from:part.pivot,in:part.art.bounds)
+                else { throw DirectionFailure("原画衣带或尾的柔性骨链无效。") }
+            }
         }
         var names = Set(p.bones.map(\.name))
         func unique(_ label:String) -> String {
@@ -258,28 +270,34 @@ enum DirectorStage {
         var bones = [root], ids = ["躯干":[root.id]]
         for part in parts where part.joint != "躯干" {
             let b = part.art.bounds
-            if let limb = part.limb {
-                guard ["近臂","远臂","近腿","远腿"].contains(part.joint),
+            if let limb = part.skinChain {
+                let strip = part.trail != nil
+                guard strip || ["近臂","远臂","近腿","远腿"].contains(part.joint),
                       limb.valid(from:part.pivot,in:b) else {
                     throw DirectionFailure("原画肢体关节不适合原生绑定。")
                 }
                 let upper = limb.hinge-part.pivot, lower = limb.tip-limb.hinge
                 let isArm = part.joint.hasSuffix("臂")
-                let tags = [tag,"director:actor:\(index)","director:part:"+part.joint]
-                let a = Bone(name:unique(part.joint+(isArm ? " · 上臂" : " · 大腿")),
+                var tags = [tag,"director:actor:\(index)","director:part:"+part.joint]
+                if let trail = part.trail { tags.append("director:trail:flex:"+String(trail.flex)) }
+                let firstName = strip ? " · 根段" : (isArm ? " · 上臂" : " · 大腿")
+                let secondName = strip ? (limb.end == nil ? " · 末段" : " · 中段") : (isArm ? " · 前臂" : " · 小腿")
+                let a = Bone(name:unique(part.joint+firstName),
                              parentID:root.id,head:part.pivot-root.head,length:upper.length,
-                             restAngle:upper.angle*Angle.rad2deg,tags:tags+["director:limb:upper"])
-                let d = Bone(name:unique(part.joint+(isArm ? " · 前臂" : " · 小腿")),
+                             restAngle:upper.angle*Angle.rad2deg,tags:tags+[strip ? "director:trail:root" : "director:limb:upper"])
+                let d = Bone(name:unique(part.joint+secondName),
                              parentID:a.id,head:Vec2(a.length,0),length:lower.length,
                              restAngle:Angle.difference(lower.angle,upper.angle)*Angle.rad2deg,
-                             tags:tags+["director:limb:lower"])
+                             tags:tags+[strip ? (limb.end == nil ? "director:trail:tip" : "director:trail:middle") : "director:limb:lower"])
                 bones += [a,d]; ids[part.joint] = [a.id,d.id]
                 if let end = limb.end {
                     let terminal = end-limb.tip
-                    let e = Bone(name:unique(part.joint+(isArm ? " · 手掌" : " · 脚掌")),
+                    let lastName = strip ? " · 末段" : (isArm ? " · 手掌" : " · 脚掌")
+                    let lastTags = strip ? ["director:trail:tip"] : ["director:limb:terminal",isArm ? "director:hand" : "director:foot"]
+                    let e = Bone(name:unique(part.joint+lastName),
                                  parentID:d.id,head:Vec2(d.length,0),length:terminal.length,
                                  restAngle:Angle.difference(terminal.angle,lower.angle)*Angle.rad2deg,
-                                 tags:tags+["director:limb:terminal",isArm ? "director:hand" : "director:foot"])
+                                 tags:tags+lastTags)
                     bones.append(e); ids[part.joint]?.append(e.id)
                 }
                 continue
@@ -297,6 +315,61 @@ enum DirectorStage {
             bones.append(bone); ids[part.joint] = [bone.id]
         }
         return DrawingBind(bones:bones,ids:ids)
+    }
+
+    /// A drawing hint alone is not a receipt. Read back the exact actor,
+    /// artwork, chain, editable normalized palette and generated channels.
+    static func trailNotes(_ parts:[DirectorPart],root:Layer,index:Int,in p:Project) throws -> [String] {
+        var notes = [String]()
+        for part in parts {
+            guard let trail = part.trail else { continue }
+            let bad = DirectionFailure("原画柔性骨链或权重与绘制结果不一致，未保存。")
+            let children = root.childIDs.compactMap { p.layer($0) }
+            let matches = children.filter { $0.name == root.name+" · "+part.joint }
+            let count = trail.chain.end == nil ? 2 : 3
+            guard root.tags.contains("director:drawn-rig"),matches.count == 1,let layer = matches.first,
+                  layer.kind == .vector,layer.parentID == root.id,layer.pivot == part.pivot,layer.art == part.art,
+                  layer.bindingMode == .smooth,layer.boundBoneIDs.count == count,
+                  Set(layer.boundBoneIDs).count == count,layer.anim.rotation.keys.isEmpty,
+                  let torso = children.first(where:{ $0.name == root.name+" · 躯干" }),
+                  torso.boundBoneIDs.count == 1,let anchor = torso.boundBoneIDs.first,
+                  let weights = layer.weightOverrides else { throw bad }
+            let grid = layer.meshSpec()
+            let points = MeshBuilder.grid(bounds:grid.bounds,columns:grid.columns,rows:grid.rows).positions
+            guard weights.count == points.count else { throw bad }
+            for (i,point) in points.enumerated() {
+                let expected = trail.chain.weights(at:point,from:part.pivot)
+                guard let row = weights[i],row.count == count else { throw bad }
+                for (id,value) in zip(layer.boundBoneIDs,expected) {
+                    guard let weight = row[id],abs(weight-value)<1e-9 else { throw bad }
+                }
+            }
+            var destinations = [trail.chain.hinge,trail.chain.tip]
+            if let end = trail.chain.end { destinations.append(end) }
+            var parent = anchor
+            var head = part.pivot, localHead = part.pivot-torso.pivot
+            var angle = 0.0
+            var times = [Double]()
+            for (i,id) in layer.boundBoneIDs.enumerated() {
+                let segment = i == 0 ? "root" : (i == count-1 ? "tip" : "middle")
+                guard let bone = p.bone(id),bone.parentID == parent,bone.head.distance(to:localHead)<1e-7,
+                      bone.tags.contains("director:actor:"+String(index)),
+                      bone.tags.contains("director:part:"+part.joint),
+                      bone.tags.contains("director:trail:"+segment),
+                      bone.tags.contains("director:trail:flex:"+String(trail.flex)) else { throw bad }
+                angle += bone.restAngle*Angle.deg2rad
+                localHead = Vec2(bone.length,0)
+                head = head+localHead.rotated(by:angle)
+                guard head.distance(to:destinations[i])<1e-7 else { throw bad }
+                let channel = bone.anim.rotation
+                if i == 0 { times = channel.keys.map(\.time) }
+                guard !channel.isMuted,!channel.isDiscrete,channel.modifier == nil,times.count >= 2,
+                      channel.keys.map(\.time) == times,channel.keys.allSatisfy({ $0.value.isFinite }) else { throw bad }
+                parent = id
+            }
+            notes.append("\(root.name) · \(part.joint) · \(count) 段柔性骨链 · 柔度 \(trail.flex) · 每段 \(times.count) 个旋转键")
+        }
+        return notes
     }
 
     /// The original drawing's face overlays can share its exact head bind.
@@ -337,7 +410,7 @@ enum DirectorStage {
                 if let ids = bind?.ids[part.joint] {
                     layer.boundBoneIDs = ids
                     layer.bindingMode = ids.count > 1 ? .smooth : .rigid
-                    if ids.count > 1,let limb = part.limb {
+                    if ids.count > 1,let limb = part.skinChain {
                         // Native brush/grid indices, the same weights used
                         // by vector pose, export and the renderer.
                         let grid = layer.meshSpec()
@@ -353,10 +426,16 @@ enum DirectorStage {
                 p.layers.append(layer)
             }
             var drawnLimbs:[String:[Int]] = [:]
+            var drawnTrails:[String:Rig.Trail] = [:]
             if let bind {
                 let indices = Dictionary(uniqueKeysWithValues:bind.bones.enumerated().map { ($0.element.id,p.bones.count+$0.offset) })
                 for (label,ids) in bind.ids where ids.count > 1 {
-                    drawnLimbs[label] = ids.compactMap { indices[$0] }
+                    let chain = ids.compactMap { indices[$0] }
+                    if let trail = parts.first(where:{ $0.joint == label })?.trail {
+                        drawnTrails[label] = .init(bones:chain,flex:trail.flex)
+                    } else {
+                        drawnLimbs[label] = chain
+                    }
                 }
                 p.bones.append(contentsOf:bind.bones)
             }
@@ -364,7 +443,7 @@ enum DirectorStage {
             if case .profile(_,let authored) = source { facing = authored }
             else { facing = nil }
             let marks = bind == nil ? [] : (parts.first(where:{ $0.joint=="躯干" })?.embrace ?? [])
-            return Rig(base:root,joints:joints,scale:1,shadow:shadow,profileFacing:facing,drawnLimbs:drawnLimbs,embraceMarks:marks)
+            return Rig(base:root,joints:joints,scale:1,shadow:shadow,profileFacing:facing,drawnLimbs:drawnLimbs,drawnTrails:drawnTrails,embraceMarks:marks)
         case .branch(let id):
             let count = p.layers.count
             let transfer = try LayerTransfer(id,from:original)
@@ -749,7 +828,28 @@ enum DirectorStage {
         return true
     }
 
-    static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil,moving:Bool = false,seam:Int? = nil,pushPull:Bool = false) throws -> Bool {
+    static let handshakeArmInstruction = "\nFor handshakeBeat draw a separate 近臂: the shoulder pivot near x=0, y=-300; a nearly straight downward arm reaching at least 200 units, with limb:[elbowX,elbowY,wristX,wristY,palmX,palmY] inside the artwork. Both elbow and wrist segments should be similar in length. A four-coordinate limb cannot grip."
+
+    static func requireHandshakeArm(_ needed:Bool,in parts:[DirectorPart]) throws {
+        if needed && !parts.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil }) {
+            throw DirectionFailure("动态握手需要独立近臂，limb 需填肘、腕、掌端共六个整数并落在臂部原画内。")
+        }
+    }
+
+    // A common world-space motion, not two independent animated waves.
+    // The cubic sine joins the hold with zero velocity and acceleration.
+    static func handshakeY(_ phase:Double,beat:Int,stroke:Double) -> Double {
+        guard phase > 0.35,phase < 0.65,(1...2).contains(beat),
+              stroke.isFinite,stroke >= 4,stroke <= 16 else { return 0 }
+        let wave = sin(2 * Double.pi * Double(beat) * (phase-0.35) / 0.30)
+        return -stroke * wave * wave * wave
+    }
+
+    static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil,moving:Bool = false,seam:Int? = nil,pushPull:Bool = false,handshakeBeat:Int? = nil) throws -> Bool {
+        if let beat = handshakeBeat {
+            guard (1...2).contains(beat),cut.count >= (beat == 1 ? 48 : 72),
+                  sharedProp == nil,!moving,!pushPull,seam == nil else { return false }
+        }
         guard rigs.count == 2,cut.count>=12,!moving || (sharedProp != nil && cut.count>=48),
               !pushPull || (sharedProp != nil && !moving && seam == nil && cut.count>=48) else { return false }
         let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
@@ -829,10 +929,11 @@ enum DirectorStage {
               left.placement.apply(left.shoulder).x<right.placement.apply(right.shoulder).x else { return false }
         let a = left.centre-offsets[0],b = right.centre-offsets[1]
         let contact:Vec2,stroke:Double
-        if pushPull {
+        if pushPull || handshakeBeat != nil {
+            // The annulus reserve is independent of stroke direction.
             guard let target = sharedPushPullTarget(a,b,innerA:left.inner,outerA:left.outer,
                                                         innerB:right.inner,outerB:right.outer) else { return false }
-            contact = target.point; stroke = target.stroke
+            contact = target.point; stroke = handshakeBeat == nil ? target.stroke : min(16,target.stroke)
         } else {
             guard let target = sharedHandPoint(a,b,innerA:left.inner,outerA:left.outer,
                                                    innerB:right.inner,outerB:right.outer) else { return false }
@@ -880,8 +981,13 @@ enum DirectorStage {
                 if phase>0.65 { guard abs(a.x-endX)<1e-6 else { return false } }
                 motion = Vec2((a.x+b.x)*0.5,(a.y+b.y)*0.5*amount)
             }
-            let displacement = pushPull ? sharedPushPullOffset(phase,stroke:stroke)
-                : (prop == nil ? Vec2.zero : sharedLiftOffset(phase))
+            let displacement:Vec2
+            if let beat = handshakeBeat {
+                displacement = Vec2(0,handshakeY(phase,beat:beat,stroke:stroke))
+            } else {
+                displacement = pushPull ? sharedPushPullOffset(phase,stroke:stroke)
+                    : (prop == nil ? Vec2.zero : sharedLiftOffset(phase))
+            }
             let centre = contact+motion+displacement
             centres.append(centre); placements.append(transforms)
             if let index = sharedProp,let prop {
@@ -975,6 +1081,99 @@ enum DirectorStage {
         }
         p = candidate
         return true
+    }
+
+    /// Reconstruct both contact marks from the finished document, not a
+    /// generation tag. Facial and audio passes may have changed framing.
+    /// Restrict the claim to native palm endpoints at sampled instants;
+    /// skin coverage and occlusion are not inferred from a bone.
+    static func handshakeNotes(_ board:DirectorBoard,seconds:Int,in p:Project) throws -> [String] {
+        guard board.needsHandshakeBeat else { return [] }
+        try board.validateClock(seconds)
+        let cuts = board.cuts(seconds)
+        var notes = [String]()
+        for (index,shot) in board.shots.enumerated() {
+            guard let beat = shot.handshakeBeat else { continue }
+            let cut = cuts[index]
+            let failure = DirectionFailure("镜 \(index+1) 的握手节奏、双侧掌端或取景未通过复检，未保存。")
+            guard board.cast.count == 2,shot.moves == ["握手","握手"],(1...2).contains(beat),
+                  cut.count >= (beat == 1 ? 48 : 72) else { throw failure }
+            let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
+            guard let first = times.first,let last = times.last,last>first,times.count<=8640,
+                  p.bones.count+p.layers.count<=1_500_000/times.count else { throw failure }
+            let rest = Pose(project:p,time:first)
+            struct ContactArm {
+                let layer:Layer
+                let palm:Bone
+                let centre:Vec2
+                let inner:Double
+                let outer:Double
+            }
+            var arms = [ContactArm]()
+            for actor in board.cast.indices {
+                let name = board.cast[actor].name
+                let matches = p.layers.filter { $0.kind == .vector && $0.name == name+" · 近臂" &&
+                    $0.boundBoneIDs.count == 3 }
+                guard matches.count == 1,let layer = matches.first,let id = layer.parentID,
+                      let root = p.layer(id),root.name == name,root.kind == .group,root.parentID == nil,
+                      root.childIDs.contains(layer.id),root.tags.contains("director:drawn-rig"),
+                      let m = rest.layerTransform[layer.id] else { throw failure }
+                let chain = layer.boundBoneIDs.compactMap { p.bone($0) }
+                guard chain.count == 3,chain[1].parentID == chain[0].id,chain[2].parentID == chain[1].id,
+                      chain[2].tags.contains("director:hand"),
+                      chain.allSatisfy({ $0.tags.contains("director:actor:\(actor)") }) else { throw failure }
+                for bone in chain {
+                    let track = bone.anim.rotation
+                    let keys = track.keys.filter { $0.time >= first && $0.time <= last }
+                    guard !track.isMuted,!track.isDiscrete,track.modifier == nil,keys.count == times.count else { throw failure }
+                    for (key,t) in zip(keys,times) {
+                        let hold = index+1 < cuts.count && t == last
+                        guard key.time == t,key.easing == (hold ? .segmentStep : .linear),
+                              key.motion == nil,key.curveWindow == nil else { throw failure }
+                    }
+                }
+                let palm = chain[2]
+                let direction = actor == 0 ? 1.0 : -1.0
+                let centre = m.apply(rest.restHead(chain[0])+Vec2(direction*palm.length,0))
+                arms.append(ContactArm(layer:layer,palm:palm,centre:centre,
+                    inner:abs(chain[0].length-chain[1].length)+1e-5,
+                    outer:chain[0].length+chain[1].length-1e-5))
+            }
+            let a = arms[0], b = arms[1]
+            guard let target = sharedPushPullTarget(a.centre,b.centre,innerA:a.inner,outerA:a.outer,
+                                                     innerB:b.inner,outerB:b.outer) else { throw failure }
+            let stroke = min(16,target.stroke)
+            var samples = 0
+            var peaks = Array(repeating:0.0,count:2*beat)
+            for time in times {
+                try Task.checkCancellation()
+                let phase = (time-first)/(last-first)
+                guard phase >= 0.35,phase <= 0.65 else { continue }
+                let offset = handshakeY(phase,beat:beat,stroke:stroke)
+                let expected = target.point + Vec2(0,offset)
+                let pose = Pose(project:p,time:time)
+                let camera = pose.camera
+                guard camera.zoom > 0,abs(expected.x-camera.center.x)*camera.zoom < 0.47*p.canvasWidth,
+                      abs(expected.y-camera.center.y)*camera.zoom < 0.47*p.canvasHeight else { throw failure }
+                var palms = [Vec2]()
+                for (actor,arm) in arms.enumerated() {
+                    guard pose.isVisible(arm.layer),let m = pose.layerTransform[arm.layer.id],
+                          let hand = pose.boneWorld[arm.palm.id],!pose.inactiveBoneIDs.contains(arm.palm.id),
+                          abs(Angle.difference(hand.rotation,actor == 0 ? 0 : .pi)) < 1e-6 else { throw failure }
+                    let point = m.apply(pose.boneTail(arm.palm))
+                    guard point.distance(to:expected) < 1e-5 else { throw failure }
+                    palms.append(point)
+                }
+                guard palms[0].distance(to:palms[1]) < 1e-5 else { throw failure }
+                let half = min(peaks.count-1,Int((phase-0.35)*Double(peaks.count)/0.30))
+                let measured = (palms[0].y-target.point.y)*(half.isMultiple(of:2) ? -1.0 : 1.0)
+                peaks[half] = max(peaks[half],measured)
+                samples += 1
+            }
+            guard peaks.allSatisfy({ $0 >= stroke*0.75 }) else { throw failure }
+            notes.append("镜 \(index+1) · 握手起落 \(beat) 次 · 双侧掌端复检 \(samples) 个采样点")
+        }
+        return notes
     }
 
     /// A single arm's exact wrist target for a specified palm direction.
@@ -1671,6 +1870,24 @@ enum DirectorStage {
             case "远腿": rotation = run ? -stride : leap ? -17*hit : 0
             default: continue
             }
+            if let trail = rig.drawnTrails[label] {
+                // Delay the parent's absolute swing along the strip. Store
+                // only relative deltas on descendants: summing the rotations
+                // recovers each target, without doubling the root on the layer.
+                // No previous frame or simulated state is needed at a cut.
+                let gain = Double(trail.flex)/100
+                let amplitude = label == "尾" ? 19.0 : 10.0
+                let impact = strike || leap || evade ? 13*hit : 0
+                let driver = t*5+u
+                var previous = 0.0
+                for (segment,index) in trail.bones.enumerated() {
+                    let lag = Double(segment)*0.55*gain
+                    let target = side*(amplitude*sin(driver-lag)+impact)
+                    p.bones[index].anim.rotation.setKey(time:t,value:target-previous,easing:.linear)
+                    previous = target
+                }
+                continue
+            }
             if let chain = rig.drawnLimbs[label],chain.count >= 2 {
                 // All bones in the palette share the upper rotation, so
                 // writing it here replaces, rather than doubles, the old
@@ -2341,7 +2558,7 @@ enum DirectorStage {
             if shot.moves.contains("握手") {
                 guard from == end,possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in
                     if case .drawing = source { return true }; return false
-                }),try lockDrawnHandshake(rigs,cut:cut,in:&p) else {
+                }),try lockDrawnHandshake(rigs,cut:cut,in:&p,handshakeBeat:shot.handshakeBeat) else {
                     throw DirectionFailure("镜 \(k+1) 握手未通过双人手掌 IK。请先让两位原创三骨手臂角色走近，保持站位，并使用能看到手部的全景。")
                 }
                 p.layers[rigs[0].base].tags.append("director:drawn-handshake:\(k+1):shutter")
@@ -2397,7 +2614,8 @@ enum DirectorStage {
                         hold(&a.scaleX); hold(&a.scaleY); hold(&a.opacity)
                         p.layers[index].anim = a
                     }
-                    for index in (rig.reference?.boneIndices ?? []) + rig.drawnLimbs.values.flatMap({ $0 }) {
+                    let generated = rig.drawnLimbs.values.flatMap { $0 } + rig.drawnTrails.values.flatMap { $0.bones }
+                    for index in (rig.reference?.boneIndices ?? []) + generated {
                         hold(&p.bones[index].anim.rotation)
                     }
                 }
@@ -2480,6 +2698,7 @@ enum DirectorStage {
         _ = try lightNotes(board,brief:brief,seconds:seconds,in:p)
         _ = try timedLensNotes(board,brief:brief,seconds:seconds,in:p)
         _ = try gestureNotes(board,seconds:seconds,in:p)
+        _ = try handshakeNotes(board,seconds:seconds,in:p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         for actor in profilePlates.keys {

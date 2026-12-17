@@ -61,6 +61,22 @@ struct RigidStageSheet: View {
             PhysicsNumber("重力 ↓",value:$settings.gravity)
             PhysicsNumber("反弹",value:$settings.restitution)
             PhysicsNumber("摩擦",value:$settings.friction)
+            Picker("首两物体中心连接",selection:$settings.link) {
+                ForEach(RigidStage.Link.allCases,id:\.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }.accessibilityIdentifier("rigidStage.link")
+            if settings.link != .free {
+                let pair = settings.bodies.prefix(2)
+                if pair.count == 2 && pair.contains(where:{ $0.mass > 0 }) {
+                    let names = pair.map { vm.project.layer($0.id)?.name ?? "已丢失" }
+                    Text(names.joined(separator:" ↔ ") + " · " +
+                         (settings.link == .rod ? "保持起始中心距" : "以起始中心距为上限，可松弛") +
+                         "。只烘焙运动，不绘制连接线。").font(.caption)
+                } else {
+                    Text("请先添加两个物体，前两个至少一个可动。").font(.caption).foregroundStyle(.orange)
+                }
+            }
             Picker("舞台边界",selection:$settings.boundary) {
                 ForEach(RigidStage.Boundary.allCases,id:\.self) { mode in
                     Text(mode.title).tag(mode)
@@ -87,6 +103,7 @@ struct RigidStageSheet: View {
             ForEach($settings.bodies) { $item in
                 PhysicsBodyRow(layer:vm.project.layer(item.id),item:$item,rolling:settings.rolling) {
                     let id = item.id
+                    if settings.bodies.prefix(2).contains(where:{ $0.id == id }) { settings.link = .free }
                     settings.bodies.removeAll { $0.id == id }
                 }
             }

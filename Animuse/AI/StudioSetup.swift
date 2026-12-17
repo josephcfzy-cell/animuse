@@ -311,6 +311,14 @@ extension StudioActions {
                 return StudioToolScope.reply("请先明确请求「导出有声 ProRes」或「导出无声 ProRes」。没有导出。")
             }
         }
+        if (prompt.contains("刚体碰撞") && (prompt.contains("定长杆") || prompt.contains("限长绳"))) ||
+            plan.actions.contains(where:{ $0.preset == "rigid_bake" && !$0.shape.isEmpty }) {
+            guard !plan.clearFirst, let exact = StudioPhrases.plan(prompt),
+                  exact.actions.contains(where:{ $0.preset == "rigid_bake" && !$0.shape.isEmpty }),
+                  exact.actions == plan.actions else {
+                return StudioToolScope.reply("刚体连接需保留物体顺序、参数和末尾的定长杆或限长绳。未修改工程。")
+            }
+        }
         let specifiedLiveChain = prompt.contains("实时牵引") || (prompt.uppercased().contains("IK") && prompt.contains("手柄") && prompt.contains("位置"))
         if specifiedLiveChain || plan.actions.contains(where:StudioProfessional.liveChainRequest) {
             if let exact = StudioPhrases.plan(prompt), exact.actions.contains(where:StudioProfessional.liveChainRequest) {

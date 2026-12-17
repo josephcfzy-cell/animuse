@@ -12,6 +12,8 @@ def ordered(text, *tokens):
 chat = read("Animuse/App/AppModel+Chat.swift")
 attachments = read("Animuse/App/ChatAttachmentDraft.swift")
 film = read("Animuse/App/AppModel+FilmAgent.swift")
+ordered(chat, "let boundedToolInput", "StudioToolSession.claims(boundedToolInput)",
+        "let mayDispatch", "StudioRun.dispatchInput(dispatchBody)", "let agentGoal")
 ordered(chat, "|| agentFilm != nil || speechPreview", "requiresModelAPI:agentFilm != nil && !localOnly", "await runConversationFilm(request")
 ordered(attachments, "let requiresModel = agentFilm != nil && !local", "vm.effectivePlannerKind != .cloud",
         "DirectorRequest.missingModelAPI", "requiresModelAPI:requiresModel", "try await importer.stage")
@@ -29,6 +31,11 @@ ordered(tool, "func runStudioToolSession", "let scope = chatCloudScope, configur
         "scope == chatCloudScope, configuration == filmConfigurationID",
         "for (i,operation) in task.operations.enumerated()", "try current()",
         "await StudioDispatch.send", "try current()", "pendingStudioReview = review")
+ordered(chat, "private func settingsCheck()", "let scope = chatCloudScope, configuration = filmConfigurationID",
+        "self.chatCloudScope == scope && self.filmConfigurationID == configuration")
+ordered(tool, "func runAnimationAgent", "let scope = chatCloudScope, configuration = filmConfigurationID",
+        "filmConfigurationID == configuration, settingsMatch()", "for _ in 0..<AnimationAgent.maximumCalls",
+        "try current()")
 director = read("Animuse/App/ProductionAgent.swift")
 ordered(director, "static func agentFilmBrief", "FilmAgentStory.routingBrief(goal)", '"不要制作"',
         'if FilmAgentStory.ShotTiming.claims(goal) { return goal }')

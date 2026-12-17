@@ -106,6 +106,7 @@ extension StudioDynamics {
                                                    restitution:a.value,friction:a.moveX)
                 settings.rolling = a.hint == "roll"
                 settings.boundary = args.rigidBoundary
+                settings.link = args.rigidLink
                 for (name,body) in zip(args.names,args.colliders) {
                     guard let id = layer(name) else { return (t,bad) }
                     settings.bodies.append(.init(id:id,proxy:body.proxy,mass:body.mass,velocity:body.velocity,spin:body.spin))

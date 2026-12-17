@@ -2558,6 +2558,29 @@ extension StudioChatTests {
         let embeddedLocal = configured()
         await embeddedLocal.sendChat(request + "，仅本机")
         check(embeddedLocal.project == baseline && Agent33Transport.state?.index == 0,"embedded local-only modifier is kept")
+        for mode in 0..<2 {
+            let changed = configured()
+            let model = changed.cloudModel, planner = changed.plannerKind
+            let scope = changed.chatCloudScope
+            Agent33Transport.state?.beforeSend = { turn in
+                guard turn == 0 else { return }
+                if mode == 0 {
+                    changed.cloudModel = "temporary-model"
+                    changed.cloudModel = model
+                } else {
+                    changed.plannerKind = .builtin
+                    changed.plannerKind = planner
+                }
+                // The real AppModel increments this identity on each change.
+                // The host simulates that while restoring all visible values.
+                changed.filmConfigurationID = UUID()
+            }
+            await changed.sendChat(request)
+            check(Agent33Transport.state?.index == 1 && changed.chatCloudScope == scope &&
+                  changed.cloudModel == model && changed.plannerKind == planner &&
+                  changed.project == baseline && !changed.history.canUndo && changed.pendingStudioReview == nil,
+                  "abandon a model Agent after a settings round trip even though the strings match")
+        }
         let stale = configured()
         Agent33Transport.state?.beforeSend = { turn in
             if turn == 3 { stale.filmInstallationInProgress = true }

@@ -82,6 +82,46 @@ final class PhysicsBakeAcceptanceTests: XCTestCase {
         XCTAssertEqual(agent.draft,p)
     }
 
+    func testAgentJointCannotBeDroppedOrReplaced() async throws {
+        var p = Project(name:"Constrained pair")
+        p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2
+        for i in 0...1 {
+            let c = Vec2(i == 0 ? 92 : 172,90)
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:Shapes.circle(center:c,r:10))])
+            p.layers.append(Layer(name:i == 0 ? "轻球":"重球",kind:.vector,order:i,art:art,pivot:c,bounds:art.bounds))
+        }
+        let prompt = "刚体碰撞 轻球,重球 0到24帧 风0 重力0 反弹0 摩擦0 圆:1:80:0 圆:3:0:0 定长杆"
+        var agent = AnimationAgent.Stage(project:p,goal:prompt,at:0)
+        func call(_ id:String,_ name:String,_ args:[String:Any]) throws -> StudioToolCall {
+            try StudioToolCall(id:id,name:name,arguments:args)
+        }
+        _ = agent.read(try call("inspect","inspect_project",["kind":"scene","page":1]))
+        let first = agent.read(try call("describe1","describe_tool",["id":"rigid_bake","page":1]))
+        let pages = try XCTUnwrap(first["pages"] as? Int)
+        if pages > 1 {
+            for page in 2...pages {
+                _ = agent.read(try call("describe"+String(page),"describe_tool",["id":"rigid_bake","page":page]))
+            }
+        }
+        func apply(_ id:String,_ mode:String) throws -> StudioToolCall {
+            var obj:[String:Any] = ["preset":"rigid_bake","target":"轻球","switchTo":"重球",
+                "from":0,"to":24,"x":0,"y":0,"value":0,"moveX":0,"text":"circle:1:80:0 circle:3:0:0"]
+            if !mode.isEmpty { obj["shape"] = mode }
+            let json = try JSONSerialization.data(withJSONObject:obj)
+            return try call(id,"apply_edit",["action_json":String(decoding:json,as:UTF8.self)])
+        }
+        XCTAssertNil(agent.prepare(try apply("dropped","")))
+        XCTAssertNil(agent.prepare(try apply("substituted","rope")))
+        let exact = try XCTUnwrap(agent.prepare(try apply("exact","rod")))
+        XCTAssertEqual(exact.actions.first?.shape,"rod")
+        XCTAssertEqual(agent.draft,p)
+        let next = try await review(prompt,preset:"rigid_bake",project:p)
+        for layer in next.layers {
+            XCTAssertEqual(layer.anim.x.keys.count,25)
+            XCTAssertEqual(layer.anim.x.value(at:1),20,accuracy:1e-6)
+        }
+    }
+
     func testCollisionPromptPackAndMetal() async throws {
         var p = Project(name:"Rigid test")
         p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2

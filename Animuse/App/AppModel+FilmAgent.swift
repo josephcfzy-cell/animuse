@@ -842,6 +842,7 @@ extension AppModel {
                     if assets.actorIDs.indices.contains(i) {
                         sources.append(.branch(assets.actorIDs[i]))
                     } else if let reused {
+                        try DirectorStage.requireHandshakeArm(board.needsHandshakeBeat,in:reused)
                         sources.append(.drawing(reused))
                         drawnMouths[i] = resume?.mouths[i]
                         eyeGuides[i] = resume?.eyeGuides[i]
@@ -849,14 +850,15 @@ extension AppModel {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
-                        let specification = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
+                        let specification = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction
                         if !assets.previewOnly && (spokenRoles.contains(i) || (i == 0 && voicePlan.lead)) {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                 input:description) {
-                                    try DirectorDrawing.requireArm(needArm,in:$0.checked().parts)
+                                    if board.needsHandshakeBeat { try DirectorStage.requireHandshakeArm(true,in:$0.checked().parts) }
+                                    else { try DirectorDrawing.requireArm(needArm,in:$0.checked().parts) }
                                 }
                             try check()
                             let art = try drawing.checked()
@@ -869,7 +871,8 @@ extension AppModel {
                         } else {
                             let drawing = try await client.ask(DirectorDrawing.self,
                                 system:specification,input:description) {
-                                    try DirectorDrawing.requireArm(needArm,in:$0.parts())
+                                    if board.needsHandshakeBeat { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
+                                    else { try DirectorDrawing.requireArm(needArm,in:$0.parts()) }
                                 }
                             try check()
                             let parts = try drawing.parts()
@@ -1000,8 +1003,14 @@ extension AppModel {
                     }
                 }
                 for (i,role) in board.cast.enumerated() {
-                    guard script.sources.indices.contains(i),case .drawing = script.sources[i],
-                          let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else { continue }
+                    guard script.sources.indices.contains(i),case .drawing(let parts) = script.sources[i] else { continue }
+                    guard let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else {
+                        if parts.contains(where:{ $0.trail != nil }) { throw DirectionFailure("无法核对柔性骨链所属的原画角色。") }
+                        continue
+                    }
+                    for note in try DirectorStage.trailNotes(parts,root:root,index:i,in:film) {
+                        filmAgent.steps.append(note)
+                    }
                     let shadowPrefix = "director:foot-shadow-proof:"
                     for tag in root.tags where tag.hasPrefix(shadowPrefix) {
                         if let count = Int(tag.dropFirst(shadowPrefix.count)),count>0 {
@@ -1240,6 +1249,11 @@ extension AppModel {
             await worker.release()
             try check()
             if assets.previewOnly {
+                if board.needsHandshakeBeat {
+                    let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:film)
+                    try check()
+                    filmAgent.steps.append(contentsOf:contacts)
+                }
                 update("预演完成",1,"已检查 \(count*3) 个画面样本")
                 rememberTaskRequest(brief,result:.previewed,destination:history)
                 assistantNote("\(origin) · 《\(film.name)》已预演 \(count) 镜，未保存、导出或更改原工程。")
@@ -1510,6 +1524,11 @@ extension AppModel {
             guard try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film) == cameraNotes else {
                 throw DirectionFailure("声音制作后镜头时段已变化，未保存。")
             }
+            if board.needsHandshakeBeat {
+                let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:film)
+                try check()
+                filmAgent.steps.append(contentsOf:contacts)
+            }
             let sound = film.audio == nil ? "无声" : !slots.isEmpty ? "含 \(slots.count) 句分时台词" :
                 spoken == nil ? "含音轨" : voicePlan.lead ? "含主角台词" : "含旁白"
             phase = "保存工程"
@@ -1627,6 +1646,10 @@ extension AppModel {
 /// One serial renderer per job; only the most recent sample reaches the UI.
 private actor FilmAgentWorker {
     private let media = FilmAgentMedia()
+
+    func handshakeNotes(_ board:DirectorBoard,seconds:Int,film:Project) throws -> [String] {
+        try DirectorStage.handshakeNotes(board,seconds:seconds,in:film)
+    }
 
     func voiceInventory() -> [FilmVoiceCasting.Voice] { AppModel.availableFilmVoices() }
 

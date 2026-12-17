@@ -354,6 +354,9 @@ struct DirectorBoard: Codable, Equatable {
         var cameraTiming:CameraTiming? = nil
         var gestureTiming:[GestureTiming]? = nil
         var lightCue:LightCue? = nil
+        // One or two shared up/down strokes *within* a paired grip. An
+        // absent value preserves the original stationary handshake.
+        var handshakeBeat:Int? = nil
         func checkedCue(number:Int) throws {
             guard let cueAt else { return }
             guard let cue, cue != .bed, (0...75).contains(cueAt) else {
@@ -487,6 +490,30 @@ struct DirectorBoard: Codable, Equatable {
         return indices[0]..<(indices[1]+1)
     }
 
+    // Exact requests are binding. A planner must not silently replace
+    // "握手上下摇两次" with a static grip, an independent wave or one beat.
+    // Do not infer counts from dialogue or from a generic "握手".
+    private func checkHandshakeRequest(_ brief:String) throws {
+        guard brief.contains("握手"),FilmAgentStory.requestsHandshake(brief) else { return }
+        let visual = FilmAgentStory.routingBrief(brief).replacingOccurrences(
+            of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'"#,with:" ",options:.regularExpression)
+        let pattern = try NSRegularExpression(pattern:#"握手\s*(?:上下摇|起落)\s*([一二两三四五六七八九十0-9]+)\s*次"#)
+        let matches = pattern.matches(in:visual,range:NSRange(visual.startIndex...,in:visual))
+        guard !matches.isEmpty else { return }
+        var requested = [Int]()
+        for match in matches {
+            guard let range = Range(match.range(at:1),in:visual) else { throw DirectionFailure("请明确握手次数。") }
+            switch String(visual[range]) {
+            case "一","1": requested.append(1)
+            case "二","两","2": requested.append(2)
+            default: throw DirectionFailure("每镜握手起落仅支持一次或两次。")
+            }
+        }
+        guard shots.compactMap(\.handshakeBeat) == requested else {
+            throw DirectionFailure("请按原文顺序设置双人握手镜头的 handshakeBeat（1 或 2），不能省略或改成静握。")
+        }
+    }
+
     func checked(brief:String) throws -> Self {
         func valid(_ v:String,_ n:Int) -> Bool {
             !v.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && v.count <= n && v.utf8.count <= 6*n &&
@@ -598,6 +625,11 @@ struct DirectorBoard: Codable, Equatable {
                     throw DirectionFailure("\(shot) 的拥抱需原文明确要求、双方前镜走近就位、原地双人动作、无道具及全景或双人机位。")
                 }
             }
+            if let beat = s.handshakeBeat {
+                guard (1...2).contains(beat),s.moves == ["握手","握手"] else {
+                    throw DirectionFailure("\(shot) 的 handshakeBeat 只能用于双人握手，填 1 或 2；静握请省略。")
+                }
+            }
             if s.moves.contains("握手") {
                 guard cast.count == 2,s.moves == ["握手","握手"],s.prop == nil,s.carry == nil,
                       ["全景","双人"].contains(s.lens),
@@ -624,6 +656,7 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("\(shot) 的站位顺序或间隔不合规。只修正该镜头的 end，按角色顺序从左到右至少间隔 \(gap)%，如 \(sample)。")
             }
         }
+        try checkHandshakeRequest(brief)
         guard shots.contains(where:{ $0.carry != nil || $0.moves.contains(where:{ $0 != "静候" }) }) else {
             throw DirectionFailure("分镜中没有表演动作，请补充动作。")
         }
@@ -657,6 +690,7 @@ struct DirectorBoard: Codable, Equatable {
     For a close-up choose 主角 (cast index 0), 对手 (last cast index), or 中间角色 (index 1, only when there are exactly three actors). Never replace a named middle actor's reaction with a wide push.
     Use 前行挥手 for walking and waving simultaneously; do not overwrite either action. For screen-left walking end x must decrease, and for screen-right it must increase.
     Only if the story explicitly requests 握手, use ["握手","握手"] in a stationary 全景 or 双人 shot with exactly two original actors, no prop or carry, and the same end coordinates as the preceding shot. Place them as close as allowed in the preceding shot (18 percentage points apart). Both need explicit three-bone near-arm artwork with hand endpoints. Do not substitute a wave or a throw for handshake.
+    For a moving handshake only, optional shot "handshakeBeat":1 means one shared up-down stroke during palm contact (at least 48 frames), 2 means two (at least 72 frames). Use the requested count; omit for a still grip, imported roles or any other action. Both actors share this single field.
     If the story explicitly asks two actors to lift a crate together (共同抬举/一起抬起箱子), use ["共同抬举","共同抬举"], prop:"crate", no carry, stationary 全景 or 双人, same end as preceding shot. The crate appears only in this shot. This action lifts and lowers in place; do not use it for walking or cross-shot possession. Both need three-bone near arms with palm endpoints.
     For an explicitly requested shared crate carry (共同搬运箱子/一起搬运箱子), use ["共同搬运","共同搬运"], prop:"crate", no carry, 全景 or 双人. First establish both actors within reach in the preceding shot. In the carry shot move both end coordinates by the SAME signed 1–5 percentage points, in the requested direction. Allow at least two seconds. Requires original actors with explicit three-bone arms and both three-bone legs. It is a single-shot pick up, short walk and put down, not continuing ownership across shots.
     Only if the user explicitly requests 搬运接切 or 跨镜连续搬运, use two consecutive shared-carry shots after a staging shot. Use prop:"crate" in BOTH (one shared physical object), one 全景 and one 双人, move both actors in each shot by equal signed 1–4 percentage points, same direction in both shots, total <=5. Allow >=2 seconds per shot, same setting, no other crate or carried prop. No release between these two shots.
@@ -727,6 +761,8 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    var needsHandshakeBeat:Bool { shots.contains { $0.handshakeBeat != nil } }
+
     func needsTimedArm(_ actor:Int) -> Bool {
         shots.contains { shot in
             shot.moves.indices.contains(actor) && shot.moves[actor] == "挥手" &&
@@ -735,7 +771,7 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     func validateGestures(brief:String,seconds:Int,imported:Set<Int> = []) throws {
-        guard shots.contains(where:{ $0.gestureTiming != nil }) else { return }
+        guard needsHandshakeBeat || shots.contains(where:{ $0.gestureTiming != nil }) else { return }
         // Continuity indexes all cast slots; validate the entire board first,
         // including partial drafts passed directly from the editor.
         _ = try checked(brief:brief)
@@ -744,6 +780,12 @@ struct DirectorBoard: Codable, Equatable {
         let staging = try FilmSceneContinuity.plan(self,brief:brief,places:places)
         let clock = cuts(seconds)
         for (i,shot) in shots.enumerated() {
+            if let beat = shot.handshakeBeat {
+                let required = beat == 1 ? 48 : 72
+                guard imported.isEmpty,staging[i].start == staging[i].end,clock[i].count >= required else {
+                    throw DirectionFailure("镜头 \(i+1) 的 handshakeBeat 需要两位原创分层角色原地握手，当前次数至少 \(required) 帧，请按指定次数延长这一镜。")
+                }
+            }
             for cue in shot.gestureTiming ?? [] {
                 guard cast.indices.contains(cue.actor), !imported.contains(cue.actor),
                       staging[i].start[cue.actor] == staging[i].end[cue.actor],

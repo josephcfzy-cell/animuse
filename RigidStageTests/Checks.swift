@@ -29,6 +29,78 @@ func rejected(_ source: Project, _ settings: RigidStage.Settings, _ name:String)
     do { _ = try RigidStage.bake(settings,in:&p); check(false,"accepted " + name) }
     catch { check(p == source,"atomic rejection " + name) }
 }
+do {
+    // Fixed anchor, initially taut moving mass. A central link doesn't
+    // torque the body; RATTLE should not artificially damp an unforced orbit.
+    let a = art("锚",Vec2(240,130),Vec2(6,6),"#FF7777")
+    let b = art("球",Vec2(320,130),Vec2(6,6),"#00FFFF")
+    let obstacle = art("未选中",Vec2(30,20),Vec2(6,6),"#FFFFFF")
+    let source = stage([obstacle,b,a])
+    var s = RigidStage.Settings(first:0,last:72,gravity:0,restitution:0,friction:0,
+        bodies:[.init(id:a.id,mass:0),.init(id:b.id,velocity:Vec2(0,80)),
+                .init(id:obstacle.id,mass:0)],link:.rod)
+    for mode in [RigidStage.Link.rod,.rope] {
+        s.link = mode
+        var p = source
+        let report = try RigidStage.bake(s,in:&p)
+        check(report.summary.contains(mode.title) && report.summary.contains("锚 ↔ 球"),"review uses request order")
+        check(p.layers[0] == source.layers[0] && p.layers[2] == source.layers[2],"fixed layers unchanged")
+        for f in 0...72 {
+            let t = p.frameClock.seconds(f)
+            let actual = center(p,1,f)-center(p,2,f)
+            check(close(actual.length,80),"radius along every sampled frame")
+            check(actual.distance(to:Vec2(80*cos(t),80*sin(t))) < 0.004,"orbital phase vs continuum")
+        }
+        check(try ProjectFile.decode(JSONEncoder().encode(p)) == p,"linked keys reopen")
+    }
+    s.bodies[1].velocity = Vec2(-40,0); s.last = 24
+    var slack = source
+    _ = try RigidStage.bake(s,in:&slack)
+    check(close(center(slack,1,24).x,280),"rope cannot push a receding body")
+    s.link = .rod
+    rejected(source,s,"radial-only frozen rod has no movement to write")
+    s.bodies.swapAt(1,2)
+    rejected(source,s,"both selected endpoints fixed even with a third moving body")
+    s.bodies = [.init(id:b.id,velocity:Vec2(0,80))]
+    rejected(source,s,"missing second endpoint")
+}
+do {
+    // Unequal masses share momentum, not speed.
+    let a = art("轻",Vec2(100,90),Vec2(8,8),"#FF7777")
+    let b = art("重",Vec2(180,90),Vec2(8,8),"#00FFFF")
+    let base = stage([b,a])
+    var s = RigidStage.Settings(first:0,last:24,gravity:0,restitution:0,friction:0,
+        bodies:[.init(id:a.id,velocity:Vec2(80,0)),.init(id:b.id,mass:3)],link:.rod)
+    var p = base
+    _ = try RigidStage.bake(s,in:&p)
+    for f in 0...24 {
+        let delta = 20*p.frameClock.seconds(f)
+        check(close(center(p,0,f).x,180+delta) && close(center(p,1,f).x,100+delta),"momentum and distance")
+    }
+    // A linked equal-mass pair should rebound as a unit instead of losing
+    // all energy when only the leading disk touches a static obstacle.
+    let stop = art("挡板",Vec2(258,90),Vec2(10,20),"#00FFFF",circle:false)
+    var impact = stage([stop,b,a])
+    s.bodies = [.init(id:a.id,velocity:Vec2(120,0)),.init(id:b.id,velocity:Vec2(120,0)),
+                .init(id:stop.id,proxy:.box,mass:0)]
+    s.restitution = 1
+    let hit = try RigidStage.bake(s,in:&impact)
+    check(hit.impacts == 1,"one axial impact with the stop")
+    check(close(center(impact,2,24).x,100,0.001) && close(center(impact,1,24).x,180,0.001),
+          "elastic stop reverses both linked velocities")
+    // A shortening rope stays slack until the moving end returns to the
+    // original span under gravity, then it arrests outward velocity.
+    let hook = art("固定",Vec2(100,40),Vec2(8,8),"#FF7777")
+    let bob = art("重锤",Vec2(100,140),Vec2(8,8),"#00FFFF")
+    p = stage([hook,bob])
+    s.link = .rope; s.gravity = 160; s.last = 48
+    s.bodies = [.init(id:hook.id,mass:0),.init(id:bob.id,velocity:Vec2(0,-80))]
+    _ = try RigidStage.bake(s,in:&p)
+    for f in 0...48 {
+        let t = min(1.0,p.frameClock.seconds(f))
+        check(close(center(p,1,f).y,140+80*t*(t-1)),"slack, gravitational return and capture")
+    }
+}
 let r = Vec2(30,30)
 let red = art("朱砂",Vec2(90,100),r,"#FD604F")
 let gold = art("琥珀",Vec2(210,100),r,"#FFC752")

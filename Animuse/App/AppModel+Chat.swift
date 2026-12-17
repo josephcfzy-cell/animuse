@@ -94,9 +94,11 @@ extension AppModel {
     private func settingsCheck() -> () -> Bool {
         let selection = plannerKind, provider = cloudProvider, address = cloudBaseURL
         let model = cloudModel, key = cloudAPIKey
+        let scope = chatCloudScope, configuration = filmConfigurationID
         return { [weak self] in
             guard let self else { return false }
-            return self.plannerKind == selection && self.cloudProvider == provider &&
+            return self.chatCloudScope == scope && self.filmConfigurationID == configuration &&
+                self.plannerKind == selection && self.cloudProvider == provider &&
                 self.cloudBaseURL == address && self.cloudModel == model && self.cloudAPIKey == key
         }
     }
@@ -279,7 +281,7 @@ extension AppModel {
         // prevents a conventional “请” from bypassing their anonymous wire
         // route; it does not rewrite generic Agent goals or film stories.
         let boundedToolInput = stepInspection.replacingOccurrences(
-            of:#"^(?:请帮我|请帮忙|请你|麻烦你|帮我|烦请|请|麻烦)[\s，,：:]*"#,
+            of:#"^(?:(?:请帮我|请帮忙|请你|麻烦你|帮我|烦请|请|麻烦)[\s，,：:]*){1,3}"#,
             with:"",options:.regularExpression)
         if StudioToolSession.claims(boundedToolInput) {
             defer {
@@ -681,11 +683,55 @@ extension AppModel {
                 return
             }
         }
+        // Claim even a malformed dispatch before any director, trace, generic
+        // planner or fallback sees a project title in the original prompt.
+        let reservedRigEdit = StudioWorkspace.reservesRigRouter(text)
+        let dispatchBody = literalAgent == nil ? text : boundedToolInput
+        let dispatchWords = dispatchBody.replacingOccurrences(of:#"《[^《》]*》"#,with:"《》",options:.regularExpression)
+        // A generic Agent wrapper must not send private project labels in
+        // an explicitly intended dispatch. Nested/malformed dispatches
+        // still go through the restricted parser and fail before networking.
+        let mayDispatch = literalAgent == nil || StudioDispatch.claims(dispatchWords)
+        if !reservedRigEdit, mayDispatch, let dispatchInput = StudioRun.dispatchInput(dispatchBody) {
+            defer {
+                // An interrupted transport is not an answer. Leave the
+                // original draft for retry, without overwriting later input.
+                if !answered, inChat, documentEpoch == epoch, pendingStudioHandoff == nil {
+                    assistantNote("调度已取消，没有启动渲染或更改引用。")
+                }
+            }
+            func reply(_ message:String) {
+                answered = true
+                if inChat { assistantNote(message) } else { showToast(message) }
+            }
+            guard !localOnly, effectivePlannerKind == .cloud else { reply(StudioDispatch.unavailable); return }
+            guard !input.preview, let dispatch = StudioDispatch(dispatchInput) else { reply(StudioDispatch.usage); return }
+            do {
+                let message = try await proposeDispatchedRun(dispatch,inChat:inChat,settingsMatch:settingsCheck())
+                guard documentEpoch == epoch, !Task.isCancelled else { return }
+                reply(message)
+            } catch {
+                guard documentEpoch == epoch, !Task.isCancelled, !(error is CancellationError),
+                      (error as? URLError)?.code != .cancelled else { return }
+                if let problem = error as? StudioRun.Problem { reply(problem.localizedDescription) }
+                else if error is StudioDispatch.Problem { reply(StudioDispatch.rejected) }
+                else { reply(planningError(error)) }
+            }
+            return
+        }
+
         let agentGoal = AnimationAgent.goal(text)
         let agentFilm = agentGoal.map { AnimationAgent.isReadOnlyGoal($0) || StudioWorkspace.reservesRigRouter($0) || StudioStereoRecipe.claims($0) || StudioLayerCompUpdate.claims($0) || StudioRigGroupEdit.claims($0) } == true
             ? nil : DirectorRequest.agentFilmBrief(text)
         if let goal = agentGoal, agentFilm == nil {
             answered = true
+            let outerWords = FilmAgentStory.routingBrief(goal).replacingOccurrences(
+                of:#"《[^《》]*》|“[^”]*”|「[^」]*」"#,with:"",options:.regularExpression)
+            if outerWords.replacingOccurrences(of:#"\s+"#,with:"",options:.regularExpression).contains("工具对话") {
+                if inChat { assistantNote(StudioToolSession.usage) }
+                else { showToast(StudioToolSession.usage,error:true) }
+                return
+            }
             if FilmAgentStory.storyBody(goal) != nil {
                 let message = "未能确认成片要求。请核对剧情、引号和预演选项，未发送或制作。"
                 if inChat { assistantNote(message) } else { showToast(message,error:true) }
@@ -720,37 +766,6 @@ extension AppModel {
                 let message = Task.isCancelled ? "Agent 已取消，未提交临时改动。" :
                     (error is StudioToolSession.Problem ? error.localizedDescription : planningError(error)) + " Agent 未提交临时改动。"
                 if inChat { assistantNote(message) } else { showToast(message,error:true) }
-            }
-            return
-        }
-
-        // Claim even a malformed dispatch before any director, trace, generic
-        // planner or fallback sees a project title in the original prompt.
-        let reservedRigEdit = StudioWorkspace.reservesRigRouter(text)
-        if !reservedRigEdit, let dispatchInput = StudioRun.dispatchInput(text) {
-            defer {
-                // An interrupted transport is not an answer. Leave the
-                // original draft for retry, without overwriting later input.
-                if !answered, inChat, documentEpoch == epoch, pendingStudioHandoff == nil {
-                    assistantNote("调度已取消，没有启动渲染或更改引用。")
-                }
-            }
-            func reply(_ message:String) {
-                answered = true
-                if inChat { assistantNote(message) } else { showToast(message) }
-            }
-            guard !localOnly, effectivePlannerKind == .cloud else { reply(StudioDispatch.unavailable); return }
-            guard !input.preview, let dispatch = StudioDispatch(dispatchInput) else { reply(StudioDispatch.usage); return }
-            do {
-                let message = try await proposeDispatchedRun(dispatch,inChat:inChat,settingsMatch:settingsCheck())
-                guard documentEpoch == epoch, !Task.isCancelled else { return }
-                reply(message)
-            } catch {
-                guard documentEpoch == epoch, !Task.isCancelled, !(error is CancellationError),
-                      (error as? URLError)?.code != .cancelled else { return }
-                if let problem = error as? StudioRun.Problem { reply(problem.localizedDescription) }
-                else if error is StudioDispatch.Problem { reply(StudioDispatch.rejected) }
-                else { reply(planningError(error)) }
             }
             return
         }

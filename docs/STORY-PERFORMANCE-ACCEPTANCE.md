@@ -16,9 +16,11 @@
 - `python3 StudioChatTests/tool_fade_contract.py` 与 `python3 FilmAgentTests/light_contract.py`：双层不透明度曲线及逐镜光色层的数值核对。
 - `python3 MohoExchangeTests/sparse_position_proof.py <公开样本目录>`：有 [固定哈希公开样本](MOHO-EXCHANGE.md) 时独立比较原稿的位置键及字节差异。此命令只读，不执行 Swift。
 
+- `python3 FilmAgentTests/trail_contract.py`、`python3 FilmAgentTests/handshake_contract.py` 与 `python3 StudioChatTests/tool_nod_contract.py`：衣带和尾巴骨链、双人握手和错峰表演的独立验证，不执行原生渲染。
+
 ## 收到统一编译指令后
 
-1. 先跑 `bash StudioChatTests/run.sh` 、`bash FilmAgentTests/run.sh` 和 `bash MotionTrackingTests/run.sh`。验证三种模型协议的拦截回放、工具回执、模型缺失/取消/错误参数无副作用、预演与撤销、成片和时间轴。拦截回放不证明实际 API 可用，不发送密钥。
+1. 先跑 `bash StudioChatTests/run.sh` 、`bash FilmAgentTests/run.sh` 、`bash MotionTrackingTests/run.sh` 和 `bash RigidStageTests/run.sh`。验证三种模型协议的拦截回放、工具回执、模型缺失/取消/错误参数无副作用、预演与撤销、成片和时间轴。拦截回放不证明实际 API 可用，不发送密钥。
 2. 按 [Apple 验收说明](../AppleAcceptance/README.md) 跑扩展清单；本轮范围优先检查镜头深度遮挡及回读、双目合成（若改动）、压感笔画的实际颜色与独立 alpha、跟拍的入点和出点、模型导演配乐/运镜映射。真机还需单独跑，不以主机数值测试或模拟器结果替代。
 3. 在已配置并获准使用的测试模型服务上，用合成素材跑一次完整的 Agent 任务：分镜 → 原画及编辑数据 → 预览 → 配音及混音确认 → MP4。检查导出的真实帧时钟、声音同步、角色连贯和画面效果，不把测试音或数值采样当成影视质量评审。
 4. 最后再决定是否打包 IPA。记录编译、真实 API、Metal、MP4 解码各自的结果；有失败、跳过或无实机结果时不合并标成通过。

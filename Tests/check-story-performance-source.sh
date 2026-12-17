@@ -19,10 +19,10 @@ for check in \
     Stage23Tests/verify.py RenderTests/check_stencil.py \
     BrushTests/swatches.py StudioChatTests/relative_pair_oracle.py \
     StudioChatTests/tool_follow_contract.py StudioChatTests/tool_swap_contract.py \
-    StudioChatTests/tool_fade_contract.py \
+    StudioChatTests/tool_fade_contract.py StudioChatTests/tool_nod_contract.py \
     MotionTrackingTests/reseed_reference.py \
     FilmAgentTests/score_contract.py FilmAgentTests/timed_lens_contract.py FilmAgentTests/gesture_contract.py \
-    FilmAgentTests/light_contract.py
+    FilmAgentTests/light_contract.py FilmAgentTests/trail_contract.py FilmAgentTests/handshake_contract.py
 do
     python3 "$check"
 done

@@ -710,12 +710,32 @@ final class MohoOverlay {
               let values = raw["val"] as? [Obj], let curves = raw["interp"] as? [Obj],
               !frames.isEmpty, frames.count == values.count, values.count == curves.count,
               zip(frames,frames.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Failure.dependency }
+        guard before.count == 2, after.count == 2,
+              Set(raw.keys).isSubset(of:["type","when","val","interp","ref","mute","actions"]) else {
+            throw Failure.dependency
+        }
         let cycle = curves.contains { Self.integer($0["im"]) == 5 }
+        let axes:Set<String> = bone ? ["x","y"] : ["x","y","z"]
+        // Validate the source before either path. Resampling an unrecognized
+        // authored interpolation would discard native data despite a good
+        // local readback (the importer approximates that curve linearly).
+        for (j,c) in curves.enumerated() {
+            let sentinel = cycle && j == curves.count-1
+            guard Set(c.keys) == Set(interp.keys), Self.integer(c["im"]) == (sentinel ? 5 : 1),
+                  Self.integer(c["in"]) == 1, Self.integer(c["h"]) == 0, Self.integer(c["t"]) == 0, Self.off(c["s"]),
+                  let v1 = Self.smartValue(c["v1"],limit:2_000_000), let v2 = Self.smartValue(c["v2"],limit:2_000_000),
+                  sentinel || (v1 == 0.1 && v2 == 0.5),
+                  Set(values[j].keys) == axes,
+                  values[j].values.allSatisfy({ Self.smartValue($0,limit:120) != nil }) else { throw Failure.dependency }
+        }
         let visible = frames.indices.filter { (start...end).contains(frames[$0]) }
         let clock = p.frameClock, count = frameCount
         func sameGrid(_ prior:Track, _ target:Track) -> Bool {
-            guard prior.keys.count == visible.count, target.keys.count == visible.count,
-                  !prior.isMuted, !prior.isDiscrete, prior.modifier == nil else { return false }
+            guard !prior.isMuted, !prior.isDiscrete, prior.modifier == nil else { return false }
+            // The importer represents an unchanged singleton neutral axis
+            // as an empty track, although the native Vec still has that key.
+            if visible.count == 1, prior.isEmpty, target.isEmpty { return prior == target }
+            guard prior.keys.count == visible.count, target.keys.count == visible.count else { return false }
             var copy = target
             for (index,slot) in visible.enumerated() {
                 let key = prior.keys[index]
@@ -727,24 +747,11 @@ final class MohoOverlay {
         }
         guard frames.first == 0, let first = visible.first, frames[first] == start,
               sameGrid(before[0],after[0]), sameGrid(before[1],after[1]) else {
-            // Keep the existing explicit whole-track writer for ordinary
-            // linear tracks, including newly inserted and synthesized keys.
+            // Only certified ordinary linear tracks may take the explicit
+            // whole-track writer when the editor changed the time grid.
             guard !cycle else { throw Failure.unsupported }
             try sample(after,into:channel,kind:kind,path:path,label:label+"位置 XY",read:read,value:sampleValue)
             return
-        }
-        guard Set(raw.keys).isSubset(of:["type","when","val","interp","ref","mute","actions"]) else {
-            throw Failure.dependency
-        }
-        let axes:Set<String> = bone ? ["x","y"] : ["x","y","z"]
-        for (j,c) in curves.enumerated() {
-            let sentinel = cycle && j == curves.count-1
-            guard Set(c.keys) == Set(interp.keys), Self.integer(c["im"]) == (sentinel ? 5 : 1),
-                  Self.integer(c["in"]) == 1, Self.integer(c["h"]) == 0, Self.integer(c["t"]) == 0, Self.off(c["s"]),
-                  let v1 = Self.smartValue(c["v1"],limit:2_000_000), let v2 = Self.smartValue(c["v2"],limit:2_000_000),
-                  sentinel || (v1 == 0.1 && v2 == 0.5),
-                  Set(values[j].keys) == axes,
-                  values[j].values.allSatisfy({ Self.smartValue($0,limit:120) != nil }) else { throw Failure.dependency }
         }
         try reserve(count)
         var writes = 0
@@ -753,7 +760,9 @@ final class MohoOverlay {
             guard let setup = Self.smartValue(values[0][name],limit:120) else { throw Failure.dependency }
             let origin = bone ? setup : 0
             for (index,slot) in visible.enumerated() {
-                let previous = before[axis].keys[index].value, target = after[axis].keys[index].value
+                let a = before[axis], b = after[axis]
+                let previous = a.isEmpty ? a.defaultValue : a.keys[index].value
+                let target = b.isEmpty ? b.defaultValue : b.keys[index].value
                 guard let original = Self.smartValue(values[slot][name],limit:120),
                       abs((original-origin)*factor-previous) <= 1e-8 else { throw Failure.dependency }
                 if previous == target { continue }
@@ -770,6 +779,11 @@ final class MohoOverlay {
         checks.append { copy in
             let returned = read(copy)
             for (a,b) in zip(after,returned) {
+                // Native retains the single key at the original frame. A
+                // neutralized axis is intentionally collapsed by import.
+                if visible.count == 1, b.isEmpty, a.keys.count == 1,
+                   a.keys[0].time == 0, a.defaultValue == b.defaultValue,
+                   abs(a.keys[0].value-b.defaultValue) < 1e-9 { continue }
                 guard a.keys.map(\.time) == b.keys.map(\.time),
                       zip(a.keys,b.keys).allSatisfy({ x,y in x.easing == y.easing && abs(x.value-y.value) <= 1e-8 })
                 else { throw Failure.verification }

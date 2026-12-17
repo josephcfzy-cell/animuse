@@ -1007,3 +1007,135 @@ extension FilmAgentTests {
               "no guessed jaw, external speech call or replacement for an unsupported imported rig")
     }
 }
+
+/// Only intercepted replies opt into the optional field. The original
+/// dialogue, outlines, actor names and budgets remain unchanged.
+enum DrawnTrailFixture {
+    static func data(left:Bool,tail:Bool = false,three:Bool = true,flex:Int = 60,
+                     edit:((inout [String:Any])->Void)? = nil) throws -> Data {
+        let original = DrawnVoiceFixture.drawing(left:left)
+        var json = try JSONSerialization.jsonObject(with:original) as! [String:Any]
+        var pieces = json["pieces"] as! [[String:Any]]
+        let i = pieces.firstIndex { $0["part"] as? String == "衣带" }!
+        let sign = left ? -1 : 1
+        let points = three ? [-90*sign,-306,-137*sign,-294,-186*sign,-303] : [-105*sign,-300,-186*sign,-303]
+        if tail { pieces[i]["part"] = "尾" }
+        pieces[i]["trail"] = ["points":points,"flex":flex] as [String:Any]
+        edit?(&pieces[i])
+        json["pieces"] = pieces
+        return try JSONSerialization.data(withJSONObject:json)
+    }
+}
+
+extension FilmAgentTests {
+    static func drawnTrailChecks() async throws {
+        for left in [false,true] {
+            let sign = left ? -1.0 : 1.0
+            for three in [false,true] {
+                let flex = three ? 100 : 1
+                let data = try DrawnTrailFixture.data(left:left,tail:!three,three:three,flex:flex)
+                let parts = try JSONDecoder().decode(DirectorDrawing.self,from:data).parts()
+                let speaking = try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:data).checked()
+                let label = three ? "衣带" : "尾"
+                guard let part = parts.first(where:{ $0.joint == label }),let strip = part.trail else {
+                    throw DirectionFailure("missing flexible strip")
+                }
+                check(part.limb == nil && strip.flex == flex && speaking.poses.count == 4 &&
+                      speaking.parts.first(where:{ $0.joint == label })?.trail?.flex == flex &&
+                      part.lookingLeft().trail?.chain.hinge == Vec2(-strip.chain.hinge.x,strip.chain.hinge.y),
+                      "both routes retain strip landmarks and mirror without reclassifying anatomy")
+                var p = Project(name:"柔性原画"); p.duration = 2; p.fps = 24
+                let actor = left ? 1 : 0
+                let rig = try DirectorStage.install(.drawing(parts),name:"林舟",index:actor,original:Project(),into:&p)
+                let layerIndex = rig.joints[label]!, layer = p.layers[layerIndex]
+                let chain = rig.drawnTrails[label]!.bones
+                check(rig.drawnLimbs[label] == nil && layer.art == part.art && layer.bindingMode == .smooth &&
+                      chain.count == (three ? 3 : 2) && chain.map { p.bones[$0].id } == layer.boundBoneIDs,
+                      "authored smooth strip has an isolated ordered palette")
+                let rest = Pose(project:p,time:0)
+                let end = p.bones[chain.last!]
+                check(rest.restHead(p.bones[chain[0]]).distance(to:part.pivot)<1e-7 &&
+                      rest.restTail(end).distance(to:Vec2(-186*sign,-303))<1e-7 &&
+                      !end.tags.contains("director:hand") && !end.tags.contains("director:foot"),
+                      "strip lands on supplied tip and never acquires a contact tag")
+                guard let initial = VectorPointPose(layer:layer,pose:rest) else { throw DirectionFailure("no strip ink") }
+                var bent = p
+                bent.bones[chain.last!].anim.rotation.setKey(time:1,value:25,easing:.linear)
+                guard let after = VectorPointPose(layer:layer,pose:Pose(project:bent,time:1)) else {
+                    throw DirectionFailure("no bent strip ink")
+                }
+                let positions = PointEditing.points(in:part.art).map(\.position)
+                check(zip(PointEditing.points(in:initial.posed).map(\.position),positions).allSatisfy { $0.distance(to:$1)<1e-7 } &&
+                      zip(PointEditing.points(in:after.posed).map(\.position),positions).contains { $0.distance(to:$1)>1 },
+                      "exact neutral contours and independently editable tip deformation")
+                for f in 0...24 {
+                    let t = Double(f)/24
+                    DirectorStage.act(rig,"静候",actor,50,t,t,&p)
+                    var sum = 0.0
+                    for (j,id) in chain.enumerated() {
+                        sum += p.bones[id].anim.rotation.value(at:t)
+                        let wanted = sign*(three ? 10.0 : 19.0)*sin(6*t-0.55*Double(j)*Double(flex)/100)
+                        check(abs(sum-wanted)<1e-8,"bounded phase lag with no double rotation")
+                    }
+                }
+                try ProjectFile.validate(p)
+                let read = try ProjectFile.decode(JSONEncoder().encode(p))
+                let notes = try DirectorStage.trailNotes(parts,root:read.layers[rig.base],index:actor,in:read)
+                check(read == p && notes.count == 1 && notes[0].contains("每段 25 个旋转键"),"native trail survives reopen")
+                var damaged = read
+                damaged.layers[layerIndex].weightOverrides = nil
+                check((try? DirectorStage.trailNotes(parts,root:read.layers[rig.base],index:actor,in:damaged)) == nil,
+                      "no receipt for an unweighted layer")
+                damaged = read
+                damaged.bones[chain.last!].length += 1
+                check((try? DirectorStage.trailNotes(parts,root:read.layers[rig.base],index:actor,in:damaged)) == nil,
+                      "native tip must still reach the artist's endpoint")
+                var stale = parts
+                let slot = stale.firstIndex(where:{ $0.joint == label })!
+                stale[slot] = part.withTrail(.init(chain:strip.chain,flex:101))
+                var untouched = read
+                let failed = try? DirectorStage.install(.drawing(stale),name:"错误",index:2,original:Project(),into:&untouched)
+                check(failed == nil && untouched == read,"invalid native strip fails before adding shadow or bones")
+            }
+        }
+        let malformed:[[String:Any]] = [
+            ["points":[-100,-305,-182,-303],"flex":0],
+            ["points":[-100,-305,-182,-303],"flex":101],
+            ["points":[-100,-305,-182],"flex":60],
+            ["points":[-38,-327,-182,-303],"flex":60],
+            ["points":[-100,-305,-38,-327],"flex":60],
+            ["points":[-100,-305,-230,-303],"flex":60],
+            ["points":[-100,-305,-182,-303],"flex":"60"]
+        ]
+        var bad = try malformed.map { hint in try DrawnTrailFixture.data(left:false) { $0["trail"] = hint } }
+        bad.append(try DrawnTrailFixture.data(left:false) { $0["part"] = "饰物" })
+        bad.append(try DrawnTrailFixture.data(left:false) { $0["limb"] = [-100,-305,-182,-303] })
+        bad.append(try DrawnTrailFixture.data(left:false) { $0["embrace"] = [-100,-305,-182,-303] })
+        for data in bad {
+            check((try? JSONDecoder().decode(DirectorDrawing.self,from:data).parts()) == nil &&
+                  (try? JSONDecoder().decode(DirectorDrawing.Speaking.self,from:data).checked()) == nil,
+                  "invalid strip metadata rejected in ordinary and speaking routes")
+        }
+        FilmFixture.reset(); MiMoOfflineProtocol.reset()
+        let vm = AppModel()
+        vm.plannerKind = .cloud
+        vm.cloudBaseURL = "https://example.invalid/drawn-acting-trail"
+        let brief = DirectorRequest.agentFilmBrief(DrawnVoiceFixture.prompt)!
+        await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
+        let calls = FilmFixture.calls
+        let artCalls = calls.filter { $0.contains("pieces") && $0.contains("trail") && $0.contains("flex") }
+        check(vm.commits == 1 && calls.count == 3 && artCalls.count == 2 &&
+              calls.allSatisfy { body in !DrawnVoiceFixture.lines.contains(where:body.contains) } &&
+              vm.filmAgent.steps.filter { $0.contains("衣带 · 3 段柔性骨链 · 柔度 60") }.count == 2,
+              "two intercepted drawing requests, two verified native trails, no dialogue disclosure: \(vm.filmAgent.steps)")
+        let published = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let tips = published.bones.filter { $0.tags.contains("director:trail:tip") }
+        let board = try FilmAgentStory.VoicePlan.parse(brief).paced(DrawnVoiceFixture.board)
+        check(tips.count == 2 && tips.allSatisfy { tip in
+            board.cuts(12).dropLast().allSatisfy { cut in
+                tip.anim.rotation.keys.contains { $0.time == Double(cut.upperBound-1)/24 && $0.easing == .segmentStep }
+            }
+        },"outgoing tip keys hold across all hard cuts")
+        print("PASS model-drawn flexible strips · ordinary/speaking, two/three bones, mirror, cut holds and native readback")
+    }
+}

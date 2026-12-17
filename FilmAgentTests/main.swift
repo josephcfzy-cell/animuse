@@ -67,6 +67,12 @@ final class FilmFixture: URLProtocol {
             return ["part":label,"x":x,"y":y-60,"paths":paths]
         }
         var art: [String:Any] = ["pieces":parts]
+        if body.contains("For handshakeBeat draw") {
+            let arm:[String:Any] = ["part":"近臂","x":0,"y":-265,"limb":[0,-165,0,-65,0,-45],
+                "paths":["FA5511 M -12 -274 L 12 -274 L 12 -42 L -12 -42 Z",
+                         "FEAB91 M -11 -69 L 11 -69 L 11 -42 L -11 -42 Z"]]
+            art["pieces"] = parts + [arm]
+        }
         if body.contains("mouths") {
             let positions = url.path.contains("bad-mouth") ? [1,1,1,1] : [1,3,5,8]
             art["mouths"] = positions.map { radius in
@@ -75,7 +81,9 @@ final class FilmFixture: URLProtocol {
         }
         let drawing = String(decoding:try! JSONSerialization.data(withJSONObject:art),as:UTF8.self)
         let content: String
-        if url.path.contains("drawn-acting") {
+        if url.path.contains("drawn-acting-trail") && body.contains("pieces") {
+            content = String(decoding:try! DrawnTrailFixture.data(left:body.contains("facing left")),as:UTF8.self)
+        } else if url.path.contains("drawn-acting") {
             content = DrawnVoiceFixture.reply(body)
         } else if url.path.contains("reverse-shot") {
             content = ReverseShotFixture.reply(body,wrongAxis:url.path.contains("wrong-axis"))
@@ -821,6 +829,7 @@ enum FilmAgentTests {
             return
         }
         try await drawnVoiceChecks()
+        try await drawnTrailChecks()
         try await dialoguePerformanceChecks()
         try await propContinuityChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FILM_CARRY_ONLY"] == "1" {

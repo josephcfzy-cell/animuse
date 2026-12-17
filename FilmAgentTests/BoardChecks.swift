@@ -215,6 +215,87 @@ extension FilmAgentTests {
         FilmFixture.reset()
     }
 
+    private static func handshakeBeatChecks() async throws {
+        let story = "生成6秒动画短片，林舟和阿洛走近，两人握手上下摇两次，然后停下，不要配乐"
+        let board = DirectorBoard(title:"重逢",setting:DirectorBoard.settings[0],
+            cast:[.init(name:"林舟",design:"蓝衣"),.init(name:"阿洛",design:"红衣")],
+            shots:[.init(beat:"两人走近",lens:"全景",moves:["前行","前行"],end:[41,59],weight:1),
+                   .init(beat:"两人握手",lens:"双人",moves:["握手","握手"],end:[41,59],weight:4,handshakeBeat:2),
+                   .init(beat:"松手停下",lens:"全景",moves:["静候","静候"],end:[41,59],weight:1)])
+        let cut = board.cuts(6)[1]
+        check(cut == 30..<114,"shared grip uses final weight clock")
+        try board.validateGestures(brief:story,seconds:6)
+        for invalid in [Int.min,0,3,Int.max] {
+            var malformed = board
+            malformed.shots[1].handshakeBeat = invalid
+            check((try? malformed.checked(brief:story)) == nil,"reject uncontrolled count")
+        }
+        var bad = board
+        bad.shots[1].weight = 1
+        check((try? bad.validateGestures(brief:story,seconds:6)) == nil,"48 frames cannot show two measured cycles")
+        var one = bad
+        one.shots[1].handshakeBeat = 1
+        let once = story.replacingOccurrences(of:"摇两次",with:"摇一次")
+        try one.validateGestures(brief:once,seconds:6)
+        check((try? one.validateGestures(brief:once,seconds:6,imported:[0])) == nil,"no guessed arm for an import")
+        check((try? one.checked(brief:story)) == nil,"one pump cannot satisfy a two-pump request")
+        var legacy = board
+        legacy.shots[1].handshakeBeat = nil
+        check((try? legacy.checked(brief:story)) == nil,"do not silently convert authored beats to a static grip")
+        let still = story.replacingOccurrences(of:"上下摇两次",with:"")
+        check((try? legacy.checked(brief:still)) != nil,"ordinary handshake remains compatible")
+        var wrong = board
+        wrong.shots[1].moves = ["静候","静候"]
+        check((try? wrong.checked(brief:story)) == nil,"forbid orphan count")
+        for provider in [CloudProvider.openAI,.anthropic] {
+            FilmFixture.reset(boards:[bad,board])
+            let vm = AppModel()
+            vm.plannerKind = .cloud; vm.cloudProvider = provider
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"; vm.cloudModel = "glm-5.4"
+            await vm.runConversationFilm(.init(brief:story,requiresModelAPI:true),protocolClass:FilmFixture.self)
+            let calls = FilmFixture.calls
+            check(calls.count == 4 && calls[0].contains("handshakeBeat") && calls[1].contains("至少 72 帧") &&
+                  calls.suffix(2).allSatisfy({ $0.contains("For handshakeBeat draw") }),
+                  "bad clock retried before requesting six-point arm data")
+            check(vm.commits == 1,"animated handshake installs exactly once: \(vm.notes)")
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            let notes = try DirectorStage.handshakeNotes(board,seconds:6,in:reopened)
+            check(notes.count == 1 && notes[0].contains("握手起落 2 次") && vm.filmAgent.steps.contains(notes[0]),
+                  "reopen reproduces two strokes and final audit")
+            let layers = reopened.layers.filter { $0.name.hasSuffix(" · 近臂") }
+            check(layers.count == 2,"two native hands")
+            var peaks = Array(repeating:0.0,count:4)
+            for f in cut {
+                let u = Double(f-cut.lowerBound)/Double(cut.count-1)
+                guard u>0.35,u<0.65 else { continue }
+                let pose = Pose(project:reopened,time:Double(f)/24)
+                let hands = layers.map { layer in
+                    pose.layerTransform[layer.id]!.apply(pose.boneTail(reopened.bone(layer.boundBoneIDs[2])!))
+                }
+                check(hands[0].distance(to:hands[1]) < 1e-5,"palm contact through both beats")
+                let half = Int(4*(u-0.35)/0.3)
+                let y = hands[0].y - (869.0+5.5-265)
+                peaks[half] = max(peaks[half],half.isMultiple(of:2) ? -y : y)
+            }
+            check(peaks.allSatisfy({ $0>12 }),"four alternating lobes on whole picture frames")
+            var broken = reopened
+            let palm = layers[1].boundBoneIDs[2]
+            let i = broken.bones.firstIndex(where:{ $0.id == palm })!
+            let t = Double(cut.lowerBound+cut.count/2)/24
+            broken.bones[i].anim.rotation.setKey(time:t,value:45,easing:.linear)
+            check((try? DirectorStage.handshakeNotes(board,seconds:6,in:broken)) == nil,
+                  "reject a one-hand edit even if the stage tag survives")
+            broken = reopened
+            broken.camera.x.setKey(time:t,value:3000,easing:.linear)
+            check((try? DirectorStage.handshakeNotes(board,seconds:6,in:broken)) == nil,"reject a late crop")
+            var mismatched = board
+            mismatched.shots[1].handshakeBeat = 1
+            check((try? DirectorStage.handshakeNotes(mismatched,seconds:6,in:reopened)) == nil,
+                  "a valid grip cannot pass as another requested cadence")
+        }
+        FilmFixture.reset()
+    }
+
     private static func colourRelayChecks() async throws {
         let story = "生成6秒武松打虎短片，光色接力，首镜暖，第三镜冷，尾镜还原，不要配乐"
         check(DirectorRequest.agentFilmBrief("Agent："+story) == story,"relay follows normal delivery route")
@@ -269,6 +350,7 @@ extension FilmAgentTests {
     static func boardChecks() async throws {
         try await colourRelayChecks()
         try await timedGestureChecks()
+        try await handshakeBeatChecks()
         try await timedLensChecks()
         try await directedScoreChecks()
         verifyAllPlacements()

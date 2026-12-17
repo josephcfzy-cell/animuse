@@ -8,8 +8,8 @@ import FoundationNetworking
 /// never receives a project dump and never authorizes committing edits.
 struct StudioToolSession {
     private static let example = "工具对话：检查图层《主角》，然后把图层《主角》移动到画布中央，持续1秒"
-    static let usage = "请把图层的名字放在《》里。例如「" + example + "」。同一条消息最多六步，可检查图层、画布、镜头，再设置图层显隐、透明度动画、中央运镜或底色。主体构图示例：检查所选图层；检查镜头；把镜头对准它，占画面50%，用时1秒。连续跟拍：检查所选图层；检查镜头；镜头跟拍它，留边15%，持续1秒。双层换位：检查图层《主角》；检查图层《搭档》；两层绕行换位，至少相隔8像素，持续1秒。双层交叉淡化：检查图层《夜景》；检查图层《晨景》；两层交叉淡化，持续1秒。"
-    static let disclosure = "工具对话会把这条指令的匿名步骤和获准的少量工程数值（如尺寸、当前帧、居中偏移、主体构图所需的目标倍率或跟拍的起始帧与帧数、换位可选方向、淡化可选曲线）提供给所选云端模型。不发送名称、素材、路径、备注或聊天历史。"
+    static let usage = "请把图层的名字放在《》里。例如「" + example + "」。同一条消息最多六步，可检查图层、画布、镜头，再设置图层显隐、透明度动画、中央运镜或底色。主体构图示例：检查所选图层；检查镜头；把镜头对准它，占画面50%，用时1秒。连续跟拍：检查所选图层；检查镜头；镜头跟拍它，留边15%，持续1秒。双层换位：检查图层《主角》；检查图层《搭档》；两层绕行换位，至少相隔8像素，持续1秒。双层交叉淡化：检查图层《夜景》；检查图层《晨景》；两层交叉淡化，持续1秒。错峰点头：检查图层《甲头》；检查图层《乙头》；两层错峰点头，顺时针12度，逆时针8度，错开4帧，各24帧。"
+    static let disclosure = "工具对话会把这条指令的匿名步骤和获准的少量工程数值（如尺寸、当前帧、居中偏移、主体构图所需的目标倍率或跟拍的起始帧与帧数、换位可选方向、淡化可选曲线、错峰点头可选节奏）提供给所选云端模型。不发送名称、素材、路径、备注或聊天历史。"
     static let unavailable = "工具对话需要配置支持工具调用的模型 API。模型返回调用，本机核对并执行；不会自动探测、换服务或改走离线指令。"
     static let stopped = "工具对话已停止，当前工程没有改动。"
     static func claims(_ text:String) -> Bool {
@@ -17,12 +17,13 @@ struct StudioToolSession {
     }
 
     enum Problem: LocalizedError {
-        case invalid, target, unsupported, stale, insufficient, inconsistent, requestBudget, fitGeometry, fitCamera, fitRange, followWindow, followGeometry, swapGeometry, fadeTracks
+        case invalid, target, unsupported, stale, insufficient, inconsistent, requestBudget, fitGeometry, fitCamera, fitRange, followWindow, followGeometry, swapGeometry, fadeTracks, nodTracks
         var errorDescription:String? {
             switch self {
             case .invalid: return "工具调用不符合本轮授权的步骤、参数或顺序。工程没有改动。"
             case .requestBudget: return "下一次模型请求超过大小上限，未发送。请按镜头或操作拆分任务后重试。"
             case .target: return "找不到唯一的本机图层，或目标属于外部引用。请使用一个完整名称或先在画布选中图层。"
+            case .nodTracks: return "错峰点头需要两个独立可见、有枢轴的本机图层或组，从片内整帧开始。请检查前后时长、标记、缩放和已有旋转键。工程未改动。"
             case .fadeTracks: return "交叉淡化需要两个已开启显示的独立图层。第一层不透明，第二层透明（片头可用空轨），透明度轨不能有后续键或其他驱动。请检查片内时长、标记和起始曲线。工程未改动。"
             case .swapGeometry: return "换位需要两个独立可见、位置轨为空的平面图层。请检查片内时长、标记、画布边界和两层间距。工程未改动。"
             case .followWindow: return "请选择片内 2–120 帧的空闲平面镜头，播放头需在整帧上，不能覆盖现有跟拍、镜头键或跨越标记。工程未改动。"
@@ -38,8 +39,17 @@ struct StudioToolSession {
         }
     }
 
+    struct Nod:Equatable {
+        let angles:[Int]
+        let delay:Int
+        let span:Int
+        let choice:String
+        var options:[String] { choice.isEmpty ? ["balanced","quick"] : [choice] }
+        func peak(_ rhythm:String) -> Int { span / (rhythm == "quick" ? 3 : 2) }
+    }
     enum Operation: Equatable {
         case scene, layer(Int), camera, swapPositions(Int,Double), crossfade(Double,String)
+        case staggerNod(Nod)
         case frameSubject(Int,Int,Double), followSubject(Int,Int,Double)
         case eye(Int,Bool), center(Int,Double), opacity(Int,Double,Double), pan(Double), background(String)
         var isRead:Bool {
@@ -107,6 +117,7 @@ struct StudioToolSession {
         for part in parts {
             let t = part.trimmingCharacters(in:.whitespaces)
             if !clauses.isEmpty, match(#"(?:持续|用时|用)"# + duration,t) != nil ||
+                (clauses.last?.contains("错峰点头") == true && match(#"(?:(?:顺|逆)时针\s*[0-9]{1,2}\s*度|(?:错开|各)\s*[0-9]{1,2}\s*帧)"#,t) != nil) ||
                 match(#"至少相隔\s*[0-9]{1,3}\s*像素(?:\s*持续"# + duration + ")?",t) != nil ||
                 match(#"(?:占画面|留边)\s*[0-9]{1,3}\s*[%％](?:\s*(?:持续|用时|用)"# + duration + ")?",t) != nil {
                 clauses[clauses.count-1] += " " + t
@@ -129,6 +140,14 @@ struct StudioToolSession {
                       let slot = target(m[1]), let percent = Int(m[2]), (0...100).contains(percent), let time = bounded(m[3]) {
                 operations.append(.opacity(slot,Double(percent)/100,time))
                 phrases.append("把 SLOT_\(slot) 透明度改到 \(percent)%，持续 \(time) 秒")
+            } else if let m = match(#"两层(利落|舒展|)错峰点头\s*(顺|逆)时针\s*([0-9]{1,2})\s*度\s*(顺|逆)时针\s*([0-9]{1,2})\s*度\s*错开\s*([0-9]{1,2})\s*帧\s*各\s*([0-9]{1,2})\s*帧"#,t),
+                      operations == [Operation.layer(1),.layer(2)], let a = Int(m[3]), let b = Int(m[5]),
+                      let delay = Int(m[6]), let span = Int(m[7]), (1...35).contains(a), (1...35).contains(b),
+                      (1...48).contains(delay), (6...96).contains(span), delay+span <= 120 {
+                let angles = [m[2] == "顺" ? a : -a,m[4] == "顺" ? b : -b]
+                let choice = m[1] == "利落" ? "quick" : (m[1] == "舒展" ? "balanced" : "")
+                operations.append(.staggerNod(Nod(angles:angles,delay:delay,span:span,choice:choice)))
+                phrases.append("SLOT_1 转 \(angles[0]) 度、SLOT_2 转 \(angles[1]) 度，\(m[1])错峰点头，错开 \(delay) 帧，各 \(span) 帧")
             } else if let m = match(#"两层(线性|柔和|)交叉淡化\s*持续"# + duration,t),
                       let time = bounded(m[2]), operations == [Operation.layer(1),.layer(2)] {
                 let curve = m[1] == "线性" ? "linear" : (m[1] == "柔和" ? "easeInOut" : "")
@@ -176,6 +195,8 @@ struct StudioToolSession {
            operations.count != 3 { return nil }
         if operations.contains(where:{ if case .crossfade = $0 { return true }; return false }),
            operations.count != 3 { return nil }
+        if operations.contains(where:{ if case .staggerNod = $0 { return true }; return false }),
+           operations.count != 3 { return nil }
         self.operations = operations
         self.slots = slots
         sanitized = phrases.joined(separator:"；")
@@ -195,6 +216,7 @@ extension StudioToolSession.Operation {
         case .opacity: return "animate_opacity"
         case .pan: return "center_camera"
         case .frameSubject: return "frame_subject"
+        case .staggerNod: return "stagger_layer_nods"
         case .crossfade: return "crossfade_layers"
         case .swapPositions: return "swap_layer_positions"
         case .followSubject: return "follow_subject"
@@ -215,7 +237,7 @@ extension StudioToolSession.Operation {
         if let slot { props["slot"] = ["type":"integer","enum":[slot],"description":"The authorized SLOT_N as an integer."] as [String:Any] }
         switch self {
         case .scene: description = "Inspect canvas width, height, playhead frame, frame rate, frame count and resource counts. No names or bytes."
-        case .layer: description = "Inspect one approved slot: authored eye and opacity. Return offsets only for authorized centering; for a requested exchange the second inspection adds allowed_turns; for a crossfade it adds allowed_curves."
+        case .layer: description = "Inspect one approved slot: authored eye and opacity. Return offsets only for authorized centering; for a requested exchange the second inspection adds allowed_turns; for a crossfade it adds allowed_curves; for paired nods it adds allowed_rhythms."
         case .camera: description = "Inspect flat camera centering. Only share authorized pan offsets or the next frame_subject fit (dx, dy, zoom) or follow_subject frame window (first_frame, frame_count) for the previously inspected slot."
         case .eye(_,let shown):
             description = "Stage the authorized saved eye on or off. Do not alter authored opacity or remove the layer."
@@ -234,6 +256,12 @@ extension StudioToolSession.Operation {
             props["duration_s"] = ["type":"number","enum":[duration]] as [String:Any]
             props["dx"] = ["type":"number","description":"dx from inspect_camera."]
             props["dy"] = ["type":"number","description":"dy from inspect_camera."]
+        case .staggerNod(let cue):
+            description = "Nod first SLOT_1, then SLOT_2, each returning to its initial angle. Positive degrees are local clockwise. Choose only from allowed_rhythms in the latest inspect_layer: balanced peaks halfway, quick peaks at one third."
+            let pinned = ["slot":1,"partner_slot":2,"degrees":cue.angles[0],"partner_degrees":cue.angles[1],
+                          "delay_frames":cue.delay,"span_frames":cue.span]
+            for (key,value) in pinned { props[key] = ["type":"integer","enum":[value]] as [String:Any] }
+            props["rhythm"] = ["type":"string","enum":cue.options] as [String:Any]
         case .crossfade(let duration,let curve):
             description = "Fade SLOT_1 from opaque to transparent and SLOT_2 from transparent to opaque. Choose one shared curve from allowed_curves in the last inspect_layer. Prefer easeInOut for a gentle transition."
             props["slot"] = ["type":"integer","enum":[1]] as [String:Any]
@@ -276,6 +304,7 @@ extension StudioToolSession.Operation {
         case .opacity: return "预演透明度动画"
         case .pan: return "预演镜头居中"
         case .frameSubject: return "预演主体构图与推拉"
+        case .staggerNod: return "核验双层错峰点头与逐帧回位"
         case .crossfade: return "核验双层淡入淡出与同步曲线"
         case .swapPositions: return "核验两层绕行间距与换位"
         case .followSubject: return "核验逐帧跟拍与自动构图"
@@ -451,6 +480,151 @@ extension StudioToolSession {
             }
             guard let combined else { throw Problem.fitGeometry }
             return combined
+        }
+
+        // Two independent, authored pivots. The provider chooses timing, never
+        // target IDs, pivots, key values, or permission to overwrite animation.
+        private struct NodWindow {
+            let cue:Nod
+            let first:Int
+            let rhythms:[String]
+            func frames(_ index:Int,_ rhythm:String) -> [Int] {
+                let start = first + index*cue.delay
+                return [start,start+cue.peak(rhythm),start+cue.span]
+            }
+        }
+        private var pendingNod:NodWindow?
+        private var checkedNod:(window:NodWindow,rhythm:String)?
+        private var verifiedNod = false
+
+        private func nodWindow(_ cue:Nod) throws -> NodWindow {
+            let rate = draft.frameRate, clock = draft.frameClock
+            guard draft == original, plan.actions.isEmpty, request.slots.count == 2,
+                  draft.layers.count <= 256, draft.bones.count <= 256,
+                  draft.filmMaster == nil, draft.camera.multiplane?.enabled != true,
+                  let first = Int(exactly:(at*rate).rounded()), abs(clock.seconds(first)-at) < 1e-8,
+                  clock.seconds(cue.span+cue.delay) <= 12 else { throw Problem.nodTracks }
+            let end = clock.seconds(first+cue.span+cue.delay)
+            guard let count = clock.count(seconds:draft.duration), first+cue.span+cue.delay < count,
+                  end < draft.duration, end <= 600,
+                  !draft.markersList.contains(where:{ $0.time > clock.seconds(first) && $0.time <= end })
+            else { throw Problem.nodTracks }
+            let rhythms = cue.options.filter { clock.seconds(cue.peak($0)) >= 0.05 }
+            guard !rhythms.isEmpty else { throw Problem.nodTracks }
+            let local = LayerMetadataEdit.localIDs(in:draft).subtracting(draft.linkedSceneList.map(\.groupID))
+            let maskSources = Set(draft.layers.flatMap { $0.maskStencils.map(\.source) })
+            for slot in 1...2 {
+                let l = try layer(slot), t = l.anim.rotation
+                let branch = Set([l.id] + draft.descendants(ofLayer:l.id))
+                guard l.kind == .vector || l.kind == .image || l.kind == .text || l.kind == .group,
+                      branch.isSubset(of:local), branch.isDisjoint(with:maskSources),
+                      !branch.contains(request.slots[2-slot]), l.visible, l.boundBoneIDs.isEmpty,
+                      l.memberMask == nil, l.maskStencils.isEmpty, l.timelineBlock == nil,
+                      l.planeTravel == nil, l.smartChannels?.isEmpty != false, l.jointPatch == nil,
+                      l.pathFollow == nil, l.anim.scaleX.isEmpty, l.anim.scaleY.isEmpty,
+                      !draft.smartBoneList.contains(where:{ $0.enabled && $0.targets.contains(where:{ $0.targetID == l.id }) }),
+                      !draft.actionList.contains(where:{ $0.layers[l.id] != nil }),
+                      !t.isDiscrete, !t.isMuted, t.modifier == nil,
+                      t.keys.allSatisfy({ $0.motion == nil && $0.time < at-1e-8 }),
+                      (try? subjectMembers(l.id,in:draft)) != nil
+                else { throw Problem.nodTracks }
+            }
+            return NodWindow(cue:cue,first:first,rhythms:rhythms)
+        }
+
+        private mutating func stageNod(_ window:NodWindow,_ rhythm:String) throws {
+            var step = PlanSpec()
+            let clock = draft.frameClock, cue = window.cue
+            for i in 0...1 {
+                let frames = window.frames(i,rhythm)
+                for leg in 0...1 {
+                    var a = ActionSpec()
+                    a.preset = "raw"; a.shape = "layer"; a.target = request.slots[i].uuidString
+                    a.start = max(0,clock.seconds(frames[leg])-at)
+                    a.duration = clock.seconds(frames[leg+1]-frames[leg])
+                    a.rotate = Double(leg == 0 ? cue.angles[i] : -cue.angles[i])
+                    a.ease = "easeInOut"
+                    step.actions.append(a)
+                }
+            }
+            let result = PreparedPlan(step,project:draft,at:at)
+            guard result.failure == nil, result.effects.isEmpty, result.report.items.count == 4,
+                  result.report.items.map(\.action) == step.actions,
+                  var next = result.editedProject, next.layers.count == draft.layers.count
+            else { throw Problem.inconsistent }
+            var allowed = draft
+            var ids = Set(draft.layers.flatMap { $0.anim.rotation.keys.map(\.id) })
+            let label = rhythm == "quick" ? "利落" : "舒展"
+            report = result.report
+            for i in 0...1 {
+                let l = try layer(i+1), frames = window.frames(i,rhythm)
+                guard let j = draft.layerIndex(l.id) else { throw Problem.target }
+                var expected = l.anim.rotation, actual = next.layers[j].anim.rotation
+                let base = expected.value(at:at), count = expected.keys.count
+                guard actual.keys.count == count+3 else { throw Problem.inconsistent }
+                // Raw uses sums of seconds. Verify before snapping roundoff
+                // to the project clock and returning exactly to the start.
+                for k in 0...2 {
+                    let time = clock.seconds(frames[k]), key = actual.keys[count+k]
+                    let value = k == 1 ? base+Double(cue.angles[i]) : base
+                    guard ids.insert(key.id).inserted, abs(key.time-time) < 1e-8,
+                          abs(key.value-value) < 1e-8 else { throw Problem.inconsistent }
+                    actual.keys[count+k].time = time
+                    actual.keys[count+k].value = value
+                    expected.keys.append(Keyframe(id:key.id,time:time,value:value,easing:.easeInOut))
+                }
+                next.layers[j].anim.rotation = actual
+                allowed.layers[j].anim.rotation = expected
+                for leg in 0...1 {
+                    let row = 2*i+leg
+                    let move = leg == 0 ? "点头" : "回位"
+                    report.items[row].action.target = StudioDiscovery.label(l.name)
+                    report.items[row].status = "\(label)\(move) · 第 \(frames[leg])–\(frames[leg+1]) 帧 · 本地旋转 \(Int(step.actions[row].rotate))°"
+                    report.items[row].endTime = clock.seconds(frames[leg+1])
+                }
+            }
+            guard allowed == next else { throw Problem.inconsistent }
+            report.end = clock.seconds(window.first+cue.span+cue.delay)
+            reports.append("双层\(label)错峰点头 · 相隔 \(cue.delay) 帧，各 \(cue.span) 帧 · 用现有枢轴转动再回位，不自动识别人脸或绑定骨骼。")
+            plan.actions = step.actions
+            draft = next
+            checkedNod = (window,rhythm)
+        }
+
+        mutating func verifyNod() async throws {
+            guard case .staggerNod = request.operations.last else { return }
+            guard let (window,rhythm) = checkedNod else { throw Problem.inconsistent }
+            let members = try request.slots.map { try subjectMembers($0,in:draft) }
+            for frame in window.first...(window.first+window.cue.delay+window.cue.span) {
+                try Task.checkCancellation()
+                let t = draft.frameClock.seconds(frame)
+                let before = Pose(project:original,time:t), after = Pose(project:draft,time:t)
+                for i in 0...1 {
+                    let l = try layer(i+1), f = window.frames(i,rhythm)
+                    let phase = frame <= f[1] ? Double(frame-f[0])/Double(f[1]-f[0]) : Double(f[2]-frame)/Double(f[2]-f[1])
+                    let angle = Double(window.cue.angles[i])*Easing.easeInOut.apply(phase)
+                    guard let old = before.layerTransform[l.id], let new = after.layerTransform[l.id],
+                          (try? subjectBounds(members[i],pose:after)) != nil else { throw Problem.nodTracks }
+                    let pivot = AffineTransform.translation(l.pivot)
+                    let delta = AffineTransform.rotation(radians:angle*Angle.deg2rad)
+                    let expected = old * pivot * delta * AffineTransform.translation(-l.pivot)
+                    guard abs(old.a*old.d-old.b*old.c) > 1e-9,
+                          zip(expected.array,new.array).allSatisfy({ abs($0.0-$0.1) < 1e-6 })
+                    else { throw Problem.nodTracks }
+                    // A valid group rotation is not sufficient if an independent
+                    // constraint pins a child to the old world-space pose.
+                    if l.kind == .group {
+                        let change = expected * old.inverted
+                        for child in members[i] {
+                            guard let prior = before.layerTransform[child.id],
+                                  let moved = after.layerTransform[child.id],
+                                  zip((change * prior).array,moved.array).allSatisfy({ abs($0.0-$0.1) < 1e-6 })
+                            else { throw Problem.nodTracks }
+                        }
+                    }
+                }
+            }
+            verifiedNod = true
         }
 
         // The API may propose one compatible interpolation, never a key,
@@ -801,6 +975,7 @@ extension StudioToolSession {
             return expected
         }
         func sealed() throws -> PreparedPlan? {
+            if case .staggerNod = request.operations.last, !verifiedNod { throw Problem.inconsistent }
             if case .crossfade = request.operations.last, !verifiedFade { throw Problem.inconsistent }
             if case .swapPositions = request.operations.last, !verifiedSwap { throw Problem.inconsistent }
             if case .followSubject = request.operations.last, !verifiedFollow { throw Problem.inconsistent }
@@ -811,6 +986,9 @@ extension StudioToolSession {
 
         mutating func run(_ op:Operation,call:StudioToolCall,remaining:ArraySlice<Operation>) throws -> Object {
             let args = call.arguments
+            verifiedNod = false
+            let nod = pendingNod
+            pendingNod = nil
             verifiedFade = false
             let curves = pendingCurves
             pendingCurves = nil
@@ -846,6 +1024,12 @@ extension StudioToolSession {
                     data["centerable"] = offset != nil
                     if let offset { data["dx"] = offset.x; data["dy"] = offset.y }
                 }
+                if case .staggerNod(let cue) = remaining.first {
+                    guard slot == 2, readLayers == [1,2] else { throw Problem.invalid }
+                    let timing = try nodWindow(cue)
+                    pendingNod = timing
+                    data["allowed_rhythms"] = timing.rhythms
+                }
                 if case .crossfade(let duration,let choice) = remaining.first {
                     guard slot == 2, readLayers == [1,2] else { throw Problem.invalid }
                     let options = try fadeOptions(duration,choice)
@@ -859,6 +1043,17 @@ extension StudioToolSession {
                     data["allowed_turns"] = route.turns.sorted()
                 }
                 return data
+            case .staggerNod(let cue):
+                guard remaining.isEmpty, readLayers == [1,2], let nod, nod.cue == cue,
+                      try Self.number(args,"slot") == 1, try Self.number(args,"partner_slot") == 2,
+                      try Self.number(args,"degrees") == Double(cue.angles[0]),
+                      try Self.number(args,"partner_degrees") == Double(cue.angles[1]),
+                      try Self.number(args,"delay_frames") == Double(cue.delay),
+                      try Self.number(args,"span_frames") == Double(cue.span),
+                      let rhythm = args["rhythm"] as? String, nod.rhythms.contains(rhythm)
+                else { throw Problem.invalid }
+                try stageNod(nod,rhythm)
+                return ["state":"staged_only","edited_tool":op.name]
             case .crossfade(let duration,let choice):
                 guard remaining.isEmpty, readLayers == [1,2], let curves,
                       try Self.number(args,"slot") == 1, try Self.number(args,"partner_slot") == 2,
@@ -1270,6 +1465,7 @@ extension AppModel {
             history.append(try .init(call:call,output:output))
         }
         try current()
+        try await stage.verifyNod()
         try await stage.verifyFade()
         try await stage.verifySwap()
         try await stage.verifyFollow()
@@ -2126,10 +2322,11 @@ enum AnimationAgent {
         private static func visibilityEdit(_ a:ActionSpec) -> Bool {
             a.preset == StudioTimeline.sequence.rawValue && ["hide","show","remove"].contains(a.shape)
         }
-        // An explicitly selected collision boundary is part of the user's
+        // An explicitly selected boundary or link is part of the user's
         // physical setup, not a cosmetic parameter the model may drop.
         private var claimsRigidBoundary:Bool {
-            goal.hasPrefix("刚体碰撞") && goal.contains("边界")
+            goal.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("刚体碰撞") &&
+                (goal.contains("边界") || goal.contains("定长杆") || goal.contains("限长绳"))
         }
         private var literalRigidBoundary:PlanSpec? {
             guard claimsRigidBoundary, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
@@ -6645,7 +6842,7 @@ enum AnimationAgent {
                         return error("Inspect the exact staged curve smoothing with inspect_curve_smoothing before finishing.")
                     }
                     guard !claimsRigidBoundary || literalRigidBoundary?.actions == plan.actions else {
-                        return error("Complete the exact rigid bake with the requested canvas boundary.")
+                        return error("Complete the exact rigid bake with the requested boundary and connection.")
                     }
                     if claimsRigGroupEdit {
                         guard let a = StudioRigGroupEdit.command(goal), plan.actions == [a],
@@ -6894,7 +7091,7 @@ enum AnimationAgent {
                       let body = curveEditBody, StudioToolScope(ids:[id],body:body).checked(exact).actions == exact.actions
                 else { return nil }
                 checked = parsed
-            } else if claimsRigidBoundary {
+            } else if claimsRigidBoundary || (id == StudioDynamics.rigid.rawValue && !parsed.actions[0].shape.isEmpty) {
                 guard plan.actions.isEmpty, let exact = literalRigidBoundary, exact.actions == parsed.actions,
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions
                 else { return nil }
@@ -7851,7 +8048,7 @@ extension AppModel {
         let manual = cloudModel.trimmingCharacters(in:.whitespacesAndNewlines)
         let epoch = documentEpoch, version = revision, task = activeChatSessionID, at = currentTime
         let source = project, selected = selection.layerID, wasPlaying = isPlaying
-        let scope = chatCloudScope
+        let scope = chatCloudScope, configuration = filmConfigurationID
         let readOnly = AnimationAgent.isReadOnlyGoal(goal)
         let destination = !readOnly && inChat && !preview && !FilmAgentStory.hasVoiceRequest(goal) &&
             ChatTaskPrivacy.eligible(goal,keys:keys) ? taskDestination(.cloud) : nil
@@ -7863,7 +8060,7 @@ extension AppModel {
             try Task.checkCancellation()
             guard documentEpoch == epoch,revision == version,activeChatSessionID == task,
                   project == source,currentTime == at,selection.layerID == selected,chatCloudScope == scope,
-                  settingsMatch(), (!manual.isEmpty || CloudWire.pickModel(detectedModels) == model),
+                  filmConfigurationID == configuration, settingsMatch(), (!manual.isEmpty || CloudWire.pickModel(detectedModels) == model),
                   (inChat ? chatBusy && !isPlanning : isPlanning && !chatBusy),
                   !inputActive,!baking,!portableMediaConflict,!filmAgent.isRunning,
                   fileDeskSession.active == nil,pendingStudioHandoff == nil

@@ -124,6 +124,16 @@ private final class Tool26Transport:URLProtocol {
                       abs(dx-(fixture.offsets["dx"] ?? 130)) < 1e-8,
                       abs(dy-(fixture.offsets["dy"] ?? 103)) < 1e-8,
                       abs(z-(fixture.offsets["zoom"] ?? 96.0/40.0)) < 1e-8 else { throw Probe.geometry }
+            } else if name == "inspect_layer", fixture.operations.last == "stagger_layer_nods" {
+                var fields:Set<String> = ["slot","visible","opacity_track"]
+                if i == 1 {
+                    fields.insert("allowed_rhythms")
+                    let expected = fixture.offsets["balanced"] == 1 ? ["balanced"] : ["balanced","quick"]
+                    guard parsed["allowed_rhythms"] as? [String] == expected else { throw Probe.geometry }
+                }
+                guard Set(parsed.keys) == fields, parsed["slot"] as? Int == i+1,
+                      parsed["visible"] as? Bool == true, parsed["opacity_track"] as? Double == 1
+                else { throw Probe.privacy }
             } else if name == "inspect_layer", fixture.operations.last == "crossfade_layers" {
                 var fields:Set<String> = ["slot","visible","opacity_track"]
                 if i == 1 {
@@ -162,8 +172,12 @@ private final class Tool26Transport:URLProtocol {
         var args:Object
         switch current {
         case "inspect_layer":
-            let pair = fixture.operations.last == "swap_layer_positions" || fixture.operations.last == "crossfade_layers"
+            let pair = fixture.operations.last == "stagger_layer_nods" || fixture.operations.last == "swap_layer_positions" || fixture.operations.last == "crossfade_layers"
             args = ["slot":pair ? index+1 : 1]
+        case "stagger_layer_nods":
+            guard let choices = resultRows.last?["allowed_rhythms"] as? [String], !choices.isEmpty else { throw Probe.history }
+            args = ["slot":1,"partner_slot":2,"degrees":12,"partner_degrees":-8,
+                    "delay_frames":4,"span_frames":Int(fixture.offsets["span"] ?? 24),"rhythm":choices[wire == .messages ? 0 : choices.count-1]]
         case "crossfade_layers":
             guard let curves = resultRows.last?["allowed_curves"] as? [String], !curves.isEmpty else { throw Probe.history }
             args = ["slot":1,"partner_slot":2,"duration_s":1,"curve":curves[wire == .messages ? 0 : curves.count-1]]
@@ -195,6 +209,12 @@ private final class Tool26Transport:URLProtocol {
         var name = current, id = "tool-\(index)"
         let fail = index == fixture.failAt ? fixture.fail : ""
         switch fail {
+        case "nod-sign": args["partner_degrees"] = 8
+        case "nod-angle": args["degrees"] = 13
+        case "nod-offset": args["delay_frames"] = 3
+        case "nod-span": args["span_frames"] = 23
+        case "nod-rhythm": args["rhythm"] = "elastic"
+        case "nod-unavailable": args["rhythm"] = "quick"
         case "partner": args["partner_slot"] = 1
         case "turn": args["turn"] = "straight"
         case "curve": args["curve"] = "easeInBack"
@@ -360,6 +380,137 @@ extension StudioChatTests {
         check(camera.proposed.camera.x.value(at:2) == 128 && camera.proposed.camera.y.value(at:2) == 96 &&
               camera.proposed.camera.zoom == p.camera.zoom && camera.proposed.layers == p.layers,"real camera keys, zoom and stage untouched")
         vm.finishStudioReview(camera,apply:true); vm.undo(); check(vm.project == p,"checked camera undo")
+
+        // Unlike a global move, these acting cues are relative to each
+        // individual pivot, even when the parent is already moving.
+        let nodPrompt = "Agent：工具对话：检查所选图层；检查图层《幕布-私有V7》；两层错峰点头，顺时针12度，逆时针8度，错开4帧，各24帧"
+        let nodNames = ["inspect_layer","inspect_layer","stagger_layer_nods"]
+        let nodText = "检查图层 SLOT_1；检查图层 SLOT_2；SLOT_1 转 12 度、SLOT_2 转 -8 度，错峰点头，错开 4 帧，各 24 帧"
+        var actors = p
+        actors.layers[0].pivot = Vec2(80,64)
+        actors.layers[1].pivot = Vec2(210,174)
+        actors.layers[0].anim.rotation.setKey(time:0.25,value:1.2)
+        actors.layers[0].anim.rotation.setKey(time:0.75,value:3.7)
+        actors.layers[0].anim.rotation.keys[1].editorialLabel = .red
+        actors.layers[0].parentID = p.layers[2].id
+        actors.layers[2].childIDs = [mainID]
+        actors.layers[2].anim.x.setKey(time:0,value:0)
+        actors.layers[2].anim.x.setKey(time:2,value:10)
+        actors.layers[1].anim.x.setKey(time:1.5,value:-4)
+        for wire in [StudioDispatch.Wire.completions,.messages,.responses] {
+            setup(wire,fixture:fixture(nodNames,nodText,[:]),source:actors)
+            await vm.sendChat(nodPrompt); network(3)
+            guard let review = vm.pendingStudioReview else { throw StudioToolSession.Problem.inconsistent }
+            let peak = wire == .messages ? 12 : 8
+            var untouched = review.proposed
+            for i in 0...1 {
+                let old = actors.layers[i].anim.rotation, track = untouched.layers[i].anim.rotation
+                let f = 24+i*4, delta = i == 0 ? 12.0 : -8.0
+                let base = old.value(at:1)
+                let keys = Array(track.keys.suffix(3))
+                let expectedTimes = [f,f+peak,f+24].map { actors.frameClock.seconds($0) }
+                check(Array(track.keys.dropLast(3)) == old.keys && keys.map(\.time) == expectedTimes &&
+                      keys.map(\.value) == [base,base+delta,base] && keys.allSatisfy({ $0.easing == .easeInOut }),
+                      "add three timed keys, retaining earlier labels and fractional rotation")
+                for frame in 0...71 {
+                    let t = actors.frameClock.seconds(frame)
+                    let a = Double(frame-f)/Double(peak), b = Double(f+24-frame)/Double(24-peak)
+                    let u = max(0,min(a,b)), v = 1-u
+                    let weight = u <= 0.5 ? 4*u*u*u : 1-4*v*v*v
+                    check(abs(track.value(at:t)-(old.value(at:t)+delta*weight)) < 1e-8,
+                          "relative nod with delay, anchored before and after")
+                }
+                untouched.layers[i].anim.rotation = old
+            }
+            check(untouched == actors && vm.project == actors && !vm.history.canUndo && review.plan.actions.count == 4 &&
+                  review.summary.contains(where:{ $0.contains("回位") }),"review explicitly returns to rest; rotation tracks only")
+            vm.finishStudioReview(review,apply:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            check(reopened == review.proposed && vm.history.undoStack.count == 1,"paired nod survives reopen")
+            vm.undo(); check(vm.project == actors && !vm.history.canUndo,"paired nod undoes atomically")
+            for attack in ["partner","target","nod-sign","nod-angle","nod-offset","nod-span","nod-rhythm","approval","repeat-id","index-type"] {
+                setup(wire,fixture:fixture(nodNames,nodText,[:],fail:attack,at:2),source:actors)
+                await vm.sendChat(nodPrompt); network(3)
+                check(vm.pendingStudioReview == nil && vm.project == actors && !vm.history.canUndo,
+                      "unauthorized acting tool arguments: "+attack)
+            }
+        }
+        for bad in [nodPrompt+"；隐藏它",nodPrompt.replacingOccurrences(of:"错开4帧",with:"错开0帧"),
+                    nodPrompt.replacingOccurrences(of:"顺时针12度",with:"顺时针36度"),
+                    nodPrompt.replacingOccurrences(of:"各24帧",with:"各5帧"),
+                    nodPrompt.replacingOccurrences(of:"《幕布-私有V7》",with:"《主角-内部项目V7》"),
+                    "只用本机，"+nodPrompt] {
+            setup(.responses,fixture:fixture(nodNames,nodText,[:]),source:actors)
+            await vm.sendChat(bad); network(0)
+            check(vm.project == actors && vm.pendingStudioReview == nil,"unscoped nod must not leave device")
+        }
+        for reason in 0...8 {
+            var source = actors
+            switch reason {
+            case 0: source.layers[0].anim.rotation.setKey(time:1,value:3)
+            case 1: source.layers[1].anim.rotation.setKey(time:2.75,value:0)
+            case 2: source.layers[1].anim.rotation.isDiscrete = true
+            case 3: source.layers[1].anim.rotation.muted = true
+            case 4: source.layers[1].anim.scaleX.setKey(time:1.2,value:0.5)
+            case 5: source.layers[1].visible = false
+            case 6: source.duration = 2
+            case 7: break
+            default: source.layers[0].anim.opacity.setKey(time:1,value:1)
+                source.layers[0].anim.opacity.setKey(time:1.5,value:0)
+            }
+            setup(.messages,fixture:fixture(nodNames,nodText,[:]),source:source)
+            if reason == 7 { vm.currentTime = 1.01 }
+            await vm.sendChat(nodPrompt); network(reason == 8 ? 3 : 2)
+            check(vm.project == source && vm.pendingStudioReview == nil && !vm.history.canUndo,
+                  "no occupied, driven, hidden, truncated, fractional-frame or vanishing nod")
+        }
+        var actorNTSC = actors
+        try actorNTSC.setFrameRate(numerator:30000,denominator:1001)
+        let lockedNod = nodPrompt.replacingOccurrences(of:"错峰点头",with:"舒展错峰点头")
+        let lockedNodText = nodText.replacingOccurrences(of:"错峰点头",with:"舒展错峰点头")
+        for mode in ["decline","stale","nod-unavailable"] {
+            setup(.responses,fixture:fixture(nodNames,lockedNodText,["balanced":1],fail:mode,at:2),source:actorNTSC)
+            vm.currentTime = actorNTSC.frameClock.seconds(30)
+            await vm.sendChat(lockedNod); network(3)
+            check((vm.pendingStudioReview != nil) == (mode != "nod-unavailable"),"honor the user-selected timing")
+            if let review = vm.pendingStudioReview {
+                let times = [34,46,58].map { actorNTSC.frameClock.seconds($0) }
+                check(review.proposed.layers[1].anim.rotation.keys.map(\.time) == times,"exact NTSC partner key times")
+                if mode == "stale" { vm.revision += 1 }
+                vm.finishStudioReview(review,apply:mode == "stale")
+            }
+            check(vm.project == actorNTSC && !vm.history.canUndo,"declined, obsolete and unoffered nods cannot commit")
+        }
+        // Six frames is exactly 50ms at 120 Hz. A four-frame rise is
+        // unavailable; the provider cannot force a clipped timing profile.
+        var fastActors = actors
+        try fastActors.setFrameRate(numerator:120,denominator:1)
+        let fastNod = nodPrompt.replacingOccurrences(of:"各24帧",with:"各12帧")
+        let fastNodText = nodText.replacingOccurrences(of:"各 24 帧",with:"各 12 帧")
+        for fail in ["","nod-unavailable"] {
+            setup(.completions,fixture:fixture(nodNames,fastNodText,["balanced":1,"span":12],fail:fail,at:2),source:fastActors)
+            await vm.sendChat(fastNod); network(3)
+            check((vm.pendingStudioReview != nil) == fail.isEmpty,"high-rate inspection removes infeasible rhythm")
+            if let review = vm.pendingStudioReview {
+                let times = [124,130,136].map { fastActors.frameClock.seconds($0) }
+                check(review.proposed.layers[1].anim.rotation.keys.map(\.time) == times,"50ms segments survive")
+                vm.finishStudioReview(review,apply:false)
+            }
+        }
+        // A group can rotate as a unit. Its own descendant cannot also be
+        // the second target, because it would get both rotation deltas.
+        for overlap in [false,true] {
+            setup(.responses,fixture:fixture(nodNames,nodText,[:]),source:actors)
+            vm.selection = .layer(p.layers[2].id)
+            let prompt = overlap ? nodPrompt.replacingOccurrences(of:"《幕布-私有V7》",with:"《主角-内部项目V7》") : nodPrompt
+            await vm.sendChat(prompt); network(overlap ? 2 : 3)
+            check((vm.pendingStudioReview != nil) != overlap,"group/descendant overlap rejected")
+            if let review = vm.pendingStudioReview {
+                check(review.proposed.layers[0] == actors.layers[0] &&
+                      review.proposed.layers[2].anim.rotation.keys.count == 3,"group transform only")
+                vm.finishStudioReview(review,apply:false)
+            }
+        }
 
         // The second read discloses viable turns, not positions or sizes.
         // Both native axes on both layers must be authorized in the same draft.

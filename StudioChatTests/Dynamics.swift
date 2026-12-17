@@ -344,6 +344,26 @@ extension StudioChatTests {
             var invalid = plan; invalid.actions[0].intensity = 20.01
             check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"reject damping before generic coercion")
         }
+        let rodPrompt = "刚体碰撞 赤球,金球 0到24帧 风0 重力0 反弹0 摩擦0 圆:1:80:0 圆:3:0:0 定长杆"
+        let rodWire = #"[{"preset":"rigid_bake","target":"赤球","switchTo":"金球","shape":"rod","text":"circle:1:80:0 circle:3:0:0","from":0,"to":24,"x":0,"y":0,"value":0,"moveX":0}]"#
+        let rodPlan = try PlanParser.parse(rodWire)
+        if let parsed = StudioPhrases.plan(rodPrompt) {
+            check(parsed.actions == rodPlan.actions,"literal and model rod actions agree")
+            let safe = StudioActions.checkedModelPlan(rodPlan,prompt:rodPrompt)
+            let tx = PreparedPlan(safe,project:p,at:0)
+            for name in ["赤球","金球"] {
+                let track = tx.editedProject?.layers.first(where:{ $0.name == name })?.anim.x
+                check(track?.keys.count == 25 && nearly(track?.value(at:1) ?? 0,20),"model rod reaches actual coupled keys")
+            }
+            for mode in ["", "rope", "chain"] {
+                var forged = rodPlan; forged.actions[0].shape = mode
+                check(StudioActions.checkedModelPlan(forged,prompt:rodPrompt).actions.isEmpty,"cannot substitute or omit rod")
+            }
+            let rope = rodPrompt.replacingOccurrences(of:"定长杆",with:"滚动 边界开放舞台 限长绳")
+            if let action = StudioPhrases.plan(rope)?.actions.first {
+                check(action.shape == "rope" && action.side == "open" && action.hint == "roll","rope + boundary + spin")
+            } else { check(false,"combined rigid grammar") }
+        } else { check(false,"missing rod grammar") }
         let slopeCommand = "刚体碰撞 赤球,挡板 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:120:0 斜:0:0:0"
         if let parsed = StudioPhrases.plan(slopeCommand), let action = parsed.actions.first,
            let args = StudioDynamics.Arguments(.rigid,action) {

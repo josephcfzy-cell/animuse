@@ -62,16 +62,28 @@ struct DirectorPart {
         }
     }
     let limb:Limb?
+    /// A flexible strip has the same geometric skin gates as a limb, but is
+    /// never a candidate for hand, foot, contact or reach solvers.
+    struct Trail {
+        let chain:Limb
+        let flex:Int
+        var mirrored:Self { Self(chain:chain.mirrored,flex:flex) }
+    }
+    let trail:Trail?
+    var skinChain:Limb? { limb ?? trail?.chain }
     // Two authored torso contact landmarks, upper then lower.
     let embrace:[Vec2]?
-    private init(joint:String, pivot:Vec2, art:VectorArt,limb:Limb? = nil,embrace:[Vec2]? = nil) {
-        self.joint = joint; self.pivot = pivot; self.art = art; self.limb = limb; self.embrace = embrace
+    private init(joint:String, pivot:Vec2, art:VectorArt,limb:Limb? = nil,trail:Trail? = nil,embrace:[Vec2]? = nil) {
+        self.joint = joint; self.pivot = pivot; self.art = art; self.limb = limb; self.trail = trail; self.embrace = embrace
     }
     func withLimb(_ limb:Limb) -> Self {
-        Self(joint:joint,pivot:pivot,art:art,limb:limb,embrace:embrace)
+        Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace)
+    }
+    func withTrail(_ trail:Trail) -> Self {
+        Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace)
     }
     func withEmbrace(_ points:[Vec2]) -> Self {
-        Self(joint:joint,pivot:pivot,art:art,limb:limb,embrace:points)
+        Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:points)
     }
     static func validEmbrace(_ points:[Vec2],in bounds:Rect) -> Bool {
         points.count == 2 && points.allSatisfy { $0.x.isFinite && $0.y.isFinite && bounds.contains($0) } &&
@@ -79,11 +91,12 @@ struct DirectorPart {
     }
     func lookingLeft() -> Self {
         Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:art.transformed(by:.scale(-1,1)),
-             limb:limb?.mirrored,embrace:embrace?.map { Vec2(-$0.x,$0.y) })
+             limb:limb?.mirrored,trail:trail?.mirrored,embrace:embrace?.map { Vec2(-$0.x,$0.y) })
     }
     init(_ joint:String,_ x:Double,_ y:Double,_ paths:String) {
         self.joint = joint
         limb = nil
+        trail = nil
         embrace = nil
         pivot = Vec2(x,y)
         var svg = "<svg>"
@@ -111,6 +124,11 @@ struct DirectorDrawing:Decodable {
         // Optional elbow/knee, wrist/ankle, and palm/toe endpoint in absolute art coordinates.
         let limb:[Int]?
         var embrace:[Int]? = nil
+        struct Trail:Decodable {
+            let points:[Int]
+            let flex:Int
+        }
+        var trail:Trail? = nil
     }
     var pieces:[Piece]
 
@@ -118,6 +136,7 @@ struct DirectorDrawing:Decodable {
     Draw ONE original detailed full-body layered vector character, 3/4 profile facing the requested direction. JSON only.
     {"pieces":[{"part":"躯干","x":0,"y":-210,"paths":["223344 M -80 -340 L 70 -340 L 50 -160 L -45 -160 Z"]}]}
     Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
+    On a separate 衣带 (loose scarf/ribbon) or 尾 (tail) only, optionally add "trail":{"points":[bendX,bendY,tipX,tipY],"flex":60}. Use 4 integers for two segments or 6 for three (bend1, bend2, tip), root at x,y. Same bounds, length and no-fold rules as limb. flex is integer 1 (stiff) to 100 (loose). Never combine trail with limb or embrace. Omit if uncertain.
     """
     /// Only requested for a speaking lead, in the very same drawing request.
     /// A planner may supply vector artwork, never the line/voice or permission.
@@ -227,7 +246,7 @@ struct DirectorDrawing:Decodable {
                 throw DirectionFailure("角色部件「\(p.part)」的旋转轴不在该部件原画范围内。请将轴点放在部件与相邻关节的连接位置后重绘。")
             }
             if let points = p.embrace {
-                guard p.part == "躯干",points.count == 4,p.limb == nil,
+                guard p.part == "躯干",points.count == 4,p.limb == nil,p.trail == nil,
                       points.enumerated().allSatisfy({ i,v in (i%2 == 0 ? -240...240 : -520...0).contains(v) }) else {
                     throw DirectionFailure("拥抱接触标记必须是躯干的四个整数坐标。")
                 }
@@ -238,22 +257,31 @@ struct DirectorDrawing:Decodable {
                 result.append(part.withEmbrace(marks))
                 continue
             }
-            if let coordinates = p.limb {
-                guard ["近臂","远臂","近腿","远腿"].contains(p.part),
-                      [4,6].contains(coordinates.count),
-                      (-240...240).contains(coordinates[0]),(-520...0).contains(coordinates[1]),
+            if let coordinates = p.limb ?? p.trail?.points {
+                let isTrail = p.trail != nil
+                let labels = isTrail ? ["尾","衣带"] : ["近臂","远臂","近腿","远腿"]
+                let badChain = DirectionFailure(isTrail
+                    ? "原画衣带或尾的 trail 需要 4 或 6 个自身范围内的坐标、各段至少 8 单位且不反折，flex 为 1–100 的整数，不得与 limb 混用。"
+                    : "原画肢体关节描述无效，请修正或省略 limb。")
+                guard labels.contains(p.part), !isTrail || p.limb == nil,
+                      (1...100).contains(p.trail?.flex ?? 1), [4,6].contains(coordinates.count),
                       coordinates.enumerated().allSatisfy({ i,v in
                           (i%2 == 0 ? -240...240 : -520...0).contains(v)
                       }) else {
-                    throw DirectionFailure("原画肢体关节描述无效，请修正或省略 limb。")
+                    throw badChain
                 }
                 let limb = DirectorPart.Limb(hinge:Vec2(Double(coordinates[0]),Double(coordinates[1])),
                                             tip:Vec2(Double(coordinates[2]),Double(coordinates[3])),
                                             end:coordinates.count == 6 ? Vec2(Double(coordinates[4]),Double(coordinates[5])) : nil)
                 guard limb.valid(from:part.pivot,in:bounds) else {
+                    if isTrail { throw badChain }
                     throw DirectionFailure("原画「\(p.part)」的肘膝、腕踝及可选手掌脚掌端点必须在自身范围内且形成有效的骨链。")
                 }
-                result.append(part.withLimb(limb))
+                if let trail = p.trail {
+                    result.append(part.withTrail(.init(chain:limb,flex:trail.flex)))
+                } else {
+                    result.append(part.withLimb(limb))
+                }
             } else {
                 result.append(part)
             }

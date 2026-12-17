@@ -655,6 +655,7 @@ func pointDeformationChecks() throws {
 // Pinned public v1040 projects, not the freshly generated clean writer.
 // Both have an authored F24 and start at F1. The bone also has a cycle at F48.
 private func sparsePositionChecks(_ root:URL) throws {
+    try singletonPositionGuardChecks(root)
     for name in ["hand puppet.moho","virus.moho"] {
         let url = root.appendingPathComponent(name), isBone = name == "virus.moho"
         let base = try MohoExchange.load(url).project
@@ -715,4 +716,47 @@ private func sparsePositionChecks(_ root:URL) throws {
             rejected { _ = try MohoOverlay.preview(altered,original:url) }
         }
     }
+}
+
+private func singletonPositionGuardChecks(_ root:URL) throws {
+    let source = root.appendingPathComponent("hand puppet.moho")
+    let base = try MohoExchange.prepared(Data(contentsOf:source)).1
+    func fixture(_ y:Double, foreign:Bool) throws -> URL {
+        var raw = base
+        var layers = raw["layers"] as! [[String:Any]]
+        var pose = layers[0]["transforms"] as! [String:Any]
+        var pos = pose["translation"] as! [String:Any]
+        var values = pos["val"] as! [[String:Any]]
+        var shapes = Array((pos["interp"] as! [[String:Any]]).prefix(2))
+        values = Array(values.prefix(2))
+        values[1]["x"] = 0.25; values[1]["y"] = y
+        if foreign { shapes[1]["im"] = 2; shapes[1]["foreign_curve_data"] = true }
+        pos["when"] = [0,1]; pos["val"] = values; pos["interp"] = shapes
+        pose["translation"] = pos; layers[0]["transforms"] = pose; raw["layers"] = layers
+        let bytes = try MohoExchange.archive(JSONSerialization.data(withJSONObject:raw))
+        let url = work.appendingPathComponent("singleton-pos-\(y)-\(foreign).moho")
+        try bytes.write(to:url)
+        return url
+    }
+    for y in [0.0,0.125] {
+        let url = try fixture(y,foreign:false)
+        var p = try MohoExchange.load(url).project
+        let i = p.layers.firstIndex(where:{ $0.name == "kości" })!
+        let oldY = p.layers[i].anim.y
+        check(p.layers[i].anim.x.keys.count == 1 && p.layers[i].anim.x.keys[0].time == 0)
+        p.layers[i].anim.x.keys[0].value = 0
+        let output = try MohoOverlay.preview(p,original:url)
+        let accepted = output.output.preview.project
+        check(output.receipt.changedValues == 1 && accepted.layers[i].anim.x.isEmpty)
+        check(accepted.layers[i].anim.y.keys.map(\.value) == oldY.keys.map(\.value))
+        let reopened = try MohoExchange.prepared(output.output.bytes).1
+        let layers = reopened["layers"] as! [[String:Any]]
+        let position = (layers[0]["transforms"] as! [String:Any])["translation"] as! [String:Any]
+        check(position["when"] as? [Int] == [0,1])
+    }
+    let foreign = try fixture(0,foreign:true)
+    var draft = try MohoExchange.load(foreign).project
+    let i = draft.layers.firstIndex(where:{ $0.name == "kości" })!
+    draft.layers[i].anim.x.setKey(time:draft.frameClock.seconds(24),value:3)
+    rejected { _ = try MohoOverlay.preview(draft,original:foreign) }
 }

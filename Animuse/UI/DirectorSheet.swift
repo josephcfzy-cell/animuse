@@ -516,14 +516,16 @@ struct DirectorSheet:View {
                     trace.step("角色 \(i+1) · 内置分层")
                 } else {
                     let needArm = b.needsTimedArm(i)
-                    if drawings[i] == nil || (needArm && drawings[i]?.contains(where:{ $0.joint == "近臂" }) != true) {
+                    let missingHand = b.needsHandshakeBeat && drawings[i]?.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil }) != true
+                    if drawings[i] == nil || missingHand || (needArm && drawings[i]?.contains(where:{ $0.joint == "近臂" }) != true) {
                         status = "绘制角色 \(i+1) / \(b.cast.count)"
                         let role = b.cast[i]
                         let client = try service()
                         let input = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")
-                        let spec = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "")
+                        let spec = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : "")
                         let response = try await client.ask(DirectorDrawing.self,system:spec,input:input) {
-                            try DirectorDrawing.requireArm(needArm,in:$0.parts())
+                            if b.needsHandshakeBeat { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
+                            else { try DirectorDrawing.requireArm(needArm,in:$0.parts()) }
                         }
                         try client.authorize?()
                         drawings[i] = try response.parts()
@@ -537,6 +539,7 @@ struct DirectorSheet:View {
             let builder = ShortFilmFrameBuilder()
             var film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project)
             for (i,s) in b.shots.enumerated() {
+                if let beat = s.handshakeBeat { trace.step("镜 \(i+1) · 双侧掌端同步起落 \(beat) 次，已复检") }
                 trace.step("镜 \(i+1) \(b.cuts(seconds)[i]) · \(s.lens) · \(s.moves.joined(separator:"/")) → \(s.end)")
             }
             for note in try DirectorStage.lightNotes(b,brief:visualBrief,seconds:seconds,in:film) { trace.step(note) }
@@ -703,6 +706,20 @@ private struct DirectorShotEditor:View {
                 }
             }
             if ["推进","拉远"].contains(shot.lens) { timingControls }
+            if shot.moves == ["握手","握手"] || shot.handshakeBeat != nil {
+                Picker("握手节奏",selection:$shot.handshakeBeat) {
+                    Text("静握").tag(nil as Int?)
+                    if shot.moves == ["握手","握手"] {
+                        Text("上下摇一次 · 至少 48 帧").tag(Optional(1))
+                        Text("上下摇两次 · 至少 72 帧").tag(Optional(2))
+                    } else if let old = shot.handshakeBeat {
+                        Text("动作已改变，请改回静握以清除此项").tag(Optional(old))
+                    }
+                }
+                if shot.handshakeBeat != nil {
+                    Text("两位原创角色需有肩、肘、腕及掌端，握住后同步起落。").font(.caption)
+                }
+            }
             if lightEnabled || shot.lightCue != nil {
                 Picker("光色接力",selection:$shot.lightCue) {
                     Text("沿用前镜").tag(nil as DirectorBoard.LightCue?)
