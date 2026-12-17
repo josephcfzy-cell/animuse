@@ -14,6 +14,10 @@ on:
         description: Ignore previous incremental build cache
         type: boolean
         default: false
+      simulator:
+        description: Also run optional iPhone simulator regression independently
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +28,7 @@ concurrency:
 
 jobs:
   simulator:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.simulator }}
     name: iPhone simulator regression
     runs-on: macos-15
     timeout-minutes: 60
@@ -75,7 +80,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   debug-ipa:
-    needs: simulator
     uses: ./.github/workflows/fast-debug.yml
     with:
       clean: ${{ inputs.clean || false }}

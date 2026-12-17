@@ -61,7 +61,7 @@ final class ProductionAgentTests:XCTestCase {
     func testLockedStoryShotTiming() throws {
         let raw = "剧情成片（镜头时长：3、4、5秒）：小兔向右走。小兔说：“等我10秒！”。小兔挥手。"
         let timing = try XCTUnwrap(FilmAgentStory.ShotTiming.parse(raw))
-        XCTAssertEqual(timing.seconds,[3,4,5])
+        XCTAssertEqual(timing.frames,[72,96,120])
         XCTAssertEqual(FilmAgentStory.length(DirectorRequest(brief:raw)),12)
         XCTAssertTrue(DirectorRequest.routes(raw))
         XCTAssertEqual(DirectorRequest.agentFilmBrief("Agent："+raw),raw)
