@@ -146,6 +146,41 @@ extension AppModel {
         return nil
     }
 
+    /// Only an explicit Agent-prefixed reseed requests this one model call.
+    /// Bind the two user taps locally: the model sees the intent and frame
+    /// addresses, never the project, prompt, pictures, names or coordinates.
+    private func proposeTrackingReseed(_ action:ActionSpec, model:String) async throws {
+        guard let selection = StudioProduction.trackingSelection(action), let reset = selection.reseed,
+              let mode = MotionTracking.Mode(rawValue:action.shape) else { throw StudioToolSession.Problem.invalid }
+        let intent:String
+        switch mode {
+        case .follow: intent = "Keep the overlay's initial offset while following the landmark."
+        case .pin: intent = "Attach the overlay pivot directly to the landmark."
+        case .stabilize: intent = "Apply the inverse translation to the reference itself."
+        }
+        let task = "\(intent) Start at frame \(selection.window.first), switch to the replacement landmark sample at frame \(reset.frame), end at frame \(selection.window.last)."
+        let schema = AnimationAgent.schema("track_motion",
+            "Plan a strict single-marker translation with two user-bound local samples. Frame numbers are inclusive.",
+            ["mode":["type":"string","enum":["follow","pin","stabilize"]] as [String:Any],
+             "first_frame":["type":"integer"], "reseed_frame":["type":"integer"], "last_frame":["type":"integer"]])
+        let wire = try StudioToolSession.ToolWire(provider:cloudProvider,baseURL:cloudBaseURL,key:cloudAPIKey,model:model)
+        let request = try wire.toolRequest(task,system:"Choose follow to preserve offset, pin to attach a pivot, stabilize for inverse motion. Use track_motion once with exact project frames. No prose.",
+                                           schemas:[schema],history:[],maxBytes:32768,tokens:512)
+        #if ANIMUSE_CONTROLLER_HOST
+        guard let transport = animationAgentTestTransport else { throw StudioToolSession.Problem.invalid }
+        #else
+        let transport:AnyClass? = nil
+        #endif
+        try Task.checkCancellation()
+        let data = try await StudioDispatch.send(request,protocolClass:transport,resourceTimeout:30)
+        let call = try wire.decode(data)
+        let expected:[String:Any] = ["mode":action.shape,"first_frame":selection.window.first,
+                                     "reseed_frame":reset.frame,"last_frame":selection.window.last]
+        let canonical = try JSONSerialization.data(withJSONObject:expected,options:.sortedKeys)
+        guard call.name == "track_motion", canonical == Data(call.wireArguments.utf8)
+        else { throw StudioToolSession.Problem.inconsistent }
+    }
+
     func sendChat(_ raw: String) async {
         DiagLog.note("提交", "控制器收到文字指令 · \(raw.count) 字")
         await generateAnimation(raw, inChat: true)
@@ -536,8 +571,8 @@ extension AppModel {
             return
         }
 
-        // Exact frame selections (including per-point radii) already contain
-        // the full instruction. Keep even malformed requests on this device.
+        // Existing exact selections and malformed requests stay local.
+        // For explicit Agent reseeds, preflight before sending frame numbers (never pictures).
         let trackingRequest = DirectorRequest.withoutLocalPrefix(stepInspection)
         if StudioProduction.localWindow(trackingRequest) {
             answered = true
@@ -551,6 +586,16 @@ extension AppModel {
                 refuse("请先完成当前录音、制作或导出。"); return
             }
             let source = project
+            let needsModel = literalAgent != nil && !localOnly && StudioProduction.trackingSelection(action)?.reseed != nil
+            let settingsMatch = settingsCheck(), model = selectedAgentModel
+            let selected = selection.layerID, scope = chatCloudScope, playing = isPlaying
+            if needsModel {
+                guard model != nil else { refuse(AnimationAgent.needsModel); return }
+                guard !FilmAgentStory.requiresOffline(trackingRequest),
+                      !ChatTaskPrivacy.sensitive(trackingRequest,keys:[cloudAPIKey,miMoAPIKey]) else {
+                    refuse("请去除敏感内容或使用只用本机指令。未发送或修改工程。"); return
+                }
+            }
             var plan = PlanSpec(); plan.title = "区间运动跟踪"; plan.actions = [action]
             let edit = await PreparedPlan.prepareForEditor(plan,project:source,at:playhead)
             guard !Task.isCancelled, documentEpoch == epoch, activeChatSessionID == taskID else { return }
@@ -559,6 +604,23 @@ extension AppModel {
                   let review = StudioReview(edit,original:source,epoch:epoch,revision:version,request:trackingRequest,
                                             at:playhead,inChat:inChat,wasPlaying:isPlaying)
             else { refuse(edit.failure ?? "请检查选点及跟踪区间，未改动工程。"); return }
+            if needsModel, let model {
+                func current() -> Bool {
+                    !Task.isCancelled && documentEpoch == epoch && activeChatSessionID == taskID &&
+                    revision == version && project == source && settingsMatch() && selectedAgentModel == model &&
+                    scope == chatCloudScope && selection.layerID == selected && (playing || currentTime == playhead) &&
+                    !portableMediaConflict && !inputActive && !baking && !filmAgent.isRunning &&
+                    fileDeskSession.active == nil && pendingStudioReview == nil && pendingStudioHandoff == nil
+                }
+                guard current() else { return }
+                if inChat { assistantNote("本机已核验重选点。仅把运动方式和三个帧号交给模型 API 规划，不发送画面、坐标或图层名。") }
+                do { try await proposeTrackingReseed(action,model:model) }
+                catch {
+                    if current() { refuse("模型未按指定方式、范围和重选帧返回唯一工具调用，未修改工程。") }
+                    return
+                }
+                guard current() else { return }
+            }
             pause(); pendingStudioReview = review
             return
         }

@@ -895,9 +895,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             let b = mask.meshBounds
             let op = entry.shaderOperation
+            // The private pupil PNG is sampled as a transparent finite
+            // plate, not a sprite with an infinitely repeated edge texel.
+            let finitePlate = entry.expandPixel == true && source.kind == .image && !source.visible &&
+                !pose.project.isPerspectiveCamera && CompositeMaskGraph.usesSampledPupil(pose.project)
             let item = StencilUniforms(matrix:inverse,
                 rect:SIMD4(Float(b.minX),Float(b.minY),Float(b.width),Float(b.height)),
-                settings:SIMD4(op,entry.inverted ? 1 : 0,Float(entry.opacity),Float(alpha)),pixelAxes:axes)
+                settings:SIMD4(op,entry.inverted ? 1 : 0,Float(entry.opacity),Float(alpha)),
+                pixelAxes:axes,screenSample:SIMD4(0,finitePlate ? 1 : 0,0,0))
             result.uniforms.append(item)
             result.textures.append(mask.texture)
         }

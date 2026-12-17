@@ -110,7 +110,7 @@ private struct MaskStackEditor: View {
                         if choices.isEmpty { Text("没有可添加的本地矢量、未变形 PNG 或可合成的隔离组。").font(.footnote) }
                     }
                     if !entries.isEmpty {
-                        Button("清空列表",role:.destructive) { entries.removeAll(); registrations.removeAll() }
+                        Button("清空列表",role:.destructive) { entries.removeAll(); registrations.removeAll(); offsets.removeAll() }
                     }
                     if !error.isEmpty { Text(error).foregroundStyle(.red).font(.footnote) }
                 } footer: { Text("反相作用于源图层的 Alpha，之后按强度合成。需要动态效果时，编辑源图层的透明度和位置关键帧。") }
@@ -120,7 +120,7 @@ private struct MaskStackEditor: View {
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("保存") { save() }.disabled(epoch == nil || (entries == original && registrations.isEmpty && !hide))
+                    Button("保存") { save() }.disabled(epoch == nil || (entries == original && registrations.isEmpty && offsets.isEmpty && !hide))
                         .accessibilityIdentifier("mask.stack.save")
                 }
             }
@@ -159,7 +159,7 @@ private struct MaskStackEditor: View {
             Toggle("向外扩一像素",isOn:Binding(get:{ expand.wrappedValue == true },
                                                  set:{ on in
                                                      expand.wrappedValue = on ? true : nil
-                                                     if !on { registrations[row.source] = nil }
+                                                     if !on { registrations[row.source] = nil; offsets[row.source] = nil }
                                                  }))
                 .disabled(expand.wrappedValue != true && !mayExpand(row))
                 .accessibilityIdentifier("mask.stack.expandPixel." + row.source.uuidString)
@@ -178,10 +178,7 @@ private struct MaskStackEditor: View {
             if row.expandPixel == true, let initial = MaskStackEdit.pupilPlateRegistration(target:layer.id,
                     source:row.source,in:vm.project) {
                 let setting = registrations[row.source] ?? initial
-                Picker("胶片旋转",selection:Binding(get:{ setting.degrees },
-                    set:{ angle in requestRegistration(row.source,degrees:angle,mirrored:setting.mirrored,mirroredY:setting.mirroredY,initial:initial) })) {
-                    ForEach(MaskStackEdit.PupilPlateRegistration.rotations,id:\.self) { Text("\($0)°").tag($0) }
-                }.accessibilityIdentifier("mask.stack.plateRotation." + row.source.uuidString)
+                plateRotation(row.source,initial:initial)
                 Toggle("胶片水平镜像",isOn:Binding(get:{ setting.mirrored },set:{ mirror in
                     requestRegistration(row.source,degrees:setting.degrees,mirrored:mirror,mirroredY:setting.mirroredY,initial:initial)
                 })).accessibilityIdentifier("mask.stack.plateMirror." + row.source.uuidString)
@@ -214,6 +211,24 @@ private struct MaskStackEditor: View {
             }.buttonStyle(.borderless)
         } header: {
             Text("\(i+1). \(vm.project.layer(row.source)?.name ?? "素材缺失")" + (row.composited == true ? " · 组合成" : ""))
+        }
+    }
+
+    private func plateRotation(_ id:UUID,initial:MaskStackEdit.PupilPlateRegistration) -> some View {
+        let angles = MaskStackEdit.PupilPlateRegistration.rotations
+        let degrees = Binding<Int>(get:{ (registrations[id] ?? initial).degrees },set:{ angle in
+            let current = registrations[id] ?? initial
+            requestRegistration(id,degrees:angle,mirrored:current.mirrored,mirroredY:current.mirroredY,initial:initial)
+        })
+        return VStack {
+            Stepper("胶片旋转：\(degrees.wrappedValue)°",value:degrees,in:angles)
+                .accessibilityIdentifier("mask.stack.plateRotation." + id.uuidString)
+            Slider(value:Binding<Double>(get:{ Double(degrees.wrappedValue) },
+                                         set:{ degrees.wrappedValue = Int($0.rounded()) }),
+                   in:Double(angles.lowerBound)...Double(angles.upperBound),step:1)
+                .accessibilityLabel("胶片旋转")
+                .accessibilityValue("\(degrees.wrappedValue) 度")
+                .accessibilityIdentifier("mask.stack.plateRotationSlider." + id.uuidString)
         }
     }
 

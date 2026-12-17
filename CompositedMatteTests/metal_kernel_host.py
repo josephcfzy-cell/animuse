@@ -37,6 +37,9 @@ float2 operator-(float2 a,float2 b){return {a.x-b.x,a.y-b.y};}
 float2 operator/(float2 a,float2 b){return {a.x/b.x,a.y/b.y};}
 float2 operator/(float2 a,float b){return a/float2(b);}
 float2 operator*(float a,float2 b){return {a*b.x,a*b.y};}
+float2 operator*(float2 a,float2 b){return {a.x*b.x,a.y*b.y};}
+float2 min(float2 a,float2 b){return {std::min(a.x,b.x),std::min(a.y,b.y)};}
+float2 saturate(float2 a){return {std::clamp(a.x,0.f,1.f),std::clamp(a.y,0.f,1.f)};}
 eq2 operator>=(float2 a,float b){return {a.x>=b,a.y>=b};}
 eq2 operator<=(float2 a,float b){return {a.x<=b,a.y<=b};}
 struct float4 {
@@ -59,6 +62,8 @@ struct sampler {};
 constexpr int W=160,H=96;
 template<typename T> struct texture2d {
     std::vector<T>* texels;
+    int get_width() const { return W; }
+    int get_height() const { return H; }
     struct Sample { T a; };
     Sample sample(sampler,float2 uv) const {
         float x=uv.x*W-.5f,y=uv.y*H-.5f;
@@ -175,8 +180,33 @@ int main() {
         if (error>.000002) return 5;
         peak=max(peak,error); ++checked;
     }
+    // Signed plate branch: rotate the canvas sampling axes, including
+    // corners that are less than half a pixel outside the stored image.
+    raster(a,[](int x,int y){return ((x*43+y*67+19)%127)/126.f;});
+    StencilUniforms plate{{},{0,0,W,H},{1,1,.7f,.85f},{.8f,.6f,-.6f,.8f},{0,1,0,0}};
+    for(int edgeX:{0,W}) for(int edgeY:{0,H}) {
+        for(int i=-10;i<=10;++i) for(int j=-10;j<=10;++j) {
+            float2 point(edgeX+i*.25f,edgeY+j*.25f);
+            float prev=1;
+            auto actual=applyStencil(.65f,prev,point,point,plate,{&a},{});
+            double high=0;
+            for(int dx=-1;dx<=1;++dx) for(int dy=-1;dy<=1;++dy){
+                double x=point.x+.8*dx-.6*dy-.5, y=point.y+.6*dx+.8*dy-.5;
+                int u=std::floor(x),v=std::floor(y);
+                double alpha=0;
+                for(int k=u;k<=u+1;++k) for(int l=v;l<=v+1;++l){
+                    if(k>=0 && l>=0 && k<W && l<H)
+                        alpha+=a[W*l+k]*(1-std::abs(x-k))*(1-std::abs(y-l));
+                }
+                high=max(high,.85*alpha);
+            }
+            double error=std::abs(actual-.65*(1-.7*(1-high)));
+            if(error>.000015) return 6;
+            peak=max(peak,error); ++checked;
+        }
+    }
     std::cout << "PASS " << checked << " CPU shade-kernel alpha samples; peak " << peak
-              << "; two nested sources, orientation, padded viewport crop, inverted dilation, raw oblique homography, random seek. Metal runtime not exercised.\n";
+              << "; two nested sources, orientation, padded viewport crop, inverted dilation, raw oblique homography, finite plate corners, random seek. Metal runtime not exercised.\n";
 }
 """
 

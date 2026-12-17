@@ -315,7 +315,7 @@ struct StudioReceipt {
         if executed.count == 1, let action = executed.first?.action,
            let selection = StudioProduction.trackingSelection(action) {
             guard let layer = StudioActions.exactLayer(action.target,in:result),
-                  var data = MotionTracking.windowReadback(selection.window,targetID:layer.id,pair:action.moveX != 0,
+                  var data = MotionTracking.windowReadback(selection.window,targetID:layer.id,pair:action.moveX != 0,reseed:selection.reseed,
                                                             before:review.original,after:result) else { return nil }
             // These are reviewed matcher inputs, not inferred from baked
             // positions. Never put coordinates or project labels in the hint.
@@ -327,6 +327,7 @@ struct StudioReceipt {
                     data["requestedSearchRadius\(index+1)"] = item.search
                 }
             }
+            if let reset = selection.reseed { data["reseedFrame"] = reset.frame }
             tracking = data
         } else { tracking = nil }
     }

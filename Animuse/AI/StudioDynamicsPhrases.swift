@@ -243,7 +243,7 @@ extension StudioPhrases {
         if let m = match("沿径进度键" + target + at + #"\s+"# + n + ease,t) {
             a.preset = "follow_key"; a.target = m[1]; a.from = number(m[2]); a.value = number(m[3]); a.ease = easing(m[4]); return a
         }
-        if let m = match("蒙版胶片" + target + target + #"\s+旋转\s*(0|90|180|270)(?:度|°)\s+(正常|镜像|水平镜像|垂直镜像|双轴镜像)"#,t) {
+        if let m = match("蒙版胶片" + target + target + #"\s+旋转\s*(0|[1-9][0-9]?|[12][0-9]{2}|3[0-5][0-9])(?:度|°)\s+(正常|镜像|水平镜像|垂直镜像|双轴镜像)"#,t) {
             a.preset = "mask_stack"; a.target = m[1]; a.switchTo = m[2]
             a.shape = "plate"; a.rotate = number(m[3])
             a.hint = ["镜像":"mirror","水平镜像":"mirror","垂直镜像":"vertical","双轴镜像":"both"][m[4]] ?? "normal"

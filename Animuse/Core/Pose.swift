@@ -598,7 +598,14 @@ public struct Pose {
                     guard !raw.isEmpty else { continue }
                     let rectCorners = [Vec2(raw.minX,raw.minY),Vec2(raw.maxX,raw.minY),
                                        Vec2(raw.minX,raw.maxY),Vec2(raw.maxX,raw.maxY)]
-                    let weights = l.boundBoneIDs.isEmpty ? [AffineTransform.identity] : l.boundBoneIDs.prefix(16).map { pose.skinMatrix(forBone:$0) }
+                    let weights: [AffineTransform]
+                    if l.boundBoneIDs.count == 1, let bone = l.boundBoneIDs.first {
+                        // Match the rigid image renderer and Agent's geometry
+                        // witness: the authored inverse is local, after skin.
+                        weights = [pose.skinMatrix(forBone:bone) * (l.rigidBindOffset ?? .identity)]
+                    } else {
+                        weights = l.boundBoneIDs.isEmpty ? [.identity] : l.boundBoneIDs.prefix(16).map { pose.skinMatrix(forBone:$0) }
+                    }
                     b = Rect.bounding(points:weights.flatMap { skin in rectCorners.map { (xf*skin).apply($0) } })
                 }
                 guard [b.minX,b.minY,b.maxX,b.maxY].allSatisfy({ $0.isFinite && abs($0)<1e8 }) else { continue }

@@ -766,6 +766,8 @@ extension AppModel {
                 func validate(_ candidate: DirectorBoard) throws {
                     let board = try shotTiming?.apply(candidate) ?? candidate
                     _ = try board.checked(brief:brief)
+                    try voicePlan.paced(board).validateGestures(brief:brief,seconds:seconds,
+                                                               imported:Set(assets.actorIDs.indices))
                     if paragraph {
                         let places = try FilmAgentStory.locations(brief,board:board)
                         if matchingAction {
@@ -843,13 +845,16 @@ extension AppModel {
                     } else {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
-                        let specification = DirectorDrawing.instructions + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
+                        let needArm = board.needsTimedArm(i)
+                        let specification = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction
                         if !assets.previewOnly && (spokenRoles.contains(i) || (i == 0 && voicePlan.lead)) {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + "\n" + DirectorDrawing.Speaking.instructions + acting,
-                                input:description) { _ = try $0.checked() }
+                                input:description) {
+                                    try DirectorDrawing.requireArm(needArm,in:$0.checked().parts)
+                                }
                             try check()
                             let art = try drawing.checked()
                             drawnMouths[i] = art.poses
@@ -860,7 +865,9 @@ extension AppModel {
                             sources.append(.drawing(art.parts))
                         } else {
                             let drawing = try await client.ask(DirectorDrawing.self,
-                                system:specification,input:description) { _ = try $0.parts() }
+                                system:specification,input:description) {
+                                    try DirectorDrawing.requireArm(needArm,in:$0.parts())
+                                }
                             try check()
                             let parts = try drawing.parts()
                             hold?.drawings[i] = parts
@@ -1188,6 +1195,8 @@ extension AppModel {
                                                   gait.actorFrames,gait.plantedSamples,gait.maxMarkerError))
                 }
             }
+            let gestureNotes = try DirectorStage.gestureNotes(board,seconds:seconds,in:film)
+            filmAgent.steps.append(contentsOf:gestureNotes)
             let cameraNotes = try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film)
             filmAgent.steps.append(contentsOf:cameraNotes)
             let starts = markers.map { Int(($0.time * 24).rounded()) } + [seconds*24]
@@ -1487,6 +1496,9 @@ extension AppModel {
             }
             try check()
             try ProjectFile.validate(film)
+            guard try DirectorStage.gestureNotes(board,seconds:seconds,in:film) == gestureNotes else {
+                throw DirectionFailure("声音制作后表演时段已变化，未保存。")
+            }
             guard try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film) == cameraNotes else {
                 throw DirectionFailure("声音制作后镜头时段已变化，未保存。")
             }

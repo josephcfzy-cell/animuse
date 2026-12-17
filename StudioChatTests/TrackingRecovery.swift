@@ -9,6 +9,9 @@ extension StudioChatTests {
     @MainActor static func recovery14(session: URLSession, input: String) async throws {
         let first = total, prior = failures.count
         let p = try ProjectPack.load(Data(contentsOf:URL(fileURLWithPath:input))).0
+        #if ANIMUSE_CONTROLLER_HOST
+        await trackingReseed(p)
+        #endif
         let strict = "跟踪贴附 序列 0.2,0.24 + 0.5,0.44 到 星星"
         let prompt = strict + " 遮挡补间最多3张"
         let rangePrompt = prompt + " 范围1到43帧"
@@ -142,3 +145,84 @@ extension StudioChatTests {
         print("L23 recovery chat: \(total-first) checks, \(failures.count-prior) failures; host PNG, actual chat + panel, 2 mocked providers.")
     }
 }
+
+#if ANIMUSE_CONTROLLER_HOST
+private final class ReseedTransport: URLProtocol {
+    @MainActor static var packets = [String]()
+    @MainActor static var replacement = 4
+    @MainActor static var whileSending: (() -> Void)?
+    override class func canInit(with request:URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        Task { @MainActor in
+            guard let url = request.url, url.host == "example.invalid", let body = request.httpBody,
+                  let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)
+            else { client?.urlProtocol(self,didFailWithError:URLError(.badURL)); return }
+            Self.packets.append(String(decoding:body,as:UTF8.self))
+            Self.whileSending?()
+            let args:[String:Any] = ["mode":"pin","first_frame":0,"reseed_frame":Self.replacement,"last_frame":7]
+            let json = String(decoding:try! JSONSerialization.data(withJSONObject:args),as:UTF8.self)
+            let result:[String:Any]
+            if url.path.hasSuffix("/messages") {
+                let item:[String:Any] = ["id":"a1","type":"tool_use","name":"track_motion","input":args]
+                result = ["role":"assistant","stop_reason":"tool_use","content":[item]]
+            } else if url.path.hasSuffix("/responses") {
+                let item = ["type":"function_call","call_id":"a1","name":"track_motion","arguments":json]
+                result = ["status":"completed","output":[item]]
+            } else {
+                let call:[String:Any] = ["id":"a1","type":"function","function":["name":"track_motion","arguments":json]]
+                let message:[String:Any] = ["role":"assistant","tool_calls":[call]]
+                let choice:[String:Any] = ["finish_reason":"tool_calls","message":message]
+                result = ["choices":[choice]]
+            }
+            client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+            client?.urlProtocol(self,didLoad:try! JSONSerialization.data(withJSONObject:result))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func trackingReseed(_ p:Project) async {
+        let request = "跟踪贴附 序列 0.2,0.24 到 星星 重选第4帧 0.2375,0.26 范围0到7帧"
+        let agent = "Agent：" + request
+        let endpoints:[(CloudProvider,String)] = [(.openAI,"/v1"),(.anthropic,"/v1"),(.openAI,"/v1/responses")]
+        for (provider,path) in endpoints {
+            let vm = AppModel()
+            vm.project = p; vm.plannerKind = .cloud; vm.cloudProvider = provider
+            vm.cloudBaseURL = "https://example.invalid"+path; vm.cloudModel = "tracking-fixture"
+            vm.cloudAPIKey = "fixture-credential"
+            vm.animationAgentTestTransport = ReseedTransport.self
+            ReseedTransport.packets = []
+            await vm.sendChat(agent.replacingOccurrences(of:"第4帧",with:"第5帧"))
+            check(vm.pendingStudioReview == nil && ReseedTransport.packets.isEmpty,"hold not sent")
+            await vm.sendChat("只用本机，"+agent)
+            guard let local = vm.pendingStudioReview else { check(false,"no local reseed"); return }
+            check(ReseedTransport.packets.isEmpty && vm.project == p,"local no API")
+            vm.finishStudioReview(local,apply:false)
+            ReseedTransport.replacement = 2
+            await vm.sendChat(agent)
+            check(vm.pendingStudioReview == nil && vm.project == p && !vm.history.canUndo,"reject substituted frame")
+            ReseedTransport.replacement = 4
+            ReseedTransport.whileSending = { vm.chatCloudScope = UUID() }
+            await vm.sendChat(agent)
+            ReseedTransport.whileSending = nil
+            check(vm.pendingStudioReview == nil && vm.project == p,"reject changed provider scope")
+            await vm.sendChat(agent)
+            guard let review = vm.pendingStudioReview else { check(false,"no inspected reseed"); return }
+            check(ReseedTransport.packets.count == 3 && ReseedTransport.packets.allSatisfy {
+                $0.contains("track_motion") && !$0.contains("星星") && !$0.contains("0.2375") &&
+                !$0.contains("fixture-credential") && !$0.contains("iVBORw0")
+            },"three scoped calls without assets, names, keys or taps")
+            check(review.plan.actions == local.plan.actions && review.initialTime == p.frameClock.seconds(4) &&
+                  vm.project == p && !vm.history.canUndo,"same editable preview")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == review.proposed && vm.lastStudioReceipt?.json.contains("reseedFrame") == true,
+                  "review committed with readback")
+            vm.undo()
+            check(vm.project == p && !vm.history.canUndo,"reseed single undo")
+        }
+    }
+}
+#endif

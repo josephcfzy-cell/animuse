@@ -96,6 +96,13 @@ struct DirectorPart {
 }
 
 struct DirectorDrawing:Decodable {
+    static let timedArmInstruction = "\nFor this actor's wave, include a separate 近臂 piece pivoted at the shoulder."
+    static func requireArm(_ needed:Bool, in parts:[DirectorPart]) throws {
+        if needed && !parts.contains(where:{ $0.joint == "近臂" }) {
+            throw DirectionFailure("定时挥手需要独立的近臂部件，转轴位于肩部。")
+        }
+    }
+
     struct Piece:Decodable {
         let part:String
         let x:Int

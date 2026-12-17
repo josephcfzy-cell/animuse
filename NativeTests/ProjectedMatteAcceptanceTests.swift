@@ -1002,7 +1002,9 @@ enum PupilPlateRegistrationFixture {
         ("quarter",90,false,false),("half",180,false,false),
         ("mirror-quarter",90,true,false),("mirror-half",180,true,false),
         ("vertical-quarter",90,false,true),("vertical-half",180,false,true),
-        ("both-quarter",90,true,true),("both-half",180,true,true)
+        ("both-quarter",90,true,true),("both-half",180,true,true),
+        ("diagonal",45,false,false),("oblique",37,true,false),
+        ("fine",359,false,true),("both-oblique",131,true,true)
     ]
     static func hint(mirror:Bool,mirrorY:Bool) -> String {
         mirrorY ? (mirror ? "both" : "vertical") : (mirror ? "mirror" : "normal")
@@ -1045,7 +1047,8 @@ enum PupilPlateOffsetFixture {
     static let variants:[(String,Int,Bool,Bool,Vec2)] = [
         ("offset-flat",0,false,false,Vec2(0.5,-0.75)),
         ("offset-mirror",90,true,false,Vec2(-1.25,0.75)),
-        ("offset-both",270,true,true,Vec2(0.75,1.25))
+        ("offset-both",270,true,true,Vec2(0.75,1.25)),
+        ("offset-oblique",37,true,false,Vec2(-0.75,1.5))
     ]
     static func command(_ delta:Vec2) -> String {
         "蒙版胶片偏移 \(PupilPlateRegistrationFixture.target) \(PupilPlateRegistrationFixture.source) X \(delta.x) Y \(delta.y)"

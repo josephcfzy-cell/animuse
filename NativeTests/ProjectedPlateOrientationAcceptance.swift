@@ -2,6 +2,32 @@ import XCTest
 @testable import Animuse
 
 extension ProjectedMatteAcceptanceTests {
+    func testObliquePlateUsesSignedLocalAxesInMetal() throws {
+        let renderer = try XCTUnwrap(Renderer.make())
+        let original = try PupilPlateRegistrationFixture.base()
+        let time = original.frameClock.seconds(2)
+        func alpha(_ angle:Int,_ mirror:Bool,_ mirrorY:Bool,_ eye:StereoEye) throws -> [UInt8] {
+            let p = PupilPlateRegistrationFixture.expected(original,angle:angle,mirror:mirror,mirrorY:mirrorY)
+            let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+            renderer.prepare(project:saved,streamingShotAssets:true)
+            let pixels = try renderer.renderStereoBGRA(project:saved.stereoView(eye),time:time,
+                width:ProjectedPupilFixture.width,height:ProjectedPupilFixture.height)
+            return stride(from:3,to:pixels.count,by:4).map { pixels[$0] }
+        }
+        let left = try alpha(37,true,false,.left)
+        XCTAssertNotEqual(left,try alpha(37,true,false,.right))
+        XCTAssertNotEqual(left,try alpha(37,false,true,.left))
+        XCTAssertNotEqual(left,try alpha(37,false,false,.left))
+        XCTAssertNotEqual(left,try alpha(0,true,false,.left))
+        XCTAssertNotEqual(left,try alpha(323,true,false,.left),"mirroring after rotation would reverse the turn")
+        // R(a+180)·diag(1,-1) and R(a)·diag(-1,1) represent the same local basis.
+        let equivalent = try alpha(217,false,true,.left)
+        XCTAssertEqual(equivalent.count,left.count)
+        let peak = zip(left,equivalent).map { abs(Int($0.0)-Int($0.1)) }.max() ?? 255
+        XCTAssertLessThanOrEqual(peak,1)
+        XCTAssertEqual(left,try alpha(37,true,false,.left),"signed registration is stable across seeks")
+    }
+
     func testFixedPlateTurnPreservesPupilPNGAlphaInMetal() throws {
         let renderer = try XCTUnwrap(Renderer.make())
         let width = ProjectedPupilFixture.width, height = ProjectedPupilFixture.height

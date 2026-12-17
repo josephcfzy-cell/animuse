@@ -1,0 +1,83 @@
+"""Independent clock/gesture bounds and source wiring. No Swift, models or builds."""
+from math import pi, sin, cos, isclose
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+
+
+def wired(path, *needles):
+    text = (root / path).read_text(encoding="utf-8")
+    i = 0
+    for needle in needles:
+        i = text.index(needle, i) + len(needle)
+
+
+wired("Animuse/App/ProductionAgent.swift", "struct GestureTiming:", "end-start >= 25",
+      "result.upperBound-result.lowerBound >= 8", "min(96,length)", "var gestureTiming:[GestureTiming]? = nil",
+      "Set(cues.map(\\.actor)).count == cues.count", "GestureTiming.moves.contains",
+      'optional shot "gestureTiming"', "func validateGestures(", "!imported.contains(cue.actor)",
+      "staging[i].start[cue.actor] == staging[i].end[cue.actor]", "cue.window(clock[i])")
+wired("Animuse/App/AppModel+FilmAgent.swift", "try voicePlan.paced(board).validateGestures",
+      "client.ask(DirectorBoard.self", "let needArm = board.needsTimedArm(i)",
+      "requireArm(needArm,in:$0.checked().parts)", "requireArm(needArm,in:$0.parts())",
+      "let board = voicePlan.paced(script.board)", "worker.compile(script",
+      "let gestureNotes = try DirectorStage.gestureNotes", "try await worker.frameSpeech",
+      "guard try DirectorStage.gestureNotes", "guard createDocument(film")
+wired("Animuse/App/DirectorStage.swift", "static func gestureNotes", "head.anim.rotation.keys.isEmpty",
+      "director:limb:upper", "key.motion == nil", "try verify(part.anim.x)",
+      "try verify(root.anim.rotation)", "static func compile", "try board.validateGestures",
+      "for frame in cue.samples(cut)", "gestureGain:cue.gain", "let steps = exactProfile",
+      "actingSlots.contains(i)", "if shot.cameraTiming != nil { continue }", "hold(&a.rotation)",
+      "_ = try gestureNotes(board")
+wired("Animuse/UI/DirectorSheet.swift", "try checked.validateGestures", "try b.validateGestures",
+      "try DirectorDrawing.requireArm", "for note in try DirectorStage.gestureNotes",
+      "private func gestureControls", "cue.window(frames)", "gestureControls(i)")
+wired("FilmAgentTests/BoardChecks.swift", "private static func timedGestureChecks",
+      "FilmFixture.reset(boards:[bad,board])", "requiresModelAPI:true", "F26→F37", "F37→F48",
+      "migrated == notes", "try await timedGestureChecks()")
+
+# All legal shot lengths and percentage pairs. Compute ties independently
+# using remainder comparison. Only local phase changes, never the cut length.
+valid = short = 0
+lengths = set()
+for count in range(12, 1441):
+    addresses = []
+    for percent in range(101):
+        q, r = divmod((count - 1) * percent, 100)
+        addresses.append(q + (r >= 50))
+    for a in range(76):
+        for b in range(a + 25, 101):
+            lo, hi = addresses[a], addresses[b]
+            assert 0 <= lo < hi <= count - 1
+            if hi - lo < 8:
+                short += 1
+                continue
+            lengths.add(hi - lo)
+            valid += 1
+assert valid + short == 4_181_254 and short > 0
+assert lengths == set(range(8, 1440))
+
+# Every reachable active duration, with the extremes of the proposed gain.
+# Even the shortest gesture must have a visible nonzero peak, settle to
+# neutral, and leave room for both hold keys under the bounded sample budget.
+samples = 0
+for length in sorted(lengths):
+    n = min(length, 96)
+    frames = [length * j // n for j in range(n + 1)]
+    assert frames[0] == 0 and frames[-1] == length
+    assert sorted(set(frames)) == frames and len(frames) + 2 <= 99
+    for gain in (.4, 1.):
+        maxes = [0.] * 4
+        for f in frames:
+            x = pi * f / length
+            s = sin(x)
+            a = s * s * gain
+            angles = [-3*s + a*(8 - 7*cos(4*x)), -3*s + a*sin(6*x)*13,
+                      9*s - gain*min(1, s*s*2.5)*(119 + 17*sin(6*x)), 24*a]
+            if f in (0, length):
+                assert all(isclose(v, 0, abs_tol=1e-7) for v in angles)
+            maxes = [max(m, abs(v)) for m, v in zip(maxes, angles)]
+            samples += 1
+        assert min(maxes) > .5 and max(maxes) <= 136
+print(f"PASS source only: {valid} actor windows, {short} too short, "
+      f"{samples} phase/gain samples over {len(lengths)} distinct spans")

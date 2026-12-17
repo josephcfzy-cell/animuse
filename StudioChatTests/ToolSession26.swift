@@ -124,6 +124,14 @@ private final class Tool26Transport:URLProtocol {
                       abs(dx-(fixture.offsets["dx"] ?? 130)) < 1e-8,
                       abs(dy-(fixture.offsets["dy"] ?? 103)) < 1e-8,
                       abs(z-(fixture.offsets["zoom"] ?? 96.0/40.0)) < 1e-8 else { throw Probe.geometry }
+            } else if name == "inspect_layer", fixture.operations.last == "swap_layer_positions" {
+                var fields:Set<String> = ["slot","visible","opacity_track"]
+                if i == 1 {
+                    fields.insert("allowed_turns")
+                    let expected = fixture.offsets["single"] == 1 ? ["clockwise"] : ["clockwise","counterclockwise"]
+                    guard parsed["allowed_turns"] as? [String] == expected else { throw Probe.geometry }
+                }
+                guard Set(parsed.keys) == fields, parsed["slot"] as? Int == i+1 else { throw Probe.privacy }
             } else if name == "inspect_layer" || name == "inspect_camera" {
                 guard parsed.keys.allSatisfy({ ["slot","visible","opacity_track","centerable","dx","dy","flat_centerable"].contains($0) })
                 else { throw Probe.privacy }
@@ -142,7 +150,10 @@ private final class Tool26Transport:URLProtocol {
 
         var args:Object
         switch current {
-        case "inspect_layer": args = ["slot":1]
+        case "inspect_layer": args = ["slot":fixture.operations.last == "swap_layer_positions" ? index+1 : 1]
+        case "swap_layer_positions":
+            guard let choices = resultRows.last?["allowed_turns"] as? [String], !choices.isEmpty else { throw Probe.history }
+            args = ["slot":1,"partner_slot":2,"gap_px":8,"duration_s":1,"turn":choices[wire == .messages && choices.count == 2 ? 1 : 0]]
         case "inspect_canvas","inspect_camera": args = [:]
         case "center_layer","center_camera":
             let kind = current == "center_layer" ? "inspect_layer" : "inspect_camera"
@@ -168,6 +179,10 @@ private final class Tool26Transport:URLProtocol {
         var name = current, id = "tool-\(index)"
         let fail = index == fixture.failAt ? fixture.fail : ""
         switch fail {
+        case "partner": args["partner_slot"] = 1
+        case "turn": args["turn"] = "straight"
+        case "forbidden-turn": args["turn"] = "counterclockwise"
+        case "gap": args["gap_px"] = 7
         case "target": args["slot"] = 2
         case "index-type": args["slot"] = true
         case "duration": args["duration_s"] = 2
@@ -327,6 +342,95 @@ extension StudioChatTests {
         check(camera.proposed.camera.x.value(at:2) == 128 && camera.proposed.camera.y.value(at:2) == 96 &&
               camera.proposed.camera.zoom == p.camera.zoom && camera.proposed.layers == p.layers,"real camera keys, zoom and stage untouched")
         vm.finishStudioReview(camera,apply:true); vm.undo(); check(vm.project == p,"checked camera undo")
+
+        // The second read discloses viable turns, not positions or sizes.
+        // Both native axes on both layers must be authorized in the same draft.
+        let swapPrompt = "Agent：工具对话：检查所选图层；检查图层《幕布-私有V7》；两层绕行换位，至少相隔8像素，持续1秒"
+        let swapNames = ["inspect_layer","inspect_layer","swap_layer_positions"]
+        let swapText = "检查图层 SLOT_1；检查图层 SLOT_2；SLOT_1 与 SLOT_2 绕行换位，至少相隔 8 像素，持续 1.0 秒"
+        for wire in [StudioDispatch.Wire.completions,.messages,.responses] {
+            setup(wire,fixture:fixture(swapNames,swapText,[:]))
+            await vm.sendChat(swapPrompt); network(3)
+            guard let review = vm.pendingStudioReview else { throw StudioToolSession.Problem.inconsistent }
+            var baseline = review.proposed
+            for i in 0...1 {
+                let anim = baseline.layers[i].anim
+                for track in [anim.x,anim.y] {
+                    check(track.keys.map(\.time) == [1,1.5,2] && track.keys.allSatisfy({ $0.easing == .easeInOut }),
+                          "three editable keys on each channel")
+                }
+                baseline.layers[i].anim.x = p.layers[i].anim.x
+                baseline.layers[i].anim.y = p.layers[i].anim.y
+            }
+            check(baseline == p && vm.project == p && !vm.history.canUndo && review.plan.actions.count == 4,
+                  "atomic exchange writes nothing outside the four position tracks")
+            for n in 0...240 {
+                let time = Double(n)/80
+                let pose = Pose(project:review.proposed,time:time)
+                guard let left = EvaluatedFraming.bounds(mainID,pose:pose),
+                      let right = EvaluatedFraming.bounds(curtainID,pose:pose) else { throw StudioToolSession.Problem.inconsistent }
+                let distance = left.center.distance(to:right.center)
+                let clearance = distance - hypot(left.width,left.height)/2 - hypot(right.width,right.height)/2
+                check(clearance >= 8 && (left.center+right.center).distance(to:Vec2(290,207)) < 1e-6,
+                      "exchange always disjoint and symmetric")
+                if n <= 80 || n >= 160 {
+                    check(left.center.distance(to:n <= 80 ? Vec2(80,52) : Vec2(210,155)) < 1e-6,
+                          "pre-roll is untouched and final positions hold")
+                }
+                if n == 120 {
+                    check((left.center.y > right.center.y) == (wire == .messages),"uses the requested feasible turn")
+                }
+            }
+            vm.finishStudioReview(review,apply:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            check(reopened == review.proposed && vm.history.undoStack.count == 1,"exchange saves as ordinary curves")
+            vm.undo(); check(vm.project == p && !vm.history.canUndo,"one undo for both layers")
+            for mismatch in ["partner","target","turn","gap","duration","coordinates","approval","repeat-id","index-type"] {
+                setup(wire,fixture:fixture(swapNames,swapText,[:],fail:mismatch,at:2))
+                await vm.sendChat(swapPrompt); network(3)
+                check(vm.pendingStudioReview == nil && vm.project == p && !vm.history.canUndo,
+                      "model may not broaden exchange: "+mismatch)
+            }
+        }
+        var edge = p
+        for i in 0...1 {
+            let center = Vec2(i == 0 ? 50 : 206,45)
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#F34339",commands:Shapes.circle(center:center,r:i == 0 ? 12 : 19))])
+            edge.layers[i].art = art; edge.layers[i].bounds = art.bounds; edge.layers[i].pivot = center
+        }
+        for mismatch in ["","forbidden-turn"] {
+            setup(.responses,fixture:fixture(swapNames,swapText,["single":1],fail:mismatch,at:2),source:edge)
+            await vm.sendChat(swapPrompt); network(3)
+            check((vm.pendingStudioReview != nil) == mismatch.isEmpty,"only the feasible direction may be staged near an edge")
+            if let review = vm.pendingStudioReview { vm.finishStudioReview(review,apply:false) }
+            check(vm.project == edge && !vm.history.canUndo,"decline or reject the entire exchange")
+        }
+        for invalid in [swapPrompt+"；隐藏它",swapPrompt.replacingOccurrences(of:"8像素",with:"257像素"),
+                        swapPrompt.replacingOccurrences(of:"《幕布-私有V7》",with:"《主角-内部项目V7》"),
+                        "只用本机，"+swapPrompt] {
+            setup(.responses,fixture:fixture(swapNames,swapText,[:]))
+            await vm.sendChat(invalid); network(0)
+            check(vm.project == p && vm.pendingStudioReview == nil,"no unscoped, aliased or local-only exchange")
+        }
+        for reason in 0...3 {
+            var blocked = p
+            switch reason {
+            case 0: blocked.layers[0].anim.x.setKey(time:2.6,value:9)
+            case 1: blocked.layers[1].visible = false
+            case 2: blocked.canvasWidth = 220
+            default: blocked.layers[0].anim.opacity.setKey(time:1,value:1)
+                blocked.layers[0].anim.opacity.setKey(time:1.5,value:0)
+            }
+            setup(.messages,fixture:fixture(swapNames,swapText,[:]),source:blocked)
+            await vm.sendChat(swapPrompt); network(reason == 3 ? 3 : 2)
+            check(vm.project == blocked && vm.pendingStudioReview == nil && !vm.history.canUndo,
+                  "occupied curves, invisible, out of canvas or vanished at the bend: no half exchange")
+        }
+        setup(.completions,fixture:fixture(swapNames,swapText,[:]))
+        await vm.sendChat(swapPrompt); network(3)
+        guard let staleSwap = vm.pendingStudioReview else { throw StudioToolSession.Problem.inconsistent }
+        vm.revision += 1; vm.finishStudioReview(staleSwap,apply:true)
+        check(vm.project == p && !vm.history.canUndo,"stale swap cannot publish one or both layers")
 
         // Distinct from a single end-pose pan: follow every covered image,
         // preserve everything outside the cue, including other cue IDs.

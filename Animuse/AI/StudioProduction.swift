@@ -20,7 +20,7 @@ enum StudioProduction {
     - liquid_move: target vector layer, from=shape index, moveX/moveY in local pixels, scaleX=uniform scale. shape key and start=relative seconds to key the whole operand; shape source edits unkeyed source geometry at start 0. For existing blend/add/subtract/intersect only: shape radius with value (blend 1..128, others 0..128) at start, ease linear|easeIn|easeOut|easeInOut. Explicit deletion only: removeRadius at start deletes one key; clearRadius at 0 removes all radius keys. Reinspect indices after a mode change: clip and intersect move above constructive operands.
     - channel_mute: shape bone|layer|camera, target exact name (camera for camera), switchTo scalar channel rotation|x|y|scaleX|scaleY|opacity|zoom|focus, layer switchIndex (drawing switch or cel; mute holds setup child including referenced animation), or active 3D camera channels yaw|pitch|roll|orbitYaw|orbitPitch|dolly|fov, hint mute|unmute. Requires authored keys or placed switch animation.
     - key_label: same shape/target/switchTo, from=absolute seconds of an existing key, hint red|orange|green|blue|violet|cadetBlue|coral|pink|tan|turquoise|yellow|clear. Color metadata only. Never round to a nearby key.
-    - track_motion: standalone, target=unbound static layer; switchTo=existing imported sequence. from,to=user's first normalized x,y (strictly inside image; origin top left). Never guess or omit anchors. One point bakes position; for a pair include second as moveX,moveY and bake rotation + uniform scale too. For 3..\(MotionTracking.markerLimit) use only 多点跟踪 / 多点贴附 / 多点稳像: text=remaining space-separated x,y pairs, e.g. 0.6,0.8 0.4,0.7. shape follow (default), pin (attach pivot) or stabilize (inverse, target=switchTo); pin/stabilize only on request. value=0 strict; only for explicit 遮挡补间最多N张 set value=N (1..8 integer exposures per gap; estimates orange). Only with explicit 剔除单点 and 4..\(MotionTracking.markerLimit) anchors set hint rejectOne (at most one unique outlier per exposure). Only with final 范围A到B帧 set side="frames:A:B" (inclusive zero-based PROJECT frames, 2..43200 ticks and 2..180 visible exposures). Require exact names, explicit shape, points at A; restore outside. Only for 半径4/12+自动 immediately before 范围 append "|r:4/12+auto" to side, one entry per anchor in order: template/search integers 4..9/10..24 analysis pixels or auto, at least one explicit pair. Never substitute, enlarge or retry.
+    - track_motion: standalone, target=unbound static layer; switchTo=existing imported sequence. from,to=user's first normalized x,y (strictly inside image; origin top left). Never guess or omit anchors. One point bakes position; for a pair include second as moveX,moveY and bake rotation + uniform scale too. For 3..\(MotionTracking.markerLimit) use only 多点跟踪 / 多点贴附 / 多点稳像: text=remaining space-separated x,y pairs, e.g. 0.6,0.8 0.4,0.7. shape follow (default), pin (attach pivot) or stabilize (inverse, target=switchTo); pin/stabilize only on request. value=0 strict; only for explicit 遮挡补间最多N张 set value=N (1..8 integer exposures per gap; estimates orange). Only with explicit 剔除单点 and 4..\(MotionTracking.markerLimit) anchors set hint rejectOne (at most one unique outlier per exposure). Only with final 范围A到B帧 set side="frames:A:B" (inclusive zero-based PROJECT frames, 2..43200 ticks and 2..180 visible exposures). Require exact names, explicit shape, points at A; restore outside. Only for 半径4/12+自动 immediately before 范围 append "|r:4/12+auto" to side, one entry per anchor in order: template/search integers 4..9/10..24 analysis pixels or auto, at least one explicit pair. Only with explicit 重选第F帧 X,Y before 范围 append "|s:F:X:Y" after radii. Strict single anchor only; restart the same landmark at exposure F strictly inside, with another exposure for validation. Never substitute, enlarge or retry.
     - inspect_stage: read-only, standalone; shape \(StudioDiscovery.inspectionNames.joined(separator:"|")). For layer use target name. For bucket use target vector layer and explicit x,y local seed only. Never mix inspection with edits or imports.
     - For a requested local frame check use inspect_stage shape=picture_qc, explicit integer from/to (inclusive, zero-based, <=360 frames). target empty for numbered shot markers, "none" for no cuts, or ascending comma-separated first frames of new shots. No file or pixel payload. Requires a local tap. picture_result is local readback. QC14 hints, when explicitly shared, are measurements for review, not proof of intent or verified errors.
     - export: standalone for sequences. shape exr|png, target srgb (default) or p3, EXR also acescg|rec2020|gamma (srgb means linear Rec.709; gamma only for explicit nonlinear sRGB), PNG also untagged. text allComps ONLY for all saved layer comps, text range or rangeComps for explicit 范围0到12帧 suffix with required from and to inclusive frame endpoints, hint float32 only for EXR full float; EXR switchTo zip (default)|zips|none|piz|pxr24|b44 ONLY when explicitly requested (PXR24 lossy for FLOAT, B44 lossy for HALF); EXR side backplate ONLY for explicitly requested linear floating point backplate (not gamma): human picks a local EXR, no paths; PNG hint png16 for 16-bit sequences, hint still for a single transparent PNG at the playhead (not allComps). Human must confirm before rendering. import shape exr asks user to select one local file.
@@ -269,10 +269,14 @@ enum StudioProduction {
                                                        seed:Vec2(a.from,a.to), mode:mode,
                                                        secondSeed:a.moveX == 0 ? nil : Vec2(a.moveX,a.moveY),
                                                        maxGap:gap, extraSeeds:more, rejectOne:a.hint == "rejectOne",
-                                                       window:window, radii:selection?.radii ?? [], in:p)
+                                                       window:window, radii:selection?.radii ?? [],
+                                                       reseed:selection?.reseed, in:p)
                 guard trial.samples.count >= 2, let last = trial.samples.last else { return (t, "bad tracking result") }
                 p = trial.project
                 var suffix = gap == 0 ? "" : " · " + trial.estimateReport
+                if let reset = trial.reseed {
+                    suffix += " · 第 \(reset.frame) 帧手动重选 (\(reset.uv.x), \(reset.uv.y)) · 紫色键，下一张已匹配"
+                }
                 if !trial.requestedRadii.isEmpty { suffix += " · " + trial.radiiReport }
                 if !more.isEmpty {
                     if a.hint == "rejectOne" {
@@ -295,22 +299,32 @@ enum StudioProduction {
 
     // Keep both endpoints in one canonical string: a missing start must
     // never decode as a user-selected frame zero on a partially filled wire.
-    static let windowHelp = "请单独发送「运动跟踪 序列 0.25,0.48 到 星星 范围24到71帧」。在区间首帧选点，工程帧从 0 起，含首尾。可在范围前加“半径4/12”，双点示例“半径4/12+自动”。每点一项，模板/搜索为 4–9/10–24 分析像素。未修改工程。"
+    static let windowHelp = "请单独发送「运动跟踪 序列 0.25,0.48 到 星星 范围24到71帧」。在区间首帧选点，工程帧从 0 起，含首尾。可在范围前加“半径4/12”，双点示例“半径4/12+自动”。每点一项，模板/搜索为 4–9/10–24 分析像素。单点可在范围前加“重选第36帧 0.4,0.5”，在中间换图帧重新取样，不能同时补间。未修改工程。"
     static func trackingWindow(_ a:ActionSpec) -> MotionTracking.Window? {
         trackingSelection(a)?.window
     }
 
     /// The optional list is inseparable from the project-frame selection.
     /// An empty, truncated or mismatched entry must never fall back to defaults.
-    static func trackingSelection(_ a:ActionSpec) -> (window:MotionTracking.Window,radii:[TrackingRadii?])? {
+    static func trackingSelection(_ a:ActionSpec) -> (window:MotionTracking.Window,radii:[TrackingRadii?],reseed:MotionTracking.Reseed?)? {
         guard a.preset == "track_motion", a.side.utf8.count <= 192 else { return nil }
-        let fields = a.side.split(separator:"|",omittingEmptySubsequences:false)
+        var fields = a.side.split(separator:"|",omittingEmptySubsequences:false)
+        var reseed:MotionTracking.Reseed?
+        if let raw = fields.last, raw.hasPrefix("s:") {
+            guard a.value == 0, a.moveX == 0, a.moveY == 0, a.text.isEmpty, a.hint.isEmpty,
+                  let m = StudioPhrases.match(#"s:([1-9][0-9]{0,7}):((?:0)?\.[0-9]{1,12}):((?:0)?\.[0-9]{1,12})"#,String(raw)),
+                  let f = Int(m[1]), let x = Double(m[2]), let y = Double(m[3]),
+                  let point = MotionTracking.Reseed(frame:f,uv:Vec2(x,y)) else { return nil }
+            reseed = point
+            fields.removeLast()
+        }
         guard fields.count == 1 || fields.count == 2 else { return nil }
         let parts = fields[0].split(separator:":", omittingEmptySubsequences:false)
         guard parts.count == 3, parts[0] == "frames", let first = Int(parts[1]), let last = Int(parts[2]),
               fields[0] == "frames:\(first):\(last)", let window = MotionTracking.Window(first:first,last:last)
         else { return nil }
-        if fields.count == 1 { return (window,[]) }
+        if let reseed, reseed.frame <= first || reseed.frame >= last { return nil }
+        if fields.count == 1 { return (window,[],reseed) }
         guard fields[1].hasPrefix("r:"), let more = extras(a.text) else { return nil }
         let entries = fields[1].dropFirst(2).split(separator:"+",omittingEmptySubsequences:false)
         guard entries.count == (a.moveX == 0 ? 1 : 2) + more.count else { return nil }
@@ -323,7 +337,7 @@ enum StudioProduction {
             requested.append(spec)
         }
         guard requested.contains(where:{ $0 != nil }) else { return nil }
-        return (window,requested)
+        return (window,requested,reseed)
     }
 
     private static let trackingHeads = ["运动跟踪","运动追踪","跟踪贴附","追踪贴附","跟踪稳像","追踪稳像","运动稳像",
@@ -336,7 +350,7 @@ enum StudioProduction {
         if prompt.contains("范围") || prompt.contains("区间") ||
             prompt.range(of:#"[0-9]\s*帧"#,options:.regularExpression) != nil { return true }
         // “半径” in a valid layer name is not a tracking option.
-        return prompt.contains("半径") && StudioPhrases.tracking(prompt) == nil
+        return (prompt.contains("半径") || prompt.contains("重选")) && StudioPhrases.tracking(prompt) == nil
     }
     static func windowCommand(_ prompt:String) -> ActionSpec? {
         guard prompt.utf8.count <= 2048 else { return nil }
@@ -344,14 +358,20 @@ enum StudioProduction {
         guard let m = StudioPhrases.match(#"([^;；\r\n]+?)\s+范围\s*([0-9]{1,8})\s*(?:到|至)\s*([0-9]{1,8})\s*帧"#, text),
               let first = Int(m[2]), let last = Int(m[3]), let range = MotionTracking.Window(first:first,last:last)
         else { return nil }
-        var body = m[1], suffix = ""
+        var body = m[1], suffix = "", reset = ""
+        if body.contains("重选") && StudioPhrases.tracking(body) == nil {
+            guard let pick = StudioPhrases.match(#"(.+?)\s+重选第([1-9][0-9]{0,7})帧\s+((?:0)?\.[0-9]{1,12})\s*[,，]\s*((?:0)?\.[0-9]{1,12})"#,body)
+            else { return nil }
+            body = pick[1]
+            reset = "|s:\(pick[2]):\(pick[3]):\(pick[4])"
+        }
         if body.contains("半径") && StudioPhrases.tracking(body) == nil {
             guard let radii = StudioPhrases.match(#"(.+?)\s+半径\s*([0-9/+自动]{1,159})"#,body) else { return nil }
             body = radii[1]
             suffix = "|r:" + radii[2].replacingOccurrences(of:"自动",with:"auto")
         }
         guard var a = StudioPhrases.tracking(body) else { return nil }
-        a.side = "frames:\(range.first):\(range.last)" + suffix
+        a.side = "frames:\(range.first):\(range.last)" + suffix + reset
         return valid(a) ? a : nil
     }
 

@@ -20,6 +20,11 @@ struct MotionTrackingSheet: View {
     @State private var radiusSlot = 0
     @State private var showRadii = false
     @State private var image: CGImage?
+    @State private var resetText = ""
+    @State private var resetImage: CGImage?
+    @State private var resetRead: Task<Void,Never>?
+    @State private var resetToken = UUID()
+    @State private var reseed: MotionTracking.Reseed?
     @State private var range = RangeFields()
     @State private var reading: Task<Void, Never>?
     @State private var readToken = UUID()
@@ -111,7 +116,10 @@ struct MotionTrackingSheet: View {
                                 }
                             }
                             if seed != nil && proposal == nil && job == nil {
-                                if range.window != nil { radiusControls(image) }
+                                if range.window != nil {
+                                    radiusControls(image)
+                                    if !twoPoints && maxGap == 0 { reseedControls }
+                                }
                                 else { Text("要为各点调整模板和搜索半径，请先指定跟踪区间。").font(.caption).foregroundStyle(.secondary) }
                             }
                             if let proposal { review(proposal) }
@@ -121,7 +129,7 @@ struct MotionTrackingSheet: View {
                             } else {
                                 Button("分析运动") { analyze() }
                                     .accessibilityIdentifier("tracking.analyze")
-                                    .disabled(seed == nil || target == nil || (twoPoints && (second == nil || more.count != pointCount-2)))
+                                    .disabled(seed == nil || target == nil || (!resetText.isEmpty && reseed == nil) || (twoPoints && (second == nil || more.count != pointCount-2)))
                             }
                         }
                     }
@@ -151,15 +159,15 @@ struct MotionTrackingSheet: View {
                 targetID = targets.first(where: { $0.id == selected })?.id
                 if targets.isEmpty { mode = .stabilize }
             }
-            .onDisappear { cancelRead(); stop() }
+            .onDisappear { cancelRead(); clearReseed(); stop() }
             .onChange(of: vm.documentEpoch) { _,_ in stop(); dismiss() }
             .onChange(of: vm.revision) { _,_ in changeReference() }
             .onChange(of: sourceID) { _,_ in changeReference() }
             .onChange(of: range) { _,_ in changeReference() }
             .onChange(of: targetID) { _,_ in reset() }
             .onChange(of: mode) { _,_ in reset() }
-            .onChange(of: maxGap) { _,_ in reset() }
-            .onChange(of: twoPoints) { _,_ in reset(); second = nil; more = []; pointCount = 2; trimRadii() }
+            .onChange(of: maxGap) { _,_ in reset(); clearReseed() }
+            .onChange(of: twoPoints) { _,_ in reset(); clearReseed(); second = nil; more = []; pointCount = 2; trimRadii() }
             .onChange(of: pointCount) { _,_ in reset(); more = Array(more.prefix(pointCount-2)); trimRadii() }
             .onChange(of: index) { _,_ in loadImage() }
         }
@@ -229,7 +237,77 @@ struct MotionTrackingSheet: View {
         }.disabled(job != nil)
     }
 
+    @ViewBuilder private var reseedControls: some View {
+        DisclosureGroup(reseed == nil ? "中途重选同一特征点" : "已在第 \(reseed?.frame ?? 0) 帧重选") {
+            Text("外观突变时，指定中间换图的起始帧，轻点新画面中的同一位置。下一张必须匹配，不改变之前的轨迹。")
+                .font(.footnote)
+            TextField("重选工程帧",text:Binding(get:{ resetText },set:{ text in
+                clearReseed(); resetText = text; failure = nil
+            })).keyboardType(.numberPad).accessibilityIdentifier("tracking.reseed.frame")
+            if resetRead != nil { ProgressView("读取换图帧…") }
+            else if let cg = resetImage, let frame = Int(resetText) {
+                Image(decorative:cg,scale:1).resizable().aspectRatio(contentMode:.fit)
+                    .overlay {
+                        GeometryReader { proxy in
+                            let size = proxy.size
+                            ZStack {
+                                Color.clear
+                                if let reseed {
+                                    Image(systemName:"scope").font(.title).foregroundStyle(.purple)
+                                        .shadow(color:.white,radius:2).position(map(reseed.uv,size))
+                                }
+                            }.contentShape(Rectangle())
+                            .onTapGesture(coordinateSpace:.local) { location in
+                                guard size.width > 0, size.height > 0 else { return }
+                                let uv = Vec2(Double(location.x/size.width),Double(location.y/size.height))
+                                reseed = MotionTracking.Reseed(frame:frame,uv:uv)
+                                failure = reseed == nil ? MotionTracking.Problem.seed.localizedDescription : nil
+                            }
+                        }
+                    }.frame(maxHeight:260).accessibilityIdentifier("tracking.reseed.image")
+                if let reseed {
+                    Text("重选第\(frame)帧 \(reseed.uv.x, specifier:"%.6f"),\(reseed.uv.y, specifier:"%.6f")")
+                        .font(.caption.monospacedDigit()).textSelection(.enabled)
+                } else { Text("请在上图点选同一特征。").font(.footnote) }
+            } else {
+                Button("读取重选帧") { readReseed() }.disabled(resetText.isEmpty)
+                    .accessibilityIdentifier("tracking.reseed.read")
+            }
+            if !resetText.isEmpty { Button("取消中途重选") { clearReseed(); failure = nil } }
+        }
+    }
+
+    private func clearReseed() {
+        resetToken = UUID(); resetRead?.cancel(); resetRead = nil
+        reseed = nil; resetText = ""; resetImage = nil
+    }
+
+    private func readReseed() {
+        guard let sourceID, let window = range.window, resetRead == nil,
+              (1...8).contains(resetText.utf8.count), resetText.utf8.allSatisfy({ (48...57).contains($0) }),
+              let frame = Int(resetText) else { failure = MotionTracking.Problem.reseed.localizedDescription; return }
+        let token = UUID(), p = vm.project, revision = vm.revision, epoch = vm.documentEpoch
+        resetToken = token; failure = nil
+        resetRead = Task { @MainActor in
+            defer { if token == resetToken { resetRead = nil } }
+            do {
+                let worker = Task.detached(priority:.userInitiated) {
+                    try MotionTracking.reseedPNG(sourceID:sourceID,frame:frame,window:window,in:p)
+                }
+                let data = try await withTaskCancellationHandler(operation:{ try await worker.value },
+                                                                 onCancel:{ worker.cancel() })
+                guard !Task.isCancelled, token == resetToken, vm.revision == revision, vm.documentEpoch == epoch,
+                      self.sourceID == sourceID, range.window == window, vm.project == p else { return }
+                resetImage = try TrackingFrame.thumbnail(data)
+            } catch {
+                guard !Task.isCancelled, token == resetToken else { return }
+                failure = error.localizedDescription
+            }
+        }
+    }
+
     private func clearPoints() {
+        clearReseed()
         seed = nil; second = nil; more = []
         radiusOverrides = [:]; radiusSlot = 0; showRadii = false
     }
@@ -399,7 +477,10 @@ struct MotionTrackingSheet: View {
                     .font(.footnote).accessibilityIdentifier("tracking.estimates")
             }
             Group {
-                if shot.estimated {
+                if shot.manual {
+                    Text("第 \(index+1) / \(shots.count) 张 · 手动重选（紫色键）· 下一张已匹配")
+                        .foregroundStyle(.purple)
+                } else if shot.estimated {
                     Text("第 \(index+1) / \(shots.count) 张 · \(shot.estimateLabel)（估计）")
                         .foregroundStyle(.orange)
                 } else {
@@ -483,6 +564,8 @@ struct MotionTrackingSheet: View {
         guard !twoPoints || second != nil else { return }
         let other = twoPoints ? second : nil, gap = maxGap
         let extras = twoPoints ? more : []
+        let point = reseed
+        guard resetText.isEmpty || (point != nil && point?.frame == Int(resetText)) else { return }
         let robust = twoPoints && pointCount >= 4 && rejectOne
         let radii = requestedRadii
         guard !twoPoints || extras.count == pointCount-2 else { return }
@@ -494,7 +577,7 @@ struct MotionTrackingSheet: View {
             let worker = Task.detached(priority: .userInitiated) {
                 try MotionTracking.prepare(sourceID: sourceID, targetID: target, seed: seed, mode: currentMode,
                                            secondSeed: other, maxGap: gap, extraSeeds:extras, rejectOne:robust,
-                                           window:window, radii:radii, in: p)
+                                           window:window, radii:radii, reseed:point, in: p)
             }
             defer { if token == generation { job = nil } }
             do {
@@ -505,7 +588,7 @@ struct MotionTrackingSheet: View {
                     throw MotionTracking.Problem.changed
                 }
                 proposal = Proposal(preview: result, source: p, epoch: epoch, revision: rev)
-                index = result.samples.firstIndex(where: { $0.estimated }) ?? (result.samples.count - 1)
+                index = result.samples.firstIndex(where: { $0.manual || $0.estimated }) ?? (result.samples.count - 1)
             } catch {
                 guard !Task.isCancelled, token == generation else { return }
                 failure = error.localizedDescription
@@ -515,7 +598,7 @@ struct MotionTrackingSheet: View {
 
     private func apply(_ entry: Proposal) {
         guard entry.preview.window == range.window, range.enabled == (entry.preview.window != nil),
-              entry.preview.requestedRadii == requestedRadii,
+              entry.preview.requestedRadii == requestedRadii, entry.preview.reseed == reseed,
               entry.epoch == vm.documentEpoch, entry.revision == vm.revision, vm.project == entry.source,
               (try? entry.preview.project.reconcilingLiveRigEdit(from:entry.source)) == entry.preview.project,
               (try? ProjectFile.validate(entry.preview.project)) != nil else {

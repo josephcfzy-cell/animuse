@@ -53,6 +53,7 @@ struct TrackingAcceptance {
             guard let target = prepared.editedProject?.layers.first(where:{ $0.name == "星" }) else { fatalError("sample prepared plan") }
             check(abs((target.anim.x.keys.last?.value ?? -1)-105) < 0.01,"sample 21 pixels map to 105 canvas units")
         }
+        try await manualReseed()
         let (p,source,target) = try project()
         let trial = try MotionTracking.prepare(sourceID: source, targetID: target, seed: seed, in: p)
         check(trial.samples.count == 24 && trial.keyCount == 47, "24 samples plus 23 held keys")
@@ -570,6 +571,69 @@ extension TrackingAcceptance {
         check(decoded == committed && history.undo(current:committed,time:1)?.0 == p,"reopen and undo")
         try await mountedWindow()
         print("PASS \(checks-start) tracking window checks: held start, restore, rational clocks, mounted reverse loop, exact Agent and refusal")
+    }
+
+    static func manualReseed() async throws {
+        var (p,source,target) = try project()
+        for i in 6..<24 { p.assets[i].pngBase64 = try png("changed\(i)") }
+        let window = MotionTracking.Window(first:0,last:47)!
+        let point = MotionTracking.Reseed(frame:12,uv:Vec2(0.390625,0.56))!
+        let picture = try MotionTracking.reseedPNG(sourceID:source,frame:12,window:window,in:p)
+        check(picture.base64EncodedString() == p.assets[6].pngBase64,"exact replacement picture")
+        let old = try? MotionTracking.prepare(sourceID:source,targetID:target,seed:seed,window:window,in:p)
+        check(old == nil,"unassisted tracking loses changed appearance")
+        for mode in MotionTracking.Mode.allCases {
+            let id = mode == .stabilize ? source : target
+            let trial = try MotionTracking.prepare(sourceID:source,targetID:id,seed:seed,mode:mode,
+                                                    window:window,reseed:point,in:p)
+            check(trial.samples.filter(\.manual).count == 1 && trial.samples[6].manual &&
+                  trial.samples[6].score == -1 && trial.samples[7].score > 0.99,"one explicit sample, next confirmed")
+            let tracks = trial.project.layer(id)!.anim
+            var altered = trial.project
+            let row = altered.layerIndex(id)!
+            altered.layers[row].anim.x.keys[12].value += 0.5
+            check(!MotionTracking.matchesReseed(point,sourceID:source,targetID:id,seed:seed,mode:mode,in:altered),
+                  "reject a changed destination despite intact violet label")
+            for channel in [tracks.x,tracks.y] {
+                check(channel.keys.filter { $0.editorialLabel == .violet }.map(\.time) == [0.5],"only onset marked")
+                check(channel.keys[11].easing == .segmentStep,"no subframe leakage")
+            }
+            for (i,sample) in trial.samples.enumerated() {
+                let delta = Vec2(tracks.x.value(at:sample.time),tracks.y.value(at:sample.time))
+                let expected = motion(i) * (mode == .stabilize ? -1.0 : 1.0)
+                check(delta.distance(to:expected) < 0.001,"continuous origin \(mode) \(i)")
+            }
+        }
+        for frame in [1,13,46,47,48,Int.max] {
+            let bad = MotionTracking.Reseed(frame:frame,uv:point.uv)!
+            let rejected = try? MotionTracking.prepare(sourceID:source,targetID:target,seed:seed,
+                                                        window:window,reseed:bad,in:p)
+            check(rejected == nil,"invalid hold/endpoint \(frame)")
+        }
+        var failed = p; failed.assets[7].pngBase64 = try png("flat")
+        let unconfirmed = try? MotionTracking.prepare(sourceID:source,targetID:target,seed:seed,window:window,reseed:point,in:failed)
+        check(unconfirmed == nil && failed.layer(target)!.anim.x.isEmpty,"no partial write on lost confirmation")
+        let body = "运动跟踪 序列 0.25,0.48 到 星星"
+        let prompt = body + " 半径8/16 重选第12帧 0.390625,0.56 范围0到47帧"
+        let plan = try await BuiltInPlannerService().plan(prompt:prompt,context:PlannerContext(project:p))
+        check(plan.actions.count == 1 && plan.actions[0].side == "frames:0:47|r:8/16|s:12:0.390625:0.56","reseed grammar")
+        for suffix in ["", "|s:11:0.390625:0.56", "|s:12:0.4:0.56", "|s:12:0.390625:0.56|s:13:0.3:0.5"] {
+            var wrong = plan; wrong.actions[0].side = "frames:0:47|r:8/16" + suffix
+            check(StudioActions.checkedModelPlan(wrong,prompt:prompt).actions.isEmpty,"no anchor substitution \(suffix)")
+        }
+        for bad in [body+" 遮挡补间最多2张", "运动跟踪 序列 0.25,0.48+0.6,0.5 到 星星"] {
+            check(StudioProduction.windowCommand(bad+" 重选第12帧 0.390625,0.56 范围0到47帧") == nil,"no mixed recovery")
+        }
+        let edit = await PreparedPlan.prepareForEditor(plan,project:p,at:0)
+        let epoch = UUID()
+        let review = StudioReview(edit,original:p,epoch:epoch,revision:1,request:prompt,at:0,inChat:true,wasPlaying:false)!
+        check(review.initialTime == 0.5 && review.summary.joined().contains("紫色键"),"review at manual cut")
+        var history = History()
+        let committed = review.accept(current:p,time:0,epoch:epoch,revision:1,history:&history)!
+        let receipt = StudioReceipt(review,result:committed,revision:2)!
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(committed))
+        check(receipt.json.contains("reseedFrame") && !receipt.json.contains("0.390625") &&
+              reopened == committed && history.undo(current:committed,time:0)?.0 == p,"recoverable edit, redacted receipt")
     }
 
     static func mountedWindow() async throws {

@@ -32,6 +32,9 @@ EXTRA = (
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedOrderAndLongerTailMatchNativeFrames",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testExplicitOfflineConflictCannotSpendOrStripPrivacyOnRetry",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testTimedDialogueThroughSendChat",
+    "AnimuseNativeTests/ProductionAgentTests/testMusicCueFollowsFinalDialogueClock",
+    "AnimuseNativeTests/ProductionAgentTests/testTimedLensUsesExposureEndpointsWithoutRetimingActors",
+    "AnimuseNativeTests/ProductionAgentTests/testStationaryGestureTimingKeepsShotCameraAndPartnerClock",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testExpressiveParagraphThroughSendChat",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testDrawnDialogueRestoresInkAndExpressiveCels",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testShotReverseShotUsesNamedSpeakerAndEstablishesAxis",
@@ -112,6 +115,7 @@ EXTRA = (
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPupilGroupInkSubtractsBeforeOuterExpansionInMetal",
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPupilPNGUsesDecodedAlphaNotPigmentInMetal",
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testFixedPlateTurnPreservesPupilPNGAlphaInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testObliquePlateUsesSignedLocalAxesInMetal",
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testMonoGaussianShutterRebuildsMatteAtEachRay",
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testStereoGaussianMatteShutterKeepsIndependentEyeAndTime",
     "AnimuseNativeTests/ParticleMatteAcceptanceTests/testParticleSourcesAndReceiversCompositeOnceInMetal",
@@ -147,6 +151,9 @@ EXTRA = (
     "AnimuseNativeTests/InkFlow21AcceptanceTests/testAlternatingRevealAndMotionBoilReachMetal",
     "AnimuseNativeTests/CameraSubjectAcceptanceTests/testPhotographicDefocusChangesActualBackgroundContrast",
     "AnimuseNativeTests/CameraSubjectAcceptanceTests/testFollowKeepsMovingLayerCenteredAndRespectsOutsideCue",
+    "AnimuseNativeTests/CameraSubjectAcceptanceTests/testFollowRigidImageMatchesEvaluatedBindingOffset",
+    "AnimuseNativeTests/PlaneTravelAcceptanceTests/testTravelAgentRequiresExactAddressAndBothStops",
+    "AnimuseNativeTests/PlaneTravelAcceptanceTests/testTravellingSheetOcclusionOnMetal",
     "AnimuseNativeTests/PerspectiveTurnAcceptanceTests/testTurnRendersBothSidesAndIntermediateOcclusion",
     "AnimuseNativeTests/ReviewDeskAcceptanceTests/testVerifiedReceiptUndoAndReopen",
     "AnimuseNativeTests/StageLaneAcceptanceTests/testNativeRigGateEditorialNotesAndMixer",
@@ -172,7 +179,8 @@ EXTRA = (
     "AnimuseUITests/BrushShelfUITests/testShelfChangesTipAndReturnsToDrawing",
     "AnimuseNativeTests/VectorBrushAcceptanceTests/testEditablePressureAndErasureMetal",
     "AnimuseNativeTests/VectorBrushAcceptanceTests/testOrdinaryFreehandPressureReopensAndRendersMetal",
-    "AnimuseNativeTests/VectorBrushAcceptanceTests/testNativeClipInkReopensAndRendersMetal",
+    "AnimuseNativeTests/VectorBrushAcceptanceTests/testPressureOpacityChatPreviewRetuneAndMetal",
+    "AnimuseNativeTests/LiquidClipInkAcceptanceTests/testNativeClipInkReopensAndRendersMetal",
     "AnimuseNativeTests/LocalRigAcceptanceTests/testPinMovesNearArtworkAndLeavesFarArtworkExact",
     "AnimuseNativeTests/FilmExposureAcceptanceTests/testMetalShutterGrainAndAlpha",
     "AnimuseNativeTests/JointPatchAcceptanceTests/testMovingSeamRetainsClippedNativePixels",
@@ -243,14 +251,36 @@ def check_manifest(tests, root=ROOT):
     spec = (root / "project.yml").read_text()
     if f"  {SCHEME}:" not in spec:
         raise Blocked("Acceptance scheme is absent")
-    for path in tests:
-        target, cls, name = path.split("/")
-        folder = {"AnimuseUITests": "UITests", "AnimuseNativeTests": "NativeTests"}[target]
-        source = (root / folder / (cls + ".swift")).read_text()
-        if f"- {target}" not in spec or not re.search(r"\bfunc\s+" + re.escape(name) + r"\s*\(", source):
-            raise Blocked("Missing test: " + path)
     if len(tests) != len(set(tests)):
         raise Blocked("Duplicate test identifier in manifest")
+    folders = {"AnimuseUITests": "UITests", "AnimuseNativeTests": "NativeTests"}
+    # XCTest discovers methods on the case, including extensions in other
+    # files. The filename is not evidence that a method belongs to a case.
+    types = re.compile(r"^(?:(?:@\w+|final|public|private|open|internal|fileprivate|nonisolated)\s+)*"
+                       r"(?:class|extension|struct|enum|actor|protocol)\s+(\w+)\b", re.M)
+    methods = re.compile(r"^[ \t]+(?:(?:@\w+|public|private|internal|final|nonisolated|override)[ \t]+)*"
+                         r"func[ \t]+(test\w+)[ \t]*\(", re.M)
+    indexed = {}
+    for path in tests:
+        target, cls, name = path.split("/")
+        if f"- {target}" not in spec or target not in folders:
+            raise Blocked("Missing test target: " + path)
+        if target not in indexed:
+            counts = {}
+            for file in (root / folders[target]).rglob("*.swift"):
+                source = file.read_text()
+                declarations = list(types.finditer(source))
+                for i, decl in enumerate(declarations):
+                    tail = declarations[i+1].start() if i+1 < len(declarations) else len(source)
+                    end_of_type = re.search(r"^}", source[decl.end():tail], re.M)
+                    if end_of_type:
+                        tail = decl.end() + end_of_type.start()
+                    for method in methods.finditer(source, decl.end(), tail):
+                        key = (decl[1],method[1])
+                        counts[key] = counts.get(key,0) + 1
+            indexed[target] = counts
+        if indexed[target].get((cls,name)) != 1:
+            raise Blocked("Missing or ambiguous test: " + path)
 
 
 def make_snapshot(folder, bundle, root=ROOT, expected=None):

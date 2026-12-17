@@ -189,12 +189,14 @@ extension ChatAttachmentChecks {
         await pick([blue,"original.wav"])
         let basket = draft.filmBasketID, oldProject = vm.project
         let oldBriefs = vm.briefs.count, oldTurns = vm.chatMessages.count
-        let refused = "仅本机，Agent：剧情成片：不要制作短片。"
-        await send(refused)
-        check(vm.note.contains("未能确认成片要求") && vm.chatDraft == refused &&
-              vm.project == oldProject && vm.briefs.count == oldBriefs &&
-              vm.chatMessages.count == oldTurns && draft.filmBasketID == basket,
-              "declined Agent film cannot become a canvas mutation or a generic planner request")
+        for refused in ["仅本机，Agent：剧情成片：不要制作短片。",
+                        "Agent：剧情成片（镜头帧数：48、48、48帧）：不要制作，小猫出场。小猫回头。小猫离开。"] {
+            await send(refused)
+            check(vm.note.contains("未能确认成片要求") && vm.chatDraft == refused &&
+                  vm.project == oldProject && vm.briefs.count == oldBriefs &&
+                  vm.chatMessages.count == oldTurns && draft.filmBasketID == basket,
+                  "declined Agent film cannot become a canvas mutation or a generic planner request")
+        }
         let muted = "仅本机，Agent：剧情成片：8秒，静音，【森林】空镜推进。"
         await send(muted)
         check(vm.note.contains("静音要求冲突") && vm.chatDraft == muted &&

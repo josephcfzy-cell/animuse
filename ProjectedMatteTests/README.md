@@ -141,12 +141,14 @@ python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "
 
 逐眼读回完整原栈、只改权重、只改顺序三个工程及两份可选的 Agent 工程。独立公式单独计算加减的先后及 0.24 权重；每个新项目必须保留未受影响的真实像素并在相应区域产生变化。Agent 必须检查前后两页，错误来源、错时间、整栈重写和漏掉权重均不可提交。
 
-### 隐藏 PNG 胶片的固定直角与镜像配准
+### 隐藏 PNG 胶片的固定整数角与镜像配准
+
+暂不编译时，只执行独立数值与源码约束检查：`python3 -B ProjectedMatteTests/oblique_contract.py`。已安装 librsvg 和 Cairo 的 Linux 主机可加 `--cairo`，独立检验原 PNG 的斜角与边缘透明度，不运行应用。下列原生、Agent、像素和 Metal 用例需在统一编译时另行运行。
 
     ANIMUSE_PLATE_REGISTER_AGENT="$root/chat" bash StudioChatTests/run.sh
     python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "$root/plate-registration" --registration "$root/chat"
 
-独立像素参考在每只眼和快门子帧，反解固定旋转、源 X/Y 镜像、原枢轴和单独透明度，再取九点最大值。比较四个直角和无镜像、仅 X、仅 Y、双轴的十六种设置生成的真实 TIFF。八种实际变换必须彼此可区分；等价的设置必须产生同样的完整光学 Alpha 片段。检测镜像顺序颠倒、漏单轴、枢轴误用和忽略平移关键帧的反例。可选的十五个 Agent 草案必须逐像素匹配原生 TIFF。CRC 正确但不能解码的 90°、180° 胶片仍不得发布。
+独立像素参考在每只眼和快门子帧，反解固定旋转、源 X/Y 镜像、原枢轴和单独透明度，再取九点最大值。比较四个直角和无镜像、仅 X、仅 Y、双轴的十六种设置，另加 37°、45°、131°、359° 四种斜角。生成真实 TIFF 后，十二种实际变换必须彼此可区分；等价的设置必须产生同样的完整光学 Alpha 片段。检测镜像顺序颠倒、漏单轴、枢轴误用和忽略平移关键帧的反例。可选的十九个 Agent 草案必须逐像素匹配原生 TIFF。CRC 正确但不能解码的 37°、90°、180° 胶片仍不得发布。
 
 
 ### 静态四分之一像素定位
@@ -154,4 +156,4 @@ python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "
     ANIMUSE_PLATE_REGISTER_AGENT="$root/chat" bash StudioChatTests/run.sh
     python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "$root/plate-offset" --offset "$root/chat"
 
-同源使用三个刻意非整数的正负位移，逐眼比较原画及移动后 TIFF。独立 Alpha 参考以画布轴的位移反解带局部镜像、直角旋转和已知 XY 行进的 PNG；直接检测漏走、像素取整和错误的局部方向。Agent 归档必须逐像素匹配原生 TIFF，无法解码的 PNG 在导出前拒绝。
+同源使用四个刻意非整数的正负位移，逐眼比较原画及移动后 TIFF。独立 Alpha 参考以画布轴的位移反解带局部镜像、直角或 37° 旋转和已知 XY 行进的 PNG；直接检测漏走、像素取整和错误的局部方向。Agent 归档必须逐像素匹配原生 TIFF，无法解码的 PNG 在导出前拒绝。

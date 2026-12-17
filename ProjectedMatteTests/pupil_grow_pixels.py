@@ -332,9 +332,10 @@ def check_registration(chat=None):
     x,y=np.meshgrid(np.arange(-gutter,w+gutter)+.5,np.arange(-gutter,h+gutter)+.5)
 
     def inverse_basis(angle,mirror,mirrorY,mirror_last=False):
-        # Compute the independent inverse signed permutation, with neither
-        # Swift's affine code nor its floating-point trig in the reference.
-        c,s={0:(1,0),90:(0,1),180:(-1,0),270:(0,-1)}[angle]
+        # Preserve exact cardinal symmetries; derive general orthogonal
+        # inverses separately from the Swift renderer and its matrices.
+        c,s={0:(1,0),90:(0,1),180:(-1,0),270:(0,-1)}.get(
+            angle,(math.cos(math.radians(angle)),math.sin(math.radians(angle))))
         sx,sy=(-1 if mirror else 1),(-1 if mirrorY else 1)
         return (sx*c,sy*s,-sx*s,sy*c) if mirror_last else (sx*c,sx*s,-sy*s,sy*c)
 
@@ -364,7 +365,9 @@ def check_registration(chat=None):
               ("quarter",90,False,False),("half",180,False,False),
               ("mirror-quarter",90,True,False),("mirror-half",180,True,False),
               ("vertical-quarter",90,False,True),("vertical-half",180,False,True),
-              ("both-quarter",90,True,True),("both-half",180,True,True)]
+              ("both-quarter",90,True,True),("both-half",180,True,True),
+              ("diagonal",45,False,False),("oblique",37,True,False),
+              ("fine",359,False,True),("both-oblique",131,True,True)]
     states,clips,signatures={},{},{}
     for key,angle,mirror,mirrorY in variants:
         name="register-"+key
@@ -382,17 +385,17 @@ def check_registration(chat=None):
             (inverse_basis(angle,False,mirrorY),pivot,True),
             (inverse_basis(angle,mirror,False),pivot,True))
         # Four angles × four authored reflection settings produce eight
-        # physical bases, each occurring twice. Pixel-equivalent authored
+        # repeated bases, plus four distinct oblique ones. Equivalent authored
         # forms must render the same entire clip, not merely a chosen patch.
         shape=tuple(rgba[:,:,3].tobytes() for rgba in data.values())
         if normal in signatures:
             assert shape==signatures[normal],(key,"physically equivalent source basis changed alpha")
         else:
             signatures[normal]=shape
-    assert len(signatures)==8 and len(set(signatures.values()))==8
+    assert len(signatures)==12 and len(set(signatures.values()))==12
 
     # Cache reference fields by exact mathematical basis rather than by the
-    # authored command. All sixteen physical TIFF reads are still compared.
+    # authored command. All twenty physical TIFF reads are still compared.
     references={state for alternatives in states.values() for state in alternatives}
     n=0; peak=0; counter=np.zeros(6)
     for frame,eye in clips["base"]:
@@ -418,7 +421,7 @@ def check_registration(chat=None):
     where=png.index(b"IDAT"); size=int.from_bytes(png[where-4:where],"big")
     altered=b"IDAT"+bytes(size)
     bad=png[:where]+altered+zlib.crc32(altered).to_bytes(4,"big")+png[where+size+8:]
-    for name in ("register-mirror-quarter","register-both-half"):
+    for name in ("register-mirror-quarter","register-both-half","register-oblique"):
         corrupt=json.loads((models/(name+".animuse")).read_text())
         corrupt["assets"][0]["pngBase64"]=base64.b64encode(bad).decode()
         source=output/(name+"-invalid.animuse")
@@ -429,15 +432,16 @@ def check_registration(chat=None):
     print(f"PASS {n} fixed registration/mirror PNG alpha samples, max {peak:.3f}/255; "+
           ", ".join(f"{kind} {err:.1f}/255" for kind,err in zip(
               ["mirror after rotation","wrong pivot","frozen XY","no orientation","missing local X","missing local Y"],counter))+
-          "; malformed 90°/180° PNGs refused." +
-          (" All fifteen reopened Agent projects match native TIFF RGBA exactly." if chat else ""))
+          "; malformed 90°/180°/37° PNGs refused." +
+          (" All nineteen reopened Agent projects match native TIFF RGBA exactly." if chat else ""))
 
 
 
 def check_plate_offsets(chat=None):
     cases=[("offset-flat",0,False,False,(.5,-.75)),
            ("offset-mirror",90,True,False,(-1.25,.75)),
-           ("offset-both",270,True,True,(.75,1.25))]
+           ("offset-both",270,True,True,(.75,1.25)),
+           ("offset-oblique",37,True,False,(-.75,1.5))]
     png=base64.b64decode(json.loads((models/"register-offset-flat-base.animuse").read_text())["assets"][0]["pngBase64"])
     plate=Image.open(io.BytesIO(png))
     assert plate.mode=="RGBA" and plate.size==(48,40)
@@ -448,7 +452,7 @@ def check_plate_offsets(chat=None):
         radius=w*200**2/(2*(1.3+6.7*min(1,t/2))*16*(5000-200))*(1-5/z)
         ox,oy=np.array(k)*radius+np.array([w*math.sqrt(3)/2*eye*.19*(1/7-1/z),0])
         # Independent stage-axis registration, applied before the inverse
-        # authored cardinal basis; original keyframes continue moving the plate.
+        # authored orthogonal basis; original keyframes continue moving the plate.
         u=x-ox-2*t-delta[0]-43
         v=y-oy+t-delta[1]-48
         a,b,c,d=m
@@ -462,7 +466,8 @@ def check_plate_offsets(chat=None):
 
     count=0; peak=0; negative=np.zeros(3); changes=[]
     for key,degrees,mirror,mirrorY,delta in cases:
-        a,b={0:(1,0),90:(0,1),270:(0,-1)}[degrees]
+        a,b={0:(1,0),90:(0,1),270:(0,-1)}.get(
+            degrees,(math.cos(math.radians(degrees)),math.sin(math.radians(degrees))))
         sign_x,sign_y=(-1 if mirror else 1),(-1 if mirrorY else 1)
         matrix=(sign_x*a,sign_x*b,-sign_y*b,sign_y*a)
         stages=[delta,(0,0),tuple(round(c) for c in delta),
@@ -510,7 +515,7 @@ def check_plate_offsets(chat=None):
     print(f"PASS {count} original and offset optical alpha samples, max {peak:.3f}/255; "
           f"ignored shift {negative[0]:.1f}/255, whole-pixel rounding {negative[1]:.1f}/255, "
           f"rotating shift with source axes {negative[2]:.1f}/255; changed >=3: {changes}; damaged plate refused."
-          +(" All three reopened Agent projects match native TIFF RGBA exactly." if chat else ""))
+          +(" All four reopened Agent projects match native TIFF RGBA exactly." if chat else ""))
 
 
 def verify_movie(compound_stack=False):

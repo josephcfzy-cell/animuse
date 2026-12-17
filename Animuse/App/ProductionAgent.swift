@@ -75,12 +75,14 @@ struct DirectorRequest: Identifiable {
     /// Agent route. Until then the prefix never grants automatic export.
     static func agentFilmBrief(_ text:String) -> String? {
         guard let goal = explicitAgentGoal(text), routesUnprefixed(goal) else { return nil }
-        if FilmAgentStory.ShotTiming.claims(goal) { return goal }
         let brief = withoutLocalPrefix(FilmAgentStory.routingBrief(goal)).lowercased()
         guard !["怎么", "如何", "教程", "取消制作", "别做", "别生成", "不要做", "不要生成", "不要制作",
                 "不想做", "不需要制作", "上传到", "分享给", "对外发布", "how to ", "how do i ",
                 "don't make", "do not make", "upload to ", "send it to ", "publish to "].contains(where:brief.contains)
         else { return nil }
+        // A frame schedule gives timing, not permission to bypass a
+        // request not to generate, or to send, share or publish a film.
+        if FilmAgentStory.ShotTiming.claims(goal) { return goal }
         // Titles and later story text are not intent. "做一个叫「短片」
         // 的角色" must remain a document edit, and a storyboard alone is
         // not permission to render a movie.
@@ -256,6 +258,41 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    /// An actor-local window on the final picture clock. It never re-times
+    /// the shot itself, the camera, a dialogue cue or the other actors.
+    struct GestureTiming: Codable, Equatable {
+        var actor:Int
+        var start:Int
+        var end:Int
+        var strength:Int? = nil
+        static let moves = ["挥手","点头","摇头","鞠躬"]
+        var gain:Double { Double(strength ?? 100)/100 }
+        var valid:Bool {
+            (0...2).contains(actor) && (0...75).contains(start) && (25...100).contains(end) &&
+            end-start >= 25 && (40...100).contains(strength ?? 100)
+        }
+        func window(_ cut:Range<Int>) -> ClosedRange<Int>? {
+            guard valid, let result = CameraTiming(start:start,end:end,curve:.linear).window(cut),
+                  result.upperBound-result.lowerBound >= 8 else { return nil }
+            return result
+        }
+        /// Include the two exact rest keys. Bound the number of authored
+        /// samples independently from the actor's companion and camera.
+        func samples(_ cut:Range<Int>) -> [Int] {
+            guard let range = window(cut) else { return [] }
+            let length = range.upperBound-range.lowerBound
+            let steps = min(96,length)
+            var frames = (0...steps).map { range.lowerBound + length*$0/steps }
+            if range.lowerBound != cut.lowerBound { frames.insert(cut.lowerBound,at:0) }
+            if range.upperBound != cut.upperBound-1 { frames.append(cut.upperBound-1) }
+            return frames
+        }
+        func phase(_ frame:Int, in window:ClosedRange<Int>) -> Double {
+            Double(min(window.upperBound,max(window.lowerBound,frame))-window.lowerBound) /
+                Double(window.upperBound-window.lowerBound)
+        }
+    }
+
     struct Shot: Codable, Equatable {
         var beat:String
         var lens:String
@@ -271,6 +308,7 @@ struct DirectorBoard: Codable, Equatable {
         var cue:MusicCue? = nil
         var cueAt:Int? = nil
         var cameraTiming:CameraTiming? = nil
+        var gestureTiming:[GestureTiming]? = nil
         func checkedCue(number:Int) throws {
             guard let cueAt else { return }
             guard let cue, cue != .bed, (0...75).contains(cueAt) else {
@@ -458,6 +496,20 @@ struct DirectorBoard: Codable, Equatable {
             if let j = s.moves.firstIndex(where:{ !Self.moves.contains($0) }) {
                 throw DirectionFailure("\(shot) 第 \(j+1) 位角色的动作 moves 不支持，请选用\(Self.moves.joined(separator:"、"))。")
             }
+            if let cues = s.gestureTiming {
+                guard (1...cast.count).contains(cues.count), Set(cues.map(\.actor)).count == cues.count,
+                      s.prop == nil, s.carry == nil, !FilmActionMatch.hasRequest(brief),
+                      !s.moves.contains(where:{ ["握手","拥抱","共同抬举","共同搬运","共同推拉","抛出","接住"].contains($0) }) else {
+                    throw DirectionFailure("\(shot) 的 gestureTiming 每位演员最多一个，不能与持物、接触或动作接切混用。")
+                }
+                for cue in cues {
+                    guard cue.valid, cast.indices.contains(cue.actor),
+                          GestureTiming.moves.contains(s.moves[cue.actor]),
+                          (Self.focusIndex(s.lens,count:cast.count) ?? cue.actor) == cue.actor else {
+                        throw DirectionFailure("\(shot) 的 gestureTiming 仅限出镜角色原地点头、摇头、挥手或鞠躬。actor 从 0 开始，start、end 为 0–100 的整数百分比，至少间隔 25；strength 为 40–100。")
+                    }
+                }
+            }
             if let carrier = s.carry,
                (!cast.indices.contains(carrier) || s.prop == nil || s.moves.contains("抛出") || s.moves.contains("接住")) {
                 throw DirectionFailure("\(shot) 的携带 carry 需要一个有效角色下标和道具 prop，不能与抛接同镜。")
@@ -551,6 +603,7 @@ struct DirectorBoard: Codable, Equatable {
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only.
     {"title":"片名","setting":"暮色竹林","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
+    For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
     Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.
     Preserve the story order, including the subject of each action. Vary wide establishing shots, reactions and closing shots. Only use travel for deliberate displacement. For dialogue the speaker should face their partner. Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
@@ -624,6 +677,33 @@ struct DirectorBoard: Codable, Equatable {
             guard locked.count == shots.count,locked.allSatisfy({ (24...1440).contains($0) }),
                   locked.reduce(0,+) == seconds*24 else {
                 throw DirectionFailure("锁定镜头帧数与片长不一致，不会重新分配时长。")
+            }
+        }
+    }
+
+    func needsTimedArm(_ actor:Int) -> Bool {
+        shots.contains { shot in
+            shot.moves.indices.contains(actor) && shot.moves[actor] == "挥手" &&
+            shot.gestureTiming?.contains(where:{ $0.actor == actor }) == true
+        }
+    }
+
+    func validateGestures(brief:String,seconds:Int,imported:Set<Int> = []) throws {
+        guard shots.contains(where:{ $0.gestureTiming != nil }) else { return }
+        // Continuity indexes all cast slots; validate the entire board first,
+        // including partial drafts passed directly from the editor.
+        _ = try checked(brief:brief)
+        try validateClock(seconds)
+        let places = try FilmAgentStory.locations(brief,board:self)
+        let staging = try FilmSceneContinuity.plan(self,brief:brief,places:places)
+        let clock = cuts(seconds)
+        for (i,shot) in shots.enumerated() {
+            for cue in shot.gestureTiming ?? [] {
+                guard cast.indices.contains(cue.actor), !imported.contains(cue.actor),
+                      staging[i].start[cue.actor] == staging[i].end[cue.actor],
+                      cue.window(clock[i]) != nil else {
+                    throw DirectionFailure("镜头 \(i+1) 的 gestureTiming 需要原地分层演员和至少 8 帧间隔；请保持站位、延长动作或省略这一项。")
+                }
             }
         }
     }

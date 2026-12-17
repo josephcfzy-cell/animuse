@@ -32,7 +32,7 @@ enum MotionTracking {
     }
 
     enum Problem: LocalizedError {
-        case inconsistent(Int), window, hidden, radii
+        case inconsistent(Int), window, hidden, radii, reseed
         case source, duration, image, target, limit, seed, flat, lost(Int), ambiguous(Int), size, driver, changed, baseline, transforms, recoveryRange, continuity(Int)
         var errorDescription: String? {
             switch self {
@@ -40,6 +40,7 @@ enum MotionTracking {
             case .source: return "请选择从第 0 帧起的图片序列，或有有效片段区间的视频轨，不能已变换。"
             case .window: return "请在素材和工程内指定 2–43,200 个连续工程帧（从 0 起，含首尾），至少包含两张不同曝光。"
             case .radii: return "请指定工程帧范围，并按选点顺序为每一点写明模板/搜索半径（4–9/10–24 分析像素），其余点写“自动”。"
+            case .reseed: return "单点区间跟踪可在中间一次换图的起始帧重新选点。请关闭遮挡补间，并保证下一张曝光能可靠匹配。"
             case .hidden: return "跟踪区间内的参考画面须直接可见，不能有显隐切换、透明度动画、蒙版或变形。请缩短区间或用原始序列。"
             case .duration: return "曝光需要落在工程帧格内，时间不能重叠或超出工程。"
             case .image: return "无法分析这张图片。需完整、尺寸适中的 PNG，分析后短边至少 24 像素。"
@@ -60,6 +61,17 @@ enum MotionTracking {
         }
     }
 
+    /// A user-specified point on one later *exposure*, never a guessed
+    /// interpolation and never a new world origin for follow/stabilize.
+    struct Reseed: Equatable {
+        let frame: Int
+        let uv: Vec2
+        init?(frame:Int, uv:Vec2) {
+            guard frame > 0, uv.x > 0, uv.x < 1, uv.y > 0, uv.y < 1 else { return nil }
+            self.frame = frame; self.uv = uv
+        }
+    }
+
     struct Sample {
         let time: Double
         let uv: Vec2
@@ -67,16 +79,18 @@ enum MotionTracking {
         let point: Vec2
         let secondUV: Vec2?
         let secondPoint: Vec2?
-        // A zero score indicates an estimate; it must never be presented as
+        // -1 is explicit manual input. A zero score indicates an estimate; it must never be presented as
         // an image match. Retain separate anchor provenance for pair tracking.
         let firstEstimated: Bool
         let secondEstimated: Bool
+        var manual: Bool = false
         var extraUV: [Vec2] = []
         var extraEstimates: [Bool] = []
         var fitError: Double = 0
         var excluded: Int? = nil
         var estimated: Bool { excluded != nil || firstEstimated || secondEstimated || extraEstimates.contains(true) }
         var estimateLabel: String {
+            if manual { return "手动重选" }
             if !extraUV.isEmpty {
                 let flags = [firstEstimated,secondEstimated] + extraEstimates
                 let slots = flags.indices.filter { flags[$0] }.map { String($0+1) }
@@ -95,6 +109,7 @@ enum MotionTracking {
         let targetID: UUID
         let keyCount: Int
         let window: Window?
+        let reseed: Reseed?
         /// Empty request = legacy automatic selection. Results always carry
         /// the actual sizes retained by each matcher, in seed order.
         let requestedRadii: [TrackingRadii?]
@@ -324,11 +339,28 @@ enum MotionTracking {
               }) else { throw Problem.driver }
     }
 
+    /// Check the actual manual X/Y destination, not merely the key color.
+    static func matchesReseed(_ point:Reseed, sourceID:UUID, targetID:UUID,
+                              seed:Vec2, mode:Mode, in p:Project) -> Bool {
+        guard let source = p.layer(sourceID), let target = p.layer(targetID),
+              point.frame < 86_400*240 else { return false }
+        let t = p.frameClock.seconds(point.frame), b = source.bounds
+        let travel = Vec2((point.uv.x-seed.x)*b.width,(point.uv.y-seed.y)*b.height)
+        let expected:Vec2
+        switch mode {
+        case .follow: expected = travel
+        case .stabilize: expected = travel * -1.0
+        case .pin: expected = Vec2(b.minX+point.uv.x*b.width,b.minY+point.uv.y*b.height) - target.pivot
+        }
+        let actual = Vec2(target.anim.x.value(at:t),target.anim.y.value(at:t))
+        return actual.distance(to:expected) < 1e-6
+    }
+
     /// Validate the actual authored tracks, not a planner assertion. All
     /// unrequested channels, IDs, clips and original pictures must survive.
     /// The local receipt stores counts and clock values only, never a name,
     /// seed, filename, identifier, or image byte.
-    static func windowReadback(_ window:Window, targetID:UUID, pair:Bool,
+    static func windowReadback(_ window:Window, targetID:UUID, pair:Bool, reseed:Reseed? = nil,
                                before:Project, after:Project) -> [String:Int]? {
         guard let i = before.layerIndex(targetID), after.layers.indices.contains(i),
               after.layers[i].id == targetID, let count = before.frameClock.count(seconds:before.duration),
@@ -357,6 +389,15 @@ enum MotionTracking {
             previous = t
         }
         for (track,rest) in tracks {
+            let manualTimes = track.keys.filter { $0.editorialLabel == .violet }.map(\.time)
+            if let reseed {
+                guard !pair, window.first < reseed.frame, reseed.frame < window.last,
+                      manualTimes == [clock.seconds(reseed.frame)],
+                      let cut = track.keys.firstIndex(where: { $0.time == clock.seconds(reseed.frame) }),
+                      cut > 0, track.keys[cut-1].time == clock.seconds(reseed.frame-1),
+                      track.keys[cut-1].easing == .segmentStep,
+                      !track.keys.contains(where:{ $0.editorialLabel == .orange }) else { return nil }
+            } else if !manualTimes.isEmpty { return nil }
             guard track.keys.map(\.time) == times, track.keys.allSatisfy({ $0.value.isFinite }) else { return nil }
             if window.first > 0 {
                 guard track.keys.first?.value == rest, track.keys.first?.easing == .segmentStep else { return nil }
@@ -396,7 +437,15 @@ enum MotionTracking {
             self.requestedRadii = radii
         }
 
-        mutating func consume(_ image: TrackingFrame, at i: Int, times: [Double]) throws {
+        mutating func consume(_ image: TrackingFrame, at i: Int, times: [Double], manual:Vec2? = nil) throws {
+            if let manual {
+                // Reset only the appearance and predictive velocity, never
+                // past measurements or the original motion reference.
+                guard i > 0, i+1 < times.count, marks.count == i, maxGap == 0 else { throw Problem.reseed }
+                matcher = try MotionMatcher(frame:image,seed:manual,radii:requestedRadii)
+                marks.append(Mark(uv:manual,score:1))
+                return
+            }
             guard var running = matcher else {
                 matcher = try MotionMatcher(frame:image,seed:seed,radii:requestedRadii)
                 marks.append(Mark(uv:seed,score:1))
@@ -522,10 +571,23 @@ enum MotionTracking {
         return candidate
     }
 
+    private static func reseedIndex(_ frame:Int, window:Window?, times:[Double], in p:Project) throws -> Int {
+        guard let window, frame > window.first, frame < window.last,
+              let index = times.firstIndex(of:p.frameClock.seconds(frame)), index > 0, index+1 < times.count
+        else { throw Problem.reseed }
+        return index
+    }
+
+    static func reseedPNG(sourceID:UUID, frame:Int, window:Window, in p:Project) throws -> Data {
+        let all = try exposures(sourceID,window:window,verifyPose:true,in:p)
+        let index = try reseedIndex(frame,window:window,times:all.map(\.time),in:p)
+        return try TrackingFrame.pngData(all[index].png)
+    }
+
     static func prepare(sourceID: UUID, targetID: UUID, seed: Vec2, mode: Mode = .follow,
                         secondSeed: Vec2? = nil, maxGap: Int = 0,
                         extraSeeds:[Vec2] = [], rejectOne:Bool = false, window: Window? = nil,
-                        radii: [TrackingRadii?] = [],
+                        radii: [TrackingRadii?] = [], reseed:Reseed? = nil,
                         in p: Project) throws -> Preview {
         guard !rejectOne || extraSeeds.count >= 2 else { throw Problem.seed }
         guard extraSeeds.count <= markerLimit-2, extraSeeds.isEmpty || secondSeed != nil else { throw Problem.seed }
@@ -556,12 +618,17 @@ enum MotionTracking {
         var secondary = secondSeed.map { Trace(seed:$0,maxGap:maxGap,radii:choices[1]) }
         var samples = [Sample]()
         let times = frames.map(\.time)
+        let restart = try reseed.map { point -> Int in
+            guard secondSeed == nil, maxGap == 0 else { throw Problem.reseed }
+            return try reseedIndex(point.frame,window:window,times:times,in:p)
+        }
         var imageSize = Vec2.zero
         for (i, frame) in frames.enumerated() {
             try Task.checkCancellation()
             let image = try TrackingFrame.decode(frame.png)
             if i == 0 { imageSize = Vec2(Double(image.width),Double(image.height)) }
-            try primary.consume(image,at:i,times:times)
+            guard imageSize == Vec2(Double(image.width),Double(image.height)) else { throw Problem.size }
+            try primary.consume(image,at:i,times:times,manual:i == restart ? reseed?.uv : nil)
             try secondary?.consume(image,at:i,times:times)
             for j in additional.indices {
                 try Task.checkCancellation()
@@ -569,6 +636,7 @@ enum MotionTracking {
             }
         }
         try primary.finish(times.count)
+        if let restart, primary.marks[restart+1].score < 0.85 { throw Problem.reseed }
         try secondary?.finish(times.count)
         for j in additional.indices { try additional[j].finish(times.count) }
         let measured = ([primary.measuredRadii,secondary?.measuredRadii] + additional.map(\.measuredRadii)).compactMap { $0 }
@@ -604,10 +672,10 @@ enum MotionTracking {
                 if rejectOne { fits.append(try consensus(original,current,weights:weights,pixels:pixels,at:i)) }
                 else { fits.append(try similarity(original,current,weights:weights,pixels:pixels,at:i)) }
             }
-            samples.append(Sample(time:t,uv:a.uv,score:score,point:world(a.uv),
+            samples.append(Sample(time:t,uv:a.uv,score:i == restart ? -1 : score,point:world(a.uv),
                                   secondUV:other?.uv,secondPoint:other.map { world($0.uv) },
                                   firstEstimated:a.estimated,secondEstimated:other?.estimated ?? false,
-                                  extraUV:more.map(\.uv),extraEstimates:more.map(\.estimated),
+                                  manual:i == restart,extraUV:more.map(\.uv),extraEstimates:more.map(\.estimated),
                                   fitError:fits.last?.worst ?? 0,excluded:fits.last?.excluded))
         }
         guard let first = samples.first else { throw Problem.source }
@@ -653,6 +721,7 @@ enum MotionTracking {
                 func key(_ value: Double) -> Keyframe {
                     var result = Keyframe(time:time,value:value,easing:.linear)
                     if s.estimated { result.editorialLabel = .orange }
+                    if s.manual && time == s.time { result.editorialLabel = .violet }
                     return result
                 }
                 x.append(key(delta.x)); y.append(key(delta.y))
@@ -666,6 +735,12 @@ enum MotionTracking {
                 let next = Int((samples[i+1].time * p.frameRate).rounded())
                 let lastHeld = p.frameClock.seconds(next - 1)
                 if lastHeld > s.time + 1e-8 { append(lastHeld) }
+                // An abrupt change of appearance must not leak a fractional
+                // translation into the previous exposure during shutter rays.
+                if samples[i+1].manual {
+                    x[x.count-1].easing = .segmentStep
+                    y[y.count-1].easing = .segmentStep
+                }
             } else if let window {
                 // Keep the last measured transform until the actual out tick,
                 // even if the final exposure started many frames earlier.
@@ -700,11 +775,14 @@ enum MotionTracking {
             draft.layers[index].anim.scaleX.keys = scalesX
             draft.layers[index].anim.scaleY.keys = scalesY
         }
-        if let window, windowReadback(window,targetID:targetID,pair:secondSeed != nil,before:p,after:draft) == nil {
+        if let window, windowReadback(window,targetID:targetID,pair:secondSeed != nil,reseed:reseed,before:p,after:draft) == nil {
+            throw Problem.changed
+        }
+        if let reseed, !matchesReseed(reseed,sourceID:sourceID,targetID:targetID,seed:seed,mode:mode,in:draft) {
             throw Problem.changed
         }
         return Preview(project: draft, samples: samples, targetID: targetID, keyCount: x.count,
-                       window:window, requestedRadii:radii, measuredRadii:measured, pictures:frames.map(\.png))
+                       window:window, reseed:reseed, requestedRadii:radii, measuredRadii:measured, pictures:frames.map(\.png))
     }
 
     /// The model and the UI use the same calibrated, all-or-nothing solver.

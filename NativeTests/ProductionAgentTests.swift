@@ -204,6 +204,54 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertTrue(FilmAgentStory.music(spoken.story))
     }
 
+    func testStationaryGestureTimingKeepsShotCameraAndPartnerClock() throws {
+        var board = DirectorBoard.legend
+        board.lockedShotFrames = [61,40,40,50,48,49]
+        board.shots[1].lens = "双人"
+        board.shots[1].moves = ["挥手","蓄力"]
+        let sources:[DirectorStage.Source] = [.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)]
+        let brief = "武松打虎"
+        let original = try DirectorStage.compile(board,brief:brief,seconds:12,sources:sources,original:Project())
+        let legacy = try JSONEncoder().encode(board)
+        XCTAssertFalse(String(decoding:legacy,as:UTF8.self).contains("gestureTiming"))
+        let timing = DirectorBoard.GestureTiming(actor:0,start:25,end:75,strength:80)
+        board.shots[1].gestureTiming = [timing]
+        let copy = try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(board))
+        XCTAssertEqual(copy,board)
+        let p = try DirectorStage.compile(copy,brief:brief,seconds:12,sources:sources,original:Project())
+        XCTAssertEqual(try DirectorStage.gestureNotes(copy,seconds:12,in:p),["镜 2 · 武松 · 挥手 F71→F90 · 强度 80%"])
+        let arm = try XCTUnwrap(p.layers.first { $0.name == "武松 · 近臂" }).anim.rotation
+        XCTAssertEqual(arm.value(at:69.0/24),0,accuracy:1e-8)
+        XCTAssertLessThan(arm.value(at:81.0/24),-55)
+        XCTAssertEqual(arm.value(at:95.0/24),0,accuracy:1e-8)
+        XCTAssertEqual(p.markersList.map(\.time),original.markersList.map(\.time))
+        let before = try XCTUnwrap(original.layers.first { $0.name == "猛虎 · 尾" }).anim.rotation
+        let after = try XCTUnwrap(p.layers.first { $0.name == "猛虎 · 尾" }).anim.rotation
+        for (a,b) in [(before,after),(original.camera.zoom,p.camera.zoom),(original.camera.x,p.camera.x)] {
+            XCTAssertEqual(a.keys.map(\.time),b.keys.map(\.time))
+            XCTAssertEqual(a.keys.map(\.value),b.keys.map(\.value))
+        }
+        XCTAssertThrowsError(try board.validateGestures(brief:brief,seconds:12,imported:[0]))
+        var bad = board
+        bad.shots[1].end[0] += 1
+        XCTAssertThrowsError(try bad.validateGestures(brief:brief,seconds:12))
+        let rejected:[[DirectorBoard.GestureTiming]] = [[timing,timing],[],[.init(actor:Int.max,start:0,end:100)],
+                [.init(actor:0,start:Int.min,end:Int.max)],[.init(actor:0,start:10,end:100,strength:39)],
+                [.init(actor:0,start:50,end:100,strength:101)],[.init(actor:1,start:0,end:100)]]
+        for cues in rejected {
+            bad = board
+            bad.shots[1].gestureTiming = cues
+            XCTAssertThrowsError(try bad.checked(brief:brief))
+        }
+        XCTAssertNil(DirectorBoard.GestureTiming(actor:0,start:0,end:25).window(0..<24))
+        bad = board
+        bad.shots[1].moves[0] = "鞠躬"
+        var bow = try DirectorStage.compile(bad,brief:brief,seconds:12,sources:sources,original:Project())
+        let root = try XCTUnwrap(bow.layers.firstIndex { $0.name == "武松" })
+        bow.layers[root].anim.rotation.setKey(time:81.0/24,value:0,easing:.linear)
+        XCTAssertThrowsError(try DirectorStage.gestureNotes(bad,seconds:12,in:bow))
+    }
+
     func testTimedLensUsesExposureEndpointsWithoutRetimingActors() throws {
         var board = DirectorBoard.legend
         board.lockedShotFrames = [61,40,40,50,48,49]

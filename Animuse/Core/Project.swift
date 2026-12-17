@@ -4923,8 +4923,8 @@ enum CompositeMaskGraph {
 
     // Restrict the private raster path to a static embedded alpha plate.
     // No arbitrary visible bitmaps, APNG, remote lookup, mesh, or
-    // stretching. Source-local axis reflections and fixed quarter turns
-    // preserve original texel pitch.
+    // stretching. A fixed rotation and independent local reflections are
+    // isometries. Oblique taps interpolate; no resampled image is stored.
     static func isPupilAlphaPNG(_ row:Layer,in p:Project) -> Bool {
         guard let lens = p.camera.multiplane, lens.enabled, lens.photoDefocus?.iris != nil,
               lens.camera3D?.enabled != true, lens.perspective == 0,
@@ -5137,7 +5137,7 @@ enum MaskStackEdit {
             }
         }
 
-        static let rotations = [0,90,180,270]
+        static let rotations = 0...359
         let degrees:Int
         let mirrored:Bool
         let mirroredY:Bool
@@ -5261,7 +5261,7 @@ enum MaskStackEdit {
             case .source: return "普通蒙版源须为无特效矢量或未变形的 PNG。把隔离组用作来源时请选择组合成蒙版。"
             case .nested: return "普通蒙版不能以自身或另一层的蒙版结果为来源。请用无循环的组合成蒙版。"
             case .png: return "蒙版源的 PNG 素材缺失或无效。"
-            case .plateRegistration: return "请选择本层独用、隐藏、未绑定的平行有限光圈 RGBA 蒙版。支持固定 0°、90°、180°、270°，可独立选原图水平、垂直镜像。"
+            case .plateRegistration: return "请选择本层独用、隐藏、未绑定的平行有限光圈 RGBA 蒙版。支持固定 0° 至 359° 整数旋转，可独立选原图水平、垂直镜像。"
             case .plateOffset: return "请选择独用的隐藏 RGBA 蒙版，用 0.25 像素步长在各轴 ±64 像素内偏移，至少一个轴非零。"
             case .unchanged: return "指定蒙版的位置或强度没有变化。"
             case .fillOnly: return "排除描边只适用于无特效的矢量蒙版来源，不适用于豁免层、位图或其他非矢量层。"

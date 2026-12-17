@@ -20,6 +20,10 @@ def create(i, alt=""):
                     val = 200 if (u*u+v*v)<44 else 32
                     if (u<0 and v<1) or (u>2 and v<-1): val = 118
                     f[(cy+v)*w+cx+u] = val + (u*19+v*37+7*u*v)%29 + i%12
+                    if alt.startswith("changed"):
+                        # Landmark remains at same trajectory but changes its
+                        # texture instantly. Reusing the old template fails.
+                        f[(cy+v)*w+cx+u] = 22 + (u*31 + v*13 + u*v*57 + 17*(v*v-u*3+v*7)) % 202 + i%7
     else: f = [32] * (w*h)
     if alt.startswith("pair"):
         for v in range(-8,9):
@@ -29,6 +33,7 @@ def create(i, alt=""):
                 f[(y+4*i+v)*w+x+48-i+u] = val+(u*9-v*7+u*v)%24
     (out/(alt or f"{i:02d}")).with_suffix(".png").write_bytes(png(w,h,f))
 for i in range(24): create(i)
+for i in range(6,24): create(i,f"changed{i}")
 create(0, "flat")
 create(1, "ambiguous")
 create(2, "resize")

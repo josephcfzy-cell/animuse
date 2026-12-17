@@ -154,7 +154,69 @@ extension FilmAgentTests {
         FilmFixture.reset()
     }
 
+    private static func timedGestureChecks() async throws {
+        let story = "生成6秒武松打虎短片，第二镜武松先点头，猛虎随后摇头，不要配乐"
+        var board = DirectorBoard.legend
+        board.shots[1].lens = "双人"
+        board.shots[1].moves = ["点头","摇头"]
+        board.shots[1].end = [33,82]
+        board.shots[1].gestureTiming = [.init(actor:0,start:0,end:50,strength:80),
+                                        .init(actor:1,start:50,end:100,strength:65)]
+        var bad = board
+        bad.shots[1].gestureTiming = [.init(actor:0,start:10,end:15)]
+        for provider in [CloudProvider.openAI,.anthropic] {
+            FilmFixture.reset(boards:[bad,board])
+            let vm = AppModel()
+            vm.plannerKind = .cloud; vm.cloudProvider = provider
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"; vm.cloudModel = "glm-5.4"
+            await vm.runConversationFilm(.init(brief:story,requiresModelAPI:true),protocolClass:FilmFixture.self)
+            let calls = FilmFixture.calls
+            check(calls.count == 4 && calls[0].contains("gestureTiming") && calls[1].contains("镜头 2 的 gestureTiming"),
+                  "reject invalid actor timing before drawing")
+            check(vm.commits == 1 && vm.project.audio == nil,"staggered gestures commit once: \(vm.notes)")
+            let p = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(vm.project))
+            try ProjectFile.validate(p)
+            let notes = try DirectorStage.gestureNotes(board,seconds:6,in:p)
+            check(notes == ["镜 2 · 武松 · 点头 F26→F37 · 强度 80%","镜 2 · 猛虎 · 摇头 F37→F48 · 强度 65%"] &&
+                  notes.allSatisfy({ vm.filmAgent.steps.contains($0) }),"exact actor windows survive reopen")
+            guard let i = p.layers.firstIndex(where:{ $0.name == "武松 · 头" }),
+                  let j = p.layers.firstIndex(where:{ $0.name == "猛虎 · 头" }) else { throw DirectionFailure("原画缺头部") }
+            let lead = p.layers[i].anim.rotation, other = p.layers[j].anim.rotation
+            check(abs(lead.value(at:29.0/24)) > 2 && other.value(at:29.0/24) == 0 &&
+                  abs(lead.value(at:42.0/24)) < 1e-7 && abs(other.value(at:42.0/24)) > 1,
+                  "opposite hold and reaction on two actors")
+            var changed = p
+            changed.layers[i].anim.rotation.setKey(time:42.0/24,value:2,easing:.linear)
+            check((try? DirectorStage.gestureNotes(board,seconds:6,in:changed)) == nil,"no concealed second nod")
+            changed = p
+            changed.layers[j].anim.x.setKey(time:42.0/24,value:0,easing:.linear)
+            check((try? DirectorStage.gestureNotes(board,seconds:6,in:changed)) == nil,"reject missing lateral shake")
+            // Mouth switch migration must retain the very same keyed readback.
+            var speaking = p
+            let pose = [VectorShape(fillHex:"#884433",commands:Shapes.ellipse(center:Vec2(0,-350),rx:6,ry:2))]
+            _ = try FilmAgentStory.prepareSpeaker("武松",localLead:false,device:false,
+                drawnMouths:Array(repeating:pose,count:4),in:&speaking)
+            let migrated = try DirectorStage.gestureNotes(board,seconds:6,in:speaking)
+            check(migrated == notes,"speech wrapper preserves actor timing")
+
+            // The fixture intentionally lacks a separate near arm. Never
+            // install a silent non-wave or overwrite the previous film.
+            var wave = board
+            wave.shots[1].moves[0] = "挥手"
+            FilmFixture.reset(boards:[wave])
+            let before = vm.project.layers.map(\.id)
+            let waving = story.replacingOccurrences(of:"点头",with:"挥手")
+            await vm.runConversationFilm(.init(brief:waving,requiresModelAPI:true),protocolClass:FilmFixture.self)
+            let rejected = FilmFixture.calls
+            check(rejected.count == 3 && rejected[1].contains("separate 近臂") &&
+                  rejected[2].contains("定时挥手需要独立") && vm.commits == 1 &&
+                  vm.project.layers.map(\.id) == before,"missing arm rejected inside drawing retry")
+        }
+        FilmFixture.reset()
+    }
+
     static func boardChecks() async throws {
+        try await timedGestureChecks()
         try await timedLensChecks()
         try await directedScoreChecks()
         verifyAllPlacements()

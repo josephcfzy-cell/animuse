@@ -28,6 +28,31 @@ class RunnerContract(unittest.TestCase):
         with self.assertRaises(run.Blocked):
             run.check_manifest(run.TESTS + run.TESTS)
 
+    def test_manifest_uses_test_type_not_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "project.yml").write_text(f"  {run.SCHEME}:\n    - AnimuseNativeTests\n")
+            folder = root / "NativeTests"
+            folder.mkdir()
+            (folder / "Primary.swift").write_text(
+                "final class Primary: XCTestCase {\n"
+                "    func testOne() {}\n"
+                "}\n"
+                "final class Neighbor: XCTestCase {\n"
+                "    func testTwo() {}\n"
+                "}\n"
+            )
+            companion = folder / "Helper.swift"
+            companion.write_text("extension Primary {\n    @MainActor func testThree() {}\n}\n")
+            names = ["AnimuseNativeTests/Primary/testOne", "AnimuseNativeTests/Neighbor/testTwo",
+                     "AnimuseNativeTests/Primary/testThree"]
+            run.check_manifest(names, root)
+            with self.assertRaisesRegex(run.Blocked, "Missing or ambiguous test"):
+                run.check_manifest(["AnimuseNativeTests/Primary/testTwo"], root)
+            companion.write_text("extension Primary {\n    func testOne() {}\n}\n")
+            with self.assertRaisesRegex(run.Blocked, "Missing or ambiguous test"):
+                run.check_manifest(names[:1], root)
+
     def test_isolated_copy_preserves_production(self):
         original = run.provenance()
         with tempfile.TemporaryDirectory() as tmp:

@@ -8,8 +8,8 @@ import FoundationNetworking
 /// never receives a project dump and never authorizes committing edits.
 struct StudioToolSession {
     private static let example = "工具对话：检查图层《主角》，然后把图层《主角》移动到画布中央，持续1秒"
-    static let usage = "请把图层的名字放在《》里。例如「" + example + "」。同一条消息最多六步，可检查图层、画布、镜头，再设置图层显隐、透明度动画、中央运镜或底色。主体构图示例：检查所选图层；检查镜头；把镜头对准它，占画面50%，用时1秒。连续跟拍：检查所选图层；检查镜头；镜头跟拍它，留边15%，持续1秒。"
-    static let disclosure = "工具对话会把这条指令的匿名步骤和获准的少量工程数值（如尺寸、当前帧、居中偏移、主体构图所需的目标倍率或跟拍的起始帧与帧数）提供给所选云端模型。不发送名称、素材、路径、备注或聊天历史。"
+    static let usage = "请把图层的名字放在《》里。例如「" + example + "」。同一条消息最多六步，可检查图层、画布、镜头，再设置图层显隐、透明度动画、中央运镜或底色。主体构图示例：检查所选图层；检查镜头；把镜头对准它，占画面50%，用时1秒。连续跟拍：检查所选图层；检查镜头；镜头跟拍它，留边15%，持续1秒。双层换位：检查图层《主角》；检查图层《搭档》；两层绕行换位，至少相隔8像素，持续1秒。"
+    static let disclosure = "工具对话会把这条指令的匿名步骤和获准的少量工程数值（如尺寸、当前帧、居中偏移、主体构图所需的目标倍率或跟拍的起始帧与帧数、换位可选方向）提供给所选云端模型。不发送名称、素材、路径、备注或聊天历史。"
     static let unavailable = "工具对话需要配置支持工具调用的模型 API。模型返回调用，本机核对并执行；不会自动探测、换服务或改走离线指令。"
     static let stopped = "工具对话已停止，当前工程没有改动。"
     static func claims(_ text:String) -> Bool {
@@ -17,12 +17,13 @@ struct StudioToolSession {
     }
 
     enum Problem: LocalizedError {
-        case invalid, target, unsupported, stale, insufficient, inconsistent, requestBudget, fitGeometry, fitCamera, fitRange, followWindow, followGeometry
+        case invalid, target, unsupported, stale, insufficient, inconsistent, requestBudget, fitGeometry, fitCamera, fitRange, followWindow, followGeometry, swapGeometry
         var errorDescription:String? {
             switch self {
             case .invalid: return "工具调用不符合本轮授权的步骤、参数或顺序。工程没有改动。"
             case .requestBudget: return "下一次模型请求超过大小上限，未发送。请按镜头或操作拆分任务后重试。"
             case .target: return "找不到唯一的本机图层，或目标属于外部引用。请使用一个完整名称或先在画布选中图层。"
+            case .swapGeometry: return "换位需要两个独立可见、位置轨为空的平面图层。请检查片内时长、标记、画布边界和两层间距。工程未改动。"
             case .followWindow: return "请选择片内 2–120 帧的空闲平面镜头，播放头需在整帧上，不能覆盖现有跟拍、镜头键或跨越标记。工程未改动。"
             case .followGeometry: return "跟拍区间内有帧看不到主体、几何不符或倍率超限，请检查遮罩、留边和图层可见性。工程未改动。"
             case .fitGeometry: return "运镜终点未能测量可见的主体。请选择无蒙版的本机图层或角色组，检查结束时是否可见。工程未改动。"
@@ -37,7 +38,7 @@ struct StudioToolSession {
     }
 
     enum Operation: Equatable {
-        case scene, layer(Int), camera
+        case scene, layer(Int), camera, swapPositions(Int,Double)
         case frameSubject(Int,Int,Double), followSubject(Int,Int,Double)
         case eye(Int,Bool), center(Int,Double), opacity(Int,Double,Double), pan(Double), background(String)
         var isRead:Bool {
@@ -105,6 +106,7 @@ struct StudioToolSession {
         for part in parts {
             let t = part.trimmingCharacters(in:.whitespaces)
             if !clauses.isEmpty, match(#"(?:持续|用时|用)"# + duration,t) != nil ||
+                match(#"至少相隔\s*[0-9]{1,3}\s*像素(?:\s*持续"# + duration + ")?",t) != nil ||
                 match(#"(?:占画面|留边)\s*[0-9]{1,3}\s*[%％](?:\s*(?:持续|用时|用)"# + duration + ")?",t) != nil {
                 clauses[clauses.count-1] += " " + t
             }
@@ -126,6 +128,11 @@ struct StudioToolSession {
                       let slot = target(m[1]), let percent = Int(m[2]), (0...100).contains(percent), let time = bounded(m[3]) {
                 operations.append(.opacity(slot,Double(percent)/100,time))
                 phrases.append("把 SLOT_\(slot) 透明度改到 \(percent)%，持续 \(time) 秒")
+            } else if let m = match(#"两层绕行换位\s*至少相隔\s*([0-9]{1,3})\s*像素\s*持续"# + duration,t),
+                      let gap = Int(m[1]), (0...256).contains(gap), let time = bounded(m[2]), time >= 0.1,
+                      operations == [Operation.layer(1),.layer(2)] {
+                operations.append(.swapPositions(gap,time))
+                phrases.append("SLOT_1 与 SLOT_2 绕行换位，至少相隔 \(gap) 像素，持续 \(time) 秒")
             } else if let m = match(#"(?:让)?(?:镜头|相机|摄影机)跟拍\s*"# + name + #"\s*留边\s*([0-9]{1,2})\s*[%％]\s*持续"# + duration,t),
                       let slot = target(m[1]), let margin = Int(m[2]), (2...40).contains(margin),
                       let time = bounded(m[3]), operations == [Operation.layer(slot),.camera] {
@@ -159,6 +166,8 @@ struct StudioToolSession {
         // that can hide its subject or silently replace an existing cue.
         if operations.contains(where:{ if case .followSubject = $0 { return true }; return false }),
            operations.count != 3 { return nil }
+        if operations.contains(where:{ if case .swapPositions = $0 { return true }; return false }),
+           operations.count != 3 { return nil }
         self.operations = operations
         self.slots = slots
         sanitized = phrases.joined(separator:"；")
@@ -178,6 +187,7 @@ extension StudioToolSession.Operation {
         case .opacity: return "animate_opacity"
         case .pan: return "center_camera"
         case .frameSubject: return "frame_subject"
+        case .swapPositions: return "swap_layer_positions"
         case .followSubject: return "follow_subject"
         case .background: return "set_background"
         }
@@ -196,7 +206,7 @@ extension StudioToolSession.Operation {
         if let slot { props["slot"] = ["type":"integer","enum":[slot],"description":"The authorized SLOT_N as an integer."] as [String:Any] }
         switch self {
         case .scene: description = "Inspect canvas width, height, playhead frame, frame rate, frame count and resource counts. No names or bytes."
-        case .layer: description = "Inspect one approved slot: authored eye, opacity and only the offset needed for a later authorized centering step, if applicable."
+        case .layer: description = "Inspect one approved slot: authored eye and opacity. Return offsets only for authorized centering; for a requested exchange the second inspection returns allowed_turns only in addition to eye and opacity."
         case .camera: description = "Inspect flat camera centering. Only share authorized pan offsets or the next frame_subject fit (dx, dy, zoom) or follow_subject frame window (first_frame, frame_count) for the previously inspected slot."
         case .eye(_,let shown):
             description = "Stage the authorized saved eye on or off. Do not alter authored opacity or remove the layer."
@@ -215,6 +225,13 @@ extension StudioToolSession.Operation {
             props["duration_s"] = ["type":"number","enum":[duration]] as [String:Any]
             props["dx"] = ["type":"number","description":"dx from inspect_camera."]
             props["dy"] = ["type":"number","description":"dy from inspect_camera."]
+        case .swapPositions(let gap,let duration):
+            description = "Exchange SLOT_1 and SLOT_2 via two synchronized eased legs. Choose one turn from allowed_turns on the latest inspect_layer. No coordinates."
+            props["slot"] = ["type":"integer","enum":[1]] as [String:Any]
+            props["partner_slot"] = ["type":"integer","enum":[2]] as [String:Any]
+            props["gap_px"] = ["type":"integer","enum":[gap]] as [String:Any]
+            props["duration_s"] = ["type":"number","enum":[duration]] as [String:Any]
+            props["turn"] = ["type":"string","enum":["clockwise","counterclockwise"]] as [String:Any]
         case .followSubject(_,let margin,let duration):
             description = "Create one editable, steady, auto-zoom subject cue with an exclusive out point. Copy first_frame and frame_count from inspect_camera, never derive or extend them. No baked keys."
             props["margin_percent"] = ["type":"integer","enum":[margin]] as [String:Any]
@@ -244,6 +261,7 @@ extension StudioToolSession.Operation {
         case .opacity: return "预演透明度动画"
         case .pan: return "预演镜头居中"
         case .frameSubject: return "预演主体构图与推拉"
+        case .swapPositions: return "核验两层绕行间距与换位"
         case .followSubject: return "核验逐帧跟拍与自动构图"
         case .background: return "预演画布底色"
         }
@@ -419,6 +437,152 @@ extension StudioToolSession {
             return combined
         }
 
+        /// An anonymous two-layer blocking operation. Only the feasible
+        /// directions travel back to the model; geometry stays on device.
+        private struct ExchangeRoute {
+            let boxes:[Rect]
+            let gap:Int
+            let duration:Double
+            let via:[String:Vec2] // displacement of the first subject at the bend
+            var turns:[String] { Array(via.keys) }
+            var delta:Vec2 { boxes[1].center - boxes[0].center }
+        }
+        private var pendingSwap:ExchangeRoute?
+        private var checkedSwap:(route:ExchangeRoute,bend:Vec2)?
+        private var verifiedSwap = false
+
+        private func exchange(gap:Int,duration:Double) throws -> ExchangeRoute {
+            try time(duration)
+            guard draft.layers.count <= 256, draft.bones.count <= 256, draft.filmMaster == nil,
+                  (2...120).contains(duration*draft.frameRate), at+duration < draft.duration,
+                  !draft.markersList.contains(where:{ $0.time > at && $0.time <= at+duration })
+            else { throw Problem.swapGeometry }
+            let pose = Pose(project:draft,time:at)
+            var boxes = [Rect]()
+            for slot in 1...2 {
+                let l = try layer(slot)
+                guard geometry(l) != nil, l.memberMask == nil, l.planeTravel == nil,
+                      !l.hasCurvers, !l.hasVisualEffects, !l.hasPointRig, !l.hasSmartShapes,
+                      !l.hasPaintKeys, l.art?.hasArtTracks != true, l.art?.hasAnimatedInk != true,
+                      l.anim.x.isEmpty, l.anim.y.isEmpty, !l.anim.x.isDiscrete, !l.anim.y.isDiscrete,
+                      let box = try? subjectBounds(l.id,in:draft,pose:pose), box.width > 0, box.height > 0
+                else { throw Problem.swapGeometry }
+                boxes.append(box)
+            }
+            let delta = boxes[1].center - boxes[0].center
+            // Relative motion follows D -> H -> -D with H perpendicular
+            // to D. Its closest approach is D*H/hypot(D,H), NOT H.
+            // Synchronized monotone easing only reparametrizes the legs.
+            let d = delta.length
+            let r = boxes.reduce(Double(gap)) { $0 + hypot($1.width,$1.height)/2 } + 0.0001
+            guard d.isFinite, d > r else { throw Problem.swapGeometry }
+            let h = r*d/sqrt((d-r)*(d+r))
+            func fits(_ box:Rect,_ center:Vec2) -> Bool {
+                center.x >= box.width/2 && center.x <= draft.canvasWidth-box.width/2 &&
+                center.y >= box.height/2 && center.y <= draft.canvasHeight-box.height/2
+            }
+            var via = [String:Vec2]()
+            for turn in ["clockwise","counterclockwise"] {
+                // Canvas Y grows down. The left subject travels above its
+                // partner for a clockwise exchange of horizontal positions.
+                let side:Double = turn == "clockwise" ? -1 : 1
+                let bend = (delta + delta.perpendicular * (side*h/d))/2
+                if boxes.indices.allSatisfy({ i in
+                    let box = boxes[i]
+                    return fits(box,box.center) && fits(box,boxes[1-i].center) &&
+                        fits(box,box.center + (i == 0 ? bend : -bend))
+                }) { via[turn] = bend }
+            }
+            guard !via.isEmpty else { throw Problem.swapGeometry }
+            return ExchangeRoute(boxes:boxes,gap:gap,duration:duration,via:via)
+        }
+
+        private mutating func stageSwap(_ route:ExchangeRoute,turn:String) throws {
+            guard let bend = route.via[turn], plan.actions.isEmpty, draft == original else { throw Problem.invalid }
+            let half = route.duration/2, finish = route.delta-bend
+            var step = PlanSpec()
+            for (leg,move) in [bend,finish].enumerated() {
+                for slot in 1...2 {
+                    var a = ActionSpec()
+                    a.preset = "raw"; a.shape = "layer"; a.target = try layer(slot).id.uuidString
+                    a.start = Double(leg)*half; a.duration = half; a.ease = "easeInOut"
+                    let offset = slot == 1 ? move : -move
+                    a.moveX = offset.x; a.moveY = offset.y
+                    step.actions.append(a)
+                }
+            }
+            let result = PreparedPlan(step,project:draft,at:at)
+            guard result.failure == nil, result.effects.isEmpty, result.report.items.count == 4,
+                  let next = result.editedProject, draft.layers.count == next.layers.count
+            else { throw Problem.inconsistent }
+            // Reconstruct the complete authorized edit, admitting only the
+            // fresh key UUIDs from the native planner, not its track data.
+            var allowed = draft
+            var keyIDs = Set<UUID>()
+            let times = [at,at+half,at+half+half]
+            func expected(_ source:Track,_ actual:Track,_ via:Double,_ end:Double) throws -> Track {
+                guard actual.keys.count == 3 else { throw Problem.inconsistent }
+                var track = source
+                let values = [0.0,via,end]
+                for n in times.indices {
+                    guard keyIDs.insert(actual.keys[n].id).inserted else { throw Problem.inconsistent }
+                    track.keys.append(Keyframe(id:actual.keys[n].id,time:times[n],value:values[n],easing:.easeInOut))
+                }
+                return track
+            }
+            for slot in 1...2 {
+                guard let i = draft.layerIndex(try layer(slot).id) else { throw Problem.target }
+                let actual = next.layers[i].anim
+                let middle = slot == 1 ? bend : -bend
+                let end = slot == 1 ? bend+finish : -(bend+finish)
+                allowed.layers[i].anim.x = try expected(draft.layers[i].anim.x,actual.x,middle.x,end.x)
+                allowed.layers[i].anim.y = try expected(draft.layers[i].anim.y,actual.y,middle.y,end.y)
+            }
+            guard allowed == next, keyIDs.count == 12 else { throw Problem.inconsistent }
+            report = result.report
+            let label = turn == "clockwise" ? "顺时针" : "逆时针"
+            for i in report.items.indices {
+                report.items[i].action.target = StudioDiscovery.label(try layer(i%2+1).name)
+                report.items[i].status = "\(label)绕行换位 · 第 \(i/2+1) 段 · 两层几何净距至少 \(route.gap) px。"
+            }
+            reports.append("\(label)绕行换位 · \(route.duration) 秒 · 按画布几何外接圆验距，不检查其他物体或相机裁切。")
+            plan.actions = step.actions
+            checkedSwap = (route,bend)
+            draft = next
+        }
+
+        mutating func verifySwap() async throws {
+            guard case .swapPositions = request.operations.last else { return }
+            guard let (route,bend) = checkedSwap else { throw Problem.inconsistent }
+            let members = try request.slots.map { try subjectMembers($0,in:draft) }
+            let end = at+route.duration, mid = at+route.duration/2
+            var samples = [at,mid,end]
+            let first = Int(ceil(at*draft.frameRate)), last = Int(floor(end*draft.frameRate))
+            guard members.count == 2, first <= last, last-first <= 120 else { throw Problem.inconsistent }
+            for i in first...last { samples.append(draft.frameClock.seconds(i)) }
+            for t in samples {
+                try Task.checkCancellation()
+                let pose = Pose(project:draft,time:t)
+                let phase = min(2,max(0,2*(t-at)/route.duration))
+                let step = phase <= 1 ? bend * Easing.easeInOut.apply(phase) :
+                    bend + (route.delta-bend) * Easing.easeInOut.apply(phase-1)
+                var centers = [Vec2]()
+                var required = Double(route.gap)
+                for i in 0...1 {
+                    let box = route.boxes[i]
+                    let expected = box.center + (i == 0 ? step : -step)
+                    guard let now = try? subjectBounds(members[i],pose:pose),
+                          abs(now.width-box.width) < 1e-6, abs(now.height-box.height) < 1e-6,
+                          now.center.distance(to:expected) < 1e-6
+                    else { throw Problem.swapGeometry }
+                    centers.append(now.center)
+                    required += hypot(now.width,now.height)/2
+                }
+                guard centers[0].distance(to:centers[1]) >= required else { throw Problem.swapGeometry }
+            }
+            verifiedSwap = true
+        }
+
         private func fit(_ slot:Int, percent:Int, duration:Double) throws -> Fit {
             let c = draft.camera, end = at+duration
             // Append to a clean camera tail only. No replacement of a
@@ -508,6 +672,7 @@ extension StudioToolSession {
             return expected
         }
         func sealed() throws -> PreparedPlan? {
+            if case .swapPositions = request.operations.last, !verifiedSwap { throw Problem.inconsistent }
             if case .followSubject = request.operations.last, !verifiedFollow { throw Problem.inconsistent }
             guard !plan.actions.isEmpty else { return nil }
             try ProjectFile.validate(draft)
@@ -516,6 +681,9 @@ extension StudioToolSession {
 
         mutating func run(_ op:Operation,call:StudioToolCall,remaining:ArraySlice<Operation>) throws -> Object {
             let args = call.arguments
+            verifiedSwap = false
+            let swap = pendingSwap
+            pendingSwap = nil
             verifiedFollow = false
             let window = pendingFollow
             pendingFollow = nil
@@ -545,7 +713,20 @@ extension StudioToolSession {
                     data["centerable"] = offset != nil
                     if let offset { data["dx"] = offset.x; data["dy"] = offset.y }
                 }
+                if case .swapPositions(let gap,let duration) = remaining.first {
+                    guard slot == 2, readLayers == [1,2] else { throw Problem.invalid }
+                    let route = try exchange(gap:gap,duration:duration)
+                    pendingSwap = route
+                    data["allowed_turns"] = route.turns.sorted()
+                }
                 return data
+            case .swapPositions(let gap,let duration):
+                guard remaining.isEmpty, readLayers == [1,2], let swap, swap.gap == gap, swap.duration == duration,
+                      try Self.number(args,"slot") == 1, try Self.number(args,"partner_slot") == 2,
+                      try Self.number(args,"gap_px") == Double(gap), try Self.number(args,"duration_s") == duration,
+                      let turn = args["turn"] as? String, swap.turns.contains(turn) else { throw Problem.invalid }
+                try stageSwap(swap,turn:turn)
+                return ["state":"staged_only","edited_tool":op.name]
             case .camera:
                 readCamera = true
                 if case .followSubject(let slot,let margin,let duration) = remaining.first {
@@ -938,6 +1119,7 @@ extension AppModel {
             history.append(try .init(call:call,output:output))
         }
         try current()
+        try await stage.verifySwap()
         try await stage.verifyFollow()
         guard ProcessInfo.processInfo.systemUptime - time <= 90 else { throw URLError(.timedOut) }
         try current()

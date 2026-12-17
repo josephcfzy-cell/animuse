@@ -21,4 +21,7 @@ ordered(film, "let explicitOffline = request.localOnly", "if request.requiresMod
 ordered(film, "func continueFilmDubbing", "requiresModelAPI:held.request.requiresModelAPI",
         "func continueConversationFilm", "requiresModelAPI:saved.request.requiresModelAPI")
 ordered(film, "let restoreAgent = request.requiresModelAPI", 'restoreAgent ? "Agent："')
+director = read("Animuse/App/ProductionAgent.swift")
+ordered(director, "static func agentFilmBrief", "FilmAgentStory.routingBrief(goal)", '"不要制作"',
+        'if FilmAgentStory.ShotTiming.claims(goal) { return goal }')
 print("PASS: text/attachments, API preflight, explicit offline path and retry routing (source only).")

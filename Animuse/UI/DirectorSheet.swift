@@ -468,6 +468,7 @@ struct DirectorSheet:View {
                 let checked = try timing?.apply($0) ?? $0
                 _ = try checked.checked(brief:timing == nil ? clean+" "+names.joined(separator:" ") : visualBrief)
                 try checked.validateClock(seconds)
+                try checked.validateGestures(brief:visualBrief,seconds:seconds)
                 try checked.verifyCast(names)
             }
             try client.authorize?()
@@ -487,6 +488,7 @@ struct DirectorSheet:View {
             try privacy.check(draftFields,remote:false)
             _ = try b.checked(brief:visualBrief)
             try b.validateClock(seconds)
+            try b.validateGestures(brief:visualBrief,seconds:seconds,imported:Set(branches.keys))
             if let timing = try exactTiming(),try timing.apply(b).lockedShotFrames != b.lockedShotFrames {
                 throw DirectionFailure("分镜时钟已变更，请重新规划。")
             }
@@ -505,12 +507,16 @@ struct DirectorSheet:View {
                     sources.append(.drawing(i == 0 ? DirectorArt.hero : DirectorArt.tiger))
                     trace.step("角色 \(i+1) · 内置分层")
                 } else {
-                    if drawings[i] == nil {
+                    let needArm = b.needsTimedArm(i)
+                    if drawings[i] == nil || (needArm && drawings[i]?.contains(where:{ $0.joint == "近臂" }) != true) {
                         status = "绘制角色 \(i+1) / \(b.cast.count)"
                         let role = b.cast[i]
                         let client = try service()
                         let input = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")
-                        let response = try await client.ask(DirectorDrawing.self,system:DirectorDrawing.instructions,input:input) { _ = try $0.parts() }
+                        let spec = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "")
+                        let response = try await client.ask(DirectorDrawing.self,system:spec,input:input) {
+                            try DirectorDrawing.requireArm(needArm,in:$0.parts())
+                        }
                         try client.authorize?()
                         drawings[i] = try response.parts()
                     }
@@ -525,6 +531,7 @@ struct DirectorSheet:View {
             for (i,s) in b.shots.enumerated() {
                 trace.step("镜 \(i+1) \(b.cuts(seconds)[i]) · \(s.lens) · \(s.moves.joined(separator:"/")) → \(s.end)")
             }
+            for note in try DirectorStage.gestureNotes(b,seconds:seconds,in:film) { trace.step(note) }
             for note in try DirectorStage.timedLensNotes(b,brief:visualBrief,seconds:seconds,in:film) { trace.step(note) }
             status = "渲染并检查预演"
             let times = (0..<(seconds*4)).map { Double($0)/4 }
@@ -628,6 +635,42 @@ private struct DirectorShotEditor:View {
         }
     }
 
+    private func setGesture(_ actor:Int,_ value:DirectorBoard.GestureTiming?) {
+        var list = (shot.gestureTiming ?? []).filter { $0.actor != actor }
+        if let value { list.append(value) }
+        shot.gestureTiming = list.isEmpty ? nil : list.sorted { $0.actor < $1.actor }
+    }
+
+    @ViewBuilder private func gestureControls(_ actor:Int) -> some View {
+        let cue = shot.gestureTiming?.first(where:{ $0.actor == actor })
+        let focused = DirectorBoard.focusIndex(shot.lens,count:cast.count)
+        let eligible = DirectorBoard.GestureTiming.moves.contains(shot.moves[actor]) &&
+            shot.prop == nil && (focused == nil || focused == actor)
+        if eligible || cue != nil {
+            Toggle("错峰表演 · "+cast[actor].name,isOn:Binding(get:{ cue != nil },set:{ on in
+                setGesture(actor,on ? .init(actor:actor,start:0,end:100) : nil)
+            }))
+            if let cue, cue.valid, eligible {
+                Stepper("起势 \(cue.start)%",value:Binding(get:{ cue.start },set:{ value in
+                    var edited = cue; edited.start = value; setGesture(actor,edited)
+                }),in:0...(cue.end-25))
+                Stepper("收势 \(cue.end)%",value:Binding(get:{ cue.end },set:{ value in
+                    var edited = cue; edited.end = value; setGesture(actor,edited)
+                }),in:(cue.start+25)...100)
+                Stepper("强度 \(cue.strength ?? 100)%",value:Binding(get:{ cue.strength ?? 100 },set:{ value in
+                    var edited = cue; edited.strength = value; setGesture(actor,edited)
+                }),in:40...100)
+                if let window = cue.window(frames) {
+                    Text("F\(window.lowerBound) → F\(window.upperBound) · 只改变这位演员，请保持原地。").font(.caption)
+                } else {
+                    Text("请延长表演时段，起止至少相隔 8 帧。").font(.caption)
+                }
+            } else if cue != nil {
+                Text("当前动作或机位不适用，请关闭错峰表演或改回原地动作。").font(.caption)
+            }
+        }
+    }
+
     private var cueBinding:Binding<DirectorBoard.MusicCue?> {
         Binding(get:{ shot.cue }, set:{ value in
             var revised = shot
@@ -677,6 +720,7 @@ private struct DirectorShotEditor:View {
                 Picker(cast[i].name,selection:$shot.moves[i]) {
                     ForEach(DirectorBoard.moves,id:\.self) { Text($0).tag($0) }
                 }
+                gestureControls(i)
                 Stepper("落点 \(shot.end[i])%",value:$shot.end[i],in:12...88)
             }
         } label: {

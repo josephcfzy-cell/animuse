@@ -54,6 +54,38 @@ final class CameraSubjectAcceptanceTests:XCTestCase {
         }
     }
 
+    func testFollowRigidImageMatchesEvaluatedBindingOffset() throws {
+        var p = Project(name:"Rigid camera target")
+        p.canvasWidth = 320; p.canvasHeight = 180; p.duration = 2; p.fps = 24
+        let asset = Asset(name:"Plate",pngBase64:PupilPNGFixture.pigment)
+        var bone = Bone(name:"Plate bone",head:Vec2(100,60),length:40)
+        bone.anim.x.setKey(time:0,value:0,easing:.linear)
+        bone.anim.x.setKey(time:1,value:60,easing:.linear)
+        let rect = Rect(minX:40,minY:30,maxX:88,maxY:70)
+        var plate = Layer(name:"Plate",kind:.image,assetID:asset.id,bounds:rect,
+                          boundBoneIDs:[bone.id],bindingMode:.rigid)
+        plate.rigidBindOffset = .translation(Vec2(39,-11))
+        p.assets = [asset]; p.layers = [plate]; p.bones = [bone]
+        let untouched = p
+        try SubjectCameraEdit.apply(.set(id:nil,targets:[plate.id],start:0.25,end:1.25,mode:.frame,
+                                         margin:0.15,lookAhead:0,smooth:0,blend:0),in:&p)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(p))
+        for frame in 6..<30 {
+            let time = p.frameClock.seconds(frame)
+            let pose = Pose(project:reopened,time:time)
+            let box = try XCTUnwrap(EvaluatedFraming.bounds(plate.id,pose:pose))
+            XCTAssertEqual(box.center.x,rect.center.x+39+60*min(time,1),accuracy:1e-7)
+            XCTAssertEqual(box.center.y,rect.center.y-11,accuracy:1e-7)
+            XCTAssertEqual(pose.camera.center.x,box.center.x,accuracy:1e-7)
+            XCTAssertEqual(pose.camera.center.y,box.center.y,accuracy:1e-7)
+            XCTAssertEqual(max(box.width/320,box.height/180)*pose.camera.zoom,0.7,accuracy:1e-7)
+        }
+        for frame in [5,30] {
+            let t = p.frameClock.seconds(frame)
+            XCTAssertEqual(Pose(project:reopened,time:t).camera,Pose(project:untouched,time:t).camera)
+        }
+    }
+
     func testPhotographicDefocusChangesActualBackgroundContrast() throws {
         var p=Project(name:"Focus chart")
         p.canvasWidth=320;p.canvasHeight=180;p.duration=2;p.fps=24;p.transparentBackground=true

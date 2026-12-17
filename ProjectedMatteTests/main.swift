@@ -1036,13 +1036,19 @@ func plateBasis(_ degrees:Int,x:Double,y:Double) -> (Vec2,Vec2) {
     case 90: return (Vec2(0,x),Vec2(-y,0))
     case 180: return (Vec2(-x,0),Vec2(0,-y))
     case 270: return (Vec2(0,-x),Vec2(y,0))
-    default: fatalError("the fixture declares cardinal orientations only")
+    default:
+        let angle = Double(degrees) * .pi / 180
+        return (Vec2(x*cos(angle),x*sin(angle)),Vec2(-y*sin(angle),y*cos(angle)))
     }
 }
 func assertPlateBasis(_ matrix:AffineTransform,angle:Int,x:Double,y:Double,_ evidence:String) {
     let (u,v) = plateBasis(angle,x:x,y:y)
     prove((matrix.applyVector(Vec2(1,0))-u).length < 1e-10 &&
           (matrix.applyVector(Vec2(0,1))-v).length < 1e-10,evidence)
+}
+for degree in -1...360 {
+    let value = MaskStackEdit.PupilPlateRegistration(degrees:degree,mirrored:true,mirroredY:true)
+    prove((value != nil) == (0...359).contains(degree),"registration never rounds or wraps angles")
 }
 for (suffix,angle,mirror,mirrorY) in PupilPlateRegistrationFixture.variants {
     var p = plateOriginal
@@ -1107,9 +1113,9 @@ prove(oldOrdinary.applyVector(Vec2(1,0)) == Vec2(1,0) &&
       oldOrdinary.applyVector(Vec2(0,1)) == Vec2(0,1),
       "unrelated visible images do not inherit a different empty-scale convention")
 for (angle,sx,sy,keyRotation,keyY) in [
-    (45.0,1.0,1.0,false,false),(270.0,-1.2,1.0,false,false),(89.5,-1.0,1.0,false,false),
+    (-1.0,1.0,1.0,false,false),(270.0,-1.2,1.0,false,false),(89.5,-1.0,1.0,false,false),
     (360.0,1.0,1.0,false,false),(-90.0,1.0,-1.0,false,false),
-    (90.0,-1.0,1.0,true,false),(180.0,1.0,-1.2,false,false),(180.0,-1.0,-1.0,false,true)
+    (37.0,-1.0,1.0,true,false),(90.0,-1.0,1.0,true,false),(180.0,1.0,-1.2,false,false),(180.0,-1.0,-1.0,false,true)
 ] {
     var bad = plateOriginal
     let i = bad.layerIndex(plateSource.id)!
@@ -1121,7 +1127,7 @@ for (angle,sx,sy,keyRotation,keyY) in [
     do { _ = try CompositeMaskGraph.plan(bad); fatalError("non-isometric or animated plate admitted") }
     catch CompositeMaskGraph.Problem.expandedPupil { prove(true,"reject non-isometric or animated bitmap without fallback") }
 }
-print("PASS \(checks-registrationStart) PNG quarter-turn registration, exact source preservation and atomic refusal.")
+print("PASS \(checks-registrationStart) PNG whole-degree registration, exact source preservation and atomic refusal.")
 
 let offsetStart = checks
 let shift = Vec2(0.5,-0.75)

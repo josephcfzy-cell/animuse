@@ -1571,7 +1571,8 @@ enum DirectorStage {
     }
 
     private static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project,
-                            travel:Double,screenFacing:Double?,profileProgress:Double?,alternateCadence:Bool = false) {
+                            travel:Double,screenFacing:Double?,profileProgress:Double?,alternateCadence:Bool = false,
+                            gestureGain:Double = 1) {
         let side = actor == 0 ? 1.0 : -1.0
         let facing = screenFacing ?? rig.authoredFacing ?? side
         let reflection = facing*(rig.authoredFacing ?? facing)
@@ -1593,13 +1594,14 @@ enum DirectorStage {
         let crouch = action == "蓄力" ? pulse : (leap || strike ? prep : 0)
         let jump = leap ? 176*pow(sin(Double.pi*max(0,(u-0.18)/0.82)),2) : evade ? 65*pulse : 0
         let gesture = pow(pulse,2)
-        let nod = action == "点头" ? gesture * (8 - 7*cos(4*Double.pi*u)) : 0
-        let shake = action == "摇头" ? gesture * sin(6*Double.pi*u) * 13 : 0
+        let accent = gesture*gestureGain
+        let nod = action == "点头" ? accent * (8 - 7*cos(4*Double.pi*u)) : 0
+        let shake = action == "摇头" ? accent * sin(6*Double.pi*u) * 13 : 0
         let handPhase = action == "接住" ? 1-u : u
         let reach = min(1,max(0,min(handPhase/0.19,(0.58-handPhase)/0.29)))
-        let wave = waving ? min(1,gesture*2.5) * (119 + 17*sin(6*Double.pi*u)) :
+        let wave = waving ? gestureGain * min(1,gesture*2.5) * (119 + 17*sin(6*Double.pi*u)) :
             ["抛出","接住"].contains(action) ? 91*reach*reach*(3-2*reach) : 0
-        let bow = action == "鞠躬" ? gesture * 24 : 0
+        let bow = action == "鞠躬" ? accent * 24 : 0
         let lean = (evade ? -10*pulse : strike ? 11*hit : 0)+3*crouch+bow
         let ground = 869.0 + Double(actor)*11
         let pivot = p.layers[rig.base].pivot
@@ -1681,7 +1683,7 @@ enum DirectorStage {
                     flex = side*(26*swing+18*crouch+(leap ? 32*hit : 0))
                 } else {
                     let delivery = ["抛出","接住"].contains(action) && near
-                    let waveFlex = waving && near ? 24*gesture : 0
+                    let waveFlex = waving && near ? 24*accent : 0
                     let deliveryFlex = delivery ? 20*reach*reach*(3-2*reach) : 0
                     let walkFlex = run && !(waving && near) ? 10*abs(armSwing) : 0
                     let actionFlex = strike && near ? 12*prep : (leap ? 16*hit : 0)
@@ -1692,7 +1694,7 @@ enum DirectorStage {
                 if chain.count == 3 {
                     // Counter some local bend to avoid a rigid continuation
                     // of the shin/forearm; the wave adds a small wrist beat.
-                    let wrist = waving && near && !leg ? side*12*gesture*sin(6*Double.pi*u) : 0
+                    let wrist = waving && near && !leg ? side*12*accent*sin(6*Double.pi*u) : 0
                     p.bones[chain[2]].anim.rotation.setKey(time:t,value:-0.5*flex+wrist,easing:.linear)
                 }
                 if p.layers[i].bounds.maxY >= -36 && (leg || label.hasSuffix("臂")) {
@@ -1808,10 +1810,103 @@ enum DirectorStage {
         return notes
     }
 
+    /// The actor-local angle is measured in the editable primary channel:
+    /// the head's rigid layer, a cutout arm, or the articulated upper arm.
+    /// Do not issue receipts from a model response without native evidence.
+    static func gestureNotes(_ board:DirectorBoard,seconds:Int,in p:Project) throws -> [String] {
+        guard board.shots.contains(where:{ $0.gestureTiming != nil }) else { return [] }
+        try board.validateClock(seconds)
+        let cuts = board.cuts(seconds)
+        var notes = [String]()
+        for (i,shot) in board.shots.enumerated() {
+            for cue in shot.gestureTiming ?? [] {
+                let fail = DirectionFailure("镜头 \(i+1) 的表演时段与原生关键帧不符，未保存。")
+                let actor = cue.actor, cut = cuts[i]
+                guard let window = cue.window(cut), board.cast.indices.contains(actor),
+                      shot.moves.indices.contains(actor) else { throw fail }
+                let move = shot.moves[actor], name = board.cast[actor].name
+                let label = move == "挥手" ? "近臂" : "头"
+                let roots = p.layers.filter { $0.kind == .group && $0.name == name &&
+                    $0.parentID == nil && $0.order == 30+actor*50 }
+                guard roots.count == 1, let root = roots.first else { throw fail }
+                let parts = root.childIDs.compactMap { p.layer($0) }.filter { child in
+                    guard child.parentID == root.id else { return false }
+                    if child.kind == .vector && child.name == name+" · "+label { return true }
+                    // A mouth switch or a facial performance moves the original
+                    // transform onto the group containing the same head art.
+                    guard label == "头", child.kind == .group, child.name == name+" · 面部",
+                          let headID = child.childIDs.first, let head = p.layer(headID),
+                          head.parentID == child.id, head.kind == .vector,
+                          head.anim.rotation.keys.isEmpty else { return false }
+                    return head.name == name+" · 头"
+                }
+                guard parts.count == 1, let part = parts.first else { throw fail }
+                let track:Track
+                if label == "近臂", part.boundBoneIDs.count > 1 {
+                    guard let id = part.boundBoneIDs.first, let upper = p.bone(id),
+                          upper.tags.contains("director:limb:upper") else { throw fail }
+                    track = upper.anim.rotation
+                } else { track = part.anim.rotation }
+                let times = cue.samples(cut)
+                func verify(_ channel:Track, _ expected:(Double,Double,Double) -> Double) throws {
+                    let keys = channel.keys.filter { $0.time >= Double(cut.lowerBound)/24 && $0.time < Double(cut.upperBound)/24 }
+                    guard !channel.isMuted, !channel.isDiscrete, channel.modifier == nil,
+                          keys.count == times.count else { throw fail }
+                    for (frame,key) in zip(times,keys) {
+                        let t = Double(frame)/24, u = cue.phase(frame,in:window)
+                        let pulse = sin(Double.pi*u)
+                        let hold = i < cuts.count-1 && frame == cut.upperBound-1
+                        let value = expected(u,pulse,pulse*pulse*cue.gain)
+                        guard key.time == t, key.easing == (hold ? .segmentStep : .linear),
+                              key.motion == nil, key.curveWindow == nil,
+                              abs(key.value-value) < 1e-7 else { throw fail }
+                    }
+                }
+                let side = actor == 0 ? 1.0 : -1.0
+                switch move {
+                case "点头":
+                    try verify(track) { u,pulse,accent in side*(-3*pulse+accent*(8-7*cos(4*Double.pi*u))) }
+                case "摇头":
+                    try verify(track) { u,pulse,accent in side*(-3*pulse+accent*sin(6*Double.pi*u)*13) }
+                    try verify(part.anim.x) { u,_,accent in accent*sin(6*Double.pi*u)*10.4 }
+                case "挥手":
+                    try verify(track) { u,pulse,_ in
+                        let wave = cue.gain*min(1,pulse*pulse*2.5)*(119+17*sin(6*Double.pi*u))
+                        return side*(9*pulse-wave)
+                    }
+                    let chain = part.boundBoneIDs
+                    if chain.count > 1 {
+                        guard chain.count <= 3, let lower = p.bone(chain[1]),
+                              lower.parentID == chain[0], lower.tags.contains("director:limb:lower") else { throw fail }
+                        try verify(lower.anim.rotation) { _,_,accent in -side*24*accent }
+                        if chain.count == 3 {
+                            guard let hand = p.bone(chain[2]), hand.parentID == lower.id,
+                                  hand.tags.contains("director:hand") else { throw fail }
+                            try verify(hand.anim.rotation) { u,_,accent in
+                                side*12*accent*(1+sin(6*Double.pi*u))
+                            }
+                        }
+                    }
+                case "鞠躬":
+                    try verify(track) { _,pulse,accent in side*(-3*pulse+4.8*accent) }
+                    // Allow a mirrored profile, but not a missing torso bow.
+                    let middle = Double((window.lowerBound+window.upperBound)/2)/24
+                    let direction = root.anim.rotation.value(at:middle) < 0 ? -1.0 : 1.0
+                    try verify(root.anim.rotation) { _,_,accent in direction*24*accent }
+                default: throw fail
+                }
+                notes.append("镜 \(i+1) · \(name) · \(move) F\(window.lowerBound)→F\(window.upperBound) · 强度 \(cue.strength ?? 100)%")
+            }
+        }
+        return notes
+    }
+
     static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true) throws -> Project {
         _ = try board.checked(brief:brief)
         try board.validateClock(seconds)
         guard (6...60).contains(seconds),board.shots.count <= seconds*2,sources.count == board.cast.count else { throw DirectionFailure("请确认片长和所有角色素材。") }
+        let imported = Set(sources.indices.filter { if case .branch = sources[$0] { return true }; return false })
+        try board.validateGestures(brief:brief,seconds:seconds,imported:imported)
         var p = Project(name:board.title)
         p.canvasWidth = 1920
         p.canvasHeight = 1080
@@ -1995,6 +2090,21 @@ enum DirectorStage {
                     (rigs[i].drawnLimbs["近腿"]?.count == 3 && rigs[i].drawnLimbs["远腿"]?.count == 3)) &&
                     DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i]
             }
+            let timed = shot.gestureTiming ?? []
+            let actingSlots = Set(timed.map(\.actor))
+            for cue in timed {
+                let i = cue.actor
+                let joint = shot.moves[i] == "挥手" ? "近臂" : "头"
+                guard let window = cue.window(cut), rigs[i].joints[joint] != nil,
+                      from[i] == end[i], matched[k]?.actor != i, passage[i] == nil else {
+                    throw DirectionFailure("镜头 \(k+1) 的定时表演需原地站定并有独立\(joint)部件。")
+                }
+                for frame in cue.samples(cut) {
+                    try Task.checkCancellation()
+                    act(rigs[i],shot.moves[i],i,Double(from[i]),cue.phase(frame,in:window),Double(frame)/24,&p,
+                        travel:0,screenFacing:directions[i],profileProgress:nil,gestureGain:cue.gain)
+                }
+            }
             let steps = exactProfile ? cut.count-1 : min(cut.count-1,isTravel || gestures ? 96 : 24)
             for j in 0...steps {
                 let frame = cut.lowerBound + (cut.count-1)*j/steps
@@ -2016,7 +2126,7 @@ enum DirectorStage {
                 for i in rigs.indices {
                     let x = Double(from[i])+Double(end[i]-from[i])*eased
                     positions.append(x)
-                    if matched[k]?.actor == i { continue }
+                    if matched[k]?.actor == i || actingSlots.contains(i) { continue }
                     if let walk = passage[i] {
                         let sample = walk.pose(frame)
                         func otherX(_ j:Int) -> Double {
@@ -2292,6 +2402,7 @@ enum DirectorStage {
         }
         try ProjectFile.validate(p)
         _ = try timedLensNotes(board,brief:brief,seconds:seconds,in:p)
+        _ = try gestureNotes(board,seconds:seconds,in:p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         for actor in profilePlates.keys {

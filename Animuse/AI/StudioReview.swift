@@ -63,10 +63,18 @@ struct StudioReview: Identifiable {
             // A live reference reconciliation cannot expand a selected bake
             // to other layers after the worker's initial readback.
             guard prepared.scene.actions == [action], prepared.report.items.map(\.action) == [action],
-                  let window = StudioProduction.trackingWindow(action),
+                  let selection = StudioProduction.trackingSelection(action),
+                  selection.reseed == nil || StudioProduction.windowCommand(request) == action,
                   let layer = StudioActions.exactLayer(action.target,in:original),
-                  MotionTracking.windowReadback(window,targetID:layer.id,pair:action.moveX != 0,
+                  MotionTracking.windowReadback(selection.window,targetID:layer.id,pair:action.moveX != 0,reseed:selection.reseed,
                                                 before:original,after:reconciled) != nil else { return nil }
+            if let reset = selection.reseed {
+                guard let source = StudioActions.exactLayer(action.switchTo,in:original),
+                      let mode = MotionTracking.Mode(rawValue:action.shape),
+                      MotionTracking.matchesReseed(reset,sourceID:source.id,targetID:layer.id,
+                                                   seed:Vec2(action.from,action.to),mode:mode,in:reconciled)
+                else { return nil }
+            }
         }
         self.original = original; self.proposed = reconciled
         self.epoch = epoch; self.revision = revision
@@ -249,6 +257,9 @@ struct StudioReview: Identifiable {
         if item.action.preset == "track_motion" {
             let keys = StudioActions.layer(item.action.target,in:proposed)?.anim.x.keys ?? []
             let firstEstimate = keys.first(where:{ $0.editorialLabel == .orange })?.time
+            if let reset = StudioProduction.trackingSelection(item.action)?.reseed {
+                return proposed.frameClock.seconds(reset.frame)
+            }
             if let window = StudioProduction.trackingWindow(item.action) {
                 // A boundary key just outside the edit is not a measurement.
                 let frame = window.first + (window.last-window.first+1)/2
