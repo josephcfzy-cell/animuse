@@ -773,3 +773,28 @@ extension ProductionAgentTests {
         XCTAssertEqual(try DirectorVisualReview.reviewFrames(cut,performances:[]),DirectorVisualReview.reviewFrames(cut))
     }
 }
+
+
+extension ProductionAgentTests {
+    func testOriginalTravelUsesExactStageGridAndPreservesDestination() throws {
+        typealias P=DirectorBoard.OriginalPerformance
+        let steps:[P.Step]=[.init(foot:.far,start:12,end:38,x:38,lift:20),.init(foot:.near,start:62,end:88,x:38,lift:20)]
+        let body:[P.BodyKey]=[.init(at:0,x:0,y:0,lean:0),.init(at:50,x:19,y:20,lean:0),.init(at:100,x:38,y:0,lean:0)]
+        let perf=P(body:body,steps:steps,travel:2,actor:0,curves:[])
+        XCTAssertTrue(perf.valid)
+        XCTAssertFalse(P.validSteps(steps))
+        let cut=0..<121
+        try perf.validateTiming(cut)
+        let spans=try P.stepFrames(steps,cut:cut,travel:2)
+        for foot in [P.Foot.near,.far] {
+            let endpoint=try XCTUnwrap(P.footSample(steps,spans:spans,foot:foot,frame:120,travel:2))
+            XCTAssertEqual(endpoint.x,38.4,accuracy:1e-8);XCTAssertTrue(endpoint.planted)
+        }
+        let frames=try P.bodyFrames(body,cut:cut,travel:2)
+        XCTAssertEqual(try XCTUnwrap(P.bodySample(body,frames:frames,frame:120,travel:2)).x,38.4,accuracy:1e-8)
+        XCTAssertThrowsError(try perf.revised(.softer))
+        XCTAssertThrowsError(try perf.revised(.bodyStronger))
+        XCTAssertEqual(try perf.revised(.stepsHigher).steps?.map(\.x),[38,38])
+        XCTAssertEqual(try perf.revised(.earlier).travel,2)
+    }
+}

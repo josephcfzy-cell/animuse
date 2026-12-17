@@ -2551,12 +2551,13 @@ enum DirectorStage {
         guard let keys=performance.body else { return 0 }
         let bad=DirectionFailure("原创身体动作无法同时满足双脚接地、骨骼可达性与关节约束。")
         typealias Performance=DirectorBoard.OriginalPerformance
-        let frames=try Performance.bodyFrames(keys,cut:cut)
+        let travel=performance.travel ?? 0
+        let frames=try Performance.bodyFrames(keys,cut:cut,travel:travel)
         let steps=performance.steps ?? []
-        let spans=steps.isEmpty ? [] : try Performance.stepFrames(steps,cut:cut)
+        let spans=steps.isEmpty ? [] : try Performance.stepFrames(steps,cut:cut,travel:travel)
         func footGoal(_ j:Int,_ t:Double) throws -> Performance.FootSample {
             if steps.isEmpty { return .init(x:0,y:0,planted:true) }
-            guard let value=Performance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:t*24) else { throw bad }
+            guard let value=Performance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:t*24,travel:travel) else { throw bad }
             return value
         }
         guard rig.scale==1,p.layers.indices.contains(rig.base),p.layers.indices.contains(rig.shadow),
@@ -2568,7 +2569,7 @@ enum DirectorStage {
         let x=base.anim.x.value(at:first),y=base.anim.y.value(at:first),sx=base.anim.scaleX.value(at:first)
         guard base.parentID==nil,base.pivot == .zero,abs(abs(sx)-1)<1e-7,
               abs(base.anim.scaleY.value(at:first)-1)<1e-7,abs(base.anim.rotation.value(at:first))<1e-7,
-              abs(base.anim.x.value(at:last)-x)<1e-7,abs(base.anim.y.value(at:last)-y)<1e-5 else { throw bad }
+              abs(base.anim.x.value(at:last)-x-performance.travelPixels)<1e-7,abs(base.anim.y.value(at:last)-y)<1e-5 else { throw bad }
         let rest=Pose(project:p,time:first)
         struct Leg {
             let chain:[Int]
@@ -2603,7 +2604,7 @@ enum DirectorStage {
         var meaningful=false
         for t in times {
             try Task.checkCancellation()
-            guard let sample=DirectorBoard.OriginalPerformance.bodySample(keys,frames:frames,frame:t*24) else { throw bad }
+            guard let sample=DirectorBoard.OriginalPerformance.bodySample(keys,frames:frames,frame:t*24,travel:travel) else { throw bad }
             meaningful = meaningful || abs(sample.x)+abs(sample.y)+abs(sample.lean)>1
             candidate.layers[rig.base].anim.x.setKey(time:t,value:x+sample.x,easing:.linear)
             candidate.layers[rig.base].anim.y.setKey(time:t,value:y+sample.y,easing:.linear)
@@ -2647,7 +2648,7 @@ enum DirectorStage {
         let balanceWeights:[(String,Double)]=[("躯干",0.50),("头",0.08),("近腿",0.16),("远腿",0.16),("近臂",0.05),("远臂",0.05)]
         for t in times {
             try Task.checkCancellation()
-            guard let target=DirectorBoard.OriginalPerformance.bodySample(keys,frames:frames,frame:t*24),
+            guard let target=Performance.bodySample(keys,frames:frames,frame:t*24,travel:travel),
                   abs(root.anim.x.value(at:t)-x-target.x)<1e-6,
                   abs(root.anim.y.value(at:t)-y-target.y)<1e-6,
                   abs(root.anim.rotation.value(at:t)-target.lean)<1e-6,
@@ -2694,7 +2695,7 @@ enum DirectorStage {
         // The existing balance estimator is an approximate diagnostic,
         // not a force proof. A missing diagnostic must not become a pass.
         let contact:((Int,Int)->Bool)? = steps.isEmpty ? nil : { frame,j in
-            Performance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:Double(frame))?.planted == true
+            Performance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:Double(frame),travel:travel)?.planted == true
         }
         guard let report=try auditDrawnBalance(rig,cut:cut,in:candidate,contact:contact),
               report.supported==cut.count,report.outside==0 else { throw bad }
@@ -2720,6 +2721,10 @@ enum DirectorStage {
                 guard let tag=root.tags.first(where:{$0.hasPrefix(prefix)}),
                       let count=Int(tag.dropFirst(prefix.count)),count>0 else { throw DirectionFailure("原创表演缺少原生曲线验证记录。") }
                 if !perf.curves.isEmpty { notes.append("镜 \(shot+1) · \(root.name) · AI 原创 \(perf.curves.count) 条关节曲线 · \(count) 个时间采样") }
+                if let distance=perf.travel {
+                    guard root.tags.contains("director:original-travel:\(shot+1):\(distance)") else { throw DirectionFailure("原创行走缺少站位衔接验证记录。") }
+                    notes.append("镜 \(shot+1) · \(root.name) · 原创短距行走 \(distance)% 舞台宽度 · 终点站位一致")
+                }
                 if perf.body != nil {
                     let support="director:original-body-support:\(shot+1):"
                     guard let tag=root.tags.first(where:{$0.hasPrefix(support)}),let samples=Int(tag.dropFirst(support.count)),samples>0 else { throw DirectionFailure("原创身体动作缺少双脚接地验证记录。") }
@@ -2751,7 +2756,7 @@ enum DirectorStage {
               p.layers[rig.base].tags.contains("director:drawn-rig") else { throw bad }
         let first=p.frameClock.seconds(cut.lowerBound),last=p.frameClock.seconds(cut.upperBound-1)
         let root=p.layers[rig.base]
-        guard abs(root.anim.x.value(at:first)-root.anim.x.value(at:last))<1e-7 else { throw bad }
+        guard abs(root.anim.x.value(at:last)-root.anim.x.value(at:first)-performance.travelPixels)<1e-7 else { throw bad }
         var candidate=p
         var written=[(bone:Bool,index:Int,keys:[(frame:Int,angle:Double)])]()
         var armLayers=Set<Int>()
@@ -2844,7 +2849,7 @@ enum DirectorStage {
             guard walks.isEmpty,matches.isEmpty,!blocking.contains(where:{$0.recalled != nil || $0.matchCamera}) else { throw DirectionFailure("原创上肢表演不能覆盖接切或连续场景约束。") }
             for (k,shot) in board.shots.enumerated() {
                 for performance in shot.originalPerformance ?? [] {
-                    guard case .drawing(let parts)=sources[performance.actor],blocking[k].start[performance.actor]==blocking[k].end[performance.actor] else { throw DirectionFailure("原创上肢表演需原地站立的原创分层演员。") }
+                    guard case .drawing(let parts)=sources[performance.actor],blocking[k].end[performance.actor]-blocking[k].start[performance.actor]==(performance.travel ?? 0) else { throw DirectionFailure("原创表演需要原创分层演员及匹配的镜头站位。") }
                     try board.requirePerformanceArt(performance.actor,parts:parts)
                 }
             }
@@ -3096,7 +3101,10 @@ enum DirectorStage {
                                 throw DirectionFailure("手势返修缺少可编辑骨骼或独立部件。")
                             }
                         }
-                        act(rigs[i],shot.moves[i],i,x,actionPhase,t,&p,travel:travel,
+                        // Start the authored solve from neutral anatomy, not
+                        // from the procedural walk cycle. Camera still uses
+                        // the established blocking; framing is checked later.
+                        act(rigs[i],authored ? "表情" : shot.moves[i],i,x,actionPhase,t,&p,travel:authored ? 0 : travel,
                             screenFacing:directions[i],profileProgress:nil,gestureGain:gain)
                     }
                 }
@@ -3185,7 +3193,8 @@ enum DirectorStage {
                 }
             }
             for i in rigs.indices where !sharedCarry && DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i] {
-                guard case .drawing = sources[i],passage[i] == nil else { continue }
+                guard case .drawing = sources[i],passage[i] == nil,
+                      shot.originalPerformance?.contains(where:{$0.actor==i}) != true else { continue }
                 // Keep the old integer-only proof as a safe degradation
                 // when the denser solve is unreachable or over budget.
                 let dense = try lockDrawnWalk(rigs[i],cut:cut,in:&p,shutter:true)
@@ -3278,12 +3287,15 @@ enum DirectorStage {
                 if support>0 {
                     p.layers[rig.base].tags.append("director:original-body-support:\(k+1):\(support)")
                     if let steps=performance.steps {
-                        let spans=try DirectorBoard.OriginalPerformance.stepFrames(steps,cut:cut)
+                        let spans=try DirectorBoard.OriginalPerformance.stepFrames(steps,cut:cut,travel:performance.travel ?? 0)
                         guard let r=try auditDrawnBalance(rig,cut:cut,in:p,contact:{frame,j in
-                            DirectorBoard.OriginalPerformance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:Double(frame))?.planted == true
+                            DirectorBoard.OriginalPerformance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:Double(frame),travel:performance.travel ?? 0)?.planted == true
                         }) else { throw DirectionFailure("原创迈步缺少有效支撑诊断。") }
                         p.layers[rig.base].tags.append("director:balance-proxy:\(k+1):\(r.supported):\(r.outside):\(r.dynamicSamples):\(r.dynamicOutside):\(r.worstMargin)")
                     } else { try tagDrawnBalance(rig,shot:k+1,cut:cut,in:&p) }
+                }
+                if let distance=performance.travel {
+                    p.layers[rig.base].tags.append("director:original-travel:\(k+1):\(distance)")
                 }
                 if let gain { p.layers[rigs[performance.actor].base].tags.append("director:visual-original-performance-repair:\(k+1):\(gain.rawValue)") }
             }
