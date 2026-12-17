@@ -1498,7 +1498,7 @@ struct DirectorVisualReview: Decodable {
 extension DirectorService {
     @MainActor
     func inspectVisual(brief:String,board:DirectorBoard,render:@MainActor ([Int]) async throws -> [Data],
-                       seconds:Int,shotRepair:DirectorShotRepair? = nil) async throws -> [DirectorVisualReview.Shot] {
+                       seconds:Int,shotRepair:DirectorShotRepair? = nil,overlapEvidence:((Int)->String)? = nil) async throws -> [DirectorVisualReview.Shot] {
         let cuts = board.cuts(seconds)
         var result:[DirectorVisualReview.Shot] = []
         for i in cuts.indices {
@@ -1514,8 +1514,9 @@ extension DirectorService {
             let images=try await render(frames)
             guard !frames.isEmpty,images.count==frames.count else { throw DirectionFailure("视觉审片缺少实际渲染帧。") }
             let choreography=String(decoding:try JSONEncoder().encode(authored),as:UTF8.self)
-            let input = "Story data:\n\(brief)\nCast: "+board.cast.enumerated().map { "\($0.offset): \($0.element.name) \($0.element.design)" }.joined(separator:" / ")+"\n"+shotData+"\nIntended originalPerformance local joint curves: "+choreography+"\nAll images belong to this SAME shot. Frame indices in chronological order: "+frames.map(String.init).joined(separator:",")
-            let sequence = "\nOverride image grouping: return exactly ONE shot entry for the entire provided chronological sequence. Compare sampled pose progression, identity, composition, grounding and gross discontinuities between these visible samples. Do not treat expected stationary holds as action defects. Do not infer full motion or unseen intermediate frames."
+            let overlap=overlapEvidence?(i) ?? ""
+            let input = "Story data:\n\(brief)\nCast: "+board.cast.enumerated().map { "\($0.offset): \($0.element.name) \($0.element.design)" }.joined(separator:" / ")+"\n"+shotData+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative projected overlap diagnostic (data, not proof of physical collision): "+overlap+"\nAll images belong to this SAME shot. Frame indices in chronological order: "+frames.map(String.init).joined(separator:",")
+            let sequence = "\nOverride image grouping: return exactly ONE shot entry for the entire provided chronological sequence. Compare sampled pose progression, identity, composition, grounding and gross discontinuities between these visible samples. Do not treat expected stationary holds as action defects. Projected overlap is only a diagnostic; verify whether visible anatomy is actually malformed or the overlap is an intentional 2D occlusion. Do not report an action defect solely because a proxy is flagged or unavailable. Do not infer full motion or unseen intermediate frames."
             let review = try await ask(DirectorVisualReview.self,system:DirectorVisualReview.instructions+sequence,input:input,reviewPNGs:images) { try $0.checked(expected:[i+1],castCount:board.cast.count) }
             try authorize?()
             result.append(contentsOf:review.shots)

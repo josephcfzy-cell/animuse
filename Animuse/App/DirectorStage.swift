@@ -2848,6 +2848,31 @@ enum DirectorStage {
         return .init(samples:times.count,flagged:flagged,worst:worst,pairs:pairs.sorted())
     }
 
+    /// Only bounded numeric receipts and stable anatomical pair names are
+    /// supplied to the opt-in visual reviewer, never project paths or files.
+    static func originalOverlapReview(_ board:DirectorBoard,in p:Project,shot:Int)->String {
+        guard board.shots.indices.contains(shot) else { return "" }
+        var rows=[String]()
+        for perf in board.shots[shot].originalPerformance ?? [] {
+            guard board.cast.indices.contains(perf.actor),
+                  let root=p.layers.first(where:{$0.parentID==nil && $0.order==30+perf.actor*50 && $0.name==board.cast[perf.actor].name}) else { continue }
+            let prefix="director:original-overlap:\(shot+1):"
+            let pairPrefix="director:original-overlap-pair:\(shot+1):"
+            guard let tag=root.tags.first(where:{$0.hasPrefix(prefix)}) else { continue }
+            let fields=tag.dropFirst(prefix.count).split(separator:":")
+            guard fields.count==3,let total=Int(fields[0]),let flagged=Int(fields[1]),let worst=Double(fields[2]),
+                  (1...1440).contains(total),(0...total).contains(flagged),worst.isFinite,worst>=0 else {
+                rows.append("actor \(perf.actor): projected overlap audit unavailable")
+                continue
+            }
+            let pairs=root.tags.filter{$0.hasPrefix(pairPrefix)}.map{String($0.dropFirst(pairPrefix.count))}.filter{ pair in
+                pair.count<=40 && pair.unicodeScalars.allSatisfy{ !CharacterSet.controlCharacters.contains($0) }
+            }.sorted()
+            rows.append("actor \(perf.actor): \(flagged)/\(total) sampled poses with added overlap >4px, max \(String(format:"%.2f",worst))px; pairs: \(pairs.prefix(8).joined(separator:", "))")
+        }
+        return rows.joined(separator:"\n")
+    }
+
     /// Read the native receipts shared by both director interfaces. A body
     /// proof is distinct from an arm curve count or approximate balance note.
     static func originalPerformanceNotes(_ board:DirectorBoard,in p:Project) throws -> [String] {

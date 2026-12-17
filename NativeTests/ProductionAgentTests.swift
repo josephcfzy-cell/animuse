@@ -837,3 +837,24 @@ extension ProductionAgentTests {
         XCTAssertEqual(try original.revised(.softer).avoidSelfOverlap,true)
     }
 }
+
+
+extension ProductionAgentTests {
+    func testOriginalOverlapReviewDoesNotClaimUnavailableAuditPassed() throws {
+        typealias P=DirectorBoard.OriginalPerformance
+        let curve=P.Curve(joint:.head,keys:[.init(at:0,degrees:0),.init(at:50,degrees:20),.init(at:100,degrees:0)])
+        var shot=DirectorBoard.Shot(beat:"点头",lens:"全景",moves:["表情"],end:[34],weight:1)
+        shot.originalPerformance=[P(actor:0,curves:[curve])]
+        let board=DirectorBoard(title:"测试",setting:"庭院",cast:[.init(name:"林舟",design:"原创角色")],shots:[shot])
+        var project=Project()
+        var layer=Layer(name:"林舟",kind:.group,order:30,tags:["director:original-overlap:1:unavailable"])
+        project.layers=[layer]
+        XCTAssertTrue(DirectorStage.originalOverlapReview(board,in:project,shot:0).contains("unavailable"))
+        layer.tags=["director:original-overlap:1:48:5:7.0","director:original-overlap-pair:1:fold:近臂"]
+        project.layers=[layer]
+        let result=DirectorStage.originalOverlapReview(board,in:project,shot:0)
+        XCTAssertTrue(result.contains("5/48"))
+        XCTAssertTrue(result.contains("fold:近臂"))
+        XCTAssertEqual(DirectorStage.originalOverlapReview(board,in:project,shot:1),"")
+    }
+}

@@ -561,7 +561,9 @@ struct DirectorSheet:View {
                 func inspect(_ candidate:Project,repair:DirectorShotRepair? = nil) async throws -> [DirectorVisualReview.Shot] {
                     try await setClient.inspectVisual(brief:visualBrief,board:b,render:{ frames in
                         try await builder.directorPreview(candidate,times:frames.map { Double($0)/24 })
-                    },seconds:seconds,shotRepair:repair)
+                    },seconds:seconds,shotRepair:repair,overlapEvidence:{ shot in
+                        DirectorStage.originalOverlapReview(b,in:candidate,shot:shot)
+                    })
                 }
                 let findings = try await inspect(film)
                 if findings.contains(where:{ !$0.issues.isEmpty }) {

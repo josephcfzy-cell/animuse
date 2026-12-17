@@ -1039,7 +1039,9 @@ extension AppModel {
                         let images = try await worker.reviewFrames(candidate,frames:frames)
                         try check()
                         return images
-                    },seconds:seconds,shotRepair:repair)
+                    },seconds:seconds,shotRepair:repair,overlapEvidence:{ shot in
+                        DirectorStage.originalOverlapReview(board,in:candidate,shot:shot)
+                    })
                 }
                 let findings = try await inspect(film)
                 if findings.contains(where:{ !$0.issues.isEmpty }) {
