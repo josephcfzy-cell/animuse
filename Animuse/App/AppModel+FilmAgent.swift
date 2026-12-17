@@ -930,6 +930,12 @@ extension AppModel {
                 for (i,role) in board.cast.enumerated() {
                     guard script.sources.indices.contains(i),case .drawing = script.sources[i],
                           let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else { continue }
+                    let shadowPrefix = "director:foot-shadow-proof:"
+                    for tag in root.tags where tag.hasPrefix(shadowPrefix) {
+                        if let count = Int(tag.dropFirst(shadowPrefix.count)),count>0 {
+                            filmAgent.steps.append("\(role.name) · 双脚独立接触阴影 · \(count) 个整数/半帧及默认快门时间采样复检通过（二维艺术投影，非物理光照）")
+                        }
+                    }
                     let cameraPrefix = "director:ensemble-camera:"
                     for tag in root.tags where tag.hasPrefix(cameraPrefix) {
                         let fields = tag.dropFirst(cameraPrefix.count).split(separator:":")

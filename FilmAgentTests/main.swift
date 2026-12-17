@@ -422,6 +422,76 @@ enum FilmAgentTests {
         check((contactSamples ?? 0)>24,"contact margin re-read at subframe samples")
         check(contactScene.camera.zoom.value(at:1)==beforeContact.camera.zoom.value(at:1),
               "contact reframe preserves next shot")
+        // The contact-shadow envelope uses actual foot height, not a
+        // fixed phase or the actor root's jump curve.
+        let planted = DirectorStage.footShadowSample(ankle:Vec2(20,120),toe:Vec2(44,135),floor:135,opacity:1)!
+        let lifted = DirectorStage.footShadowSample(ankle:Vec2(20,75),toe:Vec2(44,90),floor:135,opacity:1)!
+        let airborne = DirectorStage.footShadowSample(ankle:Vec2(20,30),toe:Vec2(44,45),floor:135,opacity:1)!
+        check(planted.centre==Vec2(32,137) && abs(planted.opacity-0.46)<1e-9,
+              "ground shadow is centred under the actual sole")
+        check(lifted.centre==planted.centre && abs(lifted.opacity-0.23)<1e-9 &&
+              lifted.scaleX>planted.scaleX && lifted.scaleY>planted.scaleY && airborne.opacity==0,
+              "lifted shadow softens, widens and disappears without rising with the foot")
+        check(DirectorStage.footShadowSample(ankle:Vec2(.nan,0),toe:.zero,floor:0,opacity:1)==nil,
+              "invalid shadow geometry cannot be baked")
+
+        // Use native bones and two ordinary vector leg layers, without a
+        // cloud drawing or a dependent director handshake fixture.
+        var shadowScene = Project(name:"Foot shadow native proof")
+        shadowScene.canvasWidth = 480;shadowScene.canvasHeight = 270
+        shadowScene.duration = 2;shadowScene.fps = 24
+        let ambientShape = VectorShape(fillHex:"#111111",commands:Shapes.ellipse(center:.zero,rx:60,ry:10))
+        var ambient = DirectorStage.vector("Ambient",[ambientShape],-300)
+        ambient.anim.y.setKey(time:0,value:200,easing:.linear)
+        let shadowRoot = Layer(name:"Shadow actor",kind:.group,order:30,tags:["director:drawn-rig"])
+        shadowScene.layers = [ambient,shadowRoot]
+        var shadowRig = DirectorStage.Rig(base:1,joints:[:],scale:1,shadow:0)
+        for (i,label) in ["近腿","远腿"].enumerated() {
+            let x = 150.0+Double(i)*60
+            let upper = Bone(name:label+" upper",head:Vec2(x,140),length:30,restAngle:90)
+            let lower = Bone(name:label+" lower",parentID:upper.id,head:Vec2(30,0),length:30)
+            var foot = Bone(name:label+" foot",parentID:lower.id,head:Vec2(30,0),length:24,restAngle:-90,tags:["director:foot"])
+            // Move just this native foot during the first shot. The root
+            // and old broad shadow are intentionally stationary.
+            if i==0 {
+                foot.anim.y.setKey(time:0,value:0,easing:.linear)
+                foot.anim.y.setKey(time:0.5,value:-45,easing:.linear)
+                foot.anim.y.setKey(time:23.0/24,value:0,easing:.segmentStep)
+            }
+            let base = shadowScene.bones.count
+            shadowScene.bones += [upper,lower,foot]
+            var leg = DirectorStage.vector(label,[VectorShape(fillHex:"#333333",
+                commands:Shapes.rect(Rect(minX:x-10,minY:140,maxX:x+24,maxY:200)))],31+i)
+            leg.parentID = shadowRoot.id;leg.boundBoneIDs = [upper.id,lower.id,foot.id];leg.bindingMode = .smooth
+            shadowRig.joints[label] = shadowScene.layers.count
+            shadowRig.drawnLimbs[label] = [base,base+1,base+2]
+            shadowScene.layers[1].childIDs.append(leg.id);shadowScene.layers.append(leg)
+        }
+        let unlit = shadowScene
+        let shadowSamples = try DirectorStage.installDrawnFootShadows(shadowRig,cuts:[0..<24,24..<48],in:&shadowScene)
+        check((shadowSamples ?? 0)>48 && shadowScene.layers.count==unlit.layers.count+2,
+              "two editable contact shadows baked at subframe times")
+        check(Array(shadowScene.layers.prefix(unlit.layers.count))==unlit.layers &&
+              shadowScene.bones==unlit.bones && shadowScene.camera==unlit.camera,
+              "lighting pass preserves all preexisting picture tracks")
+        let contactLayers = shadowScene.layers.suffix(2)
+        if let near = contactLayers.first,let far = contactLayers.last {
+            let start = Pose(project:shadowScene,time:0),swing = Pose(project:shadowScene,time:0.5)
+            check(start.effectiveOpacity(near)>swing.effectiveOpacity(near) &&
+                  abs(start.effectiveOpacity(far)-swing.effectiveOpacity(far))<1e-7,
+                  "only the lifted native foot loses contact shadow")
+            check(near.anim.opacity.keys.contains { $0.time==23.0/24 && $0.easing == .segmentStep },
+                  "shadow keys hold at the camera cut")
+        }
+        let shadowRoundTrip = try ProjectFile.decode(JSONEncoder().encode(shadowScene))
+        check(shadowRoundTrip==shadowScene,"editable shadow gradients and tracks reopen")
+        let once = shadowScene
+        let duplicateShadow = try DirectorStage.installDrawnFootShadows(shadowRig,cuts:[0..<24,24..<48],in:&shadowScene)
+        check(duplicateShadow==nil && shadowScene==once,"repeat lighting does not duplicate foot shadows")
+        var missingFoot = shadowRig;missingFoot.drawnLimbs["远腿"] = nil
+        var fallback = unlit
+        let unsupported = try DirectorStage.installDrawnFootShadows(missingFoot,cuts:[0..<24,24..<48],in:&fallback)
+        check(unsupported==nil && fallback==unlit,"missing foot leaves existing ambient shadow untouched")
         // Layer coordinates remain unchanged; only evaluated skeletal art moves.
         var skinned = p
         var bone = Bone(name:"PresenceBone",head:bounds.center,length:40)

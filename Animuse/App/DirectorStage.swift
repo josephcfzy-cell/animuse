@@ -2189,6 +2189,16 @@ enum DirectorStage {
                 }
             }
         }
+        // The cinematic set is an explicit story control. Its lighting
+        // pass runs after all contact, gait and camera repairs, not before.
+        if includeScenery,FilmAgentStory.cinematicSet(brief) {
+            for (i,rig) in rigs.enumerated() {
+                guard case .drawing = sources[i] else { continue }
+                if let samples = try installDrawnFootShadows(rig,cuts:cuts,in:&p) {
+                    p.layers[rig.base].tags.append("director:foot-shadow-proof:\(samples)")
+                }
+            }
+        }
         try ProjectFile.validate(p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
@@ -2196,6 +2206,118 @@ enum DirectorStage {
             p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)
         }
         return p
+    }
+
+    struct FootShadowSample {
+        let centre:Vec2
+        let scaleX:Double
+        let scaleY:Double
+        let opacity:Double
+    }
+
+    /// An artistic contact-shadow envelope in stage pixels, not a
+    /// physical light/force model. The sole's projected midpoint stays
+    /// on the existing director ground plane even during a swing.
+    static func footShadowSample(ankle:Vec2,toe:Vec2,floor:Double,opacity:Double) -> FootShadowSample? {
+        guard [ankle.x,ankle.y,toe.x,toe.y,floor,opacity].allSatisfy(\.isFinite),
+              (0...1).contains(opacity),
+              [ankle.x,ankle.y,toe.x,toe.y,floor].allSatisfy({ abs($0)<=32768 }) else { return nil }
+        let lift = max(0,floor-max(ankle.y,toe.y))
+        let t = min(1,lift/90)
+        let fade = 1-t*t*(3-2*t)
+        let width = max(12,min(60,abs(toe.x-ankle.x)*0.65+10))
+        return .init(centre:Vec2((ankle.x+toe.x)*0.5,floor+2),
+                     scaleX:(width+12*t)/24,scaleY:1+0.7*t,opacity:0.46*opacity*fade)
+    }
+
+    /// Add two independent editable contact shadows, using the FINAL
+    /// native pose (including repaired leg tracks). Keep the old broad
+    /// ambient shadow intact. Unsupported rigs or budget failures leave
+    /// the project unchanged; never infer a foot from a layer rectangle.
+    static func installDrawnFootShadows(_ rig:Rig,cuts:[Range<Int>],in p:inout Project) throws -> Int? {
+        let clock = p.frameClock
+        guard let total = clock.count(seconds:p.duration),clock.rate==24,total>0,total<=1440,
+              !cuts.isEmpty,cuts.first?.lowerBound==0,cuts.last?.upperBound==total,
+              cuts.allSatisfy({ $0.count>=3 }),
+              zip(cuts,cuts.dropFirst()).allSatisfy({ $0.upperBound==$1.lowerBound }),
+              p.layers.indices.contains(rig.base),p.layers.indices.contains(rig.shadow),
+              p.layers[rig.base].tags.contains("director:drawn-rig") else { return nil }
+        let root = p.layers[rig.base],ambient = p.layers[rig.shadow]
+        let owner = "director:foot-shadow-owner:"+root.id.uuidString
+        guard ambient.parentID==nil,ambient.pivot == .zero,ambient.kind == .vector,
+              !p.layers.contains(where:{ $0.tags.contains(owner) }) else { return nil }
+        var feet:[(Layer,Bone)] = []
+        for label in ["近腿","远腿"] {
+            guard let chain = rig.drawnLimbs[label],chain.count==3,Set(chain).count==3,
+                  chain.allSatisfy({ p.bones.indices.contains($0) }),
+                  let i = rig.joints[label],p.layers.indices.contains(i) else { return nil }
+            let layer = p.layers[i],foot = p.bones[chain[2]]
+            guard layer.boundBoneIDs==chain.map({ p.bones[$0].id }),
+                  foot.tags.contains("director:foot") else { return nil }
+            feet.append((layer,foot))
+        }
+        guard feet[0].0.id != feet[1].0.id,feet[0].1.id != feet[1].1.id else { return nil }
+
+        var samples:[(time:Double,end:Bool)] = []
+        for cut in cuts {
+            let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
+            guard !times.isEmpty,samples.count+times.count<=3600 else { return nil }
+            samples += times.enumerated().map { ($0.element,$0.offset==times.count-1) }
+        }
+        guard p.layers.count+p.bones.count+2<=500_000/samples.count else { return nil }
+        var shadows:[Layer] = []
+        for label in ["近脚","远脚"] {
+            let gradient = CinemaLighting.ramp([(0,"#101322E8"),(0.40,"#101322B8"),(1,"#10132200")],
+                                              from:Vec2(0.5,0.5),radius:0.5)
+            let art = VectorShape(fillHex:"#101322",commands:Shapes.ellipse(center:.zero,rx:24,ry:7),
+                                  gradient:gradient)
+            var layer = vector("接触阴影 · "+root.name+" · "+label,[art],ambient.order+8)
+            layer.pivot = .zero
+            layer.tags = ["director:foot-contact-shadow",owner,"director:foot-shadow:"+label]
+            shadows.append(layer)
+        }
+        var expected:[[FootShadowSample]] = []
+        for sample in samples {
+            try Task.checkCancellation()
+            let pose = Pose(project:p,time:sample.time)
+            guard pose.depthPlanes==nil,let ground = pose.layerTransform[ambient.id] else { return nil }
+            let floor = ground.apply(.zero).y
+            var row:[FootShadowSample] = []
+            for (i,entry) in feet.enumerated() {
+                let (leg,foot) = entry
+                guard let m = pose.layerTransform[leg.id],pose.boneWorld[foot.id] != nil,
+                      !pose.inactiveBoneIDs.contains(foot.id),
+                      let s = footShadowSample(ankle:m.apply(pose.boneHead(foot)),toe:m.apply(pose.boneTail(foot)),
+                          floor:floor,opacity:min(pose.effectiveOpacity(leg),pose.effectiveOpacity(ambient))) else { return nil }
+                row.append(s)
+                let ease:Easing = sample.end ? .segmentStep : .linear
+                shadows[i].anim.x.keys.append(Keyframe(time:sample.time,value:s.centre.x,easing:ease))
+                shadows[i].anim.y.keys.append(Keyframe(time:sample.time,value:s.centre.y,easing:ease))
+                shadows[i].anim.scaleX.keys.append(Keyframe(time:sample.time,value:s.scaleX,easing:ease))
+                shadows[i].anim.scaleY.keys.append(Keyframe(time:sample.time,value:s.scaleY,easing:ease))
+                shadows[i].anim.opacity.keys.append(Keyframe(time:sample.time,value:s.opacity,easing:ease))
+            }
+            expected.append(row)
+        }
+        var candidate = p
+        candidate.layers += shadows
+        do { try ProjectFile.validate(candidate) }
+        catch is CancellationError { throw CancellationError() }
+        catch { return nil }
+        for (index,sample) in samples.enumerated() {
+            try Task.checkCancellation()
+            let pose = Pose(project:candidate,time:sample.time)
+            for (i,layer) in shadows.enumerated() {
+                let s = expected[index][i]
+                guard let m = pose.layerTransform[layer.id],
+                      m.apply(.zero).distance(to:s.centre)<1e-5,
+                      abs(m.a-s.scaleX)<1e-7,abs(m.d-s.scaleY)<1e-7,
+                      abs(m.b)<1e-7,abs(m.c)<1e-7,
+                      abs(pose.effectiveOpacity(layer)-s.opacity)<1e-7 else { return nil }
+            }
+        }
+        p = candidate
+        return samples.count
     }
 
     struct StockGaitAudit {
