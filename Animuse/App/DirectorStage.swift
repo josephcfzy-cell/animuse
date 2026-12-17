@@ -567,7 +567,7 @@ enum DirectorStage {
     /// untranslated-in-bind-space drawing qualify. Stage targets are
     /// defined independently of the candidate pose. Commit all or none.
     /// With shutter enabled, verify the actual default exposure rays too.
-    static func lockDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project,shutter:Bool = false) throws -> Bool {
+    static func lockDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project,shutter:Bool = false,continuous:FilmWalkMatch.Run? = nil) throws -> Bool {
         guard cut.count>=3,cut.count<=1440, p.frameClock.rate == 24,
               let near = rig.drawnLimbs["近腿"],let far = rig.drawnLimbs["远腿"],
               near.count == 3,far.count == 3,Set(near+far).count == 6,
@@ -584,6 +584,11 @@ enum DirectorStage {
         let startY = base.anim.y.value(at:first)
         let travel = endX-startX, distance = abs(travel), direction = travel>0 ? 1.0 : -1.0
         guard distance>1, distance<=1920, abs(base.anim.y.value(at:last)-startY)<1e-5 else { return false }
+        if let continuous {
+            guard shutter,continuous.times.first==cut.lowerBound,continuous.times.last==cut.upperBound-1,
+                  abs(continuous.firstX-startX)<1e-6,abs(continuous.distance-distance)<1e-6,
+                  continuous.direction==direction else { return false }
+        }
         let rest = Pose(project:p,time:first)
         struct Leg {
             let chain:[Int]
@@ -627,14 +632,18 @@ enum DirectorStage {
         var previousProgress = 0.0
         for time in times {
             try Task.checkCancellation()
-            let x = base.anim.x.value(at:time)
+            let x = continuous?.pose(time*24).x ?? base.anim.x.value(at:time)
+            if continuous != nil {
+                candidate.layers[rig.base].anim.x.setKey(time:time,value:x,easing:.linear)
+                candidate.layers[rig.shadow].anim.x.setKey(time:time,value:x,easing:.linear)
+            }
             let q = (x-startX)/travel
             guard q.isFinite,q>=previousProgress-1e-9,q >= -1e-9,q<=1+1e-9,
                   abs(base.anim.rotation.value(at:time))<1e-7,
                   abs(base.anim.scaleX.value(at:time)-1)<1e-7,
                   abs(base.anim.scaleY.value(at:time)-1)<1e-7 else { return false }
             previousProgress = q
-            let step = ProfileStep(distance:distance,progress:max(0,min(1,q)))
+            let step = ProfileStep(distance:distance,progress:max(0,min(1,q)),alternateCadence:continuous?.alternateCadence ?? false)
             let targets = legs.enumerated().map { i,leg -> Vec2 in
                 let target = step.position(near:i==0)
                 return Vec2(startX+leg.toe.x+direction*(step.travelled+target.offset),
@@ -683,6 +692,10 @@ enum DirectorStage {
         for (i,time) in times.enumerated() {
             try Task.checkCancellation()
             let pose = Pose(project:candidate,time:time)
+            if let continuous {
+                guard abs(candidate.layers[rig.base].anim.x.value(at:time)-continuous.pose(time*24).x)<1e-6,
+                      legs.indices.contains(where:{abs(marks[i][$0].y-(startY+legs[$0].toe.y))<1e-6}) else { return false }
+            }
             for (j,leg) in legs.enumerated() {
                 let layer = candidate.layers[leg.layer]
                 guard let m = pose.layerTransform[layer.id],
@@ -690,6 +703,10 @@ enum DirectorStage {
                       abs(Angle.difference(foot.rotation,leg.yaw))<1e-6,
                       m.apply(pose.boneTail(leg.foot)).distance(to:marks[i][j])<1e-5,
                       m.apply(pose.boneHead(leg.foot)).distance(to:marks[i][j]-(leg.toe-leg.ankle))<1e-5 else { return false }
+                if continuous != nil {
+                    guard let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite,
+                          ink.canvas.bounds.maxY<=startY+leg.toe.y+10 else { return false }
+                }
             }
         }
         p = candidate
@@ -3115,8 +3132,15 @@ enum DirectorStage {
         for walk in walks {
             switch sources[walk.actor] {
             case .profile: break
+            case .drawing(let parts) where board.cast.count==1:
+                let legs=parts.filter { ["近腿","远腿"].contains($0.joint) }
+                guard legs.count==2,legs.allSatisfy({part in part.limb?.end != nil}),
+                      board.shots.allSatisfy({$0.prop==nil && $0.carry==nil}),matches.isEmpty,
+                      walk.shots.allSatisfy({["全景","双人"].contains(board.shots[$0].lens) && board.shots[$0].cameraTiming==nil}) else {
+                    throw DirectionFailure("原创行走接切需单人双侧三段腿骨、全景、无道具与独立镜头约束。")
+                }
             case .branch where board.cast.count == 1: break
-            default: throw DirectionFailure("行走接切支持内置侧身角色或一位本机已建立侧身骨架的附件演员，不接受未验证原画或附件合走。")
+            default: throw DirectionFailure("行走接切需要单人原创三段腿骨、兼容侧身角色或已验证的侧身附件演员，不接受未验证原画或附件合走。")
             }
             for shot in walk.shots { walked[shot,default:[:]][walk.actor] = walk }
         }
@@ -3330,6 +3354,7 @@ enum DirectorStage {
                     if matched[k]?.actor == i || actingSlots.contains(i) { continue }
                     if let walk = passage[i] {
                         let sample = walk.pose(frame)
+                        positions[i]=sample.x/19.2
                         func otherX(_ j:Int) -> Double {
                             if let partner = passage[j] { return partner.pose(frame).x }
                             return (Double(from[j])+Double(end[j]-from[j])*eased)*19.2
@@ -3594,6 +3619,16 @@ enum DirectorStage {
             let stop = Double(cut.upperBound-1)/24
             exitDirections.append(directions)
             exitCamera.append((p.camera.x.value(at:stop),p.camera.y.value(at:stop),p.camera.zoom.value(at:stop)))
+        }
+        // Compile one whole run rather than restarting the drawn gait at
+        // every cut. Never substitute a stock walk if the proof fails.
+        for walk in walks {
+            guard case .drawing = sources[walk.actor] else { continue }
+            let span=cuts[walk.shots.lowerBound].lowerBound..<cuts[walk.shots.upperBound].upperBound
+            guard try lockDrawnWalk(rigs[walk.actor],cut:span,in:&p,shutter:true,continuous:walk) else {
+                throw DirectionFailure("原创连续行走未通过双脚目标、根位移或轮廓复检，不会退回模板动作。")
+            }
+            p.layers[rigs[walk.actor].base].tags.append("director:continuous-drawn-walk:\(walk.shots.lowerBound+1):\(walk.shots.upperBound+1)")
         }
         var handSeams = [Int:Set<Int>]()
         for walk in walks {
@@ -3946,6 +3981,7 @@ enum DirectorStage {
                 throw DirectionFailure("行走接切需要独立的侧脸和双腿。")
             }
             let head = p.layers[h], left = p.layers[l], right = p.layers[r]
+            let drawn=p.layers[rig.base].tags.contains("director:continuous-drawn-walk:\(walk.shots.lowerBound+1):\(walk.shots.upperBound+1)")
             for frame in walk.times[0]...walk.times[walk.times.count-1] {
                 try Task.checkCancellation()
                 let pose = Pose(project:p,time:p.frameClock.seconds(frame))
@@ -3955,9 +3991,15 @@ enum DirectorStage {
                     throw DirectionFailure("行走接切缺少可以检查的肢体变换。")
                 }
                 let box = head.bounds
-                let landmarks = [a.apply(Vec2(box.minX,box.minY)),a.apply(Vec2(box.minX,box.maxY)),
-                    a.apply(Vec2(box.maxX,box.minY)),a.apply(Vec2(box.maxX,box.maxY)),
-                    b.apply(Vec2(left.bounds.center.x,left.bounds.maxY)),d.apply(Vec2(right.bounds.center.x,right.bounds.maxY))]
+                var landmarks = [a.apply(Vec2(box.minX,box.minY)),a.apply(Vec2(box.minX,box.maxY)),
+                    a.apply(Vec2(box.maxX,box.minY)),a.apply(Vec2(box.maxX,box.maxY))]
+                if drawn {
+                    for (label,m) in [("近腿",b),("远腿",d)] {
+                        guard let chain=rig.drawnLimbs[label],chain.count==3,let index=chain.last,p.bones.indices.contains(index),
+                              pose.boneWorld[p.bones[index].id] != nil else { throw DirectionFailure("原创步态构图缺少脚骨。") }
+                        landmarks += [m.apply(pose.boneHead(p.bones[index])),m.apply(pose.boneTail(p.bones[index]))]
+                    }
+                } else { landmarks += [b.apply(Vec2(left.bounds.center.x,left.bounds.maxY)),d.apply(Vec2(right.bounds.center.x,right.bounds.maxY))] }
                 guard landmarks.allSatisfy(visible.contains) else {
                     throw DirectionFailure("第 \(frame) 帧的机位裁掉行走接切的脸或双脚。请改用较宽景别；未自动重构镜头。")
                 }
