@@ -4929,7 +4929,10 @@ enum AnimationAgent {
                         row["template_count"] = templates.count
                         if templates.count <= 3 { row["templates"] = templates }
                     }
-                    if item.id == "inspect.moho" { row["read_tool"] = "inspect_moho_exchange" }
+                    if item.id == "inspect.moho" {
+                        row["route"] = "read"
+                        row["read_tool"] = "inspect_moho_exchange"
+                    }
                     if item.id == StudioStereoRecipe.id {
                         offered.insert(item.id)
                         row["route"] = "stereo_review"
@@ -4937,7 +4940,9 @@ enum AnimationAgent {
                     }
                     entries.append(row)
                 }
-                return ["ok":true,"page":p,"total":items.count,"items":entries]
+                return ["ok":true,"page":p,"total":items.count,"page_size":5,
+                        "page_count":max(1,(items.count+4)/5),
+                        "has_more":(p-1)*5+entries.count < items.count,"items":entries]
             case "describe_capability":
                 guard Set(a.keys) == ["id","page"],let p = page(a),
                       let id = a["id"] as? String,StudioDirectory.numericRecipes[id] != nil

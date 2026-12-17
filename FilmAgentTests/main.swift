@@ -551,11 +551,32 @@ enum FilmAgentTests {
         panRepair.camera.x.setKey(time:0,value:240,easing:.linear)
         panRepair.camera.x.setKey(time:p.frameClock.seconds(23),value:250,easing:.segmentStep)
         let panLens = panRepair.camera
+        let beforePan = Pose(project:panRepair,time:0)
+        guard let beforeMouth = EvaluatedFraming.bounds(open.id,pose:beforePan) else {
+            fatalError("fixture must expose evaluated open-mouth bounds")
+        }
+        let halfWidth = Double(panRepair.canvasWidth)/2
+        let expectedShift = beforeMouth.maxX - (beforePan.camera.center.x + halfWidth/beforePan.camera.zoom)
+        // The evaluated framing envelope is conservative (including its
+        // padding); the raw path's right edge would underestimate the shift.
+        check(expectedShift > 50 && expectedShift < 52,"fixture includes the conservative mouth envelope")
         let panShots = try FilmAgentStory.frameSpeech([speech],cuts:[0,24],in:&panRepair)
         let shift = panRepair.camera.x.value(at:0)-240
-        check(panShots == [0] && shift > 49.99 && shift < 50.01 &&
+        check(panShots == [0] && shift >= expectedShift && shift-expectedShift < 0.00001 &&
               panRepair.camera.zoom == panLens.zoom && panRepair.camera.y == panLens.y,
-              "dialogue prefers constant centre offset with original magnification: shots=\(panShots), shift=\(shift), zoom=\(panRepair.camera.zoom.value(at:0)), expectedZoom=\(panLens.zoom.value(at:0)), y=\(panRepair.camera.y.value(at:0))")
+              "dialogue prefers minimal constant centre offset with original magnification: shots=\(panShots), shift=\(shift), required=\(expectedShift)")
+        let afterPan = Pose(project:panRepair,time:0)
+        guard let afterMouth = EvaluatedFraming.bounds(open.id,pose:afterPan) else {
+            fatalError("repaired mouth geometry must still resolve")
+        }
+        let halfHeight = Double(panRepair.canvasHeight)/2
+        let view = Rect(minX:afterPan.camera.center.x-halfWidth/afterPan.camera.zoom,
+                        minY:afterPan.camera.center.y-halfHeight/afterPan.camera.zoom,
+                        maxX:afterPan.camera.center.x+halfWidth/afterPan.camera.zoom,
+                        maxY:afterPan.camera.center.y+halfHeight/afterPan.camera.zoom)
+        check(afterMouth == beforeMouth && view.contains(Vec2(afterMouth.minX,afterMouth.minY)) &&
+              view.contains(Vec2(afterMouth.maxX,afterMouth.maxY)),
+              "camera repair contains the entire evaluated mouth without changing art")
         check(panRepair.camera.x.keys.map(\.id) == panLens.x.keys.map(\.id) &&
               abs(panRepair.camera.x.value(at:p.frameClock.seconds(23))-250-shift)<1e-7,
               "dialogue centre offset retains pan trajectory and key identities")

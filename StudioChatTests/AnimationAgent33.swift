@@ -630,6 +630,7 @@ extension StudioChatTests {
     }
 
     @MainActor static func agentFilmRouting33() async throws {
+        typealias Object = [String:Any]
         let start = total, failed = failures.count
         let batch = AppModel()
         let originalBatch = batch.project
@@ -1056,6 +1057,34 @@ extension StudioChatTests {
         let chineseRows = chineseSearch["items"] as? [[String:Any]]
         check(chineseRows?.first?["read_tool"] as? String == "inspect_frame_address",
               "Chinese inspection discovery resolves the actual native tool")
+        let legacyDiscovery = try call("find_capabilities",["query":"inspect.moho","page":1])
+        let legacyResult = audit.read(legacyDiscovery)
+        let legacyRows = legacyResult["items"] as? [Object]
+        check(legacyRows?.first?["route"] as? String == "read" &&
+              legacyRows?.first?["read_tool"] as? String == "inspect_moho_exchange",
+              "legacy Moho inspection ID exposes the same executable native read")
+        let listCall = try call("find_capabilities",["query":"inspect_","page":1])
+        let firstPage = audit.read(listCall)
+        let pageCount = firstPage["page_count"] as? Int ?? 0
+        check(pageCount > 1 && firstPage["has_more"] as? Bool == true,
+              "native inspection search advertises continuation")
+        var discovered = [String]()
+        if pageCount > 0 {
+            for page in 1...pageCount {
+                let request = try call("find_capabilities",["query":"inspect_","page":page])
+                let result = audit.read(request)
+                _ = try StudioToolSession.Exchange(call:request,output:result)
+                let rows = result["items"] as? [Object] ?? []
+                discovered.append(contentsOf:rows.compactMap { row in
+                    row["route"] as? String == "read" ? row["read_tool"] as? String : nil
+                })
+                check(result["has_more"] as? Bool == (page < pageCount),"inspection page continuation is accurate")
+            }
+        }
+        check(Set(discovered) == Set(expectedIDs) && discovered.count == expectedIDs.count,
+              "all registered native inspections are reachable through paginated search")
+        let invalidPage = try call("find_capabilities",["query":"inspect_","page":pageCount+1])
+        check(audit.read(invalidPage)["ok"] as? Bool == false,"reject out-of-range capability page")
         check(audit.draft == native.project && audit.nativeReview == nil,
               "inspection discovery grants no write or approval")
         check(audit.read(finishAudit)["ok"] as? Bool == false,"discovery alone is not evidence")

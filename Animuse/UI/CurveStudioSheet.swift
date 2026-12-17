@@ -388,8 +388,8 @@ struct CurveStudioSheet: View {
                                       abs(p.frameClock.seconds(cut)-time) <= 1e-8 else { throw CurveStudio.Problem.range }
                                 let r = try CurveStudio.inspectRotationTransition(ids,frame:cut,maxStep:try number(rotationStep),
                                     maxDelta:try number(rotationDelta),in:p)
-                                motionSummary = r.status+"\n"+String(format:"最大角步 %.3f° · 最大角速度变化 %.3f°/s",r.maxStep,r.maxDelta)
-                                    +"\n缺失样本时不得认定通过。"
+                                let measurement = String(format:"最大角步 %.3f° · 最大角速度变化 %.3f°/s",r.maxStep,r.maxDelta)
+                                motionSummary = [r.status,measurement,"缺失样本时不得认定通过。"].joined(separator:"\n")
                             }
                         }.buttonStyle(.bordered).disabled(!(2...16).contains(ids.count))
                         Button("预演多骨旋转修正") {
@@ -484,9 +484,14 @@ struct CurveStudioSheet: View {
                             let status = report.status == "within_tolerance" ? "容差内" : report.status == "incomplete" ? "样本不完整" : "超出容差"
                             let firstBad = report.firstViolation.map { String($0) } ?? "无"
                             let firstMissing = report.firstMissing.map { String($0) } ?? "无"
-                            motionSummary = status+" · 骨尾相对首帧\n"+String(format:"最大漂移 %.3f px · F%d",report.maxDrift,report.maxDriftFrame)
-                                +"\n超差 \(report.violationCount) 帧 · 首次 F"+firstBad+"\n缺失 \(report.missingCount) 帧 · 首次 F"+firstMissing
-                                +"\n仅检查用户声明的锁地区间，不自动判断地面或画面接触。"
+                            let measurement = String(format:"最大漂移 %.3f px · F%d",report.maxDrift,report.maxDriftFrame)
+                            let lines: [String] = [
+                                "\(status) · 骨尾相对首帧",measurement,
+                                "超差 \(report.violationCount) 帧 · 首次 F\(firstBad)",
+                                "缺失 \(report.missingCount) 帧 · 首次 F\(firstMissing)",
+                                "仅检查用户声明的锁地区间，不自动判断地面或画面接触。"
+                            ]
+                            motionSummary = lines.joined(separator:"\n")
                         }
                     }.buttonStyle(.bordered).accessibilityIdentifier("curves.contactCheck")
                 }
@@ -518,9 +523,14 @@ struct CurveStudioSheet: View {
                         let result = try CurveStudio.relativeContact(.boneTail(id),reference:.layerPivot(reference),
                             first:first,last:last,tolerance:try number(contactTolerance),in:p)
                         let r = result.contact
-                        motionSummary = (r.status == "within_tolerance" ? "容差内" : r.status == "incomplete" ? "样本不完整" : "超出容差")
-                            +String(format:"\n首帧距离 %.3f px\n最大距离 %.3f px · F%d",result.firstSeparation,r.maxDrift,r.maxDriftFrame)
-                            +"\n超差 \(r.violationCount) 帧 · 缺失 \(r.missingCount) 帧\n仿射轴心仅为几何参照，不代表实际握持像素。"
+                        let status = r.status == "within_tolerance" ? "容差内" : r.status == "incomplete" ? "样本不完整" : "超出容差"
+                        let measurement = String(format:"首帧距离 %.3f px\n最大距离 %.3f px · F%d",result.firstSeparation,r.maxDrift,r.maxDriftFrame)
+                        let lines: [String] = [
+                            status,measurement,
+                            "超差 \(r.violationCount) 帧 · 缺失 \(r.missingCount) 帧",
+                            "仿射轴心仅为几何参照，不代表实际握持像素。"
+                        ]
+                        motionSummary = lines.joined(separator:"\n")
                     }
                 }.buttonStyle(.bordered).disabled(contactReference == nil).accessibilityIdentifier("curves.movingContact")
                 Button("预演 IK 跟随道具修正") {
@@ -656,10 +666,14 @@ struct CurveStudioSheet: View {
                         schedule:.init(left:lf...lt,right:rf...rt),floorY:try number(supportFloor),
                         tolerance:try number(contactTolerance),halfWidth:try number(supportWidth),in:p)
                     let status = report.status == "within_tolerance" ? "容差内" : report.status == "incomplete" ? "样本不完整" : "超出容差"
-                    motionSummary = status+" · 单脚/双脚支撑 \(report.leftOnly)/\(report.rightOnly)/\(report.doubleSupport) 帧"
-                        +"\n重心参照越界 \(report.outside) 帧 · 脚滑 \(report.sliding) 帧 · 离地 \(report.offFloor) 帧"
-                        +String(format:"\n最大越界 %.3f · 漂移 %.3f · 离地 %.3f px",report.worstOutside,report.worstDrift,report.worstFloorError)
-                        +"\n缺失 \(report.missing) 帧。仅为二维几何检查，不是动力学平衡判定。"
+                    let measurement = String(format:"最大越界 %.3f · 漂移 %.3f · 离地 %.3f px",report.worstOutside,report.worstDrift,report.worstFloorError)
+                    let lines: [String] = [
+                        "\(status) · 单脚/双脚支撑 \(report.leftOnly)/\(report.rightOnly)/\(report.doubleSupport) 帧",
+                        "重心参照越界 \(report.outside) 帧 · 脚滑 \(report.sliding) 帧 · 离地 \(report.offFloor) 帧",
+                        measurement,
+                        "缺失 \(report.missing) 帧。仅为二维几何检查，不是动力学平衡判定。"
+                    ]
+                    motionSummary = lines.joined(separator:"\n")
                 }
             }.buttonStyle(.bordered).disabled(supportLeft == nil || supportRight == nil)
                 .accessibilityIdentifier("curves.supportBalance")
