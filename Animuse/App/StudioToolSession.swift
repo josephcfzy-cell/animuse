@@ -4861,8 +4861,11 @@ enum AnimationAgent {
                     else { args["targets"] = literal }
                     guard let request = try? StudioToolCall(id:call.id,name:name,arguments:args) else { return error("Invalid shot framing address.") }
                     let receipt = readUnchecked(request)
-                    guard receipt["ok"] as? Bool == true,
-                          let states = receipt["frame_states"] as? String,states.count == count else { return receipt }
+                    guard receipt["ok"] as? Bool == true else { return receipt }
+                    guard let states = receipt["frame_states"] as? String,states.count == count,
+                          states.allSatisfy({ "ICOHU".contains($0) }) else {
+                        return error("Incomplete native framing receipt.")
+                    }
                     let subjects:[Object]
                     if targets.count == 1 {
                         guard let id = receipt["id"] as? String else { return error("Incomplete subject receipt.") }
