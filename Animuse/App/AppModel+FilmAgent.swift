@@ -1073,7 +1073,7 @@ extension AppModel {
                         throw DirectionFailure("实际画面返修后仍有视觉问题，已停止交付。")
                     }
                     if !shotRepair.isEmpty {
-                        filmAgent.steps.append("原生镜头返修 · \(shotRepair.camera.count) 镜构图、\(shotRepair.gestures.values.reduce(0){$0+$1.count}) 项手势幅度 · 已复检")
+                        filmAgent.steps.append("原生镜头返修 · \(shotRepair.camera.count) 镜构图、\(shotRepair.gestures.values.reduce(0){$0+$1.count}) 项动作曲线/时序 · 已复检")
                     }
                     filmAgent.steps.append("视觉返修后逐镜复检通过（三点时序采样，不代表全帧质量）")
                 } else { filmAgent.steps.append("视觉审片通过（逐镜三点时序采样）") }

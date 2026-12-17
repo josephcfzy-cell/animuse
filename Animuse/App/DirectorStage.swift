@@ -3267,7 +3267,8 @@ enum DirectorStage {
             }
             for original in shot.originalPerformance ?? [] {
                 let gain=shotRepair?.gestures[k]?[original.actor]
-                let performance=try gain.map { try original.scaled($0.value) } ?? original
+                let performance=try gain.map { try original.revised($0) } ?? original
+                try performance.validateTiming(cut)
                 let rig=rigs[performance.actor]
                 var candidate=p
                 let samples=performance.curves.isEmpty ? 0 : try applyOriginalPerformance(performance,rig:rig,cut:cut,in:&candidate)

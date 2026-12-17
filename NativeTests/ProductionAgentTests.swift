@@ -728,3 +728,29 @@ extension ProductionAgentTests {
         XCTAssertEqual(try XCTUnwrap(P.footSample(steps,spans:spans,foot:.near,frame:f)).x,24)
     }
 }
+
+
+extension ProductionAgentTests {
+    func testSelectiveOriginalMotionRepairPreservesUntargetedChannels() throws {
+        typealias P=DirectorBoard.OriginalPerformance
+        let curve=P.Curve(joint:.head,keys:[.init(at:0,degrees:0),.init(at:50,degrees:20),.init(at:100,degrees:0)])
+        let body:[P.BodyKey]=[.init(at:0,x:0,y:0,lean:0),.init(at:50,x:10,y:20,lean:0),.init(at:100,x:0,y:0,lean:0)]
+        let steps:[P.Step]=[.init(foot:.near,start:12,end:38,x:24,lift:20),.init(foot:.near,start:62,end:88,x:0,lift:20)]
+        let original=P(body:body,steps:steps,actor:0,curves:[curve])
+        let lifted=try original.revised(.stepsHigher)
+        XCTAssertEqual(lifted.body,body);XCTAssertEqual(lifted.curves,[curve])
+        XCTAssertEqual(lifted.steps?.map(\.x),[24,0])
+        XCTAssertEqual(lifted.steps?.map(\.lift),[22,22])
+        let softer=try original.revised(.armsSofter)
+        XCTAssertEqual(softer.steps,steps);XCTAssertEqual(softer.body,body)
+        XCTAssertEqual(softer.curves[0].keys[1].degrees,14)
+        let earlier=try original.revised(.earlier)
+        XCTAssertEqual(earlier.curves[0].keys[1].at,42)
+        XCTAssertEqual(earlier.body?[1].at,42)
+        XCTAssertEqual(earlier.steps?.map(\.x),[24,0])
+        XCTAssertEqual(earlier.curves[0].keys.map(\.degrees),[0,20,0])
+        try earlier.validateTiming(0..<121)
+        XCTAssertThrowsError(try earlier.validateTiming(0..<12))
+        XCTAssertThrowsError(try P(actor:0,curves:[curve]).revised(.stepsHigher))
+    }
+}
