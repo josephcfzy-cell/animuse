@@ -60,6 +60,10 @@ struct PictureQCSheet: View {
             Text("\(window.width)×\(window.height) · \(vm.project.frameClock.display) fps").font(.subheadline)
             Text(request.explicitCuts == nil ? "按编号镜头标记推定切点" : "按指定切点检查")
             Text(verbatim:cuts.isEmpty ? "无切点" : cuts).font(.footnote).monospacedDigit()
+            if window.length > 360 {
+                Text("长片段将连续检查全部画格，不在批次边界重置闪帧或停格检测；耗时随帧数增加，可随时停止。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             Text("只读，不修改工程、不写入文件，不把画面发给模型。")
                 .font(.footnote).foregroundStyle(.secondary)
             if run != nil {
@@ -86,6 +90,16 @@ struct PictureQCSheet: View {
             if result.findings.isEmpty {
                 Text("本段未触发检测阈值。")
             } else {
+                let counts = result.countsByKind
+                ForEach(PictureQC.Kind.allCases,id:\.self) { kind in
+                    if let count = counts[kind],count > 0 {
+                        HStack {
+                            Text(kind.label)
+                            Spacer()
+                            Text("\(count) 处").monospacedDigit()
+                        }.font(.footnote)
+                    }
+                }
                 Text("点按下列条目，对照相邻画面或跳回编辑器。").font(.footnote)
             }
         }

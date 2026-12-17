@@ -4,11 +4,17 @@ import Foundation
 /// drawing name or planned keyframe can produce a measurement. A sample is
 /// never silently skipped or replaced by a previous successful frame.
 enum PictureQC {
+    // One minute at 24 fps, matching the existing maximum film-agent
+    // picture-frame budget. Only three nearby images and a hold anchor
+    // are retained; never split the analysis at an arbitrary batch boundary.
+    static let maximumFrames = 1440
+    static let maximumFrameAddress = 863999
+
     enum Problem: LocalizedError {
         case range, clock, pixels(Int), renderer, busy, stale
         var errorDescription: String? {
             switch self {
-            case .range: return "请指定工程内连续 1–360 帧，首帧为 0。切点是新镜头的第一帧，须在首帧之后。"
+            case .range: return "请指定工程内连续 1–\(PictureQC.maximumFrames) 帧，从 0 编号。切点是新镜头的第一帧，须在首帧之后。"
             case .clock: return "工程的画幅或帧率不适合审片。"
             case .pixels(let frame): return "第 \(frame) 帧未能完整渲染。未生成报告。"
             case .renderer: return "离屏渲染器不可用，未生成报告。"
@@ -68,6 +74,9 @@ enum PictureQC {
         let window: Window
         let findings: [Finding]
         let peakChange: Int
+        var countsByKind: [Kind:Int] {
+            Dictionary(grouping:findings,by:\.kind).mapValues { $0.count }
+        }
         var summary: String {
             "F\(window.first)–\(window.last) · 已检查 \(window.length) 帧 · \(window.width)×\(window.height) · 峰值变化 \(peakChange)‰ · \(findings.count) 处待复核"
         }
@@ -158,8 +167,9 @@ enum PictureQC {
     }
 
     static func measure(_ w: Window, render: (Int) throws -> [UInt8]?) throws -> Report {
-        guard (0...863999).contains(w.first), (w.first...863999).contains(w.last),
-              w.length <= 360, w.cuts.allSatisfy({ $0 > w.first && $0 <= w.last }) else { throw Problem.range }
+        guard (0...maximumFrameAddress).contains(w.first),
+              (w.first...maximumFrameAddress).contains(w.last),
+              w.length <= maximumFrames, w.cuts.allSatisfy({ $0 > w.first && $0 <= w.last }) else { throw Problem.range }
         guard (1...256).contains(w.width), (1...256).contains(w.height), (1...240).contains(w.rate) else { throw Problem.clock }
         let hold = max(3,Int(ceil(w.rate * 0.5)))
         var previous: [UInt8]?, before: [UInt8]?, anchor: [UInt8]?

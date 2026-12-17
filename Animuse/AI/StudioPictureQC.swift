@@ -16,10 +16,12 @@ enum StudioPictureQC {
             guard (1...240).contains(p.fps), (1...Double(Int32.max)).contains(p.canvasWidth),
                   (1...Double(Int32.max)).contains(p.canvasHeight) else { throw PictureQC.Problem.clock }
             guard let count = clock.count(seconds:p.duration), first >= 0, first <= last, last < count,
-                  last < 864000, last-first < 360 else { throw PictureQC.Problem.range }
+                  last <= PictureQC.maximumFrameAddress,
+                  last-first < PictureQC.maximumFrames else { throw PictureQC.Problem.range }
             var cuts = Set<Int>()
             if let explicitCuts {
-                guard explicitCuts.count <= 48, explicitCuts.allSatisfy({ $0 > first && $0 <= last }) else {
+                guard explicitCuts.count <= 48, explicitCuts.allSatisfy({ $0 > first && $0 <= last }),
+                      zip(explicitCuts,explicitCuts.dropFirst()).allSatisfy({ $0.0 < $0.1 }) else {
                     throw PictureQC.Problem.range
                 }
                 cuts.formUnion(explicitCuts)
@@ -28,7 +30,11 @@ enum StudioPictureQC {
                     // First actual sample on/after the authored start, not a
                     // rounded nominal rate. Other bookmarks are not cuts.
                     guard let f = Int(exactly:ceil(marker.time*clock.rate - 1e-6)), f > first, f <= last,
-                          marker.name.prefix(12).range(of:#"^[1-9][0-9]{0,4} · "#,options:.regularExpression) != nil else { continue }
+                          let separator = marker.name.range(of:" · "),
+                          let shot = Int(marker.name[..<separator.lowerBound]),
+                          (1...99999).contains(shot),
+                          (1...5).contains(marker.name[..<separator.lowerBound].count),
+                          marker.name[..<separator.lowerBound].utf8.allSatisfy({ (48...57).contains($0) }) else { continue }
                     cuts.insert(f)
                 }
             }
@@ -51,7 +57,8 @@ enum StudioPictureQC {
         canonical.target = a.target; canonical.from = a.from; canonical.to = a.to
         guard canonical == a, a.target.utf8.count <= 512,
               let start = Int(exactly:a.from), let end = Int(exactly:a.to),
-              (0...863999).contains(start), (start...863999).contains(end), end-start < 360 else { return nil }
+              (0...PictureQC.maximumFrameAddress).contains(start),
+              (start...PictureQC.maximumFrameAddress).contains(end), end-start < PictureQC.maximumFrames else { return nil }
         var cuts: [Int]?
         if !a.target.isEmpty {
             cuts = []
@@ -68,7 +75,7 @@ enum StudioPictureQC {
         return Request(first:start,last:end,explicitCuts:cuts)
     }
 
-    static let guidance = "请单独说「像素审片 0到47帧 切点12,36」或「检查审片结果」。可省略切点以读取编号镜头标记，或写「无切点」。每次 1–360 帧，从 0 编号。"
+    static let guidance = "请单独说「像素审片 0到47帧 切点12,36」或「检查审片结果」。可省略切点以读取编号镜头标记，或写「无切点」。每次 1–\(PictureQC.maximumFrames) 帧，从 0 编号。"
     static let missing = "当前工程版本没有有效的像素审片报告。请先完成「像素审片 0到47帧」。"
 
     private static func refusal() -> PlanSpec {
