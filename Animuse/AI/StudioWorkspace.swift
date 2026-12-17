@@ -214,7 +214,9 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
             nil : "needs_existing_live_rig_channel_override"
         case .rig:
             let links = p.liveRigReferences
-            return (links.count < LinkedScene.liveRigLimit && p.layers.contains(where:{ p.mayReferenceRig($0) })) ||
+            return (links.count < LinkedScene.liveRigLimit &&
+                    p.linkedSceneList.count < LinkedScene.linkedSceneLimit &&
+                    p.layers.contains(where:{ p.mayReferenceRig($0) })) ||
                 links.contains(where:{ from in links.contains { LinkedScenes.mayTransferRigTake(from,to:$0) } }) ?
                 nil : "needs_rig_source_capacity_or_same_source_instances"
         case .segment: return FrameClock.editingRates.contains(p.fps) && p.duration > 0 && p.duration <= 3600 ? nil : "needs_delivery_frame_rate_and_duration"

@@ -138,7 +138,12 @@ enum StudioChatTests {
     static var failures: [String] = []
     static func check(_ good: Bool, _ label: String) {
         total += 1
-        if !good { failures.append(label); print("FAIL: \(label)") }
+        if !good { failures.append(label); diagnostic("FAIL: \(label)") }
+    }
+    static func diagnostic(_ message:String) {
+        // stderr is not held until normal process exit on CI. Keep the
+        // last suite and failures visible even on SIGBUS or SIGSEGV.
+        FileHandle.standardError.write(Data((message+"\n").utf8))
     }
     static func nearly(_ x: Double, _ y: Double) -> Bool { abs(x - y) < 0.00001 }
     static func builtin(_ text: String, _ p: Project) async throws -> PlanSpec {
@@ -206,16 +211,36 @@ enum StudioChatTests {
             precondition(failures.isEmpty,failures.joined(separator:"\n"))
             return
         }
+        diagnostic("BEGIN visemeTakeChat")
         try await visemeTakeChat()
+        diagnostic("END visemeTakeChat")
+        diagnostic("BEGIN tailCycle")
         try await tailCycle()
+        diagnostic("END tailCycle")
+        diagnostic("BEGIN liveRigAtomicChat")
         try await liveRigAtomicChat()
+        diagnostic("END liveRigAtomicChat")
+        diagnostic("BEGIN liveRigCreationChat")
         try await liveRigCreationChat()
+        diagnostic("END liveRigCreationChat")
+        diagnostic("BEGIN liveRigBoneChat")
         try await liveRigBoneChat()
+        diagnostic("END liveRigBoneChat")
+        diagnostic("BEGIN liveRigLayerChat")
         try await liveRigLayerChat()
+        diagnostic("END liveRigLayerChat")
+        diagnostic("BEGIN liveRigScalarAgentChat")
         try await liveRigScalarAgentChat()
+        diagnostic("END liveRigScalarAgentChat")
+        diagnostic("BEGIN liveRigStepsChat")
         try await liveRigStepsChat()
+        diagnostic("END liveRigStepsChat")
+        diagnostic("BEGIN savedPerformanceChat")
         try await savedPerformanceChat()
+        diagnostic("END savedPerformanceChat")
+        diagnostic("BEGIN liveRigPointChat")
         try await liveRigPointChat()
+        diagnostic("END liveRigPointChat")
         #endif
         await clearCanvasCommands()
         var rig = SampleProject.character(.robot)

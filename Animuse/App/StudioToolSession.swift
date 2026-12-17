@@ -981,6 +981,7 @@ enum AnimationAgent {
         schema("describe_capability","Read a native review capability's finite templates, four per page, starting at 1. Copy one exact template; only # permits a numeric substitution.",["id":["type":"string"],"page":["type":"integer"]]),
         schema("request_numeric_review","Propose one discovered template review for human confirmation. Copy a listed template exactly, replacing each # with a number explicitly requested by the user. Templates without # are literal choices. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
         schema("request_stereo_tiff_review","Propose a local stereo TIFF archive with the exact layout, TV standard, inclusive frame range, transparency and channel split from the current user command. Copy the entire literal request as one string. Saved optical calibration is not editable; no paths, execution or sharing.",["request":["type":"string"]]),
+        schema("inspect_live_rig_inventory","List existing same-document live character instances, four per page, with stable wrapper/source layer IDs and counts of mapped layers, bones and private tracks. Reports remaining structural instance slots and shared reference budget, not device performance or source compatibility. Read-only diagnostic, no file access, not edit proof.",["page":["type":"integer"]]),
         schema("inspect_rig_step","Read one same-document live instance's authored visibility or drawing track and exact key at a zero-based project frame. Choose exact unique instance and original source layer names. Page from 1. Not rendered pixel coverage.",
                ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["visibility","drawing"]],"frame":["type":"integer"],"page":["type":"integer"]]),
         schema("inspect_rig_curvers","Read authored Curver controls, clocks and mappings of the newly staged live rig from this exact original source. Numeric summary only; validates copied bindings, not rendered art.",["source":["type":"string"]]),
@@ -1043,7 +1044,8 @@ enum AnimationAgent {
             "inspect_master_timeline":"母片时间轴与剪辑",
             "inspect_bone_motion_scan":"骨骼运动异常扫描",
             "inspect_ik_range":"IK 关节范围检查",
-            "inspect_smart_channels":"智能骨通道检查"
+            "inspect_smart_channels":"智能骨通道检查",
+            "inspect_live_rig_inventory":"实时角色实例清单与容量"
         ]
         return inspectionSchemas.compactMap { row -> StudioDirectory.Item? in
             guard let name = row["name"] as? String, name.hasPrefix("inspect_") else { return nil }
@@ -2011,7 +2013,7 @@ enum AnimationAgent {
                         offered.insert("motion-acceptance-passed")
                     }
                 }
-                if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_cast_framing","inspect_camera_motion","inspect_camera_motion_limits","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
+                if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_cast_framing","inspect_camera_motion","inspect_camera_motion_limits","inspect_live_rig_inventory","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -4579,6 +4581,29 @@ enum AnimationAgent {
                                      "time":time,"sample":track.value(at:time),"muted":track.isMuted]
                 if case .bone(let id,_) = row { result["bone_id"] = id.uuidString }
                 return result
+            case "inspect_live_rig_inventory":
+                guard Set(a.keys) == ["page"],let p = page(a) else { return error("Specify a one-based inventory page.") }
+                let links = draft.liveRigReferences
+                let allCount = draft.linkedSceneList.count
+                let size = 4
+                let start = (p-1)*size
+                guard p == 1 || start < links.count else { return error("Page out of range.") }
+                var items = [Object]()
+                for link in links.dropFirst(start).prefix(size) {
+                    guard let root = link.sourceLayerID, draft.layer(root) != nil,
+                          draft.layer(link.groupID) != nil else {
+                        return error("Live rig ownership or source is unavailable.")
+                    }
+                    items.append(["wrapper_id":link.groupID.uuidString,"source_id":root.uuidString,
+                                  "layers":link.layers.count,"bones":link.bones.count,
+                                  "private_tracks":LinkedScenes.privateTakeCount(link)])
+                }
+                let remaining = max(0,min(LinkedScene.liveRigLimit-links.count,LinkedScene.linkedSceneLimit-allCount))
+                return ["ok":true,"page":p,"page_count":max(1,(links.count+size-1)/size),
+                        "has_more":start+items.count < links.count,"live_count":links.count,
+                        "live_limit":LinkedScene.liveRigLimit,"reference_count":allCount,
+                        "reference_limit":LinkedScene.linkedSceneLimit,"remaining_slots":remaining,
+                        "scope":"structural_inventory_not_performance","items":items]
             case "inspect_rig_points":
                 guard Set(a.keys) == ["instance","source","frame","page"], let p = page(a),
                       let wrapper = a["instance"] as? String, let original = a["source"] as? String,

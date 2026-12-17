@@ -2783,7 +2783,8 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     /// discriminator is not an external identifier or a file-read grant.
     var sameDocumentRig: Bool?
     var isLiveRig: Bool { sameDocumentRig == true }
-    static let liveRigLimit = 8
+    static let liveRigLimit = 16
+    static let linkedSceneLimit = 32
     static let liveRigPrefix = "animuse-local-rig-"
     public var layers: [UUID: UUID] = [:]
     public var bones: [UUID: UUID] = [:]
@@ -2924,7 +2925,7 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
             switch self {
             case .source: return "请选择含已绑定画稿的顶层角色组，或仅引用一个骨架根组的已载入工程引用。不能从另一个表演实例创建引用。"
             case .conflict: return "角色包含组外或未支持的依赖，或修改会破坏实时引用。保留原画面；要独立修改请先解除引用。"
-            case .limit: return "每个工程最多 8 个实时角色引用；单个角色限 128 层、128 根骨骼。"
+            case .limit: return "每个工程最多 \(LinkedScene.liveRigLimit) 个实时角色引用、共 \(LinkedScene.linkedSceneLimit) 个工程及角色引用；单个角色限 128 层、128 根骨骼。"
             case .invalid: return "实时角色引用的所有权、来源或层级无效，未读取外部工程。"
             case .changed: return "实时角色引用已改变，请重新选择。"
             case .channelValue: return "请选择片长内的帧号、有效来源和原生范围内的数值。单轨最多 1024 键，单个实例最多 128 条本地轨。"
@@ -3015,7 +3016,7 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
             $0.sourceID.hasPrefix(liveRigPrefix) || $0.rigBoneChannels != nil || $0.rigLayerChannels != nil ||
                 $0.rigVisibilityChannels != nil || $0.rigDrawingChannels != nil || $0.rigPointOverrides != nil
         }) else { return }
-        guard local.count <= liveRigLimit, all.count <= 32,
+        guard local.count <= liveRigLimit, all.count <= linkedSceneLimit,
               Set(all.map(\.id)).count == all.count,
               Set(all.map(\.groupID)).count == all.count,
               p.fileLinkedSceneList.allSatisfy({ !$0.sourceID.hasPrefix(liveRigPrefix) && $0.rigBoneChannels == nil && $0.rigLayerChannels == nil &&

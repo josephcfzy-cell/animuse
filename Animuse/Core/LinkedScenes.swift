@@ -29,7 +29,7 @@ extension LinkedScenes {
 
     @discardableResult static func attach(source: Project, sourceID: String, sourceLayerID: UUID? = nil,
                                            hostID: String, to host: inout Project, modified: Date? = nil) throws -> UUID {
-        guard host.linkedSceneList.count < 32, !sourceID.hasPrefix(LinkedScene.liveRigPrefix)
+        guard host.linkedSceneList.count < LinkedScene.linkedSceneLimit, !sourceID.hasPrefix(LinkedScene.liveRigPrefix)
         else { throw Problem.limits }
         let link = LinkedScene(sourceID: sourceID, sourceName: source.name, sourceLayerID: sourceLayerID)
         try install(link, prior: nil, source: source, hostID: hostID, host: &host, modified: modified, reset: false)
@@ -196,7 +196,7 @@ extension LinkedScenes {
 
     private static func sourceScope(_ source:Project, root:UUID?, validated:Bool,
                                     shelfParent:UUID?) throws -> Scope {
-        guard source.linkedSceneList.count <= 32 else { throw Problem.limits }
+        guard source.linkedSceneList.count <= LinkedScene.linkedSceneLimit else { throw Problem.limits }
         guard source.layers.count <= 8_192, source.bones.count <= 4_096 else { throw Problem.limits }
         if !validated { try ProjectFile.validate(source) }
         try checkTree(source.layers, id: \.id, parent: \.parentID)
@@ -781,7 +781,8 @@ extension LinkedScenes {
     }
 
     @discardableResult static func createLiveRig(_ selected:UUID, in p:inout Project) throws -> UUID {
-        guard p.linkedSceneList.count < 32, p.liveRigReferences.count < LinkedScene.liveRigLimit else {
+        guard p.linkedSceneList.count < LinkedScene.linkedSceneLimit,
+              p.liveRigReferences.count < LinkedScene.liveRigLimit else {
             throw RigFailure.limit
         }
         try ProjectFile.validate(p)

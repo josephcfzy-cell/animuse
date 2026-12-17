@@ -1008,6 +1008,50 @@ extension StudioChatTests {
                             boundBoneIDs:[bone.id])
         source.childIDs = [drawing.id]
         scene.layers = [source,drawing]; scene.bones = [bone]
+        // Exercise the native creation path, cold document validator and
+        // private ownership on the full 16-instance structural boundary.
+        var crowd = scene
+        var wrappers = [UUID]()
+        for _ in 0..<LinkedScene.liveRigLimit {
+            wrappers.append(try crowd.makeRigReference(to:source.id))
+        }
+        check(LinkedScene.liveRigLimit == 16 && crowd.liveRigReferences.count == 16 &&
+              Set(wrappers).count == 16,"crowd: sixteen independent live character references")
+        let mapped = crowd.liveRigReferences.flatMap { Array($0.bones.values) }
+        check(Set(mapped).count == mapped.count && mapped.count == 16 &&
+              !mapped.contains(bone.id),"crowd: every copied skeleton owns a distinct ID")
+        try ProjectFile.validate(crowd)
+        let encoded = try JSONEncoder().encode(crowd)
+        let reopened = try JSONDecoder().decode(Project.self,from:encoded)
+        try ProjectFile.validate(reopened)
+        check(reopened == crowd,"crowd: all references survive encode/decode")
+        var audit = AnimationAgent.Stage(project:crowd,goal:"只读检查：角色实例容量",at:0)
+        var listed = [String]()
+        for page in 1...4 {
+            let call = try StudioToolCall(id:"crowd-\(page)",name:"inspect_live_rig_inventory",arguments:["page":page])
+            let receipt = audit.read(call)
+            _ = try StudioToolSession.Exchange(call:call,output:receipt)
+            let rows = receipt["items"] as? [[String:Any]] ?? []
+            listed += rows.compactMap { $0["wrapper_id"] as? String }
+            check(receipt["remaining_slots"] as? Int == 0 && receipt["page_count"] as? Int == 4 &&
+                  receipt["has_more"] as? Bool == (page < 4) && rows.count == 4,
+                  "crowd: accurate paginated capacity receipt")
+        }
+        check(Set(listed) == Set(wrappers.map(\.uuidString)) && listed.count == 16 && audit.draft == crowd,
+              "crowd: inventory covers every instance without mutation")
+        let invalidPage = try StudioToolCall(id:"crowd-invalid",name:"inspect_live_rig_inventory",arguments:["page":5])
+        check(audit.read(invalidPage)["ok"] as? Bool == false,"crowd: reject unavailable page")
+        var ordinary = AnimationAgent.Stage(project:crowd,goal:"检查角色实例",at:0)
+        let read = try StudioToolCall(id:"crowd-read",name:"inspect_live_rig_inventory",arguments:["page":1])
+        check(ordinary.read(read)["ok"] as? Bool == true && !ordinary.observed && !ordinary.checkedAfterEdit,
+              "crowd: inventory cannot authorize or verify an edit")
+        let full = crowd
+        do { _ = try crowd.makeRigReference(to:source.id); check(false,"crowd: reject seventeenth instance") }
+        catch { check(crowd == full,"crowd: over-capacity creation leaves entire project unchanged") }
+        try crowd.unlinkRigReference(wrappers[0])
+        check(crowd.liveRigReferences.count == 15,"crowd: releasing a reference restores a slot")
+        _ = try crowd.makeRigReference(to:source.id)
+        check(crowd.liveRigReferences.count == 16,"crowd: freed slot is reusable")
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.protocolClasses = [LiveRigCreationTransport.self]
         let session = URLSession(configuration:sessionConfig)

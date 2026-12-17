@@ -138,13 +138,14 @@ struct SceneReferencesView: View {
             } label: {
                 Label("从骨架组新建实时角色引用",systemImage:"figure.stand")
             }
-            .disabled(sources.isEmpty || links.count >= LinkedScene.liveRigLimit)
+            .disabled(sources.isEmpty || links.count >= LinkedScene.liveRigLimit ||
+                      vm.project.linkedSceneList.count >= LinkedScene.linkedSceneLimit)
             .accessibilityIdentifier("references.liveRig.add")
             ForEach(links) { link in
                 liveRigRow(link, links:links)
             }
         } header: { Text("本工程 · 实时角色引用") } footer: {
-            Text("本工程骨架组或已载入的单角色工程引用均可单独表演。未覆盖的轨道跟随来源；跨工程以已载入的保存版本为准，不会自动授权读取文件。")
+            Text("角色实例 \(links.count)/\(LinkedScene.liveRigLimit)，全部工程及角色引用 \(vm.project.linkedSceneList.count)/\(LinkedScene.linkedSceneLimit)。本工程骨架组或已载入的单角色工程引用均可单独表演。未覆盖的轨道跟随来源；跨工程以已载入的保存版本为准，不会自动授权读取文件。")
         }
         .disabled(worker != nil)
         .confirmationDialog("替换接收实例的私有表演？",
