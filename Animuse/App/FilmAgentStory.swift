@@ -2211,7 +2211,7 @@ enum FilmAgentStory {
     /// The same resolver drives local preflight and the final render. Until a
     /// place is actually named or recognized, nil means that the director's
     /// opening setting is still unknown. Never invent a location to test it.
-    private static func locationTrack(_ authored:[String]) throws -> [String?] {
+    private static func locationTrack(_ authored:[String], inferLegacyThemes:Bool = true) throws -> [String?] {
         guard !authored.isEmpty else { throw DirectionFailure("请写明剧情内容。") }
         var last:String?
         var result = [String?]()
@@ -2228,9 +2228,9 @@ enum FilmAgentStory {
                       name.rangeOfCharacter(from:.controlCharacters) == nil else { throw malformed }
                 last = name
             } else if beat.contains("】") { throw malformed }
-            else if let match = DirectorBoard.settings.first(where:beat.contains) {
+            else if inferLegacyThemes, let match = DirectorBoard.settings.first(where:beat.contains) {
                 last = match
-            } else if let theme = SceneComposer.theme(matching:beat) { last = theme.name }
+            } else if inferLegacyThemes, let theme = SceneComposer.theme(matching:beat) { last = theme.name }
             result.append(last)
         }
         // Coverage inherits the real first/last beat, never a model-invented set.
@@ -2278,7 +2278,7 @@ enum FilmAgentStory {
         guard !authored.isEmpty,board.shots.count == shotBeatAlignment(authored).count else {
             throw DirectionFailure("分镜与原文句数不一致，无法对齐场景。")
         }
-        let authoredTrack = try locationTrack(authored)
+        let authoredTrack = try locationTrack(authored,inferLegacyThemes:!board.shots.contains { $0.location != nil })
         let result = zip(authoredTrack,planned).map { pair in pair.0 ?? pair.1 }
         guard Set(result).count <= 6 else { throw tooManySets }
         return result

@@ -276,11 +276,16 @@ private struct FilmDrawingHold {
 
     var next: Int { localActors + drawings.count }
     var remaining: Int { board.cast.count - next }
+    var pendingAssets: Int {
+        let setCount = hasBackdrop ? 0 : (try? Set(FilmAgentStory.locations(request.brief,board:board)).subtracting(sets.keys).count) ?? 6
+        let propCount = Set(board.shots.compactMap(\.prop)).subtracting(props.keys).count
+        return max(0,remaining) + setCount + propCount
+    }
 
     @MainActor func matches(_ vm:AppModel) -> Bool {
         epoch == vm.documentEpoch && revision == vm.revision && configuration == vm.filmConfigurationID &&
         (voiceConfiguration == nil || voiceConfiguration == vm.miMoConfigurationVersion) &&
-        vm.effectivePlannerKind == .cloud && remaining > 0
+        vm.effectivePlannerKind == .cloud && pendingAssets > 0
     }
 }
 
@@ -351,7 +356,7 @@ extension AppModel {
     func filmDrawingOffer(basketID: UUID?) -> FilmDrawingOffer? {
         guard !filmAgent.isRunning, let saved = filmAgent.drawingHold,
               saved.basketID == basketID, saved.draft == chatDraft, saved.matches(self) else { return nil }
-        return .init(id:saved.id, actor:saved.next+1, maximumRequests:2*saved.remaining)
+        return .init(id:saved.id, actor:min(saved.next+1,max(1,saved.board.cast.count)), maximumRequests:2*saved.pendingAssets)
     }
 
     func filmDubbingOffer(basketID: UUID?) -> FilmDubbingOffer? {
@@ -801,8 +806,10 @@ extension AppModel {
                     try validate(board)
                     trace.step("对话续画 · 复用分镜 + \(resume.drawings.count) 位原画 · 待绘 \(resume.remaining) 位")
                 } else {
-                    let candidate = try await client.ask(DirectorBoard.self,system:instruction,
-                        input:taskReference(history) + "\(seconds)秒 · " + ShortFilmPrompt.user(brief:brief),validate:validate)
+                    update("原创分镜与语义审查",0.06,"独立检查人物、事件、场景、动作及结局，最多返修一次")
+                    let candidate = try await client.reviewedBoard(system:instruction,
+                        input:taskReference(history) + "\(seconds)秒 · " + ShortFilmPrompt.user(brief:brief),brief:brief,validate:validate)
+                    filmAgent.steps.append("分镜语义审查通过（不等同于画质审片）")
                     board = try shotTiming?.apply(candidate) ?? candidate
                 }
                 try check()
@@ -824,7 +831,7 @@ extension AppModel {
                 phase = "搭建场景"
                 // Only a composer basket can rebuild staged media after cleanup.
                 // Standalone callers with custom assets get no unsafe replay.
-                if hold == nil, board.cast.count > assets.actorIDs.count,
+                if hold == nil,
                    assets.basketID != nil || (assets.source == nil && assets.actorIDs.isEmpty && !assets.hasBackdrop &&
                                                assets.decorate == nil && assets.finish == nil) {
                     hold = FilmDrawingHold(epoch:start,revision:version,configuration:configuration,
@@ -1667,7 +1674,7 @@ extension AppModel {
             }
             let saved = filmAgent.drawingHold
             let keep = saved.map {
-                $0.drawings.isEmpty ? "本窗口已暂存分镜。" : "本窗口已暂存分镜和 \($0.drawings.count) 位角色原画。"
+                "本窗口已暂存分镜、\($0.drawings.count) 位角色原画、\($0.sets.count) 套场景和 \($0.props.count) 件道具。"
             } ?? ""
             filmAgent.status = phase + (cancelled ? " · 已停止" : " · 未完成")
             filmAgent.failure = reason + keep + recovery

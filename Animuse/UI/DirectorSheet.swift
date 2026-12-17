@@ -457,7 +457,7 @@ struct DirectorSheet:View {
                 instruction = instruction.replacingOccurrences(of:"3-8 shots",with:"3-24 shots")
                 instruction += "\nExactly \(timing.frames.count) shots, one per story sentence. Do not add or remove shots or return lockedShotFrames."
             }
-            let candidate = try await client.ask(DirectorBoard.self,system:instruction,input:input) {
+            let candidate = try await client.reviewedBoard(system:instruction,input:input,brief:visualBrief) {
                 let checked = try timing?.apply($0) ?? $0
                 _ = try checked.checked(brief:timing == nil && !DirectorBoard.lightRequested(clean)
                     ? clean+" "+names.joined(separator:" ") : visualBrief)
@@ -532,9 +532,17 @@ struct DirectorSheet:View {
                 originalSets[name] = set
                 trace.step("原创布景 · " + name)
             }
+            var originalProps = [String:DirectorPropDrawing]()
+            for name in Set(b.shots.compactMap(\.prop)).sorted() {
+                status = "绘制原创道具 · " + name
+                let art = try await setClient.ask(DirectorPropDrawing.self,system:DirectorPropDrawing.instructions,input:DirectorPropDrawing.input(name:name,brief:visualBrief,board:b)) { _ = try $0.art() }
+                try setClient.authorize?()
+                originalProps[name] = art
+                trace.step("原创道具 · " + name)
+            }
             status = "编排动作与镜头"
             let builder = ShortFilmFrameBuilder()
-            var film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets)
+            var film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets,originalProps:originalProps)
             for (i,s) in b.shots.enumerated() {
                 if let arc = s.throwArc { trace.step("镜 \(i+1) · \(arc.title) · 掌端和逐帧轨迹已复检") }
                 if let beat = s.handshakeBeat { trace.step("镜 \(i+1) · 双侧掌端同步起落 \(beat) 次，已复检") }
@@ -738,12 +746,10 @@ private struct DirectorShotEditor:View {
                 }
                 Text("首镜从原色开始，跨镜保持。可编辑渐变图层，最高 12%。").font(.caption)
             }
-            Picker("点缀道具",selection:$shot.prop) {
-                Text("无").tag(nil as String?)
-                ForEach(PropFactory.names,id:\.self) { key in
-                    Text(PropFactory.labels[key] ?? key).tag(Optional(key))
-                }
-            }
+            TextField("原创道具名称（可空）",text:Binding(get:{ shot.prop ?? "" },set:{ value in
+                let name = value.trimmingCharacters(in:.whitespacesAndNewlines)
+                shot.prop = name.isEmpty ? nil : name
+            }))
             if locked {
                 Text("锁定时长 \(frames.count) 帧 · \(frames.count/24) 秒")
             } else {

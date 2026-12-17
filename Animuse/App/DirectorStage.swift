@@ -3631,7 +3631,8 @@ enum FilmPropFoley {
                   let receiver = shot.moves.firstIndex(of:"接住") else { continue }
             let bad = DirectionFailure("镜 \(i+1) 没有可核对的接住动作，请用已绑定角色在画面内抛接。")
             guard giver != receiver, board.cast.indices.contains(receiver), let prop = shot.prop,
-                  let name = PropFactory.labels[prop], cuts.indices.contains(i) else { throw bad }
+                  cuts.indices.contains(i) else { throw bad }
+            let name = PropFactory.labels[prop] ?? prop
             let layers = p.layers.filter { $0.parentID == nil && $0.tags.contains("film-prop:"+prop) && $0.tags.contains("film-transfer") }
             let cut = cuts[i]
             guard layers.count == 1, let layer = layers.first else { throw bad }
