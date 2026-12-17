@@ -630,3 +630,19 @@ extension ProductionAgentTests {
         XCTAssertFalse(seam.valid)
     }
 }
+
+
+extension ProductionAgentTests {
+    func testOriginalPerformanceRepairRetainsJointAndTimeIdentity() throws {
+        typealias Perf=DirectorBoard.OriginalPerformance
+        let original=Perf(actor:0,curves:[.init(joint:.nearElbow,keys:[.init(at:0,degrees:0),.init(at:50,degrees:60),.init(at:100,degrees:0)])])
+        let softer=try original.scaled(0.70)
+        XCTAssertEqual(softer.actor,0)
+        XCTAssertEqual(softer.curves[0].joint,.nearElbow)
+        XCTAssertEqual(softer.curves[0].keys.map(\.at),[0,50,100])
+        XCTAssertEqual(softer.curves[0].keys.map(\.degrees),[0,42,0])
+        let limit=Perf(actor:0,curves:[.init(joint:.nearElbow,keys:[.init(at:0,degrees:0),.init(at:50,degrees:100),.init(at:100,degrees:0)])])
+        XCTAssertThrowsError(try limit.scaled(1.10))
+        XCTAssertThrowsError(try original.scaled(1))
+    }
+}

@@ -2874,7 +2874,8 @@ enum DirectorStage {
                         if carryRunMember,let run = carryRun {
                             travel = Double(blocking[run.upperBound-1].end[i]-blocking[run.lowerBound].start[i])*19.2
                         } else { travel = Double(end[i]-from[i])*19.2 }
-                        let gain=shotRepair?.gestures[k]?[i]?.value ?? 1
+                        let authored=shot.originalPerformance?.contains(where:{$0.actor==i}) == true
+                        let gain=authored ? 1 : (shotRepair?.gestures[k]?[i]?.value ?? 1)
                         if gain != 1 {
                             let joint=shot.moves[i]=="挥手" ? "近臂" : "头"
                             guard passage[i]==nil,matched[k]?.actor != i,rigs[i].joints[joint] != nil else {
@@ -3050,9 +3051,12 @@ enum DirectorStage {
                     contactProps[k] = p.layers[index].id
                 }
             }
-            for performance in shot.originalPerformance ?? [] {
+            for original in shot.originalPerformance ?? [] {
+                let gain=shotRepair?.gestures[k]?[original.actor]
+                let performance=try gain.map { try original.scaled($0.value) } ?? original
                 let samples=try applyOriginalPerformance(performance,rig:rigs[performance.actor],cut:cut,in:&p)
                 p.layers[rigs[performance.actor].base].tags.append("director:original-performance:\(k+1):\(performance.curves.count):\(samples)")
+                if let gain { p.layers[rigs[performance.actor].base].tags.append("director:visual-original-performance-repair:\(k+1):\(gain.rawValue)") }
             }
             if k + 1 < board.shots.count {
                 // A cut marker limits shutter rays to their shot, but the
@@ -3126,6 +3130,10 @@ enum DirectorStage {
             }
             for (shot,actors) in shotRepair.gestures {
                 for (actor,gain) in actors {
+                    if board.shots[shot].originalPerformance?.contains(where:{$0.actor==actor}) == true {
+                        guard p.layers[rigs[actor].base].tags.contains("director:visual-original-performance-repair:\(shot+1):\(gain.rawValue)") else { throw DirectionFailure("原创动作返修未通过曲线回读。") }
+                        continue
+                    }
                     let rig=rigs[actor],label=board.shots[shot].moves[actor]=="挥手" ? "近臂" : "头"
                     guard let index=rig.joints[label] else { throw DirectionFailure("返修缺少手势部件。") }
                     let bones=(rig.drawnLimbs[label] ?? []).map { p.bones[$0] }

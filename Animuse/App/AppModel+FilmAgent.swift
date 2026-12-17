@@ -1033,13 +1033,13 @@ extension AppModel {
                                                authorize:{ try check() },protocolClass:protocolClass)
                 phase = "视觉审片"
                 update("云端视觉审片",0.39,"仅发送本次原创成片的逐镜最多三张时序 PNG，不发送用户素材")
-                func inspect(_ candidate:Project) async throws -> [DirectorVisualReview.Shot] {
+                func inspect(_ candidate:Project,repair:DirectorShotRepair? = nil) async throws -> [DirectorVisualReview.Shot] {
                     try await reviewer.inspectVisual(brief:brief,board:board,render:{ frames in
                         try await waitForRender()
                         let images = try await worker.reviewFrames(candidate,frames:frames)
                         try check()
                         return images
-                    },seconds:seconds)
+                    },seconds:seconds,shotRepair:repair)
                 }
                 let findings = try await inspect(film)
                 if findings.contains(where:{ !$0.issues.isEmpty }) {
@@ -1068,7 +1068,7 @@ extension AppModel {
                     voiceScript.shotRepair = shotRepair
                     film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false,deviceDraft:nil)
                     try check()
-                    let second = try await inspect(film)
+                    let second = try await inspect(film,repair:shotRepair)
                     guard second.allSatisfy({ $0.issues.isEmpty }) else {
                         throw DirectionFailure("实际画面返修后仍有视觉问题，已停止交付。")
                     }

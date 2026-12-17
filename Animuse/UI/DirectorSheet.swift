@@ -558,10 +558,10 @@ struct DirectorSheet:View {
             var film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets,originalProps:originalProps)
             if visualReview {
                 status = "云端视觉审片"
-                func inspect(_ candidate:Project) async throws -> [DirectorVisualReview.Shot] {
+                func inspect(_ candidate:Project,repair:DirectorShotRepair? = nil) async throws -> [DirectorVisualReview.Shot] {
                     try await setClient.inspectVisual(brief:visualBrief,board:b,render:{ frames in
                         try await builder.directorPreview(candidate,times:frames.map { Double($0)/24 })
-                    },seconds:seconds)
+                    },seconds:seconds,shotRepair:repair)
                 }
                 let findings = try await inspect(film)
                 if findings.contains(where:{ !$0.issues.isEmpty }) {
@@ -576,7 +576,7 @@ struct DirectorSheet:View {
                     sources = revisedSources
                     originalSets = revised.sets; originalProps = revised.props
                     film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets,originalProps:originalProps,shotRepair:shotRepair)
-                    let second = try await inspect(film)
+                    let second = try await inspect(film,repair:shotRepair)
                     guard second.allSatisfy({ $0.issues.isEmpty }) else { throw DirectionFailure("视觉返修后仍有问题，未创建工程。") }
                     for i in sources.indices {
                         if case .drawing(let parts) = sources[i] { drawings[i] = parts }
