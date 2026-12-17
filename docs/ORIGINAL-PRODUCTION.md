@@ -6,3 +6,11 @@
 - Automatic film production requires the configured cloud model. No implicit offline or stock substitute; offline edits remain available.
 - Every distinct resolved set receives a separate model-authored native vector drawing, validated before installation. Set layers are cut-gated and reused on returns. Attached backgrounds remain user-owned.
 - Source-only change. Native compilation, service fixtures, visual/semantic quality and updated UI regression coverage must be verified before release. Legacy deterministic film tests that expect automatic stock production require migration.
+
+## Original asset and review follow-up
+
+- Original props use validated closed vector contours, not stock art, in both conversation and standalone directors. A stable ID preserves ownership through cuts. Up to eight props; one per shot; crate interaction remains constrained to the existing two-person rectangular grip solver.
+- Conversation resume retains completed model-authored sets and props alongside character drawings in process memory, scoped to the original document, task and model configuration. No persistent cache or cross-project reuse.
+- Separate story-fidelity request reviews fixed issue categories, permits one semantic revision and checks it again. It uses the configured model, not an independent model or a vision scorer. Existing per-response schema correction may add requests. Original production requires explicit first location and complete prop design mapping.
+- Conversation preview decodes actual mid-shot pixels locally and blocks unexplained near-solid frames before saving. This is a technical signal, not aesthetic scoring. Explicit solid-color cues are allowed; end-of-shot intentional fades are not the target of this gate.
+- Added native regression test cases for original contours, location continuity, missing sets and semantic issue validation. They have not been run. Legacy network fixtures require new original-art/review response payloads and expectations before release.

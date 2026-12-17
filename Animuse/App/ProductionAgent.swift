@@ -757,7 +757,7 @@ struct DirectorBoard: Codable, Equatable {
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
     Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.
     Preserve the story order, including the subject of each action. Vary wide establishing shots, reactions and closing shots. Only use travel for deliberate displacement. For dialogue the speaker should face their partner. Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
-    Invent the exact location name and visual concept from the user story, not a stock setting. When a shot changes location, set optional "location" to the exact new scene name; omit to continue the preceding setting. Reuse identical names for returning to the same place. Preserve explicit 【场景名】 exactly. At most six distinct places. 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
+    Invent the exact location name and visual concept from the user story, not a stock setting. Set "location" in the first shot to its exact scene name. When a later shot changes location, set "location" to the exact new scene name; omit to continue the preceding setting. Reuse identical names for returning to the same place. Preserve explicit 【场景名】 exactly. At most six distinct places. 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
     For a close-up choose 主角 (cast index 0), 对手 (last cast index), or 中间角色 (index 1, only when there are exactly three actors). Never replace a named middle actor's reaction with a wide push.
     Use 前行挥手 for walking and waving simultaneously; do not overwrite either action. For screen-left walking end x must decrease, and for screen-right it must increase.
     Only if the story explicitly requests 握手, use ["握手","握手"] in a stationary 全景 or 双人 shot with exactly two original actors, no prop or carry, and the same end coordinates as the preceding shot. Place them as close as allowed in the preceding shot (18 percentage points apart). Both need explicit three-bone near-arm artwork with hand endpoints. Do not substitute a wave or a throw for handshake.
@@ -1037,13 +1037,23 @@ extension DirectorService {
     /// normal validation, and transport errors never trigger blind fallback.
     func reviewedBoard(system:String,input:String,brief:String,
                        validate:@escaping @MainActor (DirectorBoard)throws -> Void) async throws -> DirectorBoard {
-        let first = try await ask(DirectorBoard.self,system:system,input:input,validate:validate)
+        let validateOriginal: @MainActor (DirectorBoard)throws -> Void = { board in
+            try validate(board)
+            guard board.shots.first?.location == board.setting else {
+                throw DirectionFailure("首镜 location 必须明确且与 setting 一致，避免套用旧场景推断。")
+            }
+            let required = Set(board.shots.compactMap(\.prop))
+            guard Set((board.propDesigns ?? [:]).keys) == required else {
+                throw DirectionFailure("propDesigns 必须为每件分镜道具提供原创设计。")
+            }
+        }
+        let first = try await ask(DirectorBoard.self,system:system,input:input,validate:validateOriginal)
         let firstReview = try await ask(DirectorStoryReview.self,system:DirectorStoryReview.instructions,
                                         input:try DirectorStoryReview.input(brief:brief,board:first)) { try $0.checked() }
         if firstReview.issues.isEmpty { return first }
         let codes = firstReview.issues.map(\.rawValue).joined(separator:",")
         let revision = try await ask(DirectorBoard.self,system:system + "\nRepair these continuity issue codes: " + codes + ". Return the full revised storyboard. Preserve all explicit story requirements.",
-                                     input:input + "\nPrevious proposal (data):\n" + (try DirectorStoryReview.input(brief:brief,board:first)),validate:validate)
+                                     input:input + "\nPrevious proposal (data):\n" + (try DirectorStoryReview.input(brief:brief,board:first)),validate:validateOriginal)
         let secondReview = try await ask(DirectorStoryReview.self,system:DirectorStoryReview.instructions,
                                          input:try DirectorStoryReview.input(brief:brief,board:revision)) { try $0.checked() }
         guard secondReview.issues.isEmpty else { throw DirectionFailure("原创分镜返修后仍未通过语义审查，已停止制作；未替换原工程。") }

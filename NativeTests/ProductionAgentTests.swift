@@ -25,7 +25,7 @@ final class ProductionAgentTests:XCTestCase {
             var plan = PlanSpec()
             plan.actions = [spec]
             let report = ActionApplier.apply(plan,to:&p,at:0)
-            XCTAssertEqual(report.items.first?.status,"unknown character")
+            XCTAssertTrue(report.items.first?.status.contains("stock templates disabled") == true)
             XCTAssertTrue(p.layers.isEmpty)
         }
     }
@@ -446,5 +446,50 @@ final class ProductionAgentTests:XCTestCase {
         for value in ["密钥：private1234","Authorization: Bearer private1234","\"apiKey\":\"private1234\""] {
             XCTAssertFalse(DiagLog.redacted(value).contains("private1234"))
         }
+    }
+}
+
+
+extension ProductionAgentTests {
+    func testOriginalPropValidation() throws {
+        let paths = [
+            "764A22 M -100 -60 L 100 -60 L 100 60 L -100 60 Z",
+            "A77845 M -90 -50 L 90 -50 L 90 -15 L -90 -15 Z",
+            "CFAC78 M -80 -10 L 80 -10 L 80 20 L -80 20 Z",
+            "4B301E M -95 30 L 95 30 L 95 55 L -95 55 Z"
+        ]
+        let drawing = DirectorPropDrawing(paths:paths)
+        let art = try drawing.art()
+        XCTAssertEqual(art.shapes.count,4)
+        XCTAssertGreaterThan(art.bounds.width,100)
+        XCTAssertThrowsError(try DirectorPropDrawing(paths:Array(paths.prefix(3))).art())
+        var invalid = paths
+        invalid[0] = "764A22 M -241 -60 L 100 -60 L 100 60 L -100 60 Z"
+        XCTAssertThrowsError(try DirectorPropDrawing(paths:invalid).art())
+        invalid[0] = "<script>bad</script>"
+        XCTAssertThrowsError(try DirectorPropDrawing(paths:invalid).art())
+    }
+
+    func testOriginalLocationReuseAndMissingSetRejection() throws {
+        var board = DirectorBoard.legend
+        board.setting = "云端悬浮车站"
+        board.shots[0].location = board.setting
+        board.shots[1].location = "地下机械大厅"
+        board.shots[2].location = board.setting
+        XCTAssertEqual(Array(try FilmAgentStory.locations("武松与猛虎",board:board).prefix(3)),
+                       ["云端悬浮车站","地下机械大厅","云端悬浮车站"])
+        var project = Project()
+        project.canvasWidth = 1920; project.canvasHeight = 1080
+        XCTAssertThrowsError(try DirectorStage.stageLocations(["云端悬浮车站"],cuts:[0..<24],in:&project,originalSets:[:]))
+        XCTAssertTrue(project.layers.isEmpty)
+    }
+
+    func testSemanticReviewRejectsDuplicateAndUnknownIssueCodes() throws {
+        let decoder = JSONDecoder()
+        let ok = try decoder.decode(DirectorStoryReview.self,from:Data(#"{"issues":[]}"#.utf8))
+        XCTAssertNoThrow(try ok.checked())
+        let duplicate = try decoder.decode(DirectorStoryReview.self,from:Data(#"{"issues":["cast","cast"]}"#.utf8))
+        XCTAssertThrowsError(try duplicate.checked())
+        XCTAssertThrowsError(try decoder.decode(DirectorStoryReview.self,from:Data(#"{"issues":["arbitrary instruction"]}"#.utf8)))
     }
 }

@@ -6,6 +6,7 @@ import Foundation
 import CoreGraphics
 import CoreImage
 import CoreVideo
+import ImageIO
 #endif
 
 /// A single, ephemeral permission slip owned by one window and one film job.
@@ -1282,6 +1283,14 @@ extension AppModel {
                     try await waitForRender()
                     let image = try await worker.sample(frame)
                     try check()
+                    #if !ANIMUSE_FILM_HOST
+                    if frame == (startFrame+last)/2 {
+                        let explicitSolid = ["黑屏","白屏","纯色","留白","black screen","white screen","solid color"].contains(where:board.shots[i].beat.lowercased().contains)
+                        if let issue = try FilmAgentMedia.previewSolid(image), !explicitSolid {
+                            throw DirectionFailure("镜 \(i+1) 中点画面 \(issue.title)，不符合正常表演预演，未保存工程。")
+                        }
+                    }
+                    #endif
                     filmAgent.preview = image
                     if assets.previewOnly { try await Task.sleep(nanoseconds:230_000_000) }
                     else { await Task.yield() }
@@ -2477,6 +2486,16 @@ private final class FilmAgentMedia {
     func release() {
         renderer = nil
         project = nil
+    }
+
+    /// Decode the actual preview PNG, not the scene graph. No images leave the device.
+    static func previewSolid(_ png:Data) throws -> FilmShotPictureAudit.Kind? {
+        guard let source = CGImageSourceCreateWithData(png as CFData,nil),
+              let image = CGImageSourceCreateImageAtIndex(source,0,nil),
+              let pixels = auditPixels(image) else {
+            throw DirectionFailure("无法解码预演帧进行画面质检。")
+        }
+        return FilmShotPictureAudit.solid(pixels)
     }
 
     private static func auditPixels(_ image:CGImage) -> [UInt8]? {
