@@ -5201,7 +5201,7 @@ struct ShotMotionRetake: Decodable {
             else { throw invalid }
             let target = roster[change.channel-1]
             let row = target.row
-            guard eligible(row,in:original), let base = row.track(in:original),
+            guard Self.eligible(row,in:original), let base = row.track(in:original),
                   change.keys.allSatisfy({ abs($0.delta) <= target.limit }) else { throw invalid }
             for boundary in [first,last] {
                 let snapshot = TimelineEditing.freeze(target.scope,at:boundary,in:&candidate,limitingBonesTo:[row])
