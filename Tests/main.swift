@@ -203,6 +203,19 @@ do {
     let tl = p.layers.first { $0.kind == .text }!
     check(tl.text?.text == "你好 Animuse" && tl.bounds.width > 400 && rep.items[0].isOK, "text layer (width \(tl.bounds.width))")
     check(tl.anim.scaleX.value(at: 0.5) == 0 && tl.anim.scaleX.value(at: 1.2) == 1, "text pops in")
+    a = ActionSpec(); a.preset = "text_style"; a.target = "你好 Animuse"; a.text = "新标题"; a.italic = true; a.fontFamily = " Georgia "; a.size = 80; a.color = "#FF0000"; a.color2 = "#00FF00"; a.hint = "bold left"; a.duration = 0; plan.actions = [a]
+    let rStyle = ActionApplier.apply(plan, to: &p, at: 0.5)
+    let styled = p.layers.first { $0.kind == .text }!
+    let expectedStyle = TextFactory.estimateBounds(text: "新标题", fontSize: 80).size
+    check(rStyle.items[0].isOK && styled.text?.text == "新标题" && styled.text?.italic == true && styled.text?.fontFamily == "Georgia" &&
+          styled.text?.fontSize == 80 && styled.text?.colorHex == "#FF0000" && styled.text?.strokeHex == "#00FF00" &&
+          styled.text?.bold == true && styled.text?.alignment == "leading" &&
+          abs(styled.bounds.size.x - expectedStyle.x) < 1e-6 && abs(styled.bounds.size.y - expectedStyle.y) < 1e-6,
+          "text_style edits existing text and recomputes bounds")
+    a = ActionSpec(); a.preset = "text_style"; a.hint = "upright regular right nostroke"; a.duration = 0; plan.actions = [a]
+    _ = ActionApplier.apply(plan, to: &p, at: 0.5)
+    let resetT = p.layers.first { $0.kind == .text }?.text
+    check(resetT?.italic == false && resetT?.bold == false && resetT?.alignment == "trailing" && resetT?.strokeHex == nil, "text_style hint resets italic, bold, alignment and stroke")
     a = ActionSpec(); a.preset = "prop"; a.shape = "爱心"; a.color = "粉色"; a.x = 300; a.y = 600; a.size = 200; a.duration = 2; plan.actions = [a]
     _ = ActionApplier.apply(plan, to: &p, at: 0)
     let heart = p.layers.first { $0.tags.contains("heart") }!
@@ -262,6 +275,9 @@ do {
     check(BuiltInPlanner.plan(prompt: "给角色加发光，推近镜头").actions.map { $0.preset } == ["effect", "camera_push"], "builtin: glow + camera push")
     check(BuiltInPlanner.plan(prompt: "夜空背景，星星闪烁，跳个舞").actions.map { $0.preset } == ["gradient", "particles", "dance"], "builtin: gradient + stars + dance")
     check(BuiltInPlanner.plan(prompt: "加一颗星星").actions.map { $0.preset } == ["prop"], "builtin: 加一颗星星 is a prop")
+    let stylePlan = BuiltInPlanner.plan(prompt: "把标题改成斜体", layerNames: ["标题"])
+    check(stylePlan.actions.contains { $0.preset == "text_style" && $0.target == "标题" && $0.italic } &&
+          !stylePlan.actions.contains { $0.preset == "text" }, "builtin: text style edit without creating text")
     check(BuiltInPlanner.plan(prompt: "保存为动作 greet").actions.first?.preset == "save_action", "builtin: save action")
     check(BuiltInPlanner.plan(prompt: "循环 3 遍").actions.first?.repeatCount == 3, "builtin: cycle x3")
     check(BuiltInPlanner.plan(prompt: "尾巴加惯性").actions.first?.preset == "dynamics", "builtin: dynamics")

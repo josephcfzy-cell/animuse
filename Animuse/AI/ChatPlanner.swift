@@ -31,7 +31,7 @@ public enum ChatPlanner {
         "think": "思考", "tailwag": "摇尾巴", "enter": "走进来", "talk": "说话", "blink": "眨眼", "look": "看向一边", "float": "漂浮",
         "pop": "弹出", "noise": "随机抖动", "expression": "表情", "shrug": "耸肩", "kick": "踢腿", "punch": "出拳", "sit": "蹲下", "stand": "站起",
         "look_around": "张望", "sneeze": "打喷嚏", "bow": "鞠躬", "camera_push": "推近镜头", "camera_pull": "拉远镜头",
-        "camera_shake": "镜头晃动", "camera_follow": "镜头跟随", "text": "文字", "prop": "道具", "particles": "粒子",
+        "camera_shake": "镜头晃动", "camera_follow": "镜头跟随", "text": "文字", "text_style": "文字样式", "prop": "道具", "particles": "粒子",
         "effect": "效果", "gradient": "渐变背景", "background": "背景色", "dynamics": "弹簧物理", "smartbone": "智能骨骼",
         "save_action": "保存动作", "apply_action": "复用动作", "cycle": "循环", "svg": "矢量图形", "bind": "自动绑骨", "autorig": "单图绑骨",
         "remove": "删除", "weights": "刷权重", "autoweights": "修权重", "constraint": "角度限制", "marker": "标记", "scatter": "散布",

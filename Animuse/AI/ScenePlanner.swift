@@ -94,14 +94,77 @@ public enum ScenePlanner {
             var a = ActionSpec(); a.preset = single ? "autorig" : "bind"; a.target = layerTarget
             out.append(SceneMatch(range: r, spec: a, advance: 0))
         } }
+        // Text styling: edit an existing text layer instead of creating another one.
+        let textNoun = ["文字", "标题", "字幕", "字样", "text", "title", "caption"].contains { text.contains($0) }
+        let createVerb = ["加个", "加一个", "加上", "添加", "新建", "创建", "写上", "加字", "写一个", "写一行", "显示", "add ", "create ", "write ", "insert ", "put "].contains { text.contains($0) }
+        let typoWord = ["斜体", "italic", "正体", "upright", "粗体", "加粗", "bold", "字体", "font", "字号", "字距", "tracking", "左对齐", "右对齐", "居中", "对齐", "align", "文字颜色", "字色"].contains { text.contains($0) }
+        let strokeWord = text.contains("描边") || text.contains("stroke")
+        let editVerb = ["改为", "改成", "设为", "换成", "换为", "变成", "调为", "调成", "修改", "edit", "change ", "set ", "make "].contains { text.contains($0) }
+        var textStyleFired = false
+        if !createVerb && (typoWord || (strokeWord && textNoun) || (editVerb && textNoun)) {
+            func wordMatch(_ w: String) -> Bool {
+                if w.allSatisfy({ $0.isASCII }) {
+                    return text.range(of: "\\b" + NSRegularExpression.escapedPattern(for: w) + "\\b", options: .regularExpression) != nil
+                }
+                return text.contains(w)
+            }
+            func firstGroup(_ pattern: String) -> String? {
+                guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+                let ns = prompt as NSString
+                guard let m = re.firstMatch(in: prompt, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > 1 else { return nil }
+                return ns.substring(with: m.range(at: 1))
+            }
+            var a = ActionSpec(); a.preset = "text_style"; a.target = layerTarget; a.duration = 0
+            var hints: [String] = []
+            let upright = wordMatch("upright") || text.contains("正体") || text.contains("非斜体") || text.contains("取消斜体") || text.contains("not italic")
+            if upright { hints.append("upright") }
+            else if wordMatch("italic") || text.contains("斜体") { a.italic = true }
+            let regular = wordMatch("regular") || wordMatch("normal") || text.contains("取消粗体") || text.contains("非粗体") || text.contains("细体") || text.contains("not bold")
+            if regular { hints.append("regular") }
+            else if wordMatch("bold") || text.contains("粗体") || text.contains("加粗") { hints.append("bold") }
+            if wordMatch("left") || text.contains("左对齐") { hints.append("left") }
+            else if wordMatch("right") || text.contains("右对齐") { hints.append("right") }
+            else if wordMatch("center") || text.contains("居中") { hints.append("center") }
+            if text.contains("无描边") || text.contains("取消描边") || text.contains("nostroke") || text.contains("no stroke") { hints.append("nostroke") }
+            a.hint = hints.joined(separator: " ")
+            if let q = quoted(in: prompt) { a.text = q }
+            if let c = color {
+                if strokeWord && !text.contains("文字颜色") && !text.contains("字色") { a.color2 = c }
+                else { a.color = c }
+            }
+            if let raw = firstGroup("(?:字号|font\\s*size)\\s*(?:改为|改成|设为|调到|调为|换成|为|到|to|:|=)?\\s*([0-9]+(?:\\.[0-9]+)?)"), let v = Double(raw), v > 0 {
+                a.size = v
+            }
+            let familyPatterns = [
+                "(?:字体|font\\s*family)\\s*(?:改为|改成|设为|换成|换为|用|使用|:|=|为|是|to)?\\s*([A-Za-z][A-Za-z0-9 _-]{0,39}|[\\p{Han}]{2,12})",
+                "(?:用|使用|换用|use)\\s*([A-Za-z][A-Za-z0-9 _-]{1,39}|[\\p{Han}]{2,12})\\s*(?:字体|font)",
+                "font\\s*[:=]\\s*([A-Za-z][A-Za-z0-9 _-]{1,39})",
+            ]
+            let familyStop: Set<String> = ["颜色", "大小", "样式", "加粗", "斜体", "描边", "字号", "居中", "字距", "粗体", "正体", "字体"]
+            for pat in familyPatterns {
+                if let raw = firstGroup(pat) {
+                    let family = raw.trimmingCharacters(in: CharacterSet(charactersIn: " :：=,，。"))
+                    if !family.isEmpty && !familyStop.contains(family) { a.fontFamily = String(family.prefix(80)); break }
+                }
+            }
+            if let r = text.range(of: "斜体|italic|正体|upright|粗体|加粗|bold|字体|font|字号|左对齐|右对齐|居中|描边|stroke", options: .regularExpression) {
+                out.append(SceneMatch(range: r, spec: a, advance: 0))
+                textStyleFired = true
+            } else if editVerb, let r = text.range(of: "改为|改成|设为|换成|变成|修改|edit|change|set|make", options: .regularExpression) {
+                out.append(SceneMatch(range: r, spec: a, advance: 0))
+                textStyleFired = true
+            }
+        }
         // Text: 标题/文字/写上 + quoted or trailing content
-        for word in ["标题", "文字", "写上", "显示", "加字", "title", "text", "caption"] { for r in all(word) {
-            var a = ActionSpec(); a.preset = "text"; a.duration = 1
-            a.text = quoted(in: prompt) ?? trailingText(text, after: r.upperBound, stop: ["，", "。", "！", "？", ",", ".", "!", "?", "然后", "再", "并"]) ?? (word == "标题" || word == "title" ? "Animuse" : "Hello")
-            a.color = color ?? ""
-            if prompt.contains("斜体") || prompt.range(of: "italic", options: .caseInsensitive) != nil { a.italic = true }
-            out.append(SceneMatch(range: r, spec: a, advance: 0.3))
-        } }
+        if !textStyleFired {
+            for word in ["标题", "文字", "写上", "显示", "加字", "title", "text", "caption"] { for r in all(word) {
+                var a = ActionSpec(); a.preset = "text"; a.duration = 1
+                a.text = quoted(in: prompt) ?? trailingText(text, after: r.upperBound, stop: ["，", "。", "！", "？", ",", ".", "!", "?", "然后", "再", "并"]) ?? (word == "标题" || word == "title" ? "Animuse" : "Hello")
+                a.color = color ?? ""
+                if prompt.contains("斜体") || prompt.range(of: "italic", options: .caseInsensitive) != nil { a.italic = true }
+                out.append(SceneMatch(range: r, spec: a, advance: 0.3))
+            } }
+        }
         // Action clips
         for word in ["保存为动作", "存成动作", "保存动作", "save action"] { for r in all(word) {
             var a = ActionSpec(); a.preset = "save_action"; a.text = trailingText(text, after: r.upperBound, stop: ["，", "。", ",", "."]) ?? "action"; a.duration = 0

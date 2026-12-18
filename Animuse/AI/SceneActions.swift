@@ -92,7 +92,7 @@ public enum TextFactory {
 /// There are no stock characters, outfits, scenes or fixed stories: every actor and
 /// setting is original art drawn by a configured model or imported by the user.
 extension ActionApplier {
-    static let scenePresets = StudioActions.setupPresets + ["camera_move", "follow_through", "freeze_keys", "text", "prop", "particles", "effect", "gradient", "background", "dynamics", "smartbone", "cycle", "svg", "bind", "remove", "weights", "constraint", "marker", "scatter", "autorig", "cloth", "autoweights", "modifier", "retime", "iktarget", "blend", "mask", "cutout", "expression"]
+    static let scenePresets = StudioActions.setupPresets + ["camera_move", "follow_through", "freeze_keys", "text", "text_style", "prop", "particles", "effect", "gradient", "background", "dynamics", "smartbone", "cycle", "svg", "bind", "remove", "weights", "constraint", "marker", "scatter", "autorig", "cloth", "autoweights", "modifier", "retime", "iktarget", "blend", "mask", "cutout", "expression"]
 
     /// Platform hook: the iOS app decodes the layer's PNG into an alpha mask (or a Vision person mask);
     /// tests install a synthetic provider. nil → the layer cannot be analysed.
@@ -139,6 +139,45 @@ extension ActionApplier {
             return (t0 + a.duration, StudioActions.delayed(a, at: t0, in: &project))
 
 
+
+        case "text_style":
+            let texts = project.layers.filter { $0.kind == .text && $0.text != nil }
+            let wanted = a.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            let layer: Layer?
+            if wanted.isEmpty {
+                layer = texts.count == 1 ? texts.first : nil
+            } else {
+                let n = TargetResolver.normalize(wanted)
+                if let id = UUID(uuidString: wanted), let l = texts.first(where: { $0.id == id }) { layer = l }
+                else if let l = texts.first(where: { TargetResolver.normalize($0.name) == n }) { layer = l }
+                else if let l = texts.first(where: { TargetResolver.normalize($0.name).contains(n) || $0.tags.contains(n) }) { layer = l }
+                else { layer = nil }
+            }
+            guard let layer, let i = project.layerIndex(layer.id), var spec = layer.text else { return (t0, "no text layer") }
+            let hint = " " + a.hint.lowercased() + " "
+            let words = Set(hint.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+            if !a.text.isEmpty { spec.text = a.text }
+            if !a.color.isEmpty { spec.colorHex = ColorNames.hex(a.color, default: spec.colorHex) }
+            if a.size > 0, a.size.isFinite { spec.fontSize = min(2000, a.size) }
+            if a.italic { spec.italic = true }
+            if words.contains("upright") || hint.contains("正体") || hint.contains("非斜体") || hint.contains("取消斜体") || hint.contains("not italic") { spec.italic = false }
+            let regular = words.contains("regular") || words.contains("normal") || words.contains("unbold") || hint.contains("取消粗体") || hint.contains("非粗体") || hint.contains("细体") || hint.contains("not bold")
+            if regular { spec.bold = false }
+            else if words.contains("bold") || hint.contains("粗体") || hint.contains("加粗") { spec.bold = true }
+            if words.contains("left") || hint.contains("左对齐") { spec.alignment = "leading" }
+            else if words.contains("right") || hint.contains("右对齐") { spec.alignment = "trailing" }
+            else if words.contains("center") || hint.contains("居中") { spec.alignment = "center" }
+            if hint.contains("无描边") || hint.contains("取消描边") || words.contains("nostroke") || hint.contains("no stroke") { spec.strokeHex = nil }
+            else if let stroke = ColorNames.optional(a.color2) { spec.strokeHex = stroke }
+            if !a.fontFamily.isEmpty {
+                let family = a.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+                if ["system", "default", "默认", "系统", "系统字体"].contains(family.lowercased()) { spec.fontFamily = "" }
+                else { spec.fontFamily = String(family.prefix(80)) }
+            }
+            project.layers[i].text = spec
+            let b = TextFactory.estimateBounds(text: spec.text, fontSize: spec.fontSize, boxWidth: spec.boxWidth)
+            project.layers[i].bounds = Rect(center: project.layers[i].pivot, size: b.size)
+            return (t0, "text style")
 
         case "text":
             let content = a.text.isEmpty ? "Hello" : a.text

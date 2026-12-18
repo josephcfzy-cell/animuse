@@ -60,7 +60,7 @@
 | D10 | 图形笔、橡皮、笔刷纹理与分类† | 局部 | 手聊 | 实用轮廓笔、斜口、粉笔、鬃毛、叶/星、8×8 自制笔头与局部矢量擦除，支持本机预设和可编辑轮廓。无 Moho 纹理库兼容或所有材质类型。 Stage 23 · 从嵌入图片按透明度或暗度采样四级印章并生成矢量形状。现可按原图比例采样 8/16/32 格、256 级透明度或暗度、RGBA 原色，支持压感、旋转、间距与本机分类收藏；非原厂高分辨率动态笔刷库。 | [图片印章](../Animuse/Core/VectorBrush.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
 | D11 | 手绘抖线、笔刷色彩漂移 | 已有 | 手聊 | 可编辑矢量抖线、笔刷色彩及宽度噪声有独立强度键，以秒、工程帧或实际姿态触发换纹，静止与回程可重复，原生和 AI 共用同一取样。液态组不套用手绘噪声，原厂纹理库另计。 | [VectorPointAnimation](../Animuse/Core/VectorPointAnimation.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
 | D12 | 预制形状、道具 | 已有 | 手聊 | 七种基础几何预设有画布坐标、宽高、颜色、笔宽和适用边／尖／圈数；生成的是可编辑点，支持一次撤销与原锚点编辑，旧道具不变。真实 SVG 核验。 | [GeometryPreset](../Animuse/Core/GeometryPreset.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
-| D13 | 文字与排版 | 已有 | 手聊 | 可设文字、粗体、字距、描边、文本框和对齐；部分在属性中调。 | [PropertiesPanel](../Animuse/UI/PropertiesPanel.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
+| D13 | 文字与排版 | 已有 | 手聊 | 可设文字、粗体、斜体、字体、字距、描边、文本框和对齐；部分在属性中调，对话/AI 可用 text_style 修改已有文字层。 | [PropertiesPanel](../Animuse/UI/PropertiesPanel.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
 | D14 | 闭合填充和描边 | 已有 | 手聊 | 闭合路径有可编辑填描样式；可对现有形状单独改笔画宽度和颜色，支持 AI 审阅编辑，不等于各种自动桶填。 | [VectorOutlineEdit](../Animuse/Core/VectorOutlineEdit.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
 | D15 | 填色桶：连接、补缝、可见层描摹、重着色† | 局部 | 手聊 | 本层及跨可见层追踪、可编辑区域边界、保留贝塞尔、形状或同色替换经过实际几何和像素检查。全画面 BGRA 描摹输入单测通过；iPhone Metal 输出和复杂嵌套工程仍待实机。 Stage 23 · 一次为 2–16 个区域重着色、原线填色或跨层描摹。重着色种子必须对应不同区域。新增「联动填色」：同层一个闭合凸轮廓和一条直线，可逐帧跟随源线或转成静态路径，颜色槽无重复锚点。原线填色在多曲线时仍为独立路径；不覆盖任意动态多曲线和复杂遮挡。 | [填色与联动](../Animuse/Core/VectorBucket.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
 | D16 | 线性、径向、多色标渐变 | 已有 | 手引聊核 | 矢量填充统一编辑线性／径向焦点和 2–32 个带透明度的色标，可为几何与色标打键。使用独立 SVG 与 Chromium 比像素。独立描线材质及 Moho 格式不是本组的已验范围。 | [PaintStyleEdit](../Animuse/Core/PaintStyleEdit.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
