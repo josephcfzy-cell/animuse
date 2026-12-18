@@ -33,6 +33,8 @@ PRODUCTION = tuple(
     for test in (
         "testThirtySecondVoicedNovelProducesVerifiedDelivery",
         "testListenerReactionWritesOnlyTheNamedHead",
+        "testActorAngleCutUsesOneEditableDrawingAcrossShutter",
+        "testMotionReadbackRequiresTheIntendedJointAndStableFeet",
         "testRetakePreservesMeasuredHandContact",
         "testDecodedPictureAuditFlagsDetailedFlashWithinShot",
         "testSeriesContinuityRestoresOldAssetsAndRejectsReopenedThreads",
@@ -403,7 +405,7 @@ def main():
     parser.add_argument("--list", action="store_true", help="only validate the test manifest, without an Apple run")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--extended", action="store_true", help="also run existing editor and film UI tests")
-    selection.add_argument("--production", action="store_true", help="run the five targeted novel-to-film cases")
+    selection.add_argument("--production", action="store_true", help="run the targeted novel-to-film cases")
     selection.add_argument("--case", metavar="TARGET/CLASS/METHOD", action="append",
                            help="run only this manifest test; repeat for several")
     parser.add_argument("--ios-major", metavar="N", type=int,

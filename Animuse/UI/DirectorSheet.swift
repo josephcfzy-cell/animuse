@@ -591,7 +591,7 @@ struct DirectorSheet:View {
                     status = "视觉资产返修"
                     let shotRepair=try DirectorShotRepair.plan(findings,board:b,brief:visualBrief)
                     var revisedSources = sources
-                    let revised = try await setClient.repairVisualAssets(findings,brief:visualBrief,board:b,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i in
+                    let revised = try await setClient.repairVisualAssets(findings,brief:visualBrief,board:b,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i,_ in
                         guard revisedSources.indices.contains(i) else { throw DirectionFailure("找不到需返修的角色原画。") }
                         let art = try await setClient.redrawOriginalActor(i,board:b,speaking:false,original:revisedSources[i])
                         try setClient.authorize?()

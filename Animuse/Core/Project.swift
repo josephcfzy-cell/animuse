@@ -1764,6 +1764,9 @@ public struct Layer: Codable, Hashable, Identifiable {
     /// Local animation samples at the output frame instead of the shutter ray.
     /// On the layer so copying/deleting a layer never leaves orphan camera IDs.
     var holdLocalShutter: Bool?
+    /// Evaluate only the opacity cut at the output frame. The pose and camera
+    /// still use the shutter ray time.
+    var holdOpacityShutter: Bool?
     public var anim: LayerAnimation
     public var text: TextSpec?
     public var particle: ParticleSettings?
@@ -3826,6 +3829,7 @@ public struct Project: Codable, Hashable {
             var nod: Nod? = nil
             var findings: [String] = []
             var contacts: [Contact]? = nil
+            var actorView: String? = nil
         }
         struct Contact: Codable, Hashable {
             struct Palm: Codable, Hashable {

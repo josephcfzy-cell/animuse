@@ -413,7 +413,9 @@ public struct Pose {
                 * AffineTransform.scale(sx, sy)
                 * AffineTransform.translation(-pivot)
             layerTransform[layer.id] = m
-            var op = a.opacity.isEmpty ? (smartLayerOpacity[layer.id] ?? 1) : a.opacity.value(at: t)
+            let opacityTime = layer.holdOpacityShutter == true ? (frameTime ?? t) : t
+            let opacity = layer.holdOpacityShutter == true ? (held?.layers[index].anim.opacity ?? a.opacity) : a.opacity
+            var op = opacity.isEmpty ? (smartLayerOpacity[layer.id] ?? 1) : opacity.value(at:opacityTime)
             if let change = d[.layerOpacity] { op = min(1, max(0, op + change)) }
             if curveLayers.contains(layer.id) {
                 // These are the exact local inputs used above, before

@@ -279,13 +279,14 @@ private struct FilmDrawingHold {
     var props: [String:DirectorPropDrawing] = [:]
     var mouths: [Int:[[VectorShape]]] = [:]
     var eyeGuides: [Int:DirectorDrawing.Speaking.Guide] = [:]
+    var actorAngles: [DirectorBoard.ActorView:[DirectorPart]] = [:]
 
     var next: Int { localActors + drawings.count }
     var remaining: Int { board.cast.count - next }
     var pendingAssets: Int {
         let setCount = hasBackdrop ? 0 : (try? Set(FilmAgentStory.locations(request.brief,board:board)).subtracting(sets.keys).count) ?? 6
         let propCount = Set(board.shots.compactMap(\.prop)).subtracting(props.keys).count
-        return max(0,remaining) + setCount + propCount
+        return max(0,remaining) + setCount + propCount + board.actorViews.subtracting(actorAngles.keys).count
     }
 
     @MainActor func matches(_ vm:AppModel) -> Bool {
@@ -372,12 +373,13 @@ private struct FilmSavedComposition: Codable {
         let guide: DirectorDrawing.Speaking.Guide?
         var facingRight: Bool? = nil
         var identity: UUID? = nil
+        var angles: [DirectorBoard.ActorAngle:[DirectorPart]]? = nil
 
         func reflected() -> Self {
             let mirror = AffineTransform.scale(-1,1)
             return .init(role:role,parts:parts.map { $0.lookingLeft() },
                          mouths:mouths?.map { VectorArt(shapes:$0).transformed(by:mirror).shapes },guide:guide,
-                         facingRight:facingRight.map { !$0 },identity:identity)
+                         facingRight:facingRight.map { !$0 },identity:identity,angles:angles)
         }
     }
     struct Cast: Codable {
@@ -555,6 +557,7 @@ struct FilmMotionReview: Identifiable {
     let candidate: Project
     let before: [Data]
     let after: [Data]
+    let evidence: [String]
 }
 
 extension AppModel {
@@ -657,9 +660,9 @@ extension AppModel {
         try check()
         try await GenerationBackgroundLease.waitForForegroundGPU()
         try check()
-        let (candidate, before, after) = try await worker.motionReview(patch,goal:goal,project:original,cut:cut,roster:roster)
+        let (candidate, before, after, evidence) = try await worker.motionReview(patch,goal:goal,project:original,cut:cut,roster:roster)
         try check()
-        return FilmMotionReview(epoch:epoch,revision:version,shot:i,original:original,candidate:candidate,before:before,after:after)
+        return FilmMotionReview(epoch:epoch,revision:version,shot:i,original:original,candidate:candidate,before:before,after:after,evidence:evidence)
     }
 
     func applyFilmMotionReview(_ review:FilmMotionReview) throws {
@@ -1336,6 +1339,9 @@ extension AppModel {
                 if matchingAction {
                     instruction += "\n动作接切 matches the preceding shot's same named actor and stationary gesture. For those two adjacent shots keep that actor's end x unchanged. Use the same moves token: 挥手, 点头, 摇头 or 鞠躬. Preserve the requested lens. Do not invent any new JSON fields."
                 }
+                if DirectorBoard.ActorAngle.front.isRequested(in:brief) || DirectorBoard.ActorAngle.back.isRequested(in:brief) {
+                    instruction += "\n"+DirectorBoard.actorAngleInstruction
+                }
                 if !assets.actorIDs.isEmpty {
                     instruction += "\nFirst \(assets.actorIDs.count) actors use on-device artwork. Include at least that many actors in the order described; do not request files."
                 }
@@ -1363,7 +1369,31 @@ extension AppModel {
                             _ = try FilmActionMatch.pairs(paced,brief:brief,seconds:seconds,staging:staging)
                         }
                     }
-                    _ = try voicePlan.scheduled(for:paced,seconds:seconds).slots(seconds:seconds)
+                    let schedule = try voicePlan.scheduled(for:paced,seconds:seconds).slots(seconds:seconds)
+                    let requestedAngles = DirectorBoard.ActorAngle.allCases.filter { $0.isRequested(in:brief) }
+                    guard Set(requestedAngles).isSubset(of:Set(paced.actorViews.map(\.angle))) else {
+                        throw DirectionFailure("分镜遗漏了原文要求的正面或背面视角。请将该角度放在原地、无口型的全景。")
+                    }
+                    if !paced.actorViews.isEmpty {
+                        let cuts = paced.cuts(seconds)
+                        let staging = try FilmSceneContinuity.plan(paced,brief:brief,places:places)
+                        let overlaps = try FilmDialogueOverlap.edits(voicePlan,board:paced,seconds:seconds)
+                        let picture = FilmDialogueOverlap.pictureSlots(schedule,edits:overlaps)
+                        for (i,shot) in paced.shots.enumerated() {
+                            guard let view = shot.actorView else { continue }
+                            let role = paced.cast[view.actor].name
+                            let speaking = try picture.contains { slot in
+                                guard cuts[i].overlaps(slot.frames),let who = slot.actor else { return false }
+                                return try FilmAgentStory.VoicePlan.actorIndex(who,in:paced.cast) == view.actor
+                            }
+                            guard !assets.actorIDs.indices.contains(view.actor), !speaking,
+                                  !(voicePlan.lead && view.actor == 0),
+                                  staging[i].start == staging[i].end,staging[i].recalled == nil,
+                                  cuts[i].count >= 12 else {
+                                throw DirectionFailure("镜 \(i+1) 的角色角度需要独立的原地原创镜头，且 \(role) 在该镜没有口型。")
+                            }
+                        }
+                    }
                     let expected = Set(FilmAgentStory.cast(brief))
                     let described = board.cast.map { $0.name + " " + $0.design }.joined(separator:" ")
                     guard expected.isSubset(of:Set(FilmAgentStory.cast(described))) else {
@@ -1511,6 +1541,7 @@ extension AppModel {
                 } else if assets.hasBackdrop {
                     filmAgent.steps.append("角色草图单独预览，\(assets.backdropCount) 份本机背景将在整片预演中按镜头显示")
                 }
+                var actorAngles: [DirectorBoard.ActorView:[DirectorPart]] = [:]
                 for (i, role) in board.cast.enumerated() {
                     try check()
                     let count = board.cast.count
@@ -1583,9 +1614,32 @@ extension AppModel {
                         }
                     }
                     if case .drawing(let parts) = sources[i] {
-                        progress?.actors[i] = .init(role:actor?.role ?? role,parts:parts,mouths:drawnMouths[i],
-                                                    guide:eyeGuides[i],facingRight:i == 0,identity:actor?.identity ?? UUID())
-                        saveProgress()
+                        let identity = actor?.identity ?? UUID()
+                        var bank = actor?.angles ?? [:]
+                        func checkpointActor() {
+                            progress?.actors[i] = .init(role:actor?.role ?? role,parts:parts,mouths:drawnMouths[i],
+                                guide:eyeGuides[i],facingRight:i == 0,identity:identity,angles:bank.isEmpty ? nil : bank)
+                            saveProgress()
+                        }
+                        checkpointActor()
+                        let required = board.actorViews.filter { $0.actor == i }.sorted { $0.angle.rawValue < $1.angle.rawValue }
+                        for view in required {
+                            phase = "角色原画 · "+view.angle.label
+                            let anchor = try DirectorIdentityAnchor(parts:parts)
+                            let previous = bank[view.angle] ?? resume?.actorAngles[view]
+                            let drawing: [DirectorPart]
+                            if let previous, (try? anchor.validateAngle(previous,against:parts)) != nil {
+                                drawing = previous
+                            } else {
+                                update("绘制 \(role.name) 的\(view.angle.label)原画",0.36)
+                                drawing = try await client.drawActorAngle(view,board:board,original:parts)
+                                try check()
+                            }
+                            bank[view.angle] = drawing
+                            actorAngles[view] = drawing
+                            hold?.actorAngles[view] = drawing
+                            checkpointActor()
+                        }
                     }
                     phase = "角色预览"
                     if sources.count < count && !GenerationBackgroundLease.isBackground {
@@ -1598,7 +1652,8 @@ extension AppModel {
                     filmAgent.steps.append("\(role.name) · " + kind)
                 }
                 hold = nil
-                script = .init(board:board,sources:sources,originalSets:assets.hasBackdrop ? nil : originalSets,originalProps:originalProps)
+                script = .init(board:board,sources:sources,originalSets:assets.hasBackdrop ? nil : originalSets,
+                               originalProps:originalProps,actorAngles:actorAngles)
                 origin = "AI 原创分镜与分层布景"
                 update("布置场景与演员",0.25,"\(origin) · \(script.board.shots.count) 镜")
             }
@@ -1676,8 +1731,15 @@ extension AppModel {
                     update(phase,0.40,"按审片结果重绘至多三件原创角色、场景或道具，再重新编排镜头")
                     let shotRepair=try DirectorShotRepair.plan(findings,board:board,brief:brief)
                     var revisedSources = script.sources
-                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i in
+                    var revisedAngles = script.actorAngles
+                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i,angle in
                         guard revisedSources.indices.contains(i) else { throw DirectionFailure("找不到需返修的角色原画。") }
+                        if let angle, case .drawing(let original) = revisedSources[i] {
+                            let view = DirectorBoard.ActorView(actor:i,angle:angle)
+                            revisedAngles[view] = try await reviewer.drawActorAngle(view,board:board,original:original)
+                            try check()
+                            return
+                        }
                         let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil,original:revisedSources[i])
                         try check()
                         revisedSources[i] = .drawing(art.parts)
@@ -1689,12 +1751,14 @@ extension AppModel {
                     script.originalSets = revised.sets
                     script.originalProps = revised.props
                     script.sources = revisedSources
+                    script.actorAngles = revisedAngles
                     script.shotRepair = shotRepair
                     // Preserve the original unpaced clock for dubbing recovery,
                     // but never restore rejected art or mismatched mouth shapes.
                     voiceScript.originalSets = revised.sets
                     voiceScript.originalProps = revised.props
                     voiceScript.sources = revisedSources
+                    voiceScript.actorAngles = revisedAngles
                     voiceScript.shotRepair = shotRepair
                     film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false)
                     try check()
@@ -1715,9 +1779,11 @@ extension AppModel {
                     progress?.visualPassed = true
                     for (i,source) in script.sources.enumerated() {
                         if case .drawing(let parts) = source {
-                            let retained = progress?.actors[i]?.identity
+                            let previous = progress?.actors[i]
+                            var bank = previous?.angles ?? [:]
+                            for (view,art) in script.actorAngles where view.actor == i { bank[view.angle] = art }
                             progress?.actors[i] = .init(role:board.cast[i],parts:parts,mouths:drawnMouths[i],
-                                                        guide:eyeGuides[i],facingRight:i == 0,identity:retained ?? UUID())
+                                guide:eyeGuides[i],facingRight:i == 0,identity:previous?.identity ?? UUID(),angles:bank.isEmpty ? nil : bank)
                         }
                     }
                     saveProgress()
@@ -2404,9 +2470,10 @@ extension AppModel {
                     }
                     return .init(marker:markers[i].id,frames:cut,source:ranges,
                                  canReframe:!protected && ["全景","双人"].contains(shot.lens) &&
-                                 shot.cameraTiming == nil && !DirectorBoard.hasPerformanceContact(shot),
+                                 shot.cameraTiming == nil && shot.actorView == nil && !DirectorBoard.hasPerformanceContact(shot),
                                  nod:nod,findings:(finalFindings[i] ?? [])+stageAudit[i].messages,
-                                 contacts:stageAudit[i].contacts)
+                                 contacts:stageAudit[i].contacts,
+                                 actorView:shot.actorView.map { board.cast[$0.actor].name+" · "+$0.angle.label })
                 })
                 let identities = (progress?.actors ?? [:]).compactMapValues(\.identity)
                 film.productionSource?.storyState = FilmSeriesContinuity.snapshot(board:board,locations:locations,
@@ -2666,31 +2733,49 @@ private actor FilmAgentWorker {
     }
 
     func motionReview(_ edit:ShotMotionRetake,goal:String,project:Project,cut:Range<Int>,
-                      roster:[ShotMotionRetake.Target]) throws -> (Project,[Data],[Data]) {
+                      roster:[ShotMotionRetake.Target]) throws -> (Project,[Data],[Data],[String]) {
         var next = try edit.applying(to:project,cut:cut,roster:roster)
         let handshake = #"握手|\b(?:handshake|shake hands)\b"#
         let exclusions = #"(?:别|不|不要|不再|取消|移除|去掉|避免|停止|替换|改掉)(?:再|让|出现|原有|原来的)?\s*握手|握手\s*(?:改为|改成|取消)|\b(?:no|without|remove|avoid|replace)\s+(?:the\s+)?handshake\b"#
         let flags: String.CompareOptions = [.regularExpression,.caseInsensitive]
-        var proofFrame: Int?
+        var proof: [(label:String,frame:Int)] = []
+        let cast = next.productionSource?.storyState?.actors ?? []
+        let named = Set(cast.indices.filter { goal.contains(cast[$0].name) })
         if goal.range(of:handshake,options:flags) != nil,goal.range(of:exclusions,options:flags) == nil {
-            let cast = next.productionSource?.storyState?.actors ?? []
-            let named = Set(cast.indices.filter { goal.contains(cast[$0].name) })
             let pair = named.count == 2 ? named : nil
             guard named.count <= 2,
                   let contact = try FilmPerformanceAudit.confirmedHandshake(in:next,cut:cut,actors:pair) else {
                 throw DirectionFailure("候选动作的两只可见手掌没有连续三帧靠近，未能确认握手。")
             }
-            proofFrame = contact.frames.lowerBound+1
+            proof.append(("握手接触",contact.frames.lowerBound+1))
             if let i = next.productionSource?.shots.firstIndex(where:{ $0.frames == cut }),
                var shot = next.productionSource?.shots[i],!(shot.contacts ?? []).contains(where:{ $0.peer != nil }) {
                 shot.contacts = Array((shot.contacts ?? []).prefix(7)) + [contact]
                 next.productionSource?.shots[i] = shot
             }
         }
+        let requested = FilmPerformanceAudit.Motion.allCases.filter { $0.requested(in:goal) }
+        if !requested.isEmpty {
+            let actor = named.count == 1 ? named.first : named.isEmpty && goal.contains("主角") ? cast.indices.first : nil
+            guard named.count <= 1 else {
+                throw DirectionFailure("这项动作核验需要指定一位演员。请逐位返修。")
+            }
+            for motion in requested {
+                guard let frame = try FilmPerformanceAudit.verifies(motion,actor:actor,before:project,after:next,cut:cut) else {
+                    throw DirectionFailure("未测到足够的「"+motion.label+"」姿态变化。请指定角色并检查它的可编辑绑定。")
+                }
+                proof.append((motion.label,frame))
+            }
+        }
         let keys = edit.changes.flatMap(\.keys).filter { abs($0.delta) > 0.001 }.map(\.frame).sorted()
         let focus = keys.isEmpty ? cut.count/2 : keys[keys.count/2]
-        let frames = Set([cut.lowerBound+cut.count/4,proofFrame ?? cut.lowerBound+focus,cut.lowerBound+3*cut.count/4]).sorted()
-        return (next,try reviewFrames(project,frames:frames),try reviewFrames(next,frames:frames))
+        var selected = Set(proof.prefix(3).map(\.frame))
+        for f in [cut.lowerBound+focus,cut.lowerBound+cut.count/4,cut.lowerBound+3*cut.count/4] where selected.count < 3 {
+            selected.insert(f)
+        }
+        let frames = selected.sorted()
+        let notes = proof.map { "\($0.label) · F\($0.frame) 已通过本机姿态检查" }
+        return (next,try reviewFrames(project,frames:frames),try reviewFrames(next,frames:frames),notes)
     }
 
     func repair(_ shot:Int,project:Project,softenNod:Bool) throws -> Project {
@@ -2710,7 +2795,8 @@ private actor FilmAgentWorker {
                  hasBackdrop:Bool) throws -> Project {
         try Task.checkCancellation()
         return try DirectorStage.compile(script.board,brief:brief,seconds:seconds,sources:script.sources,
-                                         original:source,includeScenery:!hasBackdrop,originalSets:script.originalSets,originalProps:script.originalProps,shotRepair:script.shotRepair)
+                                         original:source,includeScenery:!hasBackdrop,originalSets:script.originalSets,
+                                         originalProps:script.originalProps,shotRepair:script.shotRepair,actorAngles:script.actorAngles)
     }
 
     private func previewStage(_ board:DirectorBoard,brief:String,seconds:Int,scenery:Bool,originalSets:[String:DirectorScenery]) throws -> Project {

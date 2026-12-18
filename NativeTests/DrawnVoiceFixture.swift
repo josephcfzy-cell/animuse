@@ -325,6 +325,100 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         add(evidence)
     }
 
+    func testActorAngleCutUsesOneEditableDrawingAcrossShutter() throws {
+        let data = DrawnVoiceFixture.drawing(left:false)
+        let decoder = JSONDecoder()
+        let original = try decoder.decode(DirectorDrawing.self,from:data).parts()
+        func changedHead(_ offset:Int) throws -> [DirectorPart] {
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            var pieces = try XCTUnwrap(json["pieces"] as? [[String:Any]])
+            let head = try XCTUnwrap(pieces.firstIndex(where:{ $0["part"] as? String == "头" }))
+            var paths = try XCTUnwrap(pieces[head]["paths"] as? [String])
+            for i in 0..<5 {
+                let x = 20+5*i+offset
+                paths.append("FFD3A0 M \(x) -370 L \(x+9) -370 L \(x+4) -362 Z")
+            }
+            pieces[head]["paths"] = paths
+            json["pieces"] = pieces
+            return try decoder.decode(DirectorDrawing.self,from:JSONSerialization.data(withJSONObject:json)).parts()
+        }
+        let anchor = try DirectorIdentityAnchor(parts:original)
+        XCTAssertThrowsError(try anchor.validateAngle(original,against:original))
+        XCTAssertThrowsError(try anchor.validateAngle(original.map { $0.lookingLeft() },against:original))
+        let front = DirectorBoard.ActorView(actor:0,angle:.front)
+        let back = DirectorBoard.ActorView(actor:0,angle:.back)
+        let board = DirectorBoard(title:"前后角度",setting:"灯塔湾",cast:[.init(name:"林舟",design:"蓝色外衣")],
+            shots:[nil,front,back,nil].enumerated().map { i,view in
+                .init(beat:"原地第 \(i+1) 镜",lens:"全景",moves:["静候"],end:[34],weight:1,actorView:view)
+            })
+        let source = Project(name:"原始")
+        let brief = "拍正面镜头和背面镜头"
+        XCTAssertThrowsError(try DirectorStage.compile(board,brief:brief,seconds:8,sources:[.drawing(original)],original:source))
+        let film = try DirectorStage.compile(board,brief:brief,seconds:8,sources:[.drawing(original)],original:source,
+                                             actorAngles:[front:changedHead(0),back:changedHead(3)])
+        var p = try decoder.decode(Project.self,from:JSONEncoder().encode(film))
+        let base = try XCTUnwrap(p.layers.first(where:{ $0.name == "林舟" }))
+        let a = try XCTUnwrap(p.layers.first(where:{ $0.tags.contains("director:angle:front") }))
+        let b = try XCTUnwrap(p.layers.first(where:{ $0.tags.contains("director:angle:back") }))
+        XCTAssertTrue(a.tags.contains("director:angle-owner:"+base.id.uuidString))
+        let ink = try [base,a,b].map { group in
+            try XCTUnwrap(p.layers.first(where:{ $0.parentID == group.id && $0.name.hasSuffix(" · 头") }))
+        }
+        XCTAssertTrue(ink.allSatisfy { !$0.boundBoneIDs.isEmpty })
+        let cuts = board.cuts(8)
+        for (shot,expected) in [0,1,2,0].enumerated() {
+            let time = p.frameClock.seconds(cuts[shot].lowerBound)
+            p.camera.exposureFrameTime = time
+            for offset in [-0.25,0.0,0.25] {
+                let pose = Pose(project:p,time:max(0,time+offset/24))
+                XCTAssertEqual(ink.indices.filter { pose.isVisible(ink[$0]) },[expected])
+            }
+        }
+    }
+
+    func testMotionReadbackRequiresTheIntendedJointAndStableFeet() throws {
+        var before = Project(name:"姿态")
+        before.fps = 24
+        before.duration = 3
+        let tag = "director:actor:0"
+        var group = Layer(name:"林舟",kind:.group,order:0,tags:["animuse:branch-transform"])
+        let root = Bone(name:"躯干",head:Vec2(400,300),length:40,tags:[tag,"director:drawn-root"])
+        let upper = Bone(name:"上臂",parentID:root.id,head:Vec2(20,0),length:40,restAngle:90,tags:[tag])
+        let lower = Bone(name:"前臂",parentID:upper.id,head:Vec2(40,0),length:40,tags:[tag])
+        let palm = Bone(name:"手掌",parentID:lower.id,head:Vec2(40,0),length:20,tags:[tag,"director:hand"])
+        let feet = (0..<2).map { i in
+            Bone(name:"脚 \(i)",head:Vec2(380+Double(i)*40,550),length:20,tags:[tag,"director:foot"])
+        }
+        before.bones = [root,upper,lower,palm]+feet
+        let bound: [(String,[UUID])] = [("躯干",[root.id]),("头",[root.id]),("手",[upper.id,lower.id,palm.id])]+feet.map { ($0.name,[$0.id]) }
+        let ink = bound.enumerated().map { i, item -> Layer in
+            var layer = DirectorStage.vector("林舟 · "+item.0,[VectorShape(
+                fillHex:"555555",commands:Shapes.ellipse(center:Vec2(400,300),rx:24,ry:30))],i+1)
+            layer.parentID = group.id
+            layer.boundBoneIDs = item.1
+            return layer
+        }
+        group.childIDs = ink.map(\.id)
+        before.layers = [group]+ink
+        let cut = 24..<48
+        let time = before.frameClock.seconds(29)
+        var candidate = before
+        candidate.bones[1].anim.rotation.setKey(time:time,value:-120)
+        XCTAssertNotNil(try FilmPerformanceAudit.verifies(.raiseHand,actor:0,before:before,after:candidate,cut:cut))
+        XCTAssertNil(try FilmPerformanceAudit.verifies(.raiseHand,actor:0,before:before,after:before,cut:cut))
+        candidate = before
+        candidate.layers[1].anim.y.setKey(time:time,value:40)
+        XCTAssertNotNil(try FilmPerformanceAudit.verifies(.crouch,actor:0,before:before,after:candidate,cut:cut))
+        candidate.layers[0].anim.y.setKey(time:time,value:30)
+        XCTAssertNil(try FilmPerformanceAudit.verifies(.crouch,actor:0,before:before,after:candidate,cut:cut))
+        candidate = before
+        candidate.layers[2].anim.rotation.setKey(time:time,value:12)
+        XCTAssertNotNil(try FilmPerformanceAudit.verifies(.nod,actor:0,before:before,after:candidate,cut:cut))
+        XCTAssertFalse(FilmPerformanceAudit.Motion.raiseHand.requested(in:"不要抬手"))
+        XCTAssertFalse(FilmPerformanceAudit.Motion.nod.requested(in:"点头幅度小一点"))
+        XCTAssertTrue(FilmPerformanceAudit.Motion.raiseHand.requested(in:"让林舟抬起右手，然后收回"))
+    }
+
     func testListenerReactionWritesOnlyTheNamedHead() throws {
         var board = Self.board
         let decode = JSONDecoder()

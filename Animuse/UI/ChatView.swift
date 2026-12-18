@@ -1918,6 +1918,7 @@ private struct FilmProductionReviewSheet: View {
                             ForEach(excerpts.indices,id:\.self) { index in
                                 Text(excerpts[index]).textSelection(.enabled)
                             }
+                            if let view = shot.actorView { Label(view,systemImage:"person.crop.rectangle") }
                             let findings = shot.findings + (deliveryReport?.perShot[i+1] ?? [])
                             ForEach(Array(findings.enumerated()),id:\.offset) { _,finding in
                                 Label(finding,systemImage:"exclamationmark.circle")
@@ -1967,6 +1968,7 @@ private struct FilmProductionReviewSheet: View {
                 NavigationStack {
                     Form {
                         if let motion {
+                            ForEach(motion.evidence,id:\.self) { Text($0).font(.caption) }
                             ForEach(motion.before.indices,id:\.self) { i in
                                 HStack {
                                     motionFrame(motion.before[i],label:"调整前")

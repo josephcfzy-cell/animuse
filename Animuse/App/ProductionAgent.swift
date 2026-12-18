@@ -703,6 +703,29 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    enum ActorAngle: String, Codable, Hashable, CaseIterable {
+        case front, back
+
+        var label: String { self == .front ? "正面" : "背面" }
+
+        func isRequested(in brief:String) -> Bool {
+            let words = self == .front
+                ? ["正面镜头","正面全景","从正面","正对镜头","front view","front-facing"]
+                : ["背面镜头","背面全景","背影全景","拍下背影","拍到背影","从背后拍","背对镜头","back view","shot from behind"]
+            let text = brief.lowercased()
+            return words.contains { word in
+                text.contains(word) && !["不要","不要拍","不用拍","不需要","别拍","不拍","禁止","no ","without "].contains {
+                    text.contains($0+word)
+                }
+            }
+        }
+    }
+
+    struct ActorView: Codable, Hashable {
+        let actor: Int
+        let angle: ActorAngle
+    }
+
     struct Shot: Codable, Equatable {
         var beat:String
         var lens:String
@@ -734,6 +757,7 @@ struct DirectorBoard: Codable, Equatable {
             let toward: Int
         }
         var listenerReaction: ListenerReaction? = nil
+        var actorView: ActorView? = nil
         func checkedCue(number:Int) throws {
             guard let cueAt else { return }
             guard let cue, cue != .bed, (0...75).contains(cueAt) else {
@@ -764,6 +788,10 @@ struct DirectorBoard: Codable, Equatable {
         enum Outcome: String, Codable { case open, resolve }
     }
     var plotThreads: [PlotThread]? = nil
+    var actorViews: Set<ActorView> { Set(shots.compactMap(\.actorView)) }
+    static let actorAngleInstruction = """
+    For an explicitly requested front or back view of one named character, a quiet wide/two shot can use "actorView":{"actor":0,"angle":"front"} (or "back"). This commissions a separate drawing of the same actor. All moves must be 静候 or 表情; keep positions, use an original non-speaking actor and no props, other acting cues, action matches or location recalls. At most three distinct actor/angle pairs per film. Omit unless the story explicitly asks for that angle.
+    """
     var sharedArtDirection: String { artDirection ?? "Coherent original 2D animated-film artwork; consistent proportions, color palette and lighting across all assets." }
 
     static let lenses = ["全景","推进","双人","主角","对手","中间角色","拉远"]
@@ -958,6 +986,7 @@ struct DirectorBoard: Codable, Equatable {
             throw DirectionFailure("最多八个不同原创道具；设计名称须对应分镜，描述最多180字。")
         }
         try validateLight(brief)
+        guard actorViews.count <= 3 else { throw DirectionFailure("一部短片最多追加三份独立角色角度原画。") }
         let carryRun = try sharedCarryRun(brief:brief)
         let sample = cast.count == 1 ? "[50]" : cast.count == 2 ? "[30,70]" : "[20,50,80]"
         for (i,s) in shots.enumerated() {
@@ -989,6 +1018,14 @@ struct DirectorBoard: Codable, Equatable {
             }
             if let j = s.moves.firstIndex(where:{ !Self.moves.contains($0) }) {
                 throw DirectionFailure("\(shot) 第 \(j+1) 位角色的动作 moves 不支持，请选用\(Self.moves.joined(separator:"、"))。")
+            }
+            if let view = s.actorView {
+                guard cast.indices.contains(view.actor),view.angle.isRequested(in:brief),
+                      ["全景","双人"].contains(s.lens),s.moves.allSatisfy({ ["静候","表情"].contains($0) }),
+                      s.originalPerformance == nil,s.gestureTiming == nil,s.listenerReaction == nil,
+                      s.prop == nil,s.carry == nil else {
+                    throw DirectionFailure("\(shot) 的 actorView 只用于原文明确要求的正面或背面静站全景。该镜不得有其他表演曲线、接触或道具。")
+                }
             }
             if let cue = s.listenerReaction {
                 guard cast.indices.contains(cue.actor),cast.indices.contains(cue.toward),cue.actor != cue.toward,
@@ -1844,7 +1881,8 @@ extension DirectorService {
             try Task.checkCancellation()
             try authorize?()
             let shot=board.shots[i]
-            let shotData = "Shot \(i+1): \(shot.beat) / \(shot.lens) / \(shot.moves.joined(separator:",")) / prop \(shot.prop ?? "none")"
+            let view = shot.actorView.map { " / actor \($0.actor) drawn from the \($0.angle.rawValue)" } ?? ""
+            let shotData = "Shot \(i+1): \(shot.beat) / \(shot.lens) / \(shot.moves.joined(separator:",")) / prop \(shot.prop ?? "none")"+view
             let authored=try (shot.originalPerformance ?? []).map { performance in
                 if let gain=shotRepair?.gestures[i]?[performance.actor] { return try performance.revised(gain) }
                 return performance
@@ -1865,8 +1903,10 @@ extension DirectorService {
             let cast=board.cast.enumerated().map { "\($0.offset): \($0.element.name) \($0.element.design)" }.joined(separator:" / ")
             let grouping=DirectorVisualReview.imageGrouping(frames,reference:reference,shot:i+1)
             let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative projected overlap diagnostic (data, not proof of physical collision): "+overlap+grouping
+            let angleRule = shot.actorView == nil ? "" :
+                "\nFor the requested front or back view, report a clearly wrong viewing angle as a character issue and name that actor's index."
             let sequence = "\nOverride image grouping: return exactly ONE shot entry for the entire provided chronological sequence. Compare sampled pose progression, identity, composition, grounding and gross discontinuities between these visible samples. Do not treat expected stationary holds as action defects. Projected overlap is only a diagnostic; verify whether visible anatomy is actually malformed or the overlap is an intentional 2D occlusion. Do not report an action defect solely because a proxy is flagged or unavailable. If the diagnostic states an applied native arm gain, the rendered intended arm angles are the listed authored angles times that gain, rounded to integers; all other authored channels remain unchanged. Do not infer full motion or unseen intermediate frames."
-            let review = try await ask(DirectorVisualReview.self,system:DirectorVisualReview.instructions+sequence+(reference == nil ? "" : DirectorVisualReview.cutReference),input:input,reviewPNGs:images) { try $0.checked(expected:[i+1],castCount:board.cast.count) }
+            let review = try await ask(DirectorVisualReview.self,system:DirectorVisualReview.instructions+sequence+angleRule+(reference == nil ? "" : DirectorVisualReview.cutReference),input:input,reviewPNGs:images) { try $0.checked(expected:[i+1],castCount:board.cast.count) }
             try authorize?()
             result.append(contentsOf:review.shots)
         }
@@ -1879,10 +1919,11 @@ extension DirectorService {
     func repairVisualAssets(_ findings:[DirectorVisualReview.Shot],brief:String,board:DirectorBoard,
                             sets:[String:DirectorScenery],props:[String:DirectorPropDrawing],
                             shotRepair:DirectorShotRepair? = nil,
-                            redrawActor: (@MainActor (Int) async throws -> Void)? = nil) async throws
+                            redrawActor: (@MainActor (Int,DirectorBoard.ActorAngle?) async throws -> Void)? = nil) async throws
         -> (sets:[String:DirectorScenery],props:[String:DirectorPropDrawing]) {
         let locations = try FilmAgentStory.locations(brief,board:board)
         var setNames = Set<String>(), propNames = Set<String>(), actors = Set<Int>()
+        var views = Set<DirectorBoard.ActorView>()
         for finding in findings where !finding.issues.isEmpty {
             let i = finding.shot-1
             guard board.shots.indices.contains(i) else { throw DirectionFailure("视觉审片镜号无效。") }
@@ -1897,7 +1938,10 @@ extension DirectorService {
                     guard let targets = finding.actors, !targets.isEmpty, targets.allSatisfy({ board.cast.indices.contains($0) }), redrawActor != nil else {
                         throw DirectionFailure("角色返修缺少明确的原创演员目标。")
                     }
-                    actors.formUnion(targets)
+                    for actor in targets {
+                        if let view = board.shots[i].actorView,view.actor == actor { views.insert(view) }
+                        else { actors.insert(actor) }
+                    }
                 case .composition:
                     guard shotRepair?.camera.contains(i) == true else { throw DirectionFailure("构图问题缺少安全返修方案。") }
                 case .action:
@@ -1907,7 +1951,7 @@ extension DirectorService {
                 }
             }
         }
-        guard setNames.count+propNames.count+actors.count <= 3, setNames.isSubset(of:Set(sets.keys)), propNames.isSubset(of:Set(props.keys)) else {
+        guard setNames.count+propNames.count+actors.count+views.count <= 3, setNames.isSubset(of:Set(sets.keys)), propNames.isSubset(of:Set(props.keys)) else {
             throw DirectionFailure("视觉返修超出本轮三件原创资产的范围，未保存工程。")
         }
         var revisedSets = sets, revisedProps = props
@@ -1923,9 +1967,28 @@ extension DirectorService {
             revisedProps[name] = revised
         }
         if let redrawActor {
-            for actor in actors.sorted() { try await redrawActor(actor) }
+            for actor in actors.sorted() { try await redrawActor(actor,nil) }
+            for view in views.sorted(by:{ ($0.actor,$0.angle.rawValue) < ($1.actor,$1.angle.rawValue) }) {
+                try await redrawActor(view.actor,view.angle)
+            }
         }
         return (revisedSets,revisedProps)
+    }
+
+    @MainActor
+    func drawActorAngle(_ view:DirectorBoard.ActorView,board:DirectorBoard,original:[DirectorPart]) async throws -> [DirectorPart] {
+        let role = board.cast[view.actor]
+        let anchor = try DirectorIdentityAnchor(parts:original)
+        let viewText = view.angle == .front
+            ? "front view, looking into the camera, two visible eyes on a human face"
+            : "rear view, back of the head and clothing toward camera, no front facial features"
+        let directions = DirectorDrawing.instructions + "\nOverride the initial default 3/4 direction. Draw the same character in a true " + viewText +
+            ". Redraw its contours for that angle. Preserve the height, proportions, identifiable clothes and clothing palette. Return the same named editable parts and aligned feet at y=0."
+        let input = role.name+" · "+role.design+"\n"+board.sharedArtDirection+"\n"+anchor.prompt
+        let response = try await ask(DirectorDrawing.self,system:directions,input:input) { drawing in
+            try anchor.validateAngle(drawing.parts(),against:original)
+        }
+        return try response.parts()
     }
 
     /// Redraw the same actor, preserving required joint conventions and all

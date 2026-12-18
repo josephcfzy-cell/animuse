@@ -249,7 +249,7 @@ enum FilmExposureRenderer {
         // One accumulator plus one transient sample. No frame history or
         // dependence on render order. Coalesce identical boundary timestamps.
         var sums = [SIMD4<Float>](repeating: .zero, count: n)
-        if clean.layers.contains(where: { $0.holdLocalShutter == true }) {
+        if clean.layers.contains(where: { $0.holdLocalShutter == true || $0.holdOpacityShutter == true }) {
             clean.camera.exposureFrameTime = min(time, project.duration.nextDown)
         }
         if let readout = recipe.readout, readout != 0, height > 1 {

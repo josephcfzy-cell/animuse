@@ -230,16 +230,19 @@ enum DirectorStage {
         overlay.bindingMode = .rigid
     }
 
-    static func install(_ source:Source, name:String, index:Int, original:Project, into p:inout Project) throws -> Rig {
+    static func install(_ source:Source, name:String, index:Int, original:Project, into p:inout Project,
+                        reusingShadow:Int? = nil) throws -> Rig {
         // Preflight before even adding the shadow: malformed cutouts must
         // not leave a partially installed character in a caller's draft.
         let bind:DrawingBind?
         if case .drawing(let parts) = source {
             bind = try drawingBind(parts,name:name,index:index,project:p)
         } else { bind = nil }
-        let shadow = p.layers.count
-        let shape = VectorShape(fillHex:"#1B1E27",commands:Shapes.ellipse(center:.zero,rx:212,ry:22),opacity:0.52)
-        p.layers.append(vector("投影 · "+name,[shape],-300+index))
+        let shadow = reusingShadow ?? p.layers.count
+        if reusingShadow == nil {
+            let shape = VectorShape(fillHex:"#1B1E27",commands:Shapes.ellipse(center:.zero,rx:212,ry:22),opacity:0.52)
+            p.layers.append(vector("投影 · "+name,[shape],-300+index))
+        }
         switch source {
         case .drawing(let parts):
             let bounds = VectorArt(shapes:parts.flatMap { $0.art.shapes }).bounds
@@ -1895,7 +1898,7 @@ enum DirectorStage {
 
     private static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project,
                             travel:Double,screenFacing:Double?,
-                            gestureGain:Double = 1) {
+                            gestureGain:Double = 1, drawShadow:Bool = true) {
         let side = actor == 0 ? 1.0 : -1.0
         let facing = screenFacing ?? rig.authoredFacing ?? side
         let reflection = facing*(rig.authoredFacing ?? facing)
@@ -1938,10 +1941,12 @@ enum DirectorStage {
         a.scaleX.setKey(time:t,value:reflection*rig.scale*(1+0.05*crouch),easing:.linear)
         a.scaleY.setKey(time:t,value:sy,easing:.linear)
         p.layers[rig.base].anim = a
-        p.layers[rig.shadow].anim.x.setKey(time:t,value:px,easing:.linear)
-        p.layers[rig.shadow].anim.y.setKey(time:t,value:ground)
-        p.layers[rig.shadow].anim.scaleX.setKey(time:t,value:1-jump/430)
-        p.layers[rig.shadow].anim.opacity.setKey(time:t,value:1-jump/250)
+        if drawShadow {
+            p.layers[rig.shadow].anim.x.setKey(time:t,value:px,easing:.linear)
+            p.layers[rig.shadow].anim.y.setKey(time:t,value:ground)
+            p.layers[rig.shadow].anim.scaleX.setKey(time:t,value:1-jump/430)
+            p.layers[rig.shadow].anim.opacity.setKey(time:t,value:1-jump/250)
+        }
         if let reference = rig.reference {
             let drop = reference.pose(u:u,time:t,travel:travel,scale:rig.scale,walking:run,
                                       lookBack:action == "回望",wave:wave,in:&p)
@@ -2036,7 +2041,7 @@ enum DirectorStage {
             let foot = Vec2(bounds.center.x,bounds.maxY)
             let point = hinge + (foot-hinge).rotated(by:rotation*Angle.deg2rad) + Vec2(0,lift)
             let scaled = Vec2(point.x*reflection*rig.scale*(1+0.05*crouch),point.y*sy)
-            lowest = max(lowest,scaled.rotated(by:facing*lean*Angle.deg2rad).y)
+            lowest = max(lowest,(scaled-Vec2(pivot.x*rig.scale,pivot.y*sy)).rotated(by:facing*lean*Angle.deg2rad).y)
         }
         if !articulatedSupport.isEmpty && jump < 1 {
             // The old rigid bounds marker is no longer valid after flexion.
@@ -2928,7 +2933,8 @@ enum DirectorStage {
         return times.count
     }
 
-    static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil, shotRepair:DirectorShotRepair? = nil) throws -> Project {
+    static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil, shotRepair:DirectorShotRepair? = nil,
+                        actorAngles:[DirectorBoard.ActorView:[DirectorPart]] = [:]) throws -> Project {
         _ = try board.checked(brief:brief)
         try board.validateClock(seconds)
         guard (6...60).contains(seconds),board.shots.count <= seconds*2,sources.count == board.cast.count else { throw DirectionFailure("请确认片长和所有角色素材。") }
@@ -3628,7 +3634,9 @@ enum DirectorStage {
         _ = try handshakeNotes(board,seconds:seconds,in:p)
         _ = try throwNotes(board,seconds:seconds,in:p)
         _ = try originalPerformanceNotes(board,in:p)
-        try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
+        let alternates = try installActorAngles(board,cuts:cuts,blocking:blocking,rigs:rigs,
+                                                sources:sources,art:actorAngles,original:original,in:&p)
+        try checkFraming(board,cuts:cuts,rigs:rigs,alternates:alternates,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         for actor in profilePlates.keys {
             p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)
@@ -4063,8 +4071,11 @@ enum DirectorStage {
             throw DirectionFailure("这段时间线或机位不支持自动构图返修。")
         }
         let groups = project.layers.filter { $0.parentID == nil && $0.tags.contains("director:drawn-rig") }
-        let members = groups.map { root -> [Layer] in
-            let ids = Set(project.descendants(ofLayer:root.id))
+        let prefix = "director:angle-owner:"
+        let primary = groups.filter { !$0.tags.contains(where:{ $0.hasPrefix(prefix) }) }
+        let members = primary.map { root -> [Layer] in
+            let alternates = groups.filter { $0.tags.contains(prefix+root.id.uuidString) }
+            let ids = Set(([root]+alternates).flatMap { project.descendants(ofLayer:$0.id) })
             return project.layers.filter { ids.contains($0.id) && $0.isRenderable }
         }
         var candidate = project
@@ -4348,8 +4359,75 @@ enum DirectorStage {
         return reports
     }
 
-    private static func checkFraming(_ board:DirectorBoard,cuts:[Range<Int>],rigs:[Rig],project p:Project) throws {
-        let members = framingMembers(rigs,in:p)
+    /// Each alternate has its own editable bones. A discrete exposure selects
+    /// one version of the actor per cut, including shutter samples.
+    private static func installActorAngles(_ board:DirectorBoard,cuts:[Range<Int>],
+                                           blocking:[FilmSceneContinuity.Staging],rigs:[Rig],sources:[Source],
+                                           art:[DirectorBoard.ActorView:[DirectorPart]],original:Project,
+                                           in p:inout Project) throws -> [Int:[Layer]] {
+        let views = board.actorViews
+        guard Set(art.keys) == views else { throw DirectionFailure("分镜使用的角色角度原画尚未齐备。") }
+        guard !views.isEmpty else { return [:] }
+        let clock = p.frameClock
+        var output: [Int:[Layer]] = [:]
+        for actor in Set(views.map(\.actor)).sorted() {
+            guard case .drawing(let parts) = sources[actor] else {
+                throw DirectionFailure("正面和背面镜头需要原创分层角色。")
+            }
+            let primary = rigs[actor].base
+            let primaryLayer = p.layers[primary]
+            var baseVisible = Track(defaultValue:1,isDiscrete:true)
+            for (shot,cut) in cuts.enumerated() {
+                let show = board.shots[shot].actorView?.actor != actor
+                let time = clock.seconds(cut.lowerBound)
+                baseVisible.setKey(time:time,value:show ? 1 : 0)
+            }
+            let anchor = try DirectorIdentityAnchor(parts:parts)
+            for view in views.filter({ $0.actor == actor }).sorted(by:{ $0.angle.rawValue < $1.angle.rawValue }) {
+                guard let drawing = art[view] else { throw DirectionFailure("找不到已通过检查的角度原画。") }
+                try anchor.validateAngle(drawing,against:parts)
+                var rig = try install(.drawing(drawing),name:board.cast[actor].name+" · "+view.angle.label,
+                                      index:actor,original:original,into:&p,reusingShadow:rigs[actor].shadow)
+                let root = rig.base
+                let box = p.layers[root].bounds
+                rig.scale = primaryLayer.bounds.height/box.height
+                p.layers[root].pivot = Vec2(0,box.maxY)
+                p.layers[root].tags.append("director:angle:"+view.angle.rawValue)
+                p.layers[root].tags.append("director:angle-owner:"+primaryLayer.id.uuidString)
+                var visible = Track(defaultValue:0,isDiscrete:true)
+                for (shot,cut) in cuts.enumerated() {
+                    let show = board.shots[shot].actorView == view
+                    visible.setKey(time:clock.seconds(cut.lowerBound),value:show ? 1 : 0)
+                    if !show { continue }
+                    let stage = blocking[shot]
+                    guard cut.count >= 12,stage.start == stage.end,stage.recalled == nil else {
+                        throw DirectionFailure("镜 \(shot+1) 的角色角度切换要求原地站立且至少半秒。")
+                    }
+                    let count = min(24,cut.count-1)
+                    for i in 0...count {
+                        try Task.checkCancellation()
+                        let frame = cut.lowerBound+(cut.count-1)*i/count
+                        let phase = Double(frame-cut.lowerBound)/Double(cut.count-1)
+                        act(rig,board.shots[shot].moves[actor],actor,Double(stage.start[actor]),phase,clock.seconds(frame),&p,
+                            travel:0,screenFacing:nil,gestureGain:1,drawShadow:false)
+                    }
+                }
+                p.layers[root].anim.opacity = visible
+                p.layers[root].holdOpacityShutter = true
+                let id = p.layers[root].id
+                output[actor,default:[]] += p.layers.filter { $0.parentID == id && $0.isRenderable }
+            }
+            p.layers[primary].anim.opacity = baseVisible
+            p.layers[primary].holdOpacityShutter = true
+        }
+        try ProjectFile.validate(p)
+        return output
+    }
+
+    private static func checkFraming(_ board:DirectorBoard,cuts:[Range<Int>],rigs:[Rig],
+                                     alternates:[Int:[Layer]],project p:Project) throws {
+        var members = framingMembers(rigs,in:p)
+        for (actor,ink) in alternates { members[actor] += ink }
         let required = board.shots.map { shot in
             DirectorBoard.focusIndex(shot.lens,count:rigs.count).map { [$0] } ?? Array(rigs.indices)
         }
@@ -4977,6 +5055,108 @@ enum FilmPerformanceAudit {
             grouped[actor,default:[]].append(.init(bone:bone.id,layer:layer.id))
         }
         return grouped
+    }
+
+    enum Motion: CaseIterable {
+        case raiseHand, crouch, nod
+
+        var label: String {
+            switch self {
+            case .raiseHand: return "抬手"
+            case .crouch: return "下蹲"
+            case .nod: return "点头"
+            }
+        }
+
+        func requested(in text:String) -> Bool {
+            let forms: String
+            switch self {
+            case .raiseHand: forms = #"抬手|举手|抬起(?:左|右|一只)?手|raise (?:a|one|the|his|her) hand"#
+            case .crouch: forms = #"下蹲|蹲下|crouch(?: down)?"#
+            case .nod: forms = #"点头|nod"#
+            }
+            let flags: String.CompareOptions = [.regularExpression,.caseInsensitive]
+            let ignored = #"(?:不|别|不要|不再|避免|去掉|取消|保留|维持|减弱|缩小|轻一点地|提前|延后|推迟|放慢|加快)(?:再|原来的|已有的)?\s*(?:"# + forms +
+                #")|(?:"# + forms + #")(?:幅度(?:小|减)|动作(?:减弱|取消)|(?:再)?(?:轻|慢|快)一点|提前|延后)|(?:no|without|remove|avoid|keep|reduce|delay)\s+(?:"# + forms + ")"
+            return text.range(of:"(?:"+forms+")",options:flags) != nil && text.range(of:ignored,options:flags) == nil
+        }
+    }
+
+    /// Read actual poses at the authored frame clock. The same joint or foot
+    /// pair must pass for three consecutive frames, relative to the old take.
+    static func verifies(_ motion:Motion, actor:Int?, before:Project, after:Project,cut:Range<Int>) throws -> Int? {
+        let tag = motion == .raiseHand ? "director:hand" : "director:foot"
+        let endpoints = probes(after,tag:tag)
+        let actorTag = "director:actor:"
+        let roots = after.bones.filter { $0.tags.contains("director:drawn-root") }
+        let ids = actor.map { [$0] } ?? Array(Set(roots.compactMap { bone in
+            bone.tags.first(where:{ $0.hasPrefix(actorTag) }).flatMap { Int($0.dropFirst(actorTag.count)) }
+        }).sorted())
+        guard ids.count == 1, let who = ids.first else { return nil }
+
+        // The parent group distinguishes alternate views of the same actor.
+        let torsoLayers = after.layers.filter { layer in
+            layer.name.hasSuffix(" · 躯干") &&
+                roots.contains { $0.tags.contains(actorTag+String(who)) && layer.boundBoneIDs.contains($0.id) }
+        }
+        let groups = Set(torsoLayers.compactMap(\.parentID))
+        let heads = after.layers.filter { layer in
+            layer.name.hasSuffix(" · 头") && layer.parentID.map(groups.contains) == true
+        }
+        func shoulder(_ palm:Contact.Palm,_ pose:Pose) -> Vec2? {
+            guard let hand = pose.project.bone(palm.bone),
+                  let elbow = hand.parentID.flatMap({ pose.project.bone($0) }),
+                  let arm = elbow.parentID,
+                  let world = pose.boneWorld[arm],let placement = pose.layerTransform[palm.layer] else { return nil }
+            return placement.apply(world.apply(.zero))
+        }
+        func point(_ layer:Layer,_ pose:Pose) -> Vec2? {
+            guard pose.isVisible(layer),let place = pose.layerTransform[layer.id] else { return nil }
+            return place.apply(layer.pivot)
+        }
+        func headAngle(_ head:Layer,_ pose:Pose) -> Double? {
+            guard pose.isVisible(head),let parent = head.parentID,
+                  let root = pose.layerTransform[parent],let place = pose.layerTransform[head.id] else { return nil }
+            let local = root.inverted * place
+            return atan2(local.b,local.a)*Angle.rad2deg
+        }
+
+        var streak: [UUID:Int] = [:]
+        for f in cut {
+            try Task.checkCancellation()
+            let time = before.frameClock.seconds(f)
+            let a = Pose(project:before,time:time), b = Pose(project:after,time:time)
+            let witnesses: [UUID]
+            switch motion {
+            case .raiseHand:
+                witnesses = (endpoints[who] ?? []).compactMap { hand in
+                    guard let old = Self.point(hand,in:a),let raised = Self.point(hand,in:b),
+                          let oldShoulder = shoulder(hand,a),let newShoulder = shoulder(hand,b),
+                          raised.y <= newShoulder.y+12,old.y-raised.y >= 24,
+                          (old.y-oldShoulder.y)-(raised.y-newShoulder.y) >= 24 else { return nil }
+                    return hand.bone
+                }
+            case .crouch:
+                witnesses = torsoLayers.compactMap { torso in
+                    guard let old = point(torso,a),let down = point(torso,b),down.y-old.y >= 25 else { return nil }
+                    let feet = (endpoints[who] ?? []).filter { after.layer($0.layer)?.parentID == torso.parentID }
+                    guard feet.count == 2,feet.allSatisfy({ foot in
+                        guard let beforeFoot = Self.point(foot,in:a),let afterFoot = Self.point(foot,in:b) else { return false }
+                        return beforeFoot.distance(to:afterFoot) <= 10
+                    }) else { return nil }
+                    return torso.id
+                }
+            case .nod:
+                witnesses = heads.compactMap { head in
+                    guard let old = headAngle(head,a),let new = headAngle(head,b),
+                          abs(Angle.difference(new*Angle.deg2rad,old*Angle.deg2rad))*Angle.rad2deg >= 7 else { return nil }
+                    return head.id
+                }
+            }
+            streak = Dictionary(uniqueKeysWithValues:Set(witnesses).map { ($0,(streak[$0] ?? 0)+1) })
+            if streak.values.contains(3) { return f-1 }
+        }
+        return nil
     }
 
     static func confirmedHandshake(in project:Project,cut:Range<Int>,actors:Set<Int>? = nil) throws -> Contact? {

@@ -510,6 +510,24 @@ struct DirectorIdentityAnchor {
         }
     }
 
+    func validateAngle(_ revised:[DirectorPart],against original:[DirectorPart]) throws {
+        let now = try Self.checked(revised)
+        guard Set(now.parts.keys) == Set(reading.parts.keys),
+              Self.sameColours(reading.torso,now.torso),
+              abs(now.total.height-reading.total.height) <= reading.total.height*0.15,
+              abs(now.head.height/now.total.height-reading.head.height/reading.total.height) <= 0.07,
+              let oldHead = original.first(where:{ $0.joint == "头" }),
+              let newHead = revised.first(where:{ $0.joint == "头" }) else {
+            throw DirectionFailure("另一角度的角色部件、身高、头身比例或服装主色与原角色不一致。")
+        }
+        let paths = Set(newHead.art.shapes.map(\.commands))
+        let minimum = max(3,paths.count/4)
+        guard paths.subtracting(oldHead.art.shapes.map(\.commands)).count >= minimum,
+              paths.subtracting(oldHead.lookingLeft().art.shapes.map(\.commands)).count >= minimum else {
+            throw DirectionFailure("另一角度需要重新绘制头部轮廓，不能照搬或镜像侧面原画。")
+        }
+    }
+
     /// The rules that admit model art, read from the art itself.
     private static func checked(_ parts:[DirectorPart]) throws -> Reading {
         let bad = DirectionFailure("原画未通过模型图层校验，无法建立或比对同一演员锚点。")
