@@ -65,7 +65,7 @@ assert "previous board's cast array unchanged" in rule
 assert "$" not in rule and ".design" not in rule, "the rule text never interpolates the draft"
 ordered(director, "@State private var keepCast = false", 'Toggle("重新分镜时保留选角",isOn:$keepCast)',
         "private func plan()", "DirectorCastLock(board:board,drawings:drawings,branches:branches)",
-        "client.reviewedBoard(system:instruction,input:input,brief:visualBrief)",
+        "client.reviewedBoard(system:instruction,input:input,brief:visualBrief",
         "try lock?.validate(checked)", "try client.authorize?()", "board = response",
         "branches = lock?.branches ?? [:]")
 assert "if lock != nil { instruction += DirectorCastLock.instruction }" in director
@@ -75,6 +75,31 @@ assert "failure = nil; keepCast = false }" in director
 plan = between(director, "private func plan()", "private func render()")
 encoded = re.findall(r"JSONEncoder\(\)\.encode\((\w+)\)", plan)
 assert encoded == ["names", "b", "revision"], encoded
+
+# An optional original performance the storyboard cannot use is dropped before
+# validation and reported, on every path that asks for a storyboard. A reason
+# that reaches the model or the user names its one cause.
+request = between(service, "func reviewedBoard(", "\n    }\n")
+assert request.count("amend:amend") == 2, "both the plan and the revision are amended"
+assert "amended.omitUnusablePerformances(brief: brief, cuts: clock(board))" in request
+asked = between(service, "func ask<T:Decodable>(", "\n    }\n")
+ordered(asked, "board.spacingForGeneration()", "let amended = await amend(board)", "if let adjusted = board as? T { value = adjusted }",
+        "try await validate(value)", "本机省略原创表演")
+omit = between(service, "mutating func omitUnusablePerformances(", "\n    }\n")
+for required in ("FilmActionMatch.hasRequest(brief)", "FilmSceneContinuity.requested(brief)", "Self.contactMoves.contains",
+                 "performance.valid", "actors.insert(performance.actor).inserted", "shots[i].gestureTiming == nil",
+                 "Self.performanceFits(shots[i]", "performance.validateTiming(clock[i])",
+                 "shots[i].originalPerformance = kept.isEmpty ? nil : kept", "shots[i].avoidActorOverlap = nil"):
+    assert required in omit, required
+assert "需无接触无道具" not in service, "the combined rule is gone"
+for source in (movie, director):
+    ordered(source, "let clock: @MainActor (DirectorBoard) -> [Range<Int>]", "client.reviewedBoard(system:instruction")
+    assert "cuts:clock" in source
+# A film asked for in the user's own words still reaches the film route, while
+# 重新做 and anything that addresses an existing layer stay editor commands.
+assert "let plain = s.range(of:" in service and "let request = plain ||" in service
+assert "(?!了|过|的|好)" in service and "重新(?!做)" in service
+assert "return (request || !talkedAbout && wants || fromAttachment) && video" in service
 
 # Independent index oracle for the editing/production receipts. Repeated
 # sentences have distinct numerical owners even when their text is identical.

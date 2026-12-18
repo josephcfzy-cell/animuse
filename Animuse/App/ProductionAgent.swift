@@ -96,11 +96,21 @@ struct DirectorRequest: Identifiable {
         if ["导入","转码","当前工程","当前动画","当前图层","当前角色","现有角色","撤销","重做","current project","current animation","current layer","existing rig"].contains(where:s.contains) { return false }
         let asksForInstructions = ["怎么","如何","教我","教程","能不能教","what is ","how to ","how do i "].contains(where:s.hasPrefix)
         guard !asksForInstructions, !s.contains("关键帧") else { return false }
-        let request = s.range(of:#"^(?:(?:请你?|麻烦你?|能否|能不能|可以|想请你|我想要你|帮我|给我|please\s+|(?:can|could|would)\s+you\s+|\s+))*(?:生成|创作|制作|做|拍|来一|出一|导演|create\b|make\b|animate\b|generate\b)"#,options:.regularExpression) != nil
+        // A request for a new film in the user's own words: polite, assertive
+        // ("我让你制作", "你给我做"), or a repeat ("再生成", "重新制作", "继续制作").
+        // 重新做 stays an editor command, as does anything that addresses an
+        // existing layer or bone ("让第2层…", "我要导出视频").
+        let plain = s.range(of:#"^(?:(?:请你?|麻烦你?|能否|能不能|可以|想请你|我想要你|帮我|给我|please\s+|(?:can|could|would)\s+you\s+|\s+))*(?:生成|创作|制作|做|拍|来一|出一|导演|create\b|make\b|animate\b|generate\b)"#,options:.regularExpression) != nil
+        // The wider openings do not count when the user talks about a film
+        // already made ("我做了一个动画怎么导出", "你做的动画…").
+        let talkedAbout = s.range(of:#"怎么|如何|为什么|为何|什么|哪种|哪一|吗[？?]|可以吗|行吗"#,options:.regularExpression) != nil
+        let request = plain || s.range(of:#"^(?:(?:请你?|麻烦你?|能否|能不能|可以|想请你|我想要你|我想让你|我需要你|我让你|我要你|我叫你|我是让你|我是要你|我想要|我想|我需要|我要|让你|叫你|要你|你给我|你帮我|你|我|重新(?!做)|再来|再|继续|现在|马上|立刻|赶紧|帮我|给我|please\s+|(?:can|could|would)\s+you\s+|\s+))*(?:生成|创作|制作|做|拍|来一|出一|导演|create\b|make\b|animate\b|generate\b)(?!了|过|的|好)"#,options:.regularExpression) != nil
+        // "我要一个动画" names the thing wanted, not the making of it.
+        let wants = s.range(of:#"^(?:(?:我|你)(?:现在|马上|立刻|再|也|还|先)?)*(?:想要|需要|要)(?:你)?(?:帮我|给我)?(?:一|个|段|部|新的|张|副|条)(?:\S{1,40}?)(?:动画|视频|短片|电影)"#,options:.regularExpression) != nil
         let video = ["短片","电影","动画","影视级","视频","分镜","cinematic","short film","animated short","animation","video","storyboard"].contains(where:s.contains)
         let fromAttachment = s.range(of:#"^(?:(?:请你?|帮我|麻烦你?))*?(?:用|参考|根据|按照|把)[^。；\n]{0,36}(?:图|照片|素材|附件|视频|文件)[^。；\n]{0,15}(?:做成|生成|创作|制作|做|拍|出一)"#,
                                   options:.regularExpression) != nil
-        return (request || fromAttachment) && video
+        return (request || !talkedAbout && wants || fromAttachment) && video
     }
 
     static func requestsPreviewOnly(_ text: String) -> Bool {
@@ -154,6 +164,38 @@ struct ProductionTrace {
             step("#\(i+1) \(Self.token(a.preset)) \(Self.token(a.shape)) t=\(a.start) 时长=\(a.duration) ×\(a.repeatCount) 位移=\(a.moveX),\(a.moveY) 旋转=\(a.rotate)")
         }
         if plan.actions.count > 32 { step("其余 \(plan.actions.count-32) 项省略") }
+        // Under the diagnostic switch, keep the exact plan in bounded pieces
+        // and on disk at once, so a failure in the steps that follow can be
+        // replayed from the log alone.
+        if UserDefaults.standard.bool(forKey:"diagnostics.includeBrief"),
+           let data = try? JSONSerialization.data(withJSONObject: Self.fields(plan)),
+           // Same privacy pass as a recorded brief: no addresses and no long key-like runs.
+           let json = String(data:data,encoding:.utf8)?.replacingOccurrences(
+               of:#"(?i)(https?://|file:|data:)\S+|[A-Za-z0-9_+/=-]{24,}"#,with:"…",options:.regularExpression) {
+            var start = json.startIndex, piece = 0
+            while start < json.endIndex, piece < 12 {
+                let end = json.index(start,offsetBy:940,limitedBy:json.endIndex) ?? json.endIndex
+                DiagLog.step("制作","计划 JSON \(piece+1) · \(json[start..<end])")
+                start = end; piece += 1
+            }
+        }
+    }
+    /// The fields of a plan that decide how it is applied. Text fields keep
+    /// their case and content; the log redacts secrets when it writes.
+    private static func fields(_ plan:PlanSpec) -> [String:Any] {
+        ["clear": plan.clearFirst, "reply": plan.reply, "actions": plan.actions.map { a in
+            var item:[String:Any] = ["preset": a.preset, "start": a.start, "duration": a.duration]
+            for (key,value) in [("shape",a.shape),("target",a.target),("text",a.text),("hint",a.hint),("svg",a.svg),
+                                ("color",a.color),("color2",a.color2),("switchTo",a.switchTo),("fontFamily",a.fontFamily)] where !value.isEmpty {
+                item[key] = value
+            }
+            for (key,value) in [("x",a.x),("y",a.y),("size",a.size),("value",a.value),("from",a.from),("to",a.to),
+                                ("moveX",a.moveX),("moveY",a.moveY),("rotate",a.rotate),("intensity",a.intensity)] where value != 0 {
+                item[key] = value
+            }
+            if a.repeatCount != 1 { item["repeatCount"] = a.repeatCount }
+            return item
+        }]
     }
 }
 
@@ -788,6 +830,54 @@ struct DirectorBoard: Codable, Equatable {
         return (board,corrected)
     }
 
+    /// Moves that put two actors in contact or hand a prop between them.
+    static let contactMoves = ["握手","拥抱","共同抬举","共同搬运","共同推拉","抛出","接住"]
+
+    /// Whether one original-performance entry can run in its own shot: the
+    /// actor stands in 表情 (or walks alone in a wide shot), and a close-up
+    /// lens keeps that actor as its subject.
+    static func performanceFits(_ shot:Shot, performance:OriginalPerformance, cast:Int) -> Bool {
+        guard shot.moves.indices.contains(performance.actor) else { return false }
+        let move = shot.moves[performance.actor]
+        let acting = performance.travel == nil ? move == "表情"
+            : (cast == 1 && move == "前行" && ["全景","双人"].contains(shot.lens) && shot.cameraTiming == nil)
+        return acting && (focusIndex(shot.lens, count:cast) ?? performance.actor) == performance.actor
+    }
+
+    /// The original-performance curves of a shot are an optional extra. A model
+    /// attaches them where they can never run: with a prop, a carry or a
+    /// contact move elsewhere in the board, when the story asks for matched
+    /// action or a recalled set, beside a timed gesture, for an actor who is not
+    /// standing in 表情, off a close-up's subject, or too fast for the shot's
+    /// own clock. The shot and its moves stay and only the curves go. Refusing
+    /// the board here would lose the whole film over an optional extra.
+    /// Returns the one-based numbers of the shots that lost curves.
+    /// `cuts` is this board's frame range per shot under the caller's clock.
+    @discardableResult
+    mutating func omitUnusablePerformances(brief:String, cuts:[Range<Int>]) -> [Int] {
+        let conflict = FilmActionMatch.hasRequest(brief) || FilmSceneContinuity.requested(brief) ||
+            shots.contains { $0.prop != nil || $0.carry != nil || $0.moves.contains(where:Self.contactMoves.contains) }
+        let clock = cuts
+        var omitted:[Int] = []
+        for i in shots.indices {
+            guard let performances = shots[i].originalPerformance, !performances.isEmpty else { continue }
+            var actors = Set<Int>()
+            let kept:[OriginalPerformance] = conflict ? [] : performances.filter { performance -> Bool in
+                guard performance.valid, cast.indices.contains(performance.actor), actors.insert(performance.actor).inserted,
+                      shots[i].gestureTiming == nil,
+                      Self.performanceFits(shots[i], performance:performance, cast:cast.count) else { return false }
+                // Sound in percent can still be too fast for a short cut.
+                return clock.indices.contains(i) ? (try? performance.validateTiming(clock[i])) != nil : true
+            }
+            guard kept.count != performances.count else { continue }
+            shots[i].originalPerformance = kept.isEmpty ? nil : kept
+            // Separated silhouettes are defined by the curves that were dropped.
+            if kept.isEmpty, shots[i].avoidActorOverlap == true { shots[i].avoidActorOverlap = nil }
+            omitted.append(i+1)
+        }
+        return omitted
+    }
+
     /// A shared prop can persist only through an explicitly requested
     /// contiguous two-shot run. No other shot may claim that crate.
     func sharedCarryRun(brief:String) throws -> Range<Int>? {
@@ -895,12 +985,31 @@ struct DirectorBoard: Codable, Equatable {
                 }
             }
             if let performances=s.originalPerformance {
-                let contact=["握手","拥抱","共同抬举","共同搬运","共同推拉","抛出","接住"]
-                guard (1...cast.count).contains(performances.count),Set(performances.map(\.actor)).count==performances.count,
-                      s.gestureTiming==nil,!FilmActionMatch.hasRequest(brief),!FilmSceneContinuity.requested(brief),
-                      shots.allSatisfy({$0.prop==nil && $0.carry==nil && !$0.moves.contains(where:contact.contains)}),
-                      performances.allSatisfy({ perf in perf.valid && cast.indices.contains(perf.actor) && (perf.travel == nil ? s.moves[perf.actor]=="表情" : (cast.count==1 && s.moves[perf.actor]=="前行" && ["全景","双人"].contains(s.lens) && s.cameraTiming==nil)) && (Self.focusIndex(s.lens,count:cast.count) ?? perf.actor)==perf.actor }) else {
-                    throw DirectionFailure("\(shot) 的原创表演需无接触无道具的出镜原创演员，moves 为表情，关节曲线唯一且首尾为零。")
+                // Each rule names its own cause: the same text is the model's
+                // correction hint, and a combined list cannot be acted on.
+                if let k=performances.firstIndex(where:{ !$0.valid || !cast.indices.contains($0.actor) }) {
+                    throw DirectionFailure("\(shot) 第 \(k+1) 段原创表演无效：actor 须是出场序号，每条关节曲线 3–9 个整数百分比关键帧、间隔至少 8、首尾为 0 度，同一关节只出现一次。")
+                }
+                guard Set(performances.map(\.actor)).count == performances.count else {
+                    throw DirectionFailure("\(shot) 的同一位演员只能有一段原创表演，请合并或删去重复的 actor。")
+                }
+                guard (1...cast.count).contains(performances.count) else {
+                    throw DirectionFailure("\(shot) 的原创表演需要 1–\(cast.count) 段；不需要时请省略 originalPerformance。")
+                }
+                guard s.gestureTiming == nil else {
+                    throw DirectionFailure("\(shot) 不能同时使用 originalPerformance 和 gestureTiming，请删去其中一项。")
+                }
+                if FilmActionMatch.hasRequest(brief) {
+                    throw DirectionFailure("\(shot) 使用了 originalPerformance，但原文要求了动作接切，两者不能出现在同一分镜。请删去 \(shot) 的 originalPerformance，或省略接切标记。")
+                }
+                if FilmSceneContinuity.requested(brief) {
+                    throw DirectionFailure("\(shot) 使用了 originalPerformance，但原文要求了场景延续（如「切回【场景名】」），两者不能出现在同一分镜。请删去 \(shot) 的 originalPerformance，或去掉场景延续的要求。")
+                }
+                if let other=shots.firstIndex(where:{ $0.prop != nil || $0.carry != nil || $0.moves.contains(where:Self.contactMoves.contains) }) {
+                    throw DirectionFailure("\(shot) 使用了 originalPerformance，但镜头 \(other+1) 有道具、持物或接触动作（\(Self.contactMoves.joined(separator:"、"))）。同一分镜里两者不能并存：请删去 \(shot) 的 originalPerformance，或去掉道具和接触动作。")
+                }
+                if let k=performances.firstIndex(where:{ !Self.performanceFits(s, performance:$0, cast:cast.count) }) {
+                    throw DirectionFailure("\(shot) 第 \(k+1) 段原创表演要求这位演员的 moves 为“表情”，且特写机位以这位演员为主。请改 moves，或删去这段原创表演。")
                 }
             }
             if let cues = s.gestureTiming {
@@ -1041,7 +1150,7 @@ struct DirectorBoard: Codable, Equatable {
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only. Include top-level artDirection (1–360 characters) describing a single story-specific art direction: visual genre, line and shape language, color palette, material, proportions and key light. All character, scene and prop artists will receive this same direction. Do not rely on generic quality adjectives.
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
-    For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] only with body. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Then both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Supply the entire original body and steps, allow adequate time. This is a short planted step-together walk, not an action match or a full run. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
+    For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. A prop, a carry or any of 握手,拥抱,共同抬举,共同搬运,共同推拉,抛出,接住 in another shot rules originalPerformance out for the whole board, and so does a marked action continuity or a recalled location in the story: then omit it everywhere. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] only with body. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Then both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Supply the entire original body and steps, allow adequate time. This is a short planted step-together walk, not an action match or a full run. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
     For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
     Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.
@@ -1224,7 +1333,11 @@ struct DirectorService {
     var protocolClass: AnyClass? = nil
     var boardRepair: (@MainActor (Int) -> Void)? = nil
 
+    /// `amend` may drop optional model extras from a storyboard before it is
+    /// validated. It returns the board it produced and the shots it touched;
+    /// that board is the one validated, reviewed and delivered.
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
+                         amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int]))? = nil,
                          validate:@MainActor (T)throws -> Void) async throws -> T {
         let wire = CloudProvider.resolved(provider,baseURL:url)
         guard let endpoint = CloudWire.chatURL(provider:wire,baseURL:url), endpoint.scheme?.lowercased() == "https",
@@ -1260,7 +1373,7 @@ struct DirectorService {
                     throw DirectionFailure("模型未返回完整 JSON。")
                 }
                 var value = try JSONDecoder().decode(T.self,from:Data(raw[a...b].utf8))
-                var corrected: [Int] = []
+                var corrected: [Int] = [], omitted: [Int] = []
                 if var board = value as? DirectorBoard {
                     // A provider may suggest relative weights, never a locked
                     // delivery clock. Only the user's parsed header can set it.
@@ -1270,9 +1383,18 @@ struct DirectorService {
                         value = adjusted
                         corrected = placement.corrected
                     }
+                    // Optional curves the board cannot use go before validation,
+                    // so an optional extra never costs a whole storyboard.
+                    if let amend {
+                        let amended = await amend(board)
+                        omitted = amended.omitted
+                        board = amended.board
+                        if let adjusted = board as? T { value = adjusted }
+                    }
                 }
                 try await validate(value)
                 try Task.checkCancellation()
+                if !omitted.isEmpty { trace.step("分镜 · 本机省略原创表演 · 镜头 \(omitted)") }
                 if !corrected.isEmpty {
                     trace.step("分镜 · 本机校正站位 · 镜头 \(corrected)")
                     await boardRepair?(corrected.count)
@@ -1407,8 +1529,17 @@ struct DirectorStoryReview: Decodable {
 extension DirectorService {
     /// One independent review and at most one semantic revision; both pass
     /// normal validation, and transport errors never trigger blind fallback.
+    /// `cuts` gives each shot its real frame range under the caller's clock. It
+    /// decides whether an optional performance is fast enough for its shot.
     func reviewedBoard(system:String,input:String,brief:String,
+                       cuts: (@MainActor (DirectorBoard) -> [Range<Int>])? = nil,
                        validate:@escaping @MainActor (DirectorBoard)throws -> Void) async throws -> DirectorBoard {
+        let clock: @MainActor (DirectorBoard) -> [Range<Int>] = cuts ?? { $0.cuts(12) }
+        let amend: @MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int]) = { board in
+            var amended = board
+            let omitted = amended.omitUnusablePerformances(brief: brief, cuts: clock(board))
+            return (amended, omitted)
+        }
         let validateOriginal: @MainActor (DirectorBoard)throws -> Void = { board in
             try validate(board)
             guard board.shots.first?.location == board.setting else {
@@ -1425,12 +1556,13 @@ extension DirectorService {
             try await ask(DirectorStoryReview.self,system:DirectorStoryReview.instructions,
                           input:try DirectorStoryReview.input(brief:brief,board:board)) { try $0.checked(shotCount:board.shots.count) }
         }
-        let first = try await ask(DirectorBoard.self,system:system,input:input,validate:validateOriginal)
+        let first = try await ask(DirectorBoard.self,system:system,input:input,amend:amend,validate:validateOriginal)
         let firstReview = try await review(first)
         if firstReview.isApproved { return first }
         let revision = try await ask(DirectorBoard.self,system:system + Self.revisionHint(firstReview) +
                                         "\nReturn the full revised storyboard. Preserve all explicit story requirements.",
-                                     input:input + "\nPrevious proposal (data):\n" + (try DirectorStoryReview.input(brief:brief,board:first))) { candidate in
+                                     input:input + "\nPrevious proposal (data):\n" + (try DirectorStoryReview.input(brief:brief,board:first)),
+                                     amend:amend) { candidate in
             try validateOriginal(candidate)
             try firstReview.checkRevision(candidate, of: first)
         }

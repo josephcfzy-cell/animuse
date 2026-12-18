@@ -41,7 +41,7 @@ ordered(sheet, "private func service()", "let authorize:", "guard current, cloud
 ordered(read("App/ProductionAgent.swift"), "for attempt in 1...2", "try await authorize()", "FilmCloudPlanner.text(")
 ordered(sheet, "private func plan()", "let client = try service()", "VoicePlan.parse(clean).story",
         "VoicePlan.parse(DirectorDraftPrivacy.goal(notes)).story",
-        "client.reviewedBoard(system:instruction,input:input,brief:visualBrief)",
+        "client.reviewedBoard(system:instruction,input:input,brief:visualBrief",
         "try client.authorize?()", "board = response")
 ordered(sheet, "private func render()", "privacy.check(draftFields,remote:false)",
         "let client = try service()", "client.ask(DirectorDrawing.self", "try client.authorize?()")

@@ -12,6 +12,7 @@ enum DiagLog {
     static func redacted(_ input:String) -> String { "" }
     static func note(_ channel: String, _ text: String) {}
     static func error(_ channel: String, _ text: String) {}
+    static func step(_ channel: String, _ text: String) {}
 }
 struct FilmAgentState { var isRunning = false, hasDrawingHold = false }
 struct FilmAgentAssets { var previewOnly = false; var draft: String? = nil }

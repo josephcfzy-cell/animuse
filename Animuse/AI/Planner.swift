@@ -450,6 +450,11 @@ public enum ActionApplier {
         for rawAction in plan.actions {
             // Clamp LLM output to a sane range: no NaN, no 1e308-second clips, no 1e9 repeats.
             var action = rawAction
+            // Under the diagnostic switch the line is on disk before the action
+            // runs, so a crash inside it names the action.
+            if UserDefaults.standard.bool(forKey:"diagnostics.includeBrief") {
+                DiagLog.step("制作","预检中 · #\(report.items.count + 1) · \(DiagLog.redacted(action.preset)) \(DiagLog.redacted(action.shape))")
+            }
             if StudioWork.presets.contains(action.preset), !StudioWork.valid(action) {
                 report.items.append(AppliedAction(action: action, status: "bad studio arguments", endTime: 0))
                 continue

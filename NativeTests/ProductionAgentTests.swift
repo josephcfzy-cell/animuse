@@ -1038,3 +1038,145 @@ extension ProductionAgentTests {
         XCTAssertThrowsError(try P(avoidSelfOverlap:true,actor:0,curves:[arm]).avoidingOverlap(percent:90))
     }
 }
+
+
+extension ProductionAgentTests {
+    /// Curves sound in percent, with a 50 % peak: they fit any ordinary cut.
+    private var standingCurve: DirectorBoard.OriginalPerformance.Curve {
+        .init(joint: .nearShoulder, keys: [.init(at: 0, degrees: 0), .init(at: 50, degrees: -40), .init(at: 100, degrees: 0)])
+    }
+    /// A peak 8 % into the shot: sound in percent, too fast for a 12-frame cut.
+    private var briskCurve: DirectorBoard.OriginalPerformance.Curve {
+        .init(joint: .nearShoulder, keys: [.init(at: 0, degrees: 0), .init(at: 8, degrees: 40), .init(at: 100, degrees: 0)])
+    }
+    private func cuts(_ counts: [Int]) -> [Range<Int>] {
+        var cursor = 0
+        return counts.map { count in defer { cursor += count }; return cursor..<(cursor + count) }
+    }
+    /// The neutral two-actor board with a standing performance for 甲 in shot 2.
+    private func performingBoard() -> DirectorBoard {
+        var board = DirectorBoard.fixture
+        board.shots[1].lens = "全景"
+        board.shots[1].moves = ["表情", "静候"]
+        board.shots[1].originalPerformance = [.init(actor: 0, curves: [standingCurve])]
+        return board
+    }
+
+    /// A performance the board cannot use is dropped where it stands. The shot,
+    /// its move and everything else in the storyboard are kept, and the shot is
+    /// reported. Refusing the board would lose a whole film over an optional extra.
+    func testUnusableOriginalPerformancesAreOmittedWithoutLosingTheShot() {
+        let brief = "测试场地里两人对峙"
+        let roomy = cuts(Array(repeating: 48, count: 6))
+
+        // A standing performance in a wide shot stays, and nothing is reported.
+        var kept = performingBoard()
+        XCTAssertEqual(kept.omitUnusablePerformances(brief: brief, cuts: roomy), [])
+        XCTAssertNotNil(kept.shots[1].originalPerformance)
+
+        // A prop anywhere in the board rules the curves out everywhere.
+        var prop = performingBoard()
+        prop.shots[3].prop = "长棍"
+        XCTAssertEqual(prop.omitUnusablePerformances(brief: brief, cuts: roomy), [2])
+        XCTAssertNil(prop.shots[1].originalPerformance)
+        XCTAssertEqual(prop.shots[1].moves, ["表情", "静候"], "the shot keeps its move")
+        XCTAssertEqual(prop.shots[3].prop, "长棍", "nothing else changes")
+
+        // So does a contact move in another shot.
+        var contact = performingBoard()
+        contact.shots[4].moves = ["拥抱", "拥抱"]
+        XCTAssertEqual(contact.omitUnusablePerformances(brief: brief, cuts: roomy), [2])
+
+        // And a story that asks for matched action or a recalled location.
+        for marked in ["剧情成片：动作接切【测试场地】甲挥手，乙闪避。乙点头。",
+                       "剧情成片：【测试场地】甲挥手。切回【测试场地】乙点头。"] {
+            var markedBoard = performingBoard()
+            XCTAssertEqual(markedBoard.omitUnusablePerformances(brief: marked, cuts: roomy), [2], marked)
+        }
+
+        // Entry by entry: the actor is not standing, a curve is malformed, the
+        // same actor appears twice, or a timed gesture shares the shot.
+        var walking = performingBoard()
+        walking.shots[1].moves = ["挥手", "静候"]
+        XCTAssertEqual(walking.omitUnusablePerformances(brief: brief, cuts: roomy), [2])
+        var malformed = performingBoard()
+        malformed.shots[1].originalPerformance = [.init(actor: 0, curves: [.init(joint: .head, keys: [.init(at: 0, degrees: 10)])])]
+        XCTAssertEqual(malformed.omitUnusablePerformances(brief: brief, cuts: roomy), [2])
+        var twice = performingBoard()
+        twice.shots[1].originalPerformance = [.init(actor: 0, curves: [standingCurve]), .init(actor: 0, curves: [standingCurve])]
+        XCTAssertEqual(twice.omitUnusablePerformances(brief: brief, cuts: roomy), [2])
+        XCTAssertEqual(twice.shots[1].originalPerformance?.count, 1, "the first entry for an actor stays")
+        var both = performingBoard()
+        both.shots[1].moves = ["表情", "表情"]
+        both.shots[1].originalPerformance = [.init(actor: 0, curves: [standingCurve]), .init(actor: 1, curves: [standingCurve])]
+        XCTAssertEqual(both.omitUnusablePerformances(brief: brief, cuts: roomy), [])
+        XCTAssertEqual(both.shots[1].originalPerformance?.count, 2)
+        var gesturing = performingBoard()
+        gesturing.shots[1].gestureTiming = [.init(actor: 0, start: 0, end: 100)]
+        XCTAssertEqual(gesturing.omitUnusablePerformances(brief: brief, cuts: roomy), [2])
+        XCTAssertEqual(gesturing.shots[1].gestureTiming?.count, 1, "the timed gesture stays")
+
+        // A close-up keeps only its own subject.
+        var close = performingBoard()
+        close.shots[1].lens = "主角"
+        XCTAssertEqual(close.omitUnusablePerformances(brief: brief, cuts: roomy), [])
+        close.shots[1].lens = "对手"
+        XCTAssertEqual(close.omitUnusablePerformances(brief: brief, cuts: roomy), [2])
+
+        // The shot's own clock: sound in percent, too fast for a short cut.
+        var brisk = performingBoard()
+        brisk.shots[1].originalPerformance = [.init(actor: 0, curves: [briskCurve])]
+        XCTAssertTrue(briskCurve.valid, "the curve itself is well formed")
+        XCTAssertEqual(brisk.omitUnusablePerformances(brief: brief, cuts: cuts(Array(repeating: 12, count: 6))), [2])
+        var paced = performingBoard()
+        paced.shots[1].originalPerformance = [.init(actor: 0, curves: [briskCurve])]
+        XCTAssertEqual(paced.omitUnusablePerformances(brief: brief, cuts: roomy), [])
+
+        // A shot that lost its curves is no longer a separated-silhouette shot.
+        var apart = performingBoard()
+        apart.shots[1].avoidActorOverlap = true
+        XCTAssertEqual(apart.omitUnusablePerformances(brief: brief, cuts: roomy), [])
+        apart.shots[3].prop = "长棍"
+        XCTAssertEqual(apart.omitUnusablePerformances(brief: brief, cuts: roomy), [2])
+        XCTAssertNil(apart.shots[1].avoidActorOverlap)
+
+        // A board without any performance is left alone.
+        var plain = DirectorBoard.fixture
+        XCTAssertEqual(plain.omitUnusablePerformances(brief: brief, cuts: roomy), [])
+    }
+
+    /// Should a performance reach the validator after all, the reason names
+    /// its one cause. The same text is the model's correction hint.
+    func testUnusableOriginalPerformanceReasonsNameTheirOneCause() throws {
+        let brief = "测试场地里两人对峙"
+        func reason(_ board: DirectorBoard) throws -> String {
+            do { _ = try board.checked(brief: brief) } catch { return (error as? DirectionFailure)?.message ?? "\(error)" }
+            return ""
+        }
+        var prop = performingBoard()
+        prop.shots[3].prop = "长棍"
+        let conflict = try reason(prop)
+        XCTAssertTrue(conflict.contains("镜头 2") && conflict.contains("镜头 4") && conflict.contains("originalPerformance"), conflict)
+        XCTAssertFalse(conflict.contains("需无接触无道具"), "the combined rule is gone")
+
+        var gesturing = performingBoard()
+        gesturing.shots[1].gestureTiming = [.init(actor: 0, start: 0, end: 100)]
+        XCTAssertTrue(try reason(gesturing).contains("gestureTiming"))
+
+        var standing = performingBoard()
+        standing.shots[1].moves = ["静候", "静候"]
+        XCTAssertTrue(try reason(standing).contains("表情"))
+
+        var duplicate = performingBoard()
+        duplicate.shots[1].originalPerformance = [.init(actor: 0, curves: [standingCurve]), .init(actor: 0, curves: [standingCurve])]
+        XCTAssertTrue(try reason(duplicate).contains("同一位演员"))
+
+        var malformed = performingBoard()
+        malformed.shots[1].originalPerformance = [.init(actor: 0, curves: [.init(joint: .head, keys: [.init(at: 0, degrees: 10)])])]
+        XCTAssertTrue(try reason(malformed).contains("第 1 段原创表演无效"))
+
+        // Nothing left to object to once the optional curves are gone.
+        XCTAssertEqual(prop.omitUnusablePerformances(brief: brief, cuts: cuts(Array(repeating: 48, count: 6))), [2])
+        XCTAssertNoThrow(try prop.checked(brief: brief))
+    }
+}

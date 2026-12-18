@@ -36,7 +36,7 @@ ordered("Animuse/App/AppModel+FilmAgent.swift", "DirectorBoard.lightInstructions
         "try await worker.frameSpeech", "guard try DirectorStage.lightNotes", "guard createDocument(film")
 ordered("Animuse/UI/DirectorSheet.swift", "lightEnabled:DirectorBoard.lightRequested",
         "DirectorBoard.lightInstructions(clean)",
-        "client.reviewedBoard(system:instruction,input:input,brief:visualBrief)",
+        "client.reviewedBoard(system:instruction,input:input,brief:visualBrief",
         "try b.checked(brief:visualBrief)", "for note in try DirectorStage.lightNotes",
         'Picker("光色接力",selection:$shot.lightCue)', "DirectorBoard.LightCue.allCases")
 ordered("NativeTests/ProductionAgentTests.swift", "testColourRelayIsOptIn", "剧情成片：光色接力",

@@ -476,7 +476,13 @@ struct DirectorSheet:View {
                 instruction += "\nExactly \(timing.frames.count) shots, one per story sentence. Do not add or remove shots or return lockedShotFrames."
             }
             if lock != nil { instruction += DirectorCastLock.instruction }
-            let candidate = try await client.reviewedBoard(system:instruction,input:input,brief:visualBrief) {
+            // Each shot's real frame range: an optional performance must fit its shot.
+            let clock: @MainActor (DirectorBoard) -> [Range<Int>] = { board in
+                var timed = board
+                if let timing, let locked = try? timing.apply(board) { timed = locked }
+                return timed.cuts(seconds)
+            }
+            let candidate = try await client.reviewedBoard(system:instruction,input:input,brief:visualBrief,cuts:clock) {
                 let checked = try timing?.apply($0) ?? $0
                 _ = try checked.checked(brief:timing == nil && !DirectorBoard.lightRequested(clean)
                     ? clean+" "+names.joined(separator:" ") : visualBrief)

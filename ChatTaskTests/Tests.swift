@@ -73,6 +73,22 @@ enum Tests {
         let walk = "剧情成片：小兔走来。行走接切，小兔继续走。小兔点头。"
         check(!FilmAgentStory.requiresOffline(walk) && FilmAgentStory.requiresOffline("仅本机，" + walk),
               "an explicit local restriction survives continuity directions")
+        // A film asked for in the user's own words, or asked for again, reaches
+        // the film route; an editor command that addresses existing layers does not.
+        for film in ["制作一段孙悟空大闹天宫的剧情动画，赛璐璐风格，影视级别精品大作",
+                     "我让你制作一段孙悟空大闹天宫的剧情动画，赛璐璐风格，影视级别精品大作",
+                     "我要你制作一段孙悟空大闹天宫的动画","让你制作一段动画","叫你制作一段动画",
+                     "重新制作一段孙悟空大闹天宫的动画","再生成一个视频","再来一段动画","继续制作孙悟空大闹天宫的动画",
+                     "现在制作一段动画","我现在要你制作一段两秒的动画","能不能再生成一个动画","你给我做一个动画","你制作一段动画",
+                     "我制作一段动画","我想做一个动画","我要制作一段动画","我要一个动画","我想要一段视频","我需要一部短片",
+                     "我让你制作一段赛璐璐风格的武侠动画，怎么华丽怎么来","帮我制作一段孙悟空大闹天宫的动画","给我制作一段动画"] {
+            check(DirectorRequest.routes(film),"a film request in the user's own words: " + film)
+        }
+        for edit in ["重新做第2层的动画","我要导出视频","让第2层往右移动10","让这个角色挥手","我做了一个动画怎么导出",
+                     "你做的动画为什么是空的","我想要第3层做一个走路动画","我要删除第5层","再给背景加一个渐变动画",
+                     "你把第3层移到左边","继续播放","再播放一次","现在第3层是什么颜色","我要保存工程","怎么回事","怎么制作动画"] {
+            check(!DirectorRequest.routes(edit),"an editor command or a question stays out of the film route: " + edit)
+        }
         let story = try FilmAgentStory.VoicePlan.parse("制作一段森林动画，小米旁白：“SPOKEN_PRIVACY”")
         reopened.rememberTaskRequest(story.story,result:.installed,destination:destination)
         check(!reopened.taskReference(destination).contains("SPOKEN_PRIVACY") && reopened.taskReference(destination).contains("森林动画"),"voice scrubbed")

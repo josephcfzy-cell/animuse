@@ -27,7 +27,7 @@ in_order(board, "case felt, strings, pulse, bed", "let cue, cue != .bed, (0...75
          "range.lowerBound + shot.cueOffset(in:range)", "frames:(range.upperBound-start)*2000",
          "cue.makeClip(start:Double(start)/24", "try mix.validate()")
 in_order(editor, "musicEnabled:music", "Toggle(\"按分镜配乐",
-         "client.reviewedBoard(system:instruction,input:input,brief:visualBrief)",
+         "client.reviewedBoard(system:instruction,input:input,brief:visualBrief",
          "if music {", "let mix = try b.music(seconds)", "struct DirectorShotEditor",
          "revised.cueAt = nil", "if musicEnabled {", "value:cueEntry,in:0...75")
 in_order(wire_fixture, "CloudProvider.anthropic,.openAI", "FilmFixture.reset(boards:[bad,board])",

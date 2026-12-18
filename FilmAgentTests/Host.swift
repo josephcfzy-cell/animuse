@@ -17,6 +17,7 @@ enum HostVoiceInventory {
 enum DiagLog {
     static func note(_ category:String,_ message:String) {}
     static func error(_ category:String,_ message:String) {}
+    static func step(_ category:String,_ message:String) {}
     static func redacted(_ text:String) -> String { "" }
 }
 enum ProjectStore {

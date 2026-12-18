@@ -30,6 +30,12 @@ public final class DiagLog {
     }
 
     public static func note(_ category: String, _ message: String) { shared.add(category, message) }
+    /// With the diagnostic switch on, the line is on disk before the step
+    /// that follows runs, so a crash there cannot lose it.
+    public static func step(_ category: String, _ message: String) {
+        shared.add(category, message)
+        if UserDefaults.standard.bool(forKey: "diagnostics.includeBrief") { shared.flush() }
+    }
     public static func error(_ category: String, _ message: String) { shared.add("错误·" + category, message) }
 
     public func add(_ category: String, _ message: String) {

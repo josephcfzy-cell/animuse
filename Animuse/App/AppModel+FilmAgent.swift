@@ -901,8 +901,13 @@ extension AppModel {
                     trace.step("对话续画 · 复用分镜 + \(resume.drawings.count) 位原画 · 待绘 \(resume.remaining) 位")
                 } else {
                     update("原创分镜与语义审查",0.06,"独立检查人物、事件、场景、动作及结局，最多返修一次")
+                    let clock: @MainActor (DirectorBoard) -> [Range<Int>] = { board in
+                        var timed = board
+                        if let shotTiming, let locked = try? shotTiming.apply(board) { timed = locked }
+                        return timed.cuts(seconds)
+                    }
                     let candidate = try await client.reviewedBoard(system:instruction,
-                        input:taskReference(history) + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,validate:validate)
+                        input:taskReference(history) + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,cuts:clock,validate:validate)
                     filmAgent.steps.append("分镜语义审查通过（不等同于画质审片）")
                     board = try shotTiming?.apply(candidate) ?? candidate
                 }
