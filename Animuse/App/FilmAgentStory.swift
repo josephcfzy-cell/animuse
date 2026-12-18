@@ -2228,9 +2228,7 @@ enum FilmAgentStory {
                       name.rangeOfCharacter(from:.controlCharacters) == nil else { throw malformed }
                 last = name
             } else if beat.contains("】") { throw malformed }
-            else if inferLegacyThemes, let match = DirectorBoard.settings.first(where:beat.contains) {
-                last = match
-            } else if inferLegacyThemes, let theme = SceneComposer.theme(matching:beat) { last = theme.name }
+
             result.append(last)
         }
         // Coverage inherits the real first/last beat, never a model-invented set.
@@ -2336,13 +2334,7 @@ enum FilmAgentStory {
     }
 
     static func setting(_ text:String) -> String {
-        if let scene = SceneComposer.theme(matching:text) { return scene.name }
-        if ["雨","rain"].contains(where:text.contains) { return "雨夜街道" }
-        if ["雪","snow"].contains(where:text.contains) { return "雪原" }
-        if ["海","beach"].contains(where:text.contains) { return "海边日落" }
-        if ["夜","月","night","moon"].contains(where:text.contains) { return "月夜山谷" }
-        if ["晨","雾","fog"].contains(where:text.contains) { return "晨雾松岭" }
-        return "暮色竹林"
+        text.trimmingCharacters(in:.whitespacesAndNewlines)
     }
 
     static func cast(_ brief:String) -> [String] {

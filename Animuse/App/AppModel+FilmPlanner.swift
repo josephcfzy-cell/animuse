@@ -190,7 +190,7 @@ private final class NoFilmRedirect: NSObject, URLSessionTaskDelegate {
 private struct LocalFilmShot {
     var title: String
     var duration: Double
-    @Guide(.anyOf(ShortFilmDirector.looks)) var look: String
+    @Guide(description: "Original location name from the story, never a stock setting.") var look: String
     @Guide(.anyOf(ShortFilmDirector.motions)) var motion: String
     @Guide(.anyOf(ShortFilmDirector.cameras)) var camera: String
     var subtitle: String
@@ -208,7 +208,7 @@ private struct LocalFilmStoryboard {
     var title: String
     var synopsis: String
     var duration: Double
-    @Guide(.anyOf(ShortFilmDirector.characters)) var character: String
+    @Guide(description: "Exact protagonist identity from the story, never a stock avatar.") var character: String
     @Guide(.anyOf(ShortFilmDirector.continuities)) var continuity: String
     @Guide(.anyOf(ShortFilmDirector.scoreStyles)) var scoreStyle: String
     @Guide(description: "Three to six shots, ordered from opening to payoff.")

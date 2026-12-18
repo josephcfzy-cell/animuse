@@ -20,7 +20,7 @@ struct ShortFilmSheet: View {
     @State private var continuity = "auto"
     @State private var offline = false
     @State private var privacy = DirectorDraftPrivacy()
-    private var localTemplate: Bool { offline || privacy.locked }
+    private var localOnly: Bool { offline || privacy.locked }
     @State private var external = false
     @State private var importedJSON = ""
     @State private var copied = false
@@ -73,7 +73,7 @@ struct ShortFilmSheet: View {
 
     private var source: String {
         if external { return "外部分镜" }
-        if localTemplate || vm.plannerKind == .builtin { return "本机（原创模型不可用时停止）" }
+        if localOnly || vm.plannerKind == .builtin { return "本机（原创模型不可用时停止）" }
         return vm.plannerKind == .onDevice ? "端侧模型" : "云端模型"
     }
 
@@ -269,7 +269,7 @@ struct ShortFilmSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("讲个故事").font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Button("动画导演 · 原创角色与多角色互动") {
-                director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:localTemplate)
+                director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:localOnly)
             }
             Text("所有角色、场景及剧情由 AI 原创，不再套用预设角色或故事。")
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -471,7 +471,7 @@ struct ShortFilmSheet: View {
             }
             formatPicker(reviewFormat(film), id: "film.reviewFormat")
             continuityPicker(reviewContinuity(film), id: "film.reviewContinuity")
-            choice("主角", options: ShortFilmDirector.characters, selection: film.character, id: "film.character")
+            editableLine("主角", text: film.character, limit: 48, id: "film.character")
         }
         VStack(alignment: .leading, spacing: 10) {
             shotRail(story).id("film.shotRail.anchor")
@@ -832,7 +832,7 @@ struct ShortFilmSheet: View {
         return VStack(alignment: .leading, spacing: 10) {
             editableLine("镜头标题", text: shot.title, limit: ShortFilmDirector.shotTitleLimit, id: prefix + ".title")
             VStack(spacing: 0) {
-                choice("场景", options: ShortFilmDirector.looks, selection: shot.look, id: prefix + ".look")
+                editableLine("场景", text: shot.look, limit: 48, id: prefix + ".look")
                 choice("动作", options: ShortFilmDirector.motions, selection: shot.motion, id: prefix + ".motion")
                 choice("运镜", options: ShortFilmDirector.cameras, selection: shot.camera, id: prefix + ".camera")
                 choice("景别", options: ShortFilmDirector.framings, selection: automatic(shot.framing), id: prefix + ".framing")
@@ -913,14 +913,14 @@ struct ShortFilmSheet: View {
         trace.begin(external ? "" : brief,route:"经典短片 · \(source) · \(seconds)s")
         if !external {
             trace.step("转入动画导演")
-            director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:localTemplate,trace:trace)
+            director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:localOnly,trace:trace)
             return
         }
         let requested = seconds
         let selectedFormat = format
         let selectedContinuity = continuity == "auto" ? nil : continuity
         let origin = source
-        let useTemplate = localTemplate
+        let useLocalOnly = localOnly
         let input = brief
         let pasted = external ? importedJSON : nil
         phase = .planning
@@ -934,9 +934,9 @@ struct ShortFilmSheet: View {
                                                      continuity: selectedContinuity)
                 } else {
                     let story = try ShortFilmPrompt.validateBrief(input, seconds: requested)
-                    let remote = !useTemplate && vm.plannerKind == .cloud
+                    let remote = !useLocalOnly && vm.plannerKind == .cloud
                     try privacy.check([story],remote:remote,keys:remote ? [vm.cloudAPIKey,vm.miMoAPIKey] : [])
-                    plan = try await vm.requestShortFilmDraft(brief: story, seconds: requested, offline: useTemplate,
+                    plan = try await vm.requestShortFilmDraft(brief: story, seconds: requested, offline: useLocalOnly,
                                                               format: selectedFormat, continuity: selectedContinuity)
                 }
                 try Task.checkCancellation()
@@ -945,7 +945,7 @@ struct ShortFilmSheet: View {
                 trace.step("经典方案 · \(checked.character) · \(checked.shots.count) 镜")
                 if !external && DirectorRequest.conflict(checked.character,with:input) {
                     trace.step("未指定该模板，暂停替代",failed:true)
-                    director = DirectorRequest(brief:input,seconds:min(30,max(6,Int(requested))),localOnly:useTemplate,trace:trace)
+                    director = DirectorRequest(brief:input,seconds:min(30,max(6,Int(requested))),localOnly:useLocalOnly,trace:trace)
                     return
                 }
                 // Replace only after success; a failed retry must not destroy edits.

@@ -759,7 +759,7 @@ struct DirectorBoard: Codable, Equatable {
     }
     static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运","共同推拉","拥抱"]
     static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场","共同搬运"].contains(action) }
-    static let settings = ["暮色竹林","月夜山谷","晨雾松岭"] + SceneComposer.themes.map(\.name)
+    static let settings: [String] = []
     // Historical fixture identifier only; the fixed six-shot story is gone.
     @available(*, deprecated, message: "Use an original model-authored board")
     static let legend = DirectorBoard(title:"",setting:"",cast:[],shots:[])

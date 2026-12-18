@@ -64,6 +64,8 @@ extension AppModel {
             }
         }
         let timeline = try ShortFilmDirector.normalize(draft, requestedSeconds: draft.duration)
+        // Reject the removed legacy renderer before starting any speech synthesis.
+        var candidate = try ShortFilmDirector.project(from: timeline)
         let rendered: [Float]?
         if narrate {
             let lines = timeline.shots.map { ShortFilmAudio.Line(duration: $0.duration, text: $0.narration) }
@@ -99,7 +101,6 @@ extension AppModel {
         }
 
         try checkFilmContext(context)
-        var candidate = try ShortFilmDirector.project(from: timeline)
         var pendingAudio: URL?
         defer {
             if let pendingAudio { try? FileManager.default.removeItem(at: pendingAudio) }
