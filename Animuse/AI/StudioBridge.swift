@@ -5,7 +5,7 @@ import Foundation
 enum StudioBridge {
     static let scene: [String:String] = [
         "camera":"Legacy camera motion. shape push|shake|follow, start, duration, intensity, hint out for a pull back.",
-        "text":"text content, x,y in pixels, size font height, color #RRGGBB.",
+        "text":"text content, x,y in pixels, size font height, color #RRGGBB. Optional italic bool and fontFamily name; empty family uses the system font.",
         "prop":"shape star|heart|arrow|bubble|cloud|bolt|sparkle|dot|ring|drop|snowflake|flower|moon|note|leaf|petal|crate, x,y,size,color.",
         "particles":"shape rain|snow|stars|confetti|bubbles|hearts|fireflies|leaves|petals, repeatCount 1..20.",
         "effect":"target layer, shape shadow|glow|outline|blur, color. Use layer_fx for animated effects.",

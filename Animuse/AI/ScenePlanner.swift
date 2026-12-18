@@ -99,6 +99,7 @@ public enum ScenePlanner {
             var a = ActionSpec(); a.preset = "text"; a.duration = 1
             a.text = quoted(in: prompt) ?? trailingText(text, after: r.upperBound, stop: ["，", "。", "！", "？", ",", ".", "!", "?", "然后", "再", "并"]) ?? (word == "标题" || word == "title" ? "Animuse" : "Hello")
             a.color = color ?? ""
+            if prompt.contains("斜体") || prompt.range(of: "italic", options: .caseInsensitive) != nil { a.italic = true }
             out.append(SceneMatch(range: r, spec: a, advance: 0.3))
         } }
         // Action clips

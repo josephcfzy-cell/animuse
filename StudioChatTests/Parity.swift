@@ -70,5 +70,19 @@ extension StudioChatTests {
         layer.text = plain
         check(!HTMExport.textMarkup(layer).contains("font-style") && HTMExport.textMarkup(layer).contains("font-family=\"-apple-system"),
               "plain text keeps the system font without italic")
+        // The text scene action forwards italic and fontFamily to the new TextSpec.
+        if let textPlan = try? PlanParser.parse(#"[{"preset":"text","text":"标题","italic":true,"fontFamily":" Georgia ","hint":"static"}]"#) {
+            var p = Project(); p.canvasWidth = 640; p.canvasHeight = 360; p.fps = 24; p.duration = 1
+            let r = ActionApplier.applyScene(textPlan.actions[0], project: &p, at: 0)
+            let t = p.layers.first(where: { $0.kind == .text })?.text
+            check(r?.status == "text" && t?.italic == true && t?.fontFamily == "Georgia",
+                  "text action forwards italic and font family")
+        } else { check(false, "text action must decode italic and fontFamily") }
+        if let oldPlan = try? PlanParser.parse(#"[{"preset":"text","text":"旧","hint":"static"}]"#), let a = oldPlan.actions.first {
+            var p = Project(); p.canvasWidth = 640; p.canvasHeight = 360; p.fps = 24; p.duration = 1
+            _ = ActionApplier.applyScene(a, project: &p, at: 0)
+            let t = p.layers.first(where: { $0.kind == .text })?.text
+            check(t?.italic == false && t?.fontFamily == "", "legacy text action keeps the upright system font")
+        }
     }
 }

@@ -146,10 +146,12 @@ extension ActionApplier {
             let pos = Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : project.canvasHeight * 0.22)
             let b = TextFactory.estimateBounds(text: content, fontSize: fontSize)
             let bounds = b.offsetBy(pos)
+            let family = String(a.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
             let layer = Layer(name: a.text.isEmpty ? "text" : String(a.text.prefix(12)), kind: .text, order: project.maxOrder + 10,
                               pivot: pos, bounds: bounds, bindingMode: .rigid, tags: ["text"],
                               text: TextSpec(text: content, fontSize: fontSize, colorHex: ColorNames.hex(a.color, default: "#FFFFFF"),
-                                             bold: true, alignment: "center", strokeHex: ColorNames.optional(a.color2)))
+                                             bold: true, alignment: "center", strokeHex: ColorNames.optional(a.color2),
+                                             italic: a.italic, fontFamily: family))
             project.layers.append(layer)
             if !a.hint.contains("static") {
                 let req = MotionRequest(preset: "pop", targetLayer: layer.id, start: t0, duration: max(0.6, a.duration), repeatCount: 1, intensity: a.intensity, hint: a.hint)

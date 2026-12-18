@@ -256,11 +256,11 @@
 | A04 | 对话创建当前工程动作 | 已有 | 聊 | 解算目标、暂存并提交可执行计划；受限于实际接入的预设和参数。 | [PreparedPlan](../Animuse/AI/PreparedPlan.swift) | [F17](MOHO-ACCEPTANCE.md#f17) |
 | A05 | 对话：发现和执行专业编辑命令 | 局部 | 聊 | 本轮增加工具目录、工程 JSON 预演、本机单项调用和按选择确认的编辑命令。打开面板后仍可能需要手动操作。 本机可按名称、ID和契约查找，通过分页和当前工程前置条件定位工具，唯一中文名可指定工具顺序。跨两种入口保留预演和撤销；未验真实模型或全部自然语言参数。 批渲染与跨工程引用可由明确的对话请求提出执行计划，用户确认后真执行；新增匿名本机数值读回和顺序执行的云端工具会话，确认前不写工程。不与未授权的本机文件、云配音或任意工程动作混跑。 | [StudioDirectory](../Animuse/AI/StudioDirectory.swift) | [F17](MOHO-ACCEPTANCE.md#f17) |
 | A06 | 模板、分镜 JSON 与镜头编译 | 已有 | 聊镜引 | 对话导演可生成 6–60 秒、3–24 镜、最多 3 角色的可编辑分镜和动作，实时逐镜预览并另存工程、校验 MP4。角色与布景均由模型原创绘制，不内置模板角色或场景；已移除离线本机分镜路径，成片需要已配置的 API 模型。 | [对话导演](../Animuse/App/AppModel+FilmAgent.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
-| A07 | 叠加表演和节奏 | 局部 | 镜 | 按镜头安排反应和峰值，不是自由多人物舞台调度。 | [FilmActing](../Animuse/Character/FilmActing.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
+| A07 | 叠加表演和节奏 | 局部 | 镜 | 按镜头安排反应和峰值，不是自由多人物舞台调度。 | [DirectorStage](../Animuse/App/DirectorStage.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
 | A08 | 审片与剪辑提示 | 局部 | 手聊镜 | 本机实际画面审片可检查透明、黑场、静帧、闪帧和画面跳变，并把真实候选合并为同帧可撤销的时间轴复核标记，既有切点和人工备注不变。仅授权后可将限量数值供模型分析，不传像素、不评判审美。 | [PictureQCNotes](../Animuse/AI/PictureQCNotes.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
-| A09 | 模型重写任意工程、自动发布 | 缺项 | 无 | 有意保留边界：分镜不能自行选择文件、批准云配音、未经用户核对启动批量导出，或公开发布。 | [ShortFilmPrompt](../Animuse/AI/ShortFilmPrompt.swift) | [F17](MOHO-ACCEPTANCE.md#f17) |
+| A09 | 模型重写任意工程、自动发布 | 缺项 | 无 | 有意保留边界：分镜不能自行选择文件、批准云配音、未经用户核对启动批量导出，或公开发布。 | [StudioToolScope](../Animuse/AI/StudioToolScope.swift) | [F17](MOHO-ACCEPTANCE.md#f17) |
 | A10 | “创建并导出”原生链路 | 待验 | 手聊镜 | 对话或手动分镜可另存工程后启动原生 MP4，成片卡检查文件、视频画幅与音轨。未以 Apple 真机或模拟器跑完，不以主机替代。 主句可单独标注旁白或主角台词；明确指定小米 MiMo 时，先核对将外发的这句话和预计请求，再生成可编辑人声轨。多位角色可附带起始秒数，生成独立可编辑的本机语音和口型。真实 MiMo 未联调。 | [对话导出](../Animuse/App/AppModel+FilmAgent.swift) | [F14](MOHO-ACCEPTANCE.md#f14) |
-| A11 | 只凭提示词生成任意角色及电影级视频 | 缺项 | 无 | 合成目标是编辑器已有或导入的资产和时间轴，不是无限的图像/视频模型或成片质量保证。 | [ShortFilmDirector](../Animuse/AI/ShortFilmDirector.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
+| A11 | 只凭提示词生成任意角色及电影级视频 | 缺项 | 无 | 合成目标是编辑器已有或导入的资产和时间轴，不是无限的图像/视频模型或成片质量保证。 | [AppModel+FilmAgent](../Animuse/App/AppModel+FilmAgent.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
 
 
 
