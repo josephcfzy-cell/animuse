@@ -297,15 +297,6 @@ extension AppModel {
         mutate { p in if let i = p.layerIndex(id) { p.layers[i].anim = LayerAnimation() } }
     }
 
-    // MARK: - Characters
-
-    func addCharacter(_ spec: CharacterSpec) {
-        mutate { p in
-            CharacterFactory.insert(spec, into: &p)
-        }
-        showToast("已添加角色 \(spec.name)")
-    }
-
     // MARK: - AI planning
 
     func savePlannerSettings(credentialChanged: Bool = false) {
@@ -377,7 +368,6 @@ extension AppModel {
         case "jump": prompt = "跳一下"
         case "dance": prompt = "跳个舞"
         case "talk": prompt = "说说话"
-        case "scene-rain": prompt = "搭一个雨夜街道的场景，加一个红头发戴眼镜的女孩站在路灯下"
         case "svg": importSampleSVG(); play(); return
         case "gesture-point", "gesture-fist":
             // Held for a long time so a still screenshot can show the pose.
@@ -387,12 +377,7 @@ extension AppModel {
             return
         case "speak": prompt = "让它说「你好，我是Animuse」, 然后挥挥手"
         case "export-html": Task { await runPlanner(prompt: "加个标题「Hello」, 导出网页动画") }; return
-        case let s where s.hasPrefix("theme-"):
-            // "theme-space" → "换成太空场景" so every place can be screenshot by CI.
-            let id = String(s.dropFirst("theme-".count))
-            prompt = "换成\(SceneComposer.theme(id: id)?.name ?? id)场景"
-        case "scene-forest": prompt = "下雨的森林，加一个机器人"
-        case "look": prompt = "加一个红头发戴眼镜穿校服的女孩，叫小樱"
+        case "scene-weather": prompt = "深蓝渐变背景，下雪，撒一些星星"
         case "advanced", "advanced-layers", "advanced-timeline", "advanced-export", "advanced-bones", "advanced-props":
             panel = Panel(rawValue: String(scenario.dropFirst("advanced".count).dropFirst())) ?? .ai
             showAdvanced = true

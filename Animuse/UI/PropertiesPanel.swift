@@ -160,6 +160,14 @@ struct PropertiesPanel: View {
                     Slider(value: Binding(get: { spec.strokeWidth }, set: { vm.setTextStyle(strokeWidth: $0) }), in: 0...0.2)
                     Text(String(format: "%.2f", spec.strokeWidth)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary).frame(width: 36)
                     Toggle("粗", isOn: Binding(get: { spec.bold }, set: { vm.setTextStyle(bold: $0) })).toggleStyle(.button).tint(spec.bold ? Theme.accent : Theme.secondary)
+                    Toggle("斜", isOn: Binding(get: { spec.italic }, set: { vm.setTextStyle(italic: $0) })).toggleStyle(.button).tint(spec.italic ? Theme.accent : Theme.secondary)
+                        .accessibilityIdentifier("text.italic")
+                }
+                HStack(spacing: 10) {
+                    Label2(text: "字体")
+                    TextField("系统字体或字体族名", text: Binding(get: { spec.fontFamily }, set: { vm.setTextStyle(fontFamily: $0) }))
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("text.fontFamily")
                 }
                 HStack(spacing: 10) {
                     Label2(text: "文本框宽")

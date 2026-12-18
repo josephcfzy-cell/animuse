@@ -7,15 +7,12 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertTrue(DirectorRequest.routes("帮我生成一段动画视频，14秒"))
         XCTAssertFalse(DirectorRequest.routes("导出当前工程的武松打虎视频"))
         XCTAssertFalse(DirectorRequest.routes("把武松打虎导出成 MP4"))
-        XCTAssertTrue(DirectorRequest.conflict("cat",with:"不要猫"))
-        XCTAssertTrue(DirectorRequest.conflict("cat",with:"location"))
-        XCTAssertThrowsError(try DirectorBoard.legend.verifyCast(["李逵"]))
-        XCTAssertNoThrow(try DirectorBoard.legend.verifyCast(["武松","猛虎"]))
+        XCTAssertThrowsError(try DirectorBoard.fixture.verifyCast(["李逵"]))
+        XCTAssertNoThrow(try DirectorBoard.fixture.verifyCast(["甲","乙"]))
         XCTAssertFalse(DirectorRequest.routes("制作流程：移动武松打虎"))
-        XCTAssertTrue(DirectorRequest.conflict("cat",with:"武松打虎"))
         XCTAssertEqual(DirectorRequest.length("做一段18秒动画"),18)
-        var b = DirectorBoard.legend
-        b.cast[1].name = "猫"
+        var b = DirectorBoard.fixture
+        b.cast[1].name = ""
         XCTAssertThrowsError(try b.checked(brief:"武松打虎"))
         for unknown in ["tiger","location","猫头鹰","熊猫",""] {
             var p = Project()
@@ -25,29 +22,8 @@ final class ProductionAgentTests:XCTestCase {
             var plan = PlanSpec()
             plan.actions = [spec]
             let report = ActionApplier.apply(plan,to:&p,at:0)
-            XCTAssertTrue(report.items.first?.status.contains("stock templates disabled") == true)
+            XCTAssertTrue(report.items.first?.status.contains("unknown preset") == true)
             XCTAssertTrue(p.layers.isEmpty)
-        }
-    }
-
-    func testTigerCastGroundingIsSharedWithTheDemoSelector() throws {
-        var friends = DirectorBoard.legend
-        friends.cast[1].name = "李逵"
-        for brief in ["武松在虎丘遇见李逵", "武松与李逵在虎门看壁虎", "武松和李逵种爬山虎",
-                      "武松和李逵看虎鲸", "Wu Song meets Li Kui at Tiger Hill",
-                      "剧情成片：武松看向李逵。李逵说：“山上有猛虎。”。武松点头。"] {
-            XCTAssertFalse(DirectorRequest.legend(brief),brief)
-            XCTAssertNoThrow(try friends.checked(brief:brief),brief)
-        }
-        for brief in ["武松与李逵，不要老虎", "武松和李逵，不出现猛虎", "Wu Song without a tiger"] {
-            XCTAssertFalse(DirectorRequest.legend(brief))
-            XCTAssertNoThrow(try friends.checked(brief:brief))
-            XCTAssertThrowsError(try DirectorBoard.legend.checked(brief:brief))
-        }
-        for brief in ["武松打虎", "武松与虎", "武松在虎丘遇见猛虎", "武松别让老虎逃跑", "Wu Song and a tiger"] {
-            XCTAssertTrue(DirectorRequest.legend(brief))
-            XCTAssertNoThrow(try DirectorBoard.legend.checked(brief:brief))
-            XCTAssertThrowsError(try friends.checked(brief:brief))
         }
     }
 
@@ -66,7 +42,7 @@ final class ProductionAgentTests:XCTestCase {
             XCTAssertNoThrow(try gate.check([story],remote:false))
         }
         let gate = DirectorDraftPrivacy()
-        let safe = DirectorDraftPrivacy.fields(brief:story,requiredNames:"小兔",notes:"第二镜推近",board:.legend)
+        let safe = DirectorDraftPrivacy.fields(brief:story,requiredNames:"小兔",notes:"第二镜推近",board:.fixture)
         XCTAssertNoThrow(try gate.check(safe,remote:true))
         XCTAssertFalse(DirectorDraftPrivacy.manualRequest(story).localOnly)
         XCTAssertFalse(DirectorRequest.requestsLocalOnly("剧情成片：小兔说：“不要上传，只用本机。”。小兔走了。"))
@@ -81,10 +57,10 @@ final class ProductionAgentTests:XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(safe.count,4 + 2*DirectorBoard.legend.cast.count + DirectorBoard.legend.shots.count)
-        XCTAssertTrue(safe.contains(DirectorBoard.legend.shots[0].beat))
-        XCTAssertTrue(safe.contains(DirectorBoard.legend.cast[0].design))
-        XCTAssertTrue(safe.contains(DirectorBoard.legend.title))
+        XCTAssertEqual(safe.count,4 + 2*DirectorBoard.fixture.cast.count + DirectorBoard.fixture.shots.count)
+        XCTAssertTrue(safe.contains(DirectorBoard.fixture.shots[0].beat))
+        XCTAssertTrue(safe.contains(DirectorBoard.fixture.cast[0].design))
+        XCTAssertTrue(safe.contains(DirectorBoard.fixture.title))
     }
 
     func testManualDirectorNeverStripsOrForwardsSpeech() throws {
@@ -145,19 +121,24 @@ final class ProductionAgentTests:XCTestCase {
         let voice = try FilmAgentStory.VoicePlan.parse(raw)
         XCTAssertEqual(voice.beatCount,3)
         XCTAssertEqual(voice.cues.first?.text,"等我10秒！")
-        let script = try FilmAgentStory.local(voice.story,actorIDs:[],hasBackdrop:false)
-        let board = try timing.apply(script.board)
+        let local = DirectorBoard(title: "小兔", setting: "测试场地", cast: [.init(name: "小兔", design: "测试角色")], shots: [
+            .init(beat: "小兔向右走", lens: "全景", moves: ["前行"], end: [33], weight: 1),
+            .init(beat: "小兔说话", lens: "主角", moves: ["静候"], end: [33], weight: 1),
+            .init(beat: "小兔挥手", lens: "全景", moves: ["挥手"], end: [33], weight: 1)
+        ])
+        let sources: [DirectorStage.Source] = [.drawing(DirectorFixture.drawing)]
+        let board = try timing.apply(local)
         let paced = voice.paced(board)
         XCTAssertEqual(paced.cuts(12),[0..<72,72..<168,168..<288])
         XCTAssertNoThrow(try paced.validateClock(12))
         XCTAssertThrowsError(try paced.validateClock(11))
         XCTAssertThrowsError(try paced.music(11))
         XCTAssertThrowsError(try voice.scheduled(for:paced,seconds:11))
-        XCTAssertThrowsError(try DirectorStage.compile(paced,brief:voice.story,seconds:11,sources:script.sources,original:Project()))
+        XCTAssertThrowsError(try DirectorStage.compile(paced,brief:voice.story,seconds:11,sources:sources,original:Project()))
         XCTAssertEqual(try voice.scheduled(for:paced,seconds:12).cues.first?.startFrame,72)
         let mix = try paced.music(12)
         XCTAssertEqual(mix.clips.dropFirst().map { $0.score?.frames },[144000,192000,240000])
-        let project = try DirectorStage.compile(paced,brief:voice.story,seconds:12,sources:script.sources,original:Project())
+        let project = try DirectorStage.compile(paced,brief:voice.story,seconds:12,sources:sources,original:Project())
         XCTAssertEqual(project.markersList.map(\.time),[0,3,7])
         let restored = try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(paced))
         XCTAssertEqual(restored.cuts(12),paced.cuts(12))
@@ -167,13 +148,17 @@ final class ProductionAgentTests:XCTestCase {
             XCTAssertThrowsError(try FilmAgentStory.VoicePlan.parse(malformed))
         }
         XCTAssertThrowsError(try FilmAgentStory.VoicePlan.parse("剧情成片（镜头时长：3、4、5秒）：小兔走。小兔挥手。"))
-        XCTAssertThrowsError(try timing.apply(DirectorBoard.legend))
+        XCTAssertThrowsError(try timing.apply(DirectorBoard.fixture))
     }
 
     func testMusicCueFollowsFinalDialogueClock() throws {
         let raw = "剧情成片：小兔向右走。小兔说：“等一等，别走得太快。”。小兔挥手。"
         let voice = try FilmAgentStory.VoicePlan.parse(raw)
-        var board = try FilmAgentStory.local(voice.story,actorIDs:[],hasBackdrop:false).board
+        var board = DirectorBoard(title: "小兔", setting: "测试场地", cast: [.init(name: "小兔", design: "测试角色")], shots: [
+            .init(beat: "小兔向右走", lens: "全景", moves: ["前行"], end: [33], weight: 1),
+            .init(beat: "小兔说话", lens: "主角", moves: ["静候"], end: [33], weight: 1),
+            .init(beat: "小兔挥手", lens: "全景", moves: ["挥手"], end: [33], weight: 1)
+        ])
         XCTAssertEqual(board.shots.count,3)
         for i in board.shots.indices { board.shots[i].weight = 1 }
         board.shots[0].cue = .bed
@@ -205,11 +190,11 @@ final class ProductionAgentTests:XCTestCase {
     }
 
     func testColourRelayIsOptInAndSharesTheLockedShotClock() throws {
-        var board = DirectorBoard.legend
+        var board = DirectorBoard.fixture
         board.lockedShotFrames = [61,40,40,50,48,49]
         let original = "武松打虎"
         let request = "武松打虎，光色接力，先暖后冷，末镜还原"
-        let sources:[DirectorStage.Source] = [.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)]
+        let sources:[DirectorStage.Source] = [.drawing(DirectorFixture.drawing),.drawing(DirectorFixture.drawing)]
         let first = try DirectorStage.compile(board,brief:original,seconds:12,sources:sources,original:Project())
         let prior = try JSONEncoder().encode(board)
         XCTAssertFalse(String(decoding:prior,as:UTF8.self).contains("lightCue"))
@@ -287,11 +272,11 @@ final class ProductionAgentTests:XCTestCase {
     }
 
     func testStationaryGestureTimingKeepsShotCameraAndPartnerClock() throws {
-        var board = DirectorBoard.legend
+        var board = DirectorBoard.fixture
         board.lockedShotFrames = [61,40,40,50,48,49]
         board.shots[1].lens = "双人"
         board.shots[1].moves = ["挥手","蓄力"]
-        let sources:[DirectorStage.Source] = [.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)]
+        let sources:[DirectorStage.Source] = [.drawing(DirectorFixture.drawing),.drawing(DirectorFixture.drawing)]
         let brief = "武松打虎"
         let original = try DirectorStage.compile(board,brief:brief,seconds:12,sources:sources,original:Project())
         let legacy = try JSONEncoder().encode(board)
@@ -301,14 +286,14 @@ final class ProductionAgentTests:XCTestCase {
         let copy = try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(board))
         XCTAssertEqual(copy,board)
         let p = try DirectorStage.compile(copy,brief:brief,seconds:12,sources:sources,original:Project())
-        XCTAssertEqual(try DirectorStage.gestureNotes(copy,seconds:12,in:p),["镜 2 · 武松 · 挥手 F71→F90 · 强度 80%"])
-        let arm = try XCTUnwrap(p.layers.first { $0.name == "武松 · 近臂" }).anim.rotation
+        XCTAssertEqual(try DirectorStage.gestureNotes(copy,seconds:12,in:p),["镜 2 · 甲 · 挥手 F71→F90 · 强度 80%"])
+        let arm = try XCTUnwrap(p.layers.first { $0.name == "甲 · 近臂" }).anim.rotation
         XCTAssertEqual(arm.value(at:69.0/24),0,accuracy:1e-8)
         XCTAssertLessThan(arm.value(at:81.0/24),-55)
         XCTAssertEqual(arm.value(at:95.0/24),0,accuracy:1e-8)
         XCTAssertEqual(p.markersList.map(\.time),original.markersList.map(\.time))
-        let before = try XCTUnwrap(original.layers.first { $0.name == "猛虎 · 尾" }).anim.rotation
-        let after = try XCTUnwrap(p.layers.first { $0.name == "猛虎 · 尾" }).anim.rotation
+        let before = try XCTUnwrap(original.layers.first { $0.name == "乙 · 尾" }).anim.rotation
+        let after = try XCTUnwrap(p.layers.first { $0.name == "乙 · 尾" }).anim.rotation
         for (a,b) in [(before,after),(original.camera.zoom,p.camera.zoom),(original.camera.x,p.camera.x)] {
             XCTAssertEqual(a.keys.map(\.time),b.keys.map(\.time))
             XCTAssertEqual(a.keys.map(\.value),b.keys.map(\.value))
@@ -329,15 +314,15 @@ final class ProductionAgentTests:XCTestCase {
         bad = board
         bad.shots[1].moves[0] = "鞠躬"
         var bow = try DirectorStage.compile(bad,brief:brief,seconds:12,sources:sources,original:Project())
-        let root = try XCTUnwrap(bow.layers.firstIndex { $0.name == "武松" })
+        let root = try XCTUnwrap(bow.layers.firstIndex { $0.name == "甲" })
         bow.layers[root].anim.rotation.setKey(time:81.0/24,value:0,easing:.linear)
         XCTAssertThrowsError(try DirectorStage.gestureNotes(bad,seconds:12,in:bow))
     }
 
     func testTimedLensUsesExposureEndpointsWithoutRetimingActors() throws {
-        var board = DirectorBoard.legend
+        var board = DirectorBoard.fixture
         board.lockedShotFrames = [61,40,40,50,48,49]
-        let sources:[DirectorStage.Source] = [.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)]
+        let sources:[DirectorStage.Source] = [.drawing(DirectorFixture.drawing),.drawing(DirectorFixture.drawing)]
         let brief = "武松打虎"
         let original = try DirectorStage.compile(board,brief:brief,seconds:12,sources:sources,original:Project())
         let encoded = try JSONEncoder().encode(board)
@@ -353,7 +338,7 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertEqual(p.camera.zoom.keys.filter { $0.time < 61.0/24 }.map(\.time),[0,15,45,60].map{Double($0)/24})
         XCTAssertEqual(p.camera.zoom.keys.filter { $0.time >= 239.0/24 }.count,2)
         XCTAssertEqual(p.markersList.map(\.time),original.markersList.map(\.time))
-        for label in ["武松 · 近臂","猛虎 · 尾"] {
+        for label in ["甲 · 近臂","乙 · 尾"] {
             let before = try XCTUnwrap(original.layers.first { $0.name == label }).anim.rotation
             let after = try XCTUnwrap(p.layers.first { $0.name == label }).anim.rotation
             XCTAssertEqual(before.keys.map(\.time),after.keys.map(\.time))
@@ -374,24 +359,24 @@ final class ProductionAgentTests:XCTestCase {
     }
 
     func testLegendAndCuts() throws {
-        let b = DirectorBoard.legend
+        let b = DirectorBoard.fixture
         for seconds in 6...30 {
             let cuts = b.cuts(seconds)
             XCTAssertEqual(cuts.flatMap { Array($0) },Array(0..<(seconds*24)))
             XCTAssertTrue(cuts.allSatisfy { $0.count >= 12 })
         }
         let p = try DirectorStage.compile(b,brief:"武松打虎",seconds:12,
-            sources:[.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)],original:Project())
+            sources:[.drawing(DirectorFixture.drawing),.drawing(DirectorFixture.drawing)],original:Project())
         XCTAssertEqual(p.markersList.count,6)
         XCTAssertEqual(p.fps,24)
         XCTAssertEqual(p.layers.filter { $0.kind == .group }.count,2)
         XCTAssertFalse(p.layers.contains { $0.name.contains("猫") })
-        XCTAssertGreaterThan(try XCTUnwrap(p.layers.first { $0.name == "猛虎 · 尾" }).anim.rotation.keys.count,60)
-        XCTAssertGreaterThan(try XCTUnwrap(p.layers.first { $0.name == "武松 · 近臂" }).anim.rotation.keys.count,60)
+        XCTAssertGreaterThan(try XCTUnwrap(p.layers.first { $0.name == "乙 · 尾" }).anim.rotation.keys.count,60)
+        XCTAssertGreaterThan(try XCTUnwrap(p.layers.first { $0.name == "甲 · 近臂" }).anim.rotation.keys.count,60)
         XCTAssertGreaterThan(p.camera.zoom.keys.count,60)
         let reread = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(p))
         try ProjectFile.validate(reread)
-        let tail = try XCTUnwrap(reread.layers.first { $0.name == "猛虎 · 尾" })
+        let tail = try XCTUnwrap(reread.layers.first { $0.name == "乙 · 尾" })
         for cut in b.cuts(12).dropLast() {
             let final = Double(cut.upperBound-1)/24
             let next = Double(cut.upperBound)/24
@@ -405,7 +390,7 @@ final class ProductionAgentTests:XCTestCase {
     }
 
     func testScoreFollowsExactFrames() throws {
-        let b = DirectorBoard.legend
+        let b = DirectorBoard.fixture
         for seconds in [6,12,30] {
             let mix = try b.music(seconds)
             XCTAssertEqual(mix.clips.count,1+b.shots.count)
@@ -437,10 +422,10 @@ final class ProductionAgentTests:XCTestCase {
     }
 
     func testBadBoardAndDiagnostics() {
-        var b = DirectorBoard.legend
+        var b = DirectorBoard.fixture
         b.shots[2].end = [32,33]
         XCTAssertThrowsError(try b.checked(brief:"武松打虎"))
-        b = .legend
+        b = .fixture
         b.shots[0].moves.removeLast()
         XCTAssertThrowsError(try b.checked(brief:"武松打虎"))
         for value in ["密钥：private1234","Authorization: Bearer private1234","\"apiKey\":\"private1234\""] {
@@ -471,12 +456,12 @@ extension ProductionAgentTests {
     }
 
     func testOriginalLocationReuseAndMissingSetRejection() throws {
-        var board = DirectorBoard.legend
+        var board = DirectorBoard.fixture
         board.setting = "云端悬浮车站"
         board.shots[0].location = board.setting
         board.shots[1].location = "地下机械大厅"
         board.shots[2].location = board.setting
-        XCTAssertEqual(Array(try FilmAgentStory.locations("武松与猛虎",board:board).prefix(3)),
+        XCTAssertEqual(Array(try FilmAgentStory.locations("甲与乙",board:board).prefix(3)),
                        ["云端悬浮车站","地下机械大厅","云端悬浮车站"])
         var project = Project()
         project.canvasWidth = 1920; project.canvasHeight = 1080

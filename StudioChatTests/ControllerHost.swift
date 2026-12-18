@@ -289,12 +289,12 @@ extension StudioChatTests {
             vm.chatDirector = nil
             vm.editorDirector = nil
             if let request = direction {
-                let candidate = try DirectorStage.compile(.legend,brief:request.brief,seconds:12,
-                    sources:[.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)],original:original)
+                let candidate = try DirectorStage.compile(.fixture,brief:request.brief,seconds:12,
+                    sources:[.drawing(DirectorFixture.drawing),.drawing(DirectorFixture.drawing)],original:original)
                 check(candidate.markersList.count == 6 && candidate.layers.filter({$0.kind == .group}).count == 2,
-                      "six cut legend creates two independent character stacks")
+                      "six cut fixture creates two independent character stacks")
                 let camera = candidate.camera
-                for cut in DirectorBoard.legend.cuts(12).dropLast() {
+                for cut in DirectorBoard.fixture.cuts(12).dropLast() {
                     let final = Double(cut.upperBound-1)/24
                     let next = Double(cut.upperBound)/24
                     let recipe = FilmExposure(angle:360,samples:12,grain:0,phase:0.5,readout:1)
@@ -305,7 +305,7 @@ extension StudioChatTests {
                               "C12 outgoing exposure cannot see the next Agent lens")
                     }
                 }
-                let score = try DirectorBoard.legend.music(12)
+                let score = try DirectorBoard.fixture.music(12)
                 check(score.clips.count == 7, "music bed and per-shot accents")
             }
             let command = "新建画格轨 QA123；曝光表 QA123 12 帧起 8 帧 空白"

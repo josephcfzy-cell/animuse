@@ -1,3 +1,5 @@
+> **Note (2026-12-18):** the stock characters and local story path described below have been removed; stories now compile from model-authored boards and original layered vector drawings.
+
 # 从一段剧情生成可编辑短片
 
 ## 试拍《海边相遇》

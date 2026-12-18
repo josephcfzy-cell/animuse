@@ -49,7 +49,7 @@ struct StudioToolScope: Equatable {
     // A selected-tool contract is not an apply_edit grant. Keep discovery
     // and execution on the same boundary without removing the user's own
     // explicit, intent-checked command and review routes.
-    static let excludedAgentEdits:Set<String> = ["remove","template","media_detach"]
+    static let excludedAgentEdits:Set<String> = ["remove","media_detach"]
     static let separateRequestNote = "通用 Agent 不能直接调用。请另发「仅用工具」指令，核对预演后再应用。"
 
     static func allowsAgentEdit(_ id:String) -> Bool {
@@ -114,7 +114,6 @@ struct StudioToolScope: Equatable {
            raw.actions.contains(where:{ $0.preset == "remove" && ($0.target.isEmpty || !body.contains($0.target)) }) ||
            (raw.actions.contains(where:{ $0.preset == "remove" }) &&
              !["删除","删掉","移除","remove","delete"].contains(where:body.lowercased().contains)) ||
-           (raw.actions.contains(where:{ $0.preset == "template" }) && !["模板","template"].contains(where:body.lowercased().contains)) ||
            ["不要","禁止","无需","do not","don't"].contains(where:body.lowercased().contains) {
             return Self.reply(Self.refused)
         }

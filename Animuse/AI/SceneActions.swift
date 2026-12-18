@@ -87,23 +87,12 @@ public enum TextFactory {
     }
 }
 
-/// Scene-level AI actions: content creation (characters, text, props, particles, SVG), look
+/// Scene-level AI actions: content creation (text, props, particles, original SVG), look
 /// (effects, gradients), rig intelligence (dynamics, smart bones, binding), and clip reuse.
+/// There are no stock characters, outfits, scenes or fixed stories: every actor and
+/// setting is original art drawn by a configured model or imported by the user.
 extension ActionApplier {
-    static let scenePresets = StudioActions.setupPresets + ["camera_move", "follow_through", "freeze_keys", "character", "text", "prop", "particles", "effect", "gradient", "background", "dynamics", "smartbone", "cycle", "svg", "bind", "remove", "weights", "constraint", "marker", "scatter", "autorig", "cloth", "template", "scene", "dressup", "autoweights", "modifier", "retime", "iktarget", "blend", "mask", "cutout", "expression"]
-
-    /// The head layer of the character named by `target` (or the first character on stage).
-    static func dressupHead(_ target: String, in project: Project) -> Layer? {
-        if let b = TargetResolver.bone(target, in: project) {
-            var root = b
-            while let pid = root.parentID, let parent = project.bone(pid) { root = parent }
-            let chain = Set([root.id] + project.descendants(ofBone: root.id))
-            if let l = project.layers.first(where: { $0.tags.contains("head") && !Set($0.boundBoneIDs).intersection(chain).isEmpty }) { return l }
-        }
-        return project.layers.first { $0.tags.contains("head") && !$0.boundBoneIDs.isEmpty }
-    }
-
-
+    static let scenePresets = StudioActions.setupPresets + ["camera_move", "follow_through", "freeze_keys", "text", "prop", "particles", "effect", "gradient", "background", "dynamics", "smartbone", "cycle", "svg", "bind", "remove", "weights", "constraint", "marker", "scatter", "autorig", "cloth", "autoweights", "modifier", "retime", "iktarget", "blend", "mask", "cutout", "expression"]
 
     /// Platform hook: the iOS app decodes the layer's PNG into an alpha mask (or a Vision person mask);
     /// tests install a synthetic provider. nil → the layer cannot be analysed.
@@ -130,7 +119,6 @@ extension ActionApplier {
     }
 
     static func applyScene(_ a: ActionSpec, project: inout Project, at t0: Double) -> (end: Double, status: String)? {
-        if ["character","scene","template","dressup"].contains(a.preset) { return (t0, "bad action: stock templates disabled; draw original layers instead") }
         let cx = project.canvasWidth / 2, cy = project.canvasHeight / 2
         if StudioWork.presets.contains(a.preset) { return StudioWork.apply(a, at: t0, in: &project) }
         switch a.preset {
@@ -245,7 +233,7 @@ extension ActionApplier {
             if tags.isEmpty { tags = ["tail", "hair", "forearm"] }
             let collideText = (a.hint + " " + a.target).lowercased()
             let collide = collideText.contains("碰撞") || collideText.contains("collide") || collideText.contains("互碰")
-            let enabled = PhysicsBaker.enable(on: &project, tags: tags, stiffness: a.stiffness > 0 ? a.stiffness : 140, damping: a.value > 0 ? a.value : 11, wind: a.wind, floorY: a.floorY > 0 ? a.floorY : nil, collide: collide)
+            let enabled = PhysicsBaker.enable(on: &project, tags: tags, stiffness: a.stiffness > 0 ? a.stiffness : 140, damping: a.value > 0 ? a.value : 11, wind: a.wind, floorY: a.floorY > 0 ? a.floorY : nil, collide: collide, gravity: a.gravity, weight: a.weight > 0 ? a.weight : 1)
             guard enabled > 0 else { return (t0, "no bones for \(tags)") }
             let baked = PhysicsBaker.bake(project: &project, fps: project.fps)
             return (t0, "physics \(baked) bones")

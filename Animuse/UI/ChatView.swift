@@ -13,8 +13,6 @@ struct ChatView: View {
     @State private var resumeVoicePlayback: UUID?
     @State private var resumeProjectPlayback: UUID?
     @State private var packRequestEpoch: UUID?
-    @State private var showShortFilm = false
-    @State private var resumeFilmPlayback: UUID?
     @State private var showDirectory = false
     @State private var showTasks = false
     @State private var moreMenuOpen = false
@@ -314,9 +312,6 @@ struct ChatView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
-            .sheet(isPresented: $showShortFilm, onDismiss: shortFilmClosed) {
-                ShortFilmSheet().environmentObject(vm)
-            }
             .sheet(isPresented: $showDirectory) {
                 StudioDirectorySheet(draft:$vm.chatDraft).environmentObject(vm)
             }
@@ -342,22 +337,6 @@ struct ChatView: View {
             vm.chatImportKind = "document"
         }
         guard resumeProjectPlayback == vm.documentEpoch, scenePhase == .active, !vm.isPlaying else { return }
-        vm.play()
-    }
-
-    private func openShortFilm() {
-        closeMoreMenu()
-        let resume = vm.isPlaying || resumeVoicePlayback == vm.documentEpoch
-        inputFocused = false
-        cancelVoice()
-        resumeFilmPlayback = resume ? vm.documentEpoch : nil
-        vm.pause()
-        showShortFilm = true
-    }
-
-    private func shortFilmClosed() {
-        defer { resumeFilmPlayback = nil }
-        guard resumeFilmPlayback == vm.documentEpoch, scenePhase == .active, !vm.isPlaying else { return }
         vm.play()
     }
 
@@ -425,14 +404,8 @@ struct ChatView: View {
             Label("把输入的剧情拍成短片",systemImage:"film.stack")
         }
         .accessibilityIdentifier("chat.storyMovie")
-        .accessibilityHint("按句号分镜。小兔说加引号可自动配音。用已选模型生成独立工程和本机视频。")
+        .accessibilityHint("按句号分镜。写「角色说：“…”」可自动配音。用已选模型生成独立工程和本机视频。")
         .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-        Button { openShortFilm() } label: {
-            Label("分镜与配音", systemImage: "film")
-        }
-        .disabled(sending || vm.isRecording || vm.exportTask != nil || !attachments.isEmpty)
-        .accessibilityIdentifier("chat.shortFilm")
-        .accessibilityHint("预览分镜，确认后创建独立工程")
         Button {
             prepareMenuAction()
             vm.chatDirector = DirectorDraftPrivacy.manualRequest(vm.chatDraft)
@@ -652,7 +625,7 @@ struct ChatView: View {
         vm.pendingStudioReview != nil || vm.pendingStudioHandoff != nil || vm.showChatSettings ||
         showTasks || vm.showChatProjects || vm.showDiagLog || vm.showOnboarding ||
         vm.chatDirector != nil || vm.editorDirector != nil || vm.deskOpen || vm.filmAgent.isRunning ||
-        attachments.isPresenting || showShortFilm || showDirectory || movie != nil || vm.showsToolDrawer
+        attachments.isPresenting || showDirectory || movie != nil || vm.showsToolDrawer
     }
 
     private func cancelVoice() {

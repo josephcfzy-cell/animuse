@@ -1,3 +1,5 @@
+> **Note (2026-12-18):** the stock fox/rabbit/cat/robot characters, the local story parser and the "仅本机" offline film path described below have been removed. Film stories now require a configured API model and original model-drawn characters; treat this document as a historical record of the removed local features.
+
 # 角色表演与运镜
 
 在聊天中发送下方整段内容，或在剧情入口输入正文。加上「仅本机」会使用本机分镜和内置原画。

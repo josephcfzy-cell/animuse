@@ -19,7 +19,9 @@ public enum PhysicsBaker {
             // The project is unchanged until this bone is written back. Reuse the
             // same evaluated pose for its target angles, root and collisions.
             var framePose = Pose(project: project, time: 0)
-            let k = d.stiffness * stiffnessScale, c = d.damping
+            // Weight scales inertia: a heavier bone responds slower to spring, wind and gravity.
+            let mass = d.weight.isFinite ? max(0.05, min(20, d.weight)) : 1
+            let k = d.stiffness * stiffnessScale / mass, c = d.damping / mass
             // Deterministic per-bone wind phase (String.hashValue is randomly seeded per process).
             let phase = Double(bone.name.unicodeScalars.reduce(0) { ($0 + Int($1.value)) % 360 }) * Angle.deg2rad
             var theta = framePose.boneWorldAngle(bone), omega = 0.0
@@ -112,7 +114,12 @@ public enum PhysicsBaker {
                     for _ in 0..<sub {
                         let diff = Angle.difference(targetAngle, theta)
                         var acc = k * diff - c * omega
-                        if d.wind > 0 { acc += d.wind * 60 * sin(time * 2.1 + phase) + d.wind * 25 * sin(time * 5.3 + phase * 1.7) }
+                        // Wind and gravity are forces divided by the same weight-scaled
+                        // mass as stiffness and damping, so a heavier bone responds slower.
+                        if d.wind > 0 { acc += (d.wind * 60 * sin(time * 2.1 + phase) + d.wind * 25 * sin(time * 5.3 + phase * 1.7)) / mass }
+                        // Gravity torque: the tip falls toward +y (down). The bone direction is
+                        // (cos θ, sin θ), so the lever arm of a downward pull is cos θ.
+                        if d.gravity != 0 { acc += d.gravity * cos(theta) / mass }
                         omega += acc * h
                         omega = max(-40, min(40, omega))
                         theta += omega * h
@@ -180,11 +187,11 @@ public enum PhysicsBaker {
 
     /// Enables spring dynamics on every bone matching any of the tags (e.g. ["tail"], ["hair"]).
     @discardableResult
-    public static func enable(on project: inout Project, tags: [String], stiffness: Double = 140, damping: Double = 11, wind: Double = 0, floorY: Double? = nil, collide: Bool = false) -> Int {
+    public static func enable(on project: inout Project, tags: [String], stiffness: Double = 140, damping: Double = 11, wind: Double = 0, floorY: Double? = nil, collide: Bool = false, gravity: Double = 0, weight: Double = 1) -> Int {
         var n = 0
         for i in project.bones.indices where project.bones[i].tags.contains(where: { tags.contains($0) }) {
             let coupling: Double = project.bones[i].tags.contains("cloth") ? 1 : 0
-            project.bones[i].dynamics = BoneDynamics(stiffness: stiffness, damping: damping, wind: wind, floorY: floorY, collide: collide, radius: project.bones[i].dynamics?.radius ?? 12, clothCoupling: coupling)
+            project.bones[i].dynamics = BoneDynamics(stiffness: stiffness, damping: damping, wind: wind, floorY: floorY, collide: collide, radius: project.bones[i].dynamics?.radius ?? 12, clothCoupling: coupling, gravity: gravity, weight: weight)
             n += 1
         }
         return n

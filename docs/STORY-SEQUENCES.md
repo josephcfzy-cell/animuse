@@ -1,3 +1,5 @@
+> **Note (2026-12-18):** the stock characters and local story path described below have been removed; scenes and actors are now original artwork authored by the configured API model.
+
 # 多场景试拍《传星》
 
 在聊天中发送整段文字。要先检查分镜和声音，可以在请求中加上「只预览」。

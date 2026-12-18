@@ -1093,17 +1093,11 @@ extension AppModel {
                 finish("历史要求不会自动执行。请单独指出本轮要执行的操作。",error:true)
                 return
             }
-            if plan.actions.contains(where: { ["character","scene","template","dressup"].contains($0.preset) || ($0.preset == "project" && $0.text.lowercased() == "new" && !["","blank"].contains($0.shape.lowercased())) }) {
-                finish("已拦截内置模板。请让 AI 绘制原创 SVG 图层、绑定骨骼，或使用动画导演；原工程未改动。", error: true)
+            // A saved project cannot be replaced by a named template any more:
+            // only a blank document may be created from a plan.
+            if plan.actions.contains(where: { $0.preset == "project" && $0.text.lowercased() == "new" && !["","blank"].contains($0.shape.lowercased()) }) {
+                finish("没有可套用的工程模板。请使用空白工程，再让 AI 绘制原创图层或打开动画导演。", error: true)
                 return
-            }
-            for a in plan.actions where a.preset == "character" || (a.preset == "project" && a.text.lowercased() == "new") {
-                let shape = a.shape.isEmpty && a.preset == "character" ? a.target : a.shape
-                if DirectorRequest.conflict(shape,with:text) {
-                    trace.step("拦截无依据的角色替代 · "+ProductionTrace.token(shape),failed:true)
-                    finish("计划使用了你没指定的预设角色，未改动工程。请打开「动画导演」指定角色或已有图层。",error:true)
-                    return
-                }
             }
             let retry = kind != .builtin && pass + 1 < attempts
             if plan.actions.isEmpty {
@@ -1418,7 +1412,7 @@ extension AppModel {
     }
 
     func misunderstood() -> String {
-        "没识别到要做的操作。想出新片，可以说「做一段 6 秒的武松打虎动画短片」。想改当前画布，可以说「让角色挥挥手」或「镜头右移 120 像素」。发「工具清单」可查看可用操作。"
+        "没识别到要做的操作。想出新片，可以说「做一段 6 秒的原创动画短片：雨夜里旅人走进车站」。想改当前画布，可以说「让角色挥挥手」或「镜头右移 120 像素」。发「工具清单」可查看可用操作。"
     }
 
     /// Things the planner asks the app itself to do (files, export, undo, projects).

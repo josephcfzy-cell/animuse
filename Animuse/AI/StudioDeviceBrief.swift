@@ -50,7 +50,6 @@ struct StudioDeviceBrief {
         ("多区上色 bucket_batch","bucket_batch"),
         ("融合包络 liquid_envelope","liquid_envelope"),
         ("专用层错帧 lane_stagger","lane_stagger"),
-        ("合演模板 ensemble_build","ensemble_build"),
         ("表演混合 performance_mix","performance_mix"),
         ("轮廓建骨 alpha_rig","alpha_rig"),
         ("叠加针场 pin_field","pin_field"),

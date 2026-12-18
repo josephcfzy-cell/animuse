@@ -6,7 +6,7 @@ enum StudioTool: String, CaseIterable {
     case desk
     case meshPack = "mesh_package"
     case pointGroup, palette, order, bucket, editPoints, pointRig, outline, localRig, rigidBind, pathFollow, patch, fkFollow, pinRadius, gait, celTable, tracks, sequenceLayers, columns, ripple, lanes, geometry
-    case tracker, mixer, rigs, chain, actions, comps, cloth, rigid, spring, subjects, mouth, dials, poses, cels, trace, glb, fbx, fbxArt = "fbx_art", film
+    case tracker, mixer, rigs, chain, actions, comps, cloth, rigid, spring, subjects, mouth, dials, poses, cels, trace, glb, fbx, fbxArt = "fbx_art"
     case glbActions = "glb_actions", glbRigActions = "glb_rig_actions"
     case glbMorphs = "glb_morphs", glbMorphActions = "glb_morph_actions"
     case styles
@@ -60,7 +60,6 @@ enum StudioTool: String, CaseIterable {
         case .glbMorphActions: return "GLB 形状键动作库"
         case .fbx: return "FBX 骨架"
         case .fbxArt: return "FBX 贴图动画"
-        case .film: return "AI 短片"
         case .styles: return "共享样式库"
         case .desk: return "工作区与快捷键"
         case .master: return "母时间轴"
@@ -92,7 +91,7 @@ enum StudioTool: String, CaseIterable {
     var explanation: String {
         switch self {
         case .pointGroup, .palette, .order, .bucket, .editPoints, .pointRig, .outline, .localRig, .rigidBind, .pathFollow, .patch, .fkFollow, .pinRadius, .gait, .celTable, .tracks, .sequenceLayers, .columns, .ripple, .lanes, .geometry,
-             .tracker, .mixer, .rigs, .chain, .actions, .comps, .cloth, .rigid, .spring, .subjects, .mouth, .dials, .poses, .cels, .trace, .glb, .film:
+             .tracker, .mixer, .rigs, .chain, .actions, .comps, .cloth, .rigid, .spring, .subjects, .mouth, .dials, .poses, .cels, .trace, .glb:
             return "进入「" + title + "」后可以选择目标并调整参数。打开面板不会改动工程、启动采集或输出文件。"
         case .glbActions, .glbRigActions:
             let detail = self == .glbActions ? "还含图层名和完整贴图，包括遮挡区域及只在动作里出现的画稿。" : "不含贴图，仅图层键的动作不适用。"

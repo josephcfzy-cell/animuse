@@ -40,6 +40,8 @@ public struct ActionSpec: Hashable {
     public var cp2y: Double = 1
     public var wind: Double = 0      // dynamics: sinusoidal wind strength
     public var floorY: Double = 0    // dynamics: ground plane y (0 = none)
+    public var gravity: Double = 0   // dynamics: downward pull in deg/s² (0 = none)
+    public var weight: Double = 0    // dynamics: relative bone weight (0 = default 1)
 
     public init() {}
 }
@@ -66,7 +68,7 @@ private struct StudioField: CodingKey {
 extension ActionSpec: Codable {
     enum CodingKeys: String, CodingKey {
         case start, preset, target, duration, repeatCount, intensity, side, hint, rotate, moveX, moveY, scaleX, scaleY, opacity, switchTo, ease, hold, returnToRest
-        case text, shape, color, color2, x, y, size, value, from, to, svg, stiffness, cp1x, cp1y, cp2x, cp2y, wind, floorY
+        case text, shape, color, color2, x, y, size, value, from, to, svg, stiffness, cp1x, cp1y, cp2x, cp2y, wind, floorY, gravity, weight
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -250,6 +252,8 @@ extension ActionSpec: Codable {
         cp2y = try c.decodeIfPresent(Double.self, forKey: .cp2y) ?? 1
         wind = try c.decodeIfPresent(Double.self, forKey: .wind) ?? 0
         floorY = try c.decodeIfPresent(Double.self, forKey: .floorY) ?? 0
+        gravity = try c.decodeIfPresent(Double.self, forKey: .gravity) ?? 0
+        weight = try c.decodeIfPresent(Double.self, forKey: .weight) ?? 0
     }
 }
 
@@ -747,7 +751,7 @@ Each action can use these fields (omit irrelevant ones): "start": seconds (numbe
 Presets (bone): wave, nod, shake, tilt, jump, walk, run, dance, bounce, spin, point, clap, breathe, squash, surprise, think, tailwag, enter, exit
 Presets (layer): talk (mouth), blink (eyes), look (eyes; use "hint": "left|right|up|down"), pop (scale-in; hint "out" to pop out at the end), float (gentle bobbing)
 Camera: camera_push (hint "out" to zoom out), camera_shake, camera_follow
-Scene tools: text ("text" content, size, color, x/y), prop (shape: star|heart|arrow|bubble|cloud|bolt|sparkle|dot|ring|drop|snowflake|flower|moon|note, color, x, y, size), particles (shape: rain|snow|stars|confetti|bubbles|hearts|fireflies, repeatCount = count up to 20), effect (shape: shadow|glow|outline|blur, target = layer or empty for all, color), gradient (color, color2, value = angle), dynamics (target = tag such as "tail" or "forearm", stiffness, value = damping; bakes spring physics), save_action / apply_action ("text" = name), cycle (explicit repeatCount 1–20 extra copies; shape whole for current footage, range with from/to absolute seconds, or explicit duration and optional relative start; repeat a closed editable range in a free tail; do not combine with other actions; clip hint loop is playback only), noise, svg ("svg" = inline SVG or "M..L..|M.." path data, x, y, size, optional target bone to bind; a document that animates its parts with CSS @keyframes, one <g id="g-part" data-role="part"> per part, is imported whole as an editable layered animation), bind (auto-bind target layer to nearest bones), remove (delete target layer/bone), background (color)
+Scene tools: text ("text" content, size, color, x/y), prop (shape: star|heart|arrow|bubble|cloud|bolt|sparkle|dot|ring|drop|snowflake|flower|moon|note, color, x, y, size), particles (shape: rain|snow|stars|confetti|bubbles|hearts|fireflies, repeatCount = count up to 20), effect (shape: shadow|glow|outline|blur, target = layer or empty for all, color), gradient (color, color2, value = angle), dynamics (target = tag such as "tail" or "forearm", stiffness, value = damping, wind, gravity, weight; bakes spring physics), save_action / apply_action ("text" = name), cycle (explicit repeatCount 1–20 extra copies; shape whole for current footage, range with from/to absolute seconds, or explicit duration and optional relative start; repeat a closed editable range in a free tail; do not combine with other actions; clip hint loop is playback only), noise, svg ("svg" = inline SVG or "M..L..|M.." path data, x, y, size, optional target bone to bind; a document that animates its parts with CSS @keyframes, one <g id="g-part" data-role="part"> per part, is imported whole as an editable layered animation), bind (auto-bind target layer to nearest bones), remove (delete target layer/bone), background (color)
 "raw" writes direct keyframes on the target bone (rotate/moveX/moveY/scaleX/scaleY) or layer (opacity, switchTo); "ease":"bezier" uses cp1x/cp1y/cp2x/cp2y control points.
 Original creation only: never call character, scene, template or dressup; no stock character, outfit, scene or plot. Draw original editable SVG groups with hint layers or rig, add native geometry, edit shapes, bind bones, animate, light and compose. Use the animation director for a new film; if an original asset cannot be made, report the limitation instead of substitution.
 Cloth: cloth (target = layer, switchTo = parent bone, x/y = columns/rows, stiffness, value = damping, wind).

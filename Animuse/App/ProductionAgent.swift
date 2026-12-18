@@ -9,33 +9,8 @@ struct DirectorRequest: Identifiable {
     var seconds: Int = 12
     var localOnly = false
     var requiresModelAPI = false
-    static let missingModelAPI = "Agent 成片需要已配置的 API 模型，未发送请求或修改工程。请检查设置中的模型和密钥；如果要离线制作，请明确加「只用本机」。"
+    static let missingModelAPI = "Agent 成片需要已配置的 API 模型，未发送请求或修改工程。请检查设置中的模型和密钥；离线时可继续本机编辑已有素材。"
     var trace = ProductionTrace()
-
-    enum TigerRole { case unspecified, required, excluded }
-
-    /// Keep the offline demo selector and the board validator in agreement.
-    /// These are common non-actor compounds, not a general entity recognizer.
-    static func tigerRole(_ text:String) -> TigerRole {
-        let s = text.lowercased()
-        guard s.contains("虎") || s.contains("tiger") else { return .unspecified }
-        let other = #"虎丘|虎门|虎跳峡|爬山虎|壁虎|虎鲸|虎鲨|虎斑猫|虎皮鹦鹉|虎皮兰|虎头鞋|虎虎生威|马马虎虎|虎背熊腰|\btiger (?:hill|lilies|lily|sharks?|moths?|prawns?)\b"#
-        let story = s.replacingOccurrences(of:other,with:" ",options:.regularExpression)
-        let excluded = #"(?:不要|没有|别用|不需要|不出现|不加|不画|禁止)\s*(?:出现|加入|添加|画|有|用)?\s*(?:一只)?(?:老|猛)?虎(?:出现|入镜|出场)?(?=$|[\s，,。；;！!？?])|\b(?:without|no|exclude)\s+(?:(?:a|the|any)\s+)?tigers?\b"#
-        if story.range(of:excluded,options:.regularExpression) != nil { return .excluded }
-        if story.contains("虎") || story.range(of:#"(?<![a-z])tigers?(?![a-z])"#,options:.regularExpression) != nil {
-            return .required
-        }
-        return .unspecified
-    }
-
-    static func legend(_ text: String) -> Bool {
-        let s = text.lowercased()
-        guard s.contains("武松") || s.contains("wu song") || s.contains("wusong") else { return false }
-        let visual = FilmAgentStory.routingBrief(s)
-        return (visual.contains("武松") || visual.contains("wu song") || visual.contains("wusong"))
-            && tigerRole(visual) == .required
-    }
 
     private static let localPrefix = #"^(?:(?:请|请用|用)?(?:只用本机|仅在本机|仅本机|只在本机|本机|保持离线|离线模式|离线|不联网|不要联网|别联网|不要上传|不上传|别上传|不发云端|不要发到云端|不要发到云|不要云端|不用云端|不使用云|不上云|不走云端|不要发送云端|不用网络|不开网络|只用本地|仅本地|本地|local only\b|fully offline\b|offline\b|no cloud\b)[\s：:，,。；;]*)+"#
 
@@ -125,10 +100,7 @@ struct DirectorRequest: Identifiable {
         let video = ["短片","电影","动画","影视级","视频","分镜","cinematic","short film","animated short","animation","video","storyboard"].contains(where:s.contains)
         let fromAttachment = s.range(of:#"^(?:(?:请你?|帮我|麻烦你?))*?(?:用|参考|根据|按照|把)[^。；\n]{0,36}(?:图|照片|素材|附件|视频|文件)[^。；\n]{0,15}(?:做成|生成|创作|制作|做|拍|出一)"#,
                                   options:.regularExpression) != nil
-        if (request || fromAttachment) && (video || legend(s)) { return true }
-        // Named explicit offline demo remains supported, without capturing
-        // unrelated questions about the same characters.
-        return s == "武松打虎" || s == "wu song and tiger"
+        return (request || fromAttachment) && video
     }
 
     static func requestsPreviewOnly(_ text: String) -> Bool {
@@ -152,18 +124,6 @@ struct DirectorRequest: Identifiable {
         return min(maximum,max(6,n))
     }
 
-    static func conflict(_ shape:String, with text:String) -> Bool {
-        let s = text.lowercased()
-        switch shape.lowercased() {
-        case "cat","猫","小猫","猫咪":
-            let stripped = s.replacingOccurrences(of:"熊猫",with:"").replacingOccurrences(of:"猫头鹰",with:"")
-            if s.range(of:#"(不要|别用|不能|禁止|不要用|不是)(小猫|猫咪|猫)"#,options:.regularExpression) != nil { return true }
-            return !stripped.contains("猫") && s.range(of:#"\b(cats?|kittens?)\b"#,options:.regularExpression) == nil
-        case "robot","机器人","小机器人": return !s.contains("机器人") && !s.contains("robot")
-        case "blob","团子","小团子","": return !["团子","blob","团团","默认角色","新建工程","新建项目","新建角色"].contains(where:s.contains)
-        default: return false
-        }
-    }
 }
 
 struct ProductionTrace {
@@ -311,6 +271,13 @@ struct DirectorBoard: Codable, Equatable {
             }
             self = cue
         }
+    }
+
+    /// Encoding rather than interpolating keeps quotes, line breaks and braces
+    /// inside one story field of the model request.
+    static func storyField(_ brief:String) -> String {
+        guard let data = try? JSONEncoder().encode(["brief": brief]) else { return "{}" }
+        return String(decoding: data, as: UTF8.self)
     }
 
     static func lightRequested(_ brief:String) -> Bool {
@@ -759,11 +726,6 @@ struct DirectorBoard: Codable, Equatable {
     }
     static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运","共同推拉","拥抱"]
     static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场","共同搬运"].contains(action) }
-    static let settings: [String] = []
-    // Historical fixture identifier only; the fixed six-shot story is gone.
-    @available(*, deprecated, message: "Use an original model-authored board")
-    static let legend = DirectorBoard(title:"",setting:"",cast:[],shots:[])
-
     func verifyCast(_ required:[String]) throws {
         let names = Set(cast.map(\.name))
         guard Set(required).isSubset(of:names) else {
@@ -892,15 +854,6 @@ struct DirectorBoard: Codable, Equatable {
         let props = Set(shots.compactMap(\.prop))
         guard props.count <= 8, propDesigns.map({ designs in Set(designs.keys).isSubset(of:props) && designs.values.allSatisfy { valid($0,180) } }) ?? true else {
             throw DirectionFailure("最多八个不同原创道具；设计名称须对应分镜，描述最多180字。")
-        }
-        let names = cast.map(\.name).joined(separator:" ").lowercased()
-        let input = brief.lowercased()
-        let tiger = DirectorRequest.tigerRole(FilmAgentStory.routingBrief(input))
-        let hasTiger = cast.contains { DirectorRequest.tigerRole($0.name) == .required }
-        if (input.contains("武松") && !names.contains("武松")) ||
-            (tiger == .required && !hasTiger) || (tiger == .excluded && hasTiger) ||
-            cast.contains(where:{ DirectorRequest.conflict($0.name,with:input) }) {
-            throw DirectionFailure("选角与原文不符，已拦截替代角色。请明确列出主角再试。")
         }
         try validateLight(brief)
         let carryRun = try sharedCarryRun(brief:brief)
@@ -1363,16 +1316,17 @@ struct DirectorService {
             default: break
             }
         }
-        if let issue = error as? ShortFilmPrompt.Problem {
+        if let issue = error as? FilmRequestError {
             if case .tooLarge = issue {
                 return ("response-limit","\(stage)收到的模型响应超过大小上限，未自动重试。")
             }
-            return ("response-format","\(stage)收到的响应不符合所选模型协议，未自动重试。")
+            if case .badResponse = issue {
+                return ("response-format","\(stage)收到的响应不符合所选模型协议，未自动重试。")
+            }
         }
         return ("transport","\(stage)请求未完成，未自动重试。")
     }
 }
-
 
 /// Independent semantic pass, separate from schema/kinematic validators.
 /// Only bounded issue codes may be fed to the revision request.
@@ -1426,7 +1380,6 @@ extension DirectorService {
         return revision
     }
 }
-
 
 /// Explicit consent is a separate final line, never inferred from dialogue.
 enum DirectorVisualConsent {
@@ -1643,7 +1596,6 @@ extension DirectorService {
         return (try drawing.parts(),nil,nil)
     }
 }
-
 
 /// A bounded, native-only repair contract derived from visual findings. It
 /// cannot replace the actor, action token, story, camera intent or shot clock.

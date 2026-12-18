@@ -1276,7 +1276,21 @@ public enum HTMExport {
         if let s = t.strokeHex, t.strokeWidth > 0 {
             a += " " + paint(s, "stroke") + " stroke-width=\"\(n(t.strokeWidth * t.fontSize))\" paint-order=\"stroke\" stroke-linejoin=\"round\""
         }
-        return "<text x=\"\(n(x))\" y=\"\(n(y))\" font-family=\"-apple-system,system-ui,'PingFang SC','Noto Sans CJK SC',sans-serif\" font-size=\"\(n(t.fontSize))\" font-weight=\"\(t.bold ? 700 : 400)\" text-anchor=\"\(anchor)\" letter-spacing=\"\(n(t.tracking * t.fontSize))\"\(a)>\(esc(t.text.replacingOccurrences(of: "\n", with: " ")))</text>"
+        let fallback = "-apple-system,system-ui,'PingFang SC','Noto Sans CJK SC',sans-serif"
+        let family = Self.cssFontFamily(t.fontFamily) ?? fallback
+        let style = t.italic ? " font-style=\"italic\"" : ""
+        return "<text x=\"\(n(x))\" y=\"\(n(y))\" font-family=\"\(family)\" font-size=\"\(n(t.fontSize))\" font-weight=\"\(t.bold ? 700 : 400)\"\(style) text-anchor=\"\(anchor)\" letter-spacing=\"\(n(t.tracking * t.fontSize))\"\(a)>\(esc(t.text.replacingOccurrences(of: "\n", with: " ")))</text>"
+    }
+
+    /// Only letters, digits, spaces, hyphens, commas and single quotes may reach a
+    /// CSS font-family value, so a project name cannot inject markup. nil = system.
+    static func cssFontFamily(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 120 else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " -,'"))
+        let clean = String(String.UnicodeScalarView(trimmed.unicodeScalars.filter { allowed.contains($0) }))
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ,"))
+        return clean.isEmpty ? nil : clean
     }
 
     static func gradientDef(_ id: String, _ g: Gradient, bounds: Rect, animated: Bool = false) -> String {

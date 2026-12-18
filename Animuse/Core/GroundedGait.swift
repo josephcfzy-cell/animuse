@@ -1,6 +1,6 @@
 import Foundation
 
-/// User-authored profile rigs. Unlike FilmGroundedGait there are no required
+/// User-authored profile rigs. There are no required
 /// factory names, fixed bone lengths, shoe dimensions or generated artwork.
 /// Positive overlap gives walking double support, negative gives run flight.
 struct GroundedGaitSpec: Equatable {

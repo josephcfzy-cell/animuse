@@ -84,10 +84,13 @@ struct LayersPanel: View {
             if vm.branchClipboard != nil {
                 Menu("粘贴分支（当前窗口）") { branchPasteButtons }
             }
-            Menu("添加角色") {
-                Button("Blob") { vm.addCharacter(CharacterSpec(preset: .blob, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
-                Button("Robot") { vm.addCharacter(CharacterSpec(preset: .robot, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
-                Button("Cat") { vm.addCharacter(CharacterSpec(preset: .cat, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
+            Menu("添加角色 · 原创") {
+                Button("从图片导入，再自动绑骨…") { vm.chatImportKind = "image" }
+                    .accessibilityIdentifier("layers.importCharacter")
+                Button("让 AI 画一个原创角色…") {
+                    vm.chatDraft = "画一个原创角色（写明外形、服装和颜色）：，按头、躯干、四肢分层并自动绑骨"
+                }
+                .accessibilityIdentifier("layers.aiCharacter")
             }
             Menu("添加道具") {
                 ForEach(PropFactory.names, id: \.self) { n in

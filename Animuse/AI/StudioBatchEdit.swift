@@ -21,7 +21,6 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     case orbit = "camera_path3d"
     case notes = "review_range"
     case stagger = "lane_stagger"
-    case ensemble = "ensemble_build"
     case balance = "performance_mix"
     case reuse = "media_reuse_leaf"
     case plates = "psd_source_comp"
@@ -48,7 +47,6 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case .ramp: return ("分段变速","星 0,0 12,18 36,36","3–16组源帧,目标帧。首末不动，分段映射六条变换与透明度轨的键时间。")
         case .orbit: return ("立体运镜","camera 0,0,0,0,60,10 24,25,5,3,50,6","2–16组帧号,水平环绕,垂直环绕,滚转,视角,焦距米。启用三维镜头并按屈光度逐帧移焦，跨度≤600帧。")
         case .stagger: return ("专用层错帧","提示 提示二,提示三 0 12 8","其余层名列表 首帧 每层帧数 错开帧数。支持注记、骨架、无配对声轨的视频和三维层，范围末端不含。")
-        case .ensemble: return ("合演模板","剧组 robot,90,205,0.26,#4795B4 cat,255,205,0.26,#D88952","2–4个角色，每个写预设(blob或cat或robot),根X,根Y,缩放,主体色。添加独立骨架和本机合成排练。")
         case .reuse: return ("同源登记","media 1 2 3","按检查来源冲突中的媒体编号，第一项为已登记来源，后接 1–32 个未登记同内容副本。只补跨机名称标识，不替换素材或传递文件权限。")
         case .plates: return ("分稿组合","夜景 1 1,3","目标为新组合名。参数依次为 PSD 批次与源层编号列表，从 1 起。仅隔离该批次，保留其他层的显隐。")
         case .balance: return ("表演混合","timeline 1,0.8 2,0.4","2–16组动作实例序号,强度0–1。序号从1开始，保留原静音状态与源动作。")
@@ -90,7 +88,6 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case .railEdit: return p.layers.contains { $0.kind == .group && $0.tags.contains(CurveParticles.groupTag) } ? nil : "needs_particle_bank"
         case .reuse: return StudioSourceAudit.pairs(in:p).isEmpty ? "needs_leaf_pair" : nil
         case .plates: return p.layers.contains(where:StudioSourceAudit.selectable) ? nil : "needs_plates"
-        case .ensemble: return p.duration >= 0.25 ? nil : "needs_longer_shot"
         case .orbit,.notes: return nil
         case .stagger: return p.layers.filter { $0.stageLane?.span != nil }.count >= 2 ? nil : "needs_timed_lanes"
         case .balance: return p.actionInstanceList.count >= 2 ? nil : "needs_performances"
@@ -149,7 +146,6 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case orbit([(Int,[Double])])
         case notes(Int,Int,Int,String)
         case stagger([String],Int,Int,Int)
-        case ensemble([CharacterSpec])
         case reuse([Int])
         case plates(Int,[Int])
         case balance([(Int,Double)])
@@ -357,15 +353,6 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             let names = [a.target] + w[0].components(separatedBy:",")
             try need((2...16).contains(names.count) && names.allSatisfy(StudioSuite.validName) && Set(names).count == names.count)
             return try .stagger(names,int(w[1]),int(w[2],1...20_736_000),int(w[3]))
-        case .ensemble:
-            try need((2...4).contains(w.count) && a.target.count <= 24)
-            let actors:[CharacterSpec] = try w.enumerated().map { index,word in
-                let row = try csv(word,5)
-                guard let preset = CharacterSpec.Preset(rawValue:row[0]) else { throw Problem.format }
-                return try CharacterSpec(preset:preset,name:a.target+String(index+1),bodyHex:color(row[4]),
-                                         scale:num(row[3],0.1...4),position:Vec2(num(row[1]),num(row[2])))
-            }
-            return .ensemble(actors)
         case .balance:
             try need(a.target == "timeline" && (2...16).contains(w.count))
             let pairs:[(Int,Double)] = try w.map {
@@ -705,27 +692,6 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
                     try StageLanes.apply(.range(layer:art.id,start:begin,end:min(src.duration,clock.seconds(end))),in:&draft)
                 }
                 report = "\(names.count) 条专用层 · 每层 \(length) 帧 · 起点间隔 \(stride) 帧"
-            case let .ensemble(actors):
-                var heads = [UUID]()
-                for actor in actors {
-                    guard (0...src.canvasWidth).contains(actor.position.x), (0...src.canvasHeight).contains(actor.position.y),
-                          !draft.bones.contains(where:{ $0.name.hasPrefix(actor.name + "_") }) else { throw Problem.conflict }
-                    let first = draft.bones.count, lower = draft.layers.count
-                    let order = draft.maxOrder
-                    guard abs(Double(order)) < 1_000_000 else { throw Problem.conflict }
-                    CharacterFactory.insert(actor,into:&draft)
-                    for i in first..<draft.bones.count {
-                        if draft.bones[i].tags.contains("head") || draft.bones[i].name == "head" { heads.append(draft.bones[i].id) }
-                        draft.bones[i].name = actor.name + "_" + draft.bones[i].name
-                    }
-                    for i in lower..<draft.layers.count {
-                        draft.layers[i].order += order+100
-                        draft.layers[i].tags.append("ensemble:" + actor.name)
-                    }
-                }
-                guard heads.count == actors.count, draft.bones.count <= 512 else { throw Problem.bound }
-                let total = try LiveCast.demo(in:&draft,start:t,name:a.target,heads:heads)
-                report = "\(actors.count) 个角色 · \(total) 个排练键，不采集传感器输入"
             case .balance(let pairs):
                 var instances = src.actionInstanceList
                 var rows = [String]()

@@ -203,7 +203,7 @@ extension PlaybackAppearanceAcceptanceTests {
         for frame in frames { XCTAssertGreaterThan(frame[(48*160+24)*4+1],245) }
         let review = await ReviewPainter().image(saved,at:0)
         XCTAssertNotNil(review)
-        let preview = try await ShortFilmFrameBuilder().directorPreview(saved,times:times)
+        let preview = try await DirectorPreviewBuilder().directorPreview(saved,times:times)
         XCTAssertEqual(preview.count,3)
         XCTAssertNotEqual(preview[0],preview[1])
     }

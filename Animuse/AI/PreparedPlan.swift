@@ -254,7 +254,7 @@ struct PreparedPlan {
         case "bad curver_axis":
             guidance = "原轴动画需 3–16 个有序点，端点与绑定轴相同，切线倍率 0.05–2。发送「检查曲线变形」查看原轴键。"
         case "bad curver_link":
-            guidance = "请先「检查曲线变形」。用「共享曲线 金带 0 到 碧带」追加到另一未满 5 条曲线的本地画稿层。要独立保留动画，请用「解除曲线共享 碧带 0」。"
+            guidance = "请先「检查曲线变形」。用「共享曲线 金带 0 到 碧带」追加到另一未满曲线数上限的本地画稿层。要独立保留动画，请用「解除曲线共享 碧带 0」。"
         case "bad curver_dial":
             guidance = "先「检查曲线变形」。请给出骨骼名、非零角度，并依次给出每个控制点的偏移和宽度倍率。"
         case "bad curver_key", "bad curver_remove":

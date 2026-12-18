@@ -4,8 +4,6 @@ struct AIPanel: View {
     @EnvironmentObject var vm: AppModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
-    @State private var resumeFilmPlayback: UUID?
-    @State private var showShortFilm = false
     @State private var showPerformance = false
     private struct PreviewConsent {
         let text:String
@@ -33,21 +31,6 @@ struct AIPanel: View {
                         .frame(maxWidth:.infinity,minHeight:44)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(vm.chatBusy || vm.isPlanning || vm.isRecording || vm.exportTask != nil)
-                Button {
-                    resumeFilmPlayback = vm.isPlaying ? vm.documentEpoch : nil
-                    vm.pause()
-                    showShortFilm = true
-                } label: {
-                    Label("AI 短片", systemImage: "film.stack")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .animuseGlass(cornerRadius: 16)
-                .accessibilityIdentifier("editor.shortFilm")
                 .disabled(vm.chatBusy || vm.isPlanning || vm.isRecording || vm.exportTask != nil)
                 Button {
                     vm.pause()
@@ -148,7 +131,6 @@ struct AIPanel: View {
             Text("独立导演不支持对白。可用对话流程发送画面要求和角色描述，可能计费。台词留在本机，不合成语音、不创建工程。")
         }
         .sheet(item:$vm.editorDirector) { DirectorSheet(request:$0).environmentObject(vm) }
-        .sheet(isPresented: $showShortFilm, onDismiss: shortFilmClosed) { ShortFilmSheet().environmentObject(vm) }
     }
 
     private func planDraft() {
@@ -179,12 +161,6 @@ struct AIPanel: View {
             }
             await vm.runPlanner(prompt:request.text)
         }
-    }
-
-    private func shortFilmClosed() {
-        defer { resumeFilmPlayback = nil }
-        guard resumeFilmPlayback == vm.documentEpoch, scenePhase == .active, !vm.isPlaying else { return }
-        vm.play()
     }
 
     private var sourceName: String {

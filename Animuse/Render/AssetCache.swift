@@ -264,7 +264,15 @@ enum VectorRasterizer {
     /// Renders a text layer. The layer bounds are a rough estimate; the real glyph size is measured here
     /// and returned so the mesh can be built to match.
     static func rasterizeText(_ spec: TextSpec, bounds: Rect, effects: LayerEffects = LayerEffects()) -> Raster? {
-        let font = UIFont.systemFont(ofSize: CGFloat(spec.fontSize), weight: spec.bold ? .bold : .regular)
+        var font = UIFont.systemFont(ofSize: CGFloat(spec.fontSize), weight: spec.bold ? .bold : .regular)
+        let family = spec.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !family.isEmpty {
+            if let named = UIFont(name: family, size: CGFloat(spec.fontSize)) { font = named }
+            else if let named = UIFont(name: family + (spec.bold ? "-Bold" : "-Regular"), size: CGFloat(spec.fontSize)) { font = named }
+        }
+        if spec.italic, let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
+            font = UIFont(descriptor: descriptor, size: CGFloat(spec.fontSize))
+        }
         var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: uiColor(spec.colorHex)]
         let para = NSMutableParagraphStyle()
         para.alignment = spec.alignment == "leading" ? .left : spec.alignment == "trailing" ? .right : .center

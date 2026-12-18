@@ -2326,8 +2326,10 @@ enum DirectorStage {
     // Neither the source drawings nor the user's imported art are modified.
     private static let lightTag = "director:colour-relay"
     private static func lightProgram(_ board:DirectorBoard,seconds:Int) throws -> (layers:[Layer],notes:[String]) {
-        let hues = [DirectorBoard.LightCue.amber,.cool].filter { hue in
-            board.shots.contains(where:{ $0.lightCue == hue })
+        // Annotate the element: comparing it with the optional shot cue must not
+        // promote the filtered array to optionals on every toolchain.
+        let hues: [DirectorBoard.LightCue] = [DirectorBoard.LightCue.amber, .cool].filter { (hue: DirectorBoard.LightCue) in
+            board.shots.contains(where: { $0.lightCue == hue })
         }
         guard !hues.isEmpty else { return ([],[]) }
         try board.validateClock(seconds)
@@ -2336,7 +2338,7 @@ enum DirectorStage {
         for hue in hues {
             let warm = hue == .amber
             let rgb = warm ? "#FFAE54" : "#5E8DEB"
-            let ramp = CinemaLighting.ramp([(0,rgb),(0.55,rgb+"9C"),(1,rgb+"37")],
+            let ramp = Gradient.ramp([(0,rgb),(0.55,rgb+"9C"),(1,rgb+"37")],
                 from:Vec2(warm ? 0.18 : 0.82,0.18),to:Vec2(warm ? 0.82 : 0.18,0.82))
             let gate = Rect(minX:480,minY:270,maxX:1440,maxY:810)
             let shape = VectorShape(fillHex:rgb,commands:Shapes.rect(gate),gradient:ramp)
@@ -3715,7 +3717,7 @@ enum DirectorStage {
         guard p.layers.count+p.bones.count+2<=500_000/samples.count else { return nil }
         var shadows:[Layer] = []
         for label in ["近脚","远脚"] {
-            let gradient = CinemaLighting.ramp([(0,"#101322E8"),(0.40,"#101322B8"),(1,"#10132200")],
+            let gradient = Gradient.ramp([(0,"#101322E8"),(0.40,"#101322B8"),(1,"#10132200")],
                                               from:Vec2(0.5,0.5),radius:0.5)
             let art = VectorShape(fillHex:"#101322",commands:Shapes.ellipse(center:.zero,rx:24,ry:7),
                                   gradient:gradient)

@@ -4201,2920 +4201,3247 @@ enum AnimationAgent {
             if call.name.hasPrefix("request_"), exactLoopAction != nil {
                 return error("Use the exact live vector_bucket request; another review cannot replace it.")
             }
-            let a = call.arguments
             switch call.name {
-            case "inspect_cast_framing":
-                let clock = draft.frameClock
-                guard Set(a.keys) == ["targets","first_frame","count","safe_margin_px"],
-                      let literal = a["targets"] as? String,literal.utf8.count <= 512,
-                      let total = clock.count(seconds:draft.duration),total > 0,
-                      let first = number(a["first_frame"],0...(total-1)),
-                      let count = number(a["count"],1...60),count <= total-first,
-                      let margin = number(a["safe_margin_px"],0...4096) else {
-                    return error("Specify 2–4 distinct subjects, 1–60 existing frames and a safe margin.")
-                }
-                let targets = literal.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) }
-                guard (2...4).contains(targets.count) else { return error("Choose two to four distinct subjects.") }
-                var seen = Set<UUID>()
-                var members = [Layer]()
-                for target in targets {
-                    guard AnimationAgent.safeLabel(target,keys:keys) != nil,
-                          let layer = StudioActions.exactLayer(target,in:draft),
-                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                          (layer.isRenderable || layer.isContainer),
-                          seen.insert(layer.id).inserted else {
-                        return error("Every subject must uniquely identify a different drawable layer or group.")
-                    }
-                    members.append(layer)
-                }
-                for layer in members where layer.isContainer {
-                    guard seen.isDisjoint(with:Set(draft.descendants(ofLayer:layer.id))) else {
-                        return error("Do not count a group and its descendant as separate subjects.")
-                    }
-                }
-                var rows = [Object]()
-                var tracks = [[Character]]()
-                for (index,target) in targets.enumerated() {
-                    if Task.isCancelled { return error("Cast framing inspection cancelled.") }
-                    guard let child = try? StudioToolCall(id:call.id,name:"inspect_layer_framing",
-                        arguments:["target":target,"first_frame":first,"count":count,"safe_margin_px":margin]) else {
-                        return error("Invalid native framing address.")
-                    }
-                    // Reuse the existing native evaluator without passing through
-                    // the outer read gate or recording nested audit receipts.
-                    let receipt = readUnchecked(child)
-                    guard receipt["ok"] as? Bool == true,
-                          let states = receipt["frame_states"] as? String,states.count == count,
-                          states.allSatisfy({ "ICOHU".contains($0) }) else {
-                        return error("A subject could not be inspected within the native framing budget.")
-                    }
-                    tracks.append(Array(states))
-                    var row:Object = ["id":members[index].id.uuidString,"states":states]
-                    if let loss = receipt["max_outside_fraction"] as? Double,
-                       let frame = receipt["worst_frame"] as? Int {
-                        row["max_outside_fraction"] = loss
-                        row["worst_frame"] = frame
-                    }
-                    rows.append(row)
-                }
-                let priority:[Character] = ["O","C","U","H","I"]
-                var aggregate = ""
-                for index in 0..<count {
-                    let states = tracks.map { $0[index] }
-                    aggregate.append(priority.first(where:{ states.contains($0) }) ?? "U")
-                }
-                let status = aggregate.contains("O") || aggregate.contains("C") ? "outside_safe_frame"
-                    : aggregate.contains("U") || aggregate.contains("H") ? "insufficient_evidence" : "inside_safe_frame_proxy"
-                return ["ok":true,"first_frame":first,"count":count,"safe_margin_px":margin,
-                        "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
-                        "subjects":rows,"frame_states":aggregate,"status":status,
-                        "bounds_kind":"evaluated_geometry_aabb_not_rendered","pixel_verified":false]
-            case "inspect_layer_framing":
-                let clock = draft.frameClock
-                let width = draft.canvasWidth, height = draft.canvasHeight
-                guard Set(a.keys) == ["target","first_frame","count","safe_margin_px"],
-                      let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
+            case "inspect_cast_framing": return read_inspect_cast_framing(call)
+            case "inspect_layer_framing": return read_inspect_layer_framing(call)
+            case "inspect_camera_motion", "inspect_camera_motion_limits": return read_inspect_camera_motion(call)
+            case "inspect_frame_address": return read_inspect_frame_address(call)
+            case "inspect_moho_exchange": return read_inspect_moho_exchange(call)
+            case "inspect_action_source": return read_inspect_action_source(call)
+            case "inspect_action_placement": return read_inspect_action_placement(call)
+            case "inspect_rig_group_edit": return read_inspect_rig_group_edit(call)
+            case "inspect_layer_comp_update": return read_inspect_layer_comp_update(call)
+            case "inspect_project": return read_inspect_project(call)
+            case "inspect_layer_pose": return read_inspect_layer_pose(call)
+            case "inspect_mask_stack": return read_inspect_mask_stack(call)
+            case "inspect_vector_pose": return read_inspect_vector_pose(call)
+            case "inspect_solid_fill": return read_inspect_solid_fill(call)
+            case "inspect_geometry", "inspect_ink": return read_inspect_geometry(call)
+            case "inspect_bucket": return read_inspect_bucket(call)
+            case "inspect_liquid": return read_inspect_liquid(call)
+            case "inspect_ik_group_range", "inspect_ik_group_comparison": return read_inspect_ik_group_range(call)
+            case "inspect_ik_range": return read_inspect_ik_range(call)
+            case "inspect_ik": return read_inspect_ik(call)
+            case "inspect_smart_driver_key": return read_inspect_smart_driver_key(call)
+            case "inspect_smart_record": return read_inspect_smart_record(call)
+            case "inspect_smart_shape_stop": return read_inspect_smart_shape_stop(call)
+            case "inspect_smart_shapes", "inspect_smart_shape_point": return read_inspect_smart_shapes(call)
+            case "inspect_smart_channel_stop": return read_inspect_smart_channel_stop(call)
+            case "inspect_smart_channels", "inspect_smart_channel": return read_inspect_smart_channels(call)
+            case "inspect_moho_bone_stop": return read_inspect_moho_bone_stop(call)
+            case "inspect_planted_transition": return read_inspect_planted_transition(call)
+            case "inspect_rotation_transition": return read_inspect_rotation_transition(call)
+            case "inspect_motion_transition": return read_inspect_motion_transition(call)
+            case "inspect_gait_candidates": return read_inspect_gait_candidates(call)
+            case "inspect_support_balance": return read_inspect_support_balance(call)
+            case "inspect_prop_handoff": return read_inspect_prop_handoff(call)
+            case "inspect_bone_contact": return read_inspect_bone_contact(call)
+            case "inspect_plant_group", "inspect_grip_group": return read_inspect_plant_group(call)
+            case "inspect_dual_grip": return read_inspect_dual_grip(call)
+            case "inspect_moving_contact": return read_inspect_moving_contact(call)
+            case "inspect_planted_contact": return read_inspect_planted_contact(call)
+            case "inspect_motion_path": return read_inspect_motion_path(call)
+            case "inspect_curve_smoothing_candidates": return read_inspect_curve_smoothing_candidates(call)
+            case "inspect_curve_rebound", "inspect_curve_stagger": return read_inspect_curve_rebound(call)
+            case "inspect_curve_reduction": return read_inspect_curve_reduction(call)
+            case "inspect_curve_smoothing": return read_inspect_curve_smoothing(call)
+            case "inspect_curve_value": return read_inspect_curve_value(call)
+            case "inspect_bone_motion_comparison": return read_inspect_bone_motion_comparison(call)
+            case "inspect_bone_motion_scan", "inspect_bone_motion", "inspect_bone_motion_limits": return read_inspect_bone_motion_scan(call)
+            case "inspect_bone_pose": return read_inspect_bone_pose(call)
+            case "inspect_cage": return read_inspect_cage(call)
+            case "inspect_edit_timeline": return read_inspect_edit_timeline(call)
+            case "inspect_track": return read_inspect_track(call)
+            case "inspect_live_rig_inventory": return read_inspect_live_rig_inventory(call)
+            case "inspect_rig_points": return read_inspect_rig_points(call)
+            case "inspect_rig_point": return read_inspect_rig_point(call)
+            case "inspect_rig_curvers": return read_inspect_rig_curvers(call)
+            case "inspect_rig_take": return read_inspect_rig_take(call)
+            case "inspect_rig_channel": return read_inspect_rig_channel(call)
+            case "inspect_rig_step": return read_inspect_rig_step(call)
+            case "inspect_shot_framing", "inspect_shot_motion_limits": return read_inspect_shot_framing(call)
+            case "inspect_shot_camera": return read_inspect_shot_camera(call)
+            case "inspect_master_lift", "inspect_master_lift_pair": return read_inspect_master_lift(call)
+            case "inspect_master_insert_span": return read_inspect_master_insert_span(call)
+            case "inspect_master_relocate": return read_inspect_master_relocate(call)
+            case "inspect_master_overwrite": return read_inspect_master_overwrite(call)
+            case "inspect_master_extract": return read_inspect_master_extract(call)
+            case "inspect_master_slip": return read_inspect_master_slip(call)
+            case "inspect_master_slide": return read_inspect_master_slide(call)
+            case "inspect_master_roll": return read_inspect_master_roll(call)
+            case "inspect_master_picture", "inspect_master_sound_take": return read_inspect_master_picture(call)
+            case "inspect_master_recovery": return read_inspect_master_recovery(call)
+            case "inspect_master_timeline": return read_inspect_master_timeline(call)
+            case "find_capabilities": return read_find_capabilities(call)
+            case "describe_capability": return read_describe_capability(call)
+            case "preflight_delivery": return read_preflight_delivery(call)
+            case "request_stereo_tiff_review": return read_request_stereo_tiff_review(call)
+            case "request_numeric_review": return read_request_numeric_review(call)
+            case "request_native_review": return read_request_native_review(call)
+            case "find_tools": return read_find_tools(call)
+            case "describe_tool": return read_describe_tool(call)
+            case "finish_inspection": return read_finish_inspection(call)
+            case "finish_task": return read_finish_task(call)
+            default: return error("Unknown read tool.")
+            }
+        }
+
+        // Each read tool lives in its own method. One giant switch body made the
+        // debug frame larger than a thread stack; separate frames keep the
+        // dispatcher small and every inspection independently bounded.
+
+        private mutating func read_inspect_cast_framing(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let clock = draft.frameClock
+            guard Set(a.keys) == ["targets","first_frame","count","safe_margin_px"],
+                  let literal = a["targets"] as? String,literal.utf8.count <= 512,
+                  let total = clock.count(seconds:draft.duration),total > 0,
+                  let first = number(a["first_frame"],0...(total-1)),
+                  let count = number(a["count"],1...60),count <= total-first,
+                  let margin = number(a["safe_margin_px"],0...4096) else {
+                return error("Specify 2–4 distinct subjects, 1–60 existing frames and a safe margin.")
+            }
+            let targets = literal.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) }
+            guard (2...4).contains(targets.count) else { return error("Choose two to four distinct subjects.") }
+            var seen = Set<UUID>()
+            var members = [Layer]()
+            for target in targets {
+                guard AnimationAgent.safeLabel(target,keys:keys) != nil,
                       let layer = StudioActions.exactLayer(target,in:draft),
                       AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
                       (layer.isRenderable || layer.isContainer),
-                      let total = clock.count(seconds:draft.duration), total > 0,
-                      let first = number(a["first_frame"],0...(total-1)),
-                      let count = number(a["count"],1...120), count <= total-first,
-                      let margin = number(a["safe_margin_px"],0...4096),
-                      width.isFinite, height.isFinite, width > 2*Double(margin), height > 2*Double(margin),
-                      let resolved = try? MemberMask.resolve(draft.sortedLayers)
-                else { return error("Specify a unique drawable layer or group, existing frame window (1–120), and valid canvas safe margin.") }
-                let members:[Layer]
-                if layer.isRenderable {
-                    members = [layer]
-                } else {
-                    let descendants = Set(draft.descendants(ofLayer:layer.id))
-                    guard descendants.count <= 256 else { return error("Group exceeds 256 descendant budget.") }
-                    members = draft.layers.filter { descendants.contains($0.id) && $0.isRenderable }
+                      seen.insert(layer.id).inserted else {
+                    return error("Every subject must uniquely identify a different drawable layer or group.")
                 }
-                guard (1...64).contains(members.count),members.count*count <= 7680 else {
-                    return error("Group has no drawable members or exceeds framing budget.")
+                members.append(layer)
+            }
+            for layer in members where layer.isContainer {
+                guard seen.isDisjoint(with:Set(draft.descendants(ofLayer:layer.id))) else {
+                    return error("Do not count a group and its descendant as separate subjects.")
                 }
-                var byID:[UUID:Layer] = [:]
-                for receiver in resolved {
-                    guard byID.updateValue(receiver,forKey:receiver.id) == nil else { return error("Duplicate resolved layer.") }
+            }
+            var rows = [Object]()
+            var tracks = [[Character]]()
+            for (index,target) in targets.enumerated() {
+                if Task.isCancelled { return error("Cast framing inspection cancelled.") }
+                guard let child = try? StudioToolCall(id:call.id,name:"inspect_layer_framing",
+                    arguments:["target":target,"first_frame":first,"count":count,"safe_margin_px":margin]) else {
+                    return error("Invalid native framing address.")
                 }
-                let receivers = members.compactMap { byID[$0.id] }
-                guard receivers.count == members.count else { return error("Drawable members cannot be resolved.") }
-                var states = ""
-                let codes = ["inside":"I","clipped":"C","outside":"O","hidden":"H","unavailable":"U"]
-                var counts = ["inside":0,"clipped":0,"outside":0,"hidden":0,"unavailable":0]
-                var firsts:[String:Int] = [:]
-                var worst:Double? = nil, worstFrame:Int? = nil
-                func record(_ kind:String,_ frame:Int) {
-                    counts[kind,default:0] += 1
-                    states += codes[kind] ?? "U"
-                    if firsts[kind] == nil { firsts[kind] = frame }
+                // Reuse the existing native evaluator without passing through
+                // the outer read gate or recording nested audit receipts.
+                let receipt = readUnchecked(child)
+                guard receipt["ok"] as? Bool == true,
+                      let states = receipt["frame_states"] as? String,states.count == count,
+                      states.allSatisfy({ "ICOHU".contains($0) }) else {
+                    return error("A subject could not be inspected within the native framing budget.")
                 }
-                let m = Double(margin)
-                let half = Vec2(width/2,height/2)
-                for frame in first..<(first+count) {
-                    if Task.isCancelled { return error("Framing inspection cancelled.") }
-                    let pose = Pose(project:draft,time:clock.seconds(frame))
-                    let camera = pose.camera
-                    guard pose.depthPlanes == nil,
-                          [camera.center.x,camera.center.y,camera.zoom].allSatisfy(\.isFinite),camera.zoom > 0
-                    else { record("unavailable",frame); continue }
-                    var combined:Rect?, failed = false
-                    for (member,receiver) in zip(members,receivers) {
-                        let opacity = pose.effectiveOpacity(receiver)
-                        guard opacity.isFinite else { failed = true; break }
-                        if opacity <= 0.001 { continue }
-                        guard let box = StudioShotFraming.framingBounds(member.id,pose:pose) else {
-                            failed = true; break
-                        }
-                        combined = combined.map { $0.union(box) } ?? box
-                    }
-                    if failed { record("unavailable",frame); continue }
-                    guard let b = combined else { record("hidden",frame); continue }
-                    let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
-                    let screen = corners.map { ($0-camera.center)*max(0.01,camera.zoom)+half }
-                    guard screen.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { record("unavailable",frame); continue }
-                    let r = Rect.bounding(points:screen)
-                    guard let fraction = AnimationAgent.framingFraction([r.minX,r.minY,r.maxX,r.maxY],width:width,height:height,margin:m)
-                    else { record("unavailable",frame); continue }
-                    let inside = r.minX >= m && r.minY >= m && r.maxX <= width-m && r.maxY <= height-m
-                    record(inside ? "inside" : fraction == 0 ? "outside" : "clipped",frame)
-                    let loss = 1-fraction
-                    if worst == nil || loss > (worst ?? 0) { worst = loss; worstFrame = frame }
+                tracks.append(Array(states))
+                var row:Object = ["id":members[index].id.uuidString,"states":states]
+                if let loss = receipt["max_outside_fraction"] as? Double,
+                   let frame = receipt["worst_frame"] as? Int {
+                    row["max_outside_fraction"] = loss
+                    row["worst_frame"] = frame
                 }
-                let status = counts["clipped",default:0]+counts["outside",default:0] > 0 ? "outside_safe_frame"
-                    : counts["unavailable",default:0] > 0 || counts["hidden",default:0] > 0 || counts["inside",default:0] == 0 ? "insufficient_evidence" : "inside_safe_frame_proxy"
-                var result:Object = ["ok":true,"id":layer.id.uuidString,"first_frame":first,"count":count,
-                                     "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
-                                     "safe_margin_px":margin,"counts":counts,"first_frames":firsts,
-                                     "frame_states":states,"group":!layer.isRenderable,"drawable_count":members.count,
-                                     "status":status,"bounds_kind":"evaluated_geometry_aabb_not_rendered",
-                                     "pixel_verified":false]
-                if let worst,let worstFrame {
-                    result["max_outside_fraction"] = worst
-                    result["worst_frame"] = worstFrame
-                }
-                return result
-            case "inspect_camera_motion","inspect_camera_motion_limits":
-                let clock = draft.frameClock
-                let limited = call.name == "inspect_camera_motion_limits"
-                let fields = ["pan_speed_limit","pan_acceleration_limit","zoom_speed_limit","zoom_acceleration_limit"]
-                let required = Set(["first_frame","count"] + (limited ? fields : []))
-                guard Set(a.keys) == required,
-                      let total = clock.count(seconds:draft.duration), total >= 3,
-                      let first = number(a["first_frame"],0...(total-1)),
-                      let count = number(a["count"],3...120), count <= total-first else {
-                    return error("Specify 3–120 existing consecutive project frames.")
-                }
-                var limits = [String:Double]()
-                if limited {
-                    for field in fields {
-                        guard let value = a[field],let data = try? JSONSerialization.data(withJSONObject:[value]),
-                              let n = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                              n.isFinite,n > 0 else { return error("All four limits must be positive finite numbers.") }
-                        limits[field] = n
-                    }
-                }
-                var centers = [[Double]?](), stops = [[Double]?](), zooms = [Double]()
-                var multiplaneFrames = 0
-                for frame in first..<(first+count) {
-                    if Task.isCancelled { return error("Camera motion inspection cancelled.") }
-                    let pose = Pose(project:draft,time:clock.seconds(frame))
-                    let camera = pose.camera
-                    guard [camera.center.x,camera.center.y,camera.zoom].allSatisfy(\.isFinite),
-                          camera.zoom > 0 else { return error("Evaluated camera motion is unavailable.") }
-                    let stop = log2(camera.zoom)
-                    guard stop.isFinite else { return error("Evaluated camera zoom is unavailable.") }
-                    centers.append([camera.center.x,camera.center.y])
-                    stops.append([stop,0]); zooms.append(camera.zoom)
-                    if pose.depthPlanes != nil { multiplaneFrames += 1 }
-                }
-                guard var pan = AnimationAgent.motionMetrics(centers,rate:clock.rate,firstFrame:first,
-                          speedLimit:limits["pan_speed_limit"],accelerationLimit:limits["pan_acceleration_limit"]),
-                      var zoom = AnimationAgent.motionMetrics(stops,rate:clock.rate,firstFrame:first,
-                          speedLimit:limits["zoom_speed_limit"],accelerationLimit:limits["zoom_acceleration_limit"]),
-                      let firstCenter = centers.first ?? nil, let lastCenter = centers.last ?? nil,
-                      let firstZoom = zooms.first, let lastZoom = zooms.last,
-                      let minZoom = zooms.min(), let maxZoom = zooms.max() else {
-                    return error("Camera motion metrics are unavailable.")
-                }
-                var evidence = Object()
-                if limited {
-                    // A character per project frame per metric is bounded and
-                    // lossless even if every sample exceeds its threshold.
-                    func compactStates(_ metric:inout Object,key:String,minimumOffset:Int) -> String {
-                        let violations = Set(metric.removeValue(forKey:key) as? [Int] ?? [])
-                        return (0..<count).map { offset in
-                            offset < minimumOffset ? "-" : violations.contains(first+offset) ? "O" : "W"
-                        }.joined()
-                    }
-                    let ps = compactStates(&pan,key:"speed_violation_end_frames",minimumOffset:1)
-                    let pa = compactStates(&pan,key:"acceleration_violation_end_frames",minimumOffset:2)
-                    let zs = compactStates(&zoom,key:"speed_violation_end_frames",minimumOffset:1)
-                    let za = compactStates(&zoom,key:"acceleration_violation_end_frames",minimumOffset:2)
-                    let states = [ps,pa,zs,za]
-                    evidence = ["limits":limits,"pan_speed_states":ps,"pan_acceleration_states":pa,
-                                "zoom_speed_states":zs,"zoom_acceleration_states":za,
-                                "status":states.contains(where:{ $0.contains("O") }) ? "outside_limits" : "within_limits",
-                                "cut_boundaries_inferred":false]
-                }
-                var result:Object = ["ok":true,"first_frame":first,"count":count,
-                        "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
-                        "first_center":firstCenter,"last_center":lastCenter,
-                        "first_zoom":firstZoom,"last_zoom":lastZoom,"min_zoom":minZoom,"max_zoom":maxZoom,
-                        "pan":pan,"zoom_stops":zoom,"multiplane_frames":multiplaneFrames,
-                        "scope":"evaluated_camera_center_and_log2_zoom_only","pixel_verified":false]
-                for (key,value) in evidence { result[key] = value }
-                return result
-            case "inspect_frame_address":
-                let clock = draft.frameClock
-                guard Set(a.keys) == ["frame"],
-                      let count = clock.count(seconds:draft.duration), count > 0,
-                      let frame = number(a["frame"],0...(count-1)) else {
-                    return error("Specify an existing zero-based project frame.")
-                }
-                return ["ok":true,"frame":frame,"seconds":clock.seconds(frame),
-                        "end_seconds_exclusive":clock.seconds(frame+1),
-                        "timecode":clock.timecode(frame),"fps_numerator":clock.numerator,
-                        "fps_denominator":clock.denominator,"frame_count":count,
-                        "drop_frame":clock.denominator == 1001 && clock.nominal != 24,
-                        "scope":"project_clock_only"]
-            case "inspect_moho_exchange":
-                guard Set(a.keys) == ["page"], let p = page(a) else { return error("Invalid Moho exchange inspection.") }
-                let receipt = MohoPreflight.inspect(draft,includeProduction:true)
-                let findings = receipt.findings
-                let window = findings.dropFirst((p-1)*8).prefix(8)
-                guard p == 1 || !window.isEmpty else { return error("Finding page out of range.") }
-                // Static native finding codes and numeric counts only. Do not
-                // include source review metadata, project labels or file paths.
-                let rows: [Object] = window.map { ["code":$0.code,"level":$0.level.rawValue,"count":$0.count] }
-                return ["ok":true,"page":p,"total":findings.count,
-                        "omitted":findings.filter { $0.level == .omitted }.count,
-                        "approximation":findings.filter { $0.level == .approximation }.count,
-                        "limit":findings.filter { $0.level == .limit }.count,
-                        "findings":rows,"visibility_layers":receipt.counts["visibilityLayers"] ?? 0,
-                        "smart_visibility_layers":receipt.counts["smartVisibilityLayers"] ?? 0,
-                        "verified_in_desktop_moho":false,"scope":"current_project_preflight_only"]
-            case "inspect_action_source": return inspectActionSource(a)
-            case "inspect_action_placement": return inspectActionPlacement(a)
-            case "inspect_rig_group_edit": return inspectRigGroupEdit(a)
-            case "inspect_layer_comp_update": return inspectLayerCompUpdate(a)
-            case "inspect_project":
-                guard Set(a.keys) == Set(["kind","page"]),let p = page(a), let kind = a["kind"] as? String else { return error("Invalid inspection.") }
-                if kind == "scene" {
-                    guard p == 1 else { return error("Scene has one page.") }
-                    var scene:Object = ["ok":true,"width":draft.canvasWidth,"height":draft.canvasHeight,"duration":draft.duration,
-                            "fps":draft.frameRate,"playhead":at,"layers":draft.layers.count,"bones":draft.bones.count,
-                            "actions":draft.actionList.count,"transparent":draft.transparentBackground,"edits":report.items.count]
-                    let clock = draft.frameClock
-                    guard let frames = clock.count(seconds:draft.duration) else { return error("Invalid project frame clock.") }
-                    scene["fps_numerator"] = clock.numerator
-                    scene["fps_denominator"] = clock.denominator
-                    scene["frame_count"] = frames
-                    scene["last_frame"] = frames - 1
-                    scene["last_timecode"] = clock.timecode(frames - 1)
-                    if let lens = draft.camera.multiplane {
-                        scene["multiplane"] = ["enabled":lens.enabled,"legacy_blur":lens.aperture,
-                                               "authored_focus_m":lens.focusDistance(at:at),
-                                               "photographic":lens.photoDefocus != nil,
-                                               "painter_order":lens.trueDistanceSort == true ? "distance" : "depth"]
-                        if let photo = lens.photoDefocus, let iris = photo.iris {
-                            let actual = Pose(project:draft,time:at).depthPlanes?.resolvedLens.photoDefocus
-                            scene["physical_pupil"] = ["focal_mm":photo.focalMM,"base_f_number":photo.fNumber,
-                                "evaluated_f_number":(actual ?? photo).fNumber(at:at),"sensor_mm":photo.sensorMM,
-                                "blades":iris.blades,"angle":iris.angle,"squeeze":iris.squeeze,
-                                "rays":iris.footprint().taps.count,"scope":"configured_not_rendered",
-                                "correlated_projected_mattes":CompositeMaskGraph.usesSampledPupil(draft),
-                                "true_distance_basis":CompositeMaskGraph.usesSampledPupil(draft)
-                                    ? "origin_per_raw_pupil_eye" : "centre_eye"] as Object
-                        }
-                        if let settings = lens.stereo {
-                            var stereo:Object = ["enabled":lens.enabled,"baseline_mm":settings.baselineMM,
-                                                 "convergence_m":settings.convergenceM,"layout":settings.layout.rawValue,
-                                                 "swap_eyes":settings.swapEyes]
-                            if lens.enabled, let graph = try? CompositeMaskGraph.plan(draft), graph.usesProjectedMattes {
-                                stereo["composite_matte_recipe"] = CompositeMaskGraph.usesSampledPupil(draft)
-                                    ? "per_eye_correlated_pupil_rays"
-                                    : (graph.usesGaussianMatte
-                                        ? "per_eye_sharp_alpha_then_plane_gaussian" : "per_eye_sharp_alpha")
-                                stereo["composite_sources"] = graph.order.count
-                            }
-                            scene["stereo"] = stereo
-                        }
-                    }
-                    if let recipe = draft.camera.exposure, recipe.active {
-                        let scan = recipe.readout ?? 0, profile = recipe.profile?.rawValue ?? "box"
-                        let values:Object = ["active":true,"angle":recipe.angle,"samples":recipe.samples,
-                                             "grain":recipe.grain,"seed":recipe.seed,"phase":recipe.phase,
-                                             "readout_frames":scan,"transmission":profile]
-                        scene["shutter"] = values
-                    } else { scene["shutter"] = ["active":false] }
-                    if let recipe = StudioInventory.projectedMatteExposure(draft) {
-                        scene["matte_exposure"] = recipe
-                        if var stereo = scene["stereo"] as? Object {
-                            stereo["temporal_sampling"] = "independent_eyes_before_delivery_layout"
-                            scene["stereo"] = stereo
-                        }
-                    }
-                    return scene
-                }
-                let objects:[(String,UUID)]
-                if kind == "layers" { objects = draft.layers.map { ($0.name,$0.id) } }
-                else if kind == "bones" { objects = draft.bones.map { ($0.name,$0.id) } }
-                else { return error("Unknown inspection kind.") }
-                let entries = objects.dropFirst((p-1)*6).prefix(6)
-                guard !entries.isEmpty || p == 1 else { return error("Page out of range.") }
-                let names = entries.map { AnimationAgent.safeLabel($0.0,keys:keys) ?? "[private label]" }
-                let ids = entries.map { AnimationAgent.safeLabel($0.0,keys:keys) == nil ? "" : $0.1.uuidString }
-                return ["ok":true,"kind":kind,"page":p,"page_size":6,"total":objects.count,"names":names,"ids":ids]
-            case "inspect_layer_pose":
-                guard Set(a.keys) == ["target","time"],
-                      let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let layer = StudioActions.exactLayer(target,in:draft),
-                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                      let number = a["time"],let data = try? JSONSerialization.data(withJSONObject:[number]),
-                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      time.isFinite,(0...draft.duration).contains(time)
-                else { return error("Specify a unique visible-to-agent layer and absolute clip time.") }
-                let pose = Pose(project:draft,time:time)
-                // Use resolved member routing as well as the authored eye.
-                guard let resolved = try? MemberMask.resolve(draft.sortedLayers),
-                      let receiver = resolved.first(where:{ $0.id == layer.id }),
-                      let matrix = pose.layerTransform[layer.id] else {
-                    return error("Layer pose or member mask routing is unavailable.")
-                }
-                let pivot = matrix.apply(layer.pivot)
-                let opacity = pose.effectiveOpacity(receiver)
+                rows.append(row)
+            }
+            let priority:[Character] = ["O","C","U","H","I"]
+            var aggregate = ""
+            for index in 0..<count {
+                let states = tracks.map { $0[index] }
+                aggregate.append(priority.first(where:{ states.contains($0) }) ?? "U")
+            }
+            let status = aggregate.contains("O") || aggregate.contains("C") ? "outside_safe_frame"
+                : aggregate.contains("U") || aggregate.contains("H") ? "insufficient_evidence" : "inside_safe_frame_proxy"
+            return ["ok":true,"first_frame":first,"count":count,"safe_margin_px":margin,
+                    "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
+                    "subjects":rows,"frame_states":aggregate,"status":status,
+                    "bounds_kind":"evaluated_geometry_aabb_not_rendered","pixel_verified":false]
+        }
+
+        private mutating func read_inspect_layer_framing(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let clock = draft.frameClock
+            let width = draft.canvasWidth, height = draft.canvasHeight
+            guard Set(a.keys) == ["target","first_frame","count","safe_margin_px"],
+                  let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let layer = StudioActions.exactLayer(target,in:draft),
+                  AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                  (layer.isRenderable || layer.isContainer),
+                  let total = clock.count(seconds:draft.duration), total > 0,
+                  let first = number(a["first_frame"],0...(total-1)),
+                  let count = number(a["count"],1...120), count <= total-first,
+                  let margin = number(a["safe_margin_px"],0...4096),
+                  width.isFinite, height.isFinite, width > 2*Double(margin), height > 2*Double(margin),
+                  let resolved = try? MemberMask.resolve(draft.sortedLayers)
+            else { return error("Specify a unique drawable layer or group, existing frame window (1–120), and valid canvas safe margin.") }
+            let members:[Layer]
+            if layer.isRenderable {
+                members = [layer]
+            } else {
+                let descendants = Set(draft.descendants(ofLayer:layer.id))
+                guard descendants.count <= 256 else { return error("Group exceeds 256 descendant budget.") }
+                members = draft.layers.filter { descendants.contains($0.id) && $0.isRenderable }
+            }
+            guard (1...64).contains(members.count),members.count*count <= 7680 else {
+                return error("Group has no drawable members or exceeds framing budget.")
+            }
+            var byID:[UUID:Layer] = [:]
+            for receiver in resolved {
+                guard byID.updateValue(receiver,forKey:receiver.id) == nil else { return error("Duplicate resolved layer.") }
+            }
+            let receivers = members.compactMap { byID[$0.id] }
+            guard receivers.count == members.count else { return error("Drawable members cannot be resolved.") }
+            var states = ""
+            let codes = ["inside":"I","clipped":"C","outside":"O","hidden":"H","unavailable":"U"]
+            var counts = ["inside":0,"clipped":0,"outside":0,"hidden":0,"unavailable":0]
+            var firsts:[String:Int] = [:]
+            var worst:Double? = nil, worstFrame:Int? = nil
+            func record(_ kind:String,_ frame:Int) {
+                counts[kind,default:0] += 1
+                states += codes[kind] ?? "U"
+                if firsts[kind] == nil { firsts[kind] = frame }
+            }
+            let m = Double(margin)
+            let half = Vec2(width/2,height/2)
+            for frame in first..<(first+count) {
+                if Task.isCancelled { return error("Framing inspection cancelled.") }
+                let pose = Pose(project:draft,time:clock.seconds(frame))
                 let camera = pose.camera
-                guard (matrix.array+[pivot.x,pivot.y,opacity,camera.center.x,camera.center.y,camera.zoom]).allSatisfy(\.isFinite),
-                      camera.zoom > 0 else { return error("Nonfinite evaluated layer or camera pose.") }
-                let projected = pose.depthPlanes != nil
-                var result:Object = ["ok":true,"id":layer.id.uuidString,"time":time,
-                                     "kind":layer.kind.rawValue,"matrix":matrix.array,
-                                     "matrix_space":projected ? "evaluated_plane_affine" : "stage",
-                                     "pivot":[pivot.x,pivot.y],"opacity_gate":opacity,
-                                     "display_gate":opacity > 0.001,"renderable":layer.isRenderable,
-                                     "authored_eye":layer.visible,"has_parent":layer.parentID != nil,
-                                     "hold_local_shutter":layer.holdLocalShutter == true,
-                                     "camera_center":[camera.center.x,camera.center.y],"camera_zoom":camera.zoom,
-                                     "multiplane":projected,"bounds_kind":"transformed_rest_box_not_rendered"]
-                if layer.planeTravel != nil || StudioPlaneTravel.claims(goal) {
-                    let stops = layer.planeTravel?.keys ?? []
-                    let samples = stops.map { draft.planeDistance(for:layer.id,at:$0.time) }
-                    var readback:Object = ["base_m":layer.planeDistance ?? MultiplaneCamera.reference,
-                        "key_seconds":stops.map(\.time),"key_metres":stops.map(\.value),
-                        "sampled_metres":samples,"enabled":projected]
-                    if let sheet = pose.depthPlanes?[layer.id] {
-                        readback["current_m"] = sheet.distance
-                        readback["sigma_px"] = sheet.sigma
+                guard pose.depthPlanes == nil,
+                      [camera.center.x,camera.center.y,camera.zoom].allSatisfy(\.isFinite),camera.zoom > 0
+                else { record("unavailable",frame); continue }
+                var combined:Rect?, failed = false
+                for (member,receiver) in zip(members,receivers) {
+                    let opacity = pose.effectiveOpacity(receiver)
+                    guard opacity.isFinite else { failed = true; break }
+                    if opacity <= 0.001 { continue }
+                    guard let box = StudioShotFraming.framingBounds(member.id,pose:pose) else {
+                        failed = true; break
                     }
-                    result["plane_travel"] = readback
+                    combined = combined.map { $0.union(box) } ?? box
                 }
-                if layer.kind == .group, layer.isolatedGroup == true, let lens = pose.depthPlanes?.resolvedLens {
-                    let mode = layer.childPlaneOrder ?? (lens.trueDistanceSort == true ? .distance : .depth)
-                    result["child_painter_order"] = ["setting":layer.childPlaneOrder?.rawValue ?? "inherit",
-                        "effective":mode.rawValue,
-                        "basis":mode == .distance && CompositeMaskGraph.usesSampledPupil(draft)
-                            ? "origin_per_raw_pupil_eye" : "configured_order",
-                        "scope":"owned_children_not_rendered"]
+                if failed { record("unavailable",frame); continue }
+                guard let b = combined else { record("hidden",frame); continue }
+                let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
+                let screen = corners.map { ($0-camera.center)*max(0.01,camera.zoom)+half }
+                guard screen.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { record("unavailable",frame); continue }
+                let r = Rect.bounding(points:screen)
+                guard let fraction = AnimationAgent.framingFraction([r.minX,r.minY,r.maxX,r.maxY],width:width,height:height,margin:m)
+                else { record("unavailable",frame); continue }
+                let inside = r.minX >= m && r.minY >= m && r.maxX <= width-m && r.maxY <= height-m
+                record(inside ? "inside" : fraction == 0 ? "outside" : "clipped",frame)
+                let loss = 1-fraction
+                if worst == nil || loss > (worst ?? 0) { worst = loss; worstFrame = frame }
+            }
+            let status = counts["clipped",default:0]+counts["outside",default:0] > 0 ? "outside_safe_frame"
+                : counts["unavailable",default:0] > 0 || counts["hidden",default:0] > 0 || counts["inside",default:0] == 0 ? "insufficient_evidence" : "inside_safe_frame_proxy"
+            var result:Object = ["ok":true,"id":layer.id.uuidString,"first_frame":first,"count":count,
+                                 "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
+                                 "safe_margin_px":margin,"counts":counts,"first_frames":firsts,
+                                 "frame_states":states,"group":!layer.isRenderable,"drawable_count":members.count,
+                                 "status":status,"bounds_kind":"evaluated_geometry_aabb_not_rendered",
+                                 "pixel_verified":false]
+            if let worst,let worstFrame {
+                result["max_outside_fraction"] = worst
+                result["worst_frame"] = worstFrame
+            }
+            return result
+        }
+
+        private mutating func read_inspect_camera_motion(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let clock = draft.frameClock
+            let limited = call.name == "inspect_camera_motion_limits"
+            let fields = ["pan_speed_limit","pan_acceleration_limit","zoom_speed_limit","zoom_acceleration_limit"]
+            let required = Set(["first_frame","count"] + (limited ? fields : []))
+            guard Set(a.keys) == required,
+                  let total = clock.count(seconds:draft.duration), total >= 3,
+                  let first = number(a["first_frame"],0...(total-1)),
+                  let count = number(a["count"],3...120), count <= total-first else {
+                return error("Specify 3–120 existing consecutive project frames.")
+            }
+            var limits = [String:Double]()
+            if limited {
+                for field in fields {
+                    guard let value = a[field],let data = try? JSONSerialization.data(withJSONObject:[value]),
+                          let n = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                          n.isFinite,n > 0 else { return error("All four limits must be positive finite numbers.") }
+                    limits[field] = n
                 }
-                if let parent = draft.layer(layer.parentID),AnimationAgent.safeLabel(parent.name,keys:keys) != nil {
+            }
+            var centers = [[Double]?](), stops = [[Double]?](), zooms = [Double]()
+            var multiplaneFrames = 0
+            for frame in first..<(first+count) {
+                if Task.isCancelled { return error("Camera motion inspection cancelled.") }
+                let pose = Pose(project:draft,time:clock.seconds(frame))
+                let camera = pose.camera
+                guard [camera.center.x,camera.center.y,camera.zoom].allSatisfy(\.isFinite),
+                      camera.zoom > 0 else { return error("Evaluated camera motion is unavailable.") }
+                let stop = log2(camera.zoom)
+                guard stop.isFinite else { return error("Evaluated camera zoom is unavailable.") }
+                centers.append([camera.center.x,camera.center.y])
+                stops.append([stop,0]); zooms.append(camera.zoom)
+                if pose.depthPlanes != nil { multiplaneFrames += 1 }
+            }
+            guard var pan = AnimationAgent.motionMetrics(centers,rate:clock.rate,firstFrame:first,
+                      speedLimit:limits["pan_speed_limit"],accelerationLimit:limits["pan_acceleration_limit"]),
+                  var zoom = AnimationAgent.motionMetrics(stops,rate:clock.rate,firstFrame:first,
+                      speedLimit:limits["zoom_speed_limit"],accelerationLimit:limits["zoom_acceleration_limit"]),
+                  let firstCenter = centers.first ?? nil, let lastCenter = centers.last ?? nil,
+                  let firstZoom = zooms.first, let lastZoom = zooms.last,
+                  let minZoom = zooms.min(), let maxZoom = zooms.max() else {
+                return error("Camera motion metrics are unavailable.")
+            }
+            var evidence = Object()
+            if limited {
+                // A character per project frame per metric is bounded and
+                // lossless even if every sample exceeds its threshold.
+                func compactStates(_ metric:inout Object,key:String,minimumOffset:Int) -> String {
+                    let violations = Set(metric.removeValue(forKey:key) as? [Int] ?? [])
+                    return (0..<count).map { offset in
+                        offset < minimumOffset ? "-" : violations.contains(first+offset) ? "O" : "W"
+                    }.joined()
+                }
+                let ps = compactStates(&pan,key:"speed_violation_end_frames",minimumOffset:1)
+                let pa = compactStates(&pan,key:"acceleration_violation_end_frames",minimumOffset:2)
+                let zs = compactStates(&zoom,key:"speed_violation_end_frames",minimumOffset:1)
+                let za = compactStates(&zoom,key:"acceleration_violation_end_frames",minimumOffset:2)
+                let states = [ps,pa,zs,za]
+                evidence = ["limits":limits,"pan_speed_states":ps,"pan_acceleration_states":pa,
+                            "zoom_speed_states":zs,"zoom_acceleration_states":za,
+                            "status":states.contains(where:{ $0.contains("O") }) ? "outside_limits" : "within_limits",
+                            "cut_boundaries_inferred":false]
+            }
+            var result:Object = ["ok":true,"first_frame":first,"count":count,
+                    "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
+                    "first_center":firstCenter,"last_center":lastCenter,
+                    "first_zoom":firstZoom,"last_zoom":lastZoom,"min_zoom":minZoom,"max_zoom":maxZoom,
+                    "pan":pan,"zoom_stops":zoom,"multiplane_frames":multiplaneFrames,
+                    "scope":"evaluated_camera_center_and_log2_zoom_only","pixel_verified":false]
+            for (key,value) in evidence { result[key] = value }
+            return result
+        }
+
+        private mutating func read_inspect_frame_address(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let clock = draft.frameClock
+            guard Set(a.keys) == ["frame"],
+                  let count = clock.count(seconds:draft.duration), count > 0,
+                  let frame = number(a["frame"],0...(count-1)) else {
+                return error("Specify an existing zero-based project frame.")
+            }
+            return ["ok":true,"frame":frame,"seconds":clock.seconds(frame),
+                    "end_seconds_exclusive":clock.seconds(frame+1),
+                    "timecode":clock.timecode(frame),"fps_numerator":clock.numerator,
+                    "fps_denominator":clock.denominator,"frame_count":count,
+                    "drop_frame":clock.denominator == 1001 && clock.nominal != 24,
+                    "scope":"project_clock_only"]
+        }
+
+        private mutating func read_inspect_moho_exchange(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["page"], let p = page(a) else { return error("Invalid Moho exchange inspection.") }
+            let receipt = MohoPreflight.inspect(draft,includeProduction:true)
+            let findings = receipt.findings
+            let window = findings.dropFirst((p-1)*8).prefix(8)
+            guard p == 1 || !window.isEmpty else { return error("Finding page out of range.") }
+            // Static native finding codes and numeric counts only. Do not
+            // include source review metadata, project labels or file paths.
+            let rows: [Object] = window.map { ["code":$0.code,"level":$0.level.rawValue,"count":$0.count] }
+            return ["ok":true,"page":p,"total":findings.count,
+                    "omitted":findings.filter { $0.level == .omitted }.count,
+                    "approximation":findings.filter { $0.level == .approximation }.count,
+                    "limit":findings.filter { $0.level == .limit }.count,
+                    "findings":rows,"visibility_layers":receipt.counts["visibilityLayers"] ?? 0,
+                    "smart_visibility_layers":receipt.counts["smartVisibilityLayers"] ?? 0,
+                    "verified_in_desktop_moho":false,"scope":"current_project_preflight_only"]
+        }
+
+        private mutating func read_inspect_action_source(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            return inspectActionSource(a)
+        }
+
+        private mutating func read_inspect_action_placement(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            return inspectActionPlacement(a)
+        }
+
+        private mutating func read_inspect_rig_group_edit(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            return inspectRigGroupEdit(a)
+        }
+
+        private mutating func read_inspect_layer_comp_update(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            return inspectLayerCompUpdate(a)
+        }
+
+        private mutating func read_inspect_project(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["kind","page"]),let p = page(a), let kind = a["kind"] as? String else { return error("Invalid inspection.") }
+            if kind == "scene" {
+                guard p == 1 else { return error("Scene has one page.") }
+                var scene:Object = ["ok":true,"width":draft.canvasWidth,"height":draft.canvasHeight,"duration":draft.duration,
+                        "fps":draft.frameRate,"playhead":at,"layers":draft.layers.count,"bones":draft.bones.count,
+                        "actions":draft.actionList.count,"transparent":draft.transparentBackground,"edits":report.items.count]
+                let clock = draft.frameClock
+                guard let frames = clock.count(seconds:draft.duration) else { return error("Invalid project frame clock.") }
+                scene["fps_numerator"] = clock.numerator
+                scene["fps_denominator"] = clock.denominator
+                scene["frame_count"] = frames
+                scene["last_frame"] = frames - 1
+                scene["last_timecode"] = clock.timecode(frames - 1)
+                if let lens = draft.camera.multiplane {
+                    scene["multiplane"] = ["enabled":lens.enabled,"legacy_blur":lens.aperture,
+                                           "authored_focus_m":lens.focusDistance(at:at),
+                                           "photographic":lens.photoDefocus != nil,
+                                           "painter_order":lens.trueDistanceSort == true ? "distance" : "depth"]
+                    if let photo = lens.photoDefocus, let iris = photo.iris {
+                        let actual = Pose(project:draft,time:at).depthPlanes?.resolvedLens.photoDefocus
+                        scene["physical_pupil"] = ["focal_mm":photo.focalMM,"base_f_number":photo.fNumber,
+                            "evaluated_f_number":(actual ?? photo).fNumber(at:at),"sensor_mm":photo.sensorMM,
+                            "blades":iris.blades,"angle":iris.angle,"squeeze":iris.squeeze,
+                            "rays":iris.footprint().taps.count,"scope":"configured_not_rendered",
+                            "correlated_projected_mattes":CompositeMaskGraph.usesSampledPupil(draft),
+                            "true_distance_basis":CompositeMaskGraph.usesSampledPupil(draft)
+                                ? "origin_per_raw_pupil_eye" : "centre_eye"] as Object
+                    }
+                    if let settings = lens.stereo {
+                        var stereo:Object = ["enabled":lens.enabled,"baseline_mm":settings.baselineMM,
+                                             "convergence_m":settings.convergenceM,"layout":settings.layout.rawValue,
+                                             "swap_eyes":settings.swapEyes]
+                        if lens.enabled, let graph = try? CompositeMaskGraph.plan(draft), graph.usesProjectedMattes {
+                            stereo["composite_matte_recipe"] = CompositeMaskGraph.usesSampledPupil(draft)
+                                ? "per_eye_correlated_pupil_rays"
+                                : (graph.usesGaussianMatte
+                                    ? "per_eye_sharp_alpha_then_plane_gaussian" : "per_eye_sharp_alpha")
+                            stereo["composite_sources"] = graph.order.count
+                        }
+                        scene["stereo"] = stereo
+                    }
+                }
+                if let recipe = draft.camera.exposure, recipe.active {
+                    let scan = recipe.readout ?? 0, profile = recipe.profile?.rawValue ?? "box"
+                    let values:Object = ["active":true,"angle":recipe.angle,"samples":recipe.samples,
+                                         "grain":recipe.grain,"seed":recipe.seed,"phase":recipe.phase,
+                                         "readout_frames":scan,"transmission":profile]
+                    scene["shutter"] = values
+                } else { scene["shutter"] = ["active":false] }
+                if let recipe = StudioInventory.projectedMatteExposure(draft) {
+                    scene["matte_exposure"] = recipe
+                    if var stereo = scene["stereo"] as? Object {
+                        stereo["temporal_sampling"] = "independent_eyes_before_delivery_layout"
+                        scene["stereo"] = stereo
+                    }
+                }
+                return scene
+            }
+            let objects:[(String,UUID)]
+            if kind == "layers" { objects = draft.layers.map { ($0.name,$0.id) } }
+            else if kind == "bones" { objects = draft.bones.map { ($0.name,$0.id) } }
+            else { return error("Unknown inspection kind.") }
+            let entries = objects.dropFirst((p-1)*6).prefix(6)
+            guard !entries.isEmpty || p == 1 else { return error("Page out of range.") }
+            let names = entries.map { AnimationAgent.safeLabel($0.0,keys:keys) ?? "[private label]" }
+            let ids = entries.map { AnimationAgent.safeLabel($0.0,keys:keys) == nil ? "" : $0.1.uuidString }
+            return ["ok":true,"kind":kind,"page":p,"page_size":6,"total":objects.count,"names":names,"ids":ids]
+        }
+
+        private mutating func read_inspect_layer_pose(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["target","time"],
+                  let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let layer = StudioActions.exactLayer(target,in:draft),
+                  AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                  let number = a["time"],let data = try? JSONSerialization.data(withJSONObject:[number]),
+                  let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  time.isFinite,(0...draft.duration).contains(time)
+            else { return error("Specify a unique visible-to-agent layer and absolute clip time.") }
+            let pose = Pose(project:draft,time:time)
+            // Use resolved member routing as well as the authored eye.
+            guard let resolved = try? MemberMask.resolve(draft.sortedLayers),
+                  let receiver = resolved.first(where:{ $0.id == layer.id }),
+                  let matrix = pose.layerTransform[layer.id] else {
+                return error("Layer pose or member mask routing is unavailable.")
+            }
+            let pivot = matrix.apply(layer.pivot)
+            let opacity = pose.effectiveOpacity(receiver)
+            let camera = pose.camera
+            guard (matrix.array+[pivot.x,pivot.y,opacity,camera.center.x,camera.center.y,camera.zoom]).allSatisfy(\.isFinite),
+                  camera.zoom > 0 else { return error("Nonfinite evaluated layer or camera pose.") }
+            let projected = pose.depthPlanes != nil
+            var result:Object = ["ok":true,"id":layer.id.uuidString,"time":time,
+                                 "kind":layer.kind.rawValue,"matrix":matrix.array,
+                                 "matrix_space":projected ? "evaluated_plane_affine" : "stage",
+                                 "pivot":[pivot.x,pivot.y],"opacity_gate":opacity,
+                                 "display_gate":opacity > 0.001,"renderable":layer.isRenderable,
+                                 "authored_eye":layer.visible,"has_parent":layer.parentID != nil,
+                                 "hold_local_shutter":layer.holdLocalShutter == true,
+                                 "camera_center":[camera.center.x,camera.center.y],"camera_zoom":camera.zoom,
+                                 "multiplane":projected,"bounds_kind":"transformed_rest_box_not_rendered"]
+            if layer.planeTravel != nil || StudioPlaneTravel.claims(goal) {
+                let stops = layer.planeTravel?.keys ?? []
+                let samples = stops.map { draft.planeDistance(for:layer.id,at:$0.time) }
+                var readback:Object = ["base_m":layer.planeDistance ?? MultiplaneCamera.reference,
+                    "key_seconds":stops.map(\.time),"key_metres":stops.map(\.value),
+                    "sampled_metres":samples,"enabled":projected]
+                if let sheet = pose.depthPlanes?[layer.id] {
+                    readback["current_m"] = sheet.distance
+                    readback["sigma_px"] = sheet.sigma
+                }
+                result["plane_travel"] = readback
+            }
+            if layer.kind == .group, layer.isolatedGroup == true, let lens = pose.depthPlanes?.resolvedLens {
+                let mode = layer.childPlaneOrder ?? (lens.trueDistanceSort == true ? .distance : .depth)
+                result["child_painter_order"] = ["setting":layer.childPlaneOrder?.rawValue ?? "inherit",
+                    "effective":mode.rawValue,
+                    "basis":mode == .distance && CompositeMaskGraph.usesSampledPupil(draft)
+                        ? "origin_per_raw_pupil_eye" : "configured_order",
+                    "scope":"owned_children_not_rendered"]
+            }
+            if let parent = draft.layer(layer.parentID),AnimationAgent.safeLabel(parent.name,keys:keys) != nil {
+                result["parent_id"] = parent.id.uuidString
+            }
+            let b = layer.bounds
+            if !b.isEmpty {
+                let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
+                    .map { matrix.apply($0) }
+                guard corners.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return error("Nonfinite rest-box proxy.") }
+                let box = Rect.bounding(points:corners)
+                result["proxy_bounds"] = [box.minX,box.minY,box.maxX,box.maxY]
+                if !projected {
+                    let half = Vec2(draft.canvasWidth/2,draft.canvasHeight/2)
+                    let screen = corners.map { ($0-camera.center)*max(0.01,camera.zoom)+half }
+                    guard screen.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return error("Nonfinite camera proxy.") }
+                    let r = Rect.bounding(points:screen)
+                    result["canvas_proxy_bounds"] = [r.minX,r.minY,r.maxX,r.maxY]
+                    result["proxy_intersects_canvas"] = r.maxX > 0 && r.maxY > 0 &&
+                        r.minX < draft.canvasWidth && r.minY < draft.canvasHeight
+                }
+            }
+            // Never trim stop arrays in an edit proof. Long rational
+            // sequences can otherwise crowd the pose out of its 2 KiB
+            // receipt. Other goals keep the complete placement evidence.
+            if let info = result["plane_travel"] as? Object,
+               let encoded = try? JSONSerialization.data(withJSONObject:result,options:.sortedKeys),
+               encoded.count > 2048 {
+                if StudioPlaneTravel.claims(goal) {
+                    return ["ok":true,"id":layer.id.uuidString,"time":time,
+                            "scope":"depth_only","multiplane":projected,"plane_travel":info]
+                }
+                result["plane_travel"] = ["keys_omitted":true,"count":layer.planeTravel?.keys.count ?? 0] as Object
+            }
+            return result
+        }
+
+        private mutating func read_inspect_mask_stack(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["target","time","page"],let p = page(a),
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let layer = StudioActions.exactLayer(target,in:draft),
+                  AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                  let timeArg = a["time"],let timeData = try? JSONSerialization.data(withJSONObject:[timeArg]),
+                  let time = (try? JSONDecoder().decode([Double].self,from:timeData))?.first,
+                  time.isFinite,(0...draft.duration).contains(time),
+                  let resolved = try? MemberMask.resolve(draft.sortedLayers),
+                  let receiver = resolved.first(where:{ $0.id == layer.id }),
+                  let graph = try? CompositeMaskGraph.plan(draft,resolved:resolved)
+            else { return error("Specify a unique visible-to-agent layer, valid clip time and resolvable matte graph.") }
+            let entries = receiver.maskStencils
+            let pageSize = 4
+            let start = (p-1)*pageSize
+            guard p == 1 || start < entries.count else { return error("Mask page out of range.") }
+            let window = entries.enumerated().dropFirst(start).prefix(pageSize)
+            let pose = Pose(project:draft,time:time)
+            let offsetSource:UUID?
+            if time == at, goal.hasPrefix("蒙版胶片偏移"),
+               let action = StudioPhrases.plan(goal)?.actions.first, action.shape == "plate_offset",
+               StudioActions.exactLayer(action.target,in:draft)?.id == layer.id {
+                offsetSource = StudioActions.exactLayer(action.switchTo,in:draft)?.id
+            } else { offsetSource = nil }
+            var rows = [Object]()
+            for (i,entry) in window {
+                guard let source = resolved.first(where:{ $0.id == entry.source }),
+                      let original = draft.layer(entry.source) else { return error("Unresolved matte source.") }
+                let safe = AnimationAgent.safeLabel(original.name,keys:keys) != nil
+                let alpha = pose.stencilOpacity[source.id] ?? 1
+                guard alpha.isFinite else { return error("Invalid sampled opacity.") }
+                var row:Object = ["index":i,"source_id":safe ? source.id.uuidString : "",
+                                  "kind":source.kind.rawValue,"operation":entry.operation.rawValue,
+                                  "opacity":entry.opacity,"source_opacity":alpha,
+                                  "inverted":entry.inverted,"exclude_strokes":entry.excludeStrokes == true,
+                                  "expand_pixel":entry.expandPixel == true,"composited":entry.composited == true,
+                                  "begins_product":entry.beginsProduct,"source_display_gate":pose.effectiveOpacity(source) > 0.001]
+                if safe, graph.usesProjectedMattes, entry.expandPixel == true, entry.composited != true,
+                   let registration = MaskStackEdit.PupilPlateRegistration(layer:original),
+                   let matrix = pose.layerTransform[source.id] {
+                    // Report only a witnessed signed local basis, not a
+                    // scale flag that the actual projection ignored.
+                    let expected = AffineTransform.rotation(radians:Double(registration.degrees)*Angle.deg2rad)
+                        * AffineTransform.scale(registration.mirrored ? -1 : 1,registration.mirroredY ? -1 : 1)
+                    let residual = abs(matrix.a-expected.a)+abs(matrix.b-expected.b)
+                        + abs(matrix.c-expected.c)+abs(matrix.d-expected.d)
+                    if residual <= 1e-8 {
+                        row["plate_degrees"] = registration.degrees
+                        row["plate_mirrored"] = registration.mirrored
+                        row["plate_mirrored_y"] = registration.mirroredY
+                        if offsetSource == source.id {
+                            let corner = matrix.apply(Vec2(original.bounds.minX,original.bounds.minY))
+                            if corner.x.isFinite && corner.y.isFinite { row["plate_anchor"] = [corner.x,corner.y] }
+                        }
+                    }
+                }
+                if entry.composited == true {
+                    row["subtree_members"] = graph.members[source.id]?.count ?? 0
+                    row["graph_order"] = graph.order.firstIndex(of:source.id) ?? -1
+                }
+                rows.append(row)
+            }
+            return ["ok":true,"layer":layer.id.uuidString,"time":time,"page":p,"page_size":pageSize,
+                    "page_count":max(1,(entries.count+pageSize-1)/pageSize),
+                    "has_more":start+rows.count < entries.count,
+                    "authored_total":layer.maskStencils.count,"resolved_total":entries.count,
+                    "inherited_or_routed":entries != layer.maskStencils,
+                    "receiver_visible_gate":pose.isVisible(receiver),
+                    "member_seed":layer.memberMask?.seed.rawValue ?? "",
+                    "composite_sources":graph.order.count,"projected":graph.usesProjectedMattes,
+                    "per_eye_projection":graph.usesProjectedMattes && draft.camera.multiplane?.stereo != nil,
+                    "per_sample_projection":graph.usesProjectedMattes && draft.camera.exposure?.active == true,
+                    "per_pupil_projection":CompositeMaskGraph.usesSampledPupil(draft),
+                    "pupil_expansion_canvas_px":graph.pupilExpansion().depth,
+                    "pupil_expansion_taps":graph.pupilExpansion().depth > 0 ? 9 : 0,
+                    "gaussian_after_clip":graph.usesGaussianMatte && (pose.depthPlanes?.resolvedLens.aperture ?? 0) > 0,
+                    "space":"matte_expression_not_pixel_coverage","items":rows]
+        }
+
+        private mutating func read_inspect_vector_pose(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["target","shape","page","time"],let p = page(a),
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let layer = StudioActions.exactLayer(target,in:draft),
+                  AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                  layer.kind == .vector,layer.warpCage == nil,layer.jointPatch == nil,
+                  let base = layer.art,
+                  let timeArg = a["time"],let timeData = try? JSONSerialization.data(withJSONObject:[timeArg]),
+                  let time = (try? JSONDecoder().decode([Double].self,from:timeData))?.first,
+                  time.isFinite,(0...draft.duration).contains(time),
+                  let shapeArg = a["shape"],let shapeData = try? JSONSerialization.data(withJSONObject:[shapeArg]),
+                  let shape = (try? JSONDecoder().decode([Int].self,from:shapeData))?.first,
+                  base.shapes.indices.contains(shape),base.shapes[shape].commands.count <= 4096
+            else { return error("Specify an ordinary vector layer, a nonnegative shape index, and a valid clip time. Use inspect_cage for cages.") }
+            // The rendered pose includes multiplane affine projection.
+            // Use the same constraint evaluation without that projection
+            // so the promised stage coordinates are truly pre-camera.
+            let pose = Pose.unprojected(project:draft,time:time)
+            guard let value = VectorPointPose(layer:layer,pose:pose),
+                  value.local.pointTopology == base.pointTopology,
+                  value.posed.pointTopology == base.pointTopology
+            else { return error("Evaluated control topology differs from the original; inspect authored geometry instead.") }
+            let stage = value.canvas
+            guard stage.pointTopology == base.pointTopology else { return error("Stage control topology differs.") }
+            let authored = PointEditing.points(in:VectorArt(shapes:[value.local.shapes[shape]]))
+            let skinned = PointEditing.points(in:VectorArt(shapes:[value.posed.shapes[shape]]))
+            let world = PointEditing.points(in:VectorArt(shapes:[stage.shapes[shape]]))
+            guard authored.count == world.count,world.count == skinned.count else { return error("Point correspondence differs.") }
+            let indices = authored.indices.dropFirst((p-1)*4).prefix(4)
+            guard !indices.isEmpty || p == 1 else { return error("Vector pose page out of range.") }
+            var rows = [Object]()
+            for i in indices {
+                let local = authored[i],deformed = skinned[i],point = world[i]
+                guard local.ref == point.ref,point.ref == deformed.ref,
+                      [local.position,deformed.position,point.position].allSatisfy({ $0.x.isFinite && $0.y.isFinite })
+                else { return error("Nonfinite or unmatched evaluated control point.") }
+                rows.append(["index":i,"command":local.ref.command,"role":String(describing:local.ref.role),
+                             "authored":[local.position.x,local.position.y],
+                             "skinned":[deformed.position.x,deformed.position.y],
+                             "stage":[point.position.x,point.position.y]])
+            }
+            return ["ok":true,"layer":layer.id.uuidString,"shape":shape,"time":time,"page":p,"page_size":4,
+                    "total":authored.count,"points":rows,"visible_gate":pose.isVisible(layer),
+                    "smart_shapes":layer.hasSmartShapes,"bound_bones":layer.boundBoneIDs.count,
+                    "space":"stage_before_camera_and_compositing"]
+        }
+
+        private mutating func read_inspect_solid_fill(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["target","shape","frame"],
+                  let name = a["target"] as? String, AnimationAgent.safeLabel(name,keys:keys) != nil,
+                  let layer = StudioActions.exactLayer(name,in:draft), layer.kind == .vector,
+                  AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                  let index = number(a["shape"],0...65535), let frame = number(a["frame"],1...FrameClock.maxProductionFrames),
+                  let time = VectorSolidFillEdit.keyTime(frame,in:draft),
+                  let art = layer.art, art.shapes.indices.contains(index),
+                  VectorSolidFillEdit.keyEligible(art.shapes[index]) else {
+                return error("Specify an existing local solid fill and a valid non-setup project frame.")
+            }
+            let shape = art.shapes[index], track = shape.paintStyle
+            let key = track?.keys.first(where:{ $0.time == time })?.gradient.fromHex
+            return ["ok":true,"layer":layer.id.uuidString,"shape":index,"frame":frame,"time":time,
+                    "setup_rgba":shape.fillHex,"sample_rgba":track?.sample(at:time).fromHex ?? shape.fillHex,
+                    "has_key":key != nil,"key_rgba":key ?? ""]
+        }
+
+        private mutating func read_inspect_geometry(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["target","shape","page","time"]),let p = page(a),
+                  let timeArg = a["time"],let timeData = try? JSONSerialization.data(withJSONObject:[timeArg]),
+                  let times = try? JSONDecoder().decode([Double].self,from:timeData),
+                  let time = times.first,time.isFinite,time >= 0,time <= draft.duration,
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let shapeArg = a["shape"],let encoded = try? JSONSerialization.data(withJSONObject:[shapeArg]),
+                  let indices = try? JSONDecoder().decode([Int].self,from:encoded),
+                  let index = indices.first,(-2...16383).contains(index),
+                  let layer = StudioActions.exactLayer(target,in:draft),
+                  AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                  layer.kind == .vector, let art = layer.vectorArt(at:time,samplingPaint:false)
+            else { return error("Specify a unique visible-to-agent vector layer, valid shape index and absolute clip time.") }
+            if call.name == "inspect_ink" {
+                guard art.shapes.indices.contains(index),art.shapes[index].commands.count <= 4096 else {
+                    return error("Specify a valid shape index for ink inspection.")
+                }
+                // Use the authored pen, not a style baked into an image.
+                let source = art.shapes[index], profile = source.ink ?? InkProfile()
+                let indices = source.commands.indices
+                let window = indices.dropFirst((p-1)*6).prefix(6)
+                guard !window.isEmpty || p == 1 else { return error("Ink page out of range.") }
+                let rows:[Object] = window.map { i in
+                    var row:Object = ["command":i,"hidden_edge":profile.hiddenEdges.contains(i)]
+                    if source.commands[i].endPoint != nil {
+                        let sample = profile.stop(i,on:source,at:time)
+                        row["width"] = sample.width; row["color"] = sample.hex
+                        if let base = profile.stops.first(where:{ $0.command == i && $0.time == nil }),
+                           let input = base.adjustablePressure {
+                            row["pressure"] = input.force; row["base_rgba"] = base.hex
+                            if let pigment = base.adjustablePigment { row["source_rgb"] = pigment.source }
+                        }
+                    }
+                    return row
+                }
+                let reveal = profile.sample(at:time), brush = profile.brush(at:time)
+                var result: Object = ["ok":true,"layer":layer.id.uuidString,"shape":index,"time":time,"page":p,"page_size":6,
+                        "total":indices.count,"has_ink":source.ink != nil,"has_stroke":source.strokeHex != nil && source.strokeWidth > 0,
+                        "reveal_start":reveal.start,"reveal_end":reveal.end,"width_scale":reveal.widthScale,
+                        "flow":reveal.route.rawValue,"stagger":reveal.spacing,
+                        "jitter":brush.jitter,"width_noise":brush.widthNoise,"color_noise":brush.colorNoise,
+                        "stops":rows]
+                if let pressure = profile.pressureSummary {
+                    result["pressure_opacity_percent"] = pressure.strength
+                    result["pressure_count"] = pressure.count
+                    result["pressure_alpha_min"] = pressure.minimum
+                    result["pressure_alpha_max"] = pressure.maximum
+                    if let tone = profile.driftSummary {
+                        result["pressure_hsv"] = [tone.drift.hue,tone.drift.saturation,tone.drift.value]
+                        result["pressure_full_rgb"] = tone.fullRGB
+                        result["pressure_drift_count"] = tone.count
+                        result["pressure_shifted"] = tone.shifted
+                        result["pressure_example"] = ["command":tone.command,"source_rgb":tone.originalRGB,
+                                                      "base_rgba":tone.baseRGBA] as Object
+                    }
+                }
+                return result
+            }
+            if index == -2 {
+                let keys = layer.pointAnimation?.keys ?? []
+                let window = keys.dropFirst((p-1)*8).prefix(8)
+                guard !window.isEmpty || p == 1 else { return error("Key page out of range.") }
+                let rows:[Object] = window.map { key in
+                    ["time":key.time,"hold":key.hold,"easing":key.easing.rawValue]
+                }
+                return ["ok":true,"layer":layer.id.uuidString,"page":p,"page_size":8,
+                        "total":keys.count,"keys":rows]
+            }
+            if index == -1 {
+                let shapes = art.shapes.indices.dropFirst((p-1)*8).prefix(8).map { i in
+                    ["shape":i,"commands":art.shapes[i].commands.count]
+                }
+                guard !shapes.isEmpty || p == 1 else { return error("Shape page out of range.") }
+                return ["ok":true,"layer":layer.id.uuidString,"page":p,"page_size":8,
+                        "total":art.shapes.count,"keyed":layer.hasPointKeys,"time":time,"shapes":shapes]
+            }
+            guard art.shapes.indices.contains(index), art.shapes[index].commands.count <= 4096 else {
+                return error("Shape missing or too complex for indexed inspection.")
+            }
+            // A temporary one-shape copy preserves its command indices.
+            // No image bytes, text content or paths leave the document.
+            let points = PointEditing.points(in:VectorArt(shapes:[art.shapes[index]]))
+            let window = points.dropFirst((p-1)*8).prefix(8)
+            guard !window.isEmpty || p == 1,window.allSatisfy({ VectorPointAnimation.valid($0.position) }) else {
+                return error("Point page out of range or invalid coordinates.")
+            }
+            let rows:[Object] = window.enumerated().map { offset,pt in
+                ["index":(p-1)*8+offset,"command":pt.ref.command,"role":String(describing:pt.ref.role),
+                 "x":pt.position.x,"y":pt.position.y]
+            }
+            return ["ok":true,"layer":layer.id.uuidString,"shape":index,"page":p,"page_size":8,
+                    "total":points.count,"space":"layer_local_authored","time":time,"points":rows]
+        }
+
+        private mutating func read_inspect_bucket(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["target","time","page","x","y"]),let p = page(a),
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let layer = StudioActions.exactLayer(target,in:draft),
+                  AnimationAgent.safeLabel(layer.name,keys:keys) != nil,layer.kind == .vector,
+                  let t = a["time"],let x = a["x"],let y = a["y"],
+                  let data = try? JSONSerialization.data(withJSONObject:[t,x,y]),
+                  let numbers = try? JSONDecoder().decode([Double].self,from:data),numbers.count == 3,
+                  numbers[0].isFinite,(0...draft.duration).contains(numbers[0]),
+                  VectorPointAnimation.valid(Vec2(numbers[1],numbers[2])),
+                  let art = layer.vectorArt(at:numbers[0],samplingPaint:false),
+                  let resolved = try? art.resolvingBucketRegions(),
+                  resolved.shapes.count == art.shapes.count
+            else { return error("Specify a valid vector layer, clip time and target-local seed.") }
+            let indices = art.shapes.indices.filter { art.shapes[$0].bucketRole != nil }
+            let window = indices.dropFirst((p-1)*6).prefix(6)
+            guard !window.isEmpty || p == 1 else { return error("Bucket page out of range.") }
+            let rows:[Object] = window.compactMap { index in
+                guard let role = art.shapes[index].bucketRole else { return nil }
+                return ["shape":index,"role":role.rawValue,"commands":resolved.shapes[index].commands.count,
+                        "generated":role.isPaint,"active":role.isPaint && !resolved.shapes[index].commands.isEmpty,
+                        "color":role.isPaint ? art.shapes[index].fillHex : ""]
+            }
+            let seed = Vec2(numbers[1],numbers[2])
+            var hit:Object = ["solid_hit":false]
+            do {
+                let result = try VectorBucket.sample(layerID:layer.id,seed:seed,time:numbers[0],in:draft)
+                hit = ["solid_hit":true,"shape":result.index,"color":result.color,"same_color_count":result.matches]
+            } catch VectorBucket.Problem.protected {
+                hit["reason"] = "protected_paint"
+            } catch VectorBucket.Problem.seed {
+                hit["reason"] = "empty_or_on_stroke"
+            } catch {
+                hit["reason"] = "sample_unavailable"
+            }
+            var reply:Object = ["ok":true,"layer":layer.id.uuidString,"time":numbers[0],"page":p,"page_size":6,
+                "total":indices.count,"has_linked_fill":art.hasBucketRegions,"slots":rows,"seed":hit]
+            // Report the current, sampled terminal addresses, not a
+            // nearest-neighbour guess. They shift by one on insertion.
+            let inspectSeam = matchesLoopInspection(call) && exactLoopAction?.shape == "seam"
+            if art.hasBucketSeam || inspectSeam {
+                let slots = art.shapes.indices.filter { indices.isEmpty || art.shapes[$0].bucketRole == .rim }
+                reply["seam_limit"] = VectorArt.bucketSeamLimit
+                if let seam = try? art.bucketSeam(slots) {
+                    reply["seam_gap"] = seam.gap
+                    reply["seam_endpoints"] = [seam.first,seam.last].map { ["shape":$0.shape,"command":$0.command] }
+                }
+                if let i = art.shapes.firstIndex(where:{ $0.bucketRole == .seam }) {
+                    reply["seam_active"] = !resolved.shapes[i].commands.isEmpty
+                }
+            }
+            if let exact = exactLoopAction, matchesLoopInspection(call),
+               let baseline = original.layer(layer.id), let old = baseline.art, let now = layer.art {
+                let sources = now.shapes.dropFirst().map { s -> VectorShape in
+                    var copy = s; copy.bucketRole = nil; return copy
+                }
+                reply["authored_anchors"] = PointEditing.points(in:now).filter { $0.ref.role == .anchor }.count
+                let closing = exact.shape == "seam"
+                let intended = baseline.vectorArt(at:numbers[0],samplingPaint:false)
+                    .flatMap { try? VectorBucket.ringSelection(in:$0,seed:seed,closingSeam:closing) }
+                let persisted = Set(now.shapes.dropFirst().enumerated().compactMap { i,shape in shape.bucketRole == .rim ? i : nil })
+                let role:BucketRole = closing ? .seam : .positive
+                let correctKind = closing ? now.hasBucketSeam : now.hasBucketLoop
+                let correctSlot = now.shapes.first?.bucketRole == role && now.shapes.first?.commands.isEmpty == true
+                let preserved = sources == old.shapes && layer.pointAnimation?.keys == baseline.pointAnimation?.keys
+                let exactHit = hit["shape"] as? Int == 0 && (hit["color"] as? String)?.uppercased() == exact.color.uppercased()
+                if closing { reply["seam_geometry_ready"] = intended != nil }
+                reply[exact.shape+"_component"] = intended?.sorted() ?? []
+                reply[exact.shape+"_verified"] = plan.actions == [exact] && correctKind && correctSlot &&
+                    intended == persisted && preserved && exactHit
+            }
+            return reply
+        }
+
+        private mutating func read_inspect_liquid(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["target","time","shape"]),
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let layer = StudioActions.exactLayer(target,in:draft),layer.kind == .vector,
+                  AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                  let t = a["time"],let s = a["shape"],
+                  let timeData = try? JSONSerialization.data(withJSONObject:[t]),
+                  let shapeData = try? JSONSerialization.data(withJSONObject:[s]),
+                  let time = try? JSONDecoder().decode([Double].self,from:timeData).first,
+                  let index = try? JSONDecoder().decode([Int].self,from:shapeData).first,
+                  time.isFinite,(0...draft.duration).contains(time),
+                  let source = layer.vectorArt(at:time,samplingPaint:false),
+                  source.shapes.indices.contains(index),
+                  let span = source.painterBlocks.first(where:{ $0.contains(index) }),
+                  span.count <= 33
+            else { return error("Specify a valid source shape index, vector layer and clip time.") }
+            let art = source.samplingRadii(at:time)
+            let block = VectorArt(shapes:Array(art.shapes[span]))
+            guard block.hasLiquidShapes else { return error("The selected source is not a liquid block.") }
+            guard let resolved = try? block.resolvingLiquidShapes(at:time) else {
+                return error("Liquid geometry could not be resolved at this time.")
+            }
+            let contours = resolved.shapes.filter { !$0.commands.isEmpty }
+            let bounds = VectorArt.computeBounds(contours)
+            let operand = art.shapes[index]
+            let base = art.shapes[span.lowerBound]
+            return ["ok":true,"layer":layer.id.uuidString,"time":time,
+                    "source_shape":index,"base_shape":span.lowerBound,"end_shape":span.upperBound-1,
+                    "operation":operand.liquidMode.rawValue,"sampled_radius":operand.liquidRounding ?? (operand.liquidMode == .blend ? 12 : 0),
+                    "hollow":base.liquidHollow == true,"source_commands":operand.commands.count,
+                    "resolved_nonempty_shapes":contours.count,
+                    "resolved_commands":contours.reduce(0){ $0+$1.commands.count },
+                    "bounds":[bounds.minX,bounds.minY,bounds.maxX,bounds.maxY],
+                    "space":"authored_local_before_skinning"]
+        }
+
+        private mutating func read_inspect_ik_group_range(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let comparison = call.name == "inspect_ik_group_comparison"
+            let clock = draft.frameClock, oldClock = original.frameClock
+            guard Set(a.keys) == ["targets","first_frame","count","tolerance_px"],
+                  let literal = a["targets"] as? String,literal.utf8.count <= 512,
+                  let total = clock.count(seconds:draft.duration),total > 0,
+                  let first = number(a["first_frame"],0...(total-1)),
+                  let count = number(a["count"],1...(comparison ? 60 : 120)),count <= total-first,
+                  let raw = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  tolerance.isFinite,tolerance > 0 else {
+                return error("Specify 2–4 exact IK tips, shared frame window and positive finite tolerance.")
+            }
+            let names = literal.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) }
+            guard (2...4).contains(names.count) else { return error("Choose two to four distinct IK tips.") }
+            var tips:[Bone] = [], seen = Set<UUID>()
+            for name in names {
+                guard AnimationAgent.safeLabel(name,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(name,in:draft),bone.ikTargetID != nil,
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,seen.insert(bone.id).inserted else {
+                    return error("Every requested tip must uniquely identify a different IK-controlled bone.")
+                }
+                tips.append(bone)
+            }
+            if comparison {
+                guard !plan.actions.isEmpty,draft != original,
+                      clock.numerator == oldClock.numerator,clock.denominator == oldClock.denominator,
+                      let oldTotal = oldClock.count(seconds:original.duration),first < oldTotal,count <= oldTotal-first,
+                      tips.allSatisfy({ original.bone($0.id)?.ikTargetID != nil }) else {
+                    return error("Comparison requires staged edits, unchanged clock and identical existing IK tip IDs.")
+                }
+            }
+            typealias Sample = (error:Double,influence:Double,goal:Vec2,end:Vec2)
+            func samples(_ project:Project,_ frame:Int) -> [Sample?] {
+                let time = clock.seconds(frame)
+                let pose = Pose(project:project,time:time)
+                let evaluated = project.evaluatingActions(at:time)
+                return tips.map { source -> Sample? in
+                    guard let bone = evaluated.bone(source.id),bone.ikTargetID != nil,
+                          !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil,
+                          let goal = bone.ikGoal(at:time,resolve:{ id in
+                              pose.inactiveBoneIDs.contains(id) ? nil : pose.boneWorld[id]?.apply(.zero)
+                          }) else { return nil }
+                    let influence = bone.ikChain?.influence.value(at:time) ?? 1
+                    let end = pose.boneTail(bone),residual = end.distance(to:goal)
+                    guard residual.isFinite,influence.isFinite,(0...1).contains(influence) else { return nil }
+                    return (residual,influence,goal,end)
+                }
+            }
+            var states = Array(repeating:"",count:tips.count),group = ""
+            var peaks = Array<Double?>(repeating:nil,count:tips.count)
+            var oldPeaks = peaks, goalShift = peaks, endpointShift = peaks
+            var partial = Array(repeating:0,count:tips.count), changedInfluence = partial
+            for frame in first..<(first+count) {
+                if Task.isCancelled { return error("Group IK inspection cancelled.") }
+                let now = samples(draft,frame)
+                let before = comparison ? samples(original,frame) : []
+                var codes:[String] = []
+                for i in tips.indices {
+                    var code = "M"
+                    if let value = now[i] {
+                        if value.influence < 1 { partial[i] += 1 }
+                        if !comparison {
+                            peaks[i] = max(peaks[i] ?? value.error,value.error)
+                            code = value.error > tolerance ? "O" : "W"
+                        } else if let previous = before[i] {
+                            let goal = value.goal.distance(to:previous.goal),end = value.end.distance(to:previous.end)
+                            let change = value.error-previous.error
+                            if goal.isFinite,end.isFinite,change.isFinite {
+                                peaks[i] = max(peaks[i] ?? value.error,value.error)
+                                oldPeaks[i] = max(oldPeaks[i] ?? previous.error,previous.error)
+                                goalShift[i] = max(goalShift[i] ?? goal,goal)
+                                endpointShift[i] = max(endpointShift[i] ?? end,end)
+                                if abs(value.influence-previous.influence) > 1e-9 { changedInfluence[i] += 1 }
+                                code = change > tolerance ? "R" : change < -tolerance ? "I" : "S"
+                            }
+                        }
+                    }
+                    states[i] += code; codes.append(code)
+                }
+                if comparison {
+                    group += codes.contains("M") ? "M" : codes.contains("I") && codes.contains("R") ? "X"
+                        : codes.contains("R") ? "R" : codes.contains("I") ? "I" : "S"
+                } else {
+                    group += codes.contains("O") ? "O" : codes.contains("M") ? "M" : "W"
+                }
+            }
+            let rows:[Object] = tips.indices.map { i in
+                var row:Object = ["tip":tips[i].id.uuidString,"states":states[i],"partial":partial[i]]
+                if let peak = peaks[i] { row["peak_px"] = peak }
+                if comparison {
+                    if let peak = oldPeaks[i] { row["before_peak_px"] = peak }
+                    if let shift = goalShift[i] { row["goal_shift_px"] = shift }
+                    if let shift = endpointShift[i] { row["endpoint_shift_px"] = shift }
+                    row["influence_changes"] = changedInfluence[i]
+                }
+                return row
+            }
+            let status:String
+            if comparison {
+                status = group.contains("M") ? "insufficient_evidence" :
+                    group.contains("X") || (group.contains("I") && group.contains("R")) ? "mixed" :
+                    group.contains("R") ? "regressed" : group.contains("I") ? "improved" : "unchanged"
+            } else {
+                status = group.contains("O") ? "outside_tolerance" :
+                    group.contains("M") ? "insufficient_evidence" : "within_tolerance"
+            }
+            return ["ok":true,"first_frame":first,"count":count,"fps_numerator":clock.numerator,
+                    "fps_denominator":clock.denominator,"tolerance_px":tolerance,
+                    "group_states":group,"tips":rows,"status":status,
+                    "scope":comparison ? "paired_residual_change_not_contact" : "weighted_goal_residual_not_contact",
+                    "pixel_verified":false]
+        }
+
+        private mutating func read_inspect_ik_range(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let clock = draft.frameClock
+            guard Set(a.keys) == ["target","first_frame","count","tolerance_px"],
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let bone = StudioActions.exactBone(target,in:draft),bone.ikTargetID != nil,
+                  AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                  let total = clock.count(seconds:draft.duration),total > 0,
+                  let first = number(a["first_frame"],0...(total-1)),
+                  let count = number(a["count"],1...120),count <= total-first,
+                  let raw = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  tolerance.isFinite,tolerance > 0 else {
+                return error("Specify a unique IK tip, an existing 1–120 frame window and a positive finite tolerance.")
+            }
+            var missing = [Int](),violations = [Int](),partial = 0
+            var peak:Double?,peakFrame:Int?,sum = 0.0
+            var minInfluence:Double?,maxInfluence:Double?
+            for frame in first..<(first+count) {
+                if Task.isCancelled { return error("IK inspection cancelled.") }
+                let time = clock.seconds(frame),pose = Pose(project:draft,time:time)
+                let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
+                let influence = evaluated.ikChain?.influence.value(at:time) ?? 1
+                guard influence.isFinite,(0...1).contains(influence),
+                      !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil,
+                      let goal = evaluated.ikGoal(at:time,resolve:{ id in
+                          pose.inactiveBoneIDs.contains(id) ? nil : pose.boneWorld[id]?.apply(.zero)
+                      }) else { missing.append(frame); continue }
+                let residual = pose.boneTail(evaluated).distance(to:goal)
+                guard residual.isFinite,(sum+residual).isFinite else { missing.append(frame); continue }
+                sum += residual
+                minInfluence = min(minInfluence ?? influence,influence)
+                maxInfluence = max(maxInfluence ?? influence,influence)
+                if influence < 1 { partial += 1 }
+                if peak.map({ residual > $0 }) ?? true { peak = residual; peakFrame = frame }
+                if residual > tolerance { violations.append(frame) }
+            }
+            // Inclusive, absolute frame runs. Never hide violations behind
+            // a truncated page or treat inactive rig frames as a pass.
+            func runs(_ frames:[Int]) -> [[Int]] {
+                var result = [[Int]]()
+                for frame in frames {
+                    if let last = result.indices.last,result[last][1]+1 == frame {
+                        result[last][1] = frame
+                    } else { result.append([frame,frame]) }
+                }
+                return result
+            }
+            let measured = count-missing.count
+            var output:Object = ["ok":true,"tip":bone.id.uuidString,"first_frame":first,"count":count,
+                "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
+                "tolerance_px":tolerance,"measured_count":measured,"missing_count":missing.count,
+                "outside_count":violations.count,"outside_runs":runs(violations),"missing_runs":runs(missing),
+                "partial_influence_frames":partial,
+                "status":!violations.isEmpty ? "outside_tolerance" : missing.isEmpty ? "within_tolerance" : "insufficient_evidence",
+                "scope":"evaluated_ik_endpoint_to_weighted_goal","pixel_verified":false]
+            if let peak,let peakFrame,let minInfluence,let maxInfluence {
+                output["peak_error_px"] = peak; output["peak_frame"] = peakFrame
+                output["mean_error_px"] = sum/Double(measured)
+                output["min_influence"] = minInfluence; output["max_influence"] = maxInfluence
+            }
+            return AnimationAgent.boundedIKRangeReceipt(output,first:first,count:count,
+                                                        missing:missing,violations:violations)
+        }
+
+        private mutating func read_inspect_ik(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["target","time","page"]),let p = page(a),
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let bone = StudioActions.exactBone(target,in:draft),
+                  AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                  let t = a["time"], let data = try? JSONSerialization.data(withJSONObject:[t]),
+                  let times = try? JSONDecoder().decode([Double].self,from:data),
+                  let time = times.first,time.isFinite,(0...draft.duration).contains(time),
+                  bone.ikTargetID != nil
+            else { return error("Specify a unique IK-controlled tip and an absolute clip time.") }
+            let pose = Pose(project:draft,time:time)
+            let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
+            let handles = evaluated.ikTargets(at:time)
+            let window = handles.dropFirst((p-1)*4).prefix(4)
+            guard !window.isEmpty || p == 1 else { return error("Handle page out of range.") }
+            let rows:[Object] = window.map { item in
+                let safe = draft.bone(item.id).flatMap { AnimationAgent.safeLabel($0.name,keys:keys) }
+                var row:Object = ["name":safe ?? "[private label]","id":safe == nil ? "" : item.id.uuidString,
+                                  "weight":item.weight,"active":false]
+                if let transform = pose.boneWorld[item.id],!pose.inactiveBoneIDs.contains(item.id) {
+                    let pt = transform.apply(.zero)
+                    if pt.x.isFinite,pt.y.isFinite {
+                        row["active"] = true; row["position"] = [pt.x,pt.y]
+                    }
+                }
+                return row
+            }
+            var result:Object = ["ok":true,"tip":bone.id.uuidString,"time":time,"page":p,"page_size":4,
+                                 "total_handles":handles.count,"handles":rows,
+                                 "links":evaluated.ikChain?.count ?? 2,
+                                 "influence":evaluated.ikChain?.influence.value(at:time) ?? 1,
+                                 "active":false,"goal_available":false]
+            if !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil {
+                let end = pose.boneTail(evaluated)
+                if end.x.isFinite,end.y.isFinite {
+                    result["active"] = true; result["endpoint"] = [end.x,end.y]
+                    if let goal = evaluated.ikGoal(at:time,resolve:{ id in
+                        pose.inactiveBoneIDs.contains(id) ? nil : pose.boneWorld[id]?.apply(.zero)
+                    }) {
+                        let residual = end.distance(to:goal)
+                        if residual.isFinite {
+                            result["goal_available"] = true; result["goal"] = [goal.x,goal.y]
+                            result["error_px"] = residual
+                        }
+                    }
+                }
+            }
+            return result
+        }
+
+        private mutating func read_inspect_smart_driver_key(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["target","time"],
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let bone = StudioActions.exactBone(target,in:draft),AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                  let raw = a["time"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  time.isFinite,(0...draft.duration).contains(time) else { return error("Choose an exact driver bone and clip time.") }
+            let track = bone.anim.rotation
+            let matches = track.keys.filter { abs($0.time-time) <= 1e-7 }
+            guard matches.count <= 1 else { return error("Ambiguous dial key time.") }
+            var result:Object = ["ok":true,"driver_id":bone.id.uuidString,"time":time,
+                                 "present":!matches.isEmpty,"key_count":track.keys.count,
+                                 "muted":track.isMuted,"verified":false,"driver_available":false,
+                                 "scope":"authored_key_and_evaluated_local_rotation_not_pixels"]
+            if let key = matches.first {
+                result["key_id"] = key.id.uuidString; result["key_time"] = key.time
+                result["key_angle"] = key.value; result["easing"] = key.easing.rawValue
+            }
+            let pose = Pose(project:draft,time:time)
+            if !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil,
+               let angle = pose.dialRotations[bone.id],angle.isFinite {
+                result["driver_available"] = true; result["evaluated_angle"] = angle
+                if let check = latestSmartDriver,check.driver == bone.id,check.action.from == time,
+                   check.action == plan.actions.last,check.expected == draft,
+                   matches.first?.value == check.action.rotate,
+                   matches.first?.easing.rawValue == check.action.ease,
+                   abs(angle-check.action.rotate) < 1e-6 { result["verified"] = true }
+            }
+            return result
+        }
+
+        private mutating func read_inspect_smart_record(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["source","driver","angle"],
+                  let name = a["source"] as? String,let driver = a["driver"] as? String,
+                  [name,driver].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let raw = a["angle"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  angle.isFinite,(0.01...180).contains(abs(angle)) else {
+                return error("Choose an exact action source, driver and signed recording angle.")
+            }
+            let clips = draft.actionList.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            guard clips.count == 1,let clip = clips.first,AnimationAgent.safeLabel(clip.name,keys:keys) != nil else {
+                return error("Choose one visible-to-agent stored action.")
+            }
+            var result:Object = ["ok":true,"source_id":clip.id.uuidString,"duration":clip.duration,
+                                 "angle":angle,"driver_available":false,"verified":false,
+                                 "scope":"stored_action_and_signed_scalar_tracks_not_pixels"]
+            guard let bone = StudioActions.exactBone(driver,in:draft) else {
+                guard Bone.validControlLabel(driver) else { return error("Invalid driver label.") }
+                return result
+            }
+            guard AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Driver unavailable.") }
+            let tracks = (draft.bones.flatMap { $0.smartChannels ?? [] } +
+                          draft.layers.flatMap { $0.smartChannels ?? [] } + (draft.camera.smartChannels ?? []))
+                .filter { $0.driver == bone.id }
+            let signed = tracks.map { $0.stops.filter { $0.angle.sign == angle.sign }.count }
+            result["driver_available"] = true; result["driver_id"] = bone.id.uuidString
+            result["signed_tracks"] = signed.filter { $0 > 0 }.count
+            result["signed_stops"] = signed.reduce(0,+)
+            if let check = latestSmartRecord,check.source == clip.id,check.driver == bone.id,
+               check.action.rotate == angle,check.action == plan.actions.last,check.expected == draft {
+                result["verified"] = true; result["recorded_tracks"] = check.rows
+                result["recorded_stops"] = check.stops; result["muted_skipped"] = check.muted
+                result["constant_skipped"] = check.constant
+                result["source_preserved"] = true
+            }
+            return result
+        }
+
+        private mutating func read_inspect_smart_shape_stop(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["target","driver","angle"],
+                  let target = a["target"] as? String,let name = a["driver"] as? String,
+                  [target,name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let layer = StudioActions.exactLayer(target,in:draft),layer.kind == .vector,layer.art != nil,
+                  let driver = StudioActions.exactBone(name,in:draft),
+                  [layer.name,driver.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let raw = a["angle"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  angle.isFinite,(0.01...180).contains(abs(angle)) else {
+                return error("Choose an exact vector layer, driver and signed corrective angle.")
+            }
+            let tracks = layer.smartShapes ?? []
+            let matches = tracks.filter { $0.driver == driver.id }
+            guard matches.count <= 1 else { return error("Ambiguous corrective driver track.") }
+            let stops = matches.first?.stops.filter { abs($0.angle-angle) <= 1e-7 } ?? []
+            guard stops.count <= 1 else { return error("Ambiguous corrective angle.") }
+            var result:Object = ["ok":true,"layer_id":layer.id.uuidString,"driver_id":driver.id.uuidString,
+                                 "requested_angle":angle,"present":!stops.isEmpty,"track_count":tracks.count,
+                                 "stop_count":matches.first?.stops.count ?? 0,"verified":false,
+                                 "scope":"authored_corrective_stop_not_pixels"]
+            if let stop = stops.first {
+                result["angle"] = stop.angle; result["point_count"] = stop.indices.count
+                result["strength"] = stop.strength; result["easing"] = stop.easing.rawValue
+            }
+            if let check = latestSmartShape,check.layer == layer.id,check.driver == driver.id,
+               check.angle == angle,check.action == plan.actions.last,
+               check.tracks == layer.smartShapes {
+                result["verified"] = true
+            }
+            return result
+        }
+
+        private mutating func read_inspect_smart_shapes(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let detail = call.name == "inspect_smart_shape_point"
+            let fields:Set<String> = detail ? ["target","track","point","time","page"] : ["target","time","page"]
+            guard Set(a.keys) == fields,let p = page(a),
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let layer = StudioActions.exactLayer(target,in:draft),
+                  AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                  layer.kind == .vector,layer.jointPatch == nil,let base = layer.art,
+                  base.shapes.count <= 4096,base.shapes.reduce(0,{ $0+$1.commands.count }) <= 8192,
+                  let raw = a["time"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  time.isFinite,(0...draft.duration).contains(time) else {
+                return error("Specify one exact vector layer, absolute clip time and valid page.")
+            }
+            let rest = PointEditing.points(in:base)
+            guard (1...4096).contains(rest.count) else { return error("Control point budget exceeded or empty artwork.") }
+            let tracks = layer.smartShapes ?? []
+            let pose = Pose.unprojected(project:draft,time:time)
+            let source = pose.layerAt(layer.id) ?? layer
+            guard let authored = pose.switchDrawings[layer.id] ?? source.vectorArt(at:time),
+                  authored.pointTopology == base.pointTopology else {
+                return error("Evaluated control topology differs from the source artwork.")
+            }
+            let points = PointEditing.points(in:authored)
+            guard points.count == rest.count else { return error("Point correspondence differs.") }
+            func angle(_ track:SmartShapeTrack) -> Double? {
+                guard let driver = draft.bone(track.driver),
+                      AnimationAgent.safeLabel(driver.name,keys:keys) != nil,
+                      !pose.inactiveBoneIDs.contains(driver.id),pose.boneWorld[driver.id] != nil,
+                      let value = pose.dialRotations[driver.id],value.isFinite else { return nil }
+                return value
+            }
+            func summary(_ track:SmartShapeTrack) -> Object {
+                var row:Object = ["stop_count":track.stops.count,
+                                  "topology_matches":track.topology == authored.pointTopology,
+                                  "driver_available":false]
+                if let driver = draft.bone(track.driver),AnimationAgent.safeLabel(driver.name,keys:keys) != nil {
+                    row["driver_id"] = driver.id.uuidString
+                }
+                if let value = angle(track) { row["driver_angle"] = value; row["driver_available"] = true }
+                return row
+            }
+            var result:Object = ["ok":true,"layer":layer.id.uuidString,"time":time,"page":p,
+                                 "track_count":tracks.count,"point_count":points.count,
+                                 "visible_gate":pose.isVisible(layer),"pixel_verified":false,
+                                 "space":"animated_local_before_skinning_and_camera"]
+            if !detail {
+                // Signed stop angles are paged in the point inspector; keep
+                // each discovery receipt below the 2 KiB transport budget.
+                let start = (p-1)*4
+                guard start < tracks.count || (p == 1 && tracks.isEmpty) else { return error("Corrective track page out of range.") }
+                result["page_size"] = 4
+                result["tracks"] = tracks.indices.dropFirst(start).prefix(4).map { index -> Object in
+                    let track = tracks[index]
+                    var row = summary(track); row["track"] = index
+                    row["negative_stops"] = track.stops.filter { $0.angle < 0 }.count
+                    row["positive_stops"] = track.stops.filter { $0.angle > 0 }.count
+                    return row
+                }
+                return result
+            }
+            guard !tracks.isEmpty,let index = number(a["track"],0...(tracks.count-1)),
+                  let i = number(a["point"],0...(points.count-1)) else { return error("Track or global point index out of range.") }
+            let track = tracks[index],point = points[i],start = (p-1)*4
+            guard start < track.stops.count,point.ref == rest[i].ref else { return error("Stop page or control address differs.") }
+            var weights:[Double]? = nil, contribution:Vec2? = nil
+            if track.topology == authored.pointTopology,let value = angle(track) {
+                var w = Array(repeating:0.0,count:track.stops.count),delta = Vec2.zero
+                track.stops.sampleDial(at:value) { stop,weight in
+                    if let j = track.stops.firstIndex(where:{ $0.angle == stop.angle }) { w[j] += weight }
+                    if let k = stop.indices.firstIndex(of:i),stop.deltas.indices.contains(k) {
+                        delta += stop.deltas[k] * (weight*stop.strength)
+                    }
+                }
+                guard w.allSatisfy(\.isFinite),delta.x.isFinite,delta.y.isFinite else {
+                    return error("Nonfinite corrective interpolation.")
+                }
+                weights = w; contribution = delta
+            }
+            let total = source.smartOffsets(in:authored,rotations:pose.dialRotations)[point.ref] ?? .zero
+            let corrected = point.position + total
+            guard [point.position,total,corrected].allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
+                return error("Nonfinite local corrective geometry.")
+            }
+            result["track"] = index; result["channel"] = summary(track); result["page_size"] = 4
+            result["point"] = i; result["shape"] = point.ref.shape; result["command"] = point.ref.command
+            result["role"] = String(describing:point.ref.role)
+            result["authored"] = [point.position.x,point.position.y]
+            result["combined_offset"] = [total.x,total.y]; result["corrected"] = [corrected.x,corrected.y]
+            if let contribution { result["track_offset"] = [contribution.x,contribution.y] }
+            result["stops"] = track.stops.indices.dropFirst(start).prefix(4).map { j -> Object in
+                let stop = track.stops[j]
+                let k = stop.indices.firstIndex(of:i)
+                let delta = k.flatMap { stop.deltas.indices.contains($0) ? stop.deltas[$0] : nil } ?? .zero
+                var row:Object = ["index":j,"angle":stop.angle,"strength":stop.strength,
+                                  "easing":stop.easing.rawValue,"has_delta":k != nil,"delta":[delta.x,delta.y]]
+                if let weights { row["weight"] = weights[j] }
+                return row
+            }
+            return result
+        }
+
+        private mutating func read_inspect_smart_channel_stop(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["target","driver","property","angle","scope"],
+                  let target = a["target"] as? String,let driver = a["driver"] as? String,
+                  let property = a["property"] as? String,let scope = a["scope"] as? String,
+                  let raw = a["angle"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  let address = smartScalarAddress(target,driver,property,angle,scope,in:draft) else {
+                return error("Choose an exact scalar channel, driver, signed angle and paint scope.")
+            }
+            let tracks = address.tracks(in:draft) ?? []
+            let matches = tracks.filter { $0.driver == address.driver && $0.property == address.property && $0.scope == address.scope }
+            guard matches.count <= 1 else { return error("Ambiguous scalar driver track.") }
+            let stops = matches.first?.stops.filter { abs($0.angle-angle) <= 1e-7 } ?? []
+            guard stops.count <= 1 else { return error("Ambiguous signed scalar stop.") }
+            var result:Object = ["ok":true,"target_id":address.target?.uuidString ?? "camera",
+                                 "driver_id":address.driver.uuidString,"property":property,
+                                 "shape":address.scope?.shape ?? -1,"gradient_stop":address.scope?.stop ?? -1,
+                                 "requested_angle":angle,"present":!stops.isEmpty,
+                                 "track_count":tracks.count,"stop_count":matches.first?.stops.count ?? 0,
+                                 "verified":false,"space":"authored_scalar_stop_not_final_value_or_pixels"]
+            if address.property.supportsFullTurn {
+                result["full_turn"] = matches.first?.fullTurn == true
+                result["turn_ready"] = matches.first?.canLoop(on:draft.layer(address.target)) == true
+                let ends = (matches.first?.stops ?? []).filter { abs($0.angle) == 180 }
+                result["paired_endpoints"] = ends.map { [$0.angle,$0.delta] }
+            }
+            if let stop = stops.first {
+                result["angle"] = stop.angle; result["delta"] = stop.delta; result["easing"] = stop.easing.rawValue
+                result["hold"] = stop.incoming?.hold == true
+                if address.property == .layerVisibility {
+                    result["visibility_mode"] = stop.delta == 0 ? "hide" : "follow_authored"
+                }
+                if let segment = stop.incoming {
+                    if let cp1 = segment.cp1,let cp2 = segment.cp2 { result["bezier"] = [cp1.x,cp1.y,cp2.x,cp2.y] }
+                    if let window = segment.window { result["window"] = [window.x,window.y] }
+                }
+            }
+            if let check = latestSmartScalar,check.address == address,check.action == plan.actions.last,
+               check.tracks == address.tracks(in:draft) { result["verified"] = true }
+            return result
+        }
+
+        private mutating func read_inspect_smart_channels(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let detail = call.name == "inspect_smart_channel"
+            let fields:Set<String> = detail ? ["kind","target","track","time","page"] : ["kind","target","time","page"]
+            guard Set(a.keys) == fields,let kind = a["kind"] as? String,
+                  let target = a["target"] as? String,let p = page(a),
+                  let raw = a["time"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  time.isFinite,(0...draft.duration).contains(time) else {
+                return error("Specify an exact Smart Bone target, absolute clip time and valid page.")
+            }
+            let tracks:[SmartChannelTrack],targetID:String
+            switch kind {
+            case "camera":
+                guard target.isEmpty else { return error("Camera target must be empty.") }
+                tracks = draft.camera.smartChannels ?? []; targetID = "camera"
+            case "bone":
+                guard AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(target,in:draft),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Choose one unique visible-to-agent bone.") }
+                tracks = bone.smartChannels ?? []; targetID = bone.id.uuidString
+            case "layer":
+                guard AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let layer = StudioActions.exactLayer(target,in:draft),
+                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return error("Choose one unique visible-to-agent layer.") }
+                tracks = layer.smartChannels ?? []; targetID = layer.id.uuidString
+            default: return error("Choose layer, bone or camera.")
+            }
+            let pose = Pose(project:draft,time:time)
+            // Use the same signed-branch interpolation as the native engine.
+            // A missing or inactive driver is not a neutral-angle sample.
+            func driverEvidence(_ track:SmartChannelTrack) -> (Object,[Double]?) {
+                var row:Object = ["property":track.property.rawValue,"stop_count":track.stops.count,
+                                  "shape":track.scope?.shape ?? -1,"gradient_stop":track.scope?.stop ?? -1,
+                                  "driver_available":false]
+                guard let driver = draft.bone(track.driver),
+                      AnimationAgent.safeLabel(driver.name,keys:keys) != nil else { return (row,nil) }
+                row["driver_id"] = driver.id.uuidString
+                guard !pose.inactiveBoneIDs.contains(driver.id),pose.boneWorld[driver.id] != nil,
+                      let angle = pose.dialRotations[driver.id],angle.isFinite else { return (row,nil) }
+                var amount = 0.0,weights = Array(repeating:0.0,count:track.stops.count)
+                let sampleAngle = track.sampleAngle(angle)
+                row["full_turn"] = track.fullTurn; row["sample_angle"] = sampleAngle
+                track.stops.sampleDial(at:sampleAngle) { stop,weight in
+                    amount += stop.delta*weight
+                    if let index = track.stops.firstIndex(where:{ $0.angle == stop.angle }) { weights[index] += weight }
+                }
+                guard amount.isFinite,weights.allSatisfy(\.isFinite) else { return (row,nil) }
+                row["driver_available"] = true; row["driver_angle"] = angle
+                if track.property == .layerVisibility {
+                    // A gate with no reached stop follows setup, not a
+                    // zero-valued stop. No claim about ancestor visibility.
+                    let reached = weights.contains { $0 != 0 }
+                    row["gate_open"] = !reached || amount == 1
+                    row["visibility_mode"] = !reached ? "no_stop" : (amount == 0 ? "hide" : "follow_authored")
+                } else {
+                    row["additive_delta"] = amount
+                }
+                return (row,weights)
+            }
+            var result:Object = ["ok":true,"kind":kind,"target_id":targetID,"time":time,"page":p,
+                                 "track_count":tracks.count,"scope":"authored_stops_sampled_driver_contribution_not_final_property",
+                                 "pixel_verified":false]
+            if !detail {
+                let start = (p-1)*3
+                guard start < tracks.count || (p == 1 && tracks.isEmpty) else { return error("Track page out of range.") }
+                result["page_size"] = 3
+                result["tracks"] = tracks.indices.dropFirst(start).prefix(3).map { index -> Object in
+                    var row = driverEvidence(tracks[index]).0
+                    row["track"] = index
+                    return row
+                }
+                return result
+            }
+            guard !tracks.isEmpty,let index = number(a["track"],0...(tracks.count-1)) else { return error("Track index out of range.") }
+            let track = tracks[index],start = (p-1)*4
+            guard start < track.stops.count else { return error("Stop page out of range.") }
+            let (summary,weights) = driverEvidence(track)
+            result["track"] = index; result["channel"] = summary; result["page_size"] = 4
+            result["stops"] = track.stops.indices.dropFirst(start).prefix(4).map { i -> Object in
+                let stop = track.stops[i]
+                var row:Object = ["index":i,"angle":stop.angle,"delta":stop.delta,"easing":stop.easing.rawValue,
+                                  "hold":stop.incoming?.hold == true]
+                if let segment = stop.incoming {
+                    if let cp1 = segment.cp1,let cp2 = segment.cp2 { row["bezier"] = [cp1.x,cp1.y,cp2.x,cp2.y] }
+                    if let window = segment.window { row["window"] = [window.x,window.y] }
+                }
+                if let weights { row["weight"] = weights[i] }
+                return row
+            }
+            return result
+        }
+
+        private mutating func read_inspect_moho_bone_stop(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["target","driver","channel","angle"],
+                  let target = a["target"] as? String, let driver = a["driver"] as? String, let channel = a["channel"] as? String,
+                  let raw = a["angle"], let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  let read = mohoBoneStop(target,driver,channel,angle,in:draft)
+            else { return error("Choose one exact existing imported Smart Bone X/Y stop at its signed angle.") }
+            return ["ok":true,"target_id":read.target.uuidString,"driver_id":read.driver.uuidString,
+                    "channel":read.channel,"angle":read.stop.angle,"delta":read.stop.delta,
+                    "easing":read.stop.easing.rawValue,"space":"signed_authored_stop_not_evaluated_pose"]
+        }
+
+        private mutating func read_inspect_planted_transition(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                return (try? JSONDecoder().decode([T].self,from:data))?.first
+            }
+            guard Set(a.keys) == ["target","left","right","first","last","frame","max_crossing_px","max_velocity_delta_px_s","contact_tolerance_px"],
+                  let name = a["target"] as? String,let l = a["left"] as? String,let r = a["right"] as? String,
+                  [name,l,r].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let root = StudioActions.exactBone(name,in:draft),let left = StudioActions.exactBone(l,in:draft),
+                  let right = StudioActions.exactBone(r,in:draft),
+                  [root.name,left.name,right.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let first = numeric("first",Int.self),let last = numeric("last",Int.self),let frame = numeric("frame",Int.self),
+                  let step = numeric("max_crossing_px",Double.self),let delta = numeric("max_velocity_delta_px_s",Double.self),
+                  let tolerance = numeric("contact_tolerance_px",Double.self),
+                  let report = try? CurveStudio.inspectPlantedTransition(root:root.id,feet:[left.id,right.id],first:first,last:last,
+                      cut:frame,maxCrossing:step,maxVelocityDelta:delta,contactTolerance:tolerance,in:draft)
+            else { return error("Specify distinct root and feet, valid bridge frames and contact threshold.") }
+            var output:Object = ["ok":true,"target_id":root.id.uuidString,"foot_ids":[left.id.uuidString,right.id.uuidString],
+                "first":first,"last":last,"frame":frame,"max_crossing_px":step,"max_velocity_delta_px_s":delta,
+                "contact_tolerance_px":tolerance,"status":report.status,"root_status":report.motion.status,
+                "foot_max_drift_px":report.feet.map(\.maxDrift),"foot_missing_count":report.feet.map(\.missingCount),
+                "foot_anchors_xy":report.feet.map { [$0.anchor.x,$0.anchor.y] },
+                "scope":"stage_root_and_declared_bone_tail_contacts","read_only":true,"pixel_verified":false]
+            output["crossing_px"] = report.motion.crossing
+            output["incoming_delta_px_s"] = report.motion.incomingDelta
+            output["outgoing_delta_px_s"] = report.motion.outgoingDelta
+            return output
+        }
+
+        private mutating func read_inspect_rotation_transition(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                return (try? JSONDecoder().decode([T].self,from:data))?.first
+            }
+            guard Set(a.keys) == ["bones","frame","max_step_deg","max_delta_deg_s"],
+                  let raw = a["bones"] as? String,raw.utf8.count <= 2048,
+                  let frame = numeric("frame",Int.self),let step = numeric("max_step_deg",Double.self),
+                  let delta = numeric("max_delta_deg_s",Double.self) else { return error("Specify exact bones, frame and angular thresholds.") }
+            let names = raw.components(separatedBy:",")
+            guard (2...16).contains(names.count),names.allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }) else { return error("Invalid bone list.") }
+            let bones = names.compactMap { StudioActions.exactBone($0,in:draft) }
+            guard bones.count == names.count,bones.allSatisfy({ AnimationAgent.safeLabel($0.name,keys:keys) != nil }),
+                  let report = try? CurveStudio.inspectRotationTransition(bones.map(\.id),frame:frame,maxStep:step,maxDelta:delta,in:draft)
+            else { return error("Require distinct exact bones and four valid frame addresses.") }
+            let rows:[Object] = zip(bones,report.reports).map { bone,r in
+                var row:Object = ["bone_id":bone.id.uuidString,"status":r.status,"missing_frames":r.missing]
+                row["step_deg"] = r.crossing; row["incoming_delta_deg_s"] = r.incomingDelta
+                row["outgoing_delta_deg_s"] = r.outgoingDelta
+                return row
+            }
+            return ["ok":true,"bone_ids":bones.map { $0.id.uuidString },"frame":frame,"max_step_deg":step,
+                "max_delta_deg_s":delta,"status":report.status,"rows":rows,"scope":"evaluated_unwrapped_local_rotation",
+                "read_only":true,"pixel_verified":false]
+        }
+
+        private mutating func read_inspect_motion_transition(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                return (try? JSONDecoder().decode([T].self,from:data))?.first
+            }
+            guard Set(a.keys) == ["target","kind","frame","max_crossing_px","max_velocity_delta_px_s"],
+                  let name = a["target"] as? String,AnimationAgent.safeLabel(name,keys:keys) != nil,
+                  let kind = a["kind"] as? String,let frame = numeric("frame",Int.self),
+                  let distance = numeric("max_crossing_px",Double.self),
+                  let velocity = numeric("max_velocity_delta_px_s",Double.self)
+            else { return error("Specify an exact target, endpoint kind, cut frame and two thresholds.") }
+            let target:CurveStudio.MotionTarget
+            let id:UUID
+            switch kind {
+            case "boneHead","boneTail":
+                guard let bone = StudioActions.exactBone(name,in:draft),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Unknown bone.") }
+                id = bone.id; target = kind == "boneHead" ? .boneHead(id) : .boneTail(id)
+            case "layerPivot":
+                guard let layer = StudioActions.exactLayer(name,in:draft),
+                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return error("Unknown layer.") }
+                id = layer.id; target = .layerPivot(id)
+            default: return error("Unsupported transition endpoint.")
+            }
+            guard let r = try? CurveStudio.inspectTransition(target,frame:frame,maxCrossing:distance,maxVelocityDelta:velocity,in:draft)
+            else { return error("Four exact project frames and finite nonnegative thresholds are required.") }
+            var output:Object = ["ok":true,"target_id":id.uuidString,"kind":kind,"frame":frame,"status":r.status,
+                "max_crossing_px":distance,"max_velocity_delta_px_s":velocity,"missing_frames":r.missing,
+                "fps":draft.frameClock.rate,"scope":target.scope,"read_only":true,"pixel_verified":false]
+            output["crossing_px"] = r.crossing
+            output["incoming_delta_px_s"] = r.incomingDelta
+            output["outgoing_delta_px_s"] = r.outgoingDelta
+            output["before_velocity_xy"] = r.beforeVelocity.map { [$0.x,$0.y] }
+            output["crossing_velocity_xy"] = r.crossingVelocity.map { [$0.x,$0.y] }
+            output["after_velocity_xy"] = r.afterVelocity.map { [$0.x,$0.y] }
+            return output
+        }
+
+        private mutating func read_inspect_gait_candidates(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                return (try? JSONDecoder().decode([T].self,from:data))?.first
+            }
+            guard Set(a.keys) == ["left","right","first","last","floor_y","floor_tolerance_px","max_speed_px_s","min_run_frames","drift_tolerance_px"],
+                  let left = a["left"] as? String,let right = a["right"] as? String,
+                  [left,right].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let l = StudioActions.exactBone(left,in:draft),let r = StudioActions.exactBone(right,in:draft),
+                  [l.name,r.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let first = numeric("first",Int.self),let last = numeric("last",Int.self),
+                  let floor = numeric("floor_y",Double.self),let floorTol = numeric("floor_tolerance_px",Double.self),
+                  let speed = numeric("max_speed_px_s",Double.self),let run = numeric("min_run_frames",Int.self),
+                  let drift = numeric("drift_tolerance_px",Double.self),
+                  let report = try? CurveStudio.gaitAnalysis(left:l.id,right:r.id,first:first,last:last,
+                      floorY:floor,floorTolerance:floorTol,maxSpeed:speed,minRun:run,driftTolerance:drift,in:draft)
+            else { return error("Specify distinct foot bones, exact inclusive frames, floor and candidate thresholds.") }
+            var output:Object = ["ok":true,"left_id":l.id.uuidString,"right_id":r.id.uuidString,"first":first,"last":last,
+                "floor_y":floor,"floor_tolerance_px":floorTol,"max_speed_px_s":speed,"min_run_frames":run,"drift_tolerance_px":drift,
+                "left_codes":report.left.states.map(\.rawValue).joined(),"right_codes":report.right.states.map(\.rawValue).joined(),
+                "phase_codes":report.phases.joined(),
+                "left_start_mask":report.left.startMask(first:first),"right_start_mask":report.right.startMask(first:first),
+                "left_fast_edge_count":report.left.fastEdges,"right_fast_edge_count":report.right.fastEdges,
+                "left_only_count":report.leftOnly,"right_only_count":report.rightOnly,
+                "double_support_count":report.doubleSupport,"flight_count":report.flight,"uncertain_count":report.uncertain,
+                "missing_count":report.missing,"left_candidate_count":report.left.candidates.count,
+                "right_candidate_count":report.right.candidates.count,"left_drift_count":report.left.driftFrames,
+                "right_drift_count":report.right.driftFrames,"left_max_drift_px":report.left.maxDrift,
+                "right_max_drift_px":report.right.maxDrift,"scope":"stage_2d_gait_candidates","read_only":true,
+                "pixel_verified":false,"physical_contact_verified":false]
+            output["candidate_drift_status"] = report.missing > 0 ? "incomplete" :
+                report.left.driftFrames+report.right.driftFrames > 0 ? "outside_tolerance" : "within_tolerance"
+            output["left_first_drift_frame"] = report.left.firstDrift
+            output["right_first_drift_frame"] = report.right.firstDrift
+            output["left_first_fast_edge_end"] = report.left.firstFastEdgeEnd
+            output["right_first_fast_edge_end"] = report.right.firstFastEdgeEnd
+            return output
+        }
+
+        private mutating func read_inspect_support_balance(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                return (try? JSONDecoder().decode([T].self,from:data))?.first
+            }
+            guard Set(a.keys) == ["center","left","right","left_first","left_last","right_first","right_last","floor_y","foot_half_width_px","tolerance_px"],
+                  let center = a["center"] as? String,let left = a["left"] as? String,let right = a["right"] as? String,
+                  [center,left,right].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let c = StudioActions.exactBone(center,in:draft),let l = StudioActions.exactBone(left,in:draft),
+                  let r = StudioActions.exactBone(right,in:draft),
+                  [c.name,l.name,r.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let lf = numeric("left_first",Int.self),let lt = numeric("left_last",Int.self),
+                  let rf = numeric("right_first",Int.self),let rt = numeric("right_last",Int.self),lf <= lt,rf <= rt,
+                  let floor = numeric("floor_y",Double.self),let width = numeric("foot_half_width_px",Double.self),
+                  let tolerance = numeric("tolerance_px",Double.self),
+                  let report = try? CurveStudio.supportBalance(center:c.id,left:l.id,right:r.id,
+                      schedule:.init(left:lf...lt,right:rf...rt),floorY:floor,tolerance:tolerance,halfWidth:width,in:draft)
+            else { return error("Specify three distinct bones, contiguous declared support ranges, floor, foot half-width and tolerance.") }
+            var output:Object = ["ok":true,"center_id":c.id.uuidString,"left_id":l.id.uuidString,"right_id":r.id.uuidString,
+                "left_frames":[lf,lt],"right_frames":[rf,rt],"floor_y":floor,"foot_half_width_px":width,"tolerance_px":tolerance,
+                "status":report.status,"left_only_count":report.leftOnly,"right_only_count":report.rightOnly,
+                "double_support_count":report.doubleSupport,"missing_count":report.missing,
+                "outside_count":report.outside,"sliding_count":report.sliding,"off_floor_count":report.offFloor,
+                "max_outside_px":report.worstOutside,"max_drift_px":report.worstDrift,"max_floor_error_px":report.worstFloorError,
+                "scope":"stage_2d_support_proxy","read_only":true,"pixel_verified":false,"physical_balance_verified":false]
+            output["first_missing_frame"] = report.firstMissing
+            output["first_outside_frame"] = report.firstOutside
+            output["max_outside_frame"] = report.worstOutsideFrame
+            output["first_sliding_frame"] = report.firstSliding
+            output["max_drift_frame"] = report.worstDriftFrame
+            output["first_off_floor_frame"] = report.firstOffFloor
+            return output
+        }
+
+        private mutating func read_inspect_prop_handoff(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                return (try? JSONDecoder().decode([T].self,from:data))?.first
+            }
+            guard Set(a.keys) == ["target","giver","receiver","frame","tolerance_px"],
+                  let target = a["target"] as? String,let giver = a["giver"] as? String,let receiver = a["receiver"] as? String,
+                  [target,giver,receiver].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let prop = StudioActions.exactBone(target,in:draft),let from = StudioActions.exactBone(giver,in:draft),
+                  let to = StudioActions.exactBone(receiver,in:draft),
+                  [prop.name,from.name,to.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let frame = numeric("frame",Int.self),let tolerance = numeric("tolerance_px",Double.self),
+                  let r = try? CurveStudio.handoffWitness(prop:prop.id,giver:from.id,receiver:to.id,frame:frame,tolerance:tolerance,in:draft)
+            else { return error("Specify three distinct bones, exact project frame and numeric tolerance.") }
+            return ["ok":true,"bone_id":prop.id.uuidString,"giver_id":from.id.uuidString,"receiver_id":to.id.uuidString,
+                "active_parent_id":r.parent?.uuidString ?? "world","frame":frame,"tolerance_px":tolerance,
+                "giver_error_px":r.giverError,"receiver_error_px":r.receiverError,"contact_ready":r.contactReady,
+                "world_matrix":r.matrix.array,"grip_stage_xy":[r.grip.x,r.grip.y],"read_only":true,"pixel_verified":false]
+        }
+
+        private mutating func read_inspect_bone_contact(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["target","reference","first","last","tolerance_px"],
+                  let name = a["target"] as? String,let ref = a["reference"] as? String,
+                  [name,ref].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let tip = StudioActions.exactBone(name,in:draft),let source = StudioActions.exactBone(ref,in:draft),
+                  [tip.name,source.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let first = number(a["first"],0...Int(Int32.max)),let last = number(a["last"],0...Int(Int32.max)),
+                  let raw = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  let report = try? CurveStudio.boneContact(tipID:tip.id,reference:source.id,first:first,last:last,tolerance:tolerance,in:draft)
+            else { return error("Choose exact distinct bone endpoints, inclusive frame range and tolerance.") }
+            return ["ok":true,"bone_id":tip.id.uuidString,"reference_id":source.id.uuidString,
+                "first":first,"last":last,"tolerance_px":tolerance,"status":report.status,
+                "missing_count":report.missingCount,"max_error_px":report.maxDrift,"max_error_frame":report.maxDriftFrame,
+                "violations":report.violationCount,"scope":"coincident_bone_tails_in_stage","pixel_verified":false]
+        }
+
+        private mutating func read_inspect_plant_group(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let moving = call.name == "inspect_grip_group"
+            let fields:Set<String> = moving ? ["targets","reference","offsets","first","last","tolerance_px"] : ["targets","first","last","tolerance_px"]
+            guard Set(a.keys) == fields,
+                  let names = a["targets"] as? String,names.utf8.count <= 512,
+                  let first = number(a["first"],0...Int(Int32.max)),
+                  let last = number(a["last"],0...Int(Int32.max)),
+                  let raw = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first else {
+                return error("Specify exact IK tips, inclusive frame range and tolerance.")
+            }
+            let labels = names.components(separatedBy:",")
+            guard (2...4).contains(labels.count) else { return error("Choose two to four distinct IK tips.") }
+            var ids:[UUID] = []
+            for label in labels {
+                guard AnimationAgent.safeLabel(label,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(label,in:draft),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,!ids.contains(bone.id) else {
+                    return error("Every tip must uniquely identify a distinct visible-to-agent bone.")
+                }
+                ids.append(bone.id)
+            }
+            var reference:UUID?,offsets:[Vec2] = []
+            if moving {
+                guard let name = a["reference"] as? String,AnimationAgent.safeLabel(name,keys:keys) != nil,
+                      let layer = StudioActions.exactLayer(name,in:draft),AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                      let raw = a["offsets"] as? String,let points = StudioDynamics.gripOffsets(raw,count:ids.count) else {
+                    return error("Choose exact prop and distinct local offsets in tip order.")
+                }
+                reference = layer.id; offsets = points
+            }
+            guard let report = try? CurveStudio.plantGroup(ids,reference:reference,offsets:offsets,
+                first:first,last:last,tolerance:tolerance,in:draft) else { return error("Group contact data unavailable.") }
+            var result:Object = ["ok":true,"tip_ids":ids.map(\.uuidString),"first":first,"last":last,
+                "tolerance_px":tolerance,"status":report.status,"missing_count":report.missingCount,
+                "tips":report.reports.map { r -> Object in
+                    ["anchor":[r.anchor.x,r.anchor.y],"max_drift_px":r.maxDrift,"max_frame":r.maxDriftFrame,
+                     "violations":r.violationCount,"missing":r.missingCount]
+                },"scope":moving ? "stage_affine_local_anchors_before_skinning" : "stationary_stage_contact_per_tip","pixel_verified":false]
+            if let reference { result["layer_id"] = reference.uuidString; result["offsets"] = offsets.map { [$0.x,$0.y] } }
+            return result
+        }
+
+        private mutating func read_inspect_dual_grip(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                return (try? JSONDecoder().decode([T].self,from:data))?.first
+            }
+            guard Set(a.keys) == ["target","second","reference","x1","y1","x2","y2","first","last","tolerance_px"],
+                  let target = a["target"] as? String,let second = a["second"] as? String,let ref = a["reference"] as? String,
+                  [target,second,ref].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let left = StudioActions.exactBone(target,in:draft),let right = StudioActions.exactBone(second,in:draft),
+                  let layer = StudioActions.exactLayer(ref,in:draft),
+                  [left.name,right.name,layer.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let x1 = numeric("x1",Double.self),let y1 = numeric("y1",Double.self),
+                  let x2 = numeric("x2",Double.self),let y2 = numeric("y2",Double.self),
+                  let first = numeric("first",Int.self),let last = numeric("last",Int.self),
+                  let tolerance = numeric("tolerance_px",Double.self),
+                  let report = try? CurveStudio.dualGrip(left.id,right.id,reference:layer.id,
+                      firstOffset:Vec2(x1,y1),secondOffset:Vec2(x2,y2),first:first,last:last,tolerance:tolerance,in:draft)
+            else { return error("Specify distinct tips and exact local prop offsets, inclusive frames and tolerance.") }
+            return ["ok":true,"bone_id":left.id.uuidString,"second_id":right.id.uuidString,"layer_id":layer.id.uuidString,
+                "offsets":[x1,y1,x2,y2],"first":first,"last":last,"tolerance_px":tolerance,
+                "status":report.status,"missing_count":report.missingCount,
+                "first_max_error_px":report.left.maxDrift,"second_max_error_px":report.right.maxDrift,
+                "first_max_error_frame":report.left.maxDriftFrame,"second_max_error_frame":report.right.maxDriftFrame,
+                "first_violation_count":report.left.violationCount,"second_violation_count":report.right.violationCount,
+                "scope":"stage_affine_local_anchors_before_skinning","read_only":true,"pixel_verified":false]
+        }
+
+        private mutating func read_inspect_moving_contact(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            func integer(_ name:String) -> Int? {
+                guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                return (try? JSONDecoder().decode([Int].self,from:data))?.first
+            }
+            guard Set(a.keys) == ["target","kind","reference","reference_kind","shape","point","first","last","tolerance_px"],
+                  let name = a["target"] as? String,AnimationAgent.safeLabel(name,keys:keys) != nil,
+                  let bone = StudioActions.exactBone(name,in:draft),AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                  let kind = a["kind"] as? String,["boneHead","boneTail"].contains(kind),
+                  let ref = a["reference"] as? String,AnimationAgent.safeLabel(ref,keys:keys) != nil,
+                  let layer = StudioActions.exactLayer(ref,in:draft),AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                  let refKind = a["reference_kind"] as? String,let shape = integer("shape"),let point = integer("point"),
+                  let first = integer("first"),let last = integer("last"),
+                  let value = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[value]),
+                  let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first
+            else { return error("Specify both exact objects, reference point, declared frame range and tolerance.") }
+            let endpoint:CurveStudio.MotionTarget = kind == "boneHead" ? .boneHead(bone.id) : .boneTail(bone.id)
+            let reference:CurveStudio.MotionTarget
+            if refKind == "layerPivot",shape == -1,point == -1 { reference = .layerPivot(layer.id) }
+            else if refKind == "vectorPoint",shape >= 0,point >= 0 { reference = .vectorPoint(layer.id,shape:shape,point:point) }
+            else { return error("Invalid reference point address.") }
+            guard let result = try? CurveStudio.relativeContact(endpoint,reference:reference,first:first,last:last,tolerance:tolerance,in:draft)
+            else { return error("Invalid moving contact interval, topology, reference or missing first sample.") }
+            let report = result.contact
+            var output:Object = ["ok":true,"bone_id":bone.id.uuidString,"layer_id":layer.id.uuidString,
+                "kind":kind,"reference_kind":refKind,"reference_scope":result.referenceScope,"shape":shape,"point":point,
+                "first":first,"last":last,"tolerance_px":tolerance,"status":report.status,
+                "first_separation_px":result.firstSeparation,"max_separation_px":report.maxDrift,
+                "max_separation_frame":report.maxDriftFrame,"max_horizontal_px":report.maxHorizontal,
+                "max_vertical_px":report.maxVertical,"missing_count":report.missingCount,
+                "violation_count":report.violationCount,"sampling":"every_project_frame","read_only":true,"pixel_verified":false]
+            output["first_missing_frame"] = report.firstMissing
+            output["first_violation_frame"] = report.firstViolation
+            return output
+        }
+
+        private mutating func read_inspect_planted_contact(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            func integer(_ name:String) -> Int? {
+                guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                return (try? JSONDecoder().decode([Int].self,from:data))?.first
+            }
+            guard Set(a.keys) == ["target","kind","first","last","tolerance_px"],
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let bone = StudioActions.exactBone(target,in:draft),
+                  AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                  let kind = a["kind"] as? String,["boneHead","boneTail"].contains(kind),
+                  let first = integer("first"),let last = integer("last"),
+                  let value = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[value]),
+                  let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first
+            else { return error("Specify a unique bone endpoint, declared planted frame range and numeric tolerance.") }
+            let endpoint:CurveStudio.MotionTarget = kind == "boneHead" ? .boneHead(bone.id) : .boneTail(bone.id)
+            guard let report = try? CurveStudio.contact(endpoint,first:first,last:last,tolerance:tolerance,in:draft)
+            else { return error("Invalid planted interval, tolerance or unavailable first-frame endpoint.") }
+            var output:Object = ["ok":true,"bone_id":bone.id.uuidString,"kind":kind,
+                "first":first,"last":last,"tolerance_px":report.tolerance,
+                "anchor_stage_xy":[report.anchor.x,report.anchor.y],"status":report.status,
+                "missing_count":report.missingCount,"violation_count":report.violationCount,
+                "max_drift_px":report.maxDrift,"max_drift_frame":report.maxDriftFrame,
+                "max_horizontal_px":report.maxHorizontal,"max_vertical_px":report.maxVertical,
+                "sampling":"every_project_frame","read_only":true,"pixel_verified":false]
+            output["first_missing_frame"] = report.firstMissing
+            output["first_violation_frame"] = report.firstViolation
+            return output
+        }
+
+        private mutating func read_inspect_motion_path(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            func integer(_ name:String) -> Int? {
+                guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                return (try? JSONDecoder().decode([Int].self,from:data))?.first
+            }
+            guard Set(a.keys) == ["target","kind","shape","point","first","last","step"],
+                  let name = a["target"] as? String,AnimationAgent.safeLabel(name,keys:keys) != nil,
+                  let kind = a["kind"] as? String,let shape = integer("shape"),let point = integer("point"),
+                  let first = integer("first"),let last = integer("last"),let step = integer("step")
+            else { return error("Specify a unique target and exact integer frame sampling range.") }
+            let target:CurveStudio.MotionTarget
+            if kind == "layerPivot" || kind == "vectorPoint" {
+                guard let layer = StudioActions.exactLayer(name,in:draft),
+                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return error("Layer unavailable.") }
+                if kind == "vectorPoint",shape >= 0,point >= 0 { target = .vectorPoint(layer.id,shape:shape,point:point) }
+                else if kind == "layerPivot",shape == -1,point == -1 { target = .layerPivot(layer.id) }
+                else { return error("Invalid point address.") }
+            } else {
+                guard ["boneHead","boneTail"].contains(kind),shape == -1,point == -1,
+                      let bone = StudioActions.exactBone(name,in:draft),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Bone or point address unavailable.") }
+                target = kind == "boneHead" ? .boneHead(bone.id) : .boneTail(bone.id)
+            }
+            guard let report = try? CurveStudio.motion(target,first:first,last:last,step:step,in:draft) else {
+                return error("Invalid motion range or unsupported geometry. Use 2..12 samples within clip time.")
+            }
+            let valid = report.samples.compactMap { s -> [Double]? in
+                guard let pt = s.position else { return nil }; return [Double(s.frame),pt.x,pt.y]
+            }
+            guard report.intervals > 0 else {
+                return error("No valid adjacent sampled positions. Motion cannot be measured over this range.")
+            }
+            var output:Object = ["ok":true,"scope":report.scope,"first":first,"last":last,"step":step,
+                "fps":draft.frameClock.rate,"samples_frame_xy":valid,
+                "missing_frames":report.samples.filter{$0.position == nil}.map(\.frame),
+                "valid_intervals":report.intervals,"sampled_distance_px":report.distance,
+                "read_only":true,"pixel_verified":false]
+            output["peak_speed_px_s"] = report.peakSpeed
+            output["peak_speed_end_frame"] = report.peakSpeedFrame
+            output["peak_acceleration_px_s2"] = report.peakAcceleration
+            output["peak_acceleration_end_frame"] = report.peakAccelerationFrame
+            return output
+        }
+
+        private mutating func read_inspect_curve_smoothing_candidates(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["group"], let group = a["group"] as? String,
+                  AnimationAgent.safeLabel(group,keys:keys) != nil, plan.actions.isEmpty,
+                  let request = motionAcceptance, request.automatic,
+                  AnimationAgent.safeLabel(request.target,keys:keys) != nil,
+                  let bone = StudioActions.exactBone(request.target,in:original),
+                  AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                  let total = original.frameClock.count(seconds:original.duration),
+                  request.first <= total-request.count,
+                  let template = StudioPhrases.plan(request.editAt(0.25)), !template.clearFirst,
+                  template.actions.count == 1, let action = template.actions.first,
+                  action.preset == StudioDynamics.transform.rawValue, action.shape == "smoothValues",
+                  action.target == group else { return error("Specify the exact automatic smoothing request and existing motion window.") }
+            let clock = original.frameClock
+            func points(_ project:Project) -> [[Double]?] {
+                (request.first..<(request.first+request.count)).map { frame in
+                    let time = clock.seconds(frame), pose = Pose(project:project,time:time)
+                    guard !pose.inactiveBoneIDs.contains(bone.id), pose.boneWorld[bone.id] != nil else { return nil }
+                    let evaluated = project.evaluatingActions(at:time).bone(bone.id) ?? bone
+                    let point = request.endpoint == "head" ? pose.boneHead(evaluated) : pose.boneTail(evaluated)
+                    return [point.x,point.y]
+                }
+            }
+            let baselinePoints = points(original)
+            guard let baseline = AnimationAgent.motionMetrics(baselinePoints,rate:clock.rate,firstFrame:request.first) else { return error("Original motion is not finite.") }
+            var rows = [Object](), best:(strength:Double,acceleration:Double,speed:Double)?
+            for strength in [0.25,0.5,0.75,1.0] {
+                var candidate = original
+                guard (try? CurveStudio.smoothGroup(group,from:action.from,to:action.to,strength:strength,in:&candidate)) != nil else {
+                    rows.append(["strength":strength,"status":"unavailable"]); continue
+                }
+                let candidatePoints = points(candidate)
+                guard let after = AnimationAgent.motionMetrics(candidatePoints,rate:clock.rate,firstFrame:request.first) else {
+                    rows.append(["strength":strength,"status":"unavailable"]); continue
+                }
+                let deviation = AnimationAgent.motionDeviation(baselinePoints,candidatePoints)
+                let protected = protectedDeviation(request,in:candidate)
+                let preservesTrajectory = request.maxDeviation.map { limit in
+                    (deviation.map { $0 <= limit } ?? false) && (protected.map { $0 <= limit } ?? false)
+                } ?? true
+                let comparison = AnimationAgent.compareMotion(baseline,after,count:request.count)
+                let status = comparison["status"] as? String ?? "insufficient_evidence"
+                var row:Object = ["strength":strength,"status":preservesTrajectory ? status : "trajectory_limit_failed"]
+                row["max_position_deviation"] = deviation
+                if !request.protectedBones.isEmpty { row["protected_max_deviation"] = protected }
+                row["max_speed"] = after["max_speed"]; row["max_acceleration"] = after["max_acceleration"]
+                rows.append(row)
+                if preservesTrajectory, status == "improved", let acceleration = after["max_acceleration"] as? Double,
+                   let speed = after["max_speed"] as? Double {
+                    if best == nil || acceleration < best!.acceleration ||
+                       (acceleration == best!.acceleration && speed < best!.speed) {
+                        best = (strength,acceleration,speed)
+                    }
+                }
+            }
+            automaticSmoothingBody = best.map { request.editAt($0.strength) }
+            var receipt:Object = ["ok":true,"candidates":rows,"status":best == nil ? "no_improved_candidate" : "candidate_selected",
+                                  "pixel_verified":false,"document_changed":false]
+            receipt["selected_strength"] = best?.strength
+            receipt["max_position_deviation_limit"] = request.maxDeviation
+            return receipt
+        }
+
+        private mutating func read_inspect_curve_rebound(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["group"], let group = a["group"] as? String,
+                  AnimationAgent.safeLabel(group,keys:keys) != nil,
+                  let receipt = overlayReceipt(group,rebound:call.name == "inspect_curve_rebound") else {
+                return error("Inspect the exact staged group and matching curve edit only.")
+            }
+            return receipt
+        }
+
+        private mutating func read_inspect_curve_reduction(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["group"],let group = a["group"] as? String,
+                  AnimationAgent.safeLabel(group,keys:keys) != nil,claimsCurveReduction,
+                  let exact = literalCurveSnap,plan.actions == exact.actions,
+                  let action = exact.actions.first,action.shape == "removeRedundant",action.target == group,
+                  let deck = original.curveGroups?.first(where:{ $0.name == group }) else {
+                return error("Inspect only the exact staged redundant-key cleanup.")
+            }
+            let lanes = CurveStudio.restore(deck,in:original).lanes
+            var replay = original
+            guard (try? CurveStudio.removeRedundantGroup(group,from:action.from,to:action.to,in:&replay)) != nil,
+                  replay != original,replay == draft else {
+                return error("Native plateau cleanup replay does not match the staged project.")
+            }
+            var removed = 0
+            for lane in lanes {
+                guard let old = lane.row.track(in:original),let next = lane.row.track(in:draft) else {
+                    return error("Missing curve reduction track.")
+                }
+                removed += old.keys.count-next.keys.count
+            }
+            guard removed > 0 else { return error("No redundant keys removed.") }
+            return ["ok":true,"verified":true,"removed_keys":removed,"from":action.from,"to":action.to,
+                    "scope":"exact_authored_scalar_plateau_replay","pixel_verified":false]
+        }
+
+        private mutating func read_inspect_curve_smoothing(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["group"], let group = a["group"] as? String,
+                  AnimationAgent.safeLabel(group,keys:keys) != nil,
+                  claimsCurveSmoothing, let exact = literalCurveSnap, plan.actions == exact.actions,
+                  let action = exact.actions.first, action.shape == "smoothValues", action.target == group else {
+                return error("Inspect the exact staged curve smoothing edit only.")
+            }
+            var replay = original
+            guard (try? CurveStudio.smoothGroup(group,from:action.from,to:action.to,strength:action.moveX,in:&replay)) != nil,
+                  replay != original, replay == draft else {
+                return error("Native curve smoothing replay does not match the staged project.")
+            }
+            return ["ok":true,"verified":true,"from":action.from,"to":action.to,"strength":action.moveX,
+                    "scope":"authored_project_replay","pixel_verified":false]
+        }
+
+        private mutating func read_inspect_curve_value(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["channel","time"],
+                  let channel = a["channel"] as? String,AnimationAgent.safeLabel(channel,keys:keys) != nil,
+                  let row = try? CurveStudio.resolve(channel,in:draft),
+                  let number = a["time"],let data = try? JSONSerialization.data(withJSONObject:[number]),
+                  let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  time.isFinite,(0...draft.duration).contains(time)
+            else { return error("Specify a unique keyed channel and an absolute clip time.") }
+            let evaluation = CurveStudio.Evaluator(draft,time:time,rows:[row])
+            guard let sample = evaluation.sample(row) else { return error("Evaluated channel unavailable.") }
+            var result:Object = ["ok":true,"time":time,"authored":sample.authored,"evaluated":sample.evaluated,
+                                 "scope":sample.scope,"read_only":true,"pixel_verified":false]
+            // An unchanged sampled value is not enough to distinguish an
+            // authored step from a constant pose. Read the actual segment.
+            if let track = row.track(in:draft), !track.isDiscrete,
+               let i = track.keys.lastIndex(where:{ $0.time <= time }), i+1 < track.keys.count {
+                let key = track.keys[i], next = track.keys[i+1]
+                result["segment_start"] = key.time
+                result["segment_end"] = next.time
+                result["base_easing"] = key.easing.rawValue
+                result["segment_motion"] = key.motion?.mode.rawValue ?? "none"
+                result["stagger_steps"] = key.motion?.staggerCount ?? 0
+                if let effect = key.motion, effect.isRebound {
+                    result.merge(reboundDetails(effect)) { _,new in new }
+                }
+            }
+            return result
+        }
+
+        private mutating func read_inspect_bone_motion_comparison(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let clock = draft.frameClock, oldClock = original.frameClock
+            guard Set(a.keys) == ["target","first_frame","count","endpoint"],
+                  !plan.actions.isEmpty, draft != original,
+                  clock.numerator == oldClock.numerator, clock.denominator == oldClock.denominator,
+                  let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let bone = StudioActions.exactBone(target,in:draft),
+                  AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                  let previousBone = original.bone(bone.id),
+                  let endpoint = a["endpoint"] as? String, ["head","tail"].contains(endpoint),
+                  let total = clock.count(seconds:draft.duration),
+                  let previousTotal = oldClock.count(seconds:original.duration),
+                  min(total,previousTotal) >= 3,
+                  let first = number(a["first_frame"],0...(min(total,previousTotal)-3)),
+                  let count = number(a["count"],3...8), count <= min(total,previousTotal)-first
+            else { return error("Compare an existing bone and 3–8 shared frames after an actual edit, with unchanged frame rate.") }
+            func samples(_ project:Project,_ source:Bone) -> [[Double]?] {
+                (first..<(first+count)).map { frame in
+                    let time = clock.seconds(frame), pose = Pose(project:project,time:time)
+                    guard !pose.inactiveBoneIDs.contains(source.id), pose.boneWorld[source.id] != nil else { return nil }
+                    let evaluated = project.evaluatingActions(at:time).bone(source.id) ?? source
+                    let point = endpoint == "head" ? pose.boneHead(evaluated) : pose.boneTail(evaluated)
+                    return [point.x,point.y]
+                }
+            }
+            let beforePoints = samples(original,previousBone), afterPoints = samples(draft,bone)
+            guard let before = AnimationAgent.motionMetrics(beforePoints,rate:clock.rate,firstFrame:first),
+                  let after = AnimationAgent.motionMetrics(afterPoints,rate:clock.rate,firstFrame:first)
+            else { return error("Motion comparison contains nonfinite data.") }
+            var receipt:Object = ["ok":true,"id":bone.id.uuidString,"endpoint":endpoint,"first_frame":first,"count":count,
+                    "before":before,"after":after,"comparison":AnimationAgent.compareMotion(before,after,count:count),
+                    "pixel_verified":false,"units":"stage_units_seconds"]
+            receipt["max_position_deviation"] = AnimationAgent.motionDeviation(beforePoints,afterPoints)
+            if let request = motionAcceptance, !request.protectedBones.isEmpty,
+               target == request.target, endpoint == request.endpoint, first == request.first, count == request.count {
+                receipt["protected_max_deviation"] = protectedDeviation(request,in:draft)
+                receipt["protected_bone_count"] = request.protectedBones.count
+            }
+            return receipt
+        }
+
+        private mutating func read_inspect_bone_motion_scan(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let scan = call.name == "inspect_bone_motion_scan"
+            let limits = scan || call.name == "inspect_bone_motion_limits"
+            let expected: Set<String> = limits ? ["target","first_frame","count","endpoint","speed_limit","acceleration_limit"] : ["target","first_frame","count"]
+            let clock = draft.frameClock
+            guard Set(a.keys) == expected,
+                  let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let bone = StudioActions.exactBone(target,in:draft),
+                  AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                  let total = clock.count(seconds:draft.duration), total > 0,
+                  let first = number(a["first_frame"],0...(total-1)),
+                  let count = number(a["count"],scan ? 3...120 : 1...8), count <= total-first else {
+                return error("Specify a unique bone and an existing bounded consecutive frame window.")
+            }
+            var endpoint = "", speedLimit = 0.0, accelerationLimit = 0.0
+            if limits {
+                guard count >= 3, let end = a["endpoint"] as? String, ["head","tail"].contains(end),
+                      let data = try? JSONSerialization.data(withJSONObject:[a["speed_limit"] ?? NSNull(),a["acceleration_limit"] ?? NSNull()]),
+                      let values = try? JSONDecoder().decode([Double].self,from:data), values.count == 2,
+                      values.allSatisfy({ $0.isFinite && $0 > 0 }) else {
+                    return error("Specify positive finite motion limits, endpoint and at least three frames.")
+                }
+                endpoint = end; speedLimit = values[0]; accelerationLimit = values[1]
+            }
+            var rows = [Object]()
+            for frame in first..<(first+count) {
+                let time = clock.seconds(frame), pose = Pose(project:draft,time:time)
+                let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
+                var row:Object = ["frame":frame,"active":false]
+                if !pose.inactiveBoneIDs.contains(bone.id), pose.boneWorld[bone.id] != nil {
+                    let head = pose.boneHead(evaluated), tail = pose.boneTail(evaluated)
+                    guard [head.x,head.y,tail.x,tail.y].allSatisfy(\.isFinite) else {
+                        return error("Evaluated bone motion is not finite.")
+                    }
+                    row["active"] = true
+                    row["head"] = [head.x,head.y]; row["tail"] = [tail.x,tail.y]
+                }
+                rows.append(row)
+            }
+            if scan {
+                guard var result = AnimationAgent.motionRepairWindow(rows.map { $0[endpoint] as? [Double] },rate:clock.rate,
+                    firstFrame:first,speedLimit:speedLimit,accelerationLimit:accelerationLimit) else { return error("Motion scan unavailable.") }
+                result["ok"] = true; result["id"] = bone.id.uuidString; result["endpoint"] = endpoint
+                result["pixel_verified"] = false; result["units"] = "stage_units_seconds"
+                return result
+            }
+            guard let headMetrics = AnimationAgent.motionMetrics(rows.map { $0["head"] as? [Double] },rate:clock.rate,firstFrame:first),
+                  let tailMetrics = AnimationAgent.motionMetrics(rows.map { $0["tail"] as? [Double] },rate:clock.rate,firstFrame:first) else {
+                return error("Bone motion metrics are not finite.")
+            }
+            if limits {
+                guard let metrics = AnimationAgent.motionMetrics(rows.map { $0[endpoint] as? [Double] },
+                    rate:clock.rate,firstFrame:first,speedLimit:speedLimit,accelerationLimit:accelerationLimit) else {
+                    return error("Motion limit evidence is not finite.")
+                }
+                return ["ok":true,"id":bone.id.uuidString,"endpoint":endpoint,"first_frame":first,"count":count,
+                        "speed_limit":speedLimit,"acceleration_limit":accelerationLimit,"metrics":metrics,
+                        "assessment":AnimationAgent.motionAssessment(metrics,count:count,speedLimit:speedLimit,accelerationLimit:accelerationLimit),
+                        "pixel_verified":false,"units":"stage_units_seconds"]
+            }
+            return ["ok":true,"id":bone.id.uuidString,"fps_numerator":clock.numerator,
+                    "fps_denominator":clock.denominator,"samples":rows,"pixel_verified":false,
+                    "head_metrics":headMetrics,"tail_metrics":tailMetrics,"units":"stage_units_seconds"]
+        }
+
+        private mutating func read_inspect_bone_pose(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["target","time"],
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let bone = StudioActions.exactBone(target,in:draft),
+                  AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                  let number = a["time"],let data = try? JSONSerialization.data(withJSONObject:[number]),
+                  let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  time.isFinite,(0...draft.duration).contains(time)
+            else { return error("Specify a unique visible-to-agent bone and an absolute clip time.") }
+            let pose = Pose(project:draft,time:time)
+            let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
+            var result:Object = ["ok":true,"id":bone.id.uuidString,"time":time,"active":false,
+                                 "authored_rotation":bone.anim.rotation.value(at:time)]
+            if !pose.inactiveBoneIDs.contains(bone.id), pose.boneWorld[bone.id] != nil,
+               let angle = pose.dialRotations[bone.id] {
+                let head = pose.boneHead(evaluated), tail = pose.boneTail(evaluated)
+                guard [angle,head.x,head.y,tail.x,tail.y].allSatisfy(\.isFinite) else {
+                    return error("Evaluated pose is not finite.")
+                }
+                result["active"] = true
+                result["local_rotation"] = angle
+                result["world_head"] = [head.x,head.y]
+                result["world_tail"] = [tail.x,tail.y]
+                let parent = evaluated.activeParentID(at:time).flatMap { draft.bone($0) }
+                result["has_parent"] = parent != nil
+                if let parent, AnimationAgent.safeLabel(parent.name,keys:keys) != nil {
                     result["parent_id"] = parent.id.uuidString
                 }
-                let b = layer.bounds
-                if !b.isEmpty {
-                    let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
-                        .map { matrix.apply($0) }
-                    guard corners.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return error("Nonfinite rest-box proxy.") }
-                    let box = Rect.bounding(points:corners)
-                    result["proxy_bounds"] = [box.minX,box.minY,box.maxX,box.maxY]
-                    if !projected {
-                        let half = Vec2(draft.canvasWidth/2,draft.canvasHeight/2)
-                        let screen = corners.map { ($0-camera.center)*max(0.01,camera.zoom)+half }
-                        guard screen.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return error("Nonfinite camera proxy.") }
-                        let r = Rect.bounding(points:screen)
-                        result["canvas_proxy_bounds"] = [r.minX,r.minY,r.maxX,r.maxY]
-                        result["proxy_intersects_canvas"] = r.maxX > 0 && r.maxY > 0 &&
-                            r.minX < draft.canvasWidth && r.minY < draft.canvasHeight
-                    }
+            }
+            if let lens = draft.camera.multiplane, lens.enabled, lens.photoDefocus == nil,
+               let resolved = pose.depthPlanes?.resolvedLens,
+               let channel = draft.camera.smartChannels?.first(where:{ $0.driver == bone.id && $0.property == .cameraBlur }) {
+                var dial:Object = ["base":lens.aperture,"gain":resolved.aperture,
+                    "stop_count":channel.stops.count,"space":"evaluated_lens_not_pixels"]
+                if let request = literalMatteDial?.actions.first,
+                   let stop = channel.stops.first(where:{ $0.angle == request.rotate }) {
+                    dial["stop_degrees"] = stop.angle
+                    dial["stop_delta"] = stop.delta
+                    dial["stop_ease"] = stop.easing.rawValue
                 }
-                // Never trim stop arrays in an edit proof. Long rational
-                // sequences can otherwise crowd the pose out of its 2 KiB
-                // receipt. Other goals keep the complete placement evidence.
-                if let info = result["plane_travel"] as? Object,
-                   let encoded = try? JSONSerialization.data(withJSONObject:result,options:.sortedKeys),
-                   encoded.count > 2048 {
-                    if StudioPlaneTravel.claims(goal) {
-                        return ["ok":true,"id":layer.id.uuidString,"time":time,
-                                "scope":"depth_only","multiplane":projected,"plane_travel":info]
-                    }
-                    result["plane_travel"] = ["keys_omitted":true,"count":layer.planeTravel?.keys.count ?? 0] as Object
+                if let key = bone.anim.rotation.keys.first(where:{ $0.time == time }) {
+                    dial["key_degrees"] = key.value
+                    dial["key_ease"] = key.easing.rawValue
                 }
-                return result
-            case "inspect_mask_stack":
-                guard Set(a.keys) == ["target","time","page"],let p = page(a),
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                result["camera_blur"] = dial
+            }
+            return result
+        }
+
+        private mutating func read_inspect_cage(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["target","time","kind","page"]),let p = page(a),
+                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let layer = StudioActions.exactLayer(target,in:draft),
+                  AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                  let mesh = layer.warpCage,let kind = a["kind"] as? String,["vertices","faces"].contains(kind),
+                  let t = a["time"],let data = try? JSONSerialization.data(withJSONObject:[t]),
+                  let times = try? JSONDecoder().decode([Double].self,from:data),
+                  let time = times.first,time.isFinite,(0...draft.duration).contains(time),
+                  let key = mesh.sample(at:time),
+                  let field = try? WarpCageField(mesh,pose:Pose(project:draft,time:time))
+            else { return error("Specify a valid cage, clip time and page; the evaluated cage must not be folded.") }
+            let total = kind == "faces" ? mesh.triangles.count/3 : mesh.rest.count
+            let size = kind == "faces" ? 8 : 4
+            let indices = (0..<total).dropFirst((p-1)*size).prefix(size)
+            guard !indices.isEmpty || p == 1 else { return error("Cage page out of range.") }
+            let rows:[Object] = indices.map { i in
+                if kind == "faces" {
+                    return ["index":i,"vertices":Array(mesh.triangles[(i*3)..<(i*3+3)])]
+                }
+                let rest = mesh.rest[i],control = key.controls[i],actual = field.positions[i]
+                let bone = mesh.bones[i].flatMap { draft.bone($0) }
+                let safe = bone.flatMap { AnimationAgent.safeLabel($0.name,keys:keys) }
+                return ["index":i,"rest":[rest.x,rest.y],"control":[control.x,control.y],
+                        "evaluated":[actual.x,actual.y],"bound":bone != nil,
+                        "bone":safe ?? "", "bone_id":safe == nil ? "" : (bone?.id.uuidString ?? "")]
+            }
+            return ["ok":true,"layer":layer.id.uuidString,"time":time,"kind":kind,"page":p,"page_size":size,
+                    "total":total,"vertices":mesh.rest.count,"faces":mesh.triangles.count/3,
+                    "rows":rows]
+        }
+
+        private mutating func read_inspect_edit_timeline(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["kind","page"]), let p = page(a),
+                  let kind = a["kind"] as? String else { return error("Invalid timeline query.") }
+            let offset = (p-1)*5
+            var rows = [Object]()
+            let total:Int
+            if kind == "markers" {
+                let markers = draft.markersList.sorted { $0.time < $1.time }
+                total = markers.count
+                for marker in markers.dropFirst(offset).prefix(5) {
+                    rows.append(["time":marker.time,"frame":marker.time*draft.frameRate])
+                }
+            } else if kind == "mix" {
+                let clips = draft.audioArrangement?.clips ?? []
+                total = clips.count
+                for (i,clip) in clips.enumerated().dropFirst(offset).prefix(5) {
+                    rows.append(["slot":i+1,"start":clip.start,"end":clip.playbackEnd,
+                                 "gain":clip.gain,"pan":clip.pan,"muted":clip.muted,
+                                 "gainKeys":clip.automation?.gain.count ?? 0,"panKeys":clip.automation?.pan.count ?? 0,
+                                 "generated":clip.score != nil])
+                }
+            } else { return error("Unknown timeline kind.") }
+            guard p == 1 || !rows.isEmpty else { return error("Page out of range.") }
+            return ["ok":true,"page":p,"total":total,"items":rows,"fps":draft.frameRate]
+        }
+
+        private mutating func read_inspect_track(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["kind","target","channel","time","page"]), let p = page(a),
+                  let kind = a["kind"] as? String, let target = a["target"] as? String,
+                  let property = a["channel"] as? String,
+                  let number = a["time"], let data = try? JSONSerialization.data(withJSONObject:[number]),
+                  let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  time.isFinite, time >= 0, time <= draft.duration else { return error("Invalid track query.") }
+            let row:TimelineChannel
+            if kind == "camera", target.isEmpty, let prop = CameraProperty(rawValue:property) {
+                row = .camera(prop)
+            } else if kind == "layer", AnimationAgent.safeLabel(target,keys:keys) != nil,
                       let layer = StudioActions.exactLayer(target,in:draft),
-                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                      let timeArg = a["time"],let timeData = try? JSONSerialization.data(withJSONObject:[timeArg]),
-                      let time = (try? JSONDecoder().decode([Double].self,from:timeData))?.first,
-                      time.isFinite,(0...draft.duration).contains(time),
-                      let resolved = try? MemberMask.resolve(draft.sortedLayers),
-                      let receiver = resolved.first(where:{ $0.id == layer.id }),
-                      let graph = try? CompositeMaskGraph.plan(draft,resolved:resolved)
-                else { return error("Specify a unique visible-to-agent layer, valid clip time and resolvable matte graph.") }
-                let entries = receiver.maskStencils
-                let pageSize = 4
-                let start = (p-1)*pageSize
-                guard p == 1 || start < entries.count else { return error("Mask page out of range.") }
-                let window = entries.enumerated().dropFirst(start).prefix(pageSize)
-                let pose = Pose(project:draft,time:time)
-                let offsetSource:UUID?
-                if time == at, goal.hasPrefix("蒙版胶片偏移"),
-                   let action = StudioPhrases.plan(goal)?.actions.first, action.shape == "plate_offset",
-                   StudioActions.exactLayer(action.target,in:draft)?.id == layer.id {
-                    offsetSource = StudioActions.exactLayer(action.switchTo,in:draft)?.id
-                } else { offsetSource = nil }
-                var rows = [Object]()
-                for (i,entry) in window {
-                    guard let source = resolved.first(where:{ $0.id == entry.source }),
-                          let original = draft.layer(entry.source) else { return error("Unresolved matte source.") }
-                    let safe = AnimationAgent.safeLabel(original.name,keys:keys) != nil
-                    let alpha = pose.stencilOpacity[source.id] ?? 1
-                    guard alpha.isFinite else { return error("Invalid sampled opacity.") }
-                    var row:Object = ["index":i,"source_id":safe ? source.id.uuidString : "",
-                                      "kind":source.kind.rawValue,"operation":entry.operation.rawValue,
-                                      "opacity":entry.opacity,"source_opacity":alpha,
-                                      "inverted":entry.inverted,"exclude_strokes":entry.excludeStrokes == true,
-                                      "expand_pixel":entry.expandPixel == true,"composited":entry.composited == true,
-                                      "begins_product":entry.beginsProduct,"source_display_gate":pose.effectiveOpacity(source) > 0.001]
-                    if safe, graph.usesProjectedMattes, entry.expandPixel == true, entry.composited != true,
-                       let registration = MaskStackEdit.PupilPlateRegistration(layer:original),
-                       let matrix = pose.layerTransform[source.id] {
-                        // Report only a witnessed signed local basis, not a
-                        // scale flag that the actual projection ignored.
-                        let expected = AffineTransform.rotation(radians:Double(registration.degrees)*Angle.deg2rad)
-                            * AffineTransform.scale(registration.mirrored ? -1 : 1,registration.mirroredY ? -1 : 1)
-                        let residual = abs(matrix.a-expected.a)+abs(matrix.b-expected.b)
-                            + abs(matrix.c-expected.c)+abs(matrix.d-expected.d)
-                        if residual <= 1e-8 {
-                            row["plate_degrees"] = registration.degrees
-                            row["plate_mirrored"] = registration.mirrored
-                            row["plate_mirrored_y"] = registration.mirroredY
-                            if offsetSource == source.id {
-                                let corner = matrix.apply(Vec2(original.bounds.minX,original.bounds.minY))
-                                if corner.x.isFinite && corner.y.isFinite { row["plate_anchor"] = [corner.x,corner.y] }
-                            }
-                        }
-                    }
-                    if entry.composited == true {
-                        row["subtree_members"] = graph.members[source.id]?.count ?? 0
-                        row["graph_order"] = graph.order.firstIndex(of:source.id) ?? -1
-                    }
-                    rows.append(row)
-                }
-                return ["ok":true,"layer":layer.id.uuidString,"time":time,"page":p,"page_size":pageSize,
-                        "page_count":max(1,(entries.count+pageSize-1)/pageSize),
-                        "has_more":start+rows.count < entries.count,
-                        "authored_total":layer.maskStencils.count,"resolved_total":entries.count,
-                        "inherited_or_routed":entries != layer.maskStencils,
-                        "receiver_visible_gate":pose.isVisible(receiver),
-                        "member_seed":layer.memberMask?.seed.rawValue ?? "",
-                        "composite_sources":graph.order.count,"projected":graph.usesProjectedMattes,
-                        "per_eye_projection":graph.usesProjectedMattes && draft.camera.multiplane?.stereo != nil,
-                        "per_sample_projection":graph.usesProjectedMattes && draft.camera.exposure?.active == true,
-                        "per_pupil_projection":CompositeMaskGraph.usesSampledPupil(draft),
-                        "pupil_expansion_canvas_px":graph.pupilExpansion().depth,
-                        "pupil_expansion_taps":graph.pupilExpansion().depth > 0 ? 9 : 0,
-                        "gaussian_after_clip":graph.usesGaussianMatte && (pose.depthPlanes?.resolvedLens.aperture ?? 0) > 0,
-                        "space":"matte_expression_not_pixel_coverage","items":rows]
-            case "inspect_vector_pose":
-                guard Set(a.keys) == ["target","shape","page","time"],let p = page(a),
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let layer = StudioActions.exactLayer(target,in:draft),
-                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                      layer.kind == .vector,layer.warpCage == nil,layer.jointPatch == nil,
-                      let base = layer.art,
-                      let timeArg = a["time"],let timeData = try? JSONSerialization.data(withJSONObject:[timeArg]),
-                      let time = (try? JSONDecoder().decode([Double].self,from:timeData))?.first,
-                      time.isFinite,(0...draft.duration).contains(time),
-                      let shapeArg = a["shape"],let shapeData = try? JSONSerialization.data(withJSONObject:[shapeArg]),
-                      let shape = (try? JSONDecoder().decode([Int].self,from:shapeData))?.first,
-                      base.shapes.indices.contains(shape),base.shapes[shape].commands.count <= 4096
-                else { return error("Specify an ordinary vector layer, a nonnegative shape index, and a valid clip time. Use inspect_cage for cages.") }
-                // The rendered pose includes multiplane affine projection.
-                // Use the same constraint evaluation without that projection
-                // so the promised stage coordinates are truly pre-camera.
-                let pose = Pose.unprojected(project:draft,time:time)
-                guard let value = VectorPointPose(layer:layer,pose:pose),
-                      value.local.pointTopology == base.pointTopology,
-                      value.posed.pointTopology == base.pointTopology
-                else { return error("Evaluated control topology differs from the original; inspect authored geometry instead.") }
-                let stage = value.canvas
-                guard stage.pointTopology == base.pointTopology else { return error("Stage control topology differs.") }
-                let authored = PointEditing.points(in:VectorArt(shapes:[value.local.shapes[shape]]))
-                let skinned = PointEditing.points(in:VectorArt(shapes:[value.posed.shapes[shape]]))
-                let world = PointEditing.points(in:VectorArt(shapes:[stage.shapes[shape]]))
-                guard authored.count == world.count,world.count == skinned.count else { return error("Point correspondence differs.") }
-                let indices = authored.indices.dropFirst((p-1)*4).prefix(4)
-                guard !indices.isEmpty || p == 1 else { return error("Vector pose page out of range.") }
-                var rows = [Object]()
-                for i in indices {
-                    let local = authored[i],deformed = skinned[i],point = world[i]
-                    guard local.ref == point.ref,point.ref == deformed.ref,
-                          [local.position,deformed.position,point.position].allSatisfy({ $0.x.isFinite && $0.y.isFinite })
-                    else { return error("Nonfinite or unmatched evaluated control point.") }
-                    rows.append(["index":i,"command":local.ref.command,"role":String(describing:local.ref.role),
-                                 "authored":[local.position.x,local.position.y],
-                                 "skinned":[deformed.position.x,deformed.position.y],
-                                 "stage":[point.position.x,point.position.y]])
-                }
-                return ["ok":true,"layer":layer.id.uuidString,"shape":shape,"time":time,"page":p,"page_size":4,
-                        "total":authored.count,"points":rows,"visible_gate":pose.isVisible(layer),
-                        "smart_shapes":layer.hasSmartShapes,"bound_bones":layer.boundBoneIDs.count,
-                        "space":"stage_before_camera_and_compositing"]
-            case "inspect_solid_fill":
-                guard Set(a.keys) == ["target","shape","frame"],
-                      let name = a["target"] as? String, AnimationAgent.safeLabel(name,keys:keys) != nil,
-                      let layer = StudioActions.exactLayer(name,in:draft), layer.kind == .vector,
-                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                      let index = number(a["shape"],0...65535), let frame = number(a["frame"],1...FrameClock.maxProductionFrames),
-                      let time = VectorSolidFillEdit.keyTime(frame,in:draft),
-                      let art = layer.art, art.shapes.indices.contains(index),
-                      VectorSolidFillEdit.keyEligible(art.shapes[index]) else {
-                    return error("Specify an existing local solid fill and a valid non-setup project frame.")
-                }
-                let shape = art.shapes[index], track = shape.paintStyle
-                let key = track?.keys.first(where:{ $0.time == time })?.gradient.fromHex
-                return ["ok":true,"layer":layer.id.uuidString,"shape":index,"frame":frame,"time":time,
-                        "setup_rgba":shape.fillHex,"sample_rgba":track?.sample(at:time).fromHex ?? shape.fillHex,
-                        "has_key":key != nil,"key_rgba":key ?? ""]
-            case "inspect_geometry", "inspect_ink":
-                guard Set(a.keys) == Set(["target","shape","page","time"]),let p = page(a),
-                      let timeArg = a["time"],let timeData = try? JSONSerialization.data(withJSONObject:[timeArg]),
-                      let times = try? JSONDecoder().decode([Double].self,from:timeData),
-                      let time = times.first,time.isFinite,time >= 0,time <= draft.duration,
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let shapeArg = a["shape"],let encoded = try? JSONSerialization.data(withJSONObject:[shapeArg]),
-                      let indices = try? JSONDecoder().decode([Int].self,from:encoded),
-                      let index = indices.first,(-2...16383).contains(index),
-                      let layer = StudioActions.exactLayer(target,in:draft),
-                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                      layer.kind == .vector, let art = layer.vectorArt(at:time,samplingPaint:false)
-                else { return error("Specify a unique visible-to-agent vector layer, valid shape index and absolute clip time.") }
-                if call.name == "inspect_ink" {
-                    guard art.shapes.indices.contains(index),art.shapes[index].commands.count <= 4096 else {
-                        return error("Specify a valid shape index for ink inspection.")
-                    }
-                    // Use the authored pen, not a style baked into an image.
-                    let source = art.shapes[index], profile = source.ink ?? InkProfile()
-                    let indices = source.commands.indices
-                    let window = indices.dropFirst((p-1)*6).prefix(6)
-                    guard !window.isEmpty || p == 1 else { return error("Ink page out of range.") }
-                    let rows:[Object] = window.map { i in
-                        var row:Object = ["command":i,"hidden_edge":profile.hiddenEdges.contains(i)]
-                        if source.commands[i].endPoint != nil {
-                            let sample = profile.stop(i,on:source,at:time)
-                            row["width"] = sample.width; row["color"] = sample.hex
-                            if let base = profile.stops.first(where:{ $0.command == i && $0.time == nil }),
-                               let input = base.adjustablePressure {
-                                row["pressure"] = input.force; row["base_rgba"] = base.hex
-                                if let pigment = base.adjustablePigment { row["source_rgb"] = pigment.source }
-                            }
-                        }
-                        return row
-                    }
-                    let reveal = profile.sample(at:time), brush = profile.brush(at:time)
-                    var result: Object = ["ok":true,"layer":layer.id.uuidString,"shape":index,"time":time,"page":p,"page_size":6,
-                            "total":indices.count,"has_ink":source.ink != nil,"has_stroke":source.strokeHex != nil && source.strokeWidth > 0,
-                            "reveal_start":reveal.start,"reveal_end":reveal.end,"width_scale":reveal.widthScale,
-                            "flow":reveal.route.rawValue,"stagger":reveal.spacing,
-                            "jitter":brush.jitter,"width_noise":brush.widthNoise,"color_noise":brush.colorNoise,
-                            "stops":rows]
-                    if let pressure = profile.pressureSummary {
-                        result["pressure_opacity_percent"] = pressure.strength
-                        result["pressure_count"] = pressure.count
-                        result["pressure_alpha_min"] = pressure.minimum
-                        result["pressure_alpha_max"] = pressure.maximum
-                        if let tone = profile.driftSummary {
-                            result["pressure_hsv"] = [tone.drift.hue,tone.drift.saturation,tone.drift.value]
-                            result["pressure_full_rgb"] = tone.fullRGB
-                            result["pressure_drift_count"] = tone.count
-                            result["pressure_shifted"] = tone.shifted
-                            result["pressure_example"] = ["command":tone.command,"source_rgb":tone.originalRGB,
-                                                          "base_rgba":tone.baseRGBA] as Object
-                        }
-                    }
+                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil {
+                if property == "visibility" {
+                    let block = layer.timelineBlock ?? TimelineBlock()
+                    let rows = block.gates.dropFirst((p-1)*6).prefix(6)
+                    guard p == 1 || !rows.isEmpty else { return error("Page out of range.") }
+                    let here = block.gates.first(where:{ $0.time == time })
+                    let keys:[Object] = rows.map { ["time":$0.time,"shown":$0.shown] }
+                    var result:Object = ["ok":true,"channel":"visibility","layer_id":layer.id.uuidString,"page":p,
+                        "total":block.gates.count,"time":time,"keys":keys,"has_key":here != nil,
+                        "sample_shown":block.shown(at:time),"saved_eye":layer.visible,"playable_start":block.start,
+                        "basis":"authored_hold_before_eye_parent_opacity"]
+                    result["key_shown"] = here?.shown
                     return result
                 }
-                if index == -2 {
-                    let keys = layer.pointAnimation?.keys ?? []
-                    let window = keys.dropFirst((p-1)*8).prefix(8)
-                    guard !window.isEmpty || p == 1 else { return error("Key page out of range.") }
-                    let rows:[Object] = window.map { key in
-                        ["time":key.time,"hold":key.hold,"easing":key.easing.rawValue]
-                    }
-                    return ["ok":true,"layer":layer.id.uuidString,"page":p,"page_size":8,
-                            "total":keys.count,"keys":rows]
+                if property == "switchIndex", layer.kind == .switchLayer { row = .switchLayer(layer.id) }
+                else if let prop = LayerProperty(rawValue:property) { row = .layer(layer.id,prop) }
+                else { return error("Unsupported layer channel.") }
+            } else if kind == "bone", AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(target,in:draft),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                      let prop = BoneProperty(rawValue:property) {
+                row = .bone(bone.id,prop)
+            } else { return error("Unknown or unavailable track.") }
+            guard let track = row.track(in:draft) else { return error("Track is not present.") }
+            let slice = track.keys.dropFirst((p-1)*6).prefix(6)
+            guard p == 1 || !slice.isEmpty else { return error("Page out of range.") }
+            let entries:[Object] = slice.map { ["time":$0.time,"value":$0.value,"easing":$0.easing.rawValue] }
+            var result:Object = ["ok":true,"channel":property,"page":p,"total":track.keys.count,"keys":entries,
+                                 "time":time,"sample":track.value(at:time),"muted":track.isMuted]
+            if case .bone(let id,_) = row { result["bone_id"] = id.uuidString }
+            return result
+        }
+
+        private mutating func read_inspect_live_rig_inventory(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["page"],let p = page(a) else { return error("Specify a one-based inventory page.") }
+            let links = draft.liveRigReferences
+            let allCount = draft.linkedSceneList.count
+            let size = 4
+            let start = (p-1)*size
+            guard p == 1 || start < links.count else { return error("Page out of range.") }
+            var items = [Object]()
+            for link in links.dropFirst(start).prefix(size) {
+                guard let root = link.sourceLayerID, draft.layer(root) != nil,
+                      draft.layer(link.groupID) != nil else {
+                    return error("Live rig ownership or source is unavailable.")
                 }
-                if index == -1 {
-                    let shapes = art.shapes.indices.dropFirst((p-1)*8).prefix(8).map { i in
-                        ["shape":i,"commands":art.shapes[i].commands.count]
-                    }
-                    guard !shapes.isEmpty || p == 1 else { return error("Shape page out of range.") }
-                    return ["ok":true,"layer":layer.id.uuidString,"page":p,"page_size":8,
-                            "total":art.shapes.count,"keyed":layer.hasPointKeys,"time":time,"shapes":shapes]
+                items.append(["wrapper_id":link.groupID.uuidString,"source_id":root.uuidString,
+                              "layers":link.layers.count,"bones":link.bones.count,
+                              "private_tracks":LinkedScenes.privateTakeCount(link)])
+            }
+            let remaining = max(0,min(LinkedScene.liveRigLimit-links.count,LinkedScene.linkedSceneLimit-allCount))
+            return ["ok":true,"page":p,"page_count":max(1,(links.count+size-1)/size),
+                    "has_more":start+items.count < links.count,"live_count":links.count,
+                    "live_limit":LinkedScene.liveRigLimit,"reference_count":allCount,
+                    "reference_limit":LinkedScene.linkedSceneLimit,"remaining_slots":remaining,
+                    "scope":"structural_inventory_not_performance","items":items]
+        }
+
+        private mutating func read_inspect_rig_points(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["instance","source","frame","page"], let p = page(a),
+                  let wrapper = a["instance"] as? String, let original = a["source"] as? String,
+                  AnimationAgent.safeLabel(wrapper,keys:keys) != nil,
+                  AnimationAgent.safeLabel(original,keys:keys) != nil,
+                  goal.contains("《\(wrapper)》"), goal.contains("《\(original)》"),
+                  let sample = a["frame"], let data = try? JSONSerialization.data(withJSONObject:[sample]),
+                  let frame = (try? JSONDecoder().decode([Int].self,from:data))?.first,
+                  let count = draft.frameClock.count(seconds:draft.duration), (0..<count).contains(frame),
+                  let list = StudioWorkspaceReadback.RigPointPage(wrapper:wrapper,original:original,
+                                  page:p,time:draft.frameClock.seconds(frame),in:draft),
+                  AnimationAgent.safeLabel(list.ownerName,keys:keys) != nil,
+                  AnimationAgent.safeLabel(list.sourceName,keys:keys) != nil
+            else { return error("Specify a quoted live instance and original vector layer from this goal, valid frame and page.") }
+            let rows:[Object] = list.entries.map { entry in
+                ["shape":entry.point.shape,"command":entry.point.command,"role":entry.point.role.rawValue,
+                 "source_x":entry.position.x,"source_y":entry.position.y,
+                 "has_offset":entry.keyCount != nil,"key_count":entry.keyCount ?? 0]
+            }
+            return ["ok":true,"frame":frame,"page":p,"page_size":StudioWorkspaceReadback.RigPointPage.size,
+                    "total":list.total,"points":rows]
+        }
+
+        private mutating func read_inspect_rig_point(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["instance","source","shape","command","role","frame"],
+                  let wrapper = a["instance"] as? String, let original = a["source"] as? String,
+                  let role = (a["role"] as? String).flatMap(PointRef.Role.init(rawValue:)),
+                  AnimationAgent.safeLabel(wrapper,keys:keys) != nil,
+                  AnimationAgent.safeLabel(original,keys:keys) != nil,
+                  let shape = a["shape"], let command = a["command"], let sample = a["frame"],
+                  let encoded = try? JSONSerialization.data(withJSONObject:[shape,command,sample]),
+                  let indices = try? JSONDecoder().decode([Int].self,from:encoded), indices.count == 3,
+                  let node = StudioWorkspace.rigPoint(Double(indices[0]),Double(indices[1]),role:role),
+                  let count = draft.frameClock.count(seconds:draft.duration), (0..<count).contains(indices[2]),
+                  let hit = StudioWorkspaceReadback.RigPointSample(wrapper:wrapper,original:original,point:node,
+                                time:draft.frameClock.seconds(indices[2]),in:draft),
+                  AnimationAgent.safeLabel(hit.ownerName,keys:keys) != nil,
+                  AnimationAgent.safeLabel(hit.sourceName,keys:keys) != nil
+            else { return error("Unknown instance, original vector point, role or sample frame.") }
+            var receipt:Object = ["ok":true,"instance_id":hit.wrapperID.uuidString,"source_id":hit.sourceID.uuidString,
+                                  "shape":node.shape,"command":node.command,"role":node.role.rawValue,"frame":indices[2],
+                                  "has_key":hit.key != nil,"key_count":hit.keyCount,
+                                  "has_offset":hit.offset != nil,"source_x":hit.source.x,"source_y":hit.source.y,
+                                  "instance_x":hit.instance.x,"instance_y":hit.instance.y]
+            receipt["key_x"] = hit.key?.x
+            receipt["key_y"] = hit.key?.y
+            receipt["offset_x"] = hit.offset?.x
+            receipt["offset_y"] = hit.offset?.y
+            return receipt
+        }
+
+        private mutating func read_inspect_rig_curvers(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["source"], let label = a["source"] as? String,
+                  let exact = StudioWorkspace.literalRigPlan(goal)?.actions.first,
+                  exact.preset == StudioWorkspace.rig.rawValue,
+                  !StudioWorkspace.rigCopyShapes.contains(exact.shape), exact.target == label,
+                  AnimationAgent.safeLabel(label,keys:keys) != nil,
+                  plan.actions == [exact], let link = newCurverRig,
+                  let root = StudioActions.exactRigSource(label,in:original),
+                  link.sourceLayerID == (original.fileLinkedSceneList.first(where:{ $0.groupID == root.id })?.savedRigRoot(in:original) ?? root.id),
+                  let curves = LinkedScenes.liveCurverWitness(link,in:draft)
+            else { return error("Curver inspection requires the exact reviewed new instance and source.") }
+            return ["ok":true,"verified":true,"curver_layers":curves.layers,"curves":curves.curves,
+                    "motion_keys":curves.motionKeys,"axis_keys":curves.axisKeys,
+                    "bone_slots":curves.bones,"signed_dials":curves.dials]
+        }
+
+        private mutating func read_inspect_rig_take(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard let exact = StudioWorkspace.literalRigPlan(goal)?.actions.first, StudioWorkspace.rigCopyShapes.contains(exact.shape),
+                  Set(a.keys) == ["donor","recipient"],
+                  a["donor"] as? String == exact.target, a["recipient"] as? String == exact.switchTo,
+                  AnimationAgent.safeLabel(exact.target,keys:keys) != nil,
+                  AnimationAgent.safeLabel(exact.switchTo,keys:keys) != nil,
+                  let donor = StudioActions.exactLiveRig(exact.target,in:original),
+                  let recipient = StudioActions.exactLiveRig(exact.switchTo,in:original),
+                  let current = StudioActions.exactLiveRig(exact.switchTo,in:draft)
+            else { return error("Choose the exact donor and recipient in the current literal copy command.") }
+            let expected: LinkedScene?
+            var details: Object = [:]
+            if exact.shape == "paste_point_span" {
+                guard AnimationAgent.safeLabel(exact.text,keys:keys) != nil,
+                      let requested = StudioWorkspace.rigPointSpan(exact),
+                      let source = StudioActions.exactLiveRigSourceLayer(exact.text,of:donor,in:original)
+                else { return error("Unknown original point address.") }
+                let span = requested.span
+                expected = try? LinkedScenes.rigPointSpanPasted(from:donor,to:recipient,source:source,
+                                                                point:requested.point,span:span,in:original)
+                let local = LinkedScenes.liveRigPointOffsets(current.groupID,sourceLayer:source,in:draft)
+                    .first(where:{ $0.point == requested.point })?.control
+                details = ["point_role":requested.point.role.rawValue,"shape":requested.point.shape,
+                           "command":requested.point.command,"source_first":span.first,"source_last":span.last,
+                           "destination_first":span.destination,"destination_last":span.placedLast,
+                           "destination_keys":local?.keys?.count ?? 0]
+            } else if exact.shape == "paste_step_span" {
+                guard AnimationAgent.safeLabel(exact.text,keys:keys) != nil,
+                      let requested = StudioWorkspace.rigStepSpan(exact),
+                      let source = StudioActions.exactLiveRigSourceLayer(exact.text,of:donor,in:original)
+                else { return error("Unknown exact original step track.") }
+                let span = requested.span
+                expected = try? LinkedScenes.rigStepSpanPasted(from:donor,to:recipient,source:source,
+                                                               axis:requested.axis,span:span,in:original)
+                details = ["axis":requested.axis.rawValue,"source_first":span.first,"source_last":span.last,
+                           "destination_first":span.destination,"destination_last":span.placedLast,
+                           "destination_keys":requested.axis.keyCount(source,in:current)]
+                if original.frameClock.seconds(span.resume) <= original.duration {
+                    details["resume_frame"] = span.resume
                 }
-                guard art.shapes.indices.contains(index), art.shapes[index].commands.count <= 4096 else {
-                    return error("Shape missing or too complex for indexed inspection.")
+            } else if StudioWorkspace.rigScalarShapes.contains(exact.shape) {
+                guard AnimationAgent.safeLabel(exact.text,keys:keys) != nil,
+                      let requested = StudioWorkspace.rigSpan(exact),
+                      let source = StudioWorkspace.rigSpanOriginal(exact.text,axis:requested.axis,from:donor,in:original)
+                else { return error("Unknown exact original scalar channel.") }
+                let span = requested.span
+                let relative = exact.shape == "paste_relative_span"
+                let keep = relative || exact.shape == "paste_scalar_span"
+                let destination:UUID
+                if relative {
+                    guard let match = LinkedScenes.relativeRigDestination(from:donor,to:recipient,source:source,axis:requested.axis,in:original)
+                    else { return error("Relative transfer requires the same source layer or compatible bone hierarchies.") }
+                    destination = match
+                } else { destination = source }
+                expected = try? LinkedScenes.rigScalarSpanTransferred(from:donor,to:recipient,source:source,
+                                                                        axis:requested.axis,span:span,
+                                                                        preserveOutside:keep,relative:relative,paired:requested.paired,in:original)
+                details = ["axis":requested.axis.code,"source_first":span.first,"source_last":span.last,
+                           "destination_first":span.destination,"destination_last":span.placedLast,
+                           "destination_keys":requested.axis.privateTrack(destination,in:current)?.keys.count ?? 0]
+                if keep {
+                    guard let witness = rigScalarPasteDetails(source:source,destination:destination,axis:requested.axis,span:span,
+                                                             donor:donor,recipient:recipient,current:current)
+                    else { return error("Private seams, outside controls or materialized channels do not match.") }
+                    for (field,value) in witness { details[field] = value }
                 }
-                // A temporary one-shape copy preserves its command indices.
-                // No image bytes, text content or paths leave the document.
-                let points = PointEditing.points(in:VectorArt(shapes:[art.shapes[index]]))
-                let window = points.dropFirst((p-1)*8).prefix(8)
-                guard !window.isEmpty || p == 1,window.allSatisfy({ VectorPointAnimation.valid($0.position) }) else {
-                    return error("Point page out of range or invalid coordinates.")
-                }
-                let rows:[Object] = window.enumerated().map { offset,pt in
-                    ["index":(p-1)*8+offset,"command":pt.ref.command,"role":String(describing:pt.ref.role),
-                     "x":pt.position.x,"y":pt.position.y]
-                }
-                return ["ok":true,"layer":layer.id.uuidString,"shape":index,"page":p,"page_size":8,
-                        "total":points.count,"space":"layer_local_authored","time":time,"points":rows]
-            case "inspect_bucket":
-                guard Set(a.keys) == Set(["target","time","page","x","y"]),let p = page(a),
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let layer = StudioActions.exactLayer(target,in:draft),
-                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,layer.kind == .vector,
-                      let t = a["time"],let x = a["x"],let y = a["y"],
-                      let data = try? JSONSerialization.data(withJSONObject:[t,x,y]),
-                      let numbers = try? JSONDecoder().decode([Double].self,from:data),numbers.count == 3,
-                      numbers[0].isFinite,(0...draft.duration).contains(numbers[0]),
-                      VectorPointAnimation.valid(Vec2(numbers[1],numbers[2])),
-                      let art = layer.vectorArt(at:numbers[0],samplingPaint:false),
-                      let resolved = try? art.resolvingBucketRegions(),
-                      resolved.shapes.count == art.shapes.count
-                else { return error("Specify a valid vector layer, clip time and target-local seed.") }
-                let indices = art.shapes.indices.filter { art.shapes[$0].bucketRole != nil }
-                let window = indices.dropFirst((p-1)*6).prefix(6)
-                guard !window.isEmpty || p == 1 else { return error("Bucket page out of range.") }
-                let rows:[Object] = window.compactMap { index in
-                    guard let role = art.shapes[index].bucketRole else { return nil }
-                    return ["shape":index,"role":role.rawValue,"commands":resolved.shapes[index].commands.count,
-                            "generated":role.isPaint,"active":role.isPaint && !resolved.shapes[index].commands.isEmpty,
-                            "color":role.isPaint ? art.shapes[index].fillHex : ""]
-                }
-                let seed = Vec2(numbers[1],numbers[2])
-                var hit:Object = ["solid_hit":false]
-                do {
-                    let result = try VectorBucket.sample(layerID:layer.id,seed:seed,time:numbers[0],in:draft)
-                    hit = ["solid_hit":true,"shape":result.index,"color":result.color,"same_color_count":result.matches]
-                } catch VectorBucket.Problem.protected {
-                    hit["reason"] = "protected_paint"
-                } catch VectorBucket.Problem.seed {
-                    hit["reason"] = "empty_or_on_stroke"
-                } catch {
-                    hit["reason"] = "sample_unavailable"
-                }
-                var reply:Object = ["ok":true,"layer":layer.id.uuidString,"time":numbers[0],"page":p,"page_size":6,
-                    "total":indices.count,"has_linked_fill":art.hasBucketRegions,"slots":rows,"seed":hit]
-                // Report the current, sampled terminal addresses, not a
-                // nearest-neighbour guess. They shift by one on insertion.
-                let inspectSeam = matchesLoopInspection(call) && exactLoopAction?.shape == "seam"
-                if art.hasBucketSeam || inspectSeam {
-                    let slots = art.shapes.indices.filter { indices.isEmpty || art.shapes[$0].bucketRole == .rim }
-                    reply["seam_limit"] = VectorArt.bucketSeamLimit
-                    if let seam = try? art.bucketSeam(slots) {
-                        reply["seam_gap"] = seam.gap
-                        reply["seam_endpoints"] = [seam.first,seam.last].map { ["shape":$0.shape,"command":$0.command] }
-                    }
-                    if let i = art.shapes.firstIndex(where:{ $0.bucketRole == .seam }) {
-                        reply["seam_active"] = !resolved.shapes[i].commands.isEmpty
-                    }
-                }
-                if let exact = exactLoopAction, matchesLoopInspection(call),
-                   let baseline = original.layer(layer.id), let old = baseline.art, let now = layer.art {
-                    let sources = now.shapes.dropFirst().map { s -> VectorShape in
-                        var copy = s; copy.bucketRole = nil; return copy
-                    }
-                    reply["authored_anchors"] = PointEditing.points(in:now).filter { $0.ref.role == .anchor }.count
-                    let closing = exact.shape == "seam"
-                    let intended = baseline.vectorArt(at:numbers[0],samplingPaint:false)
-                        .flatMap { try? VectorBucket.ringSelection(in:$0,seed:seed,closingSeam:closing) }
-                    let persisted = Set(now.shapes.dropFirst().enumerated().compactMap { i,shape in shape.bucketRole == .rim ? i : nil })
-                    let role:BucketRole = closing ? .seam : .positive
-                    let correctKind = closing ? now.hasBucketSeam : now.hasBucketLoop
-                    let correctSlot = now.shapes.first?.bucketRole == role && now.shapes.first?.commands.isEmpty == true
-                    let preserved = sources == old.shapes && layer.pointAnimation?.keys == baseline.pointAnimation?.keys
-                    let exactHit = hit["shape"] as? Int == 0 && (hit["color"] as? String)?.uppercased() == exact.color.uppercased()
-                    if closing { reply["seam_geometry_ready"] = intended != nil }
-                    reply[exact.shape+"_component"] = intended?.sorted() ?? []
-                    reply[exact.shape+"_verified"] = plan.actions == [exact] && correctKind && correctSlot &&
-                        intended == persisted && preserved && exactHit
-                }
-                return reply
-            case "inspect_liquid":
-                guard Set(a.keys) == Set(["target","time","shape"]),
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let layer = StudioActions.exactLayer(target,in:draft),layer.kind == .vector,
-                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                      let t = a["time"],let s = a["shape"],
-                      let timeData = try? JSONSerialization.data(withJSONObject:[t]),
-                      let shapeData = try? JSONSerialization.data(withJSONObject:[s]),
-                      let time = try? JSONDecoder().decode([Double].self,from:timeData).first,
-                      let index = try? JSONDecoder().decode([Int].self,from:shapeData).first,
-                      time.isFinite,(0...draft.duration).contains(time),
-                      let source = layer.vectorArt(at:time,samplingPaint:false),
-                      source.shapes.indices.contains(index),
-                      let span = source.painterBlocks.first(where:{ $0.contains(index) }),
-                      span.count <= 33
-                else { return error("Specify a valid source shape index, vector layer and clip time.") }
-                let art = source.samplingRadii(at:time)
-                let block = VectorArt(shapes:Array(art.shapes[span]))
-                guard block.hasLiquidShapes else { return error("The selected source is not a liquid block.") }
-                guard let resolved = try? block.resolvingLiquidShapes(at:time) else {
-                    return error("Liquid geometry could not be resolved at this time.")
-                }
-                let contours = resolved.shapes.filter { !$0.commands.isEmpty }
-                let bounds = VectorArt.computeBounds(contours)
-                let operand = art.shapes[index]
-                let base = art.shapes[span.lowerBound]
-                return ["ok":true,"layer":layer.id.uuidString,"time":time,
-                        "source_shape":index,"base_shape":span.lowerBound,"end_shape":span.upperBound-1,
-                        "operation":operand.liquidMode.rawValue,"sampled_radius":operand.liquidRounding ?? (operand.liquidMode == .blend ? 12 : 0),
-                        "hollow":base.liquidHollow == true,"source_commands":operand.commands.count,
-                        "resolved_nonempty_shapes":contours.count,
-                        "resolved_commands":contours.reduce(0){ $0+$1.commands.count },
-                        "bounds":[bounds.minX,bounds.minY,bounds.maxX,bounds.maxY],
-                        "space":"authored_local_before_skinning"]
-            case "inspect_ik_group_range","inspect_ik_group_comparison":
-                let comparison = call.name == "inspect_ik_group_comparison"
-                let clock = draft.frameClock, oldClock = original.frameClock
-                guard Set(a.keys) == ["targets","first_frame","count","tolerance_px"],
-                      let literal = a["targets"] as? String,literal.utf8.count <= 512,
-                      let total = clock.count(seconds:draft.duration),total > 0,
-                      let first = number(a["first_frame"],0...(total-1)),
-                      let count = number(a["count"],1...(comparison ? 60 : 120)),count <= total-first,
-                      let raw = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
-                      let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      tolerance.isFinite,tolerance > 0 else {
-                    return error("Specify 2–4 exact IK tips, shared frame window and positive finite tolerance.")
-                }
-                let names = literal.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) }
-                guard (2...4).contains(names.count) else { return error("Choose two to four distinct IK tips.") }
-                var tips:[Bone] = [], seen = Set<UUID>()
-                for name in names {
-                    guard AnimationAgent.safeLabel(name,keys:keys) != nil,
-                          let bone = StudioActions.exactBone(name,in:draft),bone.ikTargetID != nil,
-                          AnimationAgent.safeLabel(bone.name,keys:keys) != nil,seen.insert(bone.id).inserted else {
-                        return error("Every requested tip must uniquely identify a different IK-controlled bone.")
-                    }
-                    tips.append(bone)
-                }
-                if comparison {
-                    guard !plan.actions.isEmpty,draft != original,
-                          clock.numerator == oldClock.numerator,clock.denominator == oldClock.denominator,
-                          let oldTotal = oldClock.count(seconds:original.duration),first < oldTotal,count <= oldTotal-first,
-                          tips.allSatisfy({ original.bone($0.id)?.ikTargetID != nil }) else {
-                        return error("Comparison requires staged edits, unchanged clock and identical existing IK tip IDs.")
-                    }
-                }
-                typealias Sample = (error:Double,influence:Double,goal:Vec2,end:Vec2)
-                func samples(_ project:Project,_ frame:Int) -> [Sample?] {
-                    let time = clock.seconds(frame)
-                    let pose = Pose(project:project,time:time)
-                    let evaluated = project.evaluatingActions(at:time)
-                    return tips.map { source -> Sample? in
-                        guard let bone = evaluated.bone(source.id),bone.ikTargetID != nil,
-                              !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil,
-                              let goal = bone.ikGoal(at:time,resolve:{ id in
-                                  pose.inactiveBoneIDs.contains(id) ? nil : pose.boneWorld[id]?.apply(.zero)
-                              }) else { return nil }
-                        let influence = bone.ikChain?.influence.value(at:time) ?? 1
-                        let end = pose.boneTail(bone),residual = end.distance(to:goal)
-                        guard residual.isFinite,influence.isFinite,(0...1).contains(influence) else { return nil }
-                        return (residual,influence,goal,end)
-                    }
-                }
-                var states = Array(repeating:"",count:tips.count),group = ""
-                var peaks = Array<Double?>(repeating:nil,count:tips.count)
-                var oldPeaks = peaks, goalShift = peaks, endpointShift = peaks
-                var partial = Array(repeating:0,count:tips.count), changedInfluence = partial
-                for frame in first..<(first+count) {
-                    if Task.isCancelled { return error("Group IK inspection cancelled.") }
-                    let now = samples(draft,frame)
-                    let before = comparison ? samples(original,frame) : []
-                    var codes:[String] = []
-                    for i in tips.indices {
-                        var code = "M"
-                        if let value = now[i] {
-                            if value.influence < 1 { partial[i] += 1 }
-                            if !comparison {
-                                peaks[i] = max(peaks[i] ?? value.error,value.error)
-                                code = value.error > tolerance ? "O" : "W"
-                            } else if let previous = before[i] {
-                                let goal = value.goal.distance(to:previous.goal),end = value.end.distance(to:previous.end)
-                                let change = value.error-previous.error
-                                if goal.isFinite,end.isFinite,change.isFinite {
-                                    peaks[i] = max(peaks[i] ?? value.error,value.error)
-                                    oldPeaks[i] = max(oldPeaks[i] ?? previous.error,previous.error)
-                                    goalShift[i] = max(goalShift[i] ?? goal,goal)
-                                    endpointShift[i] = max(endpointShift[i] ?? end,end)
-                                    if abs(value.influence-previous.influence) > 1e-9 { changedInfluence[i] += 1 }
-                                    code = change > tolerance ? "R" : change < -tolerance ? "I" : "S"
-                                }
-                            }
+                if relative {
+                    guard let primary = relativeRigEvidence(axis:requested.axis,source:source,destination:destination,
+                                                           span:span,donor:donor,current:current)
+                    else { return error("The transferred key phase, curve or value does not match.") }
+                    for (field,value) in primary { details[field] = value }
+                    details["relative"] = true
+                    details["cross_rig"] = destination != source
+                    if case .layer = requested.axis {
+                        guard sameRigArtwork(source:source,axis:requested.axis,paired:requested.paired,
+                                             donor:donor,recipient:recipient,current:current) else {
+                            return error("Unexpected donor or layer changes outside this transfer.")
                         }
-                        states[i] += code; codes.append(code)
+                        details["same_source_layer"] = true
+                        details["other_layer_channels_unchanged"] = true
                     }
-                    if comparison {
-                        group += codes.contains("M") ? "M" : codes.contains("I") && codes.contains("R") ? "X"
-                            : codes.contains("R") ? "R" : codes.contains("I") ? "I" : "S"
-                    } else {
-                        group += codes.contains("O") ? "O" : codes.contains("M") ? "M" : "W"
+                    if requested.paired {
+                        guard let second = requested.axis.relativePartner,
+                              let secondSeams = rigScalarPasteDetails(source:source,destination:destination,axis:second,
+                                                         span:span,donor:donor,recipient:recipient,current:current),
+                              var secondAxis = relativeRigEvidence(axis:second,source:source,destination:destination,
+                                                                  span:span,donor:donor,current:current)
+                        else { return error("Both channels must preserve their own endpoints and outside controls.") }
+                        for (field,value) in secondSeams { secondAxis[field] = value }
+                        details["paired_axis"] = secondAxis
+                        details["requested_axes"] = exact.hint
                     }
                 }
-                let rows:[Object] = tips.indices.map { i in
-                    var row:Object = ["tip":tips[i].id.uuidString,"states":states[i],"partial":partial[i]]
-                    if let peak = peaks[i] { row["peak_px"] = peak }
-                    if comparison {
-                        if let peak = oldPeaks[i] { row["before_peak_px"] = peak }
-                        if let shift = goalShift[i] { row["goal_shift_px"] = shift }
-                        if let shift = endpointShift[i] { row["endpoint_shift_px"] = shift }
-                        row["influence_changes"] = changedInfluence[i]
-                    }
-                    return row
+                if let track = requested.axis.privateTrack(destination,in:current) {
+                    let low = original.frameClock.seconds(span.destination), high = original.frameClock.seconds(span.placedLast)
+                    details["start_sample"] = track.value(at:low)
+                    details["quarter_sample"] = track.value(at:low+(high-low)*0.25)
+                    details["end_sample"] = track.value(at:high)
                 }
-                let status:String
-                if comparison {
-                    status = group.contains("M") ? "insufficient_evidence" :
-                        group.contains("X") || (group.contains("I") && group.contains("R")) ? "mixed" :
-                        group.contains("R") ? "regressed" : group.contains("I") ? "improved" : "unchanged"
+            } else { expected = LinkedScenes.rigTakeTransferred(donor,to:recipient) }
+            guard let expected, expected != recipient else { return error("Copy is unchanged or the requested span is unavailable.") }
+            let verified = plan.actions == [exact] && current == expected &&
+                StudioActions.exactLiveRig(exact.target,in:draft) == donor &&
+                original.layer(recipient.groupID) == draft.layer(recipient.groupID) &&
+                original.layer(donor.groupID) == draft.layer(donor.groupID)
+            details["ok"] = true
+            details["donor_tracks"] = LinkedScenes.privateTakeCount(donor)
+            details["recipient_tracks_before"] = LinkedScenes.privateTakeCount(recipient)
+            details["recipient_tracks_now"] = LinkedScenes.privateTakeCount(current)
+            details["verified"] = verified
+            return details
+        }
+
+        private mutating func read_inspect_rig_channel(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["instance","source","kind","channel","frame"],
+                  let wrapper = a["instance"] as? String, let source = a["source"] as? String,
+                  let kind = a["kind"] as? String, let channel = a["channel"] as? String,
+                  let axis = RigScalarChannel(kind:kind,channel:channel),
+                  let n = a["frame"], let encoded = try? JSONSerialization.data(withJSONObject:[n]),
+                  let frame = (try? JSONDecoder().decode([Int].self,from:encoded))?.first,
+                  let binding = RigScalarBinding(wrapper:wrapper,source:source,axis:axis,in:draft,keys:keys),
+                  let sample = binding.inspect(frame:frame,in:draft)
+            else { return error("Specify a unique live instance and original layer or bone, supported scalar channel and exact frame.") }
+            return sample
+        }
+
+        private mutating func read_inspect_rig_step(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["instance","source","kind","frame","page"], let p = page(a),
+                  let wrapper = a["instance"] as? String, let source = a["source"] as? String,
+                  AnimationAgent.safeLabel(wrapper,keys:keys) != nil,
+                  AnimationAgent.safeLabel(source,keys:keys) != nil,
+                  let kind = (a["kind"] as? String).flatMap(StudioWorkspace.RigStepKind.init(rawValue:)),
+                  let n = a["frame"], let encoded = try? JSONSerialization.data(withJSONObject:[n]),
+                  let frame = (try? JSONDecoder().decode([Int].self,from:encoded))?.first,
+                  let count = draft.frameClock.count(seconds:draft.duration),
+                  (0..<count).contains(frame),
+                  let link = StudioActions.exactLiveRig(wrapper,in:draft),
+                  let original = StudioActions.exactLiveRigSourceLayer(source,of:link,in:draft),
+                  let copiedID = link.layers[original], let copy = draft.layer(copiedID),
+                  let sourceLayer = draft.layer(original),
+                  AnimationAgent.safeLabel(sourceLayer.name,keys:keys) != nil,
+                  draft.layer(link.groupID).flatMap({ AnimationAgent.safeLabel($0.name,keys:keys) }) != nil
+            else { return error("Unknown live instance, original layer or frame.") }
+            let time = draft.frameClock.seconds(frame), start = (p-1)*4
+            var result:Object = ["ok":true,"instance_id":link.groupID.uuidString,"source_id":original.uuidString,
+                                 "kind":kind.rawValue,"frame":frame,"page":p]
+            let total:Int
+            switch kind {
+            case .visibility:
+                let entries = link.rigVisibilityChannelList.first(where:{ $0.source == original })?.keys ?? []
+                total=entries.count
+                let exact = entries.first(where:{ abs($0.time-time) <= 1e-9 })
+                result["has_key"] = exact != nil
+                result["key_visibility"] = exact?.value
+                // This is the native instance gate, not parent visibility,
+                // opacity, masking, occlusion, or final pixel coverage.
+                result["layer_gate"] = copy.visible && copy.timelineBlock?.shown(at:time) != false
+                result["keys"] = entries.dropFirst(start).prefix(4).map {
+                    ["seconds":$0.time,"frame":$0.time*draft.frameRate,"shown":$0.value] as Object
+                }
+            case .drawing:
+                guard VectorSwitchInterpolation.ordinary(sourceLayer) else { return error("The original layer is not an ordinary Switch.") }
+                let entries = link.rigDrawingChannelList.first(where:{ $0.source == original })?.keys ?? []
+                total=entries.count
+                let exact = entries.first(where:{ abs($0.time-time) <= 1e-9 })
+                result["has_key"] = exact != nil
+                func safeDrawing(_ sourceID:UUID) -> (name:String,id:String)? {
+                    guard sourceLayer.childIDs.contains(sourceID), let child = draft.layer(sourceID),
+                          let name = AnimationAgent.safeLabel(child.name,keys:keys) else { return nil }
+                    return (name,sourceID.uuidString)
+                }
+                result["key_drawing_id"] = exact.flatMap { safeDrawing($0.value)?.id }
+                result["keys"] = entries.dropFirst(start).prefix(4).map { row in
+                    let child = safeDrawing(row.value)
+                    return ["seconds":row.time,"frame":row.time*draft.frameRate,
+                            "original_child":child?.name ?? "","original_child_id":child?.id ?? ""] as Object
+                }
+            }
+            guard p == 1 || start < total else { return error("Page out of range.") }
+            result["private_track"] = total > 0
+            result["total"] = total
+            return result
+        }
+
+        private mutating func read_inspect_shot_framing(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let motion = call.name == "inspect_shot_motion_limits"
+            let limitFields = ["pan_speed_limit","pan_acceleration_limit","zoom_speed_limit","zoom_acceleration_limit"]
+            let expected = Set(["shot","page"] + (motion ? limitFields : ["targets","safe_margin_px"]))
+            guard Set(a.keys) == expected,let p = page(a),
+                  let n = number(a["shot"],1...99),
+                  let shot = StudioShotFraming.Shot(n,in:draft) else {
+                return error("Specify an existing protected numbered flat shot and a valid audit page.")
+            }
+            let total = shot.last-shot.first+1
+            guard !motion || total >= 3 else { return error("Motion audit requires at least three frames in this shot.") }
+            // Every page owns up to 60 consecutive frames. Subsequent
+            // motion pages read two preceding context frames to preserve
+            // second differences, but never count these frames twice.
+            let size = 60
+            let pages = (total+size-1)/size
+            guard p <= pages else { return error("Shot audit page out of range.") }
+            let ownedFirst = shot.first+(p-1)*size
+            let ownedCount = min(size,shot.last-ownedFirst+1)
+            let context = motion && p > 1 ? 2 : 0
+            let first = ownedFirst-context
+            let count = ownedCount+context
+            var result:Object
+            if motion {
+                var args:Object = ["first_frame":first,"count":count]
+                for field in limitFields { args[field] = a[field] }
+                guard let request = try? StudioToolCall(id:call.id,name:"inspect_camera_motion_limits",arguments:args) else {
+                    return error("Invalid shot motion address.")
+                }
+                let receipt = readUnchecked(request)
+                guard receipt["ok"] as? Bool == true else { return receipt }
+                var states = [String:String]()
+                for key in ["pan_speed_states","pan_acceleration_states","zoom_speed_states","zoom_acceleration_states"] {
+                    guard let raw = receipt[key] as? String,raw.count == count else {
+                        return error("Incomplete native motion receipt.")
+                    }
+                    states[key] = String(raw.dropFirst(context))
+                }
+                result = ["ok":true,"status":states.values.contains(where:{ $0.contains("O") }) ? "outside_limits" : "within_limits",
+                          "limits":receipt["limits"] ?? [:],"states":states,
+                          "context_frames":context,"cross_cut_derivatives":false,
+                          "scope":"in_shot_sampled_camera_center_and_log2_zoom_only","pixel_verified":false]
+            } else {
+                guard let literal = a["targets"] as? String,literal.utf8.count <= 512,
+                      let margin = number(a["safe_margin_px"],0...4096) else { return error("Invalid subject list or safe margin.") }
+                let targets = literal.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) }
+                guard (1...4).contains(targets.count),targets.allSatisfy({ !$0.isEmpty }) else {
+                    return error("Choose one to four distinct drawable subjects.")
+                }
+                let name = targets.count == 1 ? "inspect_layer_framing" : "inspect_cast_framing"
+                var args:Object = ["first_frame":first,"count":count,"safe_margin_px":margin]
+                if targets.count == 1 { args["target"] = targets[0] }
+                else { args["targets"] = literal }
+                guard let request = try? StudioToolCall(id:call.id,name:name,arguments:args) else { return error("Invalid shot framing address.") }
+                let receipt = readUnchecked(request)
+                guard receipt["ok"] as? Bool == true else { return receipt }
+                guard let states = receipt["frame_states"] as? String,states.count == count,
+                      states.allSatisfy({ "ICOHU".contains($0) }) else {
+                    return error("Incomplete native framing receipt.")
+                }
+                let subjects:[Object]
+                if targets.count == 1 {
+                    guard let id = receipt["id"] as? String else { return error("Incomplete subject receipt.") }
+                    var row:Object = ["id":id,"states":states]
+                    row["max_outside_fraction"] = receipt["max_outside_fraction"]
+                    row["worst_frame"] = receipt["worst_frame"]
+                    subjects = [row]
                 } else {
-                    status = group.contains("O") ? "outside_tolerance" :
-                        group.contains("M") ? "insufficient_evidence" : "within_tolerance"
-                }
-                return ["ok":true,"first_frame":first,"count":count,"fps_numerator":clock.numerator,
-                        "fps_denominator":clock.denominator,"tolerance_px":tolerance,
-                        "group_states":group,"tips":rows,"status":status,
-                        "scope":comparison ? "paired_residual_change_not_contact" : "weighted_goal_residual_not_contact",
-                        "pixel_verified":false]
-            case "inspect_ik_range":
-                let clock = draft.frameClock
-                guard Set(a.keys) == ["target","first_frame","count","tolerance_px"],
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let bone = StudioActions.exactBone(target,in:draft),bone.ikTargetID != nil,
-                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
-                      let total = clock.count(seconds:draft.duration),total > 0,
-                      let first = number(a["first_frame"],0...(total-1)),
-                      let count = number(a["count"],1...120),count <= total-first,
-                      let raw = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
-                      let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      tolerance.isFinite,tolerance > 0 else {
-                    return error("Specify a unique IK tip, an existing 1–120 frame window and a positive finite tolerance.")
-                }
-                var missing = [Int](),violations = [Int](),partial = 0
-                var peak:Double?,peakFrame:Int?,sum = 0.0
-                var minInfluence:Double?,maxInfluence:Double?
-                for frame in first..<(first+count) {
-                    if Task.isCancelled { return error("IK inspection cancelled.") }
-                    let time = clock.seconds(frame),pose = Pose(project:draft,time:time)
-                    let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
-                    let influence = evaluated.ikChain?.influence.value(at:time) ?? 1
-                    guard influence.isFinite,(0...1).contains(influence),
-                          !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil,
-                          let goal = evaluated.ikGoal(at:time,resolve:{ id in
-                              pose.inactiveBoneIDs.contains(id) ? nil : pose.boneWorld[id]?.apply(.zero)
-                          }) else { missing.append(frame); continue }
-                    let residual = pose.boneTail(evaluated).distance(to:goal)
-                    guard residual.isFinite,(sum+residual).isFinite else { missing.append(frame); continue }
-                    sum += residual
-                    minInfluence = min(minInfluence ?? influence,influence)
-                    maxInfluence = max(maxInfluence ?? influence,influence)
-                    if influence < 1 { partial += 1 }
-                    if peak.map({ residual > $0 }) ?? true { peak = residual; peakFrame = frame }
-                    if residual > tolerance { violations.append(frame) }
-                }
-                // Inclusive, absolute frame runs. Never hide violations behind
-                // a truncated page or treat inactive rig frames as a pass.
-                func runs(_ frames:[Int]) -> [[Int]] {
-                    var result = [[Int]]()
-                    for frame in frames {
-                        if let last = result.indices.last,result[last][1]+1 == frame {
-                            result[last][1] = frame
-                        } else { result.append([frame,frame]) }
+                    guard let rows = receipt["subjects"] as? [Object],rows.count == targets.count else {
+                        return error("Incomplete cast receipt.")
                     }
-                    return result
+                    subjects = rows
                 }
-                let measured = count-missing.count
-                var output:Object = ["ok":true,"tip":bone.id.uuidString,"first_frame":first,"count":count,
-                    "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
-                    "tolerance_px":tolerance,"measured_count":measured,"missing_count":missing.count,
-                    "outside_count":violations.count,"outside_runs":runs(violations),"missing_runs":runs(missing),
-                    "partial_influence_frames":partial,
-                    "status":!violations.isEmpty ? "outside_tolerance" : missing.isEmpty ? "within_tolerance" : "insufficient_evidence",
-                    "scope":"evaluated_ik_endpoint_to_weighted_goal","pixel_verified":false]
-                if let peak,let peakFrame,let minInfluence,let maxInfluence {
-                    output["peak_error_px"] = peak; output["peak_frame"] = peakFrame
-                    output["mean_error_px"] = sum/Double(measured)
-                    output["min_influence"] = minInfluence; output["max_influence"] = maxInfluence
+                result = ["ok":true,"subjects":subjects,"frame_states":states,"safe_margin_px":margin,
+                          "status":receipt["status"] ?? "insufficient_evidence",
+                          "bounds_kind":"evaluated_geometry_aabb_not_rendered","pixel_verified":false]
+            }
+            result["shot"] = n; result["shot_first"] = shot.first; result["shot_last"] = shot.last
+            result["first_frame"] = ownedFirst; result["count"] = ownedCount
+            result["page"] = p; result["page_count"] = pages; result["has_more"] = p < pages
+            result["fps_numerator"] = draft.frameClock.numerator
+            result["fps_denominator"] = draft.frameClock.denominator
+            // A page verdict is not a verdict on the entire shot.
+            result["scope_is_page"] = true
+            return result
+        }
+
+        private mutating func read_inspect_shot_camera(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["shot"], let raw = a["shot"],
+                  let number = page(["page":raw]),
+                  let shot = StudioShotFraming.Shot(number,in:draft)
+            else { return error("Not a protected, independently editable flat shot. Check the one-based director number.") }
+            let counts = [shot.camera.x,shot.camera.y,shot.camera.zoom].map { axis in
+                axis.keys.filter { (shot.begin...shot.end).contains($0.time) }.count
+            }
+            var result:Object = ["ok":true,"shot":number,"first":shot.first,"last":shot.last,"fps":draft.frameRate,
+                    "first_xy_zoom":shot.sample(shot.begin),"last_xy_zoom":shot.sample(shot.end),
+                    "mid_xy_zoom":shot.sample((shot.begin+shot.end)/2),"keys_xyz":counts]
+            if let action = StudioShotFraming.command(goal), StudioShotFraming.isFitMode(action.shape), action.from == Double(number) {
+                guard let names = StudioShotFraming.fitTargets(action.switchTo),
+                      names.allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let layers = StudioShotFraming.fitLayers(action.switchTo,in:draft),
+                      layers.allSatisfy({ AnimationAgent.safeLabel($0.name,keys:keys) != nil }),
+                      let members = StudioShotFraming.fitMembers(action.switchTo,in:draft)
+                else { return error("One to four distinct drawable layers or groups with nonoverlapping drawable descendants are required.") }
+                result["fit_scope"] = "evaluated_geometry_bounds_not_pixels"
+                result["fit_mode"] = action.shape
+                result["fit_target_count"] = layers.count
+                result["fit_target_leaf_counts"] = members.map { $0.count }
+                result["fit_target_group_flags"] = layers.map { !$0.isRenderable }
+                let coverage = shot.fitCoverage(action,in:draft)
+                if let coverage {
+                    result["fit_outside_frames"] = coverage.outsideFrames
+                    result["fit_target_outside_frames"] = coverage.targetOutsideFrames
                 }
-                return AnimationAgent.boundedIKRangeReceipt(output,first:first,count:count,
-                                                            missing:missing,violations:violations)
-            case "inspect_ik":
-                guard Set(a.keys) == Set(["target","time","page"]),let p = page(a),
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let bone = StudioActions.exactBone(target,in:draft),
-                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
-                      let t = a["time"], let data = try? JSONSerialization.data(withJSONObject:[t]),
-                      let times = try? JSONDecoder().decode([Double].self,from:data),
-                      let time = times.first,time.isFinite,(0...draft.duration).contains(time),
-                      bone.ikTargetID != nil
-                else { return error("Specify a unique IK-controlled tip and an absolute clip time.") }
-                let pose = Pose(project:draft,time:time)
-                let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
-                let handles = evaluated.ikTargets(at:time)
-                let window = handles.dropFirst((p-1)*4).prefix(4)
-                guard !window.isEmpty || p == 1 else { return error("Handle page out of range.") }
-                let rows:[Object] = window.map { item in
-                    let safe = draft.bone(item.id).flatMap { AnimationAgent.safeLabel($0.name,keys:keys) }
-                    var row:Object = ["name":safe ?? "[private label]","id":safe == nil ? "" : item.id.uuidString,
-                                      "weight":item.weight,"active":false]
-                    if let transform = pose.boneWorld[item.id],!pose.inactiveBoneIDs.contains(item.id) {
-                        let pt = transform.apply(.zero)
-                        if pt.x.isFinite,pt.y.isFinite {
-                            row["active"] = true; row["position"] = [pt.x,pt.y]
+                if plan.actions.isEmpty {
+                    if let camera = shot.replacement(action,in:draft),camera != draft.camera {
+                        result["fit_available"] = true
+                        result["fit_xy_zoom"] = [camera.x.value(at:shot.begin),camera.y.value(at:shot.begin),camera.zoom.value(at:shot.begin)]
+                        result["fit_last_xy_zoom"] = [camera.x.value(at:shot.end),camera.y.value(at:shot.end),camera.zoom.value(at:shot.end)]
+                        result["fit_candidate_keys_xyz"] = [camera.x,camera.y,camera.zoom].map { axis in
+                            axis.keys.filter { (shot.begin...shot.end).contains($0.time) }.count
                         }
-                    }
-                    return row
-                }
-                var result:Object = ["ok":true,"tip":bone.id.uuidString,"time":time,"page":p,"page_size":4,
-                                     "total_handles":handles.count,"handles":rows,
-                                     "links":evaluated.ikChain?.count ?? 2,
-                                     "influence":evaluated.ikChain?.influence.value(at:time) ?? 1,
-                                     "active":false,"goal_available":false]
-                if !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil {
-                    let end = pose.boneTail(evaluated)
-                    if end.x.isFinite,end.y.isFinite {
-                        result["active"] = true; result["endpoint"] = [end.x,end.y]
-                        if let goal = evaluated.ikGoal(at:time,resolve:{ id in
-                            pose.inactiveBoneIDs.contains(id) ? nil : pose.boneWorld[id]?.apply(.zero)
-                        }) {
-                            let residual = end.distance(to:goal)
-                            if residual.isFinite {
-                                result["goal_available"] = true; result["goal"] = [goal.x,goal.y]
-                                result["error_px"] = residual
-                            }
-                        }
-                    }
-                }
-                return result
-            case "inspect_smart_driver_key":
-                guard Set(a.keys) == ["target","time"],
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let bone = StudioActions.exactBone(target,in:draft),AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
-                      let raw = a["time"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
-                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      time.isFinite,(0...draft.duration).contains(time) else { return error("Choose an exact driver bone and clip time.") }
-                let track = bone.anim.rotation
-                let matches = track.keys.filter { abs($0.time-time) <= 1e-7 }
-                guard matches.count <= 1 else { return error("Ambiguous dial key time.") }
-                var result:Object = ["ok":true,"driver_id":bone.id.uuidString,"time":time,
-                                     "present":!matches.isEmpty,"key_count":track.keys.count,
-                                     "muted":track.isMuted,"verified":false,"driver_available":false,
-                                     "scope":"authored_key_and_evaluated_local_rotation_not_pixels"]
-                if let key = matches.first {
-                    result["key_id"] = key.id.uuidString; result["key_time"] = key.time
-                    result["key_angle"] = key.value; result["easing"] = key.easing.rawValue
-                }
-                let pose = Pose(project:draft,time:time)
-                if !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil,
-                   let angle = pose.dialRotations[bone.id],angle.isFinite {
-                    result["driver_available"] = true; result["evaluated_angle"] = angle
-                    if let check = latestSmartDriver,check.driver == bone.id,check.action.from == time,
-                       check.action == plan.actions.last,check.expected == draft,
-                       matches.first?.value == check.action.rotate,
-                       matches.first?.easing.rawValue == check.action.ease,
-                       abs(angle-check.action.rotate) < 1e-6 { result["verified"] = true }
-                }
-                return result
-            case "inspect_smart_record":
-                guard Set(a.keys) == ["source","driver","angle"],
-                      let name = a["source"] as? String,let driver = a["driver"] as? String,
-                      [name,driver].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let raw = a["angle"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
-                      let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      angle.isFinite,(0.01...180).contains(abs(angle)) else {
-                    return error("Choose an exact action source, driver and signed recording angle.")
-                }
-                let clips = draft.actionList.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-                guard clips.count == 1,let clip = clips.first,AnimationAgent.safeLabel(clip.name,keys:keys) != nil else {
-                    return error("Choose one visible-to-agent stored action.")
-                }
-                var result:Object = ["ok":true,"source_id":clip.id.uuidString,"duration":clip.duration,
-                                     "angle":angle,"driver_available":false,"verified":false,
-                                     "scope":"stored_action_and_signed_scalar_tracks_not_pixels"]
-                guard let bone = StudioActions.exactBone(driver,in:draft) else {
-                    guard Bone.validControlLabel(driver) else { return error("Invalid driver label.") }
-                    return result
-                }
-                guard AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Driver unavailable.") }
-                let tracks = (draft.bones.flatMap { $0.smartChannels ?? [] } +
-                              draft.layers.flatMap { $0.smartChannels ?? [] } + (draft.camera.smartChannels ?? []))
-                    .filter { $0.driver == bone.id }
-                let signed = tracks.map { $0.stops.filter { $0.angle.sign == angle.sign }.count }
-                result["driver_available"] = true; result["driver_id"] = bone.id.uuidString
-                result["signed_tracks"] = signed.filter { $0 > 0 }.count
-                result["signed_stops"] = signed.reduce(0,+)
-                if let check = latestSmartRecord,check.source == clip.id,check.driver == bone.id,
-                   check.action.rotate == angle,check.action == plan.actions.last,check.expected == draft {
-                    result["verified"] = true; result["recorded_tracks"] = check.rows
-                    result["recorded_stops"] = check.stops; result["muted_skipped"] = check.muted
-                    result["constant_skipped"] = check.constant
-                    result["source_preserved"] = true
-                }
-                return result
-            case "inspect_smart_shape_stop":
-                guard Set(a.keys) == ["target","driver","angle"],
-                      let target = a["target"] as? String,let name = a["driver"] as? String,
-                      [target,name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let layer = StudioActions.exactLayer(target,in:draft),layer.kind == .vector,layer.art != nil,
-                      let driver = StudioActions.exactBone(name,in:draft),
-                      [layer.name,driver.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let raw = a["angle"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
-                      let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      angle.isFinite,(0.01...180).contains(abs(angle)) else {
-                    return error("Choose an exact vector layer, driver and signed corrective angle.")
-                }
-                let tracks = layer.smartShapes ?? []
-                let matches = tracks.filter { $0.driver == driver.id }
-                guard matches.count <= 1 else { return error("Ambiguous corrective driver track.") }
-                let stops = matches.first?.stops.filter { abs($0.angle-angle) <= 1e-7 } ?? []
-                guard stops.count <= 1 else { return error("Ambiguous corrective angle.") }
-                var result:Object = ["ok":true,"layer_id":layer.id.uuidString,"driver_id":driver.id.uuidString,
-                                     "requested_angle":angle,"present":!stops.isEmpty,"track_count":tracks.count,
-                                     "stop_count":matches.first?.stops.count ?? 0,"verified":false,
-                                     "scope":"authored_corrective_stop_not_pixels"]
-                if let stop = stops.first {
-                    result["angle"] = stop.angle; result["point_count"] = stop.indices.count
-                    result["strength"] = stop.strength; result["easing"] = stop.easing.rawValue
-                }
-                if let check = latestSmartShape,check.layer == layer.id,check.driver == driver.id,
-                   check.angle == angle,check.action == plan.actions.last,
-                   check.tracks == layer.smartShapes {
-                    result["verified"] = true
-                }
-                return result
-            case "inspect_smart_shapes","inspect_smart_shape_point":
-                let detail = call.name == "inspect_smart_shape_point"
-                let fields:Set<String> = detail ? ["target","track","point","time","page"] : ["target","time","page"]
-                guard Set(a.keys) == fields,let p = page(a),
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let layer = StudioActions.exactLayer(target,in:draft),
-                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                      layer.kind == .vector,layer.jointPatch == nil,let base = layer.art,
-                      base.shapes.count <= 4096,base.shapes.reduce(0,{ $0+$1.commands.count }) <= 8192,
-                      let raw = a["time"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
-                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      time.isFinite,(0...draft.duration).contains(time) else {
-                    return error("Specify one exact vector layer, absolute clip time and valid page.")
-                }
-                let rest = PointEditing.points(in:base)
-                guard (1...4096).contains(rest.count) else { return error("Control point budget exceeded or empty artwork.") }
-                let tracks = layer.smartShapes ?? []
-                let pose = Pose.unprojected(project:draft,time:time)
-                let source = pose.layerAt(layer.id) ?? layer
-                guard let authored = pose.switchDrawings[layer.id] ?? source.vectorArt(at:time),
-                      authored.pointTopology == base.pointTopology else {
-                    return error("Evaluated control topology differs from the source artwork.")
-                }
-                let points = PointEditing.points(in:authored)
-                guard points.count == rest.count else { return error("Point correspondence differs.") }
-                func angle(_ track:SmartShapeTrack) -> Double? {
-                    guard let driver = draft.bone(track.driver),
-                          AnimationAgent.safeLabel(driver.name,keys:keys) != nil,
-                          !pose.inactiveBoneIDs.contains(driver.id),pose.boneWorld[driver.id] != nil,
-                          let value = pose.dialRotations[driver.id],value.isFinite else { return nil }
-                    return value
-                }
-                func summary(_ track:SmartShapeTrack) -> Object {
-                    var row:Object = ["stop_count":track.stops.count,
-                                      "topology_matches":track.topology == authored.pointTopology,
-                                      "driver_available":false]
-                    if let driver = draft.bone(track.driver),AnimationAgent.safeLabel(driver.name,keys:keys) != nil {
-                        row["driver_id"] = driver.id.uuidString
-                    }
-                    if let value = angle(track) { row["driver_angle"] = value; row["driver_available"] = true }
-                    return row
-                }
-                var result:Object = ["ok":true,"layer":layer.id.uuidString,"time":time,"page":p,
-                                     "track_count":tracks.count,"point_count":points.count,
-                                     "visible_gate":pose.isVisible(layer),"pixel_verified":false,
-                                     "space":"animated_local_before_skinning_and_camera"]
-                if !detail {
-                    // Signed stop angles are paged in the point inspector; keep
-                    // each discovery receipt below the 2 KiB transport budget.
-                    let start = (p-1)*4
-                    guard start < tracks.count || (p == 1 && tracks.isEmpty) else { return error("Corrective track page out of range.") }
-                    result["page_size"] = 4
-                    result["tracks"] = tracks.indices.dropFirst(start).prefix(4).map { index -> Object in
-                        let track = tracks[index]
-                        var row = summary(track); row["track"] = index
-                        row["negative_stops"] = track.stops.filter { $0.angle < 0 }.count
-                        row["positive_stops"] = track.stops.filter { $0.angle > 0 }.count
-                        return row
-                    }
-                    return result
-                }
-                guard !tracks.isEmpty,let index = number(a["track"],0...(tracks.count-1)),
-                      let i = number(a["point"],0...(points.count-1)) else { return error("Track or global point index out of range.") }
-                let track = tracks[index],point = points[i],start = (p-1)*4
-                guard start < track.stops.count,point.ref == rest[i].ref else { return error("Stop page or control address differs.") }
-                var weights:[Double]? = nil, contribution:Vec2? = nil
-                if track.topology == authored.pointTopology,let value = angle(track) {
-                    var w = Array(repeating:0.0,count:track.stops.count),delta = Vec2.zero
-                    track.stops.sampleDial(at:value) { stop,weight in
-                        if let j = track.stops.firstIndex(where:{ $0.angle == stop.angle }) { w[j] += weight }
-                        if let k = stop.indices.firstIndex(of:i),stop.deltas.indices.contains(k) {
-                            delta += stop.deltas[k] * (weight*stop.strength)
-                        }
-                    }
-                    guard w.allSatisfy(\.isFinite),delta.x.isFinite,delta.y.isFinite else {
-                        return error("Nonfinite corrective interpolation.")
-                    }
-                    weights = w; contribution = delta
-                }
-                let total = source.smartOffsets(in:authored,rotations:pose.dialRotations)[point.ref] ?? .zero
-                let corrected = point.position + total
-                guard [point.position,total,corrected].allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
-                    return error("Nonfinite local corrective geometry.")
-                }
-                result["track"] = index; result["channel"] = summary(track); result["page_size"] = 4
-                result["point"] = i; result["shape"] = point.ref.shape; result["command"] = point.ref.command
-                result["role"] = String(describing:point.ref.role)
-                result["authored"] = [point.position.x,point.position.y]
-                result["combined_offset"] = [total.x,total.y]; result["corrected"] = [corrected.x,corrected.y]
-                if let contribution { result["track_offset"] = [contribution.x,contribution.y] }
-                result["stops"] = track.stops.indices.dropFirst(start).prefix(4).map { j -> Object in
-                    let stop = track.stops[j]
-                    let k = stop.indices.firstIndex(of:i)
-                    let delta = k.flatMap { stop.deltas.indices.contains($0) ? stop.deltas[$0] : nil } ?? .zero
-                    var row:Object = ["index":j,"angle":stop.angle,"strength":stop.strength,
-                                      "easing":stop.easing.rawValue,"has_delta":k != nil,"delta":[delta.x,delta.y]]
-                    if let weights { row["weight"] = weights[j] }
-                    return row
-                }
-                return result
-            case "inspect_smart_channel_stop":
-                guard Set(a.keys) == ["target","driver","property","angle","scope"],
-                      let target = a["target"] as? String,let driver = a["driver"] as? String,
-                      let property = a["property"] as? String,let scope = a["scope"] as? String,
-                      let raw = a["angle"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
-                      let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      let address = smartScalarAddress(target,driver,property,angle,scope,in:draft) else {
-                    return error("Choose an exact scalar channel, driver, signed angle and paint scope.")
-                }
-                let tracks = address.tracks(in:draft) ?? []
-                let matches = tracks.filter { $0.driver == address.driver && $0.property == address.property && $0.scope == address.scope }
-                guard matches.count <= 1 else { return error("Ambiguous scalar driver track.") }
-                let stops = matches.first?.stops.filter { abs($0.angle-angle) <= 1e-7 } ?? []
-                guard stops.count <= 1 else { return error("Ambiguous signed scalar stop.") }
-                var result:Object = ["ok":true,"target_id":address.target?.uuidString ?? "camera",
-                                     "driver_id":address.driver.uuidString,"property":property,
-                                     "shape":address.scope?.shape ?? -1,"gradient_stop":address.scope?.stop ?? -1,
-                                     "requested_angle":angle,"present":!stops.isEmpty,
-                                     "track_count":tracks.count,"stop_count":matches.first?.stops.count ?? 0,
-                                     "verified":false,"space":"authored_scalar_stop_not_final_value_or_pixels"]
-                if address.property.supportsFullTurn {
-                    result["full_turn"] = matches.first?.fullTurn == true
-                    result["turn_ready"] = matches.first?.canLoop(on:draft.layer(address.target)) == true
-                    let ends = (matches.first?.stops ?? []).filter { abs($0.angle) == 180 }
-                    result["paired_endpoints"] = ends.map { [$0.angle,$0.delta] }
-                }
-                if let stop = stops.first {
-                    result["angle"] = stop.angle; result["delta"] = stop.delta; result["easing"] = stop.easing.rawValue
-                    result["hold"] = stop.incoming?.hold == true
-                    if address.property == .layerVisibility {
-                        result["visibility_mode"] = stop.delta == 0 ? "hide" : "follow_authored"
-                    }
-                    if let segment = stop.incoming {
-                        if let cp1 = segment.cp1,let cp2 = segment.cp2 { result["bezier"] = [cp1.x,cp1.y,cp2.x,cp2.y] }
-                        if let window = segment.window { result["window"] = [window.x,window.y] }
-                    }
-                }
-                if let check = latestSmartScalar,check.address == address,check.action == plan.actions.last,
-                   check.tracks == address.tracks(in:draft) { result["verified"] = true }
-                return result
-            case "inspect_smart_channels","inspect_smart_channel":
-                let detail = call.name == "inspect_smart_channel"
-                let fields:Set<String> = detail ? ["kind","target","track","time","page"] : ["kind","target","time","page"]
-                guard Set(a.keys) == fields,let kind = a["kind"] as? String,
-                      let target = a["target"] as? String,let p = page(a),
-                      let raw = a["time"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
-                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      time.isFinite,(0...draft.duration).contains(time) else {
-                    return error("Specify an exact Smart Bone target, absolute clip time and valid page.")
-                }
-                let tracks:[SmartChannelTrack],targetID:String
-                switch kind {
-                case "camera":
-                    guard target.isEmpty else { return error("Camera target must be empty.") }
-                    tracks = draft.camera.smartChannels ?? []; targetID = "camera"
-                case "bone":
-                    guard AnimationAgent.safeLabel(target,keys:keys) != nil,
-                          let bone = StudioActions.exactBone(target,in:draft),
-                          AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Choose one unique visible-to-agent bone.") }
-                    tracks = bone.smartChannels ?? []; targetID = bone.id.uuidString
-                case "layer":
-                    guard AnimationAgent.safeLabel(target,keys:keys) != nil,
-                          let layer = StudioActions.exactLayer(target,in:draft),
-                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return error("Choose one unique visible-to-agent layer.") }
-                    tracks = layer.smartChannels ?? []; targetID = layer.id.uuidString
-                default: return error("Choose layer, bone or camera.")
-                }
-                let pose = Pose(project:draft,time:time)
-                // Use the same signed-branch interpolation as the native engine.
-                // A missing or inactive driver is not a neutral-angle sample.
-                func driverEvidence(_ track:SmartChannelTrack) -> (Object,[Double]?) {
-                    var row:Object = ["property":track.property.rawValue,"stop_count":track.stops.count,
-                                      "shape":track.scope?.shape ?? -1,"gradient_stop":track.scope?.stop ?? -1,
-                                      "driver_available":false]
-                    guard let driver = draft.bone(track.driver),
-                          AnimationAgent.safeLabel(driver.name,keys:keys) != nil else { return (row,nil) }
-                    row["driver_id"] = driver.id.uuidString
-                    guard !pose.inactiveBoneIDs.contains(driver.id),pose.boneWorld[driver.id] != nil,
-                          let angle = pose.dialRotations[driver.id],angle.isFinite else { return (row,nil) }
-                    var amount = 0.0,weights = Array(repeating:0.0,count:track.stops.count)
-                    let sampleAngle = track.sampleAngle(angle)
-                    row["full_turn"] = track.fullTurn; row["sample_angle"] = sampleAngle
-                    track.stops.sampleDial(at:sampleAngle) { stop,weight in
-                        amount += stop.delta*weight
-                        if let index = track.stops.firstIndex(where:{ $0.angle == stop.angle }) { weights[index] += weight }
-                    }
-                    guard amount.isFinite,weights.allSatisfy(\.isFinite) else { return (row,nil) }
-                    row["driver_available"] = true; row["driver_angle"] = angle
-                    if track.property == .layerVisibility {
-                        // A gate with no reached stop follows setup, not a
-                        // zero-valued stop. No claim about ancestor visibility.
-                        let reached = weights.contains { $0 != 0 }
-                        row["gate_open"] = !reached || amount == 1
-                        row["visibility_mode"] = !reached ? "no_stop" : (amount == 0 ? "hide" : "follow_authored")
-                    } else {
-                        row["additive_delta"] = amount
-                    }
-                    return (row,weights)
-                }
-                var result:Object = ["ok":true,"kind":kind,"target_id":targetID,"time":time,"page":p,
-                                     "track_count":tracks.count,"scope":"authored_stops_sampled_driver_contribution_not_final_property",
-                                     "pixel_verified":false]
-                if !detail {
-                    let start = (p-1)*3
-                    guard start < tracks.count || (p == 1 && tracks.isEmpty) else { return error("Track page out of range.") }
-                    result["page_size"] = 3
-                    result["tracks"] = tracks.indices.dropFirst(start).prefix(3).map { index -> Object in
-                        var row = driverEvidence(tracks[index]).0
-                        row["track"] = index
-                        return row
-                    }
-                    return result
-                }
-                guard !tracks.isEmpty,let index = number(a["track"],0...(tracks.count-1)) else { return error("Track index out of range.") }
-                let track = tracks[index],start = (p-1)*4
-                guard start < track.stops.count else { return error("Stop page out of range.") }
-                let (summary,weights) = driverEvidence(track)
-                result["track"] = index; result["channel"] = summary; result["page_size"] = 4
-                result["stops"] = track.stops.indices.dropFirst(start).prefix(4).map { i -> Object in
-                    let stop = track.stops[i]
-                    var row:Object = ["index":i,"angle":stop.angle,"delta":stop.delta,"easing":stop.easing.rawValue,
-                                      "hold":stop.incoming?.hold == true]
-                    if let segment = stop.incoming {
-                        if let cp1 = segment.cp1,let cp2 = segment.cp2 { row["bezier"] = [cp1.x,cp1.y,cp2.x,cp2.y] }
-                        if let window = segment.window { row["window"] = [window.x,window.y] }
-                    }
-                    if let weights { row["weight"] = weights[i] }
-                    return row
-                }
-                return result
-            case "inspect_moho_bone_stop":
-                guard Set(a.keys) == ["target","driver","channel","angle"],
-                      let target = a["target"] as? String, let driver = a["driver"] as? String, let channel = a["channel"] as? String,
-                      let raw = a["angle"], let data = try? JSONSerialization.data(withJSONObject:[raw]),
-                      let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      let read = mohoBoneStop(target,driver,channel,angle,in:draft)
-                else { return error("Choose one exact existing imported Smart Bone X/Y stop at its signed angle.") }
-                return ["ok":true,"target_id":read.target.uuidString,"driver_id":read.driver.uuidString,
-                        "channel":read.channel,"angle":read.stop.angle,"delta":read.stop.delta,
-                        "easing":read.stop.easing.rawValue,"space":"signed_authored_stop_not_evaluated_pose"]
-            case "inspect_planted_transition":
-                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
-                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
-                    return (try? JSONDecoder().decode([T].self,from:data))?.first
-                }
-                guard Set(a.keys) == ["target","left","right","first","last","frame","max_crossing_px","max_velocity_delta_px_s","contact_tolerance_px"],
-                      let name = a["target"] as? String,let l = a["left"] as? String,let r = a["right"] as? String,
-                      [name,l,r].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let root = StudioActions.exactBone(name,in:draft),let left = StudioActions.exactBone(l,in:draft),
-                      let right = StudioActions.exactBone(r,in:draft),
-                      [root.name,left.name,right.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let first = numeric("first",Int.self),let last = numeric("last",Int.self),let frame = numeric("frame",Int.self),
-                      let step = numeric("max_crossing_px",Double.self),let delta = numeric("max_velocity_delta_px_s",Double.self),
-                      let tolerance = numeric("contact_tolerance_px",Double.self),
-                      let report = try? CurveStudio.inspectPlantedTransition(root:root.id,feet:[left.id,right.id],first:first,last:last,
-                          cut:frame,maxCrossing:step,maxVelocityDelta:delta,contactTolerance:tolerance,in:draft)
-                else { return error("Specify distinct root and feet, valid bridge frames and contact threshold.") }
-                var output:Object = ["ok":true,"target_id":root.id.uuidString,"foot_ids":[left.id.uuidString,right.id.uuidString],
-                    "first":first,"last":last,"frame":frame,"max_crossing_px":step,"max_velocity_delta_px_s":delta,
-                    "contact_tolerance_px":tolerance,"status":report.status,"root_status":report.motion.status,
-                    "foot_max_drift_px":report.feet.map(\.maxDrift),"foot_missing_count":report.feet.map(\.missingCount),
-                    "foot_anchors_xy":report.feet.map { [$0.anchor.x,$0.anchor.y] },
-                    "scope":"stage_root_and_declared_bone_tail_contacts","read_only":true,"pixel_verified":false]
-                output["crossing_px"] = report.motion.crossing
-                output["incoming_delta_px_s"] = report.motion.incomingDelta
-                output["outgoing_delta_px_s"] = report.motion.outgoingDelta
-                return output
-            case "inspect_rotation_transition":
-                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
-                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
-                    return (try? JSONDecoder().decode([T].self,from:data))?.first
-                }
-                guard Set(a.keys) == ["bones","frame","max_step_deg","max_delta_deg_s"],
-                      let raw = a["bones"] as? String,raw.utf8.count <= 2048,
-                      let frame = numeric("frame",Int.self),let step = numeric("max_step_deg",Double.self),
-                      let delta = numeric("max_delta_deg_s",Double.self) else { return error("Specify exact bones, frame and angular thresholds.") }
-                let names = raw.components(separatedBy:",")
-                guard (2...16).contains(names.count),names.allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }) else { return error("Invalid bone list.") }
-                let bones = names.compactMap { StudioActions.exactBone($0,in:draft) }
-                guard bones.count == names.count,bones.allSatisfy({ AnimationAgent.safeLabel($0.name,keys:keys) != nil }),
-                      let report = try? CurveStudio.inspectRotationTransition(bones.map(\.id),frame:frame,maxStep:step,maxDelta:delta,in:draft)
-                else { return error("Require distinct exact bones and four valid frame addresses.") }
-                let rows:[Object] = zip(bones,report.reports).map { bone,r in
-                    var row:Object = ["bone_id":bone.id.uuidString,"status":r.status,"missing_frames":r.missing]
-                    row["step_deg"] = r.crossing; row["incoming_delta_deg_s"] = r.incomingDelta
-                    row["outgoing_delta_deg_s"] = r.outgoingDelta
-                    return row
-                }
-                return ["ok":true,"bone_ids":bones.map { $0.id.uuidString },"frame":frame,"max_step_deg":step,
-                    "max_delta_deg_s":delta,"status":report.status,"rows":rows,"scope":"evaluated_unwrapped_local_rotation",
-                    "read_only":true,"pixel_verified":false]
-            case "inspect_motion_transition":
-                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
-                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
-                    return (try? JSONDecoder().decode([T].self,from:data))?.first
-                }
-                guard Set(a.keys) == ["target","kind","frame","max_crossing_px","max_velocity_delta_px_s"],
-                      let name = a["target"] as? String,AnimationAgent.safeLabel(name,keys:keys) != nil,
-                      let kind = a["kind"] as? String,let frame = numeric("frame",Int.self),
-                      let distance = numeric("max_crossing_px",Double.self),
-                      let velocity = numeric("max_velocity_delta_px_s",Double.self)
-                else { return error("Specify an exact target, endpoint kind, cut frame and two thresholds.") }
-                let target:CurveStudio.MotionTarget
-                let id:UUID
-                switch kind {
-                case "boneHead","boneTail":
-                    guard let bone = StudioActions.exactBone(name,in:draft),
-                          AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Unknown bone.") }
-                    id = bone.id; target = kind == "boneHead" ? .boneHead(id) : .boneTail(id)
-                case "layerPivot":
-                    guard let layer = StudioActions.exactLayer(name,in:draft),
-                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return error("Unknown layer.") }
-                    id = layer.id; target = .layerPivot(id)
-                default: return error("Unsupported transition endpoint.")
-                }
-                guard let r = try? CurveStudio.inspectTransition(target,frame:frame,maxCrossing:distance,maxVelocityDelta:velocity,in:draft)
-                else { return error("Four exact project frames and finite nonnegative thresholds are required.") }
-                var output:Object = ["ok":true,"target_id":id.uuidString,"kind":kind,"frame":frame,"status":r.status,
-                    "max_crossing_px":distance,"max_velocity_delta_px_s":velocity,"missing_frames":r.missing,
-                    "fps":draft.frameClock.rate,"scope":target.scope,"read_only":true,"pixel_verified":false]
-                output["crossing_px"] = r.crossing
-                output["incoming_delta_px_s"] = r.incomingDelta
-                output["outgoing_delta_px_s"] = r.outgoingDelta
-                output["before_velocity_xy"] = r.beforeVelocity.map { [$0.x,$0.y] }
-                output["crossing_velocity_xy"] = r.crossingVelocity.map { [$0.x,$0.y] }
-                output["after_velocity_xy"] = r.afterVelocity.map { [$0.x,$0.y] }
-                return output
-            case "inspect_gait_candidates":
-                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
-                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
-                    return (try? JSONDecoder().decode([T].self,from:data))?.first
-                }
-                guard Set(a.keys) == ["left","right","first","last","floor_y","floor_tolerance_px","max_speed_px_s","min_run_frames","drift_tolerance_px"],
-                      let left = a["left"] as? String,let right = a["right"] as? String,
-                      [left,right].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let l = StudioActions.exactBone(left,in:draft),let r = StudioActions.exactBone(right,in:draft),
-                      [l.name,r.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let first = numeric("first",Int.self),let last = numeric("last",Int.self),
-                      let floor = numeric("floor_y",Double.self),let floorTol = numeric("floor_tolerance_px",Double.self),
-                      let speed = numeric("max_speed_px_s",Double.self),let run = numeric("min_run_frames",Int.self),
-                      let drift = numeric("drift_tolerance_px",Double.self),
-                      let report = try? CurveStudio.gaitAnalysis(left:l.id,right:r.id,first:first,last:last,
-                          floorY:floor,floorTolerance:floorTol,maxSpeed:speed,minRun:run,driftTolerance:drift,in:draft)
-                else { return error("Specify distinct foot bones, exact inclusive frames, floor and candidate thresholds.") }
-                var output:Object = ["ok":true,"left_id":l.id.uuidString,"right_id":r.id.uuidString,"first":first,"last":last,
-                    "floor_y":floor,"floor_tolerance_px":floorTol,"max_speed_px_s":speed,"min_run_frames":run,"drift_tolerance_px":drift,
-                    "left_codes":report.left.states.map(\.rawValue).joined(),"right_codes":report.right.states.map(\.rawValue).joined(),
-                    "phase_codes":report.phases.joined(),
-                    "left_start_mask":report.left.startMask(first:first),"right_start_mask":report.right.startMask(first:first),
-                    "left_fast_edge_count":report.left.fastEdges,"right_fast_edge_count":report.right.fastEdges,
-                    "left_only_count":report.leftOnly,"right_only_count":report.rightOnly,
-                    "double_support_count":report.doubleSupport,"flight_count":report.flight,"uncertain_count":report.uncertain,
-                    "missing_count":report.missing,"left_candidate_count":report.left.candidates.count,
-                    "right_candidate_count":report.right.candidates.count,"left_drift_count":report.left.driftFrames,
-                    "right_drift_count":report.right.driftFrames,"left_max_drift_px":report.left.maxDrift,
-                    "right_max_drift_px":report.right.maxDrift,"scope":"stage_2d_gait_candidates","read_only":true,
-                    "pixel_verified":false,"physical_contact_verified":false]
-                output["candidate_drift_status"] = report.missing > 0 ? "incomplete" :
-                    report.left.driftFrames+report.right.driftFrames > 0 ? "outside_tolerance" : "within_tolerance"
-                output["left_first_drift_frame"] = report.left.firstDrift
-                output["right_first_drift_frame"] = report.right.firstDrift
-                output["left_first_fast_edge_end"] = report.left.firstFastEdgeEnd
-                output["right_first_fast_edge_end"] = report.right.firstFastEdgeEnd
-                return output
-            case "inspect_support_balance":
-                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
-                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
-                    return (try? JSONDecoder().decode([T].self,from:data))?.first
-                }
-                guard Set(a.keys) == ["center","left","right","left_first","left_last","right_first","right_last","floor_y","foot_half_width_px","tolerance_px"],
-                      let center = a["center"] as? String,let left = a["left"] as? String,let right = a["right"] as? String,
-                      [center,left,right].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let c = StudioActions.exactBone(center,in:draft),let l = StudioActions.exactBone(left,in:draft),
-                      let r = StudioActions.exactBone(right,in:draft),
-                      [c.name,l.name,r.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let lf = numeric("left_first",Int.self),let lt = numeric("left_last",Int.self),
-                      let rf = numeric("right_first",Int.self),let rt = numeric("right_last",Int.self),lf <= lt,rf <= rt,
-                      let floor = numeric("floor_y",Double.self),let width = numeric("foot_half_width_px",Double.self),
-                      let tolerance = numeric("tolerance_px",Double.self),
-                      let report = try? CurveStudio.supportBalance(center:c.id,left:l.id,right:r.id,
-                          schedule:.init(left:lf...lt,right:rf...rt),floorY:floor,tolerance:tolerance,halfWidth:width,in:draft)
-                else { return error("Specify three distinct bones, contiguous declared support ranges, floor, foot half-width and tolerance.") }
-                var output:Object = ["ok":true,"center_id":c.id.uuidString,"left_id":l.id.uuidString,"right_id":r.id.uuidString,
-                    "left_frames":[lf,lt],"right_frames":[rf,rt],"floor_y":floor,"foot_half_width_px":width,"tolerance_px":tolerance,
-                    "status":report.status,"left_only_count":report.leftOnly,"right_only_count":report.rightOnly,
-                    "double_support_count":report.doubleSupport,"missing_count":report.missing,
-                    "outside_count":report.outside,"sliding_count":report.sliding,"off_floor_count":report.offFloor,
-                    "max_outside_px":report.worstOutside,"max_drift_px":report.worstDrift,"max_floor_error_px":report.worstFloorError,
-                    "scope":"stage_2d_support_proxy","read_only":true,"pixel_verified":false,"physical_balance_verified":false]
-                output["first_missing_frame"] = report.firstMissing
-                output["first_outside_frame"] = report.firstOutside
-                output["max_outside_frame"] = report.worstOutsideFrame
-                output["first_sliding_frame"] = report.firstSliding
-                output["max_drift_frame"] = report.worstDriftFrame
-                output["first_off_floor_frame"] = report.firstOffFloor
-                return output
-            case "inspect_prop_handoff":
-                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
-                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
-                    return (try? JSONDecoder().decode([T].self,from:data))?.first
-                }
-                guard Set(a.keys) == ["target","giver","receiver","frame","tolerance_px"],
-                      let target = a["target"] as? String,let giver = a["giver"] as? String,let receiver = a["receiver"] as? String,
-                      [target,giver,receiver].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let prop = StudioActions.exactBone(target,in:draft),let from = StudioActions.exactBone(giver,in:draft),
-                      let to = StudioActions.exactBone(receiver,in:draft),
-                      [prop.name,from.name,to.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let frame = numeric("frame",Int.self),let tolerance = numeric("tolerance_px",Double.self),
-                      let r = try? CurveStudio.handoffWitness(prop:prop.id,giver:from.id,receiver:to.id,frame:frame,tolerance:tolerance,in:draft)
-                else { return error("Specify three distinct bones, exact project frame and numeric tolerance.") }
-                return ["ok":true,"bone_id":prop.id.uuidString,"giver_id":from.id.uuidString,"receiver_id":to.id.uuidString,
-                    "active_parent_id":r.parent?.uuidString ?? "world","frame":frame,"tolerance_px":tolerance,
-                    "giver_error_px":r.giverError,"receiver_error_px":r.receiverError,"contact_ready":r.contactReady,
-                    "world_matrix":r.matrix.array,"grip_stage_xy":[r.grip.x,r.grip.y],"read_only":true,"pixel_verified":false]
-            case "inspect_bone_contact":
-                guard Set(a.keys) == ["target","reference","first","last","tolerance_px"],
-                      let name = a["target"] as? String,let ref = a["reference"] as? String,
-                      [name,ref].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let tip = StudioActions.exactBone(name,in:draft),let source = StudioActions.exactBone(ref,in:draft),
-                      [tip.name,source.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let first = number(a["first"],0...Int(Int32.max)),let last = number(a["last"],0...Int(Int32.max)),
-                      let raw = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
-                      let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      let report = try? CurveStudio.boneContact(tipID:tip.id,reference:source.id,first:first,last:last,tolerance:tolerance,in:draft)
-                else { return error("Choose exact distinct bone endpoints, inclusive frame range and tolerance.") }
-                return ["ok":true,"bone_id":tip.id.uuidString,"reference_id":source.id.uuidString,
-                    "first":first,"last":last,"tolerance_px":tolerance,"status":report.status,
-                    "missing_count":report.missingCount,"max_error_px":report.maxDrift,"max_error_frame":report.maxDriftFrame,
-                    "violations":report.violationCount,"scope":"coincident_bone_tails_in_stage","pixel_verified":false]
-            case "inspect_plant_group","inspect_grip_group":
-                let moving = call.name == "inspect_grip_group"
-                let fields:Set<String> = moving ? ["targets","reference","offsets","first","last","tolerance_px"] : ["targets","first","last","tolerance_px"]
-                guard Set(a.keys) == fields,
-                      let names = a["targets"] as? String,names.utf8.count <= 512,
-                      let first = number(a["first"],0...Int(Int32.max)),
-                      let last = number(a["last"],0...Int(Int32.max)),
-                      let raw = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
-                      let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first else {
-                    return error("Specify exact IK tips, inclusive frame range and tolerance.")
-                }
-                let labels = names.components(separatedBy:",")
-                guard (2...4).contains(labels.count) else { return error("Choose two to four distinct IK tips.") }
-                var ids:[UUID] = []
-                for label in labels {
-                    guard AnimationAgent.safeLabel(label,keys:keys) != nil,
-                          let bone = StudioActions.exactBone(label,in:draft),
-                          AnimationAgent.safeLabel(bone.name,keys:keys) != nil,!ids.contains(bone.id) else {
-                        return error("Every tip must uniquely identify a distinct visible-to-agent bone.")
-                    }
-                    ids.append(bone.id)
-                }
-                var reference:UUID?,offsets:[Vec2] = []
-                if moving {
-                    guard let name = a["reference"] as? String,AnimationAgent.safeLabel(name,keys:keys) != nil,
-                          let layer = StudioActions.exactLayer(name,in:draft),AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                          let raw = a["offsets"] as? String,let points = StudioDynamics.gripOffsets(raw,count:ids.count) else {
-                        return error("Choose exact prop and distinct local offsets in tip order.")
-                    }
-                    reference = layer.id; offsets = points
-                }
-                guard let report = try? CurveStudio.plantGroup(ids,reference:reference,offsets:offsets,
-                    first:first,last:last,tolerance:tolerance,in:draft) else { return error("Group contact data unavailable.") }
-                var result:Object = ["ok":true,"tip_ids":ids.map(\.uuidString),"first":first,"last":last,
-                    "tolerance_px":tolerance,"status":report.status,"missing_count":report.missingCount,
-                    "tips":report.reports.map { r -> Object in
-                        ["anchor":[r.anchor.x,r.anchor.y],"max_drift_px":r.maxDrift,"max_frame":r.maxDriftFrame,
-                         "violations":r.violationCount,"missing":r.missingCount]
-                    },"scope":moving ? "stage_affine_local_anchors_before_skinning" : "stationary_stage_contact_per_tip","pixel_verified":false]
-                if let reference { result["layer_id"] = reference.uuidString; result["offsets"] = offsets.map { [$0.x,$0.y] } }
-                return result
-            case "inspect_dual_grip":
-                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
-                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
-                    return (try? JSONDecoder().decode([T].self,from:data))?.first
-                }
-                guard Set(a.keys) == ["target","second","reference","x1","y1","x2","y2","first","last","tolerance_px"],
-                      let target = a["target"] as? String,let second = a["second"] as? String,let ref = a["reference"] as? String,
-                      [target,second,ref].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let left = StudioActions.exactBone(target,in:draft),let right = StudioActions.exactBone(second,in:draft),
-                      let layer = StudioActions.exactLayer(ref,in:draft),
-                      [left.name,right.name,layer.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                      let x1 = numeric("x1",Double.self),let y1 = numeric("y1",Double.self),
-                      let x2 = numeric("x2",Double.self),let y2 = numeric("y2",Double.self),
-                      let first = numeric("first",Int.self),let last = numeric("last",Int.self),
-                      let tolerance = numeric("tolerance_px",Double.self),
-                      let report = try? CurveStudio.dualGrip(left.id,right.id,reference:layer.id,
-                          firstOffset:Vec2(x1,y1),secondOffset:Vec2(x2,y2),first:first,last:last,tolerance:tolerance,in:draft)
-                else { return error("Specify distinct tips and exact local prop offsets, inclusive frames and tolerance.") }
-                return ["ok":true,"bone_id":left.id.uuidString,"second_id":right.id.uuidString,"layer_id":layer.id.uuidString,
-                    "offsets":[x1,y1,x2,y2],"first":first,"last":last,"tolerance_px":tolerance,
-                    "status":report.status,"missing_count":report.missingCount,
-                    "first_max_error_px":report.left.maxDrift,"second_max_error_px":report.right.maxDrift,
-                    "first_max_error_frame":report.left.maxDriftFrame,"second_max_error_frame":report.right.maxDriftFrame,
-                    "first_violation_count":report.left.violationCount,"second_violation_count":report.right.violationCount,
-                    "scope":"stage_affine_local_anchors_before_skinning","read_only":true,"pixel_verified":false]
-            case "inspect_moving_contact":
-                func integer(_ name:String) -> Int? {
-                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
-                    return (try? JSONDecoder().decode([Int].self,from:data))?.first
-                }
-                guard Set(a.keys) == ["target","kind","reference","reference_kind","shape","point","first","last","tolerance_px"],
-                      let name = a["target"] as? String,AnimationAgent.safeLabel(name,keys:keys) != nil,
-                      let bone = StudioActions.exactBone(name,in:draft),AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
-                      let kind = a["kind"] as? String,["boneHead","boneTail"].contains(kind),
-                      let ref = a["reference"] as? String,AnimationAgent.safeLabel(ref,keys:keys) != nil,
-                      let layer = StudioActions.exactLayer(ref,in:draft),AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                      let refKind = a["reference_kind"] as? String,let shape = integer("shape"),let point = integer("point"),
-                      let first = integer("first"),let last = integer("last"),
-                      let value = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[value]),
-                      let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first
-                else { return error("Specify both exact objects, reference point, declared frame range and tolerance.") }
-                let endpoint:CurveStudio.MotionTarget = kind == "boneHead" ? .boneHead(bone.id) : .boneTail(bone.id)
-                let reference:CurveStudio.MotionTarget
-                if refKind == "layerPivot",shape == -1,point == -1 { reference = .layerPivot(layer.id) }
-                else if refKind == "vectorPoint",shape >= 0,point >= 0 { reference = .vectorPoint(layer.id,shape:shape,point:point) }
-                else { return error("Invalid reference point address.") }
-                guard let result = try? CurveStudio.relativeContact(endpoint,reference:reference,first:first,last:last,tolerance:tolerance,in:draft)
-                else { return error("Invalid moving contact interval, topology, reference or missing first sample.") }
-                let report = result.contact
-                var output:Object = ["ok":true,"bone_id":bone.id.uuidString,"layer_id":layer.id.uuidString,
-                    "kind":kind,"reference_kind":refKind,"reference_scope":result.referenceScope,"shape":shape,"point":point,
-                    "first":first,"last":last,"tolerance_px":tolerance,"status":report.status,
-                    "first_separation_px":result.firstSeparation,"max_separation_px":report.maxDrift,
-                    "max_separation_frame":report.maxDriftFrame,"max_horizontal_px":report.maxHorizontal,
-                    "max_vertical_px":report.maxVertical,"missing_count":report.missingCount,
-                    "violation_count":report.violationCount,"sampling":"every_project_frame","read_only":true,"pixel_verified":false]
-                output["first_missing_frame"] = report.firstMissing
-                output["first_violation_frame"] = report.firstViolation
-                return output
-            case "inspect_planted_contact":
-                func integer(_ name:String) -> Int? {
-                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
-                    return (try? JSONDecoder().decode([Int].self,from:data))?.first
-                }
-                guard Set(a.keys) == ["target","kind","first","last","tolerance_px"],
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let bone = StudioActions.exactBone(target,in:draft),
-                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
-                      let kind = a["kind"] as? String,["boneHead","boneTail"].contains(kind),
-                      let first = integer("first"),let last = integer("last"),
-                      let value = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[value]),
-                      let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first
-                else { return error("Specify a unique bone endpoint, declared planted frame range and numeric tolerance.") }
-                let endpoint:CurveStudio.MotionTarget = kind == "boneHead" ? .boneHead(bone.id) : .boneTail(bone.id)
-                guard let report = try? CurveStudio.contact(endpoint,first:first,last:last,tolerance:tolerance,in:draft)
-                else { return error("Invalid planted interval, tolerance or unavailable first-frame endpoint.") }
-                var output:Object = ["ok":true,"bone_id":bone.id.uuidString,"kind":kind,
-                    "first":first,"last":last,"tolerance_px":report.tolerance,
-                    "anchor_stage_xy":[report.anchor.x,report.anchor.y],"status":report.status,
-                    "missing_count":report.missingCount,"violation_count":report.violationCount,
-                    "max_drift_px":report.maxDrift,"max_drift_frame":report.maxDriftFrame,
-                    "max_horizontal_px":report.maxHorizontal,"max_vertical_px":report.maxVertical,
-                    "sampling":"every_project_frame","read_only":true,"pixel_verified":false]
-                output["first_missing_frame"] = report.firstMissing
-                output["first_violation_frame"] = report.firstViolation
-                return output
-            case "inspect_motion_path":
-                func integer(_ name:String) -> Int? {
-                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
-                    return (try? JSONDecoder().decode([Int].self,from:data))?.first
-                }
-                guard Set(a.keys) == ["target","kind","shape","point","first","last","step"],
-                      let name = a["target"] as? String,AnimationAgent.safeLabel(name,keys:keys) != nil,
-                      let kind = a["kind"] as? String,let shape = integer("shape"),let point = integer("point"),
-                      let first = integer("first"),let last = integer("last"),let step = integer("step")
-                else { return error("Specify a unique target and exact integer frame sampling range.") }
-                let target:CurveStudio.MotionTarget
-                if kind == "layerPivot" || kind == "vectorPoint" {
-                    guard let layer = StudioActions.exactLayer(name,in:draft),
-                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return error("Layer unavailable.") }
-                    if kind == "vectorPoint",shape >= 0,point >= 0 { target = .vectorPoint(layer.id,shape:shape,point:point) }
-                    else if kind == "layerPivot",shape == -1,point == -1 { target = .layerPivot(layer.id) }
-                    else { return error("Invalid point address.") }
-                } else {
-                    guard ["boneHead","boneTail"].contains(kind),shape == -1,point == -1,
-                          let bone = StudioActions.exactBone(name,in:draft),
-                          AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Bone or point address unavailable.") }
-                    target = kind == "boneHead" ? .boneHead(bone.id) : .boneTail(bone.id)
-                }
-                guard let report = try? CurveStudio.motion(target,first:first,last:last,step:step,in:draft) else {
-                    return error("Invalid motion range or unsupported geometry. Use 2..12 samples within clip time.")
-                }
-                let valid = report.samples.compactMap { s -> [Double]? in
-                    guard let pt = s.position else { return nil }; return [Double(s.frame),pt.x,pt.y]
-                }
-                guard report.intervals > 0 else {
-                    return error("No valid adjacent sampled positions. Motion cannot be measured over this range.")
-                }
-                var output:Object = ["ok":true,"scope":report.scope,"first":first,"last":last,"step":step,
-                    "fps":draft.frameClock.rate,"samples_frame_xy":valid,
-                    "missing_frames":report.samples.filter{$0.position == nil}.map(\.frame),
-                    "valid_intervals":report.intervals,"sampled_distance_px":report.distance,
-                    "read_only":true,"pixel_verified":false]
-                output["peak_speed_px_s"] = report.peakSpeed
-                output["peak_speed_end_frame"] = report.peakSpeedFrame
-                output["peak_acceleration_px_s2"] = report.peakAcceleration
-                output["peak_acceleration_end_frame"] = report.peakAccelerationFrame
-                return output
-            case "inspect_curve_smoothing_candidates":
-                guard Set(a.keys) == ["group"], let group = a["group"] as? String,
-                      AnimationAgent.safeLabel(group,keys:keys) != nil, plan.actions.isEmpty,
-                      let request = motionAcceptance, request.automatic,
-                      AnimationAgent.safeLabel(request.target,keys:keys) != nil,
-                      let bone = StudioActions.exactBone(request.target,in:original),
-                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
-                      let total = original.frameClock.count(seconds:original.duration),
-                      request.first <= total-request.count,
-                      let template = StudioPhrases.plan(request.editAt(0.25)), !template.clearFirst,
-                      template.actions.count == 1, let action = template.actions.first,
-                      action.preset == StudioDynamics.transform.rawValue, action.shape == "smoothValues",
-                      action.target == group else { return error("Specify the exact automatic smoothing request and existing motion window.") }
-                let clock = original.frameClock
-                func points(_ project:Project) -> [[Double]?] {
-                    (request.first..<(request.first+request.count)).map { frame in
-                        let time = clock.seconds(frame), pose = Pose(project:project,time:time)
-                        guard !pose.inactiveBoneIDs.contains(bone.id), pose.boneWorld[bone.id] != nil else { return nil }
-                        let evaluated = project.evaluatingActions(at:time).bone(bone.id) ?? bone
-                        let point = request.endpoint == "head" ? pose.boneHead(evaluated) : pose.boneTail(evaluated)
-                        return [point.x,point.y]
-                    }
-                }
-                let baselinePoints = points(original)
-                guard let baseline = AnimationAgent.motionMetrics(baselinePoints,rate:clock.rate,firstFrame:request.first) else { return error("Original motion is not finite.") }
-                var rows = [Object](), best:(strength:Double,acceleration:Double,speed:Double)?
-                for strength in [0.25,0.5,0.75,1.0] {
-                    var candidate = original
-                    guard (try? CurveStudio.smoothGroup(group,from:action.from,to:action.to,strength:strength,in:&candidate)) != nil else {
-                        rows.append(["strength":strength,"status":"unavailable"]); continue
-                    }
-                    let candidatePoints = points(candidate)
-                    guard let after = AnimationAgent.motionMetrics(candidatePoints,rate:clock.rate,firstFrame:request.first) else {
-                        rows.append(["strength":strength,"status":"unavailable"]); continue
-                    }
-                    let deviation = AnimationAgent.motionDeviation(baselinePoints,candidatePoints)
-                    let protected = protectedDeviation(request,in:candidate)
-                    let preservesTrajectory = request.maxDeviation.map { limit in
-                        (deviation.map { $0 <= limit } ?? false) && (protected.map { $0 <= limit } ?? false)
-                    } ?? true
-                    let comparison = AnimationAgent.compareMotion(baseline,after,count:request.count)
-                    let status = comparison["status"] as? String ?? "insufficient_evidence"
-                    var row:Object = ["strength":strength,"status":preservesTrajectory ? status : "trajectory_limit_failed"]
-                    row["max_position_deviation"] = deviation
-                    if !request.protectedBones.isEmpty { row["protected_max_deviation"] = protected }
-                    row["max_speed"] = after["max_speed"]; row["max_acceleration"] = after["max_acceleration"]
-                    rows.append(row)
-                    if preservesTrajectory, status == "improved", let acceleration = after["max_acceleration"] as? Double,
-                       let speed = after["max_speed"] as? Double {
-                        if best == nil || acceleration < best!.acceleration ||
-                           (acceleration == best!.acceleration && speed < best!.speed) {
-                            best = (strength,acceleration,speed)
-                        }
-                    }
-                }
-                automaticSmoothingBody = best.map { request.editAt($0.strength) }
-                var receipt:Object = ["ok":true,"candidates":rows,"status":best == nil ? "no_improved_candidate" : "candidate_selected",
-                                      "pixel_verified":false,"document_changed":false]
-                receipt["selected_strength"] = best?.strength
-                receipt["max_position_deviation_limit"] = request.maxDeviation
-                return receipt
-            case "inspect_curve_rebound", "inspect_curve_stagger":
-                guard Set(a.keys) == ["group"], let group = a["group"] as? String,
-                      AnimationAgent.safeLabel(group,keys:keys) != nil,
-                      let receipt = overlayReceipt(group,rebound:call.name == "inspect_curve_rebound") else {
-                    return error("Inspect the exact staged group and matching curve edit only.")
-                }
-                return receipt
-            case "inspect_curve_reduction":
-                guard Set(a.keys) == ["group"],let group = a["group"] as? String,
-                      AnimationAgent.safeLabel(group,keys:keys) != nil,claimsCurveReduction,
-                      let exact = literalCurveSnap,plan.actions == exact.actions,
-                      let action = exact.actions.first,action.shape == "removeRedundant",action.target == group,
-                      let deck = original.curveGroups?.first(where:{ $0.name == group }) else {
-                    return error("Inspect only the exact staged redundant-key cleanup.")
-                }
-                let lanes = CurveStudio.restore(deck,in:original).lanes
-                var replay = original
-                guard (try? CurveStudio.removeRedundantGroup(group,from:action.from,to:action.to,in:&replay)) != nil,
-                      replay != original,replay == draft else {
-                    return error("Native plateau cleanup replay does not match the staged project.")
-                }
-                var removed = 0
-                for lane in lanes {
-                    guard let old = lane.row.track(in:original),let next = lane.row.track(in:draft) else {
-                        return error("Missing curve reduction track.")
-                    }
-                    removed += old.keys.count-next.keys.count
-                }
-                guard removed > 0 else { return error("No redundant keys removed.") }
-                return ["ok":true,"verified":true,"removed_keys":removed,"from":action.from,"to":action.to,
-                        "scope":"exact_authored_scalar_plateau_replay","pixel_verified":false]
-            case "inspect_curve_smoothing":
-                guard Set(a.keys) == ["group"], let group = a["group"] as? String,
-                      AnimationAgent.safeLabel(group,keys:keys) != nil,
-                      claimsCurveSmoothing, let exact = literalCurveSnap, plan.actions == exact.actions,
-                      let action = exact.actions.first, action.shape == "smoothValues", action.target == group else {
-                    return error("Inspect the exact staged curve smoothing edit only.")
-                }
-                var replay = original
-                guard (try? CurveStudio.smoothGroup(group,from:action.from,to:action.to,strength:action.moveX,in:&replay)) != nil,
-                      replay != original, replay == draft else {
-                    return error("Native curve smoothing replay does not match the staged project.")
-                }
-                return ["ok":true,"verified":true,"from":action.from,"to":action.to,"strength":action.moveX,
-                        "scope":"authored_project_replay","pixel_verified":false]
-            case "inspect_curve_value":
-                guard Set(a.keys) == ["channel","time"],
-                      let channel = a["channel"] as? String,AnimationAgent.safeLabel(channel,keys:keys) != nil,
-                      let row = try? CurveStudio.resolve(channel,in:draft),
-                      let number = a["time"],let data = try? JSONSerialization.data(withJSONObject:[number]),
-                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      time.isFinite,(0...draft.duration).contains(time)
-                else { return error("Specify a unique keyed channel and an absolute clip time.") }
-                let evaluation = CurveStudio.Evaluator(draft,time:time,rows:[row])
-                guard let sample = evaluation.sample(row) else { return error("Evaluated channel unavailable.") }
-                var result:Object = ["ok":true,"time":time,"authored":sample.authored,"evaluated":sample.evaluated,
-                                     "scope":sample.scope,"read_only":true,"pixel_verified":false]
-                // An unchanged sampled value is not enough to distinguish an
-                // authored step from a constant pose. Read the actual segment.
-                if let track = row.track(in:draft), !track.isDiscrete,
-                   let i = track.keys.lastIndex(where:{ $0.time <= time }), i+1 < track.keys.count {
-                    let key = track.keys[i], next = track.keys[i+1]
-                    result["segment_start"] = key.time
-                    result["segment_end"] = next.time
-                    result["base_easing"] = key.easing.rawValue
-                    result["segment_motion"] = key.motion?.mode.rawValue ?? "none"
-                    result["stagger_steps"] = key.motion?.staggerCount ?? 0
-                    if let effect = key.motion, effect.isRebound {
-                        result.merge(reboundDetails(effect)) { _,new in new }
-                    }
-                }
-                return result
-            case "inspect_bone_motion_comparison":
-                let clock = draft.frameClock, oldClock = original.frameClock
-                guard Set(a.keys) == ["target","first_frame","count","endpoint"],
-                      !plan.actions.isEmpty, draft != original,
-                      clock.numerator == oldClock.numerator, clock.denominator == oldClock.denominator,
-                      let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let bone = StudioActions.exactBone(target,in:draft),
-                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
-                      let previousBone = original.bone(bone.id),
-                      let endpoint = a["endpoint"] as? String, ["head","tail"].contains(endpoint),
-                      let total = clock.count(seconds:draft.duration),
-                      let previousTotal = oldClock.count(seconds:original.duration),
-                      min(total,previousTotal) >= 3,
-                      let first = number(a["first_frame"],0...(min(total,previousTotal)-3)),
-                      let count = number(a["count"],3...8), count <= min(total,previousTotal)-first
-                else { return error("Compare an existing bone and 3–8 shared frames after an actual edit, with unchanged frame rate.") }
-                func samples(_ project:Project,_ source:Bone) -> [[Double]?] {
-                    (first..<(first+count)).map { frame in
-                        let time = clock.seconds(frame), pose = Pose(project:project,time:time)
-                        guard !pose.inactiveBoneIDs.contains(source.id), pose.boneWorld[source.id] != nil else { return nil }
-                        let evaluated = project.evaluatingActions(at:time).bone(source.id) ?? source
-                        let point = endpoint == "head" ? pose.boneHead(evaluated) : pose.boneTail(evaluated)
-                        return [point.x,point.y]
-                    }
-                }
-                let beforePoints = samples(original,previousBone), afterPoints = samples(draft,bone)
-                guard let before = AnimationAgent.motionMetrics(beforePoints,rate:clock.rate,firstFrame:first),
-                      let after = AnimationAgent.motionMetrics(afterPoints,rate:clock.rate,firstFrame:first)
-                else { return error("Motion comparison contains nonfinite data.") }
-                var receipt:Object = ["ok":true,"id":bone.id.uuidString,"endpoint":endpoint,"first_frame":first,"count":count,
-                        "before":before,"after":after,"comparison":AnimationAgent.compareMotion(before,after,count:count),
-                        "pixel_verified":false,"units":"stage_units_seconds"]
-                receipt["max_position_deviation"] = AnimationAgent.motionDeviation(beforePoints,afterPoints)
-                if let request = motionAcceptance, !request.protectedBones.isEmpty,
-                   target == request.target, endpoint == request.endpoint, first == request.first, count == request.count {
-                    receipt["protected_max_deviation"] = protectedDeviation(request,in:draft)
-                    receipt["protected_bone_count"] = request.protectedBones.count
-                }
-                return receipt
-            case "inspect_bone_motion_scan", "inspect_bone_motion", "inspect_bone_motion_limits":
-                let scan = call.name == "inspect_bone_motion_scan"
-                let limits = scan || call.name == "inspect_bone_motion_limits"
-                let expected: Set<String> = limits ? ["target","first_frame","count","endpoint","speed_limit","acceleration_limit"] : ["target","first_frame","count"]
-                let clock = draft.frameClock
-                guard Set(a.keys) == expected,
-                      let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let bone = StudioActions.exactBone(target,in:draft),
-                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
-                      let total = clock.count(seconds:draft.duration), total > 0,
-                      let first = number(a["first_frame"],0...(total-1)),
-                      let count = number(a["count"],scan ? 3...120 : 1...8), count <= total-first else {
-                    return error("Specify a unique bone and an existing bounded consecutive frame window.")
-                }
-                var endpoint = "", speedLimit = 0.0, accelerationLimit = 0.0
-                if limits {
-                    guard count >= 3, let end = a["endpoint"] as? String, ["head","tail"].contains(end),
-                          let data = try? JSONSerialization.data(withJSONObject:[a["speed_limit"] ?? NSNull(),a["acceleration_limit"] ?? NSNull()]),
-                          let values = try? JSONDecoder().decode([Double].self,from:data), values.count == 2,
-                          values.allSatisfy({ $0.isFinite && $0 > 0 }) else {
-                        return error("Specify positive finite motion limits, endpoint and at least three frames.")
-                    }
-                    endpoint = end; speedLimit = values[0]; accelerationLimit = values[1]
-                }
-                var rows = [Object]()
-                for frame in first..<(first+count) {
-                    let time = clock.seconds(frame), pose = Pose(project:draft,time:time)
-                    let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
-                    var row:Object = ["frame":frame,"active":false]
-                    if !pose.inactiveBoneIDs.contains(bone.id), pose.boneWorld[bone.id] != nil {
-                        let head = pose.boneHead(evaluated), tail = pose.boneTail(evaluated)
-                        guard [head.x,head.y,tail.x,tail.y].allSatisfy(\.isFinite) else {
-                            return error("Evaluated bone motion is not finite.")
-                        }
-                        row["active"] = true
-                        row["head"] = [head.x,head.y]; row["tail"] = [tail.x,tail.y]
-                    }
-                    rows.append(row)
-                }
-                if scan {
-                    guard var result = AnimationAgent.motionRepairWindow(rows.map { $0[endpoint] as? [Double] },rate:clock.rate,
-                        firstFrame:first,speedLimit:speedLimit,accelerationLimit:accelerationLimit) else { return error("Motion scan unavailable.") }
-                    result["ok"] = true; result["id"] = bone.id.uuidString; result["endpoint"] = endpoint
-                    result["pixel_verified"] = false; result["units"] = "stage_units_seconds"
-                    return result
-                }
-                guard let headMetrics = AnimationAgent.motionMetrics(rows.map { $0["head"] as? [Double] },rate:clock.rate,firstFrame:first),
-                      let tailMetrics = AnimationAgent.motionMetrics(rows.map { $0["tail"] as? [Double] },rate:clock.rate,firstFrame:first) else {
-                    return error("Bone motion metrics are not finite.")
-                }
-                if limits {
-                    guard let metrics = AnimationAgent.motionMetrics(rows.map { $0[endpoint] as? [Double] },
-                        rate:clock.rate,firstFrame:first,speedLimit:speedLimit,accelerationLimit:accelerationLimit) else {
-                        return error("Motion limit evidence is not finite.")
-                    }
-                    return ["ok":true,"id":bone.id.uuidString,"endpoint":endpoint,"first_frame":first,"count":count,
-                            "speed_limit":speedLimit,"acceleration_limit":accelerationLimit,"metrics":metrics,
-                            "assessment":AnimationAgent.motionAssessment(metrics,count:count,speedLimit:speedLimit,accelerationLimit:accelerationLimit),
-                            "pixel_verified":false,"units":"stage_units_seconds"]
-                }
-                return ["ok":true,"id":bone.id.uuidString,"fps_numerator":clock.numerator,
-                        "fps_denominator":clock.denominator,"samples":rows,"pixel_verified":false,
-                        "head_metrics":headMetrics,"tail_metrics":tailMetrics,"units":"stage_units_seconds"]
-            case "inspect_bone_pose":
-                guard Set(a.keys) == ["target","time"],
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let bone = StudioActions.exactBone(target,in:draft),
-                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
-                      let number = a["time"],let data = try? JSONSerialization.data(withJSONObject:[number]),
-                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      time.isFinite,(0...draft.duration).contains(time)
-                else { return error("Specify a unique visible-to-agent bone and an absolute clip time.") }
-                let pose = Pose(project:draft,time:time)
-                let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
-                var result:Object = ["ok":true,"id":bone.id.uuidString,"time":time,"active":false,
-                                     "authored_rotation":bone.anim.rotation.value(at:time)]
-                if !pose.inactiveBoneIDs.contains(bone.id), pose.boneWorld[bone.id] != nil,
-                   let angle = pose.dialRotations[bone.id] {
-                    let head = pose.boneHead(evaluated), tail = pose.boneTail(evaluated)
-                    guard [angle,head.x,head.y,tail.x,tail.y].allSatisfy(\.isFinite) else {
-                        return error("Evaluated pose is not finite.")
-                    }
-                    result["active"] = true
-                    result["local_rotation"] = angle
-                    result["world_head"] = [head.x,head.y]
-                    result["world_tail"] = [tail.x,tail.y]
-                    let parent = evaluated.activeParentID(at:time).flatMap { draft.bone($0) }
-                    result["has_parent"] = parent != nil
-                    if let parent, AnimationAgent.safeLabel(parent.name,keys:keys) != nil {
-                        result["parent_id"] = parent.id.uuidString
-                    }
-                }
-                if let lens = draft.camera.multiplane, lens.enabled, lens.photoDefocus == nil,
-                   let resolved = pose.depthPlanes?.resolvedLens,
-                   let channel = draft.camera.smartChannels?.first(where:{ $0.driver == bone.id && $0.property == .cameraBlur }) {
-                    var dial:Object = ["base":lens.aperture,"gain":resolved.aperture,
-                        "stop_count":channel.stops.count,"space":"evaluated_lens_not_pixels"]
-                    if let request = literalMatteDial?.actions.first,
-                       let stop = channel.stops.first(where:{ $0.angle == request.rotate }) {
-                        dial["stop_degrees"] = stop.angle
-                        dial["stop_delta"] = stop.delta
-                        dial["stop_ease"] = stop.easing.rawValue
-                    }
-                    if let key = bone.anim.rotation.keys.first(where:{ $0.time == time }) {
-                        dial["key_degrees"] = key.value
-                        dial["key_ease"] = key.easing.rawValue
-                    }
-                    result["camera_blur"] = dial
-                }
-                return result
-            case "inspect_cage":
-                guard Set(a.keys) == Set(["target","time","kind","page"]),let p = page(a),
-                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
-                      let layer = StudioActions.exactLayer(target,in:draft),
-                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                      let mesh = layer.warpCage,let kind = a["kind"] as? String,["vertices","faces"].contains(kind),
-                      let t = a["time"],let data = try? JSONSerialization.data(withJSONObject:[t]),
-                      let times = try? JSONDecoder().decode([Double].self,from:data),
-                      let time = times.first,time.isFinite,(0...draft.duration).contains(time),
-                      let key = mesh.sample(at:time),
-                      let field = try? WarpCageField(mesh,pose:Pose(project:draft,time:time))
-                else { return error("Specify a valid cage, clip time and page; the evaluated cage must not be folded.") }
-                let total = kind == "faces" ? mesh.triangles.count/3 : mesh.rest.count
-                let size = kind == "faces" ? 8 : 4
-                let indices = (0..<total).dropFirst((p-1)*size).prefix(size)
-                guard !indices.isEmpty || p == 1 else { return error("Cage page out of range.") }
-                let rows:[Object] = indices.map { i in
-                    if kind == "faces" {
-                        return ["index":i,"vertices":Array(mesh.triangles[(i*3)..<(i*3+3)])]
-                    }
-                    let rest = mesh.rest[i],control = key.controls[i],actual = field.positions[i]
-                    let bone = mesh.bones[i].flatMap { draft.bone($0) }
-                    let safe = bone.flatMap { AnimationAgent.safeLabel($0.name,keys:keys) }
-                    return ["index":i,"rest":[rest.x,rest.y],"control":[control.x,control.y],
-                            "evaluated":[actual.x,actual.y],"bound":bone != nil,
-                            "bone":safe ?? "", "bone_id":safe == nil ? "" : (bone?.id.uuidString ?? "")]
-                }
-                return ["ok":true,"layer":layer.id.uuidString,"time":time,"kind":kind,"page":p,"page_size":size,
-                        "total":total,"vertices":mesh.rest.count,"faces":mesh.triangles.count/3,
-                        "rows":rows]
-            case "inspect_edit_timeline":
-                guard Set(a.keys) == Set(["kind","page"]), let p = page(a),
-                      let kind = a["kind"] as? String else { return error("Invalid timeline query.") }
-                let offset = (p-1)*5
-                var rows = [Object]()
-                let total:Int
-                if kind == "markers" {
-                    let markers = draft.markersList.sorted { $0.time < $1.time }
-                    total = markers.count
-                    for marker in markers.dropFirst(offset).prefix(5) {
-                        rows.append(["time":marker.time,"frame":marker.time*draft.frameRate])
-                    }
-                } else if kind == "mix" {
-                    let clips = draft.audioArrangement?.clips ?? []
-                    total = clips.count
-                    for (i,clip) in clips.enumerated().dropFirst(offset).prefix(5) {
-                        rows.append(["slot":i+1,"start":clip.start,"end":clip.playbackEnd,
-                                     "gain":clip.gain,"pan":clip.pan,"muted":clip.muted,
-                                     "gainKeys":clip.automation?.gain.count ?? 0,"panKeys":clip.automation?.pan.count ?? 0,
-                                     "generated":clip.score != nil])
-                    }
-                } else { return error("Unknown timeline kind.") }
-                guard p == 1 || !rows.isEmpty else { return error("Page out of range.") }
-                return ["ok":true,"page":p,"total":total,"items":rows,"fps":draft.frameRate]
-            case "inspect_track":
-                guard Set(a.keys) == Set(["kind","target","channel","time","page"]), let p = page(a),
-                      let kind = a["kind"] as? String, let target = a["target"] as? String,
-                      let property = a["channel"] as? String,
-                      let number = a["time"], let data = try? JSONSerialization.data(withJSONObject:[number]),
-                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
-                      time.isFinite, time >= 0, time <= draft.duration else { return error("Invalid track query.") }
-                let row:TimelineChannel
-                if kind == "camera", target.isEmpty, let prop = CameraProperty(rawValue:property) {
-                    row = .camera(prop)
-                } else if kind == "layer", AnimationAgent.safeLabel(target,keys:keys) != nil,
-                          let layer = StudioActions.exactLayer(target,in:draft),
-                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil {
-                    if property == "visibility" {
-                        let block = layer.timelineBlock ?? TimelineBlock()
-                        let rows = block.gates.dropFirst((p-1)*6).prefix(6)
-                        guard p == 1 || !rows.isEmpty else { return error("Page out of range.") }
-                        let here = block.gates.first(where:{ $0.time == time })
-                        let keys:[Object] = rows.map { ["time":$0.time,"shown":$0.shown] }
-                        var result:Object = ["ok":true,"channel":"visibility","layer_id":layer.id.uuidString,"page":p,
-                            "total":block.gates.count,"time":time,"keys":keys,"has_key":here != nil,
-                            "sample_shown":block.shown(at:time),"saved_eye":layer.visible,"playable_start":block.start,
-                            "basis":"authored_hold_before_eye_parent_opacity"]
-                        result["key_shown"] = here?.shown
-                        return result
-                    }
-                    if property == "switchIndex", layer.kind == .switchLayer { row = .switchLayer(layer.id) }
-                    else if let prop = LayerProperty(rawValue:property) { row = .layer(layer.id,prop) }
-                    else { return error("Unsupported layer channel.") }
-                } else if kind == "bone", AnimationAgent.safeLabel(target,keys:keys) != nil,
-                          let bone = StudioActions.exactBone(target,in:draft),
-                          AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
-                          let prop = BoneProperty(rawValue:property) {
-                    row = .bone(bone.id,prop)
-                } else { return error("Unknown or unavailable track.") }
-                guard let track = row.track(in:draft) else { return error("Track is not present.") }
-                let slice = track.keys.dropFirst((p-1)*6).prefix(6)
-                guard p == 1 || !slice.isEmpty else { return error("Page out of range.") }
-                let entries:[Object] = slice.map { ["time":$0.time,"value":$0.value,"easing":$0.easing.rawValue] }
-                var result:Object = ["ok":true,"channel":property,"page":p,"total":track.keys.count,"keys":entries,
-                                     "time":time,"sample":track.value(at:time),"muted":track.isMuted]
-                if case .bone(let id,_) = row { result["bone_id"] = id.uuidString }
-                return result
-            case "inspect_live_rig_inventory":
-                guard Set(a.keys) == ["page"],let p = page(a) else { return error("Specify a one-based inventory page.") }
-                let links = draft.liveRigReferences
-                let allCount = draft.linkedSceneList.count
-                let size = 4
-                let start = (p-1)*size
-                guard p == 1 || start < links.count else { return error("Page out of range.") }
-                var items = [Object]()
-                for link in links.dropFirst(start).prefix(size) {
-                    guard let root = link.sourceLayerID, draft.layer(root) != nil,
-                          draft.layer(link.groupID) != nil else {
-                        return error("Live rig ownership or source is unavailable.")
-                    }
-                    items.append(["wrapper_id":link.groupID.uuidString,"source_id":root.uuidString,
-                                  "layers":link.layers.count,"bones":link.bones.count,
-                                  "private_tracks":LinkedScenes.privateTakeCount(link)])
-                }
-                let remaining = max(0,min(LinkedScene.liveRigLimit-links.count,LinkedScene.linkedSceneLimit-allCount))
-                return ["ok":true,"page":p,"page_count":max(1,(links.count+size-1)/size),
-                        "has_more":start+items.count < links.count,"live_count":links.count,
-                        "live_limit":LinkedScene.liveRigLimit,"reference_count":allCount,
-                        "reference_limit":LinkedScene.linkedSceneLimit,"remaining_slots":remaining,
-                        "scope":"structural_inventory_not_performance","items":items]
-            case "inspect_rig_points":
-                guard Set(a.keys) == ["instance","source","frame","page"], let p = page(a),
-                      let wrapper = a["instance"] as? String, let original = a["source"] as? String,
-                      AnimationAgent.safeLabel(wrapper,keys:keys) != nil,
-                      AnimationAgent.safeLabel(original,keys:keys) != nil,
-                      goal.contains("《\(wrapper)》"), goal.contains("《\(original)》"),
-                      let sample = a["frame"], let data = try? JSONSerialization.data(withJSONObject:[sample]),
-                      let frame = (try? JSONDecoder().decode([Int].self,from:data))?.first,
-                      let count = draft.frameClock.count(seconds:draft.duration), (0..<count).contains(frame),
-                      let list = StudioWorkspaceReadback.RigPointPage(wrapper:wrapper,original:original,
-                                      page:p,time:draft.frameClock.seconds(frame),in:draft),
-                      AnimationAgent.safeLabel(list.ownerName,keys:keys) != nil,
-                      AnimationAgent.safeLabel(list.sourceName,keys:keys) != nil
-                else { return error("Specify a quoted live instance and original vector layer from this goal, valid frame and page.") }
-                let rows:[Object] = list.entries.map { entry in
-                    ["shape":entry.point.shape,"command":entry.point.command,"role":entry.point.role.rawValue,
-                     "source_x":entry.position.x,"source_y":entry.position.y,
-                     "has_offset":entry.keyCount != nil,"key_count":entry.keyCount ?? 0]
-                }
-                return ["ok":true,"frame":frame,"page":p,"page_size":StudioWorkspaceReadback.RigPointPage.size,
-                        "total":list.total,"points":rows]
-            case "inspect_rig_point":
-                guard Set(a.keys) == ["instance","source","shape","command","role","frame"],
-                      let wrapper = a["instance"] as? String, let original = a["source"] as? String,
-                      let role = (a["role"] as? String).flatMap(PointRef.Role.init(rawValue:)),
-                      AnimationAgent.safeLabel(wrapper,keys:keys) != nil,
-                      AnimationAgent.safeLabel(original,keys:keys) != nil,
-                      let shape = a["shape"], let command = a["command"], let sample = a["frame"],
-                      let encoded = try? JSONSerialization.data(withJSONObject:[shape,command,sample]),
-                      let indices = try? JSONDecoder().decode([Int].self,from:encoded), indices.count == 3,
-                      let node = StudioWorkspace.rigPoint(Double(indices[0]),Double(indices[1]),role:role),
-                      let count = draft.frameClock.count(seconds:draft.duration), (0..<count).contains(indices[2]),
-                      let hit = StudioWorkspaceReadback.RigPointSample(wrapper:wrapper,original:original,point:node,
-                                    time:draft.frameClock.seconds(indices[2]),in:draft),
-                      AnimationAgent.safeLabel(hit.ownerName,keys:keys) != nil,
-                      AnimationAgent.safeLabel(hit.sourceName,keys:keys) != nil
-                else { return error("Unknown instance, original vector point, role or sample frame.") }
-                var receipt:Object = ["ok":true,"instance_id":hit.wrapperID.uuidString,"source_id":hit.sourceID.uuidString,
-                                      "shape":node.shape,"command":node.command,"role":node.role.rawValue,"frame":indices[2],
-                                      "has_key":hit.key != nil,"key_count":hit.keyCount,
-                                      "has_offset":hit.offset != nil,"source_x":hit.source.x,"source_y":hit.source.y,
-                                      "instance_x":hit.instance.x,"instance_y":hit.instance.y]
-                receipt["key_x"] = hit.key?.x
-                receipt["key_y"] = hit.key?.y
-                receipt["offset_x"] = hit.offset?.x
-                receipt["offset_y"] = hit.offset?.y
-                return receipt
-            case "inspect_rig_curvers":
-                guard Set(a.keys) == ["source"], let label = a["source"] as? String,
-                      let exact = StudioWorkspace.literalRigPlan(goal)?.actions.first,
-                      exact.preset == StudioWorkspace.rig.rawValue,
-                      !StudioWorkspace.rigCopyShapes.contains(exact.shape), exact.target == label,
-                      AnimationAgent.safeLabel(label,keys:keys) != nil,
-                      plan.actions == [exact], let link = newCurverRig,
-                      let root = StudioActions.exactRigSource(label,in:original),
-                      link.sourceLayerID == (original.fileLinkedSceneList.first(where:{ $0.groupID == root.id })?.savedRigRoot(in:original) ?? root.id),
-                      let curves = LinkedScenes.liveCurverWitness(link,in:draft)
-                else { return error("Curver inspection requires the exact reviewed new instance and source.") }
-                return ["ok":true,"verified":true,"curver_layers":curves.layers,"curves":curves.curves,
-                        "motion_keys":curves.motionKeys,"axis_keys":curves.axisKeys,
-                        "bone_slots":curves.bones,"signed_dials":curves.dials]
-            case "inspect_rig_take":
-                guard let exact = StudioWorkspace.literalRigPlan(goal)?.actions.first, StudioWorkspace.rigCopyShapes.contains(exact.shape),
-                      Set(a.keys) == ["donor","recipient"],
-                      a["donor"] as? String == exact.target, a["recipient"] as? String == exact.switchTo,
-                      AnimationAgent.safeLabel(exact.target,keys:keys) != nil,
-                      AnimationAgent.safeLabel(exact.switchTo,keys:keys) != nil,
-                      let donor = StudioActions.exactLiveRig(exact.target,in:original),
-                      let recipient = StudioActions.exactLiveRig(exact.switchTo,in:original),
-                      let current = StudioActions.exactLiveRig(exact.switchTo,in:draft)
-                else { return error("Choose the exact donor and recipient in the current literal copy command.") }
-                let expected: LinkedScene?
-                var details: Object = [:]
-                if exact.shape == "paste_point_span" {
-                    guard AnimationAgent.safeLabel(exact.text,keys:keys) != nil,
-                          let requested = StudioWorkspace.rigPointSpan(exact),
-                          let source = StudioActions.exactLiveRigSourceLayer(exact.text,of:donor,in:original)
-                    else { return error("Unknown original point address.") }
-                    let span = requested.span
-                    expected = try? LinkedScenes.rigPointSpanPasted(from:donor,to:recipient,source:source,
-                                                                    point:requested.point,span:span,in:original)
-                    let local = LinkedScenes.liveRigPointOffsets(current.groupID,sourceLayer:source,in:draft)
-                        .first(where:{ $0.point == requested.point })?.control
-                    details = ["point_role":requested.point.role.rawValue,"shape":requested.point.shape,
-                               "command":requested.point.command,"source_first":span.first,"source_last":span.last,
-                               "destination_first":span.destination,"destination_last":span.placedLast,
-                               "destination_keys":local?.keys?.count ?? 0]
-                } else if exact.shape == "paste_step_span" {
-                    guard AnimationAgent.safeLabel(exact.text,keys:keys) != nil,
-                          let requested = StudioWorkspace.rigStepSpan(exact),
-                          let source = StudioActions.exactLiveRigSourceLayer(exact.text,of:donor,in:original)
-                    else { return error("Unknown exact original step track.") }
-                    let span = requested.span
-                    expected = try? LinkedScenes.rigStepSpanPasted(from:donor,to:recipient,source:source,
-                                                                   axis:requested.axis,span:span,in:original)
-                    details = ["axis":requested.axis.rawValue,"source_first":span.first,"source_last":span.last,
-                               "destination_first":span.destination,"destination_last":span.placedLast,
-                               "destination_keys":requested.axis.keyCount(source,in:current)]
-                    if original.frameClock.seconds(span.resume) <= original.duration {
-                        details["resume_frame"] = span.resume
-                    }
-                } else if StudioWorkspace.rigScalarShapes.contains(exact.shape) {
-                    guard AnimationAgent.safeLabel(exact.text,keys:keys) != nil,
-                          let requested = StudioWorkspace.rigSpan(exact),
-                          let source = StudioWorkspace.rigSpanOriginal(exact.text,axis:requested.axis,from:donor,in:original)
-                    else { return error("Unknown exact original scalar channel.") }
-                    let span = requested.span
-                    let relative = exact.shape == "paste_relative_span"
-                    let keep = relative || exact.shape == "paste_scalar_span"
-                    let destination:UUID
-                    if relative {
-                        guard let match = LinkedScenes.relativeRigDestination(from:donor,to:recipient,source:source,axis:requested.axis,in:original)
-                        else { return error("Relative transfer requires the same source layer or compatible bone hierarchies.") }
-                        destination = match
-                    } else { destination = source }
-                    expected = try? LinkedScenes.rigScalarSpanTransferred(from:donor,to:recipient,source:source,
-                                                                            axis:requested.axis,span:span,
-                                                                            preserveOutside:keep,relative:relative,paired:requested.paired,in:original)
-                    details = ["axis":requested.axis.code,"source_first":span.first,"source_last":span.last,
-                               "destination_first":span.destination,"destination_last":span.placedLast,
-                               "destination_keys":requested.axis.privateTrack(destination,in:current)?.keys.count ?? 0]
-                    if keep {
-                        guard let witness = rigScalarPasteDetails(source:source,destination:destination,axis:requested.axis,span:span,
-                                                                 donor:donor,recipient:recipient,current:current)
-                        else { return error("Private seams, outside controls or materialized channels do not match.") }
-                        for (field,value) in witness { details[field] = value }
-                    }
-                    if relative {
-                        guard let primary = relativeRigEvidence(axis:requested.axis,source:source,destination:destination,
-                                                               span:span,donor:donor,current:current)
-                        else { return error("The transferred key phase, curve or value does not match.") }
-                        for (field,value) in primary { details[field] = value }
-                        details["relative"] = true
-                        details["cross_rig"] = destination != source
-                        if case .layer = requested.axis {
-                            guard sameRigArtwork(source:source,axis:requested.axis,paired:requested.paired,
-                                                 donor:donor,recipient:recipient,current:current) else {
-                                return error("Unexpected donor or layer changes outside this transfer.")
-                            }
-                            details["same_source_layer"] = true
-                            details["other_layer_channels_unchanged"] = true
-                        }
-                        if requested.paired {
-                            guard let second = requested.axis.relativePartner,
-                                  let secondSeams = rigScalarPasteDetails(source:source,destination:destination,axis:second,
-                                                             span:span,donor:donor,recipient:recipient,current:current),
-                                  var secondAxis = relativeRigEvidence(axis:second,source:source,destination:destination,
-                                                                      span:span,donor:donor,current:current)
-                            else { return error("Both channels must preserve their own endpoints and outside controls.") }
-                            for (field,value) in secondSeams { secondAxis[field] = value }
-                            details["paired_axis"] = secondAxis
-                            details["requested_axes"] = exact.hint
-                        }
-                    }
-                    if let track = requested.axis.privateTrack(destination,in:current) {
-                        let low = original.frameClock.seconds(span.destination), high = original.frameClock.seconds(span.placedLast)
-                        details["start_sample"] = track.value(at:low)
-                        details["quarter_sample"] = track.value(at:low+(high-low)*0.25)
-                        details["end_sample"] = track.value(at:high)
-                    }
-                } else { expected = LinkedScenes.rigTakeTransferred(donor,to:recipient) }
-                guard let expected, expected != recipient else { return error("Copy is unchanged or the requested span is unavailable.") }
-                let verified = plan.actions == [exact] && current == expected &&
-                    StudioActions.exactLiveRig(exact.target,in:draft) == donor &&
-                    original.layer(recipient.groupID) == draft.layer(recipient.groupID) &&
-                    original.layer(donor.groupID) == draft.layer(donor.groupID)
-                details["ok"] = true
-                details["donor_tracks"] = LinkedScenes.privateTakeCount(donor)
-                details["recipient_tracks_before"] = LinkedScenes.privateTakeCount(recipient)
-                details["recipient_tracks_now"] = LinkedScenes.privateTakeCount(current)
-                details["verified"] = verified
-                return details
-            case "inspect_rig_channel":
-                guard Set(a.keys) == ["instance","source","kind","channel","frame"],
-                      let wrapper = a["instance"] as? String, let source = a["source"] as? String,
-                      let kind = a["kind"] as? String, let channel = a["channel"] as? String,
-                      let axis = RigScalarChannel(kind:kind,channel:channel),
-                      let n = a["frame"], let encoded = try? JSONSerialization.data(withJSONObject:[n]),
-                      let frame = (try? JSONDecoder().decode([Int].self,from:encoded))?.first,
-                      let binding = RigScalarBinding(wrapper:wrapper,source:source,axis:axis,in:draft,keys:keys),
-                      let sample = binding.inspect(frame:frame,in:draft)
-                else { return error("Specify a unique live instance and original layer or bone, supported scalar channel and exact frame.") }
-                return sample
-            case "inspect_rig_step":
-                guard Set(a.keys) == ["instance","source","kind","frame","page"], let p = page(a),
-                      let wrapper = a["instance"] as? String, let source = a["source"] as? String,
-                      AnimationAgent.safeLabel(wrapper,keys:keys) != nil,
-                      AnimationAgent.safeLabel(source,keys:keys) != nil,
-                      let kind = (a["kind"] as? String).flatMap(StudioWorkspace.RigStepKind.init(rawValue:)),
-                      let n = a["frame"], let encoded = try? JSONSerialization.data(withJSONObject:[n]),
-                      let frame = (try? JSONDecoder().decode([Int].self,from:encoded))?.first,
-                      let count = draft.frameClock.count(seconds:draft.duration),
-                      (0..<count).contains(frame),
-                      let link = StudioActions.exactLiveRig(wrapper,in:draft),
-                      let original = StudioActions.exactLiveRigSourceLayer(source,of:link,in:draft),
-                      let copiedID = link.layers[original], let copy = draft.layer(copiedID),
-                      let sourceLayer = draft.layer(original),
-                      AnimationAgent.safeLabel(sourceLayer.name,keys:keys) != nil,
-                      draft.layer(link.groupID).flatMap({ AnimationAgent.safeLabel($0.name,keys:keys) }) != nil
-                else { return error("Unknown live instance, original layer or frame.") }
-                let time = draft.frameClock.seconds(frame), start = (p-1)*4
-                var result:Object = ["ok":true,"instance_id":link.groupID.uuidString,"source_id":original.uuidString,
-                                     "kind":kind.rawValue,"frame":frame,"page":p]
-                let total:Int
-                switch kind {
-                case .visibility:
-                    let entries = link.rigVisibilityChannelList.first(where:{ $0.source == original })?.keys ?? []
-                    total=entries.count
-                    let exact = entries.first(where:{ abs($0.time-time) <= 1e-9 })
-                    result["has_key"] = exact != nil
-                    result["key_visibility"] = exact?.value
-                    // This is the native instance gate, not parent visibility,
-                    // opacity, masking, occlusion, or final pixel coverage.
-                    result["layer_gate"] = copy.visible && copy.timelineBlock?.shown(at:time) != false
-                    result["keys"] = entries.dropFirst(start).prefix(4).map {
-                        ["seconds":$0.time,"frame":$0.time*draft.frameRate,"shown":$0.value] as Object
-                    }
-                case .drawing:
-                    guard VectorSwitchInterpolation.ordinary(sourceLayer) else { return error("The original layer is not an ordinary Switch.") }
-                    let entries = link.rigDrawingChannelList.first(where:{ $0.source == original })?.keys ?? []
-                    total=entries.count
-                    let exact = entries.first(where:{ abs($0.time-time) <= 1e-9 })
-                    result["has_key"] = exact != nil
-                    func safeDrawing(_ sourceID:UUID) -> (name:String,id:String)? {
-                        guard sourceLayer.childIDs.contains(sourceID), let child = draft.layer(sourceID),
-                              let name = AnimationAgent.safeLabel(child.name,keys:keys) else { return nil }
-                        return (name,sourceID.uuidString)
-                    }
-                    result["key_drawing_id"] = exact.flatMap { safeDrawing($0.value)?.id }
-                    result["keys"] = entries.dropFirst(start).prefix(4).map { row in
-                        let child = safeDrawing(row.value)
-                        return ["seconds":row.time,"frame":row.time*draft.frameRate,
-                                "original_child":child?.name ?? "","original_child_id":child?.id ?? ""] as Object
-                    }
-                }
-                guard p == 1 || start < total else { return error("Page out of range.") }
-                result["private_track"] = total > 0
-                result["total"] = total
-                return result
-            case "inspect_shot_framing","inspect_shot_motion_limits":
-                let motion = call.name == "inspect_shot_motion_limits"
-                let limitFields = ["pan_speed_limit","pan_acceleration_limit","zoom_speed_limit","zoom_acceleration_limit"]
-                let expected = Set(["shot","page"] + (motion ? limitFields : ["targets","safe_margin_px"]))
-                guard Set(a.keys) == expected,let p = page(a),
-                      let n = number(a["shot"],1...99),
-                      let shot = StudioShotFraming.Shot(n,in:draft) else {
-                    return error("Specify an existing protected numbered flat shot and a valid audit page.")
-                }
-                let total = shot.last-shot.first+1
-                guard !motion || total >= 3 else { return error("Motion audit requires at least three frames in this shot.") }
-                // Every page owns up to 60 consecutive frames. Subsequent
-                // motion pages read two preceding context frames to preserve
-                // second differences, but never count these frames twice.
-                let size = 60
-                let pages = (total+size-1)/size
-                guard p <= pages else { return error("Shot audit page out of range.") }
-                let ownedFirst = shot.first+(p-1)*size
-                let ownedCount = min(size,shot.last-ownedFirst+1)
-                let context = motion && p > 1 ? 2 : 0
-                let first = ownedFirst-context
-                let count = ownedCount+context
-                var result:Object
-                if motion {
-                    var args:Object = ["first_frame":first,"count":count]
-                    for field in limitFields { args[field] = a[field] }
-                    guard let request = try? StudioToolCall(id:call.id,name:"inspect_camera_motion_limits",arguments:args) else {
-                        return error("Invalid shot motion address.")
-                    }
-                    let receipt = readUnchecked(request)
-                    guard receipt["ok"] as? Bool == true else { return receipt }
-                    var states = [String:String]()
-                    for key in ["pan_speed_states","pan_acceleration_states","zoom_speed_states","zoom_acceleration_states"] {
-                        guard let raw = receipt[key] as? String,raw.count == count else {
-                            return error("Incomplete native motion receipt.")
-                        }
-                        states[key] = String(raw.dropFirst(context))
-                    }
-                    result = ["ok":true,"status":states.values.contains(where:{ $0.contains("O") }) ? "outside_limits" : "within_limits",
-                              "limits":receipt["limits"] ?? [:],"states":states,
-                              "context_frames":context,"cross_cut_derivatives":false,
-                              "scope":"in_shot_sampled_camera_center_and_log2_zoom_only","pixel_verified":false]
-                } else {
-                    guard let literal = a["targets"] as? String,literal.utf8.count <= 512,
-                          let margin = number(a["safe_margin_px"],0...4096) else { return error("Invalid subject list or safe margin.") }
-                    let targets = literal.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) }
-                    guard (1...4).contains(targets.count),targets.allSatisfy({ !$0.isEmpty }) else {
-                        return error("Choose one to four distinct drawable subjects.")
-                    }
-                    let name = targets.count == 1 ? "inspect_layer_framing" : "inspect_cast_framing"
-                    var args:Object = ["first_frame":first,"count":count,"safe_margin_px":margin]
-                    if targets.count == 1 { args["target"] = targets[0] }
-                    else { args["targets"] = literal }
-                    guard let request = try? StudioToolCall(id:call.id,name:name,arguments:args) else { return error("Invalid shot framing address.") }
-                    let receipt = readUnchecked(request)
-                    guard receipt["ok"] as? Bool == true else { return receipt }
-                    guard let states = receipt["frame_states"] as? String,states.count == count,
-                          states.allSatisfy({ "ICOHU".contains($0) }) else {
-                        return error("Incomplete native framing receipt.")
-                    }
-                    let subjects:[Object]
-                    if targets.count == 1 {
-                        guard let id = receipt["id"] as? String else { return error("Incomplete subject receipt.") }
-                        var row:Object = ["id":id,"states":states]
-                        row["max_outside_fraction"] = receipt["max_outside_fraction"]
-                        row["worst_frame"] = receipt["worst_frame"]
-                        subjects = [row]
-                    } else {
-                        guard let rows = receipt["subjects"] as? [Object],rows.count == targets.count else {
-                            return error("Incomplete cast receipt.")
-                        }
-                        subjects = rows
-                    }
-                    result = ["ok":true,"subjects":subjects,"frame_states":states,"safe_margin_px":margin,
-                              "status":receipt["status"] ?? "insufficient_evidence",
-                              "bounds_kind":"evaluated_geometry_aabb_not_rendered","pixel_verified":false]
-                }
-                result["shot"] = n; result["shot_first"] = shot.first; result["shot_last"] = shot.last
-                result["first_frame"] = ownedFirst; result["count"] = ownedCount
-                result["page"] = p; result["page_count"] = pages; result["has_more"] = p < pages
-                result["fps_numerator"] = draft.frameClock.numerator
-                result["fps_denominator"] = draft.frameClock.denominator
-                // A page verdict is not a verdict on the entire shot.
-                result["scope_is_page"] = true
-                return result
-            case "inspect_shot_camera":
-                guard Set(a.keys) == ["shot"], let raw = a["shot"],
-                      let number = page(["page":raw]),
-                      let shot = StudioShotFraming.Shot(number,in:draft)
-                else { return error("Not a protected, independently editable flat shot. Check the one-based director number.") }
-                let counts = [shot.camera.x,shot.camera.y,shot.camera.zoom].map { axis in
-                    axis.keys.filter { (shot.begin...shot.end).contains($0.time) }.count
-                }
-                var result:Object = ["ok":true,"shot":number,"first":shot.first,"last":shot.last,"fps":draft.frameRate,
-                        "first_xy_zoom":shot.sample(shot.begin),"last_xy_zoom":shot.sample(shot.end),
-                        "mid_xy_zoom":shot.sample((shot.begin+shot.end)/2),"keys_xyz":counts]
-                if let action = StudioShotFraming.command(goal), StudioShotFraming.isFitMode(action.shape), action.from == Double(number) {
-                    guard let names = StudioShotFraming.fitTargets(action.switchTo),
-                          names.allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
-                          let layers = StudioShotFraming.fitLayers(action.switchTo,in:draft),
-                          layers.allSatisfy({ AnimationAgent.safeLabel($0.name,keys:keys) != nil }),
-                          let members = StudioShotFraming.fitMembers(action.switchTo,in:draft)
-                    else { return error("One to four distinct drawable layers or groups with nonoverlapping drawable descendants are required.") }
-                    result["fit_scope"] = "evaluated_geometry_bounds_not_pixels"
-                    result["fit_mode"] = action.shape
-                    result["fit_target_count"] = layers.count
-                    result["fit_target_leaf_counts"] = members.map { $0.count }
-                    result["fit_target_group_flags"] = layers.map { !$0.isRenderable }
-                    let coverage = shot.fitCoverage(action,in:draft)
-                    if let coverage {
-                        result["fit_outside_frames"] = coverage.outsideFrames
-                        result["fit_target_outside_frames"] = coverage.targetOutsideFrames
-                    }
-                    if plan.actions.isEmpty {
-                        if let camera = shot.replacement(action,in:draft),camera != draft.camera {
-                            result["fit_available"] = true
-                            result["fit_xy_zoom"] = [camera.x.value(at:shot.begin),camera.y.value(at:shot.begin),camera.zoom.value(at:shot.begin)]
-                            result["fit_last_xy_zoom"] = [camera.x.value(at:shot.end),camera.y.value(at:shot.end),camera.zoom.value(at:shot.end)]
-                            result["fit_candidate_keys_xyz"] = [camera.x,camera.y,camera.zoom].map { axis in
-                                axis.keys.filter { (shot.begin...shot.end).contains($0.time) }.count
-                            }
-                            if StudioShotFraming.isSmoothMode(action.shape),let bounds = shot.smoothMotion(in:camera) {
-                                result["fit_motion_bounds_xy"] = bounds
-                            }
-                        } else { result["fit_available"] = false }
-                    } else {
-                        result["fit_verified"] = coverage?.outsideFrames == 0 &&
-                            (!StudioShotFraming.isSmoothMode(action.shape) || shot.smoothVerified(in:draft.camera))
-                        if StudioShotFraming.isSmoothMode(action.shape),let bounds = shot.smoothMotion(in:draft.camera) {
+                        if StudioShotFraming.isSmoothMode(action.shape),let bounds = shot.smoothMotion(in:camera) {
                             result["fit_motion_bounds_xy"] = bounds
                         }
+                    } else { result["fit_available"] = false }
+                } else {
+                    result["fit_verified"] = coverage?.outsideFrames == 0 &&
+                        (!StudioShotFraming.isSmoothMode(action.shape) || shot.smoothVerified(in:draft.camera))
+                    if StudioShotFraming.isSmoothMode(action.shape),let bounds = shot.smoothMotion(in:draft.camera) {
+                        result["fit_motion_bounds_xy"] = bounds
                     }
                 }
-                return result
-            case "inspect_master_lift","inspect_master_lift_pair":
-                let pair = call.name == "inspect_master_lift_pair"
-                let fields:Set<String> = pair ? ["first","last","second_first","second_last"] : ["first","last"]
-                guard let m = draft.filmMaster, m.frames > 0, Set(a.keys) == fields,
-                      let first = number(a["first"],0...(m.frames-1)), let last = number(a["last"],0...(m.frames-1)),
-                      first <= last else { return error("Choose inclusive zero-based ranges inside the current master.") }
-                var ranges = [first..<(last+1)]
-                if pair {
-                    guard let left = number(a["second_first"],0...(m.frames-1)),
-                          let right = number(a["second_last"],0...(m.frames-1)), last+1 < left, left <= right
-                    else { return error("Choose two ordered nonadjacent ranges with at least one retained frame between.") }
-                    ranges.append(left..<(right+1))
-                }
-                var copy = draft
-                let can = plan.actions.last?.preset != StudioMasterLift.id && (try? copy.masterLift(ranges)) != nil
-                let media = draft
-                let slot = { (r:Range<Int>) -> Object in
-                    ["black_silent":StudioMasterLift.isBlank(m,range:r,in:media),
-                     "left":StudioMasterExtract.witness(m,at:r.lowerBound-1),"right":StudioMasterExtract.witness(m,at:r.upperBound),
-                     "sound_left":StudioMasterRelocate.soundWitness(m,at:r.lowerBound-1),
-                     "sound_right":StudioMasterRelocate.soundWitness(m,at:r.upperBound)]
-                }
-                var result = slot(ranges[0])
-                for (k,v) in StudioMasterLift.inspectionParameters(ranges) { result[k] = v }
-                if pair {
-                    result["second"] = slot(ranges[1])
-                    result["black_silent"] = ranges.allSatisfy { StudioMasterLift.isBlank(m,range:$0,in:draft) }
-                }
-                result["ok"] = true; result["can_lift"] = can; result["total_frames"] = m.frames
-                result["inspect_token"] = StudioMasterLift.inspectionTag(ranges)
-                return result
-            case "inspect_master_insert_span":
-                let bounds = 0...(FrameClock.maxProductionFrames-1)
-                guard let m = draft.filmMaster, Set(a.keys) == ["before","source","first","last"],
-                      let anchor = number(a["before"],0...m.frames), let source = number(a["source"],0...m.sources.count),
-                      let first = number(a["first"],bounds), let last = number(a["last"],bounds), first <= last
-                else { return error("Choose an original master anchor and one staged source range.") }
-                var copy = draft
-                let after = plan.actions.last?.preset == StudioMasterInsertSpan.id
-                let can = !after && (try? copy.masterInsertSpan(before:anchor,source:source,range:first..<(last+1))) != nil
-                let next = after ? anchor+last-first+1 : anchor
-                var out:Object = ["ok":true,"anchor":anchor,"source":source,"first":first,"last":last,
-                                  "can_insert":can,"total_frames":m.frames,
-                                  "left":StudioMasterExtract.witness(m,at:anchor-1),
-                                  "right":StudioMasterExtract.witness(m,at:next),
-                                  "sound_left":StudioMasterRelocate.soundWitness(m,at:anchor-1),
-                                  "sound_right":StudioMasterRelocate.soundWitness(m,at:next)]
-                if after, let cut = m.index(at:anchor)?.cut,
-                   let row = StudioMasterPicture.Row(cut+1,in:draft) { out["selected"] = masterWitness(row) }
-                return out
-            case "inspect_master_relocate":
-                guard let m = draft.filmMaster, m.frames > 1, Set(a.keys) == ["first","last","landing"],
-                      let first = number(a["first"],0...(m.frames-1)), let last = number(a["last"],0...(m.frames-1)),
-                      let landing = number(a["landing"],0...m.frames), first <= last,
-                      (landing < first || landing > last+1)
-                else { return error("Choose an exact master interval and original landing outside it.") }
-                var copy = draft
-                let after = plan.actions.last?.preset == StudioMasterRelocate.id
-                let can = !after && (try? copy.masterRelocate(first..<(last+1),before:landing)) != nil
-                let at = after ? StudioMasterRelocate.target(first,last,landing) : first
-                return ["ok":true,"first":first,"last":last,"landing":landing,
-                        "can_relocate":can,"total_frames":m.frames,"placed":at,
-                        "left":StudioMasterExtract.witness(m,at:at),
-                        "right":StudioMasterExtract.witness(m,at:at+last-first),
-                        "sound_left":StudioMasterRelocate.soundWitness(m,at:at),
-                        "sound_right":StudioMasterRelocate.soundWitness(m,at:at+last-first),
-                        "neighbor_before":StudioMasterExtract.witness(m,at:at-1),
-                        "neighbor_after":StudioMasterExtract.witness(m,at:at+last-first+1)]
-            case "inspect_master_overwrite":
-                let bounds = 0...(FrameClock.maxProductionFrames-1)
-                guard Set(a.keys) == ["first","last","source","start"],
-                      let first = number(a["first"],bounds), let last = number(a["last"],bounds),
-                      let start = number(a["start"],bounds), let m = draft.filmMaster,
-                      let source = number(a["source"],0...m.sources.count), first <= last, last < m.frames
-                else { return error("Choose the exact master range and staged linked A/V source.") }
-                var copy = draft
-                let after = plan.actions.last?.preset == StudioMasterOverwrite.id
-                let can = !after && (try? copy.masterOverwrite(first..<(last+1),source:source,start:start)) != nil
-                var out:Object = ["ok":true,"first":first,"last":last,"source":source,"start":start,
-                                  "can_overwrite":can,"total_frames":m.frames,
-                                  "before":StudioMasterExtract.witness(m,at:first-1),
-                                  "after":StudioMasterExtract.witness(m,at:last+1)]
-                if let cut = m.index(at:first)?.cut, let row = StudioMasterPicture.Row(cut+1,in:draft) {
-                    out["selected"] = masterWitness(row)
-                }
-                return out
-            case "inspect_master_extract":
-                let bounds = 0...(FrameClock.maxProductionFrames-1)
-                guard Set(a.keys) == ["first","last"], let first = number(a["first"],bounds),
-                      let last = number(a["last"],bounds), first <= last,
-                      let m = draft.filmMaster else { return error("Choose an existing master and inclusive zero-based frame range.") }
-                let after = plan.actions.last?.preset == StudioMasterExtract.id
-                if !after && last >= m.frames { return error("Range exceeds the current master.") }
-                func witness(_ frame:Int) -> [Int] { StudioMasterExtract.witness(m,at:frame) }
-                var candidate = draft
-                let allowed = !after && (try? candidate.masterExtract(first..<(last+1))) != nil
-                return ["ok":true,"first":first,"last":last,"can_extract":allowed,"total_frames":m.frames,
-                        "cuts":m.cuts.count,"before":witness(first-1),"at":witness(first),
-                        "last_frame":witness(last),"after":witness(last+1)]
-            case "inspect_master_slip":
-                guard Set(a.keys) == ["shot"], let shot = number(a["shot"],1...FilmMaster.maxCuts),
-                      let range = try? draft.masterSlipRange(at:shot-1),
-                      let row = StudioMasterPicture.Row(shot,in:draft), let master = draft.filmMaster
-                else { return error("Choose an existing master cut with available linked sources.") }
-                var out = masterWitness(row)
-                out["ok"] = true; out["shot"] = shot; out["total_frames"] = master.frames
-                out["min_shift"] = range.lowerBound; out["max_shift"] = range.upperBound
-                out["fps"] = draft.frameRate
-                return out
-            case "inspect_master_slide":
-                guard Set(a.keys) == ["shot"], let shot = number(a["shot"],2...(FilmMaster.maxCuts-1)),
-                      let window = StudioMasterSlide.Window(shot,in:draft), let master = draft.filmMaster
-                else { return error("Choose an existing middle cut with both neighboring slots.") }
-                return ["ok":true,"shot":shot,"first_cut":window.middle.start,"second_cut":window.right.start,
-                        "total_frames":master.frames,"fps":draft.frameRate,
-                        "left":masterWitness(window.left),"middle":masterWitness(window.middle),
-                        "right":masterWitness(window.right)]
-            case "inspect_master_roll":
-                guard Set(a.keys) == ["shot"], let shot = number(a["shot"],1...(FilmMaster.maxCuts-1)),
-                      let pair = StudioMasterRoll.Boundary(shot,in:draft), let master = draft.filmMaster
-                else { return error("Choose an existing left cut followed by another cut.") }
-                return ["ok":true,"shot":shot,"boundary":pair.right.start,"total_frames":master.frames,
-                        "left":masterWitness(pair.left),"right":masterWitness(pair.right),"fps":draft.frameRate]
-            case "inspect_master_picture","inspect_master_sound_take":
-                guard Set(a.keys) == ["shot","candidate"], let shot = number(a["shot"],1...FilmMaster.maxCuts),
-                      let m = draft.filmMaster, let candidate = number(a["candidate"],0...m.sources.count),
-                      let row = StudioMasterPicture.Row(shot,in:draft),
-                      let frames = candidate == 0 ? (try? FilmMaster.sourceFrames(draft)) : m.sources[candidate-1].frames
-                else { return error("Choose an existing master cut and pre-staged source.") }
-                let c = row.cut
-                return ["ok":true,"shot":shot,"candidate":candidate,"candidate_frames":frames,
-                        "picture_source":c.pictureSource,"picture_start":c.pictureStart,
-                        "candidate_has_audio":candidate == 0 ? draft.audio != nil : m.sources[candidate-1].hasAudio,
-                        "first":row.start,"count":c.count,"fps":draft.frameRate,
-                        "sound_source":c.soundSource,"sound_start":c.soundStart,"gain":c.gain,
-                        "lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut]
-            case "inspect_master_recovery":
-                guard Set(a.keys) == ["page"], let p = page(a),
-                      let (master,ranges) = StudioEditorial.masterRecovery(draft)
-                else { return error("A valid staged master and a numeric recovery page are required.") }
-                let start = (p-1)*5
-                guard start < ranges.count else { return error("Recovery page out of range.") }
-                let slice = ranges.enumerated().dropFirst(start).prefix(5)
-                let rows = slice.map { i,r in
-                    ["cut":i+1,"first":r.lowerBound,"until":r.upperBound,"span":r.count]
-                }
-                let samples = slice.map { i,r in
-                    ["cut":i+1,"first_sample":StudioEditorial.masterRecoverySample(r.lowerBound,in:master),
-                     "until_sample":StudioEditorial.masterRecoverySample(r.upperBound,in:master)]
-                }
-                let cues = slice.compactMap { i,r in
-                    StudioEditorial.masterRecoveryCue(draft,master:master,cutIndex:i,start:r.lowerBound)
-                }
-                return ["ok":true,"total_frames":master.frames,"cuts":ranges.count,
-                        "fps_numerator":master.frameClock.numerator,"fps_denominator":master.frameClock.denominator,
-                        "sample_rate":48000,"total_samples":StudioEditorial.masterRecoverySample(master.frames,in:master),
-                        "sample_ranges":samples,"declared_audio_cues":cues,"audio_checked":false,
-                        "cache_checked":false,"video_only":true,"remix_original_audio":true,
-                        "render_started":false,"page":p,"rows":rows]
-            case "inspect_master_timeline":
-                guard Set(a.keys) == ["page"], let p = page(a) else { return error("Invalid master page.") }
-                let cuts = draft.filmMaster?.cuts ?? []
-                let start = (p-1)*5
-                guard p == 1 || start < cuts.count else { return error("Page out of range.") }
-                var frame = cuts.prefix(start).reduce(0) { $0+$1.count }
-                var rows = [Object]()
-                for (i,c) in cuts.enumerated().dropFirst(start).prefix(5) {
-                    var row:Object = ["index":i,"at":frame,"source":c.source,"start":c.start,"count":c.count,
-                                      "gain":c.gain,"lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut]
-                    if c.pictureTake != nil {
-                        row["picture_source"] = c.pictureSource; row["picture_start"] = c.pictureStart
-                    }
-                    if c.soundTake != nil {
-                        row["sound_source"] = c.soundSource; row["sound_start"] = c.soundStart
-                    }
-                    rows.append(row)
-                    frame += c.count
-                }
-                return ["ok":true,"page":p,"total":cuts.count,"items":rows,"fps":draft.frameRate,
-                        "sources":draft.filmMaster?.sources.count ?? 0]
-            case "find_capabilities":
-                guard Set(a.keys) == Set(["query","page"]), let p = page(a), let q = a["query"] as? String,
-                      q.utf8.count <= 96 else { return error("Invalid directory request.") }
-                let local = StudioDirectory.items.filter {
-                    q.isEmpty || ($0.id+" "+$0.group.rawValue+" "+$0.title).localizedCaseInsensitiveContains(q)
-                }
-                let reads = AnimationAgent.nativeInspectionItems.filter {
-                    q.isEmpty || ($0.id+" "+$0.group.rawValue+" "+$0.title+" "+$0.description).localizedCaseInsensitiveContains(q)
-                }
-                // Exact executable read IDs take precedence over descriptive
-                // matches, without reordering the existing local directory.
-                let exact = reads.filter { $0.id.caseInsensitiveCompare(q) == .orderedSame }
-                let items = exact + local + reads.filter { $0.id.caseInsensitiveCompare(q) != .orderedSame }
-                let slice = items.dropFirst((p-1)*5).prefix(5)
-                guard p == 1 || !slice.isEmpty else { return error("Page out of range.") }
-                var entries = [Object]()
-                for item in slice {
-                    if item.id.hasPrefix("inspect_"), AnimationAgent.inspectionNames.contains(item.id) {
-                        entries.append(["id":item.id,"group":item.group.rawValue,
-                                        "title":String(item.title.prefix(40)),
-                                        "route":"read","read_tool":item.id])
-                        continue
-                    }
-                    if item.separateRequest {
-                        entries.append(["id":item.id,"group":item.group.rawValue,"title":String(item.title.prefix(40)),
-                                        "route":"local_only","reason":"Separate user request required; not an Agent edit."])
-                        continue
-                    }
-                    let review = StudioDirectory.reviewable[item.id] != nil
-                    let recipe = StudioDirectory.numericRecipes[item.id]
-                    if review || recipe != nil { offered.insert(item.id) }
-                    var row:Object = ["id":item.id,"group":item.group.rawValue,"title":String(item.title.prefix(40)),
-                                      "route":review ? "review" : item.group == .edit ? "edit" : "local_only"]
-                    if let recipe {
-                        row["route"] = "numeric_review"; row["template"] = recipe
-                        let templates = StudioDirectory.numericTemplates(item.id)
-                        row["template_count"] = templates.count
-                        if templates.count <= 3 { row["templates"] = templates }
-                    }
-                    if item.id == "inspect.moho" {
-                        row["route"] = "read"
-                        row["read_tool"] = "inspect_moho_exchange"
-                    }
-                    if item.id == StudioStereoRecipe.id {
-                        offered.insert(item.id)
-                        row["route"] = "stereo_review"
-                        row["example"] = StudioStereoRecipe.example
-                    }
-                    entries.append(row)
-                }
-                return ["ok":true,"page":p,"total":items.count,"page_size":5,
-                        "page_count":max(1,(items.count+4)/5),
-                        "has_more":(p-1)*5+entries.count < items.count,"items":entries]
-            case "describe_capability":
-                guard Set(a.keys) == ["id","page"],let p = page(a),let id = a["id"] as? String
-                else { return error("Invalid capability or page.") }
-                if let item = AnimationAgent.nativeInspectionItems.first(where:{ $0.id == id }) {
-                    guard p == 1 else { return error("Inspection help has one page.") }
-                    // Static catalog text only. Never mark observed, discovered,
-                    // offered, or verified, even when an edit awaits this read.
-                    return ["ok":true,"id":id,"page":1,"pages":1,
-                            "state":"help_only","description":item.description]
-                }
-                guard StudioDirectory.numericRecipes[id] != nil else { return error("Unknown template review capability.") }
-                let templates = StudioDirectory.numericTemplates(id)
-                let window = Array(templates.dropFirst((p-1)*4).prefix(4))
-                guard !window.isEmpty else { return error("Template page out of range.") }
-                offered.insert(id)
-                return ["ok":true,"id":id,"page":p,"total":templates.count,"templates":window]
-            case "preflight_delivery":
-                guard !ended, Set(a.keys) == ["id","request"],
-                      let id = a["id"] as? String,offered.contains(id),
-                      let request = a["request"] as? String,
-                      let action = StudioDirectory.deliveryPreflightAction(id,request:request)
-                else { return error("Discover a supported output ID and use its exact path-free recipe.") }
-                do {
-                    let kind = try StudioHandoff.resolve(action,project:draft,playhead:at)
-                    var result:Object = ["ok":true,"state":"preflight_only","id":id,"rendered":false]
-                    func optionsReceipt(_ options:ExportOptions,frames:Int,passes:Int) -> Object {
-                        var row:Object = ["format":options.format.rawValue,"frames":frames,"passes":passes,
-                            "fps":options.fps,"scale":options.scale,"color":options.sequenceColor.rawValue,
-                            "png16":options.png16,"exr_float32":options.exrFloat32,
-                            "exr_compression":options.exrCompression.rawValue,"requires_backplate":options.requiresEXRBackplate,
-                            "psd16":options.psd16,"audio_requested":options.format == .proRes ? options.includeProResAudio :
-                                ((options.format == .mp4 || options.format == .html) && options.includeAudio),
-                            "transparent_sequence":options.format.isSequence && options.sequenceTransparent]
-                        if let range = options.psdFrames ?? options.sequenceFrames {
-                            row["first"] = range.lowerBound; row["last"] = range.upperBound-1
-                        }
-                        return row
-                    }
-                    switch kind {
-                    case .frames(let request):
-                        guard let first = request.from,let last = request.through else { return error("Native frame range was not resolved.") }
-                        result["settings"] = ["format":request.format,"first":first,"last":last,
-                            "frames":last-first+1,"sequence":request.sequence,"encoding":request.profile.rawValue,
-                            "transparent":request.transparent,"all_comps":request.split,"scale":request.scale,
-                            "perspective":request.requirePerspective,"jpeg_quality":request.jpegQuality ?? 0] as Object
-                    case .sequence(let options,let passes):
-                        let count = (options.psdFrames ?? options.sequenceFrames)?.count ??
-                            (options.format == .psd ? 1 : options.frameCount(in:draft))
-                        result["settings"] = optionsReceipt(options,frames:count,passes:passes)
-                    case .web(let options,let count),.proResMovie(let options,let count):
-                        result["settings"] = optionsReceipt(options,frames:count,passes:1)
-                    default: return error("This output opens a different native workflow; no delivery was preflighted.")
-                    }
-                    return result
-                } catch {
-                    // No native error text: it may include a source filename.
-                    return self.error("Native delivery preflight rejected this project or recipe. No file was written.")
-                }
-            case "request_stereo_tiff_review":
-                guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      offered.contains(StudioStereoRecipe.id), Set(a.keys) == ["request"],
-                      let literal = a["request"] as? String, let recipe = StudioStereoRecipe.literal(goal),
-                      StudioStereoRecipe.literal(literal) == recipe,
-                      let (job,plan) = try? recipe.production(in:draft)
-                else { return error("Use the exact current stereo TIFF request and a valid saved camera, after inspection and discovery.") }
-                nativeReview = recipe.action
-                ended = true
-                return ["ok":true,"state":"review_requested","layout":job.settings.layout.rawValue,"standard":job.standard.rawValue,
-                        "first":plan.range.lowerBound,"last":plan.range.upperBound-1,"images":plan.images]
-            case "request_numeric_review":
-                guard mayRequestGeneralReview,
-                      Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),
-                      let request = a["request"] as? String,
-                      let action = StudioDirectory.numericReview(id,request:request) else {
-                    return error("Requires a discovered numeric template and no edits. Use only requested values.")
-                }
-                nativeReview = action
-                ended = true
-                return ["ok":true,"state":"review_requested"]
-            case "request_native_review":
-                guard mayRequestGeneralReview,
-                      Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
-                      let action = StudioDirectory.reviewable[id] else { return error("Requires a discovered standalone review item and an unmodified session.") }
-                nativeReview = action
-                ended = true
-                return ["ok":true,"state":"review_requested"]
-            case "find_tools":
-                guard Set(a.keys) == Set(["query","page"]),let p = page(a),let q = a["query"] as? String,
-                      q.utf8.count <= 96 else { return error("Invalid search.") }
-                let matches = q.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? StudioToolFinder.entries : StudioToolFinder.matches(q)
-                let items = matches.filter { StudioToolScope.allowsAgentEdit($0.id) }
-                let entries = items.dropFirst((p-1)*8).prefix(8).map { ["id":$0.id,"title":String($0.title.prefix(48))] }
-                return ["ok":true,"total":items.count,"page":p,"tools":Array(entries)]
-            case "describe_tool":
-                guard Set(a.keys) == Set(["id","page"]), let p = page(a), let id = a["id"] as? String,
-                      StudioToolScope.allowsAgentEdit(id), let contract = StudioToolScope.contracts[id]
-                else { return error("Not an available Agent edit. Do not substitute another tool.") }
-                // Bound by UTF-8, not grapheme count: Chinese and escaping
-                // can otherwise exceed the tool result's transport budget.
-                var parts = [String](), chunk = ""
-                for scalar in contract.unicodeScalars {
-                    let value = String(scalar)
-                    if chunk.utf8.count + value.utf8.count > 620 {
-                        parts.append(chunk); chunk = ""
-                    }
-                    chunk += value
-                }
-                if !chunk.isEmpty { parts.append(chunk) }
-                guard parts.indices.contains(p-1) else { return error("Contract page out of range.") }
-                contractPagesRead[id,default:[]].insert(p)
-                if contractPagesRead[id]?.count == parts.count { discovered.insert(id) }
-                let op = StudioRegistry.byID[id]
-                var description: [String:Any] = [
-                    "ok":true,"id":id,"page":p,"pages":parts.count,"contract":parts[p-1],
-                    "required_numbers":op?.requiredNumbers.map(\.rawValue) ?? [],
-                    "gate":String((op?.prerequisite(in:draft) ?? "validate_native_arguments").prefix(100))]
-                if id == "face_key" { description["required_numbers"] = ["value"] }
-                // Return a bounded native address, never a path, original
-                // document metadata or the stored value. The model must still
-                // inspect this specific key; discovery alone is not evidence.
-                if (id == "pose_key" || id == "smart_driver"), let action = literalMohoScalar?.actions.first,
-                   action.preset == id, let key = mohoScalarKey(action,in:draft) {
-                    description["required_before_inspect_track"] = key.address(action.target)
-                }
-                if id == "vector_bucket" || id == "vector_trim" {
-                    description["required_numbers"] = StudioSuite.requiredNumbers(id,mode:"").map(\.rawValue)
-                }
-                if let overrides = StudioSuite.requiredNumbersByShape(id) {
-                    description["required_numbers_by_shape"] = overrides
-                }
-                return description
-            case "finish_inspection":
-                guard readOnly, !ended, draft == original, report.items.isEmpty, nativeReview == nil,
-                      Set(a.keys) == ["outcome","note"], let outcome = a["outcome"] as? String,
-                      ["complete","blocked"].contains(outcome), let note = a["note"] as? String,
-                      note.utf8.count <= 600,
-                      outcome == "blocked" || !auditEvidence.isEmpty else {
-                    return error("Read-only audit needs successful native inspection before completion.")
-                }
-                ended = true; completed = outcome == "complete"; self.note = compact(note)
-                return ["ok":true,"completed":completed,"state":"read_only","edits":0,
-                        "inspections":auditEvidence.values.reduce(0,+)]
-            case "finish_task":
-                guard Set(a.keys) == Set(["outcome","note"]),let outcome = a["outcome"] as? String,
-                      ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
-                      note.utf8.count <= 600 else { return error("Invalid finish.") }
-                if outcome == "complete" {
-                    guard !claimsStyledGait || literalStyledGait?.actions == plan.actions else {
-                        return error("Complete the literal lead-foot and pacing request without substitutions.")
-                    }
-                    guard !claimsTransitionRepair || (literalTransitionRepair?.actions == plan.actions && offered.contains("transition-after")) else {
-                        return error("Complete and verify the exact root transition repair before finishing.")
-                    }
-                    guard !claimsSupportRepair || (literalSupportRepair?.actions == plan.actions && offered.contains("support-after")) else {
-                        return error("Complete and verify the exact support repair before finishing.")
-                    }
-                    guard !claimsPropHandoff || (literalPropHandoff?.actions == plan.actions && offered.contains("handoff-after")) else {
-                        return error("Complete the exact prop handoff and verify the same world matrix.")
-                    }
-                    guard !claimsPlantRepair || (literalPlantRepair?.actions == plan.actions && offered.contains("plant-after")) else {
-                        return error("Complete and inspect the exact planted contact repair before finishing.")
-                    }
-                    guard !claimsCurveSnap || literalCurveSnap?.actions == plan.actions else {
-                        return error("Complete the exact requested curve edit before finishing.")
-                    }
-                    guard !claimsMotionAcceptance || offered.contains("motion-acceptance-passed") else {
-                        return error("The explicitly requested bone endpoint and frame window must show improved motion peaks before completion. Otherwise finish blocked; do not commit.")
-                    }
-                    if StudioDynamics.claimsRebound(goal) || plan.actions.contains(where:StudioDynamics.isRebound) {
-                        guard plan.actions.count == 1, offered.contains("curve-rebound-after") else {
-                            return error("Verify the exact rebound edit with inspect_curve_rebound before finishing.")
-                        }
-                    }
-                    guard !hasStaggerEdit || (plan.actions.count == 1 && offered.contains("curve-stagger-after")) else {
-                        return error("Verify the staged group with inspect_curve_stagger before finishing.")
-                    }
-                    guard !claimsCurveReduction || offered.contains("curve-reduction-after") else {
-                        return error("Inspect the exact staged plateau cleanup with inspect_curve_reduction before finishing.")
-                    }
-                    guard !claimsCurveSmoothing || offered.contains("curve-smoothing-after") else {
-                        return error("Inspect the exact staged curve smoothing with inspect_curve_smoothing before finishing.")
-                    }
-                    guard !claimsRigidBoundary || literalRigidBoundary?.actions == plan.actions else {
-                        return error("Complete the exact rigid bake with the requested boundary and connection.")
-                    }
-                    guard !claimsSpringGust || literalSpringGust?.actions == plan.actions else {
-                        return error("Complete the exact spring bake with the requested gust schedule.")
-                    }
-                    if claimsRigGroupEdit {
-                        guard let a = StudioRigGroupEdit.command(goal), plan.actions == [a],
-                              let row = StudioRigGroupEdit.Row(a,in:original), row.matches(draft,from:original),
-                              offered.contains("rig-group-after:" + row.group.id.uuidString) else {
-                            return error("Read back the exact angle group and all retained cuts before finishing.")
-                        }
-                    }
-                    guard !claimsCompUpdate || (exactCompUpdate != nil && latestCompUpdate == exactCompUpdate) else {
-                        return error("Update and read back the exact requested layer visibility preset.")
-                    }
-                    guard !claimsLatePlacements || literalLatePlacements?.actions == plan.actions else {
-                        return error("Finish and verify every requested action placement in order.")
-                    }
-                    guard literalSources.map({ $0.actions == plan.actions }) ?? true else {
-                        return error("Finish and verify every requested action source row in order.")
-                    }
-                    guard completeRigRequest else { return error("Complete all requested live-rig edits in exact order before finishing.") }
-                    guard completeMatteDial else { return error("Finish the exact camera-blur control and every requested key before completing.") }
-                    guard completePupilCapture else { return error("Finish and read back every exact optical and shutter action before completing.") }
-                    guard completeShutterRequest else { return error("Complete all requested shutter edits in exact order before finishing.") }
-                    guard unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) })
-                    else { return error("Read each authored face key with inspect_track at the returned layer, channel and absolute time. A later edit must not invalidate a verified key.") }
-                    guard unreadRigSteps.isEmpty
-                    else { return error("No verified completed edit. Use every exact verify_with inspection in the live-rig write receipts before finishing.") }
-                    guard literalMohoScalar.map({ $0.actions == plan.actions }) ?? true else {
-                        return error("Finish and verify the requested authored bone key.")
-                    }
-                    if let literal = StudioPhrases.exactFullTurn(goal), literal.actions != plan.actions {
-                        return error("Finish the requested dial settings and multi-turn keys in exact order.")
-                    }
-                    if let literal = StudioPhrases.exactDisplayGate(goal), literal.actions != plan.actions {
-                        return error("Finish each requested signed display gate and driver key in order.")
-                    }
-                    guard literalMohoBoneStops.map({ $0.actions == plan.actions }) ?? true else {
-                        return error("Finish and verify each authored imported Smart Bone position stop.")
-                    }
-                    guard literalPressure.map({ $0.actions == plan.actions }) ?? true else {
-                        return error("Finish the requested pressure strokes and verify the exact ink on each drawing.")
-                    }
-                    guard literalInkEdges.map({ $0.actions == plan.actions }) ?? true else {
-                        return error("Finish and read back each requested stroke segment in exact order.")
-                    }
-                    guard literalSolidFill.map({ $0.actions == plan.actions }) ?? true else {
-                        return error("Finish and read back every requested literal solid-fill key.")
-                    }
-                    guard literalVisibility.map({ $0.actions == plan.actions }) ?? true, unreadVisibility.isEmpty,
-                          visibilityKeys.allSatisfy({ key,value in draft.layer(key.layer).map { value.matches($0,key.time) } == true })
-                    else { return error("Finish the exact visibility key list and read each receipt's own layer and time.") }
-                    guard observed, checkedAfterEdit, rejectedID == nil, !unresolvedRejection, !report.items.isEmpty,
-                          draft != original else { return error("No verified completed edit, or outstanding failure. Inspect/fix or finish blocked.") }
-                }
-                ended = true; completed = outcome == "complete"; self.note = compact(note)
-                return ["ok":true,"completed":completed,"edits":report.items.count]
-            default: return error("Unknown read tool.")
             }
+            return result
+        }
+
+        private mutating func read_inspect_master_lift(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let pair = call.name == "inspect_master_lift_pair"
+            let fields:Set<String> = pair ? ["first","last","second_first","second_last"] : ["first","last"]
+            guard let m = draft.filmMaster, m.frames > 0, Set(a.keys) == fields,
+                  let first = number(a["first"],0...(m.frames-1)), let last = number(a["last"],0...(m.frames-1)),
+                  first <= last else { return error("Choose inclusive zero-based ranges inside the current master.") }
+            var ranges = [first..<(last+1)]
+            if pair {
+                guard let left = number(a["second_first"],0...(m.frames-1)),
+                      let right = number(a["second_last"],0...(m.frames-1)), last+1 < left, left <= right
+                else { return error("Choose two ordered nonadjacent ranges with at least one retained frame between.") }
+                ranges.append(left..<(right+1))
+            }
+            var copy = draft
+            let can = plan.actions.last?.preset != StudioMasterLift.id && (try? copy.masterLift(ranges)) != nil
+            let media = draft
+            let slot = { (r:Range<Int>) -> Object in
+                ["black_silent":StudioMasterLift.isBlank(m,range:r,in:media),
+                 "left":StudioMasterExtract.witness(m,at:r.lowerBound-1),"right":StudioMasterExtract.witness(m,at:r.upperBound),
+                 "sound_left":StudioMasterRelocate.soundWitness(m,at:r.lowerBound-1),
+                 "sound_right":StudioMasterRelocate.soundWitness(m,at:r.upperBound)]
+            }
+            var result = slot(ranges[0])
+            for (k,v) in StudioMasterLift.inspectionParameters(ranges) { result[k] = v }
+            if pair {
+                result["second"] = slot(ranges[1])
+                result["black_silent"] = ranges.allSatisfy { StudioMasterLift.isBlank(m,range:$0,in:draft) }
+            }
+            result["ok"] = true; result["can_lift"] = can; result["total_frames"] = m.frames
+            result["inspect_token"] = StudioMasterLift.inspectionTag(ranges)
+            return result
+        }
+
+        private mutating func read_inspect_master_insert_span(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let bounds = 0...(FrameClock.maxProductionFrames-1)
+            guard let m = draft.filmMaster, Set(a.keys) == ["before","source","first","last"],
+                  let anchor = number(a["before"],0...m.frames), let source = number(a["source"],0...m.sources.count),
+                  let first = number(a["first"],bounds), let last = number(a["last"],bounds), first <= last
+            else { return error("Choose an original master anchor and one staged source range.") }
+            var copy = draft
+            let after = plan.actions.last?.preset == StudioMasterInsertSpan.id
+            let can = !after && (try? copy.masterInsertSpan(before:anchor,source:source,range:first..<(last+1))) != nil
+            let next = after ? anchor+last-first+1 : anchor
+            var out:Object = ["ok":true,"anchor":anchor,"source":source,"first":first,"last":last,
+                              "can_insert":can,"total_frames":m.frames,
+                              "left":StudioMasterExtract.witness(m,at:anchor-1),
+                              "right":StudioMasterExtract.witness(m,at:next),
+                              "sound_left":StudioMasterRelocate.soundWitness(m,at:anchor-1),
+                              "sound_right":StudioMasterRelocate.soundWitness(m,at:next)]
+            if after, let cut = m.index(at:anchor)?.cut,
+               let row = StudioMasterPicture.Row(cut+1,in:draft) { out["selected"] = masterWitness(row) }
+            return out
+        }
+
+        private mutating func read_inspect_master_relocate(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard let m = draft.filmMaster, m.frames > 1, Set(a.keys) == ["first","last","landing"],
+                  let first = number(a["first"],0...(m.frames-1)), let last = number(a["last"],0...(m.frames-1)),
+                  let landing = number(a["landing"],0...m.frames), first <= last,
+                  (landing < first || landing > last+1)
+            else { return error("Choose an exact master interval and original landing outside it.") }
+            var copy = draft
+            let after = plan.actions.last?.preset == StudioMasterRelocate.id
+            let can = !after && (try? copy.masterRelocate(first..<(last+1),before:landing)) != nil
+            let at = after ? StudioMasterRelocate.target(first,last,landing) : first
+            return ["ok":true,"first":first,"last":last,"landing":landing,
+                    "can_relocate":can,"total_frames":m.frames,"placed":at,
+                    "left":StudioMasterExtract.witness(m,at:at),
+                    "right":StudioMasterExtract.witness(m,at:at+last-first),
+                    "sound_left":StudioMasterRelocate.soundWitness(m,at:at),
+                    "sound_right":StudioMasterRelocate.soundWitness(m,at:at+last-first),
+                    "neighbor_before":StudioMasterExtract.witness(m,at:at-1),
+                    "neighbor_after":StudioMasterExtract.witness(m,at:at+last-first+1)]
+        }
+
+        private mutating func read_inspect_master_overwrite(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let bounds = 0...(FrameClock.maxProductionFrames-1)
+            guard Set(a.keys) == ["first","last","source","start"],
+                  let first = number(a["first"],bounds), let last = number(a["last"],bounds),
+                  let start = number(a["start"],bounds), let m = draft.filmMaster,
+                  let source = number(a["source"],0...m.sources.count), first <= last, last < m.frames
+            else { return error("Choose the exact master range and staged linked A/V source.") }
+            var copy = draft
+            let after = plan.actions.last?.preset == StudioMasterOverwrite.id
+            let can = !after && (try? copy.masterOverwrite(first..<(last+1),source:source,start:start)) != nil
+            var out:Object = ["ok":true,"first":first,"last":last,"source":source,"start":start,
+                              "can_overwrite":can,"total_frames":m.frames,
+                              "before":StudioMasterExtract.witness(m,at:first-1),
+                              "after":StudioMasterExtract.witness(m,at:last+1)]
+            if let cut = m.index(at:first)?.cut, let row = StudioMasterPicture.Row(cut+1,in:draft) {
+                out["selected"] = masterWitness(row)
+            }
+            return out
+        }
+
+        private mutating func read_inspect_master_extract(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            let bounds = 0...(FrameClock.maxProductionFrames-1)
+            guard Set(a.keys) == ["first","last"], let first = number(a["first"],bounds),
+                  let last = number(a["last"],bounds), first <= last,
+                  let m = draft.filmMaster else { return error("Choose an existing master and inclusive zero-based frame range.") }
+            let after = plan.actions.last?.preset == StudioMasterExtract.id
+            if !after && last >= m.frames { return error("Range exceeds the current master.") }
+            func witness(_ frame:Int) -> [Int] { StudioMasterExtract.witness(m,at:frame) }
+            var candidate = draft
+            let allowed = !after && (try? candidate.masterExtract(first..<(last+1))) != nil
+            return ["ok":true,"first":first,"last":last,"can_extract":allowed,"total_frames":m.frames,
+                    "cuts":m.cuts.count,"before":witness(first-1),"at":witness(first),
+                    "last_frame":witness(last),"after":witness(last+1)]
+        }
+
+        private mutating func read_inspect_master_slip(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["shot"], let shot = number(a["shot"],1...FilmMaster.maxCuts),
+                  let range = try? draft.masterSlipRange(at:shot-1),
+                  let row = StudioMasterPicture.Row(shot,in:draft), let master = draft.filmMaster
+            else { return error("Choose an existing master cut with available linked sources.") }
+            var out = masterWitness(row)
+            out["ok"] = true; out["shot"] = shot; out["total_frames"] = master.frames
+            out["min_shift"] = range.lowerBound; out["max_shift"] = range.upperBound
+            out["fps"] = draft.frameRate
+            return out
+        }
+
+        private mutating func read_inspect_master_slide(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["shot"], let shot = number(a["shot"],2...(FilmMaster.maxCuts-1)),
+                  let window = StudioMasterSlide.Window(shot,in:draft), let master = draft.filmMaster
+            else { return error("Choose an existing middle cut with both neighboring slots.") }
+            return ["ok":true,"shot":shot,"first_cut":window.middle.start,"second_cut":window.right.start,
+                    "total_frames":master.frames,"fps":draft.frameRate,
+                    "left":masterWitness(window.left),"middle":masterWitness(window.middle),
+                    "right":masterWitness(window.right)]
+        }
+
+        private mutating func read_inspect_master_roll(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["shot"], let shot = number(a["shot"],1...(FilmMaster.maxCuts-1)),
+                  let pair = StudioMasterRoll.Boundary(shot,in:draft), let master = draft.filmMaster
+            else { return error("Choose an existing left cut followed by another cut.") }
+            return ["ok":true,"shot":shot,"boundary":pair.right.start,"total_frames":master.frames,
+                    "left":masterWitness(pair.left),"right":masterWitness(pair.right),"fps":draft.frameRate]
+        }
+
+        private mutating func read_inspect_master_picture(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["shot","candidate"], let shot = number(a["shot"],1...FilmMaster.maxCuts),
+                  let m = draft.filmMaster, let candidate = number(a["candidate"],0...m.sources.count),
+                  let row = StudioMasterPicture.Row(shot,in:draft),
+                  let frames = candidate == 0 ? (try? FilmMaster.sourceFrames(draft)) : m.sources[candidate-1].frames
+            else { return error("Choose an existing master cut and pre-staged source.") }
+            let c = row.cut
+            return ["ok":true,"shot":shot,"candidate":candidate,"candidate_frames":frames,
+                    "picture_source":c.pictureSource,"picture_start":c.pictureStart,
+                    "candidate_has_audio":candidate == 0 ? draft.audio != nil : m.sources[candidate-1].hasAudio,
+                    "first":row.start,"count":c.count,"fps":draft.frameRate,
+                    "sound_source":c.soundSource,"sound_start":c.soundStart,"gain":c.gain,
+                    "lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut]
+        }
+
+        private mutating func read_inspect_master_recovery(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["page"], let p = page(a),
+                  let (master,ranges) = StudioEditorial.masterRecovery(draft)
+            else { return error("A valid staged master and a numeric recovery page are required.") }
+            let start = (p-1)*5
+            guard start < ranges.count else { return error("Recovery page out of range.") }
+            let slice = ranges.enumerated().dropFirst(start).prefix(5)
+            let rows = slice.map { i,r in
+                ["cut":i+1,"first":r.lowerBound,"until":r.upperBound,"span":r.count]
+            }
+            let samples = slice.map { i,r in
+                ["cut":i+1,"first_sample":StudioEditorial.masterRecoverySample(r.lowerBound,in:master),
+                 "until_sample":StudioEditorial.masterRecoverySample(r.upperBound,in:master)]
+            }
+            let cues = slice.compactMap { i,r in
+                StudioEditorial.masterRecoveryCue(draft,master:master,cutIndex:i,start:r.lowerBound)
+            }
+            return ["ok":true,"total_frames":master.frames,"cuts":ranges.count,
+                    "fps_numerator":master.frameClock.numerator,"fps_denominator":master.frameClock.denominator,
+                    "sample_rate":48000,"total_samples":StudioEditorial.masterRecoverySample(master.frames,in:master),
+                    "sample_ranges":samples,"declared_audio_cues":cues,"audio_checked":false,
+                    "cache_checked":false,"video_only":true,"remix_original_audio":true,
+                    "render_started":false,"page":p,"rows":rows]
+        }
+
+        private mutating func read_inspect_master_timeline(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["page"], let p = page(a) else { return error("Invalid master page.") }
+            let cuts = draft.filmMaster?.cuts ?? []
+            let start = (p-1)*5
+            guard p == 1 || start < cuts.count else { return error("Page out of range.") }
+            var frame = cuts.prefix(start).reduce(0) { $0+$1.count }
+            var rows = [Object]()
+            for (i,c) in cuts.enumerated().dropFirst(start).prefix(5) {
+                var row:Object = ["index":i,"at":frame,"source":c.source,"start":c.start,"count":c.count,
+                                  "gain":c.gain,"lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut]
+                if c.pictureTake != nil {
+                    row["picture_source"] = c.pictureSource; row["picture_start"] = c.pictureStart
+                }
+                if c.soundTake != nil {
+                    row["sound_source"] = c.soundSource; row["sound_start"] = c.soundStart
+                }
+                rows.append(row)
+                frame += c.count
+            }
+            return ["ok":true,"page":p,"total":cuts.count,"items":rows,"fps":draft.frameRate,
+                    "sources":draft.filmMaster?.sources.count ?? 0]
+        }
+
+        private mutating func read_find_capabilities(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["query","page"]), let p = page(a), let q = a["query"] as? String,
+                  q.utf8.count <= 96 else { return error("Invalid directory request.") }
+            let local = StudioDirectory.items.filter {
+                q.isEmpty || ($0.id+" "+$0.group.rawValue+" "+$0.title).localizedCaseInsensitiveContains(q)
+            }
+            let reads = AnimationAgent.nativeInspectionItems.filter {
+                q.isEmpty || ($0.id+" "+$0.group.rawValue+" "+$0.title+" "+$0.description).localizedCaseInsensitiveContains(q)
+            }
+            // Exact executable read IDs take precedence over descriptive
+            // matches, without reordering the existing local directory.
+            let exact = reads.filter { $0.id.caseInsensitiveCompare(q) == .orderedSame }
+            let items = exact + local + reads.filter { $0.id.caseInsensitiveCompare(q) != .orderedSame }
+            let slice = items.dropFirst((p-1)*5).prefix(5)
+            guard p == 1 || !slice.isEmpty else { return error("Page out of range.") }
+            var entries = [Object]()
+            for item in slice {
+                if item.id.hasPrefix("inspect_"), AnimationAgent.inspectionNames.contains(item.id) {
+                    entries.append(["id":item.id,"group":item.group.rawValue,
+                                    "title":String(item.title.prefix(40)),
+                                    "route":"read","read_tool":item.id])
+                    continue
+                }
+                if item.separateRequest {
+                    entries.append(["id":item.id,"group":item.group.rawValue,"title":String(item.title.prefix(40)),
+                                    "route":"local_only","reason":"Separate user request required; not an Agent edit."])
+                    continue
+                }
+                let review = StudioDirectory.reviewable[item.id] != nil
+                let recipe = StudioDirectory.numericRecipes[item.id]
+                if review || recipe != nil { offered.insert(item.id) }
+                var row:Object = ["id":item.id,"group":item.group.rawValue,"title":String(item.title.prefix(40)),
+                                  "route":review ? "review" : item.group == .edit ? "edit" : "local_only"]
+                if let recipe {
+                    row["route"] = "numeric_review"; row["template"] = recipe
+                    let templates = StudioDirectory.numericTemplates(item.id)
+                    row["template_count"] = templates.count
+                    if templates.count <= 3 { row["templates"] = templates }
+                }
+                if item.id == "inspect.moho" {
+                    row["route"] = "read"
+                    row["read_tool"] = "inspect_moho_exchange"
+                }
+                if item.id == StudioStereoRecipe.id {
+                    offered.insert(item.id)
+                    row["route"] = "stereo_review"
+                    row["example"] = StudioStereoRecipe.example
+                }
+                entries.append(row)
+            }
+            return ["ok":true,"page":p,"total":items.count,"page_size":5,
+                    "page_count":max(1,(items.count+4)/5),
+                    "has_more":(p-1)*5+entries.count < items.count,"items":entries]
+        }
+
+        private mutating func read_describe_capability(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == ["id","page"],let p = page(a),let id = a["id"] as? String
+            else { return error("Invalid capability or page.") }
+            if let item = AnimationAgent.nativeInspectionItems.first(where:{ $0.id == id }) {
+                guard p == 1 else { return error("Inspection help has one page.") }
+                // Static catalog text only. Never mark observed, discovered,
+                // offered, or verified, even when an edit awaits this read.
+                return ["ok":true,"id":id,"page":1,"pages":1,
+                        "state":"help_only","description":item.description]
+            }
+            guard StudioDirectory.numericRecipes[id] != nil else { return error("Unknown template review capability.") }
+            let templates = StudioDirectory.numericTemplates(id)
+            let window = Array(templates.dropFirst((p-1)*4).prefix(4))
+            guard !window.isEmpty else { return error("Template page out of range.") }
+            offered.insert(id)
+            return ["ok":true,"id":id,"page":p,"total":templates.count,"templates":window]
+        }
+
+        private mutating func read_preflight_delivery(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard !ended, Set(a.keys) == ["id","request"],
+                  let id = a["id"] as? String,offered.contains(id),
+                  let request = a["request"] as? String,
+                  let action = StudioDirectory.deliveryPreflightAction(id,request:request)
+            else { return error("Discover a supported output ID and use its exact path-free recipe.") }
+            do {
+                let kind = try StudioHandoff.resolve(action,project:draft,playhead:at)
+                var result:Object = ["ok":true,"state":"preflight_only","id":id,"rendered":false]
+                func optionsReceipt(_ options:ExportOptions,frames:Int,passes:Int) -> Object {
+                    var row:Object = ["format":options.format.rawValue,"frames":frames,"passes":passes,
+                        "fps":options.fps,"scale":options.scale,"color":options.sequenceColor.rawValue,
+                        "png16":options.png16,"exr_float32":options.exrFloat32,
+                        "exr_compression":options.exrCompression.rawValue,"requires_backplate":options.requiresEXRBackplate,
+                        "psd16":options.psd16,"audio_requested":options.format == .proRes ? options.includeProResAudio :
+                            ((options.format == .mp4 || options.format == .html) && options.includeAudio),
+                        "transparent_sequence":options.format.isSequence && options.sequenceTransparent]
+                    if let range = options.psdFrames ?? options.sequenceFrames {
+                        row["first"] = range.lowerBound; row["last"] = range.upperBound-1
+                    }
+                    return row
+                }
+                switch kind {
+                case .frames(let request):
+                    guard let first = request.from,let last = request.through else { return error("Native frame range was not resolved.") }
+                    result["settings"] = ["format":request.format,"first":first,"last":last,
+                        "frames":last-first+1,"sequence":request.sequence,"encoding":request.profile.rawValue,
+                        "transparent":request.transparent,"all_comps":request.split,"scale":request.scale,
+                        "perspective":request.requirePerspective,"jpeg_quality":request.jpegQuality ?? 0] as Object
+                case .sequence(let options,let passes):
+                    let count = (options.psdFrames ?? options.sequenceFrames)?.count ??
+                        (options.format == .psd ? 1 : options.frameCount(in:draft))
+                    result["settings"] = optionsReceipt(options,frames:count,passes:passes)
+                case .web(let options,let count),.proResMovie(let options,let count):
+                    result["settings"] = optionsReceipt(options,frames:count,passes:1)
+                default: return error("This output opens a different native workflow; no delivery was preflighted.")
+                }
+                return result
+            } catch {
+                // No native error text: it may include a source filename.
+                return self.error("Native delivery preflight rejected this project or recipe. No file was written.")
+            }
+        }
+
+        private mutating func read_request_stereo_tiff_review(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
+                  offered.contains(StudioStereoRecipe.id), Set(a.keys) == ["request"],
+                  let literal = a["request"] as? String, let recipe = StudioStereoRecipe.literal(goal),
+                  StudioStereoRecipe.literal(literal) == recipe,
+                  let (job,plan) = try? recipe.production(in:draft)
+            else { return error("Use the exact current stereo TIFF request and a valid saved camera, after inspection and discovery.") }
+            nativeReview = recipe.action
+            ended = true
+            return ["ok":true,"state":"review_requested","layout":job.settings.layout.rawValue,"standard":job.standard.rawValue,
+                    "first":plan.range.lowerBound,"last":plan.range.upperBound-1,"images":plan.images]
+        }
+
+        private mutating func read_request_numeric_review(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard mayRequestGeneralReview,
+                  Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),
+                  let request = a["request"] as? String,
+                  let action = StudioDirectory.numericReview(id,request:request) else {
+                return error("Requires a discovered numeric template and no edits. Use only requested values.")
+            }
+            nativeReview = action
+            ended = true
+            return ["ok":true,"state":"review_requested"]
+        }
+
+        private mutating func read_request_native_review(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard mayRequestGeneralReview,
+                  Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
+                  let action = StudioDirectory.reviewable[id] else { return error("Requires a discovered standalone review item and an unmodified session.") }
+            nativeReview = action
+            ended = true
+            return ["ok":true,"state":"review_requested"]
+        }
+
+        private mutating func read_find_tools(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["query","page"]),let p = page(a),let q = a["query"] as? String,
+                  q.utf8.count <= 96 else { return error("Invalid search.") }
+            let matches = q.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? StudioToolFinder.entries : StudioToolFinder.matches(q)
+            let items = matches.filter { StudioToolScope.allowsAgentEdit($0.id) }
+            let entries = items.dropFirst((p-1)*8).prefix(8).map { ["id":$0.id,"title":String($0.title.prefix(48))] }
+            return ["ok":true,"total":items.count,"page":p,"tools":Array(entries)]
+        }
+
+        private mutating func read_describe_tool(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["id","page"]), let p = page(a), let id = a["id"] as? String,
+                  StudioToolScope.allowsAgentEdit(id), let contract = StudioToolScope.contracts[id]
+            else { return error("Not an available Agent edit. Do not substitute another tool.") }
+            // Bound by UTF-8, not grapheme count: Chinese and escaping
+            // can otherwise exceed the tool result's transport budget.
+            var parts = [String](), chunk = ""
+            for scalar in contract.unicodeScalars {
+                let value = String(scalar)
+                if chunk.utf8.count + value.utf8.count > 620 {
+                    parts.append(chunk); chunk = ""
+                }
+                chunk += value
+            }
+            if !chunk.isEmpty { parts.append(chunk) }
+            guard parts.indices.contains(p-1) else { return error("Contract page out of range.") }
+            contractPagesRead[id,default:[]].insert(p)
+            if contractPagesRead[id]?.count == parts.count { discovered.insert(id) }
+            let op = StudioRegistry.byID[id]
+            var description: [String:Any] = [
+                "ok":true,"id":id,"page":p,"pages":parts.count,"contract":parts[p-1],
+                "required_numbers":op?.requiredNumbers.map(\.rawValue) ?? [],
+                "gate":String((op?.prerequisite(in:draft) ?? "validate_native_arguments").prefix(100))]
+            if id == "face_key" { description["required_numbers"] = ["value"] }
+            // Return a bounded native address, never a path, original
+            // document metadata or the stored value. The model must still
+            // inspect this specific key; discovery alone is not evidence.
+            if (id == "pose_key" || id == "smart_driver"), let action = literalMohoScalar?.actions.first,
+               action.preset == id, let key = mohoScalarKey(action,in:draft) {
+                description["required_before_inspect_track"] = key.address(action.target)
+            }
+            if id == "vector_bucket" || id == "vector_trim" {
+                description["required_numbers"] = StudioSuite.requiredNumbers(id,mode:"").map(\.rawValue)
+            }
+            if let overrides = StudioSuite.requiredNumbersByShape(id) {
+                description["required_numbers_by_shape"] = overrides
+            }
+            return description
+        }
+
+        private mutating func read_finish_inspection(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard readOnly, !ended, draft == original, report.items.isEmpty, nativeReview == nil,
+                  Set(a.keys) == ["outcome","note"], let outcome = a["outcome"] as? String,
+                  ["complete","blocked"].contains(outcome), let note = a["note"] as? String,
+                  note.utf8.count <= 600,
+                  outcome == "blocked" || !auditEvidence.isEmpty else {
+                return error("Read-only audit needs successful native inspection before completion.")
+            }
+            ended = true; completed = outcome == "complete"; self.note = compact(note)
+            return ["ok":true,"completed":completed,"state":"read_only","edits":0,
+                    "inspections":auditEvidence.values.reduce(0,+)]
+        }
+
+        private mutating func read_finish_task(_ call:StudioToolCall) -> Object {
+            let a = call.arguments
+            guard Set(a.keys) == Set(["outcome","note"]),let outcome = a["outcome"] as? String,
+                  ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
+                  note.utf8.count <= 600 else { return error("Invalid finish.") }
+            if outcome == "complete" {
+                guard !claimsStyledGait || literalStyledGait?.actions == plan.actions else {
+                    return error("Complete the literal lead-foot and pacing request without substitutions.")
+                }
+                guard !claimsTransitionRepair || (literalTransitionRepair?.actions == plan.actions && offered.contains("transition-after")) else {
+                    return error("Complete and verify the exact root transition repair before finishing.")
+                }
+                guard !claimsSupportRepair || (literalSupportRepair?.actions == plan.actions && offered.contains("support-after")) else {
+                    return error("Complete and verify the exact support repair before finishing.")
+                }
+                guard !claimsPropHandoff || (literalPropHandoff?.actions == plan.actions && offered.contains("handoff-after")) else {
+                    return error("Complete the exact prop handoff and verify the same world matrix.")
+                }
+                guard !claimsPlantRepair || (literalPlantRepair?.actions == plan.actions && offered.contains("plant-after")) else {
+                    return error("Complete and inspect the exact planted contact repair before finishing.")
+                }
+                guard !claimsCurveSnap || literalCurveSnap?.actions == plan.actions else {
+                    return error("Complete the exact requested curve edit before finishing.")
+                }
+                guard !claimsMotionAcceptance || offered.contains("motion-acceptance-passed") else {
+                    return error("The explicitly requested bone endpoint and frame window must show improved motion peaks before completion. Otherwise finish blocked; do not commit.")
+                }
+                if StudioDynamics.claimsRebound(goal) || plan.actions.contains(where:StudioDynamics.isRebound) {
+                    guard plan.actions.count == 1, offered.contains("curve-rebound-after") else {
+                        return error("Verify the exact rebound edit with inspect_curve_rebound before finishing.")
+                    }
+                }
+                guard !hasStaggerEdit || (plan.actions.count == 1 && offered.contains("curve-stagger-after")) else {
+                    return error("Verify the staged group with inspect_curve_stagger before finishing.")
+                }
+                guard !claimsCurveReduction || offered.contains("curve-reduction-after") else {
+                    return error("Inspect the exact staged plateau cleanup with inspect_curve_reduction before finishing.")
+                }
+                guard !claimsCurveSmoothing || offered.contains("curve-smoothing-after") else {
+                    return error("Inspect the exact staged curve smoothing with inspect_curve_smoothing before finishing.")
+                }
+                guard !claimsRigidBoundary || literalRigidBoundary?.actions == plan.actions else {
+                    return error("Complete the exact rigid bake with the requested boundary and connection.")
+                }
+                guard !claimsSpringGust || literalSpringGust?.actions == plan.actions else {
+                    return error("Complete the exact spring bake with the requested gust schedule.")
+                }
+                if claimsRigGroupEdit {
+                    guard let a = StudioRigGroupEdit.command(goal), plan.actions == [a],
+                          let row = StudioRigGroupEdit.Row(a,in:original), row.matches(draft,from:original),
+                          offered.contains("rig-group-after:" + row.group.id.uuidString) else {
+                        return error("Read back the exact angle group and all retained cuts before finishing.")
+                    }
+                }
+                guard !claimsCompUpdate || (exactCompUpdate != nil && latestCompUpdate == exactCompUpdate) else {
+                    return error("Update and read back the exact requested layer visibility preset.")
+                }
+                guard !claimsLatePlacements || literalLatePlacements?.actions == plan.actions else {
+                    return error("Finish and verify every requested action placement in order.")
+                }
+                guard literalSources.map({ $0.actions == plan.actions }) ?? true else {
+                    return error("Finish and verify every requested action source row in order.")
+                }
+                guard completeRigRequest else { return error("Complete all requested live-rig edits in exact order before finishing.") }
+                guard completeMatteDial else { return error("Finish the exact camera-blur control and every requested key before completing.") }
+                guard completePupilCapture else { return error("Finish and read back every exact optical and shutter action before completing.") }
+                guard completeShutterRequest else { return error("Complete all requested shutter edits in exact order before finishing.") }
+                guard unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) })
+                else { return error("Read each authored face key with inspect_track at the returned layer, channel and absolute time. A later edit must not invalidate a verified key.") }
+                guard unreadRigSteps.isEmpty
+                else { return error("No verified completed edit. Use every exact verify_with inspection in the live-rig write receipts before finishing.") }
+                guard literalMohoScalar.map({ $0.actions == plan.actions }) ?? true else {
+                    return error("Finish and verify the requested authored bone key.")
+                }
+                if let literal = StudioPhrases.exactFullTurn(goal), literal.actions != plan.actions {
+                    return error("Finish the requested dial settings and multi-turn keys in exact order.")
+                }
+                if let literal = StudioPhrases.exactDisplayGate(goal), literal.actions != plan.actions {
+                    return error("Finish each requested signed display gate and driver key in order.")
+                }
+                guard literalMohoBoneStops.map({ $0.actions == plan.actions }) ?? true else {
+                    return error("Finish and verify each authored imported Smart Bone position stop.")
+                }
+                guard literalPressure.map({ $0.actions == plan.actions }) ?? true else {
+                    return error("Finish the requested pressure strokes and verify the exact ink on each drawing.")
+                }
+                guard literalInkEdges.map({ $0.actions == plan.actions }) ?? true else {
+                    return error("Finish and read back each requested stroke segment in exact order.")
+                }
+                guard literalSolidFill.map({ $0.actions == plan.actions }) ?? true else {
+                    return error("Finish and read back every requested literal solid-fill key.")
+                }
+                guard literalVisibility.map({ $0.actions == plan.actions }) ?? true, unreadVisibility.isEmpty,
+                      visibilityKeys.allSatisfy({ key,value in draft.layer(key.layer).map { value.matches($0,key.time) } == true })
+                else { return error("Finish the exact visibility key list and read each receipt's own layer and time.") }
+                guard observed, checkedAfterEdit, rejectedID == nil, !unresolvedRejection, !report.items.isEmpty,
+                      draft != original else { return error("No verified completed edit, or outstanding failure. Inspect/fix or finish blocked.") }
+            }
+            ended = true; completed = outcome == "complete"; self.note = compact(note)
+            return ["ok":true,"completed":completed,"edits":report.items.count]
         }
 
         /// A one-step provider call cannot grant permission for a batch.

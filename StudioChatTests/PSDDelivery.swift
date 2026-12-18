@@ -6,7 +6,7 @@ import FoundationNetworking
 extension StudioChatTests {
     @MainActor static func psdDelivery(session:URLSession) async throws {
         let firstCheck=total, firstFailure=failures.count
-        var p = SampleProject.character(.robot)
+        var p = MannequinFixture.project()
         p.duration = 2; p.fps = 24
         let context = PlannerContext(project:p)
         let phrase = "导出分层 PSD 序列 2 到 5 帧 16位"

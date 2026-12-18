@@ -66,7 +66,6 @@ struct DirectorSheet:View {
     var installed:()->Void = {}
     @State private var privacy = DirectorDraftPrivacy()
     @State private var brief = ""
-    @State private var localCast = ""
     @State private var seconds = 12
     @State private var board:DirectorBoard?
     @State private var branches:[Int:UUID] = [:]
@@ -89,8 +88,6 @@ struct DirectorSheet:View {
     @State private var resume = false
     @State private var discard = false
     @State private var notes = ""
-    @State private var localLegend = false
-    @State private var localStorySources:[DirectorStage.Source] = []
     @State private var requiredNames = ""
     private var castList:[String] {
         requiredNames.components(separatedBy:CharacterSet(charactersIn:"，,、"))
@@ -236,7 +233,7 @@ struct DirectorSheet:View {
                 Button("AI 编排分镜") { plan() }.disabled(clean.isEmpty || clean.utf8.count > 4800)
                 Text("向已配置的云端模型发送要求、必选角色和时长。每次规划或绘制每个角色最多请求两次，可能产生费用。").font(.caption)
             } else if localOnly {
-                Text("本次草稿仅限本机，修改文字也不会开启云端。原创模型不可用时停止制作。").font(.footnote)
+                Text("本次草稿仅限本机：没有原创分镜和原画。请在对话里用已导入的素材制作，或去掉「仅本机」后使用云端模型。").font(.footnote)
             } else {
                 Text("原创分镜、角色和场景需要在 AI 设置中选择云端模型，不会自动套用样片。").font(.footnote)
             }
@@ -248,9 +245,6 @@ struct DirectorSheet:View {
         let b = binding.wrappedValue
         Section("导演方案") {
             Text(clean).font(.callout).foregroundStyle(.secondary)
-            if localLegend {
-                Text("当前为武松与猛虎的本地六镜方案，额外角色或情节请重新分镜。").font(.footnote)
-            }
             TextField("片名",text:guarded(binding.title))
             if b.lockedShotFrames != nil {
                 Text("逐镜时长已锁定 · \(seconds) 秒").font(.caption)
@@ -259,7 +253,7 @@ struct DirectorSheet:View {
             }
             TextField("原创场景",text:guarded(binding.setting))
             Text("统一美术指导 · "+b.sharedArtDirection).font(.caption).foregroundStyle(.secondary)
-            Button("修改要求或重新选角") { board = nil; drawings = [:]; branches = [:]; localStorySources = []; requiredNames = ""; notes = ""; failure = nil }
+            Button("修改要求或重新选角") { board = nil; drawings = [:]; branches = [:]; requiredNames = ""; notes = ""; failure = nil }
             if cloud || !notes.isEmpty || (privacy.locked && !requiredNames.isEmpty) {
                 TextField("必选角色（可选，逗号分隔）",text:guarded($requiredNames))
                 TextField("修改意见，例如第三镜慢一点",text:guarded($notes),axis:.vertical)
@@ -277,7 +271,7 @@ struct DirectorSheet:View {
                     Text(b.cast[i].name).bold()
                     Text(b.cast[i].design).font(.caption).foregroundStyle(.secondary)
                     Picker("素材",selection:Binding<UUID?>(get:{ branches[i] },set:{ branches[i] = $0 })) {
-                        Text(localLegend || localStorySources.indices.contains(i) ? "内置分层原画" : drawings[i] != nil ? "已生成的矢量原画" : cloud ? "云端绘制分层矢量" : "请选择素材").tag(nil as UUID?)
+                        Text(drawings[i] != nil ? "已生成的矢量原画" : cloud ? "云端绘制分层矢量" : "请选择素材").tag(nil as UUID?)
                         ForEach(inputs) { layer in Text(layer.name).tag(Optional(layer.id)) }
                     }
                     if drawings[i] != nil && branches[i] == nil {
@@ -285,7 +279,7 @@ struct DirectorSheet:View {
                     }
                 }
             }
-            if !localLegend && cloud {
+            if cloud {
                 Text("未指定素材的角色会将角色描述发给模型绘制，每位最多两次请求。不会发送工程或图片。").font(.caption)
             }
         }
@@ -349,50 +343,6 @@ struct DirectorSheet:View {
                 Button("创建工程并导出高清 MP4") { install(true) }
             }.disabled(!approved)
         }
-    }
-
-    private func makeTimedLocal() {
-        do {
-            try privacy.check(draftFields,remote:false)
-            guard let timing = try exactTiming() else { return }
-            let script = try FilmAgentStory.local(visualBrief,actorIDs:[],hasBackdrop:false)
-            guard !script.scenic else { throw DirectionFailure("纯风景锁时故事请使用对话成片。") }
-            let candidate = try timing.apply(script.board)
-            try candidate.validateClock(seconds)
-            board = candidate; localStorySources = script.sources
-            localLegend = false; branches = [:]; drawings = [:]; requiredNames = ""; failure = nil
-        } catch { failure = error.localizedDescription }
-    }
-
-    private func useLegend() {
-        do { try privacy.check(draftFields,remote:false) }
-        catch { failure = error.localizedDescription; return }
-        localStorySources = []
-        localLegend = true
-        requiredNames = "武松，猛虎"
-        board = .legend
-        branches = [:]; drawings = [:]; failure = nil
-        trace.step("离线分镜 · 武松、猛虎 · 6 镜 · \(seconds)s")
-    }
-
-    private func makeLocal() {
-        do { try privacy.check(draftFields + [localCast],remote:false) }
-        catch { failure = error.localizedDescription; return }
-        let names = localCast.components(separatedBy:CharacterSet(charactersIn:"，,、")).map { $0.trimmingCharacters(in:.whitespaces) }
-        guard (1...3).contains(names.count) else { failure = "请指定一至三位角色。"; return }
-        let cast = names.map { DirectorBoard.Role(name:$0,design:"本地选角 · 自选图层") }
-        let end = names.count == 1 ? [50] : names.count == 2 ? [35,65] : [20,50,80]
-        let shots = ["登场","交锋","落幕"].enumerated().map { i,beat in
-            DirectorBoard.Shot(beat:beat,lens:["全景","推进","拉远"][i],moves:Array(repeating:["前行","回望","静候"][i],count:names.count),end:end,weight:3)
-        }
-        do {
-            board = try DirectorBoard(title:"分层短片",setting:DirectorBoard.settings[0],cast:cast,shots:shots).checked(brief:clean+" "+localCast)
-            requiredNames = localCast
-            if clean.isEmpty { brief = localCast }
-            localStorySources = []
-            localLegend = false; failure = nil
-            trace.step("本地草稿 · \(cast.count) 角色")
-        } catch { failure = error.localizedDescription }
     }
 
     /// Freeze the approved draft and provider for planning, drawing and
@@ -477,8 +427,7 @@ struct DirectorSheet:View {
             try Task.checkCancellation()
             guard current else { throw CancellationError() }
             board = response
-            localStorySources = []
-            localLegend = false; branches = [:]; drawings = [:]; notes = ""
+            branches = [:]; drawings = [:]; notes = ""
             trace.step("分镜通过 · \(response.cast.count) 角色 · \(response.shots.count) 镜")
         }
     }
@@ -489,7 +438,7 @@ struct DirectorSheet:View {
         work("检查选角与镜头") {
             try privacy.check(draftFields,remote:false)
             if visualReview {
-                guard cloud, branches.isEmpty, !localLegend, localStorySources.isEmpty else {
+                guard cloud, branches.isEmpty else {
                     throw DirectionFailure("云端视觉审片不上传已有素材，请使用本次完全原创角色。")
                 }
             }
@@ -500,7 +449,7 @@ struct DirectorSheet:View {
                 throw DirectionFailure("分镜时钟已变更，请重新规划。")
             }
             try b.verifyCast(castList)
-            if !localLegend && localStorySources.isEmpty && !cloud && branches.count != b.cast.count {
+            if !cloud && branches.count != b.cast.count {
                 throw DirectionFailure("请为每个角色选择已导入的顶层素材。没有可选项时请先导入分层文件。")
             }
             var sources:[DirectorStage.Source] = []
@@ -508,11 +457,6 @@ struct DirectorSheet:View {
                 try Task.checkCancellation()
                 if let id = branches[i] {
                     sources.append(.branch(id)); trace.step("角色 \(i+1) · 本地分支")
-                } else if localStorySources.indices.contains(i) {
-                    sources.append(localStorySources[i])
-                } else if localLegend {
-                    sources.append(.drawing(i == 0 ? DirectorArt.hero : DirectorArt.tiger))
-                    trace.step("角色 \(i+1) · 内置分层")
                 } else {
                     let needArm = b.needsTimedArm(i)
                     let missingHand = b.needsPalm && drawings[i]?.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil }) != true
@@ -555,7 +499,7 @@ struct DirectorSheet:View {
                 trace.step("原创道具 · " + name)
             }
             status = "编排动作与镜头"
-            let builder = ShortFilmFrameBuilder()
+            let builder = DirectorPreviewBuilder()
             var film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets,originalProps:originalProps)
             if visualReview {
                 status = "云端视觉审片"

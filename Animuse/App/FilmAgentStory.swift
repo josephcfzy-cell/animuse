@@ -12,8 +12,7 @@ enum FilmAgentStory {
     struct Script {
         var board: DirectorBoard
         var sources: [DirectorStage.Source]
-        var scenic = false
-        var originalSets: [String:DirectorScenery]? = nil
+            var originalSets: [String:DirectorScenery]? = nil
         var originalProps: [String:DirectorPropDrawing]? = nil
         var shotRepair: DirectorShotRepair? = nil
     }
@@ -188,14 +187,6 @@ enum FilmAgentStory {
         guard text.utf8.count <= 4800 else { return true }
         guard let voice = try? VoicePlan.parse(text) else { return true }
         return voice.line != nil || !voice.cues.isEmpty || voice.miMo || unparsedSpeech(voice.story)
-    }
-
-    /// A scenic request does not need a model inventing an actor. The storyboard
-    /// schema intentionally requires a cast for character-driven films.
-    static func requestsEmptyStage(_ brief:String) -> Bool {
-        let text = brief.lowercased()
-        return ["空镜","无人风景","不要角色","不要人物","仅镜头","只推镜头","只做运镜","无人物","不加人物",
-                "no characters","no people","camera only","pan only"].contains(where:text.contains)
     }
 
     static func muted(_ brief:String) -> Bool {
@@ -627,55 +618,24 @@ enum FilmAgentStory {
         DirectorRequest.requestsLocalOnly(brief)
     }
 
-    /// Narration is off-camera. Only explicit lead dialogue asks for a mouth;
-    /// reject an ambiguous or unsupported rig before asking for paid synthesis.
-    static func prepareSpeaker(_ name:String?, localLead:Bool, device:Bool,
-                               drawnMouths:[[VectorShape]]?, actorIndex:Int = 0, atFrame:Int = 0,
+    /// Narration is off-camera. Only an explicit speaking lead asks for a mouth;
+    /// reject an ambiguous or unsupported rig before requesting paid synthesis.
+    /// `drawnMouths` are the four model-drawn mouth cels of a freshly staged
+    /// original actor; any other actor must already own an editable mouth switch.
+    static func prepareSpeaker(_ name:String?, drawnMouths:[[VectorShape]]?, actorIndex:Int = 0, atFrame:Int = 0,
                                in p:inout Project) throws -> UUID {
         let unavailable = DirectionFailure("\(name ?? "主角")没有可用的口型切换层。请换用带 mouth 标记的角色，或把台词写为旁白。")
         guard let name else { throw unavailable }
-        let actor = p.layers.firstIndex { $0.kind == .group && $0.name == name && $0.parentID == nil && $0.order == 30+actorIndex*50 }
-        let builtIn = localLead && ["机器人","小狐狸","小兔","小猫"].contains(name)
-        if builtIn || drawnMouths != nil {
-            guard let actor, let i = p.layers.firstIndex(where:{ $0.parentID == p.layers[actor].id &&
-                $0.kind == .vector && $0.name == name + " · 头" }),
-                let slot = p.layers[actor].childIDs.firstIndex(of:p.layers[i].id) else { throw unavailable }
+        if let drawnMouths {
+            // The staged actor group and its head layer are addressed by the
+            // director's fixed order and name, never by guessing artwork.
+            guard let actor = p.layers.firstIndex(where:{ $0.kind == .group && $0.name == name && $0.parentID == nil && $0.order == 30+actorIndex*50 }),
+                  let i = p.layers.firstIndex(where:{ $0.parentID == p.layers[actor].id && $0.kind == .vector && $0.name == name + " · 头" }),
+                  let slot = p.layers[actor].childIDs.firstIndex(of:p.layers[i].id) else { throw unavailable }
             var head = p.layers[i]
-            var mouths: [[VectorShape]]
-            if let drawnMouths {
-                mouths = drawnMouths
-            } else if name == "机器人" {
-                mouths = [1.5,3.0,5.0,7.0].map { height in
-                    let path = Shapes.roundedRect(Rect(minX:63,minY:-321-height,maxX:102,maxY:-321+height),radius:height)
-                    return [VectorShape(fillHex:"#145366",commands:path),
-                            VectorShape(fillHex:"#8DFBE6",commands:Shapes.ellipse(center:Vec2(82,-321),rx:15,ry:height*0.65))]
-                }
-            } else {
-                // Separate the original profile's smile from its cheek so there
-                // is no closed-mouth line visible behind the other three poses.
-                guard var art = head.art, let smile = art.shapes.last,
-                      smile.fillHex.uppercased().hasSuffix("7E3A32") else { throw unavailable }
-                art.shapes.removeLast()
-                head.art = art
-                var openings = [
-                    "643032 M83 -332 Q107 -321 131 -346 Q111 -311 83 -332 Z",
-                    """
-                    462333 M82 -333 Q106 -322 132 -347 Q110 -301 82 -333 Z
-                    ED967D M95 -325 Q106 -328 117 -327 Q107 -317 95 -325 Z
-                    """,
-                    """
-                    3A2133 M80 -334 Q105 -324 132 -347 Q111 -295 80 -334 Z
-                    FBD7BB M89 -332 Q113 -328 127 -343 Q113 -326 91 -330 Z
-                    ED806D M92 -322 Q108 -328 117 -325 Q106 -313 92 -322 Z
-                    """
-                ].map { DirectorPart("口型",0,0,$0).art }
-                if actorIndex != 0 { openings = openings.map { $0.transformed(by:.scale(-1,1)) } }
-                mouths = [[smile]] + openings.map(\.shapes)
-            }
-            if builtIn && name == "机器人" && actorIndex != 0 {
-                mouths = mouths.map { VectorArt(shapes:$0).transformed(by:.scale(-1,1)).shapes }
-            }
-            guard mouths.count == 4, mouths.allSatisfy({ !$0.isEmpty }) else { throw unavailable }
+            // The model draws each actor's mouths in that actor's own coordinates.
+            let mouthShapes = drawnMouths
+            guard mouthShapes.count == 4, mouthShapes.allSatisfy({ !$0.isEmpty }) else { throw unavailable }
             // Keep one editable transform above the face and switch: user edits
             // to a head turn must carry all four cels, not just today's pose.
             var face = Layer(name:name + " · 面部",kind:.group,parentID:head.parentID,order:head.order,
@@ -683,9 +643,9 @@ enum FilmAgentStory {
             head.parentID = face.id
             head.anim = .init()
             var mouth = Layer(name:name + " · 口型",kind:.switchLayer,parentID:face.id,order:head.order+1,
-                              bounds:VectorArt(shapes:mouths.flatMap { $0 }).bounds,tags:["mouth","face"])
+                              bounds:VectorArt(shapes:mouthShapes.flatMap { $0 }).bounds,tags:["mouth","face"])
             let labels = ["闭合","微张","开口","大开口"]
-            for (j,shapes) in mouths.enumerated() {
+            for (j,shapes) in mouthShapes.enumerated() {
                 var cel = DirectorStage.vector(name + " · " + labels[j],shapes,mouth.order)
                 cel.parentID = mouth.id
                 DirectorStage.inheritDrawnHeadBinding(head,into:&cel,in:p)
@@ -698,9 +658,9 @@ enum FilmAgentStory {
             p.layers.append(contentsOf:[face,mouth])
             return mouth.id
         }
+        let actor = p.layers.firstIndex { $0.kind == .group && $0.name == name && $0.parentID == nil && $0.order == 30+actorIndex*50 }
         let members = actor.map { Set(p.descendants(ofLayer:p.layers[$0].id)) } ?? []
-        let targets = p.layers.filter { (device || members.contains($0.id)) &&
-            $0.kind == .switchLayer && $0.tags.contains("mouth") }
+        let targets = p.layers.filter { members.contains($0.id) && $0.kind == .switchLayer && $0.tags.contains("mouth") }
         guard targets.count == 1, let mouth = targets.first, mouth.childIDs.count >= 2,
               mouth.visible, mouth.anim.switchIndex.isDiscrete, !mouth.anim.switchIndex.isMuted else { throw unavailable }
         // Before paid synthesis, verify the authored switch can actually show
@@ -1498,69 +1458,8 @@ enum FilmAgentStory {
         return actors
     }
 
-    /// Keep the speech track strictly 0...3. Mood is editable point animation
-    /// on each of the same four cels, not another switch or a second mouth.
-    /// The paths match the topology of prepareSpeaker, including tongue/teeth.
-    private enum MouthMood: Int {
-        case smile, worried, surprised
-
-        func drawings(reflected: Bool) -> [VectorArt] {
-            let paths: [String]
-            switch self {
-            case .smile: return [] // use each authored cel unchanged
-            case .worried:
-                paths = [
-                    "7E3A32 M84 -323 Q111 -349 134 -333 Q108 -339 84 -323 Z",
-                    "643032 M84 -323 Q109 -349 133 -332 Q109 -333 84 -323 Z",
-                    """
-                    462333 M83 -323 Q109 -350 133 -332 Q109 -315 83 -323 Z
-                    ED967D M94 -322 Q106 -328 117 -324 Q107 -321 94 -322 Z
-                    """,
-                    """
-                    3A2133 M82 -323 Q108 -355 133 -332 Q108 -303 82 -323 Z
-                    FBD7BB M91 -331 Q110 -345 126 -335 Q110 -336 91 -331 Z
-                    ED806D M94 -319 Q105 -327 116 -321 Q106 -315 94 -319 Z
-                    """
-                ]
-            case .surprised:
-                paths = [
-                    "7E3A32 M98 -331 Q109 -336 121 -333 Q111 -326 98 -331 Z",
-                    "643032 M97 -331 Q109 -344 122 -333 Q111 -318 97 -331 Z",
-                    """
-                    462333 M96 -331 Q109 -351 123 -333 Q112 -310 96 -331 Z
-                    ED967D M103 -325 Q109 -329 117 -325 Q110 -320 103 -325 Z
-                    """,
-                    """
-                    3A2133 M95 -331 Q109 -359 124 -333 Q110 -302 95 -331 Z
-                    FBD7BB M101 -339 Q110 -348 118 -340 Q110 -339 101 -339 Z
-                    ED806D M101 -323 Q110 -328 118 -323 Q110 -315 101 -323 Z
-                    """
-                ]
-            }
-            return paths.map { path in
-                let part = DirectorPart("口型",0,0,path)
-                return (reflected ? part.lookingLeft() : part).art
-            }
-        }
-    }
-
-    private static func performMouth(_ moods:[MouthMood], cuts:[Range<Int>], face:Layer,
-                                     reflected:Bool, in p:inout Project) throws {
-        guard moods.contains(where:{ $0 != .smile }) else { return }
-        let invalid = DirectionFailure("无法保留这位演员的表情口型，请重新制作。")
-        guard moods.count == cuts.count,
-              let owner = p.layers.firstIndex(where:{ $0.parentID == face.id && $0.kind == .switchLayer && $0.tags.contains("mouth") }),
-              p.layers[owner].childIDs.count == 4 else { throw invalid }
-        let worried = MouthMood.worried.drawings(reflected:reflected)
-        let surprised = MouthMood.surprised.drawings(reflected:reflected)
-        try keyMouth(owner,cuts:cuts,in:&p) { level, base in
-            let poses = [base,worried[level],surprised[level]]
-            return moods.map { poses[$0.rawValue] }
-        }
-    }
-
-    /// The dry take owns the switch. The director owns only the point keys
-    /// of each exposure, so an artist can retake one without erasing the other.
+    /// Per-shot expression cels for one drawn actor: every mouth cel of the
+    /// switch keeps its topology and gains one held point key per shot.
     private static func keyMouth(_ owner:Int, cuts:[Range<Int>], in p:inout Project,
                                  posesForCel:(Int,VectorArt) -> [VectorArt]) throws {
         let invalid = DirectionFailure("无法保留这位演员的表情口型，请重新制作。")
@@ -1763,179 +1662,6 @@ enum FilmAgentStory {
         return pupilKeys
     }
 
-    /// Split only our own profile drawings. Preserve the existing animated
-    /// parent, including an already installed dialogue switch.
-    static func performFaces(_ board:DirectorBoard,seconds:Int,in p:inout Project) throws {
-        let cuts = board.cuts(seconds)
-        let names = board.cast.map(\.name)
-        let roots = board.cast.enumerated().map { actor,role in
-            p.layers.firstIndex(where:{ $0.parentID == nil && $0.order == 30+actor*50 && $0.name == role.name })
-        }
-        // The director writes a top-level stage translation for every actor.
-        // Keep its actual animated origin, including nonzero imported pivots,
-        // rather than assuming which way each stock profile is facing.
-        func stageX(_ actor:Int,_ time:Double) -> Double? {
-            guard roots.indices.contains(actor),let index = roots[actor] else { return nil }
-            let layer = p.layers[index]
-            return layer.pivot.x+layer.anim.x.value(at:time)
-        }
-        for (actor,role) in board.cast.enumerated() where role.design == "侧面分层原画" {
-            let name = role.name
-            let robot = name == "机器人"
-            guard let root = p.layers.firstIndex(where: { $0.parentID == nil && $0.order == 30+actor*50 && $0.name == name }),
-                  let slot = p.layers[root].childIDs.firstIndex(where:{ id in
-                      p.layer(id)?.name == name+" · 头" || p.layer(id)?.name == name+" · 面部"
-                  }), let owner = p.layers.firstIndex(where:{ $0.id == p.layers[root].childIDs[slot] }) else { continue }
-            let speaking = p.layers[owner].kind == .group
-            let headIndex = speaking ? p.layers.firstIndex(where:{ $0.parentID == p.layers[owner].id && $0.name == name+" · 头" }) : owner
-            guard let h = headIndex, var art = p.layers[h].art else { continue }
-            var head = p.layers[h]
-            var face = p.layers[owner]
-            if !speaking {
-                face = Layer(name:name+" · 面部",kind:.group,parentID:head.parentID,order:head.order,
-                             pivot:head.pivot,bounds:head.bounds,tags:[LinkedScene.stackTag],anim:head.anim)
-                head.parentID = face.id
-                head.anim = .init()
-                face.childIDs = [head.id]
-            }
-            let eyes = robot ? ["9FFCE7","F6E09A"] : ["392B32","121D30","FFF5D9"]
-            func isEye(_ s:VectorShape) -> Bool { eyes.contains(String(s.fillHex.uppercased().suffix(6))) }
-            let eyeArt = art.shapes.filter(isEye)
-            let browArt = art.shapes.filter { !robot && $0.fillHex.uppercased().hasSuffix("522D31") }
-            guard eyeArt.count == eyes.count, robot || browArt.count == 1 else { continue }
-            art.shapes.removeAll { isEye($0) || (!robot && $0.fillHex.uppercased().hasSuffix("522D31")) }
-            var lips = [Layer]()
-            if !speaking && !robot, let smile = art.shapes.last, smile.fillHex.uppercased().hasSuffix("7E3A32") {
-                art.shapes.removeLast()
-                lips.append(DirectorStage.vector(name+" · 微笑",[smile],head.order+1))
-                let poses = [("担忧","7E3A32 M84 -323 Q111 -349 134 -333 Q108 -339 84 -323 Z"),
-                             ("惊讶","572B36 M98 -331 Q113 -347 121 -332 Q129 -310 109 -312 Q91 -311 98 -331 Z")]
-                for (label,path) in poses {
-                    let part = DirectorPart(label,0,0,path)
-                    lips.append(DirectorStage.vector(name+" · "+label,(actor == 0 ? part : part.lookingLeft()).art.shapes,head.order+1))
-                }
-                for j in lips.indices { lips[j].tags.append("film-expression") }
-            }
-            head.art = art
-            var eye = DirectorStage.vector(name+" · 眼神",eyeArt,head.order+2)
-            eye.tags.append("film-eyes")
-            var brow = DirectorStage.vector(name+" · 眉毛",robot ? eyeArt : browArt,head.order+3)
-            brow.tags.append("film-brow")
-            let sign:Double = actor == 0 ? 1 : -1
-            var closed = false
-            var moods = [MouthMood]()
-            var subject = 0
-            for (k,shot) in board.shots.enumerated() {
-                try Task.checkCancellation()
-                let cut = cuts[k]
-                let first = cut.lowerBound, last = cut.upperBound-1
-                var cue = ""
-                var recipient:Int?
-                var screenDirection:Double?
-                for phrase in shot.beat.components(separatedBy:CharacterSet(charactersIn:"，,、")) {
-                    if let mentioned = cast(phrase).first, let i = board.cast.firstIndex(where:{ $0.name == mentioned }) { subject = i }
-                    else if phrase.contains("主角") { subject = 0 }
-                    let plural = coordinatedSubjects(phrase)
-                    let ensemble = phrase.contains("一起") || phrase.contains("两人") || phrase.contains("大家")
-                    let addressed = !plural.isEmpty ? plural.contains(name) : ensemble || actor == subject
-                    if addressed && !["不要","没有","不再","并未"].contains(where:phrase.contains) {
-                        cue += phrase
-                        if let who = gazeRecipient(phrase,names:names),who != actor {
-                            recipient = who; screenDirection = nil
-                        } else if ["向左看","向左望","往左看","朝左看"].contains(where:phrase.contains) {
-                            recipient = nil; screenDirection = -1
-                        } else if ["向右看","向右望","往右看","朝右看"].contains(where:phrase.contains) {
-                            recipient = nil; screenDirection = 1
-                        }
-                    }
-                }
-                let wide = ["惊讶","惊喜","吃惊"].contains(where:cue.contains)
-                let sad = ["难过","伤心","担心"].contains(where:cue.contains)
-                let angry = ["生气","皱眉"].contains(where:cue.contains)
-                let joy = ["开心","笑"].contains(where:cue.contains)
-                let mood: MouthMood = wide ? .surprised : (angry || sad ? .worried : .smile)
-                moods.append(mood)
-                for j in lips.indices {
-                    lips[j].anim.opacity.setKey(time:Double(first)/24,value:j == mood.rawValue ? 1 : 0,easing:.segmentStep)
-                }
-                let before = closed
-                if cue.contains("闭眼") { closed = true }
-                if cue.contains("睁眼") { closed = false }
-                let blink = !closed && !before && (cue.contains("眨眼") || (!wide && (k+actor*2)%3 == 1))
-                let beat = first + max(4,cut.count*2/5)
-                let strength:Double = wide ? 1.32 : joy ? 0.46 : angry ? 0.70 : sad ? 0.8 : 1
-                let lift:Double = wide ? -13 : sad ? -6 : joy ? -4 : angry ? 6 : 0
-                let tilt:Double = sad ? -23 : angry ? 21 : joy ? -6 : 0
-                let gaze:Double = cue.contains("抬眼") ? -7 : cue.contains("垂眼") || sad ? 6 : 0
-                let tracking = shot.moves[actor] == "抛出" || shot.moves[actor] == "接住"
-                let prop = tracking ? shot.prop.flatMap { key in
-                    p.layers.first { $0.tags.contains("film-prop:"+key) &&
-                        $0.anim.opacity.value(at:Double(beat)/24) > 0.5 }
-                } : nil
-                var samples = Set([first,first+3,beat,last-3,last])
-                if blink { samples.formUnion([beat-2,beat+1,beat+3]) }
-                if tracking || recipient != nil { samples.formUnion(stride(from:first,through:last,by:3)) }
-                for f in samples.sorted() {
-                    let time = Double(f)/24
-                    let amount = min(1,Double(f-first)/4,Double(last-f)/4)
-                    let shut = (f == first ? before : closed) || (blink && (beat...beat+1).contains(f))
-                    let squint = shut ? 0.08 : 1+(strength-1)*amount
-                    let ease:Easing = f == last ? .segmentStep : .easeInOut
-                    let reflection = p.layers[root].anim.scaleX.value(at:time) < 0 ? -1.0 : 1.0
-                    var dx = ["望向","注视","看向","看着","望着"].contains(where:cue.contains) ? sign*reflection*7*amount : 0
-                    var dy = gaze*amount
-                    // If specified, the named recipient or screen direction
-                    // takes precedence over the inferred prop-follow cue.
-                    if let recipient,let targetX = stageX(recipient,time),let origin = stageX(actor,time) {
-                        dx = min(7,max(-7,(targetX-origin)/32))*amount
-                    } else if let screenDirection {
-                        dx = screenDirection*7*amount
-                    } else if let prop {
-                        dx = min(9,max(-9,(prop.anim.x.value(at:time)-(stageX(actor,time) ?? p.layers[root].anim.x.value(at:time)))/32))*amount
-                        dy = min(9,max(-9,(prop.anim.y.value(at:time)-486)/24))*amount
-                    }
-                    // dx is in screen coordinates; write it in the authored
-                    // head's coordinates under a potentially mirrored root.
-                    eye.anim.x.setKey(time:time,value:dx*reflection,easing:ease)
-                    eye.anim.y.setKey(time:time,value:dy,easing:ease)
-                    eye.anim.scaleY.setKey(time:time,value:squint,easing:ease)
-                    brow.anim.y.setKey(time:time,value:lift*amount,easing:ease)
-                    brow.anim.rotation.setKey(time:time,value:sign*tilt*amount,easing:ease)
-                }
-            }
-            if speaking && !robot {
-                try performMouth(moods,cuts:cuts,face:face,reflected:actor != 0,in:&p)
-            }
-            for var part in lips + (robot ? [eye] : [eye,brow]) {
-                part.parentID = face.id
-                face.childIDs.append(part.id)
-                p.layers.append(part)
-            }
-            p.layers[h] = head
-            if speaking { p.layers[owner] = face }
-            else { p.layers[root].childIDs[slot] = face.id; p.layers.append(face) }
-        }
-    }
-
-    /// For an explicitly directed ensemble, translate the selected actors as
-    /// one formation. Clamp one shared displacement against the canvas and
-    /// unselected neighbors, never move actors one by one into each other's
-    /// old positions. Preserve cast order and relative spacing.
-    private static func moveFormation(_ positions:inout [Int], actors:[Int], displacement:Int) {
-        let selected = Set(actors)
-        guard !selected.isEmpty else { return }
-        var lower = Int.min, upper = Int.max
-        for i in actors {
-            let left = i > 0 && !selected.contains(i-1) ? positions[i-1]+25 : 12
-            let right = i+1 < positions.count && !selected.contains(i+1) ? positions[i+1]-25 : 88
-            lower = max(lower,left-positions[i])
-            upper = min(upper,right-positions[i])
-        }
-        guard lower <= upper else { return }
-        let step = min(upper,max(lower,displacement))
-        for i in selected { positions[i] += step }
-    }
-
     static func walkingDirection(_ phrase:String) -> Int? {
         let left = ["向左","往左","朝左","从右往左","从右向左","从右到左","右往左","右向左","walk left","walk to the left","run left","run to the left"]
         let right = ["向右","往右","朝右","从左往右","从左向右","从左到右","左往右","左向右","walk right","walk to the right","run right","run to the right"]
@@ -1943,12 +1669,6 @@ enum FilmAgentStory {
         let leftward = left.contains(where:intent.contains)
         let rightward = right.contains(where:intent.contains)
         return leftward == rightward ? nil : leftward ? -1 : 1
-    }
-
-    private static func wantsWave(_ phrase:String) -> Bool {
-        let cue = phrase.replacingOccurrences(of:#"(?:不要|不用|不再|不必|并未|没有|不)\s*(?:挥手|招手)|(?:do not|don't|without)\s+(?:wave|waving)"#,
-                                              with:"",options:.regularExpression)
-        return ["挥手","招手","wave","waving"].contains(where:cue.contains)
     }
 
     static func requestsSharedCarryCut(_ brief:String) -> Bool {
@@ -1973,25 +1693,6 @@ enum FilmAgentStory {
         return text.contains("握手") && text.range(of:negated,options:.regularExpression)==nil
     }
 
-    /// Only an explicit pair approach followed immediately by an
-    /// interaction may reduce the ordinary local walking gap.
-    static func contactApproachGap(_ nextBeat:String) -> Int? {
-        if requestsEmbrace(nextBeat) { return 8 }
-        if requestsHandshake(nextBeat) || requestsSharedLift(nextBeat) ||
-            requestsSharedPushPull(nextBeat) || requestsSharedCarry(nextBeat) { return 18 }
-        return nil
-    }
-
-    static func contactApproachPositions(_ positions:[Int],gap:Int) -> [Int]? {
-        guard positions.count==2,positions.allSatisfy({ (12...88).contains($0) }),
-              positions[0]<positions[1],gap==8 || gap==18 else { return nil }
-        // Never separate an already closer pair in an approach action.
-        guard positions[1]-positions[0]>gap else { return positions }
-        let centre = (positions[0]+positions[1])/2
-        let left = max(12,min(88-gap,centre-gap/2))
-        return [left,left+gap]
-    }
-
     static func requestsEmbrace(_ brief:String) -> Bool {
         let text = routingBrief(brief)
         return text.contains("拥抱") &&
@@ -2012,206 +1713,10 @@ enum FilmAgentStory {
             !["不要抬","不抬","没有抬","并未抬","不用抬","不要共同抬","不要一起抬","不再抬"].contains(where:text.contains)
     }
 
-    static func paragraphShots(_ brief:String, names:[String]) throws -> [DirectorBoard.Shot]? {
-        guard let body = storyBody(brief) else { return nil }
-        let authored = storyBeats(body)
-        guard !authored.isEmpty, authored.count <= 24 else {
-            throw DirectionFailure("本机分镜支持 1–24 句剧情。长故事请分场制作。")
-        }
-        let beats = shotBeatAlignment(authored).enumerated().map { i,beat in
-            beat ?? (i == 0 ? "全景入画" : "拉远，定格")
-        }
-        if names.isEmpty {
-            return beats.enumerated().map { i,beat in
-                .init(beat:String(beat.prefix(90)),lens:i == 0 ? "全景" : beat.contains("拉远") ? "拉远" : "推进",
-                      moves:[],end:[],weight:3)
-            }
-        }
-        let n = names.count
-        var positions = n == 1 ? [34] : n == 2 ? [19,84] : [16,50,84]
-        var subject = 0
-        var shots = [DirectorBoard.Shot]()
-        for (i,beat) in beats.enumerated() {
-            var moves = Array(repeating:"静候",count:n)
-            var carry:(actor:Int,prop:String)?
-            // The operator label contains “走” and can contain “双人”.
-            // Neither token is itself an actor action or a lens choice.
-            let clauses = beat.components(separatedBy:CharacterSet(charactersIn:"，,、"))
-                .filter { !FilmWalkMatch.flagged($0) }
-            let lensText = clauses.joined(separator:"，")
-            for phrase in clauses {
-                let actors = cast(phrase).compactMap { names.firstIndex(of:$0) }
-                if let actor = actors.first { subject = actor }
-                else if phrase.contains("主角") { subject = 0 }
-                let group = phrase.contains("一起") || phrase.contains("两人") || phrase.contains("大家")
-                let namedGroup = coordinatedSubjects(phrase).compactMap { names.firstIndex(of:$0) }
-                let targets = !namedGroup.isEmpty ? namedGroup : group ? Array(names.indices) : [subject]
-                let verb: String
-                if ["没有","不再","不要","并未"].contains(where:phrase.contains) { continue }
-                if n==2,beats.indices.contains(i+1),let gap = contactApproachGap(beats[i+1]),
-                   ["走近","靠近","相向而行"].contains(where:phrase.contains),
-                   !["不走近","不靠近","不用走近","不用靠近","拒绝靠近"].contains(where:phrase.contains),
-                   walkingDirection(phrase)==nil,
-                   Set(actors+namedGroup).count==2 || group || phrase.contains("互相") || phrase.contains("相互"),
-                   moves.allSatisfy({ $0=="静候" || $0=="表情" }),
-                   let close = contactApproachPositions(positions,gap:gap) {
-                    let before = positions
-                    positions = close
-                    moves = before.indices.map { before[$0]==close[$0] ? "静候" : "前行" }
-                    continue
-                }
-                if requestsEmbrace(phrase) {
-                    guard i>0,n==2,Set(actors+namedGroup).count==2 || group || phrase.contains("互相") || phrase.contains("相互"),
-                          moves.allSatisfy({ $0=="静候" || $0=="表情" }),
-                          !["行走","前行","走近","跑"].contains(where:phrase.contains) else {
-                        throw DirectionFailure("拥抱需要明确两位演员、前镜走近就位，拥抱与行走分镜。")
-                    }
-                    moves = ["拥抱","拥抱"]
-                    continue
-                }
-                if requestsSharedPushPull(phrase) {
-                    guard i>0,n==2,Set(actors+namedGroup).count==2 || group || phrase.contains("共同") || phrase.contains("合力") || phrase.contains("双人"),
-                          moves.allSatisfy({ $0=="静候" || $0=="表情" }),
-                          !["行走","前行","搬走","抬起","搬到"].contains(where:phrase.contains) else {
-                        throw DirectionFailure("共同推拉需要两位演员前镜就位，原地来回推拉箱子；其他移动请分镜。")
-                    }
-                    moves = ["共同推拉","共同推拉"]
-                    continue
-                }
-                if requestsSharedCarry(phrase) {
-                    guard i>0,n == 2,Set(actors+namedGroup).count == 2 || group || phrase.contains("共同") || phrase.contains("合力"),
-                          moves.allSatisfy({ $0 == "静候" || $0 == "表情" }),
-                          let direction = walkingDirection(phrase) else {
-                        throw DirectionFailure("共同搬运需要前镜就位，并明确两位演员一起搬运箱子向左或向右。")
-                    }
-                    let before = positions
-                    moveFormation(&positions,actors:[0,1],displacement:direction*(requestsSharedCarryCut(brief) ? 2 : 5))
-                    guard positions != before else { throw DirectionFailure("共同搬运方向没有剩余舞台空间。") }
-                    moves = ["共同搬运","共同搬运"]
-                    continue
-                }
-                if requestsSharedLift(phrase) {
-                    guard i>0,n == 2,Set(actors+namedGroup).count == 2 || group || phrase.contains("共同") || phrase.contains("合力"),
-                          moves.allSatisfy({ $0 == "静候" || $0 == "表情" }),
-                          walkingDirection(phrase) == nil,
-                          !["行走","搬走","前行","搬到"].contains(where:phrase.contains) else {
-                        throw DirectionFailure("共同抬举需要两位演员原地抬起箱子，请将行走或其他动作另写一镜。")
-                    }
-                    moves = ["共同抬举","共同抬举"]
-                    continue
-                }
-                if phrase.contains("握手") {
-                    guard requestsHandshake(phrase) else { continue }
-                    guard i>0,n == 2,Set(actors+namedGroup).count == 2 || group || phrase.contains("互相") || phrase.contains("相互") else {
-                        throw DirectionFailure("请明确两位握手演员，例如林舟与阿洛握手。")
-                    }
-                    guard moves.allSatisfy({ $0 == "静候" || $0 == "表情" }) else {
-                        throw DirectionFailure("请将握手与走近或其他动作分成独立镜头。")
-                    }
-                    moves = ["握手","握手"]
-                    continue
-                }
-                if phrase.contains("抛给") || phrase.contains("扔给") {
-                    guard actors.count == 2 else { throw DirectionFailure("请同时写明两位角色，例如小狐狸把星星抛给小兔。") }
-                    moves[actors[0]] = "抛出"; moves[actors[1]] = "接住"
-                    subject = actors[1]
-                    continue
-                }
-                if let holding = ["拿着","握着","捧着","提着","抱着","手持","带着"].compactMap({ phrase.range(of:$0) }).min(by:{ $0.lowerBound < $1.lowerBound }) {
-                    let object = phrase[holding.upperBound...]
-                    let props = PropFactory.names.filter { PropFactory.labels[$0].map(object.contains) ?? false }
-                    if !props.isEmpty {
-                        guard targets.count == 1, props.count == 1 else {
-                            throw DirectionFailure("每镜只指定一位持有人和一种道具，例如小狐狸拿着星星向右走。")
-                        }
-                        let actor = targets[0], prop = props[0]
-                        if let old = carry, old.actor != actor || old.prop != prop {
-                            throw DirectionFailure("请将两个不同的道具携带动作分开写。")
-                        }
-                        carry = (actor,prop)
-                    }
-                }
-                let walk = ["走","跑","奔","前行","靠近","追","散步","迈步","walk","run"].contains(where:phrase.contains)
-                let wave = wantsWave(phrase)
-                if walk && wave { verb = "前行挥手" }
-                else if wave { verb = "挥手" }
-                else if phrase.contains("点头") { verb = "点头" }
-                else if phrase.contains("摇头") { verb = "摇头" }
-                else if phrase.contains("鞠躬") || phrase.contains("弯腰") { verb = "鞠躬" }
-                else if phrase.contains("跳") || phrase.contains("跃") { verb = "扑跃" }
-                else if phrase.contains("躲") || phrase.contains("闪避") { verb = "闪避" }
-                else if phrase.contains("蹲") || phrase.contains("蓄力") { verb = "蓄力" }
-                else if phrase.contains("回头") || phrase.contains("回望") { verb = "回望" }
-                else if phrase.contains("退场") || phrase.contains("离开") { verb = "退场" }
-                else if walk { verb = "前行" }
-                else if phrase.contains("开口") { verb = "点头" }
-                else if expressionWords.contains(where:phrase.contains) { verb = "表情" }
-                else { continue }
-                let direction = walkingDirection(phrase)
-                let traveling = DirectorBoard.isWalk(verb) || verb == "扑跃"
-                func combined(_ a:Int) -> String {
-                    if (verb == "挥手" && ["前行","前行挥手"].contains(moves[a])) ||
-                        (verb == "前行" && moves[a] == "挥手") { return "前行挥手" }
-                    return verb
-                }
-                let distance = verb == "扑跃" ? 8 : phrase.contains("跑") ? 24 : 15
-                if traveling && targets.count > 1, let direction {
-                    // An explicit direction applies to all named performers,
-                    // but never the stationary third actor.
-                    for a in targets { moves[a] = combined(a) }
-                    moveFormation(&positions,actors:targets,displacement:direction*distance)
-                    continue
-                }
-                for a in targets {
-                    if (phrase.contains("开口") || verb == "表情") && moves[a] != "静候" { continue }
-                    moves[a] = combined(a)
-                    guard traveling else { continue }
-                    let sign = direction ?? (a == 0 ? 1 : -1) * (verb == "退场" ? -1 : 1)
-                    let lo = a == 0 ? 12 : positions[a-1]+25
-                    let hi = a == n-1 ? 88 : positions[a+1]-25
-                    positions[a] = min(hi,max(lo,positions[a]+sign*distance))
-                }
-            }
-            let action = moves[subject]
-            let lens:String
-            if moves.contains("共同搬运") && requestsSharedCarryCut(brief) {
-                lens = shots.last?.moves == ["共同搬运","共同搬运"] ? "双人" : "全景"
-            }
-            else if moves.contains("握手") || moves.contains("共同抬举") || moves.contains("共同搬运") || moves.contains("共同推拉") || moves.contains("拥抱") { lens = "全景" }
-            else if moves.contains("抛出") || lensText.contains("全景") || i == 0 { lens = "全景" }
-            else if lensText.contains("推近") || lensText.contains("推进") { lens = "推进" }
-            else if lensText.contains("双人") { lens = "双人" }
-            else if lensText.contains("拉远") || (i == beats.count-1 && !lensText.contains("特写")) { lens = "拉远" }
-            else if !lensText.contains("特写") && moves.filter({ $0 != "静候" }).count > 1 {
-                // A shared performance should not cut to just the first
-                // speaker by default. With three actors keep a wide stage.
-                lens = n == 2 ? "双人" : "全景"
-            }
-            else if lensText.contains("特写") || ["挥手","点头","摇头","回望","鞠躬","表情"].contains(action) {
-                lens = subject == 0 ? "主角" : subject == n-1 ? "对手" : "中间角色"
-            } else { lens = n == 2 ? "双人" : "推进" }
-            let weight = beat.contains("开口") ? 6 : action == "扑跃" ? 2 : DirectorBoard.isWalk(action) ? 5 : 3
-            let prop = moves.contains("共同抬举") || moves.contains("共同搬运") || moves.contains("共同推拉") ? "crate" : carry?.prop ?? PropFactory.names.first { prop in
-                guard let label = PropFactory.labels[prop] else { return false }
-                return beat.contains(label)
-            }
-            if moves.contains("抛出") || moves.contains("接住") {
-                guard prop != nil, moves.filter({ $0 == "抛出" }).count == 1, moves.filter({ $0 == "接住" }).count == 1 else {
-                    throw DirectionFailure("请把一次抛接写成独立的一句，并指定内置道具，例如小狐狸把星星抛给小兔。")
-                }
-            }
-            shots.append(.init(beat:String(beat.prefix(90)),lens:lens,moves:moves,end:positions,weight:weight,prop:prop,carry:carry?.actor))
-        }
-        if !shots.contains(where:{ $0.carry != nil || $0.moves.contains(where:{ $0 != "静候" }) }) {
-            throw DirectionFailure("未识别到可表演的动作。请写明走、跑、跳、挥手、点头、摇头、鞠躬或回望，或使用云端分镜。")
-        }
-        return shots
-    }
-
     /// The same resolver drives local preflight and the final render. Until a
     /// place is actually named or recognized, nil means that the director's
     /// opening setting is still unknown. Never invent a location to test it.
-    private static func locationTrack(_ authored:[String], inferLegacyThemes:Bool = true) throws -> [String?] {
+    private static func locationTrack(_ authored:[String]) throws -> [String?] {
         guard !authored.isEmpty else { throw DirectionFailure("请写明剧情内容。") }
         var last:String?
         var result = [String?]()
@@ -2276,7 +1781,7 @@ enum FilmAgentStory {
         guard !authored.isEmpty,board.shots.count == shotBeatAlignment(authored).count else {
             throw DirectionFailure("分镜与原文句数不一致，无法对齐场景。")
         }
-        let authoredTrack = try locationTrack(authored,inferLegacyThemes:!board.shots.contains { $0.location != nil })
+        let authoredTrack = try locationTrack(authored)
         let result = zip(authoredTrack,planned).map { pair in pair.0 ?? pair.1 }
         guard Set(result).count <= 6 else { throw tooManySets }
         return result
@@ -2310,12 +1815,13 @@ enum FilmAgentStory {
         return result
     }
 
+    /// Ambient bed for an original location, chosen from words in its authored
+    /// name rather than from a fixed list of places.
     static func ambienceKind(_ place:String) -> AudioArrangement.Score.Kind? {
-        switch place {
-        case "海边日落","灯塔湾": return .surf
-        case "雨夜街道","赛博朋克": return .rain
-        default: return nil
-        }
+        let name = place.lowercased()
+        if ["海","湾","潮","港","岸","滩","船","波","beach","sea","harbor","harbour","bay","coast","tide","ocean","shore","surf"].contains(where:name.contains) { return .surf }
+        if ["雨","雷","风暴","霓虹","rain","storm","drizzle","thunder","cyber"].contains(where:name.contains) { return .rain }
+        return nil
     }
 
     static func atmosphere(_ places:[String], cuts:[Range<Int>], includeSingle:Bool = false, into mix:inout AudioArrangement) {
@@ -2331,10 +1837,6 @@ enum FilmAgentStory {
             }
             start = end
         }
-    }
-
-    static func setting(_ text:String) -> String {
-        text.trimmingCharacters(in:.whitespacesAndNewlines)
     }
 
     static func cast(_ brief:String) -> [String] {
@@ -2357,45 +1859,5 @@ enum FilmAgentStory {
         return names.sorted { $0.1 < $1.1 }.map(\.0)
     }
 
-    static func local(_ brief:String, actorIDs:[UUID], hasBackdrop:Bool) throws -> Script {
-        throw DirectionFailure("固定角色、固定剧情和场景生成器已移除。请使用原创模型或编辑自己的素材。")
-    }
-
-    /// A camera-only film is deliberately actor-free. A reference plate is inserted
-    /// by the attachment transaction after this stage, never hidden behind scenery.
-    static func scenic(_ board:DirectorBoard,seconds:Int,hasBackdrop:Bool,brief:String = "") throws -> Project {
-        try board.validateClock(seconds)
-        var p = base(board,seconds:seconds,scenery:false)
-        if !hasBackdrop {
-            try DirectorStage.stageLocations(locations(brief,board:board),cuts:board.cuts(seconds),
-                                             cinematic:cinematicSet(brief),in:&p)
-        }
-        let points:[(Double,Double,Double)] = [
-            (960,540,1),(925,524,1.10),(1004,511,1.22),(1032,546,1.16),(960,540,1)
-        ]
-        let cuts = board.cuts(seconds)
-        for i in cuts.indices {
-            let t = Double(cuts[i].lowerBound)/24
-            p.markers?.append(Marker(time:t,name:"\(i+1) · \(board.shots[i].beat)",colorHex:"#FAB956"))
-        }
-        for i in 0...cuts.count {
-            let point = points[i == cuts.count ? 4 : i % 4]
-            let t = i == cuts.count ? p.duration : Double(cuts[i].lowerBound)/24
-            p.camera.x.setKey(time:t,value:point.0)
-            p.camera.y.setKey(time:t,value:point.1)
-            p.camera.zoom.setKey(time:t,value:point.2)
-        }
-        try ProjectFile.validate(p)
-        return p
-    }
-
-    static func base(_ board:DirectorBoard, seconds:Int, scenery:Bool) -> Project {
-        var p = Project(name:board.title)
-        p.canvasWidth = 1920; p.canvasHeight = 1080; p.fps = 24
-        p.duration = Double(seconds); p.camera.useTrackCenter = true
-        p.backgroundHex = "#192536"; p.transparentBackground = false; p.loop = false; p.markers = []
-        if scenery { DirectorStage.scenery(board.setting,&p) }
-        return p
-    }
 }
 

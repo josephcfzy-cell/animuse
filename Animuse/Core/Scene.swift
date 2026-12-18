@@ -678,9 +678,32 @@ public struct TextSpec: Codable, Hashable {
     public var strokeWidth: Double = 0.06
     /// Wrap width in points; 0 = no wrapping.
     public var boxWidth: Double = 0
-    public init(text: String, fontSize: Double = 96, colorHex: String = "#FFFFFF", bold: Bool = true, alignment: String = "center", strokeHex: String? = nil, tracking: Double = 0, strokeWidth: Double = 0.06, boxWidth: Double = 0) {
+    /// Italic slant. Rendered by the system font on device and as CSS/SVG font-style.
+    public var italic: Bool = false
+    /// A font family name (Apple PostScript or family name) or a CSS font-family list; empty = system font.
+    public var fontFamily: String = ""
+    public init(text: String, fontSize: Double = 96, colorHex: String = "#FFFFFF", bold: Bool = true, alignment: String = "center", strokeHex: String? = nil, tracking: Double = 0, strokeWidth: Double = 0.06, boxWidth: Double = 0, italic: Bool = false, fontFamily: String = "") {
         self.text = text; self.fontSize = fontSize; self.colorHex = colorHex; self.bold = bold; self.alignment = alignment; self.strokeHex = strokeHex
         self.tracking = tracking; self.strokeWidth = strokeWidth; self.boxWidth = boxWidth
+        self.italic = italic; self.fontFamily = fontFamily
+    }
+    enum CodingKeys: String, CodingKey {
+        case text, fontSize, colorHex, bold, alignment, strokeHex, tracking, strokeWidth, boxWidth, italic, fontFamily
+    }
+    /// Older projects omit italic and fontFamily; they decode as the system upright font.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decode(String.self, forKey: .text)
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 96
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#FFFFFF"
+        bold = try c.decodeIfPresent(Bool.self, forKey: .bold) ?? true
+        alignment = try c.decodeIfPresent(String.self, forKey: .alignment) ?? "center"
+        strokeHex = try c.decodeIfPresent(String.self, forKey: .strokeHex)
+        tracking = try c.decodeIfPresent(Double.self, forKey: .tracking) ?? 0
+        strokeWidth = try c.decodeIfPresent(Double.self, forKey: .strokeWidth) ?? 0.06
+        boxWidth = try c.decodeIfPresent(Double.self, forKey: .boxWidth) ?? 0
+        italic = try c.decodeIfPresent(Bool.self, forKey: .italic) ?? false
+        fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily) ?? ""
     }
 }
 
@@ -811,9 +834,33 @@ public struct BoneDynamics: Codable, Hashable {
     /// Cloth: if the sheet stretches more than this (world units) from its rest offset the link tears. 0 = never.
     public var tearDistance: Double = 0
     public var torn: Bool = false
-    public init(stiffness: Double = 140, damping: Double = 11, wind: Double = 0, floorY: Double? = nil, collide: Bool = false, radius: Double = 12, clothCoupling: Double = 0, selfCollide: Bool = false, tearDistance: Double = 0) {
+    /// Downward acceleration in deg/s² that turns the bone tip toward the floor (Moho's gravity dial). 0 = none.
+    public var gravity: Double = 0
+    /// Relative weight of the bone (Moho's weight dial): 1 = normal, heavier bones react slower to spring, wind and gravity.
+    public var weight: Double = 1
+    public init(stiffness: Double = 140, damping: Double = 11, wind: Double = 0, floorY: Double? = nil, collide: Bool = false, radius: Double = 12, clothCoupling: Double = 0, selfCollide: Bool = false, tearDistance: Double = 0, gravity: Double = 0, weight: Double = 1) {
         self.stiffness = stiffness; self.damping = damping; self.wind = wind; self.floorY = floorY; self.collide = collide; self.radius = radius
         self.clothCoupling = clothCoupling; self.selfCollide = selfCollide; self.tearDistance = tearDistance
+        self.gravity = gravity; self.weight = weight
+    }
+    enum CodingKeys: String, CodingKey {
+        case stiffness, damping, wind, floorY, collide, radius, clothCoupling, selfCollide, tearDistance, torn, gravity, weight
+    }
+    /// Projects saved before gravity and weight existed decode with their neutral values.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stiffness = try c.decodeIfPresent(Double.self, forKey: .stiffness) ?? 140
+        damping = try c.decodeIfPresent(Double.self, forKey: .damping) ?? 11
+        wind = try c.decodeIfPresent(Double.self, forKey: .wind) ?? 0
+        floorY = try c.decodeIfPresent(Double.self, forKey: .floorY)
+        collide = try c.decodeIfPresent(Bool.self, forKey: .collide) ?? false
+        radius = try c.decodeIfPresent(Double.self, forKey: .radius) ?? 12
+        clothCoupling = try c.decodeIfPresent(Double.self, forKey: .clothCoupling) ?? 0
+        selfCollide = try c.decodeIfPresent(Bool.self, forKey: .selfCollide) ?? false
+        tearDistance = try c.decodeIfPresent(Double.self, forKey: .tearDistance) ?? 0
+        torn = try c.decodeIfPresent(Bool.self, forKey: .torn) ?? false
+        gravity = try c.decodeIfPresent(Double.self, forKey: .gravity) ?? 0
+        weight = try c.decodeIfPresent(Double.self, forKey: .weight) ?? 1
     }
 }
 
@@ -2648,5 +2695,14 @@ struct CurveParticles: Codable, Hashable {
             case .budget: return "素材或图层过于复杂，请先精简画稿。"
             }
         }
+    }
+}
+
+public extension Gradient {
+    /// A gradient from (offset, hex) stops between two points; a radius makes it radial.
+    static func ramp(_ colors: [(offset: Double, hex: String)], from: Vec2 = Vec2(0.5, 0), to: Vec2 = Vec2(0.5, 1),
+                     radius: Double? = nil) -> Gradient {
+        Gradient(stops: colors.map { GradientStop(offset: $0.offset, hex: $0.hex) }, start: from, end: to,
+                 radial: radius != nil, radius: radius)
     }
 }

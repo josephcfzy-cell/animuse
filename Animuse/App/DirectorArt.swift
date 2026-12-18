@@ -366,14 +366,6 @@ struct DirectorDrawing:Decodable {
     }
 }
 
-/// Old fixture identifiers remain source compatible; the stock contour
-/// payloads have been removed. Never substitute these for model-authored art.
-enum DirectorArt {
-    static var hero: [DirectorPart] { [] }
-    static var tiger: [DirectorPart] { [] }
-}
-
-
 /// A model-authored set rendered as ordinary editable native vector layers.
 /// No lookup by stock theme name and no substitution on invalid output.
 struct DirectorScenery: Decodable, Sendable {

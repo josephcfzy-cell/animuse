@@ -7,13 +7,13 @@ enum FilmExposureRenderer {
     typealias Problem = FilmExposure.Problem
     typealias Sample = (Project, Double, Int, Int) throws -> [UInt8]
 
-    /// Implicit shots use the same numbered markers written by ShortFilmDirector.
+    /// Implicit shots use the same numbered markers written by the film director.
     /// "CUT" / "切镜" may be placed by hand; unrelated markers are not cuts.
     private static func cut(_ text: String) -> Bool {
         let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let first = label.prefix { !$0.isWhitespace && $0 != ":" && $0 != "：" }
         if first.uppercased() == "CUT" || first == "切镜" { return true }
-        // ShortFilmDirector pads shot numbers ("02 · …"); the chat
+        // The film director pads shot numbers ("02 · …"); the chat
         // DirectorStage does not ("2 · …"). Do not treat years or an
         // ordinary numbered note as a cut.
         return (1...2).contains(first.count) &&

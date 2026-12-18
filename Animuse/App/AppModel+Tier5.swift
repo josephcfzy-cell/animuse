@@ -83,7 +83,7 @@ extension AppModel {
         mutate(label: "图层蒙版") { $0 = draft }
     }
 
-    func setTextStyle(tracking: Double? = nil, strokeWidth: Double? = nil, boxWidth: Double? = nil, bold: Bool? = nil, alignment: String? = nil) {
+    func setTextStyle(tracking: Double? = nil, strokeWidth: Double? = nil, boxWidth: Double? = nil, bold: Bool? = nil, alignment: String? = nil, italic: Bool? = nil, fontFamily: String? = nil) {
         guard case .layer(let id) = selection, var spec = project.layer(id)?.text else { return }
         if let t = tracking { spec.tracking = t }
         if let w = strokeWidth { spec.strokeWidth = w }
@@ -96,6 +96,8 @@ extension AppModel {
         }
         if let b = bold { spec.bold = b }
         if let a = alignment { spec.alignment = a }
+        if let i = italic { spec.italic = i }
+        if let f = fontFamily { spec.fontFamily = String(f.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)) }
         mutate(label: "文字样式") { p in
             guard let i = p.layerIndex(id) else { return }
             p.layers[i].text = spec

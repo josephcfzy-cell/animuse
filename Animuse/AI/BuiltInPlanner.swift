@@ -168,15 +168,6 @@ public struct BuiltInPlannerService: Planner {
             }
             plan.actions.append(c)
         }
-        // A scene brings its own weather; drop the separate weather action the phrase planner added for the same words.
-        if let sc = plan.actions.first(where: { $0.preset == "scene" }) {
-            let effective = (sc.shape.isEmpty ? (SceneComposer.theme(id: sc.text)?.weather ?? "") : sc.shape).lowercased()
-            if effective == "none" {
-                plan.actions.removeAll { $0.preset == "particles" }
-            } else if !effective.isEmpty {
-                plan.actions.removeAll { $0.preset == "particles" && $0.shape.lowercased() == effective }
-            }
-        }
         return plan
     }
 }

@@ -43,7 +43,7 @@ struct StudioWorkflowSheet:View {
     }
     private var subjects:[String] {
         if selected.edit == .blend || selected.edit == .parent { return vm.project.bones.map(\.name) }
-        if let edit = selected.edit, [StudioBatchEdit.notes,.orbit,.balance,.ensemble,.reuse,.plates].contains(edit) { return [] }
+        if let edit = selected.edit, [StudioBatchEdit.notes,.orbit,.balance,.reuse,.plates].contains(edit) { return [] }
         return vm.project.layers.map(\.name)
     }
     private var picker:some View {

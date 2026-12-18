@@ -310,7 +310,6 @@ private struct StudioHandoffSheet: View {
             NavigationStack { GLBExportSheet(includeActions:tool == .glbMorphActions, includeMorphs:true, prepareOnOpen:true) }
         case .fbx,.fbxArt:
             NavigationStack { GLBExportSheet(fbx:true, artwork:tool == .fbxArt, prepareOnOpen:true) }
-        case .film: ShortFilmSheet()
         case .mesh: MeshStageSheet()
         case .meshPack: MeshPackageSheet()
         case .cast: LiveCastSheet()

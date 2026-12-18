@@ -10,10 +10,17 @@ if [[ "$(uname -s)" == Linux ]]; then sources+=(-I SequenceColorTests/zshim); fi
 while IFS= read -r -d '' source; do sources+=("$source"); done < <(
   find Animuse/Core Animuse/Character Animuse/AI -name '*.swift' ! -name FoundationModelsPlanner.swift ! -name DiagLog.swift -type f -print0
 )
-# Exercise the actual director routing, data validation and timeline on the CPU.
-# Exclude only the Apple network adapter, which FilmPlannerTests supplies separately.
-sed '/^struct DirectorService {/,$d' Animuse/App/ProductionAgent.swift > "$scratch/DirectorHost.swift"
-sources+=("$scratch/DirectorHost.swift" Animuse/App/DirectorArt.swift Animuse/App/DirectorStage.swift Animuse/App/FilmAgentStory.swift Animuse/App/FilmSceneContinuity.swift Animuse/App/FilmActionMatch.swift Animuse/App/FilmDialogueOverlap.swift)
+# Exercise the actual director routing, data validation, storyboard review,
+# visual review and shot repair on the CPU. Only the network transport that
+# lives in AppModel+FilmPlanner.swift is replaced; FilmPlannerTests and
+# FilmAgentTests compile the real one.
+{
+  echo 'import Foundation'
+  sed -n '/^enum FilmRequestError/,/^}/p' Animuse/App/AppModel+FilmPlanner.swift
+  cat StudioChatTests/DirectorHostWire.swift
+} > "$scratch/DirectorWire.swift"
+sources+=(NativeTests/MannequinFixture.swift)
+sources+=("$scratch/DirectorWire.swift" Animuse/App/ProductionAgent.swift Animuse/App/DirectorArt.swift Animuse/App/DirectorStage.swift Animuse/App/FilmAgentStory.swift Animuse/App/FilmSceneContinuity.swift Animuse/App/FilmActionMatch.swift Animuse/App/FilmDialogueOverlap.swift)
 # Platform-independent host: preserve the exact production controllers and
 # recipe declarations while recording requests instead of touching Apple APIs.
 awk 'BEGIN {print "import Foundation"} /^import / {next} /^    \/\/ MARK: Settings sheet/ {print "}"; exit} {print}'   Animuse/App/AppModel+Chat.swift > "$scratch/ChatMethods.swift"
@@ -113,7 +120,7 @@ sources+=("$scratch/ChatMethods.swift" "$scratch/Recipe.swift"
   Animuse/Export/{PSDSequence,PSDLayerVisibility}.swift StudioChatTests/PSDDelivery.swift
   Animuse/Export/{FrameDelivery,FrameBitmap,FrameJPEG,StandaloneSVG,StereoDelivery,StereoMovie}.swift
   StudioChatTests/{Performance,AudioFixture,GaitFixture,InkScripts}.swift
-  StudioChatTests/Editorial.swift StudioChatTests/Workspace.swift StudioChatTests/Dynamics.swift StudioChatTests/Bucket.swift StudioChatTests/Craft.swift StudioChatTests/ControllerHost.swift StudioChatTests/Suite.swift StudioChatTests/Director.swift StudioChatTests/Stage.swift)
+  StudioChatTests/Editorial.swift StudioChatTests/Workspace.swift StudioChatTests/Dynamics.swift StudioChatTests/Bucket.swift StudioChatTests/Craft.swift StudioChatTests/DirectorFixture.swift StudioChatTests/Parity.swift StudioChatTests/ControllerHost.swift StudioChatTests/Suite.swift StudioChatTests/Director.swift StudioChatTests/Stage.swift)
 "${SWIFTC:-swiftc}" -DANIMUSE_CONTROLLER_HOST -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
   -j "${SWIFT_JOBS:-3}" -o "$scratch/check" "${sources[@]}" StudioChatTests/main.swift
 "$scratch/check"

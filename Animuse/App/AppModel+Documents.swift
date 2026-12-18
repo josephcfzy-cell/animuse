@@ -123,7 +123,7 @@ extension AppModel {
         switch kind {
         case "blank", "": p = SampleProject.blank()
         default:
-            showToast("内置角色和场景模板已停用，请用 AI 原创制作。", error: true)
+            showToast("没有可套用的工程模板。请使用空白工程，再导入素材或让 AI 绘制原创角色与场景。", error: true)
             return false
         }
         guard createDocument(p) else { return false }

@@ -65,7 +65,7 @@ extension StudioChatTests {
 extension StudioChatTests {
     @MainActor static func animatedController(session:URLSession) async throws {
         let first=total, before=failures.count
-        var p = SampleProject.character(.robot)
+        var p = MannequinFixture.project()
         try p.setFrameRate(numerator:30_000,denominator:1001)
         p.duration = p.frameClock.seconds(60)
         for format in [ExportFormat.gif,.apng,.webp] {

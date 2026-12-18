@@ -177,8 +177,21 @@ extension StudioChatTests {
                 for name in ["提示","提示二","提示三"] {
                     try StageLanes.apply(.note(name:name,text:"字幕",start:0,end:1),in:&p)
                 }
-            case .balance: p = try LiveCast.example().project
-            case .ensemble: p.layers = []
+            case .balance:
+                p = MannequinFixture.project()
+                if let bone = p.bones.first {
+                    var first = BoneAnimation()
+                    first.rotation = Track(keys: [Keyframe(time: 0, value: 0), Keyframe(time: 0.5, value: 14)])
+                    var second = BoneAnimation()
+                    second.rotation = Track(keys: [Keyframe(time: 0, value: 0), Keyframe(time: 0.5, value: -9)])
+                    let a = ActionClip(name: "动作甲", duration: 0.5, bones: [bone.id: first], layers: [:])
+                    let b = ActionClip(name: "动作乙", duration: 0.5, bones: [bone.id: second], layers: [:])
+                    p.actions = [a, b]
+                    p.actionInstances = [
+                        ActionInstance(clipID: a.id, name: a.name, start: 0, duration: 0.5, weight: 1, repeats: 1),
+                        ActionInstance(clipID: b.id, name: b.name, start: 0.25, duration: 0.5, weight: 1, repeats: 1),
+                    ]
+                }
             case .ink: p.layers = [layer("星",0,[shape(rect,true)])]
             case .paint:
                 let left = Rect(center:Vec2(70,70),size:Vec2(50,50))
@@ -285,7 +298,6 @@ extension StudioChatTests {
                       eyes?[p.layers[2].id] == false && eyes?[p.layers[3].id] == true,"23 isolate within the batch")
             case .stagger:
                 check(next.layers.first(where:{ $0.name == "提示二" })?.stageLane?.span?.start == next.frameClock.seconds(8),"23 stagger")
-            case .ensemble: check(LiveCast.heads(in:next).count == 2 && next.actionInstanceList.count == 2,"23 two roles")
             case .balance: check(next.actionInstanceList[1].weight == 0.4 && next.actionList == p.actionList,"23 preserve sources")
             case .ink: check(next.layers[0].art?.shapes[0].ink?.stops.count == 4,"23 pressure anchors")
             case .bend: check(next.layers[0].art?.shapes[0].commands.count == 33,"23 all four edges")

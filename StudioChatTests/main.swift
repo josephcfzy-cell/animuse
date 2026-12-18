@@ -160,7 +160,7 @@ enum StudioChatTests {
         return prepared.editedProject ?? p
     }
     @MainActor static func clearCanvasCommands() async {
-        let original = SampleProject.character(.robot)
+        let original = MannequinFixture.project()
         for chat in [true,false] {
             let vm = AppModel()
             vm.project = original
@@ -214,6 +214,9 @@ enum StudioChatTests {
             precondition(failures.isEmpty,failures.joined(separator:"\n"))
             return
         }
+        diagnostic("BEGIN parityChecks")
+        parityChecks()
+        diagnostic("END parityChecks")
         diagnostic("BEGIN visemeTakeChat")
         try await visemeTakeChat()
         diagnostic("END visemeTakeChat")
@@ -246,7 +249,7 @@ enum StudioChatTests {
         diagnostic("END liveRigPointChat")
         #endif
         await clearCanvasCommands()
-        var rig = SampleProject.character(.robot)
+        var rig = MannequinFixture.project()
         rig.fps = 24; rig.duration = 5
         let src = rig.bones.firstIndex { $0.name == "spine" }!
         let dst = rig.bones.firstIndex { $0.name == "head" }!
@@ -273,7 +276,7 @@ enum StudioChatTests {
         for provider in [CloudProvider.openAI, .anthropic] {
             let model = CloudPlanner(baseURL: "https://example.invalid/v1", apiKey: "fixture", model: "unit",
                                      provider: provider, session: session)
-            let base = SampleProject.character(.robot)
+            let base = MannequinFixture.project()
             let plan = try await model.plan(prompt: "躯干带动头部并缓慢运镜", context: PlannerContext(project: base))
             let result = PreparedPlan(plan, project: base, at: 0)
             check(result.failure == nil && result.effects.isEmpty && result.report.items.count == 4, "\(provider): complete native edit")
@@ -386,7 +389,7 @@ enum StudioChatTests {
             check(tx.failure != nil && tx.editedProject == nil && tx.effects.isEmpty, "reject and roll back: \(bad)")
         }
         var ambiguous = rig
-        CharacterFactory.insert(CharacterSpec(preset: .cat), into: &ambiguous)
+        MannequinFixture.insert(into: &ambiguous, position: Vec2(400, 0))
         let test = try await builtin("冻结骨骼 head", ambiguous)
         check(PreparedPlan(test, project: ambiguous, at: 0).failure != nil, "ambiguous multi-actor target")
         let separate = try await edited("冻结骨骼 head#2；冻结图层 eyes#2", ambiguous)
@@ -1026,7 +1029,7 @@ private extension StudioChatTests {
 
 extension StudioChatTests {
     static func professionalStage() -> Project {
-        var p = SampleProject.character(.robot)
+        var p = MannequinFixture.project()
         p.duration = 6; p.fps = 24
         let root = Bone(name: "尾根", head: Vec2(100,100), length: 40)
         let mid = Bone(name: "尾中", parentID: root.id, head: Vec2(40,0), length: 40)

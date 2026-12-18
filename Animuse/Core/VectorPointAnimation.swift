@@ -2152,7 +2152,7 @@ enum CurverError: LocalizedError {
         case .controls: return "需 2 至 16 个控制点，宽度为 0.05 至 8 倍；绑定轴及控制线不可退化为一点。"
         case .topology: return "已绑定的控制点数量不能变更，请新建曲线。"
         case .time: return "时间超出片长、关键帧重复或未找到该帧。"
-        case .index: return "曲线序号错误，每层最多 5 条。"
+        case .index: return "曲线序号错误，每层最多 \(CurverTrack.capacity) 条。"
         case .owned: return "请先解除工程引用、独立三维投影或移除关节补片，再编辑曲线。"
         case .image: return "图片需要有效素材，且不能同时作为其他层的蒙版。"
         case .binding: return "控制点绑定了不存在的骨骼。"
@@ -2215,7 +2215,8 @@ struct CurverAxisKey: Codable, Hashable {
 }
 
 struct CurverTrack: Codable, Hashable {
-    static let capacity = 5
+    /// Each layer may carry up to 16 bendable curves (raised from 5).
+    static let capacity = 16
     var start: Vec2
     var end: Vec2
     var compress: Bool
