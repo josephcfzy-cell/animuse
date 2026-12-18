@@ -57,6 +57,59 @@ struct DirectorDraftPrivacy {
     }
 }
 
+/// The user's own choice to keep the approved cast and its artwork across a
+/// re-plan of the same draft. It lives only in the open draft: nothing is
+/// stored or reused in another document, and no artwork or imported material
+/// name is sent. The model is told the rule, then its answer is compared with
+/// the approved board before it can replace anything.
+struct DirectorCastLock {
+    /// The approved board. Only its cast and art direction are binding.
+    let original:DirectorBoard
+    /// Generated original art and the chosen imported material, by actor index.
+    let drawings:[Int:[DirectorPart]]
+    let branches:[Int:UUID]
+
+    /// Rule text for the re-plan request. It names the rule only.
+    static let instruction = "\nThe previous cast is approved and locked. Return the previous board's cast array unchanged: the same roles in the same order with identical name and design, and the identical top-level artDirection. Do not add, drop, rename, reorder or redesign a role. Revise only the shots, the setting and the prop designs. Do not introduce a handshake, a throw or a timed wave for a role unless the previous board already asked it of that role: the approved artwork must still be able to act every shot."
+
+    init?(board:DirectorBoard?,drawings:[Int:[DirectorPart]],branches:[Int:UUID]) {
+        guard let board else { return nil }
+        original = board
+        self.drawings = drawings
+        self.branches = branches
+    }
+
+    /// A revised board may replace the approved one only when every actor is
+    /// still the same approved role, under the same art direction, and each
+    /// kept drawing can still act what the new shots ask of it. An imported
+    /// material keeps its own checks; it is not original artwork.
+    func validate(_ board:DirectorBoard) throws {
+        guard board.cast == original.cast else {
+            throw DirectionFailure("已开启「重新分镜时保留选角」：新分镜的 cast 必须与上一版一致（相同的顺序、name 和 design），不能增删角色或修改角色设定。未采用，当前分镜和原画未变。")
+        }
+        guard board.sharedArtDirection == original.sharedArtDirection else {
+            throw DirectionFailure("已开启「重新分镜时保留选角」：新分镜的 artDirection 必须与上一版完全一致。未采用，当前分镜和原画未变。")
+        }
+        // The cast is equal now, so every kept entry must address one of its actors.
+        guard drawings.keys.allSatisfy({ board.cast.indices.contains($0) }),
+              branches.keys.allSatisfy({ board.cast.indices.contains($0) }) else {
+            throw DirectionFailure("保留的选角与分镜角色数量不一致，未采用。当前分镜和原画未变。")
+        }
+        for i in board.cast.indices where branches[i] == nil {
+            guard let parts = drawings[i] else { continue }
+            do {
+                try board.requirePerformanceArt(i,parts:parts)
+                if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:parts) }
+                else { try DirectorDrawing.requireArm(board.needsTimedArm(i),in:parts) }
+            } catch {
+                // The same text is the retry hint and the user's reason. It
+                // names a position, never a role, a design or a material.
+                throw DirectionFailure("已开启「重新分镜时保留选角」：第 \(i+1) 位角色的现有原画不支持新分镜要求的表演、握手或挥手。未采用，当前分镜和原画未变。可先点「舍弃原画，下次重新绘制」，或关闭「重新分镜时保留选角」后重新分镜。")
+            }
+        }
+    }
+}
+
 @MainActor
 struct DirectorSheet:View {
     @EnvironmentObject private var vm:AppModel
@@ -65,6 +118,8 @@ struct DirectorSheet:View {
     let request:DirectorRequest
     var installed:()->Void = {}
     @State private var privacy = DirectorDraftPrivacy()
+    /// Off by default: a re-plan used to clear every drawing and material.
+    @State private var keepCast = false
     @State private var brief = ""
     @State private var seconds = 12
     @State private var board:DirectorBoard?
@@ -253,14 +308,19 @@ struct DirectorSheet:View {
             }
             TextField("原创场景",text:guarded(binding.setting))
             Text("统一美术指导 · "+b.sharedArtDirection).font(.caption).foregroundStyle(.secondary)
-            Button("修改要求或重新选角") { board = nil; drawings = [:]; branches = [:]; requiredNames = ""; notes = ""; failure = nil }
+            Button("修改要求或重新选角") { board = nil; drawings = [:]; branches = [:]; requiredNames = ""; notes = ""; failure = nil; keepCast = false }
             if cloud || !notes.isEmpty || (privacy.locked && !requiredNames.isEmpty) {
                 TextField("必选角色（可选，逗号分隔）",text:guarded($requiredNames))
                 TextField("修改意见，例如第三镜慢一点",text:guarded($notes),axis:.vertical)
             }
             if cloud {
+                Toggle("重新分镜时保留选角",isOn:$keepCast)
+                    .accessibilityIdentifier("director.keepCast")
+                    .accessibilityHint("开启后只改镜头，保留角色、已生成的原画和已选素材。")
                 Button("交给云端重新分镜") { plan() }.disabled(notes.isEmpty || notes.utf8.count > 1200)
-                Text("发送创作要求、必选角色、分镜文字和修改意见。成功后重新选材。").font(.caption)
+                Text(keepCast
+                     ? "只改镜头。角色的顺序、名字、设定、美术指导、已生成的原画和已选素材都会保留，原画和素材名不会发送。新分镜若换了角色，或要求现有原画做不到的表演、握手、挥手，会被拒绝并保留当前分镜。"
+                     : "发送创作要求、必选角色、分镜文字和修改意见。成功后重新选材，已生成的原画和已选素材会清空。").font(.caption)
             } else if localOnly {
                 Text("本次草稿仅限本机，修改意见未发送。请直接调整下面的镜头。").font(.footnote)
             }
@@ -294,7 +354,7 @@ struct DirectorSheet:View {
             Toggle("按分镜配乐 · 本地合成",isOn:$music)
             Toggle("云端视觉审片与自动返修",isOn:$visualReviewEnabled)
                 .disabled(busy || !cloud || !branches.isEmpty)
-            Text("仅在开启时，将本次 AI 原创镜头的最多三张时序 PNG 发给已配置的视觉模型（每镜一次请求，返修后再检）。不会发送已有素材；可能产生额外费用。").font(.caption)
+            Text("开启后，每轮每镜最多取三张原创画面，同场景可对照前镜末帧。向配置的模型逐镜发送，格式错误可能重试，返修后复检。不会上传导入素材，可能产生额外费用。").font(.caption)
             Button("制作并检查预演") { render() }.buttonStyle(.borderedProminent)
             Text("制作独立草稿。确认审片后才会创建工程。").font(.footnote)
         }
@@ -392,6 +452,9 @@ struct DirectorSheet:View {
             trace.begin(visual,route:"云端分镜")
             var input = "\(seconds)秒 · "+visual
             let names = castList
+            // Only the user's switch asks for a kept cast. The lock holds the
+            // approved board, artwork and material choices of this draft.
+            let lock = keepCast ? DirectorCastLock(board:board,drawings:drawings,branches:branches) : nil
             guard names.count <= 3, Set(names).count == names.count,
                   names.allSatisfy({ $0.count <= 22 && $0.utf8.count <= 132 }),!clean.isEmpty,
                   clean.utf8.count <= 4800,notes.utf8.count <= 1200 else {
@@ -412,6 +475,7 @@ struct DirectorSheet:View {
                 instruction = instruction.replacingOccurrences(of:"3-8 shots",with:"3-24 shots")
                 instruction += "\nExactly \(timing.frames.count) shots, one per story sentence. Do not add or remove shots or return lockedShotFrames."
             }
+            if lock != nil { instruction += DirectorCastLock.instruction }
             let candidate = try await client.reviewedBoard(system:instruction,input:input,brief:visualBrief) {
                 let checked = try timing?.apply($0) ?? $0
                 _ = try checked.checked(brief:timing == nil && !DirectorBoard.lightRequested(clean)
@@ -421,14 +485,20 @@ struct DirectorSheet:View {
                 try checked.validateContinuousWalk(brief:visualBrief,seconds:seconds)
                 try checked.validateGestures(brief:visualBrief,seconds:seconds)
                 try checked.verifyCast(names)
+                // A kept cast replaces the approved board only when every
+                // actor and every kept drawing still fit the new shots.
+                try lock?.validate(checked)
             }
             try client.authorize?()
             let response = try timing?.apply(candidate) ?? candidate
             try Task.checkCancellation()
             guard current else { throw CancellationError() }
+            // Nothing above changed the draft on failure. Off, a re-plan keeps
+            // its earlier behaviour and clears every drawing and material.
             board = response
-            branches = [:]; drawings = [:]; notes = ""
-            trace.step("分镜通过 · \(response.cast.count) 角色 · \(response.shots.count) 镜")
+            branches = lock?.branches ?? [:]; drawings = lock?.drawings ?? [:]; notes = ""
+            let kept = lock == nil ? "" : " · 已保留选角 · \(lock?.drawings.count ?? 0) 份原画 · \(lock?.branches.count ?? 0) 项素材"
+            trace.step("分镜通过 · \(response.cast.count) 角色 · \(response.shots.count) 镜"+kept)
         }
     }
 
@@ -516,7 +586,8 @@ struct DirectorSheet:View {
                     let shotRepair=try DirectorShotRepair.plan(findings,board:b,brief:visualBrief)
                     var revisedSources = sources
                     let revised = try await setClient.repairVisualAssets(findings,brief:visualBrief,board:b,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i in
-                        let art = try await setClient.redrawOriginalActor(i,board:b,speaking:false)
+                        guard revisedSources.indices.contains(i) else { throw DirectionFailure("找不到需返修的角色原画。") }
+                        let art = try await setClient.redrawOriginalActor(i,board:b,speaking:false,original:revisedSources[i])
                         try setClient.authorize?()
                         revisedSources[i] = .drawing(art.parts)
                     })
@@ -524,12 +595,12 @@ struct DirectorSheet:View {
                     originalSets = revised.sets; originalProps = revised.props
                     film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets,originalProps:originalProps,shotRepair:shotRepair)
                     let second = try await inspect(film,repair:shotRepair)
-                    guard second.allSatisfy({ $0.issues.isEmpty }) else { throw DirectionFailure("视觉返修后仍有问题，未创建工程。") }
+                    guard second.allSatisfy({ $0.issues.isEmpty }) else { throw DirectionFailure("返修后仍需复核，未创建工程。"+DirectorVisualReview.summary(second)) }
                     for i in sources.indices {
                         if case .drawing(let parts) = sources[i] { drawings[i] = parts }
                     }
-                    trace.step("视觉返修并复检通过 · 逐镜三点时序采样")
-                } else { trace.step("视觉审片通过 · 逐镜三点时序采样") }
+                    trace.step("视觉返修并复检通过 · 逐镜抽样")
+                } else { trace.step("视觉审片通过 · 逐镜抽样") }
             }
             for (i,s) in b.shots.enumerated() {
                 if let arc = s.throwArc { trace.step("镜 \(i+1) · \(arc.title) · 掌端和逐帧轨迹已复检") }

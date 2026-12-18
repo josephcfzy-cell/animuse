@@ -16,14 +16,11 @@ trap 'rm -rf -- "$tmp"' EXIT
     -e '/^    struct ShotTiming {/,/^    }/p' \
     -e '/^    static func routingBrief(/,/^    static func requiresOffline(/p' \
     -e '/^    static func requiresOffline(/,/^    }/{ /^    static func requiresOffline(/!p; }' \
+    -e '/^    private static let novelEntry = /p' -e '/^    static func isNovelEntry(/,/^    }/p' \
     -e '/^    static func storyBody(/,/^    }/p' -e '/^    static func storyBeats(/,/^    }/p' \
     -e '/^    private static func gazeRecipient(/,/^    }/p' -e '/^    static func cast(/,/^    }/p' \
     Animuse/App/FilmAgentStory.swift | sed -e '/^        func apply(_ source:DirectorBoard)/,/^        }/d' \
       -e '/^        func paced(/,/^        }/d' -e '/^        func scheduled(/,/^        }/d'
-  echo '}'
-  echo 'enum FilmWalkMatch {'
-  sed -n '/^enum FilmWalkMatch {/,/^}/p' Animuse/App/FilmActionMatch.swift |
-    sed -n '/^    private static func seats(/,/^    static func hasRequest(/p; /^    static func hasRequest(/,/^    }/{ /^    static func hasRequest(/!p; }'
   echo '}'
   sed -n '/^#if canImport(CryptoKit)/,/^#endif/p' Animuse/Core/PortableMedia.swift | head -3
   echo 'enum PortableMedia {'

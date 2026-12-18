@@ -366,6 +366,16 @@ enum FilmShotTable {
         return FilmAgentStory.authoredShotIndex(beat, count:count)
     }
 
+    /// Use the same index map for the editor, the director and the delivered
+    /// picture. Coverage has no line number. Never copy dialogue into a log.
+    static func sourceLabel(shot:Int, count:Int) -> String {
+        guard count > 0, (0..<max(3,count)).contains(shot) else { return "" }
+        let beat = shot - FilmAgentStory.authoredShotIndex(0,count:count)
+        if beat < 0 { return "建立" }
+        if beat >= count { return "收尾" }
+        return "第 \(beat+1) 句"
+    }
+
     static func size(_ index:Int, of rows:[Row], speaking:Set<Int>) -> Int {
         guard rows.indices.contains(index), rows[index] != nil else { return 0 }
         if speaking.contains(index) { return 3 }
@@ -404,9 +414,8 @@ enum FilmShotTable {
         var text = "\nThis story is told as exactly \(rows.count) shots. Output one storyboard shot per table row, in this order."
         text += " Do not add, merge, split or reorder shots. 建立 and 收尾 rows are coverage you must write; they add no story event."
         text += rule + "\n镜号 | 剧情句 | 景别 | 时长 | 导演要求" + rule
-        for (i,row) in rows.enumerated() {
-            let sentence = row == nil ? (i == 0 ? "建立" : "收尾")
-                                    : "第 \(rows[..<i].filter({ $0 != nil }).count+1) 句"
+        for i in rows.indices {
+            let sentence = sourceLabel(shot:i,count:beats.count)
             let length = frames.flatMap { $0.indices.contains(i) ? "\($0[i]) 帧" : nil } ?? "按 weight"
             let notes = direction(i,of:rows,speaking:speakingShots)
             text += "\n\(i+1) | \(sentence) | \(scale(size(i,of:rows,speaking:speakingShots))) | \(length) | \(notes)"
@@ -746,7 +755,8 @@ extension AppModel {
             // Use only the parsed story; voice text and approvals stay separate.
             let history = assets.basketID == nil && assets.source == nil &&
                 assets.actorIDs.isEmpty && !assets.hasBackdrop ? taskDestination(.cloud) : nil
-            let seconds = try FilmAgentStory.checkedLength(request)
+            // A consent line must never become an extra beat in the implicit clock.
+            let seconds = try FilmAgentStory.checkedLength(DirectorRequest(brief:raw,seconds:request.seconds))
             if let shotTiming {
                 guard shotTiming.total == seconds else { throw DirectionFailure("锁定镜头时长与片长不一致。") }
                 update("锁定逐镜时长",0.025,"\(shotTiming.frames.count) 镜 · \(seconds) 秒 · 24 fps · \(shotTiming.frames.reduce(0,+)) 帧")
@@ -1073,7 +1083,7 @@ extension AppModel {
                 let reviewer = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
                                                authorize:{ try check() },protocolClass:protocolClass)
                 phase = "视觉审片"
-                update("云端视觉审片",0.39,"仅发送本次原创成片的逐镜最多三张时序 PNG，不发送用户素材")
+                update("云端视觉审片",0.39,"每镜最多取三张本次原创画面，同场景可对照前镜末帧，不发送用户素材")
                 func inspect(_ candidate:Project,repair:DirectorShotRepair? = nil) async throws -> [DirectorVisualReview.Shot] {
                     try await reviewer.inspectVisual(brief:brief,board:board,render:{ frames in
                         try await waitForRender()
@@ -1086,12 +1096,14 @@ extension AppModel {
                 }
                 let findings = try await inspect(film)
                 if findings.contains(where:{ !$0.issues.isEmpty }) {
+                    filmAgent.steps.append("审片需返修 · " + DirectorVisualReview.summary(findings))
                     phase = "视觉资产返修"
                     update(phase,0.40,"按审片结果重绘至多三件原创角色、场景或道具，再重新编排镜头")
                     let shotRepair=try DirectorShotRepair.plan(findings,board:board,brief:brief)
                     var revisedSources = script.sources
                     let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i in
-                        let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil)
+                        guard revisedSources.indices.contains(i) else { throw DirectionFailure("找不到需返修的角色原画。") }
+                        let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil,original:revisedSources[i])
                         try check()
                         revisedSources[i] = .drawing(art.parts)
                         drawnMouths[i] = art.mouths
@@ -1113,13 +1125,13 @@ extension AppModel {
                     try check()
                     let second = try await inspect(film,repair:shotRepair)
                     guard second.allSatisfy({ $0.issues.isEmpty }) else {
-                        throw DirectionFailure("实际画面返修后仍有视觉问题，已停止交付。")
+                        throw DirectionFailure("返修后仍需复核，已停止交付。"+DirectorVisualReview.summary(second))
                     }
                     if !shotRepair.isEmpty {
                         filmAgent.steps.append("原生镜头返修 · \(shotRepair.camera.count) 镜构图、\(shotRepair.gestures.values.reduce(0){$0+$1.count}) 项动作曲线/时序 · 已复检")
                     }
-                    filmAgent.steps.append("视觉返修后逐镜复检通过（三点时序采样，不代表全帧质量）")
-                } else { filmAgent.steps.append("视觉审片通过（逐镜三点时序采样）") }
+                    filmAgent.steps.append("视觉返修后逐镜复检通过（抽样检查，未覆盖全部画格）")
+                } else { filmAgent.steps.append("视觉审片通过（逐镜抽样）") }
             }
             filmAgent.steps.append(contentsOf:try DirectorStage.originalPerformanceNotes(board,in:film))
             let prefix = "director:shared-lift-proof:"
@@ -1410,7 +1422,10 @@ extension AppModel {
                     if assets.previewOnly { try await Task.sleep(nanoseconds:230_000_000) }
                     else { await Task.yield() }
                 }
-                filmAgent.steps.append("镜 \(i+1) · \(board.shots[i].beat)")
+                let sourceNote = paragraph
+                    ? " · \(FilmShotTable.sourceLabel(shot:i,count:voicePlan.beatCount)) · F\(startFrame)–F\(last)"
+                    : ""
+                filmAgent.steps.append("镜 \(i+1)\(sourceNote) · \(board.shots[i].beat)")
             }
             await worker.release()
             try check()
@@ -1623,7 +1638,16 @@ extension AppModel {
                         }
                         let choice = approved.isEmpty ? "本机语音 · \(localVoices[i].label)" :
                             (dubbing?.pcm[approved[i].key] == nil ? "小米 MiMo · " : "复用本机已合成 · ") + approved[i].voice
-                        filmAgent.steps.append("第 \(i+1) 句 · \(role) · F\(startFrame) · \(choice)")
+                        var originNote = "第 \(i+1) 句"
+                        if voicePlan.speakingBeats.indices.contains(i) {
+                            let beat = voicePlan.speakingBeats[i]
+                            let shot = FilmAgentStory.authoredShotIndex(beat,count:voicePlan.beatCount)
+                            originNote = "剧情第 \(beat+1) 句 · 镜 \(shot+1) · 对白 \(i+1)"
+                        }
+                        let heard = voice.motion.active.map { range in
+                            " · 发声 F\(startFrame+range.lowerBound)–F\(startFrame+range.upperBound-1)"
+                        } ?? ""
+                        filmAgent.steps.append("\(originNote) · \(role) · 音轨起点 F\(startFrame)\(heard) · \(choice)")
                     }
                     let protectedCast = board.cast.map(\.name)
                     let revised = try await worker.frameSpeech(performance,cuts:starts,overlap:overlap,
@@ -1829,7 +1853,14 @@ private actor FilmAgentWorker {
     }
 
     private func previewStage(_ board:DirectorBoard,brief:String,seconds:Int,scenery:Bool,originalSets:[String:DirectorScenery]) throws -> Project {
-        var p = FilmAgentStory.base(board,seconds:seconds,scenery:false)
+        // The stock scaffold went with the templates. Open the preview on the
+        // same empty stage the film route builds, then add only the original
+        // set that was asked for.
+        var p = Project(name:board.title)
+        p.canvasWidth = 1920; p.canvasHeight = 1080; p.fps = 24
+        p.duration = Double(seconds)
+        p.backgroundHex = "#192536"; p.transparentBackground = false
+        p.loop = false; p.camera.useTrackCenter = true; p.markers = []
         if scenery, let first = try FilmAgentStory.locations(brief,board:board).first {
             guard let drawing = originalSets[first] else { throw DirectionFailure("原创场景预览缺失。") }
             p.layers = try drawing.layers()

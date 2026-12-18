@@ -798,6 +798,95 @@ extension ProductionAgentTests {
 
 
 extension ProductionAgentTests {
+    func testCutContinuitySamplingPlanReservesEachTailOnceForAdjacentOrdinarySameSceneShots() throws {
+        typealias S=DirectorBoard.Shot
+        typealias P=DirectorBoard.OriginalPerformance
+        func shot(_ location:String? = nil) -> S { S(beat:"b",lens:"全景",moves:[],end:[0,0],weight:1,location:location) }
+        let cuts:[Range<Int>] = [0..<24,24..<48,48..<96]
+        let pair:[Range<Int>] = [0..<24,24..<48]
+        // A named scene continued by omission: each cut reuses the preceding reserved tail.
+        var plan=try DirectorVisualReview.samplingPlan(shots:[shot("客厅"),shot(),shot()],cuts:cuts)
+        XCTAssertEqual(plan[0].reference,nil);XCTAssertEqual(plan[0].reserved,23);XCTAssertEqual(plan[0].frames?.count,2)
+        XCTAssertEqual(plan[1].reference,23);XCTAssertEqual(plan[1].reserved,47)
+        XCTAssertEqual(plan[2].reference,47);XCTAssertEqual(plan[2].reserved,nil)
+        let requests=plan.map(DirectorVisualReview.requestFrames)
+        // One reference just past the cut edge, one interior still, the reserved tail last.
+        XCTAssertEqual(requests,[[2,11],[23,26,35],[47,53,71]])
+        // Every request stays chronological, unique and within three images.
+        XCTAssertTrue(requests.allSatisfy { (1...3).contains($0.count) && $0 == Set($0).sorted() })
+        // Whole-round dedup: no still is transmitted twice and no shot sources more than three.
+        let sent=requests.flatMap { $0 }
+        XCTAssertEqual(sent.count,Set(sent).count)
+        XCTAssertEqual(sent.filter { cuts[0].contains($0) }.count,3)
+        XCTAssertEqual(sent.filter { cuts[1].contains($0) }.count,3)
+        for i in cuts.indices { XCTAssertTrue(try XCTUnwrap(plan[i].frames).allSatisfy { cuts[i].contains($0) }) }
+        // Key actions keep their own review: never a reference, never a reservation, the original selection.
+        let key:[S]=[S(beat:"b",lens:"全景",moves:[],end:[0,0],weight:1,location:"客厅",originalPerformance:[P(actor:0,curves:[])]),
+                     S(beat:"b",lens:"全景",moves:[],end:[0,0],weight:1,location:"客厅",gestureTiming:[.init(actor:0,start:0,end:50)]),
+                     S(beat:"b",lens:"全景",moves:[],end:[0,0],weight:1,location:"客厅",throwArc:.high),
+                     S(beat:"b",lens:"全景",moves:[],end:[0,0],weight:1,location:"客厅",handshakeBeat:1),
+                     S(beat:"b",lens:"全景",moves:[],end:[0,0],weight:1,location:"客厅",carry:0),
+                     S(beat:"b",lens:"全景",moves:[],end:[0,0],weight:1,location:"客厅",lightCue:.amber)]
+        for (i,_) in key.enumerated() {
+            let before=try DirectorVisualReview.samplingPlan(shots:[key[i],shot()],cuts:pair)
+            XCTAssertNil(before[0].frames,"\(i)");XCTAssertNil(before[0].reserved,"\(i)");XCTAssertNil(before[1].reference,"\(i)")
+            XCTAssertEqual(before[1].frames,DirectorVisualReview.reviewFrames(24..<48))
+            let after=try DirectorVisualReview.samplingPlan(shots:[shot("客厅"),key[i]],cuts:pair)
+            XCTAssertEqual(after[0].frames,DirectorVisualReview.reviewFrames(0..<24));XCTAssertNil(after[0].reserved,"\(i)");XCTAssertNil(after[1].reference)
+        }
+        // A named scene change is a normal cut: the original three stills, no reference either way.
+        plan=try DirectorVisualReview.samplingPlan(shots:[shot("客厅"),shot("厨房")],cuts:pair)
+        XCTAssertEqual(plan[0].frames,DirectorVisualReview.reviewFrames(0..<24));XCTAssertNil(plan[0].reserved)
+        XCTAssertEqual(plan[1].frames,DirectorVisualReview.reviewFrames(24..<48));XCTAssertNil(plan[1].reference)
+        // A scene the board never names cannot be confirmed: original three-frame strategy.
+        plan=try DirectorVisualReview.samplingPlan(shots:[shot(),shot()],cuts:pair)
+        XCTAssertEqual(plan[0].frames,DirectorVisualReview.reviewFrames(0..<24));XCTAssertNil(plan[0].reserved);XCTAssertNil(plan[1].reference)
+        // A shot awaiting a gesture repair is not ordinary, on either side of the
+        // cut. It keeps the authored-motion selection of `inspectVisual`, so the
+        // plan names no stills of its own.
+        plan=try DirectorVisualReview.samplingPlan(shots:[shot("客厅"),shot()],cuts:pair,repaired:[1])
+        XCTAssertNil(plan[0].reserved);XCTAssertNil(plan[1].reference);XCTAssertNil(plan[1].frames)
+        plan=try DirectorVisualReview.samplingPlan(shots:[shot("客厅"),shot()],cuts:pair,repaired:[0])
+        XCTAssertNil(plan[0].frames);XCTAssertNil(plan[0].reserved);XCTAssertNil(plan[1].reference)
+        // A cut too short for distinct stills pairs nothing.
+        plan=try DirectorVisualReview.samplingPlan(shots:[shot("客厅"),shot()],cuts:[0..<24,24..<27])
+        XCTAssertNil(plan[0].reserved);XCTAssertNil(plan[1].reference);XCTAssertEqual(plan[1].frames,DirectorVisualReview.reviewFrames(24..<27))
+        // The shortest paired cut still keeps three distinct stills per shot.
+        plan=try DirectorVisualReview.samplingPlan(shots:[shot("客厅"),shot()],cuts:[0..<4,4..<8])
+        XCTAssertEqual(plan[0].frames,[1,2]);XCTAssertEqual(plan[0].reserved,3)
+        XCTAssertEqual(plan[1].reference,3);XCTAssertEqual(plan[1].frames,[5,6]);XCTAssertNil(plan[1].reserved)
+        // An empty board reviews nothing; a clock that cannot be aligned stops safely.
+        XCTAssertEqual(try DirectorVisualReview.samplingPlan(shots:[],cuts:[]),[])
+        XCTAssertThrowsError(try DirectorVisualReview.samplingPlan(shots:[shot("客厅")],cuts:pair))
+        XCTAssertThrowsError(try DirectorVisualReview.samplingPlan(shots:[shot("客厅"),shot()],cuts:[0..<24,25..<48]))
+        XCTAssertThrowsError(try DirectorVisualReview.samplingPlan(shots:[shot("客厅"),shot()],cuts:[0..<24,23..<48]))
+    }
+}
+
+
+extension ProductionAgentTests {
+    func testCutReferenceGroupingNamesThePrecedingTailAsReferenceOnly() {
+        // Without a reference the caption is unchanged from the original single-shot wording.
+        let plain=DirectorVisualReview.imageGrouping([5,9,20],reference:nil,shot:2)
+        XCTAssertEqual(plain,"\nAll images belong to this SAME shot. Frame indices in chronological order: 5,9,20")
+        let paired=DirectorVisualReview.imageGrouping([23,26,35],reference:23,shot:2)
+        XCTAssertTrue(paired.contains("LAST exposed frame of the preceding shot 1"))
+        XCTAssertTrue(paired.contains("reference for the cut point"))
+        XCTAssertTrue(paired.contains("SAME shot 2"))
+        XCTAssertTrue(paired.hasSuffix("Frame indices in chronological order: 23,26,35"))
+        // The override limits the answer to the current shot and tolerates normal cuts.
+        let override=DirectorVisualReview.cutReference
+        XCTAssertTrue(override.contains("only the CURRENT shot number"))
+        XCTAssertTrue(override.contains("Never report, score or repair the preceding shot"))
+        XCTAssertTrue(override.contains("viewpoint or camera angle"))
+        XCTAssertTrue(override.contains("are not defects"))
+        XCTAssertTrue(override.contains("do not infer unseen content"))
+        XCTAssertFalse(override.contains("shot 1"))
+    }
+}
+
+
+extension ProductionAgentTests {
     func testOriginalTravelUsesExactStageGridAndPreservesDestination() throws {
         typealias P=DirectorBoard.OriginalPerformance
         let steps:[P.Step]=[.init(foot:.far,start:12,end:38,x:38,lift:20),.init(foot:.near,start:62,end:88,x:38,lift:20)]

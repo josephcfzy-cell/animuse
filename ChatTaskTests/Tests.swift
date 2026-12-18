@@ -64,8 +64,15 @@ enum Tests {
               "the production shot clock and paragraph parser strip speech")
         reopened.rememberTaskRequest(locked,result:.installed,destination:destination)
         check(reopened.taskReference(destination) == context,"timed dialogue cannot become a task fact")
-        check(FilmAgentStory.requiresOffline("剧情成片：小兔走来。行走接切，小兔继续走。小兔点头。"),
-              "walking continuity stays on the offline route")
+        let novel = "小说成片（镜头帧数：36、60、48帧）：林舟挥手。“用小米配音。”阿宁说。林舟点头。"
+        let voice = try FilmAgentStory.VoicePlan.parse(novel)
+        check(voice.cues.count == 1 && voice.cues.first?.actor == "阿宁" && !voice.miMo &&
+              !voice.story.contains("小米配音"),"a quoted line is never an opt-in")
+        reopened.rememberTaskRequest(novel,result:.installed,destination:destination)
+        check(reopened.taskReference(destination) == context,"novel dialogue cannot become a task fact")
+        let walk = "剧情成片：小兔走来。行走接切，小兔继续走。小兔点头。"
+        check(!FilmAgentStory.requiresOffline(walk) && FilmAgentStory.requiresOffline("仅本机，" + walk),
+              "an explicit local restriction survives continuity directions")
         let story = try FilmAgentStory.VoicePlan.parse("制作一段森林动画，小米旁白：“SPOKEN_PRIVACY”")
         reopened.rememberTaskRequest(story.story,result:.installed,destination:destination)
         check(!reopened.taskReference(destination).contains("SPOKEN_PRIVACY") && reopened.taskReference(destination).contains("森林动画"),"voice scrubbed")

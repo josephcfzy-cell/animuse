@@ -469,3 +469,111 @@ struct DirectorPropDrawing: Decodable, Sendable {
         return art
     }
 }
+
+/// Same-actor guard for a visual repair pass: trusted part names, rounded numbers and verified colours only.
+struct DirectorIdentityAnchor {
+    private static let joints = ["远腿","远臂","尾","躯干","头","近腿","近臂","衣带","饰物"]
+    private static let slack = 0.25
+    private struct Seal { let width:Double, height:Double, centre:Vec2, main:[String], present:[String] } // colours by filled area: >= 12 % plus the largest; >= 4 %
+    private struct Reading { let parts:[String:Seal]; let head:Seal; let torso:Seal; let total:Rect }
+    private let reading:Reading
+    let prompt:String
+    init(parts:[DirectorPart]) throws {
+        let r = try Self.checked(parts); reading = r
+        let kept = Self.joints.compactMap { name -> (String,Seal)? in r.parts[name].map { (name,$0) } }
+        prompt = (["parts "+Self.listed(r.parts)] + kept.map { "\($0.0) W\(Self.round($0.1.width)) H\(Self.round($0.1.height)) "+$0.1.main.joined(separator:" ") } +
+                  ["head/torso-height \(Self.percent(r.head.height,r.torso.height)) head-height/total-height \(Self.percent(r.head.height,r.total.height))",
+                   "total-height \(Self.round(r.total.height)) total-width \(Self.round(r.total.width))"]).joined(separator:"\n")
+    }
+
+    /// Contour and joint repairs, a paint-order shuffle and small colour shifts pass.
+    /// Another part list, other main colours or anything beyond ±25 % is refused by name.
+    func validate(_ revised:[DirectorPart]) throws {
+        let now = try Self.checked(revised)
+        guard Set(now.parts.keys) == Set(reading.parts.keys) else {
+            throw DirectionFailure("返修后的部件与原演员不同（原 \(Self.listed(reading.parts))；返修 \(Self.listed(now.parts))），判定为换人，未采用。")
+        }
+        let (h, t) = (reading.head, reading.torso), (nh, nt) = (now.head, now.torso)
+        for (a, b, what) in [(nh.width,h.width,"头部宽度"),(nh.height,h.height,"头部高度"),(nh.width/nh.height,h.width/h.height,"头部宽高比"),
+                             (nt.width,t.width,"躯干宽度"),(nt.height,t.height,"躯干高度"),(nh.height/nt.height,h.height/t.height,"头身比例"),
+                             (nh.height/now.total.height,h.height/reading.total.height,"头部占全身比例"),(now.total.height,reading.total.height,"全身高度"),
+                             (now.total.width,reading.total.width,"全身宽度")] {
+            guard a >= b*(1-Self.slack), a <= b/(1-Self.slack) else { throw DirectionFailure("返修后的\(what)与原演员差异超过容差（原 \(String(format:"%.1f",b))，返修 \(String(format:"%.1f",a))），未采用。") }
+        }
+        for (name, a, b) in [("头",h,nh),("躯干",t,nt)] where !Self.sameColours(a,b) {
+            throw DirectionFailure("返修后\(name)的主色与原演员不符（原 \(a.main.joined(separator:" "))；返修 \(b.main.joined(separator:" "))），判定为换人，未采用。")
+        }
+        let place = { (a:Seal, b:Seal) -> Vec2 in Vec2((a.centre.x-b.centre.x)/b.width,(a.centre.y-b.centre.y)/b.height) }
+        let before = place(h,t), after = place(nh,nt)
+        guard abs(abs(after.x)-abs(before.x)) <= Self.slack, abs(after.y-before.y) <= Self.slack, (after.y < 0) == (before.y < 0) else {
+            throw DirectionFailure("返修后头与躯干的相对位置与原演员不符，判定为换人，未采用。")
+        }
+    }
+
+    /// The rules that admit model art, read from the art itself.
+    private static func checked(_ parts:[DirectorPart]) throws -> Reading {
+        let bad = DirectionFailure("原画未通过模型图层校验，无法建立或比对同一演员锚点。")
+        let labels = parts.map(\.joint)
+        guard (4...9).contains(parts.count), (14...48).contains(parts.reduce(0) { $0+$1.art.shapes.count }), Set(labels).count == labels.count,
+              labels.allSatisfy({ joints.contains($0) }), labels.contains("头"), labels.contains("躯干") else { throw bad }
+        var seals:[String:Seal] = [:], boxes:[Rect] = []
+        for part in parts {
+            let b = part.art.bounds
+            // Art bounds already carry half the widest stroke plus one unit. The
+            // drawing validator admits contours in x -240...240 and y -520...0,
+            // and feet stand on y = 0, so the same art is admitted here.
+            let pad = (part.art.shapes.map { $0.strokeWidth.isFinite ? $0.strokeWidth/2 : 0 }.max() ?? 0) + 1
+            guard !part.art.shapes.isEmpty, !b.isEmpty, [b.minX,b.minY,b.maxX,b.maxY,part.pivot.x,part.pivot.y].allSatisfy(\.isFinite),
+                  pad.isFinite, b.minX >= -241-pad, b.maxX <= 241+pad, b.minY >= -521-pad, b.maxY <= 1+pad, b.contains(part.pivot) else { throw bad }
+            var areas:[String:Double] = [:], sum = 0.0
+            for shape in part.art.shapes {
+                guard let ink = hex(shape.fillHex) else { throw bad }
+                let a = area(shape)*min(1,max(0,shape.opacity)); guard a.isFinite else { throw bad }
+                areas[ink, default:0] += a; sum += a
+            }
+            // A part drawn only with flat contours has no colour to compare.
+            // It still anchors; nothing about it is refused for its colour.
+            let top = sum > 0 ? areas.max(by:{ $0.value < $1.value })?.key : nil
+            var main = sum > 0 ? areas.filter { $0.value >= sum*0.12 }.map { $0.key }.sorted() : []
+            if let top, !main.contains(top) { main.append(top) }
+            seals[part.joint] = Seal(width:b.width,height:b.height,centre:b.center,main:main,
+                present:sum > 0 ? areas.filter { $0.value >= sum*0.04 }.map { $0.key }.sorted() : [])
+            boxes.append(b)
+        }
+        let all = boxes.dropFirst().reduce(boxes[0]) { $0.union($1) }
+        guard all.height >= 250, all.width >= 80, all.maxY >= -36, let head = seals["头"], let torso = seals["躯干"] else { throw bad }
+        return Reading(parts:seals,head:head,torso:torso,total:all)
+    }
+    /// Trusted part names, in an order no paint-order shuffle can change.
+    private static func listed(_ parts:[String:Seal]) -> String { joints.filter { parts[$0] != nil }.joined(separator:" ") }
+    private static func sameColours(_ a:Seal,_ b:Seal) -> Bool {
+        func rgb(_ h:String) -> [Double] { (0..<3).map { Double(Int(h.dropFirst($0*2).prefix(2),radix:16) ?? 0) } }
+        // A channel distance <= 36 keeps lighting noise, not a new palette.
+        func near(_ x:String,_ y:String) -> Bool { zip(rgb(x),rgb(y)).allSatisfy { abs($0.0-$0.1) <= 36 } }
+        return a.main.allSatisfy { m in b.present.contains { near(m,$0) } } && b.main.allSatisfy { m in a.present.contains { near(m,$0) } }
+    }
+    private static func round(_ v:Double) -> Int { Int(v.rounded()) }
+    private static func percent(_ a:Double,_ b:Double) -> Int { Int((a/b*100).rounded()) }
+    /// Six ASCII hex digits; a '#' prefix and an alpha suffix are dropped.
+    private static func hex(_ text:String) -> String? {
+        var s = Array(text.uppercased()); if s.first == "#" { s.removeFirst() }
+        guard (6...8).contains(s.count), s.allSatisfy({ $0.isHexDigit && $0.isASCII }) else { return nil }
+        return String(s.prefix(6))
+    }
+    /// Shoelace area of one closed contour; curves are sampled, so highlights stay small.
+    private static func area(_ s:VectorShape) -> Double {
+        var p:[Vec2] = [], at = Vec2.zero, start = at
+        for c in s.commands {
+            switch c {
+            case .move(let v): at = v; start = v
+            case .line(let v): p.append(at); at = v
+            case .quad(let a,let v): for i in 1...4 { let t = Double(i)/5, u = 1-t; p.append(at*(u*u)+a*(2*t*u)+v*(t*t)) }; at = v
+            case .cubic(let a,let b,let v): for i in 1...4 { let t = Double(i)/5, u = 1-t; p.append(at*(u*u*u)+a*(3*u*u*t)+b*(3*u*t*t)+v*(t*t*t)) }; at = v
+            case .close: if at != start { p.append(at) }; at = start
+            }
+        }
+        guard p.count >= 3 else { return 0 }; var sum = 0.0
+        for i in p.indices { sum += p[i].x*p[(i+1)%p.count].y-p[(i+1)%p.count].x*p[i].y }
+        return abs(sum)/2
+    }
+}

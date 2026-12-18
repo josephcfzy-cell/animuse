@@ -19,6 +19,7 @@ struct ChatView: View {
     @State private var moreResumeEpoch: UUID?
     @State private var showTraceGuide = false
     @State private var showCelSheet = false
+    @State private var novelWorkbench: NovelWorkbenchDraft?
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
     @State private var receiptVisible = true
@@ -306,6 +307,9 @@ struct ChatView: View {
         presentationHost
             .sheet(isPresented: $showTraceGuide) { TraceGuideSheet().environmentObject(vm) }
             .sheet(isPresented: $showCelSheet) { CelExposureSheet().environmentObject(vm) }
+            .sheet(item: $novelWorkbench) { snapshot in
+                NovelWorkbenchSheet(snapshot:snapshot).environmentObject(vm)
+            }
             .sheet(isPresented: $showTasks) {
                 ChatTaskSheet(block: { taskChangeBlock }, canDiscard: { canBrowseTasks }, create: startTask)
                     .environmentObject(vm)
@@ -413,6 +417,15 @@ struct ChatView: View {
         }
         .accessibilityIdentifier("chat.novelPreview")
         .accessibilityHint("使用云端模型预演，可能计费。保留时长和仅本机限制，不导出或配音。")
+        .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+        Button {
+            prepareMenuAction()
+            novelWorkbench = NovelWorkbenchDraft(draft:vm.chatDraft,session:vm.activeChatSessionID,document:vm.documentEpoch)
+        } label: {
+            Label("小说分镜工作台",systemImage:"rectangle.split.3x1")
+        }
+        .accessibilityIdentifier("chat.novelWorkbench")
+        .accessibilityHint("在本机合镜、拆镜并核对每镜时长。只有点“写回草稿”才改输入框，不会发送。")
         .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
         Button {
             prepareMenuAction()
@@ -907,6 +920,17 @@ private struct AgentFilmCard: View {
 enum ChatStoryAction {
     static func movie(_ raw:String) -> String { compose(raw, novel:false) }
     static func novelPreview(_ raw:String) -> String { compose(raw, novel:true) }
+    /// The workbench opens on this text. Prose without a shot list gets the
+    /// preview novel header; a story that already carries a body or per-shot
+    /// clocks keeps its exact input, prefixes included, so every change
+    /// there is the user's and never the menu's.
+    static func novelWorkbench(_ raw:String) -> String {
+        let trimmed = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        let input = StudioReview.request(trimmed)
+        let goal = DirectorRequest.explicitAgentGoal(input.prompt) ?? input.prompt
+        let explicit = FilmAgentStory.storyBody(goal) != nil || FilmAgentStory.ShotTiming.claims(goal)
+        return explicit ? trimmed : novelPreview(trimmed)
+    }
 
     private static func compose(_ raw:String, novel:Bool) -> String {
         let input = StudioReview.request(raw)
@@ -920,6 +944,257 @@ enum ChatStoryAction {
         let header = novel ? "小说成片：" : "剧情成片："
         let lead = agent == nil ? "" : "Agent："
         return prefix + local + lead + header + DirectorRequest.withoutLocalPrefix(goal)
+    }
+}
+
+private struct NovelWorkbenchDraft: Identifiable {
+    let id = UUID()
+    let draft: String
+    let session: UUID
+    let document: UUID
+    let baseline: String
+    init(draft:String, session:UUID, document:UUID) {
+        self.draft = draft
+        self.session = session
+        self.document = document
+        baseline = ChatStoryAction.novelWorkbench(draft)
+    }
+}
+
+/// A local shot list for the composer draft. Parsing, merging and splitting
+/// stay on the device inside this sheet; the draft changes only when the user
+/// says 写回草稿, and never over a draft, chat or document that moved on.
+private struct NovelWorkbenchSheet: View {
+    @EnvironmentObject var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let snapshot: NovelWorkbenchDraft
+    @State private var parsedText: String?
+    @State private var suggestionError: String?
+    @State private var beforeCuts: String?
+    @State private var text: String
+    @State private var tab = 1
+    @State private var plan: NovelEditPlan?
+    @State private var failure: String?
+    @State private var tooLong = false
+    private static let fps = Double(FilmAgentStory.frameRate)
+    private static let parseLimit = 20_000
+
+    init(snapshot:NovelWorkbenchDraft) {
+        self.snapshot = snapshot
+        _text = State(initialValue:snapshot.baseline)
+    }
+
+    /// The composer, the chat or the document moved on while this was open.
+    private var stale: Bool {
+        vm.activeChatSessionID != snapshot.session || vm.documentEpoch != snapshot.document || vm.chatDraft != snapshot.draft
+    }
+
+    private var blocked: String? {
+        if stale { return "草稿、会话或工程已变化，本次不能写回。请取消后重新打开。" }
+        if vm.chatBusy || vm.isPlanning || vm.filmAgent.isRunning || vm.filmAgent.hasDrawingHold { return "请先完成当前操作，再写回草稿。" }
+        return nil
+    }
+
+    private var canWrite: Bool {
+        scenePhase == .active && blocked == nil && !tooLong && failure == nil &&
+            plan != nil && text == parsedText && text != snapshot.draft
+    }
+
+    private func restore() {
+        beforeCuts = nil
+        text = snapshot.baseline
+    }
+
+    private func suggestCuts() {
+        do {
+            let updated = try NovelEditPlan.suggestingCuts(in:text)
+            beforeCuts = text
+            text = updated
+        } catch {
+            suggestionError = error.localizedDescription
+        }
+    }
+
+    private func writeBack() {
+        guard canWrite else { return }
+        vm.chatDraft = text
+        dismiss()
+    }
+
+    private static func seconds(_ frames:Int) -> String {
+        var value = String(format:"%.3f", Double(frames) / fps)
+        while value.hasSuffix("0") { value.removeLast() }
+        if value.hasSuffix(".") { value.removeLast() }
+        return value
+    }
+
+    private static func duration(_ frames:Int?, locked:Bool) -> String {
+        guard locked, let frames else { return "未锁定" }
+        return "\(frames) 帧 · \(seconds(frames)) 秒"
+    }
+
+    private static func speech(_ speaker:String?, _ dialogue:String?) -> String? {
+        switch (speaker, dialogue) {
+        case let (name?, line?): return name + "：“" + line + "”"
+        case let (name?, nil): return name + "：（无台词）"
+        case let (nil, line?): return "“" + line + "”"
+        default: return nil
+        }
+    }
+
+    private static func facts(_ plan: NovelEditPlan) -> String {
+        if plan.localOnly { return "仅本机 · 可编辑，发送后不会请求云端制作" }
+        var items = [plan.preview ? "发送后云端预演" : "发送后云端制作", "可能计费"]
+        if plan.visualReview { items.append("含云端视觉审片") }
+        if plan.cloudVoice { items.append(plan.preview ? "预演不配音" : "云端配音待确认") }
+        return items.joined(separator:" · ")
+    }
+
+    @ViewBuilder private var status: some View {
+        VStack(alignment:.leading, spacing:4) {
+            if let failure {
+                Label(failure, systemImage:"exclamationmark.triangle.fill")
+                    .font(.subheadline).foregroundStyle(.red)
+                    .fixedSize(horizontal:false,vertical:true)
+                Text(verbatim:"到「原文」修改标点或时长后会自动重新解析。")
+                    .font(.caption).foregroundStyle(Theme.secondary)
+            } else if tooLong {
+                Text(verbatim:"原文超过 \(Self.parseLimit) 字，未解析。请删减后再写回。")
+                    .font(.subheadline).foregroundStyle(.red)
+            } else if let plan {
+                HStack(alignment:.firstTextBaseline) {
+                    Text(verbatim:plan.locked ? "总时长 \(plan.seconds) 秒 · 已锁定" : "总时长约 \(plan.seconds) 秒 · 未锁定")
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                    Spacer()
+                    Text(verbatim:"\(plan.rows.count) 镜").font(.subheadline).foregroundStyle(Theme.secondary)
+                }
+                Text(verbatim:Self.facts(plan))
+                    .font(.caption).foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+            } else {
+                Text(verbatim:"正在本机解析…").font(.caption).foregroundStyle(Theme.secondary)
+            }
+        }
+        .frame(maxWidth:.infinity, alignment:.leading)
+        .padding(.horizontal,16).padding(.bottom,8)
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button("恢复打开时文字") { restore() }
+            .buttonStyle(.bordered)
+            .disabled(text == snapshot.baseline)
+            .accessibilityIdentifier("chat.novelWorkbench.restore")
+        Button("写回草稿") { writeBack() }
+            .buttonStyle(.borderedProminent)
+            .disabled(!canWrite)
+            .accessibilityIdentifier("chat.novelWorkbench.write")
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing:0) {
+                Picker("视图", selection:$tab) {
+                    Text("原文").tag(1)
+                    Text("分镜").tag(0)
+                }
+                .pickerStyle(.segmented).padding(.horizontal,16).padding(.vertical,8)
+                status
+                if tab == 0 {
+                    ScrollView {
+                        LazyVStack(alignment:.leading, spacing:10) {
+                            if let plan {
+                                ForEach(plan.rows.indices, id:\.self) { index in
+                                    let row = plan.rows[index]
+                                    VStack(alignment:.leading, spacing:6) {
+                                        Text(verbatim:"镜 \(row.number)" + (row.beat.map { " · 原句 \($0)" } ?? " · 补镜"))
+                                            .font(.subheadline.weight(.semibold))
+                                        Text(verbatim:Self.duration(row.frames, locked:plan.locked))
+                                            .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                                        Text(verbatim:row.text)
+                                            .font(.body).textSelection(.enabled)
+                                            .fixedSize(horizontal:false,vertical:true)
+                                        if let speech = Self.speech(row.speaker, row.dialogue) {
+                                            Text(verbatim:speech).font(.body)
+                                        }
+                                    }
+                                    .frame(maxWidth:.infinity, alignment:.leading)
+                                    .padding(12)
+                                    .background(Theme.card,in:RoundedRectangle(cornerRadius:12))
+                                    .accessibilityIdentifier("chat.novelWorkbench.row.\(index)")
+                                }
+                            }
+                        }
+                        .padding(16)
+                    }
+                } else {
+                    VStack(alignment:.leading, spacing:6) {
+                        TextEditor(text:Binding(get:{text},set:{ value in
+                            if value != text { beforeCuts = nil }
+                            text = value
+                        }))
+                            .frame(maxWidth:.infinity, minHeight:60, maxHeight:.infinity)
+                            .accessibilityIdentifier("chat.novelWorkbench.editor")
+                        HStack {
+                            Button("按转折拆镜") { suggestCuts() }
+                                .disabled(parsedText != text || plan?.locked != false)
+                                .accessibilityIdentifier("chat.novelWorkbench.split")
+                            if let previous = beforeCuts {
+                                Button("撤销拆镜") { text = previous; beforeCuts = nil }
+                            }
+                        }.font(.subheadline)
+                        if let suggestionError {
+                            Text(verbatim:suggestionError).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text(verbatim:"句号分镜，逗号合镜。可按“忽然”“与此同时”等转折拆镜。在本机编辑，写回后仍需手动发送。")
+                            .font(.caption).foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("小说分镜工作台").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消", role:.cancel) { dismiss() } }
+            }
+            .safeAreaInset(edge:.bottom) {
+                VStack(spacing:8) {
+                    if let blocked {
+                        Text(verbatim:blocked)
+                            .font(.caption).foregroundStyle(.red)
+                            .frame(maxWidth:.infinity, alignment:.leading)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                    if typeSize.isAccessibilitySize {
+                        VStack(spacing:8) { actions }
+                    } else {
+                        HStack(spacing:12) { actions }
+                    }
+                }
+                .padding(.horizontal,16).padding(.vertical,10).background(.bar)
+            }
+            .task(id:text) {
+                // Parsed once the typing pauses, never per keystroke.
+                plan = nil; parsedText = nil; failure = nil; tooLong = false; suggestionError = nil
+                guard text.utf16.count <= Self.parseLimit else { tooLong = true; return }
+                guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+                    failure = "没有可分镜的正文。"; return
+                }
+                do { try await Task.sleep(for:.milliseconds(260)) } catch { return }
+                guard !Task.isCancelled else { return }
+                do {
+                    let parsed = try NovelEditPlan(text)
+                    guard !Task.isCancelled else { return }
+                    parsedText = text
+                    plan = parsed
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    failure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    if tab == 0 { tab = 1 }
+                }
+            }
+        }
     }
 }
 

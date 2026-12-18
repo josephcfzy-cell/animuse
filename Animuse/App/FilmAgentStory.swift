@@ -1882,5 +1882,162 @@ enum FilmAgentStory {
         return names.sorted { $0.1 < $1.1 }.map(\.0)
     }
 
+    /// Data layer of the purely local, editable novel storyboard workbench.
+    /// One call reads a complete draft the way the film route does: the same
+    /// preview, offline, Agent and consent handling, then the production story,
+    /// voice and shot-clock parsers. Nothing is requested, rendered or written
+    /// and no value is guessed; a draft that cannot be read throws.
+    struct NovelEditPlan {
+        struct Row {
+            /// One-based shot number.
+            let number: Int
+            /// One-based authored sentence; nil for a shot the film adds to reach its shot floor.
+            let beat: Int?
+            /// The visual sentence with its spoken words removed, or `coverageText`.
+            let text: String
+            /// The credited speaker: nil without dialogue and for off-camera narration.
+            let speaker: String?
+            /// The user's own line, verbatim. It is never read as a directive.
+            let dialogue: String?
+            /// Frames of this cut while the user's schedule locks the shots, else nil.
+            let frames: Int?
+        }
+
+        /// Whole-film clock in integral seconds; locked cuts stay frame-exact in `Row.frames`.
+        let seconds: Int
+        /// One row per real shot in shot order. No shot or sentence is merged or dropped.
+        let rows: [Row]
+        /// Only the standalone multi-line opt-in in the draft, never a name or a spoken line.
+        let cloudVoice: Bool
+        /// Only the closing consent line, reported as written even beside `localOnly`.
+        let visualReview: Bool
+        /// An explicit offline direction. The prefix itself never reaches a row.
+        let localOnly: Bool
+        /// A preview prefix, or an explicit no-export direction in the dialogue-free brief.
+        let preview: Bool
+        /// True while the user's per-shot schedule fixes every cut.
+        let locked: Bool
+
+        /// Row text of a shot no authored sentence owns. Synthetic coverage
+        /// carries no authored action or control.
+        static let coverageText = "补镜：原稿没有对应句子，由本机补足最少 \(FilmAgentStory.storyShots.lowerBound) 镜。"
+        /// The composer's UTF-8 ceiling for one film draft.
+        static let byteLimit = 4800
+
+        private static let unreadable = DirectionFailure("没有可读取的成片头。请以「小说成片：」或「剧情成片：」开头，并在冒号后写故事。")
+        private static let tooLong = DirectionFailure("草稿超过 \(byteLimit) 字节，未读取。请在本地删减后再打开工作台。")
+        private static let misaligned = DirectionFailure("镜头与原句没有对齐，未打开工作台。请用句号分开每句剧情后重试。")
+        private static let outOfRange = DirectionFailure("成片须为 6–60 整秒、3–24 镜，未打开工作台。请删减剧情或调整片长。")
+
+        init(_ raw: String) throws {
+            guard raw.utf8.count <= Self.byteLimit else { throw Self.tooLong }
+            // The chat controller's order: preview prefix, offline direction,
+            // Agent prefix, then the closing visual-review consent line. Each
+            // stays a flag of the plan; none of them reaches a row.
+            let input = StudioReview.request(raw)
+            let localOnly = DirectorRequest.requestsLocalOnly(input.prompt)
+            var text = localOnly ? DirectorRequest.withoutLocalPrefix(input.prompt) : input.prompt
+            if let goal = DirectorRequest.explicitAgentGoal(text) { text = goal }
+            let consent = DirectorVisualConsent.split(text.trimmingCharacters(in:.whitespacesAndNewlines))
+            text = consent.story
+            guard FilmAgentStory.storyBody(text)?.isEmpty == false else { throw Self.unreadable }
+            // A malformed shot clock fails here with the production message.
+            let timing = try FilmAgentStory.ShotTiming.parse(text)
+            let voice = try FilmAgentStory.VoicePlan.parse(text)
+            guard let visual = FilmAgentStory.storyBody(voice.story) else { throw Self.misaligned }
+            let beats = FilmAgentStory.storyBeats(visual)
+            // The film's own alignment: authored sentences keep their shot and
+            // short stories get the coverage shots the film really renders.
+            let alignment = FilmAgentStory.shotBeatAlignment(beats)
+            guard beats.count == voice.beatCount, beats.count <= FilmAgentStory.storyShots.upperBound,
+                  alignment.count == max(FilmAgentStory.storyShots.lowerBound, beats.count),
+                  voice.cues.count == voice.speakingBeats.count,
+                  Set(voice.speakingBeats).count == voice.speakingBeats.count,
+                  (timing?.frames.count ?? alignment.count) == alignment.count else { throw Self.misaligned }
+            var rows: [Row] = []
+            for (shot, authored) in alignment.enumerated() {
+                // Inverse of authoredShotIndex: a single sentence owns the middle shot.
+                let index = authored == nil ? nil : shot - (beats.count == 1 ? 1 : 0)
+                if authored != nil {
+                    guard let index, beats.indices.contains(index), beats[index] == authored else { throw Self.misaligned }
+                }
+                let cue = index.flatMap { voice.speakingBeats.firstIndex(of:$0) }
+                // A credited speaker is optional: off-camera narration has none.
+                rows.append(.init(number:shot+1, beat:index.map { $0+1 }, text:authored ?? Self.coverageText,
+                                  speaker:cue.flatMap { voice.cues[$0].actor }, dialogue:cue.map { voice.cues[$0].text },
+                                  frames:timing?.frames[shot]))
+            }
+            let seconds = try FilmAgentStory.checkedLength(DirectorRequest(brief:text))
+            guard FilmAgentStory.storyShots.contains(rows.count), FilmAgentStory.storySeconds.contains(seconds) else {
+                throw Self.outOfRange
+            }
+            self.seconds = seconds
+            self.rows = rows
+            cloudVoice = voice.miMo
+            visualReview = consent.enabled
+            self.localOnly = localOnly
+            preview = input.preview || DirectorRequest.requestsPreviewOnly(text)
+            self.locked = timing != nil
+        }
+    }
 }
+
+extension FilmAgentStory.NovelEditPlan {
+    /// Turn words that may open a new shot after a comma. The list is closed:
+    /// an unknown transition is left to the user's own punctuation.
+    private static let turns = ["突然","忽然","就在这时","与此同时","没想到","不料","然而","可是",
+                                "转眼间","下一秒","却发现","只见"]
+    /// Paired marks whose contents (dialogue, scene and stage labels, titles)
+    /// are never edited by the automatic pass.
+    private static let kept: [Character: Character] = ["“":"”","「":"」","『":"』","\"":"\"","【":"】",
+                                                       "（":"）","(":")","《":"》","‘":"’"]
+
+    /// An optional cut pass on the editor's copy. It only turns a comma into a
+    /// full stop where a closed list of turn words opens a new action. All
+    /// words, quotes, stage labels and delivery controls are kept, and a
+    /// locked shot list is authoritative: it is never rewritten.
+    static func suggestingCuts(in raw: String) throws -> String {
+        let original = try Self(raw)
+        guard !original.locked else { throw DirectionFailure("已锁定逐镜时长，请先手动调整时长表。") }
+        var closing: [Character] = []
+        var result = "", clause = 0
+        for index in raw.indices {
+            let c = raw[index]
+            if closing.last == c { closing.removeLast() }
+            else if let end = Self.kept[c] { closing.append(end) }
+            if !closing.isEmpty { result.append(c); continue }
+            // Only a comma that already owns a clause can end a shot.
+            if "，,".contains(c), clause >= 4 {
+                let rest = raw[raw.index(after: index)...].drop(while: { $0 == " " || $0 == "\t" })
+                if Self.turns.contains(where: { rest.hasPrefix($0) }) {
+                    result.append("。")
+                    clause = 0
+                    continue
+                }
+            }
+            result.append(c)
+            if "，,。！？!?；;：:\r\n".contains(c) { clause = 0 }
+            else if !c.isWhitespace { clause += 1 }
+        }
+        guard closing.isEmpty, result != raw else {
+            throw DirectionFailure("没有找到可安全拆开的转折句，可手动修改标点。")
+        }
+        let proposed = try Self(result)
+        let before = original.rows.filter { $0.dialogue != nil }
+        let after = proposed.rows.filter { $0.dialogue != nil }
+        guard proposed.rows.compactMap(\.beat).count > original.rows.compactMap(\.beat).count,
+              before.count == after.count,
+              zip(before, after).allSatisfy({ $0.speaker == $1.speaker && $0.dialogue == $1.dialogue }),
+              original.preview == proposed.preview, original.localOnly == proposed.localOnly,
+              original.visualReview == proposed.visualReview,
+              original.cloudVoice == proposed.cloudVoice else {
+            throw DirectionFailure("拆镜可能影响对白归属或制作选项，已保留原稿。")
+        }
+        return result
+    }
+}
+
+/// Bare-name alias: the type lives beside the film parsers, while callers in
+/// other files write `NovelEditPlan(raw)`.
+typealias NovelEditPlan = FilmAgentStory.NovelEditPlan
 

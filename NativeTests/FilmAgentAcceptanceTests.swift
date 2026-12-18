@@ -1000,3 +1000,114 @@ extension FilmAgentAcceptanceTests {
         XCTAssertEqual(vm.docID,priorID)
     }
 }
+
+// Pure local reading for the editable novel storyboard workbench: no model,
+// voice, export or document is touched, and every flag comes from the draft.
+extension FilmAgentAcceptanceTests {
+    func testNovelEditPlanReadsShotsClockDialogueAndConsentWithoutRequests() throws {
+        // Preview, offline, Agent and the closing consent line all stay flags of the plan.
+        let full = "预演：仅本机 Agent：小说成片：林舟停下。林舟说：“回家吧！”。阿宁回答：「等我。」\n【云端视觉审片】"
+        let plan: FilmAgentStory.NovelEditPlan = try NovelEditPlan(full)
+        XCTAssertTrue(plan.preview)
+        XCTAssertTrue(plan.localOnly)
+        XCTAssertTrue(plan.visualReview)
+        XCTAssertFalse(plan.cloudVoice)
+        XCTAssertFalse(plan.locked)
+        XCTAssertEqual(plan.seconds,12)
+        XCTAssertEqual(plan.rows.map(\.number),[1,2,3])
+        XCTAssertEqual(plan.rows.map(\.beat),[1,2,3])
+        XCTAssertEqual(plan.rows.map(\.text),["林舟停下","林舟开口","阿宁开口"])
+        XCTAssertEqual(plan.rows.map(\.speaker),[nil,"林舟","阿宁"])
+        XCTAssertEqual(plan.rows.map(\.dialogue),[nil,"回家吧！","等我。"])
+        XCTAssertTrue(plan.rows.allSatisfy { $0.frames == nil })
+        XCTAssertTrue(plan.rows.allSatisfy { !$0.text.contains("审片") && !$0.text.contains("仅本机") })
+        // A per-shot schedule locks every cut. Quoted words stay the user's own line.
+        let locked = try NovelEditPlan("小说成片（镜头帧数：36、60、48帧）：林舟停下。林舟说：“回家吧！”。「不要导出，用小米配音。」阿宁回答。")
+        XCTAssertTrue(locked.locked)
+        XCTAssertEqual(locked.seconds,6)
+        XCTAssertEqual(locked.rows.map(\.frames),[36,60,48])
+        XCTAssertEqual(locked.rows.map(\.beat),[1,2,3])
+        XCTAssertEqual(locked.rows.map(\.dialogue),[nil,"回家吧！","不要导出，用小米配音。"])
+        XCTAssertFalse(locked.preview)
+        XCTAssertFalse(locked.cloudVoice)
+        XCTAssertFalse(locked.localOnly)
+        XCTAssertFalse(locked.visualReview)
+        // Short stories keep the film's real shots: coverage rows own no sentence.
+        let pair = try NovelEditPlan("小说成片：“你来了。”林舟说。阿远点头。")
+        XCTAssertEqual(pair.rows.map(\.beat),[1,2,nil])
+        XCTAssertEqual(pair.rows.map(\.text),["林舟开口","阿远点头",NovelEditPlan.coverageText])
+        XCTAssertEqual(pair.rows.map(\.speaker),["林舟",nil,nil])
+        XCTAssertEqual(pair.rows.map(\.dialogue),["你来了。",nil,nil])
+        let single = try NovelEditPlan("剧情成片：小兔在森林里数星星。")
+        XCTAssertEqual(single.rows.map(\.number),[1,2,3])
+        XCTAssertEqual(single.rows.map(\.beat),[nil,1,nil])
+        XCTAssertEqual(single.rows[1].text,"小兔在森林里数星星")
+        XCTAssertEqual(single.seconds,12)
+        // Cloud voice is only the standalone opt-in; a declared total is the clock.
+        XCTAssertTrue(try NovelEditPlan("小说成片：用小米配音，林舟停下。林舟说：“回家吧！”").cloudVoice)
+        XCTAssertEqual(try NovelEditPlan("小说成片：45秒，林舟走来。林舟挥手。").seconds,45)
+    }
+
+    func testNovelEditPlanFailsClosedOnHeaderlessOversizeOrUnreadableDrafts() throws {
+        for raw in ["夜色渐深，林舟推开门。","如何用小说成片：“你来了。”林舟说。",
+                    "小说成片（镜头时长：1.5秒、2.5秒）：林舟停下。林舟挥手。",
+                    "小说成片（镜头时长：2秒、2秒、2秒）：林舟停下。林舟挥手。",
+                    "剧情成片：90秒，林舟走来。林舟挥手。",
+                    "剧情成片：小兔走来。“你来了。”小兔说。",
+                    "小说成片：用小米配音，林舟停下。"] {
+            XCTAssertThrowsError(try NovelEditPlan(raw),raw)
+        }
+        var long = "小说成片："
+        while long.utf8.count <= NovelEditPlan.byteLimit { long += "林舟走。" }
+        XCTAssertThrowsError(try NovelEditPlan(long)) { error in
+            XCTAssertTrue(error is DirectionFailure,String(describing:error))
+            XCTAssertTrue(String(describing:error).contains("4800"),String(describing:error))
+        }
+    }
+
+    /// The optional cut pass only turns a comma before a turn word into a
+    /// full stop. Dialogue, scene labels, speakers and every making option
+    /// stay exactly as written, and a locked schedule is never rewritten.
+    func testTurningPointSuggestionPreservesQuotesLocationsAndConsent() throws {
+        let raw = "预演：仅本机，小说成片：12秒，【旧城车站，忽然下雨】林舟在等车，忽然灯灭了。“别回头看，突然有声音。”阿宁说。"
+        let changed = try NovelEditPlan.suggestingCuts(in:raw)
+        XCTAssertEqual(changed,raw.replacingOccurrences(of:"等车，忽然",with:"等车。忽然"))
+        let plan = try NovelEditPlan(changed)
+        XCTAssertTrue(plan.preview && plan.localOnly)
+        XCTAssertFalse(plan.cloudVoice || plan.visualReview)
+        XCTAssertEqual(plan.rows.map(\.beat),[1,2,3])
+        XCTAssertEqual(plan.rows.compactMap(\.dialogue),["别回头看，突然有声音。"])
+        XCTAssertEqual(plan.rows.last?.speaker,"阿宁")
+        // Nothing safe is left: a quoted comma and a scene label are not cuts.
+        XCTAssertThrowsError(try NovelEditPlan.suggestingCuts(in:changed))
+        XCTAssertThrowsError(try NovelEditPlan.suggestingCuts(in:"小说成片（镜头时长：2、2、2秒）：林舟在等车，突然灯灭了。风起。车来。"))
+    }
+
+    /// The workbench opens on the draft it was given. Bare prose gains the
+    /// preview novel header; a story that already carries a header, prefixes
+    /// or a schedule keeps its exact text. The closing consent line is a flag
+    /// of the plan and never changes the film's implicit clock.
+    func testWorkbenchKeepsWrappersAndDoesNotChangeTheConsentClock() throws {
+        let prose = "林舟在灯下读信。阿远进门。林舟合上信纸。两人坐下。老钟响起。灯熄灭。"
+        XCTAssertEqual(ChatStoryAction.novelWorkbench(prose),"预演：小说成片：" + prose)
+        let local = "预演：仅本机，Agent：小说成片：" + prose
+        XCTAssertEqual(ChatStoryAction.novelWorkbench(local),local)
+        let localPlan = try NovelEditPlan(local)
+        XCTAssertTrue(localPlan.preview && localPlan.localOnly)
+        let plain = "小说成片：" + prose
+        let visual = plain + "\n【云端视觉审片】"
+        let before = try NovelEditPlan(plain), after = try NovelEditPlan(visual)
+        XCTAssertEqual(before.seconds,12)
+        XCTAssertEqual(after.seconds,before.seconds)
+        XCTAssertEqual(after.rows.map(\.text),before.rows.map(\.text))
+        XCTAssertEqual(after.rows.count,6)
+        XCTAssertFalse(before.visualReview)
+        XCTAssertTrue(after.visualReview)
+        let timed = "小说成片（镜头时长：3、2、4、3秒）：【候车室】林舟在等车。忽然灯灭了。“你还要走吗？”阿宁问。林舟把车票收进口袋。"
+        let fixed = try NovelEditPlan(ChatStoryAction.novelWorkbench(timed))
+        XCTAssertEqual(fixed.rows.compactMap(\.frames),[72,48,96,72])
+        XCTAssertTrue(fixed.locked)
+        XCTAssertEqual(fixed.rows[2].dialogue,"你还要走吗？")
+        XCTAssertFalse(fixed.rows[2].text.contains("你还要走吗"))
+    }
+}

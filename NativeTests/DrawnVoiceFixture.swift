@@ -355,4 +355,89 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertEqual(StoryReviewProtocol.count, 4)
     }
 }
+
+/// Same-actor guard: a repair may redraw, but the actor must survive it.
+final class DirectorIdentityAnchorTests: XCTestCase {
+    private static let trusted = ["远腿","远臂","尾","躯干","头","近腿","近臂","衣带","饰物"]
+    private static func box(_ ink:String,_ x:Int,_ y:Int,_ w:Int,_ h:Int) -> String {
+        "\(ink) M \(x) \(y) L \(x+w) \(y) L \(x+w) \(y+h) L \(x) \(y+h) Z"
+    }
+    /// A seven-piece, 23-contour actor; every argument is a repair dial.
+    private func actor(_ ink:[String:String] = [:], headWidth:Int = 90, headHeight:Int = 90, headX:Int = 0, pivotY:Double = -440, tail:Bool = true) -> [DirectorPart] {
+        let c = { (key:String, fallback:String) in ink[key] ?? fallback }
+        let x = headX-headWidth/2
+        var parts = [
+            DirectorPart("头",Double(headX),pivotY,[Self.box(c("skin","F0C8A0"),x,-500,headWidth,headHeight),
+                Self.box(c("hair","2B1B17"),x,-500,headWidth,headHeight*3/7), Self.box(c("eye","FFFFFF"),headX-24,-448,10,8),
+                Self.box(c("eye","FFFFFF"),headX+14,-448,10,8), Self.box(c("glint","FFFFFF"),headX+21,-446,3,2)].joined(separator:"\n")),
+            DirectorPart("躯干",0,-300,[Self.box(c("coat","2E4A7D"),-70,-420,140,170), Self.box(c("belt","1A1A1A"),-70,-300,140,14),
+                Self.box(c("shirt","E8E4DC"),-14,-420,28,40), Self.box(c("buckle","D4AF37"),-4,-297,8,8)].joined(separator:"\n")),
+            DirectorPart("近臂",75,-405,[Self.box(c("coat","2E4A7D"),70,-415,30,100), Self.box(c("shirt","E8E4DC"),70,-320,30,8),
+                Self.box(c("skin","F0C8A0"),70,-312,30,14)].joined(separator:"\n")),
+            DirectorPart("远臂",-75,-405,[Self.box("22345A",-100,-415,30,100), Self.box("1A1A1A",-100,-320,30,8),
+                Self.box("8A6A50",-100,-312,30,14)].joined(separator:"\n")),
+            DirectorPart("近腿",32,-240,[Self.box(c("trousers","3A3F4A"),5,-255,55,220), Self.box("1A1A1A",5,-35,55,35),
+                Self.box("D4AF37",30,-250,3,60)].joined(separator:"\n")),
+            DirectorPart("远腿",-32,-240,[Self.box(c("trousers","3A3F4A"),-60,-255,55,220), Self.box("1A1A1A",-60,-35,55,35),
+                Self.box("D4AF37",-33,-250,3,60)].joined(separator:"\n"))
+        ]
+        if tail { parts.append(DirectorPart("尾",75,-290,[Self.box(c("tail","C84A2B"),75,-300,65,40), Self.box("F2E6D8",130,-300,10,40)].joined(separator:"\n"))) }
+        return parts
+    }
+    private func accepts(_ anchor:DirectorIdentityAnchor,_ revised:[DirectorPart], file:StaticString = #filePath, line:UInt = #line) {
+        XCTAssertNoThrow(try anchor.validate(revised), file:file, line:line)
+    }
+    private func refuses(_ anchor:DirectorIdentityAnchor,_ revised:[DirectorPart],_ reason:String, file:StaticString = #filePath, line:UInt = #line) {
+        XCTAssertThrowsError(try anchor.validate(revised), file:file, line:line) { error in
+            XCTAssertTrue((error as? DirectionFailure)?.message.contains(reason) == true, "\(error)")
+        }
+    }
+
+    func testPromptCarriesOnlyTrustedPartsNumbersAndColours() throws {
+        let anchor = try DirectorIdentityAnchor(parts:actor())
+        let fixed:Set<String> = ["parts","head/torso-height","head-height/total-height","total-height","total-width"]
+        let tokens = anchor.prompt.split(whereSeparator:{ $0 == " " || $0 == "\n" }).map(String.init)
+        XCTAssertGreaterThanOrEqual(tokens.count, 20)
+        for token in tokens {
+            XCTAssertTrue(fixed.contains(token) || Self.trusted.contains(token) ||
+                          token.range(of:#"^[WH]?\d+$|^[0-9A-F]{6}$"#,options:.regularExpression) != nil, token)
+        }
+    }
+
+    func testSameActorSurvivesRepairs() throws {
+        let anchor = try DirectorIdentityAnchor(parts:actor())
+        accepts(anchor, actor().reversed())
+        accepts(anchor, actor().map { $0.lookingLeft() })
+        accepts(anchor, actor(pivotY:-470))
+        accepts(anchor, actor(["skin":"F2CAA2","coat":"304C7F"], headWidth:96, headHeight:96))
+        accepts(anchor, actor(["glint":"FFD27F","eye":"3B6FB0"]))
+    }
+
+    func testAnotherActorIsRefusedWithAReason() throws {
+        let bare = try DirectorIdentityAnchor(parts:actor(tail:false)), tailed = try DirectorIdentityAnchor(parts:actor())
+        refuses(bare, actor(), "部件"); refuses(tailed, actor(tail:false), "部件")
+        refuses(tailed, actor(["skin":"7FB34A"]), "主色"); refuses(tailed, actor(["hair":"E8C070"]), "主色"); refuses(tailed, actor(["coat":"A23B3B"]), "主色")
+        refuses(tailed, actor(headWidth:150), "头部宽度"); refuses(tailed, actor(headHeight:140), "头部高度"); refuses(tailed, actor(headX:60), "相对位置")
+    }
+
+    func testOnlyLegitimateModelArtIsAnchored() throws {
+        XCTAssertThrowsError(try DirectorIdentityAnchor(parts:Array(actor().prefix(3))))
+        XCTAssertThrowsError(try DirectorIdentityAnchor(parts:actor()+[DirectorPart("饰物",90,-280,Self.box("D4AF37",100,-290,20,20))]))
+        let anchor = try DirectorIdentityAnchor(parts:actor())
+        XCTAssertThrowsError(try anchor.validate(Array(actor().prefix(3))))
+    }
+
+    /// The anchor admits the art the drawing validator admits. Both legs of
+    /// the fixture stand on the ground line, whose bounds reach past y = 0 by
+    /// half a stroke, and a part drawn only as flat line work still anchors.
+    func testArtTheDrawingValidatorAdmitsIsAnchored() throws {
+        let flat = "D4AF37 M 100 -470 L 130 -470 L 100 -470 Z"
+        let anchored = try DirectorIdentityAnchor(parts:actor()+[DirectorPart("饰物",110,-470,flat)])
+        XCTAssertTrue(anchored.prompt.hasPrefix("parts 远腿 远臂 尾 躯干 头 近腿 近臂 饰物"))
+        accepts(anchored, actor()+[DirectorPart("饰物",110,-470,flat)])
+        // Beyond the stage the drawing validator would have refused it.
+        let wide = DirectorPart("尾",75,-290,Self.box("C84A2B",75,-300,260,40))
+        XCTAssertThrowsError(try DirectorIdentityAnchor(parts:actor().map { $0.joint == "尾" ? wide : $0 }))
+    }
+}
 #endif

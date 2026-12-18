@@ -126,7 +126,15 @@ while IFS= read -r -d '' f; do sources+=("$f"); done < <(
 } > "$scratch/Errors.swift"
 sed '/^\/\/ MARK: - Document-local conversation controller/,$d' Animuse/App/AppModel+ChatTasks.swift > "$scratch/TaskContext.swift"
 sed -n '/^struct ChatMessage:/,/^}/p' Animuse/App/AppModel+Chat.swift >> "$scratch/TaskContext.swift"
-sources+=(Animuse/App/ChatTaskStore.swift "$scratch/TaskContext.swift" FilmAgentTests/RecoveryChecks.swift)
+# The novel storyboard workbench reads the composer's preview prefix with the
+# production reader. The review record itself is bound to an open document and
+# stays out of this host; only that one static function is compiled here.
+{
+  echo 'enum StudioReview {'
+  sed -n '/^    static func request(/,/^    }/p' Animuse/AI/StudioReview.swift
+  echo '}'
+} > "$scratch/StudioRequest.swift"
+sources+=(Animuse/App/ChatTaskStore.swift "$scratch/TaskContext.swift" "$scratch/StudioRequest.swift" FilmAgentTests/RecoveryChecks.swift)
 sources+=(Animuse/AI/CloudWire.swift)
 "$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel,DirectorArt,DirectorStage,ProductionAgent,AppModel+Chat,ChatAttachmentDraft}.swift Animuse/UI/ChatView.swift NativeTests/FilmAgentAcceptanceTests.swift NativeTests/DrawnVoiceFixture.swift
 "$sw" -whole-module-optimization -num-threads 1 -DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \

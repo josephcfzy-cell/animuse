@@ -1,0 +1,88 @@
+"""Source-only invariants for draft editing and visual repair. No Apple runtime."""
+from pathlib import Path
+import re
+
+app = Path(__file__).resolve().parents[1] / "Animuse"
+chat = (app / "UI/ChatView.swift").read_text()
+director = (app / "UI/DirectorSheet.swift").read_text()
+movie = (app / "App/AppModel+FilmAgent.swift").read_text()
+service = (app / "App/ProductionAgent.swift").read_text()
+story = (app / "App/FilmAgentStory.swift").read_text()
+
+
+def between(code, start, end):
+    return code.split(start, 1)[1].split(end, 1)[0]
+
+
+sheet = between(chat, "private struct NovelWorkbenchSheet:", "private struct FilmVoiceReviewSheet:")
+assert sheet.count("vm.chatDraft = ") == 1
+assert "guard canWrite else" in between(sheet, "private func writeBack()", "vm.chatDraft = text")
+for required in ("vm.activeChatSessionID != snapshot.session", "vm.documentEpoch != snapshot.document",
+                 "vm.chatDraft != snapshot.draft", "text == parsedText", "scenePhase == .active",
+                 "NovelEditPlan(text)", "NovelEditPlan.suggestingCuts(in:text)"):
+    assert required in sheet, required
+for forbidden in ("sendFromComposer(", "sendChat(", "runConversationFilm(", "DirectorService(",
+                  "createDocument(", "URLSession", "UserDefaults", "vm.project ="):
+    assert forbidden not in sheet, forbidden
+assert "static func suggestingCuts" in story
+assert "original.cloudVoice == proposed.cloudVoice" in story
+assert "original.visualReview == proposed.visualReview" in story
+assert "original.localOnly == proposed.localOnly" in story
+assert "original.preview == proposed.preview" in story
+assert "checkedLength(DirectorRequest(brief:raw," in movie
+for source in (movie, director):
+    assert "original:revisedSources[i]" in source
+    assert "DirectorVisualReview.summary(second)" in source
+    assert source.index("repairVisualAssets(") < source.index("redrawOriginalActor(")
+redraw = between(service, "func redrawOriginalActor(", "\n}\n")
+assert "case .drawing(let parts) = original" in redraw
+assert "DirectorIdentityAnchor(parts:parts)" in redraw
+assert "anchor.validate(parts)" in redraw
+assert redraw.count("try validateParts(") == 2
+assert "anchor.prompt" in redraw
+assert not re.search(r"\b(brief|reviewPNGs|project|chatDraft)\b", redraw)
+
+# The kept cast is the user's switch and nothing else. Only the rule text
+# reaches the request, the answer is compared with the approved board before
+# anything is replaced, and going back to the first step drops the switch.
+def ordered(section, *needles):
+    start = 0
+    for needle in needles:
+        pos = section.find(needle, start)
+        assert pos != -1, f"missing or out of order: {needle}"
+        start = pos + len(needle)
+
+
+lock = between(director, "struct DirectorCastLock {", "@MainActor\nstruct DirectorSheet")
+assert "board.cast == original.cast" in lock
+assert "board.sharedArtDirection == original.sharedArtDirection" in lock
+assert "board.requirePerformanceArt(i,parts:parts)" in lock
+assert "DirectorStage.requireHandshakeArm(true,in:parts)" in lock
+assert "DirectorDrawing.requireArm(board.needsTimedArm(i),in:parts)" in lock
+assert "where branches[i] == nil" in lock, "imported material is not original artwork"
+rule = between(lock, 'static let instruction = "', '"\n')
+assert "previous board's cast array unchanged" in rule
+assert "$" not in rule and ".design" not in rule, "the rule text never interpolates the draft"
+ordered(director, "@State private var keepCast = false", 'Toggle("重新分镜时保留选角",isOn:$keepCast)',
+        "private func plan()", "DirectorCastLock(board:board,drawings:drawings,branches:branches)",
+        "client.reviewedBoard(system:instruction,input:input,brief:visualBrief)",
+        "try lock?.validate(checked)", "try client.authorize?()", "board = response",
+        "branches = lock?.branches ?? [:]")
+assert "if lock != nil { instruction += DirectorCastLock.instruction }" in director
+assert "failure = nil; keepCast = false }" in director
+# A re-plan request still encodes only the required names, the previous board
+# and the revision: never the artwork or the chosen imported material.
+plan = between(director, "private func plan()", "private func render()")
+encoded = re.findall(r"JSONEncoder\(\)\.encode\((\w+)\)", plan)
+assert encoded == ["names", "b", "revision"], encoded
+
+# Independent index oracle for the editing/production receipts. Repeated
+# sentences have distinct numerical owners even when their text is identical.
+for count in range(1, 25):
+    authored = list(range(1, count + 1))
+    rows = ([None] if count == 1 else []) + authored + ([None] if count < 3 else [])
+    assert len(rows) == max(3, count)
+    for shot, line in enumerate(rows):
+        if line is not None:
+            assert shot == line - 1 + int(count == 1)
+print("PASS source-only: local novel draft, clock, actor repair and 24 index plans")
