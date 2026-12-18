@@ -71,12 +71,16 @@ extension StudioChatTests {
         check(!HTMExport.textMarkup(layer).contains("font-style") && HTMExport.textMarkup(layer).contains("font-family=\"-apple-system"),
               "plain text keeps the system font without italic")
         // The text scene action forwards italic and fontFamily to the new TextSpec.
-        if let textPlan = try? PlanParser.parse(#"[{"preset":"text","text":"标题","italic":true,"fontFamily":" Georgia ","hint":"static"}]"#) {
+        if let textPlan = try? PlanParser.parse(#"[{"preset":"text","text":"标题","italic":true,"fontFamily":" Georgia ","tracking":0.1,"strokeWidth":0.12,"boxWidth":160,"hint":"static"}]"#) {
             var p = Project(); p.canvasWidth = 640; p.canvasHeight = 360; p.fps = 24; p.duration = 1
             let r = ActionApplier.applyScene(textPlan.actions[0], project: &p, at: 0)
-            let t = p.layers.first(where: { $0.kind == .text })?.text
-            check(r?.status == "text" && t?.italic == true && t?.fontFamily == "Georgia",
-                  "text action forwards italic and font family")
+            let layer = p.layers.first(where: { $0.kind == .text })
+            let t = layer?.text
+            let expected = TextFactory.estimateBounds(text: "标题", fontSize: 120, boxWidth: 160, tracking: 0.1)
+            check(r?.status == "text" && t?.italic == true && t?.fontFamily == "Georgia" &&
+                  t?.tracking == 0.1 && t?.strokeWidth == 0.12 && t?.boxWidth == 160 &&
+                  abs((layer?.bounds.size.y ?? 0) - expected.size.y) < 1e-6,
+                  "text action forwards italic, font family, tracking, outline width and wrap width")
         } else { check(false, "text action must decode italic and fontFamily") }
         if let oldPlan = try? PlanParser.parse(#"[{"preset":"text","text":"旧","hint":"static"}]"#), let a = oldPlan.actions.first {
             var p = Project(); p.canvasWidth = 640; p.canvasHeight = 360; p.fps = 24; p.duration = 1
@@ -88,23 +92,25 @@ extension StudioChatTests {
         check(StudioBridge.scene["text_style"] != nil && StudioBridge.documentIDs.contains("text_style"),
               "text_style is registered as a scene contract")
         if let createPlan = try? PlanParser.parse(#"[{"preset":"text","text":"标题","size":120,"hint":"static"}]"#),
-           let stylePlan = try? PlanParser.parse(##"[{"preset":"text_style","target":"标题","text":"新标题","italic":true,"fontFamily":" Georgia ","size":80,"color":"#FF0000","color2":"#00FF00","hint":"bold left"}]"##),
-           let resetPlan = try? PlanParser.parse(#"[{"preset":"text_style","hint":"upright regular right nostroke"}]"#) {
+           let stylePlan = try? PlanParser.parse(##"[{"preset":"text_style","target":"标题","text":"新标题","italic":true,"fontFamily":" Georgia ","size":80,"color":"#FF0000","color2":"#00FF00","tracking":0.12,"strokeWidth":0.1,"boxWidth":240,"hint":"bold left"}]"##),
+           let resetPlan = try? PlanParser.parse(#"[{"preset":"text_style","hint":"upright regular right nostroke nowrap"}]"#) {
             var p = Project(); p.canvasWidth = 640; p.canvasHeight = 360; p.fps = 24; p.duration = 1
             _ = ActionApplier.applyScene(createPlan.actions[0], project: &p, at: 0)
             let r1 = ActionApplier.applyScene(stylePlan.actions[0], project: &p, at: 0)
             let l1 = p.layers.first(where: { $0.kind == .text })
             let t1 = l1?.text
-            let expected = TextFactory.estimateBounds(text: "新标题", fontSize: 80)
+            let expected = TextFactory.estimateBounds(text: "新标题", fontSize: 80, boxWidth: 240, tracking: 0.12)
             check(r1?.status == "text style" && t1?.text == "新标题" && t1?.italic == true && t1?.fontFamily == "Georgia" &&
                   t1?.fontSize == 80 && t1?.colorHex == "#FF0000" && t1?.strokeHex == "#00FF00" &&
+                  t1?.tracking == 0.12 && t1?.strokeWidth == 0.1 && t1?.boxWidth == 240 &&
                   t1?.bold == true && t1?.alignment == "leading" &&
                   abs((l1?.bounds.size.x ?? 0) - expected.size.x) < 1e-6 && abs((l1?.bounds.size.y ?? 0) - expected.size.y) < 1e-6,
-                  "text_style edits content, style, alignment and recomputes bounds")
+                  "text_style edits content, style, metrics, alignment and recomputes bounds")
             let r2 = ActionApplier.applyScene(resetPlan.actions[0], project: &p, at: 0)
             let t2 = p.layers.first(where: { $0.kind == .text })?.text
             check(r2?.status == "text style" && t2?.italic == false && t2?.bold == false && t2?.alignment == "trailing" &&
-                  t2?.strokeHex == nil && t2?.fontFamily == "", "text_style hint tokens reset italic, bold, alignment and stroke")
+                  t2?.strokeHex == nil && t2?.fontFamily == "" && t2?.boxWidth == 0,
+                  "text_style hint tokens reset italic, bold, alignment, stroke and wrapping")
             var none = ActionSpec(); none.preset = "text_style"; none.target = "不存在"
             check(ActionApplier.applyScene(none, project: &p, at: 0)?.status == "no text layer", "text_style refuses an unknown target")
         } else { check(false, "text_style action must decode") }
@@ -125,5 +131,20 @@ extension StudioChatTests {
         let created = ScenePlanner.matches(original: "加个标题「你好」", lower: "加个标题「你好」", layerNames: [])
         check(created.contains { $0.spec.preset == "text" && $0.spec.text == "你好" } && !created.contains { $0.spec.preset == "text_style" },
               "adding a quoted title still creates text")
+        let trackingPlan = ScenePlanner.matches(original: "把标题字距改成 0.12", lower: "把标题字距改成 0.12", layerNames: ["标题"])
+        check(trackingPlan.contains { $0.spec.preset == "text_style" && abs($0.spec.tracking - 0.12) < 1e-9 },
+              "planner extracts tracking for text_style")
+        let outlinePlan = ScenePlanner.matches(original: "把标题描边宽度设为 0.1", lower: "把标题描边宽度设为 0.1", layerNames: ["标题"])
+        check(outlinePlan.contains { $0.spec.preset == "text_style" && abs($0.spec.strokeWidth - 0.1) < 1e-9 },
+              "planner extracts outline width for text_style")
+        let wrapPlan = ScenePlanner.matches(original: "把标题文本框宽度改为 320", lower: "把标题文本框宽度改为 320", layerNames: ["标题"])
+        check(wrapPlan.contains { $0.spec.preset == "text_style" && abs($0.spec.boxWidth - 320) < 1e-9 },
+              "planner extracts text box width for text_style")
+        let nowrapPlan = ScenePlanner.matches(original: "把标题改成不换行", lower: "把标题改成不换行", layerNames: ["标题"])
+        check(nowrapPlan.contains { $0.spec.preset == "text_style" && $0.spec.boxWidth == 0 },
+              "planner maps 不换行 to a zero wrap width")
+        let createdMetrics = ScenePlanner.matches(original: "加个标题「你好」字距 0.1", lower: "加个标题「你好」字距 0.1", layerNames: [])
+        check(createdMetrics.contains { $0.spec.preset == "text" && abs($0.spec.tracking - 0.1) < 1e-9 },
+              "planner applies tracking when creating text")
     }
 }

@@ -74,6 +74,16 @@ struct GeneratedAction {
     var wind: Double
     @Guide(description: "Dynamics: ground y in pixels, 0 for none")
     var floorY: Double
+    @Guide(description: "Text italic slant; omit unless explicitly requested")
+    var italic: Bool?
+    @Guide(description: "Text font family name; empty resets to the system font; omit unless requested")
+    var fontFamily: String?
+    @Guide(description: "Text letter spacing in em, -0.05 to 0.3; omit unless requested")
+    var tracking: Double?
+    @Guide(description: "Text outline width in em, 0 to 1; omit unless requested")
+    var strokeWidth: Double?
+    @Guide(description: "Text wrap width in points, 0 for no wrap up to 1200; omit unless requested")
+    var boxWidth: Double?
 }
 
 @available(iOS 26.0, *)
@@ -144,6 +154,11 @@ public final class FoundationModelsPlanner: Planner {
             a.text = g.text; a.shape = g.shape; a.color = g.color; a.color2 = g.color2
             a.x = g.x; a.y = g.y; a.size = g.size; a.value = g.value; a.from = g.from; a.to = g.to
             a.wind = g.wind; a.floorY = g.floorY
+            a.italic = g.italic ?? false
+            a.fontFamily = g.fontFamily ?? ""
+            if let v = g.tracking, v.isFinite { a.tracking = min(0.3, max(-0.05, v)) }
+            if let v = g.strokeWidth, v.isFinite { a.strokeWidth = min(1, max(0, v)) }
+            if let v = g.boxWidth, v.isFinite { a.boxWidth = min(1200, max(0, v)) }
             a.switchTo = g.switchTo ?? ""; a.stiffness = g.stiffness ?? 0
             a.opacity = min(1, max(-1, g.opacity ?? -1)); a.scaleX = min(10, max(0.01, g.scaleX ?? 1))
             a.scaleY = min(10, max(0.01, g.scaleY ?? 1))

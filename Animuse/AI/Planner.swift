@@ -44,6 +44,9 @@ public struct ActionSpec: Hashable {
     public var weight: Double = 0    // dynamics: relative bone weight (0 = default 1)
     public var italic: Bool = false   // text: italic slant
     public var fontFamily: String = "" // text: font family name; empty = system font
+    public var tracking: Double = -1   // text: letter spacing in em (-0.05...0.3); -1 = unset
+    public var strokeWidth: Double = -1 // text: outline width in em (0...1); -1 = unset
+    public var boxWidth: Double = -1   // text: wrap width in points (0 = no wrap, up to 1200); -1 = unset
 
     public init() {}
 }
@@ -71,7 +74,7 @@ extension ActionSpec: Codable {
     enum CodingKeys: String, CodingKey {
         case start, preset, target, duration, repeatCount, intensity, side, hint, rotate, moveX, moveY, scaleX, scaleY, opacity, switchTo, ease, hold, returnToRest
         case text, shape, color, color2, x, y, size, value, from, to, svg, stiffness, cp1x, cp1y, cp2x, cp2y, wind, floorY, gravity, weight
-        case italic, fontFamily
+        case italic, fontFamily, tracking, strokeWidth, boxWidth
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -259,6 +262,9 @@ extension ActionSpec: Codable {
         weight = try c.decodeIfPresent(Double.self, forKey: .weight) ?? 0
         italic = try c.decodeIfPresent(Bool.self, forKey: .italic) ?? false
         fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily) ?? ""
+        tracking = try c.decodeIfPresent(Double.self, forKey: .tracking) ?? -1
+        strokeWidth = try c.decodeIfPresent(Double.self, forKey: .strokeWidth) ?? -1
+        boxWidth = try c.decodeIfPresent(Double.self, forKey: .boxWidth) ?? -1
     }
 }
 
@@ -756,7 +762,7 @@ Each action can use these fields (omit irrelevant ones): "start": seconds (numbe
 Presets (bone): wave, nod, shake, tilt, jump, walk, run, dance, bounce, spin, point, clap, breathe, squash, surprise, think, tailwag, enter, exit
 Presets (layer): talk (mouth), blink (eyes), look (eyes; use "hint": "left|right|up|down"), pop (scale-in; hint "out" to pop out at the end), float (gentle bobbing)
 Camera: camera_push (hint "out" to zoom out), camera_shake, camera_follow
-Scene tools: text ("text" content, size, color, x/y, optional italic bool and fontFamily name; empty family uses the system font), text_style (target existing text layer or omit if only one; optional text, color, color2 stroke, size, italic true, fontFamily, hint tokens bold|regular|upright|left|right|center|nostroke), prop (shape: star|heart|arrow|bubble|cloud|bolt|sparkle|dot|ring|drop|snowflake|flower|moon|note, color, x, y, size), particles (shape: rain|snow|stars|confetti|bubbles|hearts|fireflies, repeatCount = count up to 20), effect (shape: shadow|glow|outline|blur, target = layer or empty for all, color), gradient (color, color2, value = angle), dynamics (target = tag such as "tail" or "forearm", stiffness, value = damping, wind, gravity, weight; bakes spring physics), save_action / apply_action ("text" = name), cycle (explicit repeatCount 1–20 extra copies; shape whole for current footage, range with from/to absolute seconds, or explicit duration and optional relative start; repeat a closed editable range in a free tail; do not combine with other actions; clip hint loop is playback only), noise, svg ("svg" = inline SVG or "M..L..|M.." path data, x, y, size, optional target bone to bind; a document that animates its parts with CSS @keyframes, one <g id="g-part" data-role="part"> per part, is imported whole as an editable layered animation), bind (auto-bind target layer to nearest bones), remove (delete target layer/bone), background (color)
+Scene tools: text ("text" content, size, color, x/y, optional italic bool, fontFamily name, tracking em -0.05..0.3, strokeWidth em 0..1, boxWidth points 0..1200; empty family uses the system font), text_style (target existing text layer or omit if only one; optional text, color, color2 stroke, size, italic true, fontFamily, tracking, strokeWidth, boxWidth, hint tokens bold|regular|upright|left|right|center|nostroke|nowrap), prop (shape: star|heart|arrow|bubble|cloud|bolt|sparkle|dot|ring|drop|snowflake|flower|moon|note, color, x, y, size), particles (shape: rain|snow|stars|confetti|bubbles|hearts|fireflies, repeatCount = count up to 20), effect (shape: shadow|glow|outline|blur, target = layer or empty for all, color), gradient (color, color2, value = angle), dynamics (target = tag such as "tail" or "forearm", stiffness, value = damping, wind, gravity, weight; bakes spring physics), save_action / apply_action ("text" = name), cycle (explicit repeatCount 1–20 extra copies; shape whole for current footage, range with from/to absolute seconds, or explicit duration and optional relative start; repeat a closed editable range in a free tail; do not combine with other actions; clip hint loop is playback only), noise, svg ("svg" = inline SVG or "M..L..|M.." path data, x, y, size, optional target bone to bind; a document that animates its parts with CSS @keyframes, one <g id="g-part" data-role="part"> per part, is imported whole as an editable layered animation), bind (auto-bind target layer to nearest bones), remove (delete target layer/bone), background (color)
 "raw" writes direct keyframes on the target bone (rotate/moveX/moveY/scaleX/scaleY) or layer (opacity, switchTo); "ease":"bezier" uses cp1x/cp1y/cp2x/cp2y control points.
 Original creation only: never call character, scene, template or dressup; no stock character, outfit, scene or plot. Draw original editable SVG groups with hint layers or rig, add native geometry, edit shapes, bind bones, animate, light and compose. Use the animation director for a new film; if an original asset cannot be made, report the limitation instead of substitution.
 Cloth: cloth (target = layer, switchTo = parent bone, x/y = columns/rows, stiffness, value = damping, wind).

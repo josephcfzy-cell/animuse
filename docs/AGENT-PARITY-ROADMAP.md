@@ -414,3 +414,4 @@ DirectorStage 原生角色入镜门槛从每镜首中末三帧改为检查全部
 
 - 新增原生 `text_style` 场景动作与 Agent 工具契约：按目标文字层名或唯一文字层修改文本、颜色、描边、字号、斜体、粗体、对齐和字体族，按提示词恢复正体/常规/对齐/无描边，并同步重算文字包围盒。内置场景规划器可把「把标题改成斜体」等指令直接路由为 `text_style`，不误建新文字层；补充 StudioChatTests 与核心运行时检查。
 - 端侧 `StudioDeviceBrief` 与 FoundationModels 参数说明移除已删除的内置角色、内置场景与换装入口，补充 `text_style` 和当前道具/粒子形状。完整 Apple 工程编译与测试未运行，不打包 IPA。
+- 扩展 `text` / `text_style` 的 `tracking`（字距）、`strokeWidth`（描边宽度）和 `boxWidth`（文本框换行宽度）字段，端侧生成参数同步支持；`text_style` 增加 `nowrap` / 不换行恢复单行。场景规划器可解析「字距改成 0.12」「描边宽度设为 0.1」「文本框宽度改为 320」「改成不换行」等指令，并在创建文字时应用这些参数。文字包围盒估算计入字距与换行。新增核心运行时与 StudioChatTests 回归源码，Linux 核心测试 426 PASS / 0 FAIL，类型检查 0 errors。

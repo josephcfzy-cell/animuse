@@ -216,6 +216,26 @@ do {
     _ = ActionApplier.apply(plan, to: &p, at: 0.5)
     let resetT = p.layers.first { $0.kind == .text }?.text
     check(resetT?.italic == false && resetT?.bold == false && resetT?.alignment == "trailing" && resetT?.strokeHex == nil, "text_style hint resets italic, bold, alignment and stroke")
+    a = ActionSpec(); a.preset = "text_style"; a.tracking = 0.12; a.strokeWidth = 0.1; a.boxWidth = 240; a.duration = 0; plan.actions = [a]
+    _ = ActionApplier.apply(plan, to: &p, at: 0.5)
+    let metricText = p.layers.first { $0.kind == .text }!
+    let expectedMetric = TextFactory.estimateBounds(text: "新标题", fontSize: 80, boxWidth: 240, tracking: 0.12).size
+    check(metricText.text?.tracking == 0.12 && metricText.text?.strokeWidth == 0.1 && metricText.text?.boxWidth == 240 &&
+          abs(metricText.bounds.size.x - expectedMetric.x) < 1e-6 && abs(metricText.bounds.size.y - expectedMetric.y) < 1e-6,
+          "text_style applies tracking, outline width and wrap width with wrapped bounds")
+    a = ActionSpec(); a.preset = "text_style"; a.hint = "nowrap"; a.duration = 0; plan.actions = [a]
+    _ = ActionApplier.apply(plan, to: &p, at: 0.5)
+    let nowrapText = p.layers.first { $0.kind == .text }!
+    let expectedNowrap = TextFactory.estimateBounds(text: "新标题", fontSize: 80, tracking: 0.12).size
+    check(nowrapText.text?.boxWidth == 0 && abs(nowrapText.bounds.size.y - expectedNowrap.y) < 1e-6,
+          "text_style nowrap clears wrap width and restores single-line bounds")
+    a = ActionSpec(); a.preset = "text"; a.text = "字距测试"; a.size = 60; a.tracking = 0.1; a.strokeWidth = 0.12; a.boxWidth = 150; a.hint = "static"; a.duration = 0; plan.actions = [a]
+    _ = ActionApplier.apply(plan, to: &p, at: 0)
+    let createdTrack = p.layers.last { $0.kind == .text }!
+    let expectedCreated = TextFactory.estimateBounds(text: "字距测试", fontSize: 60, boxWidth: 150, tracking: 0.1).size
+    check(createdTrack.text?.tracking == 0.1 && createdTrack.text?.strokeWidth == 0.12 && createdTrack.text?.boxWidth == 150 &&
+          abs(createdTrack.bounds.size.y - expectedCreated.y) < 1e-6,
+          "text creation applies tracking, outline width and wrap width")
     a = ActionSpec(); a.preset = "prop"; a.shape = "爱心"; a.color = "粉色"; a.x = 300; a.y = 600; a.size = 200; a.duration = 2; plan.actions = [a]
     _ = ActionApplier.apply(plan, to: &p, at: 0)
     let heart = p.layers.first { $0.tags.contains("heart") }!

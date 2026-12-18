@@ -5,8 +5,8 @@ import Foundation
 enum StudioBridge {
     static let scene: [String:String] = [
         "camera":"Legacy camera motion. shape push|shake|follow, start, duration, intensity, hint out for a pull back.",
-        "text":"text content, x,y in pixels, size font height, color #RRGGBB. Optional italic bool and fontFamily name; empty family uses the system font.",
-        "text_style":"Edit an existing text layer: target exact text layer name (omit when only one text layer exists); optional text replacement, color #RRGGBB, color2 stroke #RRGGBB, size font height, italic true, fontFamily name (system or default resets), hint tokens bold|regular|upright|left|right|center|nostroke.",
+        "text":"text content, x,y in pixels, size font height, color #RRGGBB. Optional italic bool, fontFamily name (empty uses system font), tracking em -0.05..0.3, strokeWidth em 0..1 and boxWidth points 0..1200 (0 = no wrap).",
+        "text_style":"Edit an existing text layer: target exact text layer name (omit when only one text layer exists); optional text replacement, color #RRGGBB, color2 stroke #RRGGBB, size font height, italic true, fontFamily name (system or default resets), tracking em -0.05..0.3, strokeWidth em 0..1, boxWidth points 0..1200 (0 = no wrap), hint tokens bold|regular|upright|left|right|center|nostroke|nowrap.",
         "prop":"shape star|heart|arrow|bubble|cloud|bolt|sparkle|dot|ring|drop|snowflake|flower|moon|note|leaf|petal|crate, x,y,size,color.",
         "particles":"shape rain|snow|stars|confetti|bubbles|hearts|fireflies|leaves|petals, repeatCount 1..20.",
         "effect":"target layer, shape shadow|glow|outline|blur, color. Use layer_fx for animated effects.",

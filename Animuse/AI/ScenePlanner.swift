@@ -97,9 +97,19 @@ public enum ScenePlanner {
         // Text styling: edit an existing text layer instead of creating another one.
         let textNoun = ["文字", "标题", "字幕", "字样", "text", "title", "caption"].contains { text.contains($0) }
         let createVerb = ["加个", "加一个", "加上", "添加", "新建", "创建", "写上", "加字", "写一个", "写一行", "显示", "add ", "create ", "write ", "insert ", "put "].contains { text.contains($0) }
-        let typoWord = ["斜体", "italic", "正体", "upright", "粗体", "加粗", "bold", "字体", "font", "字号", "字距", "tracking", "左对齐", "右对齐", "居中", "对齐", "align", "文字颜色", "字色"].contains { text.contains($0) }
+        let typoWord = ["斜体", "italic", "正体", "upright", "粗体", "加粗", "bold", "字体", "font", "字号", "字距", "tracking", "文本框", "换行", "wrap", "box width", "描边宽度", "描边粗细", "strokewidth", "左对齐", "右对齐", "居中", "对齐", "align", "文字颜色", "字色"].contains { text.contains($0) }
         let strokeWord = text.contains("描边") || text.contains("stroke")
         let editVerb = ["改为", "改成", "设为", "换成", "换为", "变成", "调为", "调成", "修改", "edit", "change ", "set ", "make "].contains { text.contains($0) }
+        func styleFirstGroup(_ pattern: String) -> String? {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+            let ns = prompt as NSString
+            guard let m = re.firstMatch(in: prompt, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > 1 else { return nil }
+            return ns.substring(with: m.range(at: 1))
+        }
+        func styleNumber(_ pattern: String) -> Double? { styleFirstGroup(pattern).flatMap(Double.init) }
+        func trackingValue() -> Double? { styleNumber("(?:字距|字间距|tracking)\\s*(?:改为|改成|设为|调到|调为|换成|为|到|to|:|=)?\\s*(-?[0-9]+(?:\\.[0-9]+)?)") }
+        func strokeWidthValue() -> Double? { styleNumber("(?:描边(?:宽度|粗细)|stroke\\s*width|strokewidth)\\s*(?:改为|改成|设为|调到|调为|换成|为|到|to|:|=)?\\s*([0-9]+(?:\\.[0-9]+)?)") }
+        func boxWidthValue() -> Double? { styleNumber("(?:文本框(?:宽度|宽)?|换行(?:宽度|宽)?|box\\s*width|wrap\\s*width)\\s*(?:改为|改成|设为|调到|调为|换成|为|到|to|:|=)?\\s*([0-9]+(?:\\.[0-9]+)?)") }
         var textStyleFired = false
         if !createVerb && (typoWord || (strokeWord && textNoun) || (editVerb && textNoun)) {
             func wordMatch(_ w: String) -> Bool {
@@ -135,19 +145,23 @@ public enum ScenePlanner {
             if let raw = firstGroup("(?:字号|font\\s*size)\\s*(?:改为|改成|设为|调到|调为|换成|为|到|to|:|=)?\\s*([0-9]+(?:\\.[0-9]+)?)"), let v = Double(raw), v > 0 {
                 a.size = v
             }
+            if let v = trackingValue() { a.tracking = v }
+            if let v = strokeWidthValue() { a.strokeWidth = v }
+            if let v = boxWidthValue() { a.boxWidth = v }
+            else if text.contains("不换行") || text.contains("单行") || text.contains("取消换行") || wordMatch("nowrap") || text.contains("no wrap") { a.boxWidth = 0 }
             let familyPatterns = [
                 "(?:字体|font\\s*family)\\s*(?:改为|改成|设为|换成|换为|用|使用|:|=|为|是|to)?\\s*([A-Za-z][A-Za-z0-9 _-]{0,39}|[\\p{Han}]{2,12})",
                 "(?:用|使用|换用|use)\\s*([A-Za-z][A-Za-z0-9 _-]{1,39}|[\\p{Han}]{2,12})\\s*(?:字体|font)",
                 "font\\s*[:=]\\s*([A-Za-z][A-Za-z0-9 _-]{1,39})",
             ]
-            let familyStop: Set<String> = ["颜色", "大小", "样式", "加粗", "斜体", "描边", "字号", "居中", "字距", "粗体", "正体", "字体"]
+            let familyStop: Set<String> = ["颜色", "大小", "样式", "加粗", "斜体", "描边", "字号", "居中", "字距", "粗体", "正体", "字体", "文本框", "换行", "描边宽度", "描边粗细"]
             for pat in familyPatterns {
                 if let raw = firstGroup(pat) {
                     let family = raw.trimmingCharacters(in: CharacterSet(charactersIn: " :：=,，。"))
                     if !family.isEmpty && !familyStop.contains(family) { a.fontFamily = String(family.prefix(80)); break }
                 }
             }
-            if let r = text.range(of: "斜体|italic|正体|upright|粗体|加粗|bold|字体|font|字号|左对齐|右对齐|居中|描边|stroke", options: .regularExpression) {
+            if let r = text.range(of: "斜体|italic|正体|upright|粗体|加粗|bold|字体|font|字号|字距|tracking|文本框|换行|wrap|描边|stroke|左对齐|右对齐|居中", options: .regularExpression) {
                 out.append(SceneMatch(range: r, spec: a, advance: 0))
                 textStyleFired = true
             } else if editVerb, let r = text.range(of: "改为|改成|设为|换成|变成|修改|edit|change|set|make", options: .regularExpression) {
@@ -162,6 +176,10 @@ public enum ScenePlanner {
                 a.text = quoted(in: prompt) ?? trailingText(text, after: r.upperBound, stop: ["，", "。", "！", "？", ",", ".", "!", "?", "然后", "再", "并"]) ?? (word == "标题" || word == "title" ? "Animuse" : "Hello")
                 a.color = color ?? ""
                 if prompt.contains("斜体") || prompt.range(of: "italic", options: .caseInsensitive) != nil { a.italic = true }
+                if let raw = styleFirstGroup("(?:字号|font\\s*size)\\s*(?:改为|改成|设为|调到|调为|换成|为|到|to|:|=)?\\s*([0-9]+(?:\\.[0-9]+)?)"), let v = Double(raw), v > 0 { a.size = v }
+                if let v = trackingValue() { a.tracking = v }
+                if let v = strokeWidthValue() { a.strokeWidth = v }
+                if let v = boxWidthValue() { a.boxWidth = v }
                 out.append(SceneMatch(range: r, spec: a, advance: 0.3))
             } }
         }

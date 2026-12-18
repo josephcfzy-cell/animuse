@@ -59,7 +59,12 @@ public enum ColorNames {
 
 public enum TextFactory {
     /// Rough metrics (no UIKit here): CJK ≈ 1 em, Latin ≈ 0.55 em.
-    public static func estimateBounds(text: String, fontSize: Double, boxWidth: Double = 0) -> Rect {
+    public static func estimateBounds(text: String, fontSize: Double, boxWidth: Double = 0, tracking: Double = 0) -> Rect {
+        let kern = tracking.isFinite ? max(-0.9, tracking) : 0
+        func glyph(_ ch: Character) -> Double {
+            let units = ch.unicodeScalars.first.map { $0.value > 0x2E80 ? 1.0 : 0.56 } ?? 0.6
+            return max(0.05, units + kern) * fontSize * 1.02
+        }
         var lines = text.components(separatedBy: "\n")
         if boxWidth > fontSize {   // wrap by estimated character width
             var wrapped: [String] = []
@@ -67,7 +72,7 @@ public enum TextFactory {
                 var cur = ""
                 var w = 0.0
                 for ch in line {
-                    let cw = (ch.unicodeScalars.first.map { $0.value > 0x2E80 ? 1.0 : 0.56 } ?? 0.6) * fontSize * 1.02
+                    let cw = glyph(ch)
                     if w + cw > boxWidth, !cur.isEmpty { wrapped.append(cur); cur = ""; w = 0 }
                     cur.append(ch); w += cw
                 }
@@ -78,10 +83,10 @@ public enum TextFactory {
         var maxW = 0.0
         for line in lines {
             var w = 0.0
-            for ch in line { w += ch.unicodeScalars.first.map { $0.value > 0x2E80 ? 1.0 : 0.56 } ?? 0.6 }
+            for ch in line { w += glyph(ch) }
             maxW = max(maxW, w)
         }
-        let w = max(fontSize * 0.8, maxW * fontSize * 1.02 + fontSize * 0.3)
+        let w = max(fontSize * 0.8, maxW + fontSize * 0.3)
         let h = Double(lines.count) * fontSize * 1.25 + fontSize * 0.2
         return Rect(center: .zero, size: Vec2(w, h))
     }
@@ -174,8 +179,12 @@ extension ActionApplier {
                 if ["system", "default", "默认", "系统", "系统字体"].contains(family.lowercased()) { spec.fontFamily = "" }
                 else { spec.fontFamily = String(family.prefix(80)) }
             }
+            if a.tracking.isFinite, a.tracking != -1 { spec.tracking = min(0.3, max(-0.05, a.tracking)) }
+            if a.strokeWidth.isFinite, a.strokeWidth >= 0 { spec.strokeWidth = min(1, a.strokeWidth) }
+            if a.boxWidth.isFinite, a.boxWidth >= 0 { spec.boxWidth = min(1200, a.boxWidth) }
+            if words.contains("nowrap") || hint.contains("不换行") || hint.contains("单行") || hint.contains("no wrap") { spec.boxWidth = 0 }
             project.layers[i].text = spec
-            let b = TextFactory.estimateBounds(text: spec.text, fontSize: spec.fontSize, boxWidth: spec.boxWidth)
+            let b = TextFactory.estimateBounds(text: spec.text, fontSize: spec.fontSize, boxWidth: spec.boxWidth, tracking: spec.tracking)
             project.layers[i].bounds = Rect(center: project.layers[i].pivot, size: b.size)
             return (t0, "text style")
 
@@ -183,13 +192,17 @@ extension ActionApplier {
             let content = a.text.isEmpty ? "Hello" : a.text
             let fontSize = a.size > 0 ? a.size : 120
             let pos = Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : project.canvasHeight * 0.22)
-            let b = TextFactory.estimateBounds(text: content, fontSize: fontSize)
+            let tracking = a.tracking.isFinite && a.tracking != -1 ? min(0.3, max(-0.05, a.tracking)) : 0
+            let strokeWidth = a.strokeWidth.isFinite && a.strokeWidth >= 0 ? min(1, a.strokeWidth) : 0.06
+            let boxWidth = a.boxWidth.isFinite && a.boxWidth >= 0 ? min(1200, a.boxWidth) : 0
+            let b = TextFactory.estimateBounds(text: content, fontSize: fontSize, boxWidth: boxWidth, tracking: tracking)
             let bounds = b.offsetBy(pos)
             let family = String(a.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
             let layer = Layer(name: a.text.isEmpty ? "text" : String(a.text.prefix(12)), kind: .text, order: project.maxOrder + 10,
                               pivot: pos, bounds: bounds, bindingMode: .rigid, tags: ["text"],
                               text: TextSpec(text: content, fontSize: fontSize, colorHex: ColorNames.hex(a.color, default: "#FFFFFF"),
                                              bold: true, alignment: "center", strokeHex: ColorNames.optional(a.color2),
+                                             tracking: tracking, strokeWidth: strokeWidth, boxWidth: boxWidth,
                                              italic: a.italic, fontFamily: family))
             project.layers.append(layer)
             if !a.hint.contains("static") {
