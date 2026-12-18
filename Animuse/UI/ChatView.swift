@@ -1879,11 +1879,32 @@ private struct FilmProductionReviewSheet: View {
     @State private var motion: FilmMotionReview?
     @State private var motionTask: Task<Void,Never>?
     @State private var motionFailure: String?
+    @State private var deliveryReport: FilmDeliveryReport?
 
     var body: some View {
         NavigationStack {
             List {
                 if let source = vm.project.productionSource, source.cuts(in:vm.project) != nil {
+                    if let report = deliveryReport {
+                        Section("最近一次自动交付核验") {
+                            Text("\(report.frames) 帧 · 制作 \(Int(report.elapsed.rounded())) 秒")
+                            Text(report.audioCompared ? "已与工程混音对照" : "本次无新混音对照")
+                            if let shots = report.visualSamples {
+                                Text("视觉模型抽样 \(shots) 镜")
+                            }
+                            if let shots = report.dialogueSamples {
+                                Text("合成口型后复审 \(shots) 镜")
+                            }
+                            if let bytes = report.processPeakBytes {
+                                Text("App 进程峰值常驻内存 \(bytes/1_048_576) MiB")
+                            }
+                            ForEach(report.phases.indices,id:\.self) { i in
+                                let phase = report.phases[i]
+                                Text("\(phase.name) · \(phase.seconds.formatted(.number.precision(.fractionLength(1)))) 秒")
+                                    .font(.caption)
+                            }
+                        }
+                    }
                     ForEach(source.shots.indices,id:\.self) { i in
                         let shot = source.shots[i]
                         let excerpts = source.excerpts(for:shot)
@@ -1897,8 +1918,15 @@ private struct FilmProductionReviewSheet: View {
                             ForEach(excerpts.indices,id:\.self) { index in
                                 Text(excerpts[index]).textSelection(.enabled)
                             }
-                            ForEach(shot.findings,id:\.self) { finding in
+                            let findings = shot.findings + (deliveryReport?.perShot[i+1] ?? [])
+                            ForEach(Array(findings.enumerated()),id:\.offset) { _,finding in
                                 Label(finding,systemImage:"exclamationmark.circle")
+                            }
+                            ForEach(Array(shot.contacts?.indices ?? (0..<0)),id:\.self) { j in
+                                if let contact = shot.contacts?[j] {
+                                    Text("已记录手部接触 F\(contact.frames.lowerBound)–F\(contact.frames.upperBound-1)")
+                                        .font(.caption)
+                                }
                             }
                             Button("按要求返修本镜动作") {
                                 motionGoal = ""
@@ -1934,6 +1962,7 @@ private struct FilmProductionReviewSheet: View {
                 }
             }
             .navigationTitle("镜头审阅")
+            .onAppear { deliveryReport = vm.lastFilmDeliveryReport() }
             .sheet(isPresented:Binding(get:{ motionShot != nil },set:{ if !$0 { closeMotion() } })) {
                 NavigationStack {
                     Form {

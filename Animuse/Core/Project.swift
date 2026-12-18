@@ -3825,9 +3825,45 @@ public struct Project: Codable, Hashable {
             let canReframe: Bool
             var nod: Nod? = nil
             var findings: [String] = []
+            var contacts: [Contact]? = nil
+        }
+        struct Contact: Codable, Hashable {
+            struct Palm: Codable, Hashable {
+                let bone: UUID
+                let layer: UUID
+            }
+            let palm: Palm
+            let peer: Palm?
+            let prop: UUID?
+            let anchor: Vec2?
+            let frames: Range<Int>
+        }
+        struct StoryState: Codable, Hashable {
+            struct Actor: Codable, Hashable {
+                let id: UUID?
+                let name: String
+                let design: String
+                let endX: Int
+            }
+            struct Prop: Codable, Hashable {
+                let name: String
+                let location: String
+                let holder: String?
+            }
+            struct Thread: Codable, Hashable {
+                let id: String
+                let event: String
+            }
+            let actors: [Actor]
+            let locations: [String]
+            let props: [Prop]
+            let ending: [String]
+            var opened: [Thread] = []
+            var resolved: [String] = []
         }
         let text: String
         var shots: [Shot]
+        var storyState: StoryState? = nil
 
         func cuts(in project:Project) -> [Range<Int>]? {
             guard project.frameRate == 24, (3...24).contains(shots.count), text.utf8.count <= 4800,

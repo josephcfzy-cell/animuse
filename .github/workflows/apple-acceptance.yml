@@ -18,6 +18,7 @@ on:
         default: smoke
         options:
           - smoke
+          - production
           - extended
 
 permissions:
@@ -54,6 +55,7 @@ jobs:
           esac
           case "$SELECTION" in
             smoke) ;;
+            production) args+=(--production) ;;
             extended) args+=(--extended) ;;
             *) echo "Unknown acceptance selection" >&2; exit 2 ;;
           esac

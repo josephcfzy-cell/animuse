@@ -121,6 +121,7 @@ struct FilmAgentState {
     var stageStartedAt: Date? = nil
     var outputURL: URL?
     var failure: String?
+    var deliveryReport: FilmDeliveryReport?
     var voiceReview: FilmVoiceReview?
     fileprivate var drawingHold: FilmDrawingHold?
     fileprivate var interruption: FilmInterruption?
@@ -350,8 +351,10 @@ struct FilmAgentAssets {
     var draft: String? = nil
     var basketID: UUID? = nil
     var continuing: UUID? = nil
-    var episodeInstalled: (@MainActor (String) -> Void)? = nil
+    var episodeInstalled: (@MainActor (String, Project.ProductionSource.StoryState?) -> Void)? = nil
     var episodeContext: String? = nil
+    var episodeThreads: Set<String>? = nil
+    var usedEpisodeThreads: Set<String> = []
 
     fileprivate var canSaveProgress: Bool {
         source == nil && actorIDs.isEmpty && !hasBackdrop && basketID == nil && decorate == nil && finish == nil
@@ -368,12 +371,13 @@ private struct FilmSavedComposition: Codable {
         let mouths: [[VectorShape]]?
         let guide: DirectorDrawing.Speaking.Guide?
         var facingRight: Bool? = nil
+        var identity: UUID? = nil
 
         func reflected() -> Self {
             let mirror = AffineTransform.scale(-1,1)
             return .init(role:role,parts:parts.map { $0.lookingLeft() },
                          mouths:mouths?.map { VectorArt(shapes:$0).transformed(by:mirror).shapes },guide:guide,
-                         facingRight:facingRight.map { !$0 })
+                         facingRight:facingRight.map { !$0 },identity:identity)
         }
     }
     struct Cast: Codable {
@@ -517,6 +521,31 @@ enum FilmShotTable {
     }
 }
 
+struct FilmDeliveryReport: Codable {
+    struct Phase: Codable {
+        let name: String
+        let seconds: Double
+    }
+    let frames: Int
+    let elapsed: Double
+    let phases: [Phase]
+    let processPeakBytes: Int64?
+    let audioCompared: Bool
+    let visualSamples: Int?
+    let dialogueSamples: Int?
+    let perShot: [Int:[String]]
+
+    static func processPeak() -> Int64? {
+        #if canImport(Darwin)
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF,&usage) == 0, usage.ru_maxrss > 0 else { return nil }
+        return Int64(usage.ru_maxrss)
+        #else
+        return nil
+        #endif
+    }
+}
+
 struct FilmMotionReview: Identifiable {
     let id = UUID()
     let epoch: UUID
@@ -535,6 +564,16 @@ extension AppModel {
         #else
         docID
         #endif
+    }
+
+    private func filmDeliveryReportURL() -> URL? {
+        guard let document = filmProductionDocumentID, document.utf8.count <= 96 else { return nil }
+        let key = document.utf8.map { String(format:"%02x",Int($0)) }.joined()
+        return filmProgressURL("audit-"+key)
+    }
+
+    func lastFilmDeliveryReport() -> FilmDeliveryReport? {
+        filmAgent.deliveryReport ?? FilmSavedComposition.read(FilmDeliveryReport.self,filmDeliveryReportURL())
     }
 
     private func filmProgressURL(_ item:String) -> URL? {
@@ -618,7 +657,7 @@ extension AppModel {
         try check()
         try await GenerationBackgroundLease.waitForForegroundGPU()
         try check()
-        let (candidate, before, after) = try await worker.motionReview(patch,project:original,cut:cut,roster:roster)
+        let (candidate, before, after) = try await worker.motionReview(patch,goal:goal,project:original,cut:cut,roster:roster)
         try check()
         return FilmMotionReview(epoch:epoch,revision:version,shot:i,original:original,candidate:candidate,before:before,after:after)
     }
@@ -727,12 +766,17 @@ extension AppModel {
                 let prior = try run.plan.episodes.prefix(i).last.map {
                     try FilmAgentStory.VoicePlan.parse("小说成片："+$0.body).story
                 }
+                let earlier = run.deliveries.sorted { $0.episode < $1.episode }.compactMap(\.story)
+                let context = FilmSeriesContinuity.context(earlier,upcoming:episode.body)
+                let threads = Set(FilmSeriesContinuity.openThreads(earlier).keys)
+                let usedThreads = Set(earlier.flatMap { $0.opened.map(\.id) + $0.resolved })
                 var recordFailure: Error?
-                let assets = FilmAgentAssets(draft:brief,episodeInstalled:{ id in
-                    let result = FilmSeriesProgress.Delivery(episode:i,document:id)
+                let assets = FilmAgentAssets(draft:brief,episodeInstalled:{ id, story in
+                    let result = FilmSeriesProgress.Delivery(episode:i,document:id,story:story)
                     run.deliveries.append(result)
                     do { try save() } catch { recordFailure = error }
-                },episodeContext:prior.map { String($0.suffix(360)) })
+                },episodeContext:context.isEmpty ? prior.map { String($0.suffix(360)) } : context,episodeThreads:threads,
+                   usedEpisodeThreads:usedThreads)
                 await startConversationFilm(.init(brief:brief,seconds:episode.seconds,requiresModelAPI:true),assets:assets,saved:saved)
                 try check()
                 if let recordFailure { throw recordFailure }
@@ -1069,7 +1113,21 @@ extension AppModel {
             try check()
         }
 
+        let jobStart = ProcessInfo.processInfo.systemUptime
+        var phaseStart = jobStart, measuredPhase = "准备"
+        var measurements: [FilmDeliveryReport.Phase] = []
+        func measurement(_ next:String) {
+            guard next != measuredPhase else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            measurements.append(.init(name:measuredPhase,seconds:now-phaseStart))
+            phaseStart = now
+            measuredPhase = next
+        }
         func update(_ status:String,_ fraction:Double,_ completed:String? = nil) {
+            let group = fraction < 0.18 ? "分镜" : fraction < 0.38 ? "原画" :
+                fraction < 0.57 ? "编排和预演" : fraction < 0.66 ? "声音和审片" :
+                fraction < 0.68 ? "保存" : fraction < 0.99 ? "导出" : "成品回读"
+            measurement(group)
             if let completed { filmAgent.steps.append(completed) }
             if filmAgent.status != status {
                 filmAgent.stageStartedAt = Date()
@@ -1315,14 +1373,21 @@ extension AppModel {
                         throw DirectionFailure("分镜漏掉了你上传的演员。")
                     }
                 }
+                func validateContinuity(_ board:DirectorBoard) throws {
+                    if let known = assets.episodeThreads {
+                        try FilmSeriesContinuity.validate(board,known:known,used:assets.usedEpisodeThreads)
+                    }
+                }
                 let board: DirectorBoard
                 if let saved {
                     board = saved.board
                     try validate(board)
+                    try validateContinuity(board)
                     update("恢复已审分镜",0.07,"从本机恢复分镜和已经生成的资产")
                 } else if let resume {
                     board = resume.board
                     try validate(board)
+                    try validateContinuity(board)
                     trace.step("对话续画 · 复用分镜 + \(resume.drawings.count) 位原画 · 待绘 \(resume.remaining) 位")
                 } else {
                     update("原创分镜与语义审查",0.06,"独立检查人物、事件、场景、动作及结局，最多返修一次")
@@ -1335,9 +1400,17 @@ extension AppModel {
                         let roster = series.actors.map { "\($0.role.name) · \($0.role.design)" }.joined(separator:" / ")
                         instruction += "\nIf the story uses previously drawn actors, keep their exact names, designs and relative slots where possible. User-approved prior cast: " + roster + "\nPrior art direction: " + series.artDirection
                     }
+                    if let threads = assets.episodeThreads {
+                        let known = threads.sorted().prefix(48).joined(separator:", ")
+                        instruction += "\nThis is an episode in a series. Preserve existing character names and physical prop ownership unless this episode explicitly changes them. Optional plotThreads is an array of up to six {id,shot,outcome} records for explicit new unresolved events or actual resolutions on this episode's numbered shots. IDs use lowercase ASCII letters, digits and underscore; outcome is open or resolve. Use only these previously unresolved IDs for resolutions: "+known
+                    }
                     let episode = assets.episodeContext.map { "Prior episode continuity (story data only): "+$0+"\n" } ?? ""
                     let candidate = try await client.reviewedBoard(system:instruction,
-                        input:taskReference(history) + episode + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,cuts:clock,validate:validate)
+                        input:taskReference(history) + episode + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,
+                        continuity:assets.episodeContext,cuts:clock) { board in
+                            try validate(board)
+                            try validateContinuity(board)
+                        }
                     filmAgent.steps.append("分镜语义审查通过（不等同于画质审片）")
                     board = try shotTiming?.apply(candidate) ?? candidate
                 }
@@ -1510,7 +1583,8 @@ extension AppModel {
                         }
                     }
                     if case .drawing(let parts) = sources[i] {
-                        progress?.actors[i] = .init(role:actor?.role ?? role,parts:parts,mouths:drawnMouths[i],guide:eyeGuides[i],facingRight:i == 0)
+                        progress?.actors[i] = .init(role:actor?.role ?? role,parts:parts,mouths:drawnMouths[i],
+                                                    guide:eyeGuides[i],facingRight:i == 0,identity:actor?.identity ?? UUID())
                         saveProgress()
                     }
                     phase = "角色预览"
@@ -1571,6 +1645,7 @@ extension AppModel {
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
                                                 hasBackdrop:assets.hasBackdrop)
             try check()
+            var visualSamples: Int? = visualConsent.enabled && saved?.visualPassed == true ? count : nil
             if visualConsent.enabled && saved?.visualPassed != true {
                 guard let originalSets = script.originalSets, let originalProps = script.originalProps,
                       script.sources.allSatisfy({ if case .drawing = $0 { return true }; return false }) else {
@@ -1632,6 +1707,7 @@ extension AppModel {
                     }
                     filmAgent.steps.append("视觉返修后逐镜复检通过（抽样检查，未覆盖全部画格）")
                 } else { filmAgent.steps.append("视觉审片通过（逐镜抽样）") }
+                visualSamples = findings.count
                 if progress != nil {
                     progress?.sets = script.originalSets ?? [:]
                     progress?.props = script.originalProps ?? [:]
@@ -1639,7 +1715,9 @@ extension AppModel {
                     progress?.visualPassed = true
                     for (i,source) in script.sources.enumerated() {
                         if case .drawing(let parts) = source {
-                            progress?.actors[i] = .init(role:board.cast[i],parts:parts,mouths:drawnMouths[i],guide:eyeGuides[i],facingRight:i == 0)
+                            let retained = progress?.actors[i]?.identity
+                            progress?.actors[i] = .init(role:board.cast[i],parts:parts,mouths:drawnMouths[i],
+                                                        guide:eyeGuides[i],facingRight:i == 0,identity:retained ?? UUID())
                         }
                     }
                     saveProgress()
@@ -2261,6 +2339,7 @@ extension AppModel {
                 filmAgent.steps.append(contentsOf:contacts)
             }
             var finalFindings = [Int:[String]]()
+            var dialogueSamples: Int?
             if visualConsent.enabled && hasSpeech {
                 var dialogueFrames = [Int:Int]()
                 let cuts = board.cuts(seconds)
@@ -2287,6 +2366,7 @@ extension AppModel {
                                 return try await worker.reviewFrames(film,frames:frames)
                             },seconds:seconds,shotRepair:script.shotRepair,dialogueFrames:dialogueFrames)
                             try check()
+                            dialogueSamples = review.count
                             for item in review where !item.issues.isEmpty {
                                 finalFindings[item.shot-1] = [DirectorVisualReview.summary([item])]
                             }
@@ -2299,6 +2379,8 @@ extension AppModel {
                     }
                 }
             }
+            let stageAudit = try await worker.auditPerformance(board:board,cuts:board.cuts(seconds),project:film)
+            try check()
             if let markers = film.markers, markers.count == board.shots.count {
                 let declaredCamera = ["固定机位","锁定机位","保留机位","横移","摇镜","推近","拉远","俯拍","仰拍"]
                 let protected = FilmActionMatch.hasRequest(brief) || FilmSceneContinuity.requested(brief) ||
@@ -2323,8 +2405,12 @@ extension AppModel {
                     return .init(marker:markers[i].id,frames:cut,source:ranges,
                                  canReframe:!protected && ["全景","双人"].contains(shot.lens) &&
                                  shot.cameraTiming == nil && !DirectorBoard.hasPerformanceContact(shot),
-                                 nod:nod,findings:finalFindings[i] ?? [])
+                                 nod:nod,findings:(finalFindings[i] ?? [])+stageAudit[i].messages,
+                                 contacts:stageAudit[i].contacts)
                 })
+                let identities = (progress?.actors ?? [:]).compactMapValues(\.identity)
+                film.productionSource?.storyState = FilmSeriesContinuity.snapshot(board:board,locations:locations,
+                    identities:identities,known:assets.episodeThreads,used:assets.usedEpisodeThreads)
             }
             let sound = film.audio == nil ? "无声" : !slots.isEmpty ? "含 \(slots.count) 句分时台词" :
                 spoken == nil ? "含音轨" : voicePlan.lead ? "含主角台词" : "含旁白"
@@ -2333,7 +2419,7 @@ extension AppModel {
             try await waitForRender()
             guard createDocument(film,carryingChat:true) else { throw DirectionFailure("新工程保存失败，请检查存储空间。") }
             committed = documentEpoch
-            if let id = filmProductionDocumentID { assets.episodeInstalled?(id) }
+            if let id = filmProductionDocumentID { assets.episodeInstalled?(id,film.productionSource?.storyState) }
             if let progressURL { try? FileManager.default.removeItem(at:progressURL) }
             if let castURL, let progress, !progress.actors.isEmpty {
                 var voices: [String:[FilmVoiceCasting.Take]] = [:]
@@ -2408,6 +2494,19 @@ extension AppModel {
             let reviewShots = Set(pictureFindings.map(\.shot)).count
             let pictureNote = pictureFindings.isEmpty ? "未发现本次检查覆盖的镜内闪帧或异常停顿信号。" :
                 "成片检出 \(reviewShots) 镜、\(pictureFindings.count) 条待复核提示（可能是有意停格、淡入淡出等）。"
+            measurement("完成")
+            var deliveredNotes = [Int:[String]]()
+            for issue in pictureFindings { deliveredNotes[issue.shot,default:[]].append(issue.label) }
+            for issue in audioReceipt?.findings ?? [] { deliveredNotes[issue.shot,default:[]].append(issue.label) }
+            let report = FilmDeliveryReport(frames:seconds*24,elapsed:ProcessInfo.processInfo.systemUptime-jobStart,
+                phases:measurements,processPeakBytes:FilmDeliveryReport.processPeak(),audioCompared:audioReceipt != nil,
+                visualSamples:visualSamples,dialogueSamples:dialogueSamples,
+                perShot:deliveredNotes.mapValues { Array($0.prefix(12)) })
+            filmAgent.deliveryReport = report
+            if let url = filmDeliveryReportURL() {
+                do { try FilmSavedComposition.write(report,to:url) }
+                catch { trace.step("成片核验记录未能写入本机",failed:true) }
+            }
             let labels = (audioReceipt?.findings.map(\.label) ?? []) + pictureFindings.map(\.label)
             let shownFindings = Array(labels.prefix(16))
             let remainingFindings = labels.count - shownFindings.count
@@ -2478,6 +2577,7 @@ struct FilmSeriesProgress: Codable {
         let episode: Int
         let document: String
         var ready = false
+        var story: Project.ProductionSource.StoryState? = nil
     }
     let plan: FilmEpisodePlan
     var deliveries: [Delivery] = []
@@ -2557,16 +2657,39 @@ private actor FilmEpisodeWorker {
 private actor FilmAgentWorker {
     private let media = FilmAgentMedia()
 
+    func auditPerformance(board:DirectorBoard,cuts:[Range<Int>],project:Project) throws -> [FilmPerformanceAudit.Shot] {
+        try FilmPerformanceAudit.inspect(board,cuts:cuts,project:project)
+    }
+
     func motionTargets(project:Project,cut:Range<Int>) -> [ShotMotionRetake.Target] {
         ShotMotionRetake.targets(in:project,cut:cut)
     }
 
-    func motionReview(_ edit:ShotMotionRetake,project:Project,cut:Range<Int>,
+    func motionReview(_ edit:ShotMotionRetake,goal:String,project:Project,cut:Range<Int>,
                       roster:[ShotMotionRetake.Target]) throws -> (Project,[Data],[Data]) {
-        let next = try edit.applying(to:project,cut:cut,roster:roster)
+        var next = try edit.applying(to:project,cut:cut,roster:roster)
+        let handshake = #"握手|\b(?:handshake|shake hands)\b"#
+        let exclusions = #"(?:别|不|不要|不再|取消|移除|去掉|避免|停止|替换|改掉)(?:再|让|出现|原有|原来的)?\s*握手|握手\s*(?:改为|改成|取消)|\b(?:no|without|remove|avoid|replace)\s+(?:the\s+)?handshake\b"#
+        let flags: String.CompareOptions = [.regularExpression,.caseInsensitive]
+        var proofFrame: Int?
+        if goal.range(of:handshake,options:flags) != nil,goal.range(of:exclusions,options:flags) == nil {
+            let cast = next.productionSource?.storyState?.actors ?? []
+            let named = Set(cast.indices.filter { goal.contains(cast[$0].name) })
+            let pair = named.count == 2 ? named : nil
+            guard named.count <= 2,
+                  let contact = try FilmPerformanceAudit.confirmedHandshake(in:next,cut:cut,actors:pair) else {
+                throw DirectionFailure("候选动作的两只可见手掌没有连续三帧靠近，未能确认握手。")
+            }
+            proofFrame = contact.frames.lowerBound+1
+            if let i = next.productionSource?.shots.firstIndex(where:{ $0.frames == cut }),
+               var shot = next.productionSource?.shots[i],!(shot.contacts ?? []).contains(where:{ $0.peer != nil }) {
+                shot.contacts = Array((shot.contacts ?? []).prefix(7)) + [contact]
+                next.productionSource?.shots[i] = shot
+            }
+        }
         let keys = edit.changes.flatMap(\.keys).filter { abs($0.delta) > 0.001 }.map(\.frame).sorted()
         let focus = keys.isEmpty ? cut.count/2 : keys[keys.count/2]
-        let frames = Set([cut.lowerBound+cut.count/4,cut.lowerBound+focus,cut.lowerBound+3*cut.count/4]).sorted()
+        let frames = Set([cut.lowerBound+cut.count/4,proofFrame ?? cut.lowerBound+focus,cut.lowerBound+3*cut.count/4]).sorted()
         return (next,try reviewFrames(project,frames:frames),try reviewFrames(next,frames:frames))
     }
 
@@ -3099,7 +3222,7 @@ enum FilmShotPictureAudit {
     static let width = 64, height = 36
     static let byteCount = width*height*4
     enum Kind: String {
-        case black, white, clear, flat, still, motionHold
+        case black, white, clear, flat, still, motionHold, flash
         var title: String {
             switch self {
             case .black: return "抽样近黑"
@@ -3108,6 +3231,7 @@ enum FilmShotPictureAudit {
             case .flat: return "抽样近单色"
             case .still: return "抽样近静止"
             case .motionHold: return "运动中近静止"
+            case .flash: return "镜内突变后迅速恢复"
             }
         }
     }
@@ -3119,7 +3243,7 @@ enum FilmShotPictureAudit {
         var sampled = true
         var label: String {
             let frames = first == last ? "F\(first)" : "F\(first)–\(last)"
-            let signal = sampled || kind == .motionHold ? kind.title : "逐帧" + kind.title.dropFirst(2)
+            let signal = sampled || kind == .motionHold || kind == .flash ? kind.title : "逐帧" + kind.title.dropFirst(2)
             return "镜 \(shot) · \(frames) · \(signal)（待复核）"
         }
     }
@@ -3244,12 +3368,25 @@ enum FilmShotPictureAudit {
         return results
     }
 
+    private static func detailedFlashes(_ motion:[MotionSignature?],first:Int,end:Int,shot:Int) -> [Finding] {
+        guard end-first >= 3 else { return [] }
+        return ((first+1)..<(end-1)).compactMap { f in
+            guard let before = motion[f-1],let flash = motion[f],let after = motion[f+1] else { return nil }
+            let stable = before.delta(after)
+            let enter = before.delta(flash), exit = flash.delta(after)
+            guard stable.sum <= 2*stable.count,stable.large*20 <= stable.count,
+                  enter.sum >= 16*enter.count,enter.large*3 >= enter.count,
+                  exit.sum >= 16*exit.count,exit.large*3 >= exit.count else { return nil }
+            return .init(shot:shot,first:f,last:f,kind:.flash,sampled:false)
+        }
+    }
+
     static func review(audit:FilmDeliveryAudit,starts:[Int],pictures:[Int:[UInt8]],
                        allSolids:[Kind?]? = nil,
                        motion:[MotionSignature?]? = nil) throws -> [Finding] {
         let expected = try audit.samples(starts:starts)
         guard Set(pictures.keys) == Set(expected),
-              allSolids.map({ $0.count == audit.frameCount && !$0.contains(.still) && !$0.contains(.motionHold) }) ?? true,
+              allSolids.map({ $0.count == audit.frameCount && !$0.contains(.still) && !$0.contains(.motionHold) && !$0.contains(.flash) }) ?? true,
               motion.map({ $0.count == audit.frameCount && allSolids != nil }) ?? true
         else { throw FilmDeliveryAudit.Problem.shots }
         if let motion, let allSolids {
@@ -3294,6 +3431,9 @@ enum FilmShotPictureAudit {
                 }
                 let holds = motion.map { motionHolds($0,solids:allSolids,first:first,end:end,shot:i+1) } ?? []
                 findings.append(contentsOf:holds)
+                if let motion {
+                    findings.append(contentsOf:detailedFlashes(motion,first:first,end:end,shot:i+1))
+                }
                 if holds.isEmpty, end-first >= 12, images.count >= 3, allSolids[first..<end].allSatisfy({ $0 == nil }),
                    allPairsNearlyStill(images) {
                     findings.append(.init(shot:i+1,first:first,last:end-1,kind:.still))

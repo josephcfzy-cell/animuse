@@ -138,6 +138,7 @@ enum ReverseShotFixture {
 }
 
 #if !ANIMUSE_FILM_HOST && canImport(XCTest)
+import AVFoundation
 import XCTest
 
 /// Local protocol only. Never use a live endpoint or a stored credential.
@@ -235,6 +236,17 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
 
     @MainActor
     func testPreviewContinuesWithTheSameReviewedBoardAndAssets() async throws {
+        try await runPreviewDelivery(voiced:false)
+    }
+
+    @MainActor
+    func testThirtySecondVoicedNovelProducesVerifiedDelivery() async throws {
+        try XCTSkipIf(AVSpeechSynthesisVoice(language:"en-US") == nil, "Install an offline English system voice")
+        try await runPreviewDelivery(voiced:true)
+    }
+
+    @MainActor
+    private func runPreviewDelivery(voiced:Bool) async throws {
         let vm = AppModel()
         try XCTSkipIf(vm.autoSyncCloud, "Use the isolated local document library")
         let before = try XCTUnwrap(vm.docID)
@@ -250,12 +262,14 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         vm.cloudBaseURL = "https://story-review.invalid/v1"
         vm.cloudAPIKey = "local-fixture"
         vm.cloudModel = "fixture"
-        let raw = "小说成片：6秒，静音，【灯塔湾】林舟站在栈桥。林舟点头。林舟望向灯塔。"
+        let raw = voiced
+            ? "小说成片：30秒，无配乐，【灯塔湾】林舟站在栈桥。林舟说：“We are home.”【岸边】林舟望向灯塔。"
+            : "小说成片：6秒，静音，【灯塔湾】林舟站在栈桥。林舟点头。林舟望向灯塔。"
         let board = DirectorBoard(title:"灯光",setting:"灯塔湾",cast:[.init(name:"林舟",design:"靛蓝大衣，赤红围巾")],
             shots:[
                 .init(beat:"栈桥",lens:"全景",moves:["静候"],end:[34],weight:1,location:"灯塔湾"),
-                .init(beat:"点头",lens:"主角",moves:["点头"],end:[34],weight:1),
-                .init(beat:"远处灯塔",lens:"全景",moves:["静候"],end:[34],weight:1)
+                .init(beat:voiced ? "林舟说话" : "点头",lens:"主角",moves:[voiced ? "表情" : "点头"],end:[34],weight:1),
+                .init(beat:"远处灯塔",lens:"全景",moves:["静候"],end:[34],weight:1,location:voiced ? "岸边" : nil)
             ],artDirection:"深蓝海岸与暖色灯火")
         let pieces:[[String:Any]] = (0..<3).map { level in
             let paths = (0..<4).map { cell -> String in
@@ -266,22 +280,142 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             return ["name":"布景 \(level+1)","paths":paths]
         }
         let background = try JSONSerialization.data(withJSONObject:["background":"142A45","pieces":pieces])
+        let scenery = String(decoding:background,as:UTF8.self)
         StoryReviewProtocol.reset([
             #"{"edits":[]}"#, String(decoding:try JSONEncoder().encode(board),as:UTF8.self), #"{"issues":[]}"#,
-            String(decoding:background,as:UTF8.self), String(decoding:DrawnVoiceFixture.drawing(left:false),as:UTF8.self)
-        ])
+            scenery
+        ] + (voiced ? [scenery] : []) + [String(decoding:DrawnVoiceFixture.drawing(left:false),as:UTF8.self)])
         await vm.runConversationFilm(.init(brief:raw),assets:.init(previewOnly:true),protocolClass:StoryReviewProtocol.self)
         XCTAssertNil(vm.filmAgent.failure)
         XCTAssertTrue(vm.hasSavedFilmProgress)
         XCTAssertEqual(vm.docID,before)
-        XCTAssertEqual(StoryReviewProtocol.count,5)
+        XCTAssertEqual(StoryReviewProtocol.count,voiced ? 6 : 5)
         StoryReviewProtocol.reset([])
         await vm.continueSavedFilm(protocolClass:StoryReviewProtocol.self)
         XCTAssertNil(vm.filmAgent.failure)
         XCTAssertEqual(StoryReviewProtocol.count,0)
         XCTAssertNotEqual(vm.docID,before)
-        XCTAssertEqual(vm.project.productionSource?.shots.count,3)
-        XCTAssertNotNil(vm.filmAgent.outputURL)
+        let film = vm.project
+        XCTAssertEqual(film.productionSource?.shots.count,3)
+        let url = try XCTUnwrap(vm.filmAgent.outputURL)
+        guard voiced else { return }
+        let report = try XCTUnwrap(vm.lastFilmDeliveryReport())
+        XCTAssertEqual(report.frames,720)
+        XCTAssertGreaterThan(report.elapsed,0)
+        XCTAssertGreaterThan(try XCTUnwrap(report.processPeakBytes),0)
+        XCTAssertTrue(report.audioCompared)
+        XCTAssertTrue(report.phases.contains { $0.name == "导出" && $0.seconds > 0 })
+        XCTAssertTrue(report.phases.contains { $0.name == "成品回读" && $0.seconds > 0 })
+        XCTAssertEqual(film.productionSource?.storyState?.locations,["灯塔湾","岸边"])
+        XCTAssertEqual(film.productionSource?.cuts(in:film)?.last?.upperBound,720)
+        XCTAssertNotNil(film.audioArrangement)
+        let movie = AVURLAsset(url:url)
+        let length = try await movie.load(.duration)
+        let audio = try await movie.loadTracks(withMediaType:.audio)
+        XCTAssertEqual(length.seconds,30,accuracy:1.0/24)
+        XCTAssertEqual(audio.count,1)
+        let id = try XCTUnwrap(vm.docID)
+        let saved = try ProjectStore.library.open(id:id).0
+        XCTAssertEqual(saved.productionSource,film.productionSource)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted,.sortedKeys]
+        let evidence = XCTAttachment(string:String(decoding:try encoder.encode(report),as:UTF8.self))
+        evidence.name = "30-second native delivery"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+
+    func testListenerReactionWritesOnlyTheNamedHead() throws {
+        var board = Self.board
+        let decode = JSONDecoder()
+        let first = try decode.decode(DirectorDrawing.self,from:DrawnVoiceFixture.drawing(left:false)).parts()
+        let second = try decode.decode(DirectorDrawing.self,from:DrawnVoiceFixture.drawing(left:true)).parts()
+        let input = Project(name:"原画反应")
+        let sources: [DirectorStage.Source] = [.drawing(first),.drawing(second)]
+        let base = try DirectorStage.compile(board,brief:"灯塔湾",seconds:12,sources:sources,original:input)
+        board.shots[1].listenerReaction = .init(actor:0,toward:1)
+        let edit = try DirectorStage.compile(board,brief:"灯塔湾",seconds:12,sources:sources,original:input)
+        func head(_ p:Project,_ name:String) throws -> Layer {
+            try XCTUnwrap(p.layers.first { $0.name == name+" · 头" })
+        }
+        let cut = board.cuts(12)[1]
+        let t = edit.frameClock.seconds(cut.lowerBound+cut.count/2)
+        let a = try head(base,"林舟"), b = try head(edit,"林舟")
+        XCTAssertEqual(b.anim.rotation.value(at:t)-a.anim.rotation.value(at:t),12,accuracy:0.15)
+        for f in [cut.lowerBound,cut.upperBound-1] {
+            let s = edit.frameClock.seconds(f)
+            XCTAssertEqual(b.anim.rotation.value(at:s),a.anim.rotation.value(at:s),accuracy:0.001)
+        }
+        XCTAssertEqual(try head(base,"阿洛").anim,try head(edit,"阿洛").anim)
+        XCTAssertEqual(edit.camera,base.camera)
+        board.shots[1].listenerReaction = .init(actor:0,toward:0)
+        XCTAssertThrowsError(try board.checked(brief:"灯塔湾"))
+    }
+
+    func testRetakePreservesMeasuredHandContact() throws {
+        var p = Project(name:"双人手部接触")
+        for i in 0...1 {
+            let bone = Bone(name:"手 \(i)",head:Vec2(Double(i)*4,0),length:20,
+                            tags:["director:actor:\(i)","director:hand"])
+            p.bones.append(bone)
+            var ink = DirectorStage.vector("手部原画 \(i)",[VectorShape(
+                fillHex:"E8C39A",commands:Shapes.ellipse(center:Vec2(20,0),rx:10,ry:10))],i)
+            ink.boundBoneIDs = [bone.id]
+            p.layers.append(ink)
+        }
+        let cut = 24..<48
+        let contact = try XCTUnwrap(FilmPerformanceAudit.confirmedHandshake(in:p,cut:cut))
+        XCTAssertEqual(contact.frames,24..<27)
+        var candidate = p
+        let frames = contact.frames
+        candidate.layers[1].anim.x.setKey(time:p.frameClock.seconds(frames.lowerBound+1),value:40)
+        XCTAssertThrowsError(try FilmPerformanceAudit.preserves([contact],cut:cut,before:p,after:candidate))
+        XCTAssertNoThrow(try FilmPerformanceAudit.preserves([contact],cut:cut,before:p,after:p))
+    }
+
+    func testSeriesContinuityRestoresOldAssetsAndRejectsReopenedThreads() throws {
+        var first = Self.board
+        first.shots[0].prop = "铜钥匙"
+        first.shots[0].carry = 0
+        first.plotThreads = [.init(id:"locked_door",shot:1,outcome:.open)]
+        let identity = UUID()
+        let empty = Set<String>()
+        let places = Array(repeating:"灯塔湾",count:first.shots.count)
+        let initial = FilmSeriesContinuity.snapshot(board:first,locations:places,identities:[0:identity],known:empty)
+        let restored = try JSONDecoder().decode(FilmSeriesContinuity.State.self,from:JSONEncoder().encode(initial))
+        XCTAssertEqual(restored.actors[0].id,identity)
+        XCTAssertEqual(restored.props.first?.holder,"林舟")
+        let unrelated = FilmSeriesContinuity.snapshot(board:Self.board,locations:places,identities:[:],known:empty)
+        let prior = [restored,unrelated]
+        let known = Set(FilmSeriesContinuity.openThreads(prior).keys)
+        XCTAssertEqual(known,["locked_door"])
+        XCTAssertTrue(FilmSeriesContinuity.context(prior,upcoming:"铜钥匙").contains("Prop 铜钥匙: place 灯塔湾, holder 林舟"))
+        var last = Self.board
+        last.plotThreads = [.init(id:"another_door",shot:1,outcome:.resolve)]
+        XCTAssertThrowsError(try FilmSeriesContinuity.validate(last,known:known))
+        last.plotThreads = [.init(id:"locked_door",shot:1,outcome:.resolve)]
+        try FilmSeriesContinuity.validate(last,known:known)
+        let final = FilmSeriesContinuity.snapshot(board:last,locations:places,identities:[0:identity],known:known)
+        XCTAssertTrue(FilmSeriesContinuity.openThreads(prior+[final]).isEmpty)
+        XCTAssertThrowsError(try FilmSeriesContinuity.validate(first,known:empty,used:known))
+    }
+
+    func testDecodedPictureAuditFlagsDetailedFlashWithinShot() throws {
+        let audit = try FilmDeliveryAudit(duration:1)
+        func picture(_ offset:Int) -> [UInt8] {
+            (0..<(FilmShotPictureAudit.byteCount/4)).flatMap { i -> [UInt8] in
+                let shade = UInt8((i % FilmShotPictureAudit.width < 32 ? 30 : 80)+offset)
+                return [shade,shade,shade,255]
+            }
+        }
+        let ordinary = picture(0), outlier = picture(100)
+        let frames = (0..<24).map { $0 == 5 ? outlier : ordinary }
+        let samples = try audit.samples(starts:[0,24])
+        let pictures = Dictionary(uniqueKeysWithValues:samples.map { ($0,frames[$0]) })
+        let findings = try FilmShotPictureAudit.review(audit:audit,starts:[0,24],pictures:pictures,
+            allSolids:frames.map(FilmShotPictureAudit.solid),motion:frames.map(FilmShotPictureAudit.MotionSignature.make))
+        XCTAssertEqual(findings.filter { $0.kind == .flash },
+                       [.init(shot:1,first:5,last:5,kind:.flash,sampled:false)])
     }
 
     func testNovelAdaptationRetainsWordsAndReportsOriginalRanges() throws {

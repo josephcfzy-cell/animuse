@@ -2299,3 +2299,82 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
 
     static func == (lhs:Self, rhs:Self) -> Bool { lhs.id == rhs.id && lhs.episodes == rhs.episodes }
 }
+
+
+/// Series memory is derived from the storyboard that actually reached the
+/// saved project. A draft cannot contribute new episode events.
+enum FilmSeriesContinuity {
+    typealias State = Project.ProductionSource.StoryState
+
+    static func openThreads(_ states:[State]) -> [String:String] {
+        var open: [String:String] = [:]
+        for state in states {
+            for id in state.resolved { open[id] = nil }
+            for thread in state.opened { open[thread.id] = thread.event }
+        }
+        return open
+    }
+
+    static func validate(_ board:DirectorBoard, known:Set<String>, used:Set<String> = []) throws {
+        let notes = board.plotThreads ?? []
+        guard !board.shots.isEmpty, notes.count <= 6, Set(notes.map(\.id)).count == notes.count,
+              notes.allSatisfy({ item in
+                  (1...board.shots.count).contains(item.shot) &&
+                  item.id.range(of:#"^[a-z][a-z0-9_]{1,31}$"#,options:.regularExpression) != nil &&
+                  (item.outcome == .resolve ? known.contains(item.id) : !known.contains(item.id) && !used.contains(item.id))
+              }) else {
+            throw DirectionFailure("伏笔记录须引用本集镜号。解决项须使用上一集已登记且未解决的 ID，新伏笔使用新 ID。")
+        }
+    }
+
+    static func snapshot(board:DirectorBoard, locations:[String], identities:[Int:UUID],
+                         known:Set<String>?, used:Set<String> = []) -> State {
+        let last = board.shots.last?.end ?? []
+        let cast = board.cast.enumerated().map { i, role in
+            State.Actor(id:identities[i],name:role.name,design:role.design,endX:last.indices.contains(i) ? last[i] : 50)
+        }
+        var places: [String] = [], props: [String:State.Prop] = [:]
+        for (index,shot) in board.shots.enumerated() where locations.indices.contains(index) {
+            let place = locations[index]
+            if !places.contains(place) { places.append(place) }
+            guard let prop = shot.prop else { continue }
+            let receiver = shot.moves.firstIndex(of:"接住") ?? shot.carry
+            let holder = receiver.flatMap { board.cast.indices.contains($0) ? board.cast[$0].name : nil }
+            props[prop] = .init(name:prop,location:place,holder:holder)
+        }
+        var state = State(actors:cast,locations:places,props:props.values.sorted { $0.name < $1.name },
+                          ending:board.shots.suffix(3).map(\.beat))
+        if let known, (try? validate(board,known:known,used:used)) != nil {
+            for note in board.plotThreads ?? [] {
+                if note.outcome == .resolve { state.resolved.append(note.id) }
+                else { state.opened.append(.init(id:note.id,event:board.shots[note.shot-1].beat)) }
+            }
+        }
+        return state
+    }
+
+    /// Latest explicit fact wins for each asset while older referenced
+    /// characters and objects are still available to returning storylines.
+    static func context(_ states:[State], upcoming:String) -> String {
+        guard let latest = states.last else { return "" }
+        var actors:[String:State.Actor] = [:], props:[String:State.Prop] = [:]
+        for state in states {
+            for actor in state.actors { actors[actor.name] = actor }
+            for prop in state.props { props[prop.name] = prop }
+        }
+        let names = Set(latest.actors.map(\.name))
+        let relevant = actors.values.sorted { $0.name < $1.name }
+            .filter { names.contains($0.name) || upcoming.contains($0.name) }.prefix(12)
+        let lastProps = Set(latest.props.map(\.name))
+        let inventory = props.values.sorted { $0.name < $1.name }
+            .filter { lastProps.contains($0.name) || upcoming.contains($0.name) }.prefix(12)
+        let open = openThreads(states)
+        var lines = ["Ending: "+latest.ending.joined(separator:" / "),
+                     "Recent locations: "+latest.locations.suffix(4).joined(separator:" / ")]
+        lines += relevant.map { "Cast \($0.name): \($0.design); previous x=\($0.endX)" }
+        lines += inventory.map { "Prop \($0.name): place \($0.location), holder \($0.holder ?? "unconfirmed")" }
+        let ids = open.keys.sorted().prefix(32)
+        lines += ids.map { "Unresolved thread \($0): "+String((open[$0] ?? "").prefix(90)) }
+        return String(lines.joined(separator:"\n").prefix(5500))
+    }
+}

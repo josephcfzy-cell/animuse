@@ -3302,6 +3302,23 @@ enum DirectorStage {
                 p.camera.y.setKey(time:t,value:min(1080-540/z,max(540/z,cy)),easing:.linear)
                 p.camera.zoom.setKey(time:t,value:z,easing:.linear)
             }
+            if let cue = shot.listenerReaction {
+                let actor = cue.actor, target = cue.toward
+                guard case .drawing = sources[actor],let head = rigs[actor].joints["头"],
+                      from == end,move.recalled == nil,matched[k] == nil,passage.isEmpty,
+                      cut.count >= 24,abs(from[target]-from[actor]) >= 8 else {
+                    throw DirectionFailure("镜 \(k+1) 的对手反应需要独立头部原画、明确的对手方向及至少一秒的原地表演。")
+                }
+                let base = p.layers[head].anim.rotation
+                let sign = from[target] > from[actor] ? 1.0 : -1.0
+                for f in cut {
+                    let u = Double(f-cut.lowerBound)/Double(cut.count-1)
+                    let envelope = max(0,min(1,(u-0.15)/0.20,(0.90-u)/0.24))
+                    let time = p.frameClock.seconds(f)
+                    let lean = sign*12*envelope*envelope*(3-2*envelope)
+                    p.layers[head].anim.rotation.setKey(time:time,value:base.value(at:time)+lean,easing:.linear)
+                }
+            }
             if let timing = shot.cameraTiming {
                 try timedLens(timing,lens:shot.lens,blocking:move,cut:cut,camera:&p.camera)
             }
@@ -4913,7 +4930,170 @@ struct ShotMotionRetake: Decodable {
         let evidence = [cut.lowerBound+1,cut.lowerBound+cut.count/2,cut.upperBound-2] +
             changes.flatMap { $0.keys.map { cut.lowerBound+$0.frame } }
         guard Set(evidence).contains(where:{ !samePose(at:clock.seconds($0)) }) else { throw invalid }
+        if let shot = original.productionSource?.shots.first(where:{ $0.frames == cut }),
+           let contacts = shot.contacts {
+            try FilmPerformanceAudit.preserves(contacts,cut:cut,before:original,after:candidate)
+        }
         try ProjectFile.validate(candidate)
         return candidate
+    }
+}
+
+
+/// Use measured pose geometry, never the director's claim that a contact was
+/// achieved. The bounds check is a review signal, not pixel collision proof.
+enum FilmPerformanceAudit {
+    typealias Contact = Project.ProductionSource.Contact
+    struct Shot {
+        var messages: [String] = []
+        var contacts: [Contact] = []
+    }
+
+    static func point(_ palm:Contact.Palm, in pose:Pose) -> Vec2? {
+        guard let layer = pose.project.layer(palm.layer), pose.isVisible(layer),
+              let target = pose.project.bone(palm.bone), !pose.inactiveBoneIDs.contains(palm.bone),
+              pose.boneWorld[palm.bone] != nil, let place = pose.layerTransform[palm.layer] else { return nil }
+        return place.apply(pose.boneTail(target))
+    }
+
+    static func distance(_ contact:Contact,in pose:Pose) -> Double? {
+        guard let a = point(contact.palm,in:pose) else { return nil }
+        if let peer = contact.peer, let b = point(peer,in:pose) { return a.distance(to:b) }
+        if let id = contact.prop, let anchor = contact.anchor, let layer = pose.project.layer(id),
+           pose.isVisible(layer), let placement = pose.layerTransform[id] {
+            return a.distance(to:placement.apply(anchor))
+        }
+        return nil
+    }
+
+    private static func probes(_ p:Project,tag:String) -> [Int:[Contact.Palm]] {
+        var grouped: [Int:[Contact.Palm]] = [:]
+        let prefix = "director:actor:"
+        for bone in p.bones where bone.tags.contains(tag) {
+            guard let label = bone.tags.first(where:{$0.hasPrefix(prefix)}),
+                  let actor = Int(label.dropFirst(prefix.count)), (0..<3).contains(actor),
+                  let layer = p.layers.first(where:{ $0.isRenderable && $0.boundBoneIDs.contains(bone.id) })
+            else { continue }
+            grouped[actor,default:[]].append(.init(bone:bone.id,layer:layer.id))
+        }
+        return grouped
+    }
+
+    static func confirmedHandshake(in project:Project,cut:Range<Int>,actors:Set<Int>? = nil) throws -> Contact? {
+        let sides = probes(project,tag:"director:hand")
+            .filter { actors?.contains($0.key) ?? true }.sorted { $0.key < $1.key }
+        guard sides.count == 2 else { return nil }
+        let sample = cut.lowerBound..<(cut.lowerBound+1)
+        let pairs = sides[0].value.flatMap { left in
+            sides[1].value.map { Contact(palm:left,peer:$0,prop:nil,anchor:nil,frames:sample) }
+        }
+        var lengths = Array(repeating:0,count:pairs.count)
+        for frame in cut {
+            try Task.checkCancellation()
+            let pose = Pose(project:project,time:project.frameClock.seconds(frame))
+            for (i,pair) in pairs.enumerated() {
+                lengths[i] = (distance(pair,in:pose) ?? .infinity) <= 14 ? lengths[i]+1 : 0
+                if lengths[i] >= 3 {
+                    return .init(palm:pair.palm,peer:pair.peer,prop:nil,anchor:nil,frames:(frame-2)..<(frame+1))
+                }
+            }
+        }
+        return nil
+    }
+
+    static func preserves(_ contacts:[Contact], cut:Range<Int>, before:Project, after:Project) throws {
+        guard contacts.count <= 8 else { throw DirectionFailure("原镜头握持记录过多。") }
+        let clock = before.frameClock
+        for contact in contacts {
+            guard !contact.frames.isEmpty, cut.lowerBound <= contact.frames.lowerBound,
+                  contact.frames.upperBound <= cut.upperBound else { throw DirectionFailure("原接触范围无效。") }
+            for f in contact.frames {
+                try Task.checkCancellation()
+                let time = clock.seconds(f)
+                guard let old = distance(contact,in:Pose(project:before,time:time)),
+                      let new = distance(contact,in:Pose(project:after,time:time)),
+                      new <= old+6 else {
+                    throw DirectionFailure("F\(f) 的已验证手部接触被移开，本次返修未应用。")
+                }
+            }
+        }
+    }
+
+    static func inspect(_ board:DirectorBoard,cuts:[Range<Int>],project p:Project) throws -> [Shot] {
+        let hands = probes(p,tag:"director:hand"), feet = probes(p,tag:"director:foot")
+        let clock = p.frameClock
+        let budget = 100_000
+        let total = cuts.reduce(0) { $0+$1.count }
+        let strideBy = max(1,(max(1,p.bones.count+p.layers.count)*total+budget-1)/budget)
+        var result = [Shot]()
+        for (i,cut) in cuts.enumerated() {
+            try Task.checkCancellation()
+            var report = Shot()
+            guard board.shots.indices.contains(i),cut.count >= 4 else { result.append(report);continue }
+            let shot = board.shots[i]
+            let centre = cut.lowerBound+cut.count/2
+            let pose = Pose(project:p,time:clock.seconds(centre))
+            let all = [cut.lowerBound]+Array(stride(from:cut.lowerBound+1,to:cut.upperBound-1,by:strideBy))+[cut.upperBound-1]
+            let middle = centre..<(centre+1)
+            let handshakes = shot.moves.indices.filter { shot.moves[$0] == "握手" }
+            var candidates: [Contact] = []
+            if handshakes.count == 2 {
+                for a in hands[handshakes[0]] ?? [] {
+                    for b in hands[handshakes[1]] ?? [] {
+                        candidates.append(.init(palm:a,peer:b,prop:nil,anchor:nil,frames:middle))
+                    }
+                }
+            }
+            if let name = shot.prop, let actor = shot.carry,
+               let layer = p.layers.first(where:{
+                   $0.tags.contains("film-prop:"+name) && pose.isVisible($0)
+               }), let placement = pose.layerTransform[layer.id] {
+                for palm in hands[actor] ?? [] {
+                    guard let a = point(palm,in:pose) else { continue }
+                    let local = placement.inverted.apply(a)
+                    let bounds = layer.bounds
+                    let anchor = Vec2(max(bounds.minX,min(bounds.maxX,local.x)),max(bounds.minY,min(bounds.maxY,local.y)))
+                    candidates.append(.init(palm:palm,peer:nil,prop:layer.id,anchor:anchor,frames:middle))
+                }
+            }
+            if !handshakes.isEmpty || (shot.prop != nil && shot.carry != nil) {
+                let measured = candidates.compactMap { contact in distance(contact,in:pose).map { ($0,contact) } }
+                if let (gap,contact) = measured.min(by:{ $0.0 < $1.0 }), gap <= 14 {
+                    var first = centre, last = centre
+                    func stays(_ f:Int) -> Bool {
+                        let p = Pose(project:p,time:clock.seconds(f))
+                        return (distance(contact,in:p) ?? .infinity) <= 16
+                    }
+                    while first > cut.lowerBound && stays(first-1) { first -= 1 }
+                    while last+1 < cut.upperBound && stays(last+1) { last += 1 }
+                    if last-first >= 2 {
+                        report.contacts.append(.init(palm:contact.palm,peer:contact.peer,prop:contact.prop,
+                                                     anchor:contact.anchor,frames:first..<(last+1)))
+                    } else { report.messages.append("F\(centre) 手部接触只在很短的区间内可见，待复核。") }
+                } else { report.messages.append("F\(centre) 未从可见手骨和道具中确认接触，待复核。") }
+            }
+            let stationary = shot.moves.indices.filter { actor in
+                ["静候","表情","点头","摇头"].contains(shot.moves[actor]) &&
+                    shot.originalPerformance?.contains(where:{ $0.actor == actor && $0.steps != nil }) != true
+            }
+            let anchors = stationary.flatMap { feet[$0] ?? [] }
+            if !anchors.isEmpty {
+                var ranges = [Contact.Palm:(Double,Double,Double,Double)]()
+                for f in all {
+                    try Task.checkCancellation()
+                    let pose = Pose(project:p,time:clock.seconds(f))
+                    for probe in anchors {
+                        guard let pt = point(probe,in:pose) else { continue }
+                        let r = ranges[probe] ?? (pt.x,pt.x,pt.y,pt.y)
+                        ranges[probe] = (min(r.0,pt.x),max(r.1,pt.x),min(r.2,pt.y),max(r.3,pt.y))
+                    }
+                }
+                if ranges.values.contains(where:{ $0.1-$0.0 > 18 && $0.3-$0.2 < 9 }) {
+                    report.messages.append("F\(cut.lowerBound)–F\(cut.upperBound-1) 原地表演脚端横移，检查脚滑。")
+                }
+            }
+            result.append(report)
+        }
+        return result
     }
 }

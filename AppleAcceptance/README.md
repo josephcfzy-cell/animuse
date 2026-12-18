@@ -12,18 +12,22 @@ python3 AppleAcceptance/run.py
 ```bash
 python3 AppleAcceptance/run.py --ipad
 python3 AppleAcceptance/run.py --extended
+python3 AppleAcceptance/run.py --production --list
+python3 AppleAcceptance/run.py --production
 ```
+
+`--production` 跑五项小说成片用例。30 秒样片从分镜预演续做到可编辑工程与有声 MP4，核验 720 帧、双场景、混音回读和分阶段耗时。LLM 请求由本机协议替身应答，有声用例使用设备上的英语系统语音。另四项核对对手反应、握手返修隔离、解码画面的镜内突变、跨集记录。峰值常驻内存来自整个 App 进程，耗时覆盖本次续做。
 
 `--extended` 追加清单内的原生像素和界面用例：运行 `--extended --list` 查看准确的测试名和总数。它们不替代下面的像素/解码验收。可与 `--ipad` 或真机参数组合。Xcode 需安装 **Metal Toolchain**，可先在 Xcode → Settings → Components 检查。没有 GPU、未编译着色器、编码器不可用都会导致对应验收失败，没有截图或 HTML 代签。
 
-复测单项时，从上述列表复制完整测试名；可重复传入 `--case`，不与 `--extended` 混用。回测最低支持版本时用 `--ios-major` 指定已装的 Simulator 大版本；缺该版本会停止，不会悄悄改用新版。示例：
+复测单项时，从上述列表复制完整测试名。可重复传入 `--case`，它与 `--extended`、`--production` 互斥。回测最低支持版本时用 `--ios-major` 指定已装的 Simulator 大版本；缺该版本会停止，不会悄悄改用新版。示例：
 
 ```bash
 python3 AppleAcceptance/run.py --ios-major 17 \
   --case AnimuseNativeTests/NativeAcceptanceTests/testMP4AndThreeCutReelDecodeWithAudioGaps
 ```
 
-票据的 `selection` 区分 `focused`、`smoke`（默认清单）和 `extended`。单项通过只确认所选用例；不能替全部 Apple 项目或完整 Moho 迁移代签。
+票据的 `selection` 区分 `focused`、`smoke`（默认清单）、`production` 和 `extended`。单项通过只确认所选用例；不能替全部 Apple 项目或完整 Moho 迁移代签。
 
 ## 没有本机 Mac：可在私有 GitHub 仓库手动跑模拟器
 
@@ -37,7 +41,7 @@ python3 AppleAcceptance/run.py --ios-major 17 \
 python3 AppleAcceptance/run.py --device "$TEST_UDID" --team "$TEAM_ID" --bundle "$TEST_APP_ID"
 ```
 
-`TEST_APP_ID` 应为类似 `com.yourteam.animuse.acceptance` 的独立标识符；生产标识符会被拒绝。测试用副本不带生产 iCloud 权限。请在终端本机填写参数，无需把设备 ID、签名密钥或任何 API Key 发给别人。对话用例设置 `-planner.kind builtin`，选择内置指令，不合成真人语音、不点授权、不请求外部模型。不要在此脚本里加入真实密钥。
+`TEST_APP_ID` 应为类似 `com.yourteam.animuse.acceptance` 的独立标识符；生产标识符会被拒绝。测试用副本不带生产 iCloud 权限。请在终端本机填写参数，无需把设备 ID、签名密钥或任何 API Key 发给别人。默认清单的界面对话用例用 `-planner.kind builtin` 选择内置指令。小说成片验收使用合成素材和本机协议替身。不要在此脚本里加入真实密钥。
 
 ## 结果如何判定
 

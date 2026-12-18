@@ -28,7 +28,17 @@ TESTS = (
     UI + "testReviewCancelApplyUndoRedoAndReopenExposure",
     UI + "testEXRRequestMustWaitForConsentAndCanCancel",
 )
-EXTRA = (
+PRODUCTION = tuple(
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/" + test
+    for test in (
+        "testThirtySecondVoicedNovelProducesVerifiedDelivery",
+        "testListenerReactionWritesOnlyTheNamedHead",
+        "testRetakePreservesMeasuredHandContact",
+        "testDecodedPictureAuditFlagsDetailedFlashWithinShot",
+        "testSeriesContinuityRestoresOldAssetsAndRejectsReopenedThreads",
+    )
+)
+EXTRA = PRODUCTION + (
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedOrderAndLongerTailMatchNativeFrames",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testExplicitOfflineConflictCannotSpendOrStripPrivacyOnRetry",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testTimedDialogueThroughSendChat",
@@ -391,9 +401,11 @@ def validate_results(summary, results, expected, device_id, physical):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list", action="store_true", help="only validate the test manifest, without an Apple run")
-    parser.add_argument("--extended", action="store_true", help="also run existing editor and film UI tests")
-    parser.add_argument("--case", metavar="TARGET/CLASS/METHOD", action="append",
-                        help="run only this manifest test; repeat for several instead of --extended")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--extended", action="store_true", help="also run existing editor and film UI tests")
+    selection.add_argument("--production", action="store_true", help="run the five targeted novel-to-film cases")
+    selection.add_argument("--case", metavar="TARGET/CLASS/METHOD", action="append",
+                           help="run only this manifest test; repeat for several")
     parser.add_argument("--ios-major", metavar="N", type=int,
                         help="require this installed Simulator major instead of using the newest")
     destination = parser.add_mutually_exclusive_group()
@@ -402,8 +414,6 @@ def main():
     parser.add_argument("--team", metavar="TEAMID", help="existing Apple development team, required for --device")
     parser.add_argument("--bundle", metavar="BUNDLE_ID", help="dedicated test-only app identifier, must end in .acceptance")
     args = parser.parse_args()
-    if args.extended and args.case:
-        parser.error("--extended and --case are mutually exclusive")
     if args.ios_major is not None and (args.device or args.ios_major < 17):
         parser.error("--ios-major is for Simulator only and must be 17 or newer")
     if args.case:
@@ -412,9 +422,13 @@ def main():
             parser.error("each --case must be unique")
         if any(case not in catalog for case in args.case):
             parser.error("--case must exactly match a test from --extended --list")
-        tests = tuple(args.case)
+        tests, label = tuple(args.case), "focused"
+    elif args.production:
+        tests, label = PRODUCTION, "production"
+    elif args.extended:
+        tests, label = TESTS + EXTRA, "extended"
     else:
-        tests = TESTS + (EXTRA if args.extended else ())
+        tests, label = TESTS, "smoke"
     check_manifest(tests)
     if args.list:
         print("Manifest validation only (no Apple execution):")
@@ -445,7 +459,7 @@ def main():
     out.mkdir()
     print("Evidence:", out, flush=True)
     receipt = {"outcome": "NOT RUN", "source_sha256": provenance(), "expected": list(tests),
-               "selection": "focused" if args.case else ("extended" if args.extended else "smoke"),
+               "selection": label,
                "platform": "physical iOS" if args.device else "iOS Simulator",
                "Xcode": xcode, "XcodeGen": run("xcodegen", "--version"),
                "online_model": "not tested", "iCloud": "not tested", "production_signing": "not tested"}
