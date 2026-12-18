@@ -29,10 +29,10 @@ enum DirectorStage {
         return Layer(name:name,kind:.vector,order:order,art:art,pivot:art.bounds.center,bounds:art.bounds,bindingMode:.rigid)
     }
     static func stageLocations(_ locations:[String],cuts:[Range<Int>],cinematic:Bool = false,in p:inout Project, originalSets:[String:DirectorScenery]? = nil) throws {
-        guard locations.count == cuts.count, let first = locations.first else { throw DirectionFailure("没有可用的场景。") }
-        if let originalSets {
-            guard Set(originalSets.keys) == Set(locations) else { throw DirectionFailure("原创布景未全部完成，已停止制作。") }
-        } else if locations.allSatisfy({ $0 == first }) { scenery(first,&p,cinematic:cinematic); return }
+        guard locations.count == cuts.count, !locations.isEmpty,
+              let originalSets, Set(originalSets.keys) == Set(locations) else {
+            throw DirectionFailure("原创布景未全部完成，已停止制作。")
+        }
         var installed = Set<String>()
         var back = -900, front = 400
         for name in locations where installed.insert(name).inserted {
@@ -40,10 +40,8 @@ enum DirectorStage {
             var scene = Project()
             scene.duration = p.duration; scene.fps = p.fps
             scene.canvasWidth = p.canvasWidth; scene.canvasHeight = p.canvasHeight
-            if let originalSets {
-                guard let drawing = originalSets[name] else { throw DirectionFailure("原创布景缺失。") }
-                scene.layers = try drawing.layers()
-            } else { scenery(name,&scene,cinematic:cinematic) }
+            guard let drawing = originalSets[name] else { throw DirectionFailure("原创布景缺失。") }
+            scene.layers = try drawing.layers()
             // The canvas background cannot switch at cuts. Store the sky in
             // each set so gradients also follow the exposure gates.
             if let gradient = scene.backgroundGradient {
@@ -71,164 +69,11 @@ enum DirectorStage {
         }
     }
 
-    /// The stock sets place the horizon below our actors' feet. Compose
-    /// the city to a shorter plate and continue the pavement to full bleed.
-    private static func cityStage(_ theme:SceneTheme,in p:inout Project) {
-        let wet = theme.id == "rain_night"
-        let w = p.canvasWidth, h = p.canvasHeight
-        let floor = 792.0
-        let height = floor / (wet ? 0.86 : 0.84)
-        let city = SceneTheme(id:theme.id,name:theme.name,summary:theme.summary,keywords:theme.keywords,
-                              sky:theme.sky,weather:wet ? nil : theme.weather) { width,_ in
-            theme.draw(width,height)
-        }
-        SceneComposer.build(city,into:&p)
-        let pavement = Rect(minX:-4,minY:floor+9,maxX:w+4,maxY:h+4)
-        let gradient = Gradient(fromHex:wet ? "#364C72" : "#293553",toHex:"#111931",angleDeg:90)
-        var road = [VectorShape(fillHex:"#233452",commands:Shapes.rect(pavement),gradient:gradient)]
-        for i in 0..<9 {
-            let depth = Double(i*i)*4.0
-            let strip = Rect(minX:0,minY:floor+12+depth,maxX:w,maxY:floor+14+depth)
-            road.append(VectorShape(fillHex:"#93B7DC",commands:Shapes.rect(strip),opacity:0.14))
-        }
-        if wet {
-            for i in 0..<66 {
-                let x = Double((i*173)%1920), y = floor+20+Double(i*71%252)
-                let reflection = abs(x-1436) < 100
-                road.append(VectorShape(fillHex:reflection ? "#FFD58F" : "#91C5FF",
-                    commands:Shapes.ellipse(center:Vec2(x,y),rx:Double(18+i*13%95),ry:Double(1+i%4)),
-                    opacity:reflection ? 0.38 : 0.12))
-            }
-        }
-        p.layers.append(vector("地面",road,-200))
-        guard wet else { return }
-        // Two tiled depth planes. Travel exactly one tile before resetting
-        // so native export and SVG both keep streaks on the wind vector.
-        for plane in 0...1 {
-            let distance = plane == 0 ? 768.0 : 1152.0
-            let drift = distance/12
-            let width = plane == 0 ? 1.6 : 2.8
-            var strokes = [VectorShape]()
-            for i in 0..<(plane == 0 ? 56 : 31) {
-                let x = Double((i*727+plane*31)%2180)-120
-                let y = Double((i*439+plane*163)%Int(distance))
-                let length = width*Double(9+i%8)
-                for tile in -1...1 {
-                    let a = Vec2(x-Double(tile)*drift,y+Double(tile)*distance)
-                    let b = a+Vec2(-length/12,length)
-                    strokes.append(VectorShape(fillHex:"#00000000",strokeHex:"#ACDFFF",strokeWidth:width,
-                        commands:Shapes.line(a,b),opacity:plane == 0 ? 0.30 : 0.19))
-                }
-            }
-            var rain = vector(plane == 0 ? "远雨" : "近雨",strokes,plane == 0 ? -150 : 400)
-            rain.tags.append("film-rain")
-            for s in 0..<Int(ceil(p.duration)) {
-                let start = Double(s)
-                rain.anim.x.setKey(time:start,value:0,easing:.linear)
-                rain.anim.y.setKey(time:start,value:0,easing:.linear)
-                rain.anim.x.setKey(time:start+23/24,value:-drift*23/24,easing:.segmentStep)
-                rain.anim.y.setKey(time:start+23/24,value:distance*23/24,easing:.segmentStep)
-            }
-            p.layers.append(rain)
-        }
-    }
+    // Historical callers cannot install fixed scenery. The actual director
+    // requires originalSets below; existing saved artwork is untouched.
+    @available(*, deprecated, message: "Supply original scenery")
+    static func scenery(_ setting:String,_ p:inout Project,cinematic:Bool = false) { }
 
-    static func scenery(_ setting:String,_ p:inout Project,cinematic:Bool = false) {
-        if cinematic, setting == "灯塔湾", CinemaLighting.installHarborSet(in:&p) { return }
-        if let theme = SceneComposer.themes.first(where:{ $0.name == setting }) {
-            if ["rain_night","night_roof"].contains(theme.id), p.canvasWidth == 1920, p.canvasHeight == 1080 {
-                cityStage(theme,in:&p)
-                return
-            }
-            SceneComposer.build(theme,into:&p)
-            for i in p.layers.indices {
-                let front = p.layers[i].kind == .particle || p.layers[i].name == "scene_front"
-                p.layers[i].order = (front ? 400 : -600) + i
-            }
-            return
-        }
-        let night = setting == "月夜山谷", dawn = setting == "晨雾松岭"
-        let top = night ? "#0C1838" : dawn ? "#447084" : "#372C4A"
-        let sun = night ? "#B7E6FF" : "#FFF2BF"
-        let sky = Gradient(stops:[GradientStop(offset:0,hex:top),GradientStop(offset:0.57,hex:night ? "#39708F" : dawn ? "#F3D3A7" : "#FD9D53"),GradientStop(offset:1,hex:"#EDC994")],start:Vec2(0.5,0),end:Vec2(0.5,1))
-        let box = Rect(minX:-20,minY:-20,maxX:1940,maxY:1100)
-        var back = [VectorShape(fillHex:top,commands:Shapes.rect(box),gradient:sky)]
-        for r in [295.0,210,153,124] {
-            back.append(VectorShape(fillHex:sun,commands:Shapes.circle(center:Vec2(1190,360),r:r),opacity:r == 124 ? 0.97 : 0.09))
-        }
-        p.layers.append(vector("天光 · "+setting,back,-600))
-        let ridge = DirectorPart("远山",0,0,"""
-        6E5866 M-100 630 L144 295 L255 391 L320 334 L566 577 L895 350 L1020 429 L1080 408 L1290 553 L1560 326 L1645 357 L1812 135 L2100 346 L2100 895 L-100 890 Z
-        8B7376 M287 388 L321 334 L553 570 L382 471 L375 495 Z M706 500 L895 351 L1021 431 L882 409 Z M1638 369 L1815 136 L1722 361 L1702 314 Z
-        E7AE81 M-18 581 Q494 468 899 544 Q530 566 444 612 L101 649 Z M858 581 Q1470 450 2010 504 L1788 599 Z
-        264356 M-60 308 L219 448 L304 460 L496 590 L576 563 L1025 709 L1262 593 L1427 580 L1694 419 L1965 280 L2110 942 L-50 962 Z
-        486276 M-80 718 Q516 618 946 702 L619 727 L1668 588 L2099 759 L2042 837 L-70 837 Z
-        """)
-        var far = vector("山岚",ridge.art.shapes,-500)
-        far.anim.opacity.setKey(time:0,value:night ? 0.42 : 0.72)
-        far.anim.x.setKey(time:0,value:0)
-        far.anim.x.setKey(time:p.duration,value:39)
-        p.layers.append(far)
-        var woods:[VectorShape] = []
-        for i in 0..<28 {
-            let x = Double(i*79 - 100)
-            let h = Double(110+(i*139)%320)
-            let y = Double(735+(i*79)%102)
-            let w = Double(10+i%3*8)
-            var commands:[PathCommand] = []
-            for j in 0..<5 {
-                let v = Double(j)
-                let width = w*(1+v/2)
-                let base = y-h+v*h*0.16
-                commands += [.move(Vec2(x,base)),.line(Vec2(x+width,base+h*0.36)),.line(Vec2(x,base+h*0.31)),.line(Vec2(x-width,base+h*0.37)),.close]
-            }
-            woods.append(VectorShape(fillHex:"#102F3B",commands:commands,opacity:0.42+Double(i%4)/8))
-        }
-        let floor = DirectorPart("山径",0,0,"""
-        19323D M-40 699 Q416 782 874 745 L1110 774 L1970 651 L1970 1110 L-40 1110 Z
-        71564A M-40 865 L360 803 L1270 794 L1650 762 L1970 806 L1180 836 L1710 848 L1988 946 L-40 1021 Z
-        B47747 M220 874 L973 810 L1290 810 L870 852 L1597 865 L1150 898 L1580 933 L82 954 L641 902 Z
-        DFAC6B M382 882 L1243 858 L1090 877 L1323 878 L904 892 Z M696 939 L944 912 L1344 913 Z
-        273138 M-35 884 L615 941 L418 944 L1230 981 L1980 897 L1980 1114 L-40 1114 Z
-        """)
-        woods += floor.art.shapes
-        p.layers.append(vector("松林 · 山径",woods,-410))
-        if !dawn {
-            var bamboo:[VectorShape] = []
-            for i in 0..<9 {
-                let side = i%2 == 0 ? 1.0 : -1.0
-                let x = side == 1 ? Double(i*39) : 1920-Double(i*35)
-                let w = 44.0-Double(i)*4
-                let tilt = side*Double(80-i*24)
-                for j in 0..<6 {
-                    let a = Vec2(x+tilt*Double(j)/6,900-Double(j*183))
-                    let b = a+Vec2(tilt/6,-180)
-                    let edge = Vec2(w,0)
-                    let path:[PathCommand] = [.move(a),.line(b),.line(b+edge),.line(a+edge),.close]
-                    bamboo.append(VectorShape(fillHex:"#0B222D",commands:path,opacity:1-Double(i)*0.072))
-                    if j >= 3 {
-                        let tip = a+Vec2(side*158,67)
-                        let leaf:[PathCommand] = [.move(a),.quad(control:a+Vec2(side*120,-18),to:tip),.quad(control:a+Vec2(side*105,22),to:a),.close]
-                        bamboo.append(VectorShape(fillHex:"#123443",commands:leaf))
-                    }
-                }
-            }
-            p.layers.append(vector("风竹",bamboo,-385))
-        }
-        for i in 0..<11 {
-            let v = Double(i)
-            let part = DirectorPart("叶",0,0,"D78C39 M-24 8 Q-2 -17 27 -9 Q3 9 -24 8 Z")
-            var leaf = vector("风中落叶 \(i+1)",part.art.shapes,300+i)
-            for j in 0...12 {
-                let u = Double(j)/12, time = u*p.duration
-                leaf.anim.x.setKey(time:time,value:190*v+130*sin(u*11+v)-310*u,easing:.linear)
-                leaf.anim.y.setKey(time:time,value:-260+66*v+930*u+47*sin(u*16+v),easing:.linear)
-                leaf.anim.rotation.setKey(time:time,value:540*u+v*67,easing:.linear)
-                leaf.anim.scaleY.setKey(time:time,value:0.62+0.36*cos(u*24+v))
-            }
-            p.layers.append(leaf)
-        }
-    }
 
     /// Build the native bind graph from the provider's validated attachment
     /// pivots, rather than reclassifying a named part from its bounding box.

@@ -419,7 +419,7 @@ extension AppModel {
         }
     }
 
-    // MARK: - Cloth & templates
+    // MARK: - Cloth
 
     func clothRigSelected(columns: Int = 3, rows: Int = 3, tear: Double = 0) {
         guard case .layer(let id) = selection, let l = project.layer(id), l.isRenderable, l.kind != .particle else { showToast("先选中一个矢量或图像图层", error: true); return }
@@ -430,12 +430,6 @@ extension AppModel {
             _ = PhysicsBaker.bake(project: &p, fps: p.fps)
         }
         showToast("已生成 \(columns)×\(rows) 布料骨骼并烘焙" + (tear > 0 ? "（可撕裂）" : ""))
-    }
-
-    @discardableResult
-    func newDocumentFromTemplate(_ id: String) -> Bool {
-        showToast("内置工程模板已停用，请新建空白工程。", error: true)
-        return false
     }
 
     // MARK: - Physics / lipsync options

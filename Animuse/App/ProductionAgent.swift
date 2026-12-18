@@ -760,17 +760,9 @@ struct DirectorBoard: Codable, Equatable {
     static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运","共同推拉","拥抱"]
     static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场","共同搬运"].contains(action) }
     static let settings = ["暮色竹林","月夜山谷","晨雾松岭"] + SceneComposer.themes.map(\.name)
-    static let legend = DirectorBoard(title:"景阳冈 · 松风",setting:settings[0],cast:[
-        Role(name:"武松",design:"赭红发带、靛青短褐、束腕布靴，迎风而立"),
-        Role(name:"猛虎",design:"橙背黑纹、白颊长尾，压低肩胛潜行")
-    ],shots:[
-        Shot(beat:"暮色入林，武松听见身后草响",lens:"推进",moves:["前行","静候"],end:[33,82],weight:4),
-        Shot(beat:"虎伏低肩背，尾尖挑起",lens:"对手",moves:["回望","蓄力"],end:[33,77],weight:3),
-        Shot(beat:"猛虎跃出，武松撤步让开",lens:"全景",moves:["闪避","扑跃"],end:[22,51],weight:3),
-        Shot(beat:"衣带急收，武松转身蓄势",lens:"主角",moves:["蓄力","回望"],end:[26,54],weight:2),
-        Shot(beat:"武松迎面反击，虎向后跃开",lens:"双人",moves:["反击","闪避"],end:[39,69],weight:3),
-        Shot(beat:"猛虎退入林中，落叶归于平静",lens:"拉远",moves:["静候","退场"],end:[39,88],weight:5)
-    ])
+    // Historical fixture identifier only; the fixed six-shot story is gone.
+    @available(*, deprecated, message: "Use an original model-authored board")
+    static let legend = DirectorBoard(title:"",setting:"",cast:[],shots:[])
 
     func verifyCast(_ required:[String]) throws {
         let names = Set(cast.map(\.name))

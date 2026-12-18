@@ -103,11 +103,7 @@ extension ActionApplier {
         return project.layers.first { $0.tags.contains("head") && !$0.boundBoneIDs.isEmpty }
     }
 
-    static func templateID(_ name: String) -> String? {
-        let t = SceneTemplates.all()
-        let n = name.lowercased()
-        return t.first { $0.id == n || $0.name == name || $0.name.contains(name) || $0.id.contains(n) }?.id
-    }
+
 
     /// Platform hook: the iOS app decodes the layer's PNG into an alpha mask (or a Vision person mask);
     /// tests install a synthetic provider. nil → the layer cannot be analysed.
@@ -154,57 +150,7 @@ extension ActionApplier {
         case "follow_through":
             return (t0 + a.duration, StudioActions.delayed(a, at: t0, in: &project))
 
-        case "character":
-            // hint carries "hair=long;hairColor=#…;outfit=school;hat=cap;glasses=round;pos=left"
-            let tokens = ActionHint.parse(a.hint)
-            let kind = (a.shape.isEmpty ? a.target : a.shape).lowercased()
-            let preset: CharacterSpec.Preset
-            switch kind.trimmingCharacters(in:.whitespacesAndNewlines) {
-            case "robot","机器人","小机器人": preset = .robot
-            case "cat","猫","小猫","猫咪": preset = .cat
-            case "blob","团子","小团子": preset = .blob
-            default: return (t0,"unknown character")
-            }
-            var look = Look()
-            look.apply(tokens: tokens)
-            var spec = CharacterSpec(preset: preset, name: a.text.isEmpty ? nil : a.text,
-                                     bodyHex: ColorNames.optional(a.color), accentHex: ColorNames.optional(a.color2),
-                                     scale: a.size > 0 ? a.size / 450 : 1,
-                                     position: Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : project.canvasHeight * 0.78),
-                                     look: look.isDefault ? nil : look)
-            if !a.color2.isEmpty, ColorNames.optional(a.color2) == nil { spec.accentHex = a.color2 }
-            let pos = (tokens["pos"] ?? "").lowercased()
-            if a.x <= 0 {
-                if pos.contains("left") || pos.contains("左") { spec.position.x = project.canvasWidth * 0.28 }
-                else if pos.contains("right") || pos.contains("右") { spec.position.x = project.canvasWidth * 0.72 }
-                else if pos.contains("center") || pos.contains("中") { spec.position.x = cx }
-                else {
-                    // With no position given, a new character takes a free spot instead of standing inside an existing one.
-                    let onStage = project.bones.filter { b in b.parentID == nil && !b.tags.contains("ik") && project.descendants(ofBone: b.id).count >= 3 }.count
-                    if onStage > 0 {
-                        let width = project.canvasWidth
-                        let side = onStage % 2 == 1 ? -1.0 : 1.0
-                        let x = cx + side * width * 0.24 * Double((onStage + 1) / 2)
-                        spec.position.x = min(width * 0.82, max(width * 0.18, x))
-                    }
-                }
-            }
-            CharacterFactory.insert(spec, into: &project)
-            return (t0, "added \(spec.name)")
 
-        case "dressup":
-            let tokens = ActionHint.parse(a.hint)
-            guard let headLayer = dressupHead(a.target, in: project) else { return (t0, "no character on stage") }
-            let n = CharacterFactory.dressUp(tokens: tokens, head: headLayer, into: &project)
-            return (t0, n > 0 ? "dressup \(n) parts" : "nothing to change")
-
-        case "scene":
-            guard let theme = SceneComposer.theme(id: a.text) ?? SceneComposer.theme(matching: a.hint) else { return (t0, "unknown scene") }
-            var options = SceneOptions()
-            options.weather = a.shape.isEmpty ? nil : a.shape.lowercased()
-            options.count = a.repeatCount
-            let n = SceneComposer.build(theme, into: &project, options: options)
-            return (t0, "scene \(theme.name) (\(n) layers)")
 
         case "text":
             let content = a.text.isEmpty ? "Hello" : a.text
@@ -447,10 +393,7 @@ extension ActionApplier {
             if a.hint.contains("bake") || a.hint.contains("烘焙") || a.returnToRest { _ = PhysicsBaker.bake(project: &project, fps: project.fps) }
             return (t0, "cloth \(r.columns)×\(r.rows) → \(project.bone(pid)?.name ?? "bone")")
 
-        case "template":
-            let id = templateID(a.shape.isEmpty ? (a.text.isEmpty ? a.target : a.text) : a.shape)
-            guard let tid = id, SceneTemplates.instantiate(tid, into: &project) else { return (t0, "no template \(a.shape.isEmpty ? a.text : a.shape)") }
-            return (project.duration, "template \(tid)")
+
 
         case "autoweights":
             let layer = a.target.isEmpty ? (project.layers.first { $0.tags.contains("body") } ?? project.sortedLayers.last { $0.isRenderable && !$0.boundBoneIDs.isEmpty }) : StudioActions.layer(a.target, in: project)

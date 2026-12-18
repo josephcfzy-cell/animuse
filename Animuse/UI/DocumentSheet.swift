@@ -139,14 +139,7 @@ struct DocumentSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
-                        ForEach(SceneTemplates.all(), id: \.id) { t in
-                            Button("模板：\(t.name)") { vm.newDocumentFromTemplate(t.id); dismiss() }
-                        }
-                        Divider()
-                        Button("Blob 演示") { vm.newDocument("blob"); dismiss() }
-                        Button("Robot") { vm.newDocument("robot"); dismiss() }
-                        Button("Cat") { vm.newDocument("cat"); dismiss() }
-                        Button("空白") { vm.newDocument("blank"); dismiss() }
+                        Button("新建空白工程") { vm.newDocument("blank"); dismiss() }
                     } label: { Image(systemName: "plus") }
                 }
             }
