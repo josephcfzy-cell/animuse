@@ -22,6 +22,12 @@ enum FilmDialogueOverlap {
         let frames: Int
     }
     struct Coverage {
+        struct RearTurn {
+            let mouth: UUID
+            let visible: Range<Int>
+            let away: Range<Int>
+        }
+        var rearTurns: [UUID:[RearTurn]] = [:]
         var offscreen: [UUID:[Range<Int>]] = [:]
         var cameraLocks = Set<Int>()
         // Protected editorial timing never excuses an off-screen speaking mouth.

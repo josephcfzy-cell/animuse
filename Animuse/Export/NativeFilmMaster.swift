@@ -134,7 +134,11 @@ enum NativeFilmMaster {
     }
 
     private struct CutResume {
-        let cache:BatchSliceCache, source:String, engine:String, audioDigest:String?
+        let cache: BatchSliceCache
+        let scope: String
+        let inputPin: URL
+        let engine: String
+        let audioDigest: String?
     }
 
     static func render(project:Project,settings:BatchRenderSettings,directory:URL,recoverCuts:Bool = false,recoveryDocument:String? = nil,
@@ -151,30 +155,18 @@ enum NativeFilmMaster {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let app = Bundle.main.infoDictionary ?? [:]
         let version = [app["CFBundleShortVersionString"],app["CFBundleVersion"]].map { $0 as? String ?? "unknown" }.joined(separator:".")
-        let engine = "master-v2-apple-metal-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-\(version)"
+        let engine = "master-v3-apple-metal-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-\(version)"
         let scope = [recoveryDocument ?? UUID().uuidString,engine,
                      settings.halfSize ? "half" : "full",settings.includeAudio ? "sound" : "mute"]
         let namespace = PortableMedia.fingerprint(Data(scope.joined(separator:"|").utf8)).sha256
-        var pin = directory.appendingPathComponent(".animuse-master-snapshot-"+namespace+".json")
+        let pin = directory.appendingPathComponent(".animuse-master-picture-"+namespace+".json")
         let claim = pin.standardizedFileURL.path
         guard await NativeMasterCutLease.shared.begin(claim) else { throw BatchRenderProblem.checkpoint }
         do {
             try ProjectFile.validate(project)
-            let exact = try MasterCutSnapshot.pin(project,input:audioDigest ?? "no-live-audio",at:pin) {
-                let bytes = PortableMedia.fingerprint($0).sha256
-                return PortableMedia.fingerprint(Data((namespace+"|"+bytes).utf8)).sha256
-            }
-            var flags = URLResourceValues()
-            flags.isExcludedFromBackup = true
-            try pin.setResourceValues(flags)
-            if let previous = exact.superseded {
-                let stale = BatchSliceCache(parent:directory,job:try MasterCutRecovery.job(previous))
-                stale.discard()
-            }
-            let cache = BatchSliceCache(parent:directory,job:try MasterCutRecovery.job(exact.current),report:onCut)
+            let cache = BatchSliceCache(parent:directory,job:try MasterCutRecovery.job(namespace),report:onCut)
             let result = try await render(project:project,settings:settings,directory:directory,
-                           resume:.init(cache:cache,source:exact.current,engine:engine,audioDigest:audioDigest),progress:progress)
-            try? FileManager.default.removeItem(at:pin)
+                resume:.init(cache:cache,scope:namespace,inputPin:pin,engine:engine,audioDigest:audioDigest),progress:progress)
             await NativeMasterCutLease.shared.end(claim)
             return result
         } catch {
@@ -239,9 +231,33 @@ enum NativeFilmMaster {
         }
         let parts:[BatchMovie]
         if let resume {
-            parts = try await resume.cache.collect(spec:spec,ranges:ranges,source:resume.source,engine:resume.engine,
+            var sourceKeys = [Int:String]()
+            for id in Set(plan.master.cuts.map(\.pictureSource)) {
+                try Task.checkCancellation()
+                if id == 0 {
+                    guard var live = plan.shots[0]?.picture else { throw FilmMaster.Problem.source }
+                    // Neither track is read by the silent picture exporter.
+                    live.audio = nil
+                    live.audioArrangement = nil
+                    var pin = resume.inputPin
+                    let stamp = try MasterCutSnapshot.pin(live,input:"silent-picture",at:pin) {
+                        PortableMedia.fingerprint($0).sha256
+                    }
+                    var flags = URLResourceValues()
+                    flags.isExcludedFromBackup = true
+                    try pin.setResourceValues(flags)
+                    sourceKeys[id] = stamp.current
+                } else {
+                    sourceKeys[id] = PortableMedia.fingerprint(plan.master.sources[id-1].pack).sha256
+                }
+            }
+            let spans = try plan.master.cuts.map { cut in
+                guard let key = sourceKeys[cut.pictureSource] else { throw FilmMaster.Problem.source }
+                return BatchSliceCache.PictureSpan(source:key,first:cut.pictureStart)
+            }
+            parts = try await resume.cache.collect(spec:spec,ranges:ranges,source:resume.scope,engine:resume.engine,
                   scratch:scratch,progress:{ progress(0.10+0.85*$0) },
-                  verify:{ try await NativeBatchReel.verify($0) }) { span,chunk,dest in
+                  verify:{ try await NativeBatchReel.verify($0) },pictureSpans:spans) { span,chunk,dest in
                 let output = try await make(span,chunk)
                 try fm.moveItem(at:output.url,to:dest)
             }

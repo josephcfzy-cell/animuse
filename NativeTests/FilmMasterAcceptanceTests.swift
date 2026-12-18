@@ -6,6 +6,34 @@ import XCTest
 final class FilmMasterAcceptanceTests: XCTestCase {
     typealias Fixture = AcceptanceFixture
 
+    func testPictureSpanCacheReusesUntouchedAndMovedCuts() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let cache = BatchSliceCache(parent:folder,job:UUID())
+        let spec = BatchMovieSpec(width:64,height:64,fps:24,frames:72,hasAudio:true)
+        let spans = [0..<24,24..<48,48..<72]
+        let input: [BatchSliceCache.PictureSpan] = [
+            .init(source:"A",first:0),.init(source:"B",first:24),.init(source:"C",first:48)
+        ]
+        var firstRenders = [Int]()
+        _ = try await cache.collect(spec:spec,ranges:spans,source:"fixture",engine:"native",
+            scratch:folder,progress:{ _ in },pictureSpans:input) { range,_,url in
+                firstRenders.append(range.lowerBound)
+                try Data(String(range.lowerBound).utf8).write(to:url)
+            }
+        XCTAssertEqual(firstRenders,[0,24,48])
+        var nextRenders = [Int]()
+        let changed: [BatchSliceCache.PictureSpan] = [input[1],.init(source:"new",first:24),input[0]]
+        let result = try await cache.collect(spec:spec,ranges:spans,source:"fixture",engine:"native",
+            scratch:folder,progress:{ _ in },pictureSpans:changed) { range,_,url in
+                nextRenders.append(range.lowerBound)
+                try Data("new".utf8).write(to:url)
+            }
+        XCTAssertEqual(nextRenders,[24])
+        XCTAssertEqual(try result.map { String(decoding:try Data(contentsOf:$0.url),as:UTF8.self) },["24","new","0"])
+    }
+
     @MainActor
     func testMasterEditUndoReopenAndRender() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

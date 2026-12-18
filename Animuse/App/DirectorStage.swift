@@ -1022,7 +1022,7 @@ enum DirectorStage {
 
     static func requireHandshakeArm(_ needed:Bool,in parts:[DirectorPart]) throws {
         if needed && !parts.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil }) {
-            throw DirectionFailure("动态握手或指定弧线抛接需要独立近臂，limb 需填肘、腕、掌端共六个整数并落在臂部原画内。")
+            throw DirectionFailure("持物转身、动态握手或指定弧线抛接需要独立近臂，limb 需填肘、腕、掌端共六个整数并落在臂部原画内。")
         }
     }
 
@@ -4471,8 +4471,13 @@ enum DirectorStage {
                             throw DirectionFailure("连续转身需要前一镜保留站位，且目标镜至少两秒。")
                         }
                         let start = cut.lowerBound+3, end = start+18
+                        let prop = board.shots[shot].prop
                         let turn = try angleBridge(from:rigs[actor],to:rig,span:start..<end,
-                                                   angle:view.angle == .front ? 45 : 110,in:&p)
+                                                   angle:view.angle == .front ? 45 : 110,
+                                                   carrying:prop != nil,backEnd:view.angle == .back ? cut.upperBound : nil,in:&p)
+                        if let prop {
+                            try followTurnGrip(prop,bridge:turn,target:rig,turn:start..<end,cut:cut,in:&p)
+                        }
                         output[actor,default:[]] += turn
                         visible.setKey(time:clock.seconds(end),value:1)
                     }
@@ -4493,7 +4498,7 @@ enum DirectorStage {
     /// perspective-turn solver to generate a bridge. Only the new bridge is
     /// installed; source views, their bones and other actors remain editable.
     private static func angleBridge(from source:Rig,to target:Rig,span:Range<Int>,angle:Double,
-                                    in project:inout Project) throws -> [Layer] {
+                                    carrying:Bool,backEnd:Int?,in project:inout Project) throws -> [Layer] {
         let clock = project.frameClock
         let start = clock.seconds(span.lowerBound), end = clock.seconds(span.upperBound)
         var work = Project(name:"原创转身")
@@ -4518,7 +4523,15 @@ enum DirectorStage {
                       let drawing = try? ink.renderedArt(layer:layer,pose:pose) else {
                     throw DirectionFailure("无法读回转身部件 "+joint)
                 }
-                let art = drawing.transformed(by:ink.world)
+                var art = drawing.transformed(by:ink.world)
+                if joint == "近臂",carrying {
+                    let palm = try turnPalm(rig,in:project,pose:pose)
+                    art = addingTurnMarker([palm,palm+Vec2(1,0),palm+Vec2(0,1)],to:art)
+                }
+                if joint == "头",backEnd != nil {
+                    let b = art.bounds
+                    art = addingTurnMarker([Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.minX,b.maxY)],to:art)
+                }
                 work.layers.append(Layer(name:joint,kind:.vector,order:layer.order,art:art,pivot:art.bounds.center,
                                          bounds:art.bounds,boundBoneIDs:[root.id],bindingMode:.rigid))
             }
@@ -4531,6 +4544,14 @@ enum DirectorStage {
         made[0].order = project.layers[source.base].order
         made[0].tags.append(LinkedScene.stackTag)
         made[0].holdOpacityShutter = true
+        if let backEnd {
+            made[0].tags.append("director:rear-turn-owner:"+project.layers[source.base].id.uuidString)
+            made[0].tags.append("director:rear-turn-span:\(span.lowerBound):\(span.upperBound):\(backEnd)")
+        }
+        for i in made.indices where made[i].tags.contains("turn:surface") {
+            if carrying,made[i].name.hasPrefix("近臂 · ") { made[i].tags.append("director:turn-grip") }
+            if backEnd != nil,made[i].name.hasPrefix("头 · ") { made[i].tags.append("director:turn-face") }
+        }
         var exposure = Track(defaultValue:0,isDiscrete:true)
         exposure.setKey(time:start,value:1)
         exposure.setKey(time:end,value:0)
@@ -4538,6 +4559,141 @@ enum DirectorStage {
         project.layers.append(contentsOf:made)
         project.bones.append(contentsOf:work.bones.dropFirst(boneStart))
         return made.filter(\.isRenderable)
+    }
+
+    private static func addingTurnMarker(_ points:[Vec2],to art:VectorArt) -> VectorArt {
+        let mark = VectorShape(fillHex:"#00000000",commands:[.move(points[0]),.line(points[1]),.line(points[2]),.close])
+        return VectorArt(shapes:art.shapes+[mark])
+    }
+
+    private static func turnPalm(_ rig:Rig,in p:Project,pose:Pose) throws -> Vec2 {
+        guard let arm = rig.joints["近臂"],rig.drawnLimbs["近臂"]?.count == 3,
+              let point = FilmPropFoley.Grip.layer(p.layers[arm].id).point(in:p,pose:pose) else {
+            throw DirectionFailure("持物转身的两个角度都需要可核对的三段近臂和手掌。")
+        }
+        return point
+    }
+
+    static func turnMarker(_ tag:String,in layers:[Layer],pose:Pose) -> [Vec2]? {
+        guard let layer = layers.first(where:{ $0.tags.contains(tag) && pose.isVisible($0) }),
+              let ink = VectorPointPose(layer:layer,pose:pose),
+              let contour = ink.canvas.shapes.last?.commands else { return nil }
+        let points = contour.compactMap(\.endPoint)
+        return points.count == 3 ? points : nil
+    }
+
+    private static func followTurnGrip(_ name:String,bridge:[Layer],target:Rig,turn:Range<Int>,
+                                       cut:Range<Int>,in p:inout Project) throws {
+        let props = p.layers.indices.filter { p.layers[$0].tags.contains("film-prop:"+name) }
+        guard props.count == 1,let i = props.first else { throw DirectionFailure("找不到转身前已握住的道具。") }
+        var layer = p.layers[i]
+        for frame in turn.lowerBound..<cut.upperBound {
+            try Task.checkCancellation()
+            let time = p.frameClock.seconds(frame)
+            let pose = Pose(project:p,time:time)
+            let point: Vec2
+            if turn.contains(frame) {
+                guard let palm = turnMarker("director:turn-grip",in:bridge,pose:pose)?.first else {
+                    throw DirectionFailure("转身中无法读回道具的手掌接触点。")
+                }
+                point = palm
+            } else {
+                point = try turnPalm(target,in:p,pose:pose)
+            }
+            let easing: Easing = frame == cut.upperBound-1 ? .segmentStep : .linear
+            layer.anim.x.setKey(time:time,value:point.x,easing:easing)
+            layer.anim.y.setKey(time:time,value:point.y,easing:easing)
+        }
+        layer.tags.append("director:prop-turn:"+String(turn.lowerBound))
+        p.layers[i] = layer
+    }
+
+    /// Permit the original mouth to be hidden only during a native rear-turn
+    /// interval owned by that actor. The oral cel clock must still evaluate.
+    static func hidesOriginalMouthDuringTurn(_ mouth:Layer,frame:Int,in p:Project) -> Bool {
+        let owner = "director:rear-turn-owner:", span = "director:rear-turn-span:"
+        return p.layers.contains { bridge in
+            guard let link = bridge.tags.first(where:{ $0.hasPrefix(owner) }),
+                  let root = UUID(uuidString:String(link.dropFirst(owner.count))),
+                  let label = bridge.tags.first(where:{ $0.hasPrefix(span) }) else { return false }
+            let fields = label.dropFirst(span.count).split(separator:":").compactMap { Int($0) }
+            guard fields.count == 3,frame >= fields[0],frame < fields[2] else { return false }
+            return p.descendants(ofLayer:root).contains(mouth.id)
+        }
+    }
+
+    /// Keep the original voice and cel clock. The visible part of a rear turn
+    /// gets a second, transient mouth switch bound to the native turn contour.
+    /// Its registration triangle is sampled from the same editable head track.
+    static func attachRearTurnMouths(_ speakers:[Int:UUID],board:DirectorBoard,
+                                    cuts:[Range<Int>],in p:inout Project,
+                                    coverage:inout FilmDialogueOverlap.Coverage) throws {
+        let clock = p.frameClock
+        var added = false
+        for (i,shot) in board.shots.enumerated() {
+            guard shot.turnIntoView == true,let view = shot.actorView,view.angle == .back,
+                  let mouthID = speakers[view.actor] else { continue }
+            let cut = cuts[i], start = cut.lowerBound+3, end = start+18, facingAway = start+8
+            if coverage.rearTurns[mouthID]?.contains(where:{ $0.visible.lowerBound == start }) == true { continue }
+            let label = board.cast[view.actor].name
+            let invalid = DirectionFailure("镜 \(i+1) 缺少同一演员可核对的转身口型。")
+            guard let actor = p.layers.first(where:{ $0.parentID == nil && $0.name == label && $0.order == 30+view.actor*50 }),
+                  let index = p.layers.firstIndex(where:{
+                      $0.tags.contains("director:rear-turn-owner:"+actor.id.uuidString) &&
+                      $0.tags.contains("director:rear-turn-span:\(start):\(end):\(cut.upperBound)")
+                  }),let mouth = p.layer(mouthID),mouth.parentID != nil,
+                  (4...5).contains(mouth.childIDs.count) else { throw invalid }
+            let stage = p.layers[index]
+            let ids = Set(p.descendants(ofLayer:stage.id))
+            let head = p.layers.filter { ids.contains($0.id) && $0.tags.contains("director:turn-face") }
+            let origin = Pose(project:p,time:clock.seconds(start))
+            guard let rest = turnMarker("director:turn-face",in:head,pose:origin),
+                  let inverse = triangleTransform(rest)?.inverted else { throw invalid }
+
+            var relay = Layer(name:label+" · 转身口型",kind:.switchLayer,parentID:stage.id,order:900,
+                              bounds:mouth.bounds,tags:["mouth","director:turn-mouth"])
+            relay.anim.switchIndex = mouth.anim.switchIndex
+            relay.anim.opacity = Track(defaultValue:0,isDiscrete:true)
+            relay.anim.opacity.setKey(time:clock.seconds(start),value:1)
+            relay.anim.opacity.setKey(time:clock.seconds(facingAway),value:0)
+            relay.holdOpacityShutter = true
+            var mappers: [(Double,AffineTransform)] = []
+            for frame in start...facingAway {
+                let time = clock.seconds(frame)
+                let pose = Pose(project:p,time:time)
+                guard let points = turnMarker("director:turn-face",in:head,pose:pose),
+                      let map = triangleTransform(points) else { throw invalid }
+                mappers.append((time,map*inverse))
+            }
+            for id in mouth.childIDs {
+                guard let layer = p.layer(id),let ink = VectorPointPose(layer:layer,pose:origin) else { throw invalid }
+                let base = ink.canvas
+                var child = vector(label+" · 转身 · "+layer.name,base.shapes,relay.order)
+                child.parentID = relay.id
+                var knots = VectorPointAnimation(art:base)
+                for (time,map) in mappers {
+                    let points = PointEditing.points(in:base).map { map.apply($0.position) }
+                    knots.keys.append(.init(time:time,positions:points,easing:.linear))
+                }
+                try knots.validate(for:base)
+                child.pointAnimation = knots
+                if layer.tags.contains("film-rounded-vowel") { child.tags.append("film-rounded-vowel") }
+                relay.childIDs.append(child.id)
+                p.layers.append(child)
+            }
+            p.layers[index].childIDs.append(relay.id)
+            p.layers.append(relay)
+            coverage.rearTurns[mouthID,default:[]].append(
+                .init(mouth:relay.id,visible:start..<facingAway,away:facingAway..<cut.upperBound))
+            added = true
+        }
+        if added { try ProjectFile.validate(p) }
+    }
+
+    private static func triangleTransform(_ points:[Vec2]) -> AffineTransform? {
+        let x = points[1]-points[0],y = points[2]-points[0]
+        guard abs(x.x*y.y-x.y*y.x) >= 1 else { return nil }
+        return .init(a:x.x,b:x.y,c:y.x,d:y.y,tx:points[0].x,ty:points[0].y)
     }
 
     private static func checkFraming(_ board:DirectorBoard,cuts:[Range<Int>],rigs:[Rig],

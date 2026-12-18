@@ -748,7 +748,8 @@ enum FilmAgentStory {
         let frame = levels.firstIndex(of:3) ?? first
         let pose = Pose(project:p,time:clock.seconds(startFrame+frame))
         guard let selected = pose.activeSwitchChild(mouth), selected.id == mouth.childIDs[min(levels[frame],mouth.childIDs.count-1)],
-              pose.isVisible(selected) else { throw DirectionFailure("主角口型不可见或被其他动作覆盖。") }
+              pose.isVisible(selected) || DirectorStage.hidesOriginalMouthDuringTurn(mouth,frame:startFrame+frame,in:p)
+        else { throw DirectionFailure("主角口型不可见或被其他动作覆盖。") }
     }
 
     struct Phonation {
@@ -910,11 +911,18 @@ enum FilmAgentStory {
             var bad = Set<Int>(), scales = [Int:Double](), offsets = [Int:OffsetLimits]()
             var mouths = [Int:[FrameBounds]]()
             for take in takes {
-                guard let mouth = project.layer(take.target), !mouth.childIDs.isEmpty else { throw invalid }
+                guard let original = project.layer(take.target), !original.childIDs.isEmpty else { throw invalid }
+                let turns = overlap.rearTurns[take.target] ?? []
                 for (i,value) in take.levels.enumerated() where value > 0 || take.active?.contains(i) == true {
                     try Task.checkCancellation()
                     let frame = take.frame+i
                     guard let shot = shots.firstIndex(where:{ $0.contains(frame) }) else { throw invalid }
+                    if turns.contains(where:{ $0.away.contains(frame) }) { continue }
+                    let mouth: Layer
+                    if let turn = turns.first(where:{ $0.visible.contains(frame) }) {
+                        guard let relay = project.layer(turn.mouth),relay.childIDs.count == original.childIDs.count else { throw invalid }
+                        mouth = relay
+                    } else { mouth = original }
                     let pose = Pose(project:project,time:clock.seconds(frame))
                     guard let active = pose.activeSwitchChild(mouth),
                           active.id == mouth.childIDs[min(value,mouth.childIDs.count-1)],

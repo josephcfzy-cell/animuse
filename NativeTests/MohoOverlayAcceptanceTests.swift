@@ -3,6 +3,33 @@ import XCTest
 @testable import Animuse
 
 final class MohoOverlayAcceptanceTests: XCTestCase {
+    func testLayerRotationPatchesAnExistingNativeValueWithoutResampling() throws {
+        var p = Project(name:"原生旋转")
+        p.fps = 24
+        p.duration = 2
+        let art = VectorArt(shapes:[VectorShape(fillHex:"ED6644",commands:Shapes.rect(Rect(minX:10,minY:10,maxX:55,maxY:60)))])
+        var layer = Layer(name:"袖口",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        layer.anim.rotation.keys = [.init(time:0,value:4,easing:.linear),
+                                    .init(time:1,value:30,easing:.linear),
+                                    .init(time:47.0/24,value:10,easing:.linear)]
+        p.layers = [layer]
+        let original = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".moho")
+        defer { try? FileManager.default.removeItem(at:original) }
+        let bytes = try MohoExchange.encode(p).bytes
+        try bytes.write(to:original)
+        let baseline = try MohoExchange.load(original).project
+        var edited = baseline
+        let key = try XCTUnwrap(edited.layers[0].anim.rotation.keys.firstIndex(where:{ $0.time > 0 }))
+        edited.layers[0].anim.rotation.keys[key].value += 12
+        let patch = try MohoOverlay.preview(edited,original:original)
+        XCTAssertEqual(patch.receipt.changedValues,1)
+        XCTAssertEqual(patch.receipt.sampledFrames,0)
+        let next = try MohoExchange.decode(patch.output.bytes,name:"回读").project.layers[0].anim.rotation.keys
+        XCTAssertEqual(next.map(\.time),baseline.layers[0].anim.rotation.keys.map(\.time))
+        XCTAssertEqual(next[key].value,edited.layers[0].anim.rotation.keys[key].value,accuracy:1e-7)
+        XCTAssertEqual(try Data(contentsOf:original),bytes)
+    }
+
     /// Native acceptance, not a claim that the desktop app can open the file.
     @MainActor
     func testSourceReopenPatchAndNativePixels() throws {

@@ -2,6 +2,38 @@ import XCTest
 @testable import Animuse
 
 final class VectorAuthoringAcceptanceTests:XCTestCase {
+    func testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives() throws {
+        var p = Project(name:"袖口补画")
+        p.duration = 2
+        let bone = Bone(name:"袖骨",head:Vec2(40,80),length:80)
+        let driver = Bone(name:"肘部拨杆",head:Vec2(20,30),length:24)
+        p.bones = [bone,driver]
+        let old = VectorArt(shapes:[VectorShape(fillHex:"205580",commands:Shapes.polygon([
+            Vec2(40,72),Vec2(100,72),Vec2(100,95),Vec2(40,95)
+        ]))])
+        let new = VectorArt(shapes:[VectorShape(fillHex:"205580",commands:Shapes.polygon([
+            Vec2(40,72),Vec2(78,71),Vec2(110,72),Vec2(105,98),Vec2(40,95)
+        ]))])
+        var sleeve = Layer(name:"袖口",kind:.vector,art:old,bounds:old.bounds,
+                           boundBoneIDs:[bone.id],bindingMode:.rigid)
+        try sleeve.capturePointKey(at:0)
+        let corner = try XCTUnwrap(PointEditing.points(in:old).first)
+        try sleeve.keyPoint(corner.ref,to:corner.position+Vec2(0,-6),at:1)
+        let reference = Layer(name:"补画",kind:.vector,art:new,bounds:new.bounds)
+        p.layers = [sleeve,reference]
+        try p.setSmartShape(layerID:sleeve.id,driver:driver.id,angle:45,indices:[0],deltas:[Vec2(0,8)])
+        _ = try VectorAuthoring.apply(layerID:sleeve.id,shape:0,
+            operation:.morph(reference:reference.id,shape:0,direction:.auto,seam:0),time:1.5,keyed:true,in:&p)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(p))
+        let corrected = try XCTUnwrap(reopened.layer(sleeve.id))
+        XCTAssertEqual(corrected.boundBoneIDs,[bone.id])
+        XCTAssertEqual(corrected.pointAnimation?.keys.map(\.time),[0,1,1.5])
+        XCTAssertEqual(corrected.smartShapes?.first?.driver,driver.id)
+        XCTAssertEqual(corrected.smartShapes?.first?.topology,corrected.art?.pointTopology)
+        XCTAssertTrue(corrected.smartShapes?.first?.stops.first?.deltas.contains(where:{ $0.length > 0 }) == true)
+        XCTAssertEqual(corrected.vectorArt(at:0)?.bounds,old.bounds)
+    }
+
     func testMagnetDrivesReopenedMetalPixels() throws {
         var p = Project(name:"Magnet")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

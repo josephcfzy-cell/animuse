@@ -56,7 +56,7 @@ enum BatchRenderProblem: LocalizedError {
     }
 }
 
-struct BatchMovieSpec: Codable, Equatable, Sendable {
+struct BatchMovieSpec: Codable, Hashable, Sendable {
     let width: Int
     let height: Int
     let fps: Int

@@ -371,6 +371,90 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         }
     }
 
+    func testSpeakingRearTurnKeepsOnePropAndFollowsTheSameMouthClock() throws {
+        let data = DrawnVoiceFixture.drawing(left:false)
+        let decoder = JSONDecoder()
+        let art = try decoder.decode(DirectorDrawing.Speaking.self,from:data).checked()
+        func bindHand(_ parts:[DirectorPart]) -> [DirectorPart] {
+            parts.map { part in
+                part.joint == "近臂"
+                    ? part.withLimb(.init(hinge:Vec2(-42,-233),tip:Vec2(-38,-164),end:Vec2(-39,-131)))
+                    : part
+            }
+        }
+        let original = bindHand(art.parts)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        var pieces = try XCTUnwrap(json["pieces"] as? [[String:Any]])
+        let index = try XCTUnwrap(pieces.firstIndex(where:{ $0["part"] as? String == "头" }))
+        var paths = try XCTUnwrap(pieces[index]["paths"] as? [String])
+        for i in 2..<8 {
+            var tokens = paths[i].split(separator:" ").map(String.init)
+            var x = true
+            for j in 1..<tokens.count {
+                guard let value = Int(tokens[j]) else { continue }
+                if x { tokens[j] = String(value*9/10) }
+                x.toggle()
+            }
+            paths[i] = tokens.joined(separator:" ")
+        }
+        pieces[index]["paths"] = paths
+        json["pieces"] = pieces
+        let rear = try bindHand(decoder.decode(DirectorDrawing.self,from:JSONSerialization.data(withJSONObject:json)).parts())
+        let view = DirectorBoard.ActorView(actor:0,angle:.back)
+        let board = DirectorBoard(title:"转身",setting:"灯塔湾",cast:[.init(name:"林舟",design:"蓝色外衣")],
+            shots:[
+                .init(beat:"等待",lens:"全景",moves:["静候"],end:[34],weight:1,prop:"book",carry:0),
+                .init(beat:"转向背面",lens:"全景",moves:["静候"],end:[34],weight:1,prop:"book",carry:0,
+                      actorView:view,turnIntoView:true),
+                .init(beat:"结束",lens:"全景",moves:["静候"],end:[34],weight:1)
+            ])
+        var p = try DirectorStage.compile(board,brief:"连续转身，背面镜头",seconds:9,sources:[.drawing(original)],
+                                          original:Project(),includeScenery:false,actorAngles:[view:rear])
+        let sample = p.layers.filter { $0.tags.contains("turn:surface") }
+        XCTAssertFalse(sample.isEmpty)
+        XCTAssertTrue(sample.allSatisfy(\.hasPointKeys))
+        let actor = try XCTUnwrap(p.layers.first(where:{ $0.name == "林舟 · 头" }))
+        let next = try XCTUnwrap(p.layers.first(where:{ $0.name == "林舟 · 背面 · 头" }))
+        let cuts = board.cuts(9), cut = cuts[1]
+        let prop = try XCTUnwrap(p.layers.first(where:{ $0.tags.contains("film-prop:book") }))
+        XCTAssertEqual(p.layers.filter { $0.tags.contains("film-prop:book") }.count,1)
+        for frame in (cut.lowerBound+3)..<(cut.lowerBound+21) {
+            let time = p.frameClock.seconds(frame)
+            let pose = Pose(project:p,time:time)
+            let hand = try XCTUnwrap(DirectorStage.turnMarker("director:turn-grip",in:sample,pose:pose)?.first)
+            XCTAssertEqual(prop.anim.x.value(at:time),hand.x,accuracy:0.0001)
+            XCTAssertEqual(prop.anim.y.value(at:time),hand.y,accuracy:0.0001)
+        }
+        for (frame,selection) in [(cut.lowerBound,0),(cut.lowerBound+10,1),(cut.lowerBound+21,2)] {
+            let time = p.frameClock.seconds(frame)
+            p.camera.exposureFrameTime = time
+            let pose = Pose(project:p,time:time-0.1/24)
+            XCTAssertEqual(pose.isVisible(actor),selection == 0)
+            XCTAssertEqual(sample.contains(where:pose.isVisible),selection == 1)
+            XCTAssertEqual(pose.isVisible(next),selection == 2)
+        }
+        p.camera.exposureFrameTime = nil
+        let speaker = try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:art.poses,in:&p)
+        let levels = (0..<cut.count).map { $0.isMultiple(of:3) ? 1 : 3 }
+        try FilmAgentStory.applySpeech(levels,target:speaker,startFrame:cut.lowerBound,to:&p)
+        var coverage = FilmDialogueOverlap.Coverage()
+        try DirectorStage.attachRearTurnMouths([0:speaker],board:board,cuts:cuts,in:&p,coverage:&coverage)
+        let spans = try XCTUnwrap(coverage.rearTurns[speaker]?.first)
+        let clock = p.frameClock
+        let mouth = try XCTUnwrap(p.layer(spans.mouth))
+        let front = try XCTUnwrap(p.layer(speaker))
+        for f in spans.visible {
+            let t = clock.seconds(f), pose = Pose(project:p,time:t)
+            XCTAssertEqual(mouth.anim.switchIndex.value(at:t),front.anim.switchIndex.value(at:t))
+            XCTAssertTrue(try XCTUnwrap(pose.activeSwitchChild(mouth)).visible)
+            XCTAssertTrue(pose.isVisible(try XCTUnwrap(pose.activeSwitchChild(mouth))))
+        }
+        let away = Pose(project:p,time:clock.seconds(spans.away.lowerBound))
+        XCTAssertFalse(away.isVisible(try XCTUnwrap(away.activeSwitchChild(mouth))))
+        _ = try FilmAgentStory.frameSpeech([.init(target:speaker,frame:cut.lowerBound,levels:levels)],
+            cuts:cuts.map(\.lowerBound)+[cuts.last!.upperBound],overlap:coverage,in:&p)
+    }
+
     func testWholePoseCorrectionPreservesKeysPaintAndBindReference() throws {
         let art = VectorArt(shapes:[VectorShape(fillHex:"E86249",strokeHex:"221100",strokeWidth:3,
             commands:Shapes.rect(Rect(minX:10,minY:10,maxX:100,maxY:80)))])

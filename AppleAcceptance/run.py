@@ -35,6 +35,7 @@ PRODUCTION = tuple(
         "testListenerReactionWritesOnlyTheNamedHead",
         "testActorAngleCutUsesOneEditableDrawingAcrossShutter",
         "testContinuousStoryTurnBuildsEditableBridgeAcrossExposure",
+        "testSpeakingRearTurnKeepsOnePropAndFollowsTheSameMouthClock",
         "testWholePoseCorrectionPreservesKeysPaintAndBindReference",
         "testStoryDepthRackPreservesActorRegistration",
         "testShotMotionRetakePreservesNonlinearCurvesOutsideCut",
@@ -43,7 +44,12 @@ PRODUCTION = tuple(
         "testDecodedPictureAuditFlagsDetailedFlashWithinShot",
         "testSeriesContinuityRestoresOldAssetsAndRejectsReopenedThreads",
     )
-) + ("AnimuseNativeTests/ChatAttachmentAcceptanceTests/testMohoAttachmentCanStageAnEditableFilmActor",)
+) + (
+    "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testMohoAttachmentCanStageAnEditableFilmActor",
+    "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testPictureSpanCacheReusesUntouchedAndMovedCuts",
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testLayerRotationPatchesAnExistingNativeValueWithoutResampling",
+)
 EXTRA = PRODUCTION + (
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedOrderAndLongerTailMatchNativeFrames",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testExplicitOfflineConflictCannotSpendOrStripPrivacyOnRetry",

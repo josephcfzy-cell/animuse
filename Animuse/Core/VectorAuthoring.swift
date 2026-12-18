@@ -237,7 +237,7 @@ enum VectorAuthoring {
             return 1
         case let .morph(reference,slot,direction,seam):
             guard keyed else { throw Problem.key }
-            try eligible(layer,shape:shape,in:project)
+            try affineTopology(layer,shape:shape,in:project)
             guard reference != layerID || slot != shape, let other = project.layer(reference),
                   other.kind == .vector, let referenceBase = other.art,
                   referenceBase.shapes.indices.contains(slot) else { throw Problem.incompatible }
@@ -246,7 +246,10 @@ enum VectorAuthoring {
             guard let target = other.vectorArt(at:time,samplingPaint:false) else { throw Problem.incompatible }
             let count = try morph(&layer,shape:shape,reference:target.shapes[slot].commands,
                                   direction:direction,seam:seam,time:time)
-            project.layers[i] = layer
+            var candidate = project
+            candidate.layers[i] = layer
+            try ProjectFile.validate(candidate)
+            project = candidate
             return count
         case let .weld(other,ends,tolerance):
             guard !keyed else { throw Problem.key }
@@ -763,6 +766,20 @@ private extension VectorAuthoring {
         guard !base.shapes[shape].hasPointLabels else { throw Problem.labeled }
     }
 
+    /// Topological subdivision commutes with an affine skin transform. Keep
+    /// the single rigid binding and migrate additive smart shapes with it.
+    static func affineTopology(_ layer:Layer,shape:Int,in project:Project) throws {
+        guard !layer.hasPointRig,layer.pinOverlayCount == nil,layer.warpCage == nil,
+              layer.pointAnimation?.clothLayout == nil,layer.jointPatch == nil,
+              layer.boundBoneIDs.isEmpty || (layer.bindingMode == .rigid && layer.boundBoneIDs.count == 1)
+        else { throw Problem.indexed }
+        try layer.validateSmartShapes(bones:Set(project.bones.map(\.id)))
+        var plain = layer
+        plain.boundBoneIDs = []
+        plain.smartShapes = nil
+        try eligible(plain,shape:shape,in:project)
+    }
+
     /// Directed join: keep the first knot's exact path at every existing
     /// source key. Snap the second branch (and its existing peers) to it,
     /// translating each owned tangent by the same delta. No paint merger or
@@ -951,7 +968,7 @@ private extension VectorAuthoring {
             }
         }
         let match = direction == .reverse || (direction == .auto && reverseCost < normalCost) ? reversed : forward
-        try rewriteArt(&layer) { art in
+        try rewriteArt(&layer,preserveSmart:true) { art in
             let parts = try Contour.read(art.shapes[shape].commands,like:rest)
             art.shapes[shape].commands = try zip(parts,schedule).flatMap { try $0.refined($1).output }
         }
@@ -1046,19 +1063,8 @@ extension VectorAuthoring {
         }
         var eligibility = draft
         eligibility.art?.shapes[shape].ink = nil
-        if preserveAffineRig {
-            // A whole-layer single rigid bone uses one affine skin matrix
-            // for every anchor and handle. Smooth blends and overlay pins
-            // do not commute with subdivision; never silently resample them.
-            guard !draft.hasPointRig, draft.pinOverlayCount == nil,
-                  draft.boundBoneIDs.isEmpty ||
-                    (draft.bindingMode == .rigid && draft.boundBoneIDs.count == 1)
-            else { throw Problem.indexed }
-            try draft.validateSmartShapes(bones:Set(project.bones.map(\.id)))
-            eligibility.smartShapes = nil
-            eligibility.boundBoneIDs = []
-        }
-        try eligible(eligibility,shape:shape,in:project)
+        if preserveAffineRig { try affineTopology(eligibility,shape:shape,in:project) }
+        else { try eligible(eligibility,shape:shape,in:project) }
         try draft.pointAnimation?.validate(for:base)
         var bySlot = [Int:[Double]]()
         for cut in cuts {

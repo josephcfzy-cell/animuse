@@ -1413,8 +1413,9 @@ extension AppModel {
                                 guard cuts[i].overlaps(slot.frames),let who = slot.actor else { return false }
                                 return try FilmAgentStory.VoicePlan.actorIndex(who,in:paced.cast) == view.actor
                             }
-                            guard !assets.actorIDs.indices.contains(view.actor), !speaking,
-                                  !(voicePlan.lead && view.actor == 0),
+                            let rearTurn = shot.turnIntoView == true && view.angle == .back
+                            guard !assets.actorIDs.indices.contains(view.actor),
+                                  rearTurn || (!speaking && !(voicePlan.lead && view.actor == 0)),
                                   staging[i].start == staging[i].end,staging[i].recalled == nil,
                                   cuts[i].count >= (shot.turnIntoView == true ? 48 : 12) else {
                                 throw DirectionFailure("镜 \(i+1) 的角色角度需要独立的原地原创镜头，且 \(role) 在该镜没有口型。")
@@ -1589,7 +1590,7 @@ extension AppModel {
                         sources.append(.branch(assets.actorIDs[i]))
                     } else if let reused {
                         try board.requirePerformanceArt(i,parts:reused)
-                        if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:reused) }
+                        if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:reused) }
                         else { try DirectorDrawing.requireArm(board.needsTimedArm(i),in:reused) }
                         if needsMouth, actor?.mouths == nil {
                             update("补绘已选演员的口型",0.25,"校验原演员的部件、比例和主色")
@@ -1610,7 +1611,7 @@ extension AppModel {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
-                        let specification = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(brief) ? DirectorBoard.continuousWalkArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
+                        let specification = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(brief) ? DirectorBoard.continuousWalkArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat || board.needsTurnPalm(i) ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
                         if needsMouth {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
@@ -1618,7 +1619,7 @@ extension AppModel {
                                 system:specification + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                 input:description) {
                                     try board.requirePerformanceArt(i,parts:$0.checked().parts)
-                                    if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.checked().parts) }
+                                    if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:$0.checked().parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:$0.checked().parts) }
                                 }
                             try check()
@@ -1633,7 +1634,7 @@ extension AppModel {
                             let drawing = try await client.ask(DirectorDrawing.self,
                                 system:specification,input:description) {
                                     try board.requirePerformanceArt(i,parts:$0.parts())
-                                    if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
+                                    if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
                                     else { try DirectorDrawing.requireArm(needArm,in:$0.parts()) }
                                 }
                             try check()
@@ -2214,6 +2215,8 @@ extension AppModel {
                         let drawn = drawnMouths[0] != nil
                         let levels = try FilmAgentStory.exposures(voice.motion.levels,target:speaker,generated:drawn,in:&film)
                         try FilmAgentStory.applySpeech(levels,target:speaker,active:voice.motion.active,to:&film)
+                        try DirectorStage.attachRearTurnMouths([0:speaker],board:board,cuts:board.cuts(seconds),
+                                                              in:&film,coverage:&overlap)
                         filmAgent.steps.append("已按独立人声写入主角口型 · " + voice.motion.source.rawValue)
                         try await waitForRender()
                         try await worker.prepare(film)
@@ -2378,11 +2381,15 @@ extension AppModel {
                         } ?? ""
                         filmAgent.steps.append("\(originNote) · \(role) · 音轨起点 F\(startFrame)\(heard) · \(choice)")
                     }
+                    try DirectorStage.attachRearTurnMouths(timedSpeakers,board:board,cuts:board.cuts(seconds),
+                                                          in:&film,coverage:&overlap)
                     let protectedCast = board.cast.map(\.name)
+                    let lens = film.camera.multiplane
                     let revised = try await worker.frameSpeech(performance,cuts:starts,overlap:overlap,
-                                                               cast:protectedCast,film:film)
+                                                               cast:protectedCast,film:contactProofProject(film))
                     try check()
                     film = revised.project
+                    film.camera.multiplane = lens
                     if !revised.wide.isEmpty {
                         filmAgent.steps.append("镜 \(revised.wide.map { String($0+1) }.joined(separator:"、")) 已返修对白构图并复检入镜")
                     }

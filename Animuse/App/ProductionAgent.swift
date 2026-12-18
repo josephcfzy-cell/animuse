@@ -790,13 +790,16 @@ struct DirectorBoard: Codable, Equatable {
     }
     var plotThreads: [PlotThread]? = nil
     var actorViews: Set<ActorView> { Set(shots.compactMap(\.actorView)) }
+    func needsTurnPalm(_ actor:Int) -> Bool {
+        shots.contains { $0.turnIntoView == true && $0.carry == actor && $0.prop != nil }
+    }
     static func requestsActorTurn(_ brief:String) -> Bool {
         let story = FilmAgentStory.routingBrief(brief)
         return story.contains("连续转身") &&
             !["不要连续转身","别连续转身","取消连续转身","不需要连续转身"].contains(where:story.contains)
     }
     static let actorAngleInstruction = """
-    For an explicitly requested front or back view of one named character, a quiet wide/two shot can use "actorView":{"actor":0,"angle":"front"} (or "back"). This commissions a separate drawing of the same actor. All moves must be 静候 or 表情; keep positions, use an original non-speaking actor and no props, other acting cues, action matches or location recalls. At most three distinct actor/angle pairs per film. Omit unless the story explicitly asks for that angle. When it also asks for 连续转身, set this shot's turnIntoView:true, allow at least two seconds, and keep the same actor at the same position from a preceding normal view.
+    For an explicitly requested front or back view of one named character, a quiet wide/two shot can use "actorView":{"actor":0,"angle":"front"} (or "back"). This commissions a separate drawing of the same actor. All moves must be 静候 or 表情; keep positions and other acting cues, action matches or location recalls absent. A continuous turn can retain a prop only if the preceding shot used the same prop ID and the same holder, set carry in both shots. Request explicit three-segment near-arm art for both angles. A turn to the back can continue the actor's dialogue as their face turns away. At most three distinct actor/angle pairs per film. Omit unless the story explicitly asks for that angle. When it also asks for 连续转身, set this shot's turnIntoView:true, allow at least two seconds, and keep the same actor at the same position from a preceding normal view.
     """
     var sharedArtDirection: String { artDirection ?? "Coherent original 2D animated-film artwork; consistent proportions, color palette and lighting across all assets." }
 
@@ -1032,12 +1035,14 @@ struct DirectorBoard: Codable, Equatable {
                 }
             }
             if let view = s.actorView {
+                let carries = s.turnIntoView == true && i > 0 && s.prop != nil && s.prop == shots[i-1].prop &&
+                    s.carry == view.actor && shots[i-1].carry == view.actor
                 guard cast.indices.contains(view.actor),
                       view.angle.isRequested(in:brief) || (s.turnIntoView == true && Self.requestsActorTurn(brief)),
                       ["全景","双人"].contains(s.lens),s.moves.allSatisfy({ ["静候","表情"].contains($0) }),
                       s.originalPerformance == nil,s.gestureTiming == nil,s.listenerReaction == nil,
-                      s.prop == nil,s.carry == nil else {
-                    throw DirectionFailure("\(shot) 的 actorView 只用于原文明确要求的正面或背面静站全景。该镜不得有其他表演曲线、接触或道具。")
+                      (s.prop == nil && s.carry == nil) || carries else {
+                    throw DirectionFailure("\(shot) 的静站视角不能混用其他表演曲线。连续转身只可保留同一演员前一镜已握住的道具。")
                 }
             }
             if let cue = s.listenerReaction {
@@ -2002,12 +2007,14 @@ extension DirectorService {
             ". Redraw its contours for that angle. Preserve the height, proportions, identifiable clothes and clothing palette. Return the same named editable parts and aligned feet at y=0."
         let paired = board.shots.contains { $0.actorView == view && $0.turnIntoView == true }
         let contours = Dictionary(uniqueKeysWithValues:original.map { ($0.joint,$0.art.shapes.count) })
+        let palm = board.shots.contains { $0.actorView == view && $0.turnIntoView == true && $0.carry == view.actor }
         let pairing = paired ? "\nFor a continuous turn use the same contour count and corresponding paint order in each part: " +
             contours.sorted(by:{ $0.key < $1.key }).map { "\($0.key)=\($0.value)" }.joined(separator:", ") : ""
         let input = role.name+" · "+role.design+"\n"+board.sharedArtDirection+"\n"+anchor.prompt
-        let response = try await ask(DirectorDrawing.self,system:directions+pairing,input:input) { drawing in
+        let response = try await ask(DirectorDrawing.self,system:directions+pairing+(palm ? DirectorStage.handshakeArmInstruction : ""),input:input) { drawing in
             let parts = try drawing.parts()
             try anchor.validateAngle(parts,against:original)
+            try DirectorStage.requireHandshakeArm(palm,in:parts)
             if paired, !parts.allSatisfy({ contours[$0.joint] == $0.art.shapes.count }) {
                 throw DirectionFailure("连续转身的两份原画必须按部件保留相同轮廓数量和绘制顺序。")
             }
@@ -2027,14 +2034,14 @@ extension DirectorService {
         let anchor = try DirectorIdentityAnchor(parts:parts)
         let role = board.cast[i], arm = board.needsTimedArm(i)
         let specification = DirectorDrawing.instructions + board.performanceArtInstruction(i) + (arm ? DirectorDrawing.timedArmInstruction : "") +
-            (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") +
+            (board.needsHandshakeBeat || board.needsTurnPalm(i) ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") +
             "\nVisual review rejected this actor. Redraw the SAME named character with faithful identity, proportions, silhouette, costume, anatomical joint overlaps and consistent art direction. For travelling characters use strict side profile and articulated near/far arms and legs."
         let description = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")+"\nShared art direction: "+board.sharedArtDirection
             + "\n" + anchor.prompt
         func validateParts(_ parts:[DirectorPart]) throws {
             try anchor.validate(parts)
             try board.requirePerformanceArt(i,parts:parts)
-            if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:parts) }
+            if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
             else { try DirectorDrawing.requireArm(arm,in:parts) }
         }
         if speaking {

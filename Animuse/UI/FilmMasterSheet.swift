@@ -32,7 +32,7 @@ struct FilmMasterSheet: View {
     @State private var progress = 0.0
     @State private var sound = true
     @State private var half = false
-    @State private var recover = false
+    @State private var recover = true
     @State private var recoveredCut:BatchSliceCache.Event?
     @State private var output: BatchMovie?
     @State private var player: AVPlayer?
@@ -455,7 +455,7 @@ struct FilmMasterSheet: View {
         Section {
             Toggle("包含声音",isOn:$sound)
             Toggle("半尺寸",isOn:$half)
-            Toggle("保留已验镜头，可恢复导出",isOn:$recover).accessibilityIdentifier("master.recoverCuts")
+            Toggle("复用已核验的镜头片段",isOn:$recover).accessibilityIdentifier("master.recoverCuts")
             if let cut = recoveredCut {
                 Text("已验证 \(cut.completed)/\(cut.total) 镜 · 已复用 \(cut.reused) 镜")
                     .font(.caption.monospacedDigit())
