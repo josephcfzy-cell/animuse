@@ -228,6 +228,24 @@ enum MohoPreflight {
         }
     }
 
+    /// Moho stores keys on whole pictures; picture f starts at (f-1)/rate.
+    /// A key between two pictures cannot keep its own time. A linear bend is
+    /// sampled at both neighbours so it keeps its slope on either side. A
+    /// held track changes at the first picture it applies to: keep that
+    /// picture and the one before, so rounding never moves a cut. Neighbours
+    /// past `last` are clipped; frame zero stays the setup value.
+    static func keyPictures(_ time: Double, clock: FrameClock, last: Int, held: Bool,
+                            into frames: inout Set<Int>) {
+        // Compare actual timestamps. Snapping with an epsilon can move a
+        // held cut that is one representable timestamp after a frame.
+        guard time <= clock.seconds(last-1) else { frames.insert(last); return }
+        var slot = Int((time * clock.rate).rounded(.down))
+        if clock.seconds(slot) < time { slot += 1 }
+        if slot > 0 && clock.seconds(slot-1) >= time { slot -= 1 }
+        if slot > 0 && (held || clock.seconds(slot) != time) { frames.insert(slot) }
+        frames.insert(slot + 1)
+    }
+
     struct ActionScalarPlan {
         let frames: [Int]
         let samplesEveryFrame: Bool
@@ -250,8 +268,7 @@ enum MohoPreflight {
                 guard k.time.isFinite, k.time >= 0, k.time > previous, k.time <= duration + 1e-6,
                       k.value.isFinite else { throw ActionProblem.keys }
                 dense = dense || k.easing != .linear || k.motion != nil
-                let frame = min(last, Int((k.time * clock.rate).rounded()) + 1)
-                frames.insert(frame)
+                keyPictures(k.time, clock: clock, last: last, held: track.isDiscrete, into: &frames)
                 previous = k.time
             }
         }

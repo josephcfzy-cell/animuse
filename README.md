@@ -1,5 +1,7 @@
 # Animuse — 说一句话就动起来的 AI 动画工作室（iOS）
 
+[内置模板与预设清单](docs/BUILTIN-INVENTORY.zh.md) · [小说成片用法、Moho Pro 对照与验收缺口](docs/NOVEL-FILM-AUDIT.zh.md)
+
 [角色表演、运镜与 Agent 调用](docs/STORY-PERFORMANCE.md) · [多场景试拍](docs/STORY-SEQUENCES.md) · [从剧情生成可编辑短片](docs/STORY-PRODUCTION.md) · [Moho 差距与 36 项验收任务](docs/MOHO-GAP-TRACKER.md)
 
 ## 原生能力与 AI 调用扩展

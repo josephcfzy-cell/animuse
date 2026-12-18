@@ -1,7 +1,6 @@
 import Foundation
 
-/// Local, deterministic directing is a distinct path, not a claim that a model responded.
-/// The short-film character rig and DirectorStage remain editable in the project after export.
+/// Local parsing, timing and staging constraints for the cloud-directed film workflow.
 enum FilmAgentStory {
     // The composer, attachment importer and final plate layout must agree
     // with the director. Plain short-film prompts still use a 30s ceiling.
@@ -12,7 +11,7 @@ enum FilmAgentStory {
     struct Script {
         var board: DirectorBoard
         var sources: [DirectorStage.Source]
-            var originalSets: [String:DirectorScenery]? = nil
+        var originalSets: [String:DirectorScenery]? = nil
         var originalProps: [String:DirectorPropDrawing]? = nil
         var shotRepair: DirectorShotRepair? = nil
     }
@@ -24,8 +23,8 @@ enum FilmAgentStory {
         let frames: [Int]
         var total: Int { frames.reduce(0,+)/24 }
 
-        private static let prefix = #"^(?:剧情成片|故事成片)[（(]镜头(?:时长|帧数)\s*[：:=]"#
-        private static let framePrefix = #"^(?:剧情成片|故事成片)[（(]镜头帧数\s*[：:=]"#
+        private static let prefix = #"^(?:剧情成片|故事成片|小说成片)[（(]镜头(?:时长|帧数)\s*[：:=]"#
+        private static let framePrefix = #"^(?:剧情成片|故事成片|小说成片)[（(]镜头帧数\s*[：:=]"#
         static func claims(_ raw:String) -> Bool {
             DirectorRequest.withoutLocalPrefix(raw).range(of:prefix,options:.regularExpression) != nil
         }
@@ -534,16 +533,27 @@ enum FilmAgentStory {
             return result
         }
 
+        /// Move a sentence-final credit before its own line. Keep quoted
+        /// words and location tags intact. Leave ambiguous lines for the
+        /// paragraph parser to reject instead of guessing the speaker.
+        private static let novelCredit = try? NSRegularExpression(pattern:
+            #"(?:^|(?<=[，,。！？!?；;\r\n]))([ \t]*(?:【[^】\r\n]{1,36}】[ \t]*)?)(“[^“”「」『』"\r\n]*”|「[^“”「」『』"\r\n]*」|『[^“”「」『』"\r\n]*』|"[^“”「」『』"\r\n]*")[ \t]*(?![他她它我你](?:说道|回答|说|问|答|喊))([\p{L}\p{N}_·]{1,12}?)(说道|回答|说|问|答|喊)(?=[ \t]*(?:[。！!？?；;\r\n]|$))"#)
+
+        private static func novelized(_ body:String) -> String {
+            guard let regex = novelCredit else { return body }
+            return regex.stringByReplacingMatches(in:body,range:NSRange(body.startIndex...,in:body),
+                                                   withTemplate:"$1$3$4：$2")
+        }
+
         static func parse(_ text: String) throws -> Self {
-            if let timing = try FilmAgentStory.ShotTiming.parse(text) {
-                guard let body = FilmAgentStory.storyBody(text) else { throw cueExample }
-                let plan = try paragraph(body)
-                guard plan.beatCount == timing.frames.count else {
+            let timing = try FilmAgentStory.ShotTiming.parse(text)
+            if let body = FilmAgentStory.storyBody(text) {
+                let plan = try paragraph(FilmAgentStory.isNovelEntry(text) ? novelized(body) : body)
+                if let timing, plan.beatCount != timing.frames.count {
                     throw DirectionFailure("逐镜时长必须与剧情句数一一对应（至少三句），不会补镜或调整时长。")
                 }
                 return plan
             }
-            if let body = FilmAgentStory.storyBody(text) { return try paragraph(body) }
             if let start = timedStart(text) { return try timed(text,first:start) }
             let example = DirectionFailure("请只写一句带引号的台词，例如「小米旁白：“一路有光。”」或「主角台词：“出发！”」。")
             let hits = fields(text)
@@ -1203,6 +1213,16 @@ enum FilmAgentStory {
         return cropped.sorted()
     }
 
+    /// A novel reaches the film route only through one explicit, bounded
+    /// instruction at the very start. Bare prose, tutorials and storyboard-only
+    /// requests never match, so they cannot acquire permission to export.
+    private static let novelEntry = #"^(?:小说成片|(?:请|帮我)?(?:根据|把|将)(?:以下|下面|这段|一段)的?小说(?:直接|一键)?(?:直出|生成|改编成|改编为|拍成)(?:影视级|电影级)?(?:精品)?(?:动画短片|动画视频|视频|动画|短片|电影))[ \t]*[：:\r\n]"#
+    static func isNovelEntry(_ raw:String) -> Bool {
+        let text = DirectorRequest.withoutLocalPrefix(raw)
+        return (text.hasPrefix("小说成片") && ShotTiming.claims(text))
+            || text.range(of:novelEntry,options:.regularExpression) != nil
+    }
+
     /// A paragraph becomes an executable shot list only through the explicit
     /// story action. Keep ordinary editor commands and quoted dialogue separate.
     static func storyBody(_ raw:String) -> String? {
@@ -1210,6 +1230,9 @@ enum FilmAgentStory {
         if ShotTiming.claims(raw) { return ShotTiming.fields(raw)?.body ?? "" }
         for prefix in ["剧情成片：","剧情成片:","故事成片：","故事成片:"] where text.hasPrefix(prefix) {
             return String(text.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
+        }
+        if let header = text.range(of:novelEntry,options:.regularExpression) {
+            return String(text[header.upperBound...]).trimmingCharacters(in:.whitespacesAndNewlines)
         }
         // Match only an affirmative delivery header with an explicit story
         // boundary. Raw narrative, tutorials, storyboard-only requests and

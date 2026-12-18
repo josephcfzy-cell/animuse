@@ -393,11 +393,7 @@ struct ChatView: View {
         Button {
             prepareMenuAction()
             let raw = vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
-            let input = StudioReview.request(raw)
-            let local = DirectorRequest.requestsLocalOnly(input.prompt)
-            let content = DirectorRequest.withoutLocalPrefix(input.prompt)
-            let body = FilmAgentStory.storyBody(content) ?? content
-            let text = (input.preview ? "预演：" : "") + (local ? "仅本机，" : "") + "剧情成片：" + body
+            let text = ChatStoryAction.movie(raw)
             vm.chatDraft = text
             sendFromComposer(text)
         } label: {
@@ -405,6 +401,18 @@ struct ChatView: View {
         }
         .accessibilityIdentifier("chat.storyMovie")
         .accessibilityHint("按句号分镜。写「角色说：“…”」可自动配音。用已选模型生成独立工程和本机视频。")
+        .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+        Button {
+            prepareMenuAction()
+            let raw = vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+            let text = ChatStoryAction.novelPreview(raw)
+            vm.chatDraft = text
+            sendFromComposer(text)
+        } label: {
+            Label("预演小说片段",systemImage:"film.stack")
+        }
+        .accessibilityIdentifier("chat.novelPreview")
+        .accessibilityHint("使用云端模型预演，可能计费。保留时长和仅本机限制，不导出或配音。")
         .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
         Button {
             prepareMenuAction()
@@ -891,6 +899,27 @@ private struct AgentFilmCard: View {
                 vm.answerFilmVoice(review.id,approved:approved && phase == .active,choices:choices)
             }
         }
+    }
+}
+
+/// The menu supplies a header only to unmarked prose. Explicit requests keep
+/// their clocks, routing prefixes and offline restrictions.
+enum ChatStoryAction {
+    static func movie(_ raw:String) -> String { compose(raw, novel:false) }
+    static func novelPreview(_ raw:String) -> String { compose(raw, novel:true) }
+
+    private static func compose(_ raw:String, novel:Bool) -> String {
+        let input = StudioReview.request(raw)
+        let prefix = novel || input.preview ? "预演：" : ""
+        let agent = DirectorRequest.explicitAgentGoal(input.prompt)
+        let goal = agent ?? input.prompt
+        if FilmAgentStory.storyBody(goal) != nil || FilmAgentStory.ShotTiming.claims(goal) {
+            return prefix + input.prompt
+        }
+        let local = DirectorRequest.requestsLocalOnly(input.prompt) ? "仅本机，" : ""
+        let header = novel ? "小说成片：" : "剧情成片："
+        let lead = agent == nil ? "" : "Agent："
+        return prefix + local + lead + header + DirectorRequest.withoutLocalPrefix(goal)
     }
 }
 

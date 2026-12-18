@@ -157,7 +157,11 @@ final class MohoWriter {
                 frames.formUnion(1...end)
                 notes.insert("非线性变换与修饰器按帧采样。")
             }
-            for key in track.keys { frames.insert(try frame(key.time)) }
+            for key in track.keys {
+                guard key.time.isFinite, (0...1_000_000).contains(key.time) else { throw Problem.malformed }
+                MohoPreflight.keyPictures(key.time, clock: p.frameClock, last: end,
+                                          held: track.isDiscrete, into: &frames)
+            }
         }
         let sorted = frames.sorted()
         samplesLeft -= sorted.count

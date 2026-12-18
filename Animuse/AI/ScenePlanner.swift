@@ -26,6 +26,7 @@ public enum ScenePlanner {
         ("云朵", "cloud"), ("白云", "cloud"), ("cloud", "cloud"), ("闪电", "bolt"), ("lightning", "bolt"), ("bolt", "bolt"),
         ("闪光", "sparkle"), ("sparkle", "sparkle"), ("spark", "sparkle"), ("月亮", "moon"), ("moon", "moon"),
         ("小花", "flower"), ("花朵", "flower"), ("flower", "flower"), ("音符", "note"), ("music note", "note"),
+        ("树叶", "leaf"), ("叶子", "leaf"), ("花瓣", "petal"), ("箱子", "crate"),
         ("圆环", "ring"), ("ring", "ring"), ("圆点", "dot"), ("雨滴", "drop"), ("雪花", "snowflake"), ("snowflake", "snowflake"),
     ]
     static let effects: [(String, String)] = [
@@ -65,7 +66,7 @@ public enum ScenePlanner {
         } }
         // Mentioning an existing layer's name ("把云朵设成正片叠底") references it – it must not create a second cloud.
         let knownLayers = Set(layerNames.map { $0.lowercased() })
-        for (word, shape) in props where !knownLayers.contains(word) { for r in all(word) where (nearAdd(text, r) || !["星星", "爱心", "雪花", "气泡", "rain", "花瓣", "树叶", "落叶", "叶子"].contains(word)) && !nearScatter(text, r) {
+        for (word, shape) in props where !knownLayers.contains(word) { for r in all(word) where (nearAdd(text, r) || !["星星", "爱心", "雪花", "气泡", "rain", "花瓣", "树叶", "落叶", "叶子", "箱子"].contains(word)) && !nearScatter(text, r) {
             var a = ActionSpec(); a.preset = "prop"; a.shape = shape; a.color = color ?? ""; a.duration = 1.5
             out.append(SceneMatch(range: r, spec: a, advance: 0.4))
         } }

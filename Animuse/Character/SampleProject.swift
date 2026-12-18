@@ -1,7 +1,7 @@
 import Foundation
 
-/// Blank starting documents. The app bundles no stock character, scene or demo:
-/// every actor and set is original art drawn by a configured model or imported.
+/// Starting documents contain no stock actors or scenery. The optional
+/// animated SVG import example is bundled separately from new documents.
 public enum SampleProject {
     public static func blank(width: Double = 1080, height: Double = 1920) -> Project {
         var p = Project(name: "Untitled")

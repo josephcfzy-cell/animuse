@@ -105,6 +105,8 @@ struct LayersPanel: View {
                 Button("气泡") { vm.addParticles("bubbles") }
                 Button("爱心") { vm.addParticles("hearts") }
                 Button("萤火") { vm.addParticles("fireflies") }
+                Button("落叶") { vm.addParticles("leaves") }
+                Button("花瓣") { vm.addParticles("petals") }
             }
             Button("绘制几何形状…") {
                 geometryDraft = GeometryDraft(project: vm.project, document: vm.documentEpoch, revision: vm.revision)

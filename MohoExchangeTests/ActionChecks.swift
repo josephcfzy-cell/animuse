@@ -121,6 +121,7 @@ func actionChecks() throws {
     near(PointEditing.points(in:result.posed)[1].position.y,82)
     try signedVisibilityChecks()
     try closeVisibilityChecks()
+    try subframeRoundTripChecks()
     print("PASS Koi: named actions, signed cubic + layer + secondary bone dials, angular limits, instance retiming/weight/repeats, 49 × 13 world points, blink and FK, pack, edit, reuse and re-export")
 }
 
@@ -338,6 +339,73 @@ private func closeVisibilityChecks() throws {
         }
     }
     try refused(full,.frames)
+}
+
+/// Linear bends and held cuts between pictures keep their position after a
+/// round trip: a bend writes both neighbouring pictures, a held cut takes
+/// the first picture it applies to plus the one before, and neighbours past
+/// the last picture are clipped. Keys already on a picture stay single.
+private func subframeRoundTripChecks() throws {
+    typealias Obj = MohoExchange.Object
+    for (num, den) in [(24,1),(24_000,1001)] {
+        var p = Project(name:"亚帧键往返")
+        try p.setFrameRate(numerator:num,denominator:den)
+        let clock = p.frameClock, pictures = 48
+        func at(_ n: Double) -> Double { n * Double(den) / Double(num) }
+        var sampleFrames = Set<Int>()
+        MohoPreflight.keyPictures(clock.seconds(8).nextUp, clock:clock, last:pictures, held:true, into:&sampleFrames)
+        check(sampleFrames == [9,10], "do not round a late hold onto an earlier picture")
+        sampleFrames.removeAll()
+        MohoPreflight.keyPictures(clock.seconds(47), clock:clock, last:pictures, held:true, into:&sampleFrames)
+        check(sampleFrames == [47,48], "hold on the final picture")
+
+        p.duration = clock.seconds(pictures); p.canvasWidth = 480; p.canvasHeight = 270
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#3D7BD6",
+            commands:Shapes.rect(Rect(minX:100,minY:80,maxX:200,maxY:160)))])
+        let card = Layer(name:"卡片",kind:.vector,order:0,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        p.layers = [card]; p.bones = [Bone(name:"摇杆",head:Vec2(60,40),length:24,restAngle:20)]
+        for (n, v) in [(0.0,0.0),(10.4,100.0),(20.7,130.0)] {
+            p.layers[0].anim.x.setKey(time:at(n),value:v,easing:.linear)
+        }
+        // The picture after this bend lies beyond the clip and is clipped.
+        p.layers[0].anim.y.setKey(time:at(47.5),value:40,easing:.linear)
+        p.layers[0].anim.opacity = Track(defaultValue:1,isDiscrete:true,keys:[
+            Keyframe(time:at(5.4),value:0,easing:.linear)])
+        for (n, v) in [(0.0,0.0),(6.4,40.0),(9.0,34.0),(30.25,-12.0)] {
+            p.bones[0].anim.rotation.setKey(time:at(n),value:v,easing:.linear)
+        }
+        p.camera.useTrackCenter = true
+        p.camera.zoom.setKey(time:at(4.4),value:1,easing:.linear)
+        p.camera.zoom.setKey(time:at(12.6),value:1.5,easing:.linear)
+        var move = LayerAnimation()
+        for (n, v) in [(0.0,0.0),(3.4,60.0),(12.0,20.0)] {
+            move.x.setKey(time:at(n),value:v,easing:.linear)
+        }
+        p.actions = [ActionClip(name:"滑行",duration:clock.seconds(16),bones:[:],layers:[card.id:move])]
+        let out = try MohoExchange.encode(p), q = out.preview.project
+        let copied = q.layer(card.id)!.anim, source = p.layers[0].anim
+        for f in 0..<pictures {
+            let t = clock.seconds(f)
+            near(copied.x.value(at:t), source.x.value(at:t))
+            near(copied.y.value(at:t), 40)
+            near(copied.opacity.value(at:t), source.opacity.value(at:t))
+            near(q.bones[0].anim.rotation.value(at:t), p.bones[0].anim.rotation.value(at:t))
+            near(q.camera.zoom.value(at:t), p.camera.zoom.value(at:t))
+        }
+        let glide = q.actionList[0].layers[card.id]!.x
+        for f in 0...16 { near(glide.value(at:clock.seconds(f)), move.x.value(at:clock.seconds(f))) }
+        let doc = try MohoExchange.prepared(out.bytes).1
+        let wrapper = (doc["layers"] as! [Obj])[0], row = (wrapper["layers"] as! [Obj])[0]
+        let xf = row["transforms"] as! Obj, fx = row["layer_effects"] as! Obj
+        check((xf["translation"] as! Obj)["when"] as? [Int] == [0,1,11,12,21,22,48], "both neighbours, clipped at the end")
+        check((fx["alpha"] as! Obj)["when"] as? [Int] == [0,1,6,7,48], "held cut keeps the picture before it")
+        let bones = (wrapper["skeleton"] as! Obj)["bones"] as! [Obj]
+        check((bones[0]["anim_angle"] as! Obj)["when"] as? [Int] == [0,1,7,8,10,31,32,48], "whole-picture key stays single")
+        check(((doc["animated_values"] as! Obj)["camera_zoom"] as! Obj)["when"] as? [Int] == [0,1,5,6,13,14,48])
+        let poses = (xf["translation"] as! Obj)["actions"] as! [Obj]
+        check((poses[0]["pose"] as! Obj)["when"] as? [Int] == [0,1,4,5,13,17], "named action shares the same plan")
+    }
+    print("PASS subframe keys: bends, held cuts, camera, bones and named actions at 24 and 23.976 fps")
 }
 
 /// Exercise the real archive, then alter the JSON independently from the

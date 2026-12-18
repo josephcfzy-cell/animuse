@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Animuse)
+@testable import Animuse
+#endif
 
 /// Test-only articulated mannequin. The production app ships no stock
 /// character, so host and native tests build this neutral figure from plain

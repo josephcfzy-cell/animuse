@@ -111,6 +111,43 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertFalse(DirectorRequest.requestsPreviewOnly("制作一段动画视频，包含分镜变化"))
     }
 
+    func testChatStoryButtonsKeepExplicitRequestAndRouteNovelPreview() throws {
+        let prose = "小兔在海边走。小兔挥手。"
+        let timed = "剧情成片（镜头时长：3、4、5秒）：小兔向右走。小兔说：“等我10秒！”。小兔挥手。"
+        let wrapped = "预演：仅本机，Agent：剧情成片：8秒，" + prose
+        // A bare paragraph is wrapped as before, keeping its own local-only ask.
+        XCTAssertEqual(ChatStoryAction.movie(prose),"剧情成片：" + prose)
+        XCTAssertEqual(ChatStoryAction.movie("仅本机，"+prose),"仅本机，剧情成片：" + prose)
+        XCTAssertEqual(ChatStoryAction.movie("预演："+prose),"预演：剧情成片：" + prose)
+        // A request the router already reads keeps its locked timing, Agent
+        // prefix, preview and local-only wording instead of being rebuilt.
+        for raw in [timed, wrapped, "仅本机，剧情成片：8秒，"+prose] {
+            XCTAssertEqual(ChatStoryAction.movie(raw),raw,raw)
+            XCTAssertTrue(DirectorRequest.routes(StudioReview.request(raw).prompt),raw)
+        }
+        XCTAssertEqual(try FilmAgentStory.ShotTiming.parse(ChatStoryAction.movie(timed))?.frames,[72,96,120])
+        let input = StudioReview.request(ChatStoryAction.movie(wrapped))
+        XCTAssertTrue(input.preview)
+        XCTAssertTrue(DirectorRequest.requestsLocalOnly(input.prompt))
+        let goal = try XCTUnwrap(DirectorRequest.explicitAgentGoal(input.prompt))
+        XCTAssertEqual(try FilmAgentStory.declaredStorySeconds(goal),8)
+        let novel = "小说成片：8秒，" + prose
+        XCTAssertEqual(ChatStoryAction.movie(novel),novel)
+        XCTAssertEqual(ChatStoryAction.novelPreview(prose),"预演：小说成片：" + prose)
+        XCTAssertEqual(ChatStoryAction.novelPreview("仅本机，"+prose),"预演：仅本机，小说成片：" + prose)
+        XCTAssertEqual(ChatStoryAction.novelPreview(novel),"预演："+novel)
+        for raw in [timed,wrapped,"仅本机，Agent："+novel,"预演："+novel,"剧情成片："+prose+"不要导出。"] {
+            let text = ChatStoryAction.novelPreview(raw)
+            let request = StudioReview.request(text)
+            XCTAssertTrue(request.preview,raw)
+            XCTAssertEqual(request.prompt,StudioReview.request(raw).prompt)
+            XCTAssertTrue(DirectorRequest.routes(request.prompt),raw)
+            XCTAssertFalse(DirectorVisualConsent.split(text).enabled)
+            let brief = DirectorRequest.explicitAgentGoal(request.prompt) ?? request.prompt
+            XCTAssertFalse(try FilmAgentStory.VoicePlan.parse(brief).miMo)
+        }
+    }
+
     func testLockedStoryShotTiming() throws {
         let raw = "剧情成片（镜头时长：3、4、5秒）：小兔向右走。小兔说：“等我10秒！”。小兔挥手。"
         let timing = try XCTUnwrap(FilmAgentStory.ShotTiming.parse(raw))

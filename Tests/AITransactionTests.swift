@@ -5,6 +5,15 @@ import FoundationNetworking
 
 /// Pure Swift checks: no network requests or provider credentials.
 func aiTransactionRegressionChecks() {
+    for (input, preset, shape) in [("添加叶子","prop","leaf"),("添加花瓣","prop","petal"),
+                                   ("加一个箱子","prop","crate"),("落叶","particles","leaves"),
+                                   ("花瓣","particles","petals")] {
+        let matches = ScenePlanner.matches(original:input,lower:input,layerNames:[]).map(\.spec)
+        check(matches.count == 1 && matches.first?.preset == preset && matches.first?.shape == shape,
+              "AI: distinguish a single prop from a particle field for \(input)")
+    }
+    check((MotionLibrary.names + PropFactory.names + ["leaves","petals"]).allSatisfy { PlanSchema.description.contains($0) },
+          "AI: expose the registered motion and prop names to the planner")
     let request = "导出 ProRes 4444 视频"
     let chat = ChatPlanner.matches(original: request, lower: request.lowercased(), layerNames: [], duration: 5, hasMotion: false)
     let exactProRes = ChatPlanner.matches(original: "导出无声 ProRes", lower: "导出无声 prores", layerNames: [], duration: 5, hasMotion: false)

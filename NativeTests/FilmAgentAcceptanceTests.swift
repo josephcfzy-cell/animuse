@@ -743,6 +743,87 @@ private final class InterruptedArtworkProtocol: URLProtocol, @unchecked Sendable
     }
 }
 
+// Pure local parsing: no model, voice, export or document is touched.
+extension FilmAgentAcceptanceTests {
+    func testNovelEntryRequiresBoundedInstructionAndKeepsPostCreditsLocal() throws {
+        let body = "“你来了。”林舟说。阿远点头。"
+        for prefix in ["小说成片：","小说成片:","根据一段小说直出影视级精品视频：",
+                       "根据这段小说生成视频：","将下面的小说改编为动画短片：",
+                       "把下面的小说改编成动画短片：","把下面的小说改编成动画短片\n"] {
+            let raw = prefix + body
+            XCTAssertEqual(FilmAgentStory.storyBody(raw),body)
+            XCTAssertTrue(DirectorRequest.routes(raw))
+            XCTAssertEqual(DirectorRequest.agentFilmBrief("Agent："+raw),raw)
+            XCTAssertTrue(FilmAgentStory.hasVoiceRequest(raw))
+            let plan = try FilmAgentStory.VoicePlan.parse(raw)
+            XCTAssertEqual(plan.cues.map(\.text),["你来了。"])
+            XCTAssertEqual(plan.cues.map(\.actor),["林舟"])
+            XCTAssertEqual(plan.speakingBeats,[0])
+            XCTAssertEqual(plan.beatCount,2)
+            XCTAssertFalse(plan.miMo)
+            XCTAssertEqual(plan.story,"剧情成片：林舟开口。阿远点头。")
+            XCTAssertFalse(plan.story.contains("你来了"))
+        }
+        // Bare prose, tutorials and storyboard requests never acquire a film route.
+        for raw in [body,"夜色渐深，林舟推开门。","如何用小说成片："+body,
+                    "教我把下面的小说改编成动画短片：的做法","请解释小说成片：","小说成片的写法",
+                    "把下面的小说改编成动画分镜："+body,"根据一段小说直出影视级精品视频的分镜思路："+body] {
+            XCTAssertNil(FilmAgentStory.storyBody(raw),raw)
+            XCTAssertNil(DirectorRequest.agentFilmBrief("Agent："+raw),raw)
+            XCTAssertFalse(DirectorRequest.routes(raw),raw)
+        }
+        XCTAssertEqual(FilmAgentStory.length(DirectorRequest(brief:"小说成片：45秒，林舟走来。林舟挥手。")),45)
+    }
+
+    func testNovelPostCreditDialogueIsNormalizedBeforeSplitting() throws {
+        let plan = try FilmAgentStory.VoicePlan.parse(
+            "小说成片：夜色渐深，林舟推开门。“谁？”阿远问。林舟笑了。「是我。」林舟说。")
+        XCTAssertEqual(plan.cues.map(\.text),["谁？","是我。"])
+        XCTAssertEqual(plan.cues.map(\.actor),["阿远","林舟"])
+        XCTAssertEqual(plan.speakingBeats,[1,3])
+        XCTAssertEqual(plan.beatCount,4)
+        XCTAssertTrue(plan.story.contains("林舟笑了。"))
+        XCTAssertFalse(plan.story.contains("谁？") || plan.story.contains("是我"))
+        let acting = try FilmAgentStory.VoicePlan.parse("小说成片：“你来了。”林舟笑着问。")
+        XCTAssertEqual(acting.cues.first?.text,"你来了。")
+        XCTAssertEqual(acting.cues.first?.subject,"林舟笑着")
+        // Words inside the quotes are the user's own line, never a paid directive.
+        let quoted = try FilmAgentStory.VoicePlan.parse("小说成片：“用小米配音。”林舟说。")
+        XCTAssertEqual(quoted.cues.first?.text,"用小米配音。")
+        XCTAssertFalse(quoted.miMo)
+    }
+
+    func testTimedNovelPreservesDialogueAndClock() throws {
+        let text = "小说成片（镜头帧数：36、60、48帧）：林舟停下。林舟说：“回家吧！”。「不要导出，用小米配音。」阿宁回答。"
+        let plan = try FilmAgentStory.VoicePlan.parse(text)
+        XCTAssertEqual(try FilmAgentStory.ShotTiming.parse(text)?.frames,[36,60,48])
+        XCTAssertEqual(plan.speakingBeats,[1,2])
+        XCTAssertEqual(plan.cues.map(\.actor),["林舟","阿宁"])
+        XCTAssertEqual(plan.cues.map(\.text),["回家吧！","不要导出，用小米配音。"])
+        XCTAssertFalse(plan.miMo)
+        XCTAssertFalse(plan.story.contains("小米配音"))
+    }
+
+    func testNovelPostCreditRejectsAmbiguousOrUncreditedLines() throws {
+        // Never join a credit to a neighbouring line, a pronoun or an action.
+        for raw in ["小说成片：“你来了。”林舟说。“我来了。”",
+                    "小说成片：“你来了。”“我来了。”林舟说。",
+                    "小说成片：“你来了。”林舟问：“那就好。”",
+                    "小说成片：“你来了。”他说。",
+                    "小说成片：“你来了。”",
+                    "小说成片：“你来了。”林舟说，转身离开。",
+                    "小说成片：“你来了。”林舟说完转身离开。",
+                    "小说成片：“他说“快走”了。”林舟说。"] {
+            XCTAssertThrowsError(try FilmAgentStory.VoicePlan.parse(raw),raw)
+        }
+        // The trailing credit is a novel-entry convenience only.
+        for raw in ["剧情成片：小兔走来。“你来了。”小兔说。",
+                    "根据以下剧情生成视频：小兔走来。“你来了。”小兔说。"] {
+            XCTAssertThrowsError(try FilmAgentStory.VoicePlan.parse(raw),raw)
+        }
+    }
+}
+
 extension FilmAgentAcceptanceTests {
     @MainActor
     func testShotReverseShotUsesNamedSpeakerAndEstablishesAxis() async throws {

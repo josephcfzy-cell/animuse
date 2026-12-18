@@ -136,3 +136,223 @@ enum ReverseShotFixture {
         return String(decoding:data,as:UTF8.self)
     }
 }
+
+#if !ANIMUSE_FILM_HOST && canImport(XCTest)
+import XCTest
+
+/// Local protocol only. Never use a live endpoint or a stored credential.
+private final class StoryReviewProtocol: URLProtocol, @unchecked Sendable {
+    /// Scripted text bodies, one per request in order.
+    private static let lock = NSLock()
+    private static var script: [String] = []
+    private static var systems: [String] = []
+    static func reset(_ bodies: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        script = bodies; systems = []
+    }
+    /// The "system" field of each request, in arrival order.
+    static var recordedSystemPrompts: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return systems
+    }
+    static var count: Int { lock.lock(); defer { lock.unlock() }; return systems.count }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let client else { return }
+        guard let url = request.url, url.host == "story-review.invalid", request.httpMethod == "POST",
+              request.value(forHTTPHeaderField: "x-api-key") == "local-fixture" else {
+            client.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        // URLProtocol moves the body into a stream; read it the same way as
+        // the standalone FilmAgentTests host.
+        let bytes: Data
+        if let body = request.httpBody { bytes = body }
+        else if let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096), collected = Data()
+            while true {
+                let n = stream.read(&buffer, maxLength: buffer.count)
+                guard n >= 0, collected.count+n <= 512*1024 else {
+                    client.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                    return
+                }
+                if n == 0 { break }
+                collected.append(contentsOf: buffer.prefix(n))
+            }
+            bytes = collected
+        } else {
+            client.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        Self.lock.lock()
+        Self.systems.append((try? JSONSerialization.jsonObject(with: bytes) as? [String:Any])?["system"] as? String ?? "")
+        let next = Self.script.isEmpty ? nil : Self.script.removeFirst()
+        Self.lock.unlock()
+        guard let next else {
+            client.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        let payload = try! JSONSerialization.data(withJSONObject: ["content": [["type": "text", "text": next]]])
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Length": String(payload.count)])!
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(self, didLoad: payload)
+        client.urlProtocolDidFinishLoading()
+    }
+}
+
+/// Director semantic review: optional per-shot localization with bounded codes.
+final class DrawnVoiceStoryReviewTests: XCTestCase {
+    private func decode(_ json: String) throws -> DirectorStoryReview {
+        try JSONDecoder().decode(DirectorStoryReview.self, from: Data(json.utf8))
+    }
+    /// Passes reviewedBoard's validateOriginal: explicit first location,
+    /// artDirection, no props, and uncrowded nondecreasing staging.
+    private static let board = DirectorBoard(title: "归航", setting: "灯塔湾", cast: [
+        .init(name: "林舟", design: "靛蓝大衣，赤红围巾"),
+        .init(name: "阿洛", design: "紫色短外套，湖蓝围巾")
+    ], shots: [
+        .init(beat: "栈桥的黄昏", lens: "全景", moves: ["静候", "静候"], end: [30, 80], weight: 3, location: "灯塔湾"),
+        .init(beat: "水面，特写", lens: "主角", moves: ["表情", "静候"], end: [30, 80], weight: 4),
+        .init(beat: "灯光，特写", lens: "对手", moves: ["静候", "表情"], end: [30, 80], weight: 4),
+        .init(beat: "归船，特写", lens: "主角", moves: ["点头", "静候"], end: [30, 80], weight: 4),
+        .init(beat: "释然，特写", lens: "对手", moves: ["静候", "点头"], end: [30, 80], weight: 4),
+        .init(beat: "两人挥手", lens: "拉远", moves: ["挥手", "挥手"], end: [30, 80], weight: 3)
+    ], artDirection: "统一的水彩动画美术指导")
+    /// "<board>" is replaced by the encoded fixture board in the script.
+    @MainActor
+    private func run(_ bodies: [String]) async throws -> DirectorBoard {
+        let boardJSON = String(decoding: try JSONEncoder().encode(Self.board), as: UTF8.self)
+        StoryReviewProtocol.reset(bodies.map { $0 == "<board>" ? boardJSON : $0 })
+        let service = DirectorService(provider: .anthropic, url: "https://story-review.invalid/v1",
+                                      key: "local-fixture", model: "fixture", trace: ProductionTrace(),
+                                      protocolClass: StoryReviewProtocol.self)
+        return try await service.reviewedBoard(system: "director system", input: "6秒 · story", brief: "brief") { _ in }
+    }
+
+    /// Legacy shape and construction are unchanged.
+    func testLegacyResponseStillDecodesApprovesAndRejects() throws {
+        let ok = try decode(#"{"issues":[]}"#)
+        XCTAssertNoThrow(try ok.checked())
+        XCTAssertNoThrow(try ok.checked(shotCount: 6))
+        XCTAssertTrue(ok.isApproved)
+        XCTAssertNoThrow(try decode(#"{"issues":[],"shotIssues":[]}"#).checked(shotCount: 6))
+        let whole = try decode(#"{"issues":["cast","eventOrder"]}"#)
+        XCTAssertNoThrow(try whole.checked())
+        XCTAssertNoThrow(try whole.checked(shotCount: 6))
+        XCTAssertFalse(whole.isApproved)
+        XCTAssertEqual(whole.issues, [.cast, .eventOrder])
+        // A localized response is rejected by the shape-only legacy entry point.
+        XCTAssertThrowsError(try decode(#"{"issues":["eventOrder"],"shotIssues":[{"shot":2,"issues":["eventOrder"]}]}"#).checked())
+        XCTAssertThrowsError(try decode(#"{"issues":["arbitrary instruction"]}"#))
+        XCTAssertThrowsError(try decode(#"{"issues":["cast","cast"]}"#).checked(shotCount: 6))
+    }
+
+    func testLocalizedIssuesValidateAgainstRealShotCount() throws {
+        let good = try decode(#"{"issues":["eventOrder","prop"],"shotIssues":[{"shot":2,"issues":["eventOrder"]},{"shot":5,"issues":["prop","eventOrder"]}]}"#)
+        XCTAssertNoThrow(try good.checked(shotCount: 6))
+        XCTAssertFalse(good.isApproved)
+        XCTAssertTrue(good.localizedOnly)
+        var revised = Self.board
+        revised.shots[1].beat = "核对道具"
+        XCTAssertNoThrow(try good.checkRevision(revised, of: Self.board))
+        revised.shots[1].weight += 1
+        XCTAssertThrowsError(try good.checkRevision(revised, of: Self.board))
+        revised = Self.board
+        revised.shots[0].beat = "误改开场"
+        XCTAssertThrowsError(try good.checkRevision(revised, of: Self.board))
+        revised = Self.board
+        revised.setting = "误改主场景"
+        XCTAssertThrowsError(try good.checkRevision(revised, of: Self.board))
+        var inherited = Self.board
+        inherited.shots[2].location = nil
+        revised = inherited
+        revised.shots[1].location = "意外延续到第三镜"
+        XCTAssertThrowsError(try good.checkRevision(revised, of: inherited))
+        let mixed = try decode(#"{"issues":["cast","prop"],"shotIssues":[{"shot":2,"issues":["prop"]}]}"#)
+        XCTAssertFalse(mixed.localizedOnly)
+        // Out of range: zero, past the last shot, and exactly the count boundary.
+        XCTAssertThrowsError(try decode(#"{"issues":["eventOrder"],"shotIssues":[{"shot":0,"issues":["eventOrder"]}]}"#).checked(shotCount: 6))
+        XCTAssertThrowsError(try decode(#"{"issues":["eventOrder"],"shotIssues":[{"shot":7,"issues":["eventOrder"]}]}"#).checked(shotCount: 6))
+        XCTAssertNoThrow(try decode(#"{"issues":["eventOrder"],"shotIssues":[{"shot":6,"issues":["eventOrder"]}]}"#).checked(shotCount: 6))
+        // Duplicate shot numbers.
+        XCTAssertThrowsError(try decode(#"{"issues":["eventOrder"],"shotIssues":[{"shot":2,"issues":["eventOrder"]},{"shot":2,"issues":["eventOrder"]}]}"#).checked(shotCount: 6))
+        // Empty localized list: no finding, not an approval, not a valid entry.
+        XCTAssertThrowsError(try decode(#"{"issues":["eventOrder"],"shotIssues":[{"shot":2,"issues":[]}]}"#).checked(shotCount: 6))
+        XCTAssertThrowsError(try decode(#"{"issues":["eventOrder"],"shotIssues":[{"shot":2,"issues":["eventOrder","eventOrder"]}]}"#).checked(shotCount: 6))
+        // A localized code that the whole-story list does not carry.
+        XCTAssertThrowsError(try decode(#"{"issues":["eventOrder"],"shotIssues":[{"shot":2,"issues":["cast"]}]}"#).checked(shotCount: 6))
+        // More localized entries than real shots.
+        XCTAssertThrowsError(try decode(#"{"issues":["eventOrder"],"shotIssues":[{"shot":1,"issues":["eventOrder"]},{"shot":2,"issues":["eventOrder"]},{"shot":3,"issues":["eventOrder"]},{"shot":4,"issues":["eventOrder"]}]}"#).checked(shotCount: 3))
+        // Unknown enum inside a shot entry fails at decode.
+        XCTAssertThrowsError(try decode(#"{"issues":["eventOrder"],"shotIssues":[{"shot":2,"issues":["rewrite everything"]}]}"#))
+    }
+
+    /// A localized problem must never read as approval, even with an empty
+    /// whole-story list.
+    func testLocalizedProblemIsNeverApproval() throws {
+        let localOnly = try decode(#"{"issues":[],"shotIssues":[{"shot":2,"issues":["eventOrder"]}]}"#)
+        XCTAssertFalse(localOnly.isApproved)
+        // It is inconsistent (localized code missing from the whole list).
+        XCTAssertThrowsError(try localOnly.checked(shotCount: 6))
+    }
+
+    @MainActor
+    func testReviewRequestsCarryOnlyBoundedShotAndCodes() async throws {
+        // First review localizes; the revision is approved. Same request count
+        // as the whole-story path: board, review, revision, review.
+        let localized = #"{"issues":["eventOrder"],"shotIssues":[{"shot":2,"issues":["eventOrder"]}]}"#
+        let result = try await run(["<board>", localized, "<board>", #"{"issues":[]}"#])
+        XCTAssertEqual(result, Self.board)
+        XCTAssertEqual(StoryReviewProtocol.count, 4)
+        let prompts = StoryReviewProtocol.recordedSystemPrompts
+        guard prompts.count == 4 else { return XCTFail("Expected four requests") }
+        // The wire prepends the shared task manual to every system prompt.
+        XCTAssertEqual(prompts[0], AnimuseTaskManual.instructions("director system"))
+        XCTAssertTrue(prompts[1].contains(DirectorStoryReview.instructions))
+        XCTAssertFalse(prompts[1].contains("Repair these continuity"))
+        // Revision: bounded shot numbers and enum codes, plus the guards.
+        XCTAssertTrue(prompts[2].contains("Repair these continuity issue codes: eventOrder."))
+        XCTAssertTrue(prompts[2].contains("Shot-specific issues (one-based shot: codes): 2:eventOrder."))
+        XCTAssertTrue(prompts[2].contains("Keep every other shot"))
+        XCTAssertTrue(prompts[2].contains("shot duration unchanged"))
+        XCTAssertTrue(prompts[3].contains(DirectorStoryReview.instructions))
+    }
+
+    @MainActor
+    func testLegacyWholeStoryRevisionHintIsUnchanged() async throws {
+        _ = try await run(["<board>", #"{"issues":["cast","tone"]}"#, "<board>", #"{"issues":[]}"#])
+        let revision = try XCTUnwrap(StoryReviewProtocol.recordedSystemPrompts.dropFirst(2).first)
+        XCTAssertTrue(revision.contains("Repair these continuity issue codes: cast,tone."))
+        XCTAssertFalse(revision.contains("Shot-specific issues"))
+        XCTAssertEqual(StoryReviewProtocol.count, 4)
+    }
+
+    @MainActor
+    func testInvalidLocalizedReviewFailsThroughExistingErrorPath() async throws {
+        // Out-of-range shot is a validation failure: one bounded retry, then stop.
+        let outOfRange = #"{"issues":["eventOrder"],"shotIssues":[{"shot":7,"issues":["eventOrder"]}]}"#
+        do {
+            _ = try await run(["<board>", outOfRange, outOfRange])
+            XCTFail("out-of-range localized review was accepted")
+        } catch let problem as DirectionFailure {
+            XCTAssertTrue(problem.message.contains("分镜语义审查镜号无效"))
+        }
+        XCTAssertEqual(StoryReviewProtocol.count, 3, "board + two review attempts, no revision request")
+        // A localized problem after revision is still not an approval.
+        do {
+            _ = try await run(["<board>",
+                               #"{"issues":["eventOrder"],"shotIssues":[{"shot":2,"issues":["eventOrder"]}]}"#,
+                               "<board>",
+                               #"{"issues":["eventOrder"],"shotIssues":[{"shot":3,"issues":["eventOrder"]}]}"#])
+            XCTFail("localized problem after revision was treated as approval")
+        } catch let problem as DirectionFailure {
+            XCTAssertTrue(problem.message.contains("返修后仍未通过语义审查"))
+        }
+        XCTAssertEqual(StoryReviewProtocol.count, 4)
+    }
+}
+#endif
