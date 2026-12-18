@@ -21,6 +21,7 @@ struct ChatView: View {
     @State private var showCelSheet = false
     @State private var novelWorkbench: NovelWorkbenchDraft?
     @State private var showFilmReview = false
+    @State private var showFilmSeries = false
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
     @State private var receiptVisible = true
@@ -318,6 +319,7 @@ struct ChatView: View {
                     .presentationDragIndicator(.visible)
             }
             .sheet(isPresented:$showFilmReview) { FilmProductionReviewSheet().environmentObject(vm) }
+            .sheet(isPresented:$showFilmSeries) { FilmSeriesWorkbench(initialText:vm.chatDraft).environmentObject(vm) }
             .sheet(isPresented: $showDirectory) {
                 StudioDirectorySheet(draft:$vm.chatDraft).environmentObject(vm)
             }
@@ -414,6 +416,11 @@ struct ChatView: View {
             } label: { Label("编辑小说分镜",systemImage:"rectangle.split.3x1") }
             .accessibilityIdentifier("chat.novelWorkbench")
             .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            Button {
+                prepareMenuAction()
+                showFilmSeries = true
+            } label: { Label("长篇自动分集",systemImage:"rectangle.stack") }
+            .disabled(!canSubmit || !attachments.isEmpty)
             if vm.hasSavedFilmProgress {
                 Button {
                     prepareMenuAction()
@@ -657,7 +664,7 @@ struct ChatView: View {
         vm.pendingStudioReview != nil || vm.pendingStudioHandoff != nil || vm.showChatSettings ||
         showTasks || vm.showChatProjects || vm.showDiagLog || vm.showOnboarding ||
         vm.chatDirector != nil || vm.editorDirector != nil || vm.deskOpen || vm.filmAgent.isRunning ||
-        attachments.isPresenting || showDirectory || showFilmReview || movie != nil || vm.showsToolDrawer
+        attachments.isPresenting || showDirectory || showFilmReview || showFilmSeries || movie != nil || vm.showsToolDrawer
     }
 
     private func cancelVoice() {
@@ -1867,6 +1874,11 @@ private struct FilmProductionReviewSheet: View {
     @EnvironmentObject var vm: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var pending: Int?
+    @State private var motionShot: Int?
+    @State private var motionGoal = ""
+    @State private var motion: FilmMotionReview?
+    @State private var motionTask: Task<Void,Never>?
+    @State private var motionFailure: String?
 
     var body: some View {
         NavigationStack {
@@ -1888,6 +1900,12 @@ private struct FilmProductionReviewSheet: View {
                             ForEach(shot.findings,id:\.self) { finding in
                                 Label(finding,systemImage:"exclamationmark.circle")
                             }
+                            Button("按要求返修本镜动作") {
+                                motionGoal = ""
+                                motionFailure = nil
+                                motionShot = i
+                            }
+                            .disabled(vm.chatBusy || vm.exportTask != nil)
                             if shot.nod?.strength == 1 {
                                 Button("减弱这一镜的点头动作") {
                                     Task { await vm.repairInstalledFilmShot(i,softenNod:true) }
@@ -1916,6 +1934,49 @@ private struct FilmProductionReviewSheet: View {
                 }
             }
             .navigationTitle("镜头审阅")
+            .sheet(isPresented:Binding(get:{ motionShot != nil },set:{ if !$0 { closeMotion() } })) {
+                NavigationStack {
+                    Form {
+                        if let motion {
+                            ForEach(motion.before.indices,id:\.self) { i in
+                                HStack {
+                                    motionFrame(motion.before[i],label:"调整前")
+                                    motionFrame(motion.after[i],label:"返修预览")
+                                }
+                            }
+                            Button("应用这次返修") {
+                                do { try vm.applyFilmMotionReview(motion); closeMotion() }
+                                catch { motionFailure = error.localizedDescription }
+                            }
+                        } else {
+                            TextField("描述这一镜的动作，例如让主角抬手后收回",text:$motionGoal,axis:.vertical)
+                                .disabled(motionTask != nil)
+                            if motionTask != nil {
+                                ProgressView("正在生成并检查动作")
+                            } else if let i = motionShot {
+                                Button("生成返修预览") {
+                                    motionFailure = nil
+                                    motionTask = Task {
+                                        defer { motionTask = nil }
+                                        do {
+                                            let draft = try await vm.prepareFilmMotionReview(i,goal:motionGoal)
+                                            if !Task.isCancelled { motion = draft }
+                                        } catch {
+                                            if !Task.isCancelled { motionFailure = error.localizedDescription }
+                                        }
+                                    }
+                                }
+                                .disabled(motionGoal.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                        if let motionFailure { Text(motionFailure).foregroundStyle(.red) }
+                    }
+                    .navigationTitle("第 \((motionShot ?? 0)+1) 镜动作")
+                    .toolbar {
+                        ToolbarItem(placement:.cancellationAction) { Button("关闭") { closeMotion() } }
+                    }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() } }
             }
@@ -1927,6 +1988,141 @@ private struct FilmProductionReviewSheet: View {
                     }
                 }
                 Button("取消",role:.cancel) { pending = nil }
+            }
+        }
+    }
+
+    private func closeMotion() {
+        motionTask?.cancel()
+        motionShot = nil
+        motion = nil
+    }
+
+    private func motionFrame(_ data:Data,label:String) -> some View {
+        VStack(alignment:.leading) {
+            Text(label).font(.caption)
+            if let frame = UIImage(data:data) {
+                Image(uiImage:frame).resizable().scaledToFit()
+            }
+        }
+        .frame(maxWidth:.infinity)
+    }
+}
+
+
+private struct FilmSeriesWorkbench: View {
+    @EnvironmentObject var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @State private var outline: FilmEpisodePlan?
+    @State private var progress: FilmSeriesProgress?
+    @State private var job: Task<Void,Never>?
+    @State private var planning = false
+    @State private var problem: String?
+
+    init(initialText:String) { _text = State(initialValue:initialText) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if job == nil {
+                    Section("原稿") {
+                        TextEditor(text:$text)
+                            .frame(minHeight:150)
+                            .onChange(of:text) { _,_ in outline = nil }
+                        Button("按章节和剧情断点分集") { prepare() }
+                            .disabled(planning || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        if planning { ProgressView() }
+                    }
+                }
+                if let outline {
+                    Section("分集预览") {
+                        ForEach(outline.episodes.indices,id:\.self) { i in
+                            let episode = outline.episodes[i]
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(episode.title)
+                                Text("预计 \(episode.seconds) 秒 · "+String(episode.body.prefix(96)))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Button("确认并生成 \(outline.episodes.count) 集") { run(outline) }
+                            .disabled(job != nil || vm.chatBusy)
+                    }
+                }
+                if let progress {
+                    Section("制作进度") {
+                        Text("\(progress.deliveries.filter(\.ready).count) / \(progress.plan.episodes.count) 集已交付")
+                        if job != nil {
+                            ProgressView(value:vm.filmAgent.progress ?? 0)
+                            if !vm.filmAgent.status.isEmpty { Text(vm.filmAgent.status).font(.caption) }
+                            Button("暂停本次制作",role:.cancel) { job?.cancel() }
+                        } else if !progress.finished {
+                            Button("从上一集或中断位置继续") { run(nil) }.disabled(vm.chatBusy)
+                        }
+                        ForEach(progress.deliveries,id:\.episode) { delivery in
+                            if progress.plan.episodes.indices.contains(delivery.episode) {
+                                VStack(alignment:.leading,spacing:8) {
+                                    Button(progress.plan.episodes[delivery.episode].title) {
+                                        vm.openDocument(id:delivery.document);dismiss()
+                                    }.disabled(job != nil)
+                                    HStack {
+                                        if let video = vm.filmSeriesArtifact(delivery,in:progress,movie:true) {
+                                            ShareLink(item:video) { Label("视频",systemImage:"film") }
+                                        }
+                                        if let pack = vm.filmSeriesArtifact(delivery,in:progress,movie:false) {
+                                            ShareLink(item:pack) { Label("工程包",systemImage:"shippingbox") }
+                                        }
+                                    }.buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                        ForEach(progress.masters.indices,id:\.self) { i in
+                            Button("打开第 \(i+1) 卷母时间轴") { vm.openDocument(id:progress.masters[i]);dismiss() }
+                                .disabled(job != nil)
+                        }
+                        if !progress.oversized.isEmpty {
+                            Text("这些集的独立工程包已交付，超出母时间轴的单源容量：\(progress.oversized.joined(separator:"、"))。")
+                                .font(.caption)
+                        }
+                    }
+                }
+                if let problem { Text(problem).foregroundStyle(.red) }
+            }
+            .navigationTitle("长篇自动分集")
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() }.disabled(job != nil) }
+            }
+            .interactiveDismissDisabled(job != nil)
+            .onAppear { progress = vm.filmSeriesProgress() }
+            .onDisappear { job?.cancel() }
+        }
+    }
+
+    private func prepare() {
+        let input = text
+        planning = true
+        problem = nil
+        Task {
+            defer { planning = false }
+            let parsed = await Task.detached { Result { try FilmEpisodePlan(input) } }.value
+            guard text == input else { return }
+            switch parsed {
+            case .success(let plan): outline = plan
+            case .failure(let error): problem = error.localizedDescription
+            }
+        }
+    }
+
+    private func run(_ selected:FilmEpisodePlan?) {
+        problem = nil
+        outline = nil
+        job = Task {
+            defer { job = nil }
+            do {
+                try await vm.runFilmSeries(plan:selected) { progress = $0 }
+            } catch {
+                if !(error is CancellationError) { problem = error.localizedDescription }
+                progress = vm.filmSeriesProgress()
             }
         }
     }

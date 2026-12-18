@@ -177,6 +177,7 @@ private func sourceStructureChecks() throws {
 
 func overlayChecks() throws {
     try sourceStructureChecks()
+    try nativePackageResources()
     try overlayOrderEndChecks()
     try fractionalOverlayChecks()
     try pointDeformationChecks()
@@ -759,4 +760,41 @@ private func singletonPositionGuardChecks(_ root:URL) throws {
     let i = draft.layers.firstIndex(where:{ $0.name == "kości" })!
     draft.layers[i].anim.x.setKey(time:draft.frameClock.seconds(24),value:3)
     rejected { _ = try MohoOverlay.preview(draft,original:foreign) }
+}
+
+
+private func nativePackageResources() throws {
+    let fixture = work.appendingPathComponent("Helio.moho")
+    let data = try Data(contentsOf:fixture)
+    let (raw,_,_) = try MohoExchange.prepared(data)
+    let resource = Data([0,32,64,128,255])
+    let original = work.appendingPathComponent("HelioResources.moho")
+    let zip = try ZipWriter(url:original)
+    try zip.add(name:MohoExchange.member,data:raw)
+    try zip.add(name:"Assets/nested/image.png",data:resource)
+    try zip.add(name:"preview.jpg",data:Data([1,2,3]))
+    try zip.finish()
+
+    let base = try MohoExchange.load(original).project
+    let unchanged = try MohoOverlay.preview(base,original:original)
+    let originalBytes = try Data(contentsOf:original)
+    check(unchanged.output.bytes == originalBytes)
+    var edited = base
+    edited.layers[2].visible = !edited.layers[2].visible
+    let readback = try MohoOverlay.preview(edited,original:original)
+    let members = try ZipReader.read(readback.output.bytes)
+    check(members.first(where:{ $0.name == "Assets/nested/image.png" })?.data == resource)
+    check(!members.contains(where:{ $0.name == "preview.jpg" }))
+    check(readback.output.preview.project.layers[2].visible == edited.layers[2].visible)
+    try readback.output.bytes.write(to:work.appendingPathComponent("HelioResourcesEdited.moho"))
+
+    for name in ["../image.png","Assets/behaviour.lua","Assets\\bad.png"] {
+        let url = work.appendingPathComponent("moho-resource-invalid-"+UUID().uuidString+".moho")
+        let zip = try ZipWriter(url:url)
+        try zip.add(name:MohoExchange.member,data:raw)
+        try zip.add(name:name,data:resource)
+        try zip.finish()
+        let opened = try MohoExchange.load(url)
+        rejected { _ = try MohoOverlay.preview(opened.project,original:url) }
+    }
 }

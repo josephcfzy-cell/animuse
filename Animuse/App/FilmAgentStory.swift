@@ -2202,3 +2202,100 @@ struct DirectorNovelAdaptation: Decodable {
         private static let invalid = DirectionFailure("改编须保留剧情顺序、场景和对白。可调整安全的句号或逗号切点。")
     }
 }
+
+
+/// An ordered, local production plan for a long pasted novel. Breaks are made
+/// at chapter headings, paragraphs and safe punctuation outside quoted speech.
+struct FilmEpisodePlan: Codable, Equatable, Sendable {
+    struct Episode: Codable, Equatable, Sendable {
+        let title: String
+        let body: String
+        let seconds: Int
+        var heading: String? = nil
+    }
+
+    let id: UUID
+    let episodes: [Episode]
+    static let inputLimit = 96_000
+    static let episodeLimit = 48
+    private static let pageBytes = 2500
+    private static let tooLong = DirectionFailure("长篇最多 96,000 UTF-8 字节、48 集。")
+    private static let unbroken = DirectionFailure("有一段正文或对白超过单集容量。请在完整句子后补上换行或章节边界。")
+
+    init(_ input:String) throws {
+        guard input.utf8.count <= Self.inputLimit else { throw Self.tooLong }
+        let text = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty else { throw DirectionFailure("请粘贴要分集的小说正文。") }
+        let brackets:[Character:Character] = ["“":"”","「":"」","『":"』","\"":"\"","《":"》","【":"】","（":"）"]
+        var pieces:[(String,Bool)] = [], stack:[Character] = [], unit = ""
+        let rawLines = text.replacingOccurrences(of:"\r\n",with:"\n").components(separatedBy:.newlines)
+        for row in rawLines {
+            let heading = stack.isEmpty && row.range(of:#"^\s*(?:第[0-9０-９零〇一二两三四五六七八九十百千]+[章节卷幕集]|[Cc]hapter\s+[0-9]+).*$"#,
+                                                     options:.regularExpression) != nil
+            if heading {
+                if !unit.isEmpty { pieces.append((unit,false)); unit = "" }
+                pieces.append((row+"\n",true))
+                continue
+            }
+            for index in row.indices {
+                let character = row[index]
+                let isPeriod: Bool
+                if character == "." {
+                    let next = row[row.index(after:index)...]
+                    let following = next.drop(while:{ $0.isWhitespace }).first
+                    // Preserve decimal values, abbreviations and ellipses.
+                    let word = unit.split(whereSeparator:{ $0.isWhitespace }).last ?? ""
+                    isPeriod = word.count > 3 && (next.isEmpty ||
+                        (next.first?.isWhitespace == true && following?.isUppercase == true))
+                } else { isPeriod = false }
+                unit.append(character)
+                if stack.last == character { stack.removeLast() }
+                else if let ending = brackets[character] { stack.append(ending) }
+                else if stack.isEmpty && ("。！？!?；;".contains(character) || isPeriod) {
+                    pieces.append((unit,false)); unit = ""
+                }
+            }
+            unit.append("\n")
+            if stack.isEmpty { pieces.append((unit,false)); unit = "" }
+        }
+        guard stack.isEmpty else { throw DirectionFailure("有未闭合的引号或场景标记。请修正后再分集。") }
+        var output:[Episode] = [], buffer = "", heading = ""
+        func flush() throws {
+            let body = buffer.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard !body.isEmpty else { return }
+            let voice = try FilmAgentStory.VoicePlan.parse("小说成片："+body)
+            let n = output.count+1
+            let label = "第\(n)集"
+            let titled = heading.isEmpty ? label : label+" · "+String(heading.prefix(32))
+            let title = FilmMaster.nameOK(titled) ? titled : label
+            let dialogue = voice.cues.reduce(0) { $0 + max(2,($1.text.count+3)/4+1) }
+            let seconds = min(60,max(8,dialogue+max(3,voice.beatCount-voice.cues.count)*3+3))
+            output.append(.init(title:title,body:body,seconds:seconds,heading:heading.isEmpty ? nil : heading))
+            buffer = ""
+            guard output.count <= Self.episodeLimit else { throw Self.tooLong }
+        }
+        func fits(_ next:String) -> Bool {
+            guard next.utf8.count <= Self.pageBytes,
+                  let voice = try? FilmAgentStory.VoicePlan.parse("小说成片："+next),
+                  voice.beatCount <= 13, voice.cues.count <= 10 else { return false }
+            let dialogue = voice.cues.reduce(0) { $0 + max(2,($1.text.count+3)/4+1) }
+            return dialogue+max(3,voice.beatCount-voice.cues.count)*3+3 <= 60
+        }
+        for (piece,isHeading) in pieces {
+            if isHeading {
+                try flush()
+                heading = piece.trimmingCharacters(in:.whitespacesAndNewlines)
+                continue
+            }
+            if !buffer.isEmpty && !fits(buffer+piece) { try flush() }
+            guard fits(buffer+piece) || piece.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw Self.unbroken }
+            buffer += piece
+        }
+        try flush()
+        guard !output.isEmpty else { throw DirectionFailure("没有可制作的分集正文。") }
+        id = UUID()
+        episodes = output
+    }
+
+    static func == (lhs:Self, rhs:Self) -> Bool { lhs.id == rhs.id && lhs.episodes == rhs.episodes }
+}

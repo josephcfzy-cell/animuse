@@ -133,6 +133,15 @@ import overlay_proof
 switch_proof.fixtures(work, doc)
 subprocess.run([str(exe), str(work)], check=True)
 
+with ZipFile(work / "HelioResources.moho") as original, ZipFile(work / "HelioResourcesEdited.moho") as edited:
+    name = "Assets/nested/image.png"
+    assert original.read(name) == edited.read(name) == bytes((0, 32, 64, 128, 255))
+    assert original.getinfo(name).CRC == edited.getinfo(name).CRC
+    assert "preview.jpg" in original.namelist() and "preview.jpg" not in edited.namelist()
+    assert edited.testzip() is None
+print("PASS native resource member and CRC preserved in edited Moho package")
+
+
 # Verify actual .moho bytes independently of Animuse's reader. The main
 # document stays 600 s at 24 fps while this ordinary action is 120 s + 1 frame.
 with ZipFile(work / "LongOrdinary.moho") as z:

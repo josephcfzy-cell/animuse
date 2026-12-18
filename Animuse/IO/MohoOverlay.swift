@@ -14,7 +14,7 @@ final class MohoOverlay {
         var errorDescription: String? {
             switch self {
             case .mismatch: return "与导入时的原件指纹不符。请重新选择当时使用的同一文件。"
-            case .members: return "压缩包有其他资源文件，不能在保留模式下安全重建。"
+            case .members: return "压缩包含不安全、重复或无法保留的成员名称，未写回。"
             case .script: return "原工程含脚本字段，不能通过原件回写携带。未执行脚本。"
             case .syntax: return "工程结构不完整或缺少原生通道，无法准确定位修改。"
             case .collision: return "存在重复字段或重叠改动，已停止写回。"
@@ -96,7 +96,7 @@ final class MohoOverlay {
         plan.pointGeometry = reader.pointGeometry ?? [:]
         try plan.prepare(base, doc)
         let result = try plan.splice.finish()
-        let archive = try MohoExchange.archive(result)
+        let archive = try MohoExchange.replacingProject(in:bytes,before:json,after:result)
         var decoded = try MohoExchange.decode(archive, name: project.name)
         // Recount the freshly reselected original and the actual patched
         // bytes. Never trust a saved project inventory to authorize a splice.
@@ -123,7 +123,7 @@ final class MohoOverlay {
                         sampledFrames: plan.sampledFrames)
         // Clean-writer omissions do not describe this path. Unknown source
         // content remains in the original representation, NOT the preview.
-        decoded.notes.insert("保留模式：只改列明的主轨、属性或层序，原动作和其他字段不重建。需采样的连续轨不保留原插值；独立实色键按定位写入；缩略图不复制。预览仍仅显示本地可解读的部分。", at: 0)
+        decoded.notes.insert("保留模式：只改列明的主轨、属性或层序，原动作和其他字段不重建。需采样的连续轨不保留原插值；独立实色键按定位写入；原生资源保留。发生编辑时移除过期缩略图。预览显示本地可解读的部分。", at: 0)
         decoded.notes.append("原件与回写副本已核对结构计数：" + MohoPreflight.SourceReview.counts(sourceCounts)
             + "。计数一致不等于全部通道均可编辑。")
         return Preview(output: .init(bytes: archive, preview: decoded), receipt: r)

@@ -127,6 +127,7 @@ enum TimelineEditing {
         }
 
         func capture(_ row: TimelineChannel, _ track: inout Track, fallback: Double? = nil) {
+            if let rows, !rows.contains(row) { return }
             guard !track.isDiscrete, !track.isMuted, track.modifier == nil, !protected.contains(row) else {
                 result.skipped += 1; return
             }

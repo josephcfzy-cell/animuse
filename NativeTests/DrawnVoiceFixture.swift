@@ -301,6 +301,58 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         ])))
     }
 
+    func testLongNovelKeepsChapterOrderAndCompleteDialogue() throws {
+        let first = "第一章 夜船\n" + Array(repeating:"林舟望向海面。",count:19).joined()
+        let second = "第二章 岸边\n阿洛说：“你来了。请坐。”林舟点头。\n林舟拾起一盏灯。"
+        let plan = try FilmEpisodePlan(first+"\n"+second)
+        XCTAssertEqual(plan.episodes.count,3)
+        XCTAssertEqual(plan.episodes.map(\.heading),["第一章 夜船","第一章 夜船","第二章 岸边"])
+        XCTAssertEqual(plan.episodes.map(\.body).joined(),Array(repeating:"林舟望向海面。",count:19).joined()
+            + "阿洛说：“你来了。请坐。”林舟点头。\n林舟拾起一盏灯。")
+        for episode in plan.episodes {
+            XCTAssertLessThanOrEqual(episode.body.utf8.count,2500)
+            XCTAssertTrue((8...60).contains(episode.seconds))
+            let voice = try FilmAgentStory.VoicePlan.parse("小说成片："+episode.body)
+            XCTAssertLessThanOrEqual(voice.beatCount,13)
+        }
+        XCTAssertThrowsError(try FilmEpisodePlan("闭合之前的台词：“"+String(repeating:"等待",count:600)))
+    }
+
+    func testShotMotionRetakePreservesNonlinearCurvesOutsideCut() throws {
+        var p = Project(name:"三镜")
+        p.fps = 24; p.duration = 3
+        var bone = Bone(name:"手腕",head:Vec2(220,400),length:60)
+        bone.anim.rotation.setKey(time:0,value:5,easing:.easeInOut)
+        bone.anim.rotation.setKey(time:3,value:60,easing:.linear)
+        p.bones = [bone]
+        let shape = VectorShape(fillHex:"#FF4422",commands:Shapes.rect(Rect(minX:220,minY:400,maxX:275,maxY:430)))
+        let art = VectorArt(shapes:[shape])
+        p.layers = [Layer(name:"手",kind:.vector,art:art,bounds:art.bounds,boundBoneIDs:[bone.id],bindingMode:.rigid)]
+        let markers = (0..<3).map { Marker(time:Double($0),name:"镜 \($0+1)") }
+        p.markers = markers
+        p.productionSource = .init(text:"三镜",shots:markers.enumerated().map {
+            .init(marker:$0.element.id,frames:($0.offset*24)..<(($0.offset+1)*24),source:[],canReframe:false)
+        })
+        let cut = 24..<48
+        let roster = ShotMotionRetake.targets(in:p,cut:cut)
+        let rotation = try XCTUnwrap(roster.firstIndex { $0.row == .bone(bone.id,.rotation) })
+        let edit = ShotMotionRetake(changes:[.init(channel:rotation+1,keys:[.init(frame:12,delta:30)])])
+        let repaired = try edit.applying(to:p,cut:cut,roster:roster)
+        XCTAssertEqual(repaired.layers,p.layers)
+        XCTAssertEqual(repaired.markers,p.markers)
+        XCTAssertEqual(repaired.audioArrangement,p.audioArrangement)
+        for step in 0...144 {
+            let time = Double(step)/48
+            if time <= 1 || time >= 47.0/24 {
+                XCTAssertEqual(repaired.bones[0].anim.rotation.value(at:time),
+                               p.bones[0].anim.rotation.value(at:time),accuracy:1e-7)
+            }
+        }
+        XCTAssertNotEqual(repaired.bones[0].anim.rotation.value(at:1.5),p.bones[0].anim.rotation.value(at:1.5))
+        let invalid = ShotMotionRetake(changes:[.init(channel:rotation+1,keys:[.init(frame:23,delta:30)])])
+        XCTAssertThrowsError(try invalid.applying(to:p,cut:cut,roster:roster))
+    }
+
     /// Legacy shape and construction are unchanged.
     func testLegacyResponseStillDecodesApprovesAndRejects() throws {
         let ok = try decode(#"{"issues":[]}"#)

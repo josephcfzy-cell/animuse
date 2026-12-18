@@ -113,3 +113,19 @@ for count in range(1, 25):
         if line is not None:
             assert shot == line - 1 + int(count == 1)
 print("PASS source-only: local novel draft, clock, actor repair and 24 index plans")
+
+
+# The production paths persist once at the editable document boundary.
+run = between(movie, "func runFilmSeries(", "func filmDrawingOffer(")
+ordered(run, "func save() throws", "for (i,episode)", "episodeInstalled:", "await startConversationFilm(",
+        "writePackage(document:", "copyVideo", "worker.volumes", "createDocument(master,carryingChat:true)")
+assert "try check()" in run and "run.deliveries[index].ready = true" in run
+retake = between(movie, "func prepareFilmMotionReview(", "func repairInstalledFilmShot(")
+ordered(retake, "DirectorService(", "provider.ask(ShotMotionRetake.self", "worker.motionReview",
+        "func applyFilmMotionReview", "project == review.original", "mutate(label:")
+stage = (app / "App/DirectorStage.swift").read_text()
+assert "for frame in 0..<total where !cut.contains(frame)" in stage
+exchange = (app / "IO/MohoExchange.swift").read_text()
+assert "guard before != after else { return original }" in exchange
+assert "sourceRecord.dropFirst(46) == outputRecord.dropFirst(46)" in exchange
+print("PASS source-only: guarded motion retake, resumable episode queue, and native package resource preservation")

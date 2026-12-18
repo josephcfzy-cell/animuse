@@ -50,6 +50,8 @@ EXTRA = (
     "AnimuseNativeTests/AutoRig28AcceptanceTests/testChatCanSplitTwoActorsBeforeAnyInspectorAction",
     "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testPreviewContinuesWithTheSameReviewedBoardAndAssets",
     "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testNovelAdaptationRetainsWordsAndReportsOriginalRanges",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testLongNovelKeepsChapterOrderAndCompleteDialogue",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testShotMotionRetakePreservesNonlinearCurvesOutsideCut",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testCancelAtFirstRealPreviewPreservesOriginal",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testArtworkTimeoutCanExplicitlyContinueInSameWindowOnly",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testDraftOwnsPickedMediaBeforeRemovalAndUndo",
