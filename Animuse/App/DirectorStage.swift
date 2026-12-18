@@ -1887,8 +1887,10 @@ enum DirectorStage {
         return .init(bone:bone,before:nil,ink:independentInk,decision:"recovered")
     }
 
+    /// Neutral gesture gain. `gestureGain:` must be spelled out below: without it
+    /// the call resolves to this wrapper itself and recurses until the stack ends.
     static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0, screenFacing:Double? = nil) {
-        act(rig,action,actor,x,u,t,&p,travel:travel,screenFacing:screenFacing)
+        act(rig,action,actor,x,u,t,&p,travel:travel,screenFacing:screenFacing,gestureGain:1)
     }
 
     private static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project,
