@@ -203,6 +203,48 @@ extension Layer {
         pointAnimation = track
     }
 
+    /// Apply a same-topology drawing correction to the bind artwork and to
+    /// every stored pose, retaining timing, seam, point bindings and paint.
+    mutating func correctAllPointPoses(_ ref:PointRef,to target:Vec2,at time:Double) throws {
+        guard let base = art,let original = pointAnimation,!original.keys.isEmpty,
+              let current = vectorArt(at:time,samplingPaint:false) else { throw VectorPointError.layer }
+        try original.validate(for:base)
+        var sample = self
+        try sample.keyPoint(ref,to:target,at:time)
+        guard let edited = sample.vectorArt(at:time,samplingPaint:false),
+              edited.pointTopology == current.pointTopology else { throw VectorPointError.topology }
+        let old = PointEditing.points(in:current).map(\.position)
+        let new = PointEditing.points(in:edited).map(\.position)
+        let delta = zip(old,new).map { $0.1-$0.0 }
+        func shifted(_ positions:[Vec2]) throws -> [Vec2] {
+            guard positions.count == delta.count else { throw VectorPointError.topology }
+            let result = zip(positions,delta).map { $0.0+$0.1 }
+            guard result.allSatisfy(VectorPointAnimation.valid) else { throw VectorPointError.point }
+            return result
+        }
+        guard let drawing = base.replacingPositions(try shifted(PointEditing.points(in:base).map(\.position))) else {
+            throw VectorPointError.topology
+        }
+        var track = original
+        for i in track.keys.indices {
+            try Task.checkCancellation()
+            track.keys[i].positions = try shifted(track.keys[i].positions)
+        }
+        try track.validate(for:drawing)
+        if drawing.hasLiquidShapes {
+            // Reject an invalid operand at any stored extreme, not after a
+            // user has left the tool or exported the clip.
+            for key in track.keys {
+                try Task.checkCancellation()
+                guard let pose = drawing.replacingPositions(key.positions) else { throw VectorPointError.topology }
+                _ = try pose.resolvingLiquidShapes(at:key.time)
+            }
+        }
+        art = drawing
+        pointAnimation = track
+        // Keep the original mesh, cage, weights and pivot registration.
+    }
+
     public mutating func capturePointKey(at time: Double, easing: Easing = .easeInOut) throws {
         guard let sample = vectorArt(at: time) else { throw VectorPointError.layer }
         try keyVectorArt(sample, at: time, easing: easing)

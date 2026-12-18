@@ -8,6 +8,34 @@ import ImageIO
 /// Exercise the actual iOS decoders and GPU. No provider, subscription or
 /// prepopulated project is required. PhotosPicker itself needs a UI pass.
 final class ChatAttachmentAcceptanceTests: XCTestCase {
+    func testMohoAttachmentCanStageAnEditableFilmActor() async throws {
+        var source = Project(name:"Moho 角色")
+        let root = Bone(name:"躯干",head:Vec2(400,300),length:80)
+        source.bones = [root]
+        var layer = DirectorStage.vector("角色",[
+            .init(fillHex:"446688",commands:Shapes.ellipse(center:Vec2(400,350),rx:70,ry:120))
+        ],0)
+        layer.boundBoneIDs = [root.id]
+        source.layers = [layer]
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let file = folder.appendingPathComponent("actor.moho")
+        let bytes = try MohoExchange.encode(source).bytes
+        try bytes.write(to:file)
+        var item = try XCTUnwrap(ChatAttachment.read([file],sequence:false,remaining:MediaIdentity.byteLimit,available:6).first)
+        XCTAssertTrue(item.opensDocument)
+        item.role = .actor
+        item.roleWasChosen = true
+        let stage = try await ChatAttachmentImporter.apple.stage([item],project:Project(),time:0,
+                                                                  filmSeconds:8,audioDirectory:folder)
+        let id = try XCTUnwrap(stage.actorIDs.first)
+        let members = Set(stage.project.descendants(ofLayer:id)+[id])
+        XCTAssertTrue(stage.project.layers.contains { members.contains($0.id) && $0.art != nil && !$0.boundBoneIDs.isEmpty })
+        XCTAssertEqual(try Data(contentsOf:file),bytes)
+        XCTAssertNil(stage.project.audio)
+    }
+
     /// A real local Agent preview across both former cutoffs. Holding the
     /// *last* preview for each status avoids counting a stale previous image
     /// published during the transition to a new shot.

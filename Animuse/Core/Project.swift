@@ -3830,6 +3830,17 @@ public struct Project: Codable, Hashable {
             var findings: [String] = []
             var contacts: [Contact]? = nil
             var actorView: String? = nil
+            var motionVersions: [MotionVersion]? = nil
+        }
+        struct MotionVersion: Codable, Hashable {
+            struct Change: Codable, Hashable {
+                let channel: String
+                let before: [Keyframe]
+                let after: [Keyframe]
+            }
+            let changes: [Change]
+            var priorContacts: [Contact]? = nil
+            var priorNod: Shot.Nod? = nil
         }
         struct Contact: Codable, Hashable {
             struct Palm: Codable, Hashable {

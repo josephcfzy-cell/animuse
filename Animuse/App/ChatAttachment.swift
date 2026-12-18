@@ -83,6 +83,7 @@ struct ChatAttachment: Identifiable {
     let inputs: [PortableMediaFiles.Snapshot]
     var role: Role
     var roleWasChosen = false
+    var opensDocument: Bool { kind.document && role == .open }
     var byteCount: Int { inputs.reduce(0) { $0 + $1.bytes.count } }
     var title: String { kind == .sequence ? "\(inputs.count) 张序列" : kind.rawValue }
     var summary: String { title + " · " + role.rawValue }
@@ -104,10 +105,11 @@ struct ChatAttachment: Identifiable {
     static func validate(_ items: [Self]) throws {
         guard (1...maximum).contains(items.count), items.reduce(0,{ $0+$1.byteCount }) <= MediaIdentity.byteLimit else { throw Issue.limit }
         guard !items.contains(where: { $0.kind == .switchTable }) || items.count == 1 else { throw Issue.switchTable }
-        guard !items.contains(where: { $0.kind.document }) || items.count == 1 else { throw Issue.document }
+        guard !items.contains(where: \.opensDocument) || items.count == 1 else { throw Issue.document }
         guard items.filter({ $0.role == .voice }).count <= 1 else { throw Issue.voice }
         guard items.allSatisfy({ $0.role == $0.kind.initial || ($0.kind == .photo && $0.role == .actor) ||
-                                 ($0.kind == .audio && $0.role == .voice) }) else {
+                                 ($0.kind == .audio && $0.role == .voice) ||
+                                 ($0.kind == .moho && $0.role == .actor) }) else {
             throw Issue.unsupported
         }
     }

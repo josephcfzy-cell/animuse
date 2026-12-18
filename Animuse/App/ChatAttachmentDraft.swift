@@ -52,7 +52,8 @@ final class ChatAttachmentDraft: ObservableObject {
     func setRole(_ role: ChatAttachment.Role, for id: UUID) {
         guard !isBusy, let index = items.firstIndex(where:{ $0.id == id }) else { return }
         switch (items[index].kind,role) {
-        case (.photo,.background),(.photo,.actor),(.audio,.sound): break
+        case (.photo,.background),(.photo,.actor),(.audio,.sound),(.moho,.actor): break
+        case (.moho,.open) where items.count == 1: break
         case (.audio,.voice):
             for i in items.indices where items[i].role == .voice { items[i].role = .sound }
         default: return
@@ -187,7 +188,8 @@ final class ChatAttachmentDraft: ObservableObject {
             vm.showToast("已选音频和静音要求冲突。请移除音频或取消静音。",error:true); return true
         }
         let openOnly = ["打开","打开工程","导入","导入工程","打开副本","open","import"].contains(text.lowercased())
-        guard !kind.document || text.isEmpty || openOnly else {
+        let opensDocument = items[0].opensDocument
+        guard !opensDocument || text.isEmpty || openOnly else {
             vm.showToast(ChatAttachment.Issue.document.localizedDescription,error:true); return true
         }
         guard !preview || film else { vm.showToast(ChatAttachment.Issue.preview.localizedDescription,error:true); return true }
@@ -272,7 +274,7 @@ final class ChatAttachmentDraft: ObservableObject {
                 if vm.documentEpoch == epoch && vm.activeChatSessionID == session && vm.chatDraft.isEmpty { vm.chatDraft = text }
                 return true
             }
-            if kind.document {
+            if opensDocument {
                 if kind == .project, allowExternalAudio != basket[0].id,
                    result.project.audio != nil || result.project.audioArrangement?.fileClips.isEmpty == false {
                     pendingSoundConsent = basket[0].id

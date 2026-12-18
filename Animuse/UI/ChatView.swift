@@ -1895,6 +1895,9 @@ private struct FilmProductionReviewSheet: View {
                             if let shots = report.dialogueSamples {
                                 Text("合成口型后复审 \(shots) 镜")
                             }
+                            if let frames = report.previewCompared {
+                                Text("预览与 MP4 同帧抽查 \(frames) 帧")
+                            }
                             if let bytes = report.processPeakBytes {
                                 Text("App 进程峰值常驻内存 \(bytes/1_048_576) MiB")
                             }
@@ -1935,6 +1938,13 @@ private struct FilmProductionReviewSheet: View {
                                 motionShot = i
                             }
                             .disabled(vm.chatBusy || vm.exportTask != nil)
+                            if shot.motionVersions?.isEmpty == false {
+                                Button("恢复本镜上一版返修") {
+                                    do { try vm.restoreInstalledFilmShotVersion(i) }
+                                    catch { vm.showToast(error.localizedDescription,error:true) }
+                                }
+                                .disabled(vm.chatBusy || vm.exportTask != nil)
+                            }
                             if shot.nod?.strength == 1 {
                                 Button("减弱这一镜的点头动作") {
                                     Task { await vm.repairInstalledFilmShot(i,softenNod:true) }

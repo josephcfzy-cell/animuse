@@ -50,6 +50,10 @@ struct PointAnimationControls: View {
             }
             if let animation = layer.pointAnimation, !animation.keys.isEmpty {
                 transport
+                Toggle("修正原画与所有形状帧",isOn:Binding(
+                    get:{ vm.correctPointPoseLayer == layer.id },
+                    set:{ vm.correctPointPoseLayer = $0 ? layer.id : nil; if $0 { edit() } }
+                ))
                 HStack {
                     Button { capture() } label: { Label("写入形状帧", systemImage: "key") }
                         .disabled(current != nil)

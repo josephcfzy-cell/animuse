@@ -67,6 +67,56 @@ enum DirectorStage {
         }
     }
 
+    static func requestsStageDepth(_ brief:String) -> Bool {
+        let s = FilmAgentStory.routingBrief(brief)
+        return ["分层视差","前景移焦","焦点从前景移到人物"].contains(where:s.contains)
+            && !["不要视差","关闭景深","不要景深","不要分层视差","不要前景移焦"].contains(where:s.contains)
+    }
+
+    /// Attach the same native lens to the project preview and movie export.
+    /// Characters, their contact props and lighting stay registered at 10 m.
+    static func applyStageDepth(_ brief:String,board:DirectorBoard,cuts:[Range<Int>],places:[String],
+                                in p:inout Project) throws -> Int? {
+        guard requestsStageDepth(brief) else { return nil }
+        guard cuts.count == board.shots.count,places.count == cuts.count,
+              !cuts.isEmpty,board.shots.allSatisfy({ $0.cameraTiming == nil }),
+              p.camera.multiplane == nil else {
+            throw DirectionFailure("分层视差需要本次原创布景和普通机位，无法叠加已有的精确定时镜头。")
+        }
+        let rack = ["前景移焦","焦点从前景移到人物"].contains(where:brief.contains)
+        let index = board.shots.firstIndex { $0.beat.contains("移焦") || $0.beat.contains("换焦") }
+            ?? board.shots.firstIndex { ["推进","主角","对手","中间角色"].contains($0.lens) } ?? 0
+        var draft = p
+        for place in Set(places) {
+            let members = draft.layers.indices.filter { draft.layers[$0].tags.contains("film-set:"+place) }
+            let foreground = members.filter { draft.layers[$0].order >= 400 }
+            guard !members.isEmpty,(!rack || place != places[index] || !foreground.isEmpty) else {
+                throw DirectionFailure("前景移焦需要该镜有独立前景原画。请用原创分层布景。")
+            }
+            let distant = members.filter { draft.layers[$0].order < 400 }
+            for (i,k) in distant.enumerated() {
+                draft.layers[k].planeDistance = 16-Double(i)*0.35
+            }
+            for k in foreground { draft.layers[k].planeDistance = 7 }
+        }
+        var lens = MultiplaneCamera(aperture:rack ? 9 : 0,perspective:0.28)
+        if rack {
+            let cut = cuts[index]
+            guard cut.count >= 24 else { throw DirectionFailure("前景移焦至少需要一秒。") }
+            let clock = draft.frameClock
+            let start = cut.lowerBound, end = cut.upperBound-1
+            if start > 0 { lens.focus.setKey(time:clock.seconds(start-1),value:10,easing:.segmentStep) }
+            lens.focus.setKey(time:clock.seconds(start),value:7,easing:.linear)
+            lens.focus.setKey(time:clock.seconds(start+cut.count/5),value:7,easing:.easeInOut)
+            lens.focus.setKey(time:clock.seconds(end-cut.count/5),value:10,easing:.linear)
+            lens.focus.setKey(time:clock.seconds(end),value:10,easing:.linear)
+        }
+        draft.camera.multiplane = lens
+        try ProjectFile.validate(draft)
+        p = draft
+        return index
+    }
+
     // Historical callers cannot install fixed scenery. The actual director
     // requires originalSets below; existing saved artwork is untouched.
     @available(*, deprecated, message: "Supply original scenery")
@@ -4378,9 +4428,12 @@ enum DirectorStage {
             let primaryLayer = p.layers[primary]
             var baseVisible = Track(defaultValue:1,isDiscrete:true)
             for (shot,cut) in cuts.enumerated() {
-                let show = board.shots[shot].actorView?.actor != actor
+                let row = board.shots[shot]
+                let show = row.actorView?.actor != actor
                 let time = clock.seconds(cut.lowerBound)
-                baseVisible.setKey(time:time,value:show ? 1 : 0)
+                let turning = !show && row.turnIntoView == true
+                baseVisible.setKey(time:time,value:show || turning ? 1 : 0)
+                if turning { baseVisible.setKey(time:clock.seconds(cut.lowerBound+3),value:0) }
             }
             let anchor = try DirectorIdentityAnchor(parts:parts)
             for view in views.filter({ $0.actor == actor }).sorted(by:{ $0.angle.rawValue < $1.angle.rawValue }) {
@@ -4397,7 +4450,8 @@ enum DirectorStage {
                 var visible = Track(defaultValue:0,isDiscrete:true)
                 for (shot,cut) in cuts.enumerated() {
                     let show = board.shots[shot].actorView == view
-                    visible.setKey(time:clock.seconds(cut.lowerBound),value:show ? 1 : 0)
+                    let turning = show && board.shots[shot].turnIntoView == true
+                    visible.setKey(time:clock.seconds(cut.lowerBound),value:show && !turning ? 1 : 0)
                     if !show { continue }
                     let stage = blocking[shot]
                     guard cut.count >= 12,stage.start == stage.end,stage.recalled == nil else {
@@ -4411,6 +4465,17 @@ enum DirectorStage {
                         act(rig,board.shots[shot].moves[actor],actor,Double(stage.start[actor]),phase,clock.seconds(frame),&p,
                             travel:0,screenFacing:nil,gestureGain:1,drawShadow:false)
                     }
+                    if turning {
+                        guard cut.count >= 48,shot > 0,blocking[shot-1].end == stage.start,
+                              board.shots[shot-1].moves.allSatisfy({ ["静候","表情"].contains($0) }) else {
+                            throw DirectionFailure("连续转身需要前一镜保留站位，且目标镜至少两秒。")
+                        }
+                        let start = cut.lowerBound+3, end = start+18
+                        let turn = try angleBridge(from:rigs[actor],to:rig,span:start..<end,
+                                                   angle:view.angle == .front ? 45 : 110,in:&p)
+                        output[actor,default:[]] += turn
+                        visible.setKey(time:clock.seconds(end),value:1)
+                    }
                 }
                 p.layers[root].anim.opacity = visible
                 p.layers[root].holdOpacityShutter = true
@@ -4422,6 +4487,57 @@ enum DirectorStage {
         }
         try ProjectFile.validate(p)
         return output
+    }
+
+    /// Pose the paired drawings on the real stage before asking the existing
+    /// perspective-turn solver to generate a bridge. Only the new bridge is
+    /// installed; source views, their bones and other actors remain editable.
+    private static func angleBridge(from source:Rig,to target:Rig,span:Range<Int>,angle:Double,
+                                    in project:inout Project) throws -> [Layer] {
+        let clock = project.frameClock
+        let start = clock.seconds(span.lowerBound), end = clock.seconds(span.upperBound)
+        var work = Project(name:"原创转身")
+        work.fps = project.fps
+        work.duration = project.duration
+        work.canvasWidth = project.canvasWidth
+        work.canvasHeight = project.canvasHeight
+        var roots: [UUID] = []
+        for (rig,time,name) in [(source,start,"转身起点"),(target,end,"转身终点")] {
+            try Task.checkCancellation()
+            let pose = Pose(project:project,time:time)
+            let group = project.layers[rig.base]
+            guard let registration = pose.layerTransform[group.id] else {
+                throw DirectionFailure("无法核对转身的立足点。")
+            }
+            let root = Bone(name:name,head:registration.apply(group.pivot),length:60)
+            work.bones.append(root)
+            roots.append(root.id)
+            for (joint,i) in rig.joints.sorted(by:{ $0.value < $1.value }) {
+                let layer = project.layers[i]
+                guard let ink = VectorPointPose(layer:layer,pose:pose),
+                      let drawing = try? ink.renderedArt(layer:layer,pose:pose) else {
+                    throw DirectionFailure("无法读回转身部件 "+joint)
+                }
+                let art = drawing.transformed(by:ink.world)
+                work.layers.append(Layer(name:joint,kind:.vector,order:layer.order,art:art,pivot:art.bounds.center,
+                                         bounds:art.bounds,boundBoneIDs:[root.id],bindingMode:.rigid))
+            }
+        }
+        _ = try work.addRigSet(name:"分镜转身",roots:roots)
+        let layerStart = work.layers.count, boneStart = work.bones.count
+        _ = try work.bakePerspectiveTurn(fromRoot:roots[0],toRoot:roots[1],start:start,end:end,degrees:angle)
+        var made = Array(work.layers.dropFirst(layerStart))
+        guard !made.isEmpty else { throw DirectionFailure("原画无法形成可编辑转身。") }
+        made[0].order = project.layers[source.base].order
+        made[0].tags.append(LinkedScene.stackTag)
+        made[0].holdOpacityShutter = true
+        var exposure = Track(defaultValue:0,isDiscrete:true)
+        exposure.setKey(time:start,value:1)
+        exposure.setKey(time:end,value:0)
+        made[0].anim.opacity = exposure
+        project.layers.append(contentsOf:made)
+        project.bones.append(contentsOf:work.bones.dropFirst(boneStart))
+        return made.filter(\.isRenderable)
     }
 
     private static func checkFraming(_ board:DirectorBoard,cuts:[Range<Int>],rigs:[Rig],
@@ -5012,11 +5128,101 @@ struct ShotMotionRetake: Decodable {
            let contacts = shot.contacts {
             try FilmPerformanceAudit.preserves(contacts,cut:cut,before:original,after:candidate)
         }
+        try FilmShotVersions.record(rows:changes.map { roster[$0.channel-1].row },cut:cut,before:original,after:&candidate)
         try ProjectFile.validate(candidate)
         return candidate
     }
 }
 
+
+/// A published shot revision stores only the transform keys it changed.
+/// Other shots can continue editing the same tracks and keep their own keys.
+enum FilmShotVersions {
+    typealias Version = Project.ProductionSource.MotionVersion
+    typealias Change = Version.Change
+
+    static func record(rows:[TimelineChannel],cut:Range<Int>,before:Project,after:inout Project) throws {
+        guard let i = after.productionSource?.shots.firstIndex(where:{ $0.frames == cut }),
+              var shot = after.productionSource?.shots[i] else { return }
+        let edits = try rows.compactMap { row -> Change? in
+            guard let a = row.track(in:before),let b = row.track(in:after) else { return nil }
+            let old = a.keys, new = b.keys
+            let beforeSet = Set(old), afterSet = Set(new)
+            let removed = old.filter { !afterSet.contains($0) }
+            let installed = new.filter { !beforeSet.contains($0) }
+            guard removed.count+installed.count <= 10_000 else {
+                throw DirectionFailure("镜头版本超出可保存的关键帧范围。")
+            }
+            return removed.isEmpty && installed.isEmpty ? nil :
+                .init(channel:row.id,before:removed,after:installed)
+        }
+        guard !edits.isEmpty else { return }
+        let old = before.productionSource?.shots.first(where:{ $0.frames == cut })
+        let version = Version(changes:edits,priorContacts:old?.contacts,priorNod:old?.nod)
+        shot.motionVersions = Array((shot.motionVersions ?? []).suffix(2)) + [version]
+        after.productionSource?.shots[i] = shot
+    }
+
+    static func restoreLast(_ index:Int,in project:Project) throws -> Project {
+        let stale = DirectionFailure("该镜上个版本与当前轨道冲突，已保留现有编辑。")
+        guard var source = project.productionSource,let cuts = source.cuts(in:project),
+              cuts.indices.contains(index),var versions = source.shots[index].motionVersions,
+              let version = versions.popLast(), (1...16).contains(version.changes.count),
+              Set(version.changes.map(\.channel)).count == version.changes.count else { throw stale }
+        let cut = cuts[index]
+        let clock = project.frameClock
+        guard let total = clock.count(seconds:project.duration) else { throw stale }
+        let probes = (0..<total).filter { !cut.contains($0) }.flatMap { f in
+            [clock.seconds(f),max(0,clock.seconds(f)-0.25/clock.rate),min(project.duration,clock.seconds(f)+0.25/clock.rate)]
+        }
+        var candidate = project
+        for edit in version.changes {
+            try Task.checkCancellation()
+            guard let row = channel(edit.channel,in:project),var track = row.track(in:candidate),
+                  !track.isMuted,!track.isDiscrete,track.modifier == nil,
+                  edit.before.count+edit.after.count <= 10_000,
+                  Set(track.keys).isSuperset(of:edit.after) else { throw stale }
+            let edited = track
+            let replaced = Set(edit.after)
+            track.keys.removeAll { replaced.contains($0) }
+            let restored = (track.keys+edit.before).sorted { $0.time < $1.time }
+            guard Set(restored.map(\.id)).count == restored.count,
+                  zip(restored,restored.dropFirst()).allSatisfy({ $0.0.time < $0.1.time }) else { throw stale }
+            track.keys = restored
+            guard probes.allSatisfy({ abs(track.value(at:$0)-edited.value(at:$0)) <= 1e-7 }) else { throw stale }
+            row.edit(in:&candidate) { $0 = track }
+        }
+        source.shots[index].motionVersions = versions.isEmpty ? nil : versions
+        // Drop contact evidence added by the version being restored. Older
+        // contact intervals belong to the returning take.
+        source.shots[index].contacts = version.priorContacts
+        source.shots[index].nod = version.priorNod
+        candidate.productionSource = source
+        try ProjectFile.validate(candidate)
+        return candidate
+    }
+
+    private static func channel(_ id:String,in p:Project) -> TimelineChannel? {
+        // Keep the same stable identifier as the retake roster. UUID
+        // segments are fixed-width and property names are typed.
+        if id.hasPrefix("camera-"),let property = CameraProperty(rawValue:String(id.dropFirst(7))),
+           [.x,.y,.zoom].contains(property) { return .camera(property) }
+        guard id.count > 39 else { return nil }
+        let fields = Array(id)
+        guard fields[1] == "-",fields[38] == "-",
+              let target = UUID(uuidString:String(fields[2..<38])) else { return nil }
+        let property = String(fields.dropFirst(39))
+        switch fields[0] {
+        case "b":
+            guard p.bone(target) != nil,let key = BoneProperty(rawValue:property) else { return nil }
+            return .bone(target,key)
+        case "l":
+            guard p.layer(target) != nil,let key = LayerProperty(rawValue:property) else { return nil }
+            return .layer(target,key)
+        default: return nil
+        }
+    }
+}
 
 /// Use measured pose geometry, never the director's claim that a contact was
 /// achieved. The bounds check is a review signal, not pixel collision proof.

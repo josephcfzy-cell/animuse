@@ -70,6 +70,12 @@ extension AppModel {
                 do {
                     var draft = project
                     if try snap.finish(in:&draft,selected:selection.layerID,epoch:documentEpoch,revision:revision,playhead:currentTime) {
+                        if correctPointPoseLayer == snap.layer, var live = project.layer(snap.layer),live.hasPointKeys,
+                           let i = draft.layerIndex(snap.layer),let art = draft.layers[i].vectorArt(at:currentTime),
+                           let point = PointEditing.points(in:art).first(where:{ $0.ref == snap.hit.ref }) {
+                            try live.correctAllPointPoses(point.ref,to:point.position,at:currentTime)
+                            draft.layers[i] = live
+                        }
                         mutate(label:"吸附节点",coalesce:0) { $0 = draft }
                     }
                 } catch { showToast(error.localizedDescription,error:true) }
@@ -372,9 +378,13 @@ extension AppModel {
                 let keyed = layer.hasPointKeys
                 // Reuse the welded-seam implementation for static operands;
                 // temporary keys never enter the project or undo history.
-                try layer.keyPoint(ref, to: local, at: t, easing: easing)
-                if layer.art?.hasLiquidShapes == true { _ = try layer.vectorArt(at: t)?.resolvingLiquidShapes() }
-                if !keyed { layer.bakePointShape(at: t) }
+                if keyed && correctPointPoseLayer == layer.id {
+                    try layer.correctAllPointPoses(ref,to:local,at:t)
+                } else {
+                    try layer.keyPoint(ref, to: local, at: t, easing: easing)
+                    if layer.art?.hasLiquidShapes == true { _ = try layer.vectorArt(at: t)?.resolvingLiquidShapes() }
+                    if !keyed { layer.bakePointShape(at: t) }
+                }
                 mutate(label: "拖动节点 · " + layer.name) { p in
                     if let i = p.layerIndex(layer.id) { p.layers[i] = layer }
                 }

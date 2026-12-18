@@ -52,7 +52,7 @@ struct ChatAttachmentButton: View {
         .accessibilityIdentifier("chat.attach")
         .accessibilityLabel("添加素材")
         .accessibilityHint("照片、视频、声音、图稿或工程，点发送后才会应用")
-        .disabled(vm.chatBusy || draft.isBusy || draft.available == 0 || draft.items.first?.kind.document == true)
+        .disabled(vm.chatBusy || draft.isBusy || draft.available == 0 || draft.items.first?.opensDocument == true)
         .photosPicker(isPresented:$photos,selection:$selection,maxSelectionCount:max(1,draft.available),
                       selectionBehavior:.ordered,matching:kind == "image" ? .images : .any(of:[.images,.videos]),
                       preferredItemEncoding:.current)
@@ -103,7 +103,7 @@ struct ChatAttachmentButton: View {
     }
 
     private func choose(_ request: String) {
-        guard !draft.isBusy, !photos, !files, draft.available > 0, draft.items.first?.kind.document != true else {
+        guard !draft.isBusy, !photos, !files, draft.available > 0, draft.items.first?.opensDocument != true else {
             vm.showToast("请先处理已选附件。"); return
         }
         guard request != "document" || draft.isEmpty else {
@@ -153,6 +153,15 @@ struct ChatAttachmentStrip: View {
                                     }
                                     .accessibilityLabel("图片 \(i+1)，短片中作为\(item.role.rawValue)，轻点更改")
                                     .accessibilityIdentifier("chat.attach.role.\(i)")
+                                } else if item.kind == .moho {
+                                    Menu {
+                                        if draft.items.count == 1 {
+                                            Button("打开工程副本") { draft.setRole(.open,for:item.id) }
+                                        }
+                                        Button("作为可编辑角色") { draft.setRole(.actor,for:item.id) }
+                                    } label: { label(item,number:i+1) }
+                                    .accessibilityLabel("Moho 附件，\(item.role.rawValue)，轻点更改")
+                                    .accessibilityIdentifier("chat.attach.role.\(i)")
                                 } else if item.kind == .audio {
                                     Menu {
                                         Button("只混音") { draft.setRole(.sound,for:item.id) }
@@ -196,7 +205,7 @@ struct ChatAttachmentStrip: View {
         if draft.items.contains(where:{ $0.role == .voice }) {
             return "仅当前工程：从第 1 帧同步所选人声口型，可撤销。" + (vm.autoSyncCloud ? "工程会同步至 iCloud。" : "")
         }
-        let action = draft.items.first?.kind.document == true ? "单独发送将打开副本" :
+        let action = draft.items.first?.opensDocument == true ? "单独发送将打开副本" :
             (draft.items.contains(where:{ $0.kind == .photo && !$0.roleWasChosen }) ? "照片默认作背景，点图可设为角色" : "直接发送加到画布，描述短片则用于制作") + (draft.items.contains(where:{ $0.kind == .movie }) ? "，视频仅取画面" : "")
         return action + (vm.autoSyncCloud ? " · 工程会同步至 iCloud" : " · 原文件不发给模型")
     }

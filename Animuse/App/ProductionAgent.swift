@@ -758,6 +758,7 @@ struct DirectorBoard: Codable, Equatable {
         }
         var listenerReaction: ListenerReaction? = nil
         var actorView: ActorView? = nil
+        var turnIntoView: Bool? = nil
         func checkedCue(number:Int) throws {
             guard let cueAt else { return }
             guard let cue, cue != .bed, (0...75).contains(cueAt) else {
@@ -789,8 +790,13 @@ struct DirectorBoard: Codable, Equatable {
     }
     var plotThreads: [PlotThread]? = nil
     var actorViews: Set<ActorView> { Set(shots.compactMap(\.actorView)) }
+    static func requestsActorTurn(_ brief:String) -> Bool {
+        let story = FilmAgentStory.routingBrief(brief)
+        return story.contains("连续转身") &&
+            !["不要连续转身","别连续转身","取消连续转身","不需要连续转身"].contains(where:story.contains)
+    }
     static let actorAngleInstruction = """
-    For an explicitly requested front or back view of one named character, a quiet wide/two shot can use "actorView":{"actor":0,"angle":"front"} (or "back"). This commissions a separate drawing of the same actor. All moves must be 静候 or 表情; keep positions, use an original non-speaking actor and no props, other acting cues, action matches or location recalls. At most three distinct actor/angle pairs per film. Omit unless the story explicitly asks for that angle.
+    For an explicitly requested front or back view of one named character, a quiet wide/two shot can use "actorView":{"actor":0,"angle":"front"} (or "back"). This commissions a separate drawing of the same actor. All moves must be 静候 or 表情; keep positions, use an original non-speaking actor and no props, other acting cues, action matches or location recalls. At most three distinct actor/angle pairs per film. Omit unless the story explicitly asks for that angle. When it also asks for 连续转身, set this shot's turnIntoView:true, allow at least two seconds, and keep the same actor at the same position from a preceding normal view.
     """
     var sharedArtDirection: String { artDirection ?? "Coherent original 2D animated-film artwork; consistent proportions, color palette and lighting across all assets." }
 
@@ -1019,8 +1025,15 @@ struct DirectorBoard: Codable, Equatable {
             if let j = s.moves.firstIndex(where:{ !Self.moves.contains($0) }) {
                 throw DirectionFailure("\(shot) 第 \(j+1) 位角色的动作 moves 不支持，请选用\(Self.moves.joined(separator:"、"))。")
             }
+            if s.turnIntoView == true {
+                guard i > 0,let view = s.actorView,shots[i-1].actorView?.actor != view.actor,
+                      Self.requestsActorTurn(brief) else {
+                    throw DirectionFailure("\(shot) 的连续转身需要原文明确要求、前一镜的原角度和本镜的目标角度。")
+                }
+            }
             if let view = s.actorView {
-                guard cast.indices.contains(view.actor),view.angle.isRequested(in:brief),
+                guard cast.indices.contains(view.actor),
+                      view.angle.isRequested(in:brief) || (s.turnIntoView == true && Self.requestsActorTurn(brief)),
                       ["全景","双人"].contains(s.lens),s.moves.allSatisfy({ ["静候","表情"].contains($0) }),
                       s.originalPerformance == nil,s.gestureTiming == nil,s.listenerReaction == nil,
                       s.prop == nil,s.carry == nil else {
@@ -1903,8 +1916,11 @@ extension DirectorService {
             let cast=board.cast.enumerated().map { "\($0.offset): \($0.element.name) \($0.element.design)" }.joined(separator:" / ")
             let grouping=DirectorVisualReview.imageGrouping(frames,reference:reference,shot:i+1)
             let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative projected overlap diagnostic (data, not proof of physical collision): "+overlap+grouping
-            let angleRule = shot.actorView == nil ? "" :
+            var angleRule = shot.actorView == nil ? "" :
                 "\nFor the requested front or back view, report a clearly wrong viewing angle as a character issue and name that actor's index."
+            if shot.turnIntoView == true {
+                angleRule += " This shot turns from the preceding angle. Assess the requested angle in the settled late frames. Allow early and middle frames to show intermediate angles."
+            }
             let sequence = "\nOverride image grouping: return exactly ONE shot entry for the entire provided chronological sequence. Compare sampled pose progression, identity, composition, grounding and gross discontinuities between these visible samples. Do not treat expected stationary holds as action defects. Projected overlap is only a diagnostic; verify whether visible anatomy is actually malformed or the overlap is an intentional 2D occlusion. Do not report an action defect solely because a proxy is flagged or unavailable. If the diagnostic states an applied native arm gain, the rendered intended arm angles are the listed authored angles times that gain, rounded to integers; all other authored channels remain unchanged. Do not infer full motion or unseen intermediate frames."
             let review = try await ask(DirectorVisualReview.self,system:DirectorVisualReview.instructions+sequence+angleRule+(reference == nil ? "" : DirectorVisualReview.cutReference),input:input,reviewPNGs:images) { try $0.checked(expected:[i+1],castCount:board.cast.count) }
             try authorize?()
@@ -1984,9 +2000,17 @@ extension DirectorService {
             : "rear view, back of the head and clothing toward camera, no front facial features"
         let directions = DirectorDrawing.instructions + "\nOverride the initial default 3/4 direction. Draw the same character in a true " + viewText +
             ". Redraw its contours for that angle. Preserve the height, proportions, identifiable clothes and clothing palette. Return the same named editable parts and aligned feet at y=0."
+        let paired = board.shots.contains { $0.actorView == view && $0.turnIntoView == true }
+        let contours = Dictionary(uniqueKeysWithValues:original.map { ($0.joint,$0.art.shapes.count) })
+        let pairing = paired ? "\nFor a continuous turn use the same contour count and corresponding paint order in each part: " +
+            contours.sorted(by:{ $0.key < $1.key }).map { "\($0.key)=\($0.value)" }.joined(separator:", ") : ""
         let input = role.name+" · "+role.design+"\n"+board.sharedArtDirection+"\n"+anchor.prompt
-        let response = try await ask(DirectorDrawing.self,system:directions,input:input) { drawing in
-            try anchor.validateAngle(drawing.parts(),against:original)
+        let response = try await ask(DirectorDrawing.self,system:directions+pairing,input:input) { drawing in
+            let parts = try drawing.parts()
+            try anchor.validateAngle(parts,against:original)
+            if paired, !parts.allSatisfy({ contours[$0.joint] == $0.art.shapes.count }) {
+                throw DirectionFailure("连续转身的两份原画必须按部件保留相同轮廓数量和绘制顺序。")
+            }
         }
         return try response.parts()
     }

@@ -178,6 +178,7 @@ final class AppModel: ObservableObject {
     @Published var scatterSize: Double = 80
     @Published var scatterColor: String = "#FFD60A"
     @Published var pointMode: PointMode = .move
+    @Published var correctPointPoseLayer: UUID?
     @Published var selectedPoint: PointRef?
     var pointGrabOffset = Vec2.zero
     @Published var selectedMarker: UUID?

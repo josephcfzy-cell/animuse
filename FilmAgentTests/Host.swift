@@ -110,7 +110,8 @@ final class FilmAgentMedia {
         return try check.finish(starts:starts)
     }
 
-    static func verify(_ url:URL,duration:Double,audio:Bool,starts:[Int]) async throws -> [FilmShotPictureAudit.Finding] {
+    static func verify(_ url:URL,duration:Double,audio:Bool,starts:[Int],
+                       preview:[Int:[UInt8]] = [:]) async throws -> [FilmShotPictureAudit.Finding] {
         let data = try command(["ffprobe","-v","error","-count_frames","-show_streams","-show_frames",
                                 "-show_entries","frame=media_type,best_effort_timestamp_time:stream","-of","json",url.path])
         let json = try JSONSerialization.jsonObject(with:data) as? [String:Any]

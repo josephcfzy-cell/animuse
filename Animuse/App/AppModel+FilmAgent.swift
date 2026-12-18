@@ -535,6 +535,7 @@ struct FilmDeliveryReport: Codable {
     let audioCompared: Bool
     let visualSamples: Int?
     let dialogueSamples: Int?
+    let previewCompared: Int?
     let perShot: [Int:[String]]
 
     static func processPeak() -> Int64? {
@@ -678,6 +679,18 @@ extension AppModel {
         assistantNote("已更新第 \(review.shot+1) 镜的动作，可预览或导出当前版本。")
     }
 
+    func restoreInstalledFilmShotVersion(_ i:Int) throws {
+        guard !chatBusy,!isPlanning,!filmAgent.isRunning,exportTask == nil,
+              !renderQueue.isRunning,!isRecording,!inputActive,!baking else {
+            throw DirectionFailure("请先结束当前制作、编辑或导出。")
+        }
+        let prior = try FilmShotVersions.restoreLast(i,in:project)
+        mutate(label:"恢复第 \(i+1) 镜上一版返修",coalesce:0) { $0 = prior }
+        filmAgent.outputURL = nil
+        exportResult = nil
+        exportMessage = nil
+    }
+
     func repairInstalledFilmShot(_ i:Int, softenNod:Bool = false) async {
         guard !chatBusy, !isPlanning, !filmAgent.isRunning, !isRecording, !renderQueue.isRunning, exportTask == nil else { return }
         let epoch = documentEpoch, version = revision, original = project
@@ -685,9 +698,16 @@ extension AppModel {
         chatBusy = true
         defer { chatBusy = false }
         do {
-            let edit = try await worker.repair(i,project:original,softenNod:softenNod)
+            var edit = try await worker.repair(i,project:original,softenNod:softenNod)
             guard !Task.isCancelled, documentEpoch == epoch, revision == version, project == original,
                   exportTask == nil, !renderQueue.isRunning else { return }
+            if let source = original.productionSource,source.shots.indices.contains(i) {
+                let row = source.shots[i]
+                let channels: [TimelineChannel] = softenNod
+                    ? (row.nod.map { [.layer($0.head,.rotation)] } ?? [])
+                    : [.camera(.x),.camera(.y),.camera(.zoom)]
+                try FilmShotVersions.record(rows:channels,cut:row.frames,before:original,after:&edit)
+            }
             let change = softenNod ? "点头幅度" : "构图"
             mutate(label:"调整第 \(i+1) 镜\(change)",coalesce:0) { $0 = edit }
             filmAgent.outputURL = nil
@@ -1150,6 +1170,9 @@ extension AppModel {
             if reuseCast && series == nil && saved == nil && resume == nil && dubbing == nil {
                 throw DirectionFailure("当前任务还没有保存的原创角色。可先生成一部短片，再沿用它的资产。")
             }
+            if DirectorStage.requestsStageDepth(originalBrief), assets.hasBackdrop {
+                throw DirectionFailure("分层视差和前景移焦使用独立的布景图层。请在这一稿使用原创分层布景。")
+            }
             if visualConsent.enabled {
                 guard assets.source == nil, assets.actorIDs.isEmpty, !assets.hasBackdrop, assets.basketID == nil, assets.decorate == nil else {
                     throw DirectionFailure("云端视觉审片只允许本次完全原创的画面；不上传附件、已有工程素材或用户图片。")
@@ -1339,7 +1362,8 @@ extension AppModel {
                 if matchingAction {
                     instruction += "\n动作接切 matches the preceding shot's same named actor and stationary gesture. For those two adjacent shots keep that actor's end x unchanged. Use the same moves token: 挥手, 点头, 摇头 or 鞠躬. Preserve the requested lens. Do not invent any new JSON fields."
                 }
-                if DirectorBoard.ActorAngle.front.isRequested(in:brief) || DirectorBoard.ActorAngle.back.isRequested(in:brief) {
+                let wantsTurn = DirectorBoard.requestsActorTurn(brief)
+                if wantsTurn || DirectorBoard.ActorAngle.allCases.contains(where:{ $0.isRequested(in:brief) }) {
                     instruction += "\n"+DirectorBoard.actorAngleInstruction
                 }
                 if !assets.actorIDs.isEmpty {
@@ -1370,6 +1394,9 @@ extension AppModel {
                         }
                     }
                     let schedule = try voicePlan.scheduled(for:paced,seconds:seconds).slots(seconds:seconds)
+                    guard !wantsTurn || paced.shots.contains(where:{ $0.turnIntoView == true }) else {
+                        throw DirectionFailure("分镜遗漏原文要求的连续转身。请在有前一镜原画的静站全景安排转身。")
+                    }
                     let requestedAngles = DirectorBoard.ActorAngle.allCases.filter { $0.isRequested(in:brief) }
                     guard Set(requestedAngles).isSubset(of:Set(paced.actorViews.map(\.angle))) else {
                         throw DirectionFailure("分镜遗漏了原文要求的正面或背面视角。请将该角度放在原地、无口型的全景。")
@@ -1389,7 +1416,7 @@ extension AppModel {
                             guard !assets.actorIDs.indices.contains(view.actor), !speaking,
                                   !(voicePlan.lead && view.actor == 0),
                                   staging[i].start == staging[i].end,staging[i].recalled == nil,
-                                  cuts[i].count >= 12 else {
+                                  cuts[i].count >= (shot.turnIntoView == true ? 48 : 12) else {
                                 throw DirectionFailure("镜 \(i+1) 的角色角度需要独立的原地原创镜头，且 \(role) 在该镜没有口型。")
                             }
                         }
@@ -1503,7 +1530,9 @@ extension AppModel {
                             set = existing
                             filmAgent.steps.append("复用布景 · " + name)
                         } else {
-                            set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions,
+                            let depth = DirectorStage.requestsStageDepth(brief) ?
+                                "\nInclude one separate foreground edge layer with foreground:true for depth and focus. Keep the actor's face and central playing area clear." : ""
+                            set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions+depth,
                                 input:DirectorScenery.input(name:name,brief:brief,board:board)) { _ = try $0.layers() }
                             filmAgent.steps.append("原创布景 · " + name)
                         }
@@ -1628,7 +1657,10 @@ extension AppModel {
                             let anchor = try DirectorIdentityAnchor(parts:parts)
                             let previous = bank[view.angle] ?? resume?.actorAngles[view]
                             let drawing: [DirectorPart]
-                            if let previous, (try? anchor.validateAngle(previous,against:parts)) != nil {
+                            let paired = board.shots.contains { $0.actorView == view && $0.turnIntoView == true }
+                            let counts = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0.art.shapes.count) })
+                            if let previous, (try? anchor.validateAngle(previous,against:parts)) != nil,
+                               !paired || previous.allSatisfy({ counts[$0.joint] == $0.art.shapes.count }) {
                                 drawing = previous
                             } else {
                                 update("绘制 \(role.name) 的\(view.angle.label)原画",0.36)
@@ -2054,6 +2086,18 @@ extension AppModel {
                     filmAgent.steps.append("拟音 · 已核对 \(contacts.count) 个接触点 · 仅预演，不写音轨")
                 }
             }
+            let focusShot = try DirectorStage.applyStageDepth(brief,board:board,cuts:board.cuts(seconds),places:locations,in:&film)
+            if let focusShot {
+                filmAgent.steps.append("原创布景已配置分层视差 · 镜 \(focusShot+1) 的对焦距离轨可编辑")
+            }
+            func contactProofProject(_ project:Project) -> Project {
+                guard focusShot != nil else { return project }
+                // The generated actors and props occupy the unchanged
+                // reference plane. Reuse the original planar contact solver.
+                var planar = project
+                planar.camera.multiplane = nil
+                return planar
+            }
             phase = "检查镜头"
             update("检查镜头与构图",0.42,"已写入 \(film.layers.count) 层可编辑草稿")
             try await waitForRender()
@@ -2087,7 +2131,7 @@ extension AppModel {
             try check()
             if assets.previewOnly {
                 if board.needsPalm {
-                    let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:film)
+                    let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:contactProofProject(film))
                     try check()
                     filmAgent.steps.append(contentsOf:contacts)
                 }
@@ -2368,7 +2412,7 @@ extension AppModel {
                     // Re-read the final camera after dialogue coverage. Foley
                     // does not enter the dry-speech envelope above.
                     update("对齐画面接触拟音",0.605)
-                    let contacts = try await worker.foleyContacts(foley,board:board,seconds:seconds,film:film)
+                    let contacts = try await worker.foleyContacts(foley,board:board,seconds:seconds,film:contactProofProject(film))
                     let added = try await FilmAgentAudio.foley(contacts,addingTo:mix)
                     scratch.append(contentsOf:added.files)
                     try check()
@@ -2400,7 +2444,7 @@ extension AppModel {
                 throw DirectionFailure("声音制作后镜头时段已变化，未保存。")
             }
             if board.needsPalm {
-                let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:film)
+                let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:contactProofProject(film))
                 try check()
                 filmAgent.steps.append(contentsOf:contacts)
             }
@@ -2449,7 +2493,7 @@ extension AppModel {
             try check()
             if let markers = film.markers, markers.count == board.shots.count {
                 let declaredCamera = ["固定机位","锁定机位","保留机位","横移","摇镜","推近","拉远","俯拍","仰拍"]
-                let protected = FilmActionMatch.hasRequest(brief) || FilmSceneContinuity.requested(brief) ||
+                let protected = film.camera.multiplane != nil || FilmActionMatch.hasRequest(brief) || FilmSceneContinuity.requested(brief) ||
                     declaredCamera.contains(where:FilmAgentStory.routingBrief(brief).contains) ||
                     !script.sources.allSatisfy { if case .drawing = $0 { return true }; return false }
                 let source = adaptation?.source ?? []
@@ -2473,12 +2517,25 @@ extension AppModel {
                                  shot.cameraTiming == nil && shot.actorView == nil && !DirectorBoard.hasPerformanceContact(shot),
                                  nod:nod,findings:(finalFindings[i] ?? [])+stageAudit[i].messages,
                                  contacts:stageAudit[i].contacts,
-                                 actorView:shot.actorView.map { board.cast[$0.actor].name+" · "+$0.angle.label })
+                                 actorView:shot.actorView.map { board.cast[$0.actor].name+" · "+(shot.turnIntoView == true ? "连续转身至" : "")+$0.angle.label })
                 })
                 let identities = (progress?.actors ?? [:]).compactMapValues(\.identity)
                 film.productionSource?.storyState = FilmSeriesContinuity.snapshot(board:board,locations:locations,
                     identities:identities,known:assets.episodeThreads,used:assets.usedEpisodeThreads)
             }
+            var deliveryReference = [Int:[UInt8]]()
+            #if !ANIMUSE_FILM_HOST
+            if let focusShot {
+                let cut = board.cuts(seconds)[focusShot]
+                let frames = [cut.lowerBound,cut.lowerBound+cut.count/2,cut.upperBound-1]
+                try await waitForRender()
+                let stills = try await worker.reviewFrames(film,frames:frames)
+                try check()
+                for (frame,png) in zip(frames,stills) {
+                    deliveryReference[frame] = try FilmAgentMedia.previewThumbnail(png)
+                }
+            }
+            #endif
             let sound = film.audio == nil ? "无声" : !slots.isEmpty ? "含 \(slots.count) 句分时台词" :
                 spoken == nil ? "含音轨" : voicePlan.lead ? "含主角台词" : "含旁白"
             phase = "保存工程"
@@ -2553,7 +2610,8 @@ extension AppModel {
                 audioReceipt = try await FilmAgentMedia.verifySound(url,reference:freshStereoMix,starts:starts)
                 phase = "复核成片画面"
             } else { audioReceipt = nil }
-            let pictureFindings = try await FilmAgentMedia.verify(url,duration:film.duration,audio:options.includeAudio,starts:starts)
+            let pictureFindings = try await FilmAgentMedia.verify(url,duration:film.duration,audio:options.includeAudio,starts:starts,
+                                                                  preview:deliveryReference)
             try Task.checkCancellation()
             guard committed == documentEpoch, revision == committedVersion, exportEpoch == ticket,
                   exportResult == url else { throw CancellationError() }
@@ -2568,6 +2626,7 @@ extension AppModel {
             let report = FilmDeliveryReport(frames:seconds*24,elapsed:ProcessInfo.processInfo.systemUptime-jobStart,
                 phases:measurements,processPeakBytes:FilmDeliveryReport.processPeak(),audioCompared:audioReceipt != nil,
                 visualSamples:visualSamples,dialogueSamples:dialogueSamples,
+                previewCompared:deliveryReference.isEmpty ? nil : deliveryReference.count,
                 perShot:deliveredNotes.mapValues { Array($0.prefix(12)) })
             filmAgent.deliveryReport = report
             if let url = filmDeliveryReportURL() {
@@ -3308,7 +3367,7 @@ enum FilmShotPictureAudit {
     static let width = 64, height = 36
     static let byteCount = width*height*4
     enum Kind: String {
-        case black, white, clear, flat, still, motionHold, flash
+        case black, white, clear, flat, still, motionHold, flash, previewDifference
         var title: String {
             switch self {
             case .black: return "抽样近黑"
@@ -3318,6 +3377,7 @@ enum FilmShotPictureAudit {
             case .still: return "抽样近静止"
             case .motionHold: return "运动中近静止"
             case .flash: return "镜内突变后迅速恢复"
+            case .previewDifference: return "预览与 MP4 同帧差异明显"
             }
         }
     }
@@ -3329,7 +3389,7 @@ enum FilmShotPictureAudit {
         var sampled = true
         var label: String {
             let frames = first == last ? "F\(first)" : "F\(first)–\(last)"
-            let signal = sampled || kind == .motionHold || kind == .flash ? kind.title : "逐帧" + kind.title.dropFirst(2)
+            let signal = sampled || kind == .motionHold || kind == .flash || kind == .previewDifference ? kind.title : "逐帧" + kind.title.dropFirst(2)
             return "镜 \(shot) · \(frames) · \(signal)（待复核）"
         }
     }
@@ -3467,6 +3527,14 @@ enum FilmShotPictureAudit {
         }
     }
 
+    static func previewDifference(_ original:[UInt8],_ encoded:[UInt8]) -> Bool {
+        guard let a = MotionSignature.make(original),let b = MotionSignature.make(encoded) else { return true }
+        let d = a.delta(b)
+        // Tolerate compression, colour conversion and changes at fine edges
+        // between preview and export resolution. Report broad changes only.
+        return d.large*4 >= d.count && d.sum >= d.count*8
+    }
+
     static func review(audit:FilmDeliveryAudit,starts:[Int],pictures:[Int:[UInt8]],
                        allSolids:[Kind?]? = nil,
                        motion:[MotionSignature?]? = nil) throws -> [Finding] {
@@ -3600,12 +3668,16 @@ private final class FilmAgentMedia {
 
     /// Decode the actual preview PNG, not the scene graph. No images leave the device.
     static func previewSolid(_ png:Data) throws -> FilmShotPictureAudit.Kind? {
+        FilmShotPictureAudit.solid(try previewThumbnail(png))
+    }
+
+    static func previewThumbnail(_ png:Data) throws -> [UInt8] {
         guard let source = CGImageSourceCreateWithData(png as CFData,nil),
               let image = CGImageSourceCreateImageAtIndex(source,0,nil),
               let pixels = auditPixels(image) else {
             throw DirectionFailure("无法解码预演帧进行画面质检。")
         }
-        return FilmShotPictureAudit.solid(pixels)
+        return pixels
     }
 
     private static func auditPixels(_ image:CGImage) -> [UInt8]? {
@@ -3679,7 +3751,8 @@ private final class FilmAgentMedia {
         return try check.finish(starts:starts)
     }
 
-    static func verify(_ url:URL,duration:Double,audio:Bool,starts:[Int]) async throws -> [FilmShotPictureAudit.Finding] {
+    static func verify(_ url:URL,duration:Double,audio:Bool,starts:[Int],
+                       preview:[Int:[UInt8]] = [:]) async throws -> [FilmShotPictureAudit.Finding] {
         let item = AVURLAsset(url:url)
         let playable = try await item.load(.isPlayable)
         let time = try await item.load(.duration)
@@ -3728,6 +3801,7 @@ private final class FilmAgentMedia {
         var allSolids = Array<FilmShotPictureAudit.Kind?>(repeating:nil,count:audit.frameCount)
         var motion = Array<FilmShotPictureAudit.MotionSignature?>(repeating:nil,count:audit.frameCount)
         var pictures = [Int:[UInt8]]()
+        var differences: [FilmShotPictureAudit.Finding] = []
         while try autoreleasepool(invoking: { () throws -> Bool in
             try Task.checkCancellation()
             guard let sample = stream.copyNextSampleBuffer() else { return false }
@@ -3744,12 +3818,16 @@ private final class FilmAgentMedia {
             allSolids[frame] = FilmShotPictureAudit.solid(pixels)
             if allSolids[frame] == nil { motion[frame] = FilmShotPictureAudit.MotionSignature.make(pixels) }
             if samples.contains(frame) { pictures[frame] = pixels }
+            if let previous = preview[frame],FilmShotPictureAudit.previewDifference(previous,pixels),
+               let shot = starts.dropLast().lastIndex(where:{ $0 <= frame }) {
+                differences.append(.init(shot:shot+1,first:frame,last:frame,kind:.previewDifference,sampled:true))
+            }
             return true
         }) {}
         try Task.checkCancellation()
         guard reader.status == .completed else { throw reader.error ?? DirectionFailure("视频帧读取未完整结束。") }
         try audit.finish()
-        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures,allSolids:allSolids,motion:motion)
+        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures,allSolids:allSolids,motion:motion)+differences
     }
 }
 #endif

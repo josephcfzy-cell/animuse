@@ -95,7 +95,7 @@ struct ChatAttachmentImporter {
             let p = state.project
             guard let input = item.inputs.first else { throw Issue.decode }
             let label = name("对话" + item.title,in:p)
-            if item.kind.document && film { throw Issue.document }
+            if item.opensDocument && film { throw Issue.document }
             switch item.kind {
             case .switchTable: throw Issue.switchTable
             case .project:
@@ -167,6 +167,25 @@ struct ChatAttachmentImporter {
                 guard !(film && item.kind == .obj) else { throw Issue.combined }
                 let (next,focus,note) = try artwork(item.kind,input,p,film ? 0 : time,label)
                 if !note.isEmpty { state.note(note) }
+                if item.kind == .moho, item.role == .actor {
+                    let pose = Pose(project:next,time:0)
+                    let roots = next.layers.filter { root in
+                        guard root.parentID == nil else { return false }
+                        let members = Set(next.descendants(ofLayer:root.id)+[root.id])
+                        return next.layers.contains { members.contains($0.id) && pose.isVisible($0) }
+                    }
+                    guard roots.count == 1, let root = roots.first else {
+                        throw DirectionFailure("Moho 角色附件首帧需要只有一个可见顶层角色组。请在 Moho 中将角色单独另存。")
+                    }
+                    var staged = p
+                    let actor = try LayerTransfer(root.id,from:next).paste(into:&staged,as:label)
+                    for asset in staged.assets.dropFirst(p.assets.count) { try account(asset.pngBase64.utf8.count) }
+                    try ProjectFile.validate(staged)
+                    state.replace(staged,focus:actor)
+                    if film { try state.useActor(actor) }
+                    state.note("已导入 Moho 角色中可转换的图层与骨骼；附件保留在本机。")
+                    continue
+                }
                 for asset in next.assets.dropFirst(p.assets.count) { try account(asset.pngBase64.utf8.count) }
                 if film && item.kind == .exr {
                     guard let id = focus, let layer = next.layer(id),
