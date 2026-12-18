@@ -25,6 +25,7 @@ struct ExportPanel: View {
     @State private var showMouthCorrection = false
     @State private var lipsyncOnImport = true
     @State private var showBatch = false
+    @State private var showProfessionalExports = false
     @State private var showFrames = false
     @State private var showStereo = false
     @State private var initialized = false
@@ -245,38 +246,42 @@ struct ExportPanel: View {
         Card {
             VStack(alignment: .leading, spacing: 10) {
                 Text("导出").font(.subheadline.weight(.semibold))
-                Button { showBatch = true } label: {
-                    Label("渲染队列与合片", systemImage: "film.stack").frame(maxWidth: .infinity)
+                DisclosureGroup("专业导出与合片",isExpanded:$showProfessionalExports) {
+                    Button { showBatch = true } label: {
+                        Label("渲染队列与合片", systemImage: "film.stack").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("export.batch")
+                    .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress)
+                    Button { showStereo = true } label: {
+                        Label("立体摄影机 · 四视图与输出", systemImage: "viewfinder")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("export.stereo")
+                    .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress || vm.renderQueue.isRunning)
+                    Button { showFrames = true } label: {
+                        Label("单帧与序列 · SVG / JPEG / BMP / TGA / TIFF", systemImage: "photo.stack")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("export.frames")
+                    .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress || vm.renderQueue.isRunning)
+                    Button {
+                        let note = vm.requestRenderedFrameCopy(inChat:false)
+                        if vm.pendingStudioHandoff == nil { vm.showToast(note,error:true) }
+                    } label: {
+                        Label(StudioFrameCopyRequest.command, systemImage:"doc.on.clipboard")
+                            .frame(maxWidth:.infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("export.copyRenderedFrame")
+                    .disabled(!vm.canRequestFrameCopy || vm.chatBusy || vm.isPlanning)
                 }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("export.batch")
-                .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress)
-                Button { showStereo = true } label: {
-                    Label("立体摄影机 · 四视图与输出", systemImage: "viewfinder")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("export.stereo")
-                .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress || vm.renderQueue.isRunning)
-                Button { showFrames = true } label: {
-                    Label("单帧与序列 · SVG / JPEG / BMP / TGA / TIFF", systemImage: "photo.stack")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("export.frames")
-                .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress || vm.renderQueue.isRunning)
-                Button {
-                    let note = vm.requestRenderedFrameCopy(inChat:false)
-                    if vm.pendingStudioHandoff == nil { vm.showToast(note,error:true) }
-                } label: {
-                    Label(StudioFrameCopyRequest.command, systemImage:"doc.on.clipboard")
-                        .frame(maxWidth:.infinity)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("export.copyRenderedFrame")
-                .disabled(!vm.canRequestFrameCopy || vm.chatBusy || vm.isPlanning)
                 Picker("格式", selection: $options.format) {
-                    ForEach(ExportFormat.allCases) { Text($0.title).tag($0) }
+                    ForEach(showProfessionalExports ? ExportFormat.allCases : (options.format == .mp4 ? [.mp4] : [.mp4,options.format])) {
+                        Text($0.title).tag($0)
+                    }
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("export.format")

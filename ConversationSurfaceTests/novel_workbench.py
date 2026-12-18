@@ -16,7 +16,7 @@ def between(code, start, end):
 
 sheet = between(chat, "private struct NovelWorkbenchSheet:", "private struct FilmVoiceReviewSheet:")
 assert sheet.count("vm.chatDraft = ") == 1
-assert "guard canWrite else" in between(sheet, "private func writeBack()", "vm.chatDraft = text")
+assert "guard canWrite else" in between(sheet, "private func writeBack()", "vm.chatDraft = FilmAgentStory.addingProductionControl")
 for required in ("vm.activeChatSessionID != snapshot.session", "vm.documentEpoch != snapshot.document",
                  "vm.chatDraft != snapshot.draft", "text == parsedText", "scenePhase == .active",
                  "NovelEditPlan(text)", "NovelEditPlan.suggestingCuts(in:text)"):
@@ -33,7 +33,7 @@ assert "checkedLength(DirectorRequest(brief:raw," in movie
 for source in (movie, director):
     assert "original:revisedSources[i]" in source
     assert "DirectorVisualReview.summary(second)" in source
-    assert source.index("repairVisualAssets(") < source.index("redrawOriginalActor(")
+    assert source.index("repairVisualAssets(") < source.index("original:revisedSources[i]")
 redraw = between(service, "func redrawOriginalActor(", "\n}\n")
 assert "case .drawing(let parts) = original" in redraw
 assert "DirectorIdentityAnchor(parts:parts)" in redraw
@@ -86,11 +86,13 @@ asked = between(service, "func ask<T:Decodable>(", "\n    }\n")
 ordered(asked, "board.spacingForGeneration()", "let amended = await amend(board)", "if let adjusted = board as? T { value = adjusted }",
         "try await validate(value)", "本机省略原创表演")
 omit = between(service, "mutating func omitUnusablePerformances(", "\n    }\n")
-for required in ("FilmActionMatch.hasRequest(brief)", "FilmSceneContinuity.requested(brief)", "Self.contactMoves.contains",
+for required in ("FilmActionMatch.hasRequest(brief)", "FilmSceneContinuity.requested(brief)", "Self.hasPerformanceContact(shots[i])",
+                 "hasContact && performance.travel != nil",
                  "performance.valid", "actors.insert(performance.actor).inserted", "shots[i].gestureTiming == nil",
                  "Self.performanceFits(shots[i]", "performance.validateTiming(clock[i])",
                  "shots[i].originalPerformance = kept.isEmpty ? nil : kept", "shots[i].avoidActorOverlap = nil"):
     assert required in omit, required
+assert "shot.moves.contains(where: contactMoves.contains)" in service
 assert "需无接触无道具" not in service, "the combined rule is gone"
 for source in (movie, director):
     ordered(source, "let clock: @MainActor (DirectorBoard) -> [Range<Int>]", "client.reviewedBoard(system:instruction")

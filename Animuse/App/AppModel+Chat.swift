@@ -822,12 +822,11 @@ extension AppModel {
                 }
             }
             let previewOnly = !inChat || input.preview || DirectorRequest.requestsPreviewOnly(filmText)
-            let voice = FilmAgentStory.hasVoiceRequest(filmText)
             // A tool-panel submission is preview-only even for untimed
             // narration, ordinary paragraph dialogue and malformed cues.
             // Keep the complete original prompt until local voice preflight.
             let speechPreview = !inChat && FilmAgentStory.needsSpeechPreview(filmText)
-            if (inChat && (!previewOnly || voice)) || agentFilm != nil || speechPreview {
+            if inChat || agentFilm != nil || speechPreview {
                 trace.step(previewOnly ? "路由 · 对话预演" : "路由 · 对话制作")
                 let request = DirectorRequest(brief:filmText,localOnly:localOnly,
                                               requiresModelAPI:!localOnly,trace:trace)

@@ -671,8 +671,10 @@ final class MohoOverlay {
     }
 
     private func sample(_ tracks: [Track], into channel: Any?, kind: String, path: Path, label: String,
-                        read: @escaping (Project) -> [Track], value: (Double) throws -> Any) throws {
+                        linearSubframes:Bool = false, read: @escaping (Project) -> [Track],
+                        value: (Double) throws -> Any) throws {
         try reserve(frameCount)
+        var subframes = false
         for track in tracks {
             guard track.modifier == nil, track.muted != true, !track.isDiscrete, track.keys.count <= 16_384,
                   track.defaultValue.isFinite else { throw Failure.invalidTrack }
@@ -680,14 +682,30 @@ final class MohoOverlay {
             for key in track.keys {
                 let slot = key.time * p.frameRate
                 guard key.value.isFinite, key.editorialLabel == nil else { throw Failure.invalidTrack }
-                guard slot.isFinite, slot >= 0, slot.rounded() < Double(frameCount), abs(slot.rounded()-slot) <= 1e-6,
-                      slot > last else { throw Failure.time }
+                guard slot.isFinite, slot >= 0, slot <= Double(frameCount-1)+1e-6, slot > last else { throw Failure.time }
+                if abs(slot.rounded()-slot) > 1e-6 {
+                    guard linearSubframes, track.keys.allSatisfy({ $0.easing == .linear && $0.motion == nil && $0.curveWindow == nil })
+                    else { throw Failure.time }
+                    subframes = true
+                }
                 last = slot
             }
         }
-        let values = try (0..<frameCount).map { try value(p.frameClock.seconds($0)) }
-        try replace(channel,kind:kind,path:path,frames:Array(start...end),values:values)
-        changes.append("\(label) · \(frameCount) 帧")
+        let samples:[Int]
+        if subframes {
+            guard tracks.allSatisfy({ $0.keys.allSatisfy { $0.easing == .linear && $0.motion == nil && $0.curveWindow == nil } })
+            else { throw Failure.time }
+            var pictures: Set<Int> = [1,frameCount]
+            for key in tracks.flatMap(\.keys) {
+                MohoPreflight.keyPictures(key.time,clock:p.frameClock,last:frameCount,held:false,into:&pictures)
+            }
+            samples = pictures.sorted().map { $0-1 }
+        } else {
+            samples = Array(0..<frameCount)
+        }
+        let values = try samples.map { try value(p.frameClock.seconds($0)) }
+        try replace(channel,kind:kind,path:path,frames:samples.map { start+$0 },values:values)
+        changes.append("\(label) · \(samples.count) 键 / \(frameCount) 帧")
         let count = frameCount, clock = p.frameClock
         checks.append { copy in
             try Self.verify(tracks, against: read(copy), count: count, clock: clock)
@@ -750,7 +768,8 @@ final class MohoOverlay {
             // Only certified ordinary linear tracks may take the explicit
             // whole-track writer when the editor changed the time grid.
             guard !cycle else { throw Failure.unsupported }
-            try sample(after,into:channel,kind:kind,path:path,label:label+"位置 XY",read:read,value:sampleValue)
+            try sample(after,into:channel,kind:kind,path:path,label:label+"位置 XY",
+                       linearSubframes:true,read:read,value:sampleValue)
             return
         }
         try reserve(count)

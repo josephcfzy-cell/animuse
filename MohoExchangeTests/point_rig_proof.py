@@ -1,5 +1,6 @@
 """Independent ZIP+JSON and raster oracle. Export only our generated study
 and scalar course measurements, never the course artwork or derivatives."""
+from bisect import bisect_right
 import json
 import os
 from hashlib import sha256
@@ -15,8 +16,20 @@ def compare_channel(source, overlay, bone, dx):
     b = overlay["layers"][0]["skeleton"]["bones"][bone]["anim_pos"]
     settings = source["project_data"]
     assert a["when"][0] == 0
-    assert b["when"] == list(range(settings["end_frame"] + 1))
-    assert isclose(b["val"][24]["x"] - a["val"][0]["x"], dx / (settings["height"] / 2))
+    end = settings["end_frame"]
+    frames = b["when"]
+    assert frames == sorted(set(frames)) and frames[:2] == [0, 1] and frames[-1] == end
+    assert len(b["val"]) == len(frames) == len(b["interp"])
+    assert all(key["im"] == 1 for key in b["interp"][1:])
+    for frame in range(1, end + 1):
+        left = bisect_right(frames, frame) - 1
+        right = min(left + 1, len(frames) - 1)
+        t = (frame - frames[left]) / (frames[right] - frames[left]) if left != right else 0
+        x = b["val"][left]["x"] * (1 - t) + b["val"][right]["x"] * t
+        y = b["val"][left]["y"] * (1 - t) + b["val"][right]["y"] * t
+        expected = dx * (frame - 1) / (end - 1) / (settings["height"] / 2)
+        assert isclose(x - a["val"][0]["x"], expected, abs_tol=1e-9)
+        assert isclose(y, a["val"][0]["y"], abs_tol=1e-9)
     for field in ("val", "when", "interp"):
         assert a[field][0] == b[field][0]
         del a[field], b[field]

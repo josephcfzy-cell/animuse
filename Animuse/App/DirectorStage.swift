@@ -3515,11 +3515,12 @@ enum DirectorStage {
             .contains(where:cameraIntent.contains)
         if !explicitCamera,walks.isEmpty,matches.isEmpty,carryRun==nil,
            !blocking.contains(where:{ $0.recalled != nil || $0.matchCamera }),
-           board.shots.allSatisfy({ $0.prop==nil && $0.carry==nil &&
-               !$0.moves.contains(where:{ ["握手","拥抱","共同抬举","共同搬运","共同推拉","抛出","接住"].contains($0) }) }),
            sources.allSatisfy({ if case .drawing = $0 { return true }; return false }) {
             let members = framingMembers(rigs,in:p)
-            let eligible = board.shots.indices.filter { ["全景","双人"].contains(board.shots[$0].lens) }
+            let eligible = board.shots.indices.filter {
+                let shot = board.shots[$0]
+                return ["全景","双人"].contains(shot.lens) && shot.cameraTiming == nil && !DirectorBoard.hasPerformanceContact(shot)
+            }
             let repairs = try repairEnsembleCamera(cuts:cuts,members:members,eligible:eligible,in:&p)
             for repair in repairs {
                 let tag = "director:ensemble-camera:\(repair.shot+1):\(repair.expansion):\(repair.shift.x):\(repair.shift.y)"
@@ -4034,6 +4035,58 @@ enum DirectorStage {
             let ids = Set(p.descendants(ofLayer:p.layers[rig.base].id))
             return p.layers.filter { ids.contains($0.id) && $0.isRenderable }
         }
+    }
+
+    /// Reframe one authored wide shot of an installed production using its
+    /// actual current actor layers. The shared solver verifies every other
+    /// cut and keeps the mixed soundtrack and all non-camera channels intact.
+    static func reframeInstalledShot(_ i:Int, in project:Project) throws -> Project {
+        guard let source = project.productionSource, let cuts = source.cuts(in:project),
+              source.shots.indices.contains(i), source.shots[i].canReframe else {
+            throw DirectionFailure("这段时间线或机位不支持自动构图返修。")
+        }
+        let groups = project.layers.filter { $0.parentID == nil && $0.tags.contains("director:drawn-rig") }
+        let members = groups.map { root -> [Layer] in
+            let ids = Set(project.descendants(ofLayer:root.id))
+            return project.layers.filter { ids.contains($0.id) && $0.isRenderable }
+        }
+        var candidate = project
+        let repairs = try repairEnsembleCamera(cuts:cuts,members:members,eligible:[i],in:&candidate,safeFraction:0.88)
+        guard repairs.count == 1, repairs.first?.shot == i else {
+            throw DirectionFailure("没有找到通过安全框验证的构图修正。")
+        }
+        try ProjectFile.validate(candidate)
+        return candidate
+    }
+
+    static func softenInstalledNod(_ i:Int,in project:Project) throws -> Project {
+        let rejected = DirectionFailure("这个镜头的原生点头轨已改变，或现有姿态不能安全减弱。")
+        guard let source = project.productionSource, let cuts = source.cuts(in:project),
+              source.shots.indices.contains(i), let nod = source.shots[i].nod, nod.strength == 1,
+              (0..<3).contains(nod.actor), let layer = project.layerIndex(nod.head) else { throw rejected }
+        let cut = cuts[i]
+        let first = project.frameClock.seconds(cut.lowerBound), last = project.frameClock.seconds(cut.upperBound-1)
+        let channel = project.layers[layer].anim.rotation
+        let moving = channel.keys.indices.filter { first < channel.keys[$0].time && channel.keys[$0].time < last }
+        let strength = DirectorShotRepair.Gain.softer.value
+        guard cut.count >= 3, !moving.isEmpty, last > first, !channel.isMuted, !channel.isDiscrete,
+              channel.modifier == nil, channel.key(at:first)?.time == first, channel.key(at:last)?.time == last,
+              abs(channel.value(at:first)) < 1e-6, abs(channel.value(at:last)) < 1e-6 else { throw rejected }
+        var edited = channel
+        for j in moving {
+            let key = channel.keys[j], phase = (key.time-first)/(last-first)
+            guard key.motion == nil, key.curveWindow == nil, key.easing == .linear,
+                  let original = visualGestureExpected("点头",actor:nod.actor,u:phase,gain:nod.strength),
+                  abs(original-key.value) < 1e-6,
+                  let target = visualGestureExpected("点头",actor:nod.actor,u:phase,gain:strength) else { throw rejected }
+            edited.keys[j].value = target
+        }
+        guard edited != channel else { throw rejected }
+        var candidate = project
+        candidate.layers[layer].anim.rotation = edited
+        candidate.productionSource?.shots[i].nod?.strength = strength
+        try ProjectFile.validate(candidate)
+        return candidate
     }
 
     struct EnsembleFrame {

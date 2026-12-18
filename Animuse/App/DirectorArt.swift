@@ -2,11 +2,11 @@ import Foundation
 
 /// Local cut-outs use stage units, relative to the contact between feet and ground.
 /// The third field of every path is an SVG contour, never markup from a provider.
-struct DirectorPart {
+struct DirectorPart: Codable {
     let joint:String
     let pivot:Vec2
     let art:VectorArt
-    struct Limb {
+    struct Limb: Codable {
         let hinge:Vec2
         let tip:Vec2
         // Optional palm or toe endpoint, beyond the wrist or ankle.
@@ -64,7 +64,7 @@ struct DirectorPart {
     let limb:Limb?
     /// A flexible strip has the same geometric skin gates as a limb, but is
     /// never a candidate for hand, foot, contact or reach solvers.
-    struct Trail {
+    struct Trail: Codable {
         let chain:Limb
         let flex:Int
         var mirrored:Self { Self(chain:chain.mirrored,flex:flex) }
@@ -173,7 +173,7 @@ struct DirectorDrawing:Decodable {
         inside the immediately preceding convex eye white. Omit pupilInk if unsure.
         """
 
-        struct Guide {
+        struct Guide: Codable {
             let eyes: Int
             let brows: Int
             var pupilInk: Int? = nil
@@ -368,9 +368,9 @@ struct DirectorDrawing:Decodable {
 
 /// A model-authored set rendered as ordinary editable native vector layers.
 /// No lookup by stock theme name and no substitution on invalid output.
-struct DirectorScenery: Decodable, Sendable {
-    struct Piece: Decodable, Sendable {
-        struct Light: Decodable, Sendable {
+struct DirectorScenery: Codable, Sendable {
+    struct Piece: Codable, Sendable {
+        struct Light: Codable, Sendable {
             let path: Int
             let to: String
             let angle: Int
@@ -441,7 +441,7 @@ struct DirectorScenery: Decodable, Sendable {
 
 /// A separately commissioned prop, not a lookup into the stock art library.
 /// Closed contours remain native vector paths and use the existing contact solver.
-struct DirectorPropDrawing: Decodable, Sendable {
+struct DirectorPropDrawing: Codable, Sendable {
     let paths: [String]
 
     static let instructions = """

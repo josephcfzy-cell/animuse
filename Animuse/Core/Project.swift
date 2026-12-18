@@ -3806,6 +3806,57 @@ extension Project {
 }
 
 public struct Project: Codable, Hashable {
+    /// Source material and stable shot markers for the production review UI.
+    /// Frame ranges are reconstructed from these markers at the authored rate.
+    struct ProductionSource: Codable, Hashable {
+        struct Span: Codable, Hashable {
+            let start: Int
+            let length: Int
+        }
+        struct Shot: Codable, Hashable {
+            struct Nod: Codable, Hashable {
+                let head: UUID
+                let actor: Int
+                var strength = 1.0
+            }
+            let marker: UUID
+            let frames: Range<Int>
+            let source: [Span]
+            let canReframe: Bool
+            var nod: Nod? = nil
+            var findings: [String] = []
+        }
+        let text: String
+        var shots: [Shot]
+
+        func cuts(in project:Project) -> [Range<Int>]? {
+            guard project.frameRate == 24, (3...24).contains(shots.count), text.utf8.count <= 4800,
+                  let total = project.frameClock.count(seconds:project.duration), total <= 1440,
+                  let markers = project.markers, Set(shots.map(\.marker)).count == shots.count,
+                  shots.first?.frames.lowerBound == 0, shots.last?.frames.upperBound == total,
+                  zip(shots,shots.dropFirst()).allSatisfy({ $0.0.frames.upperBound == $0.1.frames.lowerBound }),
+                  shots.allSatisfy({ shot in
+                      !shot.frames.isEmpty && markers.contains {
+                          $0.id == shot.marker && $0.time == project.frameClock.seconds(shot.frames.lowerBound)
+                      }
+                  }) else { return nil }
+            return shots.map(\.frames)
+        }
+
+        func excerpts(for shot:Shot) -> [String] {
+            let source = text as NSString
+            return shot.source.compactMap { span in
+                guard span.start >= 0, span.length > 0, span.start < source.length,
+                      span.length <= source.length-span.start else { return nil }
+                let range = NSRange(location:span.start,length:span.length)
+                guard let boundary = Range(range,in:text) else { return nil }
+                return String(text[boundary]).trimmingCharacters(in:.whitespacesAndNewlines)
+            }
+        }
+    }
+
+    var productionSource: ProductionSource?
+
     /// An editor work area, inclusive at both ends. It is not an export trim,
     /// a master cut or an instruction to start playback on document open.
     struct PreviewRange: Codable, Hashable {

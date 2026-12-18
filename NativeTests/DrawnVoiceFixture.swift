@@ -233,6 +233,74 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         return try await service.reviewedBoard(system: "director system", input: "6秒 · story", brief: "brief") { _ in }
     }
 
+    @MainActor
+    func testPreviewContinuesWithTheSameReviewedBoardAndAssets() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use the isolated local document library")
+        let before = try XCTUnwrap(vm.docID)
+        defer {
+            vm.pause()
+            if let result = vm.docID, result != before {
+                vm.openDocument(id:before)
+                if vm.docID == before { vm.deleteDocument(id:result) }
+            }
+        }
+        vm.plannerKind = .cloud
+        vm.cloudProvider = .anthropic
+        vm.cloudBaseURL = "https://story-review.invalid/v1"
+        vm.cloudAPIKey = "local-fixture"
+        vm.cloudModel = "fixture"
+        let raw = "小说成片：6秒，静音，【灯塔湾】林舟站在栈桥。林舟点头。林舟望向灯塔。"
+        let board = DirectorBoard(title:"灯光",setting:"灯塔湾",cast:[.init(name:"林舟",design:"靛蓝大衣，赤红围巾")],
+            shots:[
+                .init(beat:"栈桥",lens:"全景",moves:["静候"],end:[34],weight:1,location:"灯塔湾"),
+                .init(beat:"点头",lens:"主角",moves:["点头"],end:[34],weight:1),
+                .init(beat:"远处灯塔",lens:"全景",moves:["静候"],end:[34],weight:1)
+            ],artDirection:"深蓝海岸与暖色灯火")
+        let pieces:[[String:Any]] = (0..<3).map { level in
+            let paths = (0..<4).map { cell -> String in
+                let x = cell*480, y = 250+level*230, right = x+480, bottom = y+240
+                let color = ["405971","465876","304F60"][level]
+                return "\(color) M \(x) \(y) L \(right) \(y) L \(right) \(bottom) L \(x) \(bottom) Z"
+            }
+            return ["name":"布景 \(level+1)","paths":paths]
+        }
+        let background = try JSONSerialization.data(withJSONObject:["background":"142A45","pieces":pieces])
+        StoryReviewProtocol.reset([
+            #"{"edits":[]}"#, String(decoding:try JSONEncoder().encode(board),as:UTF8.self), #"{"issues":[]}"#,
+            String(decoding:background,as:UTF8.self), String(decoding:DrawnVoiceFixture.drawing(left:false),as:UTF8.self)
+        ])
+        await vm.runConversationFilm(.init(brief:raw),assets:.init(previewOnly:true),protocolClass:StoryReviewProtocol.self)
+        XCTAssertNil(vm.filmAgent.failure)
+        XCTAssertTrue(vm.hasSavedFilmProgress)
+        XCTAssertEqual(vm.docID,before)
+        XCTAssertEqual(StoryReviewProtocol.count,5)
+        StoryReviewProtocol.reset([])
+        await vm.continueSavedFilm(protocolClass:StoryReviewProtocol.self)
+        XCTAssertNil(vm.filmAgent.failure)
+        XCTAssertEqual(StoryReviewProtocol.count,0)
+        XCTAssertNotEqual(vm.docID,before)
+        XCTAssertEqual(vm.project.productionSource?.shots.count,3)
+        XCTAssertNotNil(vm.filmAgent.outputURL)
+    }
+
+    func testNovelAdaptationRetainsWordsAndReportsOriginalRanges() throws {
+        let raw = "小说成片：12秒，【车站】林舟站住，接近窗边。灯光熄灭。雨停了。"
+        let source = try DirectorNovelAdaptation.Source(raw)
+        let changes = DirectorNovelAdaptation(edits:[
+            .init(event:1,operation:.split,clause:1), .init(event:2,operation:.mergeNext,clause:nil)
+        ])
+        let result = try source.apply(changes)
+        XCTAssertEqual(result.text,"小说成片：12秒，【车站】林舟站住。接近窗边。灯光熄灭，雨停了。")
+        let original = raw as NSString
+        XCTAssertEqual(result.source.map { group in group.map {
+            original.substring(with:NSRange(location:$0.start,length:$0.length))
+        } }, [["12秒，【车站】林舟站住"],["接近窗边"],["灯光熄灭","雨停了"]])
+        XCTAssertThrowsError(try source.apply(.init(edits:[
+            .init(event:1,operation:.mergeNext,clause:nil), .init(event:2,operation:.split,clause:1)
+        ])))
+    }
+
     /// Legacy shape and construction are unchanged.
     func testLegacyResponseStillDecodesApprovesAndRejects() throws {
         let ok = try decode(#"{"issues":[]}"#)

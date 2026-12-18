@@ -12,7 +12,7 @@ import ImageIO
 /// A single, ephemeral permission slip owned by one window and one film job.
 /// The model may not supply it or reuse the answer to authorize another job.
 struct FilmVoiceReview: Identifiable {
-    struct RequestKey: Hashable {
+    struct RequestKey: Codable, Hashable {
         let text: Data // Preserve UTF-8 identity, not Unicode canonical equivalence.
         let voice: String
     }
@@ -27,7 +27,7 @@ struct FilmVoiceReview: Identifiable {
         }
     }
 
-    struct Line {
+    struct Line: Codable {
         let text: String
         let voice: String
         let role: String
@@ -140,7 +140,7 @@ enum FilmInterruption: String {
 /// A cast index is resolved *after* aliases/lead names; nil is a separate narrator.
 /// Retain only the assignments, never the full device inventory, in a drawing hold.
 enum FilmVoiceCasting {
-    enum Language: String, Hashable, Sendable {
+    enum Language: String, Codable, Hashable, Sendable {
         case mandarin = "普通话", english = "英语"
 
         init?(locale:String) {
@@ -158,7 +158,7 @@ enum FilmVoiceCasting {
         }
     }
 
-    struct Voice: Hashable, Sendable {
+    struct Voice: Codable, Hashable, Sendable {
         let id: String
         let name: String
         let language: Language
@@ -173,7 +173,7 @@ enum FilmVoiceCasting {
         }
     }
 
-    struct Take: Equatable, Sendable {
+    struct Take: Codable, Equatable, Sendable {
         let actor: Int?
         let voice: Voice
         let pitch: Float
@@ -269,6 +269,7 @@ private struct FilmDrawingHold {
     let hasBackdrop: Bool
     let board: DirectorBoard
     let adjusted: Int
+    var adaptation: DirectorNovelAdaptation.Result? = nil
     var drawings: [Int:[DirectorPart]] = [:]
     var sets: [String:DirectorScenery] = [:]
     var props: [String:DirectorPropDrawing] = [:]
@@ -347,9 +348,88 @@ struct FilmAgentAssets {
     var basketID: UUID? = nil
     var continuing: UUID? = nil
 
-    fileprivate var canKeepDubbing: Bool {
-        source == nil && actorIDs.isEmpty && !hasBackdrop && !previewOnly && basketID == nil &&
-        decorate == nil && finish == nil
+    fileprivate var canSaveProgress: Bool {
+        source == nil && actorIDs.isEmpty && !hasBackdrop && basketID == nil && decorate == nil && finish == nil
+    }
+    fileprivate var canKeepDubbing: Bool { canSaveProgress && !previewOnly }
+}
+
+/// Local checkpoints carry reviewed production data. Cloud approvals and keys
+/// belong to the active request and are never encoded.
+private struct FilmSavedComposition: Codable {
+    struct Actor: Codable {
+        let role: DirectorBoard.Role
+        let parts: [DirectorPart]
+        let mouths: [[VectorShape]]?
+        let guide: DirectorDrawing.Speaking.Guide?
+
+        func reflected() -> Self {
+            let mirror = AffineTransform.scale(-1,1)
+            return .init(role:role,parts:parts.map { $0.lookingLeft() },
+                         mouths:mouths?.map { VectorArt(shapes:$0).transformed(by:mirror).shapes },guide:guide)
+        }
+    }
+    struct Cast: Codable {
+        struct Prop: Codable {
+            let design: String
+            let drawing: DirectorPropDrawing
+        }
+        let artDirection: String
+        let actors: [Actor]
+        let voices: [String:[FilmVoiceCasting.Take]]?
+        let sets: [String:DirectorScenery]?
+        let props: [String:Prop]?
+    }
+    struct Dub: Codable {
+        let line: FilmVoiceReview.Line
+        let pcm: Data
+
+        init(_ line: FilmVoiceReview.Line, samples: [Float]) {
+            self.line = line
+            pcm = samples.withUnsafeBufferPointer { Data(buffer: $0) }
+        }
+        var samples: [Float]? {
+            let size = MemoryLayout<Float>.size
+            guard !pcm.isEmpty, pcm.count % size == 0, pcm.count / size <= line.frames.count * 2000 else { return nil }
+            var values = [Float](repeating:0,count:pcm.count / size)
+            _ = values.withUnsafeMutableBufferPointer { pcm.copyBytes(to:$0) }
+            return values.allSatisfy(\.isFinite) ? values : nil
+        }
+    }
+
+    let document: String
+    let brief: String
+    let seconds: Int
+    let board: DirectorBoard
+    var actors: [Int:Actor]
+    var sets: [String:DirectorScenery]
+    var props: [String:DirectorPropDrawing]
+    var localVoices: [FilmVoiceCasting.Take]
+    var voiceLines: [FilmVoiceReview.Line] = []
+    var dubs: [Dub] = []
+    var visualPassed = false
+    var adaptation: DirectorNovelAdaptation.Result? = nil
+    var repair: DirectorShotRepair? = nil
+
+    static let sizeLimit = 24 * 1_048_576
+    @MainActor static var activeDrafts: Set<URL> = []
+
+    static func read<T:Decodable>(_ type:T.Type, _ url:URL?) -> T? {
+        guard let url, let size = try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize,
+              (1...sizeLimit).contains(size), let data = try? Data(contentsOf:url),
+              data.count == size else { return nil }
+        return try? PropertyListDecoder().decode(type,from:data)
+    }
+
+    static func write<T:Encodable>(_ value:T, to url:URL) throws {
+        let data = try PropertyListEncoder().encode(value)
+        guard data.count <= sizeLimit else { throw DirectionFailure("本机制作进度超过存储上限。") }
+        try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+        #if os(iOS)
+        try data.write(to:url,options:[.atomic,.completeFileProtection])
+        #else
+        try data.write(to:url,options:.atomic)
+        #endif
     }
 }
 
@@ -431,6 +511,73 @@ enum FilmShotTable {
 }
 
 extension AppModel {
+    private var filmProductionDocumentID: String? {
+        #if ANIMUSE_FILM_HOST
+        nil
+        #else
+        docID
+        #endif
+    }
+
+    private func filmProgressURL(_ item:String) -> URL? {
+        #if ANIMUSE_FILM_HOST || ANIMUSE_CONTROLLER_HOST
+        return nil
+        #else
+        guard let document = filmProductionDocumentID, document.utf8.count <= 96 else { return nil }
+        let name = item == "draft" ? document.utf8.map { String(format:"%02x",Int($0)) }.joined() : item
+        return FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first?
+            .appendingPathComponent("FilmProduction",isDirectory:true)
+            .appendingPathComponent(activeChatSessionID.uuidString,isDirectory:true)
+            .appendingPathComponent(name+".plist")
+        #endif
+    }
+
+    var hasSavedFilmProgress: Bool {
+        guard let url = filmProgressURL("draft") else { return false }
+        return FileManager.default.fileExists(atPath:url.path)
+    }
+
+    #if !ANIMUSE_FILM_HOST
+    func continueSavedFilm(protocolClass:AnyClass? = nil) async {
+        guard !Task.isCancelled, !chatBusy, !isPlanning, !filmAgent.isRunning, filmAgentTask == nil,
+              !isRecording, exportTask == nil, !renderQueue.isRunning else { return }
+        guard let saved = FilmSavedComposition.read(FilmSavedComposition.self,filmProgressURL("draft")),
+              saved.document == filmProductionDocumentID,
+              !DirectorRequest.requestsPreviewOnly(saved.brief) else {
+            showToast("当前会话没有可继续的制作。",error:true)
+            return
+        }
+        chatBusy = true
+        defer { chatBusy = false }
+        await startConversationFilm(.init(brief:saved.brief,seconds:saved.seconds,requiresModelAPI:true),
+                                    assets:.init(draft:chatDraft.isEmpty ? saved.brief : chatDraft),
+                                    protocolClass:protocolClass,saved:saved)
+    }
+
+    func repairInstalledFilmShot(_ i:Int, softenNod:Bool = false) async {
+        guard !chatBusy, !isPlanning, !filmAgent.isRunning, !isRecording, !renderQueue.isRunning, exportTask == nil else { return }
+        let epoch = documentEpoch, version = revision, original = project
+        let worker = FilmAgentWorker()
+        chatBusy = true
+        defer { chatBusy = false }
+        do {
+            let edit = try await worker.repair(i,project:original,softenNod:softenNod)
+            guard !Task.isCancelled, documentEpoch == epoch, revision == version, project == original,
+                  exportTask == nil, !renderQueue.isRunning else { return }
+            let change = softenNod ? "点头幅度" : "构图"
+            mutate(label:"调整第 \(i+1) 镜\(change)",coalesce:0) { $0 = edit }
+            filmAgent.outputURL = nil
+            exportResult = nil
+            exportMessage = nil
+            assistantNote("第 \(i+1) 镜\(change)已调整。可在画布检查后重新导出 MP4。")
+        } catch {
+            guard !Task.isCancelled, documentEpoch == epoch else { return }
+            showToast(error.localizedDescription,error:true)
+        }
+    }
+
+    #endif
+
     func filmDrawingOffer(basketID: UUID?) -> FilmDrawingOffer? {
         guard !filmAgent.isRunning, let saved = filmAgent.drawingHold,
               saved.basketID == basketID, saved.draft == chatDraft, saved.matches(self) else { return nil }
@@ -487,10 +634,22 @@ extension AppModel {
     /// A cancel never abandons a child task or cancels an unrelated export.
     func runConversationFilm(_ request: DirectorRequest, assets: FilmAgentAssets = .init(),
                              protocolClass: AnyClass? = nil, dubbingID: UUID? = nil) async {
+        await startConversationFilm(request,assets:assets,protocolClass:protocolClass,dubbingID:dubbingID)
+    }
+
+    private func startConversationFilm(_ request:DirectorRequest, assets:FilmAgentAssets,
+                                       protocolClass:AnyClass? = nil, dubbingID:UUID? = nil,
+                                       saved:FilmSavedComposition? = nil) async {
         guard filmAgentTask == nil, !filmAgent.isRunning, !Task.isCancelled else {
             assets.finish?(false)
             return
         }
+        let progressURL = assets.canSaveProgress ? filmProgressURL("draft") : nil
+        if let progressURL, !FilmSavedComposition.activeDrafts.insert(progressURL).inserted {
+            assistantNote("这个制作任务已在另一个窗口运行。")
+            return
+        }
+        defer { if let progressURL { FilmSavedComposition.activeDrafts.remove(progressURL) } }
         let resume: FilmDrawingHold?
         if let id = assets.continuing {
             guard let saved = filmAgent.drawingHold, saved.id == id, saved.matches(self),
@@ -526,7 +685,7 @@ extension AppModel {
             }
         }
         let job = Task { @MainActor in
-            await self.makeConversationFilm(request,assets:assets,protocolClass:protocolClass,resume:resume,dubbing:dubbing)
+            await self.makeConversationFilm(request,assets:assets,protocolClass:protocolClass,resume:resume,dubbing:dubbing,saved:saved)
         }
         filmAgentTask = job
         let expiry = dubbing.map { held in
@@ -588,10 +747,26 @@ extension AppModel {
     }
 
     private func makeConversationFilm(_ request: DirectorRequest, assets: FilmAgentAssets,
-                                      protocolClass: AnyClass?, resume: FilmDrawingHold?, dubbing: FilmDubbingHold?) async {
+                                      protocolClass: AnyClass?, resume: FilmDrawingHold?, dubbing: FilmDubbingHold?,
+                                      saved: FilmSavedComposition?) async {
         let fullRaw = request.brief.trimmingCharacters(in:.whitespacesAndNewlines)
         let visualConsent = DirectorVisualConsent.split(fullRaw)
-        let raw = visualConsent.story
+        let controls = FilmAgentStory.productionControls(visualConsent.story)
+        let originalBrief = controls.story
+        let reuseCast = controls.reuseCast, lockAdaptation = controls.lockAdaptation
+        var adaptation = saved?.adaptation ?? resume?.adaptation
+        var raw = adaptation?.text ?? originalBrief
+        let castURL = assets.canSaveProgress ? filmProgressURL("cast") : nil
+        let series = reuseCast ? FilmSavedComposition.read(FilmSavedComposition.Cast.self,castURL) : nil
+        let progressURL = assets.canSaveProgress ? filmProgressURL("draft") : nil
+        let savedForDubbing = dubbing == nil ? nil : FilmSavedComposition.read(FilmSavedComposition.self,progressURL)
+        var progress = saved ?? (savedForDubbing?.brief == fullRaw ? savedForDubbing : nil)
+        var progressWriteFailed = false
+        func saveProgress() {
+            guard let progressURL, let progress else { return }
+            do { try FilmSavedComposition.write(progress,to:progressURL) }
+            catch { progressWriteFailed = true }
+        }
         let trace = request.trace
         let original = project
         let start = documentEpoch, version = revision, taskID = activeChatSessionID
@@ -697,10 +872,42 @@ extension AppModel {
                   Set(assets.actorIDs).count == assets.actorIDs.count else {
                 throw DirectionFailure("请写一句不超过 4800 字节的故事，最多附三位不同的演员。")
             }
+            if reuseCast && series == nil && saved == nil && resume == nil && dubbing == nil {
+                throw DirectionFailure("当前任务还没有保存的原创角色。可先生成一部短片，再沿用它的资产。")
+            }
             if visualConsent.enabled {
                 guard assets.source == nil, assets.actorIDs.isEmpty, !assets.hasBackdrop, assets.basketID == nil, assets.decorate == nil else {
                     throw DirectionFailure("云端视觉审片只允许本次完全原创的画面；不上传附件、已有工程素材或用户图片。")
                 }
+            }
+            if adaptation == nil, dubbing == nil, !lockAdaptation, FilmAgentStory.isNovelEntry(raw),
+               !request.localOnly, !DirectorRequest.requestsLocalOnly(raw), effectivePlannerKind == .cloud,
+               !ChatTaskPrivacy.sensitive(raw,keys:[cloudAPIKey,miMoAPIKey]),
+               let plan = try? DirectorNovelAdaptation.Source(raw), plan.canEdit {
+                let manual = configured.trimmingCharacters(in:.whitespacesAndNewlines)
+                if let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual, !model.isEmpty, !key.isEmpty {
+                    usesCloud = true
+                    phase = "改编小说事件"
+                    update(phase,0.035)
+                    let client = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                                                 authorize:{ try check() },protocolClass:protocolClass)
+                    do {
+                        let edit = try await client.ask(DirectorNovelAdaptation.self,system:DirectorNovelAdaptation.instructions,
+                                                        input:plan.prompt) { _ = try plan.apply($0) }
+                        try check()
+                        adaptation = try plan.apply(edit)
+                        if let adaptation { raw = adaptation.text }
+                    } catch {
+                        try check()
+                        filmAgent.steps.append("改编建议不可用，沿用原文分镜。")
+                    }
+                }
+            }
+            if adaptation == nil, let plan = try? DirectorNovelAdaptation.Source(raw) {
+                adaptation = try plan.apply(.init(edits:[]))
+            }
+            if let adaptation, adaptation.text != originalBrief {
+                filmAgent.steps.append("小说改编 · \(adaptation.source.count) 个分镜事件 · 保留原文对应关系")
             }
             let shotTiming = try FilmAgentStory.ShotTiming.parse(raw)
             var voicePlan = try FilmAgentStory.VoicePlan.parse(raw)
@@ -798,7 +1005,7 @@ extension AppModel {
                 throw DirectionFailure("附件含音轨，请先移除音轨，或取消静音要求。")
             }
             let worker = FilmAgentWorker()
-            var localVoices = resume?.localVoices ?? []
+            var localVoices = resume?.localVoices ?? saved?.localVoices ?? []
             var inventory: [FilmVoiceCasting.Voice] = []
             if !assets.previewOnly, voiceSetup == nil, !voicePlan.cues.isEmpty {
                 phase = "检查本机配音"
@@ -895,7 +1102,11 @@ extension AppModel {
                     }
                 }
                 let board: DirectorBoard
-                if let resume {
+                if let saved {
+                    board = saved.board
+                    try validate(board)
+                    update("恢复已审分镜",0.07,"从本机恢复分镜和已经生成的资产")
+                } else if let resume {
                     board = resume.board
                     try validate(board)
                     trace.step("对话续画 · 复用分镜 + \(resume.drawings.count) 位原画 · 待绘 \(resume.remaining) 位")
@@ -905,6 +1116,10 @@ extension AppModel {
                         var timed = board
                         if let shotTiming, let locked = try? shotTiming.apply(board) { timed = locked }
                         return timed.cuts(seconds)
+                    }
+                    if let series {
+                        let roster = series.actors.map { "\($0.role.name) · \($0.role.design)" }.joined(separator:" / ")
+                        instruction += "\nIf the story uses previously drawn actors, keep their exact names, designs and relative slots where possible. User-approved prior cast: " + roster + "\nPrior art direction: " + series.artDirection
                     }
                     let candidate = try await client.reviewedBoard(system:instruction,
                         input:taskReference(history) + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,cuts:clock,validate:validate)
@@ -920,8 +1135,19 @@ extension AppModel {
                 }
                 slots = try voicePlan.scheduled(for:voicePlan.paced(board),seconds:seconds).slots(seconds:seconds)
                 let resolved = try timedRoles(board.cast)
-                if !assets.previewOnly, voiceSetup == nil, resume == nil {
+                if !assets.previewOnly, voiceSetup == nil, localVoices.isEmpty {
                     localVoices = try FilmVoiceCasting.assign(slots,roles:resolved,voices:inventory)
+                    if let voices = series?.voices {
+                        for i in localVoices.indices {
+                            let take = localVoices[i]
+                            guard let j = take.actor, board.cast.indices.contains(j),
+                                  let earlier = voices[board.cast[j].name]?.first(where:{
+                                      $0.voice.language == take.voice.language && inventory.contains($0.voice)
+                                  }) else { continue }
+                            localVoices[i] = .init(actor:j,voice:earlier.voice,pitch:earlier.pitch,
+                                                   pace:take.pace,volume:take.volume)
+                        }
+                    }
                 }
                 let spokenRoles = Set(resolved.values)
                 let ready = resume == nil ? "分镜完成" : "复用分镜"
@@ -937,33 +1163,58 @@ extension AppModel {
                         voiceConfiguration:voiceSetup?.version,localVoices:localVoices,
                         request:request,draft:assets.draft ?? request.brief,
                         previewOnly:assets.previewOnly,basketID:assets.basketID,localActors:assets.actorIDs.count,
-                        hasBackdrop:assets.hasBackdrop,board:board,adjusted:adjusted)
+                        hasBackdrop:assets.hasBackdrop,board:board,adjusted:adjusted,adaptation:adaptation)
                 }
                 var sources:[DirectorStage.Source] = []
-                var originalSets = resume?.sets ?? [:]
-                var originalProps = resume?.props ?? [:]
+                var originalSets = saved?.sets ?? resume?.sets ?? [:]
+                var originalProps = saved?.props ?? resume?.props ?? [:]
+                if progress == nil, let document = filmProductionDocumentID, progressURL != nil {
+                    progress = .init(document:document,brief:fullRaw,seconds:request.seconds,board:board,
+                                     actors:[:],sets:originalSets,props:originalProps,localVoices:localVoices,adaptation:adaptation)
+                }
+                progress?.localVoices = localVoices
+                saveProgress()
                 if !assets.hasBackdrop {
                     let places = try FilmAgentStory.locations(brief,board:board)
                     for name in places where originalSets[name] == nil {
                         try check()
                         phase = "绘制原创场景 · " + name
                         update(phase,0.19)
-                        let set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions,input:DirectorScenery.input(name:name,brief:brief,board:board)) { _ = try $0.layers() }
+                        let set: DirectorScenery
+                        if let existing = series?.sets?[name], (try? existing.layers()) != nil {
+                            set = existing
+                            filmAgent.steps.append("复用布景 · " + name)
+                        } else {
+                            set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions,
+                                input:DirectorScenery.input(name:name,brief:brief,board:board)) { _ = try $0.layers() }
+                            filmAgent.steps.append("原创布景 · " + name)
+                        }
                         try check()
                         originalSets[name] = set
                         hold?.sets[name] = set
-                        filmAgent.steps.append("原创布景 · " + name)
+                        progress?.sets[name] = set
+                        saveProgress()
                     }
                 }
                 for name in Set(board.shots.compactMap(\.prop)).sorted() where originalProps[name] == nil {
                     try check()
                     phase = "绘制原创道具 · " + name
                     update(phase,0.20)
-                    let drawing = try await client.ask(DirectorPropDrawing.self,system:DirectorPropDrawing.instructions,input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) { _ = try $0.art() }
+                    let drawing: DirectorPropDrawing
+                    if let existing = series?.props?[name], existing.design == (board.propDesigns?[name] ?? name),
+                       (try? existing.drawing.art()) != nil {
+                        drawing = existing.drawing
+                        filmAgent.steps.append("复用道具 · " + name)
+                    } else {
+                        drawing = try await client.ask(DirectorPropDrawing.self,system:DirectorPropDrawing.instructions,
+                            input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) { _ = try $0.art() }
+                        filmAgent.steps.append("原创道具 · " + name)
+                    }
                     try check()
                     originalProps[name] = drawing
                     hold?.props[name] = drawing
-                    filmAgent.steps.append("原创道具 · " + name)
+                    progress?.props[name] = drawing
+                    saveProgress()
                 }
                 if !assets.hasBackdrop && !GenerationBackgroundLease.isBackground {
                     let plate = try await worker.plate(board,brief:brief,seconds:seconds,originalSets:originalSets)
@@ -976,21 +1227,44 @@ extension AppModel {
                     try check()
                     let count = board.cast.count
                     update("准备角色 \(i+1)/\(count) · \(role.name)",0.20+0.17*Double(i)/Double(count))
-                    let reused = resume?.drawings[i]
+                    let needsMouth = spokenRoles.contains(i) || (i == 0 && voicePlan.lead)
+                    let pinned = (reuseCast ? series : nil).flatMap { library -> FilmSavedComposition.Actor? in
+                        guard let previous = library.actors.firstIndex(where:{ $0.role.name == role.name }) else { return nil }
+                        let actor = library.actors[previous]
+                        return (previous == 0) == (i == 0) ? actor : actor.reflected()
+                    }
+                    let actor = saved?.actors[i] ?? pinned ?? (resume?.drawings[i]).map {
+                        .init(role:role,parts:$0,mouths:resume?.mouths[i],guide:resume?.eyeGuides[i])
+                    }
+                    let reused = actor?.parts
                     if assets.actorIDs.indices.contains(i) {
                         sources.append(.branch(assets.actorIDs[i]))
                     } else if let reused {
-                        try DirectorStage.requireHandshakeArm(board.needsPalm,in:reused)
-                        sources.append(.drawing(reused))
-                        drawnMouths[i] = resume?.mouths[i]
-                        eyeGuides[i] = resume?.eyeGuides[i]
+                        try board.requirePerformanceArt(i,parts:reused)
+                        if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:reused) }
+                        else { try DirectorDrawing.requireArm(board.needsTimedArm(i),in:reused) }
+                        if needsMouth, actor?.mouths == nil {
+                            update("补绘已选演员的口型",0.25,"校验原演员的部件、比例和主色")
+                            let art = try await client.redrawOriginalActor(i,board:board,speaking:true,original:.drawing(reused))
+                            try check()
+                            sources.append(.drawing(art.parts))
+                            drawnMouths[i] = art.mouths
+                            eyeGuides[i] = art.guide
+                            hold?.drawings[i] = art.parts
+                            hold?.mouths[i] = art.mouths
+                            hold?.eyeGuides[i] = art.guide
+                        } else {
+                            sources.append(.drawing(reused))
+                            drawnMouths[i] = actor?.mouths
+                            eyeGuides[i] = actor?.guide
+                        }
                     } else {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
                         let specification = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(brief) ? DirectorBoard.continuousWalkArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
-                        if !assets.previewOnly && (spokenRoles.contains(i) || (i == 0 && voicePlan.lead)) {
+                        if needsMouth {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + "\n" + DirectorDrawing.Speaking.instructions + acting,
@@ -1020,6 +1294,10 @@ extension AppModel {
                             sources.append(.drawing(parts))
                         }
                     }
+                    if case .drawing(let parts) = sources[i] {
+                        progress?.actors[i] = .init(role:actor?.role ?? role,parts:parts,mouths:drawnMouths[i],guide:eyeGuides[i])
+                        saveProgress()
+                    }
                     phase = "角色预览"
                     if sources.count < count && !GenerationBackgroundLease.isBackground {
                         let pose = try await worker.castSample(board,brief:brief,seconds:seconds,sources:sources,
@@ -1042,6 +1320,8 @@ extension AppModel {
             let board = voicePlan.paced(script.board)
             // Camera, markers, music, speech and mouth keys must share one clock.
             script.board = board
+            script.shotRepair = script.shotRepair ?? saved?.repair
+            voiceScript.shotRepair = script.shotRepair
             let locations = try FilmAgentStory.locations(brief,board:board)
             let plates = try FilmAgentStory.plateAssignments(brief,locations:locations,count:assets.backdropCount)
             let ambience = room.enabled ? try FilmAtmosphereBridge.plan(locations,cuts:board.cuts(seconds)) : nil
@@ -1076,7 +1356,7 @@ extension AppModel {
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
                                                 hasBackdrop:assets.hasBackdrop)
             try check()
-            if visualConsent.enabled {
+            if visualConsent.enabled && saved?.visualPassed != true {
                 guard let originalSets = script.originalSets, let originalProps = script.originalProps,
                       script.sources.allSatisfy({ if case .drawing = $0 { return true }; return false }) else {
                     throw DirectionFailure("视觉审片只检查本次 AI 原创分层素材。")
@@ -1137,6 +1417,18 @@ extension AppModel {
                     }
                     filmAgent.steps.append("视觉返修后逐镜复检通过（抽样检查，未覆盖全部画格）")
                 } else { filmAgent.steps.append("视觉审片通过（逐镜抽样）") }
+                if progress != nil {
+                    progress?.sets = script.originalSets ?? [:]
+                    progress?.props = script.originalProps ?? [:]
+                    progress?.repair = script.shotRepair
+                    progress?.visualPassed = true
+                    for (i,source) in script.sources.enumerated() {
+                        if case .drawing(let parts) = source {
+                            progress?.actors[i] = .init(role:board.cast[i],parts:parts,mouths:drawnMouths[i],guide:eyeGuides[i])
+                        }
+                    }
+                    saveProgress()
+                }
             }
             filmAgent.steps.append(contentsOf:try DirectorStage.originalPerformanceNotes(board,in:film))
             let prefix = "director:shared-lift-proof:"
@@ -1441,6 +1733,7 @@ extension AppModel {
                     filmAgent.steps.append(contentsOf:contacts)
                 }
                 update("预演完成",1,"已检查 \(count*3) 个画面样本")
+                if progressWriteFailed { filmAgent.steps.append("设备存储无法保存续做进度。") }
                 rememberTaskRequest(brief,result:.previewed,destination:history)
                 assistantNote("\(origin) · 《\(film.name)》已预演 \(count) 镜，未保存、导出或更改原工程。")
                 return
@@ -1495,9 +1788,16 @@ extension AppModel {
                     let remote: FilmAgentAudio.Synthesis?
                     if let setup = voiceSetup {
                         update("等待确认小米配音",0.58)
-                        let reviewed = try await confirmFilmVoice([.init(text:spoken,voice:setup.voice,role:role,frames:0..<seconds*24)])
+                        let line = FilmVoiceReview.Line(text:spoken,voice:setup.voice,role:role,frames:0..<seconds*24)
+                        let cached = saved?.dubs.first { $0.line.key == line.key && $0.line.frames == line.frames && $0.line.role == role }?.samples
+                        let reviewed = try await confirmFilmVoice([line],reused:cached == nil ? [] : [line.key])
                         update("小米 MiMo 合成" + role,0.59)
-                        remote = try await synthesizeApproved(reviewed[0])
+                        if let cached { remote = .init(samples:cached,voice:line.voice) }
+                        else { remote = try await synthesizeApproved(reviewed[0]) }
+                        if let remote, remote.samples.count <= line.frames.count * 2000 {
+                            progress?.dubs = [.init(line,samples:remote.samples)]
+                            saveProgress()
+                        }
                     } else {
                         update("本机合成" + role,0.59)
                         remote = nil
@@ -1531,9 +1831,28 @@ extension AppModel {
                             guard dubbing.matches(miMoLines) else { throw DirectionFailure("续配台词或帧段与原制作不一致，未发送。") }
                             approved = try await confirmFilmVoice(dubbing.lines,reused:Set(recoveredPCM.keys))
                         } else {
-                            approved = try await confirmFilmVoice(miMoLines)
+                            let previous = saved?.voiceLines ?? []
+                            let sameRoster = previous.count == miMoLines.count && zip(previous,miMoLines).allSatisfy { pair in
+                                pair.0.key.text == pair.1.key.text && pair.0.role == pair.1.role &&
+                                pair.0.frames == pair.1.frames && pair.0.actor.presets.contains(pair.0.voice)
+                            }
+                            if sameRoster, let saved {
+                                var capacity = FilmDubbingHold.maxSamples
+                                for dub in saved.dubs where previous.contains(where:{
+                                    $0.key == dub.line.key && $0.frames == dub.line.frames && $0.role == dub.line.role
+                                }) {
+                                    if let samples = dub.samples, samples.count <= capacity, recoveredPCM[dub.line.key] == nil {
+                                        recoveredPCM[dub.line.key] = samples
+                                        capacity -= samples.count
+                                    }
+                                }
+                            }
+                            let roster = recoveredPCM.isEmpty ? miMoLines : previous
+                            approved = try await confirmFilmVoice(roster,reused:Set(recoveredPCM.keys))
                         }
                         try check()
+                        progress?.voiceLines = approved
+                        saveProgress()
                         let requests = Set(approved.map(\.key)).subtracting(recoveredPCM.keys).count
                         if let setup = voiceSetup, assets.canKeepDubbing, dubbing == nil, requests > 1 {
                             keepDubbing = { pcm in
@@ -1585,10 +1904,12 @@ extension AppModel {
                                                                         role:take.role,remote:remote,compact:true)
                                 // The synthesis and its dry WAV passed validation.
                                 // Keep a bounded raw take, not staged files or consent.
-                                if keepDubbing != nil, recoveredPCM[key] == nil {
+                                if keepDubbing != nil || progress != nil, recoveredPCM[key] == nil {
                                     let stored = recoveredPCM.values.reduce(0) { $0+$1.count }
                                     if remote.samples.count <= FilmDubbingHold.maxSamples-stored {
                                         recoveredPCM[key] = remote.samples
+                                        progress?.dubs.append(.init(take,samples:remote.samples))
+                                        saveProgress()
                                     } else {
                                         keepDubbing = nil
                                         recoveredPCM.removeAll()
@@ -1724,6 +2045,72 @@ extension AppModel {
                 try check()
                 filmAgent.steps.append(contentsOf:contacts)
             }
+            var finalFindings = [Int:[String]]()
+            if visualConsent.enabled && hasSpeech {
+                var dialogueFrames = [Int:Int]()
+                let cuts = board.cuts(seconds)
+                for slot in slots {
+                    for (i,cut) in cuts.enumerated() where cut.overlaps(slot.frames) && dialogueFrames[i] == nil {
+                        let first = max(cut.lowerBound,slot.frames.lowerBound)
+                        let end = min(cut.upperBound,slot.frames.upperBound)
+                        dialogueFrames[i] = first+(end-first)/2
+                    }
+                }
+                if dialogueFrames.isEmpty, spoken != nil, let i = cuts.indices.first(where:{ starts[$0+1]-starts[$0] > 0 }) {
+                    dialogueFrames[i] = (starts[i]+starts[i+1])/2
+                }
+                if !dialogueFrames.isEmpty {
+                    let manual = configured.trimmingCharacters(in:.whitespacesAndNewlines)
+                    if let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual {
+                        phase = "复审带口型的画面"
+                        update(phase,0.65)
+                        let reviewer = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                                                       authorize:{ try check() },protocolClass:protocolClass)
+                        do {
+                            let review = try await reviewer.inspectVisual(brief:brief,board:board,render:{ frames in
+                                try await waitForRender()
+                                return try await worker.reviewFrames(film,frames:frames)
+                            },seconds:seconds,shotRepair:script.shotRepair,dialogueFrames:dialogueFrames)
+                            try check()
+                            for item in review where !item.issues.isEmpty {
+                                finalFindings[item.shot-1] = [DirectorVisualReview.summary([item])]
+                            }
+                            filmAgent.steps.append(finalFindings.isEmpty ? "对白画面复审通过（抽样）" :
+                                "对白画面复审 · \(finalFindings.count) 镜待确认，可在镜头审阅中查看")
+                        } catch {
+                            try check()
+                            filmAgent.steps.append("对白画面复审中断。保留带混音工程供审阅。")
+                        }
+                    }
+                }
+            }
+            if let markers = film.markers, markers.count == board.shots.count {
+                let declaredCamera = ["固定机位","锁定机位","保留机位","横移","摇镜","推近","拉远","俯拍","仰拍"]
+                let protected = FilmActionMatch.hasRequest(brief) || FilmSceneContinuity.requested(brief) ||
+                    declaredCamera.contains(where:FilmAgentStory.routingBrief(brief).contains) ||
+                    !script.sources.allSatisfy { if case .drawing = $0 { return true }; return false }
+                let source = adaptation?.source ?? []
+                let spanIndices = FilmAgentStory.shotBeatAlignment(Array(repeating:"",count:source.count))
+                film.productionSource = .init(text:originalBrief,shots:board.shots.indices.map { i in
+                    let shot = board.shots[i]
+                    let event = i - (source.count == 1 ? 1 : 0)
+                    let ranges = spanIndices.indices.contains(i) && spanIndices[i] != nil && source.indices.contains(event)
+                        ? source[event] : []
+                    let cut = starts[i]..<starts[i+1]
+                    var nod: Project.ProductionSource.Shot.Nod?
+                    if !protected, shot.gestureTiming == nil, shot.originalPerformance == nil,
+                       !DirectorBoard.hasPerformanceContact(shot), spoken == nil, !slots.contains(where:{ $0.frames.overlaps(cut) }),
+                       let actor = shot.moves.firstIndex(of:"点头"), board.cast.indices.contains(actor),
+                       (DirectorBoard.focusIndex(shot.lens,count:board.cast.count) ?? actor) == actor,
+                       let head = film.layers.first(where:{ $0.name == board.cast[actor].name+" · 头" && $0.isRenderable }) {
+                        nod = .init(head:head.id,actor:actor)
+                    }
+                    return .init(marker:markers[i].id,frames:cut,source:ranges,
+                                 canReframe:!protected && ["全景","双人"].contains(shot.lens) &&
+                                 shot.cameraTiming == nil && !DirectorBoard.hasPerformanceContact(shot),
+                                 nod:nod,findings:finalFindings[i] ?? [])
+                })
+            }
             let sound = film.audio == nil ? "无声" : !slots.isEmpty ? "含 \(slots.count) 句分时台词" :
                 spoken == nil ? "含音轨" : voicePlan.lead ? "含主角台词" : "含旁白"
             phase = "保存工程"
@@ -1731,6 +2118,24 @@ extension AppModel {
             try await waitForRender()
             guard createDocument(film,carryingChat:true) else { throw DirectionFailure("新工程保存失败，请检查存储空间。") }
             committed = documentEpoch
+            if let progressURL { try? FileManager.default.removeItem(at:progressURL) }
+            if let castURL, let progress, !progress.actors.isEmpty {
+                var voices: [String:[FilmVoiceCasting.Take]] = [:]
+                for take in localVoices {
+                    guard let i = take.actor, board.cast.indices.contains(i) else { continue }
+                    let role = board.cast[i].name
+                    if voices[role]?.contains(where:{ $0.voice.language == take.voice.language }) != true {
+                        voices[role,default:[]].append(take)
+                    }
+                }
+                let props = progress.props.reduce(into:[String:FilmSavedComposition.Cast.Prop]()) {
+                    $0[$1.key] = .init(design:board.propDesigns?[$1.key] ?? $1.key,drawing:$1.value)
+                }
+                let cast = FilmSavedComposition.Cast(artDirection:board.sharedArtDirection,
+                    actors:board.cast.indices.compactMap { progress.actors[$0] },voices:voices,sets:progress.sets,props:props)
+                do { try FilmSavedComposition.write(cast,to:castURL) }
+                catch { filmAgent.steps.append("本机未能保存这部短片的角色版本。") }
+            }
             rememberTaskRequest(brief,result:.installed,destination:history)
             // Staged media belongs to the saved project from this point on.
             // Do not wait for an optional export, which may outlive the document.
@@ -1825,6 +2230,7 @@ extension AppModel {
             } else {
                 recovery = "可编辑工程已保存，视频未确认完成。可发送「导出 MP4」重试。"
             }
+            if progressWriteFailed { filmAgent.steps.append("设备存储无法保存续做进度。") }
             let saved = filmAgent.drawingHold
             let keep = saved.map {
                 "本窗口已暂存分镜、\($0.drawings.count) 位角色原画、\($0.sets.count) 套场景和 \($0.props.count) 件道具。"
@@ -1841,6 +2247,11 @@ extension AppModel {
 /// One serial renderer per job; only the most recent sample reaches the UI.
 private actor FilmAgentWorker {
     private let media = FilmAgentMedia()
+
+    func repair(_ shot:Int,project:Project,softenNod:Bool) throws -> Project {
+        if softenNod { return try DirectorStage.softenInstalledNod(shot,in:project) }
+        return try DirectorStage.reframeInstalledShot(shot,in:project)
+    }
 
     func handshakeNotes(_ board:DirectorBoard,seconds:Int,film:Project) throws -> [String] {
         let hands = try DirectorStage.handshakeNotes(board,seconds:seconds,in:film)
