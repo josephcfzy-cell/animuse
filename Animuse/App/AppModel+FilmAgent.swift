@@ -1284,17 +1284,6 @@ extension AppModel {
             } else { overlap = .init() }
             overlap.timedLensLocks = Set(board.shots.indices.filter { board.shots[$0].cameraTiming != nil })
             try ProjectFile.validate(film)
-            let stock = script.sources.indices.filter { i in
-                if case .profile = script.sources[i] { return true }
-                return false
-            }
-            let gait = try await worker.auditStockGait(board,brief:brief,seconds:seconds,stockActors:stock,
-                                                        includeScenery:!assets.hasBackdrop,film:film)
-            try check()
-            if gait.actorFrames > 0 {
-                filmAgent.steps.append(String(format:"内置步态脚点复检 · %d 演员帧 · %d 贴地样本 · 最大误差 %.4f px",
-                                              gait.actorFrames,gait.plantedSamples,gait.maxMarkerError))
-            }
             let lightNotes = try DirectorStage.lightNotes(board,brief:brief,seconds:seconds,in:film)
             filmAgent.steps.append(contentsOf:lightNotes)
             let gestureNotes = try DirectorStage.gestureNotes(board,seconds:seconds,in:film)
@@ -1784,12 +1773,6 @@ private actor FilmAgentWorker {
         }
         try media.prepare(p)
         return try media.sample(0)
-    }
-
-    func auditStockGait(_ board:DirectorBoard,brief:String,seconds:Int,stockActors:[Int],includeScenery:Bool,
-                        film:Project) throws -> DirectorStage.StockGaitAudit {
-        try DirectorStage.auditStockGait(board,brief:brief,seconds:seconds,stockActors:stockActors,
-                                         includeScenery:includeScenery,project:film)
     }
 
     func dialogueCoverage(_ project:Project, brief:String, board:DirectorBoard,cuts:[Range<Int>],places:[String],

@@ -38,3 +38,10 @@ Still pending: `FilmAgentTests/*.swift` (and `FilmAgentTests/main.swift`'s offli
 - Python gates pass: `docs/check-parity-matrix.py`, `Stage23Tests/verify.py`, `docs/test-parity-gates.py`, `docs/test-feature-promotions.py`, `AppleAcceptance/run.py` unit tests, and `Tests/check-story-performance-source.sh`.
 
 Still pending: `FilmAgentTests/*.swift` (and `FilmAgentTests/main.swift`'s offline checks) still call the removed `FilmAgentStory.local`, `DirectorBoard.legend` and `CinemaLighting.installHarborSet`; `ChatAttachmentTests/Host.swift` still calls the removed offline path; `ConversationSurfaceTests/verify.py`'s embedded harness lacks a `DiagLog` stub. Those suites were already failing at runtime before this cleanup and need migration to the cloud fixture path or pruning. Full iOS compile/run acceptance has not been executed in this environment.
+
+## Dead stock profile path and on-device prompt cleanup (2026-12-18, fourth pass)
+
+- Removed the unreachable `.profile` film source, `Rig.profileFacing`, `profileLeg`, the `profileStep`/`profileProgress` branches in `DirectorStage.act`, the dead `StockGaitAudit`/`auditStockGait` verifier and its `AppModel+FilmAgent` call and step log. `ProfileStep` remains for drawn-limb walk solving.
+- `FilmFootstepFoley` now identifies vector-footed actors by the live `director:drawn-rig` tag (or the verified reference-walk tag), so original drawn actors' footsteps work after the stock profile tag was removed. Updated the stock-character error messages.
+- Removed the stale `character(shape blob|robot|cat)`, `scene(text)` and `dressup(hint)` entries from the on-device `StudioDeviceBrief` prompt and the FoundationModels `shape` guide; added `text_style` and the current prop/particles shape lists.
+- Verification: Linux core suite compiled with 0 errors and passed 423 PASS / 0 FAIL (`ALL PASS`); `StudioChatTests/run.sh` typechecked with 0 errors; `swiftc -parse` clean on the modified App/AI files; python parity gates pass.

@@ -3,7 +3,6 @@ import Foundation
 enum DirectorStage {
     enum Source {
         case drawing([DirectorPart])
-        case profile([DirectorPart], facing:Double)
         case branch(UUID)
     }
     struct Rig {
@@ -12,7 +11,6 @@ enum DirectorStage {
         var scale:Double
         var shadow:Int
         var reference:FilmReferenceRig.Motion? = nil
-        var profileFacing:Double? = nil
         // Only the newly constructed explicit limb chains. Do not adopt
         // imported bones or alter legacy single-bone head/face tracks.
         var drawnLimbs:[String:[Int]] = [:]
@@ -22,7 +20,7 @@ enum DirectorStage {
         }
         var drawnTrails:[String:Trail] = [:]
         var embraceMarks:[Vec2] = []
-        var authoredFacing:Double? { reference?.facing ?? profileFacing }
+        var authoredFacing:Double? { reference?.facing }
     }
     static func vector(_ name:String,_ shapes:[VectorShape],_ order:Int) -> Layer {
         let art = VectorArt(shapes:shapes)
@@ -243,13 +241,12 @@ enum DirectorStage {
         let shape = VectorShape(fillHex:"#1B1E27",commands:Shapes.ellipse(center:.zero,rx:212,ry:22),opacity:0.52)
         p.layers.append(vector("投影 · "+name,[shape],-300+index))
         switch source {
-        case .drawing(let parts), .profile(let parts, _):
+        case .drawing(let parts):
             let bounds = VectorArt(shapes:parts.flatMap { $0.art.shapes }).bounds
             guard !bounds.isEmpty,parts.allSatisfy({ !$0.art.isEmpty }) else { throw DirectionFailure("角色缺少有效轮廓。") }
             let root = p.layers.count
             let order = 30+index*50
             var group = Layer(name:name,kind:.group,order:order,pivot:.zero,bounds:bounds,tags:["animuse:branch-transform",LinkedScene.stackTag])
-            if case .profile = source { group.tags.append(FilmFootstepFoley.profileTag) }
             if bind != nil { group.tags.append("director:drawn-rig") }
             p.layers.append(group)
             var joints:[String:Int] = [:]
@@ -289,11 +286,8 @@ enum DirectorStage {
                 }
                 p.bones.append(contentsOf:bind.bones)
             }
-            let facing:Double?
-            if case .profile(_,let authored) = source { facing = authored }
-            else { facing = nil }
             let marks = bind == nil ? [] : (parts.first(where:{ $0.joint=="躯干" })?.embrace ?? [])
-            return Rig(base:root,joints:joints,scale:1,shadow:shadow,profileFacing:facing,drawnLimbs:drawnLimbs,drawnTrails:drawnTrails,embraceMarks:marks)
+            return Rig(base:root,joints:joints,scale:1,shadow:shadow,drawnLimbs:drawnLimbs,drawnTrails:drawnTrails,embraceMarks:marks)
         case .branch(let id):
             let count = p.layers.count
             let transfer = try LayerTransfer(id,from:original)
@@ -314,7 +308,7 @@ enum DirectorStage {
             p.layers[i].order = 30+index*50
             // This bit belongs to a freshly authored and verified passage,
             // not any provenance metadata in the imported document.
-            p.layers[i].tags.removeAll { $0 == FilmFootstepFoley.profileTag || $0 == FilmFootstepFoley.referenceTag }
+            p.layers[i].tags.removeAll { $0 == FilmFootstepFoley.referenceTag }
             let rigged = p.layers.dropFirst(count).compactMap { FilmReferenceRig.Motion($0,in:p,pose:pose) }
             let reference = rigged.count == 1 ? rigged.first : nil
             // The rendered box includes the transfer wrapper's shift;
@@ -1893,27 +1887,12 @@ enum DirectorStage {
         return .init(bone:bone,before:nil,ink:independentInk,decision:"recovered")
     }
 
-    private static func profileLeg(_ layer:Layer, step:ProfileStep, near:Bool, authoredFacing:Double,
-                                   scale:Double, restFloor:Double) -> (angle:Double,y:Double) {
-        let marker = Vec2(layer.bounds.center.x,layer.bounds.maxY)
-        let distal = marker-layer.pivot
-        let target = step.position(near:near)
-        let x = distal.x+target.offset*authoredFacing/scale
-        let radius = max(1,distal.length)
-        let rotation = acos(min(1,max(-1,x/radius)))-distal.angle
-        // Keep the same root and hinge. The vertical leg channel compensates
-        // for the rigid arc and the small body rise; the swing leg adds lift.
-        let rotatedMarker = layer.pivot+distal.rotated(by:rotation)
-        let y = restFloor-rotatedMarker.y-(step.bodyRise+target.lift)/scale
-        return (rotation*Angle.rad2deg,y)
-    }
-
     static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0, screenFacing:Double? = nil) {
-        act(rig,action,actor,x,u,t,&p,travel:travel,screenFacing:screenFacing,profileProgress:nil)
+        act(rig,action,actor,x,u,t,&p,travel:travel,screenFacing:screenFacing)
     }
 
     private static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project,
-                            travel:Double,screenFacing:Double?,profileProgress:Double?,alternateCadence:Bool = false,
+                            travel:Double,screenFacing:Double?,
                             gestureGain:Double = 1) {
         let side = actor == 0 ? 1.0 : -1.0
         let facing = screenFacing ?? rig.authoredFacing ?? side
@@ -1973,28 +1952,12 @@ enum DirectorStage {
             p.layers[rig.base].anim.y.setKey(time:t,value:ground-pivot.y-jump+drop*rig.scale,easing:.linear)
             return
         }
-        let profileStep:ProfileStep?
-        let restFloor:Double
-        if run, rig.profileFacing != nil, let near = rig.joints["近腿"], let far = rig.joints["远腿"] {
-            profileStep = ProfileStep(distance:abs(travel),progress:profileProgress ?? u*u*(3-2*u),alternateCadence:alternateCadence)
-            restFloor = max(p.layers[near].bounds.maxY,p.layers[far].bounds.maxY)
-        } else {
-            profileStep = nil
-            restFloor = 0
-        }
-        let armSwing = profileStep?.armSwing ?? cycle
+        let armSwing = cycle
         var lowest = -Double.infinity
         var articulatedSupport:[Int] = []
         for (label,i) in rig.joints {
             let rotation:Double
             let leg = label == "近腿" || label == "远腿"
-            if let step = profileStep, leg, let authoredFacing = rig.profileFacing {
-                let solved = profileLeg(p.layers[i],step:step,near:label == "近腿",
-                                        authoredFacing:authoredFacing,scale:rig.scale,restFloor:restFloor)
-                p.layers[i].anim.rotation.setKey(time:t,value:solved.angle,easing:.linear)
-                p.layers[i].anim.y.setKey(time:t,value:solved.y,easing:.linear)
-                continue
-            }
             let sign = label == "近腿" ? 1.0 : -1.0
             let reach = max(64,p.layers[i].bounds.maxY-p.layers[i].pivot.y)
             let stride = asin(min(0.49,max(-0.49,legStroke/reach))) / Angle.deg2rad
@@ -2089,10 +2052,7 @@ enum DirectorStage {
                 }
             }
         }
-        if let step = profileStep {
-            let y = ground-pivot.y-restFloor*rig.scale+step.bodyRise
-            p.layers[rig.base].anim.y.setKey(time:t,value:y,easing:.linear)
-        } else if lowest.isFinite && jump < 1 {
+        if lowest.isFinite && jump < 1 {
             let corrected = ground-pivot.y-jump-min(48,max(-18,lowest))
             p.layers[rig.base].anim.y.setKey(time:t,value:corrected,easing:.linear)
         }
@@ -3010,7 +2970,6 @@ enum DirectorStage {
         var walked = [Int:[Int:FilmWalkMatch.Run]]()
         for walk in walks {
             switch sources[walk.actor] {
-            case .profile: break
             case .drawing(let parts) where board.cast.count==1:
                 let legs=parts.filter { ["近腿","远腿"].contains($0.joint) }
                 guard legs.count==2,legs.allSatisfy({part in part.limb?.end != nil}),
@@ -3019,7 +2978,7 @@ enum DirectorStage {
                     throw DirectionFailure("原创行走接切需单人双侧三段腿骨、全景、无道具与独立镜头约束。")
                 }
             case .branch where board.cast.count == 1: break
-            default: throw DirectionFailure("行走接切需要单人原创三段腿骨、兼容侧身角色或已验证的侧身附件演员，不接受未验证原画或附件合走。")
+            default: throw DirectionFailure("行走接切需要单人原创三段腿骨或已验证的侧身附件演员，不接受未验证原画或附件合走。")
             }
             for shot in walk.shots { walked[shot,default:[:]][walk.actor] = walk }
         }
@@ -3082,7 +3041,7 @@ enum DirectorStage {
             let canWave = rig.reference.map { !$0.arms.isEmpty } ??
                 (rig.joints["近臂"] != nil && rig.joints["近腿"] != nil && rig.joints["远腿"] != nil)
             guard canWave else {
-                throw DirectionFailure("所选角色缺少可编辑的手臂或双腿，无法边走边挥手。请换一位内置角色，或使用肢体清楚的全身侧面素材。")
+                throw DirectionFailure("所选角色缺少可编辑的手臂或双腿，无法边走边挥手。请使用肢体清楚的全身侧面素材，或让 AI 重新绘制带双臂双腿的原创角色。")
             }
         }
         let intent = FilmAgentStory.routingBrief(brief).lowercased()
@@ -3190,8 +3149,7 @@ enum DirectorStage {
             // Exact contact on the exported 24 fps clock even in long
             // wides; do not skip gait samples at a foot-plant hand-off.
             let exactProfile = rigs.indices.contains { i in
-                (rigs[i].profileFacing != nil ||
-                    (rigs[i].drawnLimbs["近腿"]?.count == 3 && rigs[i].drawnLimbs["远腿"]?.count == 3)) &&
+                rigs[i].drawnLimbs["近腿"]?.count == 3 && rigs[i].drawnLimbs["远腿"]?.count == 3 &&
                     DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i]
             }
             let timed = shot.gestureTiming ?? []
@@ -3206,7 +3164,7 @@ enum DirectorStage {
                 for frame in cue.samples(cut) {
                     try Task.checkCancellation()
                     act(rigs[i],shot.moves[i],i,Double(from[i]),cue.phase(frame,in:window),Double(frame)/24,&p,
-                        travel:0,screenFacing:directions[i],profileProgress:nil,gestureGain:cue.gain)
+                        travel:0,screenFacing:directions[i],gestureGain:cue.gain)
                 }
             }
             let steps = exactProfile ? cut.count-1 : min(cut.count-1,isTravel || gestures ? 96 : 24)
@@ -3247,7 +3205,7 @@ enum DirectorStage {
                             try actReferenceWalk(rigs[i],reference:reference,actor:i,walk:walk,sample:sample,time:t,in:&p)
                         } else {
                             act(rigs[i],shot.moves[i],i,sample.x/19.2,sample.acting,t,&p,travel:walk.direction*walk.distance,
-                                screenFacing:walk.direction,profileProgress:sample.leg,alternateCadence:walk.alternateCadence)
+                                screenFacing:walk.direction)
                         }
                     } else {
                         let travel:Double
@@ -3266,7 +3224,7 @@ enum DirectorStage {
                         // from the procedural walk cycle. Camera still uses
                         // the established blocking; framing is checked later.
                         act(rigs[i],authored ? "表情" : shot.moves[i],i,x,actionPhase,t,&p,travel:authored ? 0 : travel,
-                            screenFacing:directions[i],profileProgress:nil,gestureGain:gain)
+                            screenFacing:directions[i],gestureGain:gain)
                     }
                 }
                 if shot.cameraTiming != nil { continue }
@@ -3768,93 +3726,6 @@ enum DirectorStage {
         }
         p = candidate
         return samples.count
-    }
-
-    struct StockGaitAudit {
-        var actorFrames = 0
-        var plantedSamples = 0
-        var maxMarkerError = 0.0
-    }
-
-    /// Verify the generated stock cutouts on the final editable project.
-    /// The target comes from the original storyboard and its native gait
-    /// clock; the evidence comes from actual evaluated layer transforms.
-    /// This does not infer contact from pixels or inspect arbitrary rigs.
-    static func auditStockGait(_ board:DirectorBoard,brief:String,seconds:Int,stockActors:[Int],
-                               includeScenery:Bool = true,project p:Project) throws -> StockGaitAudit {
-        var report = StockGaitAudit()
-        guard !stockActors.isEmpty else { return report }
-        try board.validateClock(seconds)
-        guard p.duration == Double(seconds),p.frameClock.rate == 24,
-              Set(stockActors).count == stockActors.count,stockActors.allSatisfy({ board.cast.indices.contains($0) })
-        else { throw DirectionFailure("步态验收无法对齐原分镜帧钟。") }
-        let places = try FilmAgentStory.locations(brief,board:board)
-        let blocking = try FilmSceneContinuity.plan(board,brief:brief,places:places)
-        let walks = try FilmWalkMatch.runs(board,brief:brief,seconds:seconds,staging:blocking,places:places)
-        let cuts = board.cuts(seconds),tolerance = 0.005
-        var rigs:[Int:(root:Layer,feet:[Layer])] = [:]
-        for actor in stockActors {
-            let name = board.cast[actor].name
-            let roots = p.layers.filter { $0.parentID == nil && $0.name == name && $0.tags.contains(FilmFootstepFoley.profileTag) }
-            guard roots.count == 1,let root = roots.first else {
-                throw DirectionFailure("步态验收找不到唯一的内置侧身演员：\(name)。")
-            }
-            var feet:[Layer] = []
-            for label in ["近腿","远腿"] {
-                let matches = p.layers.filter { $0.parentID == root.id && $0.name == name+" · "+label }
-                guard matches.count == 1,let foot = matches.first,foot.kind == .vector else {
-                    throw DirectionFailure("步态验收缺少演员 \(name) 的独立脚点。")
-                }
-                feet.append(foot)
-            }
-            rigs[actor] = (root,feet)
-        }
-        for k in cuts.indices {
-            let cut = cuts[k],move = blocking[k]
-            let actors = stockActors.filter { actor in
-                DirectorBoard.isWalk(board.shots[k].moves[actor]) &&
-                    (move.start[actor] != move.end[actor] || walks.contains { $0.actor == actor && $0.shots.contains(k) })
-            }
-            if actors.isEmpty { continue }
-            for frame in cut {
-                try Task.checkCancellation()
-                let u = Double(frame-cut.lowerBound)/Double(cut.count-1),eased = u*u*(3-2*u)
-                let pose = Pose(project:p,time:p.frameClock.seconds(frame))
-                for actor in actors {
-                    guard let rig = rigs[actor],let root = pose.layerTransform[rig.root.id] else {
-                        throw DirectionFailure("第 \(frame) 帧缺少步态根图层。")
-                    }
-                    let walk = walks.first { $0.actor == actor && $0.shots.contains(k) }
-                    let travel = Double(move.end[actor]-move.start[actor])*19.2
-                    let sample = walk?.pose(frame)
-                    let distance = walk?.distance ?? abs(travel),direction = walk?.direction ?? (travel > 0 ? 1 : -1)
-                    guard distance > 1 else { continue }
-                    let step = ProfileStep(distance:distance,progress:sample?.leg ?? eased,alternateCadence:walk?.alternateCadence ?? false)
-                    let plannedX = sample?.x ?? (Double(move.start[actor])*19.2+travel*eased)
-                    guard abs(root.apply(rig.root.pivot).x-plannedX) <= tolerance else {
-                        throw DirectionFailure("第 \(frame) 帧内置角色根位移与分镜不一致。")
-                    }
-                    let floor = 869.0+Double(actor)*11
-                    for i in rig.feet.indices {
-                        let foot = rig.feet[i],target = step.position(near:i == 0)
-                        let marker = Vec2(foot.bounds.center.x,foot.bounds.maxY)
-                        guard pose.isVisible(foot),let matrix = pose.layerTransform[foot.id] else {
-                            throw DirectionFailure("第 \(frame) 帧缺少可检查的内置脚点。")
-                        }
-                        let actual = matrix.apply(marker)
-                        let expected = Vec2(root.apply(marker).x+direction*target.offset,floor-target.lift)
-                        let error = actual.distance(to:expected)
-                        guard error.isFinite,error <= tolerance else {
-                            throw DirectionFailure("第 \(frame) 帧 \(board.cast[actor].name) 的\(i == 0 ? "近" : "远")脚点偏离原生步态目标，未交付。请调整动作距离或时长。")
-                        }
-                        report.maxMarkerError = max(report.maxMarkerError,error)
-                        if target.lift <= 1e-8 { report.plantedSamples += 1 }
-                    }
-                    report.actorFrames += 1
-                }
-            }
-        }
-        return report
     }
 
     private static func actReferenceWalk(_ rig:Rig,reference:FilmReferenceRig.Motion,actor:Int,walk:FilmWalkMatch.Run,
@@ -4645,13 +4516,12 @@ struct FilmFoleyRequest {
 /// Cuts do not reset this detector. A half-step with no evidenced plant is
 /// deliberately silent; never infer uniform beats from shot duration.
 enum FilmFootstepFoley {
-    static let profileTag = "film-stock-profile"
     static let referenceTag = "film-verified-reference-walk"
     static let key = "animuse-footstep"
     static let length = 7_680  // 160 ms, dry short impact.
     private static let epsilon = 0.000001
     private static let maximum = 32
-    private static let failure = DirectionFailure("脚步拟音需要本机内置侧身角色或一位已验证的侧身附件演员，以及同场行走接切。")
+    private static let failure = DirectionFailure("脚步拟音需要一位已验证的侧身附件演员或带独立近远腿的原创角色，以及同场行走接切。")
 
     static func checkRequest(_ brief:String,attachedActors:Int) throws {
         guard FilmWalkMatch.hasRequest(brief), attachedActors == 0 ||
@@ -4694,8 +4564,8 @@ enum FilmFootstepFoley {
 
     private static func feet(_ role:String,in p:Project) throws -> Feet {
         let roots = p.layers.filter { $0.parentID == nil && $0.name == role &&
-            ($0.tags.contains(profileTag) || $0.tags.contains(referenceTag)) }
-        guard roots.count == 1, let root = roots.first, root.tags.contains(profileTag) != root.tags.contains(referenceTag)
+            ($0.tags.contains("director:drawn-rig") || $0.tags.contains(referenceTag)) }
+        guard roots.count == 1, let root = roots.first, root.tags.contains("director:drawn-rig") != root.tags.contains(referenceTag)
         else { throw failure }
         if root.tags.contains(referenceTag) {
             guard root.childIDs.count == 1, let image = p.layer(root.childIDs[0]), image.parentID == root.id,

@@ -52,7 +52,7 @@ struct GeneratedAction {
     var stiffness: Double?
     @Guide(description: "Text content, action name, rig_duplicate group name, or tag list")
     var text: String
-    @Guide(description: "Tool variant from native tool description or scene kind: character blob/robot/cat, prop star/heart/arrow/bubble/cloud/bolt/sparkle/dot/ring/drop/snowflake/flower/moon/note, particles rain/snow/stars/confetti/bubbles/hearts/fireflies, effect shadow/glow/outline/blur")
+    @Guide(description: "Tool variant from native tool description or scene kind: prop star/heart/arrow/bubble/cloud/bolt/sparkle/dot/ring/drop/snowflake/flower/moon/note/leaf/petal/crate, particles rain/snow/stars/confetti/bubbles/hearts/fireflies/leaves/petals, effect shadow/glow/outline/blur")
     var shape: String
     @Guide(description: "Native or scene colour as hex like #FF9F0A")
     var color: String
