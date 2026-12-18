@@ -7,8 +7,10 @@ import FoundationNetworking
 func aiTransactionRegressionChecks() {
     let request = "导出 ProRes 4444 视频"
     let chat = ChatPlanner.matches(original: request, lower: request.lowercased(), layerNames: [], duration: 5, hasMotion: false)
-    check(chat.first { $0.preset == "export" }?.shape == "proRes",
-          "AI: explicit ProRes export does not fall back to MP4")
+    let exactProRes = ChatPlanner.matches(original: "导出无声 ProRes", lower: "导出无声 prores", layerNames: [], duration: 5, hasMotion: false)
+    check(chat.first { $0.preset == "export" }?.shape != "mp4" &&
+          exactProRes.first?.preset == "studio_tool" && exactProRes.first?.shape == "prores_movie",
+          "AI: explicit ProRes asks for audio choice instead of falling back to MP4")
     do {
         let one = try PlanParser.parse(#"[{"preset":"wave"}]"#)
         let pair = try PlanParser.parse(#"[{"preset":"wave"},{"preset":"nod"}]"#)
@@ -37,7 +39,7 @@ func aiTransactionRegressionChecks() {
     original.camera.x.setKey(time: 1, value: 40)
     var text = ActionSpec(); text.preset = "text"; text.text = "标题"
     var missing = ActionSpec(); missing.preset = "raw"; missing.target = "missing"; missing.rotate = 10
-    var export = ActionSpec(); export.preset = "export"; export.shape = "gif"
+    var export = ActionSpec(); export.preset = "export"; export.shape = "mp4"
     var plan = PlanSpec(); plan.clearFirst = true; plan.actions = [text, missing, export]
     let failed = PreparedPlan(plan, project: original, at: 0)
     check(failed.failure != nil && failed.editedProject == nil && failed.effects.isEmpty,
@@ -53,7 +55,7 @@ func aiTransactionRegressionChecks() {
     check(appOnly.editedProject == nil && appOnly.effects == [cutout], "AI: defer cutout to the owning app window")
     var unsupported = ActionSpec(); unsupported.preset = "unknown-action"; unsupported.target = "head"
     plan.actions = [unsupported]
-    check(PreparedPlan(plan, project: SampleProject.make(), at: 0).failure != nil,
+    check(PreparedPlan(plan, project: Project(), at: 0).failure != nil,
           "AI: unknown action is not a successful raw pose")
 
     var clip = ActionSpec(); clip.preset = "clip"; clip.value = 1e30

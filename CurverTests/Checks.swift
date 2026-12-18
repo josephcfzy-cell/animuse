@@ -571,9 +571,8 @@ func exerciseSharedCurves() throws {
     try LayerSequencer.apply(.linked,layer:ids[1],frame:0,in:&timing)
     check(timing == shared)
     var swap = shared
-    swap.layers[0].tags.append("scene")
-    swap.layers[2].tags.append("scene")
-    _ = SceneComposer.build(SceneComposer.themes[0],into:&swap)
+    swap.removeLayer(ids[0])
+    swap.removeLayer(ids[2])
     check(swap.layer(ids[1])?.curvers?.last?.sharedID == nil)
     try ProjectFile.validate(swap)
     var unbound = shared

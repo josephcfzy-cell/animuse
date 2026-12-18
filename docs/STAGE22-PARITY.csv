@@ -136,7 +136,7 @@ W03,iPad 多窗口,待验,手聊,可审阅后保存独立工程副本，请求�
 W04,iCloud 导入、上传及同步,待验,手聊,可审阅后向当前账号的 iCloud Drive 另存工程包，或从用户所选包恢复独立工程；不自动同步或读账户以外的资料。真实 iCloud 签名、上传和权限待验。,Animuse/App/AppModel+FileDesk.swift,F16
 W05,打包工程及音轨,已有,手聊,可审阅后打包含实际声轨的工程，或从用户选择的完整包恢复；不会自动传送、覆盖原工程或带出外链原件。,Animuse/IO/FileDeskStorage.swift,F16
 W06,原生 .moho 项目双向无损交接,局部,手引聊,同源 .moho 中经明确绑定的控制点、对应切线与柔性骨骼子集可编辑、重开并保留原件其余数据；AI 可直接预审这些改动。只验证限定原件结构及主机读回，仍欠原厂所有通道与桌面互开。,Animuse/IO/MohoOverlay.swift,F16
-W07,素材模板及角色向导,局部,手聊镜,内置道具、场景与角色装扮可组合；不是任意美术风格、团队角色或骨架目录。,Animuse/Core/SceneTemplates.swift,F11
+W07,素材模板及角色向导,局部,手聊镜,内置道具、场景与角色装扮可组合；不是任意美术风格、团队角色或骨架目录。,Animuse/UI/LayersPanel.swift,F11
 W08,多人库、权限、在线协作和审片版本,局部,手聊核,本机审片服务有隔离项目、角色权限、不可变版本、定帧批注、审批、恢复与回执导入。新增分数帧率回执，旧整数版本保留。AI 只写本机标注；不含生产公网和完整协同。,Animuse/UI/ReviewDeskSheet.swift,F16
 W09,可编辑快捷键、面板布局与工作区预设,已有,手聊,37 条可自定义键盘命令，支持内置／自建工作区保存、预览和召回，面板可显隐、排序、适配位置。AI 工作区修改走本机审阅；不含任意浮动多屏，iOS 物理键尚未实测。,Animuse/Core/EditorDesk.swift,F16
 W10,用户脚本、工具扩展及自动化,局部,手聊,内置真实 Lua 5.4 解释器，可审查后修改轨道、关键帧和标记。AI 可引导打开本机受控模板；不运行任意模型代码或 Moho 的扩展 API。,Animuse/Scripting/LuaProgram.swift,F17
@@ -147,9 +147,9 @@ A02,云端规划,待验,聊镜,新增可选的两次请求流程，先选 ID 再
 A03,设备端系统模型,待验,聊镜,设备端生成适配可保留动作源的明确缓动及完整贝塞尔四值，拒绝截断或退回默认。主机验证共享编辑桥，不代表 Apple Foundation Models 在真实设备成功生成和调用。,Animuse/AI/FoundationModelsPlanner.swift,F17
 A04,对话创建当前工程动作,已有,聊,解算目标、暂存并提交可执行计划；受限于实际接入的预设和参数。,Animuse/AI/PreparedPlan.swift,F17
 A05,高级对话：发现和执行专业编辑命令,局部,聊,本轮增加工具目录、工程 JSON 预演、本机单项调用和按选择确认的编辑命令。打开面板后仍可能需要手动操作。 本机可按名称、ID和契约查找，通过分页和当前工程前置条件定位工具，唯一中文名可指定工具顺序。跨两种入口保留预演和撤销；未验真实模型或全部自然语言参数。,Animuse/AI/StudioDirectory.swift,F17
-A06,模板、分镜 JSON 与镜头编译,已有,镜引,单主角、3–6 镜、10–30 秒；使用限定动作和布景生成可编辑工程。,Animuse/AI/ShortFilmDirector.swift,F11
-A07,叠加表演和节奏,局部,镜,按镜头安排反应和峰值，不是自由多人物舞台调度。,Animuse/Character/FilmActing.swift,F11
+A06,模板、分镜 JSON 与镜头编译,已有,镜引,单主角、3–6 镜、10–30 秒；使用限定动作和布景生成可编辑工程。,Animuse/App/AppModel+FilmAgent.swift,F11
+A07,叠加表演和节奏,局部,镜,按镜头安排反应和峰值，不是自由多人物舞台调度。,Animuse/App/DirectorStage.swift,F11
 A08,审片与剪辑提示,局部,手聊镜,本机实际画面审片可检查透明、黑场、静帧、闪帧和画面跳变，并把真实候选合并为同帧可撤销的时间轴复核标记，既有切点和人工备注不变。仅授权后可将限量数值供模型分析，不传像素、不评判审美。,Animuse/AI/PictureQCNotes.swift,F11
-A09,模型重写任意工程、自动发布,缺项,无,有意保留边界：分镜不能自行选择文件、批准云配音、发起批量导出或公开发布。,Animuse/AI/ShortFilmPrompt.swift,F17
-A10,“创建并导出”原生链路,待验,手镜,需明确启用，先落地新工程再请求 MP4；失败不能伪装成已交付。,Animuse/UI/ShortFilmSheet.swift,F14
-A11,只凭提示词生成任意角色及电影级视频,缺项,无,合成目标是编辑器已有或导入的资产和时间轴，不是无限的图像/视频模型或成片质量保证。,Animuse/AI/ShortFilmDirector.swift,F11
+A09,模型重写任意工程、自动发布,缺项,无,有意保留边界：分镜不能自行选择文件、批准云配音、发起批量导出或公开发布。,Animuse/AI/StudioToolScope.swift,F17
+A10,“创建并导出”原生链路,待验,手镜,需明确启用，先落地新工程再请求 MP4；失败不能伪装成已交付。,Animuse/App/AppModel+FilmAgent.swift,F14
+A11,只凭提示词生成任意角色及电影级视频,缺项,无,合成目标是编辑器已有或导入的资产和时间轴，不是无限的图像/视频模型或成片质量保证。,Animuse/App/AppModel+FilmAgent.swift,F11

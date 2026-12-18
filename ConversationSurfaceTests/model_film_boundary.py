@@ -14,12 +14,14 @@ attachments = read("Animuse/App/ChatAttachmentDraft.swift")
 film = read("Animuse/App/AppModel+FilmAgent.swift")
 ordered(chat, "let boundedToolInput", "StudioToolSession.claims(boundedToolInput)",
         "let mayDispatch", "StudioRun.dispatchInput(dispatchBody)", "let agentGoal")
-ordered(chat, "|| agentFilm != nil || speechPreview", "requiresModelAPI:agentFilm != nil && !localOnly", "await runConversationFilm(request")
+ordered(chat, "|| agentFilm != nil || speechPreview", "requiresModelAPI:!localOnly", "await runConversationFilm(request")
 ordered(attachments, "let requiresModel = agentFilm != nil && !local", "vm.effectivePlannerKind != .cloud",
         "DirectorRequest.missingModelAPI", "requiresModelAPI:requiresModel", "try await importer.stage")
-ordered(film, "let explicitOffline = request.localOnly", "if request.requiresModelAPI && !explicitOffline", "if offline {",
-        "guard usesCloud, !key.isEmpty, model?.isEmpty == false", "var localVoices", "else if usesCloud",
-        "let client = DirectorService")
+ordered(film, "let explicitOffline = request.localOnly || DirectorRequest.requestsLocalOnly(brief)",
+        "let offline = explicitOffline || FilmAgentStory.requiresOffline(brief)",
+        "usesCloud = !explicitOffline && !offline && effectivePlannerKind == .cloud", "guard usesCloud else {",
+        "if request.requiresModelAPI {", "guard !key.isEmpty, model?.isEmpty == false else {",
+        "var localVoices", "let client = DirectorService")
 ordered(film, "func continueFilmDubbing", "requiresModelAPI:held.request.requiresModelAPI",
         "func continueConversationFilm", "requiresModelAPI:saved.request.requiresModelAPI")
 ordered(film, "let restoreAgent = request.requiresModelAPI", 'restoreAgent ? "Agent："')

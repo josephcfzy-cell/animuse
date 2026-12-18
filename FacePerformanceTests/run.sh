@@ -30,6 +30,6 @@ cat FacePerformanceTests/Checks.swift >>"$tmp/main.swift"
 # not replace ARKit or GameController with a "passed" device test on Linux.
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$tmp/modules" -j "${SWIFT_JOBS:-2}" \
     Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,SVGParser,FacePerformance}.swift \
-    Animuse/Character/{CharacterFactory,Look}.swift Animuse/App/{AppModel+FacePerformance,AppModel+ActionInstances}.swift "$tmp/main.swift" -o "$tmp/test"
+    Animuse/Character/SampleProject.swift NativeTests/MannequinFixture.swift Animuse/App/{AppModel+FacePerformance,AppModel+ActionInstances}.swift "$tmp/main.swift" -o "$tmp/test"
 "$tmp/test" "${PERFORMANCE_OUTPUT:-$tmp}"
 python3 FacePerformanceTests/pixels.py "${PERFORMANCE_OUTPUT:-$tmp}"

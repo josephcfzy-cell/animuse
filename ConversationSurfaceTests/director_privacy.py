@@ -23,7 +23,6 @@ def ordered(section, *needles):
 
 panel = read("UI/AIPanel.swift")
 sheet = read("UI/DirectorSheet.swift")
-classic = read("UI/ShortFilmSheet.swift")
 production = read("App/AppModel+FilmAgent.swift")
 controller = read("App/AppModel+Chat.swift")
 for view in (panel, read("UI/ChatView.swift")):
@@ -33,7 +32,7 @@ ordered(panel, "private func planDraft()", "needsSpeechPreview(goal)", "pendingP
         "await vm.runPlanner(prompt:request.text)")
 ordered(sheet, "request.localOnly || privacy.locked", "privacy.observe(value)", "field.wrappedValue = value",
         "privacy.observe(request.brief)", "brief = request.brief")
-for field in ["$brief", "$localCast", "$notes", "binding.title", "binding.shots[i].beat"]:
+for field in ["$brief", "$notes", "binding.title", "binding.shots[i].beat"]:
     ordered(sheet, f"guarded({field})")
 ordered(sheet, "guarded($requiredNames)", "guarded($requiredNames)")
 ordered(sheet, "private func service()", "let authorize:", "guard current, cloud",
@@ -41,18 +40,18 @@ ordered(sheet, "private func service()", "let authorize:", "guard current, cloud
         "trace:trace,authorize:authorize")
 ordered(read("App/ProductionAgent.swift"), "for attempt in 1...2", "try await authorize()", "FilmCloudPlanner.text(")
 ordered(sheet, "private func plan()", "let client = try service()", "VoicePlan.parse(clean).story",
-        "VoicePlan.parse(DirectorDraftPrivacy.goal(notes)).story", "client.ask(DirectorBoard.self",
+        "VoicePlan.parse(DirectorDraftPrivacy.goal(notes)).story",
+        "client.reviewedBoard(system:instruction,input:input,brief:visualBrief)",
         "try client.authorize?()", "board = response")
 ordered(sheet, "private func render()", "privacy.check(draftFields,remote:false)",
         "let client = try service()", "client.ask(DirectorDrawing.self", "try client.authorize?()")
 if "ensureCloudModel(" in sheet or '修改："+notes' in sheet:
     raise AssertionError("unapproved provider discovery or raw revision forwarding")
-ordered(classic, "privacy.observe(value)", "let useTemplate = localTemplate", "privacy.check([story],remote:remote",
-        "vm.requestShortFilmDraft(", "guard !privacy.locked", "!privacy.locked && !vm.miMoAPIKey.isEmpty")
 ordered(controller, "let previewOnly = !inChat ||", "!inChat && FilmAgentStory.needsSpeechPreview(filmText)",
         "DirectorRequest(brief:filmText,localOnly:localOnly", "assets:.init(previewOnly:previewOnly,draft:raw)")
 ordered(production, "VoicePlan.parse(raw)", "!FilmAgentStory.unparsedSpeech(voicePlan.story)",
-        "usesCloud = !localOnly", "client.ask(DirectorBoard.self")
+        "usesCloud = !explicitOffline && !offline && effectivePlannerKind == .cloud",
+        "client.reviewedBoard(system:instruction")
 # An exact local handoff may reach the picker. A zero-action refusal must
 # stop locally before the generic Agent sees a rejected path.
 ordered(controller, "if let goal = agentGoal, agentFilm == nil", "StudioDirectory.handoff(goal)?.plan",

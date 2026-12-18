@@ -24,7 +24,7 @@ film="${FILM_DIR:-Animuse/App}"
   sed -n '/^    var portableMediaBusy:/,/^    }/p' Animuse/App/AppModel+PortableMedia.swift
   echo '}'
 } > "$work/Methods.swift"
-sources=( Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,LayerTransfer,PortableMedia,MouthTrack,AutoRigger,MaskAnalyzer,FilmReferenceRig,FilmExposureRenderer,SceneComposer,CinemaLighting,CinemaHarbor,CinemaDistrict,CinemaHeroDetail,SVGParser}.swift
+sources=( Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,LayerTransfer,PortableMedia,MouthTrack,AutoRigger,MaskAnalyzer,FilmReferenceRig,FilmExposureRenderer,SVGParser}.swift
   Animuse/Audio/{AudioMixEngine,VoiceSamples,AudioEnvelope}.swift Animuse/IO/{PortableMediaFiles,ChatAttachmentImporter}.swift
   Animuse/App/{ChatAttachment,ChatAttachmentDraft}.swift "$film"/{DirectorArt,DirectorStage,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap}.swift
   ChatAttachmentTests/Host.swift "$work/Methods.swift" ChatAttachmentTests/{Checks,ProfileChecks,StoryPlateChecks}.swift )

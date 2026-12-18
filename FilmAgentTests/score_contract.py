@@ -15,7 +15,7 @@ def in_order(text, *parts):
 
 
 in_order(controller, "var instruction = DirectorBoard.instructions", "try board.checked(brief:brief)",
-         "client.ask(DirectorBoard.self,system:instruction", "let board = voicePlan.paced(script.board)",
+         "client.reviewedBoard(system:instruction", "let board = voicePlan.paced(script.board)",
          "let muted = FilmAgentStory.muted(brief)", "if muted {",
          "let wantMusic = film.audio == nil && FilmAgentStory.music(brief)",
          "wantMusic ? try board.musicPlan(seconds) : nil", "AudioMixFiles.render(mix",
@@ -26,7 +26,8 @@ in_order(board, "case felt, strings, pulse, bed", "let cue, cue != .bed, (0...75
          "try shot.checkedCue(number:i+1)", "case .some(.bed):", "continue",
          "range.lowerBound + shot.cueOffset(in:range)", "frames:(range.upperBound-start)*2000",
          "cue.makeClip(start:Double(start)/24", "try mix.validate()")
-in_order(editor, "musicEnabled:music", "Toggle(\"按分镜配乐", "client.ask(DirectorBoard.self",
+in_order(editor, "musicEnabled:music", "Toggle(\"按分镜配乐",
+         "client.reviewedBoard(system:instruction,input:input,brief:visualBrief)",
          "if music {", "let mix = try b.music(seconds)", "struct DirectorShotEditor",
          "revised.cueAt = nil", "if musicEnabled {", "value:cueEntry,in:0...75")
 in_order(wire_fixture, "CloudProvider.anthropic,.openAI", "FilmFixture.reset(boards:[bad,board])",

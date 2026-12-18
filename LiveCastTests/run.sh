@@ -33,6 +33,6 @@ sed -e '/^import UIKit$/d' -e '/^import Combine$/d' Animuse/App/LiveCastMonitor.
 # not replace ARKit or GameController with a "passed" device test on Linux.
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$tmp/modules" -j "${SWIFT_JOBS:-2}" \
     Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,SVGParser,FacePerformance,LiveCast,LiveCastExchange}.swift \
-    Animuse/Character/{CharacterFactory,Look}.swift Animuse/App/{AppModel+FacePerformance,AppModel+ActionInstances,AppModel+LiveCast}.swift LiveCastTests/Adapters.swift "$tmp/Presenter.swift" "$tmp/main.swift" -o "$tmp/test"
+    Animuse/Character/SampleProject.swift NativeTests/MannequinFixture.swift Animuse/App/{AppModel+FacePerformance,AppModel+ActionInstances,AppModel+LiveCast}.swift LiveCastTests/Adapters.swift "$tmp/Presenter.swift" "$tmp/main.swift" -o "$tmp/test"
 "$tmp/test" "${LIVECAST_OUTPUT:-$tmp}"
 python3 LiveCastTests/pixels.py "${LIVECAST_OUTPUT:-$tmp}"

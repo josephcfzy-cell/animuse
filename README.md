@@ -24,7 +24,7 @@
 
 ## Stage 23 制作流程与 AI 调用
 
-本轮扩展原有 38 个局部制作项目，新增 20 个可预演编辑命令。导入 [五层示例工程](Examples/Stage23/Production.animuse-pack)，在「AI 工具」中选择「制作流程与本机预设」。输入 `检查制作流程 R06` 查看用法。
+本轮扩展原有 38 个局部制作项目，新增 19 个可预演编辑命令。导入 [五层示例工程](Examples/Stage23/Production.animuse-pack)，在「AI 工具」中选择「制作流程与本机预设」。输入 `检查制作流程 R06` 查看用法。
 
 [试用与验收说明](docs/STAGE23.md) · [逐项清单](docs/STAGE23-38.csv) · [调用样例](Examples/Stage23/Commands.json) · [工具 ID](docs/STAGE23-IDS.json) · [源码检查结果](docs/STAGE23-CHECKS.txt) · [完整测试入口](Stage23Tests/run.sh)
 
@@ -54,7 +54,7 @@
 
 **Parity 版：** [Moho Pro 功能清单](docs/MOHO-PARITY.md) · [验收方法](docs/MOHO-ACCEPTANCE.md) · [星台制作验收工程](Examples/Parity/README.md)。清单分别标注限制和真机验证状态，不以菜单数量宣称等价。
 
-**Studio 更新：** [Moho Pro 对标、已补功能及真机验收范围](MOHO-PRO-BENCHMARK.md) · [新增 AI 工具](docs/STUDIO-AI.md) · [有声样片《有船回港》](Examples/Studio/README.md)。
+**Studio 更新：** [Moho Pro 对标、已补功能及真机验收范围](MOHO-PRO-BENCHMARK.md) · [新增 AI 工具](docs/STUDIO-AI.md)。
 
 ## 用法（v2.0：对话即操作）
 
@@ -172,7 +172,7 @@ Animuse/
 Tests/main.swift   纯 Swift 核心的命令行回归测试（Linux/macOS 都能跑）
 ```
 
-核心层（Core / Character / AI）只依赖 Foundation，`swiftc` 可直接编译——`Tests/main.swift` 覆盖：仿射变换、轨道插值、角色骨架朝向、权重归一、22 个预设、口型层顺序、JSON 往返、内置规划器、目标解析、IK、ZIP 写出。
+核心层（Core / Character / AI）只依赖 Foundation，`swiftc` 可直接编译——`Tests/main.swift` 覆盖：仿射变换、轨道插值、测试人偶骨架朝向、权重归一、动作预设、口型层顺序、JSON 往返、内置规划器、目标解析、IK、ZIP 写出。
 
 ### AI 层怎么保证动作不飘
 

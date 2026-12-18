@@ -13,6 +13,31 @@ func check(_ cond: Bool, _ name: String) {
     if cond { print("PASS \(name)") } else { failures += 1; print("FAIL \(name)") }
 }
 
+/// The test mannequin plus the three-bone tail chain the physics tests swing.
+func tailProject() -> Project {
+    var p = MannequinFixture.project()
+    let origin = Vec2(p.canvasWidth / 2, p.canvasHeight * 0.78)
+    func place(_ v: Vec2) -> Vec2 { v + origin }
+    let hips = p.bones.first { $0.name == "hips" }!
+    let rest = Pose(project: p, time: 0)
+    var parentID = hips.id
+    var parentRest = rest.boneRest[hips.id] ?? .identity
+    var parentTail = place(Vec2(30, 8))
+    for (name, angle, length) in [("tail_1", 30.0, 44.0), ("tail_2", -30.0, 40.0), ("tail_3", -90.0, 36.0)] {
+        let worldHead = name == "tail_1" ? place(Vec2(30, 8)) : parentTail
+        let localHead = parentRest.inverted.apply(worldHead)
+        let parentAngleDeg = parentRest.rotation * Angle.rad2deg
+        let restAngle = Angle.normalize((angle - parentAngleDeg) * Angle.deg2rad) * Angle.rad2deg
+        let b = Bone(name: name, parentID: parentID, head: localHead, length: length, restAngle: restAngle,
+                     colorHex: "#FF2D55", tags: ["tail"])
+        p.bones.append(b)
+        parentRest = parentRest * AffineTransform.translation(localHead) * AffineTransform.rotation(radians: restAngle * Angle.deg2rad)
+        parentID = b.id
+        parentTail = parentRest.apply(Vec2(length, 0))
+    }
+    return p
+}
+
 // Editor clock preserves elapsed time at a wrap and stops precisely for non-looping playback.
 do {
     let wrap = PlaybackClock.advance(from: 1.98, by: 0.07, duration: 2, loop: true)
@@ -39,34 +64,33 @@ var d = Track(defaultValue: 1, isDiscrete: true); d.setKey(time: 1, value: 3)
 check(d.value(at: 0.5) == 1 && d.value(at: 1.5) == 3, "discrete track")
 for e in Easing.allCases { check(abs(e.apply(0) - (e == .easeInElastic || e == .easeOutBounce ? 0 : 0)) < 1e-9 && abs(e.apply(1) - 1) < 1e-9, "easing \(e.rawValue) endpoints") }
 
-for preset in CharacterSpec.Preset.allCases {
-    let spec = CharacterSpec(preset: preset, scale: 1, position: Vec2(540, 1500))
-    let build = CharacterFactory.make(spec)
+do {
+    let build = MannequinFixture.build(scale: 1, position: Vec2(540, 1500))
     var project = Project(name: "test"); project.layers = build.layers; project.bones = build.bones
     let pose = Pose(project: project, time: 0)
     var ok = true
     for b in build.bones { if pose.boneHead(b).distance(to: pose.restHead(b)) > 1e-9 { ok = false } }
-    check(ok, "\(preset.rawValue): rest == t0 pose")
+    check(ok, "mannequin: rest == t0 pose")
     let hipsB = build.bones.first { $0.name == "hips" }!, headB = build.bones.first { $0.name == "head" }!
-    check(pose.restHead(hipsB).distance(to: Vec2(540, 1500)) < 1e-9 && pose.restHead(headB).distance(to: Vec2(540, 1340)) < 1e-9, "\(preset.rawValue): skeleton placed with the art \(pose.restHead(headB))")
+    check(pose.restHead(hipsB).distance(to: Vec2(540, 1500)) < 1e-9 && pose.restHead(headB).distance(to: Vec2(540, 1340)) < 1e-9, "mannequin: skeleton placed with the art \(pose.restHead(headB))")
     let headLayer2 = build.layers.first { $0.name == "head" }!
-    check(headLayer2.bounds.contains(pose.restHead(headB)) || headLayer2.bounds.contains(pose.restTail(headB)), "\(preset.rawValue): head bone inside head art")
+    check(headLayer2.bounds.contains(pose.restHead(headB)) || headLayer2.bounds.contains(pose.restTail(headB)), "mannequin: head bone inside head art")
     let boneIDs = Set(build.bones.map { $0.id })
-    check(build.layers.allSatisfy { $0.boundBoneIDs.allSatisfy(boneIDs.contains) }, "\(preset.rawValue): layer bone refs valid")
-    check(build.layers.filter { $0.boundBoneIDs.count > 4 }.isEmpty, "\(preset.rawValue): <=4 bones per layer")
+    check(build.layers.allSatisfy { $0.boundBoneIDs.allSatisfy(boneIDs.contains) }, "mannequin: layer bone refs valid")
+    check(build.layers.filter { $0.boundBoneIDs.count > 4 }.isEmpty, "mannequin: <=4 bones per layer")
     var seen = Set<UUID>(); var ordered = true
     for b in project.orderedBones { if let p = b.parentID, !seen.contains(p) { ordered = false }; seen.insert(b.id) }
-    check(ordered, "\(preset.rawValue): orderedBones topological")
+    check(ordered, "mannequin: orderedBones topological")
     let lengths = Dictionary(uniqueKeysWithValues: build.bones.map { ($0.id, $0.length) })
     let mesh = MeshBuilder.build(bounds: Rect(center: Vec2(0, 0), size: Vec2(100, 100)), columns: 4, rows: 4, bones: build.bones.prefix(3).map { $0.id }, mode: .smooth, rest: pose.boneRest, lengths: lengths)
-    check(mesh.vertices.allSatisfy { abs($0.boneWeight.reduce(0, +) - 1) < 1e-9 }, "\(preset.rawValue): smooth weights normalized")
+    check(mesh.vertices.allSatisfy { abs($0.boneWeight.reduce(0, +) - 1) < 1e-9 }, "mannequin: smooth weights normalized")
     check(mesh.indices.count == 4 * 4 * 6, "grid index count")
     let head = build.bones.first { $0.name == "head" }!
-    check(pose.boneTail(head).y < pose.boneHead(head).y, "\(preset.rawValue): head points up")
+    check(pose.boneTail(head).y < pose.boneHead(head).y, "mannequin: head points up")
     let armL = build.bones.first { $0.name == "arm_l_fore" }!
     let armR = build.bones.first { $0.name == "arm_r_fore" }!
-    check(pose.boneTail(armL).x > pose.boneHead(armL).x && pose.boneTail(armR).x < pose.boneHead(armR).x, "\(preset.rawValue): arms splay outward")
-    check(pose.restHead(head).distance(to: pose.boneHead(build.bones.first { $0.name == "spine" }!)) < 200, "\(preset.rawValue): head sits above spine")
+    check(pose.boneTail(armL).x > pose.boneHead(armL).x && pose.boneTail(armR).x < pose.boneHead(armR).x, "mannequin: arms splay outward")
+    check(pose.restHead(head).distance(to: pose.boneHead(build.bones.first { $0.name == "spine" }!)) < 200, "mannequin: head sits above spine")
     var fail: [String] = []
     for presetName in MotionLibrary.names {
         var p = project
@@ -75,8 +99,8 @@ for preset in CharacterSpec.Preset.allCases {
         let animated = p.bones.contains { !$0.anim.isEmpty } || p.layers.contains { !$0.anim.isEmpty } || !p.camera.isEmpty
         if !(end > 0 && animated) { fail.append(presetName) }
     }
-    if preset != .cat { fail.removeAll { $0 == "tailwag" || $0 == "noise" } }
-    check(fail.isEmpty, "\(preset.rawValue): all presets apply \(fail)")
+    fail.removeAll { $0 == "tailwag" || $0 == "noise" }
+    check(fail.isEmpty, "mannequin: all presets apply \(fail)")
 
     var p3 = project
     MotionLibrary.apply(MotionRequest(preset: "wave", start: 0, repeatCount: 2), to: &p3)
@@ -109,7 +133,7 @@ for preset in CharacterSpec.Preset.allCases {
         let desc = plan.actions.map { "\($0.preset)x\($0.repeatCount)@\($0.start)" }.joined(separator: " ")
         print("  plan [\(prompt)] -> \(desc) | \(rep.summary) end=\(rep.end) dur=\(p.duration)")
     }
-    if preset == .blob {
+    do {
         let p = BuiltInPlanner.plan(prompt: "挥挥手然后跳两下")
         check(p.actions.count == 2 && p.actions[0].preset == "wave" && p.actions[1].preset == "jump" && p.actions[1].repeatCount == 2, "builtin: wave then jump x2")
         let pWalk = BuiltInPlanner.plan(prompt: "一边走一边说话")
@@ -141,7 +165,7 @@ for preset in CharacterSpec.Preset.allCases {
 
 // ---------- Scene / AI features ----------
 do {
-    var p = SampleProject.make()
+    var p = MannequinFixture.project()
     // SVG
     let svg = "<svg viewBox=\"0 0 100 100\"><g transform=\"translate(10,20) scale(2)\"><path d=\"M0 0 L10 0 l0 10 h-10 z\" fill=\"#ff0000\" fill-opacity=\"0.5\"/><circle cx=\"5\" cy=\"5\" r=\"3\" fill=\"rgb(0,255,0)\"/></g><rect x=\"50\" y=\"50\" width=\"20\" height=\"10\" rx=\"3\" fill=\"blue\" stroke=\"black\" stroke-width=\"2\"/><polygon points=\"0,90 10,80 20,90\" fill=\"#00f\" opacity=\"0.5\"/></svg>"
     let parsed = SVGParser.parse(svg)
@@ -200,7 +224,7 @@ do {
     pSmart.bones[pSmart.boneIndex(headB.id)!].anim.rotation.setKey(time: 1, value: -60)
     check(Pose(project: pSmart, time: 0).activeSwitchChild(eyesL)?.name == "eyes_closed" && Pose(project: pSmart, time: 1).activeSwitchChild(eyesL)?.name == "eyes_open", "smart bone: tilt closes eyes")
     // Action library
-    var p3 = SampleProject.make()
+    var p3 = MannequinFixture.project()
     MotionLibrary.apply(MotionRequest(preset: "wave", start: 0, repeatCount: 2, intensity: 1), to: &p3)
     let clip = ActionLibrary.save(p3, name: "greet", from: 0, to: 1.6)
     check(clip.duration == 1.6 && clip.bones[clip.bones.keys.first!] != nil, "action clip saved")
@@ -220,7 +244,7 @@ do {
     check(endCycle == 3 && cycleFixture.duration == 3 &&
           cycleFixture.camera.zoom.value(at:2.5) == 2, "cycle repeats the editable camera to \(endCycle)")
     // Physics
-    var p4 = SampleProject.character(.cat)
+    var p4 = tailProject()
     MotionLibrary.apply(MotionRequest(preset: "dance", start: 0, duration: 2, intensity: 1), to: &p4)
     PhysicsBaker.enable(on: &p4, tags: ["tail"], stiffness: 140, damping: 11)
     let n = PhysicsBaker.bake(project: &p4, fps: 30)
@@ -242,14 +266,14 @@ do {
     check(BuiltInPlanner.plan(prompt: "循环 3 遍").actions.first?.repeatCount == 3, "builtin: cycle x3")
     check(BuiltInPlanner.plan(prompt: "尾巴加惯性").actions.first?.preset == "dynamics", "builtin: dynamics")
     // Apply a full scene plan end-to-end
-    var p5 = SampleProject.character(.cat)
+    var p5 = tailProject()
     let full = BuiltInPlanner.plan(prompt: "夜空背景，萤火飞舞，加个标题「Neko」，尾巴加惯性，跳个舞，镜头跟随", layerNames: [])
     let r5 = ActionApplier.apply(full, to: &p5, at: 0)
     check(r5.items.allSatisfy { $0.isOK }, "scene plan applied \(r5.items.map { $0.status })")
     check(p5.backgroundGradient != nil && p5.layers.contains { $0.kind == .text } && p5.layers.contains { $0.kind == .particle } && p5.bones.contains { $0.dynamics != nil } && !p5.camera.x.isEmpty, "scene plan result complete")
     check(p5.smartBoneList.isEmpty, "no smart bone unless asked")
     // Auto-bind a prop placed over the head → head bone
-    var p6 = SampleProject.make()
+    var p6 = MannequinFixture.project()
     let headLayer = p6.layers.first { $0.name == "head" }!
     let star = PropFactory.makeLayer(name: "star", art: PropFactory.art("star", colorHex: "#FFD60A"), position: headLayer.bounds.center, size: 160, order: 999, tags: ["prop"])
     p6.layers.append(star)
@@ -338,7 +362,7 @@ func checkProject(_ p: Project, step: Int) {
     }
 }
 
-var p = SampleProject.make()
+var p = MannequinFixture.project()
 checkProject(p, step: 0)
 let shapes = PropFactory.names
 let stressSteps = max(0, min(250, Int(ProcessInfo.processInfo.environment["ANIMUSE_STRESS_STEPS"] ?? "") ?? 250))
@@ -346,7 +370,7 @@ for step in 1..<(stressSteps + 1) {
     let op = rint(0, 22)
     switch op {
     case 0:
-        CharacterFactory.insert(CharacterSpec(preset: [.blob, .robot, .cat][rint(0, 2)], scale: Double(rint(5, 15)) / 10, position: Vec2(Double(rint(0, 1080)), Double(rint(0, 1920)))), into: &p)
+        MannequinFixture.insert(into: &p, scale: Double(rint(5, 15)) / 10, position: Vec2(Double(rint(0, 1080)), Double(rint(0, 1920))))
     case 1:
         if let b = pick(p.bones) { p.removeBone(b.id) }
     case 2:
@@ -395,7 +419,7 @@ for step in 1..<(stressSteps + 1) {
             _ = ClothRigger.makeGrid(layer: l, parent: b.id, into: &p, columns: rint(1, 5), rows: rint(1, 5), stiffness: Double(rint(30, 200)), damping: Double(rint(2, 15)), wind: Double(rint(0, 12)), tearDistance: [0, 0, 6, 30][rint(0, 3)])
         }
     case 17:
-        if let t = pick(SceneTemplates.all()) { _ = SceneTemplates.instantiate(t.id, into: &p) }
+        break
     case 18:
         var a = ActionSpec(); a.preset = "weights"; a.target = ""; a.from = 0; a.to = Double(rint(1, 10)) / 10
         _ = ActionApplier.apply(plan(a), to: &p, at: 0)
@@ -443,12 +467,12 @@ failures += failCount
 do {
     var tr = Track(); tr.setKey(time: .nan, value: 1); tr.setKey(time: 1, value: .infinity); tr.setKey(time: -1, value: 2); tr.setKey(time: 1e9, value: 2)
     check(tr.keys.isEmpty, "track ignores non-finite keys")
-    var pp = SampleProject.make()
+    var pp = MannequinFixture.project()
     for s in ["", "{}", "[]", "null", "{\"actions\":{\"a\":1}}", "{\"actions\":[{\"preset\":123,\"duration\":\"abc\"}]}", "{\"actions\":[{\"preset\":\"wave\",\"start\":1e308,\"duration\":-5,\"repeatCount\":99999,\"intensity\":0}]}", "<script>", "```json\n{\"actions\":[{\"preset\":\"nod\"}]}\n```"] {
         if let plan = try? PlanParser.parse(s) {
             _ = ActionApplier.apply(plan, to: &pp, at: 0)
             check(pp.duration.isFinite && pp.duration < 1000, "plan clamp for \(s.prefix(30)) dur=\(pp.duration)")
-            pp = SampleProject.make()
+            pp = MannequinFixture.project()
         }
     }
     for svg in ["", "<svg>", "<svg><path d=\"M\"/></svg>", "<path d=\"Mabc L x y Z\"/>", "<circle cx=\"a\" r=\"b\"/>", "<g transform=\"rotate(a b c)\"><rect x=\"1e999\" width=\"nan\"/></g>", "<polygon points=\"1,2,3\"/>", "M", "M1,1,2,2,3,3"] {
@@ -460,7 +484,7 @@ do {
         let pl = BuiltInPlanner.plan(prompt: prompt, layerNames: ["body"])
         _ = ActionApplier.apply(pl, to: &pp, at: 0)
         check(pp.duration.isFinite, "builtin clamp for \(prompt.prefix(12))")
-        pp = SampleProject.make()
+        pp = MannequinFixture.project()
     }
     for t in [-5.0, 0, 1e6, .infinity] {
         let P = Pose(project: pp, time: t)
@@ -468,12 +492,12 @@ do {
     }
     let mesh = MeshBuilder.build(bounds: Rect.zero, columns: 1, rows: 1, bones: [], mode: .rigid, rest: [:], lengths: [:])
     check(mesh.vertices.count == 4, "zero-size mesh ok")
-    var tiny = SampleProject.make(); tiny.duration = 0.5; tiny.fps = 0; ActionApplier.clearAnimation(&tiny)
+    var tiny = MannequinFixture.project(); tiny.duration = 0.5; tiny.fps = 0; ActionApplier.clearAnimation(&tiny)
     check(PhysicsBaker.bake(project: &tiny, fps: 0) == 0, "bake with fps 0")
     tiny.fps = 30
     PhysicsBaker.enable(on: &tiny, tags: ["head"])
     check(PhysicsBaker.bake(project: &tiny, fps: 30) == 1, "bake single bone without keys")
-    var pp2 = SampleProject.make(); pp2.fps = 30
+    var pp2 = MannequinFixture.project(); pp2.fps = 30
     _ = ActionApplier.apply(plan({ var a = ActionSpec(); a.preset = "cycle"; a.repeatCount = 1000; return a }()), to: &pp2, at: 0)
     check(pp2.duration <= 1000, "cycle repeat clamp dur=\(pp2.duration)")
 }
@@ -500,7 +524,7 @@ do {
     check(tr2.value(at: 0.6) > 10.0, "bezier keyframe overshoots (\(tr2.value(at: 0.6)))")
     check(tr2.value(at: 1.0) == 10 && abs(tr2.value(at: 0)) < 1e-9, "bezier keyframe endpoints")
     // angle constraint
-    var pc = SampleProject.make()
+    var pc = MannequinFixture.project()
     let headRest = Pose(project: pc, time: 0).boneWorldAngle(pc.bones.first { $0.name == "head" }!)
     let hi = pc.boneIndex(pc.bones.first { $0.name == "head" }!.id)!
     pc.bones[hi].constraints = AngleConstraint(minDeg: -30, maxDeg: 30)
@@ -529,14 +553,14 @@ do {
     let sc = Pose(project: pc, time: 0).particleTransforms[pl.id]!
     check(sc.count == 3 && sc[1].transform.tx == 30 && sc[1].transform.ty == 40, "scatter points fixed positions")
     // wind + floor
-    var pw = SampleProject.character(.cat)
+    var pw = tailProject()
     MotionLibrary.apply(MotionRequest(preset: "dance", start: 0, duration: 2), to: &pw)
     for i in pw.bones.indices where pw.bones[i].tags.contains("tail") { pw.bones[i].dynamics = BoneDynamics(stiffness: 120, damping: 6, wind: 3, floorY: nil) }
     _ = PhysicsBaker.bake(project: &pw, fps: 30)
     let tailW = pw.bones.first { $0.name == "tail_3" }!
     let vals = tailW.anim.rotation.keys.map { $0.value }
     check(vals.max()! - vals.min()! > 5, "wind adds tail motion (range \(vals.max()! - vals.min()!))")
-    var pf = SampleProject.make()
+    var pf = MannequinFixture.project()
     let legIdx = pf.boneIndex(pf.bones.first { $0.name == "leg_l_lower" }!.id)!
     pf.bones[legIdx].dynamics = BoneDynamics(stiffness: 100, damping: 5, wind: 0, floorY: 1660)
     MotionLibrary.apply(MotionRequest(preset: "jump", start: 0), to: &pf)
@@ -592,7 +616,7 @@ do {
     check(abs((sw?.anim.switchIndex.keys[2].time ?? -1) - 4.0 / 30.0) < 1e-9, "sequence keys every 2 frames")
     check(seq.duration >= 0.2 && seq.layers.filter { $0.parentID != nil }.count == 3, "sequence children + duration")
     // markers
-    seq.addMarker(time: 2, name: "hit"); seq.addMarker(time: 0.5, name: "start"); seq.addMarker(time: 2.01, name: "dupe")
+    seq.addMarker(time: 2, name: "hit"); seq.addMarker(time: 0.5, name: "start"); seq.addMarker(time: 2, name: "dupe")
     check(seq.markersList.count == 2 && seq.sortedMarkers.first?.name == "start", "markers sorted + deduped")
     seq.removeMarker(id: seq.sortedMarkers.first!.id)
     check(seq.markersList.count == 1, "marker removed")
@@ -600,7 +624,7 @@ do {
 
 // ---------- v1.2 AI presets ----------
 do {
-    var p = SampleProject.make()
+    var p = MannequinFixture.project()
     for q in ["撒一些星星", "加个标记 冲刺", "头部角度限制 -30 到 30", "把身体上半部分绑到胸", "画一只猫并自动绑骨"] {
         let pl = BuiltInPlanner.plan(prompt: q, layerNames: ["body", "head"])
         print("  v12 plan [\(q)] -> \(pl.actions.map { $0.preset + ($0.shape.isEmpty ? "" : "[" + $0.shape + "]") + ($0.target.isEmpty ? "" : "→" + $0.target) }.joined(separator: " "))")
@@ -609,12 +633,12 @@ do {
     check(BuiltInPlanner.plan(prompt: "加个标记 冲刺").actions.contains { $0.preset == "marker" && $0.text == "冲刺" }, "builtin: marker named")
     let lim = BuiltInPlanner.plan(prompt: "头部角度限制 -30 到 30").actions.first { $0.preset == "constraint" }
     check(lim != nil && lim!.from == -30 && lim!.to == 30 && lim!.target == "head", "builtin: angle limits")
-    var pa = SampleProject.make()
+    var pa = MannequinFixture.project()
     let r1 = ActionApplier.apply(BuiltInPlanner.plan(prompt: "把身体上半部分绑到胸", layerNames: []), to: &pa, at: 0)
     let body = pa.layers.first { $0.name == "body" }!
     let spine = pa.bones.first { $0.name == "spine" }!
     check(r1.items.allSatisfy { $0.isOK } && (body.weightOverrides?.values.contains { $0[spine.id] == 1 } ?? false), "weights preset paints spine onto upper body")
-    var pb = SampleProject.make()
+    var pb = MannequinFixture.project()
     _ = ActionApplier.apply(BuiltInPlanner.plan(prompt: "头部角度限制 -30 到 30", layerNames: []), to: &pb, at: 0)
     let hb = pb.bones.first { $0.name == "head" }!
     check(hb.constraints?.minDeg == -30 && hb.constraints?.maxDeg == 30, "constraint applied to head")
@@ -628,11 +652,11 @@ do {
     check(r2.items[0].isOK && empty.layers.count == 3 && empty.bones.count >= 3, "svg auto → layers + rig (\(r2.items[0].status))")
     check(empty.layers.first { $0.name == "arm_l" }!.boundBoneIDs.count == 1, "svg auto: arm bound")
     // bezier through the plan
-    var pcx = SampleProject.make()
+    var pcx = MannequinFixture.project()
     var raw = ActionSpec(); raw.preset = "raw"; raw.target = "head"; raw.rotate = -20; raw.duration = 1; raw.ease = "bezier"; raw.cp1x = 0.1; raw.cp1y = 1.4; raw.cp2x = 0.4; raw.cp2y = 1
     _ = ActionApplier.apply(plan(raw), to: &pcx, at: 0)
     let head = pcx.bones.first { $0.name == "head" }!
-    let rest = Pose(project: SampleProject.make(), time: 0)
+    let rest = Pose(project: MannequinFixture.project(), time: 0)
     _ = rest
     let v = head.anim.rotation.value(at: 0.6)
     check(v < -20, "bezier raw overshoots (\(v))")
@@ -641,7 +665,7 @@ do {
 // ---------- v1.3: bone collisions, mask auto-rig, visemes, PSD write / 16-bit / flattened ----------
 do {
     // collision: tail pushed into the spine by wind must stay outside the spine capsule
-    var pc = SampleProject.character(.cat)
+    var pc = tailProject()
     let spine = pc.bones.first { $0.name == "spine" }!
     let hips = pc.bones.first { $0.name == "hips" }!
     for i in pc.bones.indices where pc.bones[i].tags.contains("tail") {
@@ -660,7 +684,7 @@ do {
     check(minClear > -3, "collision keeps tail tip out of the spine (clearance \(minClear))")
     // determinism probe: rebuild the identical scenario and compare
     func scenario() -> [Double] {
-        var q = SampleProject.character(.cat)
+        var q = tailProject()
         for i in q.bones.indices where q.bones[i].tags.contains("tail") { q.bones[i].dynamics = BoneDynamics(stiffness: 60, damping: 2, wind: 6, floorY: nil, collide: true, radius: 10) }
         let sp = q.bones.first { $0.name == "spine" }!, hp = q.bones.first { $0.name == "hips" }!
         for i in q.bones.indices where q.bones[i].id == sp.id || q.bones[i].id == hp.id { q.bones[i].dynamics = nil }
@@ -699,7 +723,7 @@ do {
     let keys = Visemes.keys(words: [Visemes.Word(text: "ni hao", start: 0.5, duration: 0.8), Visemes.Word(text: "shijie", start: 2.0, duration: 0.6)], fps: 30, childCount: 4, endTime: 3)
     check(keys.count >= 6 && keys.first?.value == 0 && keys.last?.value == 0, "viseme keys (\(keys.count))")
     check(keys.contains { abs($0.time - 0.5) < 0.02 && $0.value == 1 }, "viseme: 'ni' small at word start")
-    var pm = SampleProject.make()
+    var pm = MannequinFixture.project()
     let mouth = pm.layers.firstIndex { $0.kind == .switchLayer && $0.tags.contains("mouth") }!
     pm.layers[mouth].anim.switchIndex.clear()
     for k in keys { pm.layers[mouth].anim.switchIndex.setKey(time: k.time, value: k.value, easing: .linear) }
@@ -740,7 +764,7 @@ do {
     let rep = ActionApplier.apply(plan, to: &p, at: 0)
     check(rep.items[0].isOK && p.bones.count == 7, "autorig via AI (\(rep.items.map { $0.status }))")
     check(p.layer(p.layers[0].id)!.boundBoneIDs.count == 7, "autorig binds image to all bones")
-    var pd = SampleProject.character(.cat)
+    var pd = tailProject()
     let pdPlan = BuiltInPlanner.plan(prompt: "尾巴加惯性和碰撞", layerNames: [])
     _ = ActionApplier.apply(pdPlan, to: &pd, at: 0)
     check(pd.bones.first { $0.name == "tail_1" }?.dynamics?.collide == true, "dynamics hint enables collision")
@@ -751,7 +775,7 @@ do {
     // cloth grid over a cape, wind → bones swing, sibling columns stay coupled
     var p = SampleProject.blank()
     p.duration = 3
-    CharacterFactory.insert(CharacterSpec(preset: .blob, position: Vec2(540, 1100)), into: &p)
+    MannequinFixture.insert(into: &p, position: Vec2(540, 1100))
     let spine = p.bones.first { $0.name == "spine" }!
     let cape = PropFactory.makeLayer(name: "cape", art: PropFactory.art("cloud", colorHex: "#E8395B"), position: Vec2(540, 600), size: 420, order: 5, tags: ["cape"])
     p.layers.append(cape)
@@ -766,7 +790,7 @@ do {
     func clothProject(coupled: Double) -> Project {
         var q = SampleProject.blank()
         q.duration = 3
-        CharacterFactory.insert(CharacterSpec(preset: .blob, position: Vec2(540, 1100)), into: &q)
+        MannequinFixture.insert(into: &q, position: Vec2(540, 1100))
         let sp = q.bones.first { $0.name == "spine" }!
         let cp = PropFactory.makeLayer(name: "cape", art: PropFactory.art("cloud", colorHex: "#E8395B"), position: Vec2(540, 600), size: 420, order: 5, tags: ["cape"])
         q.layers.append(cp)
@@ -807,40 +831,25 @@ do {
     check(back16[0].rgba[1] == 0x80 && back16[0].rgba[3] == 255, "psd 16-bit round trip pixels (\(back16[0].rgba[0]),\(back16[0].rgba[1]))")
     let data8 = PSDWriter.write(layers: [folder, leaf, end], canvas: (4, 4))
     check(try PSDParser.parse(data8).count == 1, "psd 8-bit with groups parses")
-    // templates
-    for t in SceneTemplates.all() {
-        let p = t.build()
-        check(p.layers.count > 0 || t.id == "psd_stage", "template \(t.id): \(p.layers.count) layers, \(p.bones.count) bones, \(p.duration)s")
-        if t.id == "cloth_flag" { check(p.bones.contains { $0.tags.contains("cloth") }, "template cloth has cloth bones") }
-        if t.id == "night_stage" { check(p.backgroundGradient != nil && p.layers.contains { $0.kind == .text }, "template night has gradient + title") }
-    }
 }
 
 // ---------- v1.4 AI: cloth + template ----------
 do {
     var p = SampleProject.blank()
-    CharacterFactory.insert(CharacterSpec(preset: .blob, position: Vec2(540, 1100)), into: &p)
+    MannequinFixture.insert(into: &p, position: Vec2(540, 1100))
     let cape = PropFactory.makeLayer(name: "cape", art: PropFactory.art("cloud", colorHex: "#E8395B"), position: Vec2(540, 600), size: 420, order: 5, tags: ["cape"])
     p.layers.append(cape)
     let cplan = BuiltInPlanner.plan(prompt: "把 cape 做成布料", layerNames: ["cape"])
     check(cplan.actions.first?.preset == "cloth", "builtin: cloth preset (\(cplan.actions.map { $0.preset }))")
     let rep = ActionApplier.apply(cplan, to: &p, at: 0)
     check(rep.items[0].isOK && p.bones.contains { $0.tags.contains("cloth") }, "cloth via AI (\(rep.items.map { $0.status }))")
-    var q = SampleProject.blank()
-    let tp = BuiltInPlanner.plan(prompt: "用夜空舞台模板", layerNames: [])
-    check(tp.actions.first?.preset == "template" && tp.actions.first?.shape == "night_stage", "builtin: template preset (\(tp.actions.map { $0.preset + ":" + $0.shape }))")
-    let tr = ActionApplier.apply(tp, to: &q, at: 0)
-    check(tr.items[0].isOK && q.backgroundGradient != nil && q.layers.contains { $0.kind == .text }, "template via AI (\(tr.items.map { $0.status }))")
-    var bad = ActionSpec(); bad.preset = "template"; bad.shape = "nope"
-    let br = ActionApplier.apply(plan(bad), to: &q, at: 0)
-    check(!br.items[0].isOK, "unknown template reported")
 }
 
 // ---------- v1.5: cloth self-collision + tear, components, ja/ko/es visemes, PSD adjustments/smart, pack ----------
 do {
     // self-collision: two cloth chains pushed into each other stay apart
     var p = SampleProject.blank(); p.duration = 2
-    CharacterFactory.insert(CharacterSpec(preset: .blob, position: Vec2(540, 1100)), into: &p)
+    MannequinFixture.insert(into: &p, position: Vec2(540, 1100))
     let spine = p.bones.first { $0.name == "spine" }!
     let cape = PropFactory.makeLayer(name: "cape", art: PropFactory.art("cloud", colorHex: "#E8395B"), position: Vec2(540, 600), size: 420, order: 5, tags: ["cape"])
     p.layers.append(cape)
@@ -853,7 +862,7 @@ do {
     check(grid.bones.allSatisfy { $0.dynamics?.selfCollide == true }, "cloth bones self-collide")
     // tearing: tiny tear distance + strong wind snaps some links
     var pt = SampleProject.blank(); pt.duration = 2
-    CharacterFactory.insert(CharacterSpec(preset: .blob, position: Vec2(540, 1100)), into: &pt)
+    MannequinFixture.insert(into: &pt, position: Vec2(540, 1100))
     let spineT = pt.bones.first { $0.name == "spine" }!
     let capeT = PropFactory.makeLayer(name: "cape", art: PropFactory.art("cloud", colorHex: "#E8395B"), position: Vec2(540, 600), size: 420, order: 5, tags: ["cape"])
     pt.layers.append(capeT)
@@ -887,7 +896,7 @@ do {
     let back = try PSDParser.parse(data)
     check(back.count == 2 && back[0].adjustment == "curv" && back[0].visible == false && back[1].adjustment == nil && back[1].width == 2, "psd adjustment placeholder round trip (\(back.map { $0.adjustment ?? "-" }))")
     // pack round trip with audio
-    var pk = SampleProject.make()
+    var pk = MannequinFixture.project()
     pk.audio = AudioTrack(fileName: "voice.m4a", displayName: "voice", duration: 1.5)
     let tmp = testScratch.appendingPathComponent("animuse-pack-test.pack")
     let audioTmp = testScratch.appendingPathComponent("animuse-pack-voice.m4a")
@@ -905,7 +914,7 @@ do {
 // ---------- v1.5 AI: tearable cloth ----------
 do {
     var p = SampleProject.blank(); p.duration = 2
-    CharacterFactory.insert(CharacterSpec(preset: .blob, position: Vec2(540, 1100)), into: &p)
+    MannequinFixture.insert(into: &p, position: Vec2(540, 1100))
     let cape = PropFactory.makeLayer(name: "cape", art: PropFactory.art("cloud", colorHex: "#E8395B"), position: Vec2(540, 600), size: 420, order: 5, tags: ["cape"])
     p.layers.append(cape)
     let plan = BuiltInPlanner.plan(prompt: "把 cape 做成会撕裂的布料", layerNames: ["cape"])
@@ -916,7 +925,11 @@ do {
 
 // ---------- perf probe ----------
 do {
-    var p = SceneTemplates.clothDemo()
+    var p = MannequinFixture.project()
+    let spine = p.bones.first { $0.name == "spine" }!
+    let cape = PropFactory.makeLayer(name: "cape", art: PropFactory.art("cloud", colorHex: "#E8395B"), position: Vec2(540, 600), size: 420, order: 5, tags: ["cape"])
+    p.layers.append(cape)
+    _ = ClothRigger.makeGrid(layer: cape, parent: spine.id, into: &p, columns: 3, rows: 3, stiffness: 60, damping: 5, wind: 4)
     let t0 = Date()
     _ = PhysicsBaker.bake(project: &p, fps: 30)
     let bake = Date().timeIntervalSince(t0)
@@ -942,7 +955,7 @@ do {
 
 // ---------- third bug-hunt round: cycles, RLE PSD, deflated zip, encoder ----------
 do {
-    var cyc = SampleProject.make()
+    var cyc = MannequinFixture.project()
     let b0 = cyc.bones[0], b1 = cyc.bones[1]
     cyc.bones[cyc.boneIndex(b0.id)!].parentID = b1.id
     cyc.bones[cyc.boneIndex(b1.id)!].parentID = b0.id
@@ -950,7 +963,7 @@ do {
     _ = Pose(project: cyc, time: 0.5).boneWorld.count
     cyc.removeBone(b0.id)
     check(!cyc.bones.contains { $0.id == b0.id }, "bone cycle: removeBone terminates")
-    var lc = SampleProject.make()
+    var lc = MannequinFixture.project()
     let l0 = lc.layers[0], l1 = lc.layers[1]
     lc.layers[lc.layerIndex(l0.id)!].parentID = l1.id
     lc.layers[lc.layerIndex(l1.id)!].parentID = l0.id
@@ -990,14 +1003,14 @@ do {
     } catch { check(false, "unexpected error type") }
     let e1 = JSONEncoder(), e2 = JSONEncoder()
     e1.outputFormatting = [.sortedKeys]
-    let sp = SampleProject.make()
+    let sp = MannequinFixture.project()
     let d1 = try e1.encode(sp), d2 = try e2.encode(sp)
     check(try JSONDecoder().decode(Project.self, from: d1) == JSONDecoder().decode(Project.self, from: d2), "independent encoders decode equal")
     for (a, b) in [(Vec2(0.5, 0), Vec2(0.5, 1)), (Vec2(0, 0), Vec2(1, 1)), (Vec2(0.3, 1.5), Vec2(0.7, -0.5))] {
         let bz = CubicBezier(cp1: a, cp2: b)
         check((0...10).allSatisfy { bz.value(x: Double($0) / 10).isFinite }, "bezier finite for \(a)/\(b)")
     }
-    var cs = SampleProject.make()
+    var cs = MannequinFixture.project()
     let head = cs.bones.first { $0.name == "head" }!
     let hi = cs.boneIndex(head.id)!
     cs.bones[hi].constraints = AngleConstraint(minDeg: -10, maxDeg: 10)
@@ -1011,7 +1024,7 @@ do {
 do {
     // history
     var hist = History()
-    var p = SampleProject.make()
+    var p = MannequinFixture.project()
     hist.record(current: p, time: 0, label: "a")
     p.duration = 9
     hist.record(current: p, time: 0.1, label: "b")
@@ -1026,7 +1039,7 @@ do {
     _ = hist.undo(current: p, time: 1)
     check(!hist.canUndo && hist.undo(current: p, time: 1) == nil, "undo stack empties")
     // clipboard layer with bones
-    var src = SampleProject.character(.cat)
+    var src = MannequinFixture.project()
     let headL = src.layers.first { $0.name == "head" }!
     let clip = Clipboard.copyLayer(headL.id, from: src, includeBones: true)
     let l0 = src.layers.count, b0 = src.bones.count
@@ -1044,20 +1057,20 @@ do {
     let armClip = Clipboard.copyBones(src.bones.first { $0.name == "arm_l_upper" }!.id, from: src)
     check(armClip.bones.count == 2, "copy bone chain (2)")
     // flip layer
-    var fl = SampleProject.character(.blob)
+    var fl = MannequinFixture.project()
     let body = fl.layers.first { $0.name == "body" }!
     let before = body.bounds
     Mirror.flipLayer(body.id, in: &fl)
     let after = fl.layer(body.id)!.bounds
     check(abs((before.minX + before.maxX) / 2 + (after.minX + after.maxX) / 2 - 1080) < 1e-6 && abs(before.width - after.width) < 1e-6, "flip layer mirrors around canvas centre")
     // swap pose
-    var sp = SampleProject.make()
+    var sp = MannequinFixture.project()
     let lArm = sp.bones.first { $0.name == "arm_l_fore" }!
     sp.bones[sp.boneIndex(lArm.id)!].anim.rotation.setKey(time: 1, value: 30)
     let n = Mirror.swapPose(project: &sp, at: 1)
     check(n >= 8 && sp.bones.first { $0.name == "arm_r_fore" }!.anim.rotation.value(at: 1) == -30, "swap pose mirrors left→right (\(n))")
     // weight tools
-    var wt = SampleProject.make()
+    var wt = MannequinFixture.project()
     let bodyW = wt.layers.first { $0.name == "body" }!
     WeightTools.smooth(project: &wt, layerID: bodyW.id, passes: 2)
     let over = wt.layer(bodyW.id)!.weightOverrides ?? [:]
@@ -1079,7 +1092,7 @@ do {
     for _ in 0..<2000 { let v = prng.next(); if !(v >= 0 && v < 1) { prngOK = false; break } }
     check(prngOK, "SeededRandom.next() stays in [0, 1)")
     var sizeOK = true
-    var pp = SampleProject.make()
+    var pp = MannequinFixture.project()
     var pa = ActionSpec(); pa.preset = "particles"; pa.shape = "stars"; pa.repeatCount = 40
     _ = ActionApplier.apply(plan(pa), to: &pp, at: 0)
     for (lid, inst) in Pose(project: pp, time: 0.7).particleTransforms { if pp.layer(lid)?.particle != nil { for i in inst { let s = i.transform.scaleX; if s < 0.2 || s > 1.5 { sizeOK = false } } } }
@@ -1087,7 +1100,7 @@ do {
     tr.modifier = .smooth
     check(tr.value(at: 0.5).isFinite, "smooth modifier finite")
     // live IK
-    var ik = SampleProject.make()
+    var ik = MannequinFixture.project()
     let fore = ik.bones.first { $0.name == "arm_r_fore" }!
     let fi = ik.boneIndex(fore.id)!
     let target = Bone(name: "ik_hand", parentID: nil, head: poseTip(ik, fore), length: 20, restAngle: 0, colorHex: "#FF2D55", tags: ["ik"])
@@ -1105,7 +1118,7 @@ do {
     _ = constrained
     check(constrained.distance(to: restTip) < moved.distance(to: restTip), "constraint limits IK reach")
     // expressions + new motions
-    var ex = SampleProject.character(.cat)
+    var ex = MannequinFixture.project()
     let mouth = ex.layers.firstIndex { $0.kind == .switchLayer && $0.tags.contains("mouth") }!
     check(ex.layers[mouth].childIDs.count == 6, "mouth has 6 shapes (\(ex.layers[mouth].childIDs.count))")
     ex.layers[mouth].anim.switchIndex.clear()
@@ -1116,7 +1129,7 @@ do {
     check(Pose(project: ex, time: 0.5).activeSwitchChild(ex.layers[mouth])?.name == "mouth_sad", "expression sad → sad mouth")
     var fails: [String] = []
     for name in ["expression", "shrug", "kick", "punch", "sit", "stand", "look_around", "sneeze", "bow"] {
-        var q = SampleProject.character(.blob)
+        var q = MannequinFixture.project()
         let end = MotionLibrary.apply(MotionRequest(preset: name, start: 0, duration: 1.5, repeatCount: 1, intensity: 1, hint: "happy"), to: &q)
         let animated = q.bones.contains { !$0.anim.isEmpty } || q.layers.contains { !$0.anim.isEmpty }
         if !(end > 0 && animated) { fails.append(name) }
@@ -1129,7 +1142,7 @@ do {
     check(BuiltInPlanner.plan(prompt: "笑一下然后鞠躬").actions.map { $0.preset } == ["expression", "bow"], "builtin: expression + bow")
     check(BuiltInPlanner.plan(prompt: "耸耸肩，踢一脚").actions.map { $0.preset } == ["shrug", "kick"], "builtin: shrug + kick")
     // blend / mask persist
-    var bm = SampleProject.make()
+    var bm = MannequinFixture.project()
     let eye = bm.layers.first { $0.name == "eyes" }!
     bm.layers[bm.layerIndex(eye.id)!].blendMode = .screen
     bm.layers[bm.layerIndex(eye.id)!].maskLayerID = bm.layers.first { $0.name == "head" }!.id
@@ -1157,7 +1170,7 @@ func poseTip(_ p: Project, _ b: Bone) -> Vec2 { Pose(project: p, time: 0).boneTa
 // cloth layers bind 9+ bones: the mesh must blend the 4 nearest of ALL of them (not just the first four)
 do {
     var p = SampleProject.blank(); p.duration = 1
-    CharacterFactory.insert(CharacterSpec(preset: .blob, position: Vec2(540, 1100)), into: &p)
+    MannequinFixture.insert(into: &p, position: Vec2(540, 1100))
     let spine = p.bones.first { $0.name == "spine" }!
     let cape = PropFactory.makeLayer(name: "cape", art: PropFactory.art("cloud", colorHex: "#E8395B"), position: Vec2(540, 600), size: 420, order: 5, tags: ["cape"])
     p.layers.append(cape)
@@ -1186,7 +1199,7 @@ do {
 
 // ---------- fifth round: AI tool presets (retime, modifier, IK, blend, mask) ----------
 do {
-    var p = SampleProject.make()
+    var p = MannequinFixture.project()
     // retime: keys in [0,2] sped up 2×
     let head = p.bones.first { $0.name == "head" }!
     let hi = p.boneIndex(head.id)!
@@ -1218,7 +1231,7 @@ do {
     check(r5.items[0].isOK && p.layers.first { $0.name == "mouth" }!.maskLayerID == p.layers.first { $0.name == "head" }?.id, "mask via AI (\\(r5.items.map { $0.status }))")
     // autoweights via AI
     var w = ActionSpec(); w.preset = "autoweights"; w.target = ""; w.value = 1; w.hint = "mirror"
-    var q = SampleProject.make()
+    var q = MannequinFixture.project()
     let r6 = ActionApplier.apply(plan(w), to: &q, at: 0)
     check(r6.items[0].isOK && !(q.layers.first { $0.name == "body" }!.weightOverrides ?? [:]).isEmpty, "autoweights via AI (\\(r6.items.map { $0.status }))")
     // planner
@@ -1249,7 +1262,7 @@ do {
     check(loopA?.preset == "clip" && loopA?.hint == "loop", "chat: loop")
     check(acts("不要循环").first?.hint == "once", "chat: play once")
     check(acts("24 帧").first?.value == 24, "chat: fps")
-    check(acts("新建一个夜空舞台").first?.preset == "project" && acts("新建一个夜空舞台").first?.shape == "night_stage", "chat: new from template")
+    check(acts("新建一个夜空舞台").first?.preset == "project" && acts("新建一个夜空舞台").first?.shape == "blank", "chat: new blank project without a stock stage")
     check(acts("帮我保存一下").first?.text == "save", "chat: save")
     check(acts("导入一张照片").first?.shape == "image" && acts("给它配音").first?.shape == "audio", "chat: import kinds")
     check(acts("撤销").first?.preset == "undo" && acts("重做").first?.preset == "redo", "chat: undo / redo")
@@ -1268,7 +1281,7 @@ do {
     let pose = acts("2 秒的时候抬起左手").first
     check(pose?.preset == "raw" && pose?.start == 2 && pose?.target == "左手", "chat: timed pose (\(pose?.start ?? -1), \(pose?.target ?? ""))")
     let svc = BuiltInPlannerService()
-    var p = SampleProject.make()
+    var p = MannequinFixture.project()
     let ctx = PlannerContext(project: p)
     check(ctx.scene.isEmpty, "planner context: scene is optional")
     let merged = try await svc.plan(prompt: "挥挥手然后导出 GIF", context: ctx)
@@ -1299,7 +1312,7 @@ do {
     let r3 = ActionApplier.apply(plan(rcA), to: &p, at: 0)
     let greens = p.layers.flatMap { $0.art?.shapes ?? [] }.filter { $0.fillHex == "#00FF00" }.count
     check(r3.items[0].isOK && greens >= 3, "apply recolour (\(greens) shapes)")
-    var tmp = SampleProject.make()
+    var tmp = MannequinFixture.project()
     let rep2 = ActionApplier.apply(BuiltInPlanner.plan(prompt: "挥挥手然后跳两下"), to: &tmp, at: 0)
     check(ChatPlanner.summary(for: rep2).hasPrefix("好了：挥手"), "chat summary (\(ChatPlanner.summary(for: rep2)))")
     check(SceneSummary.describe(p).contains("Clip:") && SceneSummary.describe(p).contains("Characters:"), "scene summary")
@@ -1359,215 +1372,21 @@ do {
 
 
 // ---------- character limbs sit on their bones (regression: shapes built from rig world coords were placed twice) ----------
-for preset in [CharacterSpec.Preset.blob, .robot, .cat] {
-    for sc in [1.0, 1.6] {
-        var p = SampleProject.blank()
-        CharacterFactory.insert(CharacterSpec(preset: preset, scale: sc, position: Vec2(300, 900)), into: &p)
-        let rest = Pose(project: p, time: 0).boneRest
-        var bad: [String] = []
-        for l in p.layers where l.kind == .vector && !l.boundBoneIDs.isEmpty && l.parentID == nil {
-            guard let b = p.bone(l.boundBoneIDs[0]), let m = rest[b.id] else { continue }
-            let mid = m.apply(Vec2(b.length / 2, 0))
-            let gap = l.bounds.center.distance(to: mid)
-            // A limb capsule is centred on its bone; the shin layer also carries the foot, the body spans two bones.
-            if gap > 150 * sc { bad.append("\(l.name) gap \(Int(gap))") }
-            if !l.bounds.minX.isFinite || l.bounds.width <= 0 { bad.append("\(l.name) bounds") }
-        }
-        check(bad.isEmpty, "\(preset.rawValue) x\(sc): limb layers sit on their bones \(bad)")
-    }
-}
-
-// ---------- AI-built characters: hair / outfit / hat / glasses, dress-up, colour changes ----------
-do {
-    // tokens → look
-    var look = Look()
-    look.apply(tokens: ["hair": "双马尾", "hairColor": "金", "outfit": "school", "hat": "none", "glasses": "1"])
-    check(look.hair == "twintails" && look.hairHex == "#FFD700" && look.outfit == "school" && look.hat == "none" && look.glasses == "round", "look tokens (\(look.hair), \(look.hairHex), \(look.glasses))")
-    check(ActionHint.parse("hair=long; hairColor=#B03A2E，outfit=school")["haircolor"] == "#B03A2E", "hint parser is case-insensitive and takes ; and ,")
-    // character built with a look
-    let pos = Vec2(300, 900)
-    let spec = CharacterSpec(preset: .blob, name: "小樱", bodyHex: nil, scale: 1.2, position: pos,
-                             look: Look(hair: "twintails", hairHex: "#FF453A", outfit: "school", outfitHex: "#27408B", hat: "cap", glasses: "round"))
-    let build = CharacterFactory.make(spec)
-    let names = build.layers.map { $0.name }
-    check(["hair_back", "hair", "outfit", "hat", "glasses"].allSatisfy { names.contains($0) }, "look layers created \(names)")
-    let headLayer = build.layers.first { $0.name == "head" }!
-    let headBone = headLayer.boundBoneIDs[0], spineBone = build.bones.first { $0.name == "spine" }!.id
-    for part in ["hair_back", "hair", "hat", "glasses"] {
-        let l = build.layers.first { $0.name == part }!
-        let near = abs(l.bounds.center.x - headLayer.bounds.center.x) < 160 && abs(l.bounds.center.y - headLayer.bounds.center.y) < 260
-        check(l.boundBoneIDs == [headBone] && near && l.bounds.width > 20, "\(part) sits on the head (centre \(l.bounds.center))")
-    }
-    let outfit = build.layers.first { $0.name == "outfit" }!
-    check(outfit.boundBoneIDs == [spineBone] && abs(outfit.bounds.center.x - pos.x) < 120, "outfit sits on the torso")
-    check(build.layers.first { $0.name == "hair_back" }!.order < headLayer.order, "hair back is drawn behind the head")
-    check(build.layers.first { $0.name == "hair_back" }!.order < build.layers.first { $0.name == "body" }!.order, "long hair hangs behind the torso")
-    let longBuild = CharacterFactory.make(CharacterSpec(preset: .blob, position: pos, look: Look(hair: "long")))
-    check(longBuild.layers.first { $0.name == "hair" }!.art!.shapes.count == 3 && longBuild.layers.first { $0.name == "hair_back" }!.art!.shapes.count == 1, "long hair has a fringe, two front locks and a back layer")
-    check(build.layers.first { $0.name == "hair" }!.art!.shapes.count == 1 && build.layers.first { $0.name == "hair_back" }!.art!.shapes.count == 4, "twintails: fringe plus two tails and two ties")
-    check(build.layers.first { $0.name == "hair" }!.order > headLayer.order, "fringe is drawn in front of the head")
-    check(headLayer.bounds.width < 150 * 1.2, "head unchanged by the look")
-    let bodyShape = build.layers.first { $0.name == "body" }!.art!.shapes[0].fillHex
-    check(bodyShape == "#27408B", "a full garment recolours the body (\(bodyShape))")
-    // every look part stays inside the character's box for every style
-    let failuresBefore = failures
-    for hair in ["long", "short", "ponytail", "bun", "twintails", "spiky", "curly", "none", "bogus"] {
-        for hat in ["cap", "beanie", "crown", "bow", "witch", "headband", "none"] {
-            for outfitStyle in ["school", "sailor", "hoodie", "suit", "dress", "scarf", "bowtie", "tshirt"] {
-                let b = CharacterFactory.make(CharacterSpec(preset: .robot, scale: 0.8, position: Vec2(200, 700), look: Look(hair: hair, outfit: outfitStyle, hat: hat, glasses: "sun")))
-                var ok = true
-                for l in b.layers where ["hair_back", "hair", "outfit", "hat", "glasses"].contains(l.name) {
-                    let c = l.bounds.center
-                    if !(abs(c.x - 200) < 220 && abs(c.y - 700) < 520 && l.bounds.width.isFinite && l.bounds.width > 0 && l.bounds.width < 700) { ok = false }
-                }
-                if !ok { failures += 1; print("FAIL look bounds \(hair)/\(hat)/\(outfitStyle)") }
-            }
-        }
-    }
-    check(failures == failuresBefore, "all hair / hat / outfit combinations stay on the character")
-    // spec round trip, including data saved before looks existed
-    let data = try JSONEncoder().encode(spec)
-    let decoded = try JSONDecoder().decode(CharacterSpec.self, from: data)
-    check(decoded.look?.hair == "twintails", "CharacterSpec round trip keeps the look")
-    let old = try JSONDecoder().decode(CharacterSpec.self, from: Data(##"{"preset":"cat","name":"Neko","bodyHex":"#D9A066","bellyHex":"#FFF1DC","accentHex":"#FF6B6B","eyeHex":"#3BA55C","scale":1,"position":{"x":0,"y":0}}"##.utf8))
-    check(old.look == nil && old.preset == .cat, "old CharacterSpec JSON still decodes")
-    // dress up a character that is already on stage
-    var p = SampleProject.character(.blob)
-    let stageHead = p.layers.first { $0.tags.contains("head") }!
-    let before = p.layers.count
-    let n1 = CharacterFactory.dressUp(tokens: ["hair": "long", "hairColor": "#00C896", "outfit": "sailor", "hat": "beanie", "glasses": "square"], head: stageHead, into: &p)
-    check(n1 == 5 && p.layers.count == before + 5, "dress-up adds five parts (\(n1), \(p.layers.count - before))")
-    let hb = p.layers.first { $0.name == "hair_back" }!
-    check(hb.order < stageHead.order && hb.order < p.layers.first { $0.name == "body" }!.order, "dress-up hair goes behind the head and torso")
-    let dh = p.layers.first { $0.name == "hair" }!
-    check(abs(dh.bounds.center.x - stageHead.bounds.center.x) < 40 && abs(dh.bounds.center.y - stageHead.bounds.center.y) < 60, "dress-up hair lands on the head (\(dh.bounds.center)) vs \(stageHead.bounds.center)")
-    let hairShapes = p.layers.first { $0.name == "hair_back" }!.art!.shapes
-    check(hairShapes.contains { $0.fillHex == "#00C896" }, "dress-up hair colour")
-    let n2 = CharacterFactory.dressUp(tokens: ["hat": "none", "glasses": "none", "outfit": "scarf"], head: stageHead, into: &p)
-    check(n2 == 1 && p.layers.filter { ["hat", "glasses"].contains($0.name) }.isEmpty && p.layers.first { $0.name == "outfit" } != nil, "dress-up removes and swaps parts (\(n2))")
-    let countBeforeColour = p.layers.count
-    _ = CharacterFactory.dressUp(tokens: ["hairColor": "#FFD700"], head: stageHead, into: &p)
-    check(p.layers.count == countBeforeColour && p.layers.first { $0.name == "hair_back" }!.art!.shapes.contains { $0.fillHex == "#FFD700" }, "hair colour alone recolours the existing hair")
-}
-
-// ---------- AI-built scenes ----------
-do {
-    check(SceneComposer.themes.count == 13, "thirteen scene themes (\(SceneComposer.themes.count))")
-    check(SceneComposer.theme(matching: "搭一个雨夜街道的场景")?.id == "rain_night" && SceneComposer.theme(matching: "换个森林背景")?.id == "forest", "theme by keyword")
-    check(SceneComposer.theme(matching: "下雨的教室")?.id == "classroom" && SceneComposer.theme(matching: "去天台看夜景")?.id == "night_roof", "theme by keyword 2")
-    check(SceneComposer.theme(matching: "海边日落")?.id == "sunset_beach" && SceneComposer.theme(matching: "赛博朋克的街道")?.id == "cyberpunk", "theme by keyword 3")
-    for theme in SceneComposer.themes {
-        var p = SampleProject.blank()
-        CharacterFactory.insert(CharacterSpec(preset: .blob, position: Vec2(540, 1500)), into: &p)
-        let characterLayers = p.layers.count
-        let n = SceneComposer.build(theme, into: &p)
-        let sceneLayers = p.layers.filter { $0.tags.contains("scene") }
-        var inCanvas = true
-        for l in sceneLayers where l.kind == .vector {
-            let b = l.bounds
-            if !(b.minX.isFinite && b.minX > -300 && b.maxX < p.canvasWidth + 300 && b.minY > -300 && b.maxY < p.canvasHeight + 300) { inCanvas = false }
-        }
-        check(n >= 2 && sceneLayers.count == n && p.layers.count == characterLayers + n && p.backgroundGradient != nil && inCanvas && sceneLayers.contains { $0.name == "scene_bg" },
-              "theme \(theme.id): \(n) layers, gradient, inside the canvas")
-        if let weather = theme.weather {
-            check(sceneLayers.contains { $0.kind == .particle && $0.particle?.kind == weather }, "theme \(theme.id) default weather \(weather)")
-        }
-        let behind = sceneLayers.first { $0.name == "scene_bg" }!
-        check(behind.order < p.layers.first { $0.name == "head" }!.order, "theme \(theme.id) scenery is behind the characters")
-    }
-    // replacing a scene, weather overrides
+for sc in [1.0, 1.6] {
     var p = SampleProject.blank()
-    _ = SceneComposer.build(SceneComposer.theme(id: "forest")!, into: &p)
-    let forestCount = p.layers.filter { $0.tags.contains("scene") }.count
-    var options = SceneOptions()
-    options.weather = "petals"
-    options.count = 12
-    _ = SceneComposer.build(SceneComposer.theme(id: "classroom")!, into: &p, options: options)
-    let now = p.layers.filter { $0.tags.contains("scene") }
-    let particle = now.first { $0.kind == .particle }
-    check(now.allSatisfy { $0.name != "scene_glow_1" } && particle?.particle?.kind == "petals" && particle?.particle?.count == 12, "scene replaces the old one; weather override (\(particle?.particle?.kind ?? "-"))")
-    options.weather = "none"
-    _ = SceneComposer.build(SceneComposer.theme(id: "space")!, into: &p, options: options)
-    check(p.layers.filter { $0.tags.contains("scene") }.allSatisfy { $0.kind != .particle } && forestCount > 0, "weather none clears the sky")
-    // through the planner + apply
-    let svc = BuiltInPlannerService()
-    var q = SampleProject.blank()
-    let bay = try await svc.plan(prompt: "搭一个灯塔湾的场景", context: PlannerContext(project: q))
-    check(bay.actions.contains { $0.preset == "scene" && $0.text == "lighthouse_bay" }
-          && SceneComposer.theme(matching: "lighthouse")?.id == "lighthouse_bay", "builtin scenes: lighthouse bay in Chinese and English")
-    let plan1 = try await svc.plan(prompt: "搭一个雨夜街道的场景", context: PlannerContext(project: q))
-    check(plan1.actions.contains { $0.preset == "scene" && $0.text == "rain_night" }, "builtin: scene action \(plan1.actions.map { $0.preset })")
-    check(plan1.actions.filter { $0.preset == "particles" }.isEmpty, "builtin: scene weather is not added twice")
-    _ = ActionApplier.apply(plan1, to: &q, at: 0)
-    check(q.backgroundGradient != nil && q.layers.filter { $0.kind == .particle && $0.particle?.kind == "rain" }.count == 1, "apply scene plan (one rain layer)")
-    let plan2 = try await svc.plan(prompt: "下雨的森林，再加一个机器人", context: PlannerContext(project: q))
-    check(plan2.actions.contains { $0.preset == "scene" && $0.text == "forest" && $0.shape == "rain" } && plan2.actions.contains { $0.preset == "character" && $0.shape == "robot" }
-          && plan2.actions.filter { $0.preset == "particles" }.isEmpty, "builtin: rainy forest + robot, weather not duplicated (\(plan2.actions.map { $0.preset }))")
-    func sceneAct(_ prompt: String, motion: Bool = false) -> [ActionSpec] {
-        ChatPlanner.matches(original: prompt, lower: prompt.lowercased(), layerNames: [], duration: 5, hasMotion: motion)
+    MannequinFixture.insert(into: &p, scale: sc, position: Vec2(300, 900))
+    let rest = Pose(project: p, time: 0).boneRest
+    var bad: [String] = []
+    for l in p.layers where l.kind == .vector && !l.boundBoneIDs.isEmpty && l.parentID == nil {
+        guard let b = p.bone(l.boundBoneIDs[0]), let m = rest[b.id] else { continue }
+        let mid = m.apply(Vec2(b.length / 2, 0))
+        let gap = l.bounds.center.distance(to: mid)
+        // A limb capsule is centred on its bone; the shin layer also carries the foot, the body spans two bones.
+        if gap > 150 * sc { bad.append("\(l.name) gap \(Int(gap))") }
+        if !l.bounds.minX.isFinite || l.bounds.width <= 0 { bad.append("\(l.name) bounds") }
     }
-    check(sceneAct("在森林里跳舞", motion: true).contains { $0.preset == "scene" }, "chat: a place named in passing still sets the scene")
-    check(sceneAct("跳太空步").filter { $0.preset == "scene" }.isEmpty && sceneAct("用森林模板").filter { $0.preset == "scene" }.isEmpty, "chat: moonwalk and templates are not scene changes")
-    let plan3 = try await svc.plan(prompt: "换成教室背景，不要下雨", context: PlannerContext(project: q))
-    check(plan3.actions.first { $0.preset == "scene" }?.shape == "none", "builtin: no weather (\(plan3.actions.first { $0.preset == "scene" }?.shape ?? "nil"))")
-    // templates
-    let all = SceneTemplates.all()
-    check(all.count == 19 && all.filter { $0.id.hasPrefix("scene_") }.allSatisfy { $0.build().layers.contains { layer in layer.tags.contains("scene") } }, "scene templates (\(all.count))")
+    check(bad.isEmpty, "mannequin x\(sc): limb layers sit on their bones \(bad)")
 }
-
-// ---------- AI-built characters through the chat rules ----------
-do {
-    func act(_ prompt: String, motion: Bool = false) -> [ActionSpec] {
-        ChatPlanner.matches(original: prompt, lower: prompt.lowercased(), layerNames: [], duration: 5, hasMotion: motion)
-    }
-    let c1 = act("加一个红头发戴眼镜穿校服的女孩，叫小樱，站在左边").first { $0.preset == "character" }
-    let h1 = ActionHint.parse(c1?.hint ?? "")
-    check(c1 != nil && c1?.shape == "blob" && c1?.text == "小樱" && h1["hair"] == "long" && h1["haircolor"] == "#FF453A" && h1["outfit"] == "school" && h1["glasses"] == "round" && h1["pos"] == "left",
-          "chat: make a girl with hair, glasses and a uniform (\(c1?.hint ?? "nil"))")
-    let c2 = act("加一个蓝色的机器人").first { $0.preset == "character" }
-    check(c2?.shape == "robot" && c2?.color == "#0A84FF" && (c2?.hint ?? "") == "", "chat: blue robot (body \(c2?.color ?? "-"))")
-    let c3 = act("来一只黑猫，戴顶红色的毛线帽").first { $0.preset == "character" }
-    let h3 = ActionHint.parse(c3?.hint ?? "")
-    check(c3?.shape == "cat" && c3?.color == "#111111" && h3["hat"] == "beanie" && h3["hatcolor"] == "#FF453A", "chat: black cat with a red beanie (\(c3?.hint ?? "nil"))")
-    check(act("加一个笑容").filter { $0.preset == "character" || $0.preset == "dressup" }.isEmpty, "chat: a smile is not a new character")
-    let c4 = act("搭一个雨夜街道的场景，加一个红头发戴眼镜的女孩站在路灯下")
-    let girl = c4.first { $0.preset == "character" }
-    check(c4.contains { $0.preset == "scene" } && girl?.color == "" && ActionHint.parse(girl?.hint ?? "")["haircolor"] == "#FF453A", "chat: scene colours stay off the character (body \(girl?.color ?? "nil"))")
-    check(act("加一只白色的小猫").first { $0.preset == "character" }?.color == "#FFFFFF", "chat: colour directly before the animal is its body")
-    let d1 = act("给角色戴顶帽子，换个双马尾").first { $0.preset == "dressup" }
-    let hd = ActionHint.parse(d1?.hint ?? "")
-    check(d1 != nil && hd["hat"] == "cap" && hd["hair"] == "twintails", "chat: dress up the character on stage (\(d1?.hint ?? "nil"))")
-    let d2 = act("摘掉眼镜，不戴帽子").first { $0.preset == "dressup" }
-    let hd2 = ActionHint.parse(d2?.hint ?? "")
-    check(hd2["glasses"] == "none" && hd2["hat"] == "none", "chat: take things off (\(d2?.hint ?? "nil"))")
-    check(act("挥挥手").filter { $0.preset == "dressup" }.isEmpty && act("跳个舞").filter { $0.preset == "character" }.isEmpty, "chat: motions do not trigger looks")
-    // end to end: create → dress up → recolour hair
-    var p = SampleProject.blank()
-    let svc = BuiltInPlannerService()
-    let plan = try await svc.plan(prompt: "加一个红头发戴眼镜穿校服的女孩，叫小樱", context: PlannerContext(project: p))
-    _ = ActionApplier.apply(plan, to: &p, at: 0)
-    check(p.layers.contains { $0.name == "hair" } && p.layers.contains { $0.name == "glasses" } && p.layers.contains { $0.name == "outfit" } && p.bones.contains { $0.name == "head" },
-          "chat end to end: character with look \(p.layers.map { $0.name }.filter { ["hair", "hair_back", "glasses", "outfit", "hat"].contains($0) })")
-    let hairBefore = p.layers.first { $0.name == "hair_back" }!.art!.shapes[0].fillHex
-    let plan2 = try await svc.plan(prompt: "把头发改成金色，再戴顶蓝色的鸭舌帽", context: PlannerContext(project: p))
-    _ = ActionApplier.apply(plan2, to: &p, at: 0)
-    let hairAfter = p.layers.first { $0.name == "hair_back" }!.art!.shapes[0].fillHex
-    let hat = p.layers.first { $0.name == "hat" }
-    check(hairBefore == "#FF453A" && hairAfter == "#FFD700" && hat != nil && hat!.art!.shapes[0].fillHex.hasPrefix("#"), "chat end to end: hair \(hairBefore) → \(hairAfter), hat \(hat?.art?.shapes[0].fillHex ?? "none")")
-    let bodyFill = p.layers.first { $0.name == "body" }!.art!.shapes[0].fillHex
-    check(bodyFill != "#FFD700", "recolouring hair leaves the body alone (\(bodyFill))")
-    // a second character takes a free spot instead of standing inside the first one
-    func rootX(_ pr: Project) -> [Double] {
-        pr.bones.filter { b in b.parentID == nil && !b.tags.contains("ik") && pr.descendants(ofBone: b.id).count >= 3 }
-            .map { Pose(project: pr, time: 0).boneHead($0).x }
-    }
-    let beforeX = rootX(p)
-    let plan3 = try await svc.plan(prompt: "再来一个机器人", context: PlannerContext(project: p))
-    _ = ActionApplier.apply(plan3, to: &p, at: 0)
-    let afterX = rootX(p)
-    check(afterX.count == beforeX.count + 1 && abs(afterX.last! - beforeX.first!) > 200, "a new character stands beside the others (\(afterX.map { Int($0) }))")
-}
-
 
 // ---------- SVG scene import: nested groups, gradients, <use>, clip, CSS keyframes, switches, rig ----------
 let animatedSVG = #"""
@@ -1678,7 +1497,7 @@ do {
     _ = ActionApplier.apply(plan(a), to: &p, at: 0)
     check(abs((Pose(project: p, time: 0).layerTransform[head.id] ?? .identity).tx - 100) < 1e-6, "svg: imported scene answers to the transform tool")
     // through the AI preset
-    var q = SampleProject.character(.blob)
+    var q = MannequinFixture.project()
     var sv = ActionSpec(); sv.preset = "svg"; sv.svg = animatedSVG; sv.hint = "animated"
     let rep = ActionApplier.apply(plan(sv), to: &q, at: 0)
     check(rep.items[0].isOK && q.layers.contains { $0.name == "robot" } && q.bones.contains { $0.name == "arm_left_upper" }, "svg: animated import through the svg preset (\(rep.items.map { $0.status }))")
@@ -1695,7 +1514,7 @@ do {
 
 // ---------- hand poses ----------
 do {
-    var p = SampleProject.character(.blob)
+    var p = MannequinFixture.project()
     let hands = p.layers.filter { $0.kind == .switchLayer && $0.tags.contains("hand") }
     check(hands.count == 2, "hand switches on both sides (\(hands.map { $0.name }))")
     let lh = p.layers.first { $0.name == "hand_left" }!
@@ -1717,7 +1536,7 @@ do {
     let cp = ChatPlanner.matches(original: "3 秒的时候托住", lower: "3 秒的时候托住", layerNames: [], duration: 5, hasMotion: false)
     check(cp.first?.preset == "gesture" && cp.first?.hint == "hold" && cp.first?.start == 3, "chat: timed gesture (\(cp.first?.start ?? -1))")
     check(ChatPlanner.matches(original: "这段代码指导我", lower: "这段代码指导我", layerNames: [], duration: 5, hasMotion: false).filter { $0.preset == "gesture" }.isEmpty, "chat: 指导 is not a gesture")
-    var q = SampleProject.character(.cat)
+    var q = MannequinFixture.project()
     _ = MotionLibrary.apply(MotionRequest(preset: "clap", start: 0, duration: 1, repeatCount: 2), to: &q)
     check(q.bones.contains { $0.name == "arm_l_fore" && !$0.anim.rotation.isEmpty }, "clap still animates the forearms")
 }
@@ -1725,7 +1544,7 @@ do {
 
 // ---------- open export: one HTML file, motion as data, skinned by the bundled runtime ----------
 do {
-    var p = SampleProject.character(.blob)
+    var p = MannequinFixture.project()
     _ = MotionLibrary.apply(MotionRequest(preset: "wave", start: 0, duration: 2, intensity: 1), to: &p)
     _ = MotionLibrary.apply(MotionRequest(preset: "jump", start: 0.2, duration: 1, intensity: 1), to: &p)
     var pa = ActionSpec(); pa.preset = "particles"; pa.shape = "stars"; pa.repeatCount = 12
@@ -1837,13 +1656,13 @@ do {
     check(s3?.hint.contains("shout") == true && s3?.hint.contains("slow") == true, "chat: speech style (\(s3?.hint ?? ""))")
     check(act("这是个小说，听说不错，再说一遍，说明书写得很清楚").filter { $0.preset == "speak" }.isEmpty, "chat: 小说 / 听说 / 再说 / 说明书 are not speech")
     check(act("让它说两句话").filter { $0.preset == "speak" }.isEmpty, "chat: 说两句话 stays the talk preset")
-    let merged = try await BuiltInPlannerService().plan(prompt: "挥挥手，然后说「再见」", context: PlannerContext(project: SampleProject.make()))
+    let merged = try await BuiltInPlannerService().plan(prompt: "挥挥手，然后说「再见」", context: PlannerContext(project: MannequinFixture.project()))
     check(merged.actions.contains { $0.preset == "wave" } && merged.actions.contains { $0.preset == "speak" }, "builtin: motion + speech (\(merged.actions.map { $0.preset }))")
     check(ActionApplier.appPresets.contains("speak"), "speak is an app preset")
     check(act("导入一个 SVG").first { $0.preset == "import" }?.shape == "svg" && act("导入示例 SVG").first { $0.preset == "import" }?.shape == "svg-sample", "chat: svg import kinds")
     check(act("导出网页动画").first { $0.preset == "export" }?.shape == "html", "chat: html export (\(act("导出网页动画").first?.shape ?? ""))")
     // mouth track laid behind an earlier utterance
-    var q = SampleProject.character(.blob)
+    var q = MannequinFixture.project()
     check(MouthTrack.apply(levels: [0, 0, 3, 3, 2, 0, 0], fps: 10, to: &q), "mouth track: first utterance")
     check(MouthTrack.apply(levels: [0, 3, 3, 0], fps: 10, to: &q, offset: 2), "mouth track: second utterance at 2 s")
     let mouth = q.layers.first { $0.kind == .switchLayer && $0.tags.contains("mouth") }!
@@ -1872,9 +1691,6 @@ do {
 }
 
 aiTransactionRegressionChecks()
-shortFilmRegressionChecks()
-cinemaRegressionChecks()
-stageRegressionChecks()
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 if failures != 0 { exit(1) }

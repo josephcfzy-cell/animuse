@@ -15,7 +15,7 @@ all_ids=re.findall(r'(\w+) = "(\w+)"',op.split('    var info:')[0])
 assert len(all_ids)==len(set(k for k,_ in all_ids))==len(set(v for _,v in all_ids))
 scope_ids=set(new['document'])-set(old['document'])
 ids={k:v for k,v in all_ids if v in scope_ids}
-assert len(ids)==20 and set(ids.values())==scope_ids
+assert len(ids)==19 and set(ids.values())==scope_ids
 assert set(new['inspection'])-set(old['inspection'])=={'workflow','source_audit'}
 assert set(new['panel'])-set(old['panel'])=={'mesh_package'}
 decode=op.split('private func decode')[1].split('func valid')[0]
@@ -26,7 +26,7 @@ info=op.split('    var info:')[1].split('    var title:')[0]
 samples=re.findall(r'case \.(\w+):(?:\n            let [^\n]+)?\s*return \("([^"]+)","([^"]+)",',info)
 assert {k for k,_,_ in samples}=={k for k,_ in all_ids}
 sample={key:(title,example) for key,title,example in samples if key in ids}
-assert sample.keys()==ids.keys() and len(set(t for t,e in sample.values()))==20
+assert sample.keys()==ids.keys() and len(set(t for t,e in sample.values()))==19
 for key,id in ids.items():
     for fragment in (decode,apply,proof):
         assert re.search(r'case (?:let )?\.'+key+r'\b',fragment), (id,fragment[:70])
@@ -54,7 +54,7 @@ for code,term in [('S10','虚拟摄像头'),('O15','独立进程'),('W06','双�
 assert 'title = display ?? edit?.title ?? topic' in ai('StudioWorkflow')
 assert 'r.matches(filter)' in read('Animuse/UI/StudioWorkflowSheet.swift')
 assert 'StudioWorkflow.lookup(key)' in ai('StudioDiscovery')
-print("PASS 38 workflow rows, 20 typed IDs, contracts, switch branches, test references and no removed IDs")
+print("PASS 38 workflow rows, 19 typed IDs, contracts, switch branches, test references and no removed IDs")
 examples={}
 for key,(title,example) in sample.items():
     target,text=example.split(' ',1)

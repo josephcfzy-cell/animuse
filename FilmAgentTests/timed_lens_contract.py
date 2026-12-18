@@ -21,7 +21,7 @@ ordered("Animuse/App/DirectorStage.swift", "timing.window(cut)", "camera.zoom.se
         "if shot.cameraTiming != nil { continue }", "try timedLens(timing",
         "hold(&p.camera.zoom)", "_ = try timedLensNotes(board", "try checkFraming")
 ordered("Animuse/App/AppModel+FilmAgent.swift", "var instruction = DirectorBoard.instructions",
-        "try board.checked(brief:brief)", "client.ask(DirectorBoard.self,system:instruction",
+        "try board.checked(brief:brief)", "client.reviewedBoard(system:instruction",
         "let board = voicePlan.paced(script.board)", "worker.compile(script",
         "overlap.timedLensLocks", "let cameraNotes = try DirectorStage.timedLensNotes",
         "try await worker.frameSpeech", "guard try DirectorStage.timedLensNotes",

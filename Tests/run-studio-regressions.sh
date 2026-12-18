@@ -3,10 +3,9 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 export SWIFTC=${SWIFTC:-swiftc} SWIFT_JOBS=${SWIFT_JOBS:-3}
-for test in Tests/run-core-tests.sh FilmPlannerTests/run.sh FilmPreviewTests/run.sh \
-    FilmAudioTests/run-film-audio-tests.sh MiMoIntegrationTests/run.sh MiMoWireTests/run.sh \
+for test in Tests/run-core-tests.sh MiMoWireTests/run.sh \
     MiMoSettingsTests/run.sh PSDVisibilityTests/run.sh HTMExportPrecisionTests/run.sh \
-    StudioRigTests/run.sh FilmActingTests/run.sh TimelineEditingTests/run.sh StudioChatTests/run.sh; do
+    StudioRigTests/run.sh TimelineEditingTests/run.sh StudioChatTests/run.sh; do
     printf '\n== %s ==\n' "$test"
     bash "$test"
 done

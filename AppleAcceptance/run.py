@@ -206,9 +206,7 @@ EXTRA = (
     "AnimuseUITests/AudioMixerUITests/testMixerOpensFromAdvancedExport",
     "AnimuseUITests/AudioMixerUITests/testSoloBusReopensAsDraft",
     "AnimuseUITests/AudioMixerUITests/testResetTimeScaleKeepsOriginalMasterPending",
-    "AnimuseUITests/ShortFilmUITests/testOfflineStoryboardCanCreateANewEditableProject",
     "AnimuseUITests/CelExposureUITests/testPortableShelfStartsWithNoConsent",
-    "AnimuseUITests/ShortFilmUITests/testCinemaCutAndScoreFromAdvancedAI",
 )
 EXCLUDE = {".DS_Store", "xcuserdata", "build", "__pycache__"}
 OLD_ID = "com.minis.animuse"

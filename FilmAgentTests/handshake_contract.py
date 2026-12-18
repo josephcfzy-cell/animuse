@@ -29,7 +29,7 @@ linked("Animuse/App/DirectorStage.swift", "static func requireHandshakeArm",
        "m.apply(pose.boneTail", "peaks.allSatisfy", "static func compile(",
        "handshakeBeat:shot.handshakeBeat", "_ = try handshakeNotes(board")
 linked("Animuse/App/AppModel+FilmAgent.swift", "try voicePlan.paced(board).validateGestures",
-       "client.ask(DirectorBoard.self", "DirectorStage.handshakeArmInstruction",
+       "client.reviewedBoard(system:instruction", "DirectorStage.handshakeArmInstruction",
        "DirectorDrawing.Speaking.self", "DirectorStage.requireHandshakeArm(",
        "client.ask(DirectorDrawing.self", "DirectorStage.requireHandshakeArm(",
        "worker.compile(script", "worker.handshakeNotes(", "worker.frameSpeech(",
