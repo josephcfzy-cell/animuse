@@ -201,7 +201,7 @@ private final class StoryReviewProtocol: URLProtocol, @unchecked Sendable {
                                        headerFields: ["Content-Length": String(payload.count)])!
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client.urlProtocol(self, didLoad: payload)
-        client.urlProtocolDidFinishLoading()
+        client.urlProtocolDidFinishLoading(self)
     }
 }
 

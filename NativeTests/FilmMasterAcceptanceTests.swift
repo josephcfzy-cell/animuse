@@ -373,10 +373,12 @@ final class FilmMasterAcceptanceTests: XCTestCase {
     @MainActor
     func testMasterRelocatePermutesEditablePictureAndStereoPCM() async throws {
         let voice = ProjectStore.audioDirectory.appendingPathComponent(UUID().uuidString+".wav")
+        // Spelt out: Xcode 26.3 gives up type-checking this in one expression.
         let pulse = (0..<(4*48_000)).flatMap { k -> [Float] in
-            let t = Double(k)/48_000
-            return [Float(sin(2*Double.pi*(220*t+16*t*t))*0.23),
-                    Float(sin(2*Double.pi*(440*t+12*t*t))*0.16)]
+            let t: Double = Double(k)/48_000
+            let low: Double = sin(2*Double.pi*(220*t+16*t*t))*0.23
+            let high: Double = sin(2*Double.pi*(440*t+12*t*t))*0.16
+            return [Float(low), Float(high)]
         }
         try VoiceSamples.writeWAV(voice,samples:pulse,sampleRate:48_000,channels:2)
         defer { try? FileManager.default.removeItem(at:voice) }
