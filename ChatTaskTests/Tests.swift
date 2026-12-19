@@ -73,8 +73,10 @@ enum Tests {
         let walk = "剧情成片：小兔走来。行走接切，小兔继续走。小兔点头。"
         check(!FilmAgentStory.requiresOffline(walk) && FilmAgentStory.requiresOffline("仅本机，" + walk),
               "an explicit local restriction survives continuity directions")
-        // A film asked for in the user's own words, or asked for again, reaches
-        // the film route; an editor command that addresses existing layers does not.
+        // A film, an original character or a production asked for in the user's
+        // own words, or asked for again, reaches the film route. It is the only
+        // route that draws a layered, rigged character: sent to the edit
+        // planner instead, "画一个孙悟空" got no action at all (2026-12-19).
         for film in ["制作一段孙悟空大闹天宫的剧情动画，赛璐璐风格，影视级别精品大作",
                      "我让你制作一段孙悟空大闹天宫的剧情动画，赛璐璐风格，影视级别精品大作",
                      "我要你制作一段孙悟空大闹天宫的动画","让你制作一段动画","叫你制作一段动画",
@@ -82,11 +84,18 @@ enum Tests {
                      "现在制作一段动画","我现在要你制作一段两秒的动画","能不能再生成一个动画","你给我做一个动画","你制作一段动画",
                      "我制作一段动画","我想做一个动画","我要制作一段动画","我要一个动画","我想要一段视频","我需要一部短片",
                      "我让你制作一段赛璐璐风格的武侠动画，怎么华丽怎么来","帮我制作一段孙悟空大闹天宫的动画","给我制作一段动画",
-                     "做一段孙悟空三打白骨精的剧情动画，赛璐璐风格，影视级精品","生成一段武松打虎的动画视频，影视级"] {
+                     "做一段孙悟空三打白骨精的剧情动画，赛璐璐风格，影视级精品","生成一段武松打虎的动画视频，影视级",
+                     "做一个孙悟空角色，赛璐璐风格，影视级精品","画一个孙悟空，赛璐璐风格，影视级精品",
+                     "画一个影视级的机器人","做一个影视级精品","我想要一个孙悟空角色","绘制一个赛璐璐风格的孙悟空角色",
+                     "画一段两秒的动画","给我画一个孙悟空角色"] {
             check(DirectorRequest.routes(film),"a film request in the user's own words: " + film)
         }
-        // A grade of quality does not ask for a film: a character is a character.
-        for edit in ["重新做第2层的动画","做一个孙悟空角色，赛璐璐风格，影视级精品","画一个影视级的机器人","做一个影视级精品","让第2层往右移动10","让这个角色挥手","我做了一个动画怎么导出",
+        // An editor command or a question stays out, even when it mentions a
+        // character or uses the verb 画.
+        for edit in ["重新做第2层的动画","让第2层往右移动10","让这个角色挥手","我做了一个动画怎么导出",
+                     "你画的角色怎么样","这个角色怎么画","你能画出孙悟空吗","给角色画一顶帽子","给孙悟空画一顶帽子",
+                     "画一个圆","画一朵花","重新画第2层","第3层的角色做一个走路动画",
+                     "制作角色表情","给角色做一个走路动画","给人物换一身衣服","做角色blink",
                      "你做的动画为什么是空的","我想要第3层做一个走路动画","我要删除第5层","再给背景加一个渐变动画",
                      "你把第3层移到左边","继续播放","再播放一次","现在第3层是什么颜色","我要保存工程","怎么回事","怎么制作动画"] {
             check(!DirectorRequest.routes(edit),"an editor command or a question stays out of the film route: " + edit)

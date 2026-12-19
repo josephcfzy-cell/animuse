@@ -100,15 +100,26 @@ struct DirectorRequest: Identifiable {
         // ("我让你制作", "你给我做"), or a repeat ("再生成", "重新制作", "继续制作").
         // 重新做 stays an editor command, as does anything that addresses an
         // existing layer or bone ("让第2层…", "我要导出视频").
-        let plain = s.range(of:#"^(?:(?:请你?|麻烦你?|能否|能不能|可以|想请你|我想要你|帮我|给我|please\s+|(?:can|could|would)\s+you\s+|\s+))*(?:生成|创作|制作|做|拍|来一|出一|导演|create\b|make\b|animate\b|generate\b)"#,options:.regularExpression) != nil
+        // 画 and 绘制 are making verbs only when a film or a character is named
+        // below: "画一个圆" is an edit.
+        let plain = s.range(of:#"^(?:(?:请你?|麻烦你?|能否|能不能|可以|想请你|我想要你|帮我|给我|please\s+|(?:can|could|would)\s+you\s+|\s+))*(?:生成|创作|制作|做|拍|来一|出一|导演|画|绘制|create\b|make\b|animate\b|generate\b|draw\b|paint\b)"#,options:.regularExpression) != nil
         // The wider openings do not count when the user talks about a film
         // already made ("我做了一个动画怎么导出", "你做的动画…").
         let talkedAbout = s.range(of:#"怎么|如何|为什么|为何|什么|哪种|哪一|吗[？?]|可以吗|行吗"#,options:.regularExpression) != nil
-        let request = plain || s.range(of:#"^(?:(?:请你?|麻烦你?|能否|能不能|可以|想请你|我想要你|我想让你|我需要你|我让你|我要你|我叫你|我是让你|我是要你|我想要|我想|我需要|我要|让你|叫你|要你|你给我|你帮我|你|我|重新(?!做)|再来|再|继续|现在|马上|立刻|赶紧|帮我|给我|please\s+|(?:can|could|would)\s+you\s+|\s+))*(?:生成|创作|制作|做|拍|来一|出一|导演|create\b|make\b|animate\b|generate\b)(?!了|过|的|好)"#,options:.regularExpression) != nil
+        let request = plain || s.range(of:#"^(?:(?:请你?|麻烦你?|能否|能不能|可以|想请你|我想要你|我想让你|我需要你|我让你|我要你|我叫你|我是让你|我是要你|我想要|我想|我需要|我要|让你|叫你|要你|你给我|你帮我|你|我|重新(?!做)|再来|再|继续|现在|马上|立刻|赶紧|帮我|给我|please\s+|(?:can|could|would)\s+you\s+|\s+))*(?:生成|创作|制作|做|拍|来一|出一|导演|画|绘制|create\b|make\b|animate\b|generate\b|draw\b|paint\b)(?!了|过|的|好)"#,options:.regularExpression) != nil
         // "我要一个动画" names the thing wanted, not the making of it.
-        let wants = s.range(of:#"^(?:(?:我|你)(?:现在|马上|立刻|再|也|还|先)?)*(?:想要|需要|要)(?:你)?(?:帮我|给我)?(?:一|个|段|部|新的|张|副|条)(?:\S{1,40}?)(?:动画|视频|短片|电影)"#,options:.regularExpression) != nil
-        // A grade of quality is not a film: "做一个影视级角色" asks for a character.
-        let video = ["短片","电影","动画","视频","分镜","short film","animated short","animation","video","storyboard"].contains(where:s.contains)
+        let wants = s.range(of:#"^(?:(?:我|你)(?:现在|马上|立刻|再|也|还|先)?)*(?:想要|需要|要)(?:你)?(?:帮我|给我)?(?:一|个|段|部|新的|张|副|条)(?:\S{1,40}?)(?:动画|视频|短片|电影|角色|人物)"#,options:.regularExpression) != nil
+        // A film, or an original character to be designed and drawn. The film
+        // route is the only one that draws a layered, rigged character, so
+        // "做一个孙悟空角色" and "画一个影视级的机器人" belong to it. Until
+        // 2026-12-19 both went to the edit planner, which can only write an
+        // SVG itself, and with this model answered nothing at all. A question
+        // about a character already on the canvas ("你画的角色怎么样") is not a
+        // request for one, and neither is work on the character already on the
+        // canvas ("制作角色表情"): a new one is asked for with its counter word.
+        let character = s.range(of:#"(?:一|几)?(?:个|位|名|只|些)\S{0,24}?(?:角色|人物)"#,options:.regularExpression) != nil
+        let video = ["短片","电影","动画","视频","分镜","影视级","cinematic","short film","animated short","animation","video","storyboard"].contains(where:s.contains)
+            || (!talkedAbout && character)
         let fromAttachment = s.range(of:#"^(?:(?:请你?|帮我|麻烦你?))*?(?:用|参考|根据|按照|把)[^。；\n]{0,36}(?:图|照片|素材|附件|视频|文件)[^。；\n]{0,15}(?:做成|生成|创作|制作|做|拍|出一)"#,
                                   options:.regularExpression) != nil
         return (request || !talkedAbout && wants || fromAttachment) && video
@@ -1143,6 +1154,9 @@ struct DirectorBoard: Codable, Equatable {
             !v.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && v.count <= n && v.utf8.count <= 6*n &&
             v.rangeOfCharacter(from:.controlCharacters) == nil
         }
+        guard !setting.trimmingCharacters(in:.whitespaces).isEmpty else {
+            throw DirectionFailure("分镜缺少主场景 setting：请写明故事发生的地点。")
+        }
         guard valid(title,48), valid(setting,48), (1...3).contains(cast.count),
               Set(cast.map(\.name)).count == cast.count, cast.allSatisfy({ valid($0.name,22) && valid($0.design,180) }),
               (3...(FilmAgentStory.storyBody(brief) == nil ? 8 : 24)).contains(shots.count) else { throw DirectionFailure("片名、场景、角色或镜头数不合规，请重新规划。") }
@@ -1576,6 +1590,71 @@ struct DirectorBoard: Codable, Equatable {
     }
 }
 
+// A storyboard answer that left out a field is read for what it holds. A
+// missing setting is then repaired from the shots or refused by name, and a
+// missing art direction is refused by name; neither is a decoding failure whose
+// reason the model never gets to see.
+extension DirectorBoard {
+    private enum Keys: String, CodingKey { case title, setting, cast, shots, lockedShotFrames, propDesigns, artDirection, plotThreads }
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: Keys.self)
+        title = (try? box.decode(String.self, forKey: .title)) ?? ""
+        setting = (try? box.decode(String.self, forKey: .setting)) ?? ""
+        cast = try box.decode([Role].self, forKey: .cast)
+        shots = try box.decode([Shot].self, forKey: .shots)
+        lockedShotFrames = try? box.decode([Int].self, forKey: .lockedShotFrames)
+        propDesigns = try? box.decode([String:String].self, forKey: .propDesigns)
+        artDirection = try? box.decode(String.self, forKey: .artDirection)
+        plotThreads = try? box.decode([PlotThread].self, forKey: .plotThreads)
+    }
+
+    /// What a storyboard answer gets wrong on a detail that has only one
+    /// reading, repaired where it stands. With glm-5.4 at the 快速 and 标准
+    /// levels (2026-12-19) two of three storyboards were refused twice in a row,
+    /// each time for one of these: the setting copied from the instruction's
+    /// own example or left out, a prop used in a shot with no design, one move
+    /// too few or too many for the cast, marks written right to left. The
+    /// setting is taken from the first shot that names it, every prop a shot
+    /// uses gets a design and designs no shot uses go, an actor with no move of
+    /// its own waits (静候), and the marks are read from left to right as the
+    /// board's own rule orders them. What is left unrepaired is refused by name.
+    /// Returns what was repaired, for the diagnostic log.
+    mutating func settleAnswer() -> [String] {
+        var report: [String] = []
+        if setting.isEmpty || ["原文场景名", "原文场景", "原文片名"].contains(setting),
+           let named = shots.compactMap(\.location).first {
+            setting = named
+            report.append("主场景")
+        }
+        let used = Set(shots.compactMap(\.prop))
+        let kept = (propDesigns ?? [:]).filter { used.contains($0.key) }
+        let designs = kept.merging(used.filter { kept[$0] == nil }.map { ($0, $0) }) { current, _ in current }
+        if designs != propDesigns ?? [:] {
+            propDesigns = designs
+            report.append("道具设计")
+        }
+        var moves = false, marks = false
+        for i in shots.indices where !cast.isEmpty {
+            let count = shots[i].moves.count
+            if count > cast.count {
+                shots[i].moves = Array(shots[i].moves.prefix(cast.count))
+                moves = true
+            } else if count > 0, count < cast.count {
+                shots[i].moves += Array(repeating: "静候", count: cast.count - count)
+                moves = true
+            }
+            let end = shots[i].end
+            if end.count == cast.count, zip(end, end.dropFirst()).contains(where: { $0 > $1 }) {
+                shots[i].end = end.sorted()
+                marks = true
+            }
+        }
+        if moves { report.append("动作数") }
+        if marks { report.append("站位顺序") }
+        return report
+    }
+}
+
 /// The text provider receives only the brief and the approved role description.
 /// No project layer names, images, paths or document are transmitted.
 struct DirectorService {
@@ -1600,14 +1679,16 @@ struct DirectorService {
     /// `amend` may drop optional model extras from a storyboard before it is
     /// validated. It returns the board it produced and the shots it touched;
     /// that board is the one validated, reviewed and delivered.
-    /// `firstAttemptOnly` holds a rule that earns one corrected answer and no
-    /// more: an answer that still breaks it after that correction is accepted,
-    /// and the caller leaves out whatever in its own plan depended on it. The
-    /// rule used to cost the whole film its last drawing.
+    /// `allButLastAttempt` holds a rule that earns corrected answers until only
+    /// one attempt is left: an answer that breaks it on the last attempt is
+    /// accepted, and the caller leaves out whatever in its own plan depended on
+    /// it. The rule used to cost the whole film its last drawing, and when it
+    /// spent the first of two attempts a drawing that then broke a real rule on
+    /// the second had no chance left (2026-12-19, a leg with two packed contours).
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
                          amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int]))? = nil,
                          validate:@MainActor (T)throws -> Void,
-                         firstAttemptOnly: (@MainActor (T)throws -> Void)? = nil) async throws -> T {
+                         allButLastAttempt: (@MainActor (T)throws -> Void)? = nil) async throws -> T {
         let wire = CloudProvider.resolved(provider,baseURL:url)
         guard let endpoint = CloudWire.chatURL(provider:wire,baseURL:url), endpoint.scheme?.lowercased() == "https",
               !key.isEmpty, !model.isEmpty else { throw DirectionFailure("请先配置 HTTPS 模型地址、密钥和模型。") }
@@ -1619,15 +1700,41 @@ struct DirectorService {
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
         let stage = visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
-        for attempt in 1...2 {
+        // A storyboard is the longest and most structured answer the route asks
+        // for, and an actor's drawing is the one a rule of the board may send
+        // back once: both get a third attempt.
+        let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
+        let attempts = type == DirectorBoard.self || drawing ? 3 : 2
+        for attempt in 1...attempts {
             try Task.checkCancellation()
             if let authorize { try await authorize() }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+hint,user:input)
             request.generation = generation
+            // A drawing is judged by its validation, not by how long it was
+            // pondered. With glm-5.4 on 2026-12-19 the 深入 and 最强 levels spent
+            // three minutes on a scene and more than five on an actor, past
+            // every wait the route allows, while 快速 and 标准 answered in 20-45
+            // seconds. So a drawing never thinks harder than 快速.
+            if artwork, let level = generation.reasoning, level != .fast, attempt == 1 {
+                request.generation.reasoning = .fast
+                trace.step("\(stage) · 思考档位 \(level.title) → 快速 · 绘画不做长推理")
+            }
+            // A storyboard refused twice at 快速 or 标准 is asked one last time
+            // with the provider's own default reasoning. At those levels glm-5.4
+            // thinks for a hundred tokens or so and answered three of nine
+            // storyboards with a field missing; left to itself it reasons for
+            // a few thousand and wrote a sound board each time, but takes a
+            // minute or more, so it is the last resort and gets the drawing's wait.
+            var pondered = false
+            if type == DirectorBoard.self, attempt == attempts, let level = generation.reasoning, level == .fast || level == .standard {
+                request.generation.reasoning = nil
+                pondered = true
+                trace.step("分镜 · 前两次不合规范 · 最后一次让模型自行决定思考深度")
+            }
             request.reviewPNGs = reviewPNGs
             let raw:String
-            do { raw = try await FilmCloudPlanner.text(request, budget:budget, protocolClass:protocolClass) }
+            do { raw = try await FilmCloudPlanner.text(request, budget: pondered ? .artwork : budget, protocolClass:protocolClass) }
             catch {
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
                 // Only fixed classifications reach the trace or interface. Never
@@ -1650,7 +1757,7 @@ struct DirectorService {
                     throw DirectionFailure("模型未返回完整 JSON。")
                 }
                 var value = try JSONDecoder().decode(T.self,from:Data(raw[a...b].utf8))
-                var corrected: [Int] = [], omitted: [Int] = []
+                var corrected: [Int] = [], omitted: [Int] = [], repaired: [String] = []
                 if let scenery = value as? DirectorScenery {
                     // Details the model got wrong are dropped or demoted here, so
                     // the scene is judged on what a film needs, not on each detail.
@@ -1662,6 +1769,7 @@ struct DirectorService {
                     // A provider may suggest relative weights, never a locked
                     // delivery clock. Only the user's parsed header can set it.
                     board.lockedShotFrames = nil
+                    repaired = board.settleAnswer()
                     let placement = board.spacingForGeneration()
                     if let adjusted = placement.board as? T {
                         value = adjusted
@@ -1677,8 +1785,9 @@ struct DirectorService {
                     }
                 }
                 try await validate(value)
-                if attempt == 1, let firstAttemptOnly { try await firstAttemptOnly(value) }
+                if attempt < attempts, let allButLastAttempt { try await allButLastAttempt(value) }
                 try Task.checkCancellation()
+                if !repaired.isEmpty { trace.step("分镜 · 本机修整 · " + repaired.joined(separator: "、")) }
                 if !omitted.isEmpty {
                     trace.step("分镜 · 本机省略原创表演 · 镜头 \(omitted)")
                     await performancesOmitted?(omitted)
@@ -1690,13 +1799,54 @@ struct DirectorService {
                 return value
             } catch {
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
-                let reason = (error as? DirectionFailure)?.message ?? "返回格式不符合分镜或美术规范。"
+                let reason = (error as? DirectionFailure)?.message ?? Self.unreadable(error)
                 trace.step("校验失败 · "+reason,failed:true)
-                if attempt == 2 { throw DirectionFailure(reason) }
+                if attempt == attempts { throw DirectionFailure(reason) }
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason
             }
         }
         throw DirectionFailure("模型未能生成有效数据。")
+    }
+
+    /// Why an answer could not be read, in the words the correction needs: the
+    /// field and what is wrong with it, never the model's own text. Until this
+    /// the hint for every unreadable answer was one generic sentence, and the
+    /// model fixed one slip only to make another.
+    static func unreadable(_ error: Error) -> String {
+        func field(_ context: DecodingError.Context) -> String {
+            var path = ""
+            for key in context.codingPath {
+                if let index = key.intValue { path += "[\(index)]" }
+                else { path += path.isEmpty ? key.stringValue : "." + key.stringValue }
+            }
+            return path.isEmpty ? "" : "字段 \"\(path)\""
+        }
+        func kind(_ type: Any.Type) -> String {
+            switch type {
+            case is String.Type: return "字符串"
+            case is Int.Type: return "整数"
+            case is Double.Type: return "数字"
+            case is Bool.Type: return "布尔值"
+            default:
+                let name = "\(type)"
+                return name.contains("Array") ? "数组" : name.contains("Dictionary") ? "对象" : "另一种类型"
+            }
+        }
+        if let refused = error as? DirectionFailure { return refused.message }
+        guard let failure = error as? DecodingError else { return "返回格式不符合分镜或美术规范。" }
+        switch failure {
+        case .keyNotFound(let key, let context):
+            let where_ = context.codingPath.isEmpty ? "" : "（\(field(context)) 里）"
+            return "返回的 JSON 缺少必需的字段 \"\(key.stringValue)\"\(where_)。"
+        case .typeMismatch(let type, let context):
+            return "返回的 JSON 里\(field(context))的类型不对，应为\(kind(type))。"
+        case .valueNotFound(let type, let context):
+            return "返回的 JSON 里\(field(context))缺少值，应为\(kind(type))。"
+        case .dataCorrupted(let context):
+            return context.codingPath.isEmpty ? "返回的不是合法的 JSON（检查逗号、引号和括号）。" : "返回的 JSON 里\(field(context))的值不合法。"
+        @unknown default:
+            return "返回格式不符合分镜或美术规范。"
+        }
     }
 
     private static func diagnose(_ error:Error, stage:String) -> (code:String,message:String) {
@@ -2308,7 +2458,7 @@ extension DirectorService {
             if paired, !parts.allSatisfy({ contours[$0.joint] == $0.art.shapes.count }) {
                 throw DirectionFailure("连续转身的两份原画必须按部件保留相同轮廓数量和绘制顺序。")
             }
-        },firstAttemptOnly:{ drawing in
+        },allButLastAttempt:{ drawing in
             if board.needsTurnFeet(view.actor,view:view) {
                 try board.requireTurnLegArt(view.actor,view:view,parts:try drawing.parts())
             }

@@ -1655,8 +1655,8 @@ extension AppModel {
                                     else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                 },
                                 // Acting that needs an articulated arm earns the
-                                // drawing one correction, and no more.
-                                firstAttemptOnly:{ try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true) })
+                                // drawing a correction on every attempt but the last.
+                                allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true) })
                             try check()
                             let art = try drawing.checked()
                             drawnMouths[i] = art.poses
@@ -1673,7 +1673,7 @@ extension AppModel {
                                     if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                 },
-                                firstAttemptOnly:{ try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true) })
+                                allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true) })
                             try check()
                             let parts = try drawing.parts()
                             hold?.drawings[i] = parts

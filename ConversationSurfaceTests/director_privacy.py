@@ -38,7 +38,7 @@ ordered(sheet, "guarded($requiredNames)", "guarded($requiredNames)")
 ordered(sheet, "private func service()", "let authorize:", "guard current, cloud",
         "snapshot == draftFields", "try privacy.check(snapshot,remote:true", "try authorize()",
         "trace:trace,generation:vm.cloudGeneration(for:model),authorize:authorize")
-ordered(read("App/ProductionAgent.swift"), "for attempt in 1...2", "try await authorize()", "FilmCloudPlanner.text(")
+ordered(read("App/ProductionAgent.swift"), "for attempt in 1...attempts", "try await authorize()", "FilmCloudPlanner.text(")
 ordered(sheet, "private func plan()", "let client = try service()", "VoicePlan.parse(clean).story",
         "VoicePlan.parse(DirectorDraftPrivacy.goal(notes)).story",
         "client.reviewedBoard(system:instruction,input:input,brief:visualBrief",

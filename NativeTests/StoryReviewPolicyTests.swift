@@ -43,6 +43,50 @@ final class StoryReviewPolicyTests: XCTestCase {
         }
     }
 
+    private struct Key: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(_ stringValue: String) { self.stringValue = stringValue }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    /// A storyboard written at the lowest thinking level slips on details that
+    /// have one reading. On 2026-12-19 two of three were refused twice in a row
+    /// over these. They are repaired where they stand; the rest is refused by name.
+    func testAStoryboardAnswerIsRepairedWhereItHasOneReading() throws {
+        let json = #"{"title":"三打白骨精","setting":"原文场景名","cast":[{"name":"孙悟空","design":"金毛猴脸"},{"name":"白骨精","design":"素白"}],"propDesigns":{"金箍棒":"乌铁棒身","没人用的道具":"多余"},"shots":[{"beat":"悟空前行","lens":"全景","moves":["前行"],"end":[64,30],"weight":2,"location":"荒山古道","prop":"金箍棒"},{"beat":"对峙","lens":"双人","moves":["表情","静候","挥手"],"end":[30,70],"weight":2,"prop":"白骨符"}]}"#
+        var board = try JSONDecoder().decode(DirectorBoard.self, from: Data(json.utf8))
+        XCTAssertEqual(board.settleAnswer(), ["主场景", "道具设计", "动作数", "站位顺序"])
+        XCTAssertEqual(board.setting, "荒山古道", "the instruction's own placeholder gives way to the first named shot")
+        XCTAssertEqual(board.propDesigns, ["金箍棒": "乌铁棒身", "白骨符": "白骨符"])
+        XCTAssertEqual(board.shots[0].moves, ["前行", "静候"], "an actor with no move of its own waits")
+        XCTAssertEqual(board.shots[1].moves, ["表情", "静候"])
+        XCTAssertEqual(board.shots[0].end, [30, 64], "marks are read from left to right")
+        XCTAssertEqual(board.settleAnswer(), [], "a second pass has nothing to do")
+        XCTAssertEqual(try JSONDecoder().decode(DirectorBoard.self, from: JSONEncoder().encode(board)).propDesigns?["白骨符"], "白骨符",
+                       "what is repaired can be saved and read back")
+        // A field left out is read, and then refused by name instead of as a
+        // decoding failure.
+        let bare = #"{"title":"石猴","cast":[{"name":"孙悟空","design":"金毛"}],"shots":[]}"#
+        let empty = try JSONDecoder().decode(DirectorBoard.self, from: Data(bare.utf8))
+        XCTAssertEqual(empty.setting, "")
+        XCTAssertNil(empty.artDirection)
+        XCTAssertThrowsError(try empty.checked(brief: "测试场地里两人对峙")) { error in
+            XCTAssertTrue((error as? DirectionFailure)?.message.contains("分镜缺少主场景 setting") == true, "\(error)")
+        }
+        // The correction hint names the field and what was wrong with it.
+        let context = DecodingError.Context(codingPath: [], debugDescription: "")
+        XCTAssertEqual(DirectorService.unreadable(DecodingError.keyNotFound(Key("setting"), context)), "返回的 JSON 缺少必需的字段 \"setting\"。")
+        let inside = DecodingError.Context(codingPath: [Key("shots")], debugDescription: "")
+        XCTAssertEqual(DirectorService.unreadable(DecodingError.keyNotFound(Key("moves"), inside)), "返回的 JSON 缺少必需的字段 \"moves\"（字段 \"shots\" 里）。")
+        XCTAssertEqual(DirectorService.unreadable(DecodingError.typeMismatch([Any].self, inside)), "返回的 JSON 里字段 \"shots\"的类型不对，应为数组。")
+        let whole = DecodingError.Context(codingPath: [], debugDescription: "The given data was not valid JSON.")
+        XCTAssertEqual(DirectorService.unreadable(DecodingError.dataCorrupted(whole)), "返回的不是合法的 JSON（检查逗号、引号和括号）。")
+        XCTAssertEqual(DirectorService.unreadable(DirectionFailure("x")), "x", "a validation's own words are kept")
+        XCTAssertEqual(DirectorService.unreadable(URLError(.timedOut)), "返回格式不符合分镜或美术规范。")
+    }
+
     /// A first shot with no location has nothing to continue but the setting.
     func testAFirstShotWithoutALocationPlaysInTheSetting() {
         var board = DirectorBoard.fixture
@@ -136,7 +180,7 @@ final class StoryReviewPolicyTests: XCTestCase {
         XCTAssertFalse(CloudWire.carriesObject("}{"))
         XCTAssertTrue(CloudWire.carriesObject("Here it is: {\"pieces\":[]} done"))
         XCTAssertEqual(FilmRequestError.cutOff.errorDescription,
-                       "模型的回答在输出上限处被截断，它把额度用在了推理上。请缩短要求，或换用输出上限更高的模型。")
+                       "服务商在模型输出上限处截断了回答。请缩短要求，或换用输出上限更高的模型。")
     }
 
     /// Six flat layers of three contours each. Layers are, in order: far sky,
@@ -197,7 +241,7 @@ final class StoryReviewPolicyTests: XCTestCase {
         let thin = DirectorScenery(background: "112233", pieces: [.init(name: "a", paths: []),
             .init(name: "b", paths: Array(repeating: contour, count: 12)), .init(name: "c", paths: [contour, contour])])
         XCTAssertThrowsError(try thin.layers()) { error in
-            XCTAssertTrue((error as? DirectionFailure)?.message.contains("第 1 层需要 1–20 条轮廓，当前 0 条") == true, "\(error)")
+            XCTAssertTrue((error as? DirectionFailure)?.message.contains("第 1 层需要 1–40 条轮廓，当前 0 条") == true, "\(error)")
         }
         // A layer the cleanup emptied leaves too few to make a scene.
         let few = DirectorScenery(background: "112233", pieces: [.init(name: "a", paths: [contour]), .init(name: "b", paths: ["x"]),
@@ -361,8 +405,16 @@ final class StoryReviewPolicyTests: XCTestCase {
     /// so the move is written in and the scene keeps those contours.
     func testAContourWrittenWithoutItsMoveOrCloseIsRead() throws {
         let curve = "FFE9A8 C 430 120 560 130 570 240 C 580 350 470 400 380 380"
-        XCTAssertEqual(contourAsWritten(curve), "FFE9A8 M 430 120 C 430 120 560 130 570 240 C 580 350 470 400 380 380 Z")
-        XCTAssertEqual(contourAsWritten("3A4A6B M 0 0 L 9 0 L 9 9 L 0 9 Z"), "3A4A6B M 0 0 L 9 0 L 9 9 L 0 9 Z")
+        XCTAssertEqual(contoursAsWritten(curve), ["FFE9A8 M 430 120 C 430 120 560 130 570 240 C 580 350 470 400 380 380 Z"])
+        XCTAssertEqual(contoursAsWritten("3A4A6B M 0 0 L 9 0 L 9 9 L 0 9 Z"), ["3A4A6B M 0 0 L 9 0 L 9 9 L 0 9 Z"])
+        // Two shapes of one colour packed into one string are two contours.
+        XCTAssertEqual(contoursAsWritten("3A4A6B M 0 0 L 9 0 L 9 9 Z M 20 20 L 29 20 L 29 29"),
+                       ["3A4A6B M 0 0 L 9 0 L 9 9 Z", "3A4A6B M 20 20 L 29 20 L 29 29 Z"])
+        let packed = ActorJSON.piece("远腿", -32, -240, [ActorJSON.box("223344", -60, -255, 55, 220) + " M -30 -100 L -12 -100 L -12 -60 L -30 -60"])
+        let whole = try ActorJSON.drawing([ActorJSON.head((0, -440)), ActorJSON.torso, ActorJSON.nearArm, packed,
+                                           ActorJSON.leg("32,-150,36,-50,50,-40")])
+        XCTAssertEqual(whole[3].art.shapes.count, 2, "both shapes of the packed contour stay with the leg")
+        XCTAssertEqual(whole[3].pivot, Vec2(-32, -240), "so its joint is still inside it")
         let scene = DirectorScenery(background: "112233", pieces: (0..<3).map { .init(name: "layer \($0)", paths: [curve, curve, curve, curve]) })
         XCTAssertThrowsError(try scene.layers())
         let settled = scene.settled()

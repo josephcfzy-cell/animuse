@@ -1,19 +1,41 @@
 import Foundation
 
-/// A contour the model began with a curve instead of a move, or left open.
-/// The first control point of that curve is where the shape starts, and a fill
-/// closes a contour whether or not it says so; the move and the close are
-/// written out, and the contour is read like any other. On 2026-12-19 one
-/// scene answer in three began 22 of its 32 contours this way.
-func contourAsWritten(_ value: String) -> String {
+/// A contour the model began with a curve instead of a move, left open, or
+/// packed with a second shape of the same colour ("… Z M … Z"). The first
+/// control point of a leading curve is where the shape starts, a fill closes a
+/// contour whether or not it says so, and two shapes in one string are two
+/// contours: each is written out the way the grammar reads it, and the ink is
+/// repeated for every shape. On 2026-12-19 one scene answer in three began 22
+/// of its 32 contours with a curve, and an actor was refused for a leg whose
+/// two packed contours were dropped, which left its joint far from the one
+/// contour that remained.
+func contoursAsWritten(_ value: String) -> [String] {
     let words = value.split(separator: " ").map(String.init)
-    guard words.count >= 3 else { return value }
-    var fixed = words
-    if words.count >= 7, words[1] == "C", Int(words[2]) != nil, Int(words[3]) != nil {
-        fixed = [words[0], "M", words[2], words[3]] + words[1...]
+    guard let ink = words.first, words.count >= 3 else { return [value] }
+    var body = Array(words.dropFirst())
+    if body.count >= 6, body[0] == "C", Int(body[1]) != nil, Int(body[2]) != nil {
+        body = ["M", body[1], body[2]] + body
     }
-    if fixed.last != "Z" { fixed.append("Z") }
-    return fixed.joined(separator: " ")
+    var shapes: [[String]] = []
+    var current: [String] = []
+    for word in body {
+        if word == "M", !current.isEmpty {
+            if current.last != "Z" { current.append("Z") }
+            shapes.append(current)
+            current = []
+        }
+        current.append(word)
+    }
+    if !current.isEmpty {
+        if current.last != "Z" { current.append("Z") }
+        shapes.append(current)
+    }
+    return shapes.map { ink + " " + $0.joined(separator: " ") }
+}
+
+/// The first of those, where a caller needs one string.
+func contourAsWritten(_ value: String) -> String {
+    contoursAsWritten(value).first ?? value
 }
 
 /// Local cut-outs use stage units, relative to the contact between feet and ground.
@@ -342,8 +364,8 @@ struct DirectorDrawing:Decodable {
             let parts = try DirectorDrawing(pieces:pieces).parts()
             // The mouth shapes belong to the head the model drew, so they move
             // with it when the drawing is moved onto the stage.
-            let offset = DirectorDrawing.stageOffset(pieces.flatMap(\.paths).map(contourAsWritten))
-            let shapes = mouths.map { $0.map { DirectorDrawing.moved(contourAsWritten($0), by: offset) } }
+            let offset = DirectorDrawing.stageOffset(pieces.flatMap(\.paths).flatMap(contoursAsWritten))
+            let shapes = mouths.map { $0.flatMap { contoursAsWritten($0).map { DirectorDrawing.moved($0, by: offset) } } }
             let bad = DirectionFailure("请绘制 4 个在头部范围内、位置一致且高度递增的口型。")
             guard shapes.count == 4, let ink = parts.first(where:{ $0.joint == "头" })?.art else { throw bad }
             let head = ink.bounds
@@ -423,7 +445,7 @@ struct DirectorDrawing:Decodable {
 
     /// The most contours one actor is drawn with. The instruction asks for
     /// 14-48; a model that adds seven more has drawn more, not a worse actor.
-    static let mostContours = 72
+    static let mostContours = 144
     /// How far a stated joint may lie from its own artwork and still be moved
     /// onto it. Modellers put the neck just under the chin and the shoulder
     /// just outside the sleeve: on 2026-12-18 three drawings in a row were
@@ -472,7 +494,7 @@ struct DirectorDrawing:Decodable {
     func parts() throws -> [DirectorPart] {
         let bad = DirectionFailure("角色图形不完整。需要头、躯干和至少 14 条有效轮廓，请重绘或用本地素材。")
         let read = pieces.map { piece -> Piece in
-            let paths = piece.paths.map(contourAsWritten)
+            let paths = piece.paths.flatMap(contoursAsWritten)
             guard paths != piece.paths else { return piece }
             return Piece(part: piece.part, x: piece.x, y: piece.y, paths: paths, limb: piece.limb, embrace: piece.embrace, trail: piece.trail)
         }
@@ -647,13 +669,14 @@ struct DirectorScenery: Codable, Sendable {
         for (index, piece) in pieces.enumerated() {
             var paths: [String] = []
             var retainedIndices: [Int:Int] = [:]
+            var dropped = 0
             for (oldIndex, rawPath) in piece.paths.enumerated() {
-                let path = contourAsWritten(rawPath)
-                guard Self.usableContour(path) else { continue }
+                let opened = contoursAsWritten(rawPath).filter(Self.usableContour)
+                guard !opened.isEmpty else { dropped += 1; continue }
                 retainedIndices[oldIndex] = paths.count
-                paths.append(path)
+                paths += opened
             }
-            contours += piece.paths.count - paths.count
+            contours += dropped
             guard !paths.isEmpty else { layers += 1; continue }
             let originalLights = piece.lights ?? []
             var seen = Set<Int>()
@@ -685,7 +708,7 @@ struct DirectorScenery: Codable, Sendable {
             let openings = piece.cutouts ?? []
             if !openings.isEmpty {
                 let art = DirectorPart(name,0,0,paths.joined(separator:"\n")).art
-                let verified = settled.foreground == true ? Array(openings.map(contourAsWritten).filter {
+                let verified = settled.foreground == true ? Array(openings.flatMap(contoursAsWritten).filter {
                     Self.usableContour($0) && Self.insideOpening($0,in:art.bounds)
                 }.prefix(4)) : []
                 cutoutsDropped += openings.count-verified.count
@@ -730,7 +753,7 @@ struct DirectorScenery: Codable, Sendable {
         guard Set(pieces.map(\.name)).count == pieces.count else { throw invalid("各层的 name 不能重复") }
         guard pieces.filter({ $0.foreground == true }).count <= 2 else { throw invalid("标 foreground 的图层最多 2 层") }
         let total = pieces.reduce(0) { $0+$1.paths.count }
-        guard (12...160).contains(total) else { throw invalid("轮廓总数需为 12–160，当前 \(total)") }
+        guard (12...320).contains(total) else { throw invalid("轮廓总数需为 12–320，当前 \(total)") }
         let sky = VectorShape(fillHex:"#"+background,commands:Shapes.rect(Rect(minX:-300,minY:-300,maxX:2220,maxY:1380)))
         var result = [DirectorStage.vector("原创底色",[sky],-900)]
         for (index,piece) in pieces.enumerated() {
@@ -741,8 +764,8 @@ struct DirectorScenery: Codable, Sendable {
                   piece.name.rangeOfCharacter(from:.controlCharacters) == nil else {
                 throw invalid("\(which)的 name 需为 1–48 个可见字符")
             }
-            guard (1...20).contains(piece.paths.count) else {
-                throw invalid("\(which)需要 1–20 条轮廓，当前 \(piece.paths.count) 条")
+            guard (1...40).contains(piece.paths.count) else {
+                throw invalid("\(which)需要 1–40 条轮廓，当前 \(piece.paths.count) 条")
             }
             if let contour = piece.paths.firstIndex(where: { !Self.validContour($0) }) {
                 throw invalid("\(which)第 \(contour + 1) 条轮廓不合规：6 位十六进制颜色、空格、M x y，接 L、Q 或 C 的整数坐标，以 Z 结尾；x 在 -300…2220，y 在 -300…1380")
@@ -848,8 +871,8 @@ struct DirectorPropDrawing: Codable, Sendable {
     }
     func art() throws -> VectorArt {
         let bad = DirectionFailure("原创道具未通过轮廓和尺寸检查，未使用预设替代。")
-        let contours = paths.map(contourAsWritten)
-        guard (4...24).contains(contours.count) else { throw bad }
+        let contours = paths.flatMap(contoursAsWritten)
+        guard (4...48).contains(contours.count) else { throw bad }
         for path in contours {
             try Task.checkCancellation()
             guard path.utf8.count <= 900,

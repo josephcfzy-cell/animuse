@@ -1128,12 +1128,16 @@ public enum MeshBuilder {
         guard (2...60).contains(bones.count),sourceSet.count == bones.count,
               (2...60).contains(destination.count),destinationSet.count == destination.count else { return nil }
         let mapping = boneMap ?? Dictionary(uniqueKeysWithValues:bones.map { ($0,$0) })
+        // A named closure with its type written out. Inside the longer guard
+        // expression it used to be part of, the compiler gave up type-checking
+        // (Xcode 26.3 and Swift 6.2.3 both), so no build of this file had passed.
+        let ordinary: (Layer) -> Bool = { layer in
+            !layer.hasPointRig && layer.pinOverlayCount == nil && layer.warpCage == nil &&
+                layer.flexibleBoneCount == nil && layer.jointPatch == nil && layer.pointAnimation?.clothLayout == nil
+        }
         guard Set(mapping.keys) == sourceSet,Set(mapping.values).count == bones.count,
               destinationSet.isSuperset(of:mapping.values),boneMap != nil || sourceSet == destinationSet,
-              [source,target].allSatisfy({ layer in
-                  !layer.hasPointRig && layer.pinOverlayCount == nil && layer.warpCage == nil &&
-                      layer.flexibleBoneCount == nil && layer.jointPatch == nil && layer.pointAnimation?.clothLayout == nil
-              }) else { return nil }
+              [source,target].allSatisfy(ordinary) else { return nil }
         let old = source.meshSpec(), new = target.meshSpec()
         guard !old.bounds.isEmpty,!new.bounds.isEmpty else { return nil }
         let rest = Pose(project:project,time:0).boneRest

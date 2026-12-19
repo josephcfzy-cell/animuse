@@ -13,6 +13,7 @@
 No Swift, device or model call.
 """
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 app = ROOT / "Animuse"
@@ -121,9 +122,66 @@ assert "context.feedback = prepared.report.items.map(\\.correction)" in chat
 assert 'context.feedback = prepared.report.items.map { "\\($0.action.preset): \\($0.status)" }' not in chat
 assert prepared.count('status.hasPrefix("no bone (") || status.hasPrefix("no layer (")') == 1
 
-# --- 4. A grade of quality is not a film -----------------------------------
-assert '"影视级","视频"' not in service and '"cinematic"' not in service
-assert 'let video = ["短片","电影","动画","视频","分镜","short film"' in service
+# --- 4. A character or a production in the user's words is made by the film route
+# The edit planner can only write an SVG itself; with glm-5.4 "画一个孙悟空" got no action.
+routes = between(service, "private static func routesUnprefixed(", "\n    }\n")
+for phrase in ('"影视级","cinematic"', '(?:角色|人物)"#,options:.regularExpression) != nil', '!talkedAbout && character',
+               '|画|绘制|create\\b', '(?:动画|视频|短片|电影|角色|人物)"', '"现有角色"'):
+    assert phrase in routes, phrase
+# Independent oracle for the character rule: a new character is asked for with a counter word.
+CHARACTER = re.compile(r"(?:一|几)?(?:个|位|名|只|些)\S{0,24}?(?:角色|人物)")
+
+
+def character_asked(text):
+    return CHARACTER.search(text) is not None and not re.search(r"怎么|如何|为什么|为何|什么|哪种|哪一|吗[？?]|可以吗|行吗", text)
+
+
+assert character_asked("做一个孙悟空角色，赛璐璐风格，影视级精品") and character_asked("画一个角色")
+assert not character_asked("制作角色表情") and not character_asked("你画的角色怎么样") and not character_asked("给人物换一身衣服")
+ordered(routes, '"现有角色"', 'let talkedAbout', '(?:动画|视频|短片|电影|角色|人物)"', '"影视级","cinematic"',
+        '!talkedAbout && character', "return (request || !talkedAbout && wants || fromAttachment) && video")
+# A drawing never thinks harder than 快速, whatever level the user picked: measured
+# with glm-5.4 on open.bigmodel.cn (2026-12-19), a scene took 21 s at low effort and
+# 173 s at high, an actor 46 s at low and more than 330 s at high.
+ordered(asked, "let attempts = type == DirectorBoard.self || drawing ? 3 : 2",
+        'if artwork, let level = generation.reasoning, level != .fast, attempt == 1',
+        "request.generation.reasoning = .fast",
+        "if type == DirectorBoard.self, attempt == attempts, let level = generation.reasoning, level == .fast || level == .standard",
+        "request.generation.reasoning = nil", "FilmCloudPlanner.text(request, budget: pondered ? .artwork : budget")
+ordered(asked, "repaired = board.settleAnswer()", "board.spacingForGeneration()", "try await validate(value)",
+        "if attempt < attempts, let allButLastAttempt { try await allButLastAttempt(value) }",
+        "分镜 · 本机修整 · ", "Self.unreadable(error)", "if attempt == attempts { throw DirectionFailure(reason) }")
+# The rule of the board is asked of a drawing on every attempt but the last, on both drawing paths.
+assert movie.count("allButLastAttempt:{ try board.requirePerformanceArt(i,parts:") == 2
+assert movie.count("requirePerformanceArt(i,parts:") == 2
+# A storyboard answer is repaired where it has one reading (independent oracle).
+board_code = between(service, "extension DirectorBoard {\n    private enum Keys:", "\n}\n")
+for phrase in ("setting = (try? box.decode(String.self, forKey: .setting)) ?? \"\"",
+               '["原文场景名", "原文场景", "原文片名"].contains(setting)', "shots.compactMap(\\.location).first",
+               "used.filter { kept[$0] == nil }.map { ($0, $0) }", 'Array(repeating: "静候", count: cast.count - count)',
+               "shots[i].moves.prefix(cast.count)", "shots[i].end = end.sorted()"):
+    assert phrase in board_code, phrase
+
+
+def repaired(setting, locations, designs, moves):
+    """The setting rule: the instruction's placeholder or an empty one gives way to the first named shot."""
+    named = [location for location in locations if location]
+    if setting in ("", "原文场景名", "原文场景", "原文片名"):
+        return (named[0], ["主场景"]) if named else (setting, [])
+    return setting, []
+
+
+assert repaired("原文场景名", ["荒山古道", None], {}, []) == ("荒山古道", ["主场景"])
+assert repaired("", [None, "松林"], {}, []) == ("松林", ["主场景"])
+assert repaired("花果山", ["水帘洞"], {}, []) == ("花果山", [])
+assert repaired("原文场景名", [None], {}, []) == ("原文场景名", [])
+assert "分镜缺少主场景 setting" in service
+# The edit planner sends the reasoning level the user chose; it sets no output
+# limit of its own, so an answer cannot be cut off inside its reasoning.
+planner_code = read("AI/CloudPlanner.swift")
+ordered(planner_code, "CloudWire.resolveGeneration(generation", "configured.generation = options", "CloudWire.chatRequest(configured)")
+assert "maxTokens" not in planner_code and "req.timeoutInterval = 90" not in planner_code
+assert "想要一个原创角色，可以说「做一个孙悟空角色，赛璐璐风格」" in chat
 # --- 5. Two more optional extras never cost the film ------------------------
 # Replaying the fixed route with the same model found the next two walls: a scene
 # refused because a foreground band began at y = 898, and a storyboard refused
@@ -136,7 +194,8 @@ assert "settled.foreground = nil; foreground.append(index + 1)" in scenery
 assert 'let invalid = DirectionFailure(' not in scenery, "every refusal says which rule it broke"
 for phrase in ("标了 foreground，但前景只能窄贴画面一侧", "\\(which)第 \\(contour + 1) 条轮廓不合规", "pieces 需要 3–16 层"):
     assert phrase in scenery, phrase
-ordered(scenery, "guard Self.usableContour(path) else { continue }", "retainedIndices[oldIndex] = paths.count",
+ordered(scenery, "let opened = contoursAsWritten(rawPath).filter(Self.usableContour)", "guard !opened.isEmpty else { dropped += 1; continue }",
+        "retainedIndices[oldIndex] = paths.count", "paths += opened",
         "let path = retainedIndices[light.path]", "lightsKept = Array(validLights.prefix(8))",
         "names.insert(name)", "settled.foreground = nil; foreground.append(index + 1)")
 ordered(scenery, "if requiresFocusForeground, !result.contains(where: Self.visibleForeground)", "return result")
@@ -151,12 +210,12 @@ assert "原创动作的位移必须精确等于相邻镜头站位差" not in ser
 # one contour that did not parse; and three of six actor drawings longer than the
 # 4096 tokens the route allowed them.
 drawing = between(art, "func parts() throws -> [DirectorPart] {", "\n    }\n")
-assert "static let jointTolerance = 48.0" in art and "static let mostContours = 72" in art
+assert "static let jointTolerance = 48.0" in art and "static let mostContours = 144" in art
 # A crown above the top of the stage moves the whole drawing down; it is not cut off.
 ordered(art, "static func stageOffset(_ contours:[String]) -> Int", "high-low <= 520", "return max(0,-520-low)-max(0,high)",
         "static func moved(_ path:String, by dy:Int) -> String")
-assert "func contourAsWritten(_ value: String) -> String" in art
-ordered(drawing, "let paths = piece.paths.map(contourAsWritten)", "let standing = Self.onStage(read, by: Self.stageOffset(read.flatMap(\\.paths)))",
+assert "func contoursAsWritten(_ value: String) -> [String]" in art
+ordered(drawing, "let paths = piece.paths.flatMap(contoursAsWritten)", "let standing = Self.onStage(read, by: Self.stageOffset(read.flatMap(\\.paths)))",
         "let paths = piece.paths.filter(Self.usableContour)", "(14...Self.mostContours).contains(n)",
         "Self.attached(Vec2(Double(p.x), Double(p.y)), to: bounds, tolerance: Self.jointTolerance)",
         "Self.optionalPieces.contains(p.part)", "Self.chain(coordinates, from: part.pivot, in: bounds)")
@@ -166,18 +225,21 @@ ordered(chain, "tolerance: chainTolerance", "if let whole = limb(points.count) {
 piece = between(art, "    struct Piece:Decodable {", "\n    }\n")
 ordered(piece, "x = try box.whole(.x)", "limb = box.whole(.limb)", 'trail = box.whole(.trail).map { Trail(points: $0, flex: 60) }')
 # An answer cut off at the output limit gets the one correction a rule gets, and
-# acting that needs an articulated arm earns the drawing one correction, no more.
+# acting that needs an articulated arm earns a drawing a correction on every
+# attempt but the last.
 ordered(asked, "case .cutOff = failure, attempt == 1", "Your previous answer was cut off at the output limit",
-        "try await validate(value)", "if attempt == 1, let firstAttemptOnly { try await firstAttemptOnly(value) }")
+        "try await validate(value)", "if attempt < attempts, let allButLastAttempt { try await allButLastAttempt(value) }")
 assert "var idle: TimeInterval { self == .artwork ? 180 : 45 }" in planner
 assert "var total: TimeInterval { self == .artwork ? 300 : 60 }" in planner
 support = between(service, "func omittingUnsupportedPerformances(actor: Int, parts: [DirectorPart])", "\n    }\n")
 ordered(support, "probe.shots = [candidate]", "probe.requirePerformanceArt(actor, parts: parts)", "rest.originalPerformance = (rest.originalPerformance ?? []).filter { $0.actor != actor }",
         "rest.originalPerformance == nil || !supported(rest)", "rest.avoidActorOverlap = nil")
-assert movie.count("requirePerformanceArt(i,parts:") == 2, "the rule is asked for once per drawing, in the first attempt only"
-assert movie.count("firstAttemptOnly:{ try board.requirePerformanceArt(i,parts:") == 2
+assert movie.count("requirePerformanceArt(i,parts:") == 2, "the rule is asked of each drawing, on every attempt but the last"
+assert movie.count("allButLastAttempt:{ try board.requirePerformanceArt(i,parts:") == 2
 ordered(movie, "var staged = board", "staged.omittingUnsupportedPerformances(actor: i, parts: parts)", "staged = settled.board",
         "script = .init(board:staged,sources:sources")
 assert "performancesOmitted:{ shots in" in movie and "await performancesOmitted?(omitted)" in service
-print("PASS source-only: story review verdict, GLM drawing requests, kick on drawn characters, style is not a film, "
+print("PASS source-only: story review verdict, GLM drawing requests, kick on drawn characters, "
+      "a character or a production goes to the film route, drawings think at the lowest level, "
+      "a storyboard is repaired, named and asked a third time, "
       "foreground, mark and drawing details demote instead of refusing")
