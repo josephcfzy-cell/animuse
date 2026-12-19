@@ -1164,7 +1164,7 @@ extension AppModel {
             }
             if let failure = prepared.failure {
                 if retry && !plan.actions.contains(where: { $0.preset == "track_motion" || $0.preset == "vector_bucket" || StudioSequence.kind($0) != nil }) {
-                    context.feedback = prepared.report.items.map { "\($0.action.preset): \($0.status)" }
+                    context.feedback = prepared.report.items.map(\.correction)
                     continue
                 }
                 finish(failure, error: true)

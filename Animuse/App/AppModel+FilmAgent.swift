@@ -1339,9 +1339,14 @@ extension AppModel {
                     throw DirectionFailure("请在设置中选择一个对话模型。原创成片必须由云端模型编排分镜；离线时可在导演面板手动安排已导入的素材。")
                 }
                 var adjusted = resume?.adjusted ?? 0
+                var reservations = false
                 let client = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
                                              authorize:{ try check() },protocolClass:protocolClass,
-                                             boardRepair:{ adjusted = $0 })
+                                             boardRepair:{ adjusted = $0 },
+                                             storyReservations:{ review in
+                                                 reservations = true
+                                                 self.filmAgent.steps.append("分镜语义审查有保留 · " + DirectorStoryReview.summary(review))
+                                             })
                 phase = "分镜"
                 update(resume == nil ? "云端编排分镜" : "恢复已通过的分镜",0.05,"已读取创意 · \(seconds) 秒")
                 var instruction = DirectorBoard.instructions + DirectorBoard.lightInstructions(brief) + DirectorBoard.continuousWalkInstruction(brief)
@@ -1469,7 +1474,9 @@ extension AppModel {
                             try validate(board)
                             try validateContinuity(board)
                         }
-                    filmAgent.steps.append("分镜语义审查通过（不等同于画质审片）")
+                    // With reservations the hook above already wrote what is held
+                    // against the board; it must not also be reported as a pass.
+                    if !reservations { filmAgent.steps.append("分镜语义审查通过（不等同于画质审片）") }
                     board = try shotTiming?.apply(candidate) ?? candidate
                 }
                 try check()

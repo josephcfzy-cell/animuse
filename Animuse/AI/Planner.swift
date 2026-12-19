@@ -399,6 +399,18 @@ public struct AppliedAction: Hashable, Identifiable {
         let failurePrefixes = ["no ", "unknown ", "bad ", "cannot ", "nothing to ", "mask too small", "target not found"]
         return !s.hasSuffix(" failed") && s != "failed" && !failurePrefixes.contains(where: { s.hasPrefix($0) })
     }
+
+    /// What the planner is told after a failed attempt. A preset the project
+    /// has nothing to drive ("no bone (kick)") cannot be repaired by sending it
+    /// again: the model is told to drop that action and keep the others, instead
+    /// of repeating the same plan until every attempt is spent.
+    public var correction: String {
+        let name = action.preset
+        if status.hasPrefix("no bone (") || status.hasPrefix("no layer (") {
+            return "\(name): cannot run in this project - no bone or layer there can drive \(name). Leave \(name) out of the plan and keep the other actions."
+        }
+        return "\(name): \(status)"
+    }
 }
 
 public struct ApplyReport: Hashable {

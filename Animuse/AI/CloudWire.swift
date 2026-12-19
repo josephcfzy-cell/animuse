@@ -57,6 +57,9 @@ public enum CloudWire {
         public var user: String
         public var feedback: [String]
         public var maxTokens = 4096
+        /// Whether the model reasons before it answers, when the endpoint can be
+        /// told. nil leaves the provider's default and sends nothing.
+        public var thinking: Bool? = nil
         // Explicit, bounded generated-preview PNGs only. Empty keeps legacy text wire.
         public var reviewPNGs: [Data] = []
 
@@ -230,7 +233,7 @@ public enum CloudWire {
         } else {
             req.setValue("Bearer \(input.apiKey)", forHTTPHeaderField: "Authorization")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            let body: [String: Any] = [
+            var body: [String: Any] = [
                 "model": input.model,
                 "temperature": 0.3,
                 "max_tokens": input.maxTokens,
@@ -239,6 +242,9 @@ public enum CloudWire {
                     ["role": "user", "content": userContent],
                 ],
             ]
+            // Only the OpenAI-compatible wire of GLM endpoints understands this
+            // field. It is sent when a caller asks for it and never otherwise.
+            if let thinking = input.thinking { body["thinking"] = ["type": thinking ? "enabled" : "disabled"] }
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
         return req
@@ -258,6 +264,29 @@ public enum CloudWire {
         }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         return req
+    }
+
+    /// GLM models reason before they answer, and the reasoning is counted
+    /// against `max_tokens`. A long answer then has to share its budget with
+    /// the reasoning, and a scene spent all 8192 tokens thinking and returned
+    /// nothing. Sending `"thinking":{"type":"disabled"}` for those requests
+    /// keeps the whole budget for the answer.
+    public static func reasonsBeforeAnswering(_ model: String) -> Bool {
+        model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("glm")
+    }
+
+    /// Whether the provider stopped the answer at the output limit.
+    public static func stoppedAtLimit(provider: CloudProvider, data: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        if provider == .anthropic { return (object["stop_reason"] as? String) == "max_tokens" }
+        let choices = object["choices"] as? [[String: Any]] ?? []
+        return (choices.first?["finish_reason"] as? String) == "length"
+    }
+
+    /// Whether the text carries what could be a JSON document.
+    public static func carriesObject(_ text: String) -> Bool {
+        guard let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}") else { return false }
+        return open < close
     }
 
     /// The assistant's text from either response shape.

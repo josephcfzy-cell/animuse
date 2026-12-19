@@ -376,6 +376,9 @@ struct PreparedPlan {
             guidance = "请在片段内选取未被约束或修饰器占用的轨道。"
         case "no unique bone", "no unique layer", "no unique driver", "no unique driven layer":
             guidance = "请核对名称。多个同名目标可用 head#2 这样的编号指定第二个。"
+        case let status? where status.hasPrefix("no bone (") || status.hasPrefix("no layer ("):
+            // Name only what the user can act on; the preset is in the list above.
+            guidance = "需要的骨骼或图层当前工程里没有。请先给角色绑骨，或删去这几个动作后重发；同一计划里的其他动作不会单独应用。"
         default:
             guidance = "请检查目标名称或调整指令。"
         }

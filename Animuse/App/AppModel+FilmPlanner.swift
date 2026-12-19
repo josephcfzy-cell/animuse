@@ -3,13 +3,14 @@ import Foundation
 import FoundationNetworking
 #endif
 enum FilmRequestError: LocalizedError {
-    case busy, noModel, notConfigured, unavailable, timeout, failed, stale, tooLarge, badResponse, status(Int)
+    case busy, noModel, notConfigured, unavailable, timeout, failed, stale, tooLarge, badResponse, cutOff, status(Int)
 
     var errorDescription: String? {
         switch self {
         case .busy: return "另一条生成任务尚未结束，请稍后再试。"
         case .tooLarge: return "分镜或美术内容过长，请只保留完整的 JSON。"
         case .badResponse: return "模型没有返回可读取的分镜或美术 JSON。"
+        case .cutOff: return "模型的回答在输出上限处被截断，它把额度用在了推理上。请缩短要求，或换用输出上限更高的模型。"
         case .noModel: return "请先在设置里探测或手填对话模型，并重新尝试原创分镜。"
         case .notConfigured: return "请在设置中填写有效的 HTTPS 云端地址和密钥。"
         case .unavailable: return "端侧模型暂不可用。"
@@ -60,36 +61,61 @@ enum FilmCloudPlanner {
             if protocolClass != nil { session.finishTasksAndInvalidate() }
             else { session.invalidateAndCancel() }
         }
-        let data: Data
-        #if canImport(FoundationNetworking)
-        // FoundationNetworking lacks AsyncBytes; the iOS path below bounds memory while downloading.
-        let (body, response) = try await session.data(for: request, delegate: NoFilmRedirect())
-        try validate(response)
-        guard body.count <= envelopeLimit else { throw FilmRequestError.tooLarge }
-        data = body
-        #else
-        if protocolClass != nil {
-            let (body,response) = try await session.data(for:request,delegate:NoFilmRedirect())
+        // The transfer itself, unchanged for each platform.
+        func transfer(_ request: URLRequest) async throws -> Data {
+            #if canImport(FoundationNetworking)
+            // FoundationNetworking lacks AsyncBytes; the iOS path below bounds memory while downloading.
+            let (body, response) = try await session.data(for: request, delegate: NoFilmRedirect())
             try validate(response)
             guard body.count <= envelopeLimit else { throw FilmRequestError.tooLarge }
-            data = body
-        } else {
-            let (bytes, response) = try await session.bytes(for: request, delegate: NoFilmRedirect())
-            try validate(response)
-            var buffer = Data()
-            for try await byte in bytes {
-                if buffer.count % 1024 == 0 { try Task.checkCancellation() }
-                guard buffer.count < envelopeLimit else { throw FilmRequestError.tooLarge }
-                buffer.append(byte)
+            return body
+            #else
+            if protocolClass != nil {
+                let (body,response) = try await session.data(for:request,delegate:NoFilmRedirect())
+                try validate(response)
+                guard body.count <= envelopeLimit else { throw FilmRequestError.tooLarge }
+                return body
+            } else {
+                let (bytes, response) = try await session.bytes(for: request, delegate: NoFilmRedirect())
+                try validate(response)
+                var buffer = Data()
+                for try await byte in bytes {
+                    if buffer.count % 1024 == 0 { try Task.checkCancellation() }
+                    guard buffer.count < envelopeLimit else { throw FilmRequestError.tooLarge }
+                    buffer.append(byte)
+                }
+                return buffer
             }
-            data = buffer
+            #endif
         }
-        #endif
+        let data: Data
+        do {
+            data = try await transfer(request)
+        } catch FilmRequestError.status(let code) where input.thinking != nil && [400, 422].contains(code) {
+            // The endpoint does not know the thinking field and refused the whole
+            // request. Resend once without it, so a gateway that merely proxies a
+            // GLM model still gets its answer.
+            var plain = input
+            plain.thinking = nil
+            var again = CloudWire.chatRequest(plain)
+            guard again.url == url, again.httpBody != nil else {
+                throw FilmRequestError.notConfigured
+            }
+            again.timeoutInterval = budget.idle
+            data = try await transfer(again)
+        }
         try Task.checkCancellation()
-        guard let content = try? CloudWire.extractText(provider: input.provider, data: data) else {
+        let content = (try? CloudWire.extractText(provider: input.provider, data: data)) ?? ""
+        // Reasoning counts against the output limit. A model that spent the whole
+        // limit thinking returns nothing, or half a document: report the cut-off
+        // itself, not a malformed document.
+        if CloudWire.stoppedAtLimit(provider: input.provider, data: data), !CloudWire.carriesObject(content) {
+            throw FilmRequestError.cutOff
+        }
+        guard !content.isEmpty, let read = try? CloudWire.extractText(provider: input.provider, data: data) else {
             throw FilmRequestError.badResponse
         }
-        return content
+        return read
     }
 
     private static func validate(_ response: URLResponse) throws {

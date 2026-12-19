@@ -15,7 +15,7 @@ if git rev-parse --verify HEAD >/dev/null 2>&1; then
     git diff --cached --check
 fi
 for check in \
-    ConversationSurfaceTests/director_privacy.py ConversationSurfaceTests/model_film_boundary.py ConversationSurfaceTests/novel_workbench.py \
+    ConversationSurfaceTests/director_privacy.py ConversationSurfaceTests/model_film_boundary.py ConversationSurfaceTests/novel_workbench.py ConversationSurfaceTests/story_review_policy.py \
     Stage23Tests/verify.py RenderTests/check_stencil.py \
     BrushTests/swatches.py StudioChatTests/relative_pair_oracle.py \
     StudioChatTests/tool_follow_contract.py StudioChatTests/tool_swap_contract.py \

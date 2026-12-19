@@ -426,7 +426,10 @@ struct DirectorSheet:View {
             throw DirectionFailure("请在设置中探测或手填云端模型，或选择已有图层。")
         }
         return DirectorService(provider:vm.cloudProvider,url:vm.cloudBaseURL,key:vm.cloudAPIKey,model:model,
-                               trace:trace,authorize:authorize)
+                               trace:trace,authorize:authorize,
+                               storyReservations:{ review in
+                                   self.trace.step("分镜语义审查有保留 · " + DirectorStoryReview.summary(review))
+                               })
     }
 
     private func work(_ label:String,_ run:@escaping @MainActor () async throws -> Void) {
