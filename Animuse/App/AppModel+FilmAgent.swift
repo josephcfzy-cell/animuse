@@ -680,13 +680,14 @@ extension AppModel {
         assistantNote("已更新第 \(review.shot+1) 镜的动作，可预览或导出当前版本。")
     }
 
-    func restoreInstalledFilmShotVersion(_ i:Int) throws {
+    func restoreInstalledFilmShotVersion(_ i:Int,redo:Bool = false) throws {
         guard !chatBusy,!isPlanning,!filmAgent.isRunning,exportTask == nil,
               !renderQueue.isRunning,!isRecording,!inputActive,!baking else {
             throw DirectionFailure("请先结束当前制作、编辑或导出。")
         }
-        let prior = try FilmShotVersions.restoreLast(i,in:project)
-        mutate(label:"恢复第 \(i+1) 镜上一版返修",coalesce:0) { $0 = prior }
+        let revised = try (redo ? FilmShotVersions.redoLast(i,in:project) : FilmShotVersions.restoreLast(i,in:project))
+        let label = redo ? "重做第 \(i+1) 镜返修" : "恢复第 \(i+1) 镜上一版返修"
+        mutate(label:label,coalesce:0) { $0 = revised }
         filmAgent.outputURL = nil
         exportResult = nil
         exportMessage = nil
@@ -1634,7 +1635,7 @@ extension AppModel {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
-                        let specification = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(brief) ? DirectorBoard.continuousWalkArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat || board.needsTurnPalm(i) ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
+                        let specification = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(brief) ? DirectorBoard.continuousWalkArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
                         if needsMouth {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
@@ -1699,8 +1700,10 @@ extension AppModel {
                             let previous = bank[view.angle] ?? resume?.actorAngles[view]
                             let drawing: [DirectorPart]
                             let paired = board.shots.contains { $0.actorView == view && $0.turnIntoView == true }
+                            let needsPalm = board.anglePalmViews.contains(view)
                             let counts = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0.art.shapes.count) })
                             if let previous, (try? anchor.validateAngle(previous,against:parts)) != nil,
+                               (try? DirectorStage.requireHandshakeArm(needsPalm,in:previous)) != nil,
                                !paired || previous.allSatisfy({ counts[$0.joint] == $0.art.shapes.count }) {
                                 drawing = previous
                             } else {

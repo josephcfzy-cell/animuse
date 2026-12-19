@@ -465,15 +465,28 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         var implicitGrip = board
         implicitGrip.shots[1].prop = nil
         implicitGrip.shots[1].carry = nil
+        XCTAssertTrue(implicitGrip.needsTurnPalm(0))
         let continued = try DirectorStage.compile(implicitGrip,brief:"连续转身，背面镜头",seconds:9,
             sources:[.drawing(original)],original:Project(),includeScenery:false,actorAngles:[view:rear])
         let retained = try XCTUnwrap(continued.layers.first(where: { $0.tags.contains("film-prop:book") }))
         XCTAssertTrue(retained.tags.contains("director:prop-turn:"+String(cut.lowerBound+3)))
         implicitGrip.shots[1].turnIntoView = nil
-        XCTAssertThrowsError(try DirectorStage.compile(implicitGrip,brief:"拍背面镜头",seconds:9,
-            sources:[.drawing(original)],original:Project(),includeScenery:false,actorAngles:[view:rear])) {
-            XCTAssertTrue(($0 as? DirectionFailure)?.message.contains("未覆盖该演员手中的道具") == true)
+        XCTAssertTrue(implicitGrip.anglePalmViews.contains(view))
+        XCTAssertFalse(implicitGrip.needsTurnPalm(0))
+        let cutOnly = try DirectorStage.compile(implicitGrip,brief:"拍背面镜头",seconds:9,
+            sources:[.drawing(original)],original:Project(),includeScenery:false,actorAngles:[view:rear])
+        let propAtCut = try XCTUnwrap(cutOnly.layers.first { $0.tags.contains("film-prop:book") })
+        let rearArm = try XCTUnwrap(cutOnly.layers.first { $0.name == "林舟 · 背面 · 近臂" })
+        XCTAssertTrue(propAtCut.tags.contains("director:prop-angle:"+String(cut.lowerBound)))
+        for frame in cut {
+            let time = clock.seconds(frame)
+            let pose = Pose(project:cutOnly,time:time)
+            let grip = try XCTUnwrap(FilmPropFoley.Grip.layer(rearArm.id).point(in:cutOnly,pose:pose))
+            XCTAssertEqual(propAtCut.anim.x.value(at:time),grip.x,accuracy:0.0001)
+            XCTAssertEqual(propAtCut.anim.y.value(at:time),grip.y,accuracy:0.0001)
         }
+        let audit = try FilmPerformanceAudit.inspect(implicitGrip,cuts:cuts,project:cutOnly)
+        XCTAssertTrue(audit[1].contacts.contains { $0.prop == propAtCut.id && $0.palm.layer == rearArm.id })
     }
 
     func testSpeakingArtKeepsMouthAndFaceRegistrationDuringCleanup() throws {
@@ -561,6 +574,43 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         let gray:[UInt8] = Array(repeating:[UInt8(30),30,30,255],count:FilmShotPictureAudit.byteCount/4).flatMap { $0 }
         XCTAssertFalse(FilmShotPictureAudit.previewDifference(black,black))
         XCTAssertTrue(FilmShotPictureAudit.previewDifference(black,gray))
+    }
+
+    func testTimedCameraAndRackFocusShareTheSameShot() throws {
+        let drawing = try JSONDecoder().decode(DirectorDrawing.self,from:DrawnVoiceFixture.drawing(left:false)).parts()
+        let board = DirectorBoard(title:"移焦推镜",setting:"灯塔湾",cast:[.init(name:"林舟",design:"蓝色外衣")],shots:[
+            .init(beat:"从窗框移焦并推进",lens:"推进",moves:["表情"],end:[34],weight:1,
+                  cameraTiming:.init(start:25,end:75,curve:.easeInOut)),
+            .init(beat:"等待",lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"收尾",lens:"全景",moves:["静候"],end:[34],weight:1)
+        ])
+        let brief = "定时推进，前景移焦"
+        let places = try FilmAgentStory.locations(brief,board:board)
+        let cuts = board.cuts(9)
+        var p = try DirectorStage.compile(board,brief:brief,seconds:9,sources:[.drawing(drawing)],
+                                          original:Project(),includeScenery:false)
+        let note = try DirectorStage.timedLensNotes(board,brief:brief,seconds:9,in:p)
+        XCTAssertEqual(note.count,1)
+        let shape = VectorShape(fillHex:"778899",commands:Shapes.rect(Rect(minX:20,minY:20,maxX:125,maxY:160)))
+        var foreground = DirectorStage.vector("窗框",[shape],400)
+        foreground.tags = ["film-set:"+board.setting,"film-original-foreground"]
+        p.layers.append(foreground)
+        let actor = try XCTUnwrap(p.layers.first { $0.name == "林舟 · 头" })
+        let before = p
+        XCTAssertEqual(try DirectorStage.applyStageDepth(brief,board:board,cuts:cuts,places:places,in:&p),0)
+        XCTAssertEqual(try DirectorStage.timedLensNotes(board,brief:brief,seconds:9,in:p),note)
+        XCTAssertEqual(p.camera.zoom,before.camera.zoom)
+        XCTAssertEqual(p.camera.x,before.camera.x)
+        XCTAssertEqual(p.camera.y,before.camera.y)
+        for frame in 0..<cuts[0].upperBound {
+            let time = p.frameClock.seconds(frame)
+            let a = Pose(project:before,time:time), b = Pose(project:p,time:time)
+            XCTAssertEqual(a.layerTransform[actor.id],b.layerTransform[actor.id])
+            XCTAssertEqual(a.camera.zoom,b.camera.zoom)
+        }
+        let lens = try XCTUnwrap(p.camera.multiplane)
+        XCTAssertEqual(lens.focusDistance(at:0),7)
+        XCTAssertEqual(lens.focusDistance(at:p.frameClock.seconds(cuts[0].upperBound-1)),10)
     }
 
     func testActorAngleCutUsesOneEditableDrawingAcrossShutter() throws {
@@ -652,6 +702,19 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         candidate = before
         candidate.layers[2].anim.rotation.setKey(time:time,value:12)
         XCTAssertNotNil(try FilmPerformanceAudit.verifies(.nod,actor:0,before:before,after:candidate,cut:cut))
+        XCTAssertNil(try FilmPerformanceAudit.verifies(.shakeHead,actor:0,before:before,after:candidate,cut:cut))
+        var speaking = before
+        let headID = speaking.layers[2].id
+        let mouthParent = Layer(name:"林舟 · 面部",kind:.group,parentID:group.id,childIDs:[headID])
+        speaking.layers[0].childIDs[1] = mouthParent.id
+        speaking.layers[2].parentID = mouthParent.id
+        speaking.layers.append(mouthParent)
+        var shake = speaking
+        let face = try XCTUnwrap(shake.layerIndex(mouthParent.id))
+        shake.layers[face].anim.rotation.setKey(time:speaking.frameClock.seconds(26),value:12,easing:.segmentStep)
+        shake.layers[face].anim.rotation.setKey(time:speaking.frameClock.seconds(35),value:-13,easing:.segmentStep)
+        XCTAssertNotNil(try FilmPerformanceAudit.verifies(.shakeHead,actor:0,before:speaking,after:shake,cut:cut))
+        XCTAssertFalse(FilmPerformanceAudit.Motion.shakeHead.requested(in:"别摇头"))
         XCTAssertFalse(FilmPerformanceAudit.Motion.raiseHand.requested(in:"不要抬手"))
         XCTAssertFalse(FilmPerformanceAudit.Motion.nod.requested(in:"点头幅度小一点"))
         XCTAssertTrue(FilmPerformanceAudit.Motion.raiseHand.requested(in:"让林舟抬起右手，然后收回"))
@@ -839,6 +902,17 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertEqual(restored.bones,p.bones)
         XCTAssertEqual(restored.layers,reopened.layers)
         XCTAssertNil(restored.productionSource?.shots[1].motionVersions)
+        let restoredOnDisk = try ProjectFile.decode(JSONEncoder().encode(restored))
+        let redone = try FilmShotVersions.redoLast(1,in:restoredOnDisk)
+        XCTAssertEqual(redone.bones,repaired.bones)
+        XCTAssertEqual(redone.layers,reopened.layers)
+        XCTAssertNil(redone.productionSource?.shots[1].undoneMotionVersions)
+        var sameShotEdit = reopened
+        sameShotEdit.bones[0].anim.rotation.setKey(time:1.6,value:31)
+        XCTAssertThrowsError(try FilmShotVersions.restoreLast(1,in:sameShotEdit))
+        var manual = restoredOnDisk
+        manual.bones[0].anim.rotation.setKey(time:1.6,value:20)
+        XCTAssertThrowsError(try FilmShotVersions.redoLast(1,in:manual))
         let invalid = ShotMotionRetake(changes:[.init(channel:rotation+1,keys:[.init(frame:23,delta:30)])])
         XCTAssertThrowsError(try invalid.applying(to:p,cut:cut,roster:roster))
     }

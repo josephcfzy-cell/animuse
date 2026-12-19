@@ -221,7 +221,7 @@ struct VectorAuthoringSheet: View {
             Stepper("闭合参考起点 #\(seam)",value:$seam,in:0...1364)
                 .onChange(of:seam) { _,_ in clear() }
         }
-        Text("在 \(vm.frameLabel) 写入参考形状此刻的局部轮廓，保留原样式，不改参考。按顺序匹配开闭一致的子路径；旧节点帧同步升为三次曲线并按需细分。开放路径及多子路径的起点请设为 0。")
+        Text("在 \(vm.frameLabel) 写入参考形状此刻的局部轮廓。带压感笔触或柔性权重的路径请选顺向、起点 0，参考稿须保持命令类型和节点顺序。其余可匹配的旧节点帧按需细分。")
             .font(.footnote).foregroundStyle(.secondary)
     }
 

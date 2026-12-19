@@ -3,6 +3,48 @@ import XCTest
 @testable import Animuse
 
 final class MohoOverlayAcceptanceTests: XCTestCase {
+    func testLayerScalePatchesOnlyTheExistingNativeAxisValue() throws {
+        var p = Project(name:"原生缩放")
+        p.fps = 24
+        p.duration = 2
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#ED6644",
+            commands:Shapes.rect(Rect(minX:10,minY:10,maxX:55,maxY:60)))])
+        var layer = Layer(name:"袖口",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        for (frame,x,y) in [(0,1.0,1.0),(24,1.3,1.4),(47,0.9,1.1)] {
+            layer.anim.scaleX.setKey(time:p.frameClock.seconds(frame),value:x,easing:.linear)
+            layer.anim.scaleY.setKey(time:p.frameClock.seconds(frame),value:y,easing:.linear)
+        }
+        p.layers = [layer]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".moho")
+        defer { try? FileManager.default.removeItem(at:url) }
+        let before = try MohoExchange.encode(p).bytes
+        try before.write(to:url)
+        let baseline = try MohoExchange.load(url).project
+        var edited = baseline
+        let key = try XCTUnwrap(edited.layers[0].anim.scaleX.keys.firstIndex(where:{ $0.time == 1 }))
+        edited.layers[0].anim.scaleX.keys[key].value = 1.55
+        let patch = try MohoOverlay.preview(edited,original:url)
+        XCTAssertEqual(patch.receipt.changedValues,1)
+        func channel(_ bytes:Data) throws -> [String:Any] {
+            let (_, tree, _) = try MohoExchange.prepared(bytes)
+            let layers = try XCTUnwrap(tree["layers"] as? [[String:Any]])
+            let stored = try XCTUnwrap(layers.first?["transforms"] as? [String:Any])
+            return try XCTUnwrap(stored["scale"] as? [String:Any])
+        }
+        var expected = try channel(before)
+        let frames = try XCTUnwrap(expected["when"] as? [Int])
+        let whereToWrite = try XCTUnwrap(frames.firstIndex(of:25))
+        var values = try XCTUnwrap(expected["val"] as? [[String:Double]])
+        values[whereToWrite]["x"] = 1.55
+        expected["val"] = values
+        XCTAssertEqual(NSDictionary(dictionary:try channel(patch.output.bytes)),NSDictionary(dictionary:expected))
+        let restored = try MohoExchange.decode(patch.output.bytes,name:"回读").project.layers[0]
+        XCTAssertEqual(restored.anim.scaleX.keys.map(\.time),baseline.layers[0].anim.scaleX.keys.map(\.time))
+        XCTAssertEqual(restored.anim.scaleX.value(at:1),1.55,accuracy:1e-8)
+        XCTAssertEqual(restored.anim.scaleY.keys.map(\.value),baseline.layers[0].anim.scaleY.keys.map(\.value))
+        XCTAssertEqual(try Data(contentsOf:url),before)
+    }
+
     func testLayerRotationPatchesAnExistingNativeValueWithoutResampling() throws {
         var p = Project(name:"原生旋转")
         p.fps = 24

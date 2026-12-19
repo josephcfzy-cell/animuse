@@ -65,7 +65,7 @@ enum VectorAuthoring {
     }
     enum Problem: LocalizedError {
         case input, path, handle, lock, topology, key, radius, complex, stale
-        case contour, incompatible, weld, distance, indexed, slicing, junction, labeled, selection
+        case contour, incompatible, orderedReference, weld, distance, indexed, slicing, junction, labeled, selection
         var errorDescription: String? {
             switch self {
             case .selection: return "请指定同一形状内 1–16 个可见且未联动的锚点。重复闭合点只选一端，不能选 Z、网格或发生开合变化的接缝。"
@@ -73,6 +73,7 @@ enum VectorAuthoring {
             case .labeled: return "请先在精调路径中解除此笔的联动并恢复隐藏锚点，再重建命令编号。"
             case .contour: return "两个形状的子路径须逐一对应且开闭一致；指定起点只适用于单条闭合参考轮廓。"
             case .incompatible: return "请使用另一矢量形状作参照；只会复制当前秒的局部轮廓。"
+            case .orderedReference: return "有笔锋或柔性权重的轮廓需要顺向、起点 0，参考稿须保留同样的命令类型和节点顺序。"
             case .weld: return "请选择相邻、同款、不透明、无填色的单条开放描边。闭合自身请用尾接头并保留至少三段。"
             case .distance: return "基准或某一节点帧的端点距离超过容差。没有焊接任何帧。"
             case .indexed: return "绑定、修形、关联、液态组、变形器、笔触索引或用作引导线的路径不能在此重建。"
@@ -237,15 +238,34 @@ enum VectorAuthoring {
             return 1
         case let .morph(reference,slot,direction,seam):
             guard keyed else { throw Problem.key }
-            try affineTopology(layer,shape:shape,in:project)
             guard reference != layerID || slot != shape, let other = project.layer(reference),
                   other.kind == .vector, let referenceBase = other.art,
                   referenceBase.shapes.indices.contains(slot) else { throw Problem.incompatible }
             try check(referenceBase)
             try other.pointAnimation?.validate(for:referenceBase)
             guard let target = other.vectorArt(at:time,samplingPaint:false) else { throw Problem.incompatible }
-            let count = try morph(&layer,shape:shape,reference:target.shapes[slot].commands,
+            let count: Int
+            let source = base.shapes[shape]
+            let weighted = layer.weightOverrides?.isEmpty == false ||
+                (!layer.boundBoneIDs.isEmpty && (layer.bindingMode != .rigid || layer.boundBoneIDs.count > 1))
+            if source.ink != nil || weighted {
+                // Painted and weighted nodes already carry stable identities.
+                // Reusing their exact order leaves every attachment in place.
+                guard direction == .forward, seam == 0 else { throw Problem.orderedReference }
+                guard !source.hasPointLabels, !base.hasLiquidShapes, layer.pointAnimation?.clothLayout == nil,
+                      layer.jointPatch == nil, !layer.hasPointRig,
+                      var pose = layer.vectorArt(at:time,samplingPaint:false) else { throw Problem.indexed }
+                try layer.pointAnimation?.validate(for:base)
+                pose.shapes[shape].commands = target.shapes[slot].commands
+                guard pose.pointTopology == base.pointTopology else { throw Problem.orderedReference }
+                try check(pose)
+                try installMorph(&layer,pose,time:time)
+                count = pose.shapes[shape].commands.count
+            } else {
+                try affineTopology(layer,shape:shape,in:project)
+                count = try morph(&layer,shape:shape,reference:target.shapes[slot].commands,
                                   direction:direction,seam:seam,time:time)
+            }
             var candidate = project
             candidate.layers[i] = layer
             try ProjectFile.validate(candidate)

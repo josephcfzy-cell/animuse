@@ -2,6 +2,53 @@ import XCTest
 @testable import Animuse
 
 final class VectorAuthoringAcceptanceTests:XCTestCase {
+    func testOrderedRedrawKeepsSmoothWeightsInkAndHistoricalPoses() throws {
+        var p = Project(name:"有权重的袖口")
+        p.duration = 2
+        let arm = Bone(name:"上臂",head:Vec2(30,80),length:60)
+        let forearm = Bone(name:"前臂",head:Vec2(90,80),length:55)
+        p.bones = [arm,forearm]
+        var shape = VectorShape(fillHex:"#205580",strokeHex:"#202020",strokeWidth:4,
+                                commands:Shapes.rect(Rect(minX:60,minY:72,maxX:132,maxY:101)))
+        var ink = InkProfile()
+        ink.stops = [.init(command:1,width:5,hex:"#202020"),
+                     .init(command:2,width:8,hex:"#202020")]
+        ink.hiddenEdges = [3]
+        shape.ink = ink
+        let art = VectorArt(shapes:[shape])
+        var sleeve = Layer(name:"袖口",kind:.vector,art:art,bounds:art.bounds,
+                           boundBoneIDs:[arm.id,forearm.id],bindingMode:.smooth)
+        sleeve.weightOverrides = [1:[arm.id:0.4,forearm.id:0.6]]
+        try sleeve.capturePointKey(at:0)
+        let first = try XCTUnwrap(PointEditing.points(in:art).first)
+        try sleeve.keyPoint(first.ref,to:first.position+Vec2(0,-4),at:1)
+        let original = sleeve
+        let redraw = VectorArt(shapes:[VectorShape(fillHex:"#F0EFEF",
+            commands:Shapes.rect(Rect(minX:60,minY:72,maxX:146,maxY:108)))])
+        let guide = Layer(name:"补画",kind:.vector,art:redraw,bounds:redraw.bounds)
+        p.layers = [sleeve,guide]
+        _ = try VectorAuthoring.apply(layerID:sleeve.id,shape:0,
+            operation:.morph(reference:guide.id,shape:0,direction:.forward,seam:0),time:1.5,keyed:true,in:&p)
+        let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+        let result = try XCTUnwrap(saved.layer(sleeve.id))
+        XCTAssertEqual(result.art,original.art)
+        XCTAssertEqual(result.art?.shapes[0].ink,ink)
+        XCTAssertEqual(result.boundBoneIDs,original.boundBoneIDs)
+        XCTAssertEqual(result.weightOverrides,original.weightOverrides)
+        XCTAssertEqual(result.pointAnimation?.keys.map(\.time),[0,1,1.5])
+        for time in [0.0,0.5,1] {
+            XCTAssertEqual(result.vectorArt(at:time),original.vectorArt(at:time))
+        }
+        XCTAssertEqual(result.vectorArt(at:1.5)?.shapes[0].commands,redraw.shapes[0].commands)
+        var invalid = p
+        invalid.layers[1].art = VectorArt(shapes:[VectorShape(fillHex:"#FFFF00",
+            commands:Shapes.polygon([Vec2(60,72),Vec2(132,72),Vec2(90,100)]))])
+        let untouched = invalid
+        XCTAssertThrowsError(try VectorAuthoring.apply(layerID:sleeve.id,shape:0,
+            operation:.morph(reference:guide.id,shape:0,direction:.forward,seam:0),time:1.5,keyed:true,in:&invalid))
+        XCTAssertEqual(invalid,untouched)
+    }
+
     func testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives() throws {
         var p = Project(name:"袖口补画")
         p.duration = 2

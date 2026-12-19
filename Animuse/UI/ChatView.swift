@@ -1952,6 +1952,13 @@ private struct FilmProductionReviewSheet: View {
                                 }
                                 .disabled(vm.chatBusy || vm.exportTask != nil)
                             }
+                            if shot.undoneMotionVersions?.isEmpty == false {
+                                Button("重做本镜返修") {
+                                    do { try vm.restoreInstalledFilmShotVersion(i,redo:true) }
+                                    catch { vm.showToast(error.localizedDescription,error:true) }
+                                }
+                                .disabled(vm.chatBusy || vm.exportTask != nil)
+                            }
                             if shot.nod?.strength == 1 {
                                 Button("减弱这一镜的点头动作") {
                                     Task { await vm.repairInstalledFilmShot(i,softenNod:true) }

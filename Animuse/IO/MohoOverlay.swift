@@ -712,15 +712,23 @@ final class MohoOverlay {
         }
     }
 
-    /// A native Vec2/Vec3 has one clock shared by both axes. When retouching
-    /// existing keys, never densify that clock or re-encode the other axis.
-    /// Local bone offsets are relative to F0, NOT the first visible key.
-    /// A terminal cycle is opaque to our reader: preserve it and never edit
-    /// its value, insert another key, or implicitly bake a linear substitute.
-    private func position(_ before:[Track], _ after:[Track], channel:Any?, path:Path,
-                          bone:Bool, label:String, read:@escaping (Project) -> [Track],
-                          sampleValue:(Double) -> Any) throws {
-        let kind = bone ? "Vec2" : "Vec3"
+    private enum VectorChannel {
+        case layerPosition, bonePosition, layerScale
+
+        var kind: String { self == .bonePosition ? "Vec2" : "Vec3" }
+        var title: String { self == .layerScale ? "缩放" : "位置" }
+
+        func factor(axis: Int, unit: Double) -> Double {
+            self == .layerScale ? 1 : (axis == 0 ? unit : -unit)
+        }
+    }
+
+    /// A native vector shares one clock between axes. Edit existing values
+    /// on that clock and preserve F0, unused axes and terminal cycles.
+    private func vectorChannel(_ before:[Track], _ after:[Track], channel:Any?, path:Path,
+                               mode:VectorChannel, label:String, read:@escaping (Project) -> [Track],
+                               sampleValue:(Double) -> Any) throws {
+        let kind = mode.kind
         guard let raw = channel as? Obj, raw["type"] as? String == kind,
               Self.off(raw["ref"]), Self.off(raw["mute"]),
               let times = raw["when"] as? [Any], let frames = raw["when"] as? [Int],
@@ -733,7 +741,7 @@ final class MohoOverlay {
             throw Failure.dependency
         }
         let cycle = curves.contains { Self.integer($0["im"]) == 5 }
-        let axes:Set<String> = bone ? ["x","y"] : ["x","y","z"]
+        let axes:Set<String> = mode == .bonePosition ? ["x","y"] : ["x","y","z"]
         // Validate the source before either path. Resampling an unrecognized
         // authored interpolation would discard native data despite a good
         // local readback (the importer approximates that curve linearly).
@@ -768,16 +776,16 @@ final class MohoOverlay {
             // Only certified ordinary linear tracks may take the explicit
             // whole-track writer when the editor changed the time grid.
             guard !cycle else { throw Failure.unsupported }
-            try sample(after,into:channel,kind:kind,path:path,label:label+"位置 XY",
-                       linearSubframes:true,read:read,value:sampleValue)
+            try sample(after,into:channel,kind:kind,path:path,label:label+mode.title+" XY",
+                       linearSubframes:mode != .layerScale,read:read,value:sampleValue)
             return
         }
         try reserve(count)
         var writes = 0
         for (axis,name) in ["x","y"].enumerated() {
-            let factor = axis == 0 ? unit : -unit
+            let factor = mode.factor(axis:axis,unit:unit)
             guard let setup = Self.smartValue(values[0][name],limit:120) else { throw Failure.dependency }
-            let origin = bone ? setup : 0
+            let origin = mode == .bonePosition ? setup : 0
             for (index,slot) in visible.enumerated() {
                 let a = before[axis], b = after[axis]
                 let previous = a.isEmpty ? a.defaultValue : a.keys[index].value
@@ -794,7 +802,7 @@ final class MohoOverlay {
             }
         }
         guard writes > 0 else { throw Failure.unsupported }
-        changes.append(label+"原轴位置 · 修改 \(writes) 个分量，保留设置帧、原时刻和插值" + (cycle ? "，保留原循环（本机不模拟）" : ""))
+        changes.append(label+"原轴"+mode.title+" · 修改 \(writes) 个分量，保留设置帧、原时刻和插值" + (cycle ? "，保留原循环（本机不模拟）" : ""))
         checks.append { copy in
             let returned = read(copy)
             for (a,b) in zip(after,returned) {
@@ -924,16 +932,16 @@ final class MohoOverlay {
         }
         if a.x != b.x || a.y != b.y {
             let z = try fixedZ(xf["translation"])
-            try position([a.x,a.y],[b.x,b.y],channel:xf["translation"],path:path+["transforms","translation"],
-                         bone:false,label:prefix,read:{ [$0.layers[i].anim.x,$0.layers[i].anim.y] }) { t in
+            try vectorChannel([a.x,a.y],[b.x,b.y],channel:xf["translation"],path:path+["transforms","translation"],
+                              mode:.layerPosition,label:prefix,read:{ [$0.layers[i].anim.x,$0.layers[i].anim.y] }) { t in
                 ["x":b.x.value(at:t)/scale,"y":-b.y.value(at:t)/scale,"z":z]
             }
         }
         if a.scaleX != b.scaleX || a.scaleY != b.scaleY {
             guard safeChannel(xf["flip_h"],false),safeChannel(xf["flip_v"],false) else { throw Failure.dependency }
             let z = try fixedZ(xf["scale"])
-            try sample([b.scaleX,b.scaleY],into:xf["scale"],kind:"Vec3",path:path+["transforms","scale"],
-                       label:prefix+"缩放 XY",read:{ [$0.layers[i].anim.scaleX,$0.layers[i].anim.scaleY] }) { t in
+            try vectorChannel([a.scaleX,a.scaleY],[b.scaleX,b.scaleY],channel:xf["scale"],path:path+["transforms","scale"],
+                              mode:.layerScale,label:prefix,read:{ [$0.layers[i].anim.scaleX,$0.layers[i].anim.scaleY] }) { t in
                 ["x":b.scaleX.value(at:t),"y":b.scaleY.value(at:t),"z":z]
             }
         }
@@ -2158,8 +2166,8 @@ final class MohoOverlay {
         let scale = unit
         if a.x != b.x || a.y != b.y {
             let head = old.head - (old.parentID == nil ? Vec2(p.canvasWidth/2,scale) : .zero)
-            try position([a.x,a.y],[b.x,b.y],channel:raw["anim_pos"],path:path+["anim_pos"],
-                         bone:true,label:prefix,read:{ [$0.bones[i].anim.x,$0.bones[i].anim.y] }) { t in
+            try vectorChannel([a.x,a.y],[b.x,b.y],channel:raw["anim_pos"],path:path+["anim_pos"],
+                              mode:.bonePosition,label:prefix,read:{ [$0.bones[i].anim.x,$0.bones[i].anim.y] }) { t in
                 ["x":(head.x + b.x.value(at:t))/scale,"y":-(head.y + b.y.value(at:t))/scale]
             }
         }

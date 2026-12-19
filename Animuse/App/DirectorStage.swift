@@ -94,9 +94,8 @@ enum DirectorStage {
                                 in p:inout Project) throws -> Int? {
         guard requestsStageDepth(brief) else { return nil }
         guard cuts.count == board.shots.count,places.count == cuts.count,
-              !cuts.isEmpty,board.shots.allSatisfy({ $0.cameraTiming == nil }),
-              p.camera.multiplane == nil else {
-            throw DirectionFailure("分层视差需要本次原创布景和普通机位，无法叠加已有的精确定时镜头。")
+              !cuts.isEmpty,p.camera.multiplane == nil else {
+            throw DirectionFailure("分层视差需要本次原创布景及尚未设置的景深镜头。")
         }
         let rack = requestsForegroundFocus(brief)
         let index = stageDepthShot(board)
@@ -1034,10 +1033,11 @@ enum DirectorStage {
     static let handshakeArmInstruction = "\nFor handshakeBeat draw a separate 近臂: the shoulder pivot near x=0, y=-300; a nearly straight downward arm reaching at least 200 units, with limb:[elbowX,elbowY,wristX,wristY,palmX,palmY] inside the artwork. Both elbow and wrist segments should be similar in length. A four-coordinate limb cannot grip."
 
     static let throwArmInstruction = handshakeArmInstruction.replacingOccurrences(of:"handshakeBeat",with:"throwArc")
+    static let anglePalmInstruction = "\nFor the prop grip, draw a separate 近臂. Give it limb:[elbowX,elbowY,wristX,wristY,palmX,palmY], in order, within the arm artwork. Use the same visible palm contact convention in each angle."
 
     static func requireHandshakeArm(_ needed:Bool,in parts:[DirectorPart]) throws {
         if needed && !parts.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil }) {
-            throw DirectionFailure("持物转身、动态握手或指定弧线抛接需要独立近臂，limb 需填肘、腕、掌端共六个整数并落在臂部原画内。")
+            throw DirectionFailure("持物切换视角、动态握手或指定弧线抛接需要独立近臂，limb 需填肘、腕、掌端共六个整数并落在臂部原画内。")
         }
     }
 
@@ -2175,7 +2175,8 @@ enum DirectorStage {
         for (i,shot) in board.shots.enumerated() {
             guard let timing = shot.cameraTiming else { continue }
             let cut = cuts[i], problem = DirectionFailure("镜 \(i+1) 的定时推拉未保留，请检查机位和对白构图。")
-            guard let window = timing.window(cut), camera.useTrackCenter, camera.multiplane == nil,
+            guard let window = timing.window(cut), camera.useTrackCenter,
+                  camera.multiplane?.camera3D?.enabled != true, camera.multiplane?.stereo == nil,
                   camera.subjectCues == nil, camera.smartChannels == nil else { throw problem }
             let first = window.lowerBound, last = window.upperBound
             let frames = Set([cut.lowerBound,first,last,cut.upperBound-1]).sorted()
@@ -4474,9 +4475,9 @@ enum DirectorStage {
                               (last.receiver ?? last.holder) == actor else { return nil }
                         return name
                     }
-                    guard carried.count <= (turning ? 1 : 0),
+                    guard carried.count <= 1,
                           board.shots[shot].prop.map(carried.contains) ?? true else {
-                        throw DirectionFailure("镜 \(shot+1) 的角度切换未覆盖该演员手中的道具。持物转身一次只能接续前镜的一件道具。")
+                        throw DirectionFailure("镜 \(shot+1) 的角度切换只能跟随该演员手中的一件道具。")
                     }
                     let stage = blocking[shot]
                     guard cut.count >= 12,stage.start == stage.end,stage.recalled == nil else {
@@ -4490,21 +4491,23 @@ enum DirectorStage {
                         act(rig,board.shots[shot].moves[actor],actor,Double(stage.start[actor]),phase,clock.seconds(frame),&p,
                             travel:0,screenFacing:nil,gestureGain:1,drawShadow:false)
                     }
+                    let prop = carried.first
                     if turning {
                         guard cut.count >= 48,shot > 0,blocking[shot-1].end == stage.start,
                               board.shots[shot-1].moves.allSatisfy({ ["静候","表情"].contains($0) }) else {
                             throw DirectionFailure("连续转身需要前一镜保留站位，且目标镜至少两秒。")
                         }
                         let start = cut.lowerBound+3, end = start+18
-                        let prop = carried.first
                         let turn = try angleBridge(from:rigs[actor],to:rig,span:start..<end,
                                                    angle:view.angle == .front ? 45 : 110,
                                                    carrying:prop != nil,backEnd:view.angle == .back ? cut.upperBound : nil,in:&p)
                         if let prop {
-                            try followTurnGrip(prop,bridge:turn,target:rig,turn:start..<end,cut:cut,in:&p)
+                            try followAngleGrip(prop,target:rig,cut:cut,turn:(start..<end,turn),in:&p)
                         }
                         output[actor,default:[]] += turn
                         visible.setKey(time:clock.seconds(end),value:1)
+                    } else if let prop {
+                        try followAngleGrip(prop,target:rig,cut:cut,in:&p)
                     }
                 }
                 p.layers[root].anim.opacity = visible
@@ -4594,7 +4597,7 @@ enum DirectorStage {
     private static func turnPalm(_ rig:Rig,in p:Project,pose:Pose) throws -> Vec2 {
         guard let arm = rig.joints["近臂"],rig.drawnLimbs["近臂"]?.count == 3,
               let point = FilmPropFoley.Grip.layer(p.layers[arm].id).point(in:p,pose:pose) else {
-            throw DirectionFailure("持物转身的两个角度都需要可核对的三段近臂和手掌。")
+            throw DirectionFailure("持物切换视角需要可核对的三段近臂和手掌。")
         }
         return point
     }
@@ -4607,18 +4610,19 @@ enum DirectorStage {
         return points.count == 3 ? points : nil
     }
 
-    private static func followTurnGrip(_ name:String,bridge:[Layer],target:Rig,turn:Range<Int>,
-                                       cut:Range<Int>,in p:inout Project) throws {
+    private static func followAngleGrip(_ name:String,target:Rig,cut:Range<Int>,
+                                        turn:(span:Range<Int>,bridge:[Layer])? = nil,in p:inout Project) throws {
         let props = p.layers.indices.filter { p.layers[$0].tags.contains("film-prop:"+name) }
-        guard props.count == 1,let i = props.first else { throw DirectionFailure("找不到转身前已握住的道具。") }
+        guard props.count == 1,let i = props.first else { throw DirectionFailure("找不到该演员持有的道具。") }
         var layer = p.layers[i]
-        for frame in turn.lowerBound..<cut.upperBound {
+        let start = turn?.span.lowerBound ?? cut.lowerBound
+        for frame in start..<cut.upperBound {
             try Task.checkCancellation()
             let time = p.frameClock.seconds(frame)
             let pose = Pose(project:p,time:time)
             let point: Vec2
-            if turn.contains(frame) {
-                guard let palm = turnMarker("director:turn-grip",in:bridge,pose:pose)?.first else {
+            if let turn, turn.span.contains(frame) {
+                guard let palm = turnMarker("director:turn-grip",in:turn.bridge,pose:pose)?.first else {
                     throw DirectionFailure("转身中无法读回道具的手掌接触点。")
                 }
                 point = palm
@@ -4629,7 +4633,8 @@ enum DirectorStage {
             layer.anim.x.setKey(time:time,value:point.x,easing:easing)
             layer.anim.y.setKey(time:time,value:point.y,easing:easing)
         }
-        layer.tags.append("director:prop-turn:"+String(turn.lowerBound))
+        let tag = turn == nil ? "director:prop-angle:" : "director:prop-turn:"
+        layer.tags.append(tag+String(start))
         p.layers[i] = layer
     }
 
@@ -5326,33 +5331,48 @@ enum FilmShotVersions {
     static func record(rows:[TimelineChannel],cut:Range<Int>,before:Project,after:inout Project) throws {
         guard let i = after.productionSource?.shots.firstIndex(where:{ $0.frames == cut }),
               var shot = after.productionSource?.shots[i] else { return }
+        let time = after.frameClock.seconds(cut.lowerBound)..<after.frameClock.seconds(cut.upperBound)
         let edits = try rows.compactMap { row -> Change? in
             guard let a = row.track(in:before),let b = row.track(in:after) else { return nil }
             let old = a.keys, new = b.keys
             let beforeSet = Set(old), afterSet = Set(new)
             let removed = old.filter { !afterSet.contains($0) }
             let installed = new.filter { !beforeSet.contains($0) }
-            guard removed.count+installed.count <= 10_000 else {
+            guard !removed.isEmpty || !installed.isEmpty else { return nil }
+            let unchanged = old.filter { time.contains($0.time) && afterSet.contains($0) }
+            guard removed.count+installed.count+unchanged.count <= 10_000 else {
                 throw DirectionFailure("镜头版本超出可保存的关键帧范围。")
             }
-            return removed.isEmpty && installed.isEmpty ? nil :
-                .init(channel:row.id,before:removed,after:installed)
+            return .init(channel:row.id,before:removed,after:installed,unchangedInShot:unchanged)
         }
         guard !edits.isEmpty else { return }
         let old = before.productionSource?.shots.first(where:{ $0.frames == cut })
-        let version = Version(changes:edits,priorContacts:old?.contacts,priorNod:old?.nod)
+        let version = Version(changes:edits,priorContacts:old?.contacts,priorNod:old?.nod,
+                              resultContacts:shot.contacts,resultNod:shot.nod)
         shot.motionVersions = Array((shot.motionVersions ?? []).suffix(2)) + [version]
+        shot.undoneMotionVersions = nil
         after.productionSource?.shots[i] = shot
     }
 
     static func restoreLast(_ index:Int,in project:Project) throws -> Project {
-        let stale = DirectionFailure("该镜上个版本与当前轨道冲突，已保留现有编辑。")
+        try restore(index,in:project,redo:false)
+    }
+
+    static func redoLast(_ index:Int,in project:Project) throws -> Project {
+        try restore(index,in:project,redo:true)
+    }
+
+    private static func restore(_ index:Int,in project:Project,redo:Bool) throws -> Project {
+        let stale = DirectionFailure("该镜的返修版本与当前关键帧冲突，已保留现有编辑。")
         guard var source = project.productionSource,let cuts = source.cuts(in:project),
-              cuts.indices.contains(index),var versions = source.shots[index].motionVersions,
-              let version = versions.popLast(), (1...16).contains(version.changes.count),
+              cuts.indices.contains(index) else { throw stale }
+        var shot = source.shots[index]
+        var versions = (redo ? shot.undoneMotionVersions : shot.motionVersions) ?? []
+        guard var version = versions.popLast(), (1...16).contains(version.changes.count),
               Set(version.changes.map(\.channel)).count == version.changes.count else { throw stale }
         let cut = cuts[index]
         let clock = project.frameClock
+        let time = clock.seconds(cut.lowerBound)..<clock.seconds(cut.upperBound)
         guard let total = clock.count(seconds:project.duration) else { throw stale }
         let probes = (0..<total).filter { !cut.contains($0) }.flatMap { f in
             [clock.seconds(f),max(0,clock.seconds(f)-0.25/clock.rate),min(project.duration,clock.seconds(f)+0.25/clock.rate)]
@@ -5360,25 +5380,43 @@ enum FilmShotVersions {
         var candidate = project
         for edit in version.changes {
             try Task.checkCancellation()
+            let from = redo ? edit.before : edit.after, to = redo ? edit.after : edit.before
             guard let row = channel(edit.channel,in:project),var track = row.track(in:candidate),
                   !track.isMuted,!track.isDiscrete,track.modifier == nil,
-                  edit.before.count+edit.after.count <= 10_000,
-                  Set(track.keys).isSuperset(of:edit.after) else { throw stale }
+                  from.count+to.count+(edit.unchangedInShot?.count ?? 0) <= 10_000,
+                  Set(track.keys).isSuperset(of:from) else { throw stale }
+            if let unchanged = edit.unchangedInShot {
+                let expected = Set(unchanged+from.filter { time.contains($0.time) })
+                guard Set(track.keys.filter { time.contains($0.time) }) == expected else { throw stale }
+            } else if track.keys.contains(where:{ time.contains($0.time) && to.contains($0) && !from.contains($0) }) {
+                throw stale
+            }
             let edited = track
-            let replaced = Set(edit.after)
+            let replaced = Set(from)
             track.keys.removeAll { replaced.contains($0) }
-            let restored = (track.keys+edit.before).sorted { $0.time < $1.time }
+            let restored = (track.keys+to).sorted { $0.time < $1.time }
             guard Set(restored.map(\.id)).count == restored.count,
                   zip(restored,restored.dropFirst()).allSatisfy({ $0.0.time < $0.1.time }) else { throw stale }
             track.keys = restored
             guard probes.allSatisfy({ abs(track.value(at:$0)-edited.value(at:$0)) <= 1e-7 }) else { throw stale }
             row.edit(in:&candidate) { $0 = track }
         }
-        source.shots[index].motionVersions = versions.isEmpty ? nil : versions
-        // Drop contact evidence added by the version being restored. Older
-        // contact intervals belong to the returning take.
-        source.shots[index].contacts = version.priorContacts
-        source.shots[index].nod = version.priorNod
+        if redo {
+            shot.undoneMotionVersions = versions.isEmpty ? nil : versions
+            shot.motionVersions = Array((shot.motionVersions ?? []).suffix(2)) + [version]
+            shot.contacts = version.resultContacts
+            shot.nod = version.resultNod
+        } else {
+            // Legacy saves had no forward metadata. Capture it from the
+            // installed take before restoring the previous contact evidence.
+            version.resultContacts = shot.contacts
+            version.resultNod = shot.nod
+            shot.motionVersions = versions.isEmpty ? nil : versions
+            shot.undoneMotionVersions = Array((shot.undoneMotionVersions ?? []).suffix(2)) + [version]
+            shot.contacts = version.priorContacts
+            shot.nod = version.priorNod
+        }
+        source.shots[index] = shot
         candidate.productionSource = source
         try ProjectFile.validate(candidate)
         return candidate
@@ -5446,13 +5484,14 @@ enum FilmPerformanceAudit {
     }
 
     enum Motion: CaseIterable {
-        case raiseHand, crouch, nod
+        case raiseHand, crouch, nod, shakeHead
 
         var label: String {
             switch self {
             case .raiseHand: return "抬手"
             case .crouch: return "下蹲"
             case .nod: return "点头"
+            case .shakeHead: return "摇头"
             }
         }
 
@@ -5462,6 +5501,7 @@ enum FilmPerformanceAudit {
             case .raiseHand: forms = #"抬手|举手|抬起(?:左|右|一只)?手|raise (?:a|one|the|his|her) hand"#
             case .crouch: forms = #"下蹲|蹲下|crouch(?: down)?"#
             case .nod: forms = #"点头|nod"#
+            case .shakeHead: forms = #"摇头|\bshake (?:his|her|their|the) head\b"#
             }
             let flags: String.CompareOptions = [.regularExpression,.caseInsensitive]
             let ignored = #"(?:不|别|不要|不再|避免|去掉|取消|保留|维持|减弱|缩小|轻一点地|提前|延后|推迟|放慢|加快)(?:再|原来的|已有的)?\s*(?:"# + forms +
@@ -5487,9 +5527,15 @@ enum FilmPerformanceAudit {
             layer.name.hasSuffix(" · 躯干") &&
                 roots.contains { $0.tags.contains(actorTag+String(who)) && layer.boundBoneIDs.contains($0.id) }
         }
-        let groups = Set(torsoLayers.compactMap(\.parentID))
-        let heads = after.layers.filter { layer in
-            layer.name.hasSuffix(" · 头") && layer.parentID.map(groups.contains) == true
+        let heads = after.layers.compactMap { layer -> (Layer,Layer)? in
+            guard layer.name.hasSuffix(" · 头"),let parent = layer.parentID else { return nil }
+            if let torso = torsoLayers.first(where:{ $0.parentID == parent }) { return (layer,torso) }
+            // The dialogue compiler puts the head and mouth under a
+            // shared face group. Measure both rotations in the rig space.
+            guard let face = after.layer(parent),face.name.hasSuffix(" · 面部"),
+                  let group = face.parentID,
+                  let torso = torsoLayers.first(where:{ $0.parentID == group }) else { return nil }
+            return (layer,torso)
         }
         func shoulder(_ palm:Contact.Palm,_ pose:Pose) -> Vec2? {
             guard let hand = pose.project.bone(palm.bone),
@@ -5502,14 +5548,22 @@ enum FilmPerformanceAudit {
             guard pose.isVisible(layer),let place = pose.layerTransform[layer.id] else { return nil }
             return place.apply(layer.pivot)
         }
-        func headAngle(_ head:Layer,_ pose:Pose) -> Double? {
-            guard pose.isVisible(head),let parent = head.parentID,
-                  let root = pose.layerTransform[parent],let place = pose.layerTransform[head.id] else { return nil }
-            let local = root.inverted * place
-            return atan2(local.b,local.a)*Angle.rad2deg
+        func headAngle(_ head:Layer,_ torso:Layer,_ pose:Pose) -> Double? {
+            func orientation(_ part:Layer) -> AffineTransform? {
+                guard pose.isVisible(part),let place = pose.layerTransform[part.id] else { return nil }
+                if part.boundBoneIDs.isEmpty { return place }
+                guard part.bindingMode == .rigid,part.boundBoneIDs.count == 1,
+                      let bone = part.boundBoneIDs.first,!pose.inactiveBoneIDs.contains(bone) else { return nil }
+                return place * pose.skinMatrix(forBone:bone) * (part.rigidBindOffset ?? .identity)
+            }
+            guard let trunk = orientation(torso),let face = orientation(head) else { return nil }
+            let local = trunk.inverted * face
+            return atan2(local.b,local.a)
         }
 
         var streak: [UUID:Int] = [:]
+        var headRuns: [UUID:(side:Int,count:Int)] = [:]
+        var headDirections: [UUID:Set<Int>] = [:]
         for f in cut {
             try Task.checkCancellation()
             let time = before.frameClock.seconds(f)
@@ -5534,12 +5588,27 @@ enum FilmPerformanceAudit {
                     }) else { return nil }
                     return torso.id
                 }
-            case .nod:
-                witnesses = heads.compactMap { head in
-                    guard let old = headAngle(head,a),let new = headAngle(head,b),
-                          abs(Angle.difference(new*Angle.deg2rad,old*Angle.deg2rad))*Angle.rad2deg >= 7 else { return nil }
-                    return head.id
+            case .nod,.shakeHead:
+                let angles = heads.compactMap { head,torso -> (UUID,Double)? in
+                    guard let old = headAngle(head,torso,a),let new = headAngle(head,torso,b) else { return nil }
+                    let delta = Angle.difference(new,old)*Angle.rad2deg
+                    return abs(delta) >= 7 ? (head.id,delta) : nil
                 }
+                if motion == .shakeHead {
+                    var next: [UUID:(side:Int,count:Int)] = [:]
+                    for (id,delta) in angles {
+                        let side = delta < 0 ? -1 : 1
+                        let count = headRuns[id].flatMap { $0.side == side ? $0.count+1 : nil } ?? 1
+                        next[id] = (side,count)
+                        if count >= 3 {
+                            headDirections[id,default:[]].insert(side)
+                            if headDirections[id]?.count == 2 { return f-1 }
+                        }
+                    }
+                    headRuns = next
+                    continue
+                }
+                witnesses = angles.map { $0.0 }
             }
             streak = Dictionary(uniqueKeysWithValues:Set(witnesses).map { ($0,(streak[$0] ?? 0)+1) })
             if streak.values.contains(3) { return f-1 }
@@ -5612,10 +5681,21 @@ enum FilmPerformanceAudit {
                     }
                 }
             }
-            if let name = shot.prop, let actor = shot.carry,
-               let layer = p.layers.first(where:{
-                   $0.tags.contains("film-prop:"+name) && pose.isVisible($0)
-               }), let placement = pose.layerTransform[layer.id] {
+            let heldLayer: Layer?
+            let holder: Int?
+            if let name = shot.prop, let actor = shot.carry {
+                holder = actor
+                heldLayer = p.layers.first { $0.tags.contains("film-prop:"+name) && pose.isVisible($0) }
+            } else if let view = shot.actorView {
+                let step = shot.turnIntoView == true ? "director:prop-turn:\(cut.lowerBound+3)" :
+                    "director:prop-angle:\(cut.lowerBound)"
+                holder = view.actor
+                heldLayer = p.layers.first { $0.tags.contains(step) && pose.isVisible($0) }
+            } else {
+                holder = nil
+                heldLayer = nil
+            }
+            if let layer = heldLayer, let actor = holder, let placement = pose.layerTransform[layer.id] {
                 for palm in hands[actor] ?? [] {
                     guard let a = point(palm,in:pose) else { continue }
                     let local = placement.inverted.apply(a)
@@ -5624,7 +5704,7 @@ enum FilmPerformanceAudit {
                     candidates.append(.init(palm:palm,peer:nil,prop:layer.id,anchor:anchor,frames:middle))
                 }
             }
-            if !handshakes.isEmpty || (shot.prop != nil && shot.carry != nil) {
+            if !handshakes.isEmpty || shot.carry != nil || heldLayer != nil {
                 let measured = candidates.compactMap { contact in distance(contact,in:pose).map { ($0,contact) } }
                 if let (gap,contact) = measured.min(by:{ $0.0 < $1.0 }), gap <= 14 {
                     var first = centre, last = centre
