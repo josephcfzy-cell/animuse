@@ -1070,6 +1070,70 @@ public enum MeshBuilder {
         }
         return SkinMesh(vertices: verts, indices: g.indices)
     }
+
+    /// Sample the original bone field in bind space on a different grid.
+    /// Only triangles touching valid weight paint contribute overrides;
+    /// otherwise the destination retains its own automatic weighting.
+    static func transferPaint(from source:Layer,to target:Layer,in project:Project) -> [Int:[UUID:Double]]? {
+        guard source.id != target.id,source.kind == .vector,target.kind == .vector,
+              source.bindingMode == .smooth,target.bindingMode == .smooth,
+              let painted = source.weightOverrides,!painted.isEmpty else { return nil }
+        let bones = source.skinBaseIDs
+        guard (2...60).contains(bones.count),Set(bones) == Set(target.skinBaseIDs),
+              [source,target].allSatisfy({ layer in
+                  !layer.hasPointRig && layer.pinOverlayCount == nil && layer.warpCage == nil &&
+                      layer.flexibleBoneCount == nil && layer.jointPatch == nil && layer.pointAnimation?.clothLayout == nil
+              }),
+              bones.allSatisfy({ id in
+                  guard let first = bones.firstIndex(of:id),let second = target.skinBaseIDs.firstIndex(of:id) else { return false }
+                  return (source.bindInverse(slot:first) ?? .identity) == (target.bindInverse(slot:second) ?? .identity)
+              }) else { return nil }
+        let old = source.meshSpec(), new = target.meshSpec()
+        guard !old.bounds.isEmpty,!new.bounds.isEmpty else { return nil }
+        let rest = Pose(project:project,time:0).boneRest
+        let lengths = Dictionary(uniqueKeysWithValues:bones.compactMap { id in project.bone(id).map { (id,$0.length) } })
+        guard lengths.count == bones.count,bones.allSatisfy({ rest[$0] != nil }) else { return nil }
+        let valid = painted.filter { index,row in
+            (0..<((old.columns+1)*(old.rows+1))).contains(index) &&
+                row.contains { id,w in bones.contains(id) && w.isFinite && w > 1e-6 }
+        }
+        guard !valid.isEmpty else { return nil }
+        let mesh = build(bounds:old.bounds,columns:old.columns,rows:old.rows,bones:bones,mode:.smooth,
+                         rest:rest,lengths:lengths,overrides:valid)
+        let targetVertices = grid(bounds:new.bounds,columns:new.columns,rows:new.rows).positions
+        var result = target.weightOverrides ?? [:]
+        var count = 0
+        for (index,point) in targetVertices.enumerated() where old.bounds.contains(point) {
+            let triangle = triangle(at:point,bounds:old.bounds,columns:old.columns,rows:old.rows)
+            guard triangle.contains(where:{ valid[$0.vertex] != nil && $0.factor > 1e-8 }) else { continue }
+            var field = [Int:Double]()
+            for (vertex,factor) in triangle where factor > 1e-8 {
+                let v = mesh.vertices[vertex]
+                let total = v.boneWeight.reduce(0,+)
+                guard total > 1e-6 else { continue }
+                for (slot,w) in zip(v.boneIndex,v.boneWeight) where w > 1e-6 {
+                    field[slot,default:0] += w*factor/total
+                }
+            }
+            let strongest = field.sorted { a,b in a.value == b.value ? a.key < b.key : a.value > b.value }.prefix(4)
+            let total = strongest.reduce(0) { $0+$1.value }
+            guard total > 1e-6 else { continue }
+            result[index] = Dictionary(uniqueKeysWithValues:strongest.map { (bones[$0.key],$0.value/total) })
+            count += 1
+        }
+        return count == 0 ? nil : result
+    }
+
+    static func triangle(at point:Vec2,bounds:Rect,columns:Int,rows:Int) -> [(vertex:Int,factor:Double)] {
+        let x = min(1,max(0,(point.x-bounds.minX)/max(1e-6,bounds.width)))*Double(columns)
+        let y = min(1,max(0,(point.y-bounds.minY)/max(1e-6,bounds.height)))*Double(rows)
+        let col = min(columns-1,Int(x)), row = min(rows-1,Int(y))
+        let a = x-Double(col), b = y-Double(row)
+        let stride = columns+1, i = row*stride+col
+        if a+b <= 1 { return [(i,1-a-b),(i+1,a),(i+stride,b)] }
+        return [(i+1,1-b),(i+stride,1-a),(i+stride+1,a+b-1)]
+    }
+
 }
 
 // MARK: - Live layer and group path constraints

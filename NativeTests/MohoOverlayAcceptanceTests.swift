@@ -106,6 +106,53 @@ final class MohoOverlayAcceptanceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf:original),bytes)
     }
 
+    func testSparseCameraPanPreservesOtherAxisAndAnimatedDepth() throws {
+        var p = Project(name:"带纵深的原生摄影机")
+        p.fps = 24
+        p.duration = 2
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#ED6644",
+            commands:Shapes.rect(Rect(minX:10,minY:10,maxX:55,maxY:60)))])
+        p.layers = [Layer(name:"前景",kind:.vector,art:art,bounds:art.bounds)]
+        for (frame,x,y) in [(0,620.0,330.0),(24,700.0,350.0),(47,720.0,380.0)] {
+            let t = p.frameClock.seconds(frame)
+            p.camera.x.setKey(time:t,value:x,easing:.linear)
+            p.camera.y.setKey(time:t,value:y,easing:.linear)
+        }
+        p.camera.useTrackCenter = true
+        let (_, doc, _) = try MohoExchange.prepared(MohoExchange.encode(p).bytes)
+        var fixture = doc
+        var channels = try XCTUnwrap(doc["animated_values"] as? [String:Any])
+        var camera = try XCTUnwrap(channels["camera_track"] as? [String:Any])
+        var positions = try XCTUnwrap(camera["val"] as? [[String:Double]])
+        let frames = try XCTUnwrap(camera["when"] as? [Int])
+        let slot = try XCTUnwrap(frames.firstIndex(of:25))
+        positions[slot]["z"] = 4.1
+        camera["val"] = positions
+        channels["camera_track"] = camera
+        fixture["animated_values"] = channels
+        let bytes = try JSONSerialization.data(withJSONObject:fixture,options:[.sortedKeys])
+        let original = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".mohoproj")
+        defer { try? FileManager.default.removeItem(at:original) }
+        try bytes.write(to:original)
+        let baseline = try MohoExchange.load(original).project
+        var edited = baseline
+        let key = try XCTUnwrap(edited.camera.x.keys.firstIndex(where:{ $0.time == 1 }))
+        edited.camera.x.keys[key].value += 32
+        let patch = try MohoOverlay.preview(edited,original:original)
+        XCTAssertEqual(patch.receipt.changedValues,1)
+        let (_, patched, _) = try MohoExchange.prepared(patch.output.bytes)
+        let settings = try XCTUnwrap(patched["animated_values"] as? [String:Any])
+        let stored = try XCTUnwrap(settings["camera_track"] as? [String:Any])
+        let values = try XCTUnwrap(stored["val"] as? [[String:Double]])
+        XCTAssertEqual(stored["when"] as? [Int],frames)
+        XCTAssertEqual(values.map { $0["y"] },positions.map { $0["y"] })
+        XCTAssertEqual(values.map { $0["z"] },positions.map { $0["z"] })
+        let returned = patch.output.preview.project.camera
+        XCTAssertEqual(returned.x.value(at:1),edited.camera.x.value(at:1),accuracy:1e-7)
+        XCTAssertEqual(returned.zoom.keys.map(\.value),baseline.camera.zoom.keys.map(\.value))
+        XCTAssertEqual(try Data(contentsOf:original),bytes)
+    }
+
     /// Native acceptance, not a claim that the desktop app can open the file.
     @MainActor
     func testSourceReopenPatchAndNativePixels() throws {

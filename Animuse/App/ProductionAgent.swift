@@ -815,6 +815,16 @@ struct DirectorBoard: Codable, Equatable {
         return story.contains("连续转身") &&
             !["不要连续转身","别连续转身","取消连续转身","不需要连续转身"].contains(where:story.contains)
     }
+    func needsTurnFeet(_ actor:Int,view:ActorView? = nil) -> Bool {
+        shots.contains { shot in
+            shot.turnIntoView == true && shot.actorView?.actor == actor &&
+                (view == nil || shot.actorView == view) &&
+                shot.moves.indices.contains(actor) && shot.moves[actor] == "前行"
+        }
+    }
+
+    static let turningFootArtInstruction = "\nFor the walking turn give both 近腿 and 远腿 explicit limb:[kneeX,kneeY,ankleX,ankleY,toeX,toeY]. Preserve which leg is near/far in each view, keep both toes on the same neutral y=0 floor, with a slightly bent knee and toes inside each shoe outline."
+
     static func actorTurnSpan(_ cut:Range<Int>) -> Range<Int> {
         (cut.lowerBound+3)..<(cut.lowerBound+21)
     }
@@ -2204,7 +2214,8 @@ extension DirectorService {
         let pairing = paired ? "\nFor a continuous turn use the same contour count and corresponding paint order in each part: " +
             contours.sorted(by:{ $0.key < $1.key }).map { "\($0.key)=\($0.value)" }.joined(separator:", ") : ""
         let input = role.name+" · "+role.design+"\n"+board.sharedArtDirection+"\n"+anchor.prompt
-        let response = try await ask(DirectorDrawing.self,system:directions+pairing+(palm ? DirectorStage.anglePalmInstruction : ""),input:input) { drawing in
+        let legs = board.needsTurnFeet(view.actor,view:view) ? DirectorBoard.turningFootArtInstruction : ""
+        let response = try await ask(DirectorDrawing.self,system:directions+pairing+legs+(palm ? DirectorStage.anglePalmInstruction : ""),input:input) { drawing in
             let parts = try drawing.parts()
             try anchor.validateAngle(parts,against:original)
             try DirectorStage.requireHandshakeArm(palm,in:parts)
@@ -2228,6 +2239,7 @@ extension DirectorService {
         let role = board.cast[i], arm = board.needsTimedArm(i)
         let specification = DirectorDrawing.instructions + board.performanceArtInstruction(i) + (arm ? DirectorDrawing.timedArmInstruction : "") +
             (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") +
+            (board.needsTurnFeet(i) ? DirectorBoard.turningFootArtInstruction : "") +
             "\nVisual review rejected this actor. Redraw the SAME named character with faithful identity, proportions, silhouette, costume, anatomical joint overlaps and consistent art direction. For travelling characters use strict side profile and articulated near/far arms and legs."
         let description = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")+"\nShared art direction: "+board.sharedArtDirection
             + "\n" + anchor.prompt

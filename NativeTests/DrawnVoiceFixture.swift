@@ -403,6 +403,63 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertEqual(saved.bone(bridge.id)?.anim.x,bridge.anim.x)
     }
 
+    func testPairedWalkingViewsMatchToesAtTheirOwnScale() throws {
+        var p = Project(name:"双视角脚底定位")
+        p.fps = 24
+        p.duration = 2
+        func rig(_ name:String,scale:Double,y:Double,in project:inout Project) -> DirectorStage.Rig {
+            var group = Layer(name:name,kind:.group)
+            for frame in 0..<48 {
+                let time = project.frameClock.seconds(frame)
+                group.anim.x.setKey(time:time,value:620+Double(frame)*1.2,easing:.linear)
+                group.anim.y.setKey(time:time,value:y,easing:.linear)
+            }
+            group.anim.scaleX = Track(defaultValue:scale)
+            group.anim.scaleY = Track(defaultValue:scale)
+            group.anim.scaleX.setKey(time:0,value:scale)
+            group.anim.scaleY.setKey(time:0,value:scale)
+            let root = Bone(name:name+"躯干",head:Vec2(0,-120),length:30)
+            project.bones.append(root)
+            let base = project.layers.count
+            project.layers.append(group)
+            var joints = [String:Int](), chains = [String:[Int]]()
+            for (joint,x) in [("近腿",-18.0),("远腿",18.0)] {
+                let upper = Bone(name:name+joint+"上",parentID:root.id,head:Vec2(x,0),length:55,restAngle:72)
+                let lower = Bone(name:name+joint+"下",parentID:upper.id,head:Vec2(55,0),length:55,restAngle:36)
+                let foot = Bone(name:name+joint+"鞋",parentID:lower.id,head:Vec2(55,0),length:14,restAngle:-108)
+                var layer = DirectorStage.vector(name+joint,[VectorShape(fillHex:"#385B78",commands:Shapes.rect(
+                    Rect(minX:x-7,minY:-120,maxX:x+15,maxY:-12)))],0)
+                layer.parentID = group.id
+                layer.boundBoneIDs = [upper.id,lower.id,foot.id]
+                layer.bindingMode = .smooth
+                joints[joint] = project.layers.count
+                chains[joint] = Array(project.bones.count..<(project.bones.count+3))
+                project.layers[base].childIDs.append(layer.id)
+                project.layers.append(layer)
+                project.bones += [upper,lower,foot]
+            }
+            return .init(base:base,joints:joints,scale:scale,shadow:base,drawnLimbs:chains)
+        }
+        let original = rig("侧面",scale:1,y:860,in:&p)
+        let alternate = rig("正面",scale:0.9,y:854,in:&p)
+        let unchanged = p
+        XCTAssertTrue(try DirectorStage.matchTurnFeet(from:original,to:alternate,cut:0..<48,in:&p))
+        XCTAssertEqual(p.layers[original.base],unchanged.layers[original.base])
+        XCTAssertEqual(p.layers[alternate.base].anim.x,unchanged.layers[alternate.base].anim.x)
+        for frame in 0..<48 {
+            let pose = Pose(project:p,time:p.frameClock.seconds(frame))
+            for joint in ["近腿","远腿"] {
+                let toes = try [original,alternate].map { view -> Vec2 in
+                    let layerIndex = try XCTUnwrap(view.joints[joint])
+                    let footIndex = try XCTUnwrap(view.drawnLimbs[joint]?.last)
+                    let world = try XCTUnwrap(pose.layerTransform[p.layers[layerIndex].id])
+                    return world.apply(pose.boneTail(p.bones[footIndex]))
+                }
+                XCTAssertLessThan(toes[0].distance(to:toes[1]),1e-4)
+            }
+        }
+    }
+
     func testSpeakingRearTurnKeepsOnePropAndFollowsTheSameMouthClock() throws {
         let data = DrawnVoiceFixture.drawing(left:false)
         let decoder = JSONDecoder()
@@ -634,7 +691,7 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         }
         XCTAssertEqual(DirectorStage.foregroundFocusLocations(brief,board:board,places:places),Set(places))
         let cues = try DirectorStage.applyStageDepth(brief,board:board,cuts:cuts,places:places,in:&p)
-        XCTAssertEqual(cues,[.init(shot:0,towardForeground:true),.init(shot:2,towardForeground:false)])
+        XCTAssertEqual(cues,[.init(shot:0,from:.actor,to:.foreground),.init(shot:2,from:.foreground,to:.actor)])
         let saved = try ProjectFile.decode(JSONEncoder().encode(p))
         let lens = try XCTUnwrap(saved.camera.multiplane)
         let witness: [(Int,Double)] = [(0,10),(cuts[0].upperBound-1,7),(cuts[1].lowerBound,10),
@@ -650,6 +707,33 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             XCTAssertEqual(matte.planeDistance,layer.planeDistance)
             XCTAssertEqual(MaskStencil.coverage(layer.maskStencils) { $0 == matte.id ? 1 : 0 },0)
         }
+    }
+
+    func testRackFromForegroundToBackgroundUsesTheActualSceneryPlane() throws {
+        let brief = "焦点从前景移到背景"
+        let board = DirectorBoard(title:"远景移焦",setting:"灯塔湾",cast:[.init(name:"林舟",design:"蓝色外衣")],shots:[
+            .init(beat:brief,lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"等待",lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"收尾",lens:"全景",moves:["静候"],end:[34],weight:1)
+        ])
+        var p = Project(name:"远景移焦")
+        p.fps = 24
+        p.duration = 9
+        let ink = [VectorShape(fillHex:"#336699",commands:Shapes.rect(Rect(minX:12,minY:12,maxX:98,maxY:100)))]
+        p.layers = [DirectorStage.vector("底色",ink,-900),DirectorStage.vector("灯塔",ink,-899),
+                    DirectorStage.vector("窗框",ink,400)]
+        p.layers[0].tags = ["film-set:"+board.setting]
+        p.layers[1].tags = ["film-set:"+board.setting,"film-original-set"]
+        p.layers[2].tags = ["film-set:"+board.setting,"film-original-foreground"]
+        let cuts = board.cuts(9), places = Array(repeating:board.setting,count:3)
+        let cues = try DirectorStage.applyStageDepth(brief,board:board,cuts:cuts,places:places,in:&p)
+        XCTAssertEqual(cues,[.init(shot:0,from:.foreground,to:.background)])
+        let lens = try XCTUnwrap(p.camera.multiplane)
+        let depth = try XCTUnwrap(p.layers[1].planeDistance)
+        XCTAssertGreaterThan(depth,MultiplaneCamera.reference)
+        XCTAssertEqual(lens.focusDistance(at:0),7)
+        XCTAssertEqual(lens.focusDistance(at:p.frameClock.seconds(cuts[0].upperBound-1)),depth,accuracy:1e-8)
+        XCTAssertEqual(lens.focusDistance(at:p.frameClock.seconds(cuts[1].lowerBound)),MultiplaneCamera.reference)
     }
 
     func testTimedCameraAndRackFocusShareTheSameShot() throws {
@@ -674,7 +758,7 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         let actor = try XCTUnwrap(p.layers.first { $0.name == "林舟 · 头" })
         let before = p
         XCTAssertEqual(try DirectorStage.applyStageDepth(brief,board:board,cuts:cuts,places:places,in:&p),
-                       [.init(shot:0,towardForeground:false)])
+                       [.init(shot:0,from:.foreground,to:.actor)])
         XCTAssertEqual(try DirectorStage.timedLensNotes(board,brief:brief,seconds:9,in:p),note)
         XCTAssertEqual(p.camera.zoom,before.camera.zoom)
         XCTAssertEqual(p.camera.x,before.camera.x)
@@ -992,6 +1076,38 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertThrowsError(try FilmShotVersions.redoLast(1,in:manual))
         let invalid = ShotMotionRetake(changes:[.init(channel:rotation+1,keys:[.init(frame:23,delta:30)])])
         XCTAssertThrowsError(try invalid.applying(to:p,cut:cut,roster:roster))
+    }
+
+    func testRetakeCanSetAnExactPoseWithAuthoredTiming() throws {
+        var p = Project(name:"定点动作")
+        p.fps = 24
+        p.duration = 3
+        let bone = Bone(name:"手腕",head:Vec2(100,100),length:30)
+        p.bones = [bone]
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#AABBCC",
+            commands:Shapes.rect(Rect(minX:100,minY:90,maxX:140,maxY:110)))])
+        p.layers = [Layer(name:"袖口",kind:.vector,art:art,bounds:art.bounds,
+                          boundBoneIDs:[bone.id],bindingMode:.rigid),
+                    Layer(name:"烟雾",kind:.vector,art:art,bounds:art.bounds)]
+        let cut = 24..<48
+        let roster = ShotMotionRetake.targets(in:p,cut:cut)
+        let index = try XCTUnwrap(roster.firstIndex(where:{ $0.row == .bone(bone.id,.rotation) }))
+        let fade = try XCTUnwrap(roster.firstIndex(where:{ $0.row == .layer(p.layers[1].id,.opacity) }))
+        let plan = ShotMotionRetake(changes:[
+            .init(channel:index+1,keys:[.init(frame:12,value:60,curve:.linear)]),
+            .init(channel:fade+1,keys:[.init(frame:12,value:0.35,curve:.easeIn)])
+        ])
+        let result = try plan.applying(to:p,cut:cut,roster:roster)
+        let track = result.bones[0].anim.rotation
+        XCTAssertEqual(track.value(at:p.frameClock.seconds(27)),15,accuracy:1e-7)
+        XCTAssertEqual(track.value(at:p.frameClock.seconds(36)),60,accuracy:1e-7)
+        XCTAssertEqual(track.value(at:p.frameClock.seconds(47)),0,accuracy:1e-7)
+        let peak = Pose(project:result,time:p.frameClock.seconds(36))
+        XCTAssertEqual(peak.effectiveOpacity(result.layers[1]),0.35,accuracy:1e-7)
+        let outside = Pose(project:result,time:p.frameClock.seconds(48))
+        XCTAssertEqual(outside.effectiveOpacity(result.layers[1]),1,accuracy:1e-7)
+        let bad = ShotMotionRetake(changes:[.init(channel:index+1,keys:[.init(frame:12,delta:12,value:60)])])
+        XCTAssertThrowsError(try bad.applying(to:p,cut:cut,roster:roster))
     }
 
     func testHeldDrawingRetakeSurvivesReopenUndoAndRedoWithoutTouchingMouth() throws {

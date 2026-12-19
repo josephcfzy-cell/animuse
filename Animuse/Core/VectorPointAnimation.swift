@@ -334,17 +334,7 @@ struct VectorPointPose {
             let u = (point.x - grid.bounds.minX) / max(0.000001, grid.bounds.width)
             let v = (point.y - grid.bounds.minY) / max(0.000001, grid.bounds.height)
             guard u.isFinite, v.isFinite else { return .identity }
-            let x = min(1, max(0, u)) * Double(grid.columns)
-            let y = min(1, max(0, v)) * Double(grid.rows)
-            let col = min(grid.columns - 1, Int(x)), row = min(grid.rows - 1, Int(y))
-            let a = x - Double(col), b = y - Double(row)
-            let stride = grid.columns + 1, first = row * stride + col
-            let triangle: [(Int, Double)]
-            if a + b <= 1 {
-                triangle = [(first, 1-a-b), (first+1, a), (first+stride, b)]
-            } else {
-                triangle = [(first+1, 1-b), (first+stride, 1-a), (first+stride+1, a+b-1)]
-            }
+            let triangle = MeshBuilder.triangle(at:point,bounds:grid.bounds,columns:grid.columns,rows:grid.rows)
             var values = Array(repeating: 0.0, count: 6)
             for (index, factor) in triangle where factor > 0 {
                 let vertex = mesh.vertices[index]

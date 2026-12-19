@@ -199,6 +199,23 @@ extension AppModel {
         showToast("已恢复自动权重")
     }
 
+    func transferWeights(from id:UUID,to target:UUID) {
+        guard let source = project.layer(id), let i = project.layerIndex(target),
+              TimelineEditing.canEdit(.layer(target,.x),in:project),
+              let weights = MeshBuilder.transferPaint(from:source,to:project.layers[i],in:project) else {
+            showToast("权重迁移需要使用同一组骨骼和绑定姿势，并且目标网格须覆盖源图层的涂刷区域")
+            return
+        }
+        var draft = project
+        draft.layers[i].weightOverrides = weights
+        guard (try? ProjectFile.validate(draft)) != nil else {
+            showToast("迁移后的权重未通过工程检查")
+            return
+        }
+        mutate(label:"迁移涂刷权重",coalesce:0) { $0 = draft }
+        showToast("已将涂刷权重迁移到当前图层")
+    }
+
     /// Auto weight the whole layer towards the chosen bone over a vertical band (AI uses the same path).
     func paintBand(_ bone: UUID, from f0: Double, to f1: Double) {
         guard let layer = selectedLayerForWeights, layer.boundBoneIDs.contains(bone), let i = project.layerIndex(layer.id) else { return }

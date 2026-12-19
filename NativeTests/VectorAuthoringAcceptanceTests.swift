@@ -91,6 +91,38 @@ final class VectorAuthoringAcceptanceTests:XCTestCase {
         XCTAssertNotNil(VectorPointPose(layer:result,pose:pose))
     }
 
+    func testTransferPaintBetweenDifferentBindSpaceGrids() throws {
+        var p = Project(name:"不同网格的袖口")
+        let a = Bone(name:"肩",head:Vec2(0,10),length:20)
+        let b = Bone(name:"肘",head:Vec2(20,10),length:30)
+        p.bones = [a,b]
+        let old = Rect(minX:0,minY:0,maxX:40,maxY:40)
+        let new = Rect(minX:10,minY:0,maxX:70,maxY:40)
+        let sourceArt = VectorArt(shapes:[VectorShape(fillHex:"#336699",commands:Shapes.rect(old))])
+        let targetArt = VectorArt(shapes:[VectorShape(fillHex:"#993366",commands:Shapes.rect(new))])
+        var source = Layer(name:"旧袖口",kind:.vector,art:sourceArt,bounds:old,
+                           boundBoneIDs:[a.id,b.id],bindingMode:.smooth)
+        source.weightOverrides = [0:[a.id:1],1:[b.id:1]]
+        var target = Layer(name:"新袖口",kind:.vector,art:targetArt,bounds:new,
+                           boundBoneIDs:[b.id,a.id],bindingMode:.smooth)
+        target.weightOverrides = [3:[a.id:1]]
+        p.layers = [source,target]
+        XCTAssertNotEqual(source.meshSpec().columns,target.meshSpec().columns)
+        let paint = try XCTUnwrap(MeshBuilder.transferPaint(from:source,to:target,in:p))
+        XCTAssertEqual(try XCTUnwrap(paint[0]?[a.id]),0.5,accuracy:1e-8)
+        XCTAssertEqual(try XCTUnwrap(paint[0]?[b.id]),0.5,accuracy:1e-8)
+        XCTAssertEqual(paint[3],[a.id:1])
+        XCTAssertNil(paint[7])
+        target.weightOverrides = paint
+        p.layers[1] = target
+        let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+        XCTAssertEqual(saved.layers[1].weightOverrides,paint)
+        XCTAssertEqual(saved.layers[0].weightOverrides,source.weightOverrides)
+        var unsupported = target
+        unsupported.boundBoneIDs = [b.id]
+        XCTAssertNil(MeshBuilder.transferPaint(from:source,to:unsupported,in:p))
+    }
+
     func testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives() throws {
         var p = Project(name:"袖口补画")
         p.duration = 2

@@ -1373,8 +1373,8 @@ extension AppModel {
                 if matchingAction {
                     instruction += "\n动作接切 matches the preceding shot's same named actor and stationary gesture. For those two adjacent shots keep that actor's end x unchanged. Use the same moves token: 挥手, 点头, 摇头 or 鞠躬. Preserve the requested lens. Do not invent any new JSON fields."
                 }
-                if DirectorStage.requestsForegroundFocus(brief) {
-                    instruction += "\nMark each requested focus pull with 移焦 or 换焦 in that shot's beat. Use 焦点从人物移到前景 for a reverse pull. Each focus shot needs at least one second and a separate visible foreground."
+                if DirectorStage.requestsStageFocus(brief) {
+                    instruction += "\nMark each requested focus pull with 移焦 or 换焦 in that shot's beat. For each explicitly specified direction, write 焦点从前景移到人物, 焦点从人物移到前景, 焦点从背景移到人物, 焦点从人物移到背景, 焦点从前景移到背景 or 焦点从背景移到前景 in that beat. Each focus shot needs at least one second and visible art at both requested depths."
                 }
                 let wantsTurn = DirectorBoard.requestsActorTurn(brief)
                 if wantsTurn || DirectorBoard.ActorAngle.allCases.contains(where:{ $0.isRequested(in:brief) }) {
@@ -1638,7 +1638,8 @@ extension AppModel {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
-                        let specification = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(brief) ? DirectorBoard.continuousWalkArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
+                        let specification = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(brief) ? DirectorBoard.continuousWalkArtInstruction : "") +
+                            (board.needsTurnFeet(i) ? DirectorBoard.turningFootArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
                         if needsMouth {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
@@ -1868,6 +1869,7 @@ extension AppModel {
                     saveProgress()
                 }
             }
+            filmAgent.steps.append(contentsOf:DirectorStage.walkingTurnNotes(board,seconds:seconds,in:film))
             filmAgent.steps.append(contentsOf:try DirectorStage.originalPerformanceNotes(board,in:film))
             let prefix = "director:shared-lift-proof:"
             for layer in film.layers where layer.tags.contains("director:shared-lift") {
@@ -2896,7 +2898,7 @@ private actor FilmAgentWorker {
                 }
             }
         }
-        let keys = edit.changes.flatMap(\.keys).filter { $0.cel != nil || abs($0.delta ?? 0) > 0.001 }.map(\.frame).sorted()
+        let keys = edit.changes.flatMap(\.keys).filter { $0.cel != nil || $0.value != nil || abs($0.delta ?? 0) > 0.001 }.map(\.frame).sorted()
         let focus = keys.isEmpty ? cut.count/2 : keys[keys.count/2]
         var selected = Set(proof.prefix(3).map(\.frame))
         for f in [cut.lowerBound+focus,cut.lowerBound+cut.count/4,cut.lowerBound+3*cut.count/4] where selected.count < 3 {

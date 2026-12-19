@@ -713,7 +713,7 @@ final class MohoOverlay {
     }
 
     private enum VectorChannel {
-        case layerPosition, bonePosition, layerScale
+        case layerPosition, bonePosition, layerScale, cameraPosition
 
         var kind: String { self == .bonePosition ? "Vec2" : "Vec3" }
         var title: String { self == .layerScale ? "缩放" : "位置" }
@@ -726,7 +726,7 @@ final class MohoOverlay {
     /// A native vector shares one clock between axes. Edit existing values
     /// on that clock and preserve F0, unused axes and terminal cycles.
     private func vectorChannel(_ before:[Track], _ after:[Track], channel:Any?, path:Path,
-                               mode:VectorChannel, label:String, read:@escaping (Project) -> [Track],
+                               mode:VectorChannel, label:String, allowSampling:Bool = true, read:@escaping (Project) -> [Track],
                                sampleValue:(Double) -> Any) throws {
         let kind = mode.kind
         guard let raw = channel as? Obj, raw["type"] as? String == kind,
@@ -775,7 +775,7 @@ final class MohoOverlay {
               sameGrid(before[0],after[0]), sameGrid(before[1],after[1]) else {
             // Only certified ordinary linear tracks may take the explicit
             // whole-track writer when the editor changed the time grid.
-            guard !cycle else { throw Failure.unsupported }
+            guard !cycle,allowSampling else { throw Failure.unsupported }
             try sample(after,into:channel,kind:kind,path:path,label:label+mode.title+" XY",
                        linearSubframes:mode != .layerScale,read:read,value:sampleValue)
             return
@@ -785,7 +785,12 @@ final class MohoOverlay {
         for (axis,name) in ["x","y"].enumerated() {
             let factor = mode.factor(axis:axis,unit:unit)
             guard let setup = Self.smartValue(values[0][name],limit:120) else { throw Failure.dependency }
-            let origin = mode == .bonePosition ? setup : 0
+            let origin: Double
+            switch mode {
+            case .bonePosition: origin = setup
+            case .cameraPosition: origin = -(axis == 0 ? p.canvasWidth/2 : unit)/factor
+            case .layerPosition,.layerScale: origin = 0
+            }
             for (index,slot) in visible.enumerated() {
                 let a = before[axis], b = after[axis]
                 let previous = a.isEmpty ? a.defaultValue : a.keys[index].value
@@ -2201,11 +2206,12 @@ final class MohoOverlay {
     private func camera(_ a: inout CameraAnimation, _ b: CameraAnimation, _ raw: Obj) throws {
         let base = ["animated_values"], s = unit, c = Vec2(p.canvasWidth/2,unit)
         if a.x != b.x || a.y != b.y || a.useTrackCenter != b.useTrackCenter {
-            let z = try fixedZ(raw["camera_track"])
+            let z = try? fixedZ(raw["camera_track"])
             guard b.useTrackCenter || (b.x.isEmpty && b.y.isEmpty) else { throw Failure.dependency }
-            try sample([b.x,b.y],into:raw["camera_track"],kind:"Vec3",path:base+["camera_track"],
-                       label:"摄影机 · 位置 XY",read:{ [$0.camera.x,$0.camera.y] }) { t in
-                ["x":(b.x.value(at:t)-c.x)/s,"y":-(b.y.value(at:t)-c.y)/s,"z":z]
+            try vectorChannel([a.x,a.y],[b.x,b.y],channel:raw["camera_track"],path:base+["camera_track"],
+                              mode:.cameraPosition,label:"摄影机 · ",allowSampling:z != nil,
+                              read:{ [$0.camera.x,$0.camera.y] }) { t in
+                ["x":(b.x.value(at:t)-c.x)/s,"y":-(b.y.value(at:t)-c.y)/s,"z":z ?? 0]
             }
             a.x = b.x; a.y = b.y; a.useTrackCenter = b.useTrackCenter
         }
