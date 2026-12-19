@@ -125,4 +125,22 @@ assert prepared.count('status.hasPrefix("no bone (") || status.hasPrefix("no lay
 # --- 4. A grade of quality is not a film -----------------------------------
 assert '"影视级","视频"' not in service and '"cinematic"' not in service
 assert 'let video = ["短片","电影","动画","视频","分镜","short film"' in service
-print("PASS source-only: story review verdict, GLM drawing requests, kick on drawn characters, style is not a film")
+# --- 5. Two more optional extras never cost the film ------------------------
+# Replaying the fixed route with the same model found the next two walls: a scene
+# refused because a foreground band began at y = 898, and a storyboard refused
+# because an actor's marks did not match the walk its curves imply.
+art = read("App/DirectorArt.swift")
+scenery = between(art, "struct DirectorScenery: Codable, Sendable {", "\n}\n")
+assert "func settlingForeground() -> (scene: DirectorScenery, demoted: [Int])" in scenery
+assert "placed < 2 && (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900)" in scenery
+assert "piece.foreground = nil; demoted.append(index + 1)" in scenery
+assert 'let invalid = DirectionFailure(' not in scenery, "every refusal says which rule it broke"
+for phrase in ("标了 foreground，但前景只能窄贴画面一侧", "\\(which)第 \\(contour + 1) 条轮廓不合规", "pieces 需要 3–12 层"):
+    assert phrase in scenery, phrase
+ordered(asked, "scenery.settlingForeground()", "本机取消前景", "try await validate(value)")
+omit = between(service, "mutating func omitUnusablePerformances(", "\n    }\n")
+assert "FilmSceneContinuity.initial(cast.count) : shots[i - 1].end" in omit
+assert "shots[i].end[performance.actor] - previous[performance.actor] == (performance.travel ?? 0)" in omit
+assert "原创动作的位移必须精确等于相邻镜头站位差" not in service
+print("PASS source-only: story review verdict, GLM drawing requests, kick on drawn characters, style is not a film, "
+      "foreground and mark rules demote instead of refusing")

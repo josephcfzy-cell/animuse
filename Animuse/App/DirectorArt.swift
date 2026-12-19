@@ -401,33 +401,76 @@ struct DirectorScenery: Codable, Sendable {
         }
     }
 
+    /// `foreground` places a layer in front of the actors. It is allowed for
+    /// at most two pieces that keep to one side or sit low along the bottom.
+    /// A model marks a layer that breaks the placement rule: on 2026-12-18 two
+    /// scenes in a row ended at y = 898, two units above the line, and each
+    /// cost the whole film. The layer itself is fine. It keeps its place among
+    /// the depth layers and loses only the placement.
+    /// Returns the one-based numbers of the pieces that lost it.
+    func settlingForeground() -> (scene: DirectorScenery, demoted: [Int]) {
+        var placed = 0, demoted: [Int] = []
+        let settled = pieces.enumerated().map { index, piece -> Piece in
+            var piece = piece
+            guard piece.foreground == true else { return piece }
+            let bounds = DirectorPart(piece.name, 0, 0, piece.paths.joined(separator: "\n")).art.bounds
+            let allowed = placed < 2 && (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900)
+            if allowed { placed += 1 } else { piece.foreground = nil; demoted.append(index + 1) }
+            return piece
+        }
+        return (DirectorScenery(background: background, pieces: settled), demoted)
+    }
+
     func layers() throws -> [Layer] {
-        let invalid = DirectionFailure("AI 原创场景未通过图层、路径或画幅检查；未使用内置场景替代。")
-        guard background.range(of:#"^[A-Fa-f0-9]{6}$"#,options:.regularExpression) != nil,
-              (3...12).contains(pieces.count), Set(pieces.map(\.name)).count == pieces.count,
-              pieces.filter({ $0.foreground == true }).count <= 2,
-              (12...100).contains(pieces.reduce(0) { $0+$1.paths.count }) else { throw invalid }
+        // The same text is the model's correction hint. It names the rule and
+        // the layer by number, never the provider's own words.
+        func invalid(_ reason: String) -> DirectionFailure {
+            DirectionFailure("AI 原创场景未通过图层、路径或画幅检查（\(reason)）；未使用内置场景替代。")
+        }
+        guard background.range(of:#"^[A-Fa-f0-9]{6}$"#,options:.regularExpression) != nil else {
+            throw invalid("background 须是 6 位十六进制颜色，不带 #")
+        }
+        guard (3...12).contains(pieces.count) else { throw invalid("pieces 需要 3–12 层，当前 \(pieces.count) 层") }
+        guard Set(pieces.map(\.name)).count == pieces.count else { throw invalid("各层的 name 不能重复") }
+        guard pieces.filter({ $0.foreground == true }).count <= 2 else { throw invalid("标 foreground 的图层最多 2 层") }
+        let total = pieces.reduce(0) { $0+$1.paths.count }
+        guard (12...100).contains(total) else { throw invalid("轮廓总数需为 12–100，当前 \(total)") }
         let sky = VectorShape(fillHex:"#"+background,commands:Shapes.rect(Rect(minX:-300,minY:-300,maxX:2220,maxY:1380)))
         var result = [DirectorStage.vector("原创底色",[sky],-900)]
         for (index,piece) in pieces.enumerated() {
             try Task.checkCancellation()
+            // One-based: the model counts layers the way the JSON lists them.
+            let which = "第 \(index + 1) 层"
             guard !piece.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, piece.name.count <= 48,
-                  piece.name.rangeOfCharacter(from:.controlCharacters) == nil,
-                  (2...20).contains(piece.paths.count), piece.paths.allSatisfy(Self.validContour) else { throw invalid }
+                  piece.name.rangeOfCharacter(from:.controlCharacters) == nil else {
+                throw invalid("\(which)的 name 需为 1–48 个可见字符")
+            }
+            guard (2...20).contains(piece.paths.count) else {
+                throw invalid("\(which)需要 2–20 条轮廓，当前 \(piece.paths.count) 条")
+            }
+            if let contour = piece.paths.firstIndex(where: { !Self.validContour($0) }) {
+                throw invalid("\(which)第 \(contour + 1) 条轮廓不合规：6 位十六进制颜色、空格、M x y，接 L、Q 或 C 的整数坐标，以 Z 结尾；x 在 -300…2220，y 在 -300…1380")
+            }
             let art = DirectorPart(piece.name,0,0,piece.paths.joined(separator:"\n")).art
-            guard art.shapes.count == piece.paths.count, !art.bounds.isEmpty else { throw invalid }
+            guard art.shapes.count == piece.paths.count, !art.bounds.isEmpty else { throw invalid("\(which)的轮廓无法解析") }
             var shapes = art.shapes
             let lights = piece.lights ?? []
-            guard lights.count <= 8, Set(lights.map(\.path)).count == lights.count else { throw invalid }
+            guard lights.count <= 8, Set(lights.map(\.path)).count == lights.count else {
+                throw invalid("\(which)的 lights 最多 8 条，path 不能重复")
+            }
             for light in lights {
                 guard shapes.indices.contains(light.path), (0...360).contains(light.angle),
-                      light.to.range(of:#"^[A-Fa-f0-9]{6}$"#,options:.regularExpression) != nil else { throw invalid }
+                      light.to.range(of:#"^[A-Fa-f0-9]{6}$"#,options:.regularExpression) != nil else {
+                    throw invalid("\(which)的 lights 需要 0 起算的有效 path、0–360 的 angle 和 6 位十六进制颜色的 to")
+                }
                 shapes[light.path].gradient = Gradient(fromHex:shapes[light.path].fillHex,toHex:"#"+light.to,angleDeg:Double(light.angle))
             }
             let foreground = piece.foreground == true
             if foreground {
                 let bounds = art.bounds
-                guard (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900) else { throw invalid }
+                guard (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900) else {
+                    throw invalid("\(which)标了 foreground，但前景只能窄贴画面一侧，或压在 y 不小于 900 的底部")
+                }
             }
             var layer = DirectorStage.vector(piece.name,shapes,foreground ? 400+index : -899+index)
             layer.tags.append("film-original-set")

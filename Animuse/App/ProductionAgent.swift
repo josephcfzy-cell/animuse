@@ -909,6 +909,10 @@ struct DirectorBoard: Codable, Equatable {
 
     /// Keep optional performances on independent shots. Continuity instructions
     /// still use the board-wide restriction until their protected ranges are solved.
+    /// The curves also ride on the blocking: the actor stands where the previous
+    /// shot left it, or walks exactly the distance the two marks give. A model
+    /// seldom works that out, and on 2026-12-18 two storyboards in a row were
+    /// refused for it. Such curves go too; the shot keeps its moves and its marks.
     /// Returns the one-based numbers of the shots that lost curves.
     /// `cuts` is this board's frame range per shot under the caller's clock.
     @discardableResult
@@ -920,10 +924,15 @@ struct DirectorBoard: Codable, Equatable {
         for i in shots.indices {
             guard let performances = shots[i].originalPerformance, !performances.isEmpty else { continue }
             var actors = Set<Int>()
+            // The walk the marks give: from the previous shot's position, or the
+            // opening one in the first shot.
+            let previous = i == 0 ? FilmSceneContinuity.initial(cast.count) : shots[i - 1].end
             let kept:[OriginalPerformance] = continuity || Self.hasPerformanceContact(shots[i]) ? [] : performances.filter { performance -> Bool in
                 guard !(hasContact && performance.travel != nil), performance.valid, cast.indices.contains(performance.actor), actors.insert(performance.actor).inserted,
                       shots[i].gestureTiming == nil,
-                      Self.performanceFits(shots[i], performance:performance, cast:cast.count) else { return false }
+                      Self.performanceFits(shots[i], performance:performance, cast:cast.count),
+                      previous.indices.contains(performance.actor), shots[i].end.indices.contains(performance.actor),
+                      shots[i].end[performance.actor] - previous[performance.actor] == (performance.travel ?? 0) else { return false }
                 // Sound in percent can still be too fast for a short cut.
                 return clock.indices.contains(i) ? (try? performance.validateTiming(clock[i])) != nil : true
             }
@@ -1186,7 +1195,7 @@ struct DirectorBoard: Codable, Equatable {
             for perf in s.originalPerformance ?? [] {
                 let previous=i==0 ? FilmSceneContinuity.initial(cast.count) : shots[i-1].end
                 guard previous.indices.contains(perf.actor),s.end[perf.actor]-previous[perf.actor]==(perf.travel ?? 0) else {
-                    throw DirectionFailure("\(shot) 原创动作的位移必须精确等于相邻镜头站位差。")
+                    throw DirectionFailure("\(shot) 的原创表演与站位不一致：原地表演的演员须与上一镜站在同一位置，走位须恰好等于两镜的站位差。请核对 end 和 travel，或删去这段 originalPerformance。")
                 }
             }
             let gap = minimumGap(at:i)
@@ -1466,6 +1475,14 @@ struct DirectorService {
                 }
                 var value = try JSONDecoder().decode(T.self,from:Data(raw[a...b].utf8))
                 var corrected: [Int] = [], omitted: [Int] = []
+                if var scenery = value as? DirectorScenery {
+                    // A layer marked foreground that breaks the placement rule
+                    // stays as a depth layer; the scene is not refused over it.
+                    let settled = scenery.settlingForeground()
+                    if !settled.demoted.isEmpty { trace.step("场景 · 本机取消前景 · 第 \(settled.demoted) 层") }
+                    scenery = settled.scene
+                    if let adjusted = scenery as? T { value = adjusted }
+                }
                 if var board = value as? DirectorBoard {
                     // A provider may suggest relative weights, never a locked
                     // delivery clock. Only the user's parsed header can set it.

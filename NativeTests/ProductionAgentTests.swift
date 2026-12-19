@@ -1138,8 +1138,23 @@ extension ProductionAgentTests {
         twice.shots[1].originalPerformance = [.init(actor: 0, curves: [standingCurve]), .init(actor: 0, curves: [standingCurve])]
         XCTAssertEqual(twice.omitUnusablePerformances(brief: brief, cuts: roomy), [2])
         XCTAssertEqual(twice.shots[1].originalPerformance?.count, 1, "the first entry for an actor stays")
+        // The curves ride on the marks: an actor who stands elsewhere than in the
+        // previous shot cannot perform in place there.
+        var shifted = performingBoard()
+        shifted.shots[1].originalPerformance = [.init(actor: 0, curves: [standingCurve])]
+        XCTAssertEqual(shifted.omitUnusablePerformances(brief: brief, cuts: roomy), [], "the same mark as the shot before")
+        shifted.shots[1].end = [36, 77]
+        XCTAssertEqual(shifted.omitUnusablePerformances(brief: brief, cuts: roomy), [2], "a mark 3 percent to the right of the previous one")
+        XCTAssertEqual(shifted.shots[1].end, [36, 77], "the marks stay")
+        var opening = performingBoard()
+        opening.shots[0].moves = ["表情", "静候"]
+        opening.shots[0].originalPerformance = [.init(actor: 0, curves: [standingCurve])]
+        XCTAssertEqual(opening.omitUnusablePerformances(brief: brief, cuts: roomy), [], "shot 2 was fine and stays")
+        opening.shots[0].end = [30, 70]
+        XCTAssertEqual(opening.omitUnusablePerformances(brief: brief, cuts: roomy), [1], "in the first shot the opening marks are 19 and 84")
         var both = performingBoard()
         both.shots[1].moves = ["表情", "表情"]
+        both.shots[1].end = both.shots[0].end
         both.shots[1].originalPerformance = [.init(actor: 0, curves: [standingCurve]), .init(actor: 1, curves: [standingCurve])]
         XCTAssertEqual(both.omitUnusablePerformances(brief: brief, cuts: roomy), [])
         XCTAssertEqual(both.shots[1].originalPerformance?.count, 2)
@@ -1205,6 +1220,11 @@ extension ProductionAgentTests {
         var standing = performingBoard()
         standing.shots[1].moves = ["静候", "静候"]
         XCTAssertTrue(try reason(standing).contains("表情"))
+
+        var drifting = performingBoard()
+        drifting.shots[1].originalPerformance = [.init(actor: 1, curves: [standingCurve])]
+        drifting.shots[1].moves = ["静候", "表情"]
+        XCTAssertTrue(try reason(drifting).contains("原创表演与站位不一致"), "乙 stood at 82 and now at 77")
 
         var duplicate = performingBoard()
         duplicate.shots[1].originalPerformance = [.init(actor: 0, curves: [standingCurve]), .init(actor: 0, curves: [standingCurve])]
