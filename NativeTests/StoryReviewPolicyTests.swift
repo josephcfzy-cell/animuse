@@ -484,5 +484,15 @@ final class StoryReviewPolicyTests: XCTestCase {
                                              ActorJSON.farArm, ActorJSON.nearLeg, ActorJSON.farLeg])
         XCTAssertEqual(bending[2].limb?.end, Vec2(96, -310))
         XCTAssertEqual(board.omittingUnsupportedPerformances(actor: 0, parts: bending).curves, [])
+
+        // Rigid legs cannot play a weight shift, but the arm can still act.
+        var full = performance
+        full.body = [.init(at:0,x:0,y:0,lean:0), .init(at:50,x:0,y:12,lean:-3), .init(at:100,x:0,y:0,lean:0)]
+        board.shots[0].moves[0] = "表情"
+        board.shots[0].originalPerformance = [full]
+        let fallback = board.omittingUnsupportedPerformances(actor:0,parts:bending)
+        XCTAssertEqual(fallback.curves,[1])
+        XCTAssertEqual(fallback.board.shots[0].originalPerformance,[performance])
+        XCTAssertEqual(board.shots[0].originalPerformance,[full])
     }
 }

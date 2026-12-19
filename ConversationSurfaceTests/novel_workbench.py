@@ -83,7 +83,7 @@ request = between(service, "func reviewedBoard(", "\n    }\n")
 assert request.count("amend:amend") == 2, "both the plan and the revision are amended"
 assert "amended.omitUnusablePerformances(brief: brief, cuts: clock(board))" in request
 asked = between(service, "func ask<T:Decodable>(", "\n    }\n")
-ordered(asked, "board.spacingForGeneration()", "let amended = await amend(board)", "if let adjusted = board as? T { value = adjusted }",
+ordered(asked, "board.spacingForGeneration()", "board = placement.board", "let amended = await amend(board)", "if let adjusted = board as? T { value = adjusted }",
         "try await validate(value)", "本机省略原创表演")
 omit = between(service, "mutating func omitUnusablePerformances(", "\n    }\n")
 for required in ("FilmActionMatch.hasRequest(brief)", "FilmSceneContinuity.requested(brief)", "Self.hasPerformanceContact(shots[i])",
@@ -129,3 +129,57 @@ exchange = (app / "IO/MohoExchange.swift").read_text()
 assert "guard before != after else { return original }" in exchange
 assert "sourceRecord.dropFirst(46) == outputRecord.dropFirst(46)" in exchange
 print("PASS source-only: guarded motion retake, resumable episode queue, and native package resource preservation")
+
+# Both buttons apply the same post-credit grammar to bare prose. Explicit
+# local-only and locked requests must not enter the automatic episode path.
+buttons = between(chat, "enum ChatStoryAction {", "\n}\n")
+ordered(buttons, "static func offerSeries", "!DirectorRequest.requestsLocalOnly(raw)",
+        "!FilmAgentStory.ShotTiming.claims(raw)", "FilmAgentStory.NovelEditPlan.byteLimit")
+ordered(buttons, "private static func compose", "preview || input.preview", "return prefix + input.prompt",
+        'let header = "小说成片："', "return prefix + local + lead + header")
+assert 'novel ? "小说成片：" : "剧情成片："' not in buttons
+ordered(chat, "private func submitStory", "ChatStoryAction.offerSeries", "showFilmSeries = true",
+        "return", "sendFromComposer(request)")
+
+# Independently check the two-actor solution for all legal ordinary placements.
+# The reserved embrace gap is tested separately by the Swift board suite.
+assert "private static let gap = 18" in service
+assert "board.shots[i].end = end" in service
+def space(x, y):
+    if y-x >= 18:
+        return x, y
+    first = max(12, min(70, (x + y - 18 + 1) // 2))
+    return first, first + 18
+assert space(45,55) == (41,59)
+for x in range(12,89):
+    for y in range(x,89):
+        a,b = space(x,y)
+        assert 12 <= a < b <= 88 and b-a >= 18 and space(a,b) == (a,b)
+        if y-x < 18:
+            assert (a-x)**2 + (b-y)**2 == min((k-x)**2 + (k+18-y)**2 for k in range(12,71))
+
+# A valid stationary body does not require a walk-cut marker. The validation
+# and stage compiler reserve the same walk windows, without freezing the film.
+assert "keepsWalk" not in omit
+ordered(omit,"FilmWalkMatch.flagged(beat)", "walkShots.insert(i)", "walkShots.insert(i-1)",
+        "walkShots.contains(i)", "performance.validateTiming(clock[i])", "return actors.insert")
+walk = between(service,"func validateContinuousWalk(", "\n    }\n")
+assert "run.shots.allSatisfy { shots[$0].originalPerformance == nil }" in walk
+assert "reservedWalkShots.allSatisfy({ board.shots[$0].originalPerformance == nil })" in stage
+ordered(service,"upper.travel == nil", "upper.body = nil", "upper.steps = nil", "upper.valid && supported(rest)")
+ordered(movie,"let settled = staged.omittingUnsupportedPerformances", "motionWarnings[number-1",
+        "var finalFindings = motionWarnings", "stageAudit[i].messages", "reviewShots:reviewNumbers", "report.needsReview")
+assert "chat.agent.review" in chat
+
+# Joining must use every MP4, independently of the editable package budget.
+# Only fully installed episodes can be joined with no model configuration.
+ordered(run, "completed.isSubset(of:requested)", "let needsCloud = completed != requested",
+        "localJoin == run.plan.id, !needsCloud", "guard !needsCloud || (effectivePlannerKind == .cloud",
+        "worker.isVerified(clip)", "NativeBatchReel.verify(clip)", "movies.append(clip)",
+        "run.deliveries[index].ready = true", "movies.count == run.plan.episodes.count",
+        "worker.join(movies", "run.combined = true", "run.finished = true")
+join = between(movie,"func join(_ movies:", "\n    }\n")
+ordered(join, "movies.count == 1", "BatchReelPlan(movies)", "NativeBatchReel.assemble(plan,to:temp",
+        "try Task.checkCancellation()", "rename(temp.path,destination.path)")
+assert "chat.series.shareMovie" in chat and "chat.series.combine" in chat
+print("PASS source-only: shared novel parsing, spacing, body and walk scope, review notes and verified series delivery")

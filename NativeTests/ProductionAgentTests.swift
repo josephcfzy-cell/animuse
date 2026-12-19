@@ -2,6 +2,21 @@ import XCTest
 @testable import Animuse
 
 final class ProductionAgentTests:XCTestCase {
+    func testSeriesDeliveryKeepsOldJobsAndNamesTheJoinedMovie() throws {
+        let single = try FilmEpisodePlan("林舟回家。")
+        let old = FilmSeriesProgress(plan:single)
+        let reopened = try PropertyListDecoder().decode(FilmSeriesProgress.self,from:PropertyListEncoder().encode(old))
+        XCTAssertNil(reopened.combine)
+        XCTAssertNil(reopened.combined)
+        let folder = FileManager.default.temporaryDirectory
+        XCTAssertEqual(reopened.combinedURL(in:folder).lastPathComponent,"Episode-001.mp4")
+        let multiple = try FilmEpisodePlan("第一章 风\n林舟回家。\n第二章 雨\n林舟又出门。")
+        XCTAssertEqual(multiple.episodes.count,2)
+        let selection = FilmSeriesProgress(plan:multiple,combine:true)
+        XCTAssertEqual(selection.combinedURL(in:folder).lastPathComponent,"Full-Film.mp4")
+        XCTAssertNotEqual(selection.fileName(0,movie:true),selection.combinedURL(in:folder).lastPathComponent)
+    }
+
     func testBriefAndNoSubstitution() throws {
         XCTAssertTrue(DirectorRequest.routes("生成一段武松打虎的动画视频，影视级"))
         XCTAssertTrue(DirectorRequest.routes("帮我生成一段动画视频，14秒"))
@@ -111,14 +126,31 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertFalse(DirectorRequest.requestsPreviewOnly("制作一段动画视频，包含分镜变化"))
     }
 
+    func testFilmButtonsParseTheSamePostCreditAndProtectExplicitScope() throws {
+        let prose = "夜色渐深，林舟推开门。“谁？”阿远问。林舟笑了。"
+        let direct = ChatStoryAction.movie(prose)
+        let preview = StudioReview.request(ChatStoryAction.novelPreview(prose))
+        XCTAssertEqual(preview.prompt,direct)
+        XCTAssertTrue(preview.preview)
+        let plan = try FilmAgentStory.VoicePlan.parse(direct)
+        XCTAssertEqual(plan.cues.first?.actor,"阿远")
+        XCTAssertEqual(plan.cues.first?.text,"谁？")
+        XCTAssertEqual(plan.speakingBeats,[1])
+        let long = String(repeating:"雨停了。",count:28)
+        XCTAssertTrue(ChatStoryAction.offerSeries(long,request:ChatStoryAction.movie(long)))
+        for scoped in ["仅本机，"+long,"预演："+long,"剧情成片："+long,"Agent："+long] {
+            XCTAssertFalse(ChatStoryAction.offerSeries(scoped,request:ChatStoryAction.movie(scoped)))
+        }
+    }
+
     func testChatStoryButtonsKeepExplicitRequestAndRouteNovelPreview() throws {
         let prose = "小兔在海边走。小兔挥手。"
         let timed = "剧情成片（镜头时长：3、4、5秒）：小兔向右走。小兔说：“等我10秒！”。小兔挥手。"
         let wrapped = "预演：仅本机，Agent：剧情成片：8秒，" + prose
-        // A bare paragraph is wrapped as before, keeping its own local-only ask.
-        XCTAssertEqual(ChatStoryAction.movie(prose),"剧情成片：" + prose)
-        XCTAssertEqual(ChatStoryAction.movie("仅本机，"+prose),"仅本机，剧情成片：" + prose)
-        XCTAssertEqual(ChatStoryAction.movie("预演："+prose),"预演：剧情成片：" + prose)
+        // Delivery and preview share the same novel parser and local-only scope.
+        XCTAssertEqual(ChatStoryAction.movie(prose),"小说成片：" + prose)
+        XCTAssertEqual(ChatStoryAction.movie("仅本机，"+prose),"仅本机，小说成片：" + prose)
+        XCTAssertEqual(ChatStoryAction.movie("预演："+prose),"预演：小说成片：" + prose)
         // A request the router already reads keeps its locked timing, Agent
         // prefix, preview and local-only wording instead of being rebuilt.
         for raw in [timed, wrapped, "仅本机，剧情成片：8秒，"+prose] {
@@ -1074,6 +1106,26 @@ extension ProductionAgentTests {
     }
     private var stroll: String { "角色向右小步行走，然后停下。" }
 
+    func testWalkCutLeavesLaterBodyPerformanceIntact() throws {
+        let brief = "剧情成片：林舟向右侧身走。行走接切，林舟向右侧身走。林舟停下屈身。"
+        var board = walkingBoard()
+        board.shots[0].end = [40]
+        board.shots[1].end = [46]
+        board.shots[1].moves = ["前行"]
+        board.shots[2].end = [46]
+        board.shots[2].moves = ["表情"]
+        var acting = DirectorBoard.OriginalPerformance(actor:0,curves:[standingCurve])
+        acting.body = [.init(at:0,x:0,y:0,lean:0),.init(at:50,x:0,y:18,lean:-4),.init(at:100,x:0,y:0,lean:0)]
+        board.shots[2].originalPerformance = [acting]
+        board.shots[0].weight = 1
+        let clock = board.cuts(9)
+        XCTAssertEqual(board.omitUnusablePerformances(brief:brief,cuts:clock),[1])
+        XCTAssertEqual(board.shots[2].originalPerformance?.first,acting)
+        XCTAssertEqual(try board.validateContinuousWalk(brief:brief,seconds:9).first?.shots,0...1)
+        XCTAssertTrue(board.needsPerformanceSupport(0))
+        XCTAssertNoThrow(try board.validateClock(9))
+    }
+
     /// A performance its own shot cannot use is dropped where it stands. The
     /// shot, its move and everything else in the storyboard are kept, and the
     /// shot is reported. Refusing the board would lose a whole film over an
@@ -1110,22 +1162,19 @@ extension ProductionAgentTests {
         XCTAssertEqual(contact.omitUnusablePerformances(brief: brief, cuts: roomy), [])
         XCTAssertNotNil(contact.shots[1].originalPerformance)
 
-        // An original walk still needs the whole board free of props and contact.
-        // A walk or a body motion needs specially drawn anatomy, so it is kept
-        // only when the story asks for a continuous walk across a cut. The shot
-        // keeps its move: 前行 still walks with the usual gait.
-        let continuous = "剧情成片：【庭院】行走接切，向右小步行走，然后停下。"
+        // Only the two shots that straddle a walk cut are reserved.
+        let continuous = "剧情成片：林舟向右侧身走。行走接切，林舟向右侧身走。林舟停下。"
         XCTAssertTrue(FilmWalkMatch.hasRequest(continuous))
         XCTAssertFalse(FilmActionMatch.hasRequest(continuous))
         var asked = walkingBoard()
-        XCTAssertEqual(asked.omitUnusablePerformances(brief: continuous, cuts: strides), [], "the story asks for the walk")
-        XCTAssertNotNil(asked.shots[0].originalPerformance)
-        asked.shots[2].prop = "长棍"
-        XCTAssertEqual(asked.omitUnusablePerformances(brief: continuous, cuts: strides), [1], "and a walk still needs the whole board free of props")
+        XCTAssertEqual(asked.omitUnusablePerformances(brief: continuous, cuts: strides), [1])
+        XCTAssertNil(asked.shots[0].originalPerformance)
         var strollBoard = walkingBoard()
-        XCTAssertEqual(strollBoard.omitUnusablePerformances(brief: stroll, cuts: strides), [1], "the story does not ask for it")
-        XCTAssertNil(strollBoard.shots[0].originalPerformance)
-        XCTAssertEqual(strollBoard.shots[0].moves, ["前行"], "the shot keeps its walk")
+        XCTAssertEqual(strollBoard.omitUnusablePerformances(brief: stroll, cuts: strides), [])
+        XCTAssertEqual(strollBoard.shots[0].originalPerformance?.first?.travel,2)
+        strollBoard.shots[2].prop = "长棍"
+        XCTAssertEqual(strollBoard.omitUnusablePerformances(brief: stroll, cuts: strides), [1])
+        XCTAssertEqual(strollBoard.shots[0].moves, ["前行"])
 
         // A story that asks for matched action or a recalled location does too.
         for marked in ["剧情成片：动作接切【测试场地】甲挥手，乙闪避。乙点头。",

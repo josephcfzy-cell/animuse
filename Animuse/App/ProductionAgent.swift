@@ -1033,8 +1033,15 @@ struct DirectorBoard: Codable, Equatable {
     mutating func omitUnusablePerformances(brief:String, cuts:[Range<Int>]) -> [Int] {
         let continuity = FilmActionMatch.hasRequest(brief) || FilmSceneContinuity.requested(brief)
         let hasContact = shots.contains(where: Self.hasPerformanceContact)
-        // Only a story that asks for a continuous walk keeps an authored walk.
-        let keepsWalk = FilmWalkMatch.hasRequest(brief)
+        // A walk cut owns its two adjoining shots. Elsewhere an authored
+        // body/step curve is independent of the procedural walk solver.
+        var walkShots = Set<Int>()
+        if let body = FilmAgentStory.storyBody(brief) {
+            for (i,beat) in FilmAgentStory.storyBeats(body).enumerated() where FilmWalkMatch.flagged(beat) {
+                walkShots.insert(i)
+                if i > 0 { walkShots.insert(i-1) }
+            }
+        }
         let clock = cuts
         var omitted:[Int] = []
         for i in shots.indices {
@@ -1043,19 +1050,16 @@ struct DirectorBoard: Codable, Equatable {
             // The walk the marks give: from the previous shot's position, or the
             // opening one in the first shot.
             let previous = i == 0 ? FilmSceneContinuity.initial(cast.count) : shots[i - 1].end
-            let kept:[OriginalPerformance] = continuity || Self.hasPerformanceContact(shots[i]) ? [] : performances.filter { performance -> Bool in
-                // A walk or a body motion needs specially drawn anatomy, three-bone
-                // legs with toes on the floor. The model attaches them readily and
-                // then cannot draw for them: two actors in a row were refused for
-                // it. The shot keeps its moves, so 前行 still walks with the usual gait.
-                guard keepsWalk || (performance.travel == nil && performance.body == nil && performance.steps == nil),
-                      !(hasContact && performance.travel != nil), performance.valid, cast.indices.contains(performance.actor), actors.insert(performance.actor).inserted,
+            let protected = continuity || walkShots.contains(i) || Self.hasPerformanceContact(shots[i])
+            let kept:[OriginalPerformance] = protected ? [] : performances.filter { performance -> Bool in
+                guard !(hasContact && performance.travel != nil), performance.valid, cast.indices.contains(performance.actor), !actors.contains(performance.actor),
                       shots[i].gestureTiming == nil,
                       Self.performanceFits(shots[i], performance:performance, cast:cast.count),
                       previous.indices.contains(performance.actor), shots[i].end.indices.contains(performance.actor),
                       shots[i].end[performance.actor] - previous[performance.actor] == (performance.travel ?? 0) else { return false }
                 // Sound in percent can still be too fast for a short cut.
-                return clock.indices.contains(i) ? (try? performance.validateTiming(clock[i])) != nil : true
+                guard clock.indices.contains(i), (try? performance.validateTiming(clock[i])) != nil else { return false }
+                return actors.insert(performance.actor).inserted
             }
             guard kept.count != performances.count else { continue }
             shots[i].originalPerformance = kept.isEmpty ? nil : kept
@@ -1087,6 +1091,18 @@ struct DirectorBoard: Codable, Equatable {
             guard !supported(shot) else { continue }
             var rest = shot
             let mine = (rest.originalPerformance ?? []).filter { $0.actor == actor }
+            // Missing leg landmarks must not erase a playable head or arm
+            // performance. Only stationary curves can survive without travel.
+            if var upper = mine.first, upper.travel == nil, upper.body != nil, !upper.curves.isEmpty {
+                upper.body = nil
+                upper.steps = nil
+                rest.originalPerformance = shot.originalPerformance?.map { $0.actor == actor ? upper : $0 }
+                if upper.valid && supported(rest) {
+                    curves.append(i+1)
+                    settled.shots[i] = rest
+                    continue
+                }
+            }
             if !mine.isEmpty {
                 rest.originalPerformance = (rest.originalPerformance ?? []).filter { $0.actor != actor }
                 if rest.originalPerformance?.isEmpty == true { rest.originalPerformance = nil }
@@ -1509,7 +1525,7 @@ struct DirectorBoard: Codable, Equatable {
 
     static func continuousWalkInstruction(_ brief:String)->String {
         guard FilmWalkMatch.hasRequest(brief) else { return "" }
-        return "\nFor explicit 行走接切, preserve the exact named original biped and one shot per original sentence. The marked shot and preceding shot must both use 前行, in the same named location, same signed travel direction, at least 4 stage-percent displacement each. Use full-body 全景 or 双人 framing, no prop, timed gesture, originalPerformance or action match. One original biped only. The native engine keeps the gait phase continuous through the cut. Draw both legs with explicit ankle/toe endpoints; do not substitute stock characters."
+        return "\nFor explicit 行走接切, preserve the exact named original biped and one shot per original sentence. The marked shot and preceding shot must both use 前行, in the same named location, same signed travel direction, at least 4 stage-percent displacement each. Keep the whole sequence free of props and action matches. On both sides of each walk cut use full-body 全景 or 双人 framing without timed gestures, cameraTiming or originalPerformance. Independent shots outside the walk may use originalPerformance. One original biped only. The native engine keeps the gait phase continuous through the cut. Draw both legs with explicit ankle/toe endpoints; do not substitute stock characters."
     }
     @discardableResult
     func validateContinuousWalk(brief:String,seconds:Int,imported:Set<Int> = []) throws -> [FilmWalkMatch.Run] {
@@ -1522,9 +1538,10 @@ struct DirectorBoard: Codable, Equatable {
         guard !runs.isEmpty else { throw DirectionFailure("行走接切缺少可执行的连续镜头。") }
         if imported.isEmpty {
             guard cast.count==1,!FilmActionMatch.hasRequest(brief),
-                  !shots.contains(where:{$0.originalPerformance != nil || $0.prop != nil || $0.carry != nil}),
+                  !shots.contains(where:{$0.prop != nil || $0.carry != nil}),
+                  runs.allSatisfy({ run in run.shots.allSatisfy { shots[$0].originalPerformance == nil } }),
                   runs.allSatisfy({run in run.shots.allSatisfy{["全景","双人"].contains(shots[$0].lens) && shots[$0].gestureTiming==nil && shots[$0].cameraTiming==nil}}) else {
-                throw DirectionFailure("原创行走接切目前支持单人、无道具、全身可见的连续步态，不能混入独立动作曲线。")
+                throw DirectionFailure("原创行走接切目前支持单人、无道具、全身可见的连续步态，接切两侧不能混入独立动作曲线。")
             }
         }
         return runs
@@ -1672,7 +1689,7 @@ struct DirectorService {
     /// Called when a storyboard goes ahead with the story reviewer's
     /// reservations, so the production record can carry them.
     var storyReservations: (@MainActor (DirectorStoryReview) -> Void)? = nil
-    /// Called with the one-based shots that lost an optional original
+    /// Called for each accepted proposal with the one-based shots that lost an optional original
     /// performance on the machine, so the production record says what went.
     var performancesOmitted: (@MainActor ([Int]) -> Void)? = nil
 
@@ -1771,18 +1788,18 @@ struct DirectorService {
                     board.lockedShotFrames = nil
                     repaired = board.settleAnswer()
                     let placement = board.spacingForGeneration()
-                    if let adjusted = placement.board as? T {
-                        value = adjusted
-                        corrected = placement.corrected
-                    }
+                    // DirectorBoard is a value type. Amend and validate the same
+                    // corrected copy, including on the semantic revision pass.
+                    board = placement.board
+                    corrected = placement.corrected
                     // Optional curves the board cannot use go before validation,
                     // so an optional extra never costs a whole storyboard.
                     if let amend {
                         let amended = await amend(board)
                         omitted = amended.omitted
                         board = amended.board
-                        if let adjusted = board as? T { value = adjusted }
                     }
+                    if let adjusted = board as? T { value = adjusted }
                 }
                 try await validate(value)
                 if attempt < attempts, let allButLastAttempt { try await allButLastAttempt(value) }
@@ -1790,8 +1807,10 @@ struct DirectorService {
                 if !repaired.isEmpty { trace.step("分镜 · 本机修整 · " + repaired.joined(separator: "、")) }
                 if !omitted.isEmpty {
                     trace.step("分镜 · 本机省略原创表演 · 镜头 \(omitted)")
-                    await performancesOmitted?(omitted)
                 }
+                // A revision can restore every curve. Reset the previous
+                // omission list even when the new one is empty.
+                if amend != nil { await performancesOmitted?(omitted) }
                 if !corrected.isEmpty {
                     trace.step("分镜 · 本机校正站位 · 镜头 \(corrected)")
                     await boardRepair?(corrected.count)

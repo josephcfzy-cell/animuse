@@ -836,10 +836,7 @@ extension AppModel {
             } else {
                 trace.step("路由 · 动画导演 · 等待审片")
                 let request = DirectorRequest(brief:filmText,localOnly:localOnly,trace:trace)
-                if inChat {
-                    assistantNote("已打开分镜预演，不会自动渲染。")
-                    chatDirector = request
-                } else { editorDirector = request }
+                editorDirector = request
             }
             return
         }

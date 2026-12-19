@@ -380,6 +380,23 @@ struct ChatView: View {
         cancelVoice()
     }
 
+    /// Tapping a film action expresses delivery intent. Ordinary Send remains
+    /// available for questions and edits. A long draft opens a local outline,
+    /// never a paid multi-episode queue without a second explicit action.
+    private func submitStory(preview:Bool) {
+        guard canSubmit, !submitting else { return }
+        let raw = vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        prepareMenuAction()
+        let request = preview ? ChatStoryAction.novelPreview(raw) : ChatStoryAction.movie(raw)
+        if attachments.isEmpty && ChatStoryAction.offerSeries(raw,request:request) {
+            showFilmSeries = true
+            return
+        }
+        vm.chatDraft = request
+        sendFromComposer(request)
+    }
+
     @ViewBuilder private var chatActions: some View {
         let dubbing = vm.filmDubbingOffer(basketID:attachments.filmBasketID)
         if !receiptVisible, dubbing != nil || vm.filmDrawingOffer(basketID:attachments.filmBasketID) != nil {
@@ -398,18 +415,14 @@ struct ChatView: View {
             Label("放大对话区", systemImage:"bubble.left.and.bubble.right")
         }.accessibilityIdentifier("chat.history")
         Menu {
-            Button {
-                prepareMenuAction()
-                vm.chatDraft = ChatStoryAction.movie(vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines))
-                sendFromComposer(vm.chatDraft)
-            } label: { Label("生成短片",systemImage:"film.stack") }
+            Button { submitStory(preview:false) } label: {
+                Label("生成动画",systemImage:"film.stack")
+            }
             .accessibilityIdentifier("chat.storyMovie")
             .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-            Button {
-                prepareMenuAction()
-                vm.chatDraft = ChatStoryAction.novelPreview(vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines))
-                sendFromComposer(vm.chatDraft)
-            } label: { Label("预演分镜",systemImage:"play.rectangle") }
+            Button { submitStory(preview:true) } label: {
+                Label("先看分镜",systemImage:"play.rectangle")
+            }
             .accessibilityIdentifier("chat.novelPreview")
             .accessibilityHint("预演使用配置的模型，可在同一会话继续成片。")
             .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
@@ -543,6 +556,19 @@ struct ChatView: View {
                     .font(.caption2).foregroundStyle(Theme.secondary).padding(.horizontal, 8)
                     .accessibilityIdentifier("chat.agent.cloudNotice")
             }
+            if !compressed, !sending, !vm.showsToolDrawer, attachments.isEmpty,
+               ChatStoryAction.isProse(vm.chatDraft) {
+                HStack(spacing:12) {
+                    Button { submitStory(preview:false) } label: {
+                        Label("生成动画",systemImage:"movieclapper.fill")
+                    }.buttonStyle(.borderedProminent).accessibilityIdentifier("chat.story.quickMovie")
+                    Button { submitStory(preview:true) } label: {
+                        Label("先看分镜",systemImage:"play.rectangle")
+                    }.buttonStyle(.bordered).accessibilityIdentifier("chat.story.quickPreview")
+                }
+                .font(.subheadline)
+                .disabled(!canSubmit || submitting)
+            }
             if !vm.filmAgent.isRunning || !compressed {
                 ChatModelControls()
                     .disabled(submitting || sending)
@@ -561,6 +587,7 @@ struct ChatView: View {
         if film.isRunning || (receiptVisible && !inputFocused && (film.outputURL != nil || film.failure != nil)) {
             let offer = vm.filmDrawingOffer(basketID:attachments.filmBasketID)
             AgentFilmCard(compact:compact, playMovie:playMovie, dismiss:{ receiptVisible = false },
+                          review:{ showFilmReview = true },
                           offer:offer, dubbing:vm.filmDubbingOffer(basketID:attachments.filmBasketID),
                           canResume:canSubmit && !submitting && !vm.portableMediaBusy && !vm.baking,
                           resume:{ id in sendFromComposer(vm.chatDraft,continuing:id) },
@@ -809,6 +836,7 @@ private struct AgentFilmCard: View {
     let compact: Bool
     let playMovie: (URL) -> Void
     let dismiss: () -> Void
+    let review: () -> Void
     let offer: FilmDrawingOffer?
     let dubbing: FilmDubbingOffer?
     let canResume: Bool
@@ -923,6 +951,12 @@ private struct AgentFilmCard: View {
                         Label("播放成片", systemImage: "play.fill").frame(minHeight:44)
                     }
                     .accessibilityIdentifier("chat.agent.play")
+                    if film.deliveryReport?.needsReview == true, vm.project.productionSource != nil {
+                        Button(action:review) {
+                            Label("复核",systemImage:"exclamationmark.circle").frame(minHeight:44)
+                        }
+                        .accessibilityIdentifier("chat.agent.review")
+                    }
                     ShareLink(item:url) {
                         Label("分享",systemImage:"square.and.arrow.up").frame(minHeight:44)
                     }
@@ -949,8 +983,28 @@ private struct AgentFilmCard: View {
 /// The menu supplies a header only to unmarked prose. Explicit requests keep
 /// their clocks, routing prefixes and offline restrictions.
 enum ChatStoryAction {
-    static func movie(_ raw:String) -> String { compose(raw, novel:false) }
-    static func novelPreview(_ raw:String) -> String { compose(raw, novel:true) }
+    static func isProse(_ raw:String) -> Bool {
+        // A cheap visual hint only. Never parse the full novel per keystroke.
+        let lead = raw.prefix(256)
+        return lead.hasPrefix("小说成片") || lead.hasPrefix("剧情成片") ||
+            lead.contains("。") || lead.contains("”") || lead.contains("\n") || lead.count >= 100
+    }
+
+    static func offerSeries(_ raw:String,request:String) -> Bool {
+        // Only plain prose can be split without discarding user-owned
+        // clocks, preview/Agent scopes, explicit delivery or local controls.
+        guard raw.utf8.count <= FilmEpisodePlan.inputLimit,
+              !StudioReview.request(raw).preview, !DirectorRequest.requestsLocalOnly(raw),
+              DirectorRequest.explicitAgentGoal(raw) == nil, FilmAgentStory.storyBody(raw) == nil,
+              !FilmAgentStory.ShotTiming.claims(raw), !DirectorVisualConsent.split(raw).enabled else { return false }
+        if request.utf8.count > FilmAgentStory.NovelEditPlan.byteLimit { return true }
+        // Respect quoted punctuation when the single-film parser accepts it.
+        if (try? FilmAgentStory.VoicePlan.parse(StudioReview.request(request).prompt)) != nil { return false }
+        return FilmAgentStory.storyBeats(raw).count > FilmAgentStory.storyShots.upperBound
+    }
+
+    static func movie(_ raw:String) -> String { compose(raw, preview:false) }
+    static func novelPreview(_ raw:String) -> String { compose(raw, preview:true) }
     /// The workbench opens on this text. Prose without a shot list gets the
     /// preview novel header; a story that already carries a body or per-shot
     /// clocks keeps its exact input, prefixes included, so every change
@@ -963,16 +1017,18 @@ enum ChatStoryAction {
         return explicit ? trimmed : novelPreview(trimmed)
     }
 
-    private static func compose(_ raw:String, novel:Bool) -> String {
+    private static func compose(_ raw:String, preview:Bool) -> String {
         let input = StudioReview.request(raw)
-        let prefix = novel || input.preview ? "预演：" : ""
+        let prefix = preview || input.preview ? "预演：" : ""
         let agent = DirectorRequest.explicitAgentGoal(input.prompt)
         let goal = agent ?? input.prompt
         if FilmAgentStory.storyBody(goal) != nil || FilmAgentStory.ShotTiming.claims(goal) {
             return prefix + input.prompt
         }
         let local = DirectorRequest.requestsLocalOnly(input.prompt) ? "仅本机，" : ""
-        let header = novel ? "小说成片：" : "剧情成片："
+        // The delivery button must not change attribution of a post-quoted
+        // speaker or skip source-span adaptation for the same bare prose.
+        let header = "小说成片："
         let lead = agent == nil ? "" : "Agent："
         return prefix + local + lead + header + DirectorRequest.withoutLocalPrefix(goal)
     }
@@ -1894,6 +1950,13 @@ private struct FilmProductionReviewSheet: View {
                 if let source = vm.project.productionSource, source.cuts(in:vm.project) != nil {
                     if let report = deliveryReport {
                         Section("最近一次自动交付核验") {
+                            if let note = report.reservation {
+                                Label("剧情待确认 · "+note,systemImage:"book.closed")
+                            }
+                            if let numbers = report.reviewShots, !numbers.isEmpty {
+                                Text("请复核第 "+numbers.map(String.init).joined(separator:"、")+" 镜")
+                                    .foregroundStyle(.orange)
+                            }
                             Text("\(report.frames) 帧 · 制作 \(Int(report.elapsed.rounded())) 秒")
                             Text(report.audioCompared ? "已与工程混音对照" : "本次无新混音对照")
                             if let shots = report.visualSamples {
@@ -2071,6 +2134,7 @@ private struct FilmSeriesWorkbench: View {
     @State private var text: String
     @State private var outline: FilmEpisodePlan?
     @State private var progress: FilmSeriesProgress?
+    @State private var combine = true
     @State private var job: Task<Void,Never>?
     @State private var planning = false
     @State private var problem: String?
@@ -2100,6 +2164,12 @@ private struct FilmSeriesWorkbench: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
+                        if outline.episodes.count > 1 {
+                            Toggle("同时合成完整 MP4",isOn:$combine)
+                                .accessibilityIdentifier("chat.series.combine")
+                        }
+                        Text("确认后逐集调用云端模型，可能产生费用。合片在本机完成，保留分集视频和可编辑工程。")
+                            .font(.caption).foregroundStyle(.secondary)
                         Button("确认并生成 \(outline.episodes.count) 集") { run(outline) }
                             .disabled(job != nil || vm.chatBusy)
                     }
@@ -2107,12 +2177,23 @@ private struct FilmSeriesWorkbench: View {
                 if let progress {
                     Section("制作进度") {
                         Text("\(progress.deliveries.filter(\.ready).count) / \(progress.plan.episodes.count) 集已交付")
+                        if let movie = vm.filmSeriesMovie(progress), progress.plan.episodes.count > 1 {
+                            ShareLink(item:movie) { Label("分享完整动画",systemImage:"square.and.arrow.up") }
+                                .accessibilityIdentifier("chat.series.shareMovie")
+                        }
                         if job != nil {
-                            ProgressView(value:vm.filmAgent.progress ?? 0)
-                            if !vm.filmAgent.status.isEmpty { Text(vm.filmAgent.status).font(.caption) }
+                            if progress.combine == true && progress.deliveries.filter(\.ready).count == progress.plan.episodes.count {
+                                ProgressView("核验分集并合成整片…")
+                            } else {
+                                ProgressView(value:vm.filmAgent.progress ?? 0)
+                                if !vm.filmAgent.status.isEmpty { Text(vm.filmAgent.status).font(.caption) }
+                            }
                             Button("暂停本次制作",role:.cancel) { job?.cancel() }
                         } else if !progress.finished {
                             Button("从上一集或中断位置继续") { run(nil) }.disabled(vm.chatBusy)
+                        } else if progress.plan.episodes.count > 1 && vm.filmSeriesMovie(progress) == nil {
+                            Button("用现有分集合成整片") { run(nil,localJoin:progress.plan.id) }
+                                .disabled(vm.chatBusy)
                         }
                         ForEach(progress.deliveries,id:\.episode) { delivery in
                             if progress.plan.episodes.indices.contains(delivery.episode) {
@@ -2121,7 +2202,7 @@ private struct FilmSeriesWorkbench: View {
                                         vm.openDocument(id:delivery.document);dismiss()
                                     }.disabled(job != nil)
                                     HStack {
-                                        if let video = vm.filmSeriesArtifact(delivery,in:progress,movie:true) {
+                                        if delivery.ready, let video = vm.filmSeriesArtifact(delivery,in:progress,movie:true) {
                                             ShareLink(item:video) { Label("视频",systemImage:"film") }
                                         }
                                         if let pack = vm.filmSeriesArtifact(delivery,in:progress,movie:false) {
@@ -2148,7 +2229,10 @@ private struct FilmSeriesWorkbench: View {
                 ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() }.disabled(job != nil) }
             }
             .interactiveDismissDisabled(job != nil)
-            .onAppear { progress = vm.filmSeriesProgress() }
+            .onAppear {
+                progress = vm.filmSeriesProgress()
+                if !text.isEmpty, outline == nil, !planning, job == nil { prepare() }
+            }
             .onDisappear { job?.cancel() }
         }
     }
@@ -2168,13 +2252,13 @@ private struct FilmSeriesWorkbench: View {
         }
     }
 
-    private func run(_ selected:FilmEpisodePlan?) {
+    private func run(_ selected:FilmEpisodePlan?,localJoin:UUID? = nil) {
         problem = nil
         outline = nil
         job = Task {
             defer { job = nil }
             do {
-                try await vm.runFilmSeries(plan:selected) { progress = $0 }
+                try await vm.runFilmSeries(plan:selected,combine:combine,localJoin:localJoin) { progress = $0 }
             } catch {
                 if !(error is CancellationError) { problem = error.localizedDescription }
                 progress = vm.filmSeriesProgress()

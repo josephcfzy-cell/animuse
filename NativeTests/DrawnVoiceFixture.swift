@@ -1525,6 +1525,21 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewedBoardKeepsRepairedSpacingOnBothAttempts() async throws {
+        var crowded = Self.board
+        crowded.shots[1].end = [45,55]
+        let proposed = String(decoding:try JSONEncoder().encode(crowded),as:UTF8.self)
+        let approved = #"{"issues":[]}"#
+        let revision = #"{"issues":["tone"]}"#
+        for replies in [[proposed,approved],["<board>",revision,proposed,approved]] {
+            let result = try await run(replies)
+            XCTAssertEqual(result.shots[1].end,[41,59])
+            XCTAssertEqual(StoryReviewProtocol.count,replies.count)
+            XCTAssertNoThrow(try result.checked(brief:"brief"))
+        }
+    }
+
+    @MainActor
     func testReviewRequestsCarryOnlyBoundedShotAndCodes() async throws {
         // First review localizes; the revision is approved. Same request count
         // as the whole-story path: board, review, revision, review.

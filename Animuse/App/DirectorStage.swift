@@ -3385,7 +3385,11 @@ enum DirectorStage {
         let matches = try FilmActionMatch.pairs(board,brief:brief,seconds:seconds,staging:blocking)
         let walks = try FilmWalkMatch.runs(board,brief:brief,seconds:seconds,staging:blocking,places:locations)
         if board.shots.contains(where:{$0.originalPerformance != nil}) {
-            guard walks.isEmpty,matches.isEmpty,!blocking.contains(where:{$0.recalled != nil || $0.matchCamera}) else { throw DirectionFailure("原创上肢表演不能覆盖接切或连续场景约束。") }
+            let reservedWalkShots = Set(walks.flatMap { Array($0.shots) })
+            guard reservedWalkShots.allSatisfy({ board.shots[$0].originalPerformance == nil }),
+                  matches.isEmpty,!blocking.contains(where:{$0.recalled != nil || $0.matchCamera}) else {
+                throw DirectionFailure("原创表演不能覆盖行走接切镜头、动作接切或连续场景约束。")
+            }
             for (k,shot) in board.shots.enumerated() {
                 if shot.avoidActorOverlap==true {
                     for actor in sources.indices {
