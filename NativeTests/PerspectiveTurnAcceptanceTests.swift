@@ -47,9 +47,11 @@ final class PerspectiveTurnAcceptanceTests: XCTestCase {
         var p = Project(name:"亚帧转身")
         p.fps = 24; p.duration = 2
         let clock = p.frameClock
+        let entry = clock.seconds(6), early = entry-0.125/24
         let sample = clock.seconds(8)+0.25/24
         var first = Bone(name:"侧面",head:Vec2(300,350))
         first.anim.x.setKey(time:0,value:0,easing:.linear)
+        first.anim.x.setKey(time:early,value:7,easing:.linear)
         first.anim.x.setKey(time:sample,value:22,easing:.linear)
         first.anim.x.setKey(time:1,value:0,easing:.linear)
         var second = Bone(name:"正面",head:first.head)
@@ -63,18 +65,19 @@ final class PerspectiveTurnAcceptanceTests: XCTestCase {
         }
         try p.addRigSet(name:"视角",roots:[first.id,second.id])
         let source = p
-        let times = ((0...24).map(clock.seconds)+[sample]).sorted()
-        let bridge = try p.bakePerspectiveTurn(fromRoot:first.id,toRoot:second.id,start:0,end:1,
+        let times = ((6...24).map(clock.seconds)+[early,sample]).sorted()
+        let bridge = try p.bakePerspectiveTurn(fromRoot:first.id,toRoot:second.id,start:entry,end:1,
                                                followMotion:true,motionTimes:times)
         let restored = try ProjectFile.decode(JSONEncoder().encode(p))
         let bone = try XCTUnwrap(restored.bone(bridge))
-        XCTAssertEqual(bone.anim.x.value(at:sample),22,accuracy:1e-8)
+        XCTAssertEqual(bone.head.x,307,accuracy:1e-8)
+        XCTAssertEqual(bone.head.x+bone.anim.x.value(at:sample),322,accuracy:1e-8)
         XCTAssertEqual(bone.anim.x.keys.map(\.time),times)
         let surface = try XCTUnwrap(restored.layers.first(where:{ $0.tags.contains("turn:surface") }))
         XCTAssertEqual(surface.pointAnimation?.keys.map(\.time),times)
         var invalid = source
-        XCTAssertThrowsError(try invalid.bakePerspectiveTurn(fromRoot:first.id,toRoot:second.id,start:0,end:1,
-                                                              followMotion:true,motionTimes:[0,sample,1]))
+        XCTAssertThrowsError(try invalid.bakePerspectiveTurn(fromRoot:first.id,toRoot:second.id,start:entry,end:1,
+                                                              followMotion:true,motionTimes:[early,entry,sample,1]))
         XCTAssertEqual(invalid,source)
     }
 

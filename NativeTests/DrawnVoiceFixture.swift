@@ -548,6 +548,23 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             XCTAssertEqual(pose.isVisible(next),selection == 2)
         }
         p.camera.exposureFrameTime = nil
+        let bridge = DirectorBoard.actorTurnSpan(cut)
+        let propRays = try DirectorStage.turnExposureSamples(bridge,in:p)
+        XCTAssertLessThan(try XCTUnwrap(propRays.first?.time),p.frameClock.seconds(bridge.lowerBound))
+        for ray in propRays {
+            let pose = ray.pose(in:p)
+            let hand = try XCTUnwrap(DirectorStage.turnMarker("director:turn-grip",in:sample,pose:pose)?.first)
+            XCTAssertEqual(prop.anim.x.value(at:ray.time),hand.x,accuracy:1e-5)
+            XCTAssertEqual(prop.anim.y.value(at:ray.time),hand.y,accuracy:1e-5)
+        }
+        let targetArm = try XCTUnwrap(p.layers.first {
+            $0.parentID == next.parentID && $0.name.hasSuffix(" · 近臂")
+        })
+        for ray in try DirectorStage.turnExposureSamples(bridge.upperBound..<(bridge.upperBound+1),in:p) {
+            let hand = try XCTUnwrap(FilmPropFoley.Grip.layer(targetArm.id).point(in:p,pose:ray.pose(in:p)))
+            XCTAssertEqual(prop.anim.x.value(at:ray.time),hand.x,accuracy:1e-5)
+            XCTAssertEqual(prop.anim.y.value(at:ray.time),hand.y,accuracy:1e-5)
+        }
         let speaker = try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:art.poses,in:&p)
         let sourceLevels = (0..<cut.count).map { frame in
             frame < 5 ? 0 : frame == 6 ? 4 : frame.isMultiple(of:3) ? 1 : 3
@@ -569,6 +586,29 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             XCTAssertEqual(mouth.anim.switchIndex.value(at:t),front.anim.switchIndex.value(at:t))
             XCTAssertTrue(try XCTUnwrap(pose.activeSwitchChild(mouth)).visible)
             XCTAssertTrue(pose.isVisible(try XCTUnwrap(pose.activeSwitchChild(mouth))))
+        }
+        let origin = Pose(project:p,time:clock.seconds(spans.visible.lowerBound))
+        func basis(_ triangle:[Vec2]) -> AffineTransform {
+            let x = triangle[1]-triangle[0], y = triangle[2]-triangle[0]
+            return .init(a:x.x,b:x.y,c:y.x,d:y.y,tx:triangle[0].x,ty:triangle[0].y)
+        }
+        let rest = basis(try XCTUnwrap(DirectorStage.turnMarker("director:turn-face",in:sample,pose:origin))).inverted
+        for ray in try DirectorStage.turnExposureSamples(spans.visible,in:p) {
+            let pose = ray.pose(in:p)
+            let chosen = try XCTUnwrap(pose.activeSwitchChild(mouth))
+            XCTAssertTrue(pose.isVisible(chosen))
+            let index = try XCTUnwrap(mouth.childIDs.firstIndex(of:chosen.id))
+            let sourceCel = try XCTUnwrap(p.layer(front.childIDs[index]))
+            let ink = try XCTUnwrap(VectorPointPose(layer:sourceCel,pose:origin))
+            let sourcePoint = try XCTUnwrap(PointEditing.points(in:ink.canvas).first?.position)
+            let target = basis(try XCTUnwrap(DirectorStage.turnMarker("director:turn-face",in:sample,pose:pose)))
+            let drawn = try XCTUnwrap(VectorPointPose(layer:chosen,pose:pose))
+            let point = try XCTUnwrap(PointEditing.points(in:drawn.canvas).first?.position)
+            XCTAssertLessThan(point.distance(to:(target*rest).apply(sourcePoint)),1e-5)
+        }
+        for ray in try DirectorStage.turnExposureSamples(spans.away.lowerBound..<(spans.away.lowerBound+1),in:p) {
+            let pose = ray.pose(in:p)
+            XCTAssertFalse(pose.isVisible(try XCTUnwrap(pose.activeSwitchChild(mouth))))
         }
         let away = Pose(project:p,time:clock.seconds(spans.away.lowerBound))
         XCTAssertFalse(away.isVisible(try XCTUnwrap(away.activeSwitchChild(mouth))))
@@ -701,7 +741,7 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         let scenery = DirectorScenery(background:"334455",pieces:[
             .init(name:"远景",paths:Array(repeating:panel,count:4)),
             .init(name:"中景",paths:Array(repeating:panel,count:4)),
-            .init(name:"窗框",paths:Array(repeating:panel,count:4),foreground:true,cutouts:[opening])
+            .init(name:"窗框",paths:Array(repeating:panel,count:4),foreground:true,cutouts:[opening],opacity:40)
         ])
         let places = ["东岸","东岸","西岸"]
         let cuts = board.cuts(9)
@@ -729,6 +769,8 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             let matte = try XCTUnwrap(saved.layer(edge.source))
             XCTAssertEqual(edge.operation,.subtract)
             XCTAssertFalse(matte.visible)
+            let pose = Pose(project:saved,time:saved.frameClock.seconds(cuts[2].lowerBound))
+            XCTAssertEqual(pose.effectiveOpacity(layer),0.4,accuracy:1e-8)
             XCTAssertEqual(matte.planeDistance,layer.planeDistance)
             XCTAssertEqual(MaskStencil.coverage(layer.maskStencils) { $0 == matte.id ? 1 : 0 },0)
         }
@@ -1110,6 +1152,45 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertThrowsError(try FilmShotVersions.redoLast(1,in:manual))
         let invalid = ShotMotionRetake(changes:[.init(channel:rotation+1,keys:[.init(frame:23,delta:30)])])
         XCTAssertThrowsError(try invalid.applying(to:p,cut:cut,roster:roster))
+    }
+
+    func testWorldIKRetakeReachesExactCanvasPointAndRestoresBothAxes() throws {
+        var p = Project(name:"三镜手势")
+        p.fps = 24; p.duration = 3
+        let upper = Bone(name:"上臂",head:Vec2(100,120),length:85)
+        var tip = Bone(name:"前臂",parentID:upper.id,head:Vec2(85,0),length:80)
+        var handle = Bone(name:"手掌手柄",head:Vec2(233,176),length:14)
+        handle.isIKTarget = true
+        tip.ikTargetID = handle.id
+        p.bones = [upper,tip,handle]
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#EE7733",
+            commands:Shapes.rect(Rect(minX:145,minY:110,maxX:252,maxY:135)))])
+        p.layers = [Layer(name:"袖口",kind:.vector,art:art,bounds:art.bounds,
+                          boundBoneIDs:[tip.id],bindingMode:.rigid)]
+        let markers = (0..<3).map { Marker(time:Double($0),name:"镜 \($0+1)") }
+        p.markers = markers
+        p.productionSource = .init(text:"三镜手势",shots:markers.enumerated().map {
+            .init(marker:$0.element.id,frames:($0.offset*24)..<(($0.offset+1)*24),source:[],canReframe:false)
+        })
+        let cut = 24..<48
+        let roster = ShotMotionRetake.targets(in:p,cut:cut)
+        let x = try XCTUnwrap(roster.firstIndex { $0.row == .bone(handle.id,.x) })
+        let y = try XCTUnwrap(roster.firstIndex { $0.row == .bone(handle.id,.y) })
+        XCTAssertTrue(ShotMotionRetake.input("伸手",cut:cut,roster:roster,project:p).contains("WORLD IK"))
+        let knot = ShotMotionRetake.Knot(frame:12,curve:.linear,world:.init(x:195,y:210))
+        let plan = ShotMotionRetake(changes:[.init(channel:x+1,keys:[knot])])
+        let edited = try plan.applying(to:p,cut:cut,roster:roster)
+        let peak = Pose(project:edited,time:edited.frameClock.seconds(36))
+        XCTAssertLessThan(peak.boneTail(tip).distance(to:Vec2(195,210)),1e-5)
+        let reloaded = try ProjectFile.decode(JSONEncoder().encode(edited))
+        let undone = try FilmShotVersions.restoreLast(1,in:reloaded)
+        XCTAssertEqual(undone.bones,p.bones)
+        let redone = try FilmShotVersions.redoLast(1,in:undone)
+        XCTAssertEqual(redone.bones,edited.bones)
+        let conflict = ShotMotionRetake(changes:[.init(channel:x+1,keys:[knot]),.init(channel:y+1,keys:[.init(frame:12,delta:5)])])
+        XCTAssertThrowsError(try conflict.applying(to:p,cut:cut,roster:roster))
+        let unreachable = ShotMotionRetake(changes:[.init(channel:x+1,keys:[.init(frame:12,world:.init(x:390,y:200))])])
+        XCTAssertThrowsError(try unreachable.applying(to:p,cut:cut,roster:roster))
     }
 
     func testRetakeCanSetAnExactPoseWithAuthoredTiming() throws {

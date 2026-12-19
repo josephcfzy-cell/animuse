@@ -529,6 +529,32 @@ enum DirectorStage {
         return (gap-maxGap)...(gap-minGap)
     }
 
+    struct TurnExposureSample {
+        let frame: Int
+        let time: Double
+
+        func pose(in project:Project) -> Pose {
+            var sample = project
+            sample.camera.exposureFrameTime = project.frameClock.seconds(frame)
+            return Pose(project:sample,time:time)
+        }
+    }
+
+    /// The renderer holds visibility on the output picture clock while
+    /// sampling transforms and point keys at each ray's own timestamp.
+    static func turnExposureSamples(_ frames:Range<Int>,in p:Project,shutter:Bool = true) throws -> [TurnExposureSample] {
+        let clock = p.frameClock
+        let recipe = FilmExposure(angle:180,samples:4,grain:0,profile:.sine)
+        var samples = [TurnExposureSample]()
+        for frame in frames {
+            try Task.checkCancellation()
+            let centre = clock.seconds(frame)
+            let rays = shutter ? try FilmExposureRenderer.times(project:p,time:centre,recipe:recipe) : []
+            samples += Set(rays+[centre]).sorted().map { TurnExposureSample(frame:frame,time:$0) }
+        }
+        return samples
+    }
+
     /// Use the very same inverse-CDF shutter schedule as the movie renderer.
     /// Also include integer and half-frame times; never write past the last
     /// picture of this shot. The compiler holds that pose until the cut.
@@ -4714,15 +4740,12 @@ enum DirectorStage {
                         let backEnd = view.angle == .back ? cut.upperBound : nil
                         var bridge: [Layer]?
                         if walking && contact {
-                            // Palm and rear-mouth relays currently share the
-                            // picture clock. Keep their bridge on that clock.
-                            let dense = certified && prop == nil && backEnd == nil
-                            for shutter in dense ? [true,false] : [false] {
+                            for shutter in certified ? [true,false] : [false] {
                                 var planted = p
                                 guard try matchTurnFeet(from:primaryRig,to:rig,cut:cut,shutter:shutter,in:&planted)
                                 else { continue }
-                                let times: [Double]? = shutter ? try drawnWalkSampleTimes(
-                                    span.lowerBound..<(span.upperBound+1),in:planted,shutter:true) : nil
+                                let times: [Double]? = shutter ? try turnExposureSamples(span,in:planted).map(\.time) +
+                                    [clock.seconds(span.upperBound)] : nil
                                 do {
                                     bridge = try angleBridge(from:primaryRig,to:rig,span:span,angle:turnAngle,
                                                              carrying:prop != nil,backEnd:backEnd,followMotion:true,
@@ -4876,12 +4899,21 @@ enum DirectorStage {
             if carrying,made[i].name.hasPrefix("近臂 · ") { made[i].tags.append("director:turn-grip") }
             if backEnd != nil,made[i].name.hasPrefix("头 · ") { made[i].tags.append("director:turn-face") }
         }
+        var exposure = Track(defaultValue:0,isDiscrete:true)
+        exposure.setKey(time:start,value:1)
+        exposure.setKey(time:end,value:0)
+        made[0].anim.opacity = exposure
         if ground {
-            let surfaces = made.filter(\.isRenderable)
-            for time in times where time < end {
-                try Task.checkCancellation()
-                let resolved = Pose(project:work,time:time)
-                let original = Pose(project:project,time:time)
+            made[0].tags.append(motionTimes == nil ? "director:turn-grounded" : "director:turn-grounded-shutter")
+        }
+        var candidate = project
+        candidate.layers.append(contentsOf:made)
+        candidate.bones.append(contentsOf:work.bones.dropFirst(boneStart))
+        let surfaces = made.filter(\.isRenderable)
+        if ground {
+            for witness in try turnExposureSamples(span,in:project,shutter:motionTimes != nil) {
+                let resolved = witness.pose(in:candidate)
+                let original = Pose(project:project,time:witness.time)
                 for joint in turnLegNames {
                     guard let leg = surfaces.first(where:{ $0.name.hasPrefix(joint+" · ") && resolved.isVisible($0) }),
                           let ink = VectorPointPose(layer:leg,pose:resolved),
@@ -4890,14 +4922,8 @@ enum DirectorStage {
                     else { return nil }
                 }
             }
-            made[0].tags.append(motionTimes == nil ? "director:turn-grounded" : "director:turn-grounded-shutter")
         }
-        var exposure = Track(defaultValue:0,isDiscrete:true)
-        exposure.setKey(time:start,value:1)
-        exposure.setKey(time:end,value:0)
-        made[0].anim.opacity = exposure
-        project.layers.append(contentsOf:made)
-        project.bones.append(contentsOf:work.bones.dropFirst(boneStart))
+        project = candidate
         return made.filter(\.isRenderable)
     }
 
@@ -4928,12 +4954,14 @@ enum DirectorStage {
         guard props.count == 1,let i = props.first else { throw DirectionFailure("找不到该演员持有的道具。") }
         var layer = p.layers[i]
         let start = turn?.span.lowerBound ?? cut.lowerBound
-        for frame in start..<cut.upperBound {
-            try Task.checkCancellation()
-            let time = p.frameClock.seconds(frame)
-            let pose = Pose(project:p,time:time)
+        let handoff = turn.map { min(cut.upperBound,$0.span.upperBound+1) } ?? start
+        let beforeHandoff = try turnExposureSamples(start..<handoff,in:p)
+        let settled = try turnExposureSamples(handoff..<cut.upperBound,in:p,shutter:false)
+        let samples = beforeHandoff+settled
+        for sample in samples {
+            let pose = sample.pose(in:p)
             let point: Vec2
-            if let turn, turn.span.contains(frame) {
+            if let turn, turn.span.contains(sample.frame) {
                 guard let palm = turnMarker("director:turn-grip",in:turn.bridge,pose:pose)?.first else {
                     throw DirectionFailure("转身中无法读回道具的手掌接触点。")
                 }
@@ -4941,9 +4969,9 @@ enum DirectorStage {
             } else {
                 point = try turnPalm(target,in:p,pose:pose)
             }
-            let easing: Easing = frame == cut.upperBound-1 ? .segmentStep : .linear
-            layer.anim.x.setKey(time:time,value:point.x,easing:easing)
-            layer.anim.y.setKey(time:time,value:point.y,easing:easing)
+            let easing: Easing = sample.time == samples.last?.time ? .segmentStep : .linear
+            layer.anim.x.setKey(time:sample.time,value:point.x,easing:easing)
+            layer.anim.y.setKey(time:sample.time,value:point.y,easing:easing)
         }
         let tag = turn == nil ? "director:prop-angle:" : "director:prop-turn:"
         layer.tags.append(tag+String(start))
@@ -4969,8 +4997,9 @@ enum DirectorStage {
     /// gets a second, transient mouth switch bound to the native turn contour.
     /// Its registration triangle is sampled from the same editable head track.
     static func attachRearTurnMouths(_ speakers:[Int:UUID],board:DirectorBoard,
-                                    cuts:[Range<Int>],in p:inout Project,
-                                    coverage:inout FilmDialogueOverlap.Coverage) throws {
+                                    cuts:[Range<Int>],in project:inout Project,
+                                    coverage originalCoverage:inout FilmDialogueOverlap.Coverage) throws {
+        var p = project, coverage = originalCoverage
         let clock = p.frameClock
         var added = false
         for (i,shot) in board.shots.enumerated() {
@@ -5003,12 +5032,11 @@ enum DirectorStage {
             relay.anim.opacity.setKey(time:clock.seconds(facingAway),value:0)
             relay.holdOpacityShutter = true
             var mappers: [(Double,AffineTransform)] = []
-            for frame in start...facingAway {
-                let time = clock.seconds(frame)
-                let pose = Pose(project:p,time:time)
+            for sample in try turnExposureSamples(start..<facingAway,in:p) {
+                let pose = sample.pose(in:p)
                 guard let points = turnMarker("director:turn-face",in:head,pose:pose),
                       let map = triangleTransform(points) else { throw invalid }
-                mappers.append((time,map*inverse))
+                mappers.append((sample.time,map*inverse))
             }
             for id in mouth.childIDs {
                 guard let layer = p.layer(id),let ink = VectorPointPose(layer:layer,pose:origin) else { throw invalid }
@@ -5032,7 +5060,11 @@ enum DirectorStage {
                 .init(mouth:relay.id,visible:start..<facingAway,away:facingAway..<cut.upperBound))
             added = true
         }
-        if added { try ProjectFile.validate(p) }
+        if added {
+            try ProjectFile.validate(p)
+            project = p
+            originalCoverage = coverage
+        }
     }
 
     private static func triangleTransform(_ points:[Vec2]) -> AffineTransform? {
@@ -5445,6 +5477,12 @@ struct ShotMotionRetake: Decodable {
         }
     }
 
+    struct WorldPoint: Decodable {
+        let x: Double
+        let y: Double
+        var vector: Vec2 { Vec2(x,y) }
+    }
+
     struct Knot: Decodable {
         let frame: Int
         var delta: Double? = nil
@@ -5452,6 +5490,7 @@ struct ShotMotionRetake: Decodable {
         var value: Double? = nil
         var curve: Curve? = nil
         var holdUntil: Int? = nil
+        var world: WorldPoint? = nil
     }
     struct Change: Decodable {
         let channel: Int
@@ -5470,6 +5509,7 @@ struct ShotMotionRetake: Decodable {
     Return JSON only: {"changes":[{"channel":1,"keys":[{"frame":8,"delta":12},{"frame":18,"delta":0}]}]}.
     For a held drawing channel, use {"channel":2,"keys":[{"frame":6,"cel":1}]} instead. Cel is the listed zero-based drawing slot and holds until the next supplied cel or the final frame, when the original drawing resumes.
     For continuous channels, supply either delta (relative to the original at that frame) or value (the exact authored coordinate at that frame). Optional curve is linear, easeIn, easeOut or easeInOut and controls the interval entering that key. Optional holdUntil (later interior frame before the next key) holds that exact authored value through that frame, even if the original continues moving. Opacity uses 0...1 and may be edited for the listed props and unbound vector art.
+    Only a row marked WORLD IK accepts {"frame":12,"world":{"x":450,"y":620},"curve":"easeInOut"}. This places the live IK handle in unprojected canvas pixels, x right and y down, and checks that its attached limb reaches the point. It claims both coordinates; do not also edit the paired Y row. Use world on every knot of that row, with no delta, value, cel or holdUntil.
     Channel indices come from the provided editable roster. Use 1–16 different channels. Use 1–12 sorted distinct relative interior FRAME numbers per channel, excluding frame 0 and the final frame. Angles use degrees, positions use pixels in the channel’s local coordinates (world coordinates for root bones), and scale is unitless. Both boundary offsets are supplied as zero by the app. Respect each channel limit and each existing pose. A speaking shot keeps its lip-sync tracks and audio. If the action cannot be done using the listed channels, return {"changes":[]}.
     """
 
@@ -5583,8 +5623,25 @@ struct ShotMotionRetake: Decodable {
         return true
     }
 
+    private static func worldHandle(_ row:TimelineChannel,in p:Project) -> (handle:Bone,tip:Bone)? {
+        guard case .bone(let id,.x) = row,let handle = p.bone(id),handle.isIKTarget,
+              handle.parentID == nil,handle.parentCuts == nil,handle.fkFollow == nil,handle.smartChannels == nil,
+              !p.actionList.contains(where:{
+                  guard let channels = $0.bones[id] else { return false }
+                  return !channels.x.isEmpty || !channels.y.isEmpty
+              }) else { return nil }
+        let tips = p.bones.filter { $0.ikTargetID == id }
+        guard tips.count == 1,let tip = tips.first,tip.parentID != nil,tip.ikChain == nil,
+              eligible(.bone(id,.x),in:p),eligible(.bone(id,.y),in:p) else { return nil }
+        return (handle,tip)
+    }
+
     static func input(_ goal:String, cut:Range<Int>, roster:[Target], project:Project) -> String {
-        let time = project.frameClock.seconds(cut.lowerBound+cut.count/2)
+        let probes = [cut.lowerBound,cut.lowerBound+cut.count/2,cut.upperBound-1].map(project.frameClock.seconds)
+        let time = probes[1]
+        let scene = project.bones.contains(where: { $0.isIKTarget }) ?
+            probes.map { Pose.unprojected(project:project,time:$0) } : []
+        let listed = Set(roster.map(\.row))
         let rows = roster.enumerated().map { i,target in
             let name = target.name.replacingOccurrences(of:"\n",with:" ")
             let values = [cut.lowerBound,cut.lowerBound+cut.count/2,cut.upperBound-1].map { f in
@@ -5597,9 +5654,17 @@ struct ShotMotionRetake: Decodable {
                 }
                 return "\(i+1) \(name) baseStart/mid/end=\(values.map { Int($0.rounded()) }) cels=\(cels.joined(separator:" / "))"
             }
+            if let pair = worldHandle(target.row,in:project),listed.contains(.bone(pair.handle.id,.y)),
+               scene.allSatisfy({ $0.boneWorld[pair.handle.id] != nil && $0.boneWorld[pair.tip.id] != nil }) {
+                let marks = scene.map { pose -> String in
+                    let at = pose.boneHead(pair.handle)
+                    return String(format:"(%.2f,%.2f)",at.x,at.y)
+                }.joined(separator:"/")
+                return "\(i+1) \(name) WORLD IK goalStart/mid/end=\(marks) perAxisLimit=\(target.limit)"
+            }
             return "\(i+1) \(name) baseStart/mid/end=\(values.map { String(format:"%.2f",$0) }.joined(separator:"/")) deltaLimit=\(target.limit)"
         }
-        return "Shot: \(cut.count) frames, 24 fps; middle time \(time).\nUser's requested performance: \(goal)\nEditable channels:\n"+rows.joined(separator:"\n")
+        return "Shot: \(cut.count) frames, 24 fps; middle time \(time). Canvas \(project.canvasWidth) × \(project.canvasHeight) pixels.\nUser's requested performance: \(goal)\nEditable channels:\n"+rows.joined(separator:"\n")
     }
 
     func applying(to original:Project, cut:Range<Int>, roster:[Target]) throws -> Project {
@@ -5608,8 +5673,35 @@ struct ShotMotionRetake: Decodable {
               Set(changes.map(\.channel)).count == changes.count else { throw invalid }
         let clock = original.frameClock
         let first = clock.seconds(cut.lowerBound), last = clock.seconds(cut.upperBound-1)
-        var candidate = original, written = 0
+        var normalized = [Change]()
+        var requested = [(handle:Bone,tip:Bone,time:Double,goal:Vec2)]()
         for change in changes {
+            guard change.channel > 0,change.channel <= roster.count,(1...12).contains(change.keys.count),
+                  change.keys.allSatisfy({ (1..<(cut.count-1)).contains($0.frame) }) else { throw invalid }
+            let index = change.channel-1
+            guard change.keys.contains(where:{ $0.world != nil }) else { normalized.append(change); continue }
+            guard let pair = Self.worldHandle(roster[index].row,in:original),
+                  let y = roster.firstIndex(where:{ $0.row == .bone(pair.handle.id,.y) }) else { throw invalid }
+            var horizontal = [Knot](), vertical = [Knot]()
+            for knot in change.keys {
+                try Task.checkCancellation()
+                guard let goal = knot.world?.vector,knot.delta == nil,knot.value == nil,knot.cel == nil,knot.holdUntil == nil,
+                      (0...original.canvasWidth).contains(goal.x),(0...original.canvasHeight).contains(goal.y)
+                else { throw invalid }
+                let time = clock.seconds(cut.lowerBound+knot.frame)
+                let pose = Pose.unprojected(project:original,time:time)
+                guard pose.boneWorld[pair.handle.id] != nil,pose.boneWorld[pair.tip.id] != nil else { throw invalid }
+                let delta = goal-pose.boneHead(pair.handle)
+                horizontal.append(.init(frame:knot.frame,delta:delta.x,curve:knot.curve))
+                vertical.append(.init(frame:knot.frame,delta:delta.y,curve:knot.curve))
+                requested.append((pair.handle,pair.tip,time,goal))
+            }
+            normalized.append(.init(channel:change.channel,keys:horizontal))
+            normalized.append(.init(channel:y+1,keys:vertical))
+        }
+        guard normalized.count <= 16,Set(normalized.map(\.channel)).count == normalized.count else { throw invalid }
+        var candidate = original, written = 0
+        for change in normalized {
             try Task.checkCancellation()
             guard (1...roster.count).contains(change.channel), (1...12).contains(change.keys.count),
                   change.keys.allSatisfy({ (1..<(cut.count-1)).contains($0.frame) }),
@@ -5735,6 +5827,15 @@ struct ShotMotionRetake: Decodable {
         for time in [max(0,first-0.5/clock.rate),first,last,min(original.duration,last+0.5/clock.rate)] {
             guard samePose(at:time) else { throw invalid }
         }
+        for mark in requested {
+            try Task.checkCancellation()
+            let pose = Pose.unprojected(project:candidate,time:mark.time)
+            guard pose.boneWorld[mark.handle.id] != nil,pose.boneWorld[mark.tip.id] != nil,
+                  pose.boneHead(mark.handle).distance(to:mark.goal) <= 1e-5,
+                  pose.boneTail(mark.tip).distance(to:mark.goal) <= 2 else {
+                throw DirectionFailure("已有 IK 肢体无法到达指定画布坐标。请将目标放在关节可及范围内。")
+            }
+        }
         let evidence = [cut.lowerBound+1,cut.lowerBound+cut.count/2,cut.upperBound-2] +
             changes.flatMap { $0.keys.map { cut.lowerBound+$0.frame } }
         guard Set(evidence).contains(where:{ !samePose(at:clock.seconds($0)) }) else { throw invalid }
@@ -5742,7 +5843,7 @@ struct ShotMotionRetake: Decodable {
            let contacts = shot.contacts {
             try FilmPerformanceAudit.preserves(contacts,cut:cut,before:original,after:candidate)
         }
-        try FilmShotVersions.record(rows:changes.map { roster[$0.channel-1].row },cut:cut,before:original,after:&candidate)
+        try FilmShotVersions.record(rows:normalized.map { roster[$0.channel-1].row },cut:cut,before:original,after:&candidate)
         try ProjectFile.validate(candidate)
         return candidate
     }

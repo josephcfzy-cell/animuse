@@ -138,6 +138,22 @@ final class VectorAuthoringAcceptanceTests:XCTestCase {
         var unsupported = target
         unsupported.boundBoneIDs = [b.id]
         XCTAssertNil(MeshBuilder.transferPaint(from:source,to:unsupported,in:p))
+
+        let newA = Bone(name:"新肩",head:a.head,length:a.length)
+        let newB = Bone(name:"新肘",head:b.head,length:b.length)
+        let extra = Bone(name:"新袖辅骨",head:Vec2(55,20),length:25)
+        var mapped = original
+        mapped.bones += [newA,newB,extra]
+        mapped.layers[1].boundBoneIDs = [newA.id,extra.id,newB.id]
+        mapped.layers[1].weightOverrides = nil
+        let textForNewRig = "迁移权重 从 旧袖口 到 新袖口 骨骼映射 肩=新肩,肘=新肘"
+        let mapPlan = try XCTUnwrap(StudioPhrases.plan(textForNewRig))
+        let withMap = try XCTUnwrap(PreparedPlan(mapPlan,project:mapped,at:0).editedProject)
+        XCTAssertEqual(withMap.layers[1].weightOverrides?[0],[newA.id:0.5,newB.id:0.5])
+        XCTAssertNil(withMap.layers[1].weightOverrides?[3])
+        XCTAssertNil(PreparedPlan(plan,project:mapped,at:0).editedProject)
+        mapped.bones[2].head.x += 3
+        XCTAssertNil(PreparedPlan(mapPlan,project:mapped,at:0).editedProject)
     }
 
     func testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives() throws {

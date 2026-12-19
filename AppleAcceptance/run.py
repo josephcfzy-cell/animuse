@@ -45,6 +45,7 @@ PRODUCTION = tuple(
         "testTimedCameraAndRackFocusShareTheSameShot",
         "testShotMotionRetakePreservesNonlinearCurvesOutsideCut",
         "testRetakeCanSetAnExactPoseWithAuthoredTiming",
+        "testWorldIKRetakeReachesExactCanvasPointAndRestoresBothAxes",
         "testHeldDrawingRetakeSurvivesReopenUndoAndRedoWithoutTouchingMouth",
         "testMotionReadbackRequiresTheIntendedJointAndStableFeet",
         "testRetakePreservesMeasuredHandContact",
@@ -65,6 +66,7 @@ PRODUCTION = tuple(
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testPictureSpanCacheReusesUntouchedAndMovedCuts",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testLayerRotationPatchesAnExistingNativeValueWithoutResampling",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testLayerScalePatchesOnlyTheExistingNativeAxisValue",
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseMirroredScaleKeepsNativeFlipAndAnimatedZ",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testExistingOpacityAndCameraZoomKeysKeepTheirSourceClocks",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseCameraPanAndZoomPreserveAnimatedDepth",
 )

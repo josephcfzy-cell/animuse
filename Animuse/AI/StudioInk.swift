@@ -454,7 +454,7 @@ struct StudioWeightTransfer: StudioOperation {
     static let help = "请写「迁移权重 从 旧袖口 到 新袖口」，明确两个本机图层。"
     let rawValue = Self.id
     let title = "迁移权重"
-    let spec = "Only on explicit 迁移权重 从 SOURCE 到 TARGET. target is the exact destination vector layer name or UUID; switchTo is the exact painted source layer name or UUID. Both share the same smooth skeleton and bind registration. Interpolate painted skin weights in bind space over the overlapping mesh area. Static, no keys, no implicit source or destination."
+    let spec = "Only on explicit 迁移权重 从 SOURCE 到 TARGET. target is the exact destination vector layer name or UUID; switchTo is the exact painted source layer name or UUID. Omit text on the same smooth skeleton. For explicitly mapped different rigs set text to comma-separated exact source=destination bone names, one entry per source bone. Mapped bones must match bind positions, angles and lengths; destination may contain extra bones. Interpolate painted skin weights in bind space over the overlapping mesh area. Static, no keys, no implicit source or destination."
     let requiredNumbers: [ActionSpec.CodingKeys] = []
 
     func timed(_ mode:String) -> Bool { false }
@@ -464,21 +464,44 @@ struct StudioWeightTransfer: StudioOperation {
             ? nil : "needs_painted_smooth_vector_layer"
     }
 
+    private static func names(_ value:String) -> [(String,String)]? {
+        let fields = value.split(separator:",",omittingEmptySubsequences:false)
+        guard (2...60).contains(fields.count) else { return nil }
+        var pairs = [(String,String)]()
+        for field in fields {
+            let pair = field.components(separatedBy:"=").map { $0.trimmingCharacters(in:.whitespaces) }
+            guard pair.count == 2,pair.allSatisfy(StudioSuite.validName) else { return nil }
+            pairs.append((pair[0],pair[1]))
+        }
+        return pairs
+    }
+
     func valid(_ a:ActionSpec) -> Bool {
         guard a.preset == rawValue, StudioSuite.validName(a.target), StudioSuite.validName(a.switchTo),
-              TargetResolver.normalize(a.target) != TargetResolver.normalize(a.switchTo) else { return false }
+              TargetResolver.normalize(a.target) != TargetResolver.normalize(a.switchTo),
+              a.text.isEmpty || Self.names(a.text) != nil else { return false }
         var expected = ActionSpec()
         expected.preset = rawValue
         expected.target = a.target
         expected.switchTo = a.switchTo
+        expected.text = a.text
         return expected == a
     }
 
     func apply(_ a:ActionSpec,at t:Double,in p:inout Project) -> (end:Double,status:String) {
         guard valid(a),let source = StudioActions.exactLayer(a.switchTo,in:p),
               let target = StudioActions.exactLayer(a.target,in:p) else { return (t,"bad weight transfer") }
+        var mapping: [UUID:UUID]?
+        if let names = Self.names(a.text) {
+            var resolved = [UUID:UUID]()
+            for (from,to) in names {
+                guard let a = StudioActions.exactBone(from,in:p),let b = StudioActions.exactBone(to,in:p),
+                      resolved.updateValue(b.id,forKey:a.id) == nil else { return (t,"bad weight transfer") }
+            }
+            mapping = resolved
+        }
         do {
-            let count = try p.transferSkinPaint(from:source.id,to:target.id)
+            let count = try p.transferSkinPaint(from:source.id,to:target.id,boneMap:mapping)
             return (t,"「\(source.name)」→「\(target.name)」迁移 \(count) 个顶点")
         } catch { return (t,"bad weight transfer: "+error.localizedDescription) }
     }
@@ -492,12 +515,18 @@ struct StudioWeightTransfer: StudioOperation {
     static func command(_ source:String) -> ActionSpec? {
         let name = #"([^;；/\r\n]{1,96}?)"#
         let phrase = #"迁移权重\s+从\s+"# + name + #"\s+到\s+"# + name
-        guard let words = StudioPhrases.match(phrase,source.trimmingCharacters(in:.whitespacesAndNewlines))
-        else { return nil }
+        let text = source.trimmingCharacters(in:.whitespacesAndNewlines)
+        let split = text.range(of:#"\s+骨骼映射\s+"#,options:.regularExpression)
+        let body = split.map { String(text[..<$0.lowerBound]) } ?? text
+        guard let words = StudioPhrases.match(phrase,body) else { return nil }
         var action = ActionSpec()
         action.preset = id
         action.target = words[2].trimmingCharacters(in:.whitespaces)
         action.switchTo = words[1].trimmingCharacters(in:.whitespaces)
+        if let split {
+            action.text = text[split.upperBound...].replacingOccurrences(of:"，",with:",")
+            guard names(action.text) != nil else { return nil }
+        }
         return Self().valid(action) ? action : nil
     }
 }

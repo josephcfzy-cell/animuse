@@ -1074,18 +1074,24 @@ public enum MeshBuilder {
     /// Sample the original bone field in bind space on a different grid.
     /// Only triangles touching valid weight paint contribute overrides;
     /// otherwise the destination retains its own automatic weighting.
-    static func transferPaint(from source:Layer,to target:Layer,in project:Project) -> [Int:[UUID:Double]]? {
+    static func transferPaint(from source:Layer,to target:Layer,in project:Project,boneMap:[UUID:UUID]? = nil) -> [Int:[UUID:Double]]? {
         guard source.id != target.id,source.kind == .vector,target.kind == .vector,
               source.bindingMode == .smooth,target.bindingMode == .smooth,
               let painted = source.weightOverrides,!painted.isEmpty else { return nil }
-        let bones = source.skinBaseIDs
-        guard (2...60).contains(bones.count),Set(bones) == Set(target.skinBaseIDs),
+        let bones = source.skinBaseIDs, destination = target.skinBaseIDs
+        let sourceSet = Set(bones), destinationSet = Set(destination)
+        guard (2...60).contains(bones.count),sourceSet.count == bones.count,
+              (2...60).contains(destination.count),destinationSet.count == destination.count else { return nil }
+        let mapping = boneMap ?? Dictionary(uniqueKeysWithValues:bones.map { ($0,$0) })
+        guard Set(mapping.keys) == sourceSet,Set(mapping.values).count == bones.count,
+              destinationSet.isSuperset(of:mapping.values),boneMap != nil || sourceSet == destinationSet,
               [source,target].allSatisfy({ layer in
                   !layer.hasPointRig && layer.pinOverlayCount == nil && layer.warpCage == nil &&
                       layer.flexibleBoneCount == nil && layer.jointPatch == nil && layer.pointAnimation?.clothLayout == nil
               }),
               bones.allSatisfy({ id in
-                  guard let first = bones.firstIndex(of:id),let second = target.skinBaseIDs.firstIndex(of:id) else { return false }
+                  guard let next = mapping[id],let first = bones.firstIndex(of:id),
+                        let second = destination.firstIndex(of:next) else { return false }
                   return (source.bindInverse(slot:first) ?? .identity) == (target.bindInverse(slot:second) ?? .identity)
               }) else { return nil }
         let old = source.meshSpec(), new = target.meshSpec()
@@ -1093,6 +1099,17 @@ public enum MeshBuilder {
         let rest = Pose(project:project,time:0).boneRest
         let lengths = Dictionary(uniqueKeysWithValues:bones.compactMap { id in project.bone(id).map { (id,$0.length) } })
         guard lengths.count == bones.count,bones.allSatisfy({ rest[$0] != nil }) else { return nil }
+        // Local palettes may have different UUIDs. A named correspondence
+        // only transfers within a common bind coordinate system.
+        if boneMap != nil {
+            for (from,to) in mapping {
+                guard let a = rest[from],let b = rest[to],let length = lengths[from],
+                      let targetBone = project.bone(to),abs(length-targetBone.length) <= 1e-6,
+                      zip(a.array,b.array).allSatisfy({ abs($0.0-$0.1) <= 1e-6 })
+                else { return nil }
+            }
+        }
+        let outputBones = bones.compactMap { mapping[$0] }
         let valid = painted.filter { index,row in
             (0..<((old.columns+1)*(old.rows+1))).contains(index) &&
                 row.contains { id,w in bones.contains(id) && w.isFinite && w > 1e-6 }
@@ -1118,7 +1135,7 @@ public enum MeshBuilder {
             let strongest = field.sorted { a,b in a.value == b.value ? a.key < b.key : a.value > b.value }.prefix(4)
             let total = strongest.reduce(0) { $0+$1.value }
             guard total > 1e-6 else { continue }
-            result[index] = Dictionary(uniqueKeysWithValues:strongest.map { (bones[$0.key],$0.value/total) })
+            result[index] = Dictionary(uniqueKeysWithValues:strongest.map { (outputBones[$0.key],$0.value/total) })
             count += 1
         }
         return count == 0 ? nil : result
@@ -1141,10 +1158,10 @@ extension Project {
     /// Apply exactly one native weight-paint transfer. Both UI and prepared
     /// document edits use the same validation and atomic assignment.
     @discardableResult
-    mutating func transferSkinPaint(from id:UUID,to target:UUID) throws -> Int {
+    mutating func transferSkinPaint(from id:UUID,to target:UUID,boneMap:[UUID:UUID]? = nil) throws -> Int {
         guard let source = layer(id),let i = layerIndex(target),
               canEditLocalLayer(target),
-              let paint = MeshBuilder.transferPaint(from:source,to:layers[i],in:self)
+              let paint = MeshBuilder.transferPaint(from:source,to:layers[i],in:self,boneMap:boneMap)
         else { throw WeightTransferError.incompatible }
         let old = layers[i].weightOverrides ?? [:]
         let changed = paint.reduce(0) { $0+(old[$1.key] == $1.value ? 0 : 1) }
@@ -1162,7 +1179,7 @@ enum WeightTransferError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .incompatible: return "请选择共享同一套骨骼和绑定姿势的两个平滑蒙皮矢量层，两层须在涂刷区域重叠。"
+        case .incompatible: return "请选择两个在涂刷区域重叠的平滑蒙皮矢量层。两套骨骼须共享绑定坐标；不同骨架需明确对应骨骼。"
         case .unchanged: return "目标网格已经使用这些权重。"
         }
     }

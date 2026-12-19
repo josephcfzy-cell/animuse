@@ -2886,6 +2886,10 @@ private actor FilmAgentWorker {
             }
         }
         for change in edit.changes {
+            if let positioned = change.keys.first(where:{ $0.world != nil }) {
+                proof.append(("IK 手柄与肢体到位",cut.lowerBound+positioned.frame))
+                continue
+            }
             let target = roster[change.channel-1]
             guard case .switchLayer(let id) = target.row,let layer = next.layer(id) else { continue }
             for knot in change.keys {
@@ -2900,7 +2904,7 @@ private actor FilmAgentWorker {
             }
         }
         let keys = edit.changes.flatMap(\.keys).filter {
-            $0.cel != nil || $0.value != nil || $0.holdUntil != nil || abs($0.delta ?? 0) > 0.001
+            $0.cel != nil || $0.value != nil || $0.holdUntil != nil || $0.world != nil || abs($0.delta ?? 0) > 0.001
         }.map { knot in
             knot.holdUntil.map { knot.frame+($0-knot.frame)/2 } ?? knot.frame
         }.sorted()

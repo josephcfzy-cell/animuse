@@ -45,6 +45,59 @@ final class MohoOverlayAcceptanceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf:url),before)
     }
 
+    func testSparseMirroredScaleKeepsNativeFlipAndAnimatedZ() throws {
+        var p = Project(name:"镜像缩放")
+        p.fps = 24; p.duration = 2
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#ED6644",
+            commands:Shapes.rect(Rect(minX:10,minY:10,maxX:55,maxY:60)))])
+        var layer = Layer(name:"衣袖",kind:.vector,art:art,bounds:art.bounds)
+        for (frame,x,y) in [(0,1.0,1.0),(24,1.2,1.1),(47,1.35,1.25)] {
+            let time = p.frameClock.seconds(frame)
+            layer.anim.scaleX.setKey(time:time,value:x,easing:.linear)
+            layer.anim.scaleY.setKey(time:time,value:y,easing:.linear)
+        }
+        p.layers = [layer]
+        let (_, originalDoc, _) = try MohoExchange.prepared(MohoExchange.encode(p).bytes)
+        var doc = originalDoc
+        var layers = try XCTUnwrap(doc["layers"] as? [[String:Any]])
+        var transforms = try XCTUnwrap(layers[0]["transforms"] as? [String:Any])
+        var flip = try XCTUnwrap(transforms["flip_h"] as? [String:Any])
+        flip["val"] = [true]
+        transforms["flip_h"] = flip
+        var scale = try XCTUnwrap(transforms["scale"] as? [String:Any])
+        var values = try XCTUnwrap(scale["val"] as? [[String:Double]])
+        let frames = try XCTUnwrap(scale["when"] as? [Int])
+        let slot = try XCTUnwrap(frames.firstIndex(of:25))
+        values[slot]["z"] = 1.45
+        scale["val"] = values
+        transforms["scale"] = scale
+        layers[0]["transforms"] = transforms
+        doc["layers"] = layers
+        let original = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".mohoproj")
+        defer { try? FileManager.default.removeItem(at:original) }
+        let bytes = try JSONSerialization.data(withJSONObject:doc,options:.sortedKeys)
+        try bytes.write(to:original)
+        var edited = try MohoExchange.load(original).project
+        let key = try XCTUnwrap(edited.layers[0].anim.scaleX.keys.firstIndex(where:{ $0.time == 1 }))
+        XCTAssertEqual(edited.layers[0].anim.scaleX.keys[key].value,-1.2,accuracy:1e-8)
+        edited.layers[0].anim.scaleX.keys[key].value = -1.6
+        let patch = try MohoOverlay.preview(edited,original:original)
+        XCTAssertEqual(patch.receipt.changedValues,1)
+        let (_, reviewed, _) = try MohoExchange.prepared(patch.output.bytes)
+        let reviewedLayers = try XCTUnwrap(reviewed["layers"] as? [[String:Any]])
+        let stored = try XCTUnwrap(reviewedLayers[0]["transforms"] as? [String:Any])
+        let keptFlip = try XCTUnwrap(stored["flip_h"] as? [String:Any])
+        XCTAssertEqual(NSDictionary(dictionary:keptFlip),NSDictionary(dictionary:flip))
+        let updatedScale = try XCTUnwrap(stored["scale"] as? [String:Any])
+        values[slot]["x"] = 1.6
+        XCTAssertEqual(updatedScale["val"] as? [[String:Double]],values)
+        XCTAssertEqual(updatedScale["when"] as? [Int],frames)
+        XCTAssertEqual(patch.output.preview.project.layers[0].anim.scaleX.value(at:1),-1.6,accuracy:1e-8)
+        var newClock = edited
+        newClock.layers[0].anim.scaleX.setKey(time:0.5,value:-1.3)
+        XCTAssertThrowsError(try MohoOverlay.preview(newClock,original:original))
+    }
+
     func testLayerRotationPatchesAnExistingNativeValueWithoutResampling() throws {
         var p = Project(name:"原生旋转")
         p.fps = 24

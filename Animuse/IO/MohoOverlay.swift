@@ -726,7 +726,8 @@ final class MohoOverlay {
     /// A native vector shares one clock between axes. Edit existing values
     /// on that clock and preserve F0, unused axes and terminal cycles.
     private func vectorChannel(_ before:[Track], _ after:[Track], channel:Any?, path:Path,
-                               mode:VectorChannel, label:String, allowSampling:Bool = true, read:@escaping (Project) -> [Track],
+                               mode:VectorChannel, label:String, allowSampling:Bool = true, polarity:Vec2 = Vec2(1,1),
+                               read:@escaping (Project) -> [Track],
                                sampleValue:(Double) -> Any) throws {
         let kind = mode.kind
         guard let raw = channel as? Obj, raw["type"] as? String == kind,
@@ -783,7 +784,7 @@ final class MohoOverlay {
         try reserve(count)
         var writes = 0
         for (axis,name) in ["x","y"].enumerated() {
-            let factor = mode.factor(axis:axis,unit:unit)
+            let factor = mode.factor(axis:axis,unit:unit)*(axis == 0 ? polarity.x : polarity.y)
             guard let setup = Self.smartValue(values[0][name],limit:120) else { throw Failure.dependency }
             let origin: Double
             switch mode {
@@ -828,6 +829,18 @@ final class MohoOverlay {
         guard let c = input as? Obj, let vals = c["val"] as? [Obj], let z = vals.first?["z"] as? Double,
               z.isFinite, vals.allSatisfy({ $0["z"] as? Double == z }) else { throw Failure.dependency }
         return z
+    }
+
+    private func nativeFlipPolarity(_ raw:Any?) throws -> Double {
+        guard let raw else { return 1 }
+        guard let channel = raw as? Obj,channel["type"] as? String == "Bool",
+              Self.off(channel["ref"]),Self.off(channel["mute"]),
+              let times = channel["when"] as? [Int],let values = channel["val"] as? [Bool],
+              times.first == 0,times.count == values.count,
+              zip(times,times.dropFirst()).allSatisfy({ $0 < $1 }),let first = values.first,
+              values.allSatisfy({ $0 == first }),!first || channel["actions"] == nil
+        else { throw Failure.dependency }
+        return first ? -1 : 1
     }
 
     private func safeChannel(_ obj: Any?, _ expected: Bool) -> Bool {
@@ -943,11 +956,12 @@ final class MohoOverlay {
             }
         }
         if a.scaleX != b.scaleX || a.scaleY != b.scaleY {
-            guard safeChannel(xf["flip_h"],false),safeChannel(xf["flip_v"],false) else { throw Failure.dependency }
-            let z = try fixedZ(xf["scale"])
+            let polarity = try Vec2(nativeFlipPolarity(xf["flip_h"]),nativeFlipPolarity(xf["flip_v"]))
+            let z = try? fixedZ(xf["scale"])
             try vectorChannel([a.scaleX,a.scaleY],[b.scaleX,b.scaleY],channel:xf["scale"],path:path+["transforms","scale"],
-                              mode:.layerScale,label:prefix,read:{ [$0.layers[i].anim.scaleX,$0.layers[i].anim.scaleY] }) { t in
-                ["x":b.scaleX.value(at:t),"y":b.scaleY.value(at:t),"z":z]
+                              mode:.layerScale,label:prefix,allowSampling:z != nil,polarity:polarity,
+                              read:{ [$0.layers[i].anim.scaleX,$0.layers[i].anim.scaleY] }) { t in
+                ["x":b.scaleX.value(at:t)*polarity.x,"y":b.scaleY.value(at:t)*polarity.y,"z":z ?? 1]
             }
         }
         if a.rotation != b.rotation {
