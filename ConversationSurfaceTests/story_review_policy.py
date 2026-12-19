@@ -96,19 +96,18 @@ assert verdict(["ending"], [{"shot": 5, "issues": ["ending"]}], False) == "withR
 assert verdict(["omittedEvent"], None, None) == "withReservations", "a legacy answer is the same story"
 assert verdict(["cast"], None, True) == "anotherStory"
 
-# --- 2. Reasoning ahead of a drawing ----------------------------------------
-assert 'model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("glm")' in wire
-assert 'body["thinking"] = ["type": thinking ? "enabled" : "disabled"]' in wire
-assert wire.count('body["thinking"]') == 1, "the field is written in exactly one place"
-ordered(wire, "if let thinking = input.thinking {", 'body["thinking"] =')
+# --- 2. Provider reasoning and output settings ------------------------------
+assert 'body["max_tokens"] = limit' in wire
+assert 'body["reasoning_effort"] = level' in wire
+assert 'body["output_config"] = ["effort": level]' in wire
+assert '"max_completion_tokens":' not in wire
 asked = between(service, "func ask<T:Decodable>(", "\n    }\n")
-ordered(asked, "request.maxTokens = artwork ? (actor && CloudWire.reasonsBeforeAnswering(model) ? 16384 : 8192) : 4096",
-        "if artwork, CloudWire.reasonsBeforeAnswering(model) { request.thinking = false }", "FilmCloudPlanner.text(request")
+ordered(asked, "request.generation = generation", "FilmCloudPlanner.text(request")
+assert "request.maxTokens" not in asked and "request.thinking" not in asked
 text = between(planner, "static func text(_ input: CloudWire.ChatInput", "\n    }\n")
-ordered(text, "data = try await transfer(request)", "where input.thinking != nil && [400, 422].contains(code)",
-        "plain.thinking = nil", "CloudWire.chatRequest(plain)", "data = try await transfer(again)",
-        "CloudWire.stoppedAtLimit(provider: input.provider, data: data)", "!CloudWire.carriesObject(content)",
-        "throw FilmRequestError.cutOff")
+ordered(text, "CloudWire.resolveGeneration(input.generation", "CloudWire.chatRequest(modelInput)",
+        "data = try await transfer(request)", "CloudWire.stoppedAtLimit(provider: input.provider, data: data)",
+        "!CloudWire.carriesObject(content)", "throw FilmRequestError.cutOff")
 assert "case .cutOff: return" in planner and "case busy, noModel, notConfigured, unavailable, timeout, failed, stale, tooLarge, badResponse, cutOff, status(Int)" in planner
 assert 'if case .cutOff = issue {' in service
 

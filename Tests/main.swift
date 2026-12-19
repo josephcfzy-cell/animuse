@@ -1369,12 +1369,14 @@ do {
     check(CloudProvider.resolved(.auto, baseURL: "https://api.anthropic.com") == .anthropic && CloudProvider.resolved(.auto, baseURL: glm) == .openAI
           && CloudProvider.resolved(.anthropic, baseURL: glm) == .anthropic, "wire: protocol auto-detect")
     let sys = "SYSTEM"
-    let aReq = CloudWire.chatRequest(CloudWire.ChatInput(provider: .anthropic, baseURL: "https://api.anthropic.com", apiKey: "sk-ant-1", model: "claude-sonnet-4-5", system: sys, user: "挥挥手", feedback: ["raw: target not found"]))
+    var aInput = CloudWire.ChatInput(provider: .anthropic, baseURL: "https://api.anthropic.com", apiKey: "sk-ant-1", model: "claude-sonnet-4-5", system: sys, user: "挥挥手", feedback: ["raw: target not found"])
+    aInput.generation.requiredMaxTokens = 64000
+    let aReq = CloudWire.chatRequest(aInput)
     let aBody = (try? JSONSerialization.jsonObject(with: aReq.httpBody ?? Data())) as? [String: Any] ?? [:]
     let aMsgs = aBody["messages"] as? [[String: Any]] ?? []
     check(aReq.value(forHTTPHeaderField: "x-api-key") == "sk-ant-1" && aReq.value(forHTTPHeaderField: "anthropic-version") == "2023-06-01"
           && aReq.value(forHTTPHeaderField: "Authorization") == nil, "wire: anthropic headers")
-    check((aBody["model"] as? String) == "claude-sonnet-4-5" && (aBody["max_tokens"] as? Int) == 4096 && (aBody["system"] as? String) == AnimuseTaskManual.cloud + sys
+    check((aBody["model"] as? String) == "claude-sonnet-4-5" && (aBody["max_tokens"] as? Int) == 64000 && (aBody["system"] as? String) == AnimuseTaskManual.cloud + sys
           && aMsgs.count == 1 && ((aMsgs.first?["content"] as? String) ?? "").contains("target not found"), "wire: anthropic body + feedback")
     let oReq = CloudWire.chatRequest(CloudWire.ChatInput(provider: .openAI, baseURL: glm, apiKey: "k", model: "glm-5.3-flash", system: sys, user: "跳两下"))
     let oBody = (try? JSONSerialization.jsonObject(with: oReq.httpBody ?? Data())) as? [String: Any] ?? [:]

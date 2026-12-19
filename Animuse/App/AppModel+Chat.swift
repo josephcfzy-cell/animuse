@@ -85,6 +85,7 @@ extension AppModel {
             #endif
             return CloudPlanner(baseURL: cloudBaseURL, apiKey: cloudAPIKey,
                                 model: resolvedCloudModel, provider: cloudProvider,
+                                generation: cloudGeneration(for:resolvedCloudModel),
                                 diagnostic: { DiagLog.note("云端·请求", $0) })
         case .builtin: return BuiltInPlannerService()
         }
@@ -104,6 +105,7 @@ extension AppModel {
     }
 
     private func planningError(_ error: Error) -> String {
+        if let generation = error as? CloudWire.GenerationError { return generation.localizedDescription }
         if let failure = error as? PlannerError {
             switch failure {
             case .notConfigured: return "请检查云端地址、密钥和模型名称。"
@@ -165,14 +167,14 @@ extension AppModel {
             "Plan a strict single-marker translation with two user-bound local samples. Frame numbers are inclusive.",
             ["mode":["type":"string","enum":["follow","pin","stabilize"]] as [String:Any],
              "first_frame":["type":"integer"], "reseed_frame":["type":"integer"], "last_frame":["type":"integer"]])
-        let wire = try StudioToolSession.ToolWire(provider:cloudProvider,baseURL:cloudBaseURL,key:cloudAPIKey,model:model)
-        let request = try wire.toolRequest(task,system:"Choose follow to preserve offset, pin to attach a pivot, stabilize for inverse motion. Use track_motion once with exact project frames. No prose.",
-                                           schemas:[schema],history:[],maxBytes:32768,tokens:512)
         #if ANIMUSE_CONTROLLER_HOST
         guard let transport = animationAgentTestTransport else { throw StudioToolSession.Problem.invalid }
         #else
         let transport:AnyClass? = nil
         #endif
+        let wire = try await cloudToolWire(model:model,protocolClass:transport)
+        let request = try wire.toolRequest(task,system:"Choose follow to preserve offset, pin to attach a pivot, stabilize for inverse motion. Use track_motion once with exact project frames. No prose.",
+                                           schemas:[schema],history:[],maxBytes:32768)
         try Task.checkCancellation()
         let data = try await StudioDispatch.send(request,protocolClass:transport,resourceTimeout:30)
         let call = try wire.decode(data)
@@ -1583,6 +1585,7 @@ extension AppModel {
 
     func invalidateCloudModels() {
         detectedModels = []
+        cloudModelInfo = [:]
         resolvedCloudModel = ""
         cloudStatus = ""
         lastCloudProbeAt = nil
@@ -1618,7 +1621,7 @@ extension AppModel {
             DiagLog.note("云端·探测", "\(id) GET · \(candidate.rawValue) · \(CloudWire.endpointDiagnostic(req.url))")
             let data: Data, response: URLResponse
             do {
-                (data, response) = try await URLSession.shared.data(for: req)
+                (data, response) = try await URLSession.shared.data(for:req,delegate:CloudWire.NoRedirect())
             } catch {
                 guard matches(), !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return false }
                 let reason = CloudWire.errorDiagnostic(error)
@@ -1649,6 +1652,7 @@ extension AppModel {
             // Preserve Auto when the default protocol works. A provider change invalidates the old cache.
             if cloudProvider == .auto && candidate != primary { cloudProvider = candidate }
             detectedModels = models
+            cloudModelInfo = candidate == .anthropic ? CloudWire.listedModelInfo(data) : [:]
             cloudStatus = "找到 \(models.count) 个模型"
             if cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 cloudStatus += CloudWire.pickModel(models).map { "，自动选用 \($0)" } ?? "，请手动选择对话模型。"

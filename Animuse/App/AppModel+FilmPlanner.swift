@@ -10,7 +10,7 @@ enum FilmRequestError: LocalizedError {
         case .busy: return "另一条生成任务尚未结束，请稍后再试。"
         case .tooLarge: return "分镜或美术内容过长，请只保留完整的 JSON。"
         case .badResponse: return "模型没有返回可读取的分镜或美术 JSON。"
-        case .cutOff: return "模型的回答在输出上限处被截断，它把额度用在了推理上。请缩短要求，或换用输出上限更高的模型。"
+        case .cutOff: return "服务商在模型输出上限处截断了回答。请缩短要求，或换用输出上限更高的模型。"
         case .noModel: return "请先在设置里探测或手填对话模型，并重新尝试原创分镜。"
         case .notConfigured: return "请在设置中填写有效的 HTTPS 云端地址和密钥。"
         case .unavailable: return "端侧模型暂不可用。"
@@ -26,7 +26,7 @@ enum FilmRequestError: LocalizedError {
 
 enum FilmCloudPlanner {
     // The response may also contain the provider's metadata and JSON string escapes.
-    static let envelopeLimit = 128 * 1024
+    static let envelopeLimit = CloudWire.responseByteLimit
 
     enum Budget {
         case storyboard, artwork
@@ -46,17 +46,15 @@ enum FilmCloudPlanner {
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
             throw FilmRequestError.notConfigured
         }
-        var request = CloudWire.chatRequest(input)
-        guard request.url == url, request.httpBody != nil else { throw FilmRequestError.notConfigured }
-        request.timeoutInterval = budget.idle
         let config = URLSessionConfiguration.ephemeral
         // Tests exercise URLSession and the real provider decoder without transmitting a story.
         if let protocolClass { config.protocolClasses = [protocolClass] }
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
-        config.timeoutIntervalForRequest = budget.idle
-        config.timeoutIntervalForResource = budget.total
+        let thorough = input.generation.reasoning == .deep || input.generation.reasoning == .maximum
+        config.timeoutIntervalForRequest = thorough ? max(budget.idle,180) : budget.idle
+        config.timeoutIntervalForResource = thorough ? max(budget.total,600) : budget.total
         let session = URLSession(configuration: config)
         // Fixtures use complete JSON responses. Avoid cancelling a
         // completed URLProtocol callback while its continuation unwinds.
@@ -64,6 +62,17 @@ enum FilmCloudPlanner {
             if protocolClass != nil { session.finishTasksAndInvalidate() }
             else { session.invalidateAndCancel() }
         }
+        var modelInput = input
+        do {
+            modelInput.generation = try await CloudWire.resolveGeneration(input.generation,provider:input.provider,
+                baseURL:input.baseURL,key:input.apiKey,model:input.model,session:session)
+        } catch PlannerError.badStatus(let status) {
+            guard let code = Int(status) else { throw FilmRequestError.badResponse }
+            throw FilmRequestError.status(code)
+        }
+        var request = CloudWire.chatRequest(modelInput)
+        guard request.url == url, request.httpBody != nil else { throw FilmRequestError.notConfigured }
+        request.timeoutInterval = config.timeoutIntervalForRequest
         // The transfer itself, unchanged for each platform.
         func transfer(_ request: URLRequest) async throws -> Data {
             #if canImport(FoundationNetworking)
@@ -91,24 +100,7 @@ enum FilmCloudPlanner {
             }
             #endif
         }
-        let data: Data
-        do {
-            data = try await transfer(request)
-        } catch FilmRequestError.status(let code) where input.thinking != nil && [400, 422].contains(code) {
-            // The endpoint does not know the thinking field and refused the whole
-            // request. Resend once without it, so a gateway that merely proxies a
-            // GLM model still gets its answer.
-            var plain = input
-            plain.thinking = nil
-            // …nor a limit above the one every endpoint has taken so far.
-            plain.maxTokens = min(plain.maxTokens, 8192)
-            var again = CloudWire.chatRequest(plain)
-            guard again.url == url, again.httpBody != nil else {
-                throw FilmRequestError.notConfigured
-            }
-            again.timeoutInterval = budget.idle
-            data = try await transfer(again)
-        }
+        let data = try await transfer(request)
         try Task.checkCancellation()
         let content = (try? CloudWire.extractText(provider: input.provider, data: data)) ?? ""
         // Reasoning counts against the output limit. A model that spent the whole

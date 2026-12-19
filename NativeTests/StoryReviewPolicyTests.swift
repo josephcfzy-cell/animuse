@@ -59,31 +59,67 @@ final class StoryReviewPolicyTests: XCTestCase {
         empty.nameFirstLocation()
     }
 
-    /// GLM reasons before answering out of the same `max_tokens`. A scene spent
-    /// all 8192 tokens reasoning and returned nothing; with reasoning off the
-    /// same request answered in 18 seconds.
-    func testReasoningIsTurnedOffOnlyWhereItStarvesTheAnswer() {
-        XCTAssertTrue(CloudWire.reasonsBeforeAnswering("glm-5.4"))
-        XCTAssertTrue(CloudWire.reasonsBeforeAnswering(" GLM-4.6 "))
-        XCTAssertFalse(CloudWire.reasonsBeforeAnswering("gpt-4o"))
-        XCTAssertFalse(CloudWire.reasonsBeforeAnswering("claude-sonnet"))
+    func testReasoningUsesProviderSettingsWithoutAnAppOutputCap() throws {
+        func body(_ model: String, _ address: String, _ effort: CloudReasoning) throws -> [String:Any] {
+            var input = CloudWire.ChatInput(provider:.openAI,baseURL:address,apiKey:"fixture",model:model,system:"",user:"shot")
+            input.generation.reasoning = effort
+            let data = try XCTUnwrap(CloudWire.chatRequest(input).httpBody)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        }
+        var efforts: [String] = []
+        for effort in CloudReasoning.allCases {
+            let openAI = try body("gpt-6.3-astra","https://api.openai.com/v1",effort)
+            efforts.append(try XCTUnwrap(openAI["reasoning_effort"] as? String))
+            XCTAssertNil(openAI["max_tokens"])
+            XCTAssertNil(openAI["max_completion_tokens"])
+        }
+        XCTAssertEqual(efforts,["low","medium","high","xhigh"])
+        let glm = try body("glm-5.3-flash","https://open.bigmodel.cn/api/coding/paas/v4",.maximum)
+        XCTAssertEqual(glm["reasoning_effort"] as? String,"max")
+        XCTAssertEqual(glm["thinking"] as? [String:String],["type":"enabled"])
+        XCTAssertNil(glm["max_tokens"])
+        XCTAssertNil(try body("glm-5.3-flash","https://gateway.invalid",.deep)["thinking"])
+        XCTAssertNil(try body("gpt-4o","https://api.openai.com/v1",.deep)["reasoning_effort"])
     }
 
-    /// The field is sent only when a caller asks, so other endpoints see the
-    /// request they always saw.
-    func testTheThinkingFieldIsSentOnlyWhenAskedFor() throws {
-        func body(_ thinking: Bool?) throws -> [String: Any] {
-            var input = CloudWire.ChatInput(provider: .openAI, baseURL: "https://api.z.ai/api/coding/paas/v4",
-                                            apiKey: "test-key", model: "glm-5.4", system: "system", user: "user")
-            input.thinking = thinking
-            let request = CloudWire.chatRequest(input)
-            return try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
-        }
-        XCTAssertNil(try body(nil)["thinking"])
-        XCTAssertEqual(try body(false)["thinking"] as? [String: String], ["type": "disabled"])
-        XCTAssertEqual(try body(true)["thinking"] as? [String: String], ["type": "enabled"])
-        XCTAssertEqual(try body(nil)["max_tokens"] as? Int, 4096)
-        XCTAssertEqual((try body(false)["messages"] as? [[String: Any]])?.count, 2)
+    func testAnthropicUsesAdvertisedModelOutputAndEffort() throws {
+        let data = Data(#"{"data":[{"id":"claude-test","max_tokens":64512,"capabilities":{"effort":{"low":{"supported":true},"high":{"supported":true},"max":{"supported":false}},"thinking":{"types":{"adaptive":{"supported":true}}}}}]}"#.utf8)
+        let info = try XCTUnwrap(CloudWire.listedModelInfo(data)["claude-test"])
+        var input = CloudWire.ChatInput(provider:.anthropic,baseURL:"https://api.anthropic.com",apiKey:"fixture",
+                                        model:"claude-test",system:"",user:"shot")
+        XCTAssertNil(CloudWire.chatRequest(input).httpBody)
+        input.generation = .init(reasoning:.maximum,modelInfo:info,requiredMaxTokens:256)
+        let request = CloudWire.chatRequest(input)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with:try XCTUnwrap(request.httpBody)) as? [String:Any])
+        XCTAssertEqual(body["max_tokens"] as? Int,64512)
+        XCTAssertEqual(body["output_config"] as? [String:String],["effort":"high"])
+        XCTAssertEqual(body["thinking"] as? [String:String],["type":"adaptive"])
+    }
+
+    func testServiceProfilesRetainLegacySettingsAndSeparateCredentialSlots() throws {
+        let name = "animuse.services.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:name))
+        defer { defaults.removePersistentDomain(forName:name) }
+        defaults.set("https://old.example/v1",forKey:"cloud.baseURL")
+        defaults.set("old-model",forKey:"cloud.model")
+        defaults.set(["old-model","alternate"],forKey:"cloud.models")
+        let scope = UUID()
+        defaults.set(scope.uuidString,forKey:"chat.cloud.scope")
+        let old = try XCTUnwrap(CloudServiceProfile.read(defaults).first)
+        XCTAssertEqual(old.credentialKey,"cloud.apiKey")
+        XCTAssertEqual(old.scope,scope)
+        XCTAssertEqual(old.address,"https://old.example/v1")
+        XCTAssertEqual(old.models,["old-model","alternate"])
+        let added = CloudServiceProfile(id:UUID().uuidString,name:"Second",provider:.anthropic,
+            address:"https://api.anthropic.com",model:"claude-model",reasoning:.deep)
+        XCTAssertNotEqual(added.credentialKey,old.credentialKey)
+        let data = try JSONEncoder().encode([old,added])
+        defaults.set(data,forKey:CloudServiceProfile.storeKey)
+        let saved = CloudServiceProfile.read(defaults)
+        XCTAssertEqual(saved.map(\.model),["old-model","claude-model"])
+        XCTAssertEqual(saved.map(\.reasoning),[.standard,.deep])
+        let objects = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [[String:Any]])
+        XCTAssertTrue(objects.allSatisfy{ $0["apiKey"] == nil && $0["credentialKey"] == nil })
     }
 
     /// A model that used the whole limit on reasoning is reported as cut off,

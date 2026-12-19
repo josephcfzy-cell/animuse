@@ -230,6 +230,7 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         StoryReviewProtocol.reset(bodies.map { $0 == "<board>" ? boardJSON : $0 })
         let service = DirectorService(provider: .anthropic, url: "https://story-review.invalid/v1",
                                       key: "local-fixture", model: "fixture", trace: ProductionTrace(),
+                                      generation:.init(requiredMaxTokens:64000),
                                       protocolClass: StoryReviewProtocol.self)
         return try await service.reviewedBoard(system: "director system", input: "6秒 · story", brief: "brief") { _ in }
     }
@@ -262,6 +263,7 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         vm.cloudBaseURL = "https://story-review.invalid/v1"
         vm.cloudAPIKey = "local-fixture"
         vm.cloudModel = "fixture"
+        vm.cloudModelLimits["fixture"] = 64000
         let raw = voiced
             ? "小说成片：30秒，无配乐，【灯塔湾】林舟站在栈桥。林舟说：“We are home.”【岸边】林舟望向灯塔。"
             : "小说成片：6秒，静音，【灯塔湾】林舟站在栈桥。林舟点头。林舟望向灯塔。"

@@ -601,7 +601,7 @@ extension FilmAgentTests {
         let endpoint = "https://example.invalid/board-fixture/v1"
         var reports: [Int] = []
         let service = DirectorService(provider:.anthropic,url:endpoint,key:"token-test-only",model:"glm-5.4",
-            trace:ProductionTrace(),protocolClass:FilmFixture.self,boardRepair:{ reports.append($0) })
+            trace:ProductionTrace(),generation:.init(requiredMaxTokens:64000),protocolClass:FilmFixture.self,boardRepair:{ reports.append($0) })
         func ask() async throws -> DirectorBoard {
             try await service.ask(DirectorBoard.self,system:DirectorBoard.instructions,input:brief) {
                 _ = try $0.checked(brief:brief)

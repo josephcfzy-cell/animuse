@@ -271,6 +271,9 @@ struct ChatView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for:AppModel.cloudServicesDidChange)) { notification in
+            if (notification.object as? AppModel) !== vm { vm.refreshCloudServices() }
+        }
         .onReceive(NotificationCenter.default.publisher(for:AppModel.miMoSettingsDidChange)) { _ in
             vm.filmDubbingHold = nil
         }
@@ -541,6 +544,8 @@ struct ChatView: View {
                     .accessibilityIdentifier("chat.agent.cloudNotice")
             }
             if !vm.filmAgent.isRunning || !compressed {
+                ChatModelControls()
+                    .disabled(submitting || sending)
                 composer(lineLimit: compressed ? 1 : compact ? 3 : 6, compact: false)
                     .disabled(vm.filmAgent.isRunning)
             }
@@ -1413,6 +1418,7 @@ struct ChatSettingsSheet: View {
                         Label2(text: "这台设备的系统里没有端侧模型（需要 iOS 26 以上）。")
                     }
                     if vm.plannerKind == .cloud {
+                        CloudServicesRow()
                         CloudProtocolRow()
                         CloudAddressRow()
                         CloudKeyRow()
@@ -1422,6 +1428,7 @@ struct ChatSettingsSheet: View {
                         Label2(text: "短片使用外接模型时，会向你配置的服务发送故事文字和角色描述。含重试最多 8 次请求，可能计费。")
                     }
                 } header: { Text("AI") }
+                .disabled(!vm.canChangeCloudService)
                 .listRowBackground(Theme.card)
                 Section {
                     Button { vm.pendingAfterSettings = "projects"; dismiss() } label: { Label("我的工程", systemImage: "folder") }

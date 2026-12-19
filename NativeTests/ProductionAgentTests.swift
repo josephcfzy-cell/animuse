@@ -531,6 +531,7 @@ extension ProductionAgentTests {
     }
     func testVisionWireRejectsNonPNGAndSupportsTextOnly() throws {
         var input = CloudWire.ChatInput(provider:.anthropic,baseURL:"https://example.invalid",apiKey:"test",model:"vision",system:"review",user:"shot")
+        input.generation.requiredMaxTokens = 64000
         XCTAssertNotNil(CloudWire.chatRequest(input).httpBody)
         input.reviewPNGs = [Data([1,2,3])]
         XCTAssertNil(CloudWire.chatRequest(input).httpBody)

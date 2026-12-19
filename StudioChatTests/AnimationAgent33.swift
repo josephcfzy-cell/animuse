@@ -2207,10 +2207,10 @@ extension StudioChatTests {
         for mode in [StudioDispatch.Wire.completions,.messages,.responses] {
             let base = "https://example.invalid/v1" + (mode == .responses ? "/responses" : "")
             let wire = try StudioToolSession.ToolWire(provider:mode == .messages ? .anthropic : .openAI,
-                baseURL:base,key:Agent33Transport.key,model:"fixture-agent-33")
+                baseURL:base,key:Agent33Transport.key,model:"fixture-agent-33",generation:.init(requiredMaxTokens:64000))
             func body(_ bytes:Int,_ paging:Bool,_ exchanges:[StudioToolSession.Exchange]) throws -> Data {
                 let req = try wire.toolRequest(goal,system:AnimationAgent.instructions,schemas:AnimationAgent.schemas,
-                    history:exchanges,maxBytes:bytes,tokens:2048,pageInspectionHelp:paging)
+                    history:exchanges,maxBytes:bytes,pageInspectionHelp:paging)
                 guard let data = req.httpBody else { throw Agent33Transport.Wrong.request }
                 return data
             }

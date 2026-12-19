@@ -53,9 +53,12 @@ public final class CloudPlanner: Planner {
 
     /// Which protocol to speak (.auto = decided from the host name).
     public var provider: CloudProvider = .auto
+    public var generation = CloudWire.Generation()
 
-    public init(baseURL: String, apiKey: String, model: String, provider: CloudProvider = .auto, session: URLSession = .shared, diagnostic: ((String) -> Void)? = nil) {
+    public init(baseURL: String, apiKey: String, model: String, provider: CloudProvider = .auto,
+                generation: CloudWire.Generation = .init(), session: URLSession = .shared, diagnostic: ((String) -> Void)? = nil) {
         self.baseURL = baseURL; self.apiKey = apiKey; self.model = model; self.provider = provider; self.session = session; self.diagnostic = diagnostic
+        self.generation = generation
     }
 
     public var isConfigured: Bool {
@@ -108,17 +111,22 @@ public final class CloudPlanner: Planner {
         }
         let wire = CloudProvider.resolved(provider, baseURL: baseURL)
         guard isConfigured, let url = endpoint else { throw PlannerError.notConfigured }
+        let options = try await CloudWire.resolveGeneration(generation,provider:wire,baseURL:baseURL,key:apiKey,model:model,session:session)
         func complete(_ input:CloudWire.ChatInput) async throws -> String {
             try Task.checkCancellation()
-            var req = CloudWire.chatRequest(input)
+            var configured = input
+            configured.generation = options
+            var req = CloudWire.chatRequest(configured)
+            guard req.httpBody != nil else { throw PlannerError.notConfigured }
             req.url = url
+            if options.reasoning == .deep || options.reasoning == .maximum { req.timeoutInterval = 180 }
             let id = String(UUID().uuidString.prefix(8))
             let started = ProcessInfo.processInfo.systemUptime
             func elapsed() -> Int { Int((ProcessInfo.processInfo.systemUptime - started) * 1000) }
             diagnostic?("\(id) POST · \(wire.rawValue) · \(CloudWire.endpointDiagnostic(url)) · 请求 \(req.httpBody?.count ?? 0) B")
             let data: Data, response: URLResponse
             do {
-                (data, response) = try await session.data(for: req)
+                (data, response) = try await session.data(for:req,delegate:CloudWire.NoRedirect())
             } catch {
                 diagnostic?("\(id) +\(elapsed())ms · \(CloudWire.errorDiagnostic(error))")
                 throw error
@@ -141,9 +149,8 @@ public final class CloudPlanner: Planner {
             }
         }
         if let job {
-            var query = CloudWire.ChatInput(provider:wire,baseURL:baseURL,apiKey:apiKey,model:model,
+            let query = CloudWire.ChatInput(provider:wire,baseURL:baseURL,apiKey:apiKey,model:model,
                                               system:StudioBridge.routerInstructions,user:job)
-            query.maxTokens = 512
             let choice = try await complete(query)
             switch StudioBridge.selection(choice,body:job) {
             case .stop(let no): return no

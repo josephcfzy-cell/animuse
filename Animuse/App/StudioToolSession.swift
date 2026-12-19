@@ -1463,9 +1463,11 @@ extension StudioToolSession {
         let base:String
         let key:String
         let model:String
-        init(provider:CloudProvider,baseURL:String,key:String,model:String) throws {
+        let generation:CloudWire.Generation
+        init(provider:CloudProvider,baseURL:String,key:String,model:String,generation:CloudWire.Generation = .init()) throws {
             let (wire,address,base) = try StudioDispatch.endpoint(provider:provider,baseURL:baseURL,key:key,model:model)
             self.provider = wire; self.base = base; self.key = key; self.model = model
+            self.generation = generation
             if wire != .anthropic, let responses = StudioDispatch.responsesURL(address) { kind = .responses; url = responses }
             else {
                 kind = wire == .anthropic ? .messages : .completions
@@ -1491,7 +1493,7 @@ extension StudioToolSession {
             for op in [step] + Array(steps.prefix(index).reversed()) where listed.insert(op.name).inserted {
                 schemas.append(op.schema)
             }
-            return try toolRequest(task, system: system, schemas: schemas, history: history, maxBytes: 32768, tokens: 512)
+            return try toolRequest(task, system: system, schemas: schemas, history: history, maxBytes: 32768)
         }
 
         private func tools(_ schemas:[Object]) -> [Object] {
@@ -1510,7 +1512,7 @@ extension StudioToolSession {
 
         /// Shared wire encoder for fixed-scope and goal-directed sessions.
         func toolRequest(_ task:String, system contract:String, schemas:[Object], history:[Exchange], maxBytes:Int,
-                         tokens:Int, pageInspectionHelp:Bool = false) throws -> URLRequest {
+                         pageInspectionHelp:Bool = false) throws -> URLRequest {
             // The three tool-wire encoders replace the initial JSON, so the
             // trusted operating manual must be included in their final body.
             let system = AnimuseTaskManual.instructions(contract)
@@ -1530,7 +1532,6 @@ extension StudioToolSession {
                 input["messages"] = messages
                 input["tool_choice"] = "auto"
                 input["parallel_tool_calls"] = false
-                input["max_tokens"] = tokens
             case .messages:
                 var messages:[Object] = [["role":"user","content":task]]
                 for e in history {
@@ -1540,7 +1541,6 @@ extension StudioToolSession {
                 input["system"] = system
                 input["messages"] = messages
                 input["tool_choice"] = ["type":"auto","disable_parallel_tool_use":true] as Object
-                input["max_tokens"] = tokens
             case .responses:
                 var items:[Object] = [["role":"user","content":task]]
                 for e in history {
@@ -1552,8 +1552,9 @@ extension StudioToolSession {
                 input["tool_choice"] = "auto"
                 input["parallel_tool_calls"] = false
                 input["store"] = false
-                input["max_output_tokens"] = max(1536,tokens)
             }
+            try CloudWire.applyGeneration(generation,provider:provider,baseURL:base,model:model,
+                                          responses:kind == .responses,tools:true,to:&input)
             var body = try JSONSerialization.data(withJSONObject:input)
             if body.count > maxBytes, pageInspectionHelp,
                let paged = AnimationAgent.pagingUnusedHelp(schemas,task:task,history:history,excess:body.count-maxBytes) {
@@ -1568,7 +1569,7 @@ extension StudioToolSession {
         }
 
         func decode(_ data:Data) throws -> StudioToolCall {
-            let envelope = try StudioDispatch.object(data)
+            let envelope = try StudioDispatch.object(data,envelope:true)
             func call(_ object:Object,id:String?) throws -> StudioToolCall {
                 guard let id, let name = object["name"] as? String,let raw = object["arguments"] as? String,
                       raw.utf8.count <= 2048 else { throw Problem.invalid }
@@ -1587,8 +1588,8 @@ extension StudioToolSession {
                 else { throw Problem.insufficient }
                 return try call(args,id:calls[0]["id"] as? String)
             case .messages:
-                guard envelope["stop_reason"] as? String == "tool_use",envelope["role"] as? String == "assistant",
-                      let content = envelope["content"] as? [Object],content.count == 1,
+                let content = StudioDispatch.messageToolBlocks(envelope)
+                guard envelope["stop_reason"] as? String == "tool_use",envelope["role"] as? String == "assistant",content.count == 1,
                       content[0]["type"] as? String == "tool_use",
                       let id = content[0]["id"] as? String,let name = content[0]["name"] as? String,
                       let args = content[0]["input"] as? Object else { throw Problem.insufficient }
@@ -1606,6 +1607,14 @@ extension StudioToolSession {
 }
 
 extension AppModel {
+    func cloudToolWire(model:String, protocolClass:AnyClass?) async throws -> StudioToolSession.ToolWire {
+        let provider = cloudProvider, address = cloudBaseURL, key = cloudAPIKey, version = filmConfigurationID
+        let generation = try await StudioDispatch.resolveGeneration(cloudGeneration(for:model),provider:provider,
+            baseURL:address,key:key,model:model,protocolClass:protocolClass)
+        guard version == filmConfigurationID else { throw StudioToolSession.Problem.stale }
+        return try StudioToolSession.ToolWire(provider:provider,baseURL:address,key:key,model:model,generation:generation)
+    }
+
     func runStudioToolSession(_ text:String, inChat:Bool, settingsMatch:() -> Bool) async throws -> String {
         let manual = cloudModel.trimmingCharacters(in:.whitespacesAndNewlines)
         guard plannerKind == .cloud, !cloudAPIKey.isEmpty,
@@ -1637,7 +1646,6 @@ extension AppModel {
             if wasPlaying,documentEpoch == epoch,revision == version,currentTime == at,activeChatSessionID == sessionID,
                pendingStudioReview == nil,pendingStudioHandoff == nil,!isPlaying { play() }
         }
-        let wire = try StudioToolSession.ToolWire(provider:cloudProvider,baseURL:cloudBaseURL,key:cloudAPIKey,model:model)
         var stage = try StudioToolSession.Stage(task,project:source,at:at)
         var history = [StudioToolSession.Exchange](), ids = Set<String>()
         #if ANIMUSE_CONTROLLER_HOST
@@ -1645,6 +1653,7 @@ extension AppModel {
         #else
         let transport:AnyClass? = nil
         #endif
+        let wire = try await cloudToolWire(model:model,protocolClass:transport)
         if inChat { assistantNote(StudioToolSession.disclosure) }
         let time = ProcessInfo.processInfo.systemUptime
         for (i,operation) in task.operations.enumerated() {
@@ -8625,7 +8634,7 @@ extension AppModel {
         #else
         let transport: AnyClass? = nil
         #endif
-        let wire = try StudioToolSession.ToolWire(provider:cloudProvider,baseURL:cloudBaseURL,key:cloudAPIKey,model:model)
+        let wire = try await cloudToolWire(model:model,protocolClass:transport)
         var stage = AnimationAgent.Stage(project:source,goal:goal,at:at,keys:keys)
         var history = [StudioToolSession.Exchange](), ids = Set<String>()
         let started = ProcessInfo.processInfo.systemUptime
@@ -8637,7 +8646,7 @@ extension AppModel {
             var request = try wire.toolRequest(userInput,
                                                system:readOnly ? AnimationAgent.inspectionInstructions : AnimationAgent.instructions,
                                                schemas:readOnly ? AnimationAgent.inspectionSchemas : AnimationAgent.schemas,
-                                               history:history,maxBytes:AnimationAgent.requestLimit,tokens:2048,
+                                               history:history,maxBytes:AnimationAgent.requestLimit,
                                                pageInspectionHelp:true)
             request.timeoutInterval = remaining
             let data = try await StudioDispatch.send(request,protocolClass:transport,resourceTimeout:remaining)

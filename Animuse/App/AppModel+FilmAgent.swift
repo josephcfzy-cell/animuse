@@ -654,7 +654,8 @@ extension AppModel {
             throw DirectionFailure("镜头的编辑目标包含敏感文字，未发往模型。")
         }
         let provider = DirectorService(provider:cloudProvider,url:cloudBaseURL,key:cloudAPIKey,model:model,
-                                       trace:ProductionTrace(),authorize:check,protocolClass:protocolClass)
+                                       trace:ProductionTrace(),generation:cloudGeneration(for:model),
+                                       authorize:check,protocolClass:protocolClass)
         let patch = try await provider.ask(ShotMotionRetake.self,system:ShotMotionRetake.instructions,input:input) { result in
             guard !result.changes.isEmpty else { throw DirectionFailure("当前绑定无法完成该动作，请指定可编辑骨骼或 IK 手柄。") }
         }
@@ -1187,7 +1188,7 @@ extension AppModel {
                     usesCloud = true
                     phase = "改编小说事件"
                     update(phase,0.035)
-                    let client = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                    let client = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
                                                  authorize:{ try check() },protocolClass:protocolClass)
                     do {
                         let edit = try await client.ask(DirectorNovelAdaptation.self,system:DirectorNovelAdaptation.instructions,
@@ -1340,7 +1341,7 @@ extension AppModel {
                 }
                 var adjusted = resume?.adjusted ?? 0
                 var reservations = false
-                let client = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                let client = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
                                              authorize:{ try check() },protocolClass:protocolClass,
                                              boardRepair:{ adjusted = $0 },
                                              storyReservations:{ review in
@@ -1782,7 +1783,7 @@ extension AppModel {
                 guard let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual, !model.isEmpty else {
                     throw DirectionFailure("请配置支持图像输入的视觉模型。")
                 }
-                let reviewer = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                let reviewer = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
                                                authorize:{ try check() },protocolClass:protocolClass)
                 phase = "视觉审片"
                 update("云端视觉审片",0.39,"每镜最多取三张本次原创画面，同场景可对照前镜末帧，不发送用户素材")
@@ -2514,7 +2515,7 @@ extension AppModel {
                     if let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual {
                         phase = "复审带口型的画面"
                         update(phase,0.65)
-                        let reviewer = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                        let reviewer = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
                                                        authorize:{ try check() },protocolClass:protocolClass)
                         do {
                             let review = try await reviewer.inspectVisual(brief:brief,board:board,render:{ frames in

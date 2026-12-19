@@ -208,6 +208,7 @@ final class AppModel {
     var cloudAPIKey = "token-test-only" { didSet { if oldValue != cloudAPIKey { filmConfigurationID = UUID() } } }
     var cloudModel = "test" { didSet { if oldValue != cloudModel { filmConfigurationID = UUID() } } }
     var cloudBaseURL = "https://example.invalid/v1" { didSet { if oldValue != cloudBaseURL { filmConfigurationID = UUID() } } }
+    func cloudGeneration(for model:String) -> CloudWire.Generation { .init(requiredMaxTokens:64000) }
     var detectedModels: [String] = [] {
         didSet {
             if cloudModel.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,

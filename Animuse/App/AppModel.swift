@@ -302,6 +302,16 @@ final class AppModel: ObservableObject {
     @Published var cloudProvider: CloudProvider {
         didSet { if oldValue != cloudProvider { chatCloudScope = UUID(); filmConfigurationID = UUID(); invalidateCloudModels() } }
     }
+    @Published var cloudServices: [CloudServiceProfile] = []
+    @Published var activeCloudServiceID = CloudServiceProfile.legacy
+    @Published var cloudReasoning = CloudReasoning.standard {
+        didSet { if oldValue != cloudReasoning { invalidateCloudConfiguration() } }
+    }
+    @Published var cloudModelLimits: [String:Int] = [:] {
+        didSet { if oldValue != cloudModelLimits { invalidateCloudConfiguration() } }
+    }
+    var cloudModelInfo: [String:CloudWire.ModelInfo] = [:]
+    func invalidateCloudConfiguration() { filmConfigurationID = UUID() }
     @Published var detectedModels: [String] = [] {
         didSet {
             if cloudModel.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
@@ -461,16 +471,19 @@ final class AppModel: ObservableObject {
         let defaults = UserDefaults.standard
         project = Project()
         documentName = ""
-        cloudBaseURL = defaults.string(forKey: "cloud.baseURL") ?? "https://open.bigmodel.cn/api/coding/paas/v4"
-        cloudModel = defaults.string(forKey: "cloud.model") ?? "glm-5.3-flash"
-        cloudProvider = CloudProvider(rawValue: defaults.string(forKey: "cloud.provider") ?? "") ?? .auto
-        detectedModels = defaults.stringArray(forKey: "cloud.models") ?? []
-        cloudAPIKey = Keychain.load(key: "cloud.apiKey") ?? ""
-        if let value = defaults.string(forKey:"chat.cloud.scope"), let scope = UUID(uuidString:value) {
-            chatCloudScope = scope
-        } else {
-            defaults.set(chatCloudScope.uuidString,forKey:"chat.cloud.scope")
-        }
+        let profiles = CloudServiceProfile.read(defaults)
+        let active = profiles.first(where:{ $0.id == defaults.string(forKey:CloudServiceProfile.selectionKey) }) ?? profiles[0]
+        cloudServices = profiles
+        activeCloudServiceID = active.id
+        cloudBaseURL = active.address
+        cloudModel = active.model
+        cloudProvider = active.provider
+        detectedModels = active.models
+        cloudAPIKey = Keychain.load(key:active.credentialKey) ?? ""
+        cloudReasoning = active.reasoning
+        cloudModelInfo = active.modelInfo
+        cloudModelLimits = active.modelLimits
+        chatCloudScope = active.scope
         plannerKind = PlannerKind(rawValue: defaults.string(forKey: "planner.kind") ?? "") ?? .onDevice
         tool = Tool(rawValue: defaults.string(forKey: "tool") ?? "") ?? .rotate
         renderer?.viewModel = self
@@ -482,7 +495,6 @@ final class AppModel: ObservableObject {
             }
         }
         if plannerKind == .onDevice, !OnDevicePlannerSupport.available { plannerKind = .builtin }
-        if plannerKind == .cloud, cloudAPIKey.isEmpty { plannerKind = .builtin }
         bootstrapDocument()
         loadDesk(restoreLayout:true)
     }

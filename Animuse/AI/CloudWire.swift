@@ -22,6 +22,22 @@ public enum CloudProvider: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+public enum CloudReasoning: String, Codable, CaseIterable, Identifiable, Sendable {
+    case fast, standard, deep, maximum
+
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .fast: return "快速"
+        case .standard: return "标准"
+        case .deep: return "深入"
+        case .maximum: return "最强"
+        }
+    }
+
+    fileprivate var index: Int { Self.allCases.firstIndex(of: self) ?? 1 }
+}
+
 /// Runtime edition of docs/AI-OPERATING-MANUAL.md. This is trusted, static product
 /// guidance, not an authority list. Per-request contracts stay complete and last.
 /// Include it once per model request: a router, a repair or a resumed drawing
@@ -48,6 +64,40 @@ enum AnimuseTaskManual {
 
 /// Wire formats for chat and model listing. Pure functions so they are unit-tested off-device.
 public enum CloudWire {
+    // Bound the decoded network envelope independently of the model's output budget.
+    static let responseByteLimit = 8 * 1024 * 1024
+
+    public struct ModelInfo: Codable, Equatable, Sendable {
+        var maxTokens: Int?
+        var efforts: [String]?
+        var adaptiveThinking: Bool?
+        var manualThinking: Bool?
+    }
+
+    public struct Generation: Equatable, Sendable {
+        var reasoning: CloudReasoning?
+        var modelInfo: ModelInfo?
+        var requiredMaxTokens: Int?
+
+        public init(reasoning:CloudReasoning? = nil, modelInfo:ModelInfo? = nil, requiredMaxTokens:Int? = nil) {
+            self.reasoning = reasoning
+            self.modelInfo = modelInfo
+            self.requiredMaxTokens = requiredMaxTokens
+        }
+
+        var maxTokens: Int? {
+            [modelInfo?.maxTokens, requiredMaxTokens].compactMap { $0 }.first(where: { $0 > 0 })
+        }
+    }
+
+    enum GenerationError: LocalizedError {
+        case missingOutputLimit
+
+        var errorDescription: String? {
+            "这个 Anthropic 兼容接口需要 max_tokens，但未返回该模型的上限。请在服务商设置中填入该模型公布的最大输出 token 数。"
+        }
+    }
+
     public struct ChatInput {
         public var provider: CloudProvider
         public var baseURL: String
@@ -56,16 +106,21 @@ public enum CloudWire {
         public var system: String
         public var user: String
         public var feedback: [String]
-        public var maxTokens = 4096
-        /// Whether the model reasons before it answers, when the endpoint can be
-        /// told. nil leaves the provider's default and sends nothing.
-        public var thinking: Bool? = nil
+        public var generation = Generation()
         // Explicit, bounded generated-preview PNGs only. Empty keeps legacy text wire.
         public var reviewPNGs: [Data] = []
 
         public init(provider: CloudProvider, baseURL: String, apiKey: String, model: String, system: String, user: String, feedback: [String] = []) {
             self.provider = provider; self.baseURL = baseURL; self.apiKey = apiKey; self.model = model
             self.system = system; self.user = user; self.feedback = feedback
+        }
+    }
+
+    final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
         }
     }
 
@@ -222,29 +277,28 @@ public enum CloudWire {
             req.setValue(input.apiKey, forHTTPHeaderField: "x-api-key")
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            let body: [String: Any] = [
+            var body: [String: Any] = [
                 "model": input.model,
-                "max_tokens": input.maxTokens,
-                "temperature": 0.3,
                 "system": instructions,
                 "messages": [["role": "user", "content": userContent]],
             ]
+            do {
+                try applyGeneration(input.generation, provider: wire, baseURL: input.baseURL,
+                                    model: input.model, to: &body)
+            } catch { return req }
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         } else {
             req.setValue("Bearer \(input.apiKey)", forHTTPHeaderField: "Authorization")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             var body: [String: Any] = [
                 "model": input.model,
-                "temperature": 0.3,
-                "max_tokens": input.maxTokens,
                 "messages": [
                     ["role": "system", "content": instructions],
                     ["role": "user", "content": userContent],
                 ],
             ]
-            // Only the OpenAI-compatible wire of GLM endpoints understands this
-            // field. It is sent when a caller asks for it and never otherwise.
-            if let thinking = input.thinking { body["thinking"] = ["type": thinking ? "enabled" : "disabled"] }
+            try? applyGeneration(input.generation, provider: wire, baseURL: input.baseURL,
+                                 model: input.model, to: &body)
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
         return req
@@ -266,13 +320,106 @@ public enum CloudWire {
         return req
     }
 
-    /// GLM models reason before they answer, and the reasoning is counted
-    /// against `max_tokens`. A long answer then has to share its budget with
-    /// the reasoning, and a scene spent all 8192 tokens thinking and returned
-    /// nothing. Sending `"thinking":{"type":"disabled"}` for those requests
-    /// keeps the whole budget for the answer.
-    public static func reasonsBeforeAnswering(_ model: String) -> Bool {
-        model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("glm")
+    /// Use native controls only for recognized models. Anthropic Messages is
+    /// the only supported wire that requires an output token value.
+    static func applyGeneration(_ generation: Generation, provider: CloudProvider, baseURL: String,
+                                model: String, responses: Bool = false, tools: Bool = false,
+                                to body: inout [String:Any]) throws {
+        if provider == .anthropic {
+            guard let limit = generation.maxTokens else { throw GenerationError.missingOutputLimit }
+            body["max_tokens"] = limit
+        }
+        guard let effort = generation.reasoning else { return }
+        let name = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let levels = ["low", "medium", "high", "max"]
+        if provider == .anthropic {
+            let info = generation.modelInfo
+            let available = info?.efforts ?? []
+            let preferred = effort == .maximum ? ["max", "xhigh", "high", "medium", "low"]
+                : [levels[effort.index], "medium", "high", "low", "xhigh", "max"]
+            if let level = preferred.first(where: available.contains) {
+                body["output_config"] = ["effort": level]
+            }
+            // Tool continuations replay only structured calls/results.
+            if !tools, info?.adaptiveThinking == true {
+                body["thinking"] = ["type": "adaptive"]
+            } else if !tools, info?.manualThinking == true, let limit = generation.maxTokens, limit > 1024 {
+                let target = [1024, 4096, 8192, 16384][effort.index]
+                body["thinking"] = ["type": "enabled", "budget_tokens": min(target, limit-1)] as [String:Any]
+            }
+            return
+        }
+        let host = URLComponents(string: baseURL)?.host?.lowercased() ?? ""
+        if name.hasPrefix("deepseek"), host == "api.deepseek.com" {
+            // DeepSeek's thinking tool sessions require replay of reasoning
+            // blocks. Scoped tools replay only calls and local results.
+            let thinking = !tools && effort != .fast
+            body["thinking"] = ["type": thinking ? "enabled" : "disabled"]
+            if thinking { body["reasoning_effort"] = ["low","low","high","max"][effort.index] }
+            return
+        }
+        if name.hasPrefix("glm"), host == "open.bigmodel.cn" || host == "api.z.ai" {
+            if ["glm-5.3", "glm-5.4"].contains(where: name.hasPrefix) {
+                body["thinking"] = tools ? ["type":"enabled","clear_thinking":true] as [String:Any] : ["type":"enabled"]
+                body["reasoning_effort"] = ["low", "low", "high", "max"][effort.index]
+            } else if name.hasPrefix("glm-5.2") {
+                body["thinking"] = ["type": effort == .fast ? "disabled" : "enabled"]
+                if effort != .fast { body["reasoning_effort"] = effort == .maximum ? "max" : "high" }
+            } else {
+                body["thinking"] = ["type": effort == .fast ? "disabled" : "enabled"]
+            }
+            return
+        }
+        let gpt = (name.hasPrefix("gpt-5") || name.hasPrefix("gpt-6")) && !name.contains("-chat")
+        let oSeries = ["o1", "o3", "o4"].contains(where: { name == $0 || name.hasPrefix($0 + "-") })
+        guard gpt || oSeries, !name.hasPrefix("o1-mini"), !name.hasPrefix("o1-preview") else { return }
+        let xhigh = ["gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5", "gpt-5.6", "gpt-6"].contains(where: name.hasPrefix)
+        let level = name.contains("-pro") && (effort == .fast || effort == .standard) ? "high"
+            : effort == .maximum ? (xhigh ? "xhigh" : "high") : levels[effort.index]
+        if responses { body["reasoning"] = ["effort": level] }
+        else { body["reasoning_effort"] = level }
+    }
+
+    static func modelInfo(_ item: [String:Any]) -> ModelInfo {
+        let capabilities = item["capabilities"] as? [String:Any]
+        let effort = capabilities?["effort"] as? [String:Any]
+        let types = (capabilities?["thinking"] as? [String:Any])?["types"] as? [String:Any]
+        func supports(_ group: [String:Any]?, _ name: String) -> Bool {
+            ((group?[name] as? [String:Any])?["supported"] as? Bool) == true
+        }
+        return .init(maxTokens: item["max_tokens"] as? Int,
+                     efforts: effort.map { info in ["low","medium","high","xhigh","max"].filter { supports(info,$0) } },
+                     adaptiveThinking: types.map { supports($0,"adaptive") },
+                     manualThinking: types.map { supports($0,"enabled") })
+    }
+
+    static func listedModelInfo(_ data: Data) -> [String:ModelInfo] {
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [String:Any],
+              let models = list["data"] as? [[String:Any]] else { return [:] }
+        return models.reduce(into: [:]) { result, item in
+            guard let id = item["id"] as? String, let maximum = item["max_tokens"] as? Int, maximum > 0 else { return }
+            result[id] = modelInfo(item)
+        }
+    }
+
+    static func resolveGeneration(_ generation: Generation, provider: CloudProvider, baseURL: String,
+                                  key: String, model: String, session: URLSession = .shared) async throws -> Generation {
+        guard CloudProvider.resolved(provider,baseURL:baseURL) == .anthropic,
+              generation.maxTokens == nil else { return generation }
+        guard var request = modelsRequest(provider:provider,baseURL:baseURL,apiKey:key),
+              let url = request.url, !key.isEmpty,
+              !model.isEmpty, !model.contains("/"), model != ".", model != ".." else { throw GenerationError.missingOutputLimit }
+        request.url = url.appendingPathComponent(model)
+        let (data, response) = try await session.data(for:request,delegate:NoRedirect())
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw GenerationError.missingOutputLimit }
+        if [401,403,429].contains(http.statusCode) { throw PlannerError.badStatus(String(http.statusCode)) }
+        guard (200..<300).contains(http.statusCode), data.count <= responseByteLimit,
+              let item = try? JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw GenerationError.missingOutputLimit }
+        var resolved = generation
+        resolved.modelInfo = modelInfo(item)
+        guard resolved.maxTokens != nil else { throw GenerationError.missingOutputLimit }
+        return resolved
     }
 
     /// Whether the provider stopped the answer at the output limit.
@@ -330,10 +477,17 @@ public enum CloudWire {
         return out
     }
 
+    static func conversationModels(_ names: [String]) -> [String] {
+        let skipped = ["embed", "tts", "whisper", "audio", "image", "img", "rerank", "realtime", "moderation", "transcri", "speech", "sora", "veo", "dall"]
+        return names.filter { name in
+            let lowered = name.lowercased()
+            return !skipped.contains(where: lowered.contains)
+        }
+    }
+
     /// Picks a chat model from a list: skips embeddings / speech / image models, prefers well-known chat families.
     public static func pickModel(_ names: [String]) -> String? {
-        let skipped = ["embed", "tts", "whisper", "audio", "image", "img", "rerank", "realtime", "moderation", "transcri", "speech", "sora", "veo", "dall"]
-        let chat = names.filter { n in let l = n.lowercased(); return !skipped.contains { l.contains($0) } }
+        let chat = conversationModels(names)
         guard !chat.isEmpty else { return nil }
         let preferred = ["glm-5", "glm-4.7", "glm-4.6", "glm-4.5", "claude-sonnet", "claude-opus", "claude-haiku", "gpt-5", "gpt-4.1", "gpt-4o",
                          "deepseek-chat", "deepseek-v", "deepseek-r", "qwen", "kimi", "gemini", "glm", "claude", "gpt", "deepseek"]

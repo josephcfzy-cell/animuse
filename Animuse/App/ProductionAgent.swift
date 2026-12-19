@@ -1466,6 +1466,7 @@ struct DirectorService {
     let key:String
     let model:String
     let trace:ProductionTrace
+    var generation = CloudWire.Generation()
     /// Before each network attempt, including a schema correction, check that
     /// this is still the selected document and provider. Never retry transport errors.
     var authorize: (@MainActor () throws -> Void)? = nil
@@ -1505,17 +1506,7 @@ struct DirectorService {
             if let authorize { try await authorize() }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+hint,user:input)
-            // Every drawing gets the scene's budget. An actor is the longest
-            // document the route asks for: on 2026-12-18, with this model, three
-            // of six actor drawings came to more than 4096 tokens with thinking
-            // switched off, and each would have been cut off half written.
-            // GLM endpoints take a larger limit, and reasoning is counted in it.
-            let actor = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
-            request.maxTokens = artwork ? (actor && CloudWire.reasonsBeforeAnswering(model) ? 16384 : 8192) : 4096
-            // A drawing is a long document. GLM reasons first out of the same
-            // budget, and a scene spent all 8192 tokens thinking and answered
-            // nothing: ask it to spend the budget on the drawing instead.
-            if artwork, CloudWire.reasonsBeforeAnswering(model) { request.thinking = false }
+            request.generation = generation
             request.reviewPNGs = reviewPNGs
             let raw:String
             do { raw = try await FilmCloudPlanner.text(request, budget:budget, protocolClass:protocolClass) }
@@ -1530,7 +1521,6 @@ struct DirectorService {
                 if let failure = error as? FilmRequestError, case .cutOff = failure, attempt == 1 {
                     trace.step("\(stage) · 回答在输出上限处被截断 · 重新求一次完整 JSON",failed:true)
                     hint = "\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
-                        + (request.thinking == false ? " Do not reason first." : "")
                     continue
                 }
                 trace.step("\(stage)请求 · \(diagnostic.code) · 未自动重试",failed:true)
@@ -1538,7 +1528,7 @@ struct DirectorService {
             }
             try Task.checkCancellation()
             do {
-                guard raw.utf8.count <= 48000, let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
+                guard let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
                     throw DirectionFailure("模型未返回完整 JSON。")
                 }
                 var value = try JSONDecoder().decode(T.self,from:Data(raw[a...b].utf8))
@@ -1592,6 +1582,7 @@ struct DirectorService {
     }
 
     private static func diagnose(_ error:Error, stage:String) -> (code:String,message:String) {
+        if let limit = error as? CloudWire.GenerationError { return ("模型输出参数缺失",limit.localizedDescription) }
         switch (error as? URLError)?.code {
         case .timedOut:
             return ("timeout","\(stage)等不到云端响应，已超时，未自动重试。")

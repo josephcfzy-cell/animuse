@@ -51,21 +51,42 @@ final class SettingsTapsUITests: XCTestCase {
         XCTAssertFalse(auto.waitForExistence(timeout: 5), "完成 did not close Settings")
     }
 
-    /// The preset buttons fill the address and pick the protocol.
-    func testQuickButtonsRespond() {
-        let app = openSettings(name: "buttons")
-        let address = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "地址")).firstMatch
-        XCTAssertTrue(address.waitForExistence(timeout: 10), "the address field did not appear")
-        app.buttons["GLM"].tap()
-        let filled = NSPredicate { _, _ in (address.value as? String ?? "").contains("bigmodel.cn") }
-        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: filled, object: address)], timeout: 4), .completed,
-                       "the GLM preset did not fill the address (\(address.value ?? ""))")
-        let anthropic = app.buttons["cloud.protocol.anthropic"]
-        XCTAssertFalse(anthropic.isSelected, "the GLM preset keeps the protocol on 自动")
-        app.buttons["Anthropic 官方"].tap()
-        XCTAssertTrue(settle(anthropic), "the Anthropic preset did not select its protocol (\(address.value ?? ""))")
-        keep(app, "settings-after-presets")
-        app.buttons["GLM"].tap()
-        XCTAssertTrue(settle(app.buttons["cloud.protocol.auto"]), "the GLM preset brings the protocol back to 自动")
+    func testServicePresetsCreateSeparateModelProfiles() {
+        let app = openSettings(name:"providers")
+        let services = app.buttons["cloud.services"]
+        let original = services.label
+        let address = app.textFields.matching(NSPredicate(format:"placeholderValue == %@","地址")).firstMatch
+        func add(_ preset: String, model: String) {
+            app.buttons["cloud.service.add"].tap()
+            let presets = app.buttons["使用服务商预设"]
+            XCTAssertTrue(presets.waitForExistence(timeout:5))
+            presets.tap()
+            app.buttons[preset].tap()
+            let field = app.textFields["cloud.service.model"]
+            field.tap()
+            field.typeText(model)
+            app.buttons["保存"].tap()
+            XCTAssertTrue(services.waitForExistence(timeout:5))
+        }
+        func removeCurrent() {
+            services.tap()
+            app.buttons["删除当前服务商"].tap()
+            app.buttons["删除服务商"].tap()
+        }
+        add("OpenAI",model:"gpt-ui-fixture")
+        XCTAssertTrue((address.value as? String ?? "").contains("api.openai.com"))
+        XCTAssertEqual(app.textFields["cloud.model.manual"].value as? String,"gpt-ui-fixture")
+        add("Anthropic",model:"claude-ui-fixture")
+        XCTAssertTrue((address.value as? String ?? "").contains("api.anthropic.com"))
+        XCTAssertEqual(app.textFields["cloud.model.manual"].value as? String,"claude-ui-fixture")
+        removeCurrent()
+        services.tap()
+        app.buttons["OpenAI"].tap()
+        XCTAssertEqual(app.textFields["cloud.model.manual"].value as? String,"gpt-ui-fixture")
+        removeCurrent()
+        if services.label != original {
+            services.tap()
+            app.buttons[original].tap()
+        }
     }
 }

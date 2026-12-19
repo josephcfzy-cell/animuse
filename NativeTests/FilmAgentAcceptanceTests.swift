@@ -843,6 +843,7 @@ extension FilmAgentAcceptanceTests {
         vm.cloudBaseURL = "https://example.invalid/reverse-shot"
         vm.cloudAPIKey = "local-fixture"
         vm.cloudModel = "glm-5.4"
+        vm.cloudModelLimits["glm-5.4"] = 64000
         DrawnDialogueProtocol.reset()
         let brief = try XCTUnwrap(DirectorRequest.agentFilmBrief(ReverseShotFixture.prompt))
         await vm.runConversationFilm(.init(brief:brief),protocolClass:DrawnDialogueProtocol.self)
@@ -923,6 +924,7 @@ extension FilmAgentAcceptanceTests {
         vm.cloudBaseURL = "https://example.invalid/drawn-dialogue"
         vm.cloudAPIKey = "local-fixture"
         vm.cloudModel = "glm-5.4"
+        vm.cloudModelLimits["glm-5.4"] = 64000
         DrawnDialogueProtocol.reset()
         let brief = try XCTUnwrap(DirectorRequest.agentFilmBrief(DrawnVoiceFixture.prompt))
         await vm.runConversationFilm(.init(brief:brief),protocolClass:DrawnDialogueProtocol.self)
@@ -974,6 +976,7 @@ extension FilmAgentAcceptanceTests {
         vm.cloudBaseURL = "https://example.invalid/film-recovery"
         vm.cloudAPIKey = "local-fixture"
         vm.cloudModel = "glm-5.4"
+        vm.cloudModelLimits["glm-5.4"] = 64000
         InterruptedArtworkProtocol.reset()
         let brief = "做一段六秒小狐动画"
         await vm.runConversationFilm(.init(brief:brief),protocolClass:InterruptedArtworkProtocol.self)

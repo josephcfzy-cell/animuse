@@ -539,7 +539,7 @@ extension AppModel {
         guard current() else { throw StudioRun.Problem.stale }
         if inChat { assistantNote("正在请云端模型安排任务。工程和图层名已替换为编号，稍后请核对。") }
         let request = try await dispatch.propose(provider:cloudProvider,baseURL:cloudBaseURL,key:cloudAPIKey,
-                                                 model:model,protocolClass:transport)
+                                                 model:model,generation:cloudGeneration(for:model),protocolClass:transport)
         guard current() else { throw StudioRun.Problem.stale }
         return await proposeStudioRun(request,inChat:inChat,preview:false,viaTool:true,stillCurrent:current)
     }

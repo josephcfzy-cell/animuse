@@ -243,13 +243,16 @@ extension StudioDispatch {
         return root.path.hasSuffix("/responses") ? root : root.appendingPathComponent("responses")
     }
 
-    func makeRequest(provider:CloudProvider, baseURL:String, key:String, model:String) throws -> (URLRequest,Wire) {
+    func makeRequest(provider:CloudProvider, baseURL:String, key:String, model:String,
+                     generation:CloudWire.Generation = .init()) throws -> (URLRequest,Wire) {
         let (wire,address,base) = try Self.endpoint(provider:provider,baseURL:baseURL,key:key,model:model)
         let instructions = "Select one review proposal matching the entire request. Never claim execution. Do not invent inputs. If ambiguous or incompatible, do not call a tool."
         let description = tool == Self.batch
             ? "Propose a local MP4 batch. named: two or more projects in given order. pending: start waiting jobs. retry: only unfinished jobs. redo: one numbered clip. replay: rerun all. For audio and size use keep unless explicitly specified."
             : "Propose an editable local reference. attach: one project. attach_root: named project then its top layer or group. refresh: one numbered reference. refresh_all: all and dependencies. relink: point a numbered reference to one replacement. unlink: detach a numbered reference keeping local artwork."
-        var req = CloudWire.chatRequest(.init(provider:wire,baseURL:base,apiKey:key,model:model,system:instructions,user:sanitized))
+        var input = CloudWire.ChatInput(provider:wire,baseURL:base,apiKey:key,model:model,system:instructions,user:sanitized)
+        input.generation.requiredMaxTokens = generation.maxTokens
+        var req = CloudWire.chatRequest(input)
         guard let url = CloudWire.chatURL(provider:wire,baseURL:base), req.url == url,
               let original = req.httpBody, var object = try? JSONSerialization.jsonObject(with:original) as? [String:Any]
         else { throw PlannerError.notConfigured }
@@ -258,12 +261,11 @@ extension StudioDispatch {
             protocolKind = .messages
             object["tools"] = [["name":tool,"description":description,"input_schema":schema] as [String:Any]]
             object["tool_choice"] = ["type":"auto","disable_parallel_tool_use":true] as [String:Any]
-            object["max_tokens"] = 768
         } else if let responses = Self.responsesURL(address) {
             protocolKind = .responses
             req.url = responses
             object = ["model":model,"instructions":AnimuseTaskManual.instructions(instructions),"input":sanitized,"store":false,
-                      "max_output_tokens":2048,"parallel_tool_calls":false,"tool_choice":"auto",
+                      "parallel_tool_calls":false,"tool_choice":"auto",
                       "tools":[["type":"function","name":tool,"description":description,"parameters":schema,"strict":true] as [String:Any]]]
         } else {
             protocolKind = .completions
@@ -271,8 +273,9 @@ extension StudioDispatch {
             object["tools"] = [["type":"function","function":function] as [String:Any]]
             object["tool_choice"] = "auto"
             object["parallel_tool_calls"] = false
-            object["max_tokens"] = 768
         }
+        try CloudWire.applyGeneration(generation,provider:wire,baseURL:base,model:model,
+                                      responses:protocolKind == .responses,tools:true,to:&object)
         req.timeoutInterval = 45
         req.httpBody = try JSONSerialization.data(withJSONObject:object)
         return (req,protocolKind)
@@ -280,9 +283,10 @@ extension StudioDispatch {
 
     /// JSONSerialization accepts duplicate keys (last value wins). Count raw
     /// members outside strings before decoding; a collapsed key is ambiguous.
-    static func object(_ data:Data) throws -> [String:Any] {
+    static func object(_ data:Data, envelope:Bool = false) throws -> [String:Any] {
         var members = 0, nested = 0, quoted = false, escaped = false
-        guard data.count <= 65536, String(data:data,encoding:.utf8) != nil else { throw Problem.invalid }
+        guard data.count <= (envelope ? CloudWire.responseByteLimit : 65536),
+              String(data:data,encoding:.utf8) != nil else { throw Problem.invalid }
         for c in data {
             if escaped { escaped = false; continue }
             if quoted && c == 92 { escaped = true; continue }
@@ -305,7 +309,7 @@ extension StudioDispatch {
     }
 
     func decode(_ data:Data, wire:Wire) throws -> StudioRun.Request {
-        let response = try Self.object(data)
+        let response = try Self.object(data,envelope:true)
         func fromJSON(_ call:[String:Any]) throws -> StudioRun.Request {
             guard call["name"] as? String == tool, let text = call["arguments"] as? String, text.utf8.count <= 2048
             else { throw Problem.invalid }
@@ -331,23 +335,45 @@ extension StudioDispatch {
                   calls[0]["status"] == nil || calls[0]["status"] as? String == "completed" else { throw Problem.invalid }
             return try fromJSON(calls[0])
         case .messages:
-            guard response["stop_reason"] as? String == "tool_use", response["role"] as? String == "assistant",
-                  let parts = response["content"] as? [[String:Any]], parts.count == 1,
+            let parts = Self.messageToolBlocks(response)
+            guard response["stop_reason"] as? String == "tool_use", response["role"] as? String == "assistant", parts.count == 1,
                   parts[0]["type"] as? String == "tool_use", parts[0]["name"] as? String == tool,
                   let values = parts[0]["input"] as? [String:Any] else { throw Problem.invalid }
             return try resolve(values)
         }
     }
 
+    static func messageToolBlocks(_ response:[String:Any]) -> [[String:Any]] {
+        (response["content"] as? [[String:Any]] ?? []).filter {
+            !["thinking","redacted_thinking"].contains($0["type"] as? String ?? "")
+        }
+    }
+
+    static func resolveGeneration(_ generation:CloudWire.Generation, provider:CloudProvider, baseURL:String,
+                                  key:String, model:String, protocolClass:AnyClass?) async throws -> CloudWire.Generation {
+        let (wire,_,base) = try endpoint(provider:provider,baseURL:baseURL,key:key,model:model)
+        guard wire == .anthropic, generation.maxTokens == nil else { return generation }
+        let config = URLSessionConfiguration.ephemeral
+        if let protocolClass { config.protocolClasses = [protocolClass] }
+        config.timeoutIntervalForResource = 25
+        let session = URLSession(configuration:config)
+        defer { session.finishTasksAndInvalidate() }
+        return try await CloudWire.resolveGeneration(generation,provider:wire,baseURL:base,key:key,model:model,session:session)
+    }
+
     func propose(provider:CloudProvider, baseURL:String, key:String, model:String,
+                 generation:CloudWire.Generation = .init(),
                  protocolClass:AnyClass? = nil) async throws -> StudioRun.Request {
         try Task.checkCancellation()
-        let (req,wire) = try makeRequest(provider:provider,baseURL:baseURL,key:key,model:model)
+        let options = try await Self.resolveGeneration(generation,provider:provider,baseURL:baseURL,key:key,
+                                                       model:model,protocolClass:protocolClass)
+        let (req,wire) = try makeRequest(provider:provider,baseURL:baseURL,key:key,model:model,generation:options)
         return try decode(await Self.send(req,protocolClass:protocolClass),wire:wire)
     }
 
     static func send(_ req:URLRequest,protocolClass:AnyClass? = nil,resourceTimeout:TimeInterval = 60) async throws -> Data {
         try Task.checkCancellation()
+        let limit = CloudWire.responseByteLimit
 
         let config = URLSessionConfiguration.ephemeral
         if let protocolClass { config.protocolClasses = [protocolClass] }
@@ -363,8 +389,8 @@ extension StudioDispatch {
         if protocolClass != nil {
             defer { session.finishTasksAndInvalidate() }
             let (data,response) = try await session.data(for:req,delegate:NoDispatchRedirect())
-            guard let http = response as? HTTPURLResponse, response.expectedContentLength <= 65536,
-                  data.count <= 65536 else { throw Problem.invalid }
+            guard let http = response as? HTTPURLResponse, response.expectedContentLength <= Int64(limit),
+                  data.count <= limit else { throw Problem.invalid }
             guard (200..<300).contains(http.statusCode) else { throw PlannerError.badStatus(String(http.statusCode)) }
             try Task.checkCancellation()
             return data
@@ -379,19 +405,19 @@ extension StudioDispatch {
         defer { session.invalidateAndCancel() }
         #endif
         func validate(_ response:URLResponse) throws {
-            guard let http = response as? HTTPURLResponse, response.expectedContentLength <= 65536 else { throw Problem.invalid }
+            guard let http = response as? HTTPURLResponse, response.expectedContentLength <= Int64(limit) else { throw Problem.invalid }
             guard (200..<300).contains(http.statusCode) else { throw PlannerError.badStatus(String(http.statusCode)) }
         }
         #if canImport(FoundationNetworking)
         let (data,response) = try await session.data(for:req,delegate:NoDispatchRedirect())
         try validate(response)
-        guard data.count <= 65536 else { throw Problem.invalid }
+        guard data.count <= limit else { throw Problem.invalid }
         #else
         let (bytes,response) = try await session.bytes(for:req,delegate:NoDispatchRedirect())
         try validate(response)
         var data = Data()
         for try await byte in bytes {
-            guard data.count < 65536 else { throw Problem.invalid }
+            guard data.count < limit else { throw Problem.invalid }
             if data.count % 1024 == 0 { try Task.checkCancellation() }
             data.append(byte)
         }

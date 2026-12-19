@@ -67,6 +67,8 @@ final class AppModel {
     var isPlaying = false, chatBusy = false, isPlanning = false, showReplyCard = false, showChatProjects = false
     var filmConfigurationID = UUID()
     var plannerKind = PlannerKind.builtin, cloudProvider = CloudProvider.openAI, cloudAPIKey = "", cloudModel = ""
+    var cloudModelInfo: [String:CloudWire.ModelInfo] = [:]
+    func cloudGeneration(for model:String) -> CloudWire.Generation { .init(requiredMaxTokens:64000) }
     var resolvedCloudModel = "", cloudBaseURL = "", detecting = false, lookupCount = 0
     var keyboardDismissRequest = 0, chatDraft = "", chatMessages: [ChatMessage] = [], chatImportKind = ""
     var suggestions: [String] = [], notices: [String] = []

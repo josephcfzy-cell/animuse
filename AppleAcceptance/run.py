@@ -47,6 +47,9 @@ PRODUCTION = tuple(
     )
 ) + (
     "AnimuseNativeTests/StoryReviewPolicyTests/testSceneCleanupKeepsGradientTargetsAndRequiresVisibleFocusForeground",
+    "AnimuseNativeTests/StoryReviewPolicyTests/testReasoningUsesProviderSettingsWithoutAnAppOutputCap",
+    "AnimuseNativeTests/StoryReviewPolicyTests/testAnthropicUsesAdvertisedModelOutputAndEffort",
+    "AnimuseNativeTests/StoryReviewPolicyTests/testServiceProfilesRetainLegacySettingsAndSeparateCredentialSlots",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testMohoAttachmentCanStageAnEditableFilmActor",
     "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives",
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testPictureSpanCacheReusesUntouchedAndMovedCuts",

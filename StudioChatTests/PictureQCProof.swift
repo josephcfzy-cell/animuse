@@ -268,8 +268,10 @@ extension StudioChatTests {
             for optIn in [false,true] {
                 var draft = PlannerContext(project:p)
                 vm.addPictureHints(to:&draft,followUp:optIn ? "看看第24帧":nil)
-                let request = CloudWire.chatRequest(.init(provider:provider,baseURL:"https://example.invalid/qc14/v1",
-                    apiKey:"fixture",model:"unit",system:CloudPlanner.systemPrompt(context:draft),user:"看看第24帧",feedback:[]))
+                var input = CloudWire.ChatInput(provider:provider,baseURL:"https://example.invalid/qc14/v1",
+                    apiKey:"fixture",model:"unit",system:CloudPlanner.systemPrompt(context:draft),user:"看看第24帧",feedback:[])
+                input.generation.requiredMaxTokens = 64000
+                let request = CloudWire.chatRequest(input)
                 guard let body = request.httpBody, let json = try JSONSerialization.jsonObject(with:body) as? [String:Any],
                       let messages = json["messages"] as? [[String:String]] else { check(false,"QC wire serialization"); continue }
                 let sys = (json["system"] as? String) ?? messages.first(where:{$0["role"] == "system"})?["content"] ?? ""

@@ -59,7 +59,8 @@ extension FilmAgentTests {
     static func directorWireChecks() async {
         func service(_ route: String, _ provider: CloudProvider) -> DirectorService {
             .init(provider: provider, url: "https://director.invalid/\(route)/v1", key: DirectorWireFixture.sensitive,
-                  model: "fixture-model", trace: ProductionTrace(), protocolClass: DirectorWireFixture.self)
+                  model: "fixture-model", trace: ProductionTrace(), generation:.init(requiredMaxTokens:64000),
+                  protocolClass: DirectorWireFixture.self)
         }
         func assertFailure<T: Decodable>(_ type: T.Type, _ route: String, _ expected: String,
                                          provider: CloudProvider, budget: TimeInterval) async {
