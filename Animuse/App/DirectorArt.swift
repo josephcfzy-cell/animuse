@@ -316,9 +316,14 @@ struct DirectorDrawing:Decodable {
 
         /// Never guess anatomy from an artist's colours. Split only a
         /// declared contiguous tail, with all other painter order preserved.
-        private func guide(_ shapes:[VectorShape], mouths:Rect) -> Guide? {
+        private func guide(_ shapes:[VectorShape], mouths:Rect, offset:Int) -> Guide? {
             guard let counts = faceInk, counts.count == 2, (1...5).contains(counts[0]),
                   (1...2).contains(counts[1]), shapes.count > counts[0]+counts[1] else { return nil }
+            guard let source = pieces.first(where: { $0.part == "头" }),
+                  source.paths.count > counts[0]+counts[1],
+                  source.paths.suffix(counts[0]+counts[1]).allSatisfy({
+                      DirectorDrawing.usableContour(DirectorDrawing.moved(contourAsWritten($0), by: offset))
+                  }) else { return nil }
             let eye = VectorArt(shapes:Array(shapes.dropLast(counts[1]).suffix(counts[0]))).bounds
             let brow = VectorArt(shapes:Array(shapes.suffix(counts[1]))).bounds
             let head = VectorArt(shapes:Array(shapes.dropLast(counts[0]+counts[1]))).bounds
@@ -337,7 +342,7 @@ struct DirectorDrawing:Decodable {
             let parts = try DirectorDrawing(pieces:pieces).parts()
             // The mouth shapes belong to the head the model drew, so they move
             // with it when the drawing is moved onto the stage.
-            let offset = DirectorDrawing.stageOffset(pieces.flatMap { $0.paths })
+            let offset = DirectorDrawing.stageOffset(pieces.flatMap(\.paths).map(contourAsWritten))
             let shapes = mouths.map { $0.map { DirectorDrawing.moved(contourAsWritten($0), by: offset) } }
             let bad = DirectionFailure("请绘制 4 个在头部范围内、位置一致且高度递增的口型。")
             guard shapes.count == 4, let ink = parts.first(where:{ $0.joint == "头" })?.art else { throw bad }
@@ -359,7 +364,8 @@ struct DirectorDrawing:Decodable {
                 prior = box.height
                 poses.append(art.shapes)
             }
-            return (parts,poses,guide(ink.shapes,mouths:VectorArt(shapes:poses.flatMap { $0 }).bounds))
+            let mouthBounds = VectorArt(shapes:poses.flatMap { $0 }).bounds
+            return (parts,poses,guide(ink.shapes,mouths:mouthBounds,offset:offset))
         }
     }
 
@@ -581,6 +587,14 @@ struct DirectorScenery: Codable, Sendable {
         "Location: \(name)\nShared art direction: \(board.sharedArtDirection)\nStory data: \(brief)\nShots: " + board.shots.map(\.beat).joined(separator:" / ")
     }
 
+    static let focusInstructions = "\nThis location is used for rack focus. Include at least one separate foreground:true layer visibly inside the canvas, narrow along an edge or low along the bottom."
+
+    static func visibleForeground(_ layer: Layer) -> Bool {
+        let bounds = layer.bounds
+        return layer.tags.contains("film-original-foreground") && bounds.maxX > 0 &&
+            bounds.minX < 1920 && bounds.maxY > 0 && bounds.minY < 1080
+    }
+
     private static func validContour(_ value:String) -> Bool {
         guard value.utf8.count <= 1200,
               value.range(of:#"^[A-Fa-f0-9]{6} M -?[0-9]{1,4} -?[0-9]{1,4}( (L( -?[0-9]{1,4}){2}|Q( -?[0-9]{1,4}){4}|C( -?[0-9]{1,4}){6})){2,48} Z$"#,options:.regularExpression) != nil else { return false }
@@ -615,19 +629,26 @@ struct DirectorScenery: Codable, Sendable {
         var ink = background.trimmingCharacters(in: .whitespacesAndNewlines)
         if ink.count == 7, ink.first == "#" { ink = String(ink.dropFirst()); tinted = true }
         for (index, piece) in pieces.enumerated() {
-            let paths = piece.paths.map(contourAsWritten).filter(Self.usableContour)
+            var paths: [String] = []
+            var retainedIndices: [Int:Int] = [:]
+            for (oldIndex, rawPath) in piece.paths.enumerated() {
+                let path = contourAsWritten(rawPath)
+                guard Self.usableContour(path) else { continue }
+                retainedIndices[oldIndex] = paths.count
+                paths.append(path)
+            }
             contours += piece.paths.count - paths.count
             guard !paths.isEmpty else { layers += 1; continue }
-            var lightsKept = piece.lights ?? []
-            if !lightsKept.isEmpty {
-                var seen = Set<Int>()
-                let valid = lightsKept.filter { light in
-                    light.path < paths.count && (0...360).contains(light.angle) && seen.insert(light.path).inserted
-                        && light.to.range(of: #"^[A-Fa-f0-9]{6}$"#, options: .regularExpression) != nil
-                }
-                lights += lightsKept.count - min(valid.count, 8)
-                lightsKept = Array(valid.prefix(8))
+            let originalLights = piece.lights ?? []
+            var seen = Set<Int>()
+            let validLights = originalLights.compactMap { light -> Piece.Light? in
+                guard let path = retainedIndices[light.path], (0...360).contains(light.angle),
+                      light.to.range(of: #"^[A-Fa-f0-9]{6}$"#, options: .regularExpression) != nil,
+                      seen.insert(path).inserted else { return nil }
+                return .init(path: path, to: light.to, angle: light.angle)
             }
+            let lightsKept = Array(validLights.prefix(8))
+            lights += originalLights.count - lightsKept.count
             // The name is what the editor lists the layer by. One that is
             // missing, too long, invisible or already taken gives way to the
             // layer's own number.
@@ -657,7 +678,7 @@ struct DirectorScenery: Codable, Sendable {
         return (DirectorScenery(background: ink, pieces: kept), report.joined(separator: "、"))
     }
 
-    func layers() throws -> [Layer] {
+    func layers(requiresFocusForeground: Bool = false) throws -> [Layer] {
         // The same text is the model's correction hint. It names the rule and
         // the layer by number, never the provider's own words.
         func invalid(_ reason: String) -> DirectionFailure {
@@ -715,6 +736,9 @@ struct DirectorScenery: Codable, Sendable {
             if foreground { layer.tags.append("film-original-foreground") }
             result.append(layer)
         }
+        if requiresFocusForeground, !result.contains(where: Self.visibleForeground) {
+            throw invalid("前景移焦需要至少一层在画幅内可见、贴边或贴底的独立 foreground 原画")
+        }
         return result
     }
 }
@@ -736,7 +760,8 @@ extension DirectorScenery.Piece {
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         name = (try? box.decode(String.self, forKey: .name)) ?? ""
-        paths = (try? box.decode([Contour].self, forKey: .paths))?.compactMap(\.string) ?? []
+        // Keep unreadable slots until cleanup remaps the lights' source indices.
+        paths = (try? box.decode([Contour].self, forKey: .paths))?.map { $0.string ?? "" } ?? []
         foreground = try? box.decode(Bool.self, forKey: .foreground)
         lights = try? box.decode([Light].self, forKey: .lights)
     }

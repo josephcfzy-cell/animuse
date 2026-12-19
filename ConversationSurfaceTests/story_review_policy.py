@@ -137,8 +137,10 @@ assert "settled.foreground = nil; foreground.append(index + 1)" in scenery
 assert 'let invalid = DirectionFailure(' not in scenery, "every refusal says which rule it broke"
 for phrase in ("标了 foreground，但前景只能窄贴画面一侧", "\\(which)第 \\(contour + 1) 条轮廓不合规", "pieces 需要 3–16 层"):
     assert phrase in scenery, phrase
-ordered(scenery, "let paths = piece.paths.map(contourAsWritten).filter(Self.usableContour)", "lightsKept = Array(valid.prefix(8))",
+ordered(scenery, "guard Self.usableContour(path) else { continue }", "retainedIndices[oldIndex] = paths.count",
+        "let path = retainedIndices[light.path]", "lightsKept = Array(validLights.prefix(8))",
         "names.insert(name)", "settled.foreground = nil; foreground.append(index + 1)")
+ordered(scenery, "if requiresFocusForeground, !result.contains(where: Self.visibleForeground)", "return result")
 ordered(asked, "scenery.settled()", "场景 · 本机清理 · ", "try await validate(value)")
 omit = between(service, "mutating func omitUnusablePerformances(", "\n    }\n")
 assert "FilmSceneContinuity.initial(cast.count) : shots[i - 1].end" in omit

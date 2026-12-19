@@ -36,6 +36,7 @@ PRODUCTION = tuple(
         "testActorAngleCutUsesOneEditableDrawingAcrossShutter",
         "testContinuousStoryTurnBuildsEditableBridgeAcrossExposure",
         "testSpeakingRearTurnKeepsOnePropAndFollowsTheSameMouthClock",
+        "testSpeakingArtKeepsMouthAndFaceRegistrationDuringCleanup",
         "testWholePoseCorrectionPreservesKeysPaintAndBindReference",
         "testStoryDepthRackPreservesActorRegistration",
         "testShotMotionRetakePreservesNonlinearCurvesOutsideCut",
@@ -45,6 +46,7 @@ PRODUCTION = tuple(
         "testSeriesContinuityRestoresOldAssetsAndRejectsReopenedThreads",
     )
 ) + (
+    "AnimuseNativeTests/StoryReviewPolicyTests/testSceneCleanupKeepsGradientTargetsAndRequiresVisibleFocusForeground",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testMohoAttachmentCanStageAnEditableFilmActor",
     "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives",
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testPictureSpanCacheReusesUntouchedAndMovedCuts",

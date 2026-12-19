@@ -1260,7 +1260,10 @@ struct DirectorBoard: Codable, Equatable {
                 owners[key] = shot.moves.firstIndex(of:"接住") ?? giver
             }
         }
-        guard shots.contains(where:{ $0.carry != nil || $0.moves.contains(where:{ $0 != "静候" }) }) else {
+        guard shots.contains(where:{
+            $0.actorView != nil || $0.listenerReaction != nil || $0.carry != nil ||
+                $0.moves.contains(where:{ $0 != "静候" })
+        }) else {
             throw DirectionFailure("分镜中没有表演动作，请补充动作。")
         }
         if shots.contains(where:{ $0.cameraTiming != nil }), let body = FilmAgentStory.storyBody(brief) {
@@ -2140,10 +2143,15 @@ extension DirectorService {
             throw DirectionFailure("视觉返修超出本轮三件原创资产的范围，未保存工程。")
         }
         var revisedSets = sets, revisedProps = props
+        let focus = DirectorStage.foregroundFocusLocation(brief,board:board,places:locations)
         for name in setNames.sorted() {
             let correction = "\nVisual review rejected this set's appearance or lighting. Redraw this same named location, preserve the story, actor floor and continuity, and improve visual clarity and design. Do not alter cast or props."
-            let revised = try await ask(DirectorScenery.self,system:DirectorScenery.instructions+correction,
-                                         input:DirectorScenery.input(name:name,brief:brief,board:board)) { _ = try $0.layers() }
+            let needsForeground = focus == name
+            let depth = needsForeground ? DirectorScenery.focusInstructions : ""
+            let revised = try await ask(DirectorScenery.self,system:DirectorScenery.instructions+correction+depth,
+                                         input:DirectorScenery.input(name:name,brief:brief,board:board)) {
+                _ = try $0.layers(requiresFocusForeground:needsForeground)
+            }
             revisedSets[name] = revised
         }
         for name in propNames.sorted() {

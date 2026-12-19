@@ -303,6 +303,23 @@ final class StoryReviewPolicyTests: XCTestCase {
         XCTAssertEqual(try settled.scene.layers().count, 4)
     }
 
+    func testSceneCleanupKeepsGradientTargetsAndRequiresVisibleFocusForeground() throws {
+        func edge(_ x: Int) -> String { "3A4A6B M \(x) 100 L \(x+80) 100 L \(x+80) 800 L \(x) 800 Z" }
+        let main = edge(20), shade = edge(110), offscreen = edge(-240), unsafe = edge(500)
+        let json = #"{"background":"2B3A67","pieces":[{"name":"far","paths":["\#(unsafe)","\#(unsafe)","\#(unsafe)","\#(unsafe)"]},{"name":"near","paths":[17,"invalid",{"path":"\#(main)"},"\#(shade)","\#(main)","\#(shade)"],"foreground":true,"lights":[{"path":-1,"to":"332211","angle":90},{"path":0,"to":"331122","angle":45},{"path":1,"to":"001122","angle":45},{"path":2,"to":"ABCD12","angle":120},{"path":3,"to":"DEF012","angle":50}]},{"name":"outside","paths":["\#(offscreen)","\#(offscreen)","\#(offscreen)","\#(offscreen)"],"foreground":true}]}"#
+        let scene = try JSONDecoder().decode(DirectorScenery.self,from:Data(json.utf8)).settled().scene
+        let layers = try scene.layers(requiresFocusForeground:true)
+        let near = try XCTUnwrap(layers.first(where:{ $0.name == "near" })?.art)
+        XCTAssertEqual(near.shapes[0].gradient?.toHex,"#ABCD12")
+        XCTAssertEqual(near.shapes[1].gradient?.toHex,"#DEF012")
+        XCTAssertNil(near.shapes[2].gradient)
+        XCTAssertNil(near.shapes[3].gradient)
+        let demoted = try JSONDecoder().decode(DirectorScenery.self,
+            from:Data(json.replacingOccurrences(of:main,with:unsafe).utf8)).settled().scene
+        XCTAssertNoThrow(try demoted.layers())
+        XCTAssertThrowsError(try demoted.layers(requiresFocusForeground:true))
+    }
+
     /// One scene answer in three began most of its contours with a curve
     /// instead of a move. The first control point is where the shape starts,
     /// so the move is written in and the scene keeps those contours.

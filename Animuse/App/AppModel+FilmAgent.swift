@@ -1533,19 +1533,26 @@ extension AppModel {
                 saveProgress()
                 if !assets.hasBackdrop {
                     let places = try FilmAgentStory.locations(brief,board:board)
-                    for name in places where originalSets[name] == nil {
+                    let focus = DirectorStage.foregroundFocusLocation(brief,board:board,places:places)
+                    var visited = Set<String>()
+                    for name in places where visited.insert(name).inserted {
                         try check()
+                        let needsForeground = focus == name
+                        if let existing = originalSets[name],
+                           !needsForeground || (try? existing.layers(requiresFocusForeground:true)) != nil { continue }
                         phase = "绘制原创场景 · " + name
                         update(phase,0.19)
                         let set: DirectorScenery
-                        if let existing = series?.sets?[name], (try? existing.layers()) != nil {
+                        if let existing = series?.sets?[name],
+                           (try? existing.layers(requiresFocusForeground:needsForeground)) != nil {
                             set = existing
                             filmAgent.steps.append("复用布景 · " + name)
                         } else {
-                            let depth = DirectorStage.requestsStageDepth(brief) ?
-                                "\nInclude one separate foreground edge layer with foreground:true for depth and focus. Keep the actor's face and central playing area clear." : ""
+                            let depth = needsForeground ? DirectorScenery.focusInstructions : ""
                             set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions+depth,
-                                input:DirectorScenery.input(name:name,brief:brief,board:board)) { _ = try $0.layers() }
+                                input:DirectorScenery.input(name:name,brief:brief,board:board)) {
+                                    _ = try $0.layers(requiresFocusForeground:needsForeground)
+                                }
                             filmAgent.steps.append("原创布景 · " + name)
                         }
                         try check()
@@ -2633,11 +2640,11 @@ extension AppModel {
             guard let exporting = exportTask else { throw DirectionFailure("导出未启动。") }
             let ticket = exportEpoch
             filmAgentExportID = ticket
-            play()
             await withTaskCancellationHandler(operation:{ await exporting.value },onCancel:{ exporting.cancel() })
             try Task.checkCancellation()
             guard committed == documentEpoch, revision == committedVersion, exportEpoch == ticket else { throw CancellationError() }
-            guard let url = exportResult, url.isFileURL, url.pathExtension.lowercased() == "mp4",
+            guard let url = exportResult else { throw DirectionFailure(exportMessage ?? "未收到完整视频文件。") }
+            guard url.isFileURL, url.pathExtension.lowercased() == "mp4",
                   let values = try? url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey]),
                   values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? 0) > 0 else {
                 throw DirectionFailure("未收到完整视频文件。")
@@ -2647,8 +2654,8 @@ extension AppModel {
             if options.includeAudio, let freshStereoMix {
                 phase = "复核成片声音"
                 audioReceipt = try await FilmAgentMedia.verifySound(url,reference:freshStereoMix,starts:starts)
-                phase = "复核成片画面"
             } else { audioReceipt = nil }
+            phase = "复核成片画面"
             let pictureFindings = try await FilmAgentMedia.verify(url,duration:film.duration,audio:options.includeAudio,starts:starts,
                                                                   preview:deliveryReference)
             try Task.checkCancellation()
@@ -2683,6 +2690,7 @@ extension AppModel {
             assistantNote("\(origin) · 《\(film.name)》已完成，\(seconds) 秒、\(count) 镜、\(sound)。已另存可编辑工程和 MP4。\(castingNote)\(soundNote)\(pictureNote)" +
                 (findingLabels.isEmpty ? "" : "\n" + findingLabels.joined(separator:"\n")))
             trace.step("Agent 已验证 MP4 · \(seconds*24) 帧时间戳 · 逐帧闪帧与镜内停顿复核 · 音轨=\(options.includeAudio)")
+            play()
         } catch {
             guard documentEpoch == (committed ?? start) else {
                 filmAgent = FilmAgentState()

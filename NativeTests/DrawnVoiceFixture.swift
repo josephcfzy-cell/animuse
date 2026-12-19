@@ -435,14 +435,21 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         }
         p.camera.exposureFrameTime = nil
         let speaker = try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:art.poses,in:&p)
-        let levels = (0..<cut.count).map { $0.isMultiple(of:3) ? 1 : 3 }
+        let sourceLevels = (0..<cut.count).map { frame in
+            frame < 5 ? 0 : frame == 6 ? 4 : frame.isMultiple(of:3) ? 1 : 3
+        }
+        let levels = try FilmAgentStory.exposures(sourceLevels,target:speaker,generated:true,in:&p)
         try FilmAgentStory.applySpeech(levels,target:speaker,startFrame:cut.lowerBound,to:&p)
         var coverage = FilmDialogueOverlap.Coverage()
         try DirectorStage.attachRearTurnMouths([0:speaker],board:board,cuts:cuts,in:&p,coverage:&coverage)
         let spans = try XCTUnwrap(coverage.rearTurns[speaker]?.first)
         let clock = p.frameClock
         let mouth = try XCTUnwrap(p.layer(spans.mouth))
+        XCTAssertEqual(mouth.childIDs.count,5)
         let front = try XCTUnwrap(p.layer(speaker))
+        let rounded = try XCTUnwrap(p.layer(try XCTUnwrap(front.childIDs.last)))
+        XCTAssertTrue(rounded.tags.contains("film-rounded-vowel"))
+        XCTAssertFalse(rounded.boundBoneIDs.isEmpty)
         for f in spans.visible {
             let t = clock.seconds(f), pose = Pose(project:p,time:t)
             XCTAssertEqual(mouth.anim.switchIndex.value(at:t),front.anim.switchIndex.value(at:t))
@@ -453,6 +460,50 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertFalse(away.isVisible(try XCTUnwrap(away.activeSwitchChild(mouth))))
         _ = try FilmAgentStory.frameSpeech([.init(target:speaker,frame:cut.lowerBound,levels:levels)],
             cuts:cuts.map(\.lowerBound)+[cuts.last!.upperBound],overlap:coverage,in:&p)
+        var implicitGrip = board
+        implicitGrip.shots[1].prop = nil
+        implicitGrip.shots[1].carry = nil
+        let continued = try DirectorStage.compile(implicitGrip,brief:"连续转身，背面镜头",seconds:9,
+            sources:[.drawing(original)],original:Project(),includeScenery:false,actorAngles:[view:rear])
+        let retained = try XCTUnwrap(continued.layers.first(where: { $0.tags.contains("film-prop:book") }))
+        XCTAssertTrue(retained.tags.contains("director:prop-turn:"+String(cut.lowerBound+3)))
+        implicitGrip.shots[1].turnIntoView = nil
+        XCTAssertThrowsError(try DirectorStage.compile(implicitGrip,brief:"拍背面镜头",seconds:9,
+            sources:[.drawing(original)],original:Project(),includeScenery:false,actorAngles:[view:rear])) {
+            XCTAssertTrue(($0 as? DirectionFailure)?.message.contains("未覆盖该演员手中的道具") == true)
+        }
+    }
+
+    func testSpeakingArtKeepsMouthAndFaceRegistrationDuringCleanup() throws {
+        let data = DrawnVoiceFixture.drawing(left:false)
+        let decoder = JSONDecoder()
+        let original = try decoder.decode(DirectorDrawing.Speaking.self,from:data).checked()
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        var pieces = try XCTUnwrap(json["pieces"] as? [[String:Any]])
+        let head = try XCTUnwrap(pieces.firstIndex(where:{ $0["part"] as? String == "头" }))
+        for i in pieces.indices {
+            pieces[i]["y"] = try XCTUnwrap(pieces[i]["y"] as? Int)-10
+            let paths = try XCTUnwrap(pieces[i]["paths"] as? [String])
+            pieces[i]["paths"] = paths.map { DirectorDrawing.moved($0,by:-10) }
+        }
+        var headPaths = try XCTUnwrap(pieces[head]["paths"] as? [String])
+        let crown = try XCTUnwrap(headPaths.firstIndex(where: { $0.contains("-530") }))
+        headPaths[crown] = String(headPaths[crown].dropLast(2))
+        pieces[head]["paths"] = headPaths
+        json["pieces"] = pieces
+        let mouths = try XCTUnwrap(json["mouths"] as? [[String]])
+        json["mouths"] = mouths.map { $0.map { DirectorDrawing.moved($0,by:-10) } }
+        let fixed = try decoder.decode(DirectorDrawing.Speaking.self,from:JSONSerialization.data(withJSONObject:json)).checked()
+        XCTAssertEqual(fixed.poses,original.poses)
+        XCTAssertEqual(fixed.parts.first(where:{ $0.joint == "头" })?.pivot,
+                       original.parts.first(where:{ $0.joint == "头" })?.pivot)
+        XCTAssertNotNil(fixed.guide)
+        headPaths[headPaths.count-1] = "unreadable"
+        pieces[head]["paths"] = headPaths
+        json["pieces"] = pieces
+        let missingBrow = try decoder.decode(DirectorDrawing.Speaking.self,from:JSONSerialization.data(withJSONObject:json)).checked()
+        XCTAssertEqual(missingBrow.poses,original.poses)
+        XCTAssertNil(missingBrow.guide)
     }
 
     func testWholePoseCorrectionPreservesKeysPaintAndBindReference() throws {
@@ -487,10 +538,12 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         p.layers = [DirectorStage.vector("远景",ink,-800),DirectorStage.vector("前景",ink,400),
                     DirectorStage.vector("角色",ink,30)]
         p.layers[0].tags = ["film-set:"+name]
-        p.layers[1].tags = ["film-set:"+name]
+        p.layers[1].tags = ["film-set:"+name,"film-original-foreground"]
         let actor = p.layers[2].id
         let before = Pose(project:p,time:0).layerTransform[actor]
         let places = Array(repeating:name,count:cuts.count)
+        XCTAssertEqual(DirectorStage.foregroundFocusLocation("前景移焦，分层视差",board:board,places:places),name)
+        XCTAssertNil(DirectorStage.foregroundFocusLocation("分层视差",board:board,places:places))
         let shot = try XCTUnwrap(DirectorStage.applyStageDepth("前景移焦，分层视差",board:board,cuts:cuts,places:places,in:&p))
         let start = p.frameClock.seconds(cuts[shot].lowerBound)
         let end = p.frameClock.seconds(cuts[shot].upperBound-1)
@@ -623,8 +676,24 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             let s = edit.frameClock.seconds(f)
             XCTAssertEqual(b.anim.rotation.value(at:s),a.anim.rotation.value(at:s),accuracy:0.001)
         }
-        XCTAssertEqual(try head(base,"阿洛").anim,try head(edit,"阿洛").anim)
-        XCTAssertEqual(edit.camera,base.camera)
+        // Fresh production assigns fresh key IDs. All curve parameters must
+        // match after aligning IDs by key index.
+        func aligned<T>(_ animation:T, with reference:T, tracks:[WritableKeyPath<T,Track>]) -> T {
+            var copy = animation
+            for path in tracks {
+                var track = copy[keyPath:path]
+                let other = reference[keyPath:path]
+                for i in track.keys.indices where other.keys.indices.contains(i) {
+                    track.keys[i].id = other.keys[i].id
+                }
+                copy[keyPath:path] = track
+            }
+            return copy
+        }
+        let other = try head(base,"阿洛").anim
+        XCTAssertEqual(aligned(try head(edit,"阿洛").anim,with:other,
+                               tracks:[\.x,\.y,\.rotation,\.scaleX,\.scaleY,\.opacity,\.switchIndex]),other)
+        XCTAssertEqual(aligned(edit.camera,with:base.camera,tracks:[\.zoom,\.x,\.y]),base.camera)
         board.shots[1].listenerReaction = .init(actor:0,toward:0)
         XCTAssertThrowsError(try board.checked(brief:"灯塔湾"))
     }

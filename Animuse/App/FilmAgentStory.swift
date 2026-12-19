@@ -708,6 +708,7 @@ enum FilmAgentStory {
         var cel = DirectorStage.vector(p.layers[i].name+" · 圆唇",shaped.shapes,open.order)
         cel.parentID = target
         cel.tags = ["film-rounded-vowel"]
+        DirectorStage.inheritDrawnHeadBinding(open,into:&cel,in:p)
         if let mood = open.pointAnimation {
             var track = VectorPointAnimation(art:shaped)
             for key in mood.keys {
@@ -917,13 +918,17 @@ enum FilmAgentStory {
                     try Task.checkCancellation()
                     let frame = take.frame+i
                     guard let shot = shots.firstIndex(where:{ $0.contains(frame) }) else { throw invalid }
-                    if turns.contains(where:{ $0.away.contains(frame) }) { continue }
+                    let pose = Pose(project:project,time:clock.seconds(frame))
+                    if turns.contains(where:{ $0.away.contains(frame) }) {
+                        guard pose.activeSwitchChild(original)?.id == original.childIDs[min(value,original.childIDs.count-1)],
+                              DirectorStage.hidesOriginalMouthDuringTurn(original,frame:frame,in:project) else { throw invalid }
+                        continue
+                    }
                     let mouth: Layer
                     if let turn = turns.first(where:{ $0.visible.contains(frame) }) {
                         guard let relay = project.layer(turn.mouth),relay.childIDs.count == original.childIDs.count else { throw invalid }
                         mouth = relay
                     } else { mouth = original }
-                    let pose = Pose(project:project,time:clock.seconds(frame))
                     guard let active = pose.activeSwitchChild(mouth),
                           active.id == mouth.childIDs[min(value,mouth.childIDs.count-1)],
                           let receiver = resolved[active.id],pose.isVisible(receiver) else { throw invalid }

@@ -73,6 +73,21 @@ enum DirectorStage {
             && !["不要视差","关闭景深","不要景深","不要分层视差","不要前景移焦"].contains(where:s.contains)
     }
 
+    private static func requestsForegroundFocus(_ brief:String) -> Bool {
+        let routing = FilmAgentStory.routingBrief(brief)
+        return requestsStageDepth(brief) && ["前景移焦","焦点从前景移到人物"].contains(where:routing.contains)
+    }
+
+    private static func stageDepthShot(_ board:DirectorBoard) -> Int {
+        board.shots.firstIndex { $0.beat.contains("移焦") || $0.beat.contains("换焦") }
+            ?? board.shots.firstIndex { ["推进","主角","对手","中间角色"].contains($0.lens) } ?? 0
+    }
+
+    static func foregroundFocusLocation(_ brief:String,board:DirectorBoard,places:[String]) -> String? {
+        let index = stageDepthShot(board)
+        return requestsForegroundFocus(brief) && places.indices.contains(index) ? places[index] : nil
+    }
+
     /// Attach the same native lens to the project preview and movie export.
     /// Characters, their contact props and lighting stay registered at 10 m.
     static func applyStageDepth(_ brief:String,board:DirectorBoard,cuts:[Range<Int>],places:[String],
@@ -83,14 +98,14 @@ enum DirectorStage {
               p.camera.multiplane == nil else {
             throw DirectionFailure("分层视差需要本次原创布景和普通机位，无法叠加已有的精确定时镜头。")
         }
-        let rack = ["前景移焦","焦点从前景移到人物"].contains(where:brief.contains)
-        let index = board.shots.firstIndex { $0.beat.contains("移焦") || $0.beat.contains("换焦") }
-            ?? board.shots.firstIndex { ["推进","主角","对手","中间角色"].contains($0.lens) } ?? 0
+        let rack = requestsForegroundFocus(brief)
+        let index = stageDepthShot(board)
         var draft = p
         for place in Set(places) {
             let members = draft.layers.indices.filter { draft.layers[$0].tags.contains("film-set:"+place) }
             let foreground = members.filter { draft.layers[$0].order >= 400 }
-            guard !members.isEmpty,(!rack || place != places[index] || !foreground.isEmpty) else {
+            guard !members.isEmpty,(!rack || place != places[index] ||
+                foreground.contains(where: { DirectorScenery.visibleForeground(draft.layers[$0]) })) else {
                 throw DirectionFailure("前景移焦需要该镜有独立前景原画。请用原创分层布景。")
             }
             let distant = members.filter { draft.layers[$0].order < 400 }
@@ -3685,7 +3700,7 @@ enum DirectorStage {
         _ = try throwNotes(board,seconds:seconds,in:p)
         _ = try originalPerformanceNotes(board,in:p)
         let alternates = try installActorAngles(board,cuts:cuts,blocking:blocking,rigs:rigs,
-                                                sources:sources,art:actorAngles,original:original,in:&p)
+                                                sources:sources,art:actorAngles,possessions:possessions,original:original,in:&p)
         try checkFraming(board,cuts:cuts,rigs:rigs,alternates:alternates,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         for actor in profilePlates.keys {
@@ -4413,7 +4428,8 @@ enum DirectorStage {
     /// one version of the actor per cut, including shutter samples.
     private static func installActorAngles(_ board:DirectorBoard,cuts:[Range<Int>],
                                            blocking:[FilmSceneContinuity.Staging],rigs:[Rig],sources:[Source],
-                                           art:[DirectorBoard.ActorView:[DirectorPart]],original:Project,
+                                           art:[DirectorBoard.ActorView:[DirectorPart]],
+                                           possessions:[String:PropContinuity],original:Project,
                                            in p:inout Project) throws -> [Int:[Layer]] {
         let views = board.actorViews
         guard Set(art.keys) == views else { throw DirectionFailure("分镜使用的角色角度原画尚未齐备。") }
@@ -4453,6 +4469,15 @@ enum DirectorStage {
                     let turning = show && board.shots[shot].turnIntoView == true
                     visible.setKey(time:clock.seconds(cut.lowerBound),value:show && !turning ? 1 : 0)
                     if !show { continue }
+                    let carried = possessions.compactMap { name,timeline -> String? in
+                        guard let last = timeline.moments.last(where:{ $0.shot <= shot }),
+                              (last.receiver ?? last.holder) == actor else { return nil }
+                        return name
+                    }
+                    guard carried.count <= (turning ? 1 : 0),
+                          board.shots[shot].prop.map(carried.contains) ?? true else {
+                        throw DirectionFailure("镜 \(shot+1) 的角度切换未覆盖该演员手中的道具。持物转身一次只能接续前镜的一件道具。")
+                    }
                     let stage = blocking[shot]
                     guard cut.count >= 12,stage.start == stage.end,stage.recalled == nil else {
                         throw DirectionFailure("镜 \(shot+1) 的角色角度切换要求原地站立且至少半秒。")
@@ -4471,7 +4496,7 @@ enum DirectorStage {
                             throw DirectionFailure("连续转身需要前一镜保留站位，且目标镜至少两秒。")
                         }
                         let start = cut.lowerBound+3, end = start+18
-                        let prop = board.shots[shot].prop
+                        let prop = carried.first
                         let turn = try angleBridge(from:rigs[actor],to:rig,span:start..<end,
                                                    angle:view.angle == .front ? 45 : 110,
                                                    carrying:prop != nil,backEnd:view.angle == .back ? cut.upperBound : nil,in:&p)
@@ -4613,11 +4638,12 @@ enum DirectorStage {
     static func hidesOriginalMouthDuringTurn(_ mouth:Layer,frame:Int,in p:Project) -> Bool {
         let owner = "director:rear-turn-owner:", span = "director:rear-turn-span:"
         return p.layers.contains { bridge in
-            guard let link = bridge.tags.first(where:{ $0.hasPrefix(owner) }),
+            guard bridge.tags.contains("turn:stage"),let link = bridge.tags.first(where:{ $0.hasPrefix(owner) }),
                   let root = UUID(uuidString:String(link.dropFirst(owner.count))),
                   let label = bridge.tags.first(where:{ $0.hasPrefix(span) }) else { return false }
             let fields = label.dropFirst(span.count).split(separator:":").compactMap { Int($0) }
-            guard fields.count == 3,frame >= fields[0],frame < fields[2] else { return false }
+            guard fields.count == 3,fields[0] >= 0,fields[0] < fields[1],fields[1]-fields[0] == 18,
+                  fields[1] < fields[2],frame >= fields[0],frame < fields[2] else { return false }
             return p.descendants(ofLayer:root).contains(mouth.id)
         }
     }
