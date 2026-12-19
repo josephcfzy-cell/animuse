@@ -1136,6 +1136,38 @@ public enum MeshBuilder {
 
 }
 
+
+extension Project {
+    /// Apply exactly one native weight-paint transfer. Both UI and prepared
+    /// document edits use the same validation and atomic assignment.
+    @discardableResult
+    mutating func transferSkinPaint(from id:UUID,to target:UUID) throws -> Int {
+        guard let source = layer(id),let i = layerIndex(target),
+              canEditLocalLayer(target),
+              let paint = MeshBuilder.transferPaint(from:source,to:layers[i],in:self)
+        else { throw WeightTransferError.incompatible }
+        let old = layers[i].weightOverrides ?? [:]
+        let changed = paint.reduce(0) { $0+(old[$1.key] == $1.value ? 0 : 1) }
+        guard changed > 0 else { throw WeightTransferError.unchanged }
+        var candidate = self
+        candidate.layers[i].weightOverrides = paint
+        try ProjectFile.validate(candidate)
+        self = candidate
+        return changed
+    }
+}
+
+enum WeightTransferError: LocalizedError {
+    case incompatible, unchanged
+
+    var errorDescription: String? {
+        switch self {
+        case .incompatible: return "请选择共享同一套骨骼和绑定姿势的两个平滑蒙皮矢量层，两层须在涂刷区域重叠。"
+        case .unchanged: return "目标网格已经使用这些权重。"
+        }
+    }
+}
+
 // MARK: - Live layer and group path constraints
 
 private extension Pose {

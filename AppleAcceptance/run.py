@@ -60,12 +60,13 @@ PRODUCTION = tuple(
     "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives",
     "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testOrderedRedrawKeepsSmoothWeightsInkAndHistoricalPoses",
     "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testCrossTopologyRedrawKeepsPaintedSkinGridAndHistoricalKeys",
+    "AnimuseNativeTests/PerspectiveTurnAcceptanceTests/testMovingTurnKeepsAnExplicitSubframeContactSample",
     "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testTransferPaintBetweenDifferentBindSpaceGrids",
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testPictureSpanCacheReusesUntouchedAndMovedCuts",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testLayerRotationPatchesAnExistingNativeValueWithoutResampling",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testLayerScalePatchesOnlyTheExistingNativeAxisValue",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testExistingOpacityAndCameraZoomKeysKeepTheirSourceClocks",
-    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseCameraPanPreservesOtherAxisAndAnimatedDepth",
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseCameraPanAndZoomPreserveAnimatedDepth",
 )
 EXTRA = PRODUCTION + (
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedOrderAndLongerTailMatchNativeFrames",

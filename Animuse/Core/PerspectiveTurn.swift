@@ -596,7 +596,8 @@ extension Project {
     @discardableResult
     mutating func bakePerspectiveTurn(fromRoot: UUID, toRoot: UUID, start: Double, end: Double,
                                       degrees: Double = 90, crossing: Double = 0.5,
-                                      allowOcclusion: Bool = false, followMotion: Bool = false) throws -> UUID {
+                                      allowOcclusion: Bool = false, followMotion: Bool = false,
+                                      motionTimes: [Double]? = nil) throws -> UUID {
         try Task.checkCancellation()
         try ProjectFile.validate(self)
         guard fromRoot != toRoot, let group = rigSetList.first(where: {
@@ -641,6 +642,13 @@ extension Project {
         var tracks: [TurnTrack] = []
         var spent = 0
         let frames = Int(last - first)
+        let frameTimes = (Int(first)...Int(last)).map(frameClock.seconds)
+        let samples = motionTimes ?? frameTimes
+        if motionTimes != nil {
+            guard followMotion,samples.count <= 1600,samples.first == lo,samples.last == hi,
+                  zip(samples,samples.dropFirst()).allSatisfy({ $0.1-$0.0 > 1e-7 }),
+                  Set(samples).isSuperset(of:frameTimes) else { throw PerspectiveTurnError.time }
+        }
         let containers = try rigContainers(of: group.id)
         for id in containers {
             guard let outer = rigSetList.first(where: { $0.rootIDs.contains(id) }),
@@ -650,7 +658,7 @@ extension Project {
         }
         func append(_ source: TurnSurface, _ target: TurnSurface, _ changed: Bool) throws {
             let pair = try TurnPair(source, target, rankChanged: changed)
-            spent += pair.count * (frames + 1) * (pair.split ? 2 : 1)
+            spent += pair.count * samples.count * (pair.split ? 2 : 1)
             guard pair.count <= 4096, spent <= 1_000_000, tracks.count < 128 else { throw PerspectiveTurnError.budget }
             tracks.append(TurnTrack(pair))
         }
@@ -696,15 +704,14 @@ extension Project {
                         colorHex: "#42C6BA", tags: ["turn:bridge"])
         if followMotion { root.tags.append("turn:motion") }
         var seenSource = false, seenTarget = false
-        for i in 0...frames {
+        for (i,t) in samples.enumerated() {
             try Task.checkCancellation()
-            let t = frameClock.seconds(Int(first) + i)
             let resample = followMotion && i > 0
             let source = resample ? try view(fromRoot, t) : a
             let target = resample ? try view(toRoot, t) : b
             seenSource = seenSource || source.parts.contains(where: { $0.opacity > 0.001 })
             seenTarget = seenTarget || target.parts.contains(where: { $0.opacity > 0.001 })
-            let u = Double(i) / Double(frames)
+            let u = motionTimes == nil ? Double(i) / Double(frames) : (t-lo)/(hi-lo)
             let smooth = u * u * (3 - 2 * u)
             let projection = TurnProjection(source, target, angle: degrees * Angle.deg2rad,
                                             u: smooth, preserveContacts: followMotion)
@@ -728,7 +735,7 @@ extension Project {
                     guard let x, let y else { throw PerspectiveTurnError.names(pair.a.name) }
                     current = try TurnPair(x, y, rankChanged: false, following: pair)
                     if current.split && !tracks[j].split {
-                        spent += pair.count * (frames + 1)
+                        spent += pair.count * samples.count
                         guard spent <= 1_000_000 else { throw PerspectiveTurnError.budget }
                     }
                 }

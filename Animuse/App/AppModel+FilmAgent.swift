@@ -1374,7 +1374,7 @@ extension AppModel {
                     instruction += "\n动作接切 matches the preceding shot's same named actor and stationary gesture. For those two adjacent shots keep that actor's end x unchanged. Use the same moves token: 挥手, 点头, 摇头 or 鞠躬. Preserve the requested lens. Do not invent any new JSON fields."
                 }
                 if DirectorStage.requestsStageFocus(brief) {
-                    instruction += "\nMark each requested focus pull with 移焦 or 换焦 in that shot's beat. For each explicitly specified direction, write 焦点从前景移到人物, 焦点从人物移到前景, 焦点从背景移到人物, 焦点从人物移到背景, 焦点从前景移到背景 or 焦点从背景移到前景 in that beat. Each focus shot needs at least one second and visible art at both requested depths."
+                    instruction += "\nMark each requested focus pull with 移焦 or 换焦 in that shot's beat. For each explicitly specified direction, write 焦点从前景移到人物, 焦点从人物移到前景, 焦点从背景移到人物, 焦点从人物移到背景, 焦点从前景移到背景 or 焦点从背景移到前景 in that beat. Each focus shot needs at least one second and visible art at both requested depths. When this shot needs specific rack timing, set focusTiming:{\"start\":50,\"end\":80,\"curve\":\"linear\"}. Integer percentages 0–100 with a gap of at least 25, easing linear/easeIn/easeOut/easeInOut. This changes only focus, independently of cameraTiming."
                 }
                 let wantsTurn = DirectorBoard.requestsActorTurn(brief)
                 if wantsTurn || DirectorBoard.ActorAngle.allCases.contains(where:{ $0.isRequested(in:brief) }) {
@@ -2584,7 +2584,8 @@ extension AppModel {
             #if !ANIMUSE_FILM_HOST
             for cue in focusCues ?? [] {
                 let cut = board.cuts(seconds)[cue.shot]
-                let frames = [cut.lowerBound,cut.lowerBound+cut.count/2,cut.upperBound-1]
+                guard let ramp = cue.window(cut) else { throw DirectionFailure("交付核对未找到移焦时段。") }
+                let frames = [ramp.lowerBound,ramp.lowerBound+(ramp.upperBound-ramp.lowerBound)/2,ramp.upperBound]
                 try await waitForRender()
                 let stills = try await worker.reviewFrames(film,frames:frames)
                 try check()
@@ -2898,7 +2899,11 @@ private actor FilmAgentWorker {
                 }
             }
         }
-        let keys = edit.changes.flatMap(\.keys).filter { $0.cel != nil || $0.value != nil || abs($0.delta ?? 0) > 0.001 }.map(\.frame).sorted()
+        let keys = edit.changes.flatMap(\.keys).filter {
+            $0.cel != nil || $0.value != nil || $0.holdUntil != nil || abs($0.delta ?? 0) > 0.001
+        }.map { knot in
+            knot.holdUntil.map { knot.frame+($0-knot.frame)/2 } ?? knot.frame
+        }.sorted()
         let focus = keys.isEmpty ? cut.count/2 : keys[keys.count/2]
         var selected = Set(proof.prefix(3).map(\.frame))
         for f in [cut.lowerBound+focus,cut.lowerBound+cut.count/4,cut.lowerBound+3*cut.count/4] where selected.count < 3 {

@@ -34,7 +34,7 @@ public enum ChatPlanner {
         "camera_shake": "镜头晃动", "camera_follow": "镜头跟随", "text": "文字", "text_style": "文字样式", "prop": "道具", "particles": "粒子",
         "effect": "效果", "gradient": "渐变背景", "background": "背景色", "dynamics": "弹簧物理", "smartbone": "智能骨骼",
         "save_action": "保存动作", "apply_action": "复用动作", "cycle": "循环", "svg": "矢量图形", "bind": "自动绑骨", "autorig": "单图绑骨",
-        "remove": "删除", "weights": "刷权重", "autoweights": "修权重", "constraint": "角度限制", "marker": "标记", "scatter": "散布",
+        "remove": "删除", "weights": "刷权重", "autoweights": "修权重", "weight_transfer": "迁移权重", "constraint": "角度限制", "marker": "标记", "scatter": "散布",
         "cloth": "布料", "modifier": "关键帧修饰", "retime": "变速", "speed": "变速", "iktarget": "IK 手柄",
         "blend": "混合模式", "mask": "图层蒙版", "speak": "说话", "gesture": "换个手型", "cutout": "去背景", "clip": "片段设置", "transform": "调整位置大小", "recolor": "换颜色", "raw": "摆姿势",
     ].merging(Dictionary(uniqueKeysWithValues: StudioRegistry.operations.map { ($0.rawValue,$0.title) })) { _, title in title }

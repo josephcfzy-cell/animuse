@@ -495,8 +495,7 @@ extension TimelineEditing {
             return !p.linkedSceneList.contains { $0.bones.values.contains(id) }
                 && p.bone(id)?.tags.contains(where:{ $0.hasPrefix("animuse:linked:") }) != true
         case .layer(let id, _), .switchLayer(let id):
-            return !p.linkedSceneList.contains { $0.groupID == id || $0.layers.values.contains(id) }
-                && p.layer(id)?.tags.contains(where:{ $0.hasPrefix("animuse:linked:") }) != true
+            return p.canEditLocalLayer(id)
         }
     }
 

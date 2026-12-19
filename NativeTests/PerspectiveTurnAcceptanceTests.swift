@@ -43,6 +43,41 @@ final class PerspectiveTurnAcceptanceTests: XCTestCase {
         }
     }
 
+    func testMovingTurnKeepsAnExplicitSubframeContactSample() throws {
+        var p = Project(name:"亚帧转身")
+        p.fps = 24; p.duration = 2
+        let clock = p.frameClock
+        let sample = clock.seconds(8)+0.25/24
+        var first = Bone(name:"侧面",head:Vec2(300,350))
+        first.anim.x.setKey(time:0,value:0,easing:.linear)
+        first.anim.x.setKey(time:sample,value:22,easing:.linear)
+        first.anim.x.setKey(time:1,value:0,easing:.linear)
+        var second = Bone(name:"正面",head:first.head)
+        second.anim = first.anim
+        p.bones = [first,second]
+        for bone in p.bones {
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#AA5533",
+                commands:Shapes.circle(center:Vec2(300,350),r:20))])
+            p.layers.append(Layer(name:"袖口",kind:.vector,art:art,bounds:art.bounds,
+                                  boundBoneIDs:[bone.id],bindingMode:.rigid))
+        }
+        try p.addRigSet(name:"视角",roots:[first.id,second.id])
+        let source = p
+        let times = ((0...24).map(clock.seconds)+[sample]).sorted()
+        let bridge = try p.bakePerspectiveTurn(fromRoot:first.id,toRoot:second.id,start:0,end:1,
+                                               followMotion:true,motionTimes:times)
+        let restored = try ProjectFile.decode(JSONEncoder().encode(p))
+        let bone = try XCTUnwrap(restored.bone(bridge))
+        XCTAssertEqual(bone.anim.x.value(at:sample),22,accuracy:1e-8)
+        XCTAssertEqual(bone.anim.x.keys.map(\.time),times)
+        let surface = try XCTUnwrap(restored.layers.first(where:{ $0.tags.contains("turn:surface") }))
+        XCTAssertEqual(surface.pointAnimation?.keys.map(\.time),times)
+        var invalid = source
+        XCTAssertThrowsError(try invalid.bakePerspectiveTurn(fromRoot:first.id,toRoot:second.id,start:0,end:1,
+                                                              followMotion:true,motionTimes:[0,sample,1]))
+        XCTAssertEqual(invalid,source)
+    }
+
     private func checkPreservedMotion(_ seed: Project, from a: Bone, to b: Bone) throws {
         var p = seed
         for i in p.bones.indices {

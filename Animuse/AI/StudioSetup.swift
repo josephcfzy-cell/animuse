@@ -78,7 +78,7 @@ extension StudioActions {
         let s = prompt.lowercased()
         let normalized = s.filter { !$0.isWhitespace }
         if StudioShotFraming.claims(normalized) || StudioMasterPicture.claims(normalized) || StudioMasterSoundTake.claims(normalized) || StudioMasterRoll.claims(normalized) || StudioMasterLift.claims(normalized) || StudioMasterInsertSpan.claims(normalized) || StudioMasterRelocate.claims(normalized) || StudioMasterOverwrite.claims(normalized) || StudioMasterExtract.claims(normalized) || StudioMasterSlip.claims(normalized) || StudioMasterSlide.claims(normalized) { return true }
-        if StudioBoneSquashStretch.mentions(normalized) { return true }
+        if StudioBoneSquashStretch.mentions(normalized) || StudioWeightTransfer.claims(prompt) { return true }
         if StudioBatchEdit.allCases.contains(where:{ normalized.contains($0.title.lowercased()) }) { return true }
         if StudioProduction.multiRequest(normalized) { return true }
         if ["色板","横向弯曲","纵向弯曲","点群弯曲","节点扰动"].contains(where:normalized.contains) { return true }
@@ -144,6 +144,12 @@ extension StudioActions {
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
         if StudioRigHold.claims(prompt) || plan.actions.contains(where:StudioRigHold.isHold) {
             return StudioToolScope.reply(StudioRigHold.help)
+        }
+        if StudioWeightTransfer.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioWeightTransfer.id }) {
+            guard let action = StudioWeightTransfer.command(prompt), !plan.clearFirst, plan.actions == [action] else {
+                return StudioToolScope.reply(StudioWeightTransfer.help)
+            }
+            return plan
         }
         if StudioRigGroupEdit.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioRigGroupEdit.id }) {
             guard let a = StudioRigGroupEdit.command(prompt), !plan.clearFirst, plan.actions == [a]

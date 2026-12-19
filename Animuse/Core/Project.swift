@@ -4090,6 +4090,12 @@ public struct Project: Codable, Hashable {
     // MARK: Lookups
 
     public func layer(_ id: UUID?) -> Layer? { id.flatMap { l in layers.first { $0.id == l } } }
+
+    func canEditLocalLayer(_ id:UUID) -> Bool {
+        !linkedSceneList.contains { $0.groupID == id || $0.layers.values.contains(id) } &&
+            layer(id)?.tags.contains(where:{ $0.hasPrefix("animuse:linked:") }) != true
+    }
+
     public func bone(_ id: UUID?) -> Bone? { id.flatMap { b in bones.first { $0.id == b } } }
     /// Draw order: children of a switch layer inherit their parent's position so they render in place.
     public var sortedLayers: [Layer] {

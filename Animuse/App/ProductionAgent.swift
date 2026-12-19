@@ -744,6 +744,7 @@ struct DirectorBoard: Codable, Equatable {
         var cue:MusicCue? = nil
         var cueAt:Int? = nil
         var cameraTiming:CameraTiming? = nil
+        var focusTiming:CameraTiming? = nil
         var gestureTiming:[GestureTiming]? = nil
         var originalPerformance:[OriginalPerformance]? = nil
         // Only for a non-contact ensemble whose projected bodies should stay separate.
@@ -1110,6 +1111,12 @@ struct DirectorBoard: Codable, Equatable {
                 guard timing.valid, ["推进","拉远"].contains(s.lens),
                       !["固定机位","锁定机位","横移","定镜"].contains(where:s.beat.contains) else {
                     throw DirectionFailure("\(shot) 的 cameraTiming 只用于推进或拉远，不可同时固定或横移。start、end 为 0–100 整数百分比，间隔至少 25；curve 只用 linear、easeIn、easeOut、easeInOut。")
+                }
+            }
+            if let timing = s.focusTiming {
+                guard timing.valid,DirectorStage.requestsStageFocus(brief),
+                      ["移焦","换焦","焦点从"].contains(where:s.beat.contains) else {
+                    throw DirectionFailure("\(shot) 的 focusTiming 须对应明确要求的移焦。start、end 为整数百分比，间隔至少 25，curve 为 linear、easeIn、easeOut 或 easeInOut。")
                 }
             }
             guard s.moves.count == cast.count else {

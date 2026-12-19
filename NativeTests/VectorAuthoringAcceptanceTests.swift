@@ -118,6 +118,23 @@ final class VectorAuthoringAcceptanceTests:XCTestCase {
         let saved = try ProjectFile.decode(JSONEncoder().encode(p))
         XCTAssertEqual(saved.layers[1].weightOverrides,paint)
         XCTAssertEqual(saved.layers[0].weightOverrides,source.weightOverrides)
+        let text = "迁移权重 从 旧袖口 到 新袖口"
+        let plan = try XCTUnwrap(StudioPhrases.plan(text))
+        XCTAssertEqual(StudioToolFinder.id("迁移权重"),"weight_transfer")
+        XCTAssertEqual(plan.actions.first?.target,"新袖口")
+        XCTAssertEqual(plan.actions.first?.switchTo,"旧袖口")
+        var original = p
+        original.layers[1].weightOverrides = [3:[a.id:1]]
+        let review = PreparedPlan(plan,project:original,at:0)
+        let candidate = try XCTUnwrap(review.editedProject)
+        XCTAssertEqual(candidate.layers[1].weightOverrides,paint)
+        XCTAssertEqual(candidate.layers[0],source)
+        XCTAssertEqual(candidate.bones,original.bones)
+        XCTAssertNil(PreparedPlan(plan,project:candidate,at:0).editedProject)
+        var wrongDirection = plan
+        wrongDirection.actions[0].target = "旧袖口"
+        wrongDirection.actions[0].switchTo = "新袖口"
+        XCTAssertTrue(StudioActions.checkedModelPlan(wrongDirection,prompt:text).actions.isEmpty)
         var unsupported = target
         unsupported.boundBoneIDs = [b.id]
         XCTAssertNil(MeshBuilder.transferPaint(from:source,to:unsupported,in:p))

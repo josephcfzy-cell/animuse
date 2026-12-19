@@ -13,6 +13,11 @@ enum StudioPhrases {
     }
 
     static func plan(_ prompt: String) -> PlanSpec? {
+        if StudioWeightTransfer.claims(prompt) {
+            guard let action = StudioWeightTransfer.command(prompt) else { return StudioToolScope.reply(StudioWeightTransfer.help) }
+            var result = PlanSpec(); result.title = StudioWeightTransfer().title; result.actions = [action]
+            return result
+        }
         if StudioPlaneTravel.claims(prompt) {
             guard let a = StudioPlaneTravel.command(prompt) else { return StudioToolScope.reply(StudioPlaneTravel.help) }
             var result = PlanSpec(); result.title = "图层纵深"; result.actions = [a]

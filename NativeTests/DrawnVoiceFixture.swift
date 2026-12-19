@@ -407,18 +407,19 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         var p = Project(name:"双视角脚底定位")
         p.fps = 24
         p.duration = 2
-        func rig(_ name:String,scale:Double,y:Double,in project:inout Project) -> DirectorStage.Rig {
+        func rig(_ name:String,scale:Double,y:Double,mirror:Bool = false,in project:inout Project) -> DirectorStage.Rig {
             var group = Layer(name:name,kind:.group)
             for frame in 0..<48 {
                 let time = project.frameClock.seconds(frame)
                 group.anim.x.setKey(time:time,value:620+Double(frame)*1.2,easing:.linear)
                 group.anim.y.setKey(time:time,value:y,easing:.linear)
             }
-            group.anim.scaleX = Track(defaultValue:scale)
+            let sx: Double = mirror ? -scale : scale
+            group.anim.scaleX = Track(defaultValue:sx)
             group.anim.scaleY = Track(defaultValue:scale)
-            group.anim.scaleX.setKey(time:0,value:scale)
+            group.anim.scaleX.setKey(time:0,value:sx)
             group.anim.scaleY.setKey(time:0,value:scale)
-            let root = Bone(name:name+"躯干",head:Vec2(0,-120),length:30)
+            let root = Bone(name:name+"躯干",head:Vec2(0,-120),length:30,tags:["director:drawn-root"])
             project.bones.append(root)
             let base = project.layers.count
             project.layers.append(group)
@@ -457,6 +458,30 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
                 }
                 XCTAssertLessThan(toes[0].distance(to:toes[1]),1e-4)
             }
+        }
+
+        var reflection = Project(name:"反向行走")
+        reflection.fps = 24; reflection.duration = 2
+        let walker = rig("镜像原稿",scale:0.9,y:854,mirror:true,in:&reflection)
+        reflection.layers[walker.base].pivot = Vec2(2,10)
+        for frame in 0..<48 {
+            reflection.layers[walker.base].anim.x.setKey(time:reflection.frameClock.seconds(frame),
+                                                          value:620-0.7*Double(frame),easing:.linear)
+        }
+        let reference = reflection
+        XCTAssertTrue(try DirectorStage.lockDrawnWalk(walker,cut:0..<48,in:&reflection,shutter:true))
+        XCTAssertEqual(reflection.layers[walker.base].anim.scaleX,reference.layers[walker.base].anim.scaleX)
+        XCTAssertEqual(reflection.layers[walker.base].anim.x,reference.layers[walker.base].anim.x)
+        let legIndex = try XCTUnwrap(walker.joints["近腿"])
+        let footIndex = try XCTUnwrap(walker.drawnLimbs["近腿"]?.last)
+        let first = Pose(project:reflection,time:0)
+        let nearID = reflection.layers[legIndex].id
+        let firstMatrix = try XCTUnwrap(first.layerTransform[nearID])
+        let toe = firstMatrix.apply(first.boneTail(reflection.bones[footIndex]))
+        for time in [1.0/24,8.5/24,18.0/24] {
+            let pose = Pose(project:reflection,time:time)
+            let matrix = try XCTUnwrap(pose.layerTransform[nearID])
+            XCTAssertLessThan(matrix.apply(pose.boneTail(reflection.bones[footIndex])).distance(to:toe),1e-5)
         }
     }
 
@@ -711,8 +736,9 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
 
     func testRackFromForegroundToBackgroundUsesTheActualSceneryPlane() throws {
         let brief = "焦点从前景移到背景"
+        let timing = DirectorBoard.CameraTiming(start:60,end:90,curve:.linear)
         let board = DirectorBoard(title:"远景移焦",setting:"灯塔湾",cast:[.init(name:"林舟",design:"蓝色外衣")],shots:[
-            .init(beat:brief,lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:brief,lens:"全景",moves:["静候"],end:[34],weight:1,focusTiming:timing),
             .init(beat:"等待",lens:"全景",moves:["静候"],end:[34],weight:1),
             .init(beat:"收尾",lens:"全景",moves:["静候"],end:[34],weight:1)
         ])
@@ -727,11 +753,19 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         p.layers[2].tags = ["film-set:"+board.setting,"film-original-foreground"]
         let cuts = board.cuts(9), places = Array(repeating:board.setting,count:3)
         let cues = try DirectorStage.applyStageDepth(brief,board:board,cuts:cuts,places:places,in:&p)
-        XCTAssertEqual(cues,[.init(shot:0,from:.foreground,to:.background)])
+        XCTAssertEqual(cues,[.init(shot:0,from:.foreground,to:.background,timing:timing)])
+        let ramp = try XCTUnwrap(cues?.first?.window(cuts[0]))
+        XCTAssertEqual(ramp,try XCTUnwrap(timing.window(cuts[0])))
+        XCTAssertGreaterThan(ramp.lowerBound,cuts[0].count/2)
+
         let lens = try XCTUnwrap(p.camera.multiplane)
         let depth = try XCTUnwrap(p.layers[1].planeDistance)
         XCTAssertGreaterThan(depth,MultiplaneCamera.reference)
         XCTAssertEqual(lens.focusDistance(at:0),7)
+        let start = p.frameClock.seconds(ramp.lowerBound), end = p.frameClock.seconds(ramp.upperBound)
+        XCTAssertEqual(lens.focusDistance(at:start),7)
+        XCTAssertEqual(lens.focusDistance(at:(start+end)/2),(7+depth)/2,accuracy:1e-8)
+        XCTAssertEqual(lens.focusDistance(at:end),depth,accuracy:1e-8)
         XCTAssertEqual(lens.focusDistance(at:p.frameClock.seconds(cuts[0].upperBound-1)),depth,accuracy:1e-8)
         XCTAssertEqual(lens.focusDistance(at:p.frameClock.seconds(cuts[1].lowerBound)),MultiplaneCamera.reference)
     }
@@ -1108,6 +1142,26 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertEqual(outside.effectiveOpacity(result.layers[1]),1,accuracy:1e-7)
         let bad = ShotMotionRetake(changes:[.init(channel:index+1,keys:[.init(frame:12,delta:12,value:60)])])
         XCTAssertThrowsError(try bad.applying(to:p,cut:cut,roster:roster))
+
+        var moving = p
+        moving.bones[0].anim.rotation.setKey(time:0,value:5,easing:.easeInOut)
+        moving.bones[0].anim.rotation.setKey(time:3,value:22,easing:.linear)
+        let hold = ShotMotionRetake(changes:[
+            .init(channel:index+1,keys:[.init(frame:12,value:60,curve:.linear,holdUntil:18)])
+        ])
+        let held = try hold.applying(to:moving,cut:cut,roster:roster)
+        for time in [36.0/24,38.5/24,42.0/24] {
+            XCTAssertEqual(held.bones[0].anim.rotation.value(at:time),60,accuracy:1e-7)
+        }
+        for frame in [12,24,47,62] {
+            let time = p.frameClock.seconds(frame)
+            XCTAssertEqual(held.bones[0].anim.rotation.value(at:time),
+                           moving.bones[0].anim.rotation.value(at:time),accuracy:1e-7)
+        }
+        let overlap = ShotMotionRetake(changes:[
+            .init(channel:index+1,keys:[.init(frame:12,value:60,holdUntil:18),.init(frame:17,value:55)])
+        ])
+        XCTAssertThrowsError(try overlap.applying(to:moving,cut:cut,roster:roster))
     }
 
     func testHeldDrawingRetakeSurvivesReopenUndoAndRedoWithoutTouchingMouth() throws {

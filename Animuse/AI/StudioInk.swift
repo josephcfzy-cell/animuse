@@ -447,3 +447,57 @@ extension StudioInk {
         }
     }
 }
+
+
+struct StudioWeightTransfer: StudioOperation {
+    static let id = "weight_transfer"
+    static let help = "请写「迁移权重 从 旧袖口 到 新袖口」，明确两个本机图层。"
+    let rawValue = Self.id
+    let title = "迁移权重"
+    let spec = "Only on explicit 迁移权重 从 SOURCE 到 TARGET. target is the exact destination vector layer name or UUID; switchTo is the exact painted source layer name or UUID. Both share the same smooth skeleton and bind registration. Interpolate painted skin weights in bind space over the overlapping mesh area. Static, no keys, no implicit source or destination."
+    let requiredNumbers: [ActionSpec.CodingKeys] = []
+
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    func prerequisite(in p:Project) -> String? {
+        p.layers.contains { $0.kind == .vector && $0.bindingMode == .smooth && $0.weightOverrides?.isEmpty == false }
+            ? nil : "needs_painted_smooth_vector_layer"
+    }
+
+    func valid(_ a:ActionSpec) -> Bool {
+        guard a.preset == rawValue, StudioSuite.validName(a.target), StudioSuite.validName(a.switchTo),
+              TargetResolver.normalize(a.target) != TargetResolver.normalize(a.switchTo) else { return false }
+        var expected = ActionSpec()
+        expected.preset = rawValue
+        expected.target = a.target
+        expected.switchTo = a.switchTo
+        return expected == a
+    }
+
+    func apply(_ a:ActionSpec,at t:Double,in p:inout Project) -> (end:Double,status:String) {
+        guard valid(a),let source = StudioActions.exactLayer(a.switchTo,in:p),
+              let target = StudioActions.exactLayer(a.target,in:p) else { return (t,"bad weight transfer") }
+        do {
+            let count = try p.transferSkinPaint(from:source.id,to:target.id)
+            return (t,"「\(source.name)」→「\(target.name)」迁移 \(count) 个顶点")
+        } catch { return (t,"bad weight transfer: "+error.localizedDescription) }
+    }
+
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+
+    static func claims(_ source:String) -> Bool {
+        source.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("迁移权重")
+    }
+
+    static func command(_ source:String) -> ActionSpec? {
+        let name = #"([^;；/\r\n]{1,96}?)"#
+        let phrase = #"迁移权重\s+从\s+"# + name + #"\s+到\s+"# + name
+        guard let words = StudioPhrases.match(phrase,source.trimmingCharacters(in:.whitespacesAndNewlines))
+        else { return nil }
+        var action = ActionSpec()
+        action.preset = id
+        action.target = words[2].trimmingCharacters(in:.whitespaces)
+        action.switchTo = words[1].trimmingCharacters(in:.whitespaces)
+        return Self().valid(action) ? action : nil
+    }
+}

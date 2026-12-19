@@ -106,7 +106,7 @@ final class MohoOverlayAcceptanceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf:original),bytes)
     }
 
-    func testSparseCameraPanPreservesOtherAxisAndAnimatedDepth() throws {
+    func testSparseCameraPanAndZoomPreserveAnimatedDepth() throws {
         var p = Project(name:"带纵深的原生摄影机")
         p.fps = 24
         p.duration = 2
@@ -117,6 +117,7 @@ final class MohoOverlayAcceptanceTests: XCTestCase {
             let t = p.frameClock.seconds(frame)
             p.camera.x.setKey(time:t,value:x,easing:.linear)
             p.camera.y.setKey(time:t,value:y,easing:.linear)
+            p.camera.zoom.setKey(time:t,value:1.2,easing:.linear)
         }
         p.camera.useTrackCenter = true
         let (_, doc, _) = try MohoExchange.prepared(MohoExchange.encode(p).bytes)
@@ -138,8 +139,10 @@ final class MohoOverlayAcceptanceTests: XCTestCase {
         var edited = baseline
         let key = try XCTUnwrap(edited.camera.x.keys.firstIndex(where:{ $0.time == 1 }))
         edited.camera.x.keys[key].value += 32
+        let zoom = try XCTUnwrap(edited.camera.zoom.keys.firstIndex(where:{ $0.time == 1 }))
+        edited.camera.zoom.keys[zoom].value = 1.35
         let patch = try MohoOverlay.preview(edited,original:original)
-        XCTAssertEqual(patch.receipt.changedValues,1)
+        XCTAssertEqual(patch.receipt.changedValues,2)
         let (_, patched, _) = try MohoExchange.prepared(patch.output.bytes)
         let settings = try XCTUnwrap(patched["animated_values"] as? [String:Any])
         let stored = try XCTUnwrap(settings["camera_track"] as? [String:Any])
@@ -149,7 +152,19 @@ final class MohoOverlayAcceptanceTests: XCTestCase {
         XCTAssertEqual(values.map { $0["z"] },positions.map { $0["z"] })
         let returned = patch.output.preview.project.camera
         XCTAssertEqual(returned.x.value(at:1),edited.camera.x.value(at:1),accuracy:1e-7)
-        XCTAssertEqual(returned.zoom.keys.map(\.value),baseline.camera.zoom.keys.map(\.value))
+        XCTAssertEqual(returned.zoom.keys.map(\.time),baseline.camera.zoom.keys.map(\.time))
+        XCTAssertEqual(returned.zoom.value(at:1),1.35,accuracy:1e-8)
+        let zoomBefore = try XCTUnwrap(channels["camera_zoom"] as? [String:Any])
+        let zoomAfter = try XCTUnwrap(settings["camera_zoom"] as? [String:Any])
+        let beforeValues = try XCTUnwrap(zoomBefore["val"] as? [Double])
+        let afterValues = try XCTUnwrap(zoomAfter["val"] as? [Double])
+        XCTAssertEqual(zoomBefore["when"] as? [Int],zoomAfter["when"] as? [Int])
+        XCTAssertEqual(afterValues[slot],1.35*2*4.1/3.732051,accuracy:1e-9)
+        XCTAssertEqual(afterValues.enumerated().filter { $0.offset != slot }.map(\.element),
+                       beforeValues.enumerated().filter { $0.offset != slot }.map(\.element))
+        var unsupported = edited
+        unsupported.camera.zoom.setKey(time:0.5,value:1.1)
+        XCTAssertThrowsError(try MohoOverlay.preview(unsupported,original:original))
         XCTAssertEqual(try Data(contentsOf:original),bytes)
     }
 
