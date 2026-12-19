@@ -1,5 +1,21 @@
 import Foundation
 
+/// A contour the model began with a curve instead of a move, or left open.
+/// The first control point of that curve is where the shape starts, and a fill
+/// closes a contour whether or not it says so; the move and the close are
+/// written out, and the contour is read like any other. On 2026-12-19 one
+/// scene answer in three began 22 of its 32 contours this way.
+func contourAsWritten(_ value: String) -> String {
+    let words = value.split(separator: " ").map(String.init)
+    guard words.count >= 3 else { return value }
+    var fixed = words
+    if words.count >= 7, words[1] == "C", Int(words[2]) != nil, Int(words[3]) != nil {
+        fixed = [words[0], "M", words[2], words[3]] + words[1...]
+    }
+    if fixed.last != "Z" { fixed.append("Z") }
+    return fixed.joined(separator: " ")
+}
+
 /// Local cut-outs use stage units, relative to the contact between feet and ground.
 /// The third field of every path is an SVG contour, never markup from a provider.
 struct DirectorPart: Codable {
@@ -108,6 +124,29 @@ struct DirectorPart: Codable {
     }
 }
 
+private extension KeyedDecodingContainer {
+    /// One whole number, wherever the model put a decimal point.
+    func whole(_ key: Key) throws -> Int {
+        if let int = try? decode(Int.self, forKey: key) { return int }
+        let double = try decode(Double.self, forKey: key)
+        guard double.isFinite, abs(double) < 100000 else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "not a coordinate")
+        }
+        return Int(double.rounded())
+    }
+    /// A list of whole numbers, or nil when the field is absent or is not one.
+    func whole(_ key: Key) -> [Int]? {
+        if let ints = try? decode([Int].self, forKey: key) { return ints }
+        guard let doubles = try? decode([Double].self, forKey: key) else { return nil }
+        var ints: [Int] = []
+        for double in doubles {
+            guard double.isFinite, abs(double) < 100000 else { return nil }
+            ints.append(Int(double.rounded()))
+        }
+        return ints
+    }
+}
+
 struct DirectorDrawing:Decodable {
     static let timedArmInstruction = "\nFor this actor's wave, include a separate 近臂 piece pivoted at the shoulder."
     static func requireArm(_ needed:Bool, in parts:[DirectorPart]) throws {
@@ -126,9 +165,39 @@ struct DirectorDrawing:Decodable {
         var embrace:[Int]? = nil
         struct Trail:Decodable {
             let points:[Int]
+            // 60 is the instruction's own example; a trail that names no
+            // stiffness has that one.
             let flex:Int
+            private enum CodingKeys:String, CodingKey { case points, flex }
+            init(points:[Int], flex:Int) { self.points = points; self.flex = flex }
+            init(from decoder: Decoder) throws {
+                let box = try decoder.container(keyedBy: CodingKeys.self)
+                points = box.whole(.points) ?? []
+                flex = (try? box.decode(Int.self, forKey: .flex)) ?? 60
+            }
         }
         var trail:Trail? = nil
+
+        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail }
+        init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil) {
+            self.part = part; self.x = x; self.y = y; self.paths = paths
+            self.limb = limb; self.embrace = embrace; self.trail = trail
+        }
+        // A landmark in the wrong shape is a landmark the drawing does without,
+        // not a failed drawing. On 2026-12-18 an actor's second drawing was
+        // refused whole because "trail" held the points instead of an object.
+        // A number the model wrote as -210.0 is still -210.
+        init(from decoder: Decoder) throws {
+            let box = try decoder.container(keyedBy: CodingKeys.self)
+            part = try box.decode(String.self, forKey: .part)
+            x = try box.whole(.x)
+            y = try box.whole(.y)
+            paths = try box.decode([String].self, forKey: .paths)
+            limb = box.whole(.limb)
+            embrace = box.whole(.embrace)
+            if let trail = try? box.decode(Trail.self, forKey: .trail) { self.trail = trail }
+            else { trail = box.whole(.trail).map { Trail(points: $0, flex: 60) } }
+        }
     }
     var pieces:[Piece]
 
@@ -266,13 +335,17 @@ struct DirectorDrawing:Decodable {
 
         func checked() throws -> (parts:[DirectorPart],poses:[[VectorShape]],guide:Guide?) {
             let parts = try DirectorDrawing(pieces:pieces).parts()
+            // The mouth shapes belong to the head the model drew, so they move
+            // with it when the drawing is moved onto the stage.
+            let offset = DirectorDrawing.stageOffset(pieces.flatMap { $0.paths })
+            let shapes = mouths.map { $0.map { DirectorDrawing.moved(contourAsWritten($0), by: offset) } }
             let bad = DirectionFailure("请绘制 4 个在头部范围内、位置一致且高度递增的口型。")
-            guard mouths.count == 4, let ink = parts.first(where:{ $0.joint == "头" })?.art else { throw bad }
+            guard shapes.count == 4, let ink = parts.first(where:{ $0.joint == "头" })?.art else { throw bad }
             let head = ink.bounds
             var poses: [[VectorShape]] = []
             var origin: Vec2?
             var prior = 0.0
-            for paths in mouths {
+            for paths in shapes {
                 guard (1...4).contains(paths.count), paths.allSatisfy(DirectorDrawing.validContour) else { throw bad }
                 let art = DirectorPart("口型",0,0,paths.joined(separator:"\n")).art
                 let box = art.bounds
@@ -291,75 +364,173 @@ struct DirectorDrawing:Decodable {
     }
 
     private static func validContour(_ d:String) -> Bool {
-        guard d.utf8.count <= 650, d.range(of:#"^[A-Fa-f0-9]{6} M -?[0-9]{1,3} -?[0-9]{1,3}( (L( -?[0-9]{1,3}){2}|Q( -?[0-9]{1,3}){4}|C( -?[0-9]{1,3}){6})){2,30} Z$"#,options:.regularExpression) != nil else { return false }
-        let nums = d.split(separator:" ").dropFirst().compactMap { Int($0) }
-        for (i,v) in nums.enumerated() where !(i%2 == 0 ? -240...240 : -520...0).contains(v) { return false }
+        guard spelled(d) else { return false }
+        for (i,v) in coordinates(d).enumerated() where !(i%2 == 0 ? -240...240 : -520...0).contains(v) { return false }
         return true
     }
+    /// The contour grammar alone, whatever the coordinates say.
+    private static func spelled(_ d:String) -> Bool {
+        d.utf8.count <= 650 && d.range(of:#"^[A-Fa-f0-9]{6} M -?[0-9]{1,3} -?[0-9]{1,3}( (L( -?[0-9]{1,3}){2}|Q( -?[0-9]{1,3}){4}|C( -?[0-9]{1,3}){6})){2,30} Z$"#,options:.regularExpression) != nil
+    }
+    /// x,y pairs of a spelled contour.
+    private static func coordinates(_ d:String) -> [Int] {
+        d.split(separator:" ").dropFirst().compactMap { Int($0) }
+    }
 
+    /// How far down a drawing has to move to stand on the stage, whose top is
+    /// y = -520 and whose floor is y = 0. A crown or hair rising a few units
+    /// above the top, or feet standing a few below the floor, is the whole
+    /// actor a few units off: moved together, every contour stays. Dropping
+    /// only the contours that overshoot took the top off the head, and on
+    /// 2026-12-19 two of three actor drawings in a row had a crown or hair
+    /// above the top. A drawing taller than the stage stays where it is.
+    static func stageOffset(_ contours:[String]) -> Int {
+        let rows = contours.filter { spelled($0) }.map { coordinates($0) }.filter { !$0.isEmpty }
+            .flatMap { $0.enumerated().compactMap { i, v in i%2 == 1 ? v : nil } }
+        guard let low = rows.min(), let high = rows.max(), high-low <= 520 else { return 0 }
+        return max(0,-520-low)-max(0,high)
+    }
+    /// The contour, and every y in it, moved down by `dy`.
+    static func moved(_ path:String, by dy:Int) -> String {
+        guard dy != 0 else { return path }
+        var words = path.split(separator:" ").map(String.init)
+        var second = false
+        for i in 1..<words.count {
+            guard let value = Int(words[i]) else { continue }
+            if second { words[i] = String(value+dy) }
+            second.toggle()
+        }
+        return words.joined(separator:" ")
+    }
+    /// A joint or chain list (x,y pairs) moved down by the same distance.
+    private static func moved(_ values:[Int]?, by dy:Int) -> [Int]? {
+        values.map { $0.enumerated().map { i, v in i%2 == 1 ? v+dy : v } }
+    }
+    private static func onStage(_ pieces:[Piece], by dy:Int) -> [Piece] {
+        guard dy != 0 else { return pieces }
+        return pieces.map { piece in
+            Piece(part:piece.part, x:piece.x, y:piece.y+dy, paths:piece.paths.map { moved($0, by:dy) },
+                  limb:moved(piece.limb, by:dy), embrace:moved(piece.embrace, by:dy),
+                  trail:piece.trail.map { Piece.Trail(points:moved($0.points, by:dy) ?? [], flex:$0.flex) })
+        }
+    }
+
+    /// The most contours one actor is drawn with. The instruction asks for
+    /// 14-48; a model that adds seven more has drawn more, not a worse actor.
+    static let mostContours = 72
+    /// How far a stated joint may lie from its own artwork and still be moved
+    /// onto it. Modellers put the neck just under the chin and the shoulder
+    /// just outside the sleeve: on 2026-12-18 three drawings in a row were
+    /// refused for a joint two to twelve units off its piece.
+    static let jointTolerance = 48.0
+    /// The same allowance for a knee, wrist, toe or palm the model placed a
+    /// little beside the limb it belongs to.
+    private static let chainTolerance = 24.0
+    /// What may be left out of a drawing altogether when its joint is too far off.
+    private static let optionalPieces = ["饰物", "衣带", "尾"]
+
+    /// A contour that is within the grammar and parses to one shape.
+    private static func usableContour(_ path: String) -> Bool {
+        guard validContour(path) else { return false }
+        let art = DirectorPart("", 0, 0, path).art
+        return art.shapes.count == 1 && !art.bounds.isEmpty
+    }
+
+    /// The point moved onto the rectangle, when it lies within `tolerance` of it.
+    private static func attached(_ point: Vec2, to bounds: Rect, tolerance: Double) -> Vec2? {
+        let near = Vec2(min(max(point.x, bounds.minX), bounds.maxX), min(max(point.y, bounds.minY), bounds.maxY))
+        return (point - near).length <= tolerance ? near : nil
+    }
+
+    /// The limb a model described, or nil when it cannot serve. A point a
+    /// little beside the artwork is moved onto it; a six-integer chain keeps
+    /// its knee and ankle when the toe is the part that fails.
+    private static func chain(_ coordinates: [Int], from pivot: Vec2, in bounds: Rect) -> DirectorPart.Limb? {
+        guard [4, 6].contains(coordinates.count),
+              coordinates.enumerated().allSatisfy({ i, v in (i%2 == 0 ? -240...240 : -520...0).contains(v) }) else { return nil }
+        let points = stride(from: 0, to: coordinates.count, by: 2).map { Vec2(Double(coordinates[$0]), Double(coordinates[$0+1])) }
+        let placed = points.map { attached($0, to: bounds, tolerance: chainTolerance) }
+        func limb(_ count: Int) -> DirectorPart.Limb? {
+            guard placed.prefix(count).allSatisfy({ $0 != nil }) else { return nil }
+            let p = placed.prefix(count).map { $0! }
+            let made = DirectorPart.Limb(hinge: p[0], tip: p[1], end: count == 3 ? p[2] : nil)
+            return made.valid(from: pivot, in: bounds) ? made : nil
+        }
+        if let whole = limb(points.count) { return whole }
+        return points.count == 3 ? limb(2) : nil
+    }
+
+    /// The actor as its usable pieces. What the model got wrong on a detail is
+    /// dropped or eased here and the actor stands; only a drawing that lacks a
+    /// head, a torso, its size or most of its contours is refused and redrawn.
     func parts() throws -> [DirectorPart] {
-        let joints = Set(pieces.map(\.part))
-        let n = pieces.reduce(0){ $0+$1.paths.count }
         let bad = DirectionFailure("角色图形不完整。需要头、躯干和至少 14 条有效轮廓，请重绘或用本地素材。")
-        guard (4...9).contains(pieces.count), (14...48).contains(n), joints.count == pieces.count,
+        let read = pieces.map { piece -> Piece in
+            let paths = piece.paths.map(contourAsWritten)
+            guard paths != piece.paths else { return piece }
+            return Piece(part: piece.part, x: piece.x, y: piece.y, paths: paths, limb: piece.limb, embrace: piece.embrace, trail: piece.trail)
+        }
+        let standing = Self.onStage(read, by: Self.stageOffset(read.flatMap(\.paths)))
+        // One contour outside the grammar is one detail of one piece: it goes,
+        // and the piece it belonged to stays.
+        let offered = standing.compactMap { piece -> Piece? in
+            let paths = piece.paths.filter(Self.usableContour)
+            guard !paths.isEmpty else { return nil }
+            return paths.count == piece.paths.count ? piece
+                : Piece(part: piece.part, x: piece.x, y: piece.y, paths: paths, limb: piece.limb, embrace: piece.embrace, trail: piece.trail)
+        }
+        let joints = Set(offered.map(\.part))
+        let n = offered.reduce(0) { $0 + $1.paths.count }
+        guard (4...9).contains(offered.count), (14...Self.mostContours).contains(n), joints.count == offered.count,
               joints.isSubset(of:["远腿","远臂","尾","躯干","头","近腿","近臂","衣带","饰物"]),
-              joints.contains("头"),joints.contains("躯干") else { throw bad }
-        var result:[DirectorPart] = []
-        for p in pieces {
-            guard (-240...240).contains(p.x),(-520...0).contains(p.y),!p.paths.isEmpty else { throw bad }
-            guard p.paths.allSatisfy(Self.validContour) else { throw bad }
-            let part = DirectorPart(p.part,Double(p.x),Double(p.y),p.paths.joined(separator:"\n"))
-            let bounds = part.art.bounds
-            guard part.art.shapes.count == p.paths.count, !bounds.isEmpty else { throw bad }
-            // The provider's joint coordinates must be checked against its
-            // actual parsed art, not only against the global stage rectangle.
-            // An out-of-part pivot produces detached-looking rotation arcs.
-            // Reject and let the existing validated drawing request retry;
-            // guessing a pivot from the centre would invent anatomy.
-            guard bounds.contains(part.pivot) else {
-                throw DirectionFailure("角色部件「\(p.part)」的旋转轴不在该部件原画范围内。请将轴点放在部件与相邻关节的连接位置后重绘。")
+              joints.contains("头"), joints.contains("躯干") else { throw bad }
+        var result: [DirectorPart] = []
+        for p in offered {
+            let paths = p.paths.joined(separator: "\n")
+            let bounds = DirectorPart(p.part, 0, 0, paths).art.bounds
+            guard !bounds.isEmpty else { throw bad }
+            // The joint is checked against the model's own parsed artwork. A
+            // joint a little outside its piece is the attachment the model
+            // meant, two units under the chin or past the shoulder seam, and is
+            // moved onto the edge of that piece. One far away would turn on a
+            // spot that is not its joint: an ornament so drawn is left out, a
+            // head, a torso or a limb is refused and redrawn.
+            guard let joint = Self.attached(Vec2(Double(p.x), Double(p.y)), to: bounds, tolerance: Self.jointTolerance) else {
+                guard Self.optionalPieces.contains(p.part) else {
+                    throw DirectionFailure("角色部件「\(p.part)」的旋转轴不在该部件原画范围内。请将轴点放在部件与相邻关节的连接位置后重绘。")
+                }
+                continue
             }
+            var part = DirectorPart(p.part, joint.x, joint.y, paths)
             if let points = p.embrace {
-                guard p.part == "躯干",points.count == 4,p.limb == nil,p.trail == nil,
-                      points.enumerated().allSatisfy({ i,v in (i%2 == 0 ? -240...240 : -520...0).contains(v) }) else {
-                    throw DirectionFailure("拥抱接触标记必须是躯干的四个整数坐标。")
-                }
+                // An embrace-ready mark is optional; the torso stays without it.
+                guard p.part == "躯干", p.limb == nil, p.trail == nil, points.count == 4 else { result.append(part); continue }
                 let marks = [Vec2(Double(points[0]),Double(points[1])),Vec2(Double(points[2]),Double(points[3]))]
-                guard DirectorPart.validEmbrace(marks,in:bounds) else {
-                    throw DirectionFailure("拥抱标记必须位于躯干范围内且上下分开至少 12 像素。")
-                }
+                guard points.enumerated().allSatisfy({ i,v in (i%2 == 0 ? -240...240 : -520...0).contains(v) }),
+                      DirectorPart.validEmbrace(marks,in:bounds) else { result.append(part); continue }
                 result.append(part.withEmbrace(marks))
                 continue
             }
             if let coordinates = p.limb ?? p.trail?.points {
-                let isTrail = p.trail != nil
-                let labels = isTrail ? ["尾","衣带"] : ["近臂","远臂","近腿","远腿"]
-                let badChain = DirectionFailure(isTrail
-                    ? "原画衣带或尾的 trail 需要 4 或 6 个自身范围内的坐标、各段至少 8 单位且不反折，flex 为 1–100 的整数，不得与 limb 混用。"
-                    : "原画肢体关节描述无效，请修正或省略 limb。")
-                guard labels.contains(p.part), !isTrail || p.limb == nil,
-                      (1...100).contains(p.trail?.flex ?? 1), [4,6].contains(coordinates.count),
-                      coordinates.enumerated().allSatisfy({ i,v in
-                          (i%2 == 0 ? -240...240 : -520...0).contains(v)
-                      }) else {
-                    throw badChain
+                let strip = p.trail != nil
+                let allowed = strip
+                    ? ["尾", "衣带"].contains(p.part) && (1...100).contains(p.trail?.flex ?? 0)
+                    : ["近臂", "远臂", "近腿", "远腿"].contains(p.part)
+                if let chain = allowed ? Self.chain(coordinates, from: part.pivot, in: bounds) : nil {
+                    if let trail = p.trail { part = part.withTrail(.init(chain: chain, flex: trail.flex)) }
+                    else { part = part.withLimb(chain) }
                 }
-                let limb = DirectorPart.Limb(hinge:Vec2(Double(coordinates[0]),Double(coordinates[1])),
-                                            tip:Vec2(Double(coordinates[2]),Double(coordinates[3])),
-                                            end:coordinates.count == 6 ? Vec2(Double(coordinates[4]),Double(coordinates[5])) : nil)
-                guard limb.valid(from:part.pivot,in:bounds) else {
-                    if isTrail { throw badChain }
-                    throw DirectionFailure("原画「\(p.part)」的肘膝、腕踝及可选手掌脚掌端点必须在自身范围内且形成有效的骨链。")
-                }
-                if let trail = p.trail {
-                    result.append(part.withTrail(.init(chain:limb,flex:trail.flex)))
-                } else {
-                    result.append(part.withLimb(limb))
-                }
-            } else {
-                result.append(part)
+                // A strip that cannot bend stays rigid. So does a limb the
+                // model got wrong: on 2026-12-18 an actor was refused twice in
+                // a row for a toe drawn ten units past the foot. The storyboard
+                // is settled against the finished artwork afterwards, so a
+                // performance that needs a joint this drawing lacks is left out
+                // of its shot, not paid for with the whole film.
             }
+            result.append(part)
         }
+        // Pieces left out above may have thinned the actor below its own rule.
+        guard (4...9).contains(result.count) else { throw bad }
         let b = VectorArt(shapes:result.flatMap { $0.art.shapes }).bounds
         guard b.height >= 250,b.width >= 80,b.maxY >= -36 else { throw bad }
         return result
@@ -379,9 +550,27 @@ struct DirectorScenery: Codable, Sendable {
         let paths: [String]
         var foreground: Bool? = nil
         var lights: [Light]? = nil
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights }
+        /// A contour the model wrapped in an object is the same contour.
+        private enum Contour: Decodable {
+            case text(String), wrapped(String?)
+            init(from decoder: Decoder) throws {
+                let value = try decoder.singleValueContainer()
+                if let text = try? value.decode(String.self) { self = .text(text); return }
+                struct Wrapped: Decodable { let path: String? }
+                self = .wrapped((try? value.decode(Wrapped.self))?.path)
+            }
+            var string: String? {
+                switch self {
+                case .text(let path): return path
+                case .wrapped(let path): return path
+                }
+            }
+        }
     }
     let background: String
     let pieces: [Piece]
+    private enum CodingKeys: String, CodingKey { case background, pieces }
 
     static let instructions = """
     Draw one ORIGINAL production background for the supplied story and location. Return strict JSON only.
@@ -401,24 +590,71 @@ struct DirectorScenery: Codable, Sendable {
         }
     }
 
-    /// `foreground` places a layer in front of the actors. It is allowed for
-    /// at most two pieces that keep to one side or sit low along the bottom.
-    /// A model marks a layer that breaks the placement rule: on 2026-12-18 two
-    /// scenes in a row ended at y = 898, two units above the line, and each
-    /// cost the whole film. The layer itself is fine. It keeps its place among
-    /// the depth layers and loses only the placement.
-    /// Returns the one-based numbers of the pieces that lost it.
-    func settlingForeground() -> (scene: DirectorScenery, demoted: [Int]) {
-        var placed = 0, demoted: [Int] = []
-        let settled = pieces.enumerated().map { index, piece -> Piece in
-            var piece = piece
-            guard piece.foreground == true else { return piece }
-            let bounds = DirectorPart(piece.name, 0, 0, piece.paths.joined(separator: "\n")).art.bounds
-            let allowed = placed < 2 && (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900)
-            if allowed { placed += 1 } else { piece.foreground = nil; demoted.append(index + 1) }
-            return piece
+    /// A contour that is within the grammar, parses to one shape and covers area.
+    static func usableContour(_ value: String) -> Bool {
+        guard validContour(value) else { return false }
+        let art = DirectorPart("", 0, 0, value).art
+        return art.shapes.count == 1 && !art.bounds.isEmpty
+    }
+
+    /// What a scene can lose without losing the scene. Every rule the model
+    /// breaks on a detail is repaired here instead of refusing the drawing.
+    /// On 2026-12-18, with the same model, four scenes in a row were refused,
+    /// each for one detail: a foreground band that began two units above the
+    /// line, a layer drawn as a single contour, a contour that did not start
+    /// with M. `foreground` places a layer in front of the actors and is allowed
+    /// for at most two pieces that keep to one side or sit low along the bottom.
+    /// Returns the scene and what was changed, for the diagnostic log.
+    func settled() -> (scene: DirectorScenery, report: String) {
+        var contours = 0, lights = 0, layers = 0, named = 0, placed = 0, tinted = false
+        var foreground: [Int] = []
+        var kept: [Piece] = []
+        var names: Set<String> = []
+        // The instruction says six digits and no #; a model that writes the
+        // usual #RRGGBB has still named one colour.
+        var ink = background.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ink.count == 7, ink.first == "#" { ink = String(ink.dropFirst()); tinted = true }
+        for (index, piece) in pieces.enumerated() {
+            let paths = piece.paths.map(contourAsWritten).filter(Self.usableContour)
+            contours += piece.paths.count - paths.count
+            guard !paths.isEmpty else { layers += 1; continue }
+            var lightsKept = piece.lights ?? []
+            if !lightsKept.isEmpty {
+                var seen = Set<Int>()
+                let valid = lightsKept.filter { light in
+                    light.path < paths.count && (0...360).contains(light.angle) && seen.insert(light.path).inserted
+                        && light.to.range(of: #"^[A-Fa-f0-9]{6}$"#, options: .regularExpression) != nil
+                }
+                lights += lightsKept.count - min(valid.count, 8)
+                lightsKept = Array(valid.prefix(8))
+            }
+            // The name is what the editor lists the layer by. One that is
+            // missing, too long, invisible or already taken gives way to the
+            // layer's own number.
+            var name = piece.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.isEmpty || name.count > 48 || name.rangeOfCharacter(from: .controlCharacters) != nil || names.contains(name) {
+                named += 1
+                name = "第 \(index + 1) 层"
+                var n = 2
+                while names.contains(name) { name = "第 \(index + 1) 层 #\(n)"; n += 1 }
+            }
+            names.insert(name)
+            var settled = Piece(name: name, paths: paths, foreground: piece.foreground, lights: lightsKept.isEmpty ? nil : lightsKept)
+            if settled.foreground == true {
+                let bounds = DirectorPart(name, 0, 0, paths.joined(separator: "\n")).art.bounds
+                let allowed = placed < 2 && (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900)
+                if allowed { placed += 1 } else { settled.foreground = nil; foreground.append(index + 1) }
+            }
+            kept.append(settled)
         }
-        return (DirectorScenery(background: background, pieces: settled), demoted)
+        var report: [String] = []
+        if tinted { report.append("底色") }
+        if contours > 0 { report.append("轮廓 \(contours) 条") }
+        if lights > 0 { report.append("灯光 \(lights) 条") }
+        if layers > 0 { report.append("整层 \(layers) 个") }
+        if named > 0 { report.append("层名 \(named) 个") }
+        if !foreground.isEmpty { report.append("前景 \(foreground.map { "第 \($0) 层" }.joined(separator: "、"))") }
+        return (DirectorScenery(background: ink, pieces: kept), report.joined(separator: "、"))
     }
 
     func layers() throws -> [Layer] {
@@ -430,11 +666,13 @@ struct DirectorScenery: Codable, Sendable {
         guard background.range(of:#"^[A-Fa-f0-9]{6}$"#,options:.regularExpression) != nil else {
             throw invalid("background 须是 6 位十六进制颜色，不带 #")
         }
-        guard (3...12).contains(pieces.count) else { throw invalid("pieces 需要 3–12 层，当前 \(pieces.count) 层") }
+        // The instruction asks for 3-12 layers and 12-100 contours. A model
+        // that draws a few more has drawn more, not a scene that cannot be used.
+        guard (3...16).contains(pieces.count) else { throw invalid("pieces 需要 3–16 层，当前 \(pieces.count) 层") }
         guard Set(pieces.map(\.name)).count == pieces.count else { throw invalid("各层的 name 不能重复") }
         guard pieces.filter({ $0.foreground == true }).count <= 2 else { throw invalid("标 foreground 的图层最多 2 层") }
         let total = pieces.reduce(0) { $0+$1.paths.count }
-        guard (12...100).contains(total) else { throw invalid("轮廓总数需为 12–100，当前 \(total)") }
+        guard (12...160).contains(total) else { throw invalid("轮廓总数需为 12–160，当前 \(total)") }
         let sky = VectorShape(fillHex:"#"+background,commands:Shapes.rect(Rect(minX:-300,minY:-300,maxX:2220,maxY:1380)))
         var result = [DirectorStage.vector("原创底色",[sky],-900)]
         for (index,piece) in pieces.enumerated() {
@@ -445,8 +683,8 @@ struct DirectorScenery: Codable, Sendable {
                   piece.name.rangeOfCharacter(from:.controlCharacters) == nil else {
                 throw invalid("\(which)的 name 需为 1–48 个可见字符")
             }
-            guard (2...20).contains(piece.paths.count) else {
-                throw invalid("\(which)需要 2–20 条轮廓，当前 \(piece.paths.count) 条")
+            guard (1...20).contains(piece.paths.count) else {
+                throw invalid("\(which)需要 1–20 条轮廓，当前 \(piece.paths.count) 条")
             }
             if let contour = piece.paths.firstIndex(where: { !Self.validContour($0) }) {
                 throw invalid("\(which)第 \(contour + 1) 条轮廓不合规：6 位十六进制颜色、空格、M x y，接 L、Q 或 C 的整数坐标，以 Z 结尾；x 在 -300…2220，y 在 -300…1380")
@@ -481,6 +719,29 @@ struct DirectorScenery: Codable, Sendable {
     }
 }
 
+// A model that wrapped every layer in a list of its own, wrote each contour as
+// an object, or left a field out, has still drawn the same scene. The scene's
+// cleanup judges what was drawn. On 2026-12-19 two of eight scene answers in a
+// row did one or the other, and each cost a second request.
+extension DirectorScenery {
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        background = try box.decode(String.self, forKey: .background)
+        if let flat = try? box.decode([Piece].self, forKey: .pieces) { pieces = flat }
+        else { pieces = try box.decode([[Piece]].self, forKey: .pieces).flatMap { $0 } }
+    }
+}
+
+extension DirectorScenery.Piece {
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        name = (try? box.decode(String.self, forKey: .name)) ?? ""
+        paths = (try? box.decode([Contour].self, forKey: .paths))?.compactMap(\.string) ?? []
+        foreground = try? box.decode(Bool.self, forKey: .foreground)
+        lights = try? box.decode([Light].self, forKey: .lights)
+    }
+}
+
 
 /// A separately commissioned prop, not a lookup into the stock art library.
 /// Closed contours remain native vector paths and use the existing contact solver.
@@ -497,17 +758,18 @@ struct DirectorPropDrawing: Codable, Sendable {
     }
     func art() throws -> VectorArt {
         let bad = DirectionFailure("原创道具未通过轮廓和尺寸检查，未使用预设替代。")
-        guard (4...24).contains(paths.count) else { throw bad }
-        for path in paths {
+        let contours = paths.map(contourAsWritten)
+        guard (4...24).contains(contours.count) else { throw bad }
+        for path in contours {
             try Task.checkCancellation()
             guard path.utf8.count <= 900,
                   path.range(of:#"^[A-Fa-f0-9]{6} M -?[0-9]{1,3} -?[0-9]{1,3}( (L( -?[0-9]{1,3}){2}|Q( -?[0-9]{1,3}){4}|C( -?[0-9]{1,3}){6})){2,36} Z$"#,options:.regularExpression) != nil,
                   path.split(separator:" ").dropFirst().compactMap({ Int($0) }).allSatisfy({ (-240...240).contains($0) })
             else { throw bad }
         }
-        let art = DirectorPart("prop",0,0,paths.joined(separator:"\n")).art
+        let art = DirectorPart("prop",0,0,contours.joined(separator:"\n")).art
         let b = art.bounds
-        guard art.shapes.count == paths.count, !b.isEmpty, b.width >= 24, b.height >= 12,
+        guard art.shapes.count == contours.count, !b.isEmpty, b.width >= 24, b.height >= 12,
               abs(b.center.x) <= 60, abs(b.center.y) <= 60 else { throw bad }
         return art
     }
@@ -575,7 +837,7 @@ struct DirectorIdentityAnchor {
     private static func checked(_ parts:[DirectorPart]) throws -> Reading {
         let bad = DirectionFailure("原画未通过模型图层校验，无法建立或比对同一演员锚点。")
         let labels = parts.map(\.joint)
-        guard (4...9).contains(parts.count), (14...48).contains(parts.reduce(0) { $0+$1.art.shapes.count }), Set(labels).count == labels.count,
+        guard (4...9).contains(parts.count), (14...DirectorDrawing.mostContours).contains(parts.reduce(0) { $0+$1.art.shapes.count }), Set(labels).count == labels.count,
               labels.allSatisfy({ joints.contains($0) }), labels.contains("头"), labels.contains("躯干") else { throw bad }
         var seals:[String:Seal] = [:], boxes:[Rect] = []
         for part in parts {

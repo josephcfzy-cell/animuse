@@ -1110,14 +1110,21 @@ extension ProductionAgentTests {
         XCTAssertNotNil(contact.shots[1].originalPerformance)
 
         // An original walk still needs the whole board free of props and contact.
-        var walk = walkingBoard()
-        XCTAssertEqual(walk.omitUnusablePerformances(brief: stroll, cuts: strides), [])
-        XCTAssertNotNil(walk.shots[0].originalPerformance)
-        walk.shots[2].prop = "长棍"
-        XCTAssertEqual(walk.omitUnusablePerformances(brief: stroll, cuts: strides), [1])
-        XCTAssertNil(walk.shots[0].originalPerformance)
-        XCTAssertEqual(walk.shots[0].moves, ["前行"], "the shot keeps its walk")
-        XCTAssertEqual(walk.shots[2].prop, "长棍", "nothing else changes")
+        // A walk or a body motion needs specially drawn anatomy, so it is kept
+        // only when the story asks for a continuous walk across a cut. The shot
+        // keeps its move: 前行 still walks with the usual gait.
+        let continuous = "剧情成片：【庭院】行走接切，向右小步行走，然后停下。"
+        XCTAssertTrue(FilmWalkMatch.hasRequest(continuous))
+        XCTAssertFalse(FilmActionMatch.hasRequest(continuous))
+        var asked = walkingBoard()
+        XCTAssertEqual(asked.omitUnusablePerformances(brief: continuous, cuts: strides), [], "the story asks for the walk")
+        XCTAssertNotNil(asked.shots[0].originalPerformance)
+        asked.shots[2].prop = "长棍"
+        XCTAssertEqual(asked.omitUnusablePerformances(brief: continuous, cuts: strides), [1], "and a walk still needs the whole board free of props")
+        var strollBoard = walkingBoard()
+        XCTAssertEqual(strollBoard.omitUnusablePerformances(brief: stroll, cuts: strides), [1], "the story does not ask for it")
+        XCTAssertNil(strollBoard.shots[0].originalPerformance)
+        XCTAssertEqual(strollBoard.shots[0].moves, ["前行"], "the shot keeps its walk")
 
         // A story that asks for matched action or a recalled location does too.
         for marked in ["剧情成片：动作接切【测试场地】甲挥手，乙闪避。乙点头。",
@@ -1146,12 +1153,18 @@ extension ProductionAgentTests {
         shifted.shots[1].end = [36, 77]
         XCTAssertEqual(shifted.omitUnusablePerformances(brief: brief, cuts: roomy), [2], "a mark 3 percent to the right of the previous one")
         XCTAssertEqual(shifted.shots[1].end, [36, 77], "the marks stay")
+        // The first shot starts from the opening marks, 19 and 84 for two actors.
         var opening = performingBoard()
         opening.shots[0].moves = ["表情", "静候"]
+        opening.shots[0].end = [19, 84]
         opening.shots[0].originalPerformance = [.init(actor: 0, curves: [standingCurve])]
-        XCTAssertEqual(opening.omitUnusablePerformances(brief: brief, cuts: roomy), [], "shot 2 was fine and stays")
+        XCTAssertEqual(opening.omitUnusablePerformances(brief: brief, cuts: roomy), [2], "shot 1 stands on the opening mark, shot 2 no longer follows it")
+        // A fresh board: the call above already took shot 2's curves away.
+        opening = performingBoard()
+        opening.shots[0].moves = ["表情", "静候"]
         opening.shots[0].end = [30, 70]
-        XCTAssertEqual(opening.omitUnusablePerformances(brief: brief, cuts: roomy), [1], "in the first shot the opening marks are 19 and 84")
+        opening.shots[0].originalPerformance = [.init(actor: 0, curves: [standingCurve])]
+        XCTAssertEqual(opening.omitUnusablePerformances(brief: brief, cuts: roomy), [1, 2], "30 is not 19")
         var both = performingBoard()
         both.shots[1].moves = ["表情", "表情"]
         both.shots[1].end = both.shots[0].end

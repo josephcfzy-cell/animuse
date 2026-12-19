@@ -13,10 +13,13 @@ def wired(path, *tokens):
         cursor = text.index(token, cursor) + len(token)
 
 
+# A strip the model drew wrong is rigid, never a refused actor: its chain is
+# eased or dropped in DirectorDrawing.chain, and only a valid one is a trail.
 wired("Animuse/App/DirectorArt.swift", "trail:trail?.mirrored", "struct Trail:Decodable",
-      '"trail":{"points"', "DirectorDrawing(pieces:pieces).parts()", "p.limb ?? p.trail?.points",
-      '["尾","衣带"]', "!isTrail || p.limb == nil", "(1...100).contains(p.trail?.flex",
-      "limb.valid(from:part.pivot,in:bounds)", "part.withTrail(")
+      '"trail":{"points"', "DirectorDrawing(pieces:pieces).parts()", "tolerance: chainTolerance",
+      "made.valid(from: pivot, in: bounds)", "return points.count == 3 ? limb(2) : nil",
+      "p.limb ?? p.trail?.points", '["尾", "衣带"].contains(p.part) && (1...100).contains(p.trail?.flex',
+      "Self.chain(coordinates, from: part.pivot, in: bounds)", "part.withTrail(")
 wired("Animuse/App/DirectorStage.swift", "8192-parts.count", "part.skinChain.map",
       "trail.chain.valid(from:", "director:trail:flex:", "director:trail:root",
       "director:trail:middle", "static func trailNotes(", "layer.art == part.art",

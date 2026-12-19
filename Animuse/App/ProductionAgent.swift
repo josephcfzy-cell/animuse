@@ -919,6 +919,8 @@ struct DirectorBoard: Codable, Equatable {
     mutating func omitUnusablePerformances(brief:String, cuts:[Range<Int>]) -> [Int] {
         let continuity = FilmActionMatch.hasRequest(brief) || FilmSceneContinuity.requested(brief)
         let hasContact = shots.contains(where: Self.hasPerformanceContact)
+        // Only a story that asks for a continuous walk keeps an authored walk.
+        let keepsWalk = FilmWalkMatch.hasRequest(brief)
         let clock = cuts
         var omitted:[Int] = []
         for i in shots.indices {
@@ -928,7 +930,12 @@ struct DirectorBoard: Codable, Equatable {
             // opening one in the first shot.
             let previous = i == 0 ? FilmSceneContinuity.initial(cast.count) : shots[i - 1].end
             let kept:[OriginalPerformance] = continuity || Self.hasPerformanceContact(shots[i]) ? [] : performances.filter { performance -> Bool in
-                guard !(hasContact && performance.travel != nil), performance.valid, cast.indices.contains(performance.actor), actors.insert(performance.actor).inserted,
+                // A walk or a body motion needs specially drawn anatomy, three-bone
+                // legs with toes on the floor. The model attaches them readily and
+                // then cannot draw for them: two actors in a row were refused for
+                // it. The shot keeps its moves, so 前行 still walks with the usual gait.
+                guard keepsWalk || (performance.travel == nil && performance.body == nil && performance.steps == nil),
+                      !(hasContact && performance.travel != nil), performance.valid, cast.indices.contains(performance.actor), actors.insert(performance.actor).inserted,
                       shots[i].gestureTiming == nil,
                       Self.performanceFits(shots[i], performance:performance, cast:cast.count),
                       previous.indices.contains(performance.actor), shots[i].end.indices.contains(performance.actor),
@@ -943,6 +950,41 @@ struct DirectorBoard: Codable, Equatable {
             omitted.append(i+1)
         }
         return omitted
+    }
+
+    /// Original performances, and the flag that keeps two actors' bodies
+    /// apart, that this actor's finished artwork cannot carry. A curve for an
+    /// arm the drawing never articulated used to be refused after the drawing:
+    /// the arm was asked for again, and a second drawing without it stopped the
+    /// film. The shot now keeps its own moves and loses only the curves. The
+    /// separation flag goes with the last curve of its shot, as the board's own
+    /// rule requires a curve for it.
+    /// Returns the board and the one-based numbers of the shots that changed.
+    func omittingUnsupportedPerformances(actor: Int, parts: [DirectorPart]) -> (board: DirectorBoard, curves: [Int], separation: [Int]) {
+        var settled = self
+        var curves: [Int] = [], separation: [Int] = []
+        for (i, shot) in shots.enumerated() {
+            guard shot.avoidActorOverlap == true || (shot.originalPerformance ?? []).contains(where: { $0.actor == actor }) else { continue }
+            func supported(_ candidate: Shot) -> Bool {
+                var probe = self
+                probe.shots = [candidate]
+                return (try? probe.requirePerformanceArt(actor, parts: parts)) != nil
+            }
+            guard !supported(shot) else { continue }
+            var rest = shot
+            let mine = (rest.originalPerformance ?? []).filter { $0.actor == actor }
+            if !mine.isEmpty {
+                rest.originalPerformance = (rest.originalPerformance ?? []).filter { $0.actor != actor }
+                if rest.originalPerformance?.isEmpty == true { rest.originalPerformance = nil }
+                curves.append(i + 1)
+            }
+            if rest.avoidActorOverlap == true, rest.originalPerformance == nil || !supported(rest) {
+                rest.avoidActorOverlap = nil
+                separation.append(i + 1)
+            }
+            settled.shots[i] = rest
+        }
+        return (settled, curves, separation)
     }
 
     /// A shared prop can persist only through an explicitly requested
@@ -1429,13 +1471,21 @@ struct DirectorService {
     /// Called when a storyboard goes ahead with the story reviewer's
     /// reservations, so the production record can carry them.
     var storyReservations: (@MainActor (DirectorStoryReview) -> Void)? = nil
+    /// Called with the one-based shots that lost an optional original
+    /// performance on the machine, so the production record says what went.
+    var performancesOmitted: (@MainActor ([Int]) -> Void)? = nil
 
     /// `amend` may drop optional model extras from a storyboard before it is
     /// validated. It returns the board it produced and the shots it touched;
     /// that board is the one validated, reviewed and delivered.
+    /// `firstAttemptOnly` holds a rule that earns one corrected answer and no
+    /// more: an answer that still breaks it after that correction is accepted,
+    /// and the caller leaves out whatever in its own plan depended on it. The
+    /// rule used to cost the whole film its last drawing.
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
                          amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int]))? = nil,
-                         validate:@MainActor (T)throws -> Void) async throws -> T {
+                         validate:@MainActor (T)throws -> Void,
+                         firstAttemptOnly: (@MainActor (T)throws -> Void)? = nil) async throws -> T {
         let wire = CloudProvider.resolved(provider,baseURL:url)
         guard let endpoint = CloudWire.chatURL(provider:wire,baseURL:url), endpoint.scheme?.lowercased() == "https",
               !key.isEmpty, !model.isEmpty else { throw DirectionFailure("请先配置 HTTPS 模型地址、密钥和模型。") }
@@ -1452,7 +1502,13 @@ struct DirectorService {
             if let authorize { try await authorize() }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+hint,user:input)
-            request.maxTokens = scenery ? 8192 : 4096
+            // Every drawing gets the scene's budget. An actor is the longest
+            // document the route asks for: on 2026-12-18, with this model, three
+            // of six actor drawings came to more than 4096 tokens with thinking
+            // switched off, and each would have been cut off half written.
+            // GLM endpoints take a larger limit, and reasoning is counted in it.
+            let actor = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
+            request.maxTokens = artwork ? (actor && CloudWire.reasonsBeforeAnswering(model) ? 16384 : 8192) : 4096
             // A drawing is a long document. GLM reasons first out of the same
             // budget, and a scene spent all 8192 tokens thinking and answered
             // nothing: ask it to spend the budget on the drawing instead.
@@ -1465,6 +1521,15 @@ struct DirectorService {
                 // Only fixed classifications reach the trace or interface. Never
                 // forward NSError.userInfo, headers, endpoint or a provider body.
                 let diagnostic = Self.diagnose(error,stage:stage)
+                // An answer cut off at the output limit is a bad answer, not a
+                // failed request: it gets the same single correction a drawing
+                // that breaks a rule gets.
+                if let failure = error as? FilmRequestError, case .cutOff = failure, attempt == 1 {
+                    trace.step("\(stage) · 回答在输出上限处被截断 · 重新求一次完整 JSON",failed:true)
+                    hint = "\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
+                        + (request.thinking == false ? " Do not reason first." : "")
+                    continue
+                }
                 trace.step("\(stage)请求 · \(diagnostic.code) · 未自动重试",failed:true)
                 throw DirectionFailure(diagnostic.message)
             }
@@ -1475,13 +1540,12 @@ struct DirectorService {
                 }
                 var value = try JSONDecoder().decode(T.self,from:Data(raw[a...b].utf8))
                 var corrected: [Int] = [], omitted: [Int] = []
-                if var scenery = value as? DirectorScenery {
-                    // A layer marked foreground that breaks the placement rule
-                    // stays as a depth layer; the scene is not refused over it.
-                    let settled = scenery.settlingForeground()
-                    if !settled.demoted.isEmpty { trace.step("场景 · 本机取消前景 · 第 \(settled.demoted) 层") }
-                    scenery = settled.scene
-                    if let adjusted = scenery as? T { value = adjusted }
+                if let scenery = value as? DirectorScenery {
+                    // Details the model got wrong are dropped or demoted here, so
+                    // the scene is judged on what a film needs, not on each detail.
+                    let settled = scenery.settled()
+                    if !settled.report.isEmpty { trace.step("场景 · 本机清理 · " + settled.report) }
+                    if let adjusted = settled.scene as? T { value = adjusted }
                 }
                 if var board = value as? DirectorBoard {
                     // A provider may suggest relative weights, never a locked
@@ -1502,8 +1566,12 @@ struct DirectorService {
                     }
                 }
                 try await validate(value)
+                if attempt == 1, let firstAttemptOnly { try await firstAttemptOnly(value) }
                 try Task.checkCancellation()
-                if !omitted.isEmpty { trace.step("分镜 · 本机省略原创表演 · 镜头 \(omitted)") }
+                if !omitted.isEmpty {
+                    trace.step("分镜 · 本机省略原创表演 · 镜头 \(omitted)")
+                    await performancesOmitted?(omitted)
+                }
                 if !corrected.isEmpty {
                     trace.step("分镜 · 本机校正站位 · 镜头 \(corrected)")
                     await boardRepair?(corrected.count)
@@ -1555,7 +1623,8 @@ struct DirectorService {
                 return ("response-format","\(stage)收到的响应不符合所选模型协议，未自动重试。")
             }
             if case .cutOff = issue {
-                return ("output-limit","\(stage)的回答在输出上限处被截断，推理占满了额度，未自动重试。")
+                // The step has already asked once more by the time this is shown.
+                return ("output-limit","\(stage)的回答两次都在输出上限处被截断，没有拿到完整 JSON。请缩短要求，或换用输出上限更高的模型。")
             }
         }
         return ("transport","\(stage)请求未完成，未自动重试。")

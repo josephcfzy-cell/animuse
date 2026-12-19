@@ -19,7 +19,8 @@ wired("Animuse/App/ProductionAgent.swift", "struct GestureTiming:", "end-start >
       "staging[i].start[cue.actor] == staging[i].end[cue.actor]", "cue.window(clock[i])")
 wired("Animuse/App/AppModel+FilmAgent.swift", "try voicePlan.paced(board).validateGestures",
       "client.reviewedBoard(system:instruction", "let needArm = board.needsTimedArm(i)",
-      "requireArm(needArm,in:$0.checked().parts)", "requireArm(needArm,in:$0.parts())",
+      "try board.requirePerformanceArt(i,parts:try $0.checked().parts)", "requireArm(needArm,in:parts)",
+      "try board.requirePerformanceArt(i,parts:try $0.parts())",
       "let board = voicePlan.paced(script.board)", "worker.compile(script",
       "let gestureNotes = try DirectorStage.gestureNotes", "try await worker.frameSpeech",
       "guard try DirectorStage.gestureNotes", "guard createDocument(film")

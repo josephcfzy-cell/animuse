@@ -500,8 +500,10 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertEqual(Pose(project:p,time:0).layerTransform[actor],before)
         XCTAssertEqual(Pose(project:p,time:end).depthPlanes?[p.layers[1].id]?.distance,7)
         XCTAssertGreaterThan(lens.sigma(at:7,focusDistance:10),0)
-        let black = Array(repeating:[UInt8(0),0,0,255],count:FilmShotPictureAudit.byteCount/4).flatMap { $0 }
-        let gray = Array(repeating:[UInt8(30),30,30,255],count:FilmShotPictureAudit.byteCount/4).flatMap { $0 }
+        // Typed here: Xcode 26.3's module-only pass reads these two as [Any]
+        // otherwise, and the simulator acceptance stops before any test runs.
+        let black:[UInt8] = Array(repeating:[UInt8(0),0,0,255],count:FilmShotPictureAudit.byteCount/4).flatMap { $0 }
+        let gray:[UInt8] = Array(repeating:[UInt8(30),30,30,255],count:FilmShotPictureAudit.byteCount/4).flatMap { $0 }
         XCTAssertFalse(FilmShotPictureAudit.previewDifference(black,black))
         XCTAssertTrue(FilmShotPictureAudit.previewDifference(black,gray))
     }

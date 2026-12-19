@@ -30,8 +30,11 @@ enum FilmCloudPlanner {
 
     enum Budget {
         case storyboard, artwork
-        var idle: TimeInterval { self == .artwork ? 90 : 45 }
-        var total: TimeInterval { self == .artwork ? 120 : 60 }
+        // A drawing is written in one piece, so nothing arrives until it is
+        // finished and the idle wait has to cover the whole of it. The longest
+        // of six actor drawings on 2026-12-18 took 63 seconds for 6700 tokens.
+        var idle: TimeInterval { self == .artwork ? 180 : 45 }
+        var total: TimeInterval { self == .artwork ? 300 : 60 }
     }
 
     static func text(_ input: CloudWire.ChatInput, budget:Budget = .storyboard,
@@ -97,6 +100,8 @@ enum FilmCloudPlanner {
             // GLM model still gets its answer.
             var plain = input
             plain.thinking = nil
+            // …nor a limit above the one every endpoint has taken so far.
+            plain.maxTokens = min(plain.maxTokens, 8192)
             var again = CloudWire.chatRequest(plain)
             guard again.url == url, again.httpBody != nil else {
                 throw FilmRequestError.notConfigured

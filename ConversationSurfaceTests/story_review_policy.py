@@ -1,4 +1,4 @@
-"""Source-only invariants for three stops seen on a phone on 2026-12-18.
+"""Source-only invariants for the stops seen on a phone on 2026-12-18.
 
 1. A long tale was refused for what a short film cannot carry. The story review
    now separates another story from a compressed adaptation: the first is still
@@ -102,8 +102,8 @@ assert 'body["thinking"] = ["type": thinking ? "enabled" : "disabled"]' in wire
 assert wire.count('body["thinking"]') == 1, "the field is written in exactly one place"
 ordered(wire, "if let thinking = input.thinking {", 'body["thinking"] =')
 asked = between(service, "func ask<T:Decodable>(", "\n    }\n")
-ordered(asked, "request.maxTokens = scenery ? 8192 : 4096", "if artwork, CloudWire.reasonsBeforeAnswering(model) { request.thinking = false }",
-        "FilmCloudPlanner.text(request")
+ordered(asked, "request.maxTokens = artwork ? (actor && CloudWire.reasonsBeforeAnswering(model) ? 16384 : 8192) : 4096",
+        "if artwork, CloudWire.reasonsBeforeAnswering(model) { request.thinking = false }", "FilmCloudPlanner.text(request")
 text = between(planner, "static func text(_ input: CloudWire.ChatInput", "\n    }\n")
 ordered(text, "data = try await transfer(request)", "where input.thinking != nil && [400, 422].contains(code)",
         "plain.thinking = nil", "CloudWire.chatRequest(plain)", "data = try await transfer(again)",
@@ -131,16 +131,52 @@ assert 'let video = ["短片","电影","动画","视频","分镜","short film"' 
 # because an actor's marks did not match the walk its curves imply.
 art = read("App/DirectorArt.swift")
 scenery = between(art, "struct DirectorScenery: Codable, Sendable {", "\n}\n")
-assert "func settlingForeground() -> (scene: DirectorScenery, demoted: [Int])" in scenery
+assert "func settled() -> (scene: DirectorScenery, report: String)" in scenery
 assert "placed < 2 && (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900)" in scenery
-assert "piece.foreground = nil; demoted.append(index + 1)" in scenery
+assert "settled.foreground = nil; foreground.append(index + 1)" in scenery
 assert 'let invalid = DirectionFailure(' not in scenery, "every refusal says which rule it broke"
-for phrase in ("标了 foreground，但前景只能窄贴画面一侧", "\\(which)第 \\(contour + 1) 条轮廓不合规", "pieces 需要 3–12 层"):
+for phrase in ("标了 foreground，但前景只能窄贴画面一侧", "\\(which)第 \\(contour + 1) 条轮廓不合规", "pieces 需要 3–16 层"):
     assert phrase in scenery, phrase
-ordered(asked, "scenery.settlingForeground()", "本机取消前景", "try await validate(value)")
+ordered(scenery, "let paths = piece.paths.map(contourAsWritten).filter(Self.usableContour)", "lightsKept = Array(valid.prefix(8))",
+        "names.insert(name)", "settled.foreground = nil; foreground.append(index + 1)")
+ordered(asked, "scenery.settled()", "场景 · 本机清理 · ", "try await validate(value)")
 omit = between(service, "mutating func omitUnusablePerformances(", "\n    }\n")
 assert "FilmSceneContinuity.initial(cast.count) : shots[i - 1].end" in omit
 assert "shots[i].end[performance.actor] - previous[performance.actor] == (performance.travel ?? 0)" in omit
 assert "原创动作的位移必须精确等于相邻镜头站位差" not in service
+# --- 6. An actor drawing is settled, not refused, over its details -----------
+# Replaying again found the walls behind those: an actor refused for a joint two
+# units under an ornament, a trail written as a bare array, a toe past the foot,
+# one contour that did not parse; and three of six actor drawings longer than the
+# 4096 tokens the route allowed them.
+drawing = between(art, "func parts() throws -> [DirectorPart] {", "\n    }\n")
+assert "static let jointTolerance = 48.0" in art and "static let mostContours = 72" in art
+# A crown above the top of the stage moves the whole drawing down; it is not cut off.
+ordered(art, "static func stageOffset(_ contours:[String]) -> Int", "high-low <= 520", "return max(0,-520-low)-max(0,high)",
+        "static func moved(_ path:String, by dy:Int) -> String")
+assert "func contourAsWritten(_ value: String) -> String" in art
+ordered(drawing, "let paths = piece.paths.map(contourAsWritten)", "let standing = Self.onStage(read, by: Self.stageOffset(read.flatMap(\\.paths)))",
+        "let paths = piece.paths.filter(Self.usableContour)", "(14...Self.mostContours).contains(n)",
+        "Self.attached(Vec2(Double(p.x), Double(p.y)), to: bounds, tolerance: Self.jointTolerance)",
+        "Self.optionalPieces.contains(p.part)", "Self.chain(coordinates, from: part.pivot, in: bounds)")
+assert "throw badChain" not in drawing and "肘膝、腕踝" not in drawing, "a limb the model got wrong is rigid, not a refusal"
+chain = between(art, "private static func chain(_ coordinates: [Int]", "\n    }\n")
+ordered(chain, "tolerance: chainTolerance", "if let whole = limb(points.count) { return whole }", "return points.count == 3 ? limb(2) : nil")
+piece = between(art, "    struct Piece:Decodable {", "\n    }\n")
+ordered(piece, "x = try box.whole(.x)", "limb = box.whole(.limb)", 'trail = box.whole(.trail).map { Trail(points: $0, flex: 60) }')
+# An answer cut off at the output limit gets the one correction a rule gets, and
+# acting that needs an articulated arm earns the drawing one correction, no more.
+ordered(asked, "case .cutOff = failure, attempt == 1", "Your previous answer was cut off at the output limit",
+        "try await validate(value)", "if attempt == 1, let firstAttemptOnly { try await firstAttemptOnly(value) }")
+assert "var idle: TimeInterval { self == .artwork ? 180 : 45 }" in planner
+assert "var total: TimeInterval { self == .artwork ? 300 : 60 }" in planner
+support = between(service, "func omittingUnsupportedPerformances(actor: Int, parts: [DirectorPart])", "\n    }\n")
+ordered(support, "probe.shots = [candidate]", "probe.requirePerformanceArt(actor, parts: parts)", "rest.originalPerformance = (rest.originalPerformance ?? []).filter { $0.actor != actor }",
+        "rest.originalPerformance == nil || !supported(rest)", "rest.avoidActorOverlap = nil")
+assert movie.count("requirePerformanceArt(i,parts:") == 2, "the rule is asked for once per drawing, in the first attempt only"
+assert movie.count("firstAttemptOnly:{ try board.requirePerformanceArt(i,parts:") == 2
+ordered(movie, "var staged = board", "staged.omittingUnsupportedPerformances(actor: i, parts: parts)", "staged = settled.board",
+        "script = .init(board:staged,sources:sources")
+assert "performancesOmitted:{ shots in" in movie and "await performancesOmitted?(omitted)" in service
 print("PASS source-only: story review verdict, GLM drawing requests, kick on drawn characters, style is not a film, "
-      "foreground and mark rules demote instead of refusing")
+      "foreground, mark and drawing details demote instead of refusing")

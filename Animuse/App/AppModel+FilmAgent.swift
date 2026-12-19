@@ -1346,6 +1346,10 @@ extension AppModel {
                                              storyReservations:{ review in
                                                  reservations = true
                                                  self.filmAgent.steps.append("分镜语义审查有保留 · " + DirectorStoryReview.summary(review))
+                                             },
+                                             performancesOmitted:{ shots in
+                                                 self.filmAgent.steps.append("镜头 " + shots.map(String.init).joined(separator: "、")
+                                                     + " · 本机省略原创表演（这段曲线在它那一镜用不上，镜头动作保留）")
                                              })
                 phase = "分镜"
                 update(resume == nil ? "云端编排分镜" : "恢复已通过的分镜",0.05,"已读取创意 · \(seconds) 秒")
@@ -1579,6 +1583,11 @@ extension AppModel {
                     filmAgent.steps.append("角色草图单独预览，\(assets.backdropCount) 份本机背景将在整片预演中按镜头显示")
                 }
                 var actorAngles: [DirectorBoard.ActorView:[DirectorPart]] = [:]
+                // The storyboard was settled against its own rules before any
+                // drawing was paid for. It is settled once more against the
+                // artwork that came back: a curve for an arm the drawing never
+                // articulated leaves its shot, and the shot keeps its moves.
+                var staged = board
                 for (i, role) in board.cast.enumerated() {
                     try check()
                     let count = board.cast.count
@@ -1596,7 +1605,6 @@ extension AppModel {
                     if assets.actorIDs.indices.contains(i) {
                         sources.append(.branch(assets.actorIDs[i]))
                     } else if let reused {
-                        try board.requirePerformanceArt(i,parts:reused)
                         if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:reused) }
                         else { try DirectorDrawing.requireArm(board.needsTimedArm(i),in:reused) }
                         if needsMouth, actor?.mouths == nil {
@@ -1624,11 +1632,15 @@ extension AppModel {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + "\n" + DirectorDrawing.Speaking.instructions + acting,
-                                input:description) {
-                                    try board.requirePerformanceArt(i,parts:$0.checked().parts)
-                                    if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:$0.checked().parts) }
-                                    else { try DirectorDrawing.requireArm(needArm,in:$0.checked().parts) }
-                                }
+                                input:description,
+                                validate:{ drawing in
+                                    let parts = try drawing.checked().parts
+                                    if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
+                                    else { try DirectorDrawing.requireArm(needArm,in:parts) }
+                                },
+                                // Acting that needs an articulated arm earns the
+                                // drawing one correction, and no more.
+                                firstAttemptOnly:{ try board.requirePerformanceArt(i,parts:try $0.checked().parts) })
                             try check()
                             let art = try drawing.checked()
                             drawnMouths[i] = art.poses
@@ -1639,11 +1651,13 @@ extension AppModel {
                             sources.append(.drawing(art.parts))
                         } else {
                             let drawing = try await client.ask(DirectorDrawing.self,
-                                system:specification,input:description) {
-                                    try board.requirePerformanceArt(i,parts:$0.parts())
-                                    if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
-                                    else { try DirectorDrawing.requireArm(needArm,in:$0.parts()) }
-                                }
+                                system:specification,input:description,
+                                validate:{ drawing in
+                                    let parts = try drawing.parts()
+                                    if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
+                                    else { try DirectorDrawing.requireArm(needArm,in:parts) }
+                                },
+                                firstAttemptOnly:{ try board.requirePerformanceArt(i,parts:try $0.parts()) })
                             try check()
                             let parts = try drawing.parts()
                             hold?.drawings[i] = parts
@@ -1651,6 +1665,17 @@ extension AppModel {
                         }
                     }
                     if case .drawing(let parts) = sources[i] {
+                        let settled = staged.omittingUnsupportedPerformances(actor: i, parts: parts)
+                        if !settled.curves.isEmpty {
+                            let shots = settled.curves.map(String.init).joined(separator: "、")
+                            trace.step("原画 · \(role.name) · 本机省略原创表演 · 镜头 \(settled.curves)")
+                            filmAgent.steps.append("镜头 " + shots + " · \(role.name) 的原画没有这段表演要动的关节，本机省略原创表演（镜头动作保留）")
+                        }
+                        if !settled.separation.isEmpty {
+                            trace.step("原画 · \(role.name) · 本机取消多角色分离约束 · 镜头 \(settled.separation)")
+                            filmAgent.steps.append("镜头 " + settled.separation.map(String.init).joined(separator: "、") + " · \(role.name) 的原画没有四条完整骨链，本机不约束两位演员的轮廓分离")
+                        }
+                        staged = settled.board
                         let identity = actor?.identity ?? UUID()
                         var bank = actor?.angles ?? [:]
                         func checkpointActor() {
@@ -1692,7 +1717,7 @@ extension AppModel {
                     filmAgent.steps.append("\(role.name) · " + kind)
                 }
                 hold = nil
-                script = .init(board:board,sources:sources,originalSets:assets.hasBackdrop ? nil : originalSets,
+                script = .init(board:staged,sources:sources,originalSets:assets.hasBackdrop ? nil : originalSets,
                                originalProps:originalProps,actorAngles:actorAngles)
                 origin = "AI 原创分镜与分层布景"
                 update("布置场景与演员",0.25,"\(origin) · \(script.board.shots.count) 镜")
