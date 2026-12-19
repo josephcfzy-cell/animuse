@@ -947,7 +947,7 @@ final class MohoOverlay {
         }
         if a.rotation != b.rotation {
             let target = path+["transforms","rotation_z"]
-            if try !sparseRotation(a.rotation,b.rotation,rest:0,channel:xf["rotation_z"],path:target,
+            if try !sparseScalar(a.rotation,b.rotation,nativePerUnit:-Angle.deg2rad,channel:xf["rotation_z"],path:target,
                                    label:prefix+"平面旋转",read:{ $0.layers[i].anim.rotation },allowSampling:true) {
                 try sample([b.rotation],into:xf["rotation_z"],kind:"Val",path:target,
                            label:prefix+"平面旋转",read:{ [$0.layers[i].anim.rotation] }) { -b.rotation.value(at:$0)*Angle.deg2rad }
@@ -965,8 +965,13 @@ final class MohoOverlay {
             guard safeChannel(fx["visibility"],true) ||
                   MohoReader.VisibilityTape(fx["visibility"]) != nil && MohoReader.styleFlag(raw["animated_layer_effects"],true)
             else { throw Failure.dependency }
-            try sample([b.opacity],into:fx["alpha"],kind:"Val",path:path+["layer_effects","alpha"],
-                       label:prefix+"透明度",read:{ [$0.layers[i].anim.opacity] }) { b.opacity.value(at:$0) }
+            let target = path+["layer_effects","alpha"]
+            if try !sparseScalar(a.opacity,b.opacity,nativePerUnit:1,range:0...1,
+                                 channel:fx["alpha"],path:target,label:prefix+"透明度",
+                                 read:{ $0.layers[i].anim.opacity },allowSampling:true) {
+                try sample([b.opacity],into:fx["alpha"],kind:"Val",path:target,
+                           label:prefix+"透明度",read:{ [$0.layers[i].anim.opacity] }) { b.opacity.value(at:$0) }
+            }
         }
         if a.switchIndex != b.switchIndex {
             guard new.kind == .switchLayer, (raw["switch_data"] as? String ?? "").isEmpty,
@@ -2086,19 +2091,20 @@ final class MohoOverlay {
         old.smartChannels = new.smartChannels
     }
 
-    /// Retouch an actual visible native rotation key without replacing
-    /// its clock, setup, cycle sentinel, companion actions or interpolation.
-    /// The importer represents the keyed interval linearly; that local view
-    /// is not a claim to evaluate the preserved source cycle in Animuse.
-    private func sparseRotation(_ before:Track,_ next:Track,rest:Double,channel raw:Any?,path:Path,
-                                label:String,read:@escaping (Project)->Track,allowSampling:Bool = false) throws -> Bool {
+    /// Retouch existing native values while keeping the source clock, setup,
+    /// interpolation, cycle sentinel and companion actions in the package.
+    private func sparseScalar(_ before:Track,_ next:Track,nativePerUnit:Double,offset:Double = 0,
+                              range:ClosedRange<Double> = -10_000...10_000,channel raw:Any?,path:Path,
+                              label:String,read:@escaping (Project)->Track,allowSampling:Bool = false) throws -> Bool {
         guard let channel = raw as? Obj, channel["type"] as? String == "Val",
               Set(channel.keys).isSubset(of:["type","ref","mute","when","val","interp","actions"]),
               Self.off(channel["ref"]), Self.off(channel["mute"]),
               let frames = channel["when"] as? [Int], let values = channel["val"] as? [Any],
               let curves = channel["interp"] as? [Obj], frames.count == values.count, values.count == curves.count,
               !frames.isEmpty, frames[0] == 0, zip(frames,frames.dropFirst()).allSatisfy({ $0 < $1 }),
-              values.allSatisfy({ Self.smartValue($0,limit:10_000) != nil }) else {
+              values.allSatisfy({ raw in
+                  Self.smartValue(raw,limit:10_000).map(range.contains) == true
+              }) else {
             if allowSampling { return false }
             throw Failure.dependency
         }
@@ -2125,7 +2131,7 @@ final class MohoOverlay {
               visible.count == next.keys.count, visible.first.map({ frames[$0] }) == start,
               zip(visible,before.keys).allSatisfy({ j,k in
                   k.time == clock.seconds(frames[j]-start) && k.easing == .linear && k.curveWindow == nil &&
-                  abs(k.value + Self.smartValue(values[j],limit:10_000)! * Angle.rad2deg + rest) <= 1e-8
+                  abs(k.value - Self.smartValue(values[j],limit:10_000)! / nativePerUnit + offset) <= 1e-8
               }) else {
             guard entirelyLinear else { throw Failure.unsupported }
             return false
@@ -2135,16 +2141,15 @@ final class MohoOverlay {
             let revised = pair.1
             // Never edit a cycle sentinel or the hidden native setup frame.
             guard j > 0, linear(curves[j]) else { throw Failure.unsupported }
-            // Canonicalize below the authored angle/readback tolerance; the
-            // displayed 9-decimal degree address must not add token noise.
-            let value = ((-(rest+revised.value)*Angle.deg2rad)*1e10).rounded()/1e10
-            guard value.isFinite, abs(value) <= 10_000,
-                  abs(value*Angle.rad2deg + rest + revised.value) <= 1e-8 else { throw Failure.invalidTrack }
+            let native = (revised.value+offset)*nativePerUnit
+            let value = (native*1e10).rounded()/1e10
+            guard range.contains(value),
+                  abs(value/nativePerUnit-offset-revised.value) <= 1e-8 else { throw Failure.invalidTrack }
             writes.append((j,value))
         }
         guard !writes.isEmpty else { throw Failure.unsupported }
         for (j,value) in writes { try splice.replace(path+["val",String(j)],value) }
-        changes.append(label+" · 原轴旋转 \(writes.count) 键：保留设置帧、插值、循环和源动作")
+        changes.append(label+" · 原生标量 \(writes.count) 键：保留设置帧、插值、循环和源动作")
         let count = frameCount
         checks.append { copy in
             let track = read(copy)
@@ -2171,7 +2176,7 @@ final class MohoOverlay {
                 ["x":(head.x + b.x.value(at:t))/scale,"y":-(head.y + b.y.value(at:t))/scale]
             }
         }
-        if a.rotation != b.rotation, try !sparseRotation(a.rotation,b.rotation,rest:old.restAngle,
+        if a.rotation != b.rotation, try !sparseScalar(a.rotation,b.rotation,nativePerUnit:-Angle.deg2rad,offset:old.restAngle,
                     channel:raw["anim_angle"],path:path+["anim_angle"],label:prefix+"旋转",
                     read:{ $0.bones[i].anim.rotation }) {
             let rest = old.restAngle
@@ -2181,8 +2186,13 @@ final class MohoOverlay {
             }
         }
         if a.scaleX != b.scaleX {
-            try sample([b.scaleX],into:raw["anim_scale"],kind:"Val",path:path+["anim_scale"],
-                       label:prefix+"骨长倍率",read:{ [$0.bones[i].anim.scaleX] }) { b.scaleX.value(at:$0) }
+            let target = path+["anim_scale"]
+            if try !sparseScalar(a.scaleX,b.scaleX,nativePerUnit:1,range:0.01...20,
+                                 channel:raw["anim_scale"],path:target,label:prefix+"骨长倍率",
+                                 read:{ $0.bones[i].anim.scaleX },allowSampling:true) {
+                try sample([b.scaleX],into:raw["anim_scale"],kind:"Val",path:target,
+                           label:prefix+"骨长倍率",read:{ [$0.bones[i].anim.scaleX] }) { b.scaleX.value(at:$0) }
+            }
         }
         guard a.scaleY == b.scaleY else { throw Failure.unsupported }
         old.anim = b
@@ -2202,8 +2212,13 @@ final class MohoOverlay {
         if a.zoom != b.zoom {
             let z = try fixedZ(raw["camera_track"])
             guard z > 0.01 else { throw Failure.dependency }
-            try sample([b.zoom],into:raw["camera_zoom"],kind:"Val",path:base+["camera_zoom"],
-                       label:"摄影机 · 缩放",read:{ [$0.camera.zoom] }) { 2*b.zoom.value(at:$0)*z/3.732051 }
+            let target = base+["camera_zoom"], nativePerUnit = 2*z/3.732051
+            if try !sparseScalar(a.zoom,b.zoom,nativePerUnit:nativePerUnit,
+                                 channel:raw["camera_zoom"],path:target,label:"摄影机 · 缩放",
+                                 read:{ $0.camera.zoom },allowSampling:true) {
+                try sample([b.zoom],into:raw["camera_zoom"],kind:"Val",path:target,
+                           label:"摄影机 · 缩放",read:{ [$0.camera.zoom] }) { b.zoom.value(at:$0)*nativePerUnit }
+            }
             a.zoom = b.zoom
         }
     }

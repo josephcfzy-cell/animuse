@@ -248,7 +248,10 @@ enum VectorAuthoring {
             let source = base.shapes[shape]
             let weighted = layer.weightOverrides?.isEmpty == false ||
                 (!layer.boundBoneIDs.isEmpty && (layer.bindingMode != .rigid || layer.boundBoneIDs.count > 1))
-            if source.ink != nil || weighted {
+            var referenceTopology = base
+            referenceTopology.shapes[shape].commands = target.shapes[slot].commands
+            let ordered = referenceTopology.pointTopology == base.pointTopology
+            if source.ink != nil || (weighted && (!hasStableSkinGrid(layer) || ordered)) {
                 // Painted and weighted nodes already carry stable identities.
                 // Reusing their exact order leaves every attachment in place.
                 guard direction == .forward, seam == 0 else { throw Problem.orderedReference }
@@ -286,7 +289,7 @@ enum VectorAuthoring {
             return 1
         case .split(let c,let t):
             guard !keyed, t > 0, t < 1 else { throw Problem.input }
-            if layer.hasSmartShapes || base.shapes[shape].ink != nil ||
+            if layer.hasSmartShapes || base.shapes[shape].ink != nil || hasStableSkinGrid(layer) ||
                 (layer.bindingMode == .rigid && layer.boundBoneIDs.count == 1) {
                 try refineInk(&layer,shape:shape,cuts:[(c,t)],replaceBase:true,in:project,preserveAffineRig:true)
                 var candidate = project
@@ -393,6 +396,7 @@ enum VectorAuthoring {
     }
 
     private static func rewriteArt(_ layer:inout Layer,preserveSmart:Bool = false,
+                                   preserveSkinGrid:Bool = false,
                                    edit:(inout VectorArt) throws -> Void) throws {
         guard let base = layer.art else { throw VectorPointError.layer }
         var revised = base
@@ -452,7 +456,7 @@ enum VectorAuthoring {
             layer.smartShapes = tracks
         }
         layer.art = revised
-        layer.bounds = revised.bounds
+        if !preserveSkinGrid { layer.bounds = revised.bounds }
     }
 }
 
@@ -786,16 +790,26 @@ private extension VectorAuthoring {
         guard !base.shapes[shape].hasPointLabels else { throw Problem.labeled }
     }
 
-    /// Topological subdivision commutes with an affine skin transform. Keep
-    /// the single rigid binding and migrate additive smart shapes with it.
+    /// Smooth skin weights address a spatial lattice, independently of path
+    /// commands. Keep its registration when changing the contour topology.
+    static func hasStableSkinGrid(_ layer:Layer) -> Bool {
+        layer.bindingMode == .smooth && !layer.boundBoneIDs.isEmpty &&
+            !layer.hasPointRig && layer.pinOverlayCount == nil && layer.warpCage == nil &&
+            layer.pointAnimation?.clothLayout == nil && layer.jointPatch == nil
+    }
+
+    /// Refine rest contours, animation keys and additive Smart Bone stops
+    /// together. Point-indexed deformation modes need their own remapper.
     static func affineTopology(_ layer:Layer,shape:Int,in project:Project) throws {
         guard !layer.hasPointRig,layer.pinOverlayCount == nil,layer.warpCage == nil,
               layer.pointAnimation?.clothLayout == nil,layer.jointPatch == nil,
-              layer.boundBoneIDs.isEmpty || (layer.bindingMode == .rigid && layer.boundBoneIDs.count == 1)
+              layer.boundBoneIDs.isEmpty || (layer.bindingMode == .rigid && layer.boundBoneIDs.count == 1) ||
+                hasStableSkinGrid(layer)
         else { throw Problem.indexed }
         try layer.validateSmartShapes(bones:Set(project.bones.map(\.id)))
         var plain = layer
         plain.boundBoneIDs = []
+        if hasStableSkinGrid(layer) { plain.weightOverrides = nil }
         plain.smartShapes = nil
         try eligible(plain,shape:shape,in:project)
     }
@@ -988,7 +1002,8 @@ private extension VectorAuthoring {
             }
         }
         let match = direction == .reverse || (direction == .auto && reverseCost < normalCost) ? reversed : forward
-        try rewriteArt(&layer,preserveSmart:true) { art in
+        let preserveSkinGrid = hasStableSkinGrid(layer)
+        try rewriteArt(&layer,preserveSmart:true,preserveSkinGrid:preserveSkinGrid) { art in
             let parts = try Contour.read(art.shapes[shape].commands,like:rest)
             art.shapes[shape].commands = try zip(parts,schedule).flatMap { try $0.refined($1).output }
         }
@@ -1162,7 +1177,8 @@ extension VectorAuthoring {
         }
         // Apply the SAME subdivision to base and every shape key. The
         // remapped style is common source metadata, not baked into geometry.
-        try rewriteArt(&draft,preserveSmart:preserveAffineRig) { artwork in
+        let preserveSkinGrid = hasStableSkinGrid(draft)
+        try rewriteArt(&draft,preserveSmart:preserveAffineRig,preserveSkinGrid:preserveSkinGrid) { artwork in
             var path = artwork.shapes[shape].commands
             var next = path.count, end = 1.0
             for cut in cuts.reversed() {

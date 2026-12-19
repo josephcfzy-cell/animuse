@@ -49,6 +49,48 @@ final class VectorAuthoringAcceptanceTests:XCTestCase {
         XCTAssertEqual(invalid,untouched)
     }
 
+    func testCrossTopologyRedrawKeepsPaintedSkinGridAndHistoricalKeys() throws {
+        var p = Project(name:"袖口细化")
+        p.duration = 2
+        let upper = Bone(name:"上臂",head:Vec2(40,80),length:50)
+        var lower = Bone(name:"前臂",head:Vec2(90,80),length:55)
+        lower.anim.rotation.setKey(time:1,value:35,easing:.linear)
+        p.bones = [upper,lower]
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#205580",commands:Shapes.rect(
+            Rect(minX:65,minY:68,maxX:135,maxY:106)))])
+        let redraw = VectorArt(shapes:[VectorShape(fillHex:"#F0EFEF",commands:Shapes.polygon([
+            Vec2(65,68),Vec2(102,62),Vec2(147,68),Vec2(150,98),Vec2(128,116),Vec2(65,106)
+        ]))])
+        var sleeve = Layer(name:"袖口",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds,
+                           boundBoneIDs:[upper.id,lower.id],bindingMode:.smooth)
+        sleeve.weightOverrides = [1:[upper.id:0.4,lower.id:0.6]]
+        try sleeve.capturePointKey(at:0)
+        let first = try XCTUnwrap(PointEditing.points(in:art).first)
+        try sleeve.keyPoint(first.ref,to:first.position+Vec2(0,-4),at:1)
+        let guide = Layer(name:"近景补画",kind:.vector,art:redraw,bounds:redraw.bounds)
+        p.layers = [sleeve,guide]
+        _ = try VectorAuthoring.apply(layerID:sleeve.id,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&p)
+        XCTAssertEqual(p.layers[0].pointAnimation?.keys.map(\.time),[0,1])
+        _ = try VectorAuthoring.apply(layerID:sleeve.id,shape:0,
+            operation:.morph(reference:guide.id,shape:0,direction:.forward,seam:0),time:1.5,keyed:true,in:&p)
+        let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+        let result = try XCTUnwrap(saved.layer(sleeve.id))
+        XCTAssertGreaterThan(try XCTUnwrap(result.art?.shapes[0].commands.count),art.shapes[0].commands.count)
+        XCTAssertEqual(result.pointAnimation?.keys.map(\.time),[0,1,1.5])
+        XCTAssertEqual(result.pivot,sleeve.pivot)
+        XCTAssertEqual(result.boundBoneIDs,sleeve.boundBoneIDs)
+        XCTAssertEqual(result.weightOverrides,sleeve.weightOverrides)
+        XCTAssertEqual(result.meshSpec().bounds,sleeve.meshSpec().bounds)
+        XCTAssertEqual(result.meshSpec().columns,sleeve.meshSpec().columns)
+        for time in [0.0,0.5,1.0] {
+            let old = try XCTUnwrap(sleeve.vectorArt(at:time))
+            let new = try XCTUnwrap(result.vectorArt(at:time))
+            XCTAssertEqual(new.shapes[0].commands.first?.endPoint,old.shapes[0].commands.first?.endPoint)
+        }
+        let pose = Pose(project:saved,time:1.5)
+        XCTAssertNotNil(VectorPointPose(layer:result,pose:pose))
+    }
+
     func testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives() throws {
         var p = Project(name:"袖口补画")
         p.duration = 2

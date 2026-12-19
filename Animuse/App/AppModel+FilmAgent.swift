@@ -648,7 +648,7 @@ extension AppModel {
         }
         let roster = await worker.motionTargets(project:original,cut:cut)
         try check()
-        guard !roster.isEmpty else { throw DirectionFailure("此镜头没有可独立返修的原生变换轨。") }
+        guard !roster.isEmpty else { throw DirectionFailure("此镜头没有可独立返修的变换或换画轨。") }
         let input = ShotMotionRetake.input(goal,cut:cut,roster:roster,project:original)
         guard !ChatTaskPrivacy.sensitive(input,keys:[cloudAPIKey,miMoAPIKey]) else {
             throw DirectionFailure("镜头的编辑目标包含敏感文字，未发往模型。")
@@ -657,7 +657,7 @@ extension AppModel {
                                        trace:ProductionTrace(),generation:cloudGeneration(for:model),
                                        authorize:check,protocolClass:protocolClass)
         let patch = try await provider.ask(ShotMotionRetake.self,system:ShotMotionRetake.instructions,input:input) { result in
-            guard !result.changes.isEmpty else { throw DirectionFailure("当前绑定无法完成该动作，请指定可编辑骨骼或 IK 手柄。") }
+            guard !result.changes.isEmpty else { throw DirectionFailure("当前绑定无法完成该动作，请指定可编辑骨骼、IK 手柄或换画图层。") }
         }
         try check()
         try await GenerationBackgroundLease.waitForForegroundGPU()
@@ -1373,6 +1373,9 @@ extension AppModel {
                 if matchingAction {
                     instruction += "\n动作接切 matches the preceding shot's same named actor and stationary gesture. For those two adjacent shots keep that actor's end x unchanged. Use the same moves token: 挥手, 点头, 摇头 or 鞠躬. Preserve the requested lens. Do not invent any new JSON fields."
                 }
+                if DirectorStage.requestsForegroundFocus(brief) {
+                    instruction += "\nMark each requested focus pull with 移焦 or 换焦 in that shot's beat. Use 焦点从人物移到前景 for a reverse pull. Each focus shot needs at least one second and a separate visible foreground."
+                }
                 let wantsTurn = DirectorBoard.requestsActorTurn(brief)
                 if wantsTurn || DirectorBoard.ActorAngle.allCases.contains(where:{ $0.isRequested(in:brief) }) {
                     instruction += "\n"+DirectorBoard.actorAngleInstruction
@@ -1535,11 +1538,11 @@ extension AppModel {
                 saveProgress()
                 if !assets.hasBackdrop {
                     let places = try FilmAgentStory.locations(brief,board:board)
-                    let focus = DirectorStage.foregroundFocusLocation(brief,board:board,places:places)
+                    let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:places)
                     var visited = Set<String>()
                     for name in places where visited.insert(name).inserted {
                         try check()
-                        let needsForeground = focus == name
+                        let needsForeground = focus.contains(name)
                         if let existing = originalSets[name],
                            !needsForeground || (try? existing.layers(requiresFocusForeground:true)) != nil { continue }
                         phase = "绘制原创场景 · " + name
@@ -2130,12 +2133,14 @@ extension AppModel {
                     filmAgent.steps.append("拟音 · 已核对 \(contacts.count) 个接触点 · 仅预演，不写音轨")
                 }
             }
-            let focusShot = try DirectorStage.applyStageDepth(brief,board:board,cuts:board.cuts(seconds),places:locations,in:&film)
-            if let focusShot {
-                filmAgent.steps.append("原创布景已配置分层视差 · 镜 \(focusShot+1) 的对焦距离轨可编辑")
+            let focusCues = try DirectorStage.applyStageDepth(brief,board:board,cuts:board.cuts(seconds),places:locations,in:&film)
+            if let focusCues {
+                let shots = focusCues.map { String($0.shot+1) }.joined(separator:"、")
+                filmAgent.steps.append(focusCues.isEmpty ? "原创布景已配置分层视差" :
+                    "原创布景已配置分层视差 · 镜 \(shots) 的对焦距离轨可编辑")
             }
             func contactProofProject(_ project:Project) -> Project {
-                guard focusShot != nil else { return project }
+                guard focusCues != nil else { return project }
                 // The generated actors and props occupy the unchanged
                 // reference plane. Reuse the original planar contact solver.
                 var planar = project
@@ -2575,8 +2580,8 @@ extension AppModel {
             }
             var deliveryReference = [Int:[UInt8]]()
             #if !ANIMUSE_FILM_HOST
-            if let focusShot {
-                let cut = board.cuts(seconds)[focusShot]
+            for cue in focusCues ?? [] {
+                let cut = board.cuts(seconds)[cue.shot]
                 let frames = [cut.lowerBound,cut.lowerBound+cut.count/2,cut.upperBound-1]
                 try await waitForRender()
                 let stills = try await worker.reviewFrames(film,frames:frames)
@@ -2877,7 +2882,21 @@ private actor FilmAgentWorker {
                 proof.append((motion.label,frame))
             }
         }
-        let keys = edit.changes.flatMap(\.keys).filter { abs($0.delta) > 0.001 }.map(\.frame).sorted()
+        for change in edit.changes {
+            let target = roster[change.channel-1]
+            guard case .switchLayer(let id) = target.row,let layer = next.layer(id) else { continue }
+            for knot in change.keys {
+                guard let cel = knot.cel else { continue }
+                let frame = cut.lowerBound+knot.frame
+                let time = next.frameClock.seconds(frame)
+                let before = Pose(project:project,time:time), after = Pose(project:next,time:time)
+                if before.activeChild[id] != after.activeChild[id],after.activeChild[id] == layer.childIDs[cel] {
+                    proof.append((layer.name+" · 换画",frame))
+                    break
+                }
+            }
+        }
+        let keys = edit.changes.flatMap(\.keys).filter { $0.cel != nil || abs($0.delta ?? 0) > 0.001 }.map(\.frame).sorted()
         let focus = keys.isEmpty ? cut.count/2 : keys[keys.count/2]
         var selected = Set(proof.prefix(3).map(\.frame))
         for f in [cut.lowerBound+focus,cut.lowerBound+cut.count/4,cut.lowerBound+3*cut.count/4] where selected.count < 3 {

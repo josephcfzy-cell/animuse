@@ -815,8 +815,12 @@ struct DirectorBoard: Codable, Equatable {
         return story.contains("连续转身") &&
             !["不要连续转身","别连续转身","取消连续转身","不需要连续转身"].contains(where:story.contains)
     }
+    static func actorTurnSpan(_ cut:Range<Int>) -> Range<Int> {
+        (cut.lowerBound+3)..<(cut.lowerBound+21)
+    }
+
     static let actorAngleInstruction = """
-    For an explicitly requested front or back view of one named character, a quiet wide/two shot can use "actorView":{"actor":0,"angle":"front"} (or "back"). This commissions a separate drawing of the same actor. All moves must be 静候 or 表情; keep positions unchanged and omit other acting cues, action matches and location recalls. A quiet angle cut can show its actor holding one prop. Use the same prop ID and actor if it was held earlier; never write a second prop into that shot. For a continuous turn with an explicit prop cue, use the same prop and holder in the preceding shot. Request a three-segment near arm with a palm endpoint for both angles. A turn to the back can continue the actor's dialogue as their face turns away. At most three distinct actor/angle pairs per film. Omit unless the story explicitly asks for that angle. When it also asks for 连续转身, set this shot's turnIntoView:true, allow at least two seconds, and keep the same actor at the same position from a preceding normal view.
+    For an explicitly requested front or back view of one named character, a quiet wide/two shot can use "actorView":{"actor":0,"angle":"front"} (or "back"). This commissions a separate drawing of the same actor. All moves must be 静候 or 表情; keep positions unchanged and omit other acting cues, action matches and location recalls. A quiet angle cut can show its actor holding one prop. Use the same prop ID and actor if it was held earlier; never write a second prop into that shot. For a continuous turn with an explicit prop cue, use the same prop and holder in the preceding shot. Request a three-segment near arm with a palm endpoint for both angles. A turn to the back can continue the actor's dialogue as their face turns away. At most three distinct actor/angle pairs per film. Omit unless the story explicitly asks for that angle. When it also asks for 连续转身, set this shot's turnIntoView:true, allow at least two seconds, and keep the same actor at the same position from a preceding normal view. For an explicit walking turn, begin at the preceding shot's exit position, let only the turning actor use 前行, and give that actor a different end position in the same location. Omit walk matches, gesture matches and location recalls for this particular shot.
     """
     var sharedArtDirection: String { artDirection ?? "Coherent original 2D animated-film artwork; consistent proportions, color palette and lighting across all assets." }
 
@@ -1115,10 +1119,14 @@ struct DirectorBoard: Codable, Equatable {
                     (s.turnIntoView != true || (i > 0 && s.prop == shots[i-1].prop && shots[i-1].carry == view.actor))
                 guard cast.indices.contains(view.actor),
                       view.angle.isRequested(in:brief) || (s.turnIntoView == true && Self.requestsActorTurn(brief)),
-                      ["全景","双人"].contains(s.lens),s.moves.allSatisfy({ ["静候","表情"].contains($0) }),
+                      ["全景","双人"].contains(s.lens),
+                      s.moves.enumerated().allSatisfy({ actor,move in
+                          ["静候","表情"].contains(move) ||
+                              s.turnIntoView == true && actor == view.actor && move == "前行"
+                      }),
                       s.originalPerformance == nil,s.gestureTiming == nil,s.listenerReaction == nil,
                       (s.prop == nil && s.carry == nil) || carries else {
-                    throw DirectionFailure("\(shot) 的静站视角要求原地表演，最多保留该演员的一件道具。连续转身显式指定道具时须沿用前一镜的同一件。")
+                    throw DirectionFailure("\(shot) 的目标视角只支持原地表演或由该演员前行转身。显式指定转身道具时须沿用前一镜的同一件。")
                 }
             }
             if let cue = s.listenerReaction {
@@ -1991,7 +1999,7 @@ extension DirectorVisualReview {
     /// landing, cue or handoff is re-read across a reference.
     static func cutReferenceEligible(_ shot:DirectorBoard.Shot) -> Bool {
         (shot.originalPerformance ?? []).isEmpty && shot.gestureTiming == nil && shot.throwArc == nil &&
-            shot.handshakeBeat == nil && shot.carry == nil && shot.lightCue == nil
+            shot.handshakeBeat == nil && shot.carry == nil && shot.lightCue == nil && shot.turnIntoView != true
     }
     /// The sampling allocation table of one round. Only two adjacent ordinary
     /// shots of the same named scene share a cut reference; every other shot,
@@ -2031,6 +2039,12 @@ extension DirectorVisualReview {
         }
         return shots.indices.map { i in
             var plan=Sampling()
+            let cut = cuts[i]
+            if shots[i].turnIntoView == true,cut.count >= 48 {
+                let bridge = DirectorBoard.actorTurnSpan(cut)
+                plan.frames = [bridge.lowerBound-1,bridge.lowerBound+bridge.count/2,cut.upperBound-1]
+                return plan
+            }
             let leads=paired(i),follows=paired(i-1)
             guard ordinary(i),leads || follows else {
                 // Not paired: the original three stills, or the caller's authored-motion selection.
@@ -2098,7 +2112,7 @@ extension DirectorService {
             var angleRule = shot.actorView == nil ? "" :
                 "\nFor the requested front or back view, report a clearly wrong viewing angle as a character issue and name that actor's index."
             if shot.turnIntoView == true {
-                angleRule += " This shot turns from the preceding angle. Assess the requested angle in the settled late frames. Allow early and middle frames to show intermediate angles."
+                angleRule += " This shot turns from the preceding angle. Assess the requested angle in the settled late frames and compare the visible gait and identity through the intermediate turning pose."
             }
             let sequence = "\nOverride image grouping: return exactly ONE shot entry for the entire provided chronological sequence. Compare sampled pose progression, identity, composition, grounding and gross discontinuities between these visible samples. Do not treat expected stationary holds as action defects. Projected overlap is only a diagnostic; verify whether visible anatomy is actually malformed or the overlap is an intentional 2D occlusion. Do not report an action defect solely because a proxy is flagged or unavailable. If the diagnostic states an applied native arm gain, the rendered intended arm angles are the listed authored angles times that gain, rounded to integers; all other authored channels remain unchanged. Do not infer full motion or unseen intermediate frames."
             let review = try await ask(DirectorVisualReview.self,system:DirectorVisualReview.instructions+sequence+angleRule+(reference == nil ? "" : DirectorVisualReview.cutReference),input:input,reviewPNGs:images) { try $0.checked(expected:[i+1],castCount:board.cast.count) }
@@ -2150,10 +2164,10 @@ extension DirectorService {
             throw DirectionFailure("视觉返修超出本轮三件原创资产的范围，未保存工程。")
         }
         var revisedSets = sets, revisedProps = props
-        let focus = DirectorStage.foregroundFocusLocation(brief,board:board,places:locations)
+        let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:locations)
         for name in setNames.sorted() {
             let correction = "\nVisual review rejected this set's appearance or lighting. Redraw this same named location, preserve the story, actor floor and continuity, and improve visual clarity and design. Do not alter cast or props."
-            let needsForeground = focus == name
+            let needsForeground = focus.contains(name)
             let depth = needsForeground ? DirectorScenery.focusInstructions : ""
             let revised = try await ask(DirectorScenery.self,system:DirectorScenery.instructions+correction+depth,
                                          input:DirectorScenery.input(name:name,brief:brief,board:board)) {

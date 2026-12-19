@@ -556,7 +556,8 @@ struct DirectorScenery: Codable, Sendable {
         let paths: [String]
         var foreground: Bool? = nil
         var lights: [Light]? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights }
+        var cutouts: [String]? = nil
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -581,7 +582,7 @@ struct DirectorScenery: Codable, Sendable {
     static let instructions = """
     Draw one ORIGINAL production background for the supplied story and location. Return strict JSON only.
     {"background":"334455","pieces":[{"name":"distant architecture","paths":["8899AA M 0 0 L 1920 0 L 1920 450 L 0 450 Z"]}]}
-    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, actor floor near y=790. Compose story-specific architecture, terrain, props, depth, lighting and shadows; do not include actors, captions or generic placeholder objects. Use distinct silhouettes and rich lighting. Keep the actor area clear. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places small edge framing or low foreground silhouettes in front of actors. Do not cover faces or the main action; foreground must be narrow at one side or low along the bottom. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
+    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, actor floor near y=790. Compose story-specific architecture, terrain, props, depth, lighting and shadows; do not include actors, captions or generic placeholder objects. Use distinct silhouettes and rich lighting. Keep the actor area clear. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places small edge framing or low foreground silhouettes in front of actors. Do not cover faces or the main action; foreground must be narrow at one side or low along the bottom. For an actual opening in a foreground piece (a window, railing or foliage gaps), optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha, not add white ink. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
     """
     static func input(name:String,brief:String,board:DirectorBoard) -> String {
         "Location: \(name)\nShared art direction: \(board.sharedArtDirection)\nStory data: \(brief)\nShots: " + board.shots.map(\.beat).joined(separator:" / ")
@@ -621,6 +622,7 @@ struct DirectorScenery: Codable, Sendable {
     /// Returns the scene and what was changed, for the diagnostic log.
     func settled() -> (scene: DirectorScenery, report: String) {
         var contours = 0, lights = 0, layers = 0, named = 0, placed = 0, tinted = false
+        var cutoutsDropped = 0
         var foreground: [Int] = []
         var kept: [Piece] = []
         var names: Set<String> = []
@@ -666,6 +668,15 @@ struct DirectorScenery: Codable, Sendable {
                 let allowed = placed < 2 && (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900)
                 if allowed { placed += 1 } else { settled.foreground = nil; foreground.append(index + 1) }
             }
+            let openings = piece.cutouts ?? []
+            if !openings.isEmpty {
+                let art = DirectorPart(name,0,0,paths.joined(separator:"\n")).art
+                let verified = settled.foreground == true ? Array(openings.map(contourAsWritten).filter {
+                    Self.usableContour($0) && Self.insideOpening($0,in:art.bounds)
+                }.prefix(4)) : []
+                cutoutsDropped += openings.count-verified.count
+                settled.cutouts = verified.isEmpty ? nil : verified
+            }
             kept.append(settled)
         }
         var report: [String] = []
@@ -674,8 +685,15 @@ struct DirectorScenery: Codable, Sendable {
         if lights > 0 { report.append("灯光 \(lights) 条") }
         if layers > 0 { report.append("整层 \(layers) 个") }
         if named > 0 { report.append("层名 \(named) 个") }
+        if cutoutsDropped > 0 { report.append("开孔 \(cutoutsDropped) 条") }
         if !foreground.isEmpty { report.append("前景 \(foreground.map { "第 \($0) 层" }.joined(separator: "、"))") }
         return (DirectorScenery(background: ink, pieces: kept), report.joined(separator: "、"))
+    }
+
+    private static func insideOpening(_ path:String,in bounds:Rect) -> Bool {
+        let cut = DirectorPart("开孔",0,0,path).art.bounds
+        return !cut.isEmpty && cut.minX > bounds.minX && cut.maxX < bounds.maxX &&
+            cut.minY > bounds.minY && cut.maxY < bounds.maxY
     }
 
     func layers(requiresFocusForeground: Bool = false) throws -> [Layer] {
@@ -734,6 +752,17 @@ struct DirectorScenery: Codable, Sendable {
             var layer = DirectorStage.vector(piece.name,shapes,foreground ? 400+index : -899+index)
             layer.tags.append("film-original-set")
             if foreground { layer.tags.append("film-original-foreground") }
+            if let openings = piece.cutouts,!openings.isEmpty {
+                guard foreground,openings.count <= 4,
+                      openings.allSatisfy({ Self.usableContour($0) && Self.insideOpening($0,in:art.bounds) })
+                else { throw invalid("\(which)的 cutouts 要求 1–4 条位于前景内的闭合轮廓") }
+                let cut = DirectorPart(piece.name,0,0,openings.joined(separator:"\n")).art
+                var matte = DirectorStage.vector(piece.name+" · 开孔",cut.shapes,layer.order)
+                matte.visible = false
+                matte.tags = ["film-set-cutout"]
+                layer.installMaskStack([MaskStencil(source:matte.id,operation:.subtract)])
+                result.append(matte)
+            }
             result.append(layer)
         }
         if requiresFocusForeground, !result.contains(where: Self.visibleForeground) {
@@ -764,6 +793,7 @@ extension DirectorScenery.Piece {
         paths = (try? box.decode([Contour].self, forKey: .paths))?.map { $0.string ?? "" } ?? []
         foreground = try? box.decode(Bool.self, forKey: .foreground)
         lights = try? box.decode([Light].self, forKey: .lights)
+        cutouts = (try? box.decode([Contour].self,forKey:.cutouts))?.map { $0.string ?? "" }
     }
 }
 

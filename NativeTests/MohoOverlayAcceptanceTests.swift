@@ -72,6 +72,40 @@ final class MohoOverlayAcceptanceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf:original),bytes)
     }
 
+    func testExistingOpacityAndCameraZoomKeysKeepTheirSourceClocks() throws {
+        var p = Project(name:"原生透明度和变焦")
+        p.fps = 24
+        p.duration = 2
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#ED6644",
+            commands:Shapes.rect(Rect(minX:10,minY:10,maxX:55,maxY:60)))])
+        var layer = Layer(name:"前景",kind:.vector,art:art,bounds:art.bounds)
+        for (frame,opacity,zoom) in [(0,0.8,1.0),(24,0.6,1.2),(47,0.9,1.05)] {
+            let time = p.frameClock.seconds(frame)
+            layer.anim.opacity.setKey(time:time,value:opacity,easing:.linear)
+            p.camera.zoom.setKey(time:time,value:zoom,easing:.linear)
+        }
+        p.layers = [layer]
+        let original = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".moho")
+        defer { try? FileManager.default.removeItem(at:original) }
+        let bytes = try MohoExchange.encode(p).bytes
+        try bytes.write(to:original)
+        let baseline = try MohoExchange.load(original).project
+        var edited = baseline
+        let opacity = try XCTUnwrap(edited.layers[0].anim.opacity.keys.firstIndex(where:{ $0.time == 1 }))
+        let zoom = try XCTUnwrap(edited.camera.zoom.keys.firstIndex(where:{ $0.time == 1 }))
+        edited.layers[0].anim.opacity.keys[opacity].value = 0.43
+        edited.camera.zoom.keys[zoom].value = 1.32
+        let patch = try MohoOverlay.preview(edited,original:original)
+        XCTAssertEqual(patch.receipt.changedValues,2)
+        XCTAssertEqual(patch.receipt.sampledFrames,0)
+        let saved = try MohoExchange.decode(patch.output.bytes,name:"回读").project
+        XCTAssertEqual(saved.layers[0].anim.opacity.keys.map(\.time),baseline.layers[0].anim.opacity.keys.map(\.time))
+        XCTAssertEqual(saved.camera.zoom.keys.map(\.time),baseline.camera.zoom.keys.map(\.time))
+        XCTAssertEqual(saved.layers[0].anim.opacity.value(at:1),0.43,accuracy:1e-8)
+        XCTAssertEqual(saved.camera.zoom.value(at:1),1.32,accuracy:1e-8)
+        XCTAssertEqual(try Data(contentsOf:original),bytes)
+    }
+
     /// Native acceptance, not a claim that the desktop app can open the file.
     @MainActor
     func testSourceReopenPatchAndNativePixels() throws {

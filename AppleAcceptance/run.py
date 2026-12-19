@@ -39,8 +39,10 @@ PRODUCTION = tuple(
         "testSpeakingArtKeepsMouthAndFaceRegistrationDuringCleanup",
         "testWholePoseCorrectionPreservesKeysPaintAndBindReference",
         "testStoryDepthRackPreservesActorRegistration",
+        "testMultiLocationRacksKeepEditableForegroundCutoutsRegistered",
         "testTimedCameraAndRackFocusShareTheSameShot",
         "testShotMotionRetakePreservesNonlinearCurvesOutsideCut",
+        "testHeldDrawingRetakeSurvivesReopenUndoAndRedoWithoutTouchingMouth",
         "testMotionReadbackRequiresTheIntendedJointAndStableFeet",
         "testRetakePreservesMeasuredHandContact",
         "testDecodedPictureAuditFlagsDetailedFlashWithinShot",
@@ -54,9 +56,11 @@ PRODUCTION = tuple(
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testMohoAttachmentCanStageAnEditableFilmActor",
     "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives",
     "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testOrderedRedrawKeepsSmoothWeightsInkAndHistoricalPoses",
+    "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testCrossTopologyRedrawKeepsPaintedSkinGridAndHistoricalKeys",
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testPictureSpanCacheReusesUntouchedAndMovedCuts",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testLayerRotationPatchesAnExistingNativeValueWithoutResampling",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testLayerScalePatchesOnlyTheExistingNativeAxisValue",
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testExistingOpacityAndCameraZoomKeysKeepTheirSourceClocks",
 )
 EXTRA = PRODUCTION + (
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedOrderAndLongerTailMatchNativeFrames",
