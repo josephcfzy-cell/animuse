@@ -792,6 +792,12 @@ extension ProductionAgentTests {
         let body:[P.BodyKey]=[.init(at:0,x:0,y:0,lean:0),.init(at:50,x:10,y:20,lean:0),.init(at:100,x:0,y:0,lean:0)]
         let steps:[P.Step]=[.init(foot:.near,start:12,end:38,x:24,lift:20),.init(foot:.near,start:62,end:88,x:0,lift:20)]
         let original=P(body:body,steps:steps,actor:0,curves:[curve])
+        let full=try original.revised(.softer)
+        XCTAssertEqual(full.steps?.map(\.x),[24,0])
+        XCTAssertEqual(full.steps?.map(\.lift),[14,14])
+        var invalid=original
+        invalid.allowPelvisFit=true
+        XCTAssertFalse(invalid.valid)
         let lifted=try original.revised(.stepsHigher)
         XCTAssertEqual(lifted.body,body);XCTAssertEqual(lifted.curves,[curve])
         XCTAssertEqual(lifted.steps?.map(\.x),[24,0])
@@ -1302,5 +1308,107 @@ extension ProductionAgentTests {
         XCTAssertNoThrow(try own.checked(brief: brief))
         XCTAssertEqual(strollBoard.omitUnusablePerformances(brief: stroll, cuts: cuts([121, 48, 48])), [1])
         XCTAssertNoThrow(try strollBoard.checked(brief: stroll))
+    }
+}
+
+extension ProductionAgentTests {
+    private func relayBoard() -> DirectorBoard {
+        let marks=[12,50,88]
+        return DirectorBoard(title:"接力",setting:"院子",cast:[
+            .init(name:"林舟",design:"青衣"),.init(name:"阿远",design:"白衣"),.init(name:"阿辰",design:"紫衣")],
+            shots:[
+                .init(beat:"三人站定",lens:"全景",moves:["静候","静候","静候"],end:marks,weight:1,location:"院子"),
+                .init(beat:"传给中间",lens:"全景",moves:["抛出","接住","静候"],end:marks,weight:1,prop:"球",throwArc:.high),
+                .init(beat:"向右再传",lens:"全景",moves:["点头","抛出","接住"],end:marks,weight:1,prop:"球",throwArc:.low)])
+    }
+
+    func testRelayResolvesArmsAndOwnershipBeforeDrawing() throws {
+        var board=relayBoard()
+        let brief="高弧抛接，低弧抛接"
+        _ = try board.checked(brief:brief)
+        try board.validateGestures(brief:brief,seconds:9)
+        XCTAssertEqual(try board.propHolders().map { $0["球"] },[nil,1,2])
+        XCTAssertEqual(DirectorBoard.exchangeSide(board.shots[1],actor:1),-1)
+        XCTAssertEqual(DirectorBoard.exchangeSide(board.shots[2],actor:1),1)
+        XCTAssertNil(DirectorBoard.exchangeSide(board.shots[2],actor:0))
+        XCTAssertTrue(board.throwsOrCatches(2))
+        board.shots[2].moves=["抛出","静候","接住"]
+        XCTAssertThrowsError(try board.checked(brief:brief))
+        board.shots[1].throwArc=nil
+        board.shots[2].throwArc=nil
+        XCTAssertThrowsError(try board.checked(brief:"普通接力"))
+        board.shots[2].moves=["静候","抛出","接住"]
+        board.shots[2].prop="另一只球"
+        XCTAssertThrowsError(try board.propHolders())
+    }
+
+    func testReturnAndRelayChooseDifferentReviewFrames() throws {
+        var shots=relayBoard().shots
+        let cuts=[0..<101,101..<202,202..<303]
+        XCTAssertEqual(DirectorVisualReview.interactionFrames(shots[1],cut:cuts[1]),[123,151,179])
+        shots[1].throwArc=nil
+        let protected=try DirectorVisualReview.samplingPlan(shots:shots,cuts:cuts)
+        XCTAssertNil(protected[0].reserved)
+        XCTAssertNil(protected[1].reference)
+        shots[1]=shots[0]
+        shots[1].location="室内"
+        shots[2]=shots[0]
+        let plan=try DirectorVisualReview.samplingPlan(shots:shots,cuts:cuts)
+        XCTAssertEqual(plan[2].returnFrom,1)
+        XCTAssertEqual(plan[2].reference,100)
+        XCTAssertEqual(plan[0].reserved,100)
+        let sent=plan.map(DirectorVisualReview.requestFrames)
+        XCTAssertTrue(sent.allSatisfy { $0.count<=3 })
+        XCTAssertEqual(Set(sent.flatMap { $0 }).count,sent.flatMap { $0 }.count)
+        let caption=DirectorVisualReview.imageGrouping(sent[2],reference:100,shot:3,returnFrom:1)
+        XCTAssertTrue(caption.contains("reference from shot 1"))
+        XCTAssertFalse(caption.contains("preceding shot"))
+    }
+
+    func testPlantedEnvelopeAnticipatesReachAndRejectsImpossibleLegs() throws {
+        let reach=try XCTUnwrap(DirectorStage.plantedDrop(hip:Vec2(0,0),ankle:Vec2(0,106),upper:50,lower:50))
+        XCTAssertEqual(reach,6.0...8.0)
+        XCTAssertNil(DirectorStage.plantedDrop(hip:Vec2(0,0),ankle:Vec2(0,109),upper:50,lower:50))
+        XCTAssertNil(DirectorStage.plantedDrop(hip:Vec2(0,0),ankle:Vec2(0,15),upper:80,lower:20))
+        let free=0.0...8.0
+        let clock=[0.0,0.1,0.2,0.3,0.4]
+        let path=try XCTUnwrap(DirectorStage.plantedEnvelope([free,free,reach,free,free],times:clock))
+        for (x,y) in zip(path,[0.0,2.4,6,2.4,0]) { XCTAssertEqual(x,y,accuracy:1e-7) }
+        XCTAssertNil(DirectorStage.plantedEnvelope([free,0.0...2.0,reach,free,free],times:clock))
+        XCTAssertNil(DirectorStage.plantedEnvelope([free,reach,free],times:[0,0.1,0.2]))
+        XCTAssertNil(DirectorStage.plantedEnvelope([free,free,free],times:[0,0,1]))
+    }
+
+    func testModerateRepairRespectsContactAndReplaysSameKeys() throws {
+        typealias P=DirectorBoard.OriginalPerformance
+        var board=relayBoard()
+        let curve=P.Curve(joint:.head,keys:[.init(at:0,degrees:0),.init(at:50,degrees:33),.init(at:100,degrees:0)])
+        var intro=board.shots[0]
+        intro.moves=["表情","静候","静候"]
+        intro.originalPerformance=[P(actor:0,curves:[curve])]
+        board.shots.insert(intro,at:1)
+        let finding=DirectorVisualReview.Shot(shot:2,issues:[.action],gestures:[.init(actor:0,gain:.stronger)])
+        let repair=try DirectorShotRepair.plan([finding],board:board,brief:"高弧抛接，低弧抛接")
+        let saved=try JSONDecoder().decode(DirectorShotRepair.self,from:JSONEncoder().encode(repair))
+        XCTAssertEqual(saved.moderated,true)
+        XCTAssertNil(saved.gentler(board:board,brief:"高弧抛接，低弧抛接"))
+        let source=try XCTUnwrap(intro.originalPerformance?.first)
+        XCTAssertThrowsError(try source.revised(.stronger))
+        let revised=try source.revised(.stronger,moderated:true)
+        XCTAssertEqual(revised.curves[0].keys[1].degrees,35)
+        XCTAssertThrowsError(try DirectorShotRepair(camera:[2]).validate(board:board,brief:"高弧抛接，低弧抛接"))
+        XCTAssertThrowsError(try saved.validate(board:board,brief:"高弧抛接，低弧抛接，指定幅度"))
+    }
+
+    func testReviewedMoviePreservesScopeAndUsesOneConsentLine() throws {
+        let original="林舟打开窗户。风停了。"
+        let request=try XCTUnwrap(ChatStoryAction.reviewedMovie(original))
+        XCTAssertEqual(DirectorVisualConsent.split(request).story,ChatStoryAction.movie(original))
+        XCTAssertTrue(DirectorVisualConsent.split(request).enabled)
+        XCTAssertEqual(ChatStoryAction.reviewedMovie(request),request)
+        for input in ["仅本机，"+original,"预演："+original,"Agent：仅本机，"+original,
+                      original+"\n"+FilmAgentStory.reuseCastMarker,String(repeating:"风停了。",count:28)] {
+            XCTAssertNil(ChatStoryAction.reviewedMovie(input))
+        }
     }
 }

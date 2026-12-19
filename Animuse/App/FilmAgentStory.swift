@@ -2354,7 +2354,15 @@ enum FilmSeriesContinuity {
             guard let prop = shot.prop else { continue }
             let receiver = shot.moves.firstIndex(of:"接住") ?? shot.carry
             let holder = receiver.flatMap { board.cast.indices.contains($0) ? board.cast[$0].name : nil }
+                ?? props[prop]?.holder
             props[prop] = .init(name:prop,location:place,holder:holder)
+        }
+        // The renderer keeps a held item attached through subsequent shots,
+        // including a location change without another explicit prop cue.
+        if let lastPlace=locations.last,locations.count==board.shots.count {
+            for item in Array(props.values) where item.holder != nil {
+                props[item.name] = .init(name:item.name,location:lastPlace,holder:item.holder)
+            }
         }
         var state = State(actors:cast,locations:places,props:props.values.sorted { $0.name < $1.name },
                           ending:board.shots.suffix(3).map(\.beat))
@@ -2367,6 +2375,31 @@ enum FilmSeriesContinuity {
         return state
     }
 
+    /// A decorative insert never proves a transfer. Compare the first
+    /// physical use of each returning prop, including the thrower before
+    /// the first catch. A time jump can explain a change, so flag it for
+    /// review rather than rewriting the story or rejecting the episode.
+    static func knownHolders(_ states:[State]) -> [String:String] {
+        var owners=[String:String]()
+        for state in states {
+            for prop in state.props {
+                if let holder=prop.holder { owners[prop.name]=holder }
+            }
+        }
+        return owners
+    }
+
+    static func handoffWarnings(_ board:DirectorBoard,prior:[String:String]) -> [Int:[String]] {
+        var checked=Set<String>(), warnings=[Int:[String]]()
+        for (index,shot) in board.shots.enumerated() {
+            guard let key=shot.prop,let giver=shot.moves.firstIndex(of:"抛出") ?? shot.carry,
+                  board.cast.indices.contains(giver),checked.insert(key).inserted,
+                  let previous=prior[key],previous != board.cast[giver].name else { continue }
+            warnings[index,default:[]].append("跨集持物 · \(key) 上次由\(previous)持有，本集先由\(board.cast[giver].name)持有，请确认交接。")
+        }
+        return warnings
+    }
+
     /// Latest explicit fact wins for each asset while older referenced
     /// characters and objects are still available to returning storylines.
     static func context(_ states:[State], upcoming:String) -> String {
@@ -2374,7 +2407,9 @@ enum FilmSeriesContinuity {
         var actors:[String:State.Actor] = [:], props:[String:State.Prop] = [:]
         for state in states {
             for actor in state.actors { actors[actor.name] = actor }
-            for prop in state.props { props[prop.name] = prop }
+            for prop in state.props where prop.holder != nil || props[prop.name]?.holder == nil {
+                props[prop.name] = prop
+            }
         }
         let names = Set(latest.actors.map(\.name))
         let relevant = actors.values.sorted { $0.name < $1.name }

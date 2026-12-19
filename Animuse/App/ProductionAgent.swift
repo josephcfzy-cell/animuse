@@ -369,6 +369,42 @@ struct DirectorBoard: Codable, Equatable {
     var needsThrowArc:Bool { shots.contains { $0.throwArc != nil } }
     var needsPalm:Bool { needsHandshakeBeat || needsThrowArc }
 
+    func throwsOrCatches(_ actor:Int) -> Bool {
+        shots.contains { $0.throwArc != nil && $0.moves.indices.contains(actor) &&
+            ["抛出","接住"].contains($0.moves[actor]) }
+    }
+
+    /// Only the two participants need a palm chain. A three-person relay
+    /// can use either adjacent pair, with an idle or reacting witness.
+    static func exchangeSide(_ shot:Shot,actor:Int) -> Double? {
+        guard shot.moves.count==3,let a=shot.moves.firstIndex(of:"抛出"),
+              let b=shot.moves.firstIndex(of:"接住"),actor==a || actor==b else { return nil }
+        return (actor==a ? b : a)>actor ? 1 : -1
+    }
+
+    /// One near-hand attachment per actor. An omitted prop cue never
+    /// releases a physical item. A decorative reveal creates no owner.
+    func propHolders() throws -> [[String:Int]] {
+        var owners=[String:Int](), history=[[String:Int]]()
+        for (i,shot) in shots.enumerated() {
+            if let key=shot.prop,let giver=shot.moves.firstIndex(of:"抛出") ?? shot.carry {
+                let receiver=shot.moves.firstIndex(of:"接住") ?? giver
+                guard cast.indices.contains(giver),cast.indices.contains(receiver) else {
+                    throw DirectionFailure("镜头 \(i+1) 的道具持有人无效。")
+                }
+                if let owner=owners[key],owner != giver {
+                    throw DirectionFailure("镜头 \(i+1) 的道具应由演员 \(owner) 继续持有或抛出，请修正 carry 或抛出角色。")
+                }
+                guard !owners.contains(where:{ $0.key != key && ($0.value==giver || $0.value==receiver) }) else {
+                    throw DirectionFailure("镜头 \(i+1) 的近手已有其他道具，请先交出原物件。")
+                }
+                owners[key]=receiver
+            }
+            history.append(owners)
+        }
+        return history
+    }
+
     /// Bind standalone visual directions, never words from dialogue. Even
     /// on non-paragraph briefs an omitted or reversed pair cannot pass.
     func checkThrowRequest(_ brief:String,model:Bool = false) throws {
@@ -594,6 +630,9 @@ struct DirectorBoard: Codable, Equatable {
         }
         let actor:Int
         let curves:[Curve]
+        // Opt-in for generated stationary weight shifts only. Never move
+        // an ankle, retime a key or stretch a bone to satisfy a reach limit.
+        var allowPelvisFit:Bool? = nil
         func scaled(_ gain:Double) throws -> Self {
             guard valid,travel==nil,gain.isFinite,(0.70...1.10).contains(gain) else { throw DirectionFailure("原创动作返修幅度无效。") }
             var result=Self(actor:actor,curves:curves.map { curve in
@@ -601,20 +640,22 @@ struct DirectorBoard: Codable, Equatable {
             })
             func adjust(_ n:Int)->Int { Int((Double(n)*gain).rounded()) }
             result.body=body?.map { BodyKey(at:$0.at,x:adjust($0.x),y:adjust($0.y),lean:adjust($0.lean)) }
-            result.steps=steps?.map { Step(foot:$0.foot,start:$0.start,end:$0.end,x:adjust($0.x),lift:adjust($0.lift)) }
+            result.steps=steps?.map { Step(foot:$0.foot,start:$0.start,end:$0.end,x:$0.x,lift:adjust($0.lift)) }
             result.avoidSelfOverlap=avoidSelfOverlap
             result.allowOverlapRepair=allowOverlapRepair
+            result.allowPelvisFit=allowPelvisFit
             guard result.valid,result != self else { throw DirectionFailure("原创动作幅度返修超出关节范围或没有实际改变。") }
             return result
         }
         /// Apply one bounded correction to the existing authored performance.
         /// Keep all unselected channels byte-for-byte unchanged. Timing edits
         /// share one monotone map so body and feet are never retimed separately.
-        func revised(_ correction:DirectorShotRepair.Gain) throws -> Self {
+        func revised(_ correction:DirectorShotRepair.Gain,moderated:Bool = false) throws -> Self {
             guard valid else { throw DirectionFailure("原创动作返修前的曲线无效。") }
-            if correction.isAmplitude { return try scaled(correction.value) }
+            let factor=correction.factor(moderated:moderated)
+            if correction.isAmplitude { return try scaled(factor) }
             var result=self
-            func scaledInt(_ n:Int)->Int { Int((Double(n)*correction.value).rounded()) }
+            func scaledInt(_ n:Int)->Int { Int((Double(n)*factor).rounded()) }
             switch correction {
             case .armsSofter,.armsStronger:
                 guard !curves.isEmpty else { throw DirectionFailure("没有可返修的上肢关节曲线。") }
@@ -629,13 +670,14 @@ struct DirectorBoard: Codable, Equatable {
                 // Preserve planted targets, order and timing. Only swing lift changes.
                 result.steps=steps.map { Step(foot:$0.foot,start:$0.start,end:$0.end,x:$0.x,lift:scaledInt($0.lift)) }
             case .earlier,.later:
-                let pivot=correction == .earlier ? 42 : 58
+                let pivot=correction == .earlier ? (moderated ? 46 : 42) : (moderated ? 54 : 58)
                 func mapped(_ at:Int)->Int { Self.retimedPercentage(at,midpoint:pivot) }
                 result=Self(body:body?.map { BodyKey(at:mapped($0.at),x:$0.x,y:$0.y,lean:$0.lean) },
                             steps:steps?.map { Step(foot:$0.foot,start:mapped($0.start),end:mapped($0.end),x:$0.x,lift:$0.lift) },
                             travel:travel,avoidSelfOverlap:avoidSelfOverlap,allowOverlapRepair:allowOverlapRepair,actor:actor,curves:curves.map { Curve(joint:$0.joint,keys:$0.keys.map { Key(at:mapped($0.at),degrees:$0.degrees) }) })
             default: throw DirectionFailure("不支持的原创动作返修。")
             }
+            result.allowPelvisFit=allowPelvisFit
             guard result.valid,result != self else { throw DirectionFailure("指定动作返修无实际变化或破坏了原动作边界。") }
             return result
         }
@@ -645,11 +687,12 @@ struct DirectorBoard: Codable, Equatable {
             guard valid,avoidSelfOverlap==true,allowOverlapRepair==true,[90,85].contains(percent) else {
                 throw DirectionFailure("未授权此原创动作的原生避让。")
             }
-            let result=Self(body:body,steps:steps,travel:travel,avoidSelfOverlap:avoidSelfOverlap,
+            var result=Self(body:body,steps:steps,travel:travel,avoidSelfOverlap:avoidSelfOverlap,
                             allowOverlapRepair:allowOverlapRepair,actor:actor,curves:curves.map { curve in
                 guard curve.joint != .head else { return curve }
                 return Curve(joint:curve.joint,keys:curve.keys.map { Key(at:$0.at,degrees:Int((Double($0.degrees)*Double(percent)/100).rounded())) })
             })
+            result.allowPelvisFit=allowPelvisFit
             guard result.valid,result != self else { throw DirectionFailure("原生避让不能产生有效手臂曲线。") }
             return result
         }
@@ -669,6 +712,7 @@ struct DirectorBoard: Codable, Equatable {
                 Set(curves.map(\.joint)).count==curves.count && curves.allSatisfy(\.valid) && (body.map { Self.validBody($0,travel:travel ?? 0) } ?? true) &&
                 (steps.map { body != nil && Self.validSteps($0,travel:travel ?? 0) } ?? true) &&
                 (travel.map { $0 != 0 && Self.travelGoal($0) != nil && body != nil && steps != nil } ?? true) &&
+                (allowPelvisFit != true || (body != nil && steps == nil && travel == nil)) &&
                 (allowOverlapRepair != true || (avoidSelfOverlap==true && curves.contains(where:{$0.joint != .head})))
         }
     }
@@ -1095,6 +1139,7 @@ struct DirectorBoard: Codable, Equatable {
             // performance. Only stationary curves can survive without travel.
             if var upper = mine.first, upper.travel == nil, upper.body != nil, !upper.curves.isEmpty {
                 upper.body = nil
+                upper.allowPelvisFit = nil
                 upper.steps = nil
                 rest.originalPerformance = shot.originalPerformance?.map { $0.actor == actor ? upper : $0 }
                 if upper.valid && supported(rest) {
@@ -1360,9 +1405,11 @@ struct DirectorBoard: Codable, Equatable {
                 }
             }
             if s.throwArc != nil {
-                guard cast.count == 2,s.moves.contains("抛出"),s.moves.contains("接住"),
-                      i>0,s.end == shots[i-1].end,s.carry == nil else {
-                    throw DirectionFailure("\(shot) 的 throwArc 只用于两人原地抛接，须先站定，不能同时指定持有。")
+                guard (2...3).contains(cast.count),let giver=s.moves.firstIndex(of:"抛出"),
+                      let receiver=s.moves.firstIndex(of:"接住"),abs(giver-receiver)==1,
+                      i>0,s.end == shots[i-1].end,s.carry == nil,
+                      s.moves.indices.allSatisfy({ $0==giver || $0==receiver || ["静候","表情","点头","回望"].contains(s.moves[$0]) }) else {
+                    throw DirectionFailure("\(shot) 的 throwArc 须由相邻两人原地抛接，第三人可旁观或反应。须先站定，不能同时指定持有。")
                 }
             }
             if s.moves.contains("抛出") || s.moves.contains("接住") {
@@ -1394,18 +1441,7 @@ struct DirectorBoard: Codable, Equatable {
         }
         try checkHandshakeRequest(brief)
         try checkThrowRequest(brief)
-        if needsThrowArc {
-            // Ownership is immutable across cuts. Fail here, before the
-            // model is asked for either actor's art, not only during baking.
-            var owners = [String:Int]()
-            for (i,shot) in shots.enumerated() {
-                guard let key = shot.prop,let giver = shot.moves.firstIndex(of:"抛出") ?? shot.carry else { continue }
-                if let owner = owners[key],owner != giver {
-                    throw DirectionFailure("镜头 \(i+1) 的抛接道具必须由上一位持有人抛出，不能换人或复制。")
-                }
-                owners[key] = shot.moves.firstIndex(of:"接住") ?? giver
-            }
-        }
+        _ = try propHolders()
         guard shots.contains(where:{
             $0.actorView != nil || $0.listenerReaction != nil || $0.carry != nil ||
                 $0.moves.contains(where:{ $0 != "静候" })
@@ -1450,8 +1486,9 @@ struct DirectorBoard: Codable, Equatable {
     Only if the user explicitly requests 搬运接切 or 跨镜连续搬运, use two consecutive shared-carry shots after a staging shot. Use prop:"crate" in BOTH (one shared physical object), one 全景 and one 双人, move both actors in each shot by equal signed 1–4 percentage points, same direction in both shots, total <=5. Allow >=2 seconds per shot, same setting, no other crate or carried prop. No release between these two shots.
     Only for an explicit request 共同推拉箱子 / 一起推拉箱子, use ["共同推拉","共同推拉"], prop:"crate", no carry, one stationary 全景 or 双人 shot after staging. Keep both end coordinates equal to the previous shot. Both actors need authored three-bone near arms; the crate moves horizontally back and forth then returns, not a walk or lift. Allow at least two seconds. No other shot uses that crate.
     For explicit mutual embrace (拥抱), stage two original actors in the preceding approach shot, 8–12 percentage points apart, then ["拥抱","拥抱"] with identical end, no prop/carry, 全景 or 双人, >=2 seconds. Both need two three-bone arms and two authored torso embrace landmarks. A following stationary reaction may preserve the close spacing; ordinary shots retain 18% minimum. Do not use embrace for unilateral action or walking.
+    For unprescribed stationary body weight shifts with both feet planted, set originalPerformance.allowPelvisFit=true to permit a local downward compensation of up to 8 stage pixels if either ankle is out of reach. Never request it with steps, travel, contact, exact positions, specified amplitudes or timing.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
-    For explicit 高弧抛接 / 低弧抛接 use shot "throwArc":"high" / "low" in order on the corresponding full shot; otherwise omit. Exactly two original actors, one 抛出, one 接住, one prop, no carry. Stage them at [25,75] in a prior shot and keep both stationary; allow >=48 frames per throw. Both need near arms with palm endpoints.
+    For explicit 高弧抛接 / 低弧抛接 use shot "throwArc":"high" / "low" in order on the corresponding full shot; otherwise omit. Use two or three original actors. For two, stage [25,75]. For three, stage [12,50,88] and use adjacent partners only, e.g. ["抛出","接住","静候"] then ["点头","抛出","接住"] for a relay. Keep the same prop ID. No carry on a throw. Establish marks in a prior shot, keep everyone stationary and allow >=48 frames per throw. Both active partners need near arms with palm endpoints. A hand cannot own two props.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18 except the explicit embrace approach, embrace and stationary reaction described above. Each shot may have one optional "prop": an exact story-specific object name or stable ID, not a stock list. Include top-level "propDesigns" mapping each used ID to its appearance, materials and color. Reuse identical IDs for physical continuity. At most eight distinct props; omit prop when not needed. For shared crate mechanics only use the reserved ID crate and describe its original design. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
     """
@@ -2243,15 +2280,17 @@ extension DirectorVisualReview {
     /// One shot's share of a single review round. `frames` are this shot's own
     /// stills and travel only with its own request; nil leaves the selection to
     /// the authored-motion strategy (`reviewFrames(_:performances:)`).
-    /// `reference` is the preceding shot's `reserved` tail and travels only with
-    /// this request; `reserved` is this shot's last exposed frame, held back
-    /// from its own request and travelling only with the next one. A frame
+    /// A reference is the last exposure of the previous visit to this
+    /// scene. Reserve that frame for the later request alone. A frame
     /// index is therefore transmitted at most once in the whole round and no
     /// shot sources more than three stills.
     struct Sampling: Equatable {
         var frames:[Int]? = nil
         var reference:Int? = nil
         var reserved:Int? = nil
+        // One-based origin for a non-adjacent return, never a claim
+        // that the last scene visit is the previous shot.
+        var returnFrom:Int? = nil
     }
     /// A paired cut keeps the near-start, interior and tail stills distinct.
     static let minimumCutFrames = 4
@@ -2262,13 +2301,44 @@ extension DirectorVisualReview {
     /// landing, cue or handoff is re-read across a reference.
     static func cutReferenceEligible(_ shot:DirectorBoard.Shot) -> Bool {
         (shot.originalPerformance ?? []).isEmpty && shot.gestureTiming == nil && shot.throwArc == nil &&
-            shot.handshakeBeat == nil && shot.carry == nil && shot.lightCue == nil && shot.turnIntoView != true
+            shot.handshakeBeat == nil && shot.carry == nil && shot.lightCue == nil && shot.turnIntoView != true &&
+            !shot.moves.contains(where:DirectorBoard.contactMoves.contains)
     }
-    /// The sampling allocation table of one round. Only two adjacent ordinary
-    /// shots of the same named scene share a cut reference; every other shot,
-    /// including one whose scene the board does not name, keeps the original
-    /// strategy. Indices are absolute film positions (never shot-local) and a
-    /// clock that cannot be aligned stops the round before anything is sent.
+    static let sceneReference = """
+    The first image is a reference from the last visit to this location, not the preceding shot. Review only the current shot. Compare stable set architecture and character identity. A time jump, lighting change, new blocking, costume change specified by the story or changed object possession is not itself a defect. Never report an earlier shot. Require visible evidence.
+    """
+
+    /// Prioritize contacts over generic quartiles without adding images.
+    /// Match the native 22% windup and 35–65% handshake interval.
+    static func interactionFrames(_ shot:DirectorBoard.Shot,cut:Range<Int>) -> [Int]? {
+        guard cut.count>=12 else { return nil }
+        let span=cut.count-1
+        func at(_ percent:Int) -> Int { cut.lowerBound+(span*percent+50)/100 }
+        if shot.moves.contains("抛出"),shot.moves.contains("接住") {
+            let pad=(span*22+50)/100
+            return [cut.lowerBound+pad,at(50),cut.upperBound-1-pad]
+        }
+        if shot.moves.contains("握手") {
+            let edge=shot.handshakeBeat==2 ? 39 : 43
+            return Set([at(edge),at(50),at(100-edge)]).sorted()
+        }
+        if shot.moves.contains(where:DirectorBoard.contactMoves.contains) {
+            return [at(15),at(50),at(85)]
+        }
+        if let cues=shot.gestureTiming,!cues.isEmpty {
+            let peaks=cues.compactMap { cue -> Int? in
+                guard let window=cue.window(cut) else { return nil }
+                return (window.lowerBound+window.upperBound)/2
+            }
+            var frames=Set(peaks)
+            for n in [at(15),at(85),at(50)] where frames.count<3 { frames.insert(n) }
+            return Array(frames.sorted().prefix(3))
+        }
+        return nil
+    }
+
+    /// Adjacent continuity has priority. A new visit can consume the
+    /// previous visit's unused tail if both shots are ordinary.
     static func samplingPlan(shots:[DirectorBoard.Shot],cuts:[Range<Int>],repaired:Set<Int> = []) throws -> [Sampling] {
         guard shots.count == cuts.count else { throw DirectionFailure("视觉审片镜头与帧区间无法对齐，已停止。") }
         guard zip(cuts,cuts.dropFirst()).allSatisfy({ $0.upperBound == $1.lowerBound }) else {
@@ -2283,11 +2353,17 @@ extension DirectorVisualReview {
         func ordinary(_ i:Int) -> Bool {
             shots.indices.contains(i) && cutReferenceEligible(shots[i]) && !repaired.contains(i) && cuts[i].count>=minimumCutFrames
         }
-        /// Shots i and i+1 share a reference only when both are ordinary and
-        /// the board names the same scene for them.
-        func paired(_ i:Int) -> Bool {
-            guard i>=0,i+1<shots.count,ordinary(i),ordinary(i+1),let scene=scenes[i] else { return false }
-            return scene==scenes[i+1]
+        var references=[Int:Int](), reserved=Set<Int>(), lastVisit=[String:Int]()
+        for i in shots.indices {
+            guard let scene=scenes[i] else { continue }
+            defer { lastVisit[scene]=i }
+            guard ordinary(i),let j=lastVisit[scene],ordinary(j) else { continue }
+            if j+1 != i {
+                guard scenes[i-1] != scene,scenes[j+1] != scene,
+                      shots[i].actorView==nil,shots[j].actorView==nil else { continue }
+            }
+            references[i]=j
+            reserved.insert(j)
         }
         /// Two own stills: one just past the cut edge and one interior, each
         /// kept away from the other and from the reserved tail.
@@ -2308,14 +2384,17 @@ extension DirectorVisualReview {
                 plan.frames = [bridge.lowerBound-1,bridge.lowerBound+bridge.count/2,cut.upperBound-1]
                 return plan
             }
-            let leads=paired(i),follows=paired(i-1)
+            let leads=reserved.contains(i),follows=references[i] != nil
             guard ordinary(i),leads || follows else {
                 // Not paired: the original three stills, or the caller's authored-motion selection.
                 if cutReferenceEligible(shots[i]),!repaired.contains(i) { plan.frames=reviewFrames(cuts[i]) }
                 return plan
             }
             plan.frames=own(cuts[i])
-            if follows { plan.reference=cuts[i-1].upperBound-1 }
+            if let j=references[i] {
+                plan.reference=cuts[j].upperBound-1
+                if j+1 != i { plan.returnFrom=j+1 }
+            }
             if leads { plan.reserved=cuts[i].upperBound-1 }
             return plan
         }
@@ -2326,9 +2405,12 @@ extension DirectorVisualReview {
     }
     /// Caption for the images of one request. A reference is named as the
     /// preceding shot's last exposed frame, never as this shot's own sample.
-    static func imageGrouping(_ frames:[Int],reference:Int?,shot:Int) -> String {
+    static func imageGrouping(_ frames:[Int],reference:Int?,shot:Int,returnFrom:Int? = nil) -> String {
         let indices=" Frame indices in chronological order: "+frames.map(String.init).joined(separator:",")
         guard let reference=reference else { return "\nAll images belong to this SAME shot."+indices }
+        if let origin=returnFrom {
+            return "\nImage 1 (frame \(reference)) is the scene reference from shot \(origin). All remaining frames belong to shot \(shot)."+indices
+        }
         return "\nImage 1 (frame \(reference)) is the LAST exposed frame of the preceding shot \(shot-1), supplied only as a reference for the cut point. The remaining images belong to this SAME shot \(shot)."+indices
     }
 }
@@ -2345,15 +2427,20 @@ extension DirectorService {
         // are still checked around every request below.
         let repaired=Set(board.shots.indices.filter { shotRepair?.gestures[$0] != nil })
         let plan=try DirectorVisualReview.samplingPlan(shots:board.shots,cuts:cuts,repaired:repaired)
+        let holders=try board.propHolders()
         var result:[DirectorVisualReview.Shot] = []
         for i in cuts.indices where dialogueFrames.isEmpty || dialogueFrames[i] != nil {
             try Task.checkCancellation()
             try authorize?()
             let shot=board.shots[i]
             let view = shot.actorView.map { " / actor \($0.actor) drawn from the \($0.angle.rawValue)" } ?? ""
+            let held=holders[i].keys.sorted().compactMap { key -> String? in
+                guard let actor=holders[i][key] else { return nil }
+                return "\(key) -> actor \(actor)"
+            }.joined(separator:", ")
             let shotData = "Shot \(i+1): \(shot.beat) / \(shot.lens) / \(shot.moves.joined(separator:",")) / prop \(shot.prop ?? "none")"+view
             let authored=try (shot.originalPerformance ?? []).map { performance in
-                if let gain=shotRepair?.gestures[i]?[performance.actor] { return try performance.revised(gain) }
+                if let gain=shotRepair?.gestures[i]?[performance.actor] { return try performance.revised(gain,moderated:shotRepair?.moderated==true) }
                 return performance
             }
             // Authored motion keeps its original peak/landing stills. A paired
@@ -2364,21 +2451,30 @@ extension DirectorService {
             if let voice = dialogueFrames[i], cuts[i].contains(voice) {
                 frames = Set([cuts[i].lowerBound,voice,cuts[i].upperBound-1]).sorted()
             } else if plan[i].frames != nil { frames=DirectorVisualReview.requestFrames(plan[i]) }
+            else if let interaction=DirectorVisualReview.interactionFrames(shot,cut:cuts[i]) { frames=interaction }
             else { frames=try DirectorVisualReview.reviewFrames(cuts[i],performances:authored) }
             let images=try await render(frames)
             guard !frames.isEmpty,images.count==frames.count else { throw DirectionFailure("视觉审片缺少实际渲染帧。") }
             let choreography=String(decoding:try JSONEncoder().encode(authored),as:UTF8.self)
             let overlap=overlapEvidence?(i) ?? ""
             let cast=board.cast.enumerated().map { "\($0.offset): \($0.element.name) \($0.element.design)" }.joined(separator:" / ")
-            let grouping=DirectorVisualReview.imageGrouping(frames,reference:reference,shot:i+1)
-            let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative projected overlap diagnostic (data, not proof of physical collision): "+overlap+grouping
+            let origin=reference == nil ? nil : plan[i].returnFrom
+            let grouping=DirectorVisualReview.imageGrouping(frames,reference:reference,shot:i+1,returnFrom:origin)
+            let comparison=origin == nil ? DirectorVisualReview.cutReference : "\n"+DirectorVisualReview.sceneReference
+            let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nPlanned holders after this shot (not necessarily on screen): "+held+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative projected overlap diagnostic (data, not proof of physical collision): "+overlap+grouping
             var angleRule = shot.actorView == nil ? "" :
                 "\nFor the requested front or back view, report a clearly wrong viewing angle as a character issue and name that actor's index."
             if shot.turnIntoView == true {
                 angleRule += " This shot turns from the preceding angle. Assess the requested angle in the settled late frames and compare the visible gait and identity through the intermediate turning pose."
             }
+            if let repair=shotRepair,let gains=repair.gestures[i] {
+                for actor in gains.keys.sorted() {
+                    guard let gain=gains[actor] else { continue }
+                    angleRule += "\nActor \(actor) repair: \(gain.rawValue), amplitude factor \(gain.factor(moderated:repair.moderated==true)). Authored curves shown already include any repair."
+                }
+            }
             let sequence = "\nOverride image grouping: return exactly ONE shot entry for the entire provided chronological sequence. Compare sampled pose progression, identity, composition, grounding and gross discontinuities between these visible samples. Do not treat expected stationary holds as action defects. Projected overlap is only a diagnostic; verify whether visible anatomy is actually malformed or the overlap is an intentional 2D occlusion. Do not report an action defect solely because a proxy is flagged or unavailable. If the diagnostic states an applied native arm gain, the rendered intended arm angles are the listed authored angles times that gain, rounded to integers; all other authored channels remain unchanged. Do not infer full motion or unseen intermediate frames."
-            let review = try await ask(DirectorVisualReview.self,system:DirectorVisualReview.instructions+sequence+angleRule+(reference == nil ? "" : DirectorVisualReview.cutReference),input:input,reviewPNGs:images) { try $0.checked(expected:[i+1],castCount:board.cast.count) }
+            let review = try await ask(DirectorVisualReview.self,system:DirectorVisualReview.instructions+sequence+angleRule+(reference == nil ? "" : comparison),input:input,reviewPNGs:images) { try $0.checked(expected:[i+1],castCount:board.cast.count) }
             try authorize?()
             result.append(contentsOf:review.shots)
         }
@@ -2497,7 +2593,7 @@ extension DirectorService {
         let anchor = try DirectorIdentityAnchor(parts:parts)
         let role = board.cast[i], arm = board.needsTimedArm(i)
         let specification = DirectorDrawing.instructions + board.performanceArtInstruction(i) + (arm ? DirectorDrawing.timedArmInstruction : "") +
-            (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") +
+            (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") +
             (board.needsTurnFeet(i) ? DirectorBoard.turningFootArtInstruction : "") +
             "\nVisual review rejected this actor. Redraw the SAME named character with faithful identity, proportions, silhouette, costume, anatomical joint overlaps and consistent art direction. For travelling characters use strict side profile and articulated near/far arms and legs."
         let description = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")+"\nShared art direction: "+board.sharedArtDirection
@@ -2505,7 +2601,7 @@ extension DirectorService {
         func validateParts(_ parts:[DirectorPart]) throws {
             try anchor.validate(parts)
             try board.requirePerformanceArt(i,parts:parts)
-            if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
+            if board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
             else { try DirectorDrawing.requireArm(arm,in:parts) }
         }
         if speaking {
@@ -2524,6 +2620,7 @@ struct DirectorShotRepair: Codable, Sendable {
     enum Gain: String, Codable, Sendable {
         case stronger, softer, armsSofter, armsStronger, bodySofter, bodyStronger, stepsLower, stepsHigher, earlier, later
         var isAmplitude:Bool { self == .stronger || self == .softer }
+        func factor(moderated:Bool) -> Double { moderated ? 1+(value-1)*0.5 : value }
         var value:Double {
             switch self {
             case .stronger,.armsStronger,.bodyStronger,.stepsHigher: return 1.10
@@ -2534,6 +2631,9 @@ struct DirectorShotRepair: Codable, Sendable {
     }
     var camera:Set<Int> = []
     var gestures:[Int:[Int:Gain]] = [:]
+    // Internal only. The reviewer can choose a direction, never a raw angle.
+    // Persist the actual take so resuming dubbing replays identical motion.
+    var moderated:Bool? = nil
     var isEmpty:Bool { camera.isEmpty && gestures.isEmpty }
 
     static func plan(_ findings:[DirectorVisualReview.Shot],board:DirectorBoard,brief:String) throws -> Self {
@@ -2550,19 +2650,37 @@ struct DirectorShotRepair: Codable, Sendable {
                 result.gestures[i]=Dictionary(uniqueKeysWithValues:changes.map { ($0.actor,$0.gain) })
             }
         }
-        try result.validate(board:board,brief:brief)
+        do { try result.validate(board:board,brief:brief) }
+        catch let reason as DirectionFailure {
+            guard let retry=result.gentler(board:board,brief:brief) else { throw reason }
+            return retry
+        }
         return result
+    }
+
+    func gentler(board:DirectorBoard,brief:String) -> Self? {
+        guard moderated != true,!gestures.isEmpty else { return nil }
+        var retry=self
+        retry.moderated=true
+        guard (try? retry.validate(board:board,brief:brief)) != nil else { return nil }
+        return retry
     }
 
     func validate(board:DirectorBoard,brief:String) throws {
         if isEmpty { return }
         _ = try board.checked(brief:brief)
-        let bad=DirectionFailure("自动镜头返修仅支持无道具、无接触、无跨镜约束的普通原创镜头。")
+        let bad=DirectionFailure("返修目标不得覆盖持物、接触、转身、接切或明确指定的表演。")
         let text=FilmAgentStory.routingBrief(brief)
-        let contact=["握手","拥抱","共同抬举","共同搬运","共同推拉","抛出","接住"]
+        let targets=camera.union(gestures.keys)
+        let owners=try board.propHolders()
         guard camera.count+gestures.values.reduce(0,{$0+$1.count})<=3,
               !FilmActionMatch.hasRequest(brief), !FilmSceneContinuity.requested(brief),
-              board.shots.allSatisfy({$0.prop==nil && $0.carry==nil && !$0.moves.contains(where:contact.contains)}) else { throw bad }
+              targets.allSatisfy({ i in
+                  guard board.shots.indices.contains(i) else { return false }
+                  let shot=board.shots[i]
+                  return owners[i].isEmpty && !DirectorBoard.hasPerformanceContact(shot) &&
+                      shot.actorView==nil && shot.turnIntoView != true && shot.listenerReaction==nil
+              }) else { throw bad }
         if !camera.isEmpty {
             let explicit=["固定机位","横移","推近","拉远","特写","俯拍","仰拍","镜头","机位","全景","双人景","close-up","camera","pan","zoom"]
             guard !explicit.contains(where:text.lowercased().contains) else { throw DirectionFailure("返修不能改变用户指定的摄影机位。") }
@@ -2576,13 +2694,13 @@ struct DirectorShotRepair: Codable, Sendable {
         for (i,changes) in gestures {
             guard board.shots.indices.contains(i),!changes.isEmpty,
                   board.shots[i].gestureTiming==nil,
-                  !["定时","同步","先挥手","后挥手","幅度","力度","几次","timed","amplitude"].contains(where:text.lowercased().contains) else { throw bad }
+                  !["定时","同步","先挥手","后挥手","幅度","力度","几次","精确","角度","度数","°","timed","amplitude","exact","angle"].contains(where:text.lowercased().contains) else { throw bad }
             let shot=board.shots[i]
             for (actor,gain) in changes {
                 guard board.cast.indices.contains(actor),shot.moves.indices.contains(actor) else { throw bad }
                 if let performance=shot.originalPerformance?.first(where:{$0.actor==actor}) {
                     guard blocking[i].end[actor]-blocking[i].start[actor]==(performance.travel ?? 0) else { throw bad }
-                    _ = try performance.revised(gain)
+                    _ = try performance.revised(gain,moderated:moderated==true)
                     if gain == .earlier || gain == .later {
                         guard !["时序","节奏","提前","延迟","秒","帧","timing","rhythm","before","after"].contains(where:text.lowercased().contains),shot.cameraTiming==nil else { throw bad }
                     }

@@ -1132,6 +1132,17 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         let restored = try JSONDecoder().decode(FilmSeriesContinuity.State.self,from:JSONEncoder().encode(initial))
         XCTAssertEqual(restored.actors[0].id,identity)
         XCTAssertEqual(restored.props.first?.holder,"林舟")
+        var insert=first
+        insert.shots[1].prop="铜钥匙"
+        var moved=places
+        moved[moved.count-1]="雨巷"
+        let recap=FilmSeriesContinuity.snapshot(board:insert,locations:moved,identities:[:],known:empty)
+        XCTAssertEqual(recap.props.first?.holder,"林舟")
+        XCTAssertEqual(recap.props.first?.location,"雨巷")
+        let owners=FilmSeriesContinuity.knownHolders([restored,recap])
+        XCTAssertTrue(FilmSeriesContinuity.handoffWarnings(first,prior:owners).isEmpty)
+        insert.shots[0].carry=1
+        XCTAssertEqual(FilmSeriesContinuity.handoffWarnings(insert,prior:owners)[0]?.count,1)
         let unrelated = FilmSeriesContinuity.snapshot(board:Self.board,locations:places,identities:[:],known:empty)
         let prior = [restored,unrelated]
         let known = Set(FilmSeriesContinuity.openThreads(prior).keys)

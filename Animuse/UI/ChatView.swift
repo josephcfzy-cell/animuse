@@ -22,6 +22,14 @@ struct ChatView: View {
     @State private var novelWorkbench: NovelWorkbenchDraft?
     @State private var showFilmReview = false
     @State private var showFilmSeries = false
+    private struct VisualSubmission: Identifiable {
+        let id=UUID()
+        let draft:String
+        let session:UUID
+        let document:UUID
+        let configuration:UUID
+    }
+    @State private var visualSubmission:VisualSubmission?
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
     @State private var receiptVisible = true
@@ -322,6 +330,12 @@ struct ChatView: View {
                     .presentationDragIndicator(.visible)
             }
             .sheet(isPresented:$showFilmReview) { FilmProductionReviewSheet().environmentObject(vm) }
+            .alert(item:$visualSubmission) { ticket in
+                Alert(title:Text("生成并自动审片"),
+                      message:Text("本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"),
+                      primaryButton:.default(Text("同意并生成")) { submitReviewedStory(ticket) },
+                      secondaryButton:.cancel())
+            }
             .sheet(isPresented:$showFilmSeries) { FilmSeriesWorkbench(initialText:vm.chatDraft).environmentObject(vm) }
             .sheet(isPresented: $showDirectory) {
                 StudioDirectorySheet(draft:$vm.chatDraft).environmentObject(vm)
@@ -397,6 +411,22 @@ struct ChatView: View {
         sendFromComposer(request)
     }
 
+    private func submitReviewedStory(_ ticket:VisualSubmission) {
+        guard scenePhase == .active,canSubmit,!submitting,attachments.isEmpty,
+              ticket.session==vm.activeChatSessionID,ticket.document==vm.documentEpoch,
+              ticket.draft==vm.chatDraft,ticket.configuration==vm.filmConfigurationID,
+              vm.effectivePlannerKind == .cloud else {
+            vm.showToast("草稿、附件或模型已变化，未发送。",error:true)
+            return
+        }
+        guard let request=ChatStoryAction.reviewedMovie(ticket.draft) else {
+            vm.showToast("自动审片适用于单部云端原创短片。请检查原稿长度、本机限制和预演选项。",error:true)
+            return
+        }
+        // Keep the permission line out of the editable draft on cancellation.
+        sendFromComposer(request,reviewConfiguration:ticket.configuration)
+    }
+
     @ViewBuilder private var chatActions: some View {
         let dubbing = vm.filmDubbingOffer(basketID:attachments.filmBasketID)
         if !receiptVisible, dubbing != nil || vm.filmDrawingOffer(basketID:attachments.filmBasketID) != nil {
@@ -420,6 +450,15 @@ struct ChatView: View {
             }
             .accessibilityIdentifier("chat.storyMovie")
             .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            if vm.effectivePlannerKind == .cloud && attachments.isEmpty {
+                Button {
+                    prepareMenuAction()
+                    visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,
+                        document:vm.documentEpoch,configuration:vm.filmConfigurationID)
+                } label: { Label("生成并自动审片",systemImage:"checkmark.rectangle.stack") }
+                .accessibilityIdentifier("chat.story.reviewedMovie")
+                .disabled(!canSubmit || submitting || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
             Button { submitStory(preview:true) } label: {
                 Label("先看分镜",systemImage:"play.rectangle")
             }
@@ -712,7 +751,7 @@ struct ChatView: View {
         vm.play()
     }
 
-    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil) {
+    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil) {
         guard !submitting, !showTasks, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         closeMoreMenu()
@@ -760,6 +799,13 @@ struct ChatView: View {
                 DiagLog.error("提交", "\(ticket) 提交前状态已变化")
                 vm.showToast("输入或工程状态已变化，指令未发送，请重试。", error: true)
                 return
+            }
+            if let reviewConfiguration {
+                guard scenePhase == .active,media.isEmpty,vm.effectivePlannerKind == .cloud,
+                      vm.filmConfigurationID==reviewConfiguration else {
+                    vm.showToast("模型设置已变化，未发送审片请求。",error:true)
+                    return
+                }
             }
             if let id = resumingDubbing {
                 guard scenePhase == .active, text == draft, media.isEmpty,
@@ -1001,6 +1047,21 @@ enum ChatStoryAction {
         // Respect quoted punctuation when the single-film parser accepts it.
         if (try? FilmAgentStory.VoicePlan.parse(StudioReview.request(request).prompt)) != nil { return false }
         return FilmAgentStory.storyBeats(raw).count > FilmAgentStory.storyShots.upperBound
+    }
+
+    static func reviewedMovie(_ draft:String) -> String? {
+        let raw=draft.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !raw.isEmpty,raw.utf8.count<=FilmAgentStory.NovelEditPlan.byteLimit,
+              !DirectorRequest.requestsPreviewOnly(raw),!DirectorRequest.requestsLocalOnly(raw) else { return nil }
+        let request=movie(raw)
+        let input=StudioReview.request(request)
+        let goal=DirectorRequest.explicitAgentGoal(input.prompt) ?? input.prompt
+        guard !input.preview,!DirectorRequest.requestsLocalOnly(input.prompt),
+              !DirectorRequest.requestsLocalOnly(goal),!DirectorRequest.requestsPreviewOnly(goal),
+              !offerSeries(raw,request:request) else { return nil }
+        let consent=DirectorVisualConsent.split(request)
+        guard !FilmAgentStory.productionControls(consent.story).reuseCast else { return nil }
+        return consent.story+"\n"+DirectorVisualConsent.marker
     }
 
     static func movie(_ raw:String) -> String { compose(raw, preview:false) }
@@ -2201,6 +2262,11 @@ private struct FilmSeriesWorkbench: View {
                                     Button(progress.plan.episodes[delivery.episode].title) {
                                         vm.openDocument(id:delivery.document);dismiss()
                                     }.disabled(job != nil)
+                                    if delivery.needsReview==true {
+                                        let numbers=(delivery.reviewShots ?? []).map(String.init).joined(separator:"、")
+                                        Text(numbers.isEmpty ? "剧情待复核" : "待复核 · 第 "+numbers+" 镜")
+                                            .font(.caption).foregroundStyle(.orange)
+                                    }
                                     HStack {
                                         if delivery.ready, let video = vm.filmSeriesArtifact(delivery,in:progress,movie:true) {
                                             ShareLink(item:video) { Label("视频",systemImage:"film") }

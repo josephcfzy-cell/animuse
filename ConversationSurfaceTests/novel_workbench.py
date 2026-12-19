@@ -183,3 +183,58 @@ ordered(join, "movies.count == 1", "BatchReelPlan(movies)", "NativeBatchReel.ass
         "try Task.checkCancellation()", "rename(temp.path,destination.path)")
 assert "chat.series.shareMovie" in chat and "chat.series.combine" in chat
 print("PASS source-only: shared novel parsing, spacing, body and walk scope, review notes and verified series delivery")
+
+# Independent checks for stationary pelvis compensation at unequal shutter
+# intervals. The closed-form cone envelope must match the two linear sweeps.
+from math import hypot, sqrt
+from random import Random
+rand = Random(726)
+ordered(stage,"static func plantedDrop(", "static func plantedEnvelope(",
+        "static func applyOriginalSupport(", "low=max(low,range.lowerBound)",
+        "high=min(high,range.upperBound)", "plantedEnvelope(limits,times:times)",
+        "IK.solve(root:leg.hip", "target.y-drops[index]", "director:pelvis-fit:")
+assert "x:$0.x,lift:adjust($0.lift)" in service
+assert "allowPelvisFit != true || (body != nil && steps == nil && travel == nil)" in service
+for case in range(1000):
+    times=[0.0]
+    for _ in range(24):
+        times.append(times[-1]+rand.uniform(0.001,0.05))
+    low=[rand.uniform(0,8) if 7<=i<=17 else 0.0 for i in range(len(times))]
+    path=low[:]
+    for i in reversed(range(1,len(times))):
+        path[i-1]=max(path[i-1],path[i]-36*(times[i]-times[i-1]))
+    for i in range(1,len(times)):
+        path[i]=max(path[i],path[i-1]-36*(times[i]-times[i-1]))
+    for t,y in zip(times,path):
+        assert abs(y-max(v-36*abs(t-s) for v,s in zip(low,times)))<1e-8
+    a,b=rand.uniform(50,120),rand.uniform(50,120)
+    dx=rand.uniform(-a-b,a+b)
+    dy=rand.uniform(1,a+b+10)
+    lower=max(0,dy-sqrt(max(0,(a+b)**2-dx**2)))
+    upper=min(8,dy-sqrt(max(0,(a-b)**2-dx**2)))
+    for j in range(33):
+        shift=j/4
+        possible=dy>=shift and abs(a-b)<=hypot(dx,dy-shift)<=a+b
+        assert possible==(lower<=shift<=upper)
+
+# A relay uses actual hands. Its review must see release, midpoint and catch.
+ordered(service,"func propHolders()", "owners[key]=receiver", "history.append(owners)")
+assert "_ = try propHolders()" in service and "abs(giver-receiver)==1" in service
+assert "catcher>sender ? 1.0 : -1.0" in stage
+assert "exchangeSide:rigs[i].reference == nil ? DirectorBoard.exchangeSide" in stage
+for span in range(11,1440):
+    pad=(span*22+50)//100
+    assert pad==int(span*0.22+0.5) and 0<pad<(span+1)//2<span-pad<span
+assert "lastVisit[scene]=i" in service and "plan.returnFrom=j+1" in service
+assert "priorHolders:FilmSeriesContinuity.knownHolders(earlier)" in movie
+assert "FilmSeriesContinuity.handoffWarnings(board,prior:assets.priorHolders)" in movie
+ordered(movie,"var shotRepair=try DirectorShotRepair.plan","let retry=shotRepair.gentler",
+        "script.shotRepair=retry","voiceScript.shotRepair=retry","let second = try await inspect",
+        "guard second.allSatisfy","progress?.visualPassed = true")
+assert "owners[i].isEmpty && !DirectorBoard.hasPerformanceContact(shot)" in service
+assert "moderated != true,!gestures.isEmpty" in service
+assert "chat.story.reviewedMovie" in chat
+ordered(chat,"private func submitReviewedStory", "attachments.isEmpty", "ticket.configuration==vm.filmConfigurationID",
+        "ChatStoryAction.reviewedMovie(ticket.draft)", "sendFromComposer(request,reviewConfiguration:ticket.configuration)")
+assert "vm.filmConfigurationID==reviewConfiguration" in chat
+print("PASS source + reference math: 1000 irregular hip paths, 33000 leg reach probes, 1429 relay clocks, scene references and bounded visual retake")

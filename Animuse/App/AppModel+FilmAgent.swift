@@ -358,6 +358,7 @@ struct FilmAgentAssets {
     var episodeContext: String? = nil
     var episodeThreads: Set<String>? = nil
     var usedEpisodeThreads: Set<String> = []
+    var priorHolders: [String:String] = [:]
 
     fileprivate var canSaveProgress: Bool {
         source == nil && actorIDs.isEmpty && !hasBackdrop && basketID == nil && decorate == nil && finish == nil
@@ -841,12 +842,18 @@ extension AppModel {
                     run.deliveries.append(result)
                     do { try save() } catch { recordFailure = error }
                 },episodeContext:context.isEmpty ? prior.map { String($0.suffix(360)) } : context,episodeThreads:threads,
-                   usedEpisodeThreads:usedThreads)
+                   usedEpisodeThreads:usedThreads,priorHolders:FilmSeriesContinuity.knownHolders(earlier))
                 await startConversationFilm(.init(brief:brief,seconds:episode.seconds,requiresModelAPI:true),assets:assets,saved:saved)
                 try check()
                 if let recordFailure { throw recordFailure }
                 delivered = run.deliveries.first(where:{ $0.episode == i })
                 existingMovie = filmAgent.outputURL
+                if existingMovie != nil,let report=filmAgent.deliveryReport,
+                   let index=run.deliveries.firstIndex(where:{ $0.episode==i }) {
+                    run.deliveries[index].reviewShots=report.reviewShots
+                    run.deliveries[index].needsReview=report.needsReview
+                    try save()
+                }
                 if let failure = filmAgent.failure {
                     throw DirectionFailure("第 \(i+1) 集中断。"+failure)
                 }
@@ -922,7 +929,9 @@ extension AppModel {
         run.finished = true
         try save()
         let result = run.combined == true ? "整片 MP4 与分集已就绪" : "分集已就绪"
-        assistantNote("\(result) · \(run.deliveries.count) 集 · \(run.masters.count) 卷可编辑母时间轴。")
+        let flagged=run.deliveries.filter { $0.needsReview==true }.map { String($0.episode+1) }
+        let hint=flagged.isEmpty ? "" : " 第 "+flagged.joined(separator:"、")+" 集待复核。"
+        assistantNote("\(result) · \(run.deliveries.count) 集 · \(run.masters.count) 卷可编辑母时间轴。"+hint)
     }
 
     #endif
@@ -1701,7 +1710,7 @@ extension AppModel {
                     if assets.actorIDs.indices.contains(i) {
                         sources.append(.branch(assets.actorIDs[i]))
                     } else if let reused {
-                        if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:reused) }
+                        if board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:reused) }
                         else { try DirectorDrawing.requireArm(board.needsTimedArm(i),in:reused) }
                         if needsMouth, actor?.mouths == nil {
                             update("补绘已选演员的口型",0.25,"校验原演员的部件、比例和主色")
@@ -1723,7 +1732,7 @@ extension AppModel {
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
                         let specification = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(brief) ? DirectorBoard.continuousWalkArtInstruction : "") +
-                            (board.needsTurnFeet(i) ? DirectorBoard.turningFootArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
+                            (board.needsTurnFeet(i) ? DirectorBoard.turningFootArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
                         if needsMouth {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
@@ -1732,7 +1741,7 @@ extension AppModel {
                                 input:description,
                                 validate:{ drawing in
                                     let parts = try drawing.checked().parts
-                                    if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
+                                    if board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                 },
                                 // Acting that needs an articulated arm earns the
@@ -1751,7 +1760,7 @@ extension AppModel {
                                 system:specification,input:description,
                                 validate:{ drawing in
                                     let parts = try drawing.parts()
-                                    if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
+                                    if board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                 },
                                 allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true) })
@@ -1885,7 +1894,7 @@ extension AppModel {
                 let reviewer = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
                                                authorize:{ try check() },protocolClass:protocolClass)
                 phase = "视觉审片"
-                update("云端视觉审片",0.39,"每镜最多取三张本次原创画面，同场景可对照前镜末帧，不发送用户素材")
+                update("云端视觉审片",0.39,"每镜最多取三张本次原创画面，同场景可对照上次出现的末帧，不发送用户素材")
                 func inspect(_ candidate:Project,repair:DirectorShotRepair? = nil) async throws -> [DirectorVisualReview.Shot] {
                     try await reviewer.inspectVisual(brief:brief,board:board,render:{ frames in
                         try await waitForRender()
@@ -1901,7 +1910,7 @@ extension AppModel {
                     filmAgent.steps.append("审片需返修 · " + DirectorVisualReview.summary(findings))
                     phase = "视觉资产返修"
                     update(phase,0.40,"按审片结果重绘至多三件原创角色、场景或道具，再重新编排镜头")
-                    let shotRepair=try DirectorShotRepair.plan(findings,board:board,brief:brief)
+                    var shotRepair=try DirectorShotRepair.plan(findings,board:board,brief:brief)
                     var revisedSources = script.sources
                     var revisedAngles = script.actorAngles
                     let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i,angle in
@@ -1932,8 +1941,22 @@ extension AppModel {
                     voiceScript.sources = revisedSources
                     voiceScript.actorAngles = revisedAngles
                     voiceScript.shotRepair = shotRepair
-                    film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false)
+                    do {
+                        film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false)
+                    } catch let failure as DirectionFailure {
+                        // One local retry, always from the source rig. Reuse
+                        // the reviewed artwork and the original cloud budget.
+                        try check()
+                        guard let retry=shotRepair.gentler(board:board,brief:brief) else { throw failure }
+                        shotRepair=retry
+                        script.shotRepair=retry
+                        voiceScript.shotRepair=retry
+                        film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false)
+                    }
                     try check()
+                    if shotRepair.moderated==true {
+                        filmAgent.steps.append("动作返修 · 已将调整量减半，保留动作方向和脚步落点，等待画面复检")
+                    }
                     let second = try await inspect(film,repair:shotRepair)
                     guard second.allSatisfy({ $0.issues.isEmpty }) else {
                         throw DirectionFailure("返修后仍需复核，已停止交付。"+DirectorVisualReview.summary(second))
@@ -2603,6 +2626,12 @@ extension AppModel {
                 filmAgent.steps.append(contentsOf:contacts)
             }
             var finalFindings = motionWarnings
+            let handoffs=FilmSeriesContinuity.handoffWarnings(board,prior:assets.priorHolders)
+            for index in handoffs.keys.sorted() {
+                let notes=handoffs[index] ?? []
+                finalFindings[index,default:[]].append(contentsOf:notes)
+                filmAgent.steps.append(contentsOf:notes.map { "镜 \(index+1) · "+$0 })
+            }
             for number in planNotes.omitted where (1...count).contains(number) {
                 finalFindings[number-1,default:[]].append("部分动作曲线与站位、接切或时长不符，请核对表演。")
             }
@@ -2875,6 +2904,8 @@ struct FilmSeriesProgress: Codable {
         var ready = false
         var story: Project.ProductionSource.StoryState? = nil
         var hasAudio: Bool? = nil
+        var reviewShots: [Int]? = nil
+        var needsReview: Bool? = nil
     }
     let plan: FilmEpisodePlan
     // Older jobs retain the original episodes-only delivery policy.
