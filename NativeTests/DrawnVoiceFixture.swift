@@ -377,6 +377,18 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
                                 actorView:view,turnIntoView:true)
         walkingShots[2] = .init(beat:"停在新位置",lens:"全景",moves:["静候"],end:[47],weight:1)
         let walkingBoard = DirectorBoard(title:board.title,setting:board.setting,cast:board.cast,shots:walkingShots)
+        let places = Array(repeating:board.setting,count:3)
+        var stages = try FilmSceneContinuity.plan(walkingBoard,brief:"走动时连续转身",places:places)
+        let walkingCuts = walkingBoard.cuts(9)
+        XCTAssertTrue(DirectorBoard.requestsActorTurn("边走边转身"))
+        XCTAssertFalse(DirectorBoard.requestsActorTurn("不要走动时连续转身"))
+        XCTAssertThrowsError(try board.checked(brief:"边走边转身，正面镜头"))
+        XCTAssertNoThrow(try walkingBoard.checked(brief:"边走边转身，正面镜头"))
+        XCTAssertThrowsError(try walkingBoard.requireTurnLegArt(0,view:view,parts:[]))
+        XCTAssertNoThrow(try walkingBoard.validateAngleStaging(cuts:walkingCuts,staging:stages,places:places))
+        XCTAssertThrowsError(try walkingBoard.validateAngleStaging(cuts:walkingCuts,staging:stages,places:["海边","山顶","山顶"]))
+        stages[1] = .init(start:[34],end:[34],recalled:nil,matchCamera:false,limited:false)
+        XCTAssertThrowsError(try walkingBoard.validateAngleStaging(cuts:walkingCuts,staging:stages,places:places))
         let moving = try DirectorStage.compile(walkingBoard,brief:"走动时连续转身，正面镜头",seconds:9,
             sources:[.drawing(original)],original:Project(),includeScenery:false,actorAngles:[view:front])
         let bridge = try XCTUnwrap(moving.bones.first(where:{ $0.tags.contains("turn:motion") }))
@@ -812,6 +824,45 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertEqual(lens.focusDistance(at:p.frameClock.seconds(cuts[1].lowerBound)),MultiplaneCamera.reference)
     }
 
+    func testNamedRackSelectsTheRequestedSheetsAndCarriesOpening() throws {
+        let brief = "焦点从前景「窗框」移到背景「灯塔」"
+        let board = DirectorBoard(title:"海湾",setting:"港口",cast:[.init(name:"林舟",design:"蓝色外衣")],shots:[
+            .init(beat:"焦点从前景移到背景",lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"等待",lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"收尾",lens:"全景",moves:["静候"],end:[34],weight:1)
+        ])
+        let places = Array(repeating:board.setting,count:3),cuts = board.cuts(9)
+        let required = try XCTUnwrap(DirectorStage.focusRequirements(brief,board:board,places:places)[board.setting])
+        XCTAssertEqual(required.foreground,["窗框"])
+        XCTAssertEqual(required.background,["灯塔"])
+        let panel = Array(repeating:"AAAAAA M 20 100 L 220 100 L 220 700 L 20 700 Z",count:3)
+        let set = DirectorScenery(background:"334455",pieces:[
+            .init(name:"天边",paths:panel),.init(name:"灯塔",paths:panel),
+            .init(name:"树叶",paths:panel,foreground:true),
+            .init(name:"窗框",paths:panel,foreground:true,cutouts:["000000 M 70 200 L 160 200 L 160 400 L 70 400 Z"])
+        ])
+        XCTAssertNoThrow(try set.layers(requiresFocusForeground:true,focus:required))
+        XCTAssertThrowsError(try set.layers(focus:.init(foreground:["灯塔"])))
+        var p = Project(name:"指定换焦层")
+        p.duration = 9
+        p.fps = 24
+        try DirectorStage.stageLocations(places,cuts:cuts,in:&p,originalSets:[board.setting:set])
+        let before = p
+        let wrong = "焦点从前景「窗框」移到背景「山顶」"
+        XCTAssertThrowsError(try DirectorStage.applyStageDepth(wrong,board:board,cuts:cuts,places:places,in:&p))
+        XCTAssertEqual(p,before)
+        _ = try DirectorStage.applyStageDepth(brief,board:board,cuts:cuts,places:places,in:&p)
+        let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+        let lens = try XCTUnwrap(saved.camera.multiplane)
+        let frame = try XCTUnwrap(saved.layers.first { $0.name == "港口 · 窗框" })
+        let opening = try XCTUnwrap(frame.maskStencils.first)
+        XCTAssertEqual(saved.layer(opening.source)?.planeDistance,frame.planeDistance)
+        XCTAssertEqual(lens.focusDistance(at:0),6,accuracy:1e-8)
+        let tower = try XCTUnwrap(saved.layers.first { $0.name == "港口 · 灯塔" }?.planeDistance)
+        XCTAssertEqual(lens.focusDistance(at:saved.frameClock.seconds(cuts[0].upperBound-1)),tower,accuracy:1e-8)
+        XCTAssertNotEqual(saved.layers.first { $0.name == "港口 · 天边" }?.planeDistance,tower)
+    }
+
     func testTimedCameraAndRackFocusShareTheSameShot() throws {
         let drawing = try JSONDecoder().decode(DirectorDrawing.self,from:DrawnVoiceFixture.drawing(left:false)).parts()
         let board = DirectorBoard(title:"移焦推镜",setting:"灯塔湾",cast:[.init(name:"林舟",design:"蓝色外衣")],shots:[
@@ -1191,6 +1242,45 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertThrowsError(try conflict.applying(to:p,cut:cut,roster:roster))
         let unreachable = ShotMotionRetake(changes:[.init(channel:x+1,keys:[.init(frame:12,world:.init(x:390,y:200))])])
         XCTAssertThrowsError(try unreachable.applying(to:p,cut:cut,roster:roster))
+
+        // The live chain switches away from its fallback before this shot.
+        // The chosen target has its own motion under the requested hold.
+        var chainProject = p
+        let shoulder = Bone(name:"肩胛",head:Vec2(70,120),length:30)
+        var live = Bone(name:"当前手掌",head:Vec2(212,182),length:12)
+        live.isIKTarget = true
+        live.anim.x.setKey(time:1,value:0,easing:.linear)
+        live.anim.x.setKey(time:2,value:18,easing:.linear)
+        var chain = IKChain(count:3)
+        chain.cuts = [.init(time:0.9,targetID:live.id),.init(time:2,targetID:handle.id)]
+        chainProject.bones[0].parentID = shoulder.id
+        chainProject.bones[0].head = Vec2(30,0)
+        chainProject.bones[1].ikChain = chain
+        chainProject.bones += [shoulder,live]
+        let targets = ShotMotionRetake.targets(in:chainProject,cut:cut)
+        let chosen = try XCTUnwrap(targets.firstIndex { $0.row == .bone(live.id,.x) })
+        XCTAssertTrue(ShotMotionRetake.input("手停住",cut:cut,roster:targets,project:chainProject).contains("WORLD IK joints=3"))
+        let pin = ShotMotionRetake(changes:[.init(channel:chosen+1,keys:[
+            .init(frame:6,holdUntil:15,world:.init(x:195,y:210))
+        ])])
+        let held = try pin.applying(to:chainProject,cut:cut,roster:targets)
+        let driven = try XCTUnwrap(held.bone(tip.id))
+        for f in 30...39 {
+            let pose = Pose.unprojected(project:held,time:held.frameClock.seconds(f))
+            XCTAssertLessThan(pose.boneHead(live).distance(to:Vec2(195,210)),1e-5)
+            XCTAssertLessThan(pose.boneTail(driven).distance(to:Vec2(195,210)),2)
+        }
+        XCTAssertEqual(try FilmShotVersions.restoreLast(1,in:held).bones,chainProject.bones)
+        var missed = chainProject
+        missed.bones[3].anim.x.setKey(time:1.25,value:0,easing:.linear)
+        missed.bones[3].anim.x.setKey(time:1.5,value:440,easing:.linear)
+        missed.bones[3].anim.x.setKey(time:1.625,value:0,easing:.linear)
+        XCTAssertThrowsError(try pin.applying(to:missed,cut:cut,roster:targets))
+        chain.cuts.insert(.init(time:1.38,targets:[.init(id:live.id),.init(id:handle.id)],fade:nil),at:1)
+        chain.cuts.insert(.init(time:1.39,targetID:live.id),at:2)
+        chainProject.bones[1].ikChain = chain
+        XCTAssertThrowsError(try pin.applying(to:chainProject,cut:cut,roster:targets))
+        XCTAssertFalse(ShotMotionRetake.input("手停住",cut:cut,roster:targets,project:chainProject).contains("WORLD IK"))
     }
 
     func testRetakeCanSetAnExactPoseWithAuthoredTiming() throws {

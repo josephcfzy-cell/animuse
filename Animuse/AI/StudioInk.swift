@@ -454,7 +454,7 @@ struct StudioWeightTransfer: StudioOperation {
     static let help = "请写「迁移权重 从 旧袖口 到 新袖口」，明确两个本机图层。"
     let rawValue = Self.id
     let title = "迁移权重"
-    let spec = "Only on explicit 迁移权重 从 SOURCE 到 TARGET. target is the exact destination vector layer name or UUID; switchTo is the exact painted source layer name or UUID. Omit text on the same smooth skeleton. For explicitly mapped different rigs set text to comma-separated exact source=destination bone names, one entry per source bone. Mapped bones must match bind positions, angles and lengths; destination may contain extra bones. Interpolate painted skin weights in bind space over the overlapping mesh area. Static, no keys, no implicit source or destination."
+    let spec = "Only on explicit 迁移权重 从 SOURCE 到 TARGET. target is the exact destination vector layer name or UUID; switchTo is the exact painted source layer name or UUID. Omit text on the same smooth skeleton. For explicitly mapped different rigs set text to comma-separated exact source=destination bone names, one entry per source bone. All mapped rest bones must align by one translation, rotation and uniform scale. The destination may contain extra bones. Interpolate painted skin weights in bind space over the overlapping mesh area. Static, no keys, no implicit source or destination."
     let requiredNumbers: [ActionSpec.CodingKeys] = []
 
     func timed(_ mode:String) -> Bool { false }

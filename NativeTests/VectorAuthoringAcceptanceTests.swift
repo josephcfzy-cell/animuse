@@ -154,6 +154,28 @@ final class VectorAuthoringAcceptanceTests:XCTestCase {
         XCTAssertNil(PreparedPlan(plan,project:mapped,at:0).editedProject)
         mapped.bones[2].head.x += 3
         XCTAssertNil(PreparedPlan(mapPlan,project:mapped,at:0).editedProject)
+
+        // Rotate 90 degrees, double the size and translate. None of the
+        // destination vertices overlap the original in canvas coordinates.
+        mapped.bones[2].head = Vec2(180,100)
+        mapped.bones[3].head = Vec2(180,140)
+        for i in 2...3 {
+            mapped.bones[i].length *= 2
+            mapped.bones[i].restAngle = 90
+        }
+        let enlarged = Rect(minX:120,minY:100,maxX:200,maxY:180)
+        mapped.layers[1].bounds = enlarged
+        mapped.layers[1].art = VectorArt(shapes:[VectorShape(fillHex:"#993366",commands:Shapes.rect(enlarged))])
+        mapped.layers[1].weightOverrides = [20:[extra.id:1]]
+        let registered = try XCTUnwrap(PreparedPlan(mapPlan,project:mapped,at:0).editedProject)
+        let rows = try XCTUnwrap(registered.layers[1].weightOverrides)
+        XCTAssertEqual(try XCTUnwrap(rows[4]?[newA.id]),1,accuracy:1e-7)
+        XCTAssertEqual(try XCTUnwrap(rows[9]?[newB.id]),0.5,accuracy:1e-7)
+        XCTAssertEqual(rows[20],[extra.id:1])
+        XCTAssertEqual(registered.bones,mapped.bones)
+        XCTAssertEqual(registered.layers[0],source)
+        mapped.bones[3].length += 1
+        XCTAssertNil(PreparedPlan(mapPlan,project:mapped,at:0).editedProject)
     }
 
     func testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives() throws {

@@ -96,6 +96,46 @@ final class MohoOverlayAcceptanceTests: XCTestCase {
         var newClock = edited
         newClock.layers[0].anim.scaleX.setKey(time:0.5,value:-1.3)
         XCTAssertThrowsError(try MohoOverlay.preview(newClock,original:original))
+
+        // The importer inserts two additional X keys at pictures 12/13.
+        // The independent Y clock and the native scale clock stay sparse.
+        let mode = try XCTUnwrap((flip["interp"] as? [[String:Any]])?.first)
+        flip["when"] = [0,13]
+        flip["val"] = [false,true]
+        flip["interp"] = [mode,mode]
+        transforms["flip_h"] = flip
+        layers[0]["transforms"] = transforms
+        doc["layers"] = layers
+        let source = try JSONSerialization.data(withJSONObject:doc,options:.sortedKeys)
+        try source.write(to:original)
+        let imported = try MohoExchange.load(original).project
+        var dynamic = imported
+        let lastX = try XCTUnwrap(dynamic.layers[0].anim.scaleX.keys.indices.last)
+        let middleY = try XCTUnwrap(dynamic.layers[0].anim.scaleY.keys.firstIndex(where:{ $0.time == 1 }))
+        XCTAssertEqual(dynamic.layers[0].anim.scaleX.keys.count,dynamic.layers[0].anim.scaleY.keys.count+2)
+        XCTAssertEqual(dynamic.layers[0].anim.scaleX.keys[lastX].value,-1.35,accuracy:1e-8)
+        dynamic.layers[0].anim.scaleX.keys[lastX].value = -1.75
+        dynamic.layers[0].anim.scaleY.keys[middleY].value = 1.4
+        let result = try MohoOverlay.preview(dynamic,original:original)
+        XCTAssertEqual(result.receipt.changedValues,2)
+        let (_, finalDoc, _) = try MohoExchange.prepared(result.output.bytes)
+        let finalLayers = try XCTUnwrap(finalDoc["layers"] as? [[String:Any]])
+        let xf = try XCTUnwrap(finalLayers[0]["transforms"] as? [String:Any])
+        XCTAssertEqual(NSDictionary(dictionary:try XCTUnwrap(xf["flip_h"] as? [String:Any])),NSDictionary(dictionary:flip))
+        let updated = try XCTUnwrap(xf["scale"] as? [String:Any])
+        var expected = try XCTUnwrap(scale["val"] as? [[String:Double]])
+        expected[expected.count-1]["x"] = 1.75
+        expected[slot]["y"] = 1.4
+        XCTAssertEqual(updated["val"] as? [[String:Double]],expected)
+        XCTAssertEqual(updated["when"] as? [Int],frames)
+        var synthetic = dynamic
+        let inserted = try XCTUnwrap(synthetic.layers[0].anim.scaleX.keys.firstIndex(where:{ $0.time == 0.5 }))
+        synthetic.layers[0].anim.scaleX.keys[inserted].value = -1.9
+        XCTAssertThrowsError(try MohoOverlay.preview(synthetic,original:original))
+        var changedGrid = imported
+        changedGrid.layers[0].anim.scaleY.setKey(time:0.25,value:1.4)
+        XCTAssertThrowsError(try MohoOverlay.preview(changedGrid,original:original))
+        XCTAssertEqual(try Data(contentsOf:original),source)
     }
 
     func testLayerRotationPatchesAnExistingNativeValueWithoutResampling() throws {

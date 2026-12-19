@@ -1374,7 +1374,7 @@ extension AppModel {
                     instruction += "\n动作接切 matches the preceding shot's same named actor and stationary gesture. For those two adjacent shots keep that actor's end x unchanged. Use the same moves token: 挥手, 点头, 摇头 or 鞠躬. Preserve the requested lens. Do not invent any new JSON fields."
                 }
                 if DirectorStage.requestsStageFocus(brief) {
-                    instruction += "\nMark each requested focus pull with 移焦 or 换焦 in that shot's beat. For each explicitly specified direction, write 焦点从前景移到人物, 焦点从人物移到前景, 焦点从背景移到人物, 焦点从人物移到背景, 焦点从前景移到背景 or 焦点从背景移到前景 in that beat. Each focus shot needs at least one second and visible art at both requested depths. When this shot needs specific rack timing, set focusTiming:{\"start\":50,\"end\":80,\"curve\":\"linear\"}. Integer percentages 0–100 with a gap of at least 25, easing linear/easeIn/easeOut/easeInOut. This changes only focus, independently of cameraTiming."
+                    instruction += "\nMark each requested focus pull with 移焦 or 换焦 in that shot's beat. Keep one shot per explicit pull in story order. Preserve quoted scenery names in directions such as 焦点从前景「窗框」移到背景「灯塔」. For each explicitly specified direction, write 焦点从前景移到人物, 焦点从人物移到前景, 焦点从背景移到人物, 焦点从人物移到背景, 焦点从前景移到背景 or 焦点从背景移到前景 in that beat. Each focus shot needs at least one second and visible art at both requested depths. When this shot needs specific rack timing, set focusTiming:{\"start\":50,\"end\":80,\"curve\":\"linear\"}. Integer percentages 0–100 with a gap of at least 25, easing linear/easeIn/easeOut/easeInOut. This changes only focus, independently of cameraTiming."
                 }
                 let wantsTurn = DirectorBoard.requestsActorTurn(brief)
                 if wantsTurn || DirectorBoard.ActorAngle.allCases.contains(where:{ $0.isRequested(in:brief) }) {
@@ -1395,6 +1395,7 @@ extension AppModel {
                     _ = try board.checked(brief:brief)
                     try board.checkThrowRequest(brief,model:true)
                     let places = try FilmAgentStory.locations(brief,board:board)
+                    _ = try DirectorStage.focusRequirements(brief,board:board,places:places)
                     try voicePlan.paced(board).validateContinuousWalk(brief:brief,seconds:seconds,imported:Set(assets.actorIDs.indices))
                     try voicePlan.paced(board).validateGestures(brief:brief,seconds:seconds,
                                                                imported:Set(assets.actorIDs.indices))
@@ -1409,15 +1410,16 @@ extension AppModel {
                     }
                     let schedule = try voicePlan.scheduled(for:paced,seconds:seconds).slots(seconds:seconds)
                     guard !wantsTurn || paced.shots.contains(where:{ $0.turnIntoView == true }) else {
-                        throw DirectionFailure("分镜遗漏原文要求的连续转身。请在有前一镜原画的静站全景安排转身。")
+                        throw DirectionFailure("分镜遗漏原文要求的连续转身。请在同场地原角度的静候镜头后安排原地或前行转身。")
                     }
                     let requestedAngles = DirectorBoard.ActorAngle.allCases.filter { $0.isRequested(in:brief) }
                     guard Set(requestedAngles).isSubset(of:Set(paced.actorViews.map(\.angle))) else {
-                        throw DirectionFailure("分镜遗漏了原文要求的正面或背面视角。请将该角度放在原地、无口型的全景。")
+                        throw DirectionFailure("分镜遗漏了原文要求的正面或背面视角。请将该角度放在全景或双人镜头。")
                     }
                     if !paced.actorViews.isEmpty {
                         let cuts = paced.cuts(seconds)
                         let staging = try FilmSceneContinuity.plan(paced,brief:brief,places:places)
+                        try paced.validateAngleStaging(cuts:cuts,staging:staging,places:places)
                         let overlaps = try FilmDialogueOverlap.edits(voicePlan,board:paced,seconds:seconds)
                         let picture = FilmDialogueOverlap.pictureSlots(schedule,edits:overlaps)
                         for (i,shot) in paced.shots.enumerated() {
@@ -1429,10 +1431,8 @@ extension AppModel {
                             }
                             let rearTurn = shot.turnIntoView == true && view.angle == .back
                             guard !assets.actorIDs.indices.contains(view.actor),
-                                  rearTurn || (!speaking && !(voicePlan.lead && view.actor == 0)),
-                                  staging[i].start == staging[i].end,staging[i].recalled == nil,
-                                  cuts[i].count >= (shot.turnIntoView == true ? 48 : 12) else {
-                                throw DirectionFailure("镜 \(i+1) 的角色角度需要独立的原地原创镜头，且 \(role) 在该镜没有口型。")
+                                  rearTurn || (!speaking && !(voicePlan.lead && view.actor == 0)) else {
+                                throw DirectionFailure("镜 \(i+1) 的 \(role) 需要原创分层角色。仅连续转向背面时可延续该演员的口型。")
                             }
                         }
                     }
@@ -1539,24 +1539,26 @@ extension AppModel {
                 if !assets.hasBackdrop {
                     let places = try FilmAgentStory.locations(brief,board:board)
                     let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:places)
+                    let requestedLayers = try DirectorStage.focusRequirements(brief,board:board,places:places)
                     var visited = Set<String>()
                     for name in places where visited.insert(name).inserted {
                         try check()
                         let needsForeground = focus.contains(name)
+                        let required = requestedLayers[name] ?? .init()
                         if let existing = originalSets[name],
-                           !needsForeground || (try? existing.layers(requiresFocusForeground:true)) != nil { continue }
+                           (try? existing.layers(requiresFocusForeground:needsForeground,focus:required)) != nil { continue }
                         phase = "绘制原创场景 · " + name
                         update(phase,0.19)
                         let set: DirectorScenery
                         if let existing = series?.sets?[name],
-                           (try? existing.layers(requiresFocusForeground:needsForeground)) != nil {
+                           (try? existing.layers(requiresFocusForeground:needsForeground,focus:required)) != nil {
                             set = existing
                             filmAgent.steps.append("复用布景 · " + name)
                         } else {
                             let depth = needsForeground ? DirectorScenery.focusInstructions : ""
                             set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions+depth,
-                                input:DirectorScenery.input(name:name,brief:brief,board:board)) {
-                                    _ = try $0.layers(requiresFocusForeground:needsForeground)
+                                input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required)) {
+                                    _ = try $0.layers(requiresFocusForeground:needsForeground,focus:required)
                                 }
                             filmAgent.steps.append("原创布景 · " + name)
                         }
@@ -1653,7 +1655,7 @@ extension AppModel {
                                 },
                                 // Acting that needs an articulated arm earns the
                                 // drawing one correction, and no more.
-                                firstAttemptOnly:{ try board.requirePerformanceArt(i,parts:try $0.checked().parts) })
+                                firstAttemptOnly:{ try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true) })
                             try check()
                             let art = try drawing.checked()
                             drawnMouths[i] = art.poses
@@ -1670,7 +1672,7 @@ extension AppModel {
                                     if board.needsPalm || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                 },
-                                firstAttemptOnly:{ try board.requirePerformanceArt(i,parts:try $0.parts()) })
+                                firstAttemptOnly:{ try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true) })
                             try check()
                             let parts = try drawing.parts()
                             hold?.drawings[i] = parts

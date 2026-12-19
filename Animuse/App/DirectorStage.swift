@@ -76,6 +76,8 @@ enum DirectorStage {
         let from: Subject
         let to: Subject
         var timing: DirectorBoard.CameraTiming? = nil
+        var foregroundName: String? = nil
+        var backgroundName: String? = nil
 
         func window(_ cut:Range<Int>) -> ClosedRange<Int>? {
             guard cut.count >= 24 else { return nil }
@@ -99,17 +101,32 @@ enum DirectorStage {
             focusDirection(s) != nil
     }
 
-    private static func focusDirection(_ text:String) -> (StageFocus.Subject,StageFocus.Subject)? {
-        let routes: [(StageFocus.Subject,StageFocus.Subject)] = [
-            (.foreground,.actor),(.actor,.foreground),(.background,.actor),
-            (.actor,.background),(.foreground,.background),(.background,.foreground)
-        ]
-        for (from,to) in routes {
-            let target = from.rawValue+"移到"+to.rawValue
-            if text.contains("焦点从"+target) || text.contains("从"+from.rawValue+"移焦到"+to.rawValue) {
-                return (from,to)
+    /// Keep the named endpoints attached to a particular camera move. Only
+    /// the user's visual brief can require newly named art.
+    private static func explicitPulls(_ text:String) -> [StageFocus] {
+        let subject = #"(前景|背景|人物)(?:「([^「」\r\n]{1,48})」)?"#
+        let pattern = "(?:焦点从|从)"+subject+"(?:移到|移焦到)"+subject+"(?!「)"
+        guard let regex = try? NSRegularExpression(pattern:pattern) else { return [] }
+        let words = text as NSString
+        return regex.matches(in:text,range:NSRange(location:0,length:words.length)).compactMap { match in
+            func field(_ i:Int) -> String? {
+                let span = match.range(at:i)
+                return span.location == NSNotFound ? nil : words.substring(with:span)
             }
+            guard let a = field(1),let b = field(3),let from = StageFocus.Subject(rawValue:a),
+                  let to = StageFocus.Subject(rawValue:b),from != to else { return nil }
+            let phrase = words.substring(with:match.range)
+            guard phrase.hasPrefix("焦点从") || phrase.contains("移焦到") else { return nil }
+            func name(_ subject:StageFocus.Subject) -> String? {
+                if from == subject { return field(2) }
+                return to == subject ? field(4) : nil
+            }
+            return StageFocus(shot:0,from:from,to:to,foregroundName:name(.foreground),backgroundName:name(.background))
         }
+    }
+
+    private static func focusDirection(_ text:String) -> (StageFocus.Subject,StageFocus.Subject)? {
+        if let pull = explicitPulls(text).first { return (pull.from,pull.to) }
         if ["从人物移向前景","从人物移到前景","移焦到前景","换焦到前景"].contains(where:text.contains) {
             return (.actor,.foreground)
         }
@@ -119,18 +136,53 @@ enum DirectorStage {
     }
 
     private static func focusCues(_ brief:String,board:DirectorBoard) -> [StageFocus] {
-        guard requestsStageFocus(brief),!board.shots.isEmpty,
-              let requested = focusDirection(FilmAgentStory.routingBrief(brief)) else { return [] }
-        let cues = board.shots.enumerated().compactMap { index,shot -> StageFocus? in
-            if let (from,to) = focusDirection(shot.beat) {
-                return StageFocus(shot:index,from:from,to:to,timing:shot.focusTiming)
-            }
-            guard ["移焦","换焦"].contains(where:shot.beat.contains) else { return nil }
-            return StageFocus(shot:index,from:requested.0,to:requested.1,timing:shot.focusTiming)
+        let text = FilmAgentStory.routingBrief(brief)
+        guard requestsStageFocus(brief),!board.shots.isEmpty,let requested = focusDirection(text) else { return [] }
+        let supplied = explicitPulls(text)
+        var cues = [StageFocus]()
+        for (index,shot) in board.shots.enumerated() {
+            let direction = focusDirection(shot.beat)
+            guard direction != nil || ["移焦","换焦"].contains(where:shot.beat.contains) else { continue }
+            let intended = supplied.indices.contains(cues.count) ? supplied[cues.count] : nil
+            let pair = direction ?? intended.map { ($0.from,$0.to) } ?? requested
+            cues.append(StageFocus(shot:index,from:pair.0,to:pair.1,timing:shot.focusTiming))
         }
-        if !cues.isEmpty { return cues }
-        let fallback = board.shots.firstIndex { ["推进","主角","对手","中间角色"].contains($0.lens) } ?? 0
-        return [StageFocus(shot:fallback,from:requested.0,to:requested.1)]
+        if cues.isEmpty {
+            let fallback = board.shots.firstIndex { ["推进","主角","对手","中间角色"].contains($0.lens) } ?? 0
+            cues = [StageFocus(shot:fallback,from:requested.0,to:requested.1)]
+        }
+        if supplied.count == cues.count {
+            for i in supplied.indices where supplied[i].from == cues[i].from && supplied[i].to == cues[i].to {
+                cues[i].foregroundName = supplied[i].foregroundName
+                cues[i].backgroundName = supplied[i].backgroundName
+            }
+        }
+        return cues
+    }
+
+    static func focusRequirements(_ brief:String,board:DirectorBoard,places:[String]) throws -> [String:DirectorScenery.FocusLayers] {
+        guard requestsStageFocus(brief) else { return [:] }
+        let cues = focusCues(brief,board:board)
+        let supplied = explicitPulls(FilmAgentStory.routingBrief(brief))
+        let named = supplied.filter { $0.foregroundName != nil || $0.backgroundName != nil }
+        guard named.count == cues.filter({ $0.foregroundName != nil || $0.backgroundName != nil }).count,
+              places.count == board.shots.count else {
+            throw DirectionFailure("请按原文顺序为每次指定图层的移焦各安排一镜，并保留移焦方向。")
+        }
+        var result = [String:DirectorScenery.FocusLayers]()
+        for cue in cues {
+            let place = places[cue.shot]
+            var layers = result[place] ?? .init()
+            if let name = cue.foregroundName { layers.foreground.insert(name) }
+            if let name = cue.backgroundName { layers.background.insert(name) }
+            guard layers.foreground.count <= 2,layers.foreground.isDisjoint(with:layers.background),
+                  layers.foreground.union(layers.background).allSatisfy({
+                      !$0.isEmpty && $0.trimmingCharacters(in:.whitespacesAndNewlines) == $0 &&
+                        $0.rangeOfCharacter(from:.controlCharacters) == nil
+                  }) else { throw DirectionFailure("同一场地的前景和背景须分别命名，最多两层前景。") }
+            result[place] = layers
+        }
+        return result
     }
 
     static func foregroundFocusLocations(_ brief:String,board:DirectorBoard,places:[String]) -> Set<String> {
@@ -149,6 +201,7 @@ enum DirectorStage {
             throw DirectionFailure("分层视差需要本次原创布景及尚未设置的景深镜头。")
         }
         let cues = focusCues(brief,board:board)
+        let required = try focusRequirements(brief,board:board,places:places)
         let focusPlaces = Set(cues.filter { $0.uses(.foreground) }.map { places[$0.shot] })
         let distantPlaces = Set(cues.filter { $0.uses(.background) }.map { places[$0.shot] })
         var distantDepths = [String:Double]()
@@ -175,6 +228,21 @@ enum DirectorStage {
                 distantDepths[place] = depth
             }
             for k in foreground { draft.layers[k].planeDistance = 7 }
+            // Count painted sheets only. A subtractive aperture follows
+            // its owner through parallax and blur, even on the nearer sheet.
+            if required[place]?.foreground.isEmpty == false {
+                let sheets = foreground.filter { draft.layers[$0].tags.contains("film-original-foreground") }
+                    .sorted { draft.layers[$0].order < draft.layers[$1].order }
+                for (index,k) in sheets.enumerated() {
+                    let depth = 7-Double(index)
+                    draft.layers[k].planeDistance = depth
+                    let stencils = Set(draft.layers[k].maskStencils.map(\.source))
+                    for slot in foreground where stencils.contains(draft.layers[slot].id) &&
+                        draft.layers[slot].tags.contains("film-set-cutout") {
+                        draft.layers[slot].planeDistance = depth
+                    }
+                }
+            }
         }
         var lens = MultiplaneCamera(aperture:cues.isEmpty ? 0 : 9,perspective:0.28)
         let clock = draft.frameClock
@@ -186,14 +254,26 @@ enum DirectorStage {
             }
             let first = cut.lowerBound, last = cut.upperBound-1
             let actor = MultiplaneCamera.reference
-            func distance(_ subject:StageFocus.Subject) -> Double {
-                switch subject {
-                case .foreground: return 7
-                case .actor: return actor
-                case .background: return distantDepths[places[cue.shot]] ?? actor
+            let place = places[cue.shot]
+            func distance(_ subject:StageFocus.Subject) throws -> Double {
+                if subject == .actor { return actor }
+                let near = subject == .foreground
+                guard let name = near ? cue.foregroundName : cue.backgroundName else {
+                    return near ? 7 : (distantDepths[place] ?? actor)
                 }
+                let matches = draft.layers.filter { layer in
+                    let b = layer.bounds
+                    return layer.tags.contains("film-set:"+place) && layer.tags.contains("film-original-set") &&
+                        layer.tags.contains("film-original-foreground") == near &&
+                        layer.name == place+" · "+name && layer.visible && layer.isRenderable &&
+                        b.minX < p.canvasWidth && b.maxX > 0 && b.minY < p.canvasHeight && b.maxY > 0
+                }
+                guard matches.count == 1,let depth = matches.first?.planeDistance else {
+                    throw DirectionFailure("镜 \(cue.shot+1) 找不到唯一可见的\(subject.rawValue)「\(name)」原画。")
+                }
+                return depth
             }
-            let startDepth = distance(cue.from), endDepth = distance(cue.to)
+            let startDepth = try distance(cue.from), endDepth = try distance(cue.to)
             if first > 0,previous != first-1 {
                 lens.focus.setKey(time:clock.seconds(first-1),value:actor,easing:.segmentStep)
                 if lens.focus.keys.first?.time != 0 {
@@ -3355,6 +3435,7 @@ enum DirectorStage {
         var possessions: [String: PropContinuity] = [:]
         var contactProps:[Int:UUID] = [:]
         let cuts = board.cuts(seconds)
+        try board.validateAngleStaging(cuts:cuts,staging:blocking,places:locations)
         let carryRun = try board.sharedCarryRun(brief:brief)
         if let run = carryRun {
             guard run.allSatisfy({ cuts[$0].count>=48 && locations[$0]==locations[run.lowerBound] &&
@@ -4702,13 +4783,6 @@ enum DirectorStage {
                     let stage = blocking[shot]
                     let walking = turning && board.shots[shot].moves[actor] == "前行"
                     let travel = Double(stage.end[actor]-stage.start[actor])*19.2
-                    let fixedPartners = stage.start.indices.allSatisfy {
-                        $0 == actor || stage.start[$0] == stage.end[$0]
-                    }
-                    guard cut.count >= 12,stage.recalled == nil,fixedPartners,
-                          (walking ? abs(travel) > 1 : travel == 0) else {
-                        throw DirectionFailure("镜 \(shot+1) 的目标视角需要至少半秒。走动转身时仅转身演员可以改变站位。")
-                    }
                     let count = walking ? cut.count-1 : min(24,cut.count-1)
                     for i in 0...count {
                         try Task.checkCancellation()
@@ -4728,10 +4802,6 @@ enum DirectorStage {
                     }
                     let prop = carried.first
                     if turning {
-                        guard cut.count >= 48,shot > 0,blocking[shot-1].end == stage.start,
-                              board.shots[shot-1].moves.allSatisfy({ ["静候","表情"].contains($0) }) else {
-                            throw DirectionFailure("连续转身需要前一镜保留站位，且目标镜至少两秒。")
-                        }
                         let span = DirectorBoard.actorTurnSpan(cut)
                         let primaryRig = rigs[actor]
                         let certified = primaryLayer.tags.contains("director:drawn-foot-lock:\(shot+1):shutter")
@@ -5509,7 +5579,7 @@ struct ShotMotionRetake: Decodable {
     Return JSON only: {"changes":[{"channel":1,"keys":[{"frame":8,"delta":12},{"frame":18,"delta":0}]}]}.
     For a held drawing channel, use {"channel":2,"keys":[{"frame":6,"cel":1}]} instead. Cel is the listed zero-based drawing slot and holds until the next supplied cel or the final frame, when the original drawing resumes.
     For continuous channels, supply either delta (relative to the original at that frame) or value (the exact authored coordinate at that frame). Optional curve is linear, easeIn, easeOut or easeInOut and controls the interval entering that key. Optional holdUntil (later interior frame before the next key) holds that exact authored value through that frame, even if the original continues moving. Opacity uses 0...1 and may be edited for the listed props and unbound vector art.
-    Only a row marked WORLD IK accepts {"frame":12,"world":{"x":450,"y":620},"curve":"easeInOut"}. This places the live IK handle in unprojected canvas pixels, x right and y down, and checks that its attached limb reaches the point. It claims both coordinates; do not also edit the paired Y row. Use world on every knot of that row, with no delta, value, cel or holdUntil.
+    Only a row marked WORLD IK accepts {"frame":12,"world":{"x":450,"y":620},"curve":"easeInOut"}. This places the live IK handle in unprojected canvas pixels, x right and y down, and checks that its attached limb reaches the point. It claims both coordinates; do not also edit the paired Y row. Use world on every knot of that row, with no delta, value or cel. Optional holdUntil pins the limb at that point through the indicated interior frame. The app checks reach on each held frame.
     Channel indices come from the provided editable roster. Use 1–16 different channels. Use 1–12 sorted distinct relative interior FRAME numbers per channel, excluding frame 0 and the final frame. Angles use degrees, positions use pixels in the channel’s local coordinates (world coordinates for root bones), and scale is unitless. Both boundary offsets are supplied as zero by the app. Respect each channel limit and each existing pose. A speaking shot keeps its lip-sync tracks and audio. If the action cannot be done using the listed channels, return {"changes":[]}.
     """
 
@@ -5525,8 +5595,10 @@ struct ShotMotionRetake: Decodable {
             var next = p.bone(id)?.parentID
             while let parent = next, visibleBones.insert(parent).inserted { next = p.bone(parent)?.parentID }
         }
-        for tip in p.bones where visibleBones.contains(tip.id) {
-            if let id = tip.ikTargetID { visibleBones.insert(id) }
+        for tip in p.bones where tip.ikTargetID != nil && visibleBones.contains(tip.id) {
+            for index in indices {
+                visibleBones.formUnion(tip.ikTargets(at:p.frameClock.seconds(index)).map(\.id))
+            }
         }
         // Keep all channels for eligible bones together, then fill the
         // remaining slots with directly visible layer controls.
@@ -5623,16 +5695,31 @@ struct ShotMotionRetake: Decodable {
         return true
     }
 
-    private static func worldHandle(_ row:TimelineChannel,in p:Project) -> (handle:Bone,tip:Bone)? {
+    private static func worldHandle(_ row:TimelineChannel,cut:Range<Int>,in p:Project) -> (handle:Bone,tip:Bone)? {
         guard case .bone(let id,.x) = row,let handle = p.bone(id),handle.isIKTarget,
               handle.parentID == nil,handle.parentCuts == nil,handle.fkFollow == nil,handle.smartChannels == nil,
               !p.actionList.contains(where:{
                   guard let channels = $0.bones[id] else { return false }
                   return !channels.x.isEmpty || !channels.y.isEmpty
               }) else { return nil }
-        let tips = p.bones.filter { $0.ikTargetID == id }
-        guard tips.count == 1,let tip = tips.first,tip.parentID != nil,tip.ikChain == nil,
+        // Cuts can select a different handle from the fallback. Keep one
+        // owner and one fully driven target across the entire edited span,
+        // including any fractional target cuts between our picture probes.
+        let tips = p.bones.filter { $0.ikTargetID == id || $0.ikChain?.cuts.contains(where:{ $0.targets.contains(where:{ $0.id == id }) }) == true }
+        guard !cut.isEmpty,tips.count == 1,let tip = tips.first,tip.parentID != nil,
               eligible(.bone(id,.x),in:p),eligible(.bone(id,.y),in:p) else { return nil }
+        if let chain = tip.ikChain {
+            let first = p.frameClock.seconds(cut.lowerBound),last = p.frameClock.seconds(cut.upperBound-1)
+            guard (2...16).contains(chain.count),p.ikJoints(for:tip,length:chain.count).count == chain.count,
+                  tip.ikHandle(at:first) == id,tip.ikHandle(at:last) == id,
+                  chain.influence.value(at:first) == 1,chain.influence.value(at:last) == 1,
+                  chain.influence.keys.allSatisfy({ $0.time < first || $0.time > last || $0.value == 1 }),
+                  chain.cuts.allSatisfy({ entry in
+                      if entry.end < first || entry.time > last { return true }
+                      return entry.targets.count == 1 && entry.targets.first?.id == id &&
+                          (entry.fade == nil || entry.end <= first)
+                  }) else { return nil }
+        }
         return (handle,tip)
     }
 
@@ -5654,13 +5741,13 @@ struct ShotMotionRetake: Decodable {
                 }
                 return "\(i+1) \(name) baseStart/mid/end=\(values.map { Int($0.rounded()) }) cels=\(cels.joined(separator:" / "))"
             }
-            if let pair = worldHandle(target.row,in:project),listed.contains(.bone(pair.handle.id,.y)),
+            if let pair = worldHandle(target.row,cut:cut,in:project),listed.contains(.bone(pair.handle.id,.y)),
                scene.allSatisfy({ $0.boneWorld[pair.handle.id] != nil && $0.boneWorld[pair.tip.id] != nil }) {
                 let marks = scene.map { pose -> String in
                     let at = pose.boneHead(pair.handle)
                     return String(format:"(%.2f,%.2f)",at.x,at.y)
                 }.joined(separator:"/")
-                return "\(i+1) \(name) WORLD IK goalStart/mid/end=\(marks) perAxisLimit=\(target.limit)"
+                return "\(i+1) \(name) WORLD IK joints=\(pair.tip.ikChain?.count ?? 2) goalStart/mid/end=\(marks) perAxisLimit=\(target.limit)"
             }
             return "\(i+1) \(name) baseStart/mid/end=\(values.map { String(format:"%.2f",$0) }.joined(separator:"/")) deltaLimit=\(target.limit)"
         }
@@ -5669,7 +5756,8 @@ struct ShotMotionRetake: Decodable {
 
     func applying(to original:Project, cut:Range<Int>, roster:[Target]) throws -> Project {
         let invalid = DirectionFailure("返修不能越过所选镜头边界。请指定镜内动作或换用可编辑的骨骼、IK 手柄和图层。")
-        guard (5...1440).contains(cut.count), (1...16).contains(changes.count),
+        guard cut.lowerBound >= 0,let total = original.frameClock.count(seconds:original.duration),
+              total <= 1440,cut.upperBound <= total,(5...1440).contains(cut.count), (1...16).contains(changes.count),
               Set(changes.map(\.channel)).count == changes.count else { throw invalid }
         let clock = original.frameClock
         let first = clock.seconds(cut.lowerBound), last = clock.seconds(cut.upperBound-1)
@@ -5680,21 +5768,25 @@ struct ShotMotionRetake: Decodable {
                   change.keys.allSatisfy({ (1..<(cut.count-1)).contains($0.frame) }) else { throw invalid }
             let index = change.channel-1
             guard change.keys.contains(where:{ $0.world != nil }) else { normalized.append(change); continue }
-            guard let pair = Self.worldHandle(roster[index].row,in:original),
+            guard let pair = Self.worldHandle(roster[index].row,cut:cut,in:original),
                   let y = roster.firstIndex(where:{ $0.row == .bone(pair.handle.id,.y) }) else { throw invalid }
             var horizontal = [Knot](), vertical = [Knot]()
             for knot in change.keys {
                 try Task.checkCancellation()
-                guard let goal = knot.world?.vector,knot.delta == nil,knot.value == nil,knot.cel == nil,knot.holdUntil == nil,
+                guard let goal = knot.world?.vector,knot.delta == nil,knot.value == nil,knot.cel == nil,
+                      knot.holdUntil.map({ $0 > knot.frame && $0 < cut.count-1 }) ?? true,
                       (0...original.canvasWidth).contains(goal.x),(0...original.canvasHeight).contains(goal.y)
                 else { throw invalid }
                 let time = clock.seconds(cut.lowerBound+knot.frame)
                 let pose = Pose.unprojected(project:original,time:time)
                 guard pose.boneWorld[pair.handle.id] != nil,pose.boneWorld[pair.tip.id] != nil else { throw invalid }
                 let delta = goal-pose.boneHead(pair.handle)
-                horizontal.append(.init(frame:knot.frame,delta:delta.x,curve:knot.curve))
-                vertical.append(.init(frame:knot.frame,delta:delta.y,curve:knot.curve))
-                requested.append((pair.handle,pair.tip,time,goal))
+                horizontal.append(.init(frame:knot.frame,delta:delta.x,curve:knot.curve,holdUntil:knot.holdUntil))
+                vertical.append(.init(frame:knot.frame,delta:delta.y,curve:knot.curve,holdUntil:knot.holdUntil))
+                for frame in knot.frame...(knot.holdUntil ?? knot.frame) {
+                    guard requested.count < 4800 else { throw invalid }
+                    requested.append((pair.handle,pair.tip,clock.seconds(cut.lowerBound+frame),goal))
+                }
             }
             normalized.append(.init(channel:change.channel,keys:horizontal))
             normalized.append(.init(channel:y+1,keys:vertical))
@@ -5817,8 +5909,7 @@ struct ShotMotionRetake: Decodable {
         }
         // Reviewed channels can indirectly drive other rigs, cameras or
         // references. Verify the sampled picture beyond the edited tracks.
-        guard let total = clock.count(seconds:original.duration), total <= 1440,
-              max(1,original.bones.count+original.layers.count)*max(1,total-cut.count) <= 700_000
+        guard max(1,original.bones.count+original.layers.count)*max(1,total-cut.count+requested.count) <= 700_000
         else { throw invalid }
         for frame in 0..<total where !cut.contains(frame) {
             try Task.checkCancellation()
@@ -5831,6 +5922,8 @@ struct ShotMotionRetake: Decodable {
             try Task.checkCancellation()
             let pose = Pose.unprojected(project:candidate,time:mark.time)
             guard pose.boneWorld[mark.handle.id] != nil,pose.boneWorld[mark.tip.id] != nil,
+                  mark.tip.ikHandle(at:mark.time) == mark.handle.id,
+                  mark.tip.ikChain == nil || pose.chainRotations[mark.tip.id] != nil,
                   pose.boneHead(mark.handle).distance(to:mark.goal) <= 1e-5,
                   pose.boneTail(mark.tip).distance(to:mark.goal) <= 2 else {
                 throw DirectionFailure("已有 IK 肢体无法到达指定画布坐标。请将目标放在关节可及范围内。")

@@ -42,6 +42,7 @@ PRODUCTION = tuple(
         "testStoryDepthRackPreservesActorRegistration",
         "testMultiLocationRacksKeepEditableForegroundCutoutsRegistered",
         "testRackFromForegroundToBackgroundUsesTheActualSceneryPlane",
+        "testNamedRackSelectsTheRequestedSheetsAndCarriesOpening",
         "testTimedCameraAndRackFocusShareTheSameShot",
         "testShotMotionRetakePreservesNonlinearCurvesOutsideCut",
         "testRetakeCanSetAnExactPoseWithAuthoredTiming",

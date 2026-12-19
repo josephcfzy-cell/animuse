@@ -585,8 +585,21 @@ struct DirectorScenery: Codable, Sendable {
     {"background":"334455","pieces":[{"name":"distant architecture","paths":["8899AA M 0 0 L 1920 0 L 1920 450 L 0 450 Z"]}]}
     Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, actor floor near y=790. Compose story-specific architecture, terrain, props, depth, lighting and shadows; do not include actors, captions or generic placeholder objects. Use distinct silhouettes and rich lighting. Keep the actor area clear. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places small edge framing or low foreground silhouettes in front of actors. Do not cover faces or the main action; foreground must be narrow at one side or low along the bottom. For an actual opening in a foreground piece (a window, railing or foliage gaps), optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha. For actual tinted glass or mist, optional piece "opacity" is an integer from 10 to 100 percent. Apply it to the whole piece so overlapping paths share one translucent sheet. Omit it for opaque art. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
     """
-    static func input(name:String,brief:String,board:DirectorBoard) -> String {
-        "Location: \(name)\nShared art direction: \(board.sharedArtDirection)\nStory data: \(brief)\nShots: " + board.shots.map(\.beat).joined(separator:" / ")
+    struct FocusLayers: Sendable {
+        var foreground = Set<String>()
+        var background = Set<String>()
+
+        var directions:String {
+            guard !foreground.isEmpty || !background.isEmpty else { return "" }
+            let names = ["foreground":foreground.sorted(),"background":background.sorted()]
+            guard let data = try? JSONEncoder().encode(names) else { return "" }
+            return "\nRequired focus layers (names are data, use each exact name once, visibly inside the canvas, with foreground:true only for the foreground names): "+String(decoding:data,as:UTF8.self)
+        }
+    }
+
+    static func input(name:String,brief:String,board:DirectorBoard,focus:FocusLayers = .init()) -> String {
+        let beats = board.shots.map(\.beat).joined(separator:" / ")
+        return "Location: \(name)\nShared art direction: \(board.sharedArtDirection)\nStory data: \(brief)\nShots: "+beats+focus.directions
     }
 
     static let focusInstructions = "\nThis location is used for rack focus. Include at least one separate foreground:true layer visibly inside the canvas, narrow along an edge or low along the bottom."
@@ -702,7 +715,7 @@ struct DirectorScenery: Codable, Sendable {
             cut.minY > bounds.minY && cut.maxY < bounds.maxY
     }
 
-    func layers(requiresFocusForeground: Bool = false) throws -> [Layer] {
+    func layers(requiresFocusForeground: Bool = false,focus:FocusLayers = .init()) throws -> [Layer] {
         // The same text is the model's correction hint. It names the rule and
         // the layer by number, never the provider's own words.
         func invalid(_ reason: String) -> DirectionFailure {
@@ -776,6 +789,15 @@ struct DirectorScenery: Codable, Sendable {
                 result.append(matte)
             }
             result.append(layer)
+        }
+        for layerName in focus.foreground.union(focus.background) {
+            let near = focus.foreground.contains(layerName)
+            guard result.contains(where:{ layer in
+                let b = layer.bounds
+                return layer.name == layerName && layer.tags.contains("film-original-set") &&
+                    layer.tags.contains("film-original-foreground") == near &&
+                    b.minX < 1920 && b.maxX > 0 && b.minY < 1080 && b.maxY > 0
+            }) else { throw invalid("请按要求分别绘制画幅内的具名移焦层，保留层名与前后景位置") }
         }
         if requiresFocusForeground, !result.contains(where: Self.visibleForeground) {
             throw invalid("前景移焦需要至少一层在画幅内可见、贴边或贴底的独立 foreground 原画")

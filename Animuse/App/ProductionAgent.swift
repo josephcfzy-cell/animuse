@@ -678,7 +678,8 @@ struct DirectorBoard: Codable, Equatable {
         if needsSeparatedPerformance(actor) { text += "\nFor the separated-limb performance, draw both arms and both legs with explicit shoulder/elbow/wrist/palm and hip/knee/ankle/toe landmarks (six limb integers for each), plus a distinct torso. Preserve the intended neutral silhouette." }
         return text
     }
-    func requirePerformanceArt(_ actor:Int,parts:[DirectorPart]) throws {
+    func requirePerformanceArt(_ actor:Int,parts:[DirectorPart],checkTurn:Bool = false) throws {
+        if checkTurn { try requireTurnLegArt(actor,parts:parts) }
         if needsSeparatedPerformance(actor) {
             for label in ["近臂","远臂","近腿","远腿"] {
                 guard parts.contains(where:{$0.joint==label && $0.limb?.end != nil}) else { throw DirectionFailure("肢体分离约束需要四条完整三段骨链。") }
@@ -811,16 +812,75 @@ struct DirectorBoard: Codable, Equatable {
     func needsTurnPalm(_ actor:Int) -> Bool {
         anglePalmCues.contains { $0.view.actor == actor && $0.continuous }
     }
-    static func requestsActorTurn(_ brief:String) -> Bool {
+    private static let walkingTurns = ["边走边","走动中","走动时","行走中","行走时","前行中","前行时","一边走一边"]
+        .flatMap { [$0+"连续转身",$0+"转身"] }
+
+    private static func requestsTurn(_ terms:[String],in brief:String) -> Bool {
         let story = FilmAgentStory.routingBrief(brief)
-        return story.contains("连续转身") &&
-            !["不要连续转身","别连续转身","取消连续转身","不需要连续转身"].contains(where:story.contains)
+        return terms.contains { term in
+            story.contains(term) && !["不要","别","取消","不需要","禁止","不要让角色"].contains { story.contains($0+term) }
+        }
     }
+
+    static func requestsWalkingTurn(_ brief:String) -> Bool {
+        requestsTurn(walkingTurns,in:brief)
+    }
+
+    static func requestsActorTurn(_ brief:String) -> Bool {
+        // Test the longer phrase first, including its negation.
+        let story = FilmAgentStory.routingBrief(brief)
+        if walkingTurns.contains(where:story.contains) { return requestsWalkingTurn(brief) }
+        return requestsTurn(["连续转身"],in:brief)
+    }
+
+    func requireTurnLegArt(_ actor:Int,view:ActorView? = nil,parts:[DirectorPart]) throws {
+        guard needsTurnFeet(actor,view:view) else { return }
+        for label in ["近腿","远腿"] {
+            guard let leg = parts.first(where:{ $0.joint == label }),let toe = leg.limb?.end,
+                  abs(toe.y) <= 8 else {
+                throw DirectionFailure("走动转身需要近腿和远腿各提供六个 limb 整数，依次为膝、脚踝和脚尖坐标，脚尖在 y=0 附近。")
+            }
+        }
+    }
+
     func needsTurnFeet(_ actor:Int,view:ActorView? = nil) -> Bool {
         shots.contains { shot in
             shot.turnIntoView == true && shot.actorView?.actor == actor &&
                 (view == nil || shot.actorView == view) &&
                 shot.moves.indices.contains(actor) && shot.moves[actor] == "前行"
+        }
+    }
+
+    /// Run the same test before commissioning art and before placing the rigs.
+    func validateAngleStaging(cuts:[Range<Int>],staging:[FilmSceneContinuity.Staging],places:[String]) throws {
+        guard !actorViews.isEmpty else { return }
+        guard cuts.count == shots.count,places.count == shots.count,staging.count == shots.count else {
+            throw DirectionFailure("角色视角与镜头、场地或站位数量不一致。")
+        }
+        for (i,shot) in shots.enumerated() {
+            guard let view = shot.actorView else { continue }
+            let actor = view.actor, stage = staging[i]
+            let turning = shot.turnIntoView == true
+            guard cast.indices.contains(actor),stage.start.count == cast.count,stage.end.count == cast.count,
+                  shot.moves.count == cast.count,stage.recalled == nil,
+                  cuts[i].count >= (turning ? 48 : 12) else {
+                throw DirectionFailure("镜 \(i+1) 的独立视角至少需要半秒，连续转身需要两秒，不能同时召回站位。")
+            }
+            let walking = turning && shot.moves[actor] == "前行"
+            guard stage.start.indices.allSatisfy({ j in
+                let moving = walking && j == actor
+                return (stage.start[j] != stage.end[j]) == moving &&
+                    (moving || ["静候","表情"].contains(shot.moves[j]))
+            }) else {
+                throw DirectionFailure("镜 \(i+1) 仅前行转身的演员可改变站位，且该演员需要实际位移。")
+            }
+            if turning {
+                guard i > 0,places[i-1] == places[i],staging[i-1].end == stage.start,
+                      shots[i-1].actorView?.actor != actor,
+                      shots[i-1].moves.allSatisfy({ ["静候","表情"].contains($0) }) else {
+                    throw DirectionFailure("镜 \(i+1) 的连续转身须从同场地、原角度的静候或表情镜头接续。")
+                }
+            }
         }
     }
 
@@ -831,7 +891,9 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     static let actorAngleInstruction = """
-    For an explicitly requested front or back view of one named character, a quiet wide/two shot can use "actorView":{"actor":0,"angle":"front"} (or "back"). This commissions a separate drawing of the same actor. All moves must be 静候 or 表情; keep positions unchanged and omit other acting cues, action matches and location recalls. A quiet angle cut can show its actor holding one prop. Use the same prop ID and actor if it was held earlier; never write a second prop into that shot. For a continuous turn with an explicit prop cue, use the same prop and holder in the preceding shot. Request a three-segment near arm with a palm endpoint for both angles. A turn to the back can continue the actor's dialogue as their face turns away. At most three distinct actor/angle pairs per film. Omit unless the story explicitly asks for that angle. When it also asks for 连续转身, set this shot's turnIntoView:true, allow at least two seconds, and keep the same actor at the same position from a preceding normal view. For an explicit walking turn, begin at the preceding shot's exit position, let only the turning actor use 前行, and give that actor a different end position in the same location. Omit walk matches, gesture matches and location recalls for this particular shot.
+    For an explicitly requested front or back view use "actorView":{"actor":0,"angle":"front"} (or "back") in a 全景 or 双人 shot. This commissions a separate drawing of the same actor. At most three distinct actor/angle pairs per film. Omit extra acting cues, action matches and location recalls. A quiet angle cut uses 静候 or 表情 for everyone with no change of position.
+    For 连续转身 or an explicit walking turn such as 边走边转身, set turnIntoView:true, allow at least two seconds and start at the previous normal view's exit positions in the same location. Everyone in the preceding shot uses 静候 or 表情. For a walking turn only the turning actor uses 前行 and must have a different end coordinate. Other actors stay still. For a stationary turn use 静候 or 表情 and keep all positions unchanged.
+    The actor can hold one prop. Use the same prop ID and holder as the preceding shot for a continuous turn. Request a three-segment near arm with a palm endpoint for both angles. A turn to the back can continue the actor's dialogue as their face turns away.
     """
     var sharedArtDirection: String { artDirection ?? "Coherent original 2D animated-film artwork; consistent proportions, color palette and lighting across all assets." }
 
@@ -1286,6 +1348,9 @@ struct DirectorBoard: Codable, Equatable {
                   zip(s.end,s.end.dropFirst()).allSatisfy({ $1 - $0 >= gap }) else {
                 throw DirectionFailure("\(shot) 的站位顺序或间隔不合规。只修正该镜头的 end，按角色顺序从左到右至少间隔 \(gap)%，如 \(sample)。")
             }
+        }
+        if Self.requestsWalkingTurn(brief),!cast.indices.contains(where:{ needsTurnFeet($0) }) {
+            throw DirectionFailure("原文要求边走边转身。请在同一镜设置 actorView、turnIntoView:true、该演员的前行动作和变化的终点。")
         }
         try checkHandshakeRequest(brief)
         try checkThrowRequest(brief)
@@ -2182,13 +2247,15 @@ extension DirectorService {
         }
         var revisedSets = sets, revisedProps = props
         let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:locations)
+        let requestedLayers = try DirectorStage.focusRequirements(brief,board:board,places:locations)
         for name in setNames.sorted() {
             let correction = "\nVisual review rejected this set's appearance or lighting. Redraw this same named location, preserve the story, actor floor and continuity, and improve visual clarity and design. Do not alter cast or props."
             let needsForeground = focus.contains(name)
+            let required = requestedLayers[name] ?? .init()
             let depth = needsForeground ? DirectorScenery.focusInstructions : ""
             let revised = try await ask(DirectorScenery.self,system:DirectorScenery.instructions+correction+depth,
-                                         input:DirectorScenery.input(name:name,brief:brief,board:board)) {
-                _ = try $0.layers(requiresFocusForeground:needsForeground)
+                                         input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required)) {
+                _ = try $0.layers(requiresFocusForeground:needsForeground,focus:required)
             }
             revisedSets[name] = revised
         }
@@ -2222,14 +2289,18 @@ extension DirectorService {
             contours.sorted(by:{ $0.key < $1.key }).map { "\($0.key)=\($0.value)" }.joined(separator:", ") : ""
         let input = role.name+" · "+role.design+"\n"+board.sharedArtDirection+"\n"+anchor.prompt
         let legs = board.needsTurnFeet(view.actor,view:view) ? DirectorBoard.turningFootArtInstruction : ""
-        let response = try await ask(DirectorDrawing.self,system:directions+pairing+legs+(palm ? DirectorStage.anglePalmInstruction : ""),input:input) { drawing in
+        let response = try await ask(DirectorDrawing.self,system:directions+pairing+legs+(palm ? DirectorStage.anglePalmInstruction : ""),input:input,validate:{ drawing in
             let parts = try drawing.parts()
             try anchor.validateAngle(parts,against:original)
             try DirectorStage.requireHandshakeArm(palm,in:parts)
             if paired, !parts.allSatisfy({ contours[$0.joint] == $0.art.shapes.count }) {
                 throw DirectionFailure("连续转身的两份原画必须按部件保留相同轮廓数量和绘制顺序。")
             }
-        }
+        },firstAttemptOnly:{ drawing in
+            if board.needsTurnFeet(view.actor,view:view) {
+                try board.requireTurnLegArt(view.actor,view:view,parts:try drawing.parts())
+            }
+        })
         return try response.parts()
     }
 

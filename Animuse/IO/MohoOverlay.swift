@@ -726,7 +726,7 @@ final class MohoOverlay {
     /// A native vector shares one clock between axes. Edit existing values
     /// on that clock and preserve F0, unused axes and terminal cycles.
     private func vectorChannel(_ before:[Track], _ after:[Track], channel:Any?, path:Path,
-                               mode:VectorChannel, label:String, allowSampling:Bool = true, polarity:Vec2 = Vec2(1,1),
+                               mode:VectorChannel, label:String, allowSampling:Bool = true, flips:[MohoReader.Series] = [],
                                read:@escaping (Project) -> [Track],
                                sampleValue:(Double) -> Any) throws {
         let kind = mode.kind
@@ -757,23 +757,32 @@ final class MohoOverlay {
         }
         let visible = frames.indices.filter { (start...end).contains(frames[$0]) }
         let clock = p.frameClock, count = frameCount
-        func sameGrid(_ prior:Track, _ target:Track) -> Bool {
+        // A held flip imports extra linear keys at the event and its
+        // preceding picture, independently on each axis. Only native Vec
+        // slots can be written. Reimport below checks every derived key too.
+        guard flips.isEmpty || (mode == .layerScale && flips.count == 2) else { throw Failure.dependency }
+        let grid = (0..<2).map { axis -> [Int] in
+            var pictures = Set(visible.map { frames[$0] })
+            if !flips.isEmpty { flips[axis].addFrames(&pictures,start,end) }
+            return pictures.sorted()
+        }
+        func sameGrid(_ axis:Int) -> Bool {
+            let prior = before[axis], target = after[axis], pictures = grid[axis]
             guard !prior.isMuted, !prior.isDiscrete, prior.modifier == nil else { return false }
-            // The importer represents an unchanged singleton neutral axis
-            // as an empty track, although the native Vec still has that key.
-            if visible.count == 1, prior.isEmpty, target.isEmpty { return prior == target }
-            guard prior.keys.count == visible.count, target.keys.count == visible.count else { return false }
+            // A singleton neutral axis imports as an empty track.
+            if pictures.count == 1,prior.isEmpty,target.isEmpty { return prior == target }
+            guard prior.keys.count == pictures.count,target.keys.count == pictures.count else { return false }
             var copy = target
-            for (index,slot) in visible.enumerated() {
+            for (index,frame) in pictures.enumerated() {
                 let key = prior.keys[index]
-                guard key.time == clock.seconds(frames[slot]-start), key.easing == .linear,
+                guard key.time == clock.seconds(frame-start),key.easing == .linear,
                       key.curveWindow == nil else { return false }
                 copy.keys[index].value = key.value
             }
             return copy == prior
         }
         guard frames.first == 0, let first = visible.first, frames[first] == start,
-              sameGrid(before[0],after[0]), sameGrid(before[1],after[1]) else {
+              sameGrid(0),sameGrid(1) else {
             // Only certified ordinary linear tracks may take the explicit
             // whole-track writer when the editor changed the time grid.
             guard !cycle,allowSampling else { throw Failure.unsupported }
@@ -784,15 +793,19 @@ final class MohoOverlay {
         try reserve(count)
         var writes = 0
         for (axis,name) in ["x","y"].enumerated() {
-            let factor = mode.factor(axis:axis,unit:unit)*(axis == 0 ? polarity.x : polarity.y)
+            let baseFactor = mode.factor(axis:axis,unit:unit)
+            let keyIndices = Dictionary(uniqueKeysWithValues:grid[axis].enumerated().map { ($0.element,$0.offset) })
             guard let setup = Self.smartValue(values[0][name],limit:120) else { throw Failure.dependency }
             let origin: Double
             switch mode {
             case .bonePosition: origin = setup
-            case .cameraPosition: origin = -(axis == 0 ? p.canvasWidth/2 : unit)/factor
+            case .cameraPosition: origin = -(axis == 0 ? p.canvasWidth/2 : unit)/baseFactor
             case .layerPosition,.layerScale: origin = 0
             }
-            for (index,slot) in visible.enumerated() {
+            for slot in visible {
+                guard let index = keyIndices[frames[slot]] else { throw Failure.dependency }
+                let flipped = !flips.isEmpty && flips[axis].at(frames[slot]) != 0
+                let factor = flipped ? -baseFactor : baseFactor
                 let a = before[axis], b = after[axis]
                 let previous = a.isEmpty ? a.defaultValue : a.keys[index].value
                 let target = b.isEmpty ? b.defaultValue : b.keys[index].value
@@ -831,16 +844,21 @@ final class MohoOverlay {
         return z
     }
 
-    private func nativeFlipPolarity(_ raw:Any?) throws -> Double {
-        guard let raw else { return 1 }
-        guard let channel = raw as? Obj,channel["type"] as? String == "Bool",
-              Self.off(channel["ref"]),Self.off(channel["mute"]),
-              let times = channel["when"] as? [Int],let values = channel["val"] as? [Bool],
-              times.first == 0,times.count == values.count,
-              zip(times,times.dropFirst()).allSatisfy({ $0 < $1 }),let first = values.first,
-              values.allSatisfy({ $0 == first }),!first || channel["actions"] == nil
-        else { throw Failure.dependency }
-        return first ? -1 : 1
+    private func nativeFlip(_ raw:Any?) throws -> MohoReader.Series {
+        if let raw {
+            guard let channel = raw as? Obj,channel["type"] as? String == "Bool",
+                  Self.off(channel["ref"]),Self.off(channel["mute"]),
+                  let times = channel["when"] as? [Any],times.allSatisfy({ Self.integer($0) != nil }),
+                  let values = channel["val"] as? [NSNumber],
+                  values.allSatisfy({ CFGetTypeID($0) == CFBooleanGetTypeID() }),
+                  Self.integer(times.first) == 0,times.count == values.count,
+                  let first = values.first?.boolValue else { throw Failure.dependency }
+            if values.contains(where:{ $0.boolValue != first }) {
+                // Same strict Bool tape grammar as held layer visibility.
+                guard MohoReader.VisibilityTape(raw) != nil else { throw Failure.dependency }
+            } else if first && channel["actions"] != nil { throw Failure.dependency }
+        }
+        return try MohoReader.Series(raw,step:true)
     }
 
     private func safeChannel(_ obj: Any?, _ expected: Bool) -> Bool {
@@ -956,10 +974,12 @@ final class MohoOverlay {
             }
         }
         if a.scaleX != b.scaleX || a.scaleY != b.scaleY {
-            let polarity = try Vec2(nativeFlipPolarity(xf["flip_h"]),nativeFlipPolarity(xf["flip_v"]))
+            let flips = try [nativeFlip(xf["flip_h"]),nativeFlip(xf["flip_v"])]
+            let fixed = flips.allSatisfy { Set($0.values).count == 1 }
+            let polarity = Vec2(flips[0].at(start) == 0 ? 1 : -1,flips[1].at(start) == 0 ? 1 : -1)
             let z = try? fixedZ(xf["scale"])
             try vectorChannel([a.scaleX,a.scaleY],[b.scaleX,b.scaleY],channel:xf["scale"],path:path+["transforms","scale"],
-                              mode:.layerScale,label:prefix,allowSampling:z != nil,polarity:polarity,
+                              mode:.layerScale,label:prefix,allowSampling:z != nil && fixed,flips:flips,
                               read:{ [$0.layers[i].anim.scaleX,$0.layers[i].anim.scaleY] }) { t in
                 ["x":b.scaleX.value(at:t)*polarity.x,"y":b.scaleY.value(at:t)*polarity.y,"z":z ?? 1]
             }

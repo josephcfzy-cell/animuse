@@ -1088,25 +1088,42 @@ public enum MeshBuilder {
               [source,target].allSatisfy({ layer in
                   !layer.hasPointRig && layer.pinOverlayCount == nil && layer.warpCage == nil &&
                       layer.flexibleBoneCount == nil && layer.jointPatch == nil && layer.pointAnimation?.clothLayout == nil
-              }),
-              bones.allSatisfy({ id in
-                  guard let next = mapping[id],let first = bones.firstIndex(of:id),
-                        let second = destination.firstIndex(of:next) else { return false }
-                  return (source.bindInverse(slot:first) ?? .identity) == (target.bindInverse(slot:second) ?? .identity)
               }) else { return nil }
         let old = source.meshSpec(), new = target.meshSpec()
         guard !old.bounds.isEmpty,!new.bounds.isEmpty else { return nil }
         let rest = Pose(project:project,time:0).boneRest
         let lengths = Dictionary(uniqueKeysWithValues:bones.compactMap { id in project.bone(id).map { (id,$0.length) } })
         guard lengths.count == bones.count,bones.allSatisfy({ rest[$0] != nil }) else { return nil }
-        // Local palettes may have different UUIDs. A named correspondence
-        // only transfers within a common bind coordinate system.
+        // Fit a single target-to-source similarity from one rest bone. Every
+        // other head, axis, length and bind offset must agree. A change to
+        // an individual joint is a new rig, not a resize of this drawing.
+        func close(_ lhs:AffineTransform,_ rhs:AffineTransform) -> Bool {
+            zip(lhs.array,rhs.array).allSatisfy { abs($0.0-$0.1) <= 1e-7 }
+        }
+        var registration = AffineTransform.identity
         if boneMap != nil {
+            guard let anchor = bones.first,let mapped = mapping[anchor],
+                  let a = rest[anchor],let b = rest[mapped],let first = lengths[anchor],
+                  let second = project.bone(mapped)?.length,first > 1e-6,second > 1e-6 else { return nil }
+            let ratio = first/second
+            guard ratio.isFinite,ratio > 0 else { return nil }
+            let resize = AffineTransform.scale(ratio,ratio)
+            registration = a * resize * b.inverted
             for (from,to) in mapping {
-                guard let a = rest[from],let b = rest[to],let length = lengths[from],
-                      let targetBone = project.bone(to),abs(length-targetBone.length) <= 1e-6,
-                      zip(a.array,b.array).allSatisfy({ abs($0.0-$0.1) <= 1e-6 })
+                guard let lhs = rest[from],let rhs = rest[to],let length = lengths[from],
+                      let next = project.bone(to)?.length,length > 1e-6,next > 1e-6,
+                      abs(length-next*ratio) <= 1e-6,close(registration * rhs,lhs * resize)
                 else { return nil }
+            }
+        }
+        for (index,id) in bones.enumerated() {
+            guard let mapped = mapping[id],let slot = destination.firstIndex(of:mapped) else { return nil }
+            let lhs = source.bindInverse(slot:index) ?? .identity
+            let rhs = target.bindInverse(slot:slot) ?? .identity
+            if registration == .identity {
+                guard lhs == rhs else { return nil }
+            } else {
+                guard close(lhs * registration,registration * rhs) else { return nil }
             }
         }
         let outputBones = bones.compactMap { mapping[$0] }
@@ -1120,7 +1137,11 @@ public enum MeshBuilder {
         let targetVertices = grid(bounds:new.bounds,columns:new.columns,rows:new.rows).positions
         var result = target.weightOverrides ?? [:]
         var count = 0
-        for (index,point) in targetVertices.enumerated() where old.bounds.contains(point) {
+        // A rotated edge can land just outside the rectangle by roundoff.
+        let domain = old.bounds.insetBy(-1e-8,-1e-8)
+        for (index,vertex) in targetVertices.enumerated() {
+            let point = registration.apply(vertex)
+            guard domain.contains(point) else { continue }
             let triangle = triangle(at:point,bounds:old.bounds,columns:old.columns,rows:old.rows)
             guard triangle.contains(where:{ valid[$0.vertex] != nil && $0.factor > 1e-8 }) else { continue }
             var field = [Int:Double]()
@@ -1179,7 +1200,7 @@ enum WeightTransferError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .incompatible: return "请选择两个在涂刷区域重叠的平滑蒙皮矢量层。两套骨骼须共享绑定坐标；不同骨架需明确对应骨骼。"
+        case .incompatible: return "请选择涂刷区域能对齐的平滑蒙皮矢量层。不同骨架请逐一映射骨骼，整套骨骼可平移、旋转和等比缩放。"
         case .unchanged: return "目标网格已经使用这些权重。"
         }
     }

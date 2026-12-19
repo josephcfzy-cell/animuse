@@ -18,9 +18,10 @@ wired("Animuse/App/ProductionAgent.swift", "struct GestureTiming:", "end-start >
       'optional shot "gestureTiming"', "func validateGestures(", "!imported.contains(cue.actor)",
       "staging[i].start[cue.actor] == staging[i].end[cue.actor]", "cue.window(clock[i])")
 wired("Animuse/App/AppModel+FilmAgent.swift", "try voicePlan.paced(board).validateGestures",
+      "try paced.validateAngleStaging(cuts:cuts,staging:staging,places:places)",
       "client.reviewedBoard(system:instruction", "let needArm = board.needsTimedArm(i)",
-      "try board.requirePerformanceArt(i,parts:try $0.checked().parts)", "requireArm(needArm,in:parts)",
-      "try board.requirePerformanceArt(i,parts:try $0.parts())",
+      "try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true)", "requireArm(needArm,in:parts)",
+      "try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true)",
       "let board = voicePlan.paced(script.board)", "worker.compile(script",
       "let gestureNotes = try DirectorStage.gestureNotes", "try await worker.frameSpeech",
       "guard try DirectorStage.gestureNotes", "guard createDocument(film")
@@ -36,6 +37,18 @@ wired("Animuse/UI/DirectorSheet.swift", "try checked.validateGestures", "try b.v
 wired("FilmAgentTests/BoardChecks.swift", "private static func timedGestureChecks",
       "FilmFixture.reset(boards:[bad,board])", "requiresModelAPI:true", "F26→F37", "F37→F48",
       "migrated == notes", "try await timedGestureChecks()")
+
+# Both the one-click preflight and engine should admit the same moving
+# view. A blanket stationary test in the agent would bypass this contract.
+agent = (root / "Animuse/App/AppModel+FilmAgent.swift").read_text()
+angles = agent.split("if !paced.actorViews.isEmpty {", 1)[1].split("let expected = Set(", 1)[0]
+assert "staging[i].start == staging[i].end" not in angles
+wired("Animuse/App/ProductionAgent.swift", "if checkTurn { try requireTurnLegArt(",
+      "func validateAngleStaging(", 'let walking = turning && shot.moves[actor] == "前行"',
+      "let moving = walking && j == actor", "places[i-1] == places[i]",
+      "func drawActorAngle(", "try board.requireTurnLegArt(view.actor,view:view")
+wired("Animuse/App/DirectorStage.swift", "try board.validateAngleStaging(",
+      "try installActorAngles(", "try matchTurnFeet(")
 
 # All legal shot lengths and percentage pairs. Compute ties independently
 # using remainder comparison. Only local phase changes, never the cut length.
