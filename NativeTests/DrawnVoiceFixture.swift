@@ -413,6 +413,44 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertTrue(bridgeSurfaces.allSatisfy { $0.pointAnimation?.keys.count == 19 })
         let saved = try ProjectFile.decode(JSONEncoder().encode(moving))
         XCTAssertEqual(saved.bone(bridge.id)?.anim.x,bridge.anim.x)
+
+        // At a walk match the second shot starts at full gait speed.
+        // Use matching toe endpoints on both drawings so the exposure
+        // samples can be read back before, inside and after the bridge.
+        func withShoes(_ parts:[DirectorPart]) -> [DirectorPart] {
+            parts.map { part in
+                if part.joint == "近腿" {
+                    return part.withLimb(.init(hinge:Vec2(-12,-90),tip:Vec2(-26,-18),end:Vec2(-4,0)))
+                }
+                if part.joint == "远腿" {
+                    return part.withLimb(.init(hinge:Vec2(38,-91),tip:Vec2(36,-17),end:Vec2(66,0)))
+                }
+                return part
+            }
+        }
+        let brief = "剧情成片：林舟向右侧身走。行走接切，林舟向右边走边转身，正面全景。林舟停步。"
+        var joined = walkingBoard
+        joined.shots[0].moves = ["前行"]
+        joined.shots[0].end = [40]
+        let runs = try joined.validateContinuousWalk(brief:brief,seconds:9)
+        let run = try XCTUnwrap(runs.first)
+        XCTAssertEqual(run.shots,0...1)
+        let staging = try FilmSceneContinuity.plan(joined,brief:brief,places:places)
+        XCTAssertThrowsError(try joined.validateAngleStaging(cuts:walkingCuts,staging:staging,places:places))
+        XCTAssertNoThrow(try joined.validateAngleStaging(cuts:walkingCuts,staging:staging,places:places,walks:runs))
+        let reverse = brief.replacingOccurrences(of:"向右边走",with:"向左边走")
+        XCTAssertThrowsError(try joined.validateContinuousWalk(brief:reverse,seconds:9))
+        let continuous = try DirectorStage.compile(joined,brief:brief,seconds:9,sources:[.drawing(withShoes(original))],
+            original:Project(),includeScenery:false,actorAngles:[view:withShoes(front)])
+        let primary = try XCTUnwrap(continuous.layers.first { $0.name == "林舟" })
+        XCTAssertTrue(continuous.layers.contains { $0.tags.contains("director:turn-grounded-shutter") })
+        let seam = walkingCuts[1].lowerBound
+        for sample in try DirectorStage.turnExposureSamples((seam-1)..<(seam+2),in:continuous) {
+            XCTAssertEqual(primary.anim.x.value(at:sample.time),run.pose(sample.time*24).x,accuracy:1e-6)
+        }
+        XCTAssertGreaterThan(run.pose(seam+1).x-run.pose(seam-1).x,1)
+        let sounds = try FilmFootstepFoley.plan(joined,brief:brief,seconds:9,in:continuous)
+        XCTAssertGreaterThanOrEqual(sounds.count,2)
     }
 
     func testPairedWalkingViewsMatchToesAtTheirOwnScale() throws {
@@ -825,7 +863,7 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
     }
 
     func testNamedRackSelectsTheRequestedSheetsAndCarriesOpening() throws {
-        let brief = "焦点从前景「窗框」移到背景「灯塔」"
+        let brief = "景深镜头 85mm f/2 至 f/5.6 6叶，焦点从前景「窗框」移到背景「灯塔」"
         let board = DirectorBoard(title:"海湾",setting:"港口",cast:[.init(name:"林舟",design:"蓝色外衣")],shots:[
             .init(beat:"焦点从前景移到背景",lens:"全景",moves:["静候"],end:[34],weight:1),
             .init(beat:"等待",lens:"全景",moves:["静候"],end:[34],weight:1),
@@ -854,6 +892,16 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         _ = try DirectorStage.applyStageDepth(brief,board:board,cuts:cuts,places:places,in:&p)
         let saved = try ProjectFile.decode(JSONEncoder().encode(p))
         let lens = try XCTUnwrap(saved.camera.multiplane)
+        let optics = try XCTUnwrap(lens.photoDefocus)
+        XCTAssertEqual(optics.iris?.blades,6)
+        XCTAssertEqual(optics.focalMM,85)
+        XCTAssertEqual(optics.sensorMM,36)
+        XCTAssertEqual(optics.fNumber(at:0),2,accuracy:1e-7)
+        XCTAssertEqual(optics.fNumber(at:saved.frameClock.seconds(cuts[0].upperBound-1)),5.6,accuracy:1e-7)
+        XCTAssertEqual(optics.fNumber(at:saved.frameClock.seconds(cuts[1].lowerBound)),2,accuracy:1e-7)
+        XCTAssertThrowsError(try DirectorStage.stageOptics("景深镜头 85mm f/0.7"))
+        XCTAssertThrowsError(try DirectorStage.stageOptics("景深镜头 85mm f/2 到 f/5.6"))
+        XCTAssertNil(try DirectorStage.stageOptics("关闭景深，景深镜头 85mm f/4"))
         let frame = try XCTUnwrap(saved.layers.first { $0.name == "港口 · 窗框" })
         let opening = try XCTUnwrap(frame.maskStencils.first)
         XCTAssertEqual(saved.layer(opening.source)?.planeDistance,frame.planeDistance)
@@ -1271,6 +1319,36 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             XCTAssertLessThan(pose.boneTail(driven).distance(to:Vec2(195,210)),2)
         }
         XCTAssertEqual(try FilmShotVersions.restoreLast(1,in:held).bones,chainProject.bones)
+        var mixed = chainProject
+        var blend = chain
+        blend.cuts[0] = .init(time:0.9,targets:[.init(id:live.id,weight:3),.init(id:handle.id)],fade:nil)
+        mixed.bones[1].ikChain = blend
+        let group = ShotMotionRetake.targets(in:mixed,cut:cut)
+        let anchor = try XCTUnwrap(group.firstIndex { $0.row == .bone(live.id,.x) })
+        let other = try XCTUnwrap(group.firstIndex { $0.row == .bone(handle.id,.x) })
+        let prompt = ShotMotionRetake.input("保持手势",cut:cut,roster:group,project:mixed)
+        XCTAssertTrue(prompt.contains("WORLD IK joints=3 handles=2"))
+        let groupEdit = ShotMotionRetake.Change(channel:anchor+1,keys:pin.changes[0].keys)
+        let together = try ShotMotionRetake(changes:[groupEdit]).applying(to:mixed,cut:cut,roster:group)
+        let atStart = Pose.unprojected(project:mixed,time:1.25)
+        let offset = atStart.boneHead(live)-atStart.boneHead(handle)
+        for f in 30...39 {
+            let pose = Pose.unprojected(project:together,time:together.frameClock.seconds(f))
+            let a = pose.boneHead(live),b = pose.boneHead(handle)
+            XCTAssertLessThan((a-b).distance(to:offset),1e-6)
+            XCTAssertLessThan((a*0.75+b*0.25).distance(to:Vec2(195,210)),1e-6)
+            XCTAssertLessThan(pose.boneTail(driven).distance(to:Vec2(195,210)),2)
+        }
+        XCTAssertEqual(together.bones[1].ikChain,blend)
+        XCTAssertEqual(together.productionSource?.shots[1].motionVersions?.last?.changes.count,4)
+        let stored = try ProjectFile.decode(JSONEncoder().encode(together))
+        let restored = try FilmShotVersions.restoreLast(1,in:stored)
+        XCTAssertEqual(restored.bones,mixed.bones)
+        XCTAssertEqual(try FilmShotVersions.redoLast(1,in:restored).bones,together.bones)
+        let duplicate = ShotMotionRetake(changes:[groupEdit,.init(channel:other+1,keys:[.init(frame:8,delta:4)])])
+        XCTAssertThrowsError(try duplicate.applying(to:mixed,cut:cut,roster:group))
+        mixed.bones[1].ikChain?.cuts[0].fade = .init(duration:0.5,curve:.smooth)
+        XCTAssertThrowsError(try ShotMotionRetake(changes:[groupEdit]).applying(to:mixed,cut:cut,roster:group))
         var missed = chainProject
         missed.bones[3].anim.x.setKey(time:1.25,value:0,easing:.linear)
         missed.bones[3].anim.x.setKey(time:1.5,value:440,easing:.linear)

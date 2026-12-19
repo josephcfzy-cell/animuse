@@ -152,12 +152,13 @@ enum FilmWalkMatch {
 
     private static let disallowed = ["停","不要","不再","并未","转身","回头","跑","奔","跳","挥手","鞠躬","演示"]
 
-    private static func heading(_ beat:String,actor:String,cast:[DirectorBoard.Role]) -> Int? {
+    private static func heading(_ beat:String,actor:String,cast:[DirectorBoard.Role],turn:Bool = false) -> Int? {
         let phrases = beat.components(separatedBy:CharacterSet(charactersIn:"，,、"))
         // The single staged attachment is named “角色 1” by the local
         // director. This literal names it without guessing an unbound role.
         let attached = actor == "角色 1"
-        let qualified = phrases.compactMap { phrase -> Int? in
+        let qualified = phrases.compactMap { original -> Int? in
+            let phrase = turn ? DirectorBoard.walkingHeadingClause(original) : original
             guard let name = phrase.range(of:attached ? "附图人物" : actor), let walk = phrase.range(of:#"走|迈步|前行"#,options:.regularExpression),
                   name.upperBound <= walk.lowerBound,
                   !disallowed.contains(where:phrase.contains),
@@ -199,7 +200,12 @@ enum FilmWalkMatch {
             let guide = count == 2
                 ? "请在两镜写明同一组两位演员，例如「小狐狸和小兔一起向右侧身走」。"
                 : "请在两镜写明同一位侧身演员和行走方向。"
-            let example = DirectionFailure("镜 \(i+1) 的行走接切需要同场的同向步行，不混入跑跳、转身或挥手。"+guide)
+            let example = DirectionFailure("镜 \(i+1) 的行走接切需要同场的同向步行。只有单人末镜能接续指定的走动转身。"+guide)
+            let turn = DirectorBoard.requestsWalkingTurn(beat)
+            if turn || board.shots[i].turnIntoView == true {
+                guard turn,count == 1,board.cast.count == 1,board.shots[i].turnIntoView == true,
+                      board.shots[i].actorView?.actor == 0 else { throw example }
+            }
             guard i > 0, places[i-1] == places[i], staging[i].recalled == nil else { throw example }
             func advancing(_ actor:Int,_ d:Int) -> Bool {
                 let left = staging[i-1], right = staging[i]
@@ -216,7 +222,7 @@ enum FilmWalkMatch {
             } else {
                 let choices = board.cast.indices.compactMap { actor -> (Int,Int)? in
                     let name = board.cast[actor].name
-                    guard let a = heading(beats[i-1],actor:name,cast:board.cast), let b = heading(beat,actor:name,cast:board.cast),
+                    guard let a = heading(beats[i-1],actor:name,cast:board.cast), let b = heading(beat,actor:name,cast:board.cast,turn:turn),
                           a == b, advancing(actor,a) else { return nil }
                     return (actor,a)
                 }
@@ -230,6 +236,11 @@ enum FilmWalkMatch {
                 groups[groups.count-1].range = previous.range.lowerBound...i
             } else {
                 groups.append((i-1...i,selected,d))
+            }
+        }
+        for group in groups {
+            guard group.range.dropLast().allSatisfy({ board.shots[$0].actorView == nil }) else {
+                throw DirectionFailure("行走接切中的转身只能放在最后一镜，之前请保留同一侧身视角。")
             }
         }
         return groups.flatMap { group in

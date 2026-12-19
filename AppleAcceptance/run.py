@@ -70,6 +70,7 @@ PRODUCTION = tuple(
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseMirroredScaleKeepsNativeFlipAndAnimatedZ",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testExistingOpacityAndCameraZoomKeysKeepTheirSourceClocks",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseCameraPanAndZoomPreserveAnimatedDepth",
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseLayerTranslationPreservesAnimatedZAndSetup",
 )
 EXTRA = PRODUCTION + (
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedOrderAndLongerTailMatchNativeFrames",

@@ -822,6 +822,12 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    static func walkingHeadingClause(_ text:String) -> String {
+        guard requestsWalkingTurn(text),let term = walkingTurns.first(where:text.contains),
+              let span = text.range(of:term) else { return text }
+        return text.replacingCharacters(in:span,with:"走")
+    }
+
     static func requestsWalkingTurn(_ brief:String) -> Bool {
         requestsTurn(walkingTurns,in:brief)
     }
@@ -852,7 +858,8 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     /// Run the same test before commissioning art and before placing the rigs.
-    func validateAngleStaging(cuts:[Range<Int>],staging:[FilmSceneContinuity.Staging],places:[String]) throws {
+    func validateAngleStaging(cuts:[Range<Int>],staging:[FilmSceneContinuity.Staging],places:[String],
+                              walks:[FilmWalkMatch.Run] = []) throws {
         guard !actorViews.isEmpty else { return }
         guard cuts.count == shots.count,places.count == shots.count,staging.count == shots.count else {
             throw DirectionFailure("角色视角与镜头、场地或站位数量不一致。")
@@ -875,10 +882,13 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("镜 \(i+1) 仅前行转身的演员可改变站位，且该演员需要实际位移。")
             }
             if turning {
+                let joined = walking && cast.count == 1 && walks.contains {
+                    $0.actor == actor && $0.shots.upperBound == i && $0.shots.lowerBound < i
+                }
                 guard i > 0,places[i-1] == places[i],staging[i-1].end == stage.start,
                       shots[i-1].actorView?.actor != actor,
-                      shots[i-1].moves.allSatisfy({ ["静候","表情"].contains($0) }) else {
-                    throw DirectionFailure("镜 \(i+1) 的连续转身须从同场地、原角度的静候或表情镜头接续。")
+                      joined || shots[i-1].moves.allSatisfy({ ["静候","表情"].contains($0) }) else {
+                    throw DirectionFailure("镜 \(i+1) 的转身需要同场地原角度的静候镜头，或从同向行走接切的最后一镜转身。")
                 }
             }
         }
@@ -892,7 +902,7 @@ struct DirectorBoard: Codable, Equatable {
 
     static let actorAngleInstruction = """
     For an explicitly requested front or back view use "actorView":{"actor":0,"angle":"front"} (or "back") in a 全景 or 双人 shot. This commissions a separate drawing of the same actor. At most three distinct actor/angle pairs per film. Omit extra acting cues, action matches and location recalls. A quiet angle cut uses 静候 or 表情 for everyone with no change of position.
-    For 连续转身 or an explicit walking turn such as 边走边转身, set turnIntoView:true, allow at least two seconds and start at the previous normal view's exit positions in the same location. Everyone in the preceding shot uses 静候 or 表情. For a walking turn only the turning actor uses 前行 and must have a different end coordinate. Other actors stay still. For a stationary turn use 静候 or 表情 and keep all positions unchanged.
+    For 连续转身 or an explicit walking turn such as 边走边转身, set turnIntoView:true, allow at least two seconds and start at the previous normal view's exit positions in the same location. Everyone in the preceding shot uses 静候 or 表情 unless this is the last shot of an explicit 行走接切 run. For 行走接切 with 边走边转身, use 前行 in both shots with the same walking direction, one original actor, and turnIntoView only in the final shot. For a walking turn only the turning actor uses 前行 and must have a different end coordinate. Other actors stay still. For a stationary turn use 静候 or 表情 and keep all positions unchanged.
     The actor can hold one prop. Use the same prop ID and holder as the preceding shot for a continuous turn. Request a three-segment near arm with a palm endpoint for both angles. A turn to the back can continue the actor's dialogue as their face turns away.
     """
     var sharedArtDirection: String { artDirection ?? "Coherent original 2D animated-film artwork; consistent proportions, color palette and lighting across all assets." }
@@ -1487,8 +1497,9 @@ struct DirectorBoard: Codable, Equatable {
         guard FilmWalkMatch.hasRequest(brief) else { return "" }
         return "\nFor explicit 行走接切, preserve the exact named original biped and one shot per original sentence. The marked shot and preceding shot must both use 前行, in the same named location, same signed travel direction, at least 4 stage-percent displacement each. Use full-body 全景 or 双人 framing, no prop, timed gesture, originalPerformance or action match. One original biped only. The native engine keeps the gait phase continuous through the cut. Draw both legs with explicit ankle/toe endpoints; do not substitute stock characters."
     }
-    func validateContinuousWalk(brief:String,seconds:Int,imported:Set<Int> = []) throws {
-        guard FilmWalkMatch.hasRequest(brief) else { return }
+    @discardableResult
+    func validateContinuousWalk(brief:String,seconds:Int,imported:Set<Int> = []) throws -> [FilmWalkMatch.Run] {
+        guard FilmWalkMatch.hasRequest(brief) else { return [] }
         _ = try checked(brief:brief)
         try validateClock(seconds)
         let places=try FilmAgentStory.locations(brief,board:self)
@@ -1502,6 +1513,7 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("原创行走接切目前支持单人、无道具、全身可见的连续步态，不能混入独立动作曲线。")
             }
         }
+        return runs
     }
     static let continuousWalkArtInstruction = "\nFor continuous walk cuts, create a standing original biped with a strict side profile, both near/far legs visibly articulated, six limb integers per leg (knee, ankle, toe), toes at the neutral floor y=0 and adequate knee flexion. Both arms separately drawn above the ground; no quadrupedal foreleg support. Use the requested screen travel direction as the artwork facing."
     func needsTimedArm(_ actor:Int) -> Bool {

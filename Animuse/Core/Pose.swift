@@ -1071,6 +1071,51 @@ public enum MeshBuilder {
         return SkinMesh(vertices: verts, indices: g.indices)
     }
 
+    /// Register rest-bone endpoints. With a single independent axis only
+    /// uniform scaling is identifiable. Two well-separated directions can
+    /// also prove a change of aspect ratio in the original drawing's axes.
+    private static func paintRegistration(_ bones:[UUID],mapping:[UUID:UUID],in project:Project,
+                                          rest:[UUID:AffineTransform]) -> AffineTransform? {
+        struct Pair {
+            let source:Vec2, dest:Vec2, axis:Vec2, mapped:Vec2
+        }
+        var pairs = [Pair]()
+        for id in bones {
+            guard let other = mapping[id],let a = rest[id],let b = rest[other],
+                  let length = project.bone(id)?.length,length > 1e-6,
+                  let next = project.bone(other)?.length,next > 1e-6 else { return nil }
+            pairs.append(Pair(source:a.translation,dest:b.translation,
+                              axis:a.applyVector(Vec2(length,0)),mapped:b.applyVector(Vec2(next,0))))
+        }
+        guard let first = pairs.first else { return nil }
+        func matches(_ m:AffineTransform) -> Bool {
+            pairs.allSatisfy {
+                m.apply($0.dest).distance(to:$0.source) <= 1e-6 &&
+                    m.applyVector($0.mapped).distance(to:$0.axis) <= 1e-6 &&
+                    m.applyVector($0.mapped).normalized.distance(to:$0.axis.normalized) <= 1e-7
+            }
+        }
+        func basis(_ origin:Vec2,_ x:Vec2,_ y:Vec2) -> AffineTransform {
+            AffineTransform(a:x.x,b:x.y,c:y.x,d:y.y,tx:origin.x,ty:origin.y)
+        }
+        let uniform = basis(first.source,first.axis,first.axis.perpendicular) *
+            basis(first.dest,first.mapped,first.mapped.perpendicular).inverted
+        if matches(uniform) { return uniform }
+        for pair in pairs.dropFirst() {
+            guard abs(first.axis.normalized.perpendicular.dot(pair.axis.normalized)) > 0.05,
+                  abs(first.mapped.normalized.perpendicular.dot(pair.mapped.normalized)) > 0.05 else { continue }
+            let src = basis(first.source,first.axis,pair.axis)
+            let dst = basis(first.dest,first.mapped,pair.mapped)
+            let forward = dst * src.inverted
+            let x = forward.applyVector(.unitX).normalized, y = forward.applyVector(.unitY).normalized
+            // Reject reflections, shear and an individually reposed joint.
+            guard abs(x.dot(y)) <= 1e-7,x.perpendicular.dot(y) > 0 else { return nil }
+            let reverse = src * dst.inverted
+            return matches(reverse) ? reverse : nil
+        }
+        return nil
+    }
+
     /// Sample the original bone field in bind space on a different grid.
     /// Only triangles touching valid weight paint contribute overrides;
     /// otherwise the destination retains its own automatic weighting.
@@ -1094,27 +1139,13 @@ public enum MeshBuilder {
         let rest = Pose(project:project,time:0).boneRest
         let lengths = Dictionary(uniqueKeysWithValues:bones.compactMap { id in project.bone(id).map { (id,$0.length) } })
         guard lengths.count == bones.count,bones.allSatisfy({ rest[$0] != nil }) else { return nil }
-        // Fit a single target-to-source similarity from one rest bone. Every
-        // other head, axis, length and bind offset must agree. A change to
-        // an individual joint is a new rig, not a resize of this drawing.
+        let registration: AffineTransform
+        if boneMap != nil {
+            guard let fitted = paintRegistration(bones,mapping:mapping,in:project,rest:rest) else { return nil }
+            registration = fitted
+        } else { registration = .identity }
         func close(_ lhs:AffineTransform,_ rhs:AffineTransform) -> Bool {
             zip(lhs.array,rhs.array).allSatisfy { abs($0.0-$0.1) <= 1e-7 }
-        }
-        var registration = AffineTransform.identity
-        if boneMap != nil {
-            guard let anchor = bones.first,let mapped = mapping[anchor],
-                  let a = rest[anchor],let b = rest[mapped],let first = lengths[anchor],
-                  let second = project.bone(mapped)?.length,first > 1e-6,second > 1e-6 else { return nil }
-            let ratio = first/second
-            guard ratio.isFinite,ratio > 0 else { return nil }
-            let resize = AffineTransform.scale(ratio,ratio)
-            registration = a * resize * b.inverted
-            for (from,to) in mapping {
-                guard let lhs = rest[from],let rhs = rest[to],let length = lengths[from],
-                      let next = project.bone(to)?.length,length > 1e-6,next > 1e-6,
-                      abs(length-next*ratio) <= 1e-6,close(registration * rhs,lhs * resize)
-                else { return nil }
-            }
         }
         for (index,id) in bones.enumerated() {
             guard let mapped = mapping[id],let slot = destination.firstIndex(of:mapped) else { return nil }
@@ -1200,7 +1231,7 @@ enum WeightTransferError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .incompatible: return "请选择涂刷区域能对齐的平滑蒙皮矢量层。不同骨架请逐一映射骨骼，整套骨骼可平移、旋转和等比缩放。"
+        case .incompatible: return "请选择涂刷区域能对齐的平滑蒙皮矢量层。不同骨架请逐一映射骨骼，可整体平移、旋转和缩放，横纵不同倍率需要两个独立骨向。"
         case .unchanged: return "目标网格已经使用这些权重。"
         }
     }

@@ -18,7 +18,7 @@ wired("Animuse/App/ProductionAgent.swift", "struct GestureTiming:", "end-start >
       'optional shot "gestureTiming"', "func validateGestures(", "!imported.contains(cue.actor)",
       "staging[i].start[cue.actor] == staging[i].end[cue.actor]", "cue.window(clock[i])")
 wired("Animuse/App/AppModel+FilmAgent.swift", "try voicePlan.paced(board).validateGestures",
-      "try paced.validateAngleStaging(cuts:cuts,staging:staging,places:places)",
+      "try paced.validateAngleStaging(cuts:cuts,staging:staging,places:places,walks:walks)",
       "client.reviewedBoard(system:instruction", "let needArm = board.needsTimedArm(i)",
       "try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true)", "requireArm(needArm,in:parts)",
       "try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true)",

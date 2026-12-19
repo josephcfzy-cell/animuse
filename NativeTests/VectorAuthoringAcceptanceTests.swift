@@ -176,6 +176,27 @@ final class VectorAuthoringAcceptanceTests:XCTestCase {
         XCTAssertEqual(registered.layers[0],source)
         mapped.bones[3].length += 1
         XCTAssertNil(PreparedPlan(mapPlan,project:mapped,at:0).editedProject)
+
+        // The second bone now supplies an independent vertical direction.
+        // Resize 2x horizontally, 1.5x vertically, then rotate 90 degrees.
+        mapped.bones[1].restAngle = 90
+        mapped.bones[2].head = Vec2(185,100)
+        mapped.bones[3].head = Vec2(185,140)
+        mapped.bones[3].restAngle = 180
+        mapped.bones[3].length = 45
+        let wider = Rect(minX:140,minY:100,maxX:200,maxY:180)
+        mapped.layers[1].bounds = wider
+        mapped.layers[1].art = VectorArt(shapes:[VectorShape(fillHex:"#993366",commands:Shapes.rect(wider))])
+        mapped.layers[1].weightOverrides = [16:[extra.id:1]]
+        let resized = try XCTUnwrap(PreparedPlan(mapPlan,project:mapped,at:0).editedProject)
+        let field = try XCTUnwrap(resized.layers[1].weightOverrides)
+        XCTAssertEqual(try XCTUnwrap(field[3]?[newA.id]),1,accuracy:1e-7)
+        XCTAssertEqual(try XCTUnwrap(field[7]?[newB.id]),0.5,accuracy:1e-7)
+        XCTAssertEqual(field[16],[extra.id:1])
+        mapped.bones[3].restAngle = 172
+        XCTAssertNil(PreparedPlan(mapPlan,project:mapped,at:0).editedProject)
+        mapped.bones[3].restAngle = 0
+        XCTAssertNil(PreparedPlan(mapPlan,project:mapped,at:0).editedProject)
     }
 
     func testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives() throws {

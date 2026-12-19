@@ -199,6 +199,53 @@ final class MohoOverlayAcceptanceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf:original),bytes)
     }
 
+    func testSparseLayerTranslationPreservesAnimatedZAndSetup() throws {
+        var p = Project(name:"原生图层纵深")
+        p.fps = 24
+        p.duration = 2
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#EE5566",
+            commands:Shapes.rect(Rect(minX:8,minY:9,maxX:98,maxY:76)))])
+        var layer = Layer(name:"窗框",kind:.vector,art:art,bounds:art.bounds)
+        for frame in [0,24,47] {
+            let time = p.frameClock.seconds(frame)
+            layer.anim.x.setKey(time:time,value:Double(frame),easing:.linear)
+            layer.anim.y.setKey(time:time,value:Double(frame)*2,easing:.linear)
+        }
+        p.layers = [layer]
+        let (_, document, _) = try MohoExchange.prepared(MohoExchange.encode(p).bytes)
+        var doc = document
+        var layers = try XCTUnwrap(doc["layers"] as? [[String:Any]])
+        var xf = try XCTUnwrap(layers[0]["transforms"] as? [String:Any])
+        var channel = try XCTUnwrap(xf["translation"] as? [String:Any])
+        let frames = try XCTUnwrap(channel["when"] as? [Int])
+        let slot = try XCTUnwrap(frames.firstIndex(of:25))
+        var positions = try XCTUnwrap(channel["val"] as? [[String:Double]])
+        positions[slot]["z"] = -0.75
+        channel["val"] = positions
+        xf["translation"] = channel
+        layers[0]["transforms"] = xf
+        doc["layers"] = layers
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".mohoproj")
+        defer { try? FileManager.default.removeItem(at:url) }
+        let bytes = try JSONSerialization.data(withJSONObject:doc,options:.sortedKeys)
+        try bytes.write(to:url)
+        var edit = try MohoExchange.load(url).project
+        let middle = try XCTUnwrap(edit.layers[0].anim.y.keys.firstIndex { $0.time == 1 })
+        edit.layers[0].anim.y.keys[middle].value = edit.canvasHeight/8
+        let result = try MohoOverlay.preview(edit,original:url)
+        XCTAssertEqual(result.receipt.changedValues,1)
+        let (_, reviewed, _) = try MohoExchange.prepared(result.output.bytes)
+        let rows = try XCTUnwrap(reviewed["layers"] as? [[String:Any]])
+        let transforms = try XCTUnwrap(rows[0]["transforms"] as? [String:Any])
+        let stored = try XCTUnwrap(transforms["translation"] as? [String:Any])
+        positions[slot]["y"] = -0.25
+        channel["val"] = positions
+        XCTAssertEqual(NSDictionary(dictionary:stored),NSDictionary(dictionary:channel))
+        edit.layers[0].anim.x.setKey(time:0.5,value:300,easing:.linear)
+        XCTAssertThrowsError(try MohoOverlay.preview(edit,original:url))
+        XCTAssertEqual(try Data(contentsOf:url),bytes)
+    }
+
     func testSparseCameraPanAndZoomPreserveAnimatedDepth() throws {
         var p = Project(name:"带纵深的原生摄影机")
         p.fps = 24

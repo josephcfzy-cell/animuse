@@ -1172,6 +1172,7 @@ extension AppModel {
             if reuseCast && series == nil && saved == nil && resume == nil && dubbing == nil {
                 throw DirectionFailure("当前任务还没有保存的原创角色。可先生成一部短片，再沿用它的资产。")
             }
+            _ = try DirectorStage.stageOptics(originalBrief)
             if DirectorStage.requestsStageDepth(originalBrief), assets.hasBackdrop {
                 throw DirectionFailure("分层视差和前景移焦使用独立的布景图层。请在这一稿使用原创分层布景。")
             }
@@ -1396,7 +1397,7 @@ extension AppModel {
                     try board.checkThrowRequest(brief,model:true)
                     let places = try FilmAgentStory.locations(brief,board:board)
                     _ = try DirectorStage.focusRequirements(brief,board:board,places:places)
-                    try voicePlan.paced(board).validateContinuousWalk(brief:brief,seconds:seconds,imported:Set(assets.actorIDs.indices))
+                    let walks = try voicePlan.paced(board).validateContinuousWalk(brief:brief,seconds:seconds,imported:Set(assets.actorIDs.indices))
                     try voicePlan.paced(board).validateGestures(brief:brief,seconds:seconds,
                                                                imported:Set(assets.actorIDs.indices))
                     // Validate against the clock used by the final performance.
@@ -1410,7 +1411,7 @@ extension AppModel {
                     }
                     let schedule = try voicePlan.scheduled(for:paced,seconds:seconds).slots(seconds:seconds)
                     guard !wantsTurn || paced.shots.contains(where:{ $0.turnIntoView == true }) else {
-                        throw DirectionFailure("分镜遗漏原文要求的连续转身。请在同场地原角度的静候镜头后安排原地或前行转身。")
+                        throw DirectionFailure("分镜遗漏原文要求的连续转身。请从同场地的静候镜头接续，或在单人行走接切的最后一镜安排前行转身。")
                     }
                     let requestedAngles = DirectorBoard.ActorAngle.allCases.filter { $0.isRequested(in:brief) }
                     guard Set(requestedAngles).isSubset(of:Set(paced.actorViews.map(\.angle))) else {
@@ -1419,7 +1420,7 @@ extension AppModel {
                     if !paced.actorViews.isEmpty {
                         let cuts = paced.cuts(seconds)
                         let staging = try FilmSceneContinuity.plan(paced,brief:brief,places:places)
-                        try paced.validateAngleStaging(cuts:cuts,staging:staging,places:places)
+                        try paced.validateAngleStaging(cuts:cuts,staging:staging,places:places,walks:walks)
                         let overlaps = try FilmDialogueOverlap.edits(voicePlan,board:paced,seconds:seconds)
                         let picture = FilmDialogueOverlap.pictureSlots(schedule,edits:overlaps)
                         for (i,shot) in paced.shots.enumerated() {
@@ -2139,6 +2140,11 @@ extension AppModel {
             }
             let focusCues = try DirectorStage.applyStageDepth(brief,board:board,cuts:board.cuts(seconds),places:locations,in:&film)
             if let focusCues {
+                if let optics = film.camera.multiplane?.photoDefocus {
+                    let pupil = (optics.iris?.blades ?? 0) == 0 ? "圆形" : "\(optics.iris?.blades ?? 0) 叶"
+                    let ramp = optics.irisStops == nil ? "" : " · 光圈随移焦变化"
+                    filmAgent.steps.append("景深镜头 \(Int(optics.focalMM)) mm · f/\(optics.fNumber) · \(pupil)光圈"+ramp)
+                }
                 let shots = focusCues.map { String($0.shot+1) }.joined(separator:"、")
                 filmAgent.steps.append(focusCues.isEmpty ? "原创布景已配置分层视差" :
                     "原创布景已配置分层视差 · 镜 \(shots) 的对焦距离轨可编辑")

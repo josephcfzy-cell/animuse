@@ -967,10 +967,13 @@ final class MohoOverlay {
             old.production = new.production
         }
         if a.x != b.x || a.y != b.y {
-            let z = try fixedZ(xf["translation"])
+            // A sparse XY splice never owns the Z component. Whole-track
+            // sampling is safe only if the source depth stays constant.
+            let z = try? fixedZ(xf["translation"])
             try vectorChannel([a.x,a.y],[b.x,b.y],channel:xf["translation"],path:path+["transforms","translation"],
-                              mode:.layerPosition,label:prefix,read:{ [$0.layers[i].anim.x,$0.layers[i].anim.y] }) { t in
-                ["x":b.x.value(at:t)/scale,"y":-b.y.value(at:t)/scale,"z":z]
+                              mode:.layerPosition,label:prefix,allowSampling:z != nil,
+                              read:{ [$0.layers[i].anim.x,$0.layers[i].anim.y] }) { t in
+                ["x":b.x.value(at:t)/scale,"y":-b.y.value(at:t)/scale,"z":z ?? 0]
             }
         }
         if a.scaleX != b.scaleX || a.scaleY != b.scaleY {
