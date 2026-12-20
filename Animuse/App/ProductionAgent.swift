@@ -1058,6 +1058,9 @@ struct DirectorBoard: Codable, Equatable {
         if shots.contains(where:{ $0.duel?.fallAndRise==true && $0.moves.indices.contains(actor) && $0.moves[actor]=="受击" }) {
             text += "\nA seated recovery needs a biped with the lower torso ending at hip level, hips above ankles, both legs of comparable length, forward knee bends and a short fitted costume. Keep feet clear of skirts."
         }
+        if shots.contains(where:{ $0.duel?.handPlant==true && $0.moves.indices.contains(actor) && $0.moves[actor]=="受击" }) {
+            text += "\nFor one-hand ground support, place the near shoulder on the rear side (away from the opponent). Give 近臂 explicit elbow, wrist and palm-end coordinates. Draw the relaxed arm hanging almost vertically. The upper arm + forearm should reach from shoulder to just below hip level. Fill the palm through its endpoint, no long loose sleeves."
+        }
         if shots.contains(where:{ $0.moves.contains("受击") && $0.moves.indices.contains(actor) && $0.moves[actor] == "反击" }) {
             text += "\nFor a torso punch, give 近臂 a visible skin-filled palm around its explicit end, wrist and elbow. Use a straight relaxed arm hanging from the forward shoulder, total length around 45% of the character height."
         }
@@ -1109,6 +1112,15 @@ struct DirectorBoard: Codable, Equatable {
                 ["近臂","远臂"].allSatisfy({ name in parts.contains(where:{ $0.joint==name && $0.art.bounds.maxY < -36 }) })
             let seated=shots.contains { $0.duel?.fallAndRise==true && $0.moves.indices.contains(actor) && $0.moves[actor]=="受击" }
             if seated && !biped { throw DirectionFailure("跌坐起身需要双足人物，双臂须独立且远离地面。") }
+            if shots.contains(where:{ $0.duel?.handPlant==true && $0.moves.indices.contains(actor) && $0.moves[actor]=="受击" }) {
+                guard let arm=parts.first(where:{ $0.joint=="近臂" }),let limb=arm.limb,let end=limb.end,
+                      limb.valid(from:arm.pivot,in:arm.art.bounds),
+                      let near=parts.first(where:{ $0.joint=="近腿" }),let far=parts.first(where:{ $0.joint=="远腿" }),
+                      limb.tip.y >= (near.pivot.y+far.pivot.y)*0.5,
+                      DirectorDrawing.Retouch.paintCoverage(arm.art,tolerance:0.1)(end.lerp(limb.tip,0.35)) else {
+                    throw DirectionFailure("单手撑地需要独立近臂，肘、腕、掌端标记完整，手腕达到髋高，掌心有实际填色。")
+                }
+            }
             if runs || (jumps && biped) || seated {
                 for name in ["近腿","远腿"] {
                     guard let leg=parts.first(where:{ $0.joint==name }),let limb=leg.limb,
@@ -1270,8 +1282,10 @@ struct DirectorBoard: Codable, Equatable {
             let counter:Bool
             var strikes:Int? = nil
             var fallAndRise:Bool? = nil
+            var handPlant:Bool? = nil
             var valid:Bool {
-                (1...(counter ? 2 : 3)).contains(strikes ?? 1) &&
+                (handPlant != true || fallAndRise==true) &&
+                    (1...(counter ? 2 : 3)).contains(strikes ?? 1) &&
                     (fallAndRise != true || (!counter && (strikes ?? 1)==1))
             }
             /// One explicit backward seated fall. All landmarks are on
@@ -1283,9 +1297,15 @@ struct DirectorBoard: Codable, Equatable {
                 let push:Int
                 let end:Int
 
-                init(start:Int,end:Int) {
+                let handPlant:Bool
+                // Cap the length of the loaded hold on dialogue-paced takes.
+                var plant:Int { max(seated+3,gather-10) }
+                var lift:Int { gather+min(3,(push-gather)/3) }
+
+                init(start:Int,end:Int,handPlant:Bool = false) {
                     self.start=start
                     self.end=end
+                    self.handPlant=handPlant
                     seated=start+min(14,(end-start)/3)
                     push=end-min(24,(end-start)*42/100)
                     gather=push-min(10,(end-start)/6)
@@ -1297,9 +1317,12 @@ struct DirectorBoard: Codable, Equatable {
                         return u*u*(3-2*u)
                     }
                     let fall=ramp(start,seated)
-                    let rock=ramp(gather,push)
+                    // With a supporting palm the first part of the rise
+                    // transfers the pelvis forward before the torso swings.
+                    let rock=ramp(handPlant ? gather+1 : gather,push)
                     let rise=ramp(push,end)
-                    let down=fall*(1-0.26*rock-0.74*rise)
+                    let transfer=handPlant ? 0.08*ramp(gather,lift)+0.18*rock : 0.26*rock
+                    let down=fall*(1-transfer-0.74*rise)
                     let lean = -42*fall+62*rock-20*rise
                     return (down,lean,ramp(start,seated-3)*(1-rise))
                 }
@@ -1369,7 +1392,7 @@ struct DirectorBoard: Codable, Equatable {
                 if !impact { return [single] }
                 var hit=Duel.Beat(actor:lead,start:first,loaded:single.loaded,peak:single.peak,
                                   release:single.peak+2,end:last,impact:true)
-                if falling { hit.recovery=Duel.Recovery(start:hit.recoilPeak,end:last) }
+                if falling { hit.recovery=Duel.Recovery(start:hit.recoilPeak,end:last,handPlant:duel.handPlant==true) }
                 return [hit]
             }
             // A brief second jab and a longer finishing beat. Bound each
@@ -1697,6 +1720,7 @@ struct DirectorBoard: Codable, Equatable {
     static let duelInstruction = """
     For explicit successive missed punches, add strikes:2 or 3 inside duel. It counts the lead's punches only, with at most three strikes INCLUDING any counter. Use at least one second per strike. Do not infer a combination from a single punch.
     For an explicitly landed single torso punch followed IN THE SAME SENTENCE by the recipient falling back to a seated position and getting up, set duel.fallAndRise=true. Allow 3–6 seconds and keep full ground and rear clearance. Use only for a seated fall followed by a rise. Omit for a fall without recovery, lying down or ordinary recoil.
+    When the same recipient explicitly braces ONE hand on the ground after sitting and before rising, also set duel.handPlant=true. Omit for an unassisted rise, both hands, named left/right hand, furniture or an assisting person. Keep the area behind the hips clear.
     Only for an explicitly landed single punch to chest/abdomen use moves ["反击","受击"] or reversed, duel:{"counter":false}, 1–3 seconds (3–6 with fallAndRise), stationary 全景 or 双人 with exactly two original actors 18–19 apart, no other performance controls. Give the attacker a long hanging arm and an articulated hand. Never mark a miss, threat, quoted line, face strike or ambiguous blow as 受击.
     For an explicitly described two-person dodge in a fight, use an optional shot "duel":{"counter":false}. Use moves ["反击","闪避"] when actor 0 strikes and actor 1 dodges, reversed for actor 1. This is an intentional miss. Set counter true ONLY if the defender immediately strikes back and the first attacker evades in this same beat. Only two original actors, 全景 or 双人, stationary, no props, angle changes, matched cuts, recall or other performance controls. Place them 18–28 units apart by walking in the previous shot (e.g. end [39,61]), repeat that end here. Allow 1–3 seconds or 2–4 for a counter. Omit duel if incompatible. Never invent combat or replace actual contact with a miss.
     """
@@ -2025,13 +2049,18 @@ struct DirectorBoard: Codable, Equatable {
             return clause.range(of:#"拳.{0,10}(?:击中|打中|命中|砸中|打在|击在|落在|砸在|击打到).{0,12}(?:胸|腹|肚子|躯干)"#,options:.regularExpression) != nil
         }
     }
-    static func seatedRecovery(_ text:String,attacker:String? = nil) -> Bool {
+    static func seatedRecovery(_ text:String,attacker:String? = nil,handPlant:Bool = false) -> Bool {
         let raw=text.replacingOccurrences(of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'"#,with:" ",options:.regularExpression)
         return raw.components(separatedBy:CharacterSet(charactersIn:"。；;！？!?\n")).contains { line in
             guard let fall=line.range(of:#"跌坐|摔坐|坐倒|一屁股(?:跌|摔|坐)"#,options:.regularExpression),
                   torsoStrike(String(line[..<fall.lowerBound])),
                   let rise=line.range(of:#"站(?:了)?起来|站起身|起身|爬(?:了)?起来|重新站起"#,
                                       options:.regularExpression,range:fall.upperBound..<line.endIndex) else { return false }
+            if handPlant {
+                let action=String(line[fall.upperBound..<rise.lowerBound])
+                guard !["双手","两手","两只手","左手","右手","双掌","双臂","扶他","扶她","帮他","帮她"].contains(where:action.contains),
+                      action.range(of:#"(?:一只手|一手|单手|手掌|手|单掌)(?:向后|往后|在身后|用力|猛地|紧紧)?(?:支?撑|按)(?:住|着|在|向)?(?:地面|地上|地板|地)"#,options:.regularExpression) != nil else { return false }
+            }
             let clause=String(line[..<rise.upperBound])
             if let attacker, !attacker.isEmpty,
                let punch=clause.range(of:"拳"),clause[punch.upperBound...].contains(attacker) { return false }
@@ -2124,11 +2153,17 @@ struct DirectorBoard: Codable, Equatable {
                 let direction:String?
                 if let beats,beats.count == shots.count { direction = beats[i] ?? "" }
                 else { direction = nil }
+                let source=direction ?? visual
+                let attacker=s.moves.firstIndex(of:"反击").map { cast[$0].name }
+                let supported=Self.seatedRecovery(source,attacker:attacker,handPlant:true)
+                if supported && s.duel?.handPlant != true {
+                    throw DirectionFailure("\(shot) 原文明示跌坐后单手撑地起身，受击镜头请同时设置 duel.fallAndRise 和 duel.handPlant 为 true。")
+                }
                 guard let attack = s.duel,!attack.counter,(attack.strikes ?? 1) == 1,
-                      Self.torsoStrike(direction ?? visual),
-                      attack.fallAndRise != true || Self.seatedRecovery(direction ?? visual,attacker:s.moves.firstIndex(of:"反击").map { cast[$0].name }),
+                      Self.torsoStrike(source),attack.handPlant != true || supported,
+                      attack.fallAndRise != true || Self.seatedRecovery(direction ?? visual,attacker:attacker),
                       direction != nil || shots.filter({ $0.moves.contains("受击") }).count == 1 else {
-                    throw DirectionFailure("\(shot) 的受击需要原文明示一拳击中胸腹，只允许单次命中。fallAndRise 还需要同句明确跌坐后重新站起。")
+                    throw DirectionFailure("\(shot) 的受击需要原文明示一拳击中胸腹，只允许单次命中。fallAndRise 还需要同句明确跌坐后重新站起，handPlant 须明确单手撑地。")
                 }
             }
             if s.duel != nil {
@@ -3625,7 +3660,10 @@ extension DirectorVisualReview {
         if shot.duel != nil {
             let beats = shot.duelBeats(cut)
             guard let lead = beats.first else { throw DirectionFailure("攻防镜头时钟无效。") }
-            if let recovery=lead.recovery { return [lead.peak,recovery.seated,recovery.push] }
+            if let recovery=lead.recovery {
+                if recovery.handPlant { return [lead.peak,recovery.gather,recovery.push] }
+                return [lead.peak,recovery.seated,recovery.push]
+            }
             if lead.impact { return [lead.loaded,lead.peak,lead.recoilPeak] }
             if beats.count == 3 { return beats.map(\.peak) }
             return [lead.loaded,lead.peak,beats.count == 2 ? beats[1].peak : lead.release+(lead.end-lead.release)/2]
@@ -3777,6 +3815,9 @@ extension DirectorService {
                 if beat.impact {
                     shotData += " / actor \(beat.actor) lands one torso punch at F\(beat.peak), held through F\(beat.release), recoil F\(beat.recoilPeak). Intentional overlap at the fist, never a head strike. Do not request a gain change."
                     if let recovery=beat.recovery {
+                        if recovery.handPlant {
+                            shotData += " / Near palm bears weight on the ground behind the hips at F\(recovery.plant)–F\(recovery.lift). Check the visible contact, do not infer sliding from a single frame."
+                        }
                         shotData += " / Actor \(1-beat.actor) falls back to a seated position at F\(recovery.seated), leans forward to get up at F\(recovery.push), then stands. Evaluate only the shown poses."
                     }
                     continue
@@ -3817,7 +3858,10 @@ extension DirectorService {
                     let peaks = shot.duelBeats(cuts[i]).map(\.peak)
                     var moments = Set(peaks+[voice])
                     if moments.count > 3,let middle = peaks.dropFirst().first { moments.remove(middle) }
-                    if moments.count < 3,let hit = shot.duelBeats(cuts[i]).first,hit.impact { moments.insert(hit.recovery?.seated ?? hit.recoilPeak) }
+                    if moments.count < 3,let hit = shot.duelBeats(cuts[i]).first,hit.impact {
+                        if let r=hit.recovery,r.handPlant { moments.insert(r.gather) }
+                        else { moments.insert(hit.recovery?.seated ?? hit.recoilPeak) }
+                    }
                     frames = moments.sorted()
                 } else if let reaction = shot.reactionWindow(cuts[i]) {
                     var moments:Set<Int> = [voice,reaction.hold]

@@ -697,6 +697,11 @@ enum DirectorStage {
                 let attacking = beat.actor == actor && near
                 amount = max(amount,0.5*beat.guardWeight(frame),close*relax*(attacking ? 1 : 0.52))
             }
+            if near,let hit=beats.first,actor != hit.actor,let r=hit.recovery,r.handPlant {
+                let open=ramp(Double(frame-r.plant+7)/6)*ramp(Double(r.lift+7-frame)/6)
+                let load=ramp(Double(frame-r.plant+2)/2)*ramp(Double(r.lift+2-frame)/2)
+                return .init(curl:amount*(1-open),spread:0.38*open,pressure:0.55*load)
+            }
             let contact = near && beats.contains { $0.impact && $0.actor == actor && ($0.peak...$0.release).contains(frame) }
             return .init(curl:amount,pressure:contact ? 0.8 : 0)
         }
@@ -2089,6 +2094,161 @@ enum DirectorStage {
         }
     }
 
+    /// The arm layer already carries the torso rotation. Solve in stage
+    /// coordinates and remove that rotation once, at the shoulder only.
+    private struct PlantSample {
+        let time:Double
+        let shoulder:Vec2
+        let wrist:Vec2
+        let yaw:Double
+        let rotation:Double
+        let amount:Double
+        var held:Bool { amount==1 }
+
+        func angles(target:Vec2,heading:Double,side:Double,arm:[Bone]) -> [Double]? {
+            let a=arm[0],b=arm[1],hand=arm[2]
+            let reach=a.length+b.length
+            let destination=target-Vec2(cos(heading),sin(heading))*hand.length
+            // Sweep the hand under the shoulder, not over the head.
+            let from=Angle.difference(yaw,.pi/2)
+            let to=Angle.difference(heading,.pi/2)
+            let palmYaw=Double.pi/2+from*(1-amount)+to*amount
+            var goal=wrist.lerp(destination,amount)
+            let gap=goal-shoulder
+            if !held {
+                // Maintain room for the descending fingertips. Limit the
+                // free swing only. Never clamp the loaded contact.
+                let arc=4*amount*(1-amount)
+                goal.y -= arc*min(hand.length*0.45,reach*0.07)
+                let delta=goal-shoulder
+                let minimum=max(abs(a.length-b.length)+0.01,reach*0.32)
+                guard delta.length>1e-5,minimum<reach else { return nil }
+                // A hard radial clamp at full extension gives the elbow
+                // unbounded angular speed when the arm comes off the floor.
+                let softness=reach*0.11*min(1,8*(1-amount))
+                let edge=reach-softness
+                var radius=max(minimum,delta.length)
+                if radius>edge {
+                    radius=edge+softness*(1-exp(-(radius-edge)/softness))
+                }
+                goal=shoulder+delta.normalized*radius
+            } else if gap.length>=reach-0.01 || gap.length<=abs(a.length-b.length)+0.01 { return nil }
+            let s=IK.solve(root:shoulder,l1:a.length,l2:b.length,target:goal,bend: -side)
+            let elbow=Angle.difference(s.b,s.a)
+            let flex=Angle.difference(palmYaw,s.b)
+            guard abs(elbow)<150*Angle.deg2rad, !held || abs(flex)<90*Angle.deg2rad else { return nil }
+            return [(s.a-rotation)*Angle.rad2deg-a.restAngle,
+                    elbow*Angle.rad2deg-b.restAngle,flex*Angle.rad2deg-hand.restAngle]
+        }
+    }
+
+    /// One rigid palm contact for the entire support interval. Fit the
+    /// painted underside at touchdown, then re-read every held exposure.
+    private static func plantRecoveryHand(_ rig:Rig,_ r:DirectorBoard.Shot.Duel.Recovery,
+                                          side:Double,floorY:Double,times:[Double],in p:inout Project) throws -> Bool {
+        guard let slot=rig.joints["近臂"],p.layers.indices.contains(slot),
+              let chain=rig.drawnLimbs["近臂"],chain.count==3,Set(chain).count==3,
+              chain.allSatisfy({ p.bones.indices.contains($0) }) else { return false }
+        let arm=chain.map { p.bones[$0] },layer=p.layers[slot]
+        let upper=arm[0],lower=arm[1],hand=arm[2]
+        guard layer.boundBoneIDs==arm.map(\.id),hand.tags.contains("director:hand"),
+              lower.parentID==upper.id,hand.parentID==lower.id,
+              arm.allSatisfy({ !$0.isIKTarget && $0.ikTargetID==nil && $0.length>=8 }) else { return false }
+        let first=p.frameClock.seconds(r.plant),last=p.frameClock.seconds(r.lift)
+        let start=p.frameClock.seconds(r.plant-10),end=p.frameClock.seconds(r.lift+10)
+        var samples=[PlantSample]()
+        for t in times where t>=start && t<=end {
+            try Task.checkCancellation()
+            let pose=Pose.unprojected(project:p,time:t)
+            guard pose.isVisible(layer),let m=pose.layerTransform[layer.id],
+                  abs(m.a*m.d-m.b*m.c-1)<1e-6,abs(m.scaleX-1)<1e-6,abs(m.scaleY-1)<1e-6 else { return false }
+            let wrist=m.apply(pose.boneHead(hand)),tip=m.apply(pose.boneTail(hand))
+            let u=min(1,(t-start)/(first-start),(end-t)/(end-last))
+            let amount=(first...last).contains(t) ? 1.0 : min(Double(1).nextDown,u*u*(3-2*u))
+            samples.append(.init(time:t,shoulder:m.apply(pose.boneHead(upper)),wrist:wrist,
+                                 yaw:(tip-wrist).angle,rotation:m.rotation,amount:amount))
+        }
+        guard let plant=samples.first(where:\.held),plant.time==first,
+              samples.last(where:\.held)?.time==last,
+              let begin=samples.first,let finish=samples.last,begin.time==start,finish.time==end else { return false }
+        let reach=upper.length+lower.length
+        let hipX=p.layers[rig.base].anim.x.value(at:first)
+        var attempts=0
+        for tilt in [0.0,15,28] {
+            let angle=tilt*Angle.deg2rad
+            let direction=Vec2(-side*cos(angle),sin(angle))
+            for distance in [0.18,0.32,0.06,0.45] {
+                try Task.checkCancellation()
+                let x=plant.shoulder.x-side*reach*distance+direction.x*hand.length
+                guard (hipX-x)*side>hand.length else { continue }
+                var target=Vec2(x,floorY-2)
+                guard let seed=plant.angles(target:target,heading:direction.angle,side:side,arm:arm) else { continue }
+                var probe=p
+                for (j,index) in chain.enumerated() {
+                    probe.bones[index].anim.rotation.setKey(time:first,value:seed[j],easing:.linear)
+                }
+                let posed=Pose.unprojected(project:probe,time:first)
+                guard let ink=VectorPointPose(layer:layer,pose:posed)?.canvas,!ink.bounds.isEmpty else { continue }
+                target.y += floorY-ink.bounds.maxY
+                guard target.y<=floorY+2,target.y>=floorY-hand.length else { continue }
+                var draft=p
+                var prior=arm.map { $0.anim.rotation.value(at:start) }
+                var ok=true
+                for sample in samples {
+                    guard let angles=sample.angles(target:target,heading:direction.angle,side:side,arm:arm) else { ok=false; break }
+                    let weight=min(1,sample.amount*5)
+                    for (j,index) in chain.enumerated() {
+                        let original=arm[j].anim.rotation.value(at:sample.time)
+                        let delta=Angle.difference(angles[j]*Angle.deg2rad,original*Angle.deg2rad)
+                        let desired=original+weight*delta*Angle.rad2deg
+                        let v=prior[j]+Angle.difference(desired*Angle.deg2rad,prior[j]*Angle.deg2rad)*Angle.rad2deg
+                        guard v.isFinite,abs(v-prior[j])<60,
+                              abs((arm[j].constraints?.clamp(v) ?? v)-v)<1e-6,
+                              sample.time != end || abs(original-v)<1e-5 else { ok=false; break }
+                        prior[j]=v
+                        draft.bones[index].anim.rotation.setKey(time:sample.time,value:v,easing:.linear)
+                    }
+                    if !ok { break }
+                }
+                guard ok else { continue }
+                // Bound geometry readback on large drawings.
+                attempts += 1
+                guard attempts<=4 else { return false }
+                var held=0
+                for sample in samples {
+                    try Task.checkCancellation()
+                    let pose=Pose.unprojected(project:draft,time:sample.time)
+                    guard pose.isVisible(layer),let m=pose.layerTransform[layer.id],
+                          let art=VectorPointPose(layer:layer,pose:pose)?.canvas,
+                          !art.bounds.isEmpty,art.bounds.maxY<=floorY+2 else { ok=false; break }
+                    if !sample.held { continue }
+                    guard !pose.inactiveBoneIDs.contains(hand.id) else { ok=false; break }
+                    let tip=m.apply(pose.boneTail(hand)),wrist=m.apply(pose.boneHead(hand))
+                    guard tip.distance(to:target)<1e-4,
+                          wrist.distance(to:target-direction*hand.length)<1e-4,
+                          art.bounds.maxY>=floorY-2,
+                          palmTouchesFloor(art,wrist:wrist,tip:tip,floorY:floorY) else { ok=false; break }
+                    held += 1
+                }
+                guard ok,held>=r.lift-r.plant+1 else { continue }
+                draft.layers[rig.base].tags.append("director:palm-plant:\(r.plant):\(r.lift):\(held)")
+                p=draft
+                return true
+            }
+        }
+        return false
+    }
+
+    static func palmTouchesFloor(_ art:VectorArt,wrist:Vec2,tip:Vec2,floorY:Double) -> Bool {
+        let paint=DirectorDrawing.Retouch.paintCoverage(art,tolerance:0.05)
+        for j in 2...10 {
+            let q=wrist.lerp(tip,Double(j)/10)
+            let point=Vec2(q.x,floorY-1.5)
+            if paint(point),paint(point+Vec2(0,-1)),paint(point+Vec2(0.8,0)) { return true }
+        }
+        return false
+    }
+
     /// Coupled bilateral crouch or leap for an original biped.
     /// Authored toe markers are independent fixed world goals. One root
     /// displacement serves both 3-bone legs, preserving foot headings.
@@ -2257,6 +2417,9 @@ enum DirectorStage {
             }
         }
         guard peak>=6,!leap || apex>=12 else { return nil }
+        if let recovery,recovery.handPlant {
+            guard try plantRecoveryHand(rig,recovery,side:side,floorY:floorY,times:times,in:&candidate) else { return nil }
+        }
         for t in times {
             try Task.checkCancellation()
             let height=flight?.sample(t-first).height ?? 0
@@ -3626,7 +3789,8 @@ enum DirectorStage {
                             let swing = Angle.difference(aim*Angle.deg2rad,upper*Angle.deg2rad)*Angle.rad2deg
                             let straight = near ? reach : 0
                             let shoulder = guardPose+straight*(swing-drive*side)
-                            let brace = 52*ready+18*(fall?.arms ?? 0)
+                            let rearReach = near && beat.recovery?.handPlant==true
+                            let brace = 52*ready+(rearReach ? -18.0 : 18.0)*(fall?.arms ?? 0)
                             let flex = -side*(55*load+49*dodge+(near ? 0 : 34*reach)+brace)
                             let elbow = flex-straight*p.bones[chain[1]].restAngle
                             p.bones[chain[0]].anim.rotation.setKey(time:time,value:shoulder,easing:.linear)
@@ -3730,6 +3894,9 @@ enum DirectorStage {
                     let stance=DuelStance(actor:victim,beats:[beat])
                     guard let n=try lockDrawnCrouch(rigs[victim],cut:beat.start..<(beat.end+1),in:&draft,duel:stance),
                           times.allSatisfy({ strikeContact(rigs,actor:beat.actor,time:$0,in:draft) }) else {
+                        if beat.recovery?.handPlant==true {
+                            throw DirectionFailure("单手撑地起身未能同时核实手掌贴地、落座、脚点与命中。请让受击者近肩靠后，补齐肘腕掌标记，腕部下垂到髋部以下。")
+                        }
                         throw DirectionFailure("跌坐起身无法同时保持命中、落座与双脚支撑。请确认受击者双膝朝向对手、脚尖落地、躯干止于髋部，双臂不触地。")
                     }
                     draft.layers[rigs[victim].base].tags.append("director:seated-rise:\(beat.peak):\(n)")
@@ -4003,6 +4170,16 @@ enum DirectorStage {
                             }) else {
                                 results.append((i,note+" · 跌坐待复核","受击者缺少落座与脚点复核记录。"))
                                 continue
+                            }
+                            if recovery.handPlant {
+                                let prefix="director:palm-plant:\(recovery.plant):\(recovery.lift):"
+                                guard p.layers.contains(where:{ layer in
+                                    layer.order==30+(1-beat.actor)*50 && layer.tags.contains { $0.hasPrefix(prefix) }
+                                }) else {
+                                    results.append((i,note+" · 撑地待复核","受击者缺少掌面接地复核记录。"))
+                                    continue
+                                }
+                                note += " · F\(recovery.plant)–\(recovery.lift) 单手撑地"
                             }
                             note += " · F\(recovery.seated) 跌坐，F\(recovery.push) 前倾起身，F\(recovery.end) 站稳"
                         }

@@ -855,6 +855,75 @@ def seated_geometry():
 
 seated_geometry()
 
+# Independent rigid-chain check: keep a flat palm on the floor while the
+# shoulder is translated and rotated by the loaded pelvis and upper body.
+wired("Animuse/App/ProductionAgent.swift", "var handPlant:Bool?", "var plant:Int", "var lift:Int",
+      "let transfer=handPlant ?", "handPlant:duel.handPlant==true",
+      "let supported=Self.seatedRecovery", "attack.handPlant != true || supported",
+      "return [lead.peak,recovery.gather,recovery.push]")
+wired("Animuse/App/DirectorStage.swift", "spread:0.38*open,pressure:0.55*load",
+      "struct PlantSample", "let softness=reach*", "IK.solve(root:shoulder", "func plantRecoveryHand",
+      "target.y += floorY-ink.bounds.maxY", "tip.distance(to:target)", "wrist.distance(to:target-direction",
+      "palmTouchesFloor(art", "director:palm-plant:", "p=draft", "func lockDrawnCrouch",
+      "try plantRecoveryHand(rig,recovery", "for leg in legs", "distance(to:target)", "p=candidate")
+
+
+def planted_recovery_check():
+    import cmath
+    from math import exp, radians, sqrt
+
+    def smooth(f, a, b):
+        u = max(0, min(1, (f-a)/(b-a)))
+        return u*u*(3-2*u)
+
+    def shoulder(f, side):
+        rock = smooth(f, gather+1, push)
+        transfer = .08*smooth(f, gather, lift)+.18*rock
+        lean = radians(side*(-42+62*rock))
+        hip = -side*68*(1-transfer) + 1j*(-120+(120-50*sin(radians(42)))*(1-transfer))
+        return hip+(-45*side-170j)*cmath.exp(1j*lean)
+
+    checked = 0
+    for count in range(72, 241):
+        end, start, seat = count-1, 22, 36
+        push = end-min(24, (end-start)*42//100)
+        gather = push-min(10, (end-start)//6)
+        plant = max(seat+3, gather-10)
+        lift = gather+min(3, (push-gather)//3)
+        assert start < plant-10 < plant < gather < lift < push < lift+10 < end
+        assert 6 <= lift-plant <= 13
+        for side in [-1, 1]:
+            a = shoulder(plant, side)
+            assert abs(shoulder(lift, side)-a) > 5
+            for upper, lower, palm in [(95, 95, 25), (102, 86, 19), (98, 103, 28)]:
+                wrist = complex(a.real-side*(upper+lower)*.18, -7)
+                tip = wrist-side*palm
+                for tick in range(8*plant, 8*lift+1):
+                    s = shoulder(tick/8, side)
+                    d = abs(wrist-s)
+                    assert abs(upper-lower) < d < upper+lower
+                    assert d > 50+45  # a shorter arm must be rejected
+                    along = (upper*upper-lower*lower+d*d)/(2*d)
+                    across = sqrt(upper**2-along**2)
+                    hinge = s+(wrist-s)*(along-1j*side*across)/d
+                    assert hinge.imag < -7
+                    head = s+upper*cmath.exp(1j*cmath.phase(hinge-s))
+                    read = head+lower*cmath.exp(1j*cmath.phase(wrist-hinge))
+                    assert abs(read-wrist) < 1e-8 and abs(read-side*palm-tip) < 1e-8
+                    checked += 1
+    # The free-swing radius saturates smoothly, including at the blend edge.
+    for amount in (.1, .5, .95, .99):
+        softness = 190*.11*min(1, 8*(1-amount))
+        edge = 190-softness
+        def radius(x):
+            return x if x <= edge else edge+softness*(1-exp(-(x-edge)/softness))
+        assert isclose((radius(edge+1e-5)-radius(edge))/1e-5, 1, rel_tol=1e-4)
+        assert all(radius(edge+i/10) <= radius(edge+(i+1)/10) <= 190 for i in range(300))
+    print(f"PASS one-hand support, independent wrist/palm constraints: {checked} samples")
+
+
+planted_recovery_check()
+
 # The new inter-island model is a source/numeric check, never invoke Swift here.
 import runpy
 runpy.run_path(str(repo_root / "FilmAgentTests/cloth_lobe_contract.py"))
