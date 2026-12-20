@@ -1223,6 +1223,11 @@ enum DirectorStage {
             // This bit belongs to a freshly authored and verified passage,
             // not any provenance metadata in the imported document.
             p.layers[i].tags.removeAll { $0 == FilmFootstepFoley.referenceTag }
+            // Imported point tracks may already have been hand-edited.
+            // Do not claim that this run generated or certified them.
+            for j in count..<p.layers.count where p.layers[j].tags.contains(Drape.tag) {
+                p.layers[j].tags.removeAll { $0 == Drape.tag }
+            }
             let rigged = p.layers.dropFirst(count).compactMap { FilmReferenceRig.Motion($0,in:p,pose:pose) }
             let reference = rigged.count == 1 ? rigged.first : nil
             // The rendered box includes the transfer wrapper's shift;
@@ -5436,6 +5441,8 @@ enum DirectorStage {
                 guard shot.turnIntoView == true else { return cut.lowerBound..<cut.lowerBound }
                 return cut.lowerBound..<DirectorBoard.actorTurnSpan(cut).lowerBound
             }
+            let joins: [Int] = walks.filter { $0.actor == actor }.flatMap { Array($0.shots.dropFirst()) }
+            try bakeDrapes(rig,actor:actor,cuts:visible,joining:Set(joins),in:&p)
             try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },in:&p)
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,in:&p)
         }
@@ -5452,6 +5459,7 @@ enum DirectorStage {
         _ = try originalPerformanceNotes(board,in:p)
         let alternates = try installActorAngles(board,cuts:cuts,blocking:blocking,walks:walks,rigs:rigs,
                                                 sources:sources,art:actorAngles,possessions:possessions,original:original,in:&p)
+        _ = try drapeNotes(in:p)
         try checkFraming(board,cuts:cuts,rigs:rigs,alternates:alternates,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         _ = try pairedWalkNotes(board,brief:brief,seconds:seconds,in:p)
@@ -6001,6 +6009,26 @@ enum DirectorStage {
         return candidate
     }
 
+    /// A saved shot can be edited long after generation. Only carry a nod
+    /// onto siblings still using the original, unmodified rotation curve.
+    static func nodChannels(head:UUID,in p:Project) -> [TimelineChannel] {
+        var rows = [TimelineChannel.layer(head,.rotation)]
+        guard let layer = p.layer(head),let parent = layer.parentID,let root = p.layer(parent),
+              root.tags.contains("director:drawn-rig"),layer.boundBoneIDs.count == 1 else { return rows }
+        let source = layer.anim.rotation
+        for id in root.childIDs where id != head {
+            let row = TimelineChannel.layer(id,.rotation)
+            guard let other = p.layer(id),other.parentID == parent,other.pivot == layer.pivot,
+                  other.tags.contains("director:detail-of:头"),other.boundBoneIDs == layer.boundBoneIDs,
+                  TimelineEditing.canEdit(row,in:p) else { continue }
+            var copy = other.anim.rotation
+            guard copy.keys.count == source.keys.count else { continue }
+            for j in copy.keys.indices { copy.keys[j].id = source.keys[j].id }
+            if copy == source { rows.append(row) }
+        }
+        return rows
+    }
+
     static func softenInstalledNod(_ i:Int,in project:Project) throws -> Project {
         let rejected = DirectionFailure("这个镜头的原生点头轨已改变，或现有姿态不能安全减弱。")
         guard let source = project.productionSource, let cuts = source.cuts(in:project),
@@ -6025,7 +6053,11 @@ enum DirectorStage {
         }
         guard edited != channel else { throw rejected }
         var candidate = project
-        candidate.layers[layer].anim.rotation = edited
+        for row in nodChannels(head:nod.head,in:project) {
+            row.edit(in:&candidate) { track in
+                for j in moving { track.keys[j].value = edited.keys[j].value }
+            }
+        }
         candidate.productionSource?.shots[i].nod?.strength = strength
         try ProjectFile.validate(candidate)
         return candidate
@@ -6418,6 +6450,7 @@ enum DirectorStage {
                 }
                 try syncDetails(rig,in:&p)
                 _ = try detailNotes(drawing,root:p.layers[rig.base],in:p)
+                try bakeDrapes(rig,actor:actor,cuts:holds,in:&p)
                 try applyHair(drawing,rig:rig,cuts:holds.filter { !$0.isEmpty },in:&p)
                 if view.angle == .front {
                     try applyEyes(drawing,rig:rig,actor:actor,board:board,cuts:holds,in:&p)
@@ -8047,5 +8080,263 @@ enum FilmPerformanceAudit {
             result.append(report)
         }
         return result
+    }
+}
+
+extension DirectorStage {
+    // A generated actor owns arbitrary Beziers, not a rectangular cloth grid.
+    // Move entire cross sections together, preserving the original topology,
+    // colours, highlights and live bone binding.
+    struct Drape {
+        static let tag = "director:drape-motion"
+        static let labels = ["披风","裙摆","后发"]
+        let index:Int
+        let label:String
+        let art:VectorArt
+        let rest:[Vec2]
+        let weights:[Double]
+        let sample:Vec2
+        let length:Double
+        let frequency:Double
+        let limit:Double
+        var box:Rect
+        var track:VectorPointAnimation
+        var moved = false
+        var motion = Motion()
+        var release = 1.0
+
+        init?(index:Int,label:String,layer:Layer,frames:Int) {
+            guard Self.labels.contains(label),let ink = layer.art,layer.bindingMode == .rigid,
+                  layer.boundBoneIDs.count == 1,layer.pointAnimation == nil,layer.smartShapes == nil,
+                  !layer.hasPointRig,frames > 0 else { return nil }
+            let points = PointEditing.points(in:ink).map(\.position)
+            guard (3...4096).contains(points.count),frames <= 240_000/points.count else { return nil }
+            let b = Rect.bounding(points:points)
+            // Keep the scalp, shoulders or waistband fixed. Short hair and
+            // small ornaments remain fully rigid.
+            guard b.height >= (label == "后发" ? 90 : 36),b.width >= 3 else { return nil }
+            let seam = b.minY+b.height*(label == "后发" ? 0.42 : 0.18)
+            let span = b.maxY-seam
+            self.index = index
+            self.label = label
+            art = ink
+            rest = points
+            weights = points.map { min(1,max(0,($0.y-seam)/span)) }
+            sample = Vec2(b.center.x,seam+0.66*span)
+            length = span
+            frequency = label == "裙摆" ? 22 : (label == "披风" ? 14 : 18)
+            limit = min(label == "裙摆" ? 14 : 26,span*0.18)
+            box = layer.bounds
+            track = VectorPointAnimation(art:ink)
+        }
+
+        struct Motion {
+            private var previous:Vec2?
+            private var velocity = Vec2.zero
+            private var upper = 0.0, upperSpeed = 0.0
+            private var hem = 0.0, hemSpeed = 0.0
+
+            // Two coupled damped modes. Estimate impulses in world space,
+            // then project onto the material's signed horizontal axis.
+            mutating func advance(_ matrix:AffineTransform,sample:Vec2,dt:Double,
+                                  frequency:Double,limit:Double) -> (Double,Double) {
+                let position = matrix.apply(sample)
+                let axis = matrix.applyVector(.unitX)
+                let scale = max(0.0001,axis.dot(axis))
+                let next = (position-(previous ?? position))/dt
+                let acceleration = (next-velocity)/dt
+                previous = position
+                velocity = next
+                let force = Vec2(0,1100)-next*9-acceleration*0.64
+                let drive = force.dot(axis)/scale/(frequency*frequency)
+                let target = min(limit,max(-limit,drive))
+                let steps = max(1,Int(ceil(dt*120)))
+                let h = dt/Double(steps)
+                for _ in 0..<steps {
+                    let fast = frequency*1.35
+                    upperSpeed += ((target-upper)*fast*fast-1.55*fast*upperSpeed)*h
+                    upper += h*upperSpeed
+                    hemSpeed += ((upper-hem)*frequency*frequency-1.18*frequency*hemSpeed)*h
+                    hem += h*hemSpeed
+                }
+                return (min(limit,max(-limit,upper)),min(limit,max(-limit,hem)))
+            }
+        }
+
+        struct Capsule {
+            let a:Vec2
+            let b:Vec2
+            let radius:Double
+
+            // Tangent half-plane at the closest point on the capsule.
+            // A painted overlap in the original pose is intentional.
+            func fraction(_ p:Vec2,_ delta:Vec2) -> Double {
+                let line = b-a
+                let u = min(1,max(0,(p-a).dot(line)/max(1e-9,line.dot(line))))
+                let normal = p-(a+line*u)
+                let distance = normal.length
+                let toward = -delta.dot(normal)
+                guard distance >= radius,toward > 1e-9 else { return 1 }
+                return min(1,(distance-radius)*distance/toward)
+            }
+        }
+
+        static func clearance(_ p:Vec2,_ delta:Vec2,floor:Double,obstacles:[Capsule]) -> Double {
+            var gain = delta.y > 1e-9 ? min(1,max(0,(floor-p.y)/delta.y)) : 1
+            for obstacle in obstacles { gain = min(gain,obstacle.fraction(p,delta)) }
+            return gain
+        }
+
+        mutating func append(matrix:AffineTransform,obstacles:[Capsule],floor:Double,
+                             cut:Range<Int>,frame:Int,clock:FrameClock) throws {
+            let start = frame-cut.lowerBound,end = cut.upperBound-1-frame
+            if start == 0 { motion = Motion(); release = 1 }
+            let dt = clock.seconds(1)
+            let (upper,hem) = motion.advance(matrix,sample:sample,dt:dt,frequency:frequency,limit:limit)
+            let fade = min(1,Double(min(start,end))/3)
+            var gain = min(1,release+dt*5)
+            var positions = rest
+            if fade > 0 {
+                for i in rest.indices where weights[i] > 0 {
+                    let u = weights[i]
+                    let dx = fade*u*(upper+(hem-upper)*u)
+                    // Small-angle lift keeps the hem from lengthening as it swings.
+                    let offset = Vec2(dx,-0.5*dx*dx/(length*u))
+                    let world = matrix.apply(rest[i])
+                    gain = min(gain,Self.clearance(world,matrix.applyVector(offset),floor:floor,obstacles:obstacles))
+                    positions[i] += offset
+                }
+                release = gain
+                // A shared gain prevents a collision from splitting a painted seam.
+                for i in rest.indices {
+                    positions[i] = rest[i].lerp(positions[i],gain)
+                    if positions[i].distance(to:rest[i]) > 0.05 { moved = true }
+                }
+                guard let ink = art.replacingPositions(positions) else { throw VectorPointError.topology }
+                box = box.union(ink.bounds)
+            }
+            track.keys.append(VectorPointKey(time:clock.seconds(frame),positions:positions,easing:.linear,hold:end == 0))
+        }
+    }
+
+    static func drapeSpans(_ cuts:[Range<Int>],joining:Set<Int>) -> [Range<Int>] {
+        var spans = [Range<Int>]()
+        for (shot,cut) in cuts.enumerated() where !cut.isEmpty {
+            if joining.contains(shot),let prior = spans.last,prior.upperBound == cut.lowerBound {
+                spans[spans.count-1] = prior.lowerBound..<cut.upperBound
+            } else { spans.append(cut) }
+        }
+        return spans
+    }
+
+    static func bakeDrapes(_ rig:Rig,actor:Int,cuts:[Range<Int>],joining:Set<Int> = [],in p:inout Project) throws {
+        let clock = p.frameClock
+        let spans = drapeSpans(cuts,joining:joining)
+        let count = spans.reduce(0) { $0+$1.count }
+        guard (1...1440).contains(count),clock.rate == 24,let torso = rig.joints["躯干"] else { return }
+        var panels = Drape.labels.compactMap { name -> Drape? in
+            guard let i = rig.joints[name] else { return nil }
+            return Drape(index:i,label:name,layer:p.layers[i],frames:count)
+        }
+        guard !panels.isEmpty else { return }
+
+        // Evaluate this generated rig once per frame, without sets, other
+        // actors, camera moves, depth-plane projections or optical offsets.
+        let members = [rig.base]+rig.joints.values.sorted()
+        var local = Project(name:"服饰随动")
+        local.fps = p.fps
+        local.duration = p.duration
+        local.layers = members.map { p.layers[$0] }
+        let bones = Set(local.layers.flatMap { $0.boundBoneIDs })
+        local.bones = p.bones.filter { bones.contains($0.id) }
+        let body = p.layers[torso]
+        let legs = ["近腿","远腿"].compactMap { rig.joints[$0] }.map { p.layers[$0] }
+        let floor = 869.0+Double(actor)*11
+        let invalid = DirectionFailure("服饰随动缺少原画骨骼或舞台变换。")
+        for span in spans {
+            for frame in span {
+                try Task.checkCancellation()
+                let pose = Pose.unprojected(project:local,time:clock.seconds(frame))
+                func rigid(_ layer:Layer) throws -> AffineTransform {
+                    guard let world = pose.layerTransform[layer.id],let id = layer.boundBoneIDs.first,
+                          pose.boneWorld[id] != nil else { throw invalid }
+                    return world * pose.skinMatrix(forBone:id)
+                }
+                let m = try rigid(body)
+                let box = body.bounds
+                let radius = min(box.width*0.32,box.height*0.24)
+                var obstacles = [Drape.Capsule(a:m.apply(Vec2(box.center.x,box.minY+radius)),
+                    b:m.apply(Vec2(box.center.x,box.maxY-radius)),radius:radius*min(m.scaleX,m.scaleY))]
+                for leg in legs {
+                    guard let id = leg.boundBoneIDs.first,let bone = local.bone(id),
+                          let world = pose.layerTransform[leg.id] else { throw invalid }
+                    let hip = world.apply(pose.boneHead(bone))
+                    let knee:Vec2
+                    if leg.boundBoneIDs.count > 1 {
+                        knee = world.apply(pose.boneTail(bone))
+                    } else {
+                        let distal = Vec2(leg.bounds.center.x,leg.bounds.maxY)
+                        knee = try rigid(leg).apply(leg.pivot.lerp(distal,0.5))
+                    }
+                    let width = min(leg.bounds.width*0.26,leg.bounds.height*0.09)
+                    obstacles.append(.init(a:hip,b:knee,radius:width*min(world.scaleX,world.scaleY)))
+                }
+                for j in panels.indices {
+                    let matrix = try rigid(p.layers[panels[j].index])
+                    try panels[j].append(matrix:matrix,obstacles:obstacles,floor:floor,
+                                         cut:span,frame:frame,clock:clock)
+                }
+            }
+        }
+        for panel in panels where panel.moved {
+            try panel.track.validate(for:panel.art)
+            p.layers[panel.index].pointAnimation = panel.track
+            p.layers[panel.index].bounds = panel.box
+            p.layers[panel.index].tags.append(Drape.tag)
+        }
+    }
+
+    static func drapeNotes(in p:Project) throws -> [String] {
+        var notes = [String]()
+        for layer in p.layers where layer.tags.contains(Drape.tag) {
+            let bad = DirectionFailure("服饰随动的固定点或节点轨道未通过回读。")
+            guard let track = layer.pointAnimation,let art = layer.art,
+                  let label = Drape.labels.first(where:{ layer.name.hasSuffix(" · "+$0) }),
+                  let owner = DirectorPartLayout.owners[label],layer.tags.contains("director:detail-of:"+owner),
+                  layer.bindingMode == .rigid,layer.boundBoneIDs.count == 1,
+                  let parent = layer.parentID,let root = p.layer(parent),root.childIDs.contains(layer.id),
+                  root.tags.contains("director:drawn-rig") else { throw bad }
+            try track.validate(for:art)
+            var base = layer
+            base.pointAnimation = nil
+            guard let panel = Drape(index:0,label:label,layer:base,frames:track.keys.count),
+                  track.keys.last?.hold == true else { throw bad }
+            let clock = p.frameClock
+            guard clock.rate == 24,let total = clock.count(seconds:p.duration) else { throw bad }
+            var previous = -1
+            var first = true,moved = false
+            for key in track.keys {
+                try Task.checkCancellation()
+                let frame = Int((key.time*clock.rate).rounded())
+                guard key.easing == .linear,frame < total,abs(clock.seconds(frame)-key.time) < 1e-7,
+                      first || frame == previous+1 else { throw bad }
+                previous = frame
+                for i in panel.rest.indices {
+                    let delta = key.positions[i]-panel.rest[i]
+                    let u = panel.weights[i]
+                    if first || key.hold || u == 0 {
+                        guard delta == .zero else { throw bad }
+                    } else {
+                        guard abs(delta.x) <= panel.limit*u+1e-7,delta.y <= 1e-7,
+                              -delta.y <= 0.5*panel.limit*panel.limit*u/panel.length+1e-7 else { throw bad }
+                        if delta.length > 0.05 { moved = true }
+                    }
+                }
+                first = key.hold
+            }
+            guard moved else { throw bad }
+            notes.append("\(layer.name) · 惯性摆动 · 已复核固定点和 \(track.keys.count) 个节点关键帧")
+        }
+        return notes
     }
 }

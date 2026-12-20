@@ -623,6 +623,7 @@ struct DirectorSheet:View {
                 if let beat = s.handshakeBeat { trace.step("镜 \(i+1) · 双侧掌端同步起落 \(beat) 次，已复检") }
                 trace.step("镜 \(i+1) \(b.cuts(seconds)[i]) · \(s.lens) · \(s.moves.joined(separator:"/")) → \(s.end)")
             }
+            for note in try DirectorStage.drapeNotes(in:film) { trace.step(note) }
             for note in try DirectorStage.lightNotes(b,brief:visualBrief,seconds:seconds,in:film) { trace.step(note) }
             for note in try DirectorStage.gestureNotes(b,seconds:seconds,in:film) { trace.step(note) }
             for note in try DirectorStage.pairedWalkNotes(b,brief:visualBrief,seconds:seconds,in:film) { trace.step(note) }

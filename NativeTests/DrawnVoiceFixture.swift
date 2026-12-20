@@ -2249,6 +2249,83 @@ final class DirectorIdentityAnchorTests: XCTestCase {
         XCTAssertThrowsError(try DirectorStage.detailNotes(updated,root:actor,in:saved))
     }
 
+    func testDrapesFollowActorAcrossWalkButIgnoreCameraAndResetAtCuts() throws {
+        let parts = actor(tail:false) + [
+            DirectorPart("披风",-45,-394,Self.box("713141",-131,-409,182,327)),
+            DirectorPart("裙摆",0,-274,Self.box("492155",-92,-280,184,203)),
+            DirectorPart("后发",-30,-449,Self.box("221833",-94,-480,65,245))]
+        var film = Project()
+        film.fps = 24
+        film.duration = 3
+        let rig = try DirectorStage.install(.drawing(parts),name:"林舟",index:0,original:Project(),into:&film)
+        let cuts = [0..<24,24..<48,48..<72]
+        let clock = film.frameClock
+        let spans = DirectorStage.drapeSpans(cuts,joining:[1])
+        XCTAssertEqual(spans,[0..<48,48..<72])
+        XCTAssertEqual(DirectorStage.drapeSpans([0..<24,24..<24,48..<72],joining:[1,2]),[0..<24,48..<72])
+        var idle = film
+        idle.camera.x.setKey(time:0,value:0)
+        idle.camera.x.setKey(time:2,value:580)
+        try DirectorStage.bakeDrapes(rig,actor:0,cuts:cuts,in:&idle)
+        XCTAssertTrue(try DirectorStage.drapeNotes(in:idle).isEmpty)
+        for frame in 0..<72 {
+            let u = Double(frame%48)/47
+            DirectorStage.act(rig,"点头",0,23+u*24,u,clock.seconds(frame),&film)
+        }
+        try DirectorStage.syncDetails(rig,in:&film)
+        try DirectorStage.bakeDrapes(rig,actor:0,cuts:cuts,joining:[1],in:&film)
+        var saved = try ProjectFile.decode(JSONEncoder().encode(film))
+        XCTAssertEqual(try DirectorStage.drapeNotes(in:saved).count,3)
+        for label in DirectorStage.Drape.labels {
+            let original = film.layers[try XCTUnwrap(rig.joints[label])]
+            let layer = try XCTUnwrap(saved.layer(original.id))
+            let art = try XCTUnwrap(layer.art)
+            let rest = PointEditing.points(in:art).map(\.position)
+            let track = try XCTUnwrap(layer.pointAnimation)
+            XCTAssertEqual(track.keys.count,72)
+            XCTAssertEqual(track.keys[0].positions,rest)
+            XCTAssertNotEqual(track.keys[23].positions,rest)
+            XCTAssertFalse(track.keys[23].hold)
+            XCTAssertEqual(track.keys[47].positions,rest)
+            XCTAssertTrue(track.keys[47].hold)
+            XCTAssertEqual(track.keys[48].positions,rest)
+            XCTAssertEqual(track.keys[71].positions,rest)
+            XCTAssertTrue(track.keys.allSatisfy { $0.positions.first == rest.first })
+            XCTAssertEqual(layer.boundBoneIDs,original.boundBoneIDs)
+        }
+        let head = film.layers[try XCTUnwrap(rig.joints["头"])]
+        let hair = film.layers[try XCTUnwrap(rig.joints["后发"])]
+        XCTAssertTrue(DirectorStage.nodChannels(head:head.id,in:saved).contains(.layer(hair.id,.rotation)))
+        let i = try XCTUnwrap(saved.layerIndex(hair.id))
+        saved.layers[i].anim.rotation.keys[3].value += 1
+        XCTAssertFalse(DirectorStage.nodChannels(head:head.id,in:saved).contains(.layer(hair.id,.rotation)))
+        let before = saved.layers[i].pointAnimation
+        saved.layers[i].pointAnimation?.keys[3].time += 0.01
+        XCTAssertThrowsError(try DirectorStage.drapeNotes(in:saved))
+        saved.layers[i].pointAnimation = before
+        saved.layers[i].pointAnimation?.keys[4].positions[0].x += 1
+        XCTAssertThrowsError(try DirectorStage.drapeNotes(in:saved))
+    }
+
+    func testDrapeContactAndReflection() {
+        let column = DirectorStage.Drape.Capsule(a:Vec2(0,-150),b:Vec2(0,-50),radius:20)
+        XCTAssertEqual(column.fraction(Vec2(-40,-100),Vec2(80,0)),0.25,accuracy:1e-9)
+        XCTAssertEqual(column.fraction(Vec2(40,-100),Vec2(-80,0)),0.25,accuracy:1e-9)
+        XCTAssertEqual(column.fraction(Vec2(0,-100),Vec2(12,0)),1)
+        XCTAssertEqual(DirectorStage.Drape.clearance(Vec2(45,-2),Vec2(3,10),floor:0,obstacles:[column]),0.2,accuracy:1e-9)
+        var a = DirectorStage.Drape.Motion(),b = DirectorStage.Drape.Motion()
+        var peak = 0.0
+        for frame in 0..<90 {
+            let x = Double(min(12,frame))*11
+            let left = a.advance(.translation(Vec2(x,0)),sample:.zero,dt:1.0/24,frequency:14,limit:26)
+            let right = b.advance(.translation(Vec2(-x,0)),sample:.zero,dt:1.0/24,frequency:14,limit:26)
+            XCTAssertEqual(left.1,-right.1,accuracy:1e-8)
+            peak = max(peak,abs(left.1))
+            if frame == 89 { XCTAssertLessThan(abs(left.1),0.01) }
+        }
+        XCTAssertGreaterThan(peak,1)
+    }
+
     func testRejectsInvalidDetailBeforeInstallingAnyLayer() throws {
         let base = actor()
         let lost = DirectorPart("近袖口",-180,-30,Self.box("AABBCC",-190,-40,20,20))

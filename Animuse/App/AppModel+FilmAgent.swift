@@ -743,7 +743,7 @@ extension AppModel {
             if let source = original.productionSource,source.shots.indices.contains(i) {
                 let row = source.shots[i]
                 let channels: [TimelineChannel] = softenNod
-                    ? (row.nod.map { [.layer($0.head,.rotation)] } ?? [])
+                    ? (row.nod.map { DirectorStage.nodChannels(head:$0.head,in:original) } ?? [])
                     : [.camera(.x),.camera(.y),.camera(.zoom)]
                 try FilmShotVersions.record(rows:channels,cut:row.frames,before:original,after:&edit)
             }
@@ -2402,6 +2402,11 @@ extension AppModel {
             } else { overlap = .init() }
             overlap.timedLensLocks = Set(board.shots.indices.filter { board.shots[$0].cameraTiming != nil })
             try ProjectFile.validate(film)
+            let drapeNotes = try DirectorStage.drapeNotes(in:film)
+            filmAgent.steps.append(contentsOf:drapeNotes)
+            // Keep the validated copy-on-write arrays. Comparing only log
+            // lines would miss a changed pose with the same number of keys.
+            let drapeLayers = film.layers.filter { $0.tags.contains(DirectorStage.Drape.tag) }
             let lightNotes = try DirectorStage.lightNotes(board,brief:brief,seconds:seconds,in:film)
             filmAgent.steps.append(contentsOf:lightNotes)
             let gestureNotes = try DirectorStage.gestureNotes(board,seconds:seconds,repair:script.shotRepair,in:film)
@@ -2800,6 +2805,13 @@ extension AppModel {
             }
             try check()
             try ProjectFile.validate(film)
+            for original in drapeLayers {
+                guard let final = film.layer(original.id),final.tags.contains(DirectorStage.Drape.tag),
+                      final.parentID == original.parentID,final.boundBoneIDs == original.boundBoneIDs,
+                      final.art == original.art,final.pointAnimation == original.pointAnimation else {
+                    throw DirectionFailure("声音制作后服饰随动轨道已变化，未保存。")
+                }
+            }
             guard try DirectorStage.lightNotes(board,brief:brief,seconds:seconds,in:film) == lightNotes else {
                 throw DirectionFailure("声音制作后光色接力已变化，未保存。")
             }

@@ -419,3 +419,77 @@ for segments in (2, 3):
             assert row == ((0, 0, 1) if segments == 3 else (0, 1, 0))
         samples += 1
 print(f"PASS wardrobe source contract: {len(owners)} detail codes, {samples} mirrored weight pairs")
+
+# Wardrobe secondary motion uses the evaluated actor, never camera velocity.
+wired("Animuse/App/DirectorStage.swift", "try syncDetails(rig,in:&p)",
+      "try bakeDrapes(rig,actor:actor,cuts:visible,joining:Set(joins)",
+      "try installActorAngles(", "try drapeNotes(in:p)", "static func nodChannels(",
+      "if copy == source", "for row in nodChannels(head:nod.head",
+      "try bakeDrapes(rig,actor:actor,cuts:holds", "struct Drape {",
+      "frames <= 240_000/points.count", "let force = Vec2(0,1100)-next*9-acceleration*0.64",
+      "ceil(dt*120)", "func fraction(", "static func clearance(", "if start == 0",
+      "gain = min(gain,Self.clearance(", "hold:end == 0", "func drapeSpans(",
+      "prior.upperBound == cut.lowerBound", "let pose = Pose.unprojected(project:local",
+      "pose.skinMatrix(forBone:id)", "pose.boneTail(bone)", "try panel.track.validate(",
+      "pointAnimation = panel.track", "static func drapeNotes(", "first || key.hold || u == 0")
+wired("Animuse/App/AppModel+FilmAgent.swift", "DirectorStage.nodChannels(",
+      "let drapeNotes = try DirectorStage.drapeNotes(in:film)", "try await worker.frameSpeech",
+      "for original in drapeLayers", "final.pointAnimation == original.pointAnimation")
+wired("Animuse/UI/DirectorSheet.swift", "try DirectorStage.drapeNotes(in:film)")
+wired("NativeTests/DrawnVoiceFixture.swift", "func testDrapesFollowActorAcrossWalk",
+      "try DirectorStage.bakeDrapes(", "try ProjectFile.decode(", "func testDrapeContactAndReflection()")
+
+# Compare the tangent constraint with direct Euclidean distances at interior
+# points of the accepted path. Axis direction and origin vary independently.
+from random import Random
+rng_drape = Random(119)
+hits = 0
+for k in range(5000):
+    origin = complex(rng_drape.uniform(-100, 100), rng_drape.uniform(-160, -100))
+    angle = rng_drape.uniform(-pi, pi)
+    axis = complex(cos(angle), sin(angle))
+    length = rng_drape.uniform(8, 92)
+    radius = rng_drape.uniform(2, 30)
+    start = complex(rng_drape.uniform(-100, 100), rng_drape.uniform(-180, 0))
+    delta = complex(rng_drape.uniform(-150, 150), rng_drape.uniform(-150, 150))
+    foot = min(length, max(0, ((start-origin)/axis).real))
+    normal = start-origin-axis*foot
+    if abs(normal) < radius:
+        continue  # intentional overlap in the rigid drawing
+    gain = min(1, -start.imag/delta.imag) if delta.imag > 0 else 1
+    inward = -(delta*normal.conjugate()).real
+    if inward > 0:
+        gain = min(gain, (abs(normal)-radius)*abs(normal)/inward)
+    assert 0 <= gain <= 1
+    if gain < 1:
+        hits += 1
+    for t in (0, .25, .5, .75, 1):
+        q = start+t*delta*gain
+        local = (q-origin)/axis
+        axial_gap = max(0, -local.real, local.real-length)
+        assert q.imag <= 1e-7 and axial_gap**2 + local.imag**2 >= radius**2-1e-6
+assert hits > 1000
+
+
+def drape_response(freq, sign):
+    speed = [0., 0.]
+    lag = [0., 0.]
+    result = []
+    for frame in range(144):
+        target = sign*26 if frame in range(1, 25) else 0.
+        for _ in range(5):
+            for j, (omega, damping) in enumerate([(freq*1.35, 1.55), (freq, 1.18)]):
+                drive = target if j == 0 else lag[0]
+                speed[j] += (omega**2*(drive-lag[j])-damping*omega*speed[j])/120
+                lag[j] += speed[j]/120
+        result.append(max(-26., min(26., lag[1])))
+    return result
+
+
+curves = [drape_response(freq, 1) for freq in (14, 18, 22)]
+for freq, curve in zip((14, 18, 22), curves):
+    reflected = drape_response(freq, -1)
+    assert all(isclose(a, -b) for a, b in zip(curve, reflected))
+    assert curve[0] == 0 and 15 < max(curve) <= 26 and abs(curve[-1]) < 1e-8
+assert curves[0][2] < curves[1][2] < curves[2][2]
+print(f"PASS drape arithmetic: 5000 paths, {hits} limited, 3 damped responses")
