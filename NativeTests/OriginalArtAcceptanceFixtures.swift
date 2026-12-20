@@ -486,6 +486,98 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         XCTAssertThrowsError(try detached.checkedArt(requireVolume:true))
     }
 
+    func testCloseupHighlightsKeepIrisIdentityAndMovingLockAddresses() throws {
+        let eyes=[[5,2,1,1],[8,2,1,1]]
+        let strand="273B53 M -7 -450 L 7 -450 L 4 -411 L 0 -404 L -5 -414 Z"
+        var paths=frontHead+[strand]
+        paths[9]="753A42"+String(paths[9].dropFirst(6))
+        var parts=try turnArt(head:paths,eyes:eyes)
+        let h=try XCTUnwrap(parts.firstIndex { $0.joint=="头" })
+        let lock=DirectorPart.HairLock(first:11,count:1,root:Vec2(0,-449),tip:Vec2(0,-405),flex:75)
+        parts[h]=parts[h].withHair([lock])
+        XCTAssertEqual(parts[h].hair,[lock])
+        let original=parts[h]
+        var look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
+            light:"#FFF4CE",accent:"#E2804F",air:"#688CA4",motif:"雨丝与铜扣")
+        let portrait=try DirectorDrawing.finishPortrait(parts,look:look,angle:.front)
+        XCTAssertEqual(portrait.eyes,2)
+        let detail=try DirectorDrawing.finishHighlights(portrait.parts,look:look,angle:.front,previous:nil,
+                                                        freshLids:portrait.eyes)
+        XCTAssertEqual(detail.glints,2)
+        XCTAssertEqual(detail.bands,1)
+        let restored=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(detail.parts))
+        let head=restored[h]
+        XCTAssertEqual(head.hair,original.hair)
+        XCTAssertEqual(head.eyeGroups,original.eyeGroups)
+        XCTAssertEqual(head.art.shapes.map(\.commands),original.art.shapes.map(\.commands))
+        XCTAssertEqual(head.art.shapes.map(\.fillHex),original.art.shapes.map(\.fillHex))
+        let sheet=try DirectorDrawing.originalViewModelSheet(restored)
+        XCTAssertTrue(sheet.contains("visible iris fills: #1A273B, #753A42"))
+        try DirectorDrawing.requireOriginalArtQuality(restored,angle:.front)
+        for i in [6,9] {
+            let fill=try XCTUnwrap(head.art.shapes[i].gradient)
+            XCTAssertTrue(fill.isRadial)
+            XCTAssertEqual(fill.start,Vec2(0.34,0.33))
+            XCTAssertEqual(fill.end,fill.start)
+            XCTAssertEqual(fill.toHex,original.art.shapes[i].fillHex.uppercased())
+        }
+        let band=try XCTUnwrap(head.art.shapes[11].gradient)
+        XCTAssertEqual(band.stops?.count,6)
+        XCTAssertEqual(band.fromHex,band.toHex)
+        // Move the root across the stage while the eyes blink. Both
+        // effects must stay attached to their own animated point slots.
+        var p=Project()
+        p.duration=2
+        p.fps=24
+        let rig=try DirectorStage.install(.drawing(restored),name:"检票员",index:0,original:Project(),into:&p)
+        let headIndex=try XCTUnwrap(rig.joints["头"])
+        let actor=DirectorBoard.Role(name:"检票员",design:"铜扣雨衣")
+        let board=DirectorBoard(title:"檐下",setting:Self.place,cast:[actor],shots:[
+            .init(beat:"眨眼",lens:"近景",moves:["表情"],end:[34],weight:1)
+        ])
+        p.layers[rig.base].anim.x.setKey(time:0,value:0,easing:.linear)
+        p.layers[rig.base].anim.x.setKey(time:1,value:200,easing:.linear)
+        let body=p.layers[rig.base],clock=p.frameClock
+        var animated=p.layers[headIndex]
+        try DirectorStage.bakeHair(head,body:body,head:&animated,cuts:[0..<48],clock:clock)
+        try DirectorStage.bakeEyes(head,body:body,head:&animated,actor:0,board:board,cuts:[0..<48],clock:clock)
+        XCTAssertTrue(animated.tags.contains(DirectorStage.hairTag))
+        XCTAssertTrue(animated.tags.contains(DirectorStage.eyeTag))
+        p.layers[headIndex]=animated
+        let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+        let closed=try XCTUnwrap(saved.layers[headIndex].vectorArt(at:clock.seconds(19)))
+        XCTAssertNotEqual(closed.shapes[11].commands,head.art.shapes[11].commands)
+        XCTAssertEqual(closed.shapes[11].gradient,band)
+        for i in [6,9] {
+            let iris=VectorArt(shapes:[closed.shapes[i]])
+            let box=Rect.bounding(points:PointEditing.points(in:iris).map(\.position))
+            XCTAssertEqual(box.height,0.4,accuracy:1e-5)
+            XCTAssertEqual(closed.shapes[i].gradient,head.art.shapes[i].gradient)
+        }
+        let repeated=try DirectorDrawing.finishHighlights(restored,look:look,angle:.front,previous:nil,freshLids:2)
+        XCTAssertEqual(repeated.glints+repeated.bands,0)
+        XCTAssertEqual(repeated.parts.map(\.art),restored.map(\.art))
+        let cover=DirectorPart("前发",0,-430,"273B53 M -9 -455 L 9 -455 L 9 -403 L -9 -403 Z")
+        let hidden=try DirectorDrawing.finishHighlights(portrait.parts+[cover],look:look,angle:.front,
+                                                        previous:nil,freshLids:2)
+        XCTAssertEqual(hidden.bands,0)
+        XCTAssertEqual(hidden.glints,2)
+        look.key = .upperRight
+        let right=try DirectorDrawing.finishHighlights(portrait.parts,look:look,angle:.front,previous:nil,freshLids:2)
+        XCTAssertEqual(right.parts[h].art.shapes[6].gradient?.start,Vec2(0.66,0.33))
+        var custom=portrait.parts
+        var painted=custom[h].art
+        painted.shapes[9].gradient=Gradient.night
+        custom[h]=custom[h].withArt(painted)
+        let kept=try DirectorDrawing.finishHighlights(custom,look:look,angle:.front,previous:nil,freshLids:2)
+        XCTAssertEqual(kept.glints,0)
+        XCTAssertNil(kept.parts[h].art.shapes[6].gradient)
+        XCTAssertEqual(kept.parts[h].art.shapes[9].gradient,Gradient.night)
+        look.key = .diffuse
+        let soft=try DirectorDrawing.finishHighlights(portrait.parts,look:look,angle:.front,previous:nil,freshLids:2)
+        XCTAssertEqual(soft.parts.map(\.art),portrait.parts.map(\.art))
+    }
+
     func testLocalLightSurvivesReflectionCutsAndReopen() throws {
         var parts=try turnArt()
         parts.append(DirectorPart("前发",0,-425,"273B53 M -32 -430 L 25 -436 L 5 -398 Z"))
@@ -583,7 +675,17 @@ final class OriginalArtAcceptanceTests:XCTestCase {
             XCTAssertEqual(a.art.bounds,b.art.bounds)
             XCTAssertEqual(a.art.shapes.map(\.commands),b.art.shapes.map(\.commands))
             XCTAssertEqual(a.art.shapes.map(\.fillHex),b.art.shapes.map(\.fillHex))
-            XCTAssertEqual(a.art.shapes.map(\.gradient),b.art.shapes.map(\.gradient))
+            if a.joint=="外衣" {
+                XCTAssertEqual(a.art.shapes[0].gradient,b.art.shapes[0].gradient)
+                let shade=try XCTUnwrap(b.art.shapes[1].gradient)
+                XCTAssertEqual(shade.stops?.count,4)
+                let start=try XCTUnwrap(shade.start),end=try XCTUnwrap(shade.end)
+                XCTAssertLessThan(end.y,start.y)
+                let flipped=try XCTUnwrap(reversed.parts.first { $0.joint=="外衣" })
+                XCTAssertEqual(flipped.art.shapes[1].gradient,shade)
+            } else {
+                XCTAssertEqual(a.art.shapes.map(\.gradient),b.art.shapes.map(\.gradient))
+            }
             if a.joint.hasSuffix("腿") {
                 XCTAssertTrue(b.art.shapes.allSatisfy { $0.strokeHex==nil && $0.strokeWidth==0 })
             }

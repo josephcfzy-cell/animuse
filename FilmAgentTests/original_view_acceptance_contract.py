@@ -265,3 +265,79 @@ assert iris_pairs([], [red]) and iris_pairs([blue],[])
 for n in range(0,100):
     assert iris_pairs([blue,red], [red,(26,39,59+n)])==(n<=36)
 print("PASS iris continuity reference: 106 colour, distinct pair, side view and missing-data cases")
+
+# Re-evaluate the actual fixture paths in normalized raster space rather
+# than assuming that a radius is measured on the longer screen dimension.
+from math import cos, sin, tau
+
+ordered(app,"guard portrait else", "DirectorDrawing.finishPortrait(", "DirectorDrawing.finishHighlights(",
+        "freshLids:face.eyes", "DirectorDrawing.finishLinework(detail.parts")
+ordered(drawing,"func finishHighlights(", "freshLids==groups.count","eye.eye==2,eye.pupil==1",
+        "exposed(slot,centerPoint", "matching:pigment)>=8", "accents.count==groups.count",
+        "lock.count==1","seen*2>=total","next.eyeGroups==head.eyeGroups")
+assert "testCloseupHighlightsKeepIrisIdentityAndMovingLockAddresses" in runner
+assert "case .solid(let pigment)?,.glint(let pigment,_,_,_)?" in drawing
+assert "crease.towardRoot.length>=crease.length*0.82" in drawing
+samples=0
+for slot in (6,9):
+    _,ring=front_inks[slot]
+    l,t,w,h=bounds([ring])
+    for cx in (.34,.5,.66):
+        for gaze in (-1.,0.,1.):
+            for blink in (.08,.25,.55,1.,1.2):
+                # Include the translation in the moving shape and the
+                # vertical blink in both the white and the iris.
+                def project(x,y):
+                    return x+gaze,t+(y-t)*blink
+                moving=[project(x,y) for x,y in ring]
+                white=[(x,t+(y-t)*blink) for x,y in front_inks[slot-1][1]]
+                for i in range(128):
+                    a=i*tau/128
+                    spot=project(l+cx*w+.155*w*cos(a),t+.33*h+.155*h*sin(a))
+                    assert contains(moving,*spot) and contains(white,*spot)
+                    samples+=1
+                pigment=0
+                for row in range(6):
+                    for col in range(6):
+                        u,v=(col+.5)/6,(row+.5)/6
+                        if hypot(u-cx,v-.33)>.155 and contains(moving,*project(l+w*u,t+h*v)):
+                            pigment+=1
+                assert pigment>=8
+print(f"PASS iris glint reference: {samples} moving and blinking contour probes")
+
+strand=contour(re.search(r'let strand="([^"]+)"',art).group(1))[1]
+l,t,w,h=bounds([strand])
+def lock_exposure(cover):
+    seen=total=bright=before=after=0
+    for i in range(16):
+        for j in range(24):
+            u,v=(i+.5)/16,(j+.5)/24
+            x,y=l+w*u,t+h*v
+            if not contains(strand,x,y):
+                continue
+            total+=1
+            if cover and contains(cover,x,y):
+                continue
+            seen+=1
+            bright+=abs(v-.36)<.057
+            before+=v<.287
+            after+=v>.433
+    return seen>=48 and seen*2>=total and 6<=bright<=seen/4 and before>=8 and after>=12
+assert lock_exposure(None)
+assert not lock_exposure([(-9,-455),(9,-455),(9,-403),(-9,-403)])
+assert not lock_exposure([(-9,-437),(9,-437),(9,-427),(-9,-427)])
+# A dark fold must point back towards its wide root, including after
+# mirroring and reversing the source command stream.
+for sign in (1,-1):
+    for reverse in (True,False):
+        root=(sign*-42,-289)
+        tip=(sign*-39,-252)
+        a,b=(tip,root) if reverse else (root,tip)
+        def width(p):
+            return 6*(-252-p[1])/37
+        direction=1 if width(a)<width(b) else -1
+        dx,dy=direction*(b[0]-a[0])*6,direction*(b[1]-a[1])*37
+        def depth(p):
+            return .5+((p[0]+39*sign)/6*dx+(p[1]+270.5)/37*dy)/hypot(dx,dy)
+        assert depth(root)>.698 and depth(tip)<.682
+print("PASS strand and fold reference: visible, fully hidden and locally occluded shine, four fold orientations")

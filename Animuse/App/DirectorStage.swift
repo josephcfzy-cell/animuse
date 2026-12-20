@@ -6656,7 +6656,7 @@ enum DirectorStage {
         var candidate=p
         ground.shapes[0].fillHex=tint
         ground.shapes[0].gradient=Gradient.ramp([(0,tint+"C0"),(0.4,tint+"82"),(1,tint+"00")],
-                                               from:Vec2(0.5,0.5),radius:0.5)
+                                               from:Vec2(0.5,0.5),to:Vec2(0.5,0.5),radius:0.5)
         candidate.layers[rig.shadow].art=ground
         candidate.layers[rig.base].tags.append("director:look-ground")
         let ray:Vec2
@@ -6812,7 +6812,7 @@ enum DirectorStage {
         for label in ["近脚","远脚"] {
             let tint=look?.shadow ?? "#101322"
             let gradient = Gradient.ramp([(0,tint+"E8"),(0.40,tint+"B8"),(1,tint+"00")],
-                                         from:Vec2(0.5,0.5),radius:0.5)
+                                         from:Vec2(0.5,0.5),to:Vec2(0.5,0.5),radius:0.5)
             let art = VectorShape(fillHex:tint,commands:Shapes.ellipse(center:.zero,rx:24,ry:7),
                                   gradient:gradient)
             var layer = vector("接触阴影 · "+root.name+" · "+label,[art],ambient.order+8)

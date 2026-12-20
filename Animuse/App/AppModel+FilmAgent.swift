@@ -2599,6 +2599,7 @@ extension AppModel {
                                                               portrait:portrait,protectContact:contact)
                     var next=bank,n=main.count,eyeCount=main.eyes
                     var rims=main.rims,folds=main.folds
+                    var glints=main.glints,bands=main.bands
                     for view in board.actorViews where view.actor == i {
                         guard let drawing=angles[view] else { continue }
                         let plate=try await worker.finishMaterials(drawing,look:look,angle:view.angle,
@@ -2609,9 +2610,11 @@ extension AppModel {
                         eyeCount += plate.eyes
                         rims += plate.rims
                         folds += plate.folds
+                        glints += plate.glints
+                        bands += plate.bands
                     }
                     try check()
-                    guard n+eyeCount+rims+folds>0 else { continue }
+                    guard n+eyeCount+rims+folds+glints+bands>0 else { continue }
                     var candidate=result
                     candidate[i] = .drawing(main.parts)
                     do {
@@ -2628,6 +2631,9 @@ extension AppModel {
                     }
                     if rims+folds>0 {
                         filmAgent.steps.append(board.cast[i].name+" · 可编辑线稿 · 外轮廓 \(rims) 段，衣褶 \(folds) 段（含转面）")
+                    }
+                    if glints+bands>0 {
+                        filmAgent.steps.append(board.cast[i].name+" · 原画细节 · 眼神光 \(glints) 处，发束亮带 \(bands) 处（含转面）")
                     }
                     if eyeCount>0 {
                         filmAgent.steps.append(board.cast[i].name+" · \(eyeCount) 只眼睛已加可编辑上眼线（含转面）")
@@ -4522,13 +4528,16 @@ private actor FilmAgentWorker {
 
     func finishMaterials(_ parts:[DirectorPart],look:DirectorBoard.OriginalLook,
                          angle:DirectorBoard.ActorAngle?,previous:[DirectorPart]?,portrait:Bool,
-                         protectContact:Bool) throws -> (parts:[DirectorPart],count:Int,eyes:Int,rims:Int,folds:Int) {
+                         protectContact:Bool) throws -> (parts:[DirectorPart],count:Int,eyes:Int,rims:Int,folds:Int,
+                                                        glints:Int,bands:Int) {
         let base=try DirectorDrawing.finishMaterials(parts,look:look,angle:angle,previous:previous)
-        guard portrait else { return (base.parts,base.count,0,0,0) }
+        guard portrait else { return (base.parts,base.count,0,0,0,0,0) }
         let face=try DirectorDrawing.finishPortrait(base.parts,look:look,angle:angle,previous:previous)
-        let drawing=try DirectorDrawing.finishLinework(face.parts,look:look,angle:angle,previous:previous,
+        let detail=try DirectorDrawing.finishHighlights(face.parts,look:look,angle:angle,previous:previous,
+                                                         freshLids:face.eyes)
+        let drawing=try DirectorDrawing.finishLinework(detail.parts,look:look,angle:angle,previous:previous,
                                                        protectContact:protectContact)
-        return (drawing.parts,base.count,face.eyes,drawing.rims,drawing.folds)
+        return (drawing.parts,base.count,face.eyes,drawing.rims,drawing.folds,detail.glints,detail.bands)
     }
 
     func episodeMovieDigest(_ url:URL) throws -> String {
