@@ -22,6 +22,16 @@ ordered(film, "let explicitOffline = request.localOnly || DirectorRequest.reques
         "usesCloud = !explicitOffline && !offline && effectivePlannerKind == .cloud", "guard usesCloud else {",
         "if request.requiresModelAPI {", "guard !key.isEmpty, model?.isEmpty == false else {",
         "var localVoices", "let client = DirectorService")
+guard = film[film.index("guard usesCloud else {"):film.index("if request.requiresModelAPI {",
+                                                              film.index("guard usesCloud else {"))]
+ordered(guard, "if offline {", "没有发送剧情或附件", "没有请求配音", "保持离线",
+        "if !assets.actorIDs.isEmpty || assets.hasBackdrop", "模型 API", "原工程未改动")
+guide = read("docs/STORY-PRODUCTION.md")
+manual = read("docs/AI-OPERATING-MANUAL.md")
+assert "「仅本机」会阻止原创自动成片的模型请求" in guide
+assert "即使已有附件也要由模型编排分镜" in manual
+assert "> 仅本机，剧情成片" not in guide
+assert "> 仅本机，Agent：剧情成片" not in guide
 ordered(film, "func continueFilmDubbing", "requiresModelAPI:held.request.requiresModelAPI",
         "func continueConversationFilm", "requiresModelAPI:saved.request.requiresModelAPI")
 ordered(film, "let restoreAgent = request.requiresModelAPI", 'restoreAgent ? "Agent："')

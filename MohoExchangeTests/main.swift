@@ -448,3 +448,7 @@ if let path = ProcessInfo.processInfo.environment["MOHO_FIXTURES"] {
 if let path = ProcessInfo.processInfo.environment["MOHO_SWITCH_FIXTURES"] {
     try overlayPublic(URL(fileURLWithPath:path),names:["ayman.moho","ep01_scene1_redwater.moho","ep02_sc01_open_loop_hook.moho"])
 }
+
+if let path = ProcessInfo.processInfo.environment["MOHO_SWITCH_RENAME_FIXTURES"] {
+    try sourceSwitchDrawingRenameChecks(URL(fileURLWithPath:path))
+}

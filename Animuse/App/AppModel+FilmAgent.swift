@@ -351,6 +351,30 @@ struct FilmEpisodeReviewSeed: Codable, Sendable {
     let previewFrames: [Int]
 }
 
+/// The exact native project adopted by the episode journal. The movie
+/// review only belongs to this saved source, not another export in the UI.
+struct FilmEpisodeOrigin: Codable, Equatable {
+    let document:String
+    let identity:MediaIdentity
+}
+
+/// A decodable file at the expected path is not evidence that the agent
+/// rendered it. Match an existing source-bound receipt or a freshly reviewed
+/// native export, otherwise render the frozen episode locally.
+enum FilmEpisodeMovieLineage {
+    enum Source: Equatable {
+        case existing(digest:String,reviewed:Bool)
+        case fresh(digest:String)
+        case render
+    }
+
+    static func choose(packageWasBound:Bool,recorded:String?,onDisk:String?,reviewed:Bool,fresh:String?) -> Source {
+        if let fresh { return .fresh(digest:fresh) }
+        if packageWasBound,let recorded,recorded==onDisk { return .existing(digest:recorded,reviewed:reviewed) }
+        return .render
+    }
+}
+
 struct FilmEpisodeDraftScope: Codable, Equatable {
     let series: UUID
     let episode: Int
@@ -394,7 +418,7 @@ struct FilmAgentAssets {
     var continuing: UUID? = nil
     // Stage owns the durable private reservation; the returned closure
     // publishes it and activates the editor only after the series record exists.
-    var stageEpisode: (@MainActor (Project, FilmEpisodeReviewSeed, Data) throws -> (@MainActor () throws -> Void))? = nil
+    var stageEpisode: (@MainActor (Project, FilmEpisodeReviewSeed, Data) throws -> (@MainActor () throws -> FilmEpisodeOrigin))? = nil
     var episodeDraftURL: URL? = nil
     var episodeDraftScope: FilmEpisodeDraftScope? = nil
     var episodeCast: Data? = nil
@@ -761,6 +785,16 @@ struct FilmDeliveryReport: Codable {
     var reviewShots: [Int]? = nil
     // One-based shot -> zero-based presentation frames. Older reports omit it.
     var pictureChecks:[Int:[Int]]? = nil
+    var episodeOrigin:FilmEpisodeOrigin? = nil
+    var verifiedMovieDigest:String? = nil
+
+    func episodeDigest(document:String,identity:MediaIdentity?,frames:Int) -> String? {
+        guard let origin=episodeOrigin,let identity,origin.document==document,origin.identity==identity,self.frames==frames,
+              let digest=verifiedMovieDigest,digest.utf8.count==64,
+              digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return digest
+    }
+
     func pictureFrames(shot:Int,cut:Range<Int>,total:Int?) -> [Int] {
         guard total == frames, let saved = pictureChecks?[shot],saved.count <= 12,
               saved.allSatisfy(cut.contains) else { return [] }
@@ -1200,7 +1234,12 @@ extension AppModel {
                 let usedThreads = Set(earlier.flatMap { $0.opened.map(\.id) + $0.resolved })
                 let assets = FilmAgentAssets(draft:brief,stageEpisode:{ film,seed,cast in
                     try stage(film,kind:.episode,index:i,seed:seed,castBytes:cast,wardrobeProof:wardrobeProof)
-                    return { try finishPending(activate:true) }
+                    return {
+                        try finishPending(activate:true)
+                        guard let adopted=run.deliveries.first(where:{ $0.episode==i }),let identity=adopted.documentIdentity
+                        else { throw FilmMaster.Problem.source }
+                        return .init(document:adopted.document,identity:identity)
+                    }
                 },episodeDraftURL:draft,episodeDraftScope:scope,episodeCast:cast,episodeCastNotice:castNotice,
                    wardrobeProof:wardrobeProof,linkedProps:linkedProps,
                    episodeContext:context.isEmpty ? prior.map { String($0.suffix(360)) } : context,episodeThreads:threads,
@@ -1244,56 +1283,72 @@ extension AppModel {
                 try save()
                 throw error
             }
-            let spec = try await worker.spec(for:delivered,seconds:episode.seconds)
+            let spec = try await worker.spec(for:run.deliveries[index],package:package,seconds:episode.seconds)
             let clip = BatchMovie(url:video,spec:spec)
             let priorStatus = filmAgent.status
             defer {
                 if activeChatSessionID == session { filmAgent.status = priorStatus }
             }
             filmAgent.status = "第 \(i+1) 集 · 核验交付文件"
-            let validFile = try await worker.isVerified(clip)
-            let priorDigest: String? = validFile ? try await worker.movieDigest(video) : nil
-            let reuse = existingMovie == nil && delivered.matchesReview(priorDigest)
-            if !reuse {
-                // Invalidate first: a crash after replacing the MP4 cannot expose
-                // the old report, even if both files have identical frame counts.
+            let fresh = existingMovie == nil ? nil : freshReport?.episodeDigest(document:delivered.document,
+                identity:delivered.documentIdentity,frames:spec.frames)
+            let priorDigest: String?
+            if fresh==nil,let expected=delivered.sourceBoundMovieDigest,
+               try await worker.hasBoundMovie(clip,digest:expected) {
+                priorDigest=expected
+            } else { priorDigest=nil }
+            let selected = FilmEpisodeMovieLineage.choose(packageWasBound:delivered.packageDigest != nil,
+                recorded:delivered.sourceBoundMovieDigest,onDisk:priorDigest,reviewed:delivered.matchesReview(priorDigest),fresh:fresh)
+            if case .existing(_,true) = selected {
+                // The exact package and exact movie already have a review.
+            } else {
+                // Invalidate first: interrupted publication cannot expose the
+                // old report for a new file with the same format/duration.
                 run.deliveries[index].invalidateReview()
+                // A joined file derived from any old episode is obsolete once
+                // one input needs a new receipt. Preserve the combine policy.
+                run.combined = false
+                run.combinedDigest = nil
                 try save()
-            }
-            let replaced = delivered.movieDigest != nil && priorDigest != delivered.movieDigest
-            if existingMovie != nil || !validFile || replaced {
-                try check()
-                if let existingMovie {
-                    try await worker.copyVideo(existingMovie,to:video)
-                } else {
-                    // A saved episode with an interrupted export needs only a
-                    // render retry. It never sends a new model or voice request.
-                    guard let digest = run.deliveries[index].packageDigest else { throw FilmMaster.Problem.source }
-                    let episodeMaster = try await worker.master(title:episode.title,items:[(episode.title,package,digest)])
+                let digest:String
+                switch selected {
+                case .existing(let existing,_):
+                    digest=existing
+                case .fresh(let expected):
+                    guard let existingMovie else { throw BatchRenderProblem.badMedia }
+                    digest = try await worker.publishMovie(existingMovie,to:clip,expectedDigest:expected)
+                case .render:
+                    // An unreceipted MP4, even a valid one, is not a render
+                    // of this project. Rebuild from the exact saved package.
+                    // Neither the model nor TTS is used after episode adoption.
+                    guard let packageDigest=run.deliveries[index].packageDigest else { throw FilmMaster.Problem.source }
+                    filmAgent.status = "第 \(i+1) 集 · 从已保存工程重新导出"
+                    let episodeMaster = try await worker.master(title:episode.title,items:[(episode.title,package,packageDigest)])
                     let movie = try await NativeFilmMaster.render(project:episodeMaster,
                         settings:.init(includeAudio:true,halfSize:false),directory:folder,
                         recoverCuts:true,recoveryDocument:run.plan.id.uuidString+"-episode-\(i)",progress:{ _ in })
-                    try await worker.copyVideo(movie.url,to:video)
+                    // Only the private, single-use render just returned by
+                    // NativeFilmMaster is removed, never the delivery path.
+                    defer { try? FileManager.default.removeItem(at:movie.url) }
+                    digest = try await worker.publishMovie(movie.url,to:clip)
                 }
-                try await NativeBatchReel.verify(clip)
-            }
-            try check()
-            if !reuse {
-                let digest = try await worker.movieDigest(video)
-                if let freshReport, let existingMovie {
-                    guard try await worker.movieDigest(existingMovie) == digest else { throw BatchRenderProblem.badMedia }
+                try check()
+                if case .fresh = selected {
+                    guard let freshReport else { throw BatchRenderProblem.badMedia }
+                    try await worker.requireMovie(clip.url,digest:digest)
                     run.deliveries[index].record(digest:digest,shots:freshReport.reviewShots ?? [],
                         needsReview:freshReport.needsReview,note:nil)
                 } else {
                     filmAgent.status = "第 \(i+1) 集 · 本机复检画面与音轨"
+                    try await worker.requireMovie(clip.url,digest:digest)
                     let result = try await worker.recheck(clip,package:package,delivery:run.deliveries[index])
-                    guard try await worker.movieDigest(video) == digest else { throw BatchRenderProblem.badMedia }
+                    try await worker.requireMovie(clip.url,digest:digest)
                     run.deliveries[index].record(digest:digest,shots:result.shots,
                         needsReview:result.needsReview,note:result.note)
                 }
             }
             try check()
-            guard let reviewed = run.deliveries[index].movieDigest else { throw BatchRenderProblem.badMedia }
+            guard let reviewed = run.deliveries[index].sourceBoundMovieDigest else { throw BatchRenderProblem.badMedia }
             movies.append(BatchMovie(url:video,spec:spec,digest:reviewed))
             run.deliveries[index].hasAudio = spec.hasAudio
             run.deliveries[index].ready = true
@@ -1550,6 +1605,7 @@ extension AppModel {
         var recoverableSpeechFailure = false
         var keepDubbing: (([FilmVoiceReview.RequestKey:[Float]]) -> FilmDubbingHold)?
         var recoveredPCM = dubbing?.pcm ?? [:]
+        var episodeOrigin:FilmEpisodeOrigin?
         var committed: UUID?
         var publicationOwnsMedia = false
         var paused = false
@@ -1744,13 +1800,13 @@ extension AppModel {
             // request stops here without uploading anything.
             usesCloud = !explicitOffline && !offline && effectivePlannerKind == .cloud
             guard usesCloud else {
-                var reason = explicitOffline || offline
-                    ? "本片需要已配置的 AI 模型绘制原创分镜、角色和场景，「仅本机」不会发送任何内容。可去掉「仅本机」后重试；离线时可用导演面板手动安排已导入的素材。"
-                    : "原创成片需要在 AI 设置中选择云端模型；端侧和内置指令不绘制原创分镜、角色和场景。原工程未改动。"
-                if !assets.actorIDs.isEmpty || assets.hasBackdrop {
-                    reason = "已附的演员和背景素材仍需要云端模型编排分镜与动作。请在 AI 设置中选择云端模型后重试；离线时可用导演面板手动安排已有素材。"
+                if offline {
+                    throw DirectionFailure("已按仅本机要求停止：没有发送剧情或附件，也没有请求配音。原创分镜需要在 AI 设置中配置模型 API；若要保持离线，可在导演面板手动安排素材。原工程未改动。")
                 }
-                throw DirectionFailure(reason)
+                if !assets.actorIDs.isEmpty || assets.hasBackdrop {
+                    throw DirectionFailure("已有演员或背景，但自动编排仍需 AI 设置中配置的模型 API。你也可在导演面板手动安排素材。原工程未改动。")
+                }
+                throw DirectionFailure("原创成片需要在 AI 设置中配置模型 API；Agent 在 App 内编排和写入工程。未改动原工程。")
             }
             if request.requiresModelAPI {
                 let manual = configured.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -1846,7 +1902,7 @@ extension AppModel {
                 let manual = configured.trimmingCharacters(in:.whitespacesAndNewlines)
                 guard let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual,
                       !model.isEmpty else {
-                    throw DirectionFailure("请在设置中选择一个对话模型。原创成片必须由云端模型编排分镜；离线时可在导演面板手动安排已导入的素材。")
+                    throw DirectionFailure("请在设置中选择一个对话模型。原创成片需要配置的模型 API 提供分镜；离线时可在导演面板手动安排已导入的素材。")
                 }
                 var adjusted = resume?.adjusted ?? 0
                 var reservations = false
@@ -3577,7 +3633,7 @@ extension AppModel {
                 // published after relaunch. Do not discard its local audio
                 // just because the journal or editor cannot finish today.
                 publicationOwnsMedia = true
-                try publish()
+                episodeOrigin=try publish()
             } else {
                 guard createDocument(film,carryingChat:true) else { throw DirectionFailure("新工程保存失败，请检查存储空间。") }
             }
@@ -3643,6 +3699,11 @@ extension AppModel {
                 throw DirectionFailure("未收到完整视频文件。")
             }
             update("正在逐帧复核视频和音轨",0.99)
+            let movieBefore:String?
+            if let episodeOrigin {
+                guard episodeOrigin.document==filmProductionDocumentID else { throw CancellationError() }
+                movieBefore=try await worker.episodeMovieDigest(url)
+            } else { movieBefore=nil }
             let audioReceipt: FilmSoundDeliveryAudit.Receipt?
             if options.includeAudio, let freshStereoMix {
                 phase = "复核成片声音"
@@ -3651,6 +3712,9 @@ extension AppModel {
             phase = "复核成片画面"
             let pictureFindings = try await FilmAgentMedia.verify(url,duration:film.duration,audio:options.includeAudio,starts:starts,
                                                                   preview:deliveryReference)
+            if let movieBefore,try await worker.episodeMovieDigest(url) != movieBefore {
+                throw DirectionFailure("分集视频在复核期间已变化，未登记。可从已保存的工程在本机重新导出。")
+            }
             try Task.checkCancellation()
             guard committed == documentEpoch, revision == committedVersion, exportEpoch == ticket,
                   exportResult == url else { throw CancellationError() }
@@ -3672,7 +3736,8 @@ extension AppModel {
                 previewCompared:deliveryReference.isEmpty ? nil : deliveryReference.count,
                 perShot:deliveredNotes.mapValues { Array($0.prefix(12)) },
                 reservation:planNotes.reservation,reviewShots:reviewNumbers,
-                pictureChecks:FilmShotPictureAudit.checkpoints(pictureFindings,starts:starts))
+                pictureChecks:FilmShotPictureAudit.checkpoints(pictureFindings,starts:starts),
+                episodeOrigin:episodeOrigin,verifiedMovieDigest:movieBefore)
             filmAgent.deliveryReport = report
             if let url = filmDeliveryReportURL() {
                 do { try FilmSavedComposition.write(report,to:url) }
@@ -3779,11 +3844,23 @@ struct FilmSeriesProgress: Codable {
         var seed: FilmEpisodeReviewSeed? = nil
         var movieDigest: String? = nil
         var packageDigest: String? = nil
+        // Older rows could record a structurally valid but unrelated movie.
+        // Only the native re-render/fresh reviewed export path sets this.
+        var movieSourceDigest: String? = nil
         var packageHold: Bool? = nil // a rejected legacy file cannot become a fresh write if removed
         var reviewNote: String? = nil
 
+        var sourceBoundMovieDigest: String? {
+            guard let packageDigest,movieSourceDigest==packageDigest else { return nil }
+            return movieDigest
+        }
+
+        var hasMovieReviewMetadata: Bool {
+            ready && packageDigest != nil && movieDigest != nil && needsReview != nil && reviewShots != nil
+        }
+
         var reviewPending: Bool {
-            !ready || packageDigest == nil || movieDigest == nil || needsReview == nil || reviewShots == nil
+            !hasMovieReviewMetadata || sourceBoundMovieDigest == nil
         }
         var requiresAttention: Bool {
             reviewPending || needsReview == true || !(reviewShots ?? []).isEmpty || reviewNote != nil
@@ -3802,6 +3879,7 @@ struct FilmSeriesProgress: Codable {
 
         mutating func record(digest:String,shots:[Int],needsReview:Bool,note:String?) {
             movieDigest = digest
+            movieSourceDigest = packageDigest
             reviewShots = Set(shots).sorted()
             self.needsReview = needsReview || !shots.isEmpty || note != nil
             reviewNote = note
@@ -3847,7 +3925,10 @@ struct FilmSeriesProgress: Codable {
         } else {
             guard saved.seed == nil,saved.castReceipt == nil,saved.castStory == nil,saved.wardrobeProof == nil,saved.index == masters.count,
                   Set(deliveries.map(\.episode)) == Set(plan.episodes.indices),
-                  deliveries.allSatisfy({ !$0.reviewPending }) else { throw bad }
+                  deliveries.allSatisfy(\.hasMovieReviewMetadata) else { throw bad }
+            // A pre-upgrade pending master was already staged from editable
+            // sources and can recover its exact bytes. This does not grant
+            // eligibility to share any of its older MP4 delivery receipts.
         }
         return saved
     }
@@ -3981,6 +4062,21 @@ enum FilmSeriesPackageReceipt {
         return data
     }
 
+    static func movieSpec(for delivery:FilmSeriesProgress.Delivery,package:URL,seconds:Int) throws -> BatchMovieSpec {
+        guard FilmAgentStory.storySeconds.contains(seconds) else { throw FilmMaster.Problem.source }
+        let audio: Bool
+        if let saved = delivery.hasAudio { audio = saved }
+        else {
+            // Legacy manifests did not persist the sound expectation.
+            // Only use the already verified, frozen package, never
+            // an editable library project that may change after delivery.
+            guard let digest=delivery.packageDigest else { throw FilmMaster.Problem.source }
+            let source=try ProjectPack.loadSources(boundData(package,digest:digest))
+            audio = source.project.audio != nil
+        }
+        return BatchMovieSpec(width:1920,height:1080,fps:24,frames:seconds*24,hasAudio:audio)
+    }
+
     static func verifyLegacy(_ data:Data, project:Project, sourceDirectory:URL) throws {
         let memberNames = try ProjectPack.storedMemberNames(data,byteLimit:migrationLimit,
             memberLimit:AudioArrangement.maximumClips+2)
@@ -4054,30 +4150,27 @@ private actor FilmEpisodeWorker {
         }
     }
 
-    func spec(for delivery:FilmSeriesProgress.Delivery,seconds:Int) throws -> BatchMovieSpec {
-        guard FilmAgentStory.storySeconds.contains(seconds) else { throw FilmMaster.Problem.source }
-        let audio: Bool
-        if let saved = delivery.hasAudio { audio = saved }
-        else {
-            // Legacy manifests did not persist the sound expectation.
-            let (source,_) = try ProjectStore.library.open(id:delivery.document)
-            audio = source.audio != nil
-        }
-        return BatchMovieSpec(width:1920,height:1080,fps:24,frames:seconds*24,hasAudio:audio)
+    func spec(for delivery:FilmSeriesProgress.Delivery,package:URL,seconds:Int) throws -> BatchMovieSpec {
+        try FilmSeriesPackageReceipt.movieSpec(for:delivery,package:package,seconds:seconds)
     }
 
-    func isVerified(_ clip:BatchMovie) async throws -> Bool {
-        guard FilmSeriesProgress.isArtifact(clip.url) else { return false }
+    func requireMovie(_ url:URL,digest:String) throws {
+        guard FilmSeriesProgress.isArtifact(url),try BatchCheckpoint.digest(url)==digest else {
+            throw BatchRenderProblem.badMedia
+        }
+    }
+
+    func hasBoundMovie(_ clip:BatchMovie,digest:String) async throws -> Bool {
         do {
+            try requireMovie(clip.url,digest:digest)
             try await NativeBatchReel.verify(clip)
+            try requireMovie(clip.url,digest:digest)
             return true
         } catch {
             try Task.checkCancellation()
             return false
         }
     }
-
-    func movieDigest(_ url:URL) throws -> String { try BatchCheckpoint.digest(url) }
 
     /// Compressed-sample validation alone cannot see a black or frozen picture.
     /// Use the single-film decoder on the actual episode, with no cloud calls.
@@ -4166,12 +4259,20 @@ private actor FilmEpisodeWorker {
         return digest
     }
 
-    func copyVideo(_ video:URL,to destination:URL) throws {
+    // Publish only the exact staged bytes after checking media. A failure
+    // must leave a previous destination untouched and never earn its receipt.
+    func publishMovie(_ video:URL,to clip:BatchMovie,expectedDigest:String? = nil) async throws -> String {
         guard FilmSeriesProgress.isArtifact(video) else { throw FilmMaster.Problem.source }
-        let temp = destination.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).mp4")
+        let temp = clip.url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at:temp) }
         try FileManager.default.copyItem(at:video,to:temp)
-        guard rename(temp.path,destination.path) == 0 else { throw FilmMaster.Problem.source }
+        let digest=try BatchCheckpoint.digest(temp)
+        guard expectedDigest.map({ $0==digest }) ?? true else { throw BatchRenderProblem.badMedia }
+        try await NativeBatchReel.verify(.init(url:temp,spec:clip.spec,digest:digest))
+        try requireMovie(temp,digest:digest)
+        try Task.checkCancellation()
+        guard rename(temp.path,clip.url.path) == 0 else { throw FilmMaster.Problem.source }
+        return digest
     }
 
     func volumes(_ packages:[(String,URL,String)]) throws -> (groups:[[(String,URL,String)]],oversized:[String]) {
@@ -4215,6 +4316,16 @@ private actor FilmEpisodeWorker {
 
 private actor FilmAgentWorker {
     private let media = FilmAgentMedia()
+
+    func episodeMovieDigest(_ url:URL) throws -> String {
+        #if ANIMUSE_FILM_HOST
+        // The package/series path is excluded on this lightweight host.
+        throw DirectionFailure("当前验证环境没有分集视频导出。")
+        #else
+        guard url.pathExtension.lowercased()=="mp4",FilmSeriesProgress.isArtifact(url) else { throw BatchRenderProblem.badMedia }
+        return try BatchCheckpoint.digest(url)
+        #endif
+    }
 
     func auditPerformance(board:DirectorBoard,cuts:[Range<Int>],project:Project) throws -> [FilmPerformanceAudit.Shot] {
         try FilmPerformanceAudit.inspect(board,cuts:cuts,project:project)

@@ -2332,7 +2332,7 @@ private struct FilmSeriesWorkbench: View {
                                 .accessibilityIdentifier("chat.series.shareMovie")
                         }
                         if job != nil {
-                            if progress.combine == true && progress.deliveries.filter(\.ready).count == progress.plan.episodes.count {
+                            if progress.combine == true && progress.deliveries.filter({ !$0.reviewPending }).count == progress.plan.episodes.count {
                                 ProgressView("核验分集并合成整片…")
                             } else {
                                 ProgressView(value:vm.filmAgent.progress ?? 0)
@@ -2354,7 +2354,7 @@ private struct FilmSeriesWorkbench: View {
                                         vm.openDocument(id:delivery.document);dismiss()
                                     }.disabled(job != nil)
                                     if delivery.reviewPending {
-                                        Text("交付核验未完成，继续制作可在本机复检")
+                                        Text("本集尚未核验；继续后将本机复检，必要时从已保存工程重新导出")
                                             .font(.caption).foregroundStyle(.orange)
                                     } else if delivery.requiresAttention {
                                         let numbers=(delivery.reviewShots ?? []).map(String.init).joined(separator:"、")

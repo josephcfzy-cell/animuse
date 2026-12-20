@@ -798,3 +798,92 @@ private func nativePackageResources() throws {
         rejected { _ = try MohoOverlay.preview(opened.project,original:url) }
     }
 }
+
+
+/// Optional real-source entry-point fixtures, prepared by switch_rename_proof.py.
+/// No fixture is checked in and no desktop application needs to open it.
+func sourceSwitchDrawingRenameChecks(_ root:URL) throws {
+    func locate(_ p:Project,group:String,child:String) throws -> (Int,Layer) {
+        let matches=p.layers.filter { $0.kind == .switchLayer && $0.name==group }
+        guard matches.count==1,let parent=matches.first,
+              let id=parent.childIDs.first(where:{ p.layer($0)?.name==child }),let i=p.layerIndex(id)
+        else { throw MohoOverlay.Failure.structure }
+        return (i,parent)
+    }
+    func edited(_ file:String,_ group:String,_ old:String,_ name:String,_ leaves:Int) throws -> MohoOverlay.Preview {
+        let url=root.appendingPathComponent(file)
+        let bytes=try Data(contentsOf:url)
+        let base=try MohoExchange.load(url).project
+        let (i,parent)=try locate(base,group:group,child:old)
+        let originalPass=try MohoOverlay.preview(base,original:url)
+        check(originalPass.output.bytes==bytes && originalPass.receipt.changedValues==0)
+        var draft=base
+        draft.layers[i].name=name
+        let result=try MohoOverlay.preview(draft,original:url)
+        check(result.receipt.changedValues==leaves && result.receipt.changes.count==1)
+        check(result.receipt.originalJSONBytes-result.receipt.preservedJSONBytes>0)
+        let returned=result.output.preview.project
+        let child=base.layers[i].id
+        guard let current=returned.layer(parent.id),let renamed=returned.layer(child) else { throw MohoOverlay.Failure.verification }
+        check(renamed.name==name && renamed.art==base.layers[i].art && renamed.parentID==parent.id)
+        check(current.childIDs==parent.childIDs)
+        check(current.anim.switchIndex.keys.map(\.time)==parent.anim.switchIndex.keys.map(\.time) &&
+              current.anim.switchIndex.keys.map(\.value)==parent.anim.switchIndex.keys.map(\.value))
+        let frames=base.frameClock.count(seconds:base.duration)!
+        for f in 0..<frames {
+            for ray in [0.0,0.5] {
+                let t=base.frameClock.seconds(f)+ray/base.frameRate
+                check(parent.anim.switchIndex.value(at:t)==current.anim.switchIndex.value(at:t))
+            }
+        }
+        let remains=try Data(contentsOf:url)
+        check(remains==bytes)
+        let patched=work.appendingPathComponent("SwitchChild-"+file)
+        try result.output.bytes.write(to:patched)
+        let reopened=try MohoExchange.load(patched).project
+        let second=try MohoOverlay.preview(reopened,original:patched)
+        check(second.receipt.changedValues==0 && second.output.bytes==result.output.bytes)
+        return result
+    }
+    func reject(_ file:String,_ group:String,_ name:String,_ proposed:String="Open_Night",
+                and other:((inout Project,Layer) -> Void)?=nil) throws {
+        let url=root.appendingPathComponent(file)
+        let before=try Data(contentsOf:url)
+        var p=try MohoExchange.load(url).project
+        let (i,parent)=try locate(p,group:group,child:name)
+        p.layers[i].name=proposed
+        other?(&p,parent)
+        do {
+            _ = try MohoOverlay.preview(p,original:url)
+            check(false,"unsafe Switch rename unexpectedly wrote a copy")
+        } catch { check(true) }
+        let remains=try Data(contentsOf:url)
+        check(remains==before)
+    }
+
+    let ayman=try edited("ayman.moho","mouth","close","Quiet_Close",2)
+    let aymanReference=try Data(contentsOf:root.appendingPathComponent("AymanRenameReference.moho"))
+    let nativeAyman=try MohoExchange.prepared(ayman.output.bytes).0
+    let oracleAyman=try MohoExchange.prepared(aymanReference).0
+    check(nativeAyman==oracleAyman)
+    let eyes=try edited("CircleEyesExcerpt.moho","Eyes_Switch","open","Open_Night",5)
+    let reference=try Data(contentsOf:root.appendingPathComponent("CircleEyesReference.moho"))
+    let nativeEyes=try MohoExchange.prepared(eyes.output.bytes).0
+    let oracleEyes=try MohoExchange.prepared(reference).0
+    check(nativeEyes==oracleEyes)
+    let members=try ZipReader.read(eyes.output.bytes)
+    check(members.map(\.name)==[MohoExchange.member,"UnmodifiedNote.txt"])
+    check(members.last?.data==Data("Opaque preserved resource\n".utf8))
+    let comment=Data("Animuse fixture - preserved comment".utf8)
+    check(eyes.output.bytes.suffix(comment.count)==comment)
+
+    try reject("ep02_sc01_open_loop_hook.moho","Mouth_Switch","closed_neutral")
+    try reject("CircleEyesUnknownConsumer.moho","Eyes_Switch","open")
+    try reject("CircleEyesExternal.moho","Eyes_Switch","open")
+    try reject("CircleEyesExcerpt.moho","Eyes_Switch","open","open_smile")
+    try reject("CircleEyesExcerpt.moho","Eyes_Switch","open",and:{ p,parent in
+        let pi=p.layerIndex(parent.id)!
+        p.layers[pi].anim.switchIndex.setKey(time:p.frameClock.seconds(7),value:1,easing:.linear)
+    })
+    print("PASS Switch child rename: original Ayman plus exact source Eyes_Switch excerpt, native roundtrip/reopen, unchanged ZIP resource, five negative cases")
+}

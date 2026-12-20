@@ -564,6 +564,126 @@ final class MohoOverlay {
         }
     }
 
+    /// Original Switch cels are addressed by sibling-local strings. An
+    /// ordinary layer rename would orphan these native names, while rebuilding
+    /// a tape from its local index track would drop setup and dormant entries.
+    private func renameDirectSwitchDrawing(_ before:inout Project,_ after:Project,_ doc:Obj) throws {
+        let edits = before.layers.indices.filter { i in
+            let l=before.layers[i]
+            return before.layer(l.parentID)?.kind == .switchLayer && !l.name.utf8.elementsEqual(after.layers[i].name.utf8)
+        }
+        guard !edits.isEmpty else { return }
+        guard edits.count==1,let i=edits.first,end==sourceEnd else { throw Failure.dependency }
+        let old=before.layers[i],new=after.layers[i]
+        var onlyName=old
+        onlyName.name=new.name
+        guard old.name != new.name,onlyName==new,old.kind == .vector,old.childIDs.isEmpty,
+              !after.layers.indices.contains(where:{ $0 != i && [old.name,new.name].contains(after.layers[$0].name) }),
+              let parent=old.parentID,let original=before.layer(parent),original==after.layer(parent),
+              original.kind == .switchLayer,original.switchChildInterpolation != true,
+              let (child,childPath,childDriven)=sourceLayers[old.id],!childDriven,Self.independent(child),
+              child["type"] as? String == "MeshLayer",child["layers"]==nil,
+              let (raw,path,driven)=sourceLayers[parent],!driven,Self.independent(raw),Self.staticOrder(raw),
+              raw["type"] as? String == "SwitchLayer",Self.off(raw["switch_interpolation"]),Self.off(raw["frame_by_frame"]),
+              let rows=raw["layers"] as? [Obj],(2...1024).contains(rows.count) else { throw Failure.dependency }
+        // Catalog entries alone (e.g. inherited Smart Bone names in Ayman)
+        // have no cel-selection values. Refuse actual String action tapes and
+        // unknown catalog topology, but preserve unrelated action metadata.
+        for catalog in [raw["actions"],child["actions"]] {
+            if let catalog {
+                guard let items=catalog as? [Obj],items.count<=256,items.allSatisfy({
+                    Set($0.keys)==["name","pose"] && ($0["name"] as? String)?.isEmpty==false && Self.integer($0["pose"])==0
+                }) else { throw Failure.dependency }
+            }
+        }
+        let ids=rows.compactMap { ($0["uuid"] as? String).flatMap(UUID.init(uuidString:)) }
+        let names=rows.compactMap { $0["name"] as? String }
+        let beforeNames=original.childIDs.compactMap { before.layer($0)?.name }
+        guard ids.count==rows.count,names.count==rows.count,beforeNames.count==rows.count,ids==original.childIDs,
+              zip(names,beforeNames).allSatisfy({ $0.0.utf8.elementsEqual($0.1.utf8) }),
+              let slot=ids.firstIndex(of:old.id),childPath==path+["layers",String(slot)],
+              !before.actionList.contains(where:{ $0.layers[parent]?.switchIndex.keys.isEmpty == false }),
+              !original.anim.switchIndex.isMuted,original.anim.switchIndex.modifier==nil else { throw Failure.dependency }
+        var renamed=names
+        renamed[slot]=new.name
+        let originalIndex=try MohoSwitch.index(names)
+        _ = try MohoSwitch.index(renamed)
+
+        guard let tape=raw["switch_keys"] as? Obj,Set(tape.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+              tape["type"] as? String=="String",Self.off(tape["ref"]),Self.off(tape["mute"]),
+              let times=tape["when"] as? [Any],let frames=tape["when"] as? [Int],frames.first==0,
+              let values=tape["val"] as? [String],let curves=tape["interp"] as? [Obj],
+              (1...MohoSwitch.maxKeys).contains(frames.count),times.count==frames.count,
+              frames.count==values.count,frames.count==curves.count,
+              times.allSatisfy({ Self.integer($0) != nil }),frames.allSatisfy({ (0...2_000_000).contains($0) }),
+              zip(frames,frames.dropFirst()).allSatisfy({ $0.0 < $0.1 }),
+              curves.allSatisfy({ c in
+                  Set(c.keys)==Set(interp.keys) && [0,1,9].contains(Self.integer(c["im"]) ?? -1) &&
+                  Self.integer(c["in"])==1 && Self.integer(c["h"])==0 && Self.integer(c["t"])==0 &&
+                  Self.off(c["s"]) && Self.smartValue(c["v1"],limit:2_000_000) != nil &&
+                  Self.smartValue(c["v2"],limit:2_000_000) != nil
+              }) else { throw Failure.dependency }
+        for (f,name) in zip(frames,values) {
+            if f==0 && name.isEmpty { continue }
+            guard let j=originalIndex[name],names[j].utf8.elementsEqual(name.utf8) else { throw Failure.dependency }
+        }
+        let valuePath=path+["switch_keys","val"], namePath=childPath+["name"]
+        try isolatedSwitchName(doc,old:old.name,new:new.name,id:old.id,name:namePath,values:valuePath)
+
+        var count=0
+        for j in values.indices where values[j].utf8.elementsEqual(old.name.utf8) {
+            try splice.replace(valuePath+[String(j)],new.name)
+            count += 1
+        }
+        try splice.replace(namePath,new.name)
+        try reserve(frameCount)
+        let clock=p.frameClock,pictures=frameCount
+        let expected=Self.clean(original.anim.switchIndex)
+        let target=new.name,childID=new.id
+        checks.append { copy in
+            guard let group=copy.layer(parent),group.childIDs==ids,
+                  Self.clean(group.anim.switchIndex)==expected,
+                  let drawing=copy.layer(childID),drawing.parentID==parent,drawing.name.utf8.elementsEqual(target.utf8)
+            else { throw Failure.verification }
+            try Self.verify([expected],against:[group.anim.switchIndex],count:pictures,clock:clock)
+        }
+        before.layers[i].name=target
+        changes.append("切换子画稿 · 仅更换名称与 \(count) 个原始名称引用；保留子层 UUID、设置帧、原时刻和插值")
+    }
+
+    /// Refuse ambiguous exact-name references anywhere, including unreadable
+    /// layer kinds, and recognized active layer references to this UUID.
+    /// Never resolve paths. The identified name and already-validated value
+    /// tape are the only name occurrences permitted by this subset.
+    private func isolatedSwitchName(_ doc:Obj,old:String,new:String,id:UUID,name:[String],values:[String]) throws {
+        let watched=Set([old,new])
+        var budget=450_000
+        var path=[String]()
+        func walk(_ value:Any) throws {
+            budget -= 1
+            guard budget>=0,path.count<=MohoExchange.maxJSONDepth else { throw Failure.budget }
+            if path==name || path==values { return }
+            if let text=value as? String {
+                guard !watched.contains(text),
+                      path.last != "layer_ref_uuid" || UUID(uuidString:text) != id else { throw Failure.dependency }
+            } else if let row=value as? Obj {
+                for (k,v) in row {
+                    guard !watched.contains(k) else { throw Failure.dependency }
+                    path.append(k)
+                    try walk(v)
+                    path.removeLast()
+                }
+            } else if let list=value as? [Any] {
+                for (j,v) in list.enumerated() {
+                    path.append(String(j))
+                    try walk(v)
+                    path.removeLast()
+                }
+            }
+        }
+        try walk(doc)
+    }
+
     private func prepare(_ base: Project, _ doc: Obj) throws {
         guard base.canvasWidth == p.canvasWidth, base.canvasHeight == p.canvasHeight,
               base.frameClock == p.frameClock, base.layers.map(\.id) == p.layers.map(\.id),
@@ -588,6 +708,7 @@ final class MohoOverlay {
         guard sourceBones.count == p.bones.count else { throw Failure.structure }
         var before = try canonical(base)
         let after = try canonical(p)
+        try renameDirectSwitchDrawing(&before,after,doc)
         if end != sourceEnd {
             try extend(doc)
             before.duration = after.duration

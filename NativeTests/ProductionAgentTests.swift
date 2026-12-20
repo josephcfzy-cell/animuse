@@ -337,7 +337,11 @@ final class ProductionAgentTests:XCTestCase {
         item.packageDigest="frozen-package"
         XCTAssertEqual(item.reviewShots,[1,2])
         XCTAssertTrue(item.requiresAttention)
-        XCTAssertTrue(item.matchesReview("old"))
+        XCTAssertNil(item.sourceBoundMovieDigest)
+        XCTAssertFalse(item.matchesReview("old"),"A legacy movie digest cannot prove that the frozen package was rendered")
+        item.record(digest:"rendered",shots:[2,1,2],needsReview:false,note:nil)
+        XCTAssertEqual(item.movieSourceDigest,"frozen-package")
+        XCTAssertTrue(item.matchesReview("rendered"))
         XCTAssertFalse(item.matchesReview("different"))
         item.invalidateReview()
         let data = try PropertyListEncoder().encode(item)
@@ -346,7 +350,11 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertEqual(restored.packageDigest,"frozen-package")
         XCTAssertEqual(restored.seed?.starts,[0,48,96,144])
         XCTAssertEqual(restored.seed?.previewFrames,[10,24,35])
-        XCTAssertFalse(restored.matchesReview("old"))
+        XCTAssertFalse(restored.matchesReview("rendered"))
+        XCTAssertEqual(restored.sourceBoundMovieDigest,"rendered","Invalidating a review must retain the exact replay source")
+        restored.packageDigest="different-package"
+        XCTAssertNil(restored.sourceBoundMovieDigest)
+        restored.packageDigest="frozen-package"
         restored.record(digest:"new",shots:[],needsReview:false,note:"复核移焦")
         restored.ready = true
         XCTAssertTrue(restored.requiresAttention)

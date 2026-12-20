@@ -123,7 +123,7 @@ ordered(run, "func save() throws", "func finishPending(activate:Bool)", "library
         "func stage(", "library.stagePublication", "next.pendingPublication =", "try store(next)",
         "try finishPending(activate:false)", "for (i,episode)", "stageEpisode:", "await startConversationFilm(",
         "worker.verifiedPackage(delivered,at:package)", "run.deliveries[index].packageDigest = digest",
-        "copyVideo", "worker.volumes", "try stage(master", "try finishPending(activate:true)")
+        "worker.publishMovie", "worker.volumes", "try stage(master", "try finishPending(activate:true)")
 assert "try check()" in run and "run.deliveries[index].ready = true" in run
 retake = between(movie, "func prepareFilmMotionReview(", "func repairInstalledFilmShot(")
 ordered(retake, "DirectorService(", "provider.ask(ShotMotionRetake.self", "worker.motionReview",
@@ -180,7 +180,7 @@ assert "chat.agent.review" in chat
 # Only fully installed episodes can be joined with no model configuration.
 ordered(run, "completed.isSubset(of:requested)", "let needsCloud = completed != requested",
         "localJoin == run.plan.id, !needsCloud", "if delivered == nil", "guard effectivePlannerKind == .cloud",
-        "worker.isVerified(clip)", "NativeBatchReel.verify(clip)", "let reviewed = run.deliveries[index].movieDigest",
+        "worker.hasBoundMovie(clip,digest:expected)", "worker.publishMovie", "let reviewed = run.deliveries[index].sourceBoundMovieDigest",
         "movies.append(BatchMovie(url:video,spec:spec,digest:reviewed))",
         "run.deliveries[index].ready = true", "movies.count == run.plan.episodes.count",
         "run.combinedDigest = try await worker.join(movies", "run.combined = true", "run.finished = true")
@@ -269,11 +269,13 @@ for n in range(3,25):
             assert len(kept)==n-2-int(recall not in matched)
 
 # A pending job can never be counted as checked, including on relaunch.
-ordered(run, "localRecheck == run.plan.id, !needsCloud", "stageEpisode:", "seed:seed", "worker.isVerified(clip)",
-        "delivered.matchesReview(priorDigest)", "invalidateReview()", "try save()", "worker.copyVideo",
-        "NativeBatchReel.verify(clip)", "worker.recheck(clip", "worker.movieDigest(video) == digest",
-        ".record(digest:digest,shots:result.shots", "let reviewed = run.deliveries[index].movieDigest",
+ordered(run, "localRecheck == run.plan.id, !needsCloud", "stageEpisode:", "seed:seed", "worker.hasBoundMovie(clip,digest:expected)",
+        "delivered.matchesReview(priorDigest)", "invalidateReview()", "try save()", "worker.publishMovie",
+        "worker.requireMovie(clip.url,digest:digest)", "worker.recheck(clip", "worker.requireMovie(clip.url,digest:digest)",
+        ".record(digest:digest,shots:result.shots", "let reviewed = run.deliveries[index].sourceBoundMovieDigest",
         "movies.append(BatchMovie(url:video,spec:spec,digest:reviewed))", ".ready = true", "try save()")
+ordered(movie, "func publishMovie(_ video:", "NativeBatchReel.verify(.init(url:temp", "requireMovie(temp,digest:digest)",
+        "rename(temp.path,clip.url.path)")
 ordered(movie, "func recheck(_ clip:", "FilmAgentMedia.verify(clip.url", "flagged.formUnion(pictures",
         "FilmAgentMedia.verifySound(clip.url", "flagged.formUnion(receipt.findings")
 assert "run.deliveries.filter { $0.requiresAttention }" in run

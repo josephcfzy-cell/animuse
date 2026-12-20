@@ -20,7 +20,7 @@ def ordered(text, *keys):
 
 
 ordered(app, "let digest = try await worker.verifiedPackage", "run.deliveries[index].packageDigest = digest",
-        "invalidateReview()", "try save()", "let validFile = try await worker.isVerified", "delivered.matchesReview",
+        "invalidateReview()", "try save()", "worker.hasBoundMovie", "delivered.matchesReview",
         "try await worker.recheck", "run.deliveries[index].ready = true", "let packages = try", "worker.volumes(packages)")
 ordered(app, "if let expected = delivery.packageDigest", "try verifiedFile(file,digest:expected)", "return expected",
         "if let attrs", "try verifyLegacy(bytes,project:source()", "try verifiedFile(file,digest:before)", "return before",
@@ -31,7 +31,8 @@ ordered(app, "let memberNames = try ProjectPack.storedMemberNames", "let pack = 
 ordered(codec, "static func storedMemberNames", "byteLimit).contains(data.count)", "memberLimit).contains(n)",
         "size <= remaining", "names.insert(name).inserted", "remaining -= size", "return names", "memberLimit:32")
 assert "FilmSeriesPackageReceipt.boundData(package" in app and "PortableMedia.fingerprint(source.pack).sha256 == digest" in app
-assert "!ready || packageDigest == nil || movieDigest == nil" in app
+assert "ready && packageDigest != nil && movieDigest != nil" in app
+assert "!hasMovieReviewMetadata || sourceBoundMovieDigest == nil" in app
 assert ui.count("ShareLink(item:ReviewedSeriesArtifact(") == 3
 assert "Task.detached(priority:.utility)" in ui and "FilmSeriesPackageReceipt.shareSnapshot(" in ui
 assert "func testSeriesEditablePackageBindingAndLegacyMigration()" in tests
