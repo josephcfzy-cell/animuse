@@ -393,3 +393,52 @@ for n in range(1,121):
         assert all(0<=f-2 and f+width+1<n for f in candidates)
 print("PASS source + reference math:",duels,"duel clocks and roles,",patches,"local patch positions")
 print("PASS source + index reference: local continuity protections, binding fallback, episode review and recovery")
+
+# Actor artwork can be revised, cached, mirrored and installed by different
+# paths. All routes need the same palette and geometry protections.
+art = (app / "App/DirectorArt.swift").read_text()
+ordered(art,"enum DirectorCelPaint", "hint.count == 4", "shape.gradient == nil",
+        "edge-0.008", "edge+0.008", "return part.withArt(art)")
+ordered(art,"cel:paths.count == piece.paths.count ? piece.cel : nil",
+        "piece.paths.filter(Self.usableContour)", "part.art.shapes.count == p.paths.count",
+        "DirectorCelPaint.apply(p.cel,to:part)", "part.withLimb(chain)")
+ordered(art,"func distinctPortrait(", "normalized(_ art:", "Set(profile).subtracting(reference)",
+        "changed(next,other),changed(other,next)", "redrawn(next,profile", "redrawn(other,reference")
+ordered(art,"func matchedPaint(", "matches.count == 1", "DirectorCelPaint.match(",
+        "static func fittingSpeech(", "mouths.count == 4", "AffineTransform.translation(head.pivot)",
+        "AffineTransform.translation(-face.pivot)", "face.art.transformed(by:transform)",
+        "VectorArt(shapes:paths).transformed(by:transform)", "head.withArt(replacement) : $0")
+ordered(service,"func drawActorAngle(", "master.modelSheet", "master.matchedPaint(",
+        "anchor.validateAngle(", "checkOtherView(", "master.validateAngle(",
+        "func redrawOriginalActor(", "master.modelSheet", "try anchor.validate(parts)",
+        "try master.validate(parts)", "DirectorIdentityAnchor.fittingSpeech(", "drawing.fittedGuide(")
+ordered(movie,"var modelParts:[DirectorPart]?", "modelParts:modelParts?.map",
+        "addingSpeech:true", "modelParts = modelParts ?? reused", "master.matchedPaint(previous)",
+        "master.validateAngle(", "checkOtherView(", "modelParts = previous.parts",
+        "DirectorDrawing.detailNotes(")
+ordered(stage,"try anchor.validateAngle(drawing", "DirectorIdentityAnchor.checkOtherView(",
+        "install(.drawing(drawing)")
+from math import isclose, radians, cos, sin, hypot
+for degree in range(360):
+    dx,dy = (f(radians(degree))/2 for f in (cos,sin))
+    a,b = (0.5-dx,0.5-dy),(0.5+dx,0.5+dy)
+    assert all(0 <= v <= 1 for v in a+b)
+    assert isclose(hypot(a[0]-b[0],a[1]-b[1]),1)
+    assert isclose(1-a[0],b[0],abs_tol=1e-12)
+for edge in range(40,86):
+    assert 0 < edge/100-.008 < edge/100+.008 < 1
+for channel in range(256):
+    shades = [(channel*(100-d)+50)//100 for d in range(8,33)]
+    assert 0 <= min(shades) <= max(shades) <= channel
+    assert shades == sorted(shades,reverse=True)
+    if channel >= 38: assert shades[0] < channel
+# All lips and eyes must move in register with the neck, even off centre.
+for percent in range(75,134):
+    scale = percent/100
+    for neck in (-60,0,43):
+        for pivot in (-80,7,55):
+            def fitted(x): return neck+scale*(x-pivot)
+            assert fitted(pivot) == neck
+            for eye,lip in [(-421,-355),(-397,-365),(-450,-361),(-415,-332)]:
+                assert isclose(fitted(lip)-fitted(eye),scale*(lip-eye))
+print("PASS source + reference math: actor art, 360 light directions, 6400 shades, 2124 neck registrations")

@@ -896,6 +896,10 @@ struct DirectorBoard: Codable, Equatable {
                                trial:DirectorStage.SupportTrial? = nil) throws {
         try requireDuelArt(parts)
         if checkTurn { try requireTurnLegArt(actor,parts:parts) }
+        if checkTurn,cast.indices.contains(actor) {
+            let notes = DirectorDrawing.detailNotes(parts,style:sharedArtDirection+" "+cast[actor].design)
+            if !notes.isEmpty { throw DirectionFailure(notes.joined(separator:"。")) }
+        }
         if trial?.pairedWalk == true { try Self.requirePairLegs(parts) }
         if needsSeparatedPerformance(actor) {
             for label in ["近臂","远臂","近腿","远腿"] {
@@ -3094,9 +3098,12 @@ extension DirectorService {
     }
 
     @MainActor
-    func drawActorAngle(_ view:DirectorBoard.ActorView,board:DirectorBoard,original:[DirectorPart]) async throws -> [DirectorPart] {
+    func drawActorAngle(_ view:DirectorBoard.ActorView,board:DirectorBoard,original:[DirectorPart],
+                        modelParts:[DirectorPart]? = nil,design:String? = nil,
+                        otherView:[DirectorPart]? = nil) async throws -> [DirectorPart] {
         let role = board.cast[view.actor]
         let anchor = try DirectorIdentityAnchor(parts:original)
+        let master = try modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
         let viewText = view.angle == .front
             ? "front view, looking into the camera, two visible eyes on a human face"
             : "rear view, back of the head and clothing toward camera, no front facial features"
@@ -3107,11 +3114,14 @@ extension DirectorService {
         let palm = board.anglePalmViews.contains(view)
         let pairing = paired ? "\nFor a continuous turn use the same contour count and corresponding paint order in each part: " +
             contours.sorted(by:{ $0.key < $1.key }).map { "\($0.key)=\($0.value)" }.joined(separator:", ") : ""
-        let input = role.name+" · "+role.design+"\n"+board.sharedArtDirection+"\n"+anchor.prompt
+        let input = [role.name+" · "+(design ?? role.design),board.sharedArtDirection,
+                     anchor.prompt,master.modelSheet].joined(separator:"\n")
         let legs = board.turnArtHint(view.actor,view:view) + DirectorBoard.hingeArtInstruction
         let response = try await ask(DirectorDrawing.self,system:directions+pairing+legs+(palm ? DirectorStage.anglePalmInstruction : ""),input:input,validate:{ drawing in
-            let parts = try drawing.parts()
+            let parts = try master.matchedPaint(drawing.parts())
             try anchor.validateAngle(parts,against:original)
+            try DirectorIdentityAnchor.checkOtherView(parts,other:otherView)
+            if modelParts != nil { try master.validateAngle(parts,against:original) }
             try DirectorStage.requireHandshakeArm(palm,in:parts)
             if paired, !parts.allSatisfy({ contours[$0.joint] == $0.art.shapes.count }) {
                 throw DirectionFailure("连续转身的两份原画必须按部件保留相同轮廓数量和绘制顺序。")
@@ -3121,40 +3131,59 @@ extension DirectorService {
                 try board.requireTurnLegArt(view.actor,view:view,parts:try drawing.parts())
             }
         })
-        return try response.parts()
+        return try master.matchedPaint(response.parts())
     }
 
     /// Redraw the same actor, preserving required joint conventions and all
     /// mouth/expression artwork as one coherent asset. Never mix old lips with a new head.
     @MainActor
     func redrawOriginalActor(_ i:Int,board:DirectorBoard,speaking:Bool,original:DirectorStage.Source,
-                             trial:DirectorStage.SupportTrial? = nil) async throws
+                             trial:DirectorStage.SupportTrial? = nil,modelParts:[DirectorPart]? = nil,
+                             design:String? = nil,addingSpeech:Bool = false) async throws
         -> (parts:[DirectorPart],mouths:[[VectorShape]]?,guide:DirectorDrawing.Speaking.Guide?) {
         guard board.cast.indices.contains(i) else { throw DirectionFailure("原创角色序号无效。") }
         guard case .drawing(let parts) = original else {
             throw DirectionFailure("角色返修仅适用于本次原创矢量角色。")
         }
         let anchor = try DirectorIdentityAnchor(parts:parts)
+        let master = try modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
+        let purpose = addingSpeech
+            ? "\nThe existing actor needs mouth cels. Return the complete character for registration. Keep the head silhouette, hair, facial proportions and neck pivot unchanged. Only the new head and mouth cels will be installed."
+            : "\nVisual review rejected this actor. Improve silhouette, costume detail and anatomical joint overlaps."
         let role = board.cast[i], arm = board.needsTimedArm(i)
         let specification = DirectorDrawing.instructions + board.performanceArtInstruction(i) + (arm ? DirectorDrawing.timedArmInstruction : "") +
             (board.needsHandoff ? DirectorStage.handoffArmInstruction : board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") +
             board.turnArtHint(i) + DirectorBoard.hingeArtInstruction +
-            "\nVisual review rejected this actor. Redraw the SAME named character with faithful identity, proportions, silhouette, costume, anatomical joint overlaps and consistent art direction. For travelling characters use strict side profile and articulated near/far arms and legs."
-        let description = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")+"\nShared art direction: "+board.sharedArtDirection
-            + "\n" + anchor.prompt
+            purpose + " Preserve the SAME character and costume. For travelling characters use strict side profile and articulated near/far arms and legs."
+        let description = [role.name+" · "+(design ?? role.design)+(i == 0 ? " facing right" : " facing left"),
+                           "Shared art direction: "+board.sharedArtDirection,anchor.prompt,master.modelSheet].joined(separator:"\n")
         func validateParts(_ parts:[DirectorPart]) throws {
             try anchor.validate(parts)
+            if modelParts != nil { try master.validate(parts) }
             try board.requirePerformanceArt(i,parts:parts,trial:trial)
             if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
             else { try DirectorDrawing.requireArm(arm,in:parts) }
         }
         if speaking {
-            let drawing = try await ask(DirectorDrawing.Speaking.self,system:specification+"\n"+DirectorDrawing.Speaking.instructions+"\n"+DirectorDrawing.Speaking.actingInstructions,input:description) { try validateParts($0.checked().parts) }
-            let art = try drawing.checked()
-            return (art.parts,art.poses,art.guide)
+            func take(_ drawing:DirectorDrawing.Speaking) throws
+                -> (parts:[DirectorPart],mouths:[[VectorShape]],guide:DirectorDrawing.Speaking.Guide?) {
+                let art = try drawing.checked()
+                let matched = try master.matchedPaint(art.parts)
+                if !addingSpeech { return (matched,art.poses,art.guide) }
+                let fitted = try DirectorIdentityAnchor.fittingSpeech(matched,mouths:art.poses,onto:parts)
+                let guide = art.guide == nil ? nil : drawing.fittedGuide(parts:fitted.parts,poses:fitted.mouths)
+                return (fitted.parts,fitted.mouths,guide)
+            }
+            let drawing = try await ask(DirectorDrawing.Speaking.self,system:specification+"\n"+DirectorDrawing.Speaking.instructions+"\n"+DirectorDrawing.Speaking.actingInstructions,input:description) {
+                try validateParts(take($0).parts)
+            }
+            let art = try take(drawing)
+            return (art.parts,art.mouths,art.guide)
         }
-        let drawing = try await ask(DirectorDrawing.self,system:specification,input:description) { try validateParts($0.parts()) }
-        return (try drawing.parts(),nil,nil)
+        let drawing = try await ask(DirectorDrawing.self,system:specification,input:description) {
+            try validateParts(master.matchedPaint($0.parts()))
+        }
+        return (try master.matchedPaint(drawing.parts()),nil,nil)
     }
 }
 

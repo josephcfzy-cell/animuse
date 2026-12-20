@@ -387,12 +387,16 @@ private struct FilmSavedComposition: Codable {
         var facingRight: Bool? = nil
         var identity: UUID? = nil
         var angles: [DirectorBoard.ActorAngle:[DirectorPart]]? = nil
+        // Keep the first approved design across later voice work and
+        // successive repairs. Untouched actors need no second art copy.
+        var modelParts:[DirectorPart]? = nil
 
         func reflected() -> Self {
             let mirror = AffineTransform.scale(-1,1)
             return .init(role:role,parts:parts.map { $0.lookingLeft() },
                          mouths:mouths?.map { VectorArt(shapes:$0).transformed(by:mirror).shapes },guide:guide,
-                         facingRight:facingRight.map { !$0 },identity:identity,angles:angles)
+                         facingRight:facingRight.map { !$0 },identity:identity,angles:angles,
+                         modelParts:modelParts?.map { $0.lookingLeft() })
         }
     }
     struct Cast: Codable {
@@ -1761,6 +1765,7 @@ extension AppModel {
                         .init(role:role,parts:$0,mouths:resume?.mouths[i],guide:resume?.eyeGuides[i])
                     }
                     let reused = actor?.parts
+                    var modelParts = actor?.modelParts
                     if assets.actorIDs.indices.contains(i) {
                         sources.append(.branch(assets.actorIDs[i]))
                     } else if let reused {
@@ -1770,8 +1775,11 @@ extension AppModel {
                         else { try DirectorDrawing.requireArm(board.needsTimedArm(i),in:reused) }
                         if needsMouth, actor?.mouths == nil {
                             update("补绘已选演员的口型",0.25,"校验原演员的部件、比例和主色")
-                            let art = try await client.redrawOriginalActor(i,board:board,speaking:true,original:.drawing(reused),trial:trial)
+                            let art = try await client.redrawOriginalActor(i,board:board,speaking:true,original:.drawing(reused),trial:trial,
+                                modelParts:modelParts,design:actor?.role.design,addingSpeech:true)
                             try check()
+                            modelParts = modelParts ?? reused
+                            filmAgent.steps.append(role.name+" · 头部与口型已对齐原颈部轴点，沿用原服装和肢体绑定")
                             sources.append(.drawing(art.parts))
                             drawnMouths[i] = art.mouths
                             eyeGuides[i] = art.guide
@@ -1867,7 +1875,8 @@ extension AppModel {
                         var bank = actor?.angles ?? [:]
                         func checkpointActor() {
                             progress?.actors[i] = .init(role:actor?.role ?? role,parts:parts,mouths:drawnMouths[i],
-                                guide:eyeGuides[i],facingRight:i == 0,identity:identity,angles:bank.isEmpty ? nil : bank)
+                                guide:eyeGuides[i],facingRight:i == 0,identity:identity,angles:bank.isEmpty ? nil : bank,
+                                modelParts:modelParts)
                             saveProgress()
                         }
                         checkpointActor()
@@ -1875,18 +1884,25 @@ extension AppModel {
                         for view in required {
                             phase = "角色原画 · "+view.angle.label
                             let anchor = try DirectorIdentityAnchor(parts:parts)
+                            let master = try modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
                             let previous = bank[view.angle] ?? resume?.actorAngles[view]
+                            let opposite = DirectorBoard.ActorView(actor:i,angle:view.angle == .front ? .back : .front)
+                            let other = actorAngles[opposite]
                             let drawing: [DirectorPart]
                             let paired = board.shots.contains { $0.actorView == view && $0.turnIntoView == true }
                             let needsPalm = board.anglePalmViews.contains(view)
                             let counts = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0.art.shapes.count) })
-                            if let previous, (try? anchor.validateAngle(previous,against:parts)) != nil,
-                               (try? DirectorStage.requireHandshakeArm(needsPalm,in:previous)) != nil,
-                               !paired || previous.allSatisfy({ counts[$0.joint] == $0.art.shapes.count }) {
-                                drawing = previous
+                            if let previous,let matched = try? master.matchedPaint(previous),
+                               (try? anchor.validateAngle(matched,against:parts)) != nil,
+                               (try? master.validateAngle(matched,against:parts)) != nil,
+                               (try? DirectorIdentityAnchor.checkOtherView(matched,other:other)) != nil,
+                               (try? DirectorStage.requireHandshakeArm(needsPalm,in:matched)) != nil,
+                               !paired || matched.allSatisfy({ counts[$0.joint] == $0.art.shapes.count }) {
+                                drawing = matched
                             } else {
                                 update("绘制 \(role.name) 的\(view.angle.label)原画",0.36)
-                                drawing = try await client.drawActorAngle(view,board:board,original:parts)
+                                drawing = try await client.drawActorAngle(view,board:board,original:parts,
+                                    modelParts:modelParts,design:actor?.role.design,otherView:other)
                                 try check()
                             }
                             bank[view.angle] = drawing
@@ -2018,14 +2034,19 @@ extension AppModel {
                     var revisedAngles = script.actorAngles
                     let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i,angle in
                         guard revisedSources.indices.contains(i) else { throw DirectionFailure("找不到需返修的角色原画。") }
+                        let savedActor = progress?.actors[i]
                         if let angle, case .drawing(let original) = revisedSources[i] {
                             let view = DirectorBoard.ActorView(actor:i,angle:angle)
-                            revisedAngles[view] = try await reviewer.drawActorAngle(view,board:board,original:original)
+                            let opposite = DirectorBoard.ActorView(actor:i,angle:angle == .front ? .back : .front)
+                            let other = revisedAngles[opposite]
+                            revisedAngles[view] = try await reviewer.drawActorAngle(view,board:board,original:original,
+                                modelParts:savedActor?.modelParts ?? savedActor?.parts,design:savedActor?.role.design,otherView:other)
                             try check()
                             return
                         }
                         let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil,original:revisedSources[i],
-                                                                        trial:DirectorStage.SupportTrial(cuts:board.cuts(seconds),brief:brief))
+                            trial:DirectorStage.SupportTrial(cuts:board.cuts(seconds),brief:brief),
+                            modelParts:savedActor?.modelParts,design:savedActor?.role.design)
                         try check()
                         revisedSources[i] = .drawing(art.parts)
                         drawnMouths[i] = art.mouths
@@ -2081,8 +2102,13 @@ extension AppModel {
                             let previous = progress?.actors[i]
                             var bank = previous?.angles ?? [:]
                             for (view,art) in script.actorAngles where view.actor == i { bank[view.angle] = art }
-                            progress?.actors[i] = .init(role:board.cast[i],parts:parts,mouths:drawnMouths[i],
-                                guide:eyeGuides[i],facingRight:i == 0,identity:previous?.identity ?? UUID(),angles:bank.isEmpty ? nil : bank)
+                            var modelParts = previous?.modelParts
+                            if let previous,modelParts == nil,previous.parts.map(\.art) != parts.map(\.art) {
+                                modelParts = previous.parts
+                            }
+                            progress?.actors[i] = .init(role:previous?.role ?? board.cast[i],parts:parts,mouths:drawnMouths[i],
+                                guide:eyeGuides[i],facingRight:i == 0,identity:previous?.identity ?? UUID(),
+                                angles:bank.isEmpty ? nil : bank,modelParts:modelParts)
                         }
                     }
                     saveProgress()
@@ -2137,6 +2163,10 @@ extension AppModel {
                     if parts.contains(where:{ $0.trail != nil }) { throw DirectionFailure("无法核对柔性骨链所属的原画角色。") }
                     continue
                 }
+                let detailNotes = DirectorDrawing.detailNotes(parts,style:board.sharedArtDirection+" "+role.design)
+                for note in detailNotes { filmAgent.steps.append(role.name+" · 原画待核对 · "+note) }
+                let painted = parts.flatMap { $0.art.shapes }.filter { $0.gradient != nil }.count
+                if painted > 0 { filmAgent.steps.append("\(role.name) · \(painted) 处可编辑赛璐璐分色") }
                 let hingeLayers = root.childIDs.compactMap { film.layer($0) }.filter {
                     $0.tags.contains("director:hinge-correction") && $0.hasSmartShapes
                 }

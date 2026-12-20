@@ -5604,6 +5604,10 @@ enum DirectorStage {
             for view in views.filter({ $0.actor == actor }).sorted(by:{ $0.angle.rawValue < $1.angle.rawValue }) {
                 guard let drawing = art[view] else { throw DirectionFailure("找不到已通过检查的角度原画。") }
                 try anchor.validateAngle(drawing,against:parts)
+                if view.angle == .front {
+                    let back = DirectorBoard.ActorView(actor:actor,angle:.back)
+                    if views.contains(back) { try DirectorIdentityAnchor.checkOtherView(drawing,other:art[back]) }
+                }
                 var rig = try install(.drawing(drawing),name:board.cast[actor].name+" · "+view.angle.label,
                                       index:actor,original:original,into:&p,reusingShadow:rigs[actor].shadow)
                 let root = rig.base

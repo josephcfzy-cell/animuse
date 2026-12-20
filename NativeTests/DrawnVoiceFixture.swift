@@ -971,9 +971,27 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             var pieces = try XCTUnwrap(json["pieces"] as? [[String:Any]])
             let head = try XCTUnwrap(pieces.firstIndex(where:{ $0["part"] as? String == "头" }))
             var paths = try XCTUnwrap(pieces[head]["paths"] as? [String])
-            for i in 0..<5 {
-                let x = 20+5*i+offset
-                paths.append("FFD3A0 M \(x) -370 L \(x+9) -370 L \(x+4) -362 Z")
+            if offset == 0 {
+                paths = [
+                    "162238 M -92 -410 Q -111 -512 6 -510 Q 117 -512 96 -406 L 75 -355 L -78 -355 Z",
+                    "EDA26E M -76 -424 Q 0 -499 76 -424 Q 65 -335 7 -331 Q -67 -335 -76 -424 Z",
+                    "162238 M -86 -414 Q -79 -499 4 -487 L 87 -424 L 4 -445 L -12 -417 L -22 -440 Z",
+                    "162238 M -50 -411 Q -29 -427 -15 -408 Q -31 -400 -50 -411 Z",
+                    "162238 M 50 -411 Q 29 -427 15 -408 Q 31 -400 50 -411 Z",
+                    "CC7056 M -13 -365 Q 0 -359 13 -365 Q 1 -354 -13 -365 Z"]
+            } else if offset > 0 {
+                paths = [
+                    "162238 M -95 -413 Q -86 -513 0 -510 Q 94 -514 98 -427 L 71 -342 L 42 -363 L 14 -325 L -31 -351 L -48 -331 Z",
+                    "354266 M -73 -452 Q -44 -501 -9 -490 L -32 -479 L -27 -471 Z",
+                    "354266 M 42 -465 Q 72 -454 80 -421 L 67 -433 Z",
+                    "1C2036 M -48 -392 L 3 -339 L -27 -350 Z",
+                    "1C2036 M 31 -374 L 65 -399 L 45 -355 Z"]
+            } else {
+                // Extra small marks on an unchanged profile are not a new view.
+                for i in 0..<6 {
+                    let x = 20+5*i
+                    paths.append("FFD3A0 M \(x) -370 L \(x+9) -370 L \(x+4) -362 Z")
+                }
             }
             pieces[head]["paths"] = paths
             json["pieces"] = pieces
@@ -981,6 +999,13 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         }
         let anchor = try DirectorIdentityAnchor(parts:original)
         XCTAssertThrowsError(try anchor.validateAngle(original,against:original))
+        XCTAssertThrowsError(try anchor.validateAngle(changedHead(-1),against:original))
+        let copied = try changedHead(0)
+        XCTAssertThrowsError(try DirectorIdentityAnchor.checkOtherView(copied,other:copied))
+        let profile = try XCTUnwrap(original.first { $0.joint == "头" }).art
+        let translated = profile.transformed(by:.translation(Vec2(6,-3)))
+        XCTAssertFalse(DirectorIdentityAnchor.distinctPortrait(translated,from:profile))
+        XCTAssertFalse(DirectorIdentityAnchor.distinctPortrait(profile.transformed(by:.scale(-0.9,1.1)),from:profile))
         XCTAssertThrowsError(try anchor.validateAngle(original.map { $0.lookingLeft() },against:original))
         let front = DirectorBoard.ActorView(actor:0,angle:.front)
         let back = DirectorBoard.ActorView(actor:0,angle:.back)
@@ -1806,6 +1831,98 @@ final class DirectorIdentityAnchorTests: XCTestCase {
         XCTAssertThrowsError(try anchor.validate(revised), file:file, line:line) { error in
             XCTAssertTrue((error as? DirectionFailure)?.message.contains(reason) == true, "\(error)")
         }
+    }
+
+    func testDetailReviewRespectsIntentionalSilhouettesAndFloatingHeads() throws {
+        let plain = [DirectorPart("头",0,-460,Self.box("224477",-45,-505,90,90)),
+                     DirectorPart("躯干",0,-280,Self.box("224477",-60,-350,120,160))]
+        XCTAssertTrue(DirectorDrawing.detailNotes(actor(),style:"动画").isEmpty)
+        XCTAssertEqual(DirectorDrawing.detailNotes(plain,style:"动画").count,3)
+        XCTAssertEqual(DirectorDrawing.detailNotes(plain,style:"悬浮机器人").count,2)
+        XCTAssertTrue(DirectorDrawing.detailNotes(plain,style:"剪影").isEmpty)
+    }
+
+    func testWardrobeAndHairBandsAreBoundToTheNamedPiece() throws {
+        let original = actor()
+        let anchor = try DirectorIdentityAnchor(parts:original)
+        refuses(anchor,actor(["trousers":"BC1F7D"]),"主要配色")
+        refuses(anchor,actor(["tail":"4264F2"]),"主要配色")
+        let swapped = actor(["skin":"2B1B17","hair":"F0C8A0"])
+        refuses(anchor,swapped,"色块位置")
+        let shifted = actor(["coat":"304C7F","trousers":"3C434C","eye":"EAF2F4"])
+        let matched = try anchor.matchedPaint(shifted)
+        XCTAssertEqual(matched.map(\.pivot),shifted.map(\.pivot))
+        XCTAssertEqual(matched.map { $0.art.pointTopology },shifted.map { $0.art.pointTopology })
+        for (i,part) in matched.enumerated() where part.joint != "头" {
+            XCTAssertEqual(part.art.shapes.first?.fillHex,original[i].art.shapes.first?.fillHex)
+        }
+        let head = try XCTUnwrap(matched.first { $0.joint == "头" })
+        XCTAssertEqual(head.art.shapes[2].fillHex,"#EAF2F4")
+        XCTAssertEqual(try DirectorIdentityAnchor(parts:original.reversed()).modelSheet,anchor.modelSheet)
+        XCTAssertTrue(anchor.modelSheet.contains("2E4A7D@"))
+        XCTAssertFalse(anchor.modelSheet.contains(" M "))
+    }
+
+    func testCelPaintKeepsTheOriginalContourAndEditableRig() throws {
+        let part = try XCTUnwrap(actor().first { $0.joint == "躯干" })
+        let cel = DirectorCelPaint.apply([0,120,65,20],to:part)
+        XCTAssertEqual(cel.art.pointTopology,part.art.pointTopology)
+        XCTAssertEqual(cel.art.bounds,part.art.bounds)
+        XCTAssertEqual(cel.art.shapes.map(\.commands),part.art.shapes.map(\.commands))
+        let g = try XCTUnwrap(cel.art.shapes.first?.gradient)
+        try PaintStyle.check(g)
+        XCTAssertEqual(g.stops?.count,4)
+        XCTAssertEqual(g.fromHex,"#2E4A7D")
+        XCTAssertEqual(g.toHex,"#253B64")
+        let mirror = try XCTUnwrap(cel.lookingLeft().art.shapes.first?.gradient)
+        XCTAssertEqual(try XCTUnwrap(mirror.start).x,1-(try XCTUnwrap(g.start).x),accuracy:1e-8)
+        let relit = DirectorCelPaint.match(cel.art.shapes[0],to:"304C7F")
+        XCTAssertEqual(relit.gradient?.fromHex,"#304C7F")
+        XCTAssertEqual(relit.gradient?.toHex,"#273D66")
+        for hint in [[0,90,25,20],[0,-1,50,10],[0,0,70,99],[3,120,65,20],[99,80,70,20],[1]] {
+            XCTAssertEqual(DirectorCelPaint.apply(hint,to:part).art,part.art)
+        }
+        let saved = try JSONDecoder().decode(DirectorPart.self,from:JSONEncoder().encode(cel))
+        XCTAssertEqual(saved.art,cel.art)
+    }
+
+    func testCelHintDoesNotShiftToADifferentPathAfterCleanup() throws {
+        let decoder = JSONDecoder()
+        let data = DrawnVoiceFixture.drawing(left:false)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        var pieces = try XCTUnwrap(json["pieces"] as? [[String:Any]])
+        let body = try XCTUnwrap(pieces.firstIndex { $0["part"] as? String == "躯干" })
+        func read(_ pieces:[[String:Any]]) throws -> DirectorPart {
+            json["pieces"] = pieces
+            let ink = try decoder.decode(DirectorDrawing.self,from:JSONSerialization.data(withJSONObject:json)).parts()
+            return try XCTUnwrap(ink.first { $0.joint == "躯干" })
+        }
+        pieces[body]["cel"] = [1,115,68,20]
+        XCTAssertNotNil(try read(pieces).art.shapes[1].gradient)
+        var paths = try XCTUnwrap(pieces[body]["paths"] as? [String])
+        paths.insert("not a path",at:0)
+        pieces[body]["paths"] = paths
+        XCTAssertTrue(try read(pieces).art.shapes.allSatisfy { $0.gradient == nil })
+    }
+
+    func testAddingSpeechRetainsAllExistingBodyArtAndLimbChains() throws {
+        let art = try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:DrawnVoiceFixture.drawing(left:false)).checked()
+        let original = art.parts.map { part in
+            part.joint == "近臂" ? part.withLimb(.init(hinge:Vec2(-42,-233),tip:Vec2(-38,-164))) : part
+        }
+        let head = try XCTUnwrap(original.first { $0.joint == "头" })
+        let incoming = art.parts.map { part in
+            part.joint == "头" ? part : part.lookingLeft()
+        }
+        let fitted = try DirectorIdentityAnchor.fittingSpeech(incoming,mouths:art.poses,onto:original)
+        XCTAssertEqual(fitted.parts.map(\.joint),original.map(\.joint))
+        XCTAssertEqual(fitted.parts.map(\.art),original.map(\.art))
+        XCTAssertEqual(fitted.parts.first { $0.joint == "近臂" }?.limb?.tip,Vec2(-38,-164))
+        XCTAssertEqual(fitted.parts.first { $0.joint == "头" }?.pivot,head.pivot)
+        XCTAssertEqual(fitted.mouths,art.poses)
+        XCTAssertThrowsError(try DirectorIdentityAnchor.fittingSpeech(incoming,mouths:[],onto:original))
+        let invalid = art.poses.map { VectorArt(shapes:$0).transformed(by:.translation(Vec2(0,240))).shapes }
+        XCTAssertThrowsError(try DirectorIdentityAnchor.fittingSpeech(incoming,mouths:invalid,onto:original))
     }
 
     func testPromptCarriesOnlyTrustedPartsNumbersAndColours() throws {

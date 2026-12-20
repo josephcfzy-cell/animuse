@@ -114,6 +114,9 @@ struct DirectorPart: Codable {
     private init(joint:String, pivot:Vec2, art:VectorArt,limb:Limb? = nil,trail:Trail? = nil,embrace:[Vec2]? = nil) {
         self.joint = joint; self.pivot = pivot; self.art = art; self.limb = limb; self.trail = trail; self.embrace = embrace
     }
+    func withArt(_ replacement:VectorArt) -> Self {
+        Self(joint:joint,pivot:pivot,art:replacement,limb:limb,trail:trail,embrace:embrace)
+    }
     func withLimb(_ limb:Limb) -> Self {
         Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace)
     }
@@ -128,7 +131,14 @@ struct DirectorPart: Codable {
             points[1].y-points[0].y>=12
     }
     func lookingLeft() -> Self {
-        Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:art.transformed(by:.scale(-1,1)),
+        var reflected = art.transformed(by:.scale(-1,1))
+        for i in reflected.shapes.indices {
+            if let g = reflected.shapes[i].gradient,let stops = g.stops,!g.isRadial,
+               let a = g.start,let b = g.end {
+                reflected.shapes[i].gradient = Gradient(stops:stops,start:Vec2(1-a.x,a.y),end:Vec2(1-b.x,b.y))
+            }
+        }
+        return Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:reflected,
              limb:limb?.mirrored,trail:trail?.mirrored,embrace:embrace?.map { Vec2(-$0.x,$0.y) })
     }
     init(_ joint:String,_ x:Double,_ y:Double,_ paths:String) {
@@ -169,6 +179,58 @@ private extension KeyedDecodingContainer {
     }
 }
 
+/// A native four-stop fill on one large authored shape. No extra paths
+/// or point slots, so lip guides, smart shapes and paired turns stay aligned.
+enum DirectorCelPaint {
+    static func rgb(_ hex:String) -> [Int]? {
+        let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+        guard digits.utf8.count == 6,digits.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              let value = Int(digits,radix:16) else { return nil }
+        return [(value >> 16) & 255,(value >> 8) & 255,value & 255]
+    }
+    static func colour(_ channels:[Int]) -> String {
+        "#"+channels.map { String(format:"%02X",min(255,max(0,$0))) }.joined()
+    }
+    static func apply(_ hint:[Int]?,to part:DirectorPart) -> DirectorPart {
+        guard let hint,hint.count == 4,part.art.shapes.indices.contains(hint[0]),
+              (0...359).contains(hint[1]),(40...85).contains(hint[2]),(8...32).contains(hint[3]) else { return part }
+        var art = part.art
+        let slot = hint[0],shape = art.shapes[slot]
+        guard shape.gradient == nil,shape.paintStyle == nil,shape.opacity == 1,
+              let base = rgb(shape.fillHex),let high = base.max(),high >= 38,
+              DirectorIdentityAnchor.area(shape) >= art.bounds.width*art.bounds.height*0.12 else { return part }
+        let angle = Double(hint[1])*Angle.deg2rad
+        let axis = Vec2(cos(angle),sin(angle))*0.5,centre = Vec2(0.5,0.5)
+        let edge = Double(hint[2])/100
+        let ink = colour(base),shade = colour(base.map { ($0*(100-hint[3])+50)/100 })
+        art.shapes[slot].gradient = Gradient(stops:[
+            .init(offset:0,hex:ink),.init(offset:edge-0.008,hex:ink),
+            .init(offset:edge+0.008,hex:shade),.init(offset:1,hex:shade)
+        ],start:centre-axis,end:centre+axis)
+        return part.withArt(art)
+    }
+
+    /// Only rebase fills we can account for. Preserve the authored
+    /// boundary and the RGB difference of its two tones.
+    static func match(_ shape:VectorShape,to target:String) -> VectorShape {
+        guard let before = rgb(shape.fillHex),let after = rgb(target),before != after,
+              shape.paintStyle == nil,shape.styleLinks == nil else { return shape }
+        var result = shape
+        let ink = colour(after)
+        if let gradient = shape.gradient {
+            guard let a = gradient.start,let b = gradient.end,!gradient.isRadial,
+                  var stops = gradient.stops,stops.count == 4,
+                  stops[0].hex == stops[1].hex,stops[2].hex == stops[3].hex,
+                  rgb(stops[0].hex) == before,let shadow = rgb(stops[3].hex) else { return shape }
+            let dark = colour((0..<3).map { shadow[$0]+after[$0]-before[$0] })
+            for i in stops.indices { stops[i].hex = i < 2 ? ink : dark }
+            result.gradient = Gradient(stops:stops,start:a,end:b)
+        }
+        result.fillHex = ink
+        return result
+    }
+}
+
 struct DirectorDrawing:Decodable {
     static let timedArmInstruction = "\nFor this actor's wave, include a separate 近臂 piece pivoted at the shoulder."
     static func requireArm(_ needed:Bool, in parts:[DirectorPart]) throws {
@@ -200,10 +262,11 @@ struct DirectorDrawing:Decodable {
         }
         var trail:Trail? = nil
 
-        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail }
-        init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil) {
+        var cel:[Int]? = nil
+        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel }
+        init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil, cel:[Int]? = nil) {
             self.part = part; self.x = x; self.y = y; self.paths = paths
-            self.limb = limb; self.embrace = embrace; self.trail = trail
+            self.limb = limb; self.embrace = embrace; self.trail = trail; self.cel = cel
         }
         // A landmark in the wrong shape is a landmark the drawing does without,
         // not a failed drawing. On 2026-12-18 an actor's second drawing was
@@ -217,6 +280,7 @@ struct DirectorDrawing:Decodable {
             paths = try box.decode([String].self, forKey: .paths)
             limb = box.whole(.limb)
             embrace = box.whole(.embrace)
+            cel = box.whole(.cel)
             if let trail = try? box.decode(Trail.self, forKey: .trail) { self.trail = trail }
             else { trail = box.whole(.trail).map { Trail(points: $0, flex: 60) } }
         }
@@ -227,6 +291,8 @@ struct DirectorDrawing:Decodable {
     Draw ONE original detailed full-body layered vector character, 3/4 profile facing the requested direction. JSON only.
     {"pieces":[{"part":"躯干","x":0,"y":-210,"paths":["223344 M -80 -340 L 70 -340 L 50 -160 L -45 -160 Z"]}]}
     Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
+    Design the head as a readable silhouette with a hair mass and, where visible, a face plane and distinct eye detail. Carry one costume motif and a small accent through the outfit. Use broad shadows under overlaps and reserve thin highlights for focal details. Keep fingers and garment hems legible. Match the requested art direction and anatomy.
+    For cel-shaded art only, optionally add one "cel":[pathIndex,angle,edge,depth] to a piece for its largest hair, coat or fabric fill. Example [0,120,65,20] shades path 0 towards bottom left. Index is zero-based, angle 0–359 degrees clockwise from right, shadow starts at 40–85 percent, darkens 8–32 percent. Use a consistent light direction. Omit for flat art, ink lines, eyes, skin, small accents or already shaded areas.
     On a separate 衣带 (loose scarf/ribbon) or 尾 (tail) only, optionally add "trail":{"points":[bendX,bendY,tipX,tipY],"flex":60}. Use 4 integers for two segments or 6 for three (bend1, bend2, tip), root at x,y. Same bounds, length and no-fold rules as limb. flex is integer 1 (stiff) to 100 (loose). Never combine trail with limb or embrace. Omit if uncertain.
     """
     /// Only requested for a speaking lead, in the very same drawing request.
@@ -360,6 +426,14 @@ struct DirectorDrawing:Decodable {
             return Guide(eyes:counts[0],brows:counts[1],pupilInk:pupil)
         }
 
+        // Stage padding is measured in world units. After neck alignment
+        // recheck the clearances before splitting out moving eyes and brows.
+        func fittedGuide(parts:[DirectorPart],poses:[[VectorShape]]) -> Guide? {
+            guard let ink = parts.first(where:{ $0.joint == "头" })?.art else { return nil }
+            let offset = DirectorDrawing.stageOffset(pieces.flatMap(\.paths).flatMap(contoursAsWritten))
+            return guide(ink.shapes,mouths:VectorArt(shapes:poses.flatMap { $0 }).bounds,offset:offset)
+        }
+
         func checked() throws -> (parts:[DirectorPart],poses:[[VectorShape]],guide:Guide?) {
             let parts = try DirectorDrawing(pieces:pieces).parts()
             // The mouth shapes belong to the head the model drew, so they move
@@ -439,7 +513,7 @@ struct DirectorDrawing:Decodable {
         return pieces.map { piece in
             Piece(part:piece.part, x:piece.x, y:piece.y+dy, paths:piece.paths.map { moved($0, by:dy) },
                   limb:moved(piece.limb, by:dy), embrace:moved(piece.embrace, by:dy),
-                  trail:piece.trail.map { Piece.Trail(points:moved($0.points, by:dy) ?? [], flex:$0.flex) })
+                  trail:piece.trail.map { Piece.Trail(points:moved($0.points, by:dy) ?? [], flex:$0.flex) },cel:piece.cel)
         }
     }
 
@@ -488,6 +562,30 @@ struct DirectorDrawing:Decodable {
         return points.count == 3 ? limb(2) : nil
     }
 
+    /// Advisory on the final attempt. Do not force facial features onto a
+    /// silhouette or interpret optional face anatomy from the palette.
+    static func detailNotes(_ parts:[DirectorPart],style:String) -> [String] {
+        let text = style.lowercased()
+        let simple = ["极简","剪影","无脸","无面","纯色","简笔","火柴人","silhouette","minimal","faceless","stick figure"]
+        guard !simple.contains(where:text.contains),let head = parts.first(where:{ $0.joint == "头" }),
+              let body = parts.first(where:{ $0.joint == "躯干" }) else { return [] }
+        func marks(_ part:DirectorPart) -> Int {
+            let box = part.art.bounds
+            let threshold = max(1,box.width*box.height*0.0005)
+            let visible = part.art.shapes.filter { DirectorIdentityAnchor.area($0) >= threshold }
+            return Set(visible.map(\.commands)).count
+        }
+        var notes = [String]()
+        if marks(head) < 3 { notes.append("头部轮廓过少，请补齐发型或头部结构及面部特征") }
+        if marks(body) < 2 { notes.append("躯干只有单层轮廓，请补充衣料、结构或配饰细节") }
+        let a = head.art.bounds,b = body.art.bounds
+        let gap = max(a.minX-b.maxX,b.minX-a.maxX,a.minY-b.maxY,b.minY-a.maxY)
+        if gap > 12 && !["悬浮","分离","floating","detached"].contains(where:text.contains) {
+            notes.append("头部与躯干之间有空隙，请核对颈部衔接")
+        }
+        return notes
+    }
+
     /// The actor as its usable pieces. What the model got wrong on a detail is
     /// dropped or eased here and the actor stands; only a drawing that lacks a
     /// head, a torso, its size or most of its contours is refused and redrawn.
@@ -496,7 +594,9 @@ struct DirectorDrawing:Decodable {
         let read = pieces.map { piece -> Piece in
             let paths = piece.paths.flatMap(contoursAsWritten)
             guard paths != piece.paths else { return piece }
-            return Piece(part: piece.part, x: piece.x, y: piece.y, paths: paths, limb: piece.limb, embrace: piece.embrace, trail: piece.trail)
+            // A packed path can change all subsequent path numbers.
+            return Piece(part: piece.part, x: piece.x, y: piece.y, paths: paths, limb: piece.limb, embrace: piece.embrace,
+                         trail:piece.trail,cel:paths.count == piece.paths.count ? piece.cel : nil)
         }
         let standing = Self.onStage(read, by: Self.stageOffset(read.flatMap(\.paths)))
         // One contour outside the grammar is one detail of one piece: it goes,
@@ -530,6 +630,9 @@ struct DirectorDrawing:Decodable {
                 continue
             }
             var part = DirectorPart(p.part, joint.x, joint.y, paths)
+            if part.art.shapes.count == p.paths.count {
+                part = DirectorCelPaint.apply(p.cel,to:part)
+            }
             if let points = p.embrace {
                 // An embrace-ready mark is optional; the torso stays without it.
                 guard p.part == "躯干", p.limb == nil, p.trail == nil, points.count == 4 else { result.append(part); continue }
@@ -892,13 +995,32 @@ struct DirectorPropDrawing: Codable, Sendable {
 struct DirectorIdentityAnchor {
     private static let joints = ["远腿","远臂","尾","躯干","头","近腿","近臂","衣带","饰物"]
     private static let slack = 0.25
-    private struct Seal { let width:Double, height:Double, centre:Vec2, main:[String], present:[String] } // colours by filled area: >= 12 % plus the largest; >= 4 %
+    private struct Swatch {
+        let ink:String
+        let share:Double
+        let y:Double
+    }
+    private struct Seal {
+        let width:Double, height:Double, centre:Vec2, pivot:Vec2
+        let main:[String], present:[String]
+        let swatches:[Swatch]
+    }
     private struct Reading { let parts:[String:Seal]; let head:Seal; let torso:Seal; let total:Rect }
     private let reading:Reading
     let prompt:String
+    /// Only fixed joint names, numeric ratios and verified RGB appear here.
+    /// No SVG, path commands, local filenames or untrusted model prose.
+    let modelSheet:String
     init(parts:[DirectorPart]) throws {
         let r = try Self.checked(parts); reading = r
         let kept = Self.joints.compactMap { name -> (String,Seal)? in r.parts[name].map { (name,$0) } }
+        let rows = kept.map { name,part -> String in
+            let bands = part.swatches.prefix(4).map {
+                "\($0.ink)@\(Self.round($0.y*100))"
+            }.joined(separator:" ")
+            return "\(name) \(Self.round(part.pivot.x*100)),\(Self.round(part.pivot.y*100)) "+bands
+        }
+        modelSheet = "Model sheet. For each part, pivot x,y in percent of its own box, then material RGB@vertical centre percent from top. Match the original colours and relative heights. Adapt foreshortening to the view.\n"+rows.joined(separator:"\n")
         prompt = (["parts "+Self.listed(r.parts)] + kept.map { "\($0.0) W\(Self.round($0.1.width)) H\(Self.round($0.1.height)) "+$0.1.main.joined(separator:" ") } +
                   ["head/torso-height \(Self.percent(r.head.height,r.torso.height)) head-height/total-height \(Self.percent(r.head.height,r.total.height))",
                    "total-height \(Self.round(r.total.height)) total-width \(Self.round(r.total.width))"]).joined(separator:"\n")
@@ -921,6 +1043,7 @@ struct DirectorIdentityAnchor {
         for (name, a, b) in [("头",h,nh),("躯干",t,nt)] where !Self.sameColours(a,b) {
             throw DirectionFailure("返修后\(name)的主色与原演员不符（原 \(a.main.joined(separator:" "))；返修 \(b.main.joined(separator:" "))），判定为换人，未采用。")
         }
+        try checkMaterials(now,angle:false)
         let place = { (a:Seal, b:Seal) -> Vec2 in Vec2((a.centre.x-b.centre.x)/b.width,(a.centre.y-b.centre.y)/b.height) }
         let before = place(h,t), after = place(nh,nt)
         guard abs(abs(after.x)-abs(before.x)) <= Self.slack, abs(after.y-before.y) <= Self.slack, (after.y < 0) == (before.y < 0) else {
@@ -938,11 +1061,66 @@ struct DirectorIdentityAnchor {
               let newHead = revised.first(where:{ $0.joint == "头" }) else {
             throw DirectionFailure("另一角度的角色部件、身高、头身比例或服装主色与原角色不一致。")
         }
-        let paths = Set(newHead.art.shapes.map(\.commands))
+        try checkMaterials(now,angle:true)
+        guard Self.distinctPortrait(newHead.art,from:oldHead.art) else {
+            throw DirectionFailure("另一角度需要重绘实际头部轮廓，不能只照搬、平移、缩放、镜像或添加装饰。")
+        }
+    }
+
+    /// Compare paint-order-independent geometry both as drawn and in a
+    /// normalized head box. Adding tiny highlights cannot replace a view.
+    static func distinctPortrait(_ next:VectorArt,from previous:VectorArt) -> Bool {
+        let paths = Set(next.shapes.map(\.commands))
         let minimum = max(3,paths.count/4)
-        guard paths.subtracting(oldHead.art.shapes.map(\.commands)).count >= minimum,
-              paths.subtracting(oldHead.lookingLeft().art.shapes.map(\.commands)).count >= minimum else {
-            throw DirectionFailure("另一角度需要重新绘制头部轮廓，不能照搬或镜像侧面原画。")
+        func changed(_ a:VectorArt,_ b:VectorArt) -> Bool {
+            let reference = Set(b.shapes.map(\.commands))
+            let total = a.shapes.reduce(0.0) { $0+area($1) }
+            let edited = a.shapes.filter { !reference.contains($0.commands) }
+            let amount = edited.reduce(0.0) { $0+area($1) }
+            return total > 0 && amount >= total*0.08
+        }
+        func normalized(_ art:VectorArt) -> [[Int]] {
+            let points = PointEditing.points(in:art)
+            guard !points.isEmpty else { return [] }
+            let box = Rect.bounding(points:points.map(\.position))
+            guard box.width > 0,box.height > 0 else { return [] }
+            var contours = Array(repeating:[Int](),count:art.shapes.count)
+            for point in points {
+                let x = (point.position.x-box.minX)/box.width
+                let y = (point.position.y-box.minY)/box.height
+                guard x.isFinite,y.isFinite else { return [] }
+                contours[point.ref.shape].append(Int((x*128).rounded()))
+                contours[point.ref.shape].append(Int((y*128).rounded()))
+            }
+            return contours
+        }
+        func redrawn(_ art:VectorArt,_ keys:[[Int]],against reference:[[Int]]) -> Bool {
+            let different = Set(keys).subtracting(reference)
+            guard !different.isEmpty,keys.count == art.shapes.count else { return false }
+            var total = 0.0,edited = 0.0
+            for (key,shape) in zip(keys,art.shapes) {
+                let weight = area(shape)
+                total += weight
+                if different.contains(key) { edited += weight }
+            }
+            return total > 0 && edited >= total*0.08
+        }
+        let profile = normalized(next)
+        for other in [previous,previous.transformed(by:.scale(-1,1))] {
+            let reference = normalized(other)
+            guard paths.subtracting(other.shapes.map(\.commands)).count >= minimum,
+                  Set(profile).subtracting(reference).count >= 3,
+                  changed(next,other),changed(other,next),
+                  redrawn(next,profile,against:reference),redrawn(other,reference,against:profile) else { return false }
+        }
+        return true
+    }
+
+    static func checkOtherView(_ proposed:[DirectorPart],other:[DirectorPart]?) throws {
+        guard let other else { return }
+        guard let a = proposed.first(where:{ $0.joint == "头" }),
+              let b = other.first(where:{ $0.joint == "头" }),distinctPortrait(a.art,from:b.art) else {
+            throw DirectionFailure("正面与背面使用了相同或近似复制的头部，请按指定视角重绘头发、脸部和外轮廓。")
         }
     }
 
@@ -961,19 +1139,29 @@ struct DirectorIdentityAnchor {
             let pad = (part.art.shapes.map { $0.strokeWidth.isFinite ? $0.strokeWidth/2 : 0 }.max() ?? 0) + 1
             guard !part.art.shapes.isEmpty, !b.isEmpty, [b.minX,b.minY,b.maxX,b.maxY,part.pivot.x,part.pivot.y].allSatisfy(\.isFinite),
                   pad.isFinite, b.minX >= -241-pad, b.maxX <= 241+pad, b.minY >= -521-pad, b.maxY <= 1+pad, b.contains(part.pivot) else { throw bad }
-            var areas:[String:Double] = [:], sum = 0.0
+            var areas:[String:Double] = [:], heights:[String:Double] = [:], sum = 0.0
             for shape in part.art.shapes {
                 guard let ink = hex(shape.fillHex) else { throw bad }
                 let a = area(shape)*min(1,max(0,shape.opacity)); guard a.isFinite else { throw bad }
+                let y = (VectorArt(shapes:[shape]).bounds.center.y-b.minY)/b.height
+                guard y.isFinite else { throw bad }
+                heights[ink,default:0] += a*y
                 areas[ink, default:0] += a; sum += a
             }
             // A part drawn only with flat contours has no colour to compare.
             // It still anchors; nothing about it is refused for its colour.
-            let top = sum > 0 ? areas.max(by:{ $0.value < $1.value })?.key : nil
-            var main = sum > 0 ? areas.filter { $0.value >= sum*0.12 }.map { $0.key }.sorted() : []
-            if let top, !main.contains(top) { main.append(top) }
-            seals[part.joint] = Seal(width:b.width,height:b.height,centre:b.center,main:main,
-                present:sum > 0 ? areas.filter { $0.value >= sum*0.04 }.map { $0.key }.sorted() : [])
+            let swatches = areas.compactMap { ink,amount -> Swatch? in
+                guard sum > 0,amount > 0 else { return nil }
+                return Swatch(ink:ink,share:amount/sum,y:(heights[ink] ?? 0)/amount)
+            }.sorted { a,b in
+                a.share == b.share ? a.ink < b.ink : a.share > b.share
+            }
+            var main = swatches.filter { $0.share >= 0.12 }.map(\.ink).sorted()
+            if main.isEmpty, let top = swatches.first { main = [top.ink] }
+            let pivot = Vec2((part.pivot.x-b.minX)/b.width,(part.pivot.y-b.minY)/b.height)
+            seals[part.joint] = Seal(width:b.width,height:b.height,centre:b.center,pivot:pivot,
+                                     main:main,present:swatches.filter { $0.share >= 0.04 || main.contains($0.ink) }.map(\.ink),
+                                     swatches:swatches)
             boxes.append(b)
         }
         let all = boxes.dropFirst().reduce(boxes[0]) { $0.union($1) }
@@ -982,12 +1170,87 @@ struct DirectorIdentityAnchor {
     }
     /// Trusted part names, in an order no paint-order shuffle can change.
     private static func listed(_ parts:[String:Seal]) -> String { joints.filter { parts[$0] != nil }.joined(separator:" ") }
-    private static func sameColours(_ a:Seal,_ b:Seal) -> Bool {
-        func rgb(_ h:String) -> [Double] { (0..<3).map { Double(Int(h.dropFirst($0*2).prefix(2),radix:16) ?? 0) } }
-        // A channel distance <= 36 keeps lighting noise, not a new palette.
-        func near(_ x:String,_ y:String) -> Bool { zip(rgb(x),rgb(y)).allSatisfy { abs($0.0-$0.1) <= 36 } }
-        return a.main.allSatisfy { m in b.present.contains { near(m,$0) } } && b.main.allSatisfy { m in a.present.contains { near(m,$0) } }
+    private static func distance(_ a:String,_ b:String) -> Int {
+        guard let x = DirectorCelPaint.rgb(a),let y = DirectorCelPaint.rgb(b) else { return 256 }
+        return max(abs(x[0]-y[0]),abs(x[1]-y[1]),abs(x[2]-y[2]))
     }
+    private static func sameColours(_ a:Seal,_ b:Seal) -> Bool {
+        a.main.allSatisfy { m in b.present.contains { distance(m,$0) <= 36 } } &&
+        b.main.allSatisfy { m in a.present.contains { distance(m,$0) <= 36 } }
+    }
+
+    private func checkMaterials(_ now:Reading,angle:Bool) throws {
+        for label in Self.joints {
+            guard let reference = reading.parts[label],let candidate = now.parts[label] else { continue }
+            // Keep the leading fabric on each named piece. A tiny dot of
+            // the old colour cannot stand in for a replaced sleeve or boot.
+            if label != "头",label != "躯干",let base = reference.swatches.first,base.share >= 0.25 {
+                guard candidate.swatches.contains(where:{
+                    $0.share >= min(0.16,base.share/2) && Self.distance($0.ink,base.ink) <= 36
+                }) else { throw DirectionFailure("\(label)的主要配色与演员定稿 \(base.ink) 不符，请保留原服装和配饰。") }
+                if !angle,!(0.68...1.47).contains(candidate.height/reference.height) {
+                    throw DirectionFailure("\(label)的长度与演员定稿差异过大，请核对身体比例。")
+                }
+            }
+            guard label == "头" || label == "躯干" else { continue }
+            for swatch in reference.swatches where swatch.share >= 0.12 {
+                // A rear view legitimately hides the face and front trim.
+                // Keep a visible upper hair/hat mass, never demand skin.
+                if angle && (label != "头" || swatch.y > 0.36) { continue }
+                let matching = candidate.swatches.filter { $0.share >= 0.04 && Self.distance($0.ink,swatch.ink) <= 36 }
+                guard matching.contains(where:{ abs($0.y-swatch.y) <= (angle ? 0.38 : 0.26) }) else {
+                    throw DirectionFailure("\(label)的 \(swatch.ink) 色块位置偏离定稿，请保留发色和服装色块的上下关系。")
+                }
+            }
+        }
+    }
+
+    /// Snap only a large fill with one unambiguous nearby source colour.
+    /// Tiny highlights, linework and close competing shades stay authored.
+    func matchedPaint(_ revised:[DirectorPart]) throws -> [DirectorPart] {
+        let candidate = try Self.checked(revised)
+        return revised.map { part in
+            guard let seal = reading.parts[part.joint],let now = candidate.parts[part.joint] else { return part }
+            var art = part.art
+            for i in art.shapes.indices {
+                let shape = art.shapes[i]
+                guard let ink = Self.hex(shape.fillHex),now.present.contains(ink),
+                      Self.area(shape) >= now.width*now.height*0.035 else { continue }
+                let matches = seal.present.filter { Self.distance(ink,$0) <= 18 }
+                guard matches.count == 1,let target = matches.first,target != ink else { continue }
+                art.shapes[i] = DirectorCelPaint.match(shape,to:target)
+            }
+            return part.withArt(art)
+        }
+    }
+    /// Give a library actor a speech bank without repainting its costume
+    /// or replacing authored limb chains. The new head and four cels share
+    /// a single uniform transform around the two neck anchors.
+    static func fittingSpeech(_ candidate:[DirectorPart],mouths:[[VectorShape]],onto original:[DirectorPart]) throws
+        -> (parts:[DirectorPart],mouths:[[VectorShape]]) {
+        let bad = DirectionFailure("补绘口型需要保留原角色的头部比例与颈部轴点，请将四组口型放在同一张脸上。")
+        guard let head = original.first(where:{ $0.joint == "头" }),
+              let face = candidate.first(where:{ $0.joint == "头" }),
+              mouths.count == 4,face.art.bounds.height > 0 else { throw bad }
+        let scale = head.art.bounds.height/face.art.bounds.height
+        guard (0.75...1.33).contains(scale) else { throw bad }
+        let transform = AffineTransform.translation(head.pivot) * AffineTransform.scale(scale,scale) *
+            AffineTransform.translation(-face.pivot)
+        let replacement = face.art.transformed(by:transform)
+        let box = replacement.bounds
+        guard box.contains(head.pivot),
+              abs(box.center.x-head.art.bounds.center.x) <= head.art.bounds.width*0.16,
+              abs(box.center.y-head.art.bounds.center.y) <= head.art.bounds.height*0.16 else { throw bad }
+        let poses = try mouths.map { paths -> [VectorShape] in
+            let ink = VectorArt(shapes:paths).transformed(by:transform)
+            let lip = ink.bounds
+            guard !paths.isEmpty,!lip.isEmpty,box.contains(Vec2(lip.minX,lip.minY)),
+                  box.contains(Vec2(lip.maxX,lip.maxY)) else { throw bad }
+            return ink.shapes
+        }
+        return (original.map { $0.joint == "头" ? head.withArt(replacement) : $0 },poses)
+    }
+
     private static func round(_ v:Double) -> Int { Int(v.rounded()) }
     private static func percent(_ a:Double,_ b:Double) -> Int { Int((a/b*100).rounded()) }
     /// Six ASCII hex digits; a '#' prefix and an alpha suffix are dropped.
@@ -997,7 +1260,7 @@ struct DirectorIdentityAnchor {
         return String(s.prefix(6))
     }
     /// Shoelace area of one closed contour; curves are sampled, so highlights stay small.
-    private static func area(_ s:VectorShape) -> Double {
+    fileprivate static func area(_ s:VectorShape) -> Double {
         var p:[Vec2] = [], at = Vec2.zero, start = at
         for c in s.commands {
             switch c {
