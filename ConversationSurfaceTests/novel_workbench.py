@@ -502,7 +502,7 @@ print("PASS source + reference: localized art review,",cases,"repair sequences a
 ordered(art,"struct HairLock:", "first <= art.shapes.count-count", "func withHair(",
         "used.isDisjoint(with:slots)", "lock.slots(in:art)", "hair?.map { $0.transformed(.scale(-1,1)) }",
         "func locks(offset:", "let face = guide(", "locks.filter", "return (protected,poses,face)",
-        "painted.withHair(piece.locks())", "hair:paths.count == piece.paths.count ? piece.hair : nil",
+        "painted.withFingers(piece.digits())", "repaired.withHair(piece.locks())", "hair:paths.count == piece.paths.count ? piece.hair : nil",
         "piece.paths.filter(Self.usableContour)", "withHair(p.locks(offset:offset))")
 ordered(stage,"func bendHair(", "distance > 0", "let theta = along/radius", "func bakeHair(",
         "head.pointAnimation == nil", "240_000/points.count", "for cut in cuts where !cut.isEmpty",
@@ -557,3 +557,47 @@ for rate in (24,30,60,120):
             if frame == rate-1: assert swing < -.28
         assert abs(swing) < 1e-6
 print("PASS source + reference: hair contour groups,",trials,"arc probes and 400 spring responses")
+
+# A palm has a rigid terminal slot while each finger remains point-editable.
+ordered(art,"struct Finger:", "first <= art.shapes.count-count", "func withFingers(",
+        "digits.count == 5", "used.isDisjoint(with:slots)", "covered(palm)", "finger(digit.tip)",
+        "withFingers(fingers?.map", "func digits(offset:", "fingerInstruction", "painted.withFingers(",
+        "part.fingers != nil && repaired.fingers == nil", "fingers:paths.count == piece.paths.count",
+        "piece.paths.filter(Self.usableContour)", "withFingers(p.digits(offset:offset))")
+ordered(stage,"func flightFrames(", "func handPose(", "handoff == .withdraw", "floor(span/2)",
+        "let flight = flightFrames(cut)", "if holding", "shot.duelBeats(cut)", "func fingerPoint(",
+        "guard along > 0", "let delay =", "let projection =", "let pad =", "func bakeFingers(",
+        "layer.boundBoneIDs.count == 3", "layer.pointAnimation == nil", "pointRig = Array(repeating:2",
+        "matches[i]", "run.times.first", "sharedCarryPhase(", "hold:end", "track.validate(for:ink)", "layer.tags.append(fingerTag)",
+        "let owners = try board.propHolders()", "try applyFingers(parts,", "matches:matched",
+        "let (release,catchFrame) = flightFrames(cut)", "try applyFingers(drawing,", "layer.tags.contains(fingerTag)")
+ordered(service,"DirectorStage.flightFrames(cuts[i])", "Check readable grips", "func drawActorAngle(",
+        "DirectorPart.preserveFingers(", "func redrawOriginalActor(", "DirectorPart.preserveFingers(")
+assert "tags.contains(DirectorStage.fingerTag)" in movie
+# Reference on every 24 fps shot length from two seconds to one minute.
+# Include both integer keys that are interpolated at a fractional transfer.
+def hand_ramp(x):
+    t = min(1,max(0,x))
+    return t*t*(3-2*t)
+for count in range(48,1441):
+    start, span = 17,count-1
+    lo, hi = span//2, (span+1)//2
+    first, last = lo/span,hi/span
+    for key in {0,lo,hi,span}:
+        u = key/span
+        give = 1-hand_ramp((u-last)/(.58-last))
+        take = 1-hand_ramp((first-u)/(first-.45))
+        assert (give,take) == ((1,0) if key==0 else (0,1) if key==span else (1,1))
+    # Cross-check the independent integer timing used in the throw audit.
+    windup = (22*span+50)//100
+    assert int(.22*span+.5) == windup
+    release,catch = start+windup,start+span-windup
+    assert start+3 <= release < catch <= start+span-3
+    for frame in (release,release+1,catch-1,catch):
+        assert hand_ramp((release-frame)/3) == hand_ramp((frame-catch)/3) == 0
+# The maximum pad squash must not invert the projected last phalanx.
+for step in range(101):
+    for delay,scale in zip((.18,.11,.06,.03,0),(.96,.88,.96,1,1.05)):
+        curl = scale*max(0,(step/100-delay)/(1-delay))
+        assert max(.20,cos(1.45*curl)) > .045/.36
+print("PASS source + reference: finger rigs, 1393 handoff and flight clocks, 505 compression probes")

@@ -704,6 +704,141 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertTrue(audit[1].contacts.contains { $0.prop == propAtCut.id && $0.palm.layer == rearArm.id })
     }
 
+    private func fingerDrawing(_ edit:(inout [[Int]],inout [String])->Void = { _,_ in }) throws -> [DirectorPart] {
+        let data = DrawnVoiceFixture.drawing(left:false)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        var pieces = try XCTUnwrap(object["pieces"] as? [[String:Any]])
+        let arm = try XCTUnwrap(pieces.firstIndex { $0["part"] as? String == "近臂" })
+        var paths = ["225377 M -16 -310 L 16 -310 L 16 -126 L -16 -126 Z",
+                     "EDA26E M -15 -135 L 15 -135 L 15 -104 L -15 -104 Z"]
+        var rows = [[Int]]()
+        for (i,length) in [10,16,19,17,14].enumerated() {
+            let x = -12+6*i,y = -108+length
+            rows.append([paths.count,1,x,-108,x,y])
+            paths.append("EDA26E M \(x-2) -110 L \(x+2) -110 L \(x+2) \(y-1) L \(x) \(y) L \(x-2) \(y-1) Z")
+        }
+        edit(&rows,&paths)
+        pieces[arm] = ["part":"近臂","x":0,"y":-300,"limb":[0,-211,0,-130,0,-108],"paths":paths,"fingers":rows]
+        object["pieces"] = pieces
+        let updated = try JSONSerialization.data(withJSONObject:object)
+        return try JSONDecoder().decode(DirectorDrawing.self,from:updated).parts()
+    }
+
+    func testFingerCoverageMirrorAndFallback() throws {
+        let parts = try fingerDrawing()
+        let arm = try XCTUnwrap(parts.first { $0.joint == "近臂" })
+        let digits = try XCTUnwrap(arm.fingers),palm = try XCTUnwrap(arm.limb?.end)
+        XCTAssertEqual(digits.count,5)
+        let other = try XCTUnwrap(arm.lookingLeft().fingers)
+        XCTAssertEqual(arm.lookingLeft().lookingLeft().fingers,digits)
+        XCTAssertEqual(try JSONDecoder().decode(DirectorPart.self,from:JSONEncoder().encode(arm)).fingers,digits)
+        for (i,d) in digits.enumerated() {
+            let bent = DirectorStage.fingerPoint(d.tip,index:i,digits:digits,palm:palm,pose:.grip)
+            let mirror = DirectorStage.fingerPoint(other[i].tip,index:i,digits:other,palm:palm,pose:.grip)
+            XCTAssertEqual(mirror.x,-bent.x,accuracy:1e-8)
+            XCTAssertEqual(mirror.y,bent.y,accuracy:1e-8)
+            XCTAssertLessThan(bent.y,d.tip.y)
+            XCTAssertEqual(DirectorStage.fingerPoint(d.base,index:i,digits:digits,palm:palm,pose:.grip),d.base)
+            let dry = DirectorStage.fingerPoint(d.tip,index:i,digits:digits,palm:palm,pose:.init(curl:0.82))
+            XCTAssertLessThan(bent.distance(to:d.base),dry.distance(to:d.base))
+        }
+        let missing = try fingerDrawing { rows,_ in rows.removeLast() }
+        let duplicate = try fingerDrawing { rows,_ in rows[1] = rows[0] }
+        let overflow = try fingerDrawing { rows,_ in rows[1][0] = Int.max }
+        let shifted = try fingerDrawing { _,paths in paths.insert("invalid",at:0) }
+        let gap = try fingerDrawing { _,paths in
+            paths[1] = "EDA26E M -15 -135 L 15 -135 L 15 -104 L 8 -104 L 8 -123 L -15 -123 Z"
+        }
+        for invalid in [missing,duplicate,overflow,shifted,gap] {
+            let fallback = try XCTUnwrap(invalid.first { $0.joint == "近臂" })
+            XCTAssertNil(fallback.fingers)
+            XCTAssertEqual(fallback.limb?.end,palm)
+            XCTAssertThrowsError(try DirectorPart.preserveFingers(DirectorPart.fingerArms(parts),in:invalid))
+        }
+    }
+
+    func testFingerAnimationSurvivesSaveWithoutMovingSleeveOrPalm() throws {
+        let parts = try fingerDrawing()
+        let partner = try JSONDecoder().decode(DirectorDrawing.self,from:DrawnVoiceFixture.drawing(left:true)).parts()
+        let p = try DirectorStage.compile(Self.board,brief:"灯塔湾",seconds:12,
+            sources:[.drawing(parts),.drawing(partner)],original:Project(),includeScenery:false)
+        let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+        let arms = saved.layers.filter { $0.tags.contains(DirectorStage.fingerTag) }
+        XCTAssertEqual(arms.count,1)
+        let layer = try XCTUnwrap(arms.first)
+        let art = try XCTUnwrap(layer.art),track = try XCTUnwrap(layer.pointAnimation)
+        try track.validate(for:art)
+        XCTAssertEqual(layer.boundBoneIDs.count,3)
+        for (index,shape) in art.shapes.enumerated() {
+            if index < 2 { XCTAssertNil(shape.pointRig) }
+            else { XCTAssertEqual(shape.pointRig,Array(repeating:2,count:shape.commands.count)) }
+        }
+        let points = PointEditing.points(in:art)
+        let rest = points.map(\.position)
+        XCTAssertTrue(track.keys.contains { $0.positions != rest })
+        for key in track.keys {
+            for j in points.indices where points[j].ref.shape < 2 {
+                XCTAssertEqual(key.positions[j],rest[j])
+            }
+        }
+        for cut in Self.board.cuts(12) {
+            let last = try XCTUnwrap(track.key(at:saved.frameClock.seconds(cut.upperBound-1)))
+            XCTAssertTrue(last.hold)
+            XCTAssertEqual(last.positions,rest)
+        }
+    }
+
+    func testHandClocksForTransferFlightCarryAndMiss() throws {
+        var shot = Self.board.shots[0]
+        shot.carry = 0
+        shot.handoff = .give
+        let cut = 17..<65
+        func pose(_ actor:Int,_ frame:Int,_ held:Bool = false) -> DirectorStage.HandPose {
+            DirectorStage.handPose(shot,actor:actor,near:true,cut:cut,frame:frame,holding:held)
+        }
+        for frame in [40,41] {
+            XCTAssertEqual(pose(0,frame),.grip)
+            XCTAssertEqual(pose(1,frame),.grip)
+        }
+        XCTAssertEqual(pose(0,64),.init())
+        XCTAssertEqual(pose(1,64),.grip)
+        shot.handoff = .withdraw
+        for f in cut {
+            XCTAssertEqual(pose(0,f),.grip)
+            XCTAssertEqual(pose(1,f).pressure,0)
+        }
+        shot.handoff = nil
+        shot.carry = nil
+        XCTAssertEqual(pose(1,17,true),.grip)
+        shot.moves = ["抛出","接住"]
+        let flight = DirectorStage.flightFrames(cut)
+        XCTAssertEqual(flight.release,27)
+        XCTAssertEqual(flight.arrival,54)
+        XCTAssertEqual(pose(0,24),.grip)
+        for frame in flight.release...flight.arrival {
+            XCTAssertEqual(pose(0,frame),.init())
+            XCTAssertEqual(pose(1,frame,true),.init())
+        }
+        XCTAssertEqual(pose(1,57),.grip)
+        shot.moves = ["共同搬运","共同搬运"]
+        for frame in [17,64] {
+            XCTAssertEqual(DirectorStage.handPose(shot,actor:0,near:true,cut:cut,frame:frame,
+                                                holding:false,carryPhase:0.5),.grip)
+        }
+        shot.moves = ["挥手","静候"]
+        shot.gestureTiming = [.init(actor:0,start:30,end:70,strength:60)]
+        XCTAssertEqual(pose(0,24).spread,0)
+        XCTAssertEqual(pose(0,41).spread,0.6,accuracy:1e-8)
+        XCTAssertEqual(pose(0,60).spread,0)
+        shot.gestureTiming = nil
+        shot.moves = ["反击","闪避"]
+        shot.duel = .init(counter:true)
+        for beat in shot.duelBeats(cut) {
+            XCTAssertEqual(pose(beat.actor,beat.peak).curl,1)
+            XCTAssertEqual(pose(beat.actor,beat.peak).pressure,0)
+        }
+    }
+
     func testHairFollowsStagedMotionButLeavesFacialAnimationIndependent() throws {
         let json = DrawnVoiceFixture.drawing(left:false)
         var payload = try XCTUnwrap(JSONSerialization.jsonObject(with:json) as? [String:Any])

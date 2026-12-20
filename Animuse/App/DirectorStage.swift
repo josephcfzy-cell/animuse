@@ -507,6 +507,223 @@ enum DirectorStage {
         return notes
     }
 
+    static let fingerTag = "director:finger-motion"
+    struct HandPose:Equatable {
+        var curl = 0.0
+        var spread = 0.0
+        var pressure = 0.0
+        static let grip = Self(curl:0.82,pressure:0.75)
+    }
+
+    /// One flight clock for the hand, the prop and the catch marker.
+    static func flightFrames(_ cut:Range<Int>) -> (release:Int,arrival:Int) {
+        let windup = Int((0.22*Double(cut.count-1)).rounded())
+        return (cut.lowerBound+windup,cut.upperBound-1-windup)
+    }
+
+    /// The board records ownership at the end of each shot. Inside an
+    /// exchange, sample the two different hands on the actual contact clock.
+    static func handPose(_ shot:DirectorBoard.Shot,actor:Int,near:Bool,cut:Range<Int>,frame:Int,
+                         holding:Bool,carryPhase:Double? = nil) -> HandPose {
+        guard cut.contains(frame),shot.moves.indices.contains(actor) else { return .init() }
+        let u = Double(frame-cut.lowerBound)/Double(max(1,cut.count-1))
+        let move = shot.moves[actor]
+        func ramp(_ x:Double) -> Double {
+            let t = min(1,max(0,x))
+            return t*t*(3-2*t)
+        }
+        func grasp(_ amount:Double) -> HandPose {
+            HandPose(curl:HandPose.grip.curl*amount,pressure:HandPose.grip.pressure*amount)
+        }
+        if near {
+            if let handoff = shot.handoff,let giver = shot.carry {
+                if handoff == .withdraw {
+                    return actor == giver ? .grip : .init(spread:handoff.reach(u,giving:false))
+                }
+                // Both grips overlap during the common 45–58% palm hold.
+                let span = Double(max(1,cut.count-1))
+                let before = floor(span/2)/span,after = ceil(span/2)/span
+                // Bracket the ownership change even when it is between frames.
+                if actor == giver { return grasp(1-ramp((u-after)/max(0.001,0.58-after))) }
+                if actor == shot.receivingActor { return grasp(1-ramp((before-u)/max(0.001,before-0.45))) }
+                return holding ? .grip : .init()
+            }
+            if let sender = shot.moves.firstIndex(of:"抛出"),let receiver = shot.receivingActor {
+                let flight = flightFrames(cut)
+                let duration = Double(min(3,max(1,flight.release-cut.lowerBound)))
+                if actor == sender {
+                    return grasp(ramp(Double(flight.release-frame)/duration))
+                }
+                if actor == receiver {
+                    let close = ramp(Double(frame-flight.arrival)/duration)
+                    return grasp(close)
+                }
+            }
+            if holding { return .grip }
+            if ["握手","共同抬举","共同推拉","共同搬运"].contains(move) {
+                let phase = carryPhase ?? u
+                let reach = ramp(min(phase,1-phase)/0.35)
+                let squeeze = ramp((reach-0.54)/0.46)
+                if move == "共同推拉" { return .init(curl:0.26*squeeze,spread:0.36*reach,pressure:squeeze) }
+                if move == "握手" { return .init(curl:0.64*squeeze,pressure:0.85*squeeze) }
+                return grasp(squeeze)
+            }
+            if move == "挥手" || move == "前行挥手" {
+                if let cue = shot.gestureTiming?.first(where:{ $0.actor == actor }),
+                   let window = cue.window(cut) {
+                    let phase = cue.phase(frame,in:window)
+                    return .init(spread:cue.gain*ramp(min(phase,1-phase)/0.2))
+                }
+                return .init(spread:ramp(min(u,1-u)/0.2))
+            }
+        }
+        if move == "拥抱" {
+            let touch = ramp(min(u,1-u)/0.35)
+            return .init(curl:0.23*touch,spread:0.38*touch,pressure:0.42*touch)
+        }
+        let beats = shot.duelBeats(cut)
+        if !beats.isEmpty {
+            var amount = 0.0
+            for beat in beats where frame >= beat.start && frame <= beat.end {
+                let close = ramp(Double(frame-beat.start)/Double(max(1,beat.loaded-beat.start)))
+                let relax = ramp(Double(beat.end-frame)/Double(max(1,beat.end-beat.release)))
+                let attacking = beat.actor == actor && near
+                amount = max(amount,close*relax*(attacking ? 1 : 0.52))
+            }
+            return .init(curl:amount)
+        }
+        if move == "反击" || move == "蓄力" {
+            let amount = ramp(min(u/0.18,(1-u)/0.26))
+            return .init(curl:amount*(near ? 1 : 0.56))
+        }
+        return .init()
+    }
+
+    /// Project the thumb's two phalanges and the other fingers' three
+    /// phalanges in their own local planes. Each bend changes the projected
+    /// length, not the nail width. The thumb opposes the four moving digits.
+    static func fingerPoint(_ point:Vec2,index:Int,digits:[DirectorPart.Finger],
+                            palm:Vec2,pose:HandPose) -> Vec2 {
+        guard digits.count == 5,digits.indices.contains(index),pose != HandPose() else { return point }
+        let digit = digits[index],axis = digit.tip-digit.base,length = axis.length
+        guard length > 0 else { return point }
+        let u = axis.normalized,v = Vec2(-u.y,u.x)
+        let along = (point-digit.base).dot(u)/length
+        guard along > 0 else { return point }
+        let across = (point-digit.base).dot(v)
+        let thumb = index == 0
+        // The little and ring fingers gather first. The thumb closes
+        // over them last and leads the release.
+        let delay = [0.18,0.11,0.06,0.03,0.0][index]
+        let flex = max(0,(pose.curl-delay)/(1-delay))
+        let curl = flex * [0.96,0.88,0.96,1.0,1.05][index]
+        let aim = thumb ? digits[2].base : palm
+        let inward = min(1,max(-1,(aim-digit.base).dot(v)/(0.5*length)))
+        let outward = min(1,max(-1,(digit.base-digits[2].base).dot(v)/(0.45*length)))
+        let fan = outward*pose.spread*0.22
+        let turn = inward*curl*(thumb ? 0.94 : 0.42)
+        let lengths = thumb ? [0.57,0.43] : [0.46,0.32,0.22]
+        let angles = thumb ? [0.43,1.04] : [0.54,1.17,1.45]
+        var centre = digit.base,spent = 0.0,heading = 0.0
+        for k in lengths.indices {
+            let extent = k == lengths.count-1 ? along-spent : min(lengths[k],along-spent)
+            guard extent > 0 else { break }
+            let t = Double(k+1)/Double(lengths.count)
+            let angle = fan+turn*t
+            let projection = max(0.20,cos(angles[k]*curl))
+            centre = centre+u.rotated(by:angle)*(extent*length*projection)
+            let blend = min(1,extent/lengths[k])
+            heading += (angle-heading)*blend
+            spent += extent
+        }
+        // Soft pad compression on contact only. A punch never implies a hit.
+        let pad = max(0,min(1,(along-0.64)/0.36))*pose.pressure
+        let tangent = u.rotated(by:heading)
+        return centre-tangent*(0.045*length*pad)+v.rotated(by:heading)*(across*(1+0.09*pad))
+    }
+
+    /// Keep the original arm, elbow corrective, mesh bounds and three-bone
+    /// palette. Only declared digit contours are pinned to the palm slot.
+    static func bakeFingers(_ part:DirectorPart,layer:inout Layer,board:DirectorBoard,actor:Int,
+                            cuts:[Range<Int>],owners:[[String:Int]],carryRun:Range<Int>?,
+                            matches:[Int:FilmActionMatch.Pair],walks:[FilmWalkMatch.Run],clock:FrameClock) throws {
+        guard let digits = part.fingers,part.withFingers(digits).fingers == digits,
+              let palm = part.limb?.end,layer.boundBoneIDs.count == 3,layer.bindingMode == .smooth,
+              var ink = layer.art,ink == part.art,layer.pointAnimation == nil,!layer.hasPointRig,
+              cuts.count == board.shots.count,owners.count == cuts.count,
+              board.shots.allSatisfy({ $0.moves.indices.contains(actor) }) else { return }
+        let points = PointEditing.points(in:ink)
+        guard (1...4096).contains(points.count) else { return }
+        let rest = points.map(\.position)
+        var moving = [(slot:Int,digit:Int)]()
+        for (i,digit) in digits.enumerated() {
+            guard let range = digit.slots(in:ink) else { return }
+            for shape in range {
+                let count = ink.shapes[shape].commands.count
+                ink.shapes[shape].pointRig = Array(repeating:2,count:count)
+            }
+            for j in points.indices where range.contains(points[j].ref.shape) {
+                moving.append((j,i))
+            }
+        }
+        let near = part.joint == "近臂"
+        var track = VectorPointAnimation(art:ink)
+        var moved = false
+        for (i,cut) in cuts.enumerated() where !cut.isEmpty {
+            try Task.checkCancellation()
+            let holding = owners[i].values.contains(actor)
+            var span = cut
+            if let match = matches[i],match.gesture == .wave,match.actor == actor {
+                span = match.start..<(match.last+1)
+            } else if board.shots[i].moves[actor] == "前行挥手",
+                      let run = walks.first(where:{ $0.actor == actor && $0.shots.contains(i) }),
+                      let first = run.times.first,let last = run.times.last {
+                span = first..<(last+1)
+            }
+            let poses = cut.map { frame -> HandPose in
+                var phase:Double?
+                if let run = carryRun,run.contains(i),run.count == 2 {
+                    phase = sharedCarryPhase(clock.seconds(frame),first:clock.seconds(cuts[run.lowerBound].lowerBound),
+                        last:clock.seconds(cuts[run.lowerBound+1].upperBound-1),seam:clock.seconds(cuts[run.lowerBound+1].lowerBound))
+                }
+                return handPose(board.shots[i],actor:actor,near:near,cut:span,frame:frame,holding:holding,carryPhase:phase)
+            }
+            for j in poses.indices {
+                let end = j == poses.count-1
+                if j > 0 && !end && poses[j-1] == poses[j] && poses[j+1] == poses[j] { continue }
+                guard track.keys.count < 240_000/points.count else { return }
+                var positions = rest
+                if poses[j] != HandPose() {
+                    for item in moving {
+                        let q = fingerPoint(rest[item.slot],index:item.digit,digits:digits,palm:palm,pose:poses[j])
+                        positions[item.slot] = q
+                        if q.distance(to:rest[item.slot]) > 0.05 { moved = true }
+                    }
+                }
+                track.keys.append(VectorPointKey(time:clock.seconds(cut.lowerBound+j),positions:positions,
+                                                 easing:.linear,hold:end))
+            }
+        }
+        guard moved else { return }
+        try track.validate(for:ink)
+        layer.art = ink
+        layer.pointAnimation = track
+        layer.tags.append(fingerTag)
+    }
+
+    private static func applyFingers(_ parts:[DirectorPart],rig:Rig,actor:Int,board:DirectorBoard,
+                                     cuts:[Range<Int>],carryRun:Range<Int>?,walks:[FilmWalkMatch.Run],matches:[Int:FilmActionMatch.Pair] = [:],
+                                     in p:inout Project) throws {
+        guard parts.contains(where:{ $0.fingers != nil }) else { return }
+        let owners = try board.propHolders(),clock = p.frameClock
+        for part in parts where part.fingers != nil {
+            guard let slot = rig.joints[part.joint],let chain = rig.drawnLimbs[part.joint],chain.count == 3,
+                  p.bones[chain[2]].tags.contains("director:hand") else { continue }
+            try bakeFingers(part,layer:&p.layers[slot],board:board,actor:actor,cuts:cuts,
+                            owners:owners,carryRun:carryRun,matches:matches,walks:walks,clock:clock)
+        }
+    }
+
     static let hairTag = "director:hair-motion"
 
     /// A constant-curvature strand in local head space. The first 15% stays
@@ -4244,6 +4461,10 @@ enum DirectorStage {
                 throw DirectionFailure("搬运接切要求同场地连续两镜、每镜至少两秒，不能与其他动作接切或场景召回混用。")
             }
         }
+        for (actor,rig) in rigs.enumerated() {
+            guard case .drawing(let parts) = sources[actor] else { continue }
+            try applyFingers(parts,rig:rig,actor:actor,board:board,cuts:cuts,carryRun:carryRun,walks:walks,matches:matched,in:&p)
+        }
         var pairFacing:Double?
         for (k,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
@@ -5332,9 +5553,7 @@ enum DirectorStage {
             for (i,cue) in prop.moments.enumerated() {
                 let cut = cuts[cue.shot]
                 let stop = i+1 < prop.moments.count ? cuts[prop.moments[i+1].shot].lowerBound : end
-                let span = cut.count-1
-                let windup = Int((0.22*Double(span)).rounded())
-                let release = cut.lowerBound+windup, catchFrame = cut.upperBound-1-windup
+                let (release,catchFrame) = flightFrames(cut)
                 var flight:(a:Vec2,b:Vec2,rise:Double)?
                 if let receiver = cue.receiver, cue.handoff == nil {
                     let a = hand(cue.holder,release), b = hand(receiver,catchFrame)
@@ -5736,6 +5955,7 @@ enum DirectorStage {
                 }
                 var rig = try install(.drawing(drawing),name:board.cast[actor].name+" · "+view.angle.label,
                                       index:actor,original:original,into:&p,reusingShadow:rigs[actor].shadow)
+                try applyFingers(drawing,rig:rig,actor:actor,board:board,cuts:cuts,carryRun:nil,walks:walks,in:&p)
                 let root = rig.base
                 let box = p.layers[root].bounds
                 rig.scale = primaryLayer.bounds.height/box.height
@@ -5928,6 +6148,11 @@ enum DirectorStage {
                         throw DirectionFailure("无法读回转身部件 "+joint)
                     }
                     var art = drawing.transformed(by:ink.world)
+                    // The bridge receives already posed contours in world
+                    // space, without the original palm's local palette.
+                    if layer.tags.contains(fingerTag) {
+                        for i in art.shapes.indices { art.shapes[i].pointRig = nil }
+                    }
                     if joint == "近臂",carrying {
                         let palm = try turnPalm(rig,in:project,pose:pose)
                         art = addingTurnMarker([palm,palm+Vec2(1,0),palm+Vec2(0,1)],to:art)

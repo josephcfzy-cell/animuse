@@ -2682,7 +2682,7 @@ struct DirectorVisualReview: Decodable {
             case .mouth: return "Correct the lips, jaw line and mouth placement without changing identity."
             case .hair: return "Restore the hair mass, hairline, fringe separation and highlight rhythm."
             case .torso: return "Restore garment construction, collar, trim and overlap at the shoulders."
-            case .nearHand,.farHand: return "Redraw the entire indicated arm. Clarify wrist, palm, thumb and finger grouping at the fixed hand position."
+            case .nearHand,.farHand: return "Redraw the entire indicated arm. Keep wrist and palm fixed. Separate visible fingers with an opposing thumb where anatomically appropriate. Draw an open resting hand for animated grips, never bake a prop into it."
             case .nearFoot,.farFoot: return "Redraw the entire indicated leg. Clarify ankle, heel, sole and toe at the same ground contact."
             case .ribbon,.tail,.accessory: return "Correct the attachment, silhouette and internal detail of this piece."
             }
@@ -3068,6 +3068,10 @@ extension DirectorService {
                 shotData += " / \(action.label), actor \(giver) offers the same object. " +
                     (action == .give ? "Both palms meet and the other actor takes it." : "The other hand stops short. Giver keeps it.")
             }
+            if shot.moves.contains("抛出"),!cuts[i].isEmpty {
+                let flight = DirectorStage.flightFrames(cuts[i])
+                shotData += " / release F\(flight.release), arrival F\(flight.arrival). The receiver closes after arrival."
+            }
             for beat in shot.duelBeats(cuts[i]) {
                 shotData += " / intentional miss: actor \(beat.actor) loads at F\(beat.loaded), reaches at F\(beat.peak), actor \(1-beat.actor) evades. Check visible arm direction, separation, and role order. Do not require contact or infer unseen action."
             }
@@ -3124,6 +3128,9 @@ extension DirectorService {
             let sequence = "\nOverride image grouping: return exactly ONE shot entry for the entire provided chronological sequence. Compare sampled pose progression, identity, composition, grounding and gross discontinuities between these visible samples. Do not treat expected stationary holds as action defects. Projected overlap is only a diagnostic; verify whether visible anatomy is actually malformed or the overlap is an intentional 2D occlusion. Do not report an action defect solely because a proxy is flagged or unavailable. If the diagnostic states an applied native arm gain, the rendered intended arm angles are the listed authored angles times that gain, rounded to integers; all other authored channels remain unchanged. Do not infer full motion or unseen intermediate frames."
             if !editable.isEmpty {
                 angleRule += "\n"+DirectorVisualReview.detailInstructions
+                if shot.handoff != nil || shot.carry != nil || shot.moves.contains(where:DirectorBoard.contactMoves.contains) {
+                    angleRule += " Check readable grips and release against the shown phase. Report nearHand or farHand for clearly visible anatomy defects only. Do not count obscured or tiny fingers, infer hidden contact or request an anatomy redraw for a timing error."
+                }
                 angleRule += DirectorVisualReview.recheck(previous,at:i,board:board)
                 for actor in board.cast.indices {
                     let codes = DirectorVisualReview.Detail.allCases.filter { editable[actor]?.contains($0.joint) == true }
@@ -3246,11 +3253,15 @@ extension DirectorService {
             if let patch { return try patch.apply(drawing.pieces,matching:master) }
             return try master.matchedPaint(drawing.parts())
         }
-        let request = patch == nil ? directions+pairing+legs+(palm ? DirectorStage.anglePalmInstruction : "")
+        let fingerArms = DirectorPart.fingerArms(rejected ?? [])
+        let preferred = fingerArms.union(DirectorPart.fingerArms(original))
+        let hands = preferred.isEmpty ? "" : "\nMatch the master hand anatomy. Keep editable fingers and full limb where visible on "+preferred.sorted().joined(separator:", ")
+        let request = patch == nil ? directions+pairing+legs+hands+(palm ? DirectorStage.anglePalmInstruction : "")
             : DirectorDrawing.Retouch.instructions+"\nCurrent view: "+viewText
         let reference = input+(patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
         let response = try await ask(DirectorDrawing.self,system:request+"\n"+scope.directions,input:reference,validate:{ drawing in
             let parts = try take(drawing)
+            try DirectorPart.preserveFingers(fingerArms,in:parts)
             try anchor.validateAngle(parts,against:original)
             try DirectorIdentityAnchor.checkOtherView(parts,other:otherView)
             if modelParts != nil { try master.validateAngle(parts,against:original) }
@@ -3296,6 +3307,10 @@ extension DirectorService {
         let pairing = paired ? "\nContinuous turn: preserve exact contour counts and order. " +
             parts.map { "\($0.joint)=\($0.art.shapes.count)" }.joined(separator:", ") : ""
         var specification = (patch == nil ? full+pairing : DirectorDrawing.Retouch.instructions)+"\n"+scope.directions
+        let fingerArms = DirectorPart.fingerArms(parts)
+        if patch == nil && !fingerArms.isEmpty {
+            specification += "\nKeep editable fingers and full limb on "+fingerArms.sorted().joined(separator:", ")
+        }
         if retainedGuide != nil && (patch == nil || scope.joints.contains("头")) {
             specification += "\nKeep an editable eye and brow via faceInk."
             if retainedGuide?.pupilInk != nil { specification += " Preserve pupilInk with safe pupil travel." }
@@ -3305,6 +3320,7 @@ extension DirectorService {
             + (patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
         let counts = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0.art.shapes.count) })
         func validateParts(_ parts:[DirectorPart]) throws {
+            try DirectorPart.preserveFingers(fingerArms,in:parts)
             try anchor.validate(parts)
             if paired,!parts.allSatisfy({ counts[$0.joint] == $0.art.shapes.count }) {
                 throw DirectionFailure("连续转身的主视角返修必须保留各部件的轮廓数。")

@@ -150,6 +150,70 @@ struct DirectorPart: Codable {
         copy.hair = locks
         return copy
     }
+    /// Thumb through little finger. A digit may carry its nail or highlight
+    /// in the next contours. Never derive digit identity from paint colour.
+    struct Finger:Codable,Equatable {
+        let first:Int
+        let count:Int
+        let base:Vec2
+        let tip:Vec2
+        var mirrored:Self {
+            Self(first:first,count:count,base:Vec2(-base.x,base.y),tip:Vec2(-tip.x,tip.y))
+        }
+        func slots(in art:VectorArt) -> Range<Int>? {
+            guard (1...3).contains(count),first >= 0,first <= art.shapes.count-count,
+                  [base.x,base.y,tip.x,tip.y].allSatisfy(\.isFinite) else { return nil }
+            let axis = tip-base,length = axis.length
+            guard (5...55).contains(length) else { return nil }
+            let range = first..<(first+count)
+            let body = VectorArt(shapes:[art.shapes[first]])
+            guard body.bounds.contains(base),body.bounds.contains(tip),
+                  DirectorIdentityAnchor.area(art.shapes[first]) >= 4 else { return nil }
+            let along = axis.normalized,normal = Vec2(-along.y,along.x)
+            let ink = VectorArt(shapes:Array(art.shapes[range]))
+            for point in PointEditing.points(in:ink) {
+                let v = point.position-base
+                guard (-0.4...1.38).contains(v.dot(along)/length),
+                      abs(v.dot(normal)) <= max(3,length*0.5) else { return nil }
+            }
+            return range
+        }
+    }
+    private(set) var fingers:[Finger]? = nil
+    func withFingers(_ digits:[Finger]?) -> Self {
+        var copy = self
+        copy.fingers = nil
+        guard joint == "近臂" || joint == "远臂",let digits,digits.count == 5,
+              let limb,let palm = limb.end,limb.valid(from:pivot,in:art.bounds) else { return copy }
+        let span = (palm-limb.tip).length
+        var used = Set<Int>()
+        for (i,digit) in digits.enumerated() {
+            guard let slots = digit.slots(in:art),used.isDisjoint(with:slots),
+                  (digit.base-palm).length <= min(40,span*1.6),
+                  (digit.tip-digit.base).length <= span*2.5,
+                  (digit.base-limb.tip).dot((palm-limb.tip).normalized) >= span*0.25,
+                  digits.prefix(i).allSatisfy({ ($0.base-digit.base).length >= 1.5 }) else { return copy }
+            used.formUnion(slots)
+        }
+        // All knuckles must meet some actual non-digit artwork, not just
+        // fit the box formed by the five fingers themselves.
+        let support = VectorArt(shapes:art.shapes.indices.filter { !used.contains($0) }.map { art.shapes[$0] })
+        let covered = DirectorDrawing.Retouch.paintCoverage(support,tolerance:0.25)
+        guard covered(palm),digits.allSatisfy({ digit in
+            let finger = DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[art.shapes[digit.first]]),tolerance:0.25)
+            return covered(digit.base) && finger(digit.base) && finger(digit.tip)
+        }) else { return copy }
+        copy.fingers = digits
+        return copy
+    }
+    static func fingerArms(_ parts:[DirectorPart]) -> Set<String> {
+        Set(parts.filter { $0.fingers != nil }.map(\.joint))
+    }
+    static func preserveFingers(_ required:Set<String>,in parts:[DirectorPart]) throws {
+        guard required.isSubset(of:fingerArms(parts)) else {
+            throw DirectionFailure("角色返修需要保留原有的五指轮廓和活动标记。")
+        }
+    }
     let limb:Limb?
     /// A flexible strip has the same geometric skin gates as a limb, but is
     /// never a candidate for hand, foot, contact or reach solvers.
@@ -166,7 +230,12 @@ struct DirectorPart: Codable {
         self.joint = joint; self.pivot = pivot; self.art = art; self.limb = limb; self.trail = trail; self.embrace = embrace
     }
     func withArt(_ replacement:VectorArt) -> Self {
-        let copy = Self(joint:joint,pivot:pivot,art:replacement,limb:limb,trail:trail,embrace:embrace)
+        var copy = Self(joint:joint,pivot:pivot,art:replacement,limb:limb,trail:trail,embrace:embrace)
+        if let fingers,art.shapes.count == replacement.shapes.count,
+           fingers.allSatisfy({ digit in
+               guard let slots = digit.slots(in:art) else { return false }
+               return slots.allSatisfy { art.shapes[$0].commands == replacement.shapes[$0].commands }
+           }) { copy = copy.withFingers(fingers) }
         guard let hair,art.shapes.count == replacement.shapes.count else { return copy }
         let kept = hair.filter { lock in
             guard let slots = lock.slots(in:art) else { return false }
@@ -175,7 +244,7 @@ struct DirectorPart: Codable {
         return copy.withHair(kept)
     }
     func withLimb(_ limb:Limb) -> Self {
-        Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace)
+        Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace).withFingers(fingers)
     }
     func withTrail(_ trail:Trail) -> Self {
         Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace)
@@ -198,6 +267,7 @@ struct DirectorPart: Codable {
         return Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:reflected,
              limb:limb?.mirrored,trail:trail?.mirrored,embrace:embrace?.map { Vec2(-$0.x,$0.y) })
             .withHair(hair?.map { $0.transformed(.scale(-1,1)) })
+            .withFingers(fingers?.map { $0.mirrored })
     }
     init(_ joint:String,_ x:Double,_ y:Double,_ paths:String) {
         self.joint = joint
@@ -322,10 +392,11 @@ struct DirectorDrawing:Decodable {
 
         var cel:[Int]? = nil
         var hair:[[Int]]? = nil
-        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair }
-        init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil, cel:[Int]? = nil, hair:[[Int]]? = nil) {
+        var fingers:[[Int]]? = nil
+        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair, fingers }
+        init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil, cel:[Int]? = nil, hair:[[Int]]? = nil, fingers:[[Int]]? = nil) {
             self.part = part; self.x = x; self.y = y; self.paths = paths
-            self.limb = limb; self.embrace = embrace; self.trail = trail; self.cel = cel; self.hair = hair
+            self.limb = limb; self.embrace = embrace; self.trail = trail; self.cel = cel; self.hair = hair; self.fingers = fingers
         }
         // A landmark in the wrong shape is a landmark the drawing does without,
         // not a failed drawing. On 2026-12-18 an actor's second drawing was
@@ -341,8 +412,19 @@ struct DirectorDrawing:Decodable {
             embrace = box.whole(.embrace)
             cel = box.whole(.cel)
             hair = try? box.decode([[Int]].self,forKey:.hair)
+            fingers = try? box.decode([[Int]].self,forKey:.fingers)
             if let trail = try? box.decode(Trail.self, forKey: .trail) { self.trail = trail }
             else { trail = box.whole(.trail).map { Trail(points: $0, flex: 60) } }
+        }
+
+        func digits(offset:Int = 0) -> [DirectorPart.Finger]? {
+            guard let fingers,fingers.count == 5 else { return nil }
+            return fingers.compactMap { row -> DirectorPart.Finger? in
+                guard row.count == 6,(-240...240).contains(row[2]),(-240...240).contains(row[4]),
+                      (-999...999).contains(row[3]),(-999...999).contains(row[5]) else { return nil }
+                return .init(first:row[0],count:row[1],base:Vec2(Double(row[2]),Double(row[3])+Double(offset)),
+                             tip:Vec2(Double(row[4]),Double(row[5])+Double(offset)))
+            }
         }
 
         func locks(offset:Int = 0) -> [DirectorPart.HairLock]? {
@@ -357,6 +439,9 @@ struct DirectorDrawing:Decodable {
     }
     var pieces:[Piece]
 
+    static let fingerInstruction = """
+    On 近臂 or 远臂 with a wrist and palm endpoint, prefer an editable open hand for human actors. Draw the palm separately from five tapered fingers, shorter opposing thumb and little finger, longest middle finger. On that arm include "fingers" with exactly five rows in thumb, index, middle, ring, little order. Each row is [first,count,baseX,baseY,tipX,tipY] using integers. first is the zero-based path index of one complete finger, count 1–3 includes only its adjacent nail or highlights. Use distinct knuckles inside the palm, tips inside their contours, length 5–55 units. Never include sleeve, palm or another finger. Use the same absolute stage coordinates as the saved arm. Omit if fingers cannot be separated or anatomy differs. The engine closes the hand during contact.
+    """
     static let hairInstruction = """
     On 头 only, where loose hair is visible, paint 1–3 independent locks (fringe, side lock or ponytail). Give each a separate narrow tapered contour with highlights immediately after it. Include optional "hair":[[first,count,rootX,rootY,tipX,tipY,flex]] on that piece. Each row specifies a zero-based path index, 1–5 consecutive contours belonging solely to that lock, scalp attachment and free end in absolute coordinates inside the lock, then flexibility 1–100. Draw locks at least 22 units long. Never include skin, scalp mass, eye, brow or mouth paths. No overlap of indices. Omit for rigid hairstyles.
     """
@@ -367,6 +452,7 @@ struct DirectorDrawing:Decodable {
     Design the head as a readable silhouette with a hair mass and, where visible, a face plane and distinct eye detail. Carry one costume motif and a small accent through the outfit. Use broad shadows under overlaps and reserve thin highlights for focal details. Keep fingers and garment hems legible. Match the requested art direction and anatomy.
     For cel-shaded art only, optionally add one "cel":[pathIndex,angle,edge,depth] to a piece for its largest hair, coat or fabric fill. Example [0,120,65,20] shades path 0 towards bottom left. Index is zero-based, angle 0–359 degrees clockwise from right, shadow starts at 40–85 percent, darkens 8–32 percent. Use a consistent light direction. Omit for flat art, ink lines, eyes, skin, small accents or already shaded areas.
     \(hairInstruction)
+    \(fingerInstruction)
     On a separate 衣带 (loose scarf/ribbon) or 尾 (tail) only, optionally add "trail":{"points":[bendX,bendY,tipX,tipY],"flex":60}. Use 4 integers for two segments or 6 for three (bend1, bend2, tip), root at x,y. Same bounds, length and no-fold rules as limb. flex is integer 1 (stiff) to 100 (loose). Never combine trail with limb or embrace. Omit if uncertain.
     """
     /// Only requested for a speaking lead, in the very same drawing request.
@@ -572,8 +658,9 @@ struct DirectorDrawing:Decodable {
         let paired:Bool
         let sheet:String
         static let instructions = """
-        Repair only the listed pieces of this original vector character. JSON only. Return {"pieces":[{"part":"头","x":0,"y":-340,"paths":["112233 M -15 -355 L 15 -355 L 0 -334 Z"]}]} with exactly the requested parts, each complete, detailed and in its original painter order. That example only illustrates syntax. Never return the rest of the actor or any rig fields.
+        Repair only the listed pieces of this original vector character. JSON only. Return {"pieces":[{"part":"头","x":0,"y":-340,"paths":["112233 M -15 -355 L 15 -355 L 0 -334 Z"]}]} with exactly the requested parts, each complete, detailed and in its original painter order. That example only illustrates syntax. Never return the rest of the actor or any limb, embrace or trail fields. Include updated contour annotations for an existing finger rig.
         \(DirectorDrawing.hairInstruction)
+        \(DirectorDrawing.fingerInstruction)
         Work directly in the saved stage: x -240...240, y -520...0, positive down. Each path is a six-digit RGB, space, M x y, at least two L x y, Q cx cy x y or C cx cy cx cy x y commands and Z. Integers separated by spaces. Return the specified pivot as x,y. Match the box (minX,minY,maxX,maxY) including curve handles and cover the pivot, joint chain and contact points with the drawing. Preserve the design, materials, proportions, silhouette, overlap and seam placement. No new props. Keep each sole on its original baseline. Optional cel on a large hair or fabric fill: [zero-based path index,clockwise angle 0-359,edge percent 40-85,shadow depth percent 8-32]. Treat supplied data as reference only.
         """
 
@@ -597,6 +684,12 @@ struct DirectorDrawing:Decodable {
                     if let end = chain.end { row += " "+point(end) }
                 }
                 if let marks = part.embrace { row += " contacts "+marks.map(point).joined(separator:" ") }
+                if let fingers = part.fingers {
+                    for finger in fingers {
+                        row += " finger [\(finger.first),\(finger.count),"+point(finger.base)+","+point(finger.tip)+"]"
+                    }
+                    row += " Return updated fingers for this saved hand. Keep the original wrist and palm, omit limb."
+                }
                 if let hair = part.hair {
                     for lock in hair {
                         row += " hair [\(lock.first),\(lock.count),"+point(lock.root)+","+point(lock.tip)+",\(lock.flex)]"
@@ -627,6 +720,10 @@ struct DirectorDrawing:Decodable {
                     sites += [a.lerp(b,0.25),a.lerp(b,0.5),a.lerp(b,0.75),b]
                 }
             }
+            return Self.keepsSupport(sites,from:part.art,to:art)
+        }
+
+        static func paintCoverage(_ ink:VectorArt,tolerance:Double = 2) -> (Vec2) -> Bool {
             func contours(_ ink:VectorArt) -> [[Vec2]] {
                 var result = [[Vec2]]()
                 for shape in ink.shapes where shape.opacity > 0 {
@@ -659,7 +756,7 @@ struct DirectorDrawing:Decodable {
                     guard var prior = ring.last else { continue }
                     var inside = false
                     for next in ring {
-                        if point.distanceToSegment(prior,next) <= 2 { return true }
+                        if point.distanceToSegment(prior,next) <= tolerance { return true }
                         if (prior.y > point.y) != (next.y > point.y) {
                             let t = (point.y-prior.y)/(next.y-prior.y)
                             if point.x < prior.x+t*(next.x-prior.x) { inside.toggle() }
@@ -670,8 +767,13 @@ struct DirectorDrawing:Decodable {
                 }
                 return false
             }
-            let before = contours(part.art),after = contours(art)
-            return sites.allSatisfy { !covered($0,by:before) || covered($0,by:after) }
+            let rings = contours(ink)
+            return { covered($0,by:rings) }
+        }
+
+        private static func keepsSupport(_ sites:[Vec2],from original:VectorArt,to art:VectorArt) -> Bool {
+            let before = paintCoverage(original),after = paintCoverage(art)
+            return sites.allSatisfy { !before($0) || after($0) }
         }
 
         /// Equal counts alone do not prevent a sleeve from morphing into
@@ -741,7 +843,11 @@ struct DirectorDrawing:Decodable {
                     }
                 }
                 let painted = DirectorCelPaint.apply(piece.cel,to:part.withArt(art))
-                return piece.hair == nil ? painted : painted.withHair(piece.locks())
+                let repaired = piece.fingers == nil ? painted : painted.withFingers(piece.digits())
+                if part.fingers != nil && repaired.fingers == nil {
+                    throw DirectionFailure("\(part.joint)返修需要保留五指轮廓及指根、指尖标记。")
+                }
+                return piece.hair == nil ? repaired : repaired.withHair(piece.locks())
             }
             let b = VectorArt(shapes:merged.flatMap { $0.art.shapes }).bounds
             guard b.height >= 250,b.width >= 80,b.maxY >= -36 else { throw DirectionFailure("局部返修后角色偏离舞台。") }
@@ -801,7 +907,7 @@ struct DirectorDrawing:Decodable {
         return pieces.map { piece in
             Piece(part:piece.part, x:piece.x, y:piece.y+dy, paths:piece.paths.map { moved($0, by:dy) },
                   limb:moved(piece.limb, by:dy), embrace:moved(piece.embrace, by:dy),
-                  trail:piece.trail.map { Piece.Trail(points:moved($0.points, by:dy) ?? [], flex:$0.flex) },cel:piece.cel,hair:piece.hair)
+                  trail:piece.trail.map { Piece.Trail(points:moved($0.points, by:dy) ?? [], flex:$0.flex) },cel:piece.cel,hair:piece.hair,fingers:piece.fingers)
         }
     }
 
@@ -885,7 +991,8 @@ struct DirectorDrawing:Decodable {
             // A packed path can change all subsequent path numbers.
             return Piece(part: piece.part, x: piece.x, y: piece.y, paths: paths, limb: piece.limb, embrace: piece.embrace,
                          trail:piece.trail,cel:paths.count == piece.paths.count ? piece.cel : nil,
-                         hair:paths.count == piece.paths.count ? piece.hair : nil)
+                         hair:paths.count == piece.paths.count ? piece.hair : nil,
+                         fingers:paths.count == piece.paths.count ? piece.fingers : nil)
         }
         let offset = Self.stageOffset(read.flatMap(\.paths))
         let standing = Self.onStage(read, by:offset)
@@ -939,7 +1046,12 @@ struct DirectorDrawing:Decodable {
                     : ["近臂", "远臂", "近腿", "远腿"].contains(p.part)
                 if let chain = allowed ? Self.chain(coordinates, from: part.pivot, in: bounds) : nil {
                     if let trail = p.trail { part = part.withTrail(.init(chain: chain, flex: trail.flex)) }
-                    else { part = part.withLimb(chain) }
+                    else {
+                        part = part.withLimb(chain)
+                        if part.art.shapes.count == p.paths.count {
+                            part = part.withFingers(p.digits(offset:offset))
+                        }
+                    }
                 }
                 // A strip that cannot bend stays rigid. So does a limb the
                 // model got wrong: on 2026-12-18 an actor was refused twice in

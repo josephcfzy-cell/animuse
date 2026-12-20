@@ -2182,6 +2182,18 @@ extension AppModel {
                    let track = head.pointAnimation {
                     filmAgent.steps.append("\(role.name) · \(locks.count) 束头发跟随头身动作 · \(track.keys.count) 个可编辑节点关键帧")
                 }
+                let hands = root.childIDs.compactMap { film.layer($0) }.filter {
+                    $0.tags.contains(DirectorStage.fingerTag) && $0.hasPointRig && $0.pointAnimation != nil
+                }
+                for hand in hands {
+                    if let track = hand.pointAnimation {
+                        filmAgent.steps.append("\(hand.name) · 五指独立变形 · \(track.keys.count) 个可编辑节点关键帧")
+                    }
+                }
+                if board.shots.contains(where:{ $0.handoff != nil || $0.carry == i || $0.moves.indices.contains(i) && DirectorBoard.contactMoves.contains($0.moves[i]) }),
+                   parts.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil && $0.fingers == nil }) {
+                    filmAgent.steps.append("\(role.name) · 近臂缺少有效五指标记，保留掌端动作")
+                }
                 for note in try DirectorStage.trailNotes(parts,root:root,index:i,in:film) {
                     filmAgent.steps.append(note)
                 }
