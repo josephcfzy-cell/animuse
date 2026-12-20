@@ -3511,7 +3511,7 @@ extension DirectorService {
     @MainActor
     func repairVisualAssets(_ findings:[DirectorVisualReview.Shot],brief:String,board:DirectorBoard,
                             sets:[String:DirectorScenery],props:[String:DirectorPropDrawing],
-                            shotRepair:DirectorShotRepair? = nil,wardrobe:[Int:[String:String]] = [:],
+                            shotRepair:DirectorShotRepair? = nil,wardrobe:[Int:[String:String]] = [:],lockedSets:Set<String> = [],
                             redrawActor: (@MainActor (Int,DirectorBoard.ActorAngle?,DirectorVisualReview.ArtScope) async throws -> Void)? = nil) async throws
         -> (sets:[String:DirectorScenery],props:[String:DirectorPropDrawing]) {
         let locations = try FilmAgentStory.locations(brief,board:board)
@@ -3551,6 +3551,9 @@ extension DirectorService {
         }
         guard setNames.count+propNames.count+actors.count+views.count <= 3, setNames.isSubset(of:Set(sets.keys)), propNames.isSubset(of:Set(props.keys)) else {
             throw DirectionFailure("视觉返修超出本轮三件原创资产的范围，未保存工程。")
+        }
+        guard setNames.isDisjoint(with:lockedSets) else {
+            throw DirectionFailure("视觉返修涉及已登记的场地布景，未自动重画或覆盖原稿。")
         }
         // Reject an unapproved wardrobe redraw before any repair requests,
         // including scene/prop repair that precedes actor callbacks below.

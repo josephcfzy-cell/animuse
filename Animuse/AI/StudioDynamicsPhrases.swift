@@ -64,6 +64,8 @@ extension StudioDynamics {
     无描边矩形底布，钉点从左上 0 开始逐行数。断点从下沿数，地面 0 关闭。检查布面
     刚体碰撞 赤球,金球,悬台 0到47帧 风0 重力160 反弹0.8 摩擦0.1 圆:1:90:0 圆:2:-40:0 方:0:0:0
     刚体可在末尾加「滚动」，可动圆体和旋转矩形（转）可附加初始角速度：刚体碰撞 赤球 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:0:0:180 滚动。角速度单位度/秒，正值顺时针。末尾可加「边界仅地面」或「边界开放舞台」；默认四边封闭。布面设置断裂后可在末尾加「逐针2帧」。
+    刚体碰撞 推板,球 0到24帧 风0 重力0 反弹0.5 摩擦0 动方:0:0:0 圆:1:0:0
+    动方、动圆或动斜只能选一个，使用图层已有整帧线性 XY，保留原轨。不能和杆绳一起使用。
     刚体碰撞 轴,球 0到47帧 风0 重力160 反弹0.2 摩擦0.1 圆:0:0:0 圆:1:90:0 定长杆
     末尾（滚动、边界之后）可加「定长杆」或「限长绳」。只连列表前两层中心，至少一个可动。以起始中心距为固定长度或最大长度，绳可松弛；只烘焙运动，不画杆绳。
     刚体按图层顺序写「圆/方/斜/转:质量:横向初速:纵向初速」，方是原轴对齐矩形，斜是按图层初始角度的定向矩形，例如斜:0:0:0。固定物体写 0:0:0。定向矩形仅平移；转为旋转矩形，配合滚动允许碰撞力矩和角速度；仅根级图层，区间后保持末帧。
@@ -212,7 +214,7 @@ extension StudioPhrases {
         if t.hasPrefix("刚体碰撞") {
             let window = #"\s+([0-9]{1,8})\s*帧?\s*(?:到|至)\s*([0-9]{1,8})\s*帧"#
             let forces = #"\s+风\s*"# + n + #"\s+重力\s*"# + n + #"\s+反弹\s*"# + n + #"\s+摩擦\s*"# + n
-            let bodies = #"\s+([圆方斜转0-9.:： -]{7,512})"#
+            let bodies = #"\s+([动圆方斜转0-9.:： -]{7,512})"#
             guard let m = match("刚体碰撞" + list + window + forces + bodies + #"(?:\s+(滚动))?(?:\s+边界(仅地面|开放舞台|四边封闭))?(?:\s+(定长杆|限长绳))?"#,t) else { return nil }
             let names = StudioSuite.names(m[1])
             guard let first = names.first, names.count == 1 || names.last?.isEmpty == false else { return nil }
@@ -225,8 +227,9 @@ extension StudioPhrases {
             if m[10] == "仅地面" { a.side = "floor" }
             else if m[10] == "开放舞台" { a.side = "open" }
             a.text = m[8].split(separator:" ").map { String($0).replacingOccurrences(of:"：",with:":")
+                .replacingOccurrences(of:"动",with:"keyed-")
                 .replacingOccurrences(of:"圆",with:"circle").replacingOccurrences(of:"方",with:"box").replacingOccurrences(of:"斜",with:"orientedBox").replacingOccurrences(of:"转",with:"rotatingBox") }.joined(separator:" ")
-            return a
+            return StudioDynamics.rigid.valid(a) ? a : nil
         }
         let remove: [StudioDynamics] = [.unfollow,.unmask,.removeCage,.removeGroup,.stopCycle]
         for op in remove where t.hasPrefix(op.title) {

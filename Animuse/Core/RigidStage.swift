@@ -72,7 +72,10 @@ enum RigidStage {
         /// Signed initial angular velocity in degrees/sec (clockwise in Y-down).
         /// Only a movable disk or explicit rotating rectangle has angular freedom.
         var spin: Double = 0
+        /// A prescribed, purely translating obstacle with zero inverse mass.
+        var followsKeys = false
         var valid:Bool {
+            (!followsKeys || (mass == 0 && proxy != .rotatingBox)) &&
             (mass == 0 ? velocity == .zero && spin == 0 : (0.1...100).contains(mass)) &&
             abs(velocity.x) <= 4096 && abs(velocity.y) <= 4096 &&
             abs(spin) <= 3600 && (proxy.allowsSpin || spin == 0)
@@ -120,17 +123,21 @@ enum RigidStage {
             (1...12).contains(bodies.count) && bodies.allSatisfy(\.valid) &&
             bodies.contains(where: { $0.mass > 0 }) && Set(bodies.map(\.id)).count == bodies.count &&
             (rolling || bodies.allSatisfy { $0.spin == 0 }) &&
-            (link == .free || (bodies.count >= 2 && bodies.prefix(2).contains { $0.mass > 0 }))
+            bodies.filter(\.followsKeys).count <= 1 &&
+            (link == .free || (bodies.count >= 2 && bodies.prefix(2).contains { $0.mass > 0 } &&
+                              !bodies.contains(where:\.followsKeys)))
         }
     }
     enum Problem: LocalizedError {
-        case settings, layer, extent, overlap
+        case settings, layer, extent, overlap, keyedObstacle, prescribedOverlap
         var errorDescription: String? {
             switch self {
             case .settings: return "请选择 1–12 个不同物体，至少一个可动；固定物体的质量和速度应为 0。"
             case .layer: return "只支持根级矢量、图片或文字层，不能有变形、深度、绑定、运动约束或时变旋转缩放。"
             case .extent: return "碰撞体宽高至少 4 px，起始位置不得穿过启用的边界；圆形直径取包围框长边。"
             case .overlap: return "碰撞体起始位置重叠。请分开图层或改用矩形包围框。"
+            case .keyedObstacle: return "随键障碍需要独立根层及整帧线性 XY 位移；不支持隐藏、引用或其他驱动。区间内至少移动一次，速度各轴不超过 4096 px/s。"
+            case .prescribedOverlap: return "随键障碍的包围盒路径与其他固定障碍相交，模拟不会改写已指定的路径。"
             }
         }
     }
@@ -152,6 +159,7 @@ enum RigidStage {
         let peakNormalLoad: ContactLoad?
         let peakFrictionLoad: ContactLoad?
         var jointSummary = ""
+        var prescribedSummary = ""
         var summary: String {
             func load(_ peak:ContactLoad?) -> String {
                 guard let peak else { return "0" }
@@ -159,7 +167,7 @@ enum RigidStage {
             }
             return "\(moving) 层 × \(frames) 帧 · \(moving*frames*2) 个 XY 采样键" +
             (rotationKeys > 0 ? " · \(rotationKeys) 个旋转键" : "") +
-            " · \(impacts) 次碰撞冲量" + jointSummary +
+            " · \(impacts) 次碰撞冲量" + jointSummary + prescribedSummary +
             " · 帧均接触载荷峰值（质量单位·px/s²）：法向 \(load(peakNormalLoad)) / 摩擦 \(load(peakFrictionLoad))"
         }
     }
@@ -217,6 +225,27 @@ enum RigidStage {
         l.pointAnimation == nil && l.curvers == nil && l.warpCage == nil && l.smartShapes == nil
     }
 
+    private static func requireKeyedTrack(_ track:Track,clock:FrameClock) throws {
+        guard !track.isDiscrete,!track.isMuted,track.modifier == nil,
+              track.keys.count <= 16_384,
+              track.keys.allSatisfy({ key in
+                  guard key.time.isFinite,key.time >= 0,key.time <= 86_400,
+                        key.value.isFinite,abs(key.value) <= 1e6,key.motion == nil,key.easing == .linear,
+                        let frame = Int(exactly:(key.time*clock.rate).rounded()) else { return false }
+                  let exact = clock.seconds(frame)
+                  return abs(key.time-exact) <= 8*max(key.time.ulp,exact.ulp)
+              }),
+              zip(track.keys,track.keys.dropFirst()).allSatisfy({ $0.time + 1e-9 < $1.time })
+        else { throw Problem.keyedObstacle }
+    }
+
+    private static func fits(_ center:Vec2,extent:Vec2,canvas:Vec2,boundary:Boundary) -> Bool {
+        center.x.isFinite && center.y.isFinite && abs(center.x) <= 1e6 && abs(center.y) <= 1e6 &&
+        (!boundary.hasSides || (center.x >= extent.x-1e-7 &&
+            center.x <= canvas.x-extent.x+1e-7 && center.y >= extent.y-1e-7)) &&
+        (!boundary.hasFloor || center.y <= canvas.y-extent.y+1e-7)
+    }
+
     private static func item(_ b: Body, in p: Project, start: Double, boundary: Boundary) throws -> Item {
         guard let i = p.layerIndex(b.id), candidate(p.layers[i]) else { throw Problem.layer }
         let l = p.layers[i], a = l.anim
@@ -225,7 +254,17 @@ enum RigidStage {
               !p.actionInstanceList.contains(where: { instance in
                   p.actionList.contains { $0.id == instance.clipID && $0.layers[b.id] != nil }
               }) else { throw PhysicsKeys.Problem.driven }
-        for track in [a.x,a.y,a.rotation,a.scaleX,a.scaleY] { try PhysicsKeys.writable(track,at:start) }
+        if b.followsKeys {
+            guard l.visible,l.timelineBlock == nil,l.holdLocalShutter != true,l.sourceSample == nil,
+                  l.rigDriverIDs.isEmpty,l.childIDs.isEmpty,a.opacity.isEmpty,l.maskStencils.isEmpty,
+                  !p.layers.contains(where:{ $0.maskStencils.contains(where:{ $0.source == l.id }) })
+            else { throw Problem.keyedObstacle }
+            try requireKeyedTrack(a.x,clock:p.frameClock)
+            try requireKeyedTrack(a.y,clock:p.frameClock)
+        } else {
+            for track in [a.x,a.y] { try PhysicsKeys.writable(track,at:start) }
+        }
+        for track in [a.rotation,a.scaleX,a.scaleY] { try PhysicsKeys.writable(track,at:start) }
         let sx = a.scaleX.isEmpty ? 1 : a.scaleX.value(at:start)
         let sy = a.scaleY.isEmpty ? 1 : a.scaleY.value(at:start)
         let angle = a.rotation.value(at:start) * Angle.deg2rad
@@ -246,12 +285,9 @@ enum RigidStage {
                         center:center,velocity:b.velocity,origin:origin,
                         omega:b.spin*Angle.deg2rad,angle:angle)
         let extent = item.wallExtent
-        guard w > 0, h > 0, half.x >= 2, half.y >= 2,
+        guard w.isFinite,h.isFinite,half.x.isFinite,half.y.isFinite,w > 0,h > 0,half.x >= 2,half.y >= 2,
               abs(dx) <= 1e6, abs(dy) <= 1e6,
-              abs(center.x) <= 1e6, abs(center.y) <= 1e6,
-              (!boundary.hasSides || (center.x >= extent.x-1e-7 &&
-                  center.x <= p.canvasWidth-extent.x+1e-7 && center.y >= extent.y-1e-7)),
-              (!boundary.hasFloor || center.y <= p.canvasHeight-extent.y+1e-7)
+              fits(center,extent:extent,canvas:Vec2(p.canvasWidth,p.canvasHeight),boundary:boundary)
         else { throw Problem.extent }
         return item
     }
@@ -534,6 +570,64 @@ enum RigidStage {
         }
     }
 
+    /// Conservative swept overlap of immutable envelopes within one linear
+    /// output interval. Mere touching is legal. Using an enclosing box for
+    /// circles / fixed-angle boxes can refuse a corner graze; never relocate
+    /// prescribed art or run the impulse solve with two zero inverse masses.
+    private static func prescribedIntersects(_ from:Vec2,_ to:Vec2,extent:Vec2,
+                                             fixed:Item) -> Bool {
+        var lo = 0.0,hi = 1.0
+        let change = to-from, start = from-fixed.center, bound = extent+fixed.wallExtent
+        for (u,du,b) in [(start.x,change.x,bound.x),(start.y,change.y,bound.y)] {
+            let inner = b-1e-7
+            if abs(du) <= 1e-12 {
+                if abs(u) >= inner { return false }
+                continue
+            }
+            let a = (-inner-u)/du,c = (inner-u)/du
+            lo = max(lo,min(a,c)); hi = min(hi,max(a,c))
+            if lo >= hi { return false }
+        }
+        return lo < hi
+    }
+
+    private struct Prescribed {
+        let index:Int
+        let centers:[Vec2]
+        let velocities:[Vec2]
+    }
+
+    private static func prescribed(_ settings:Settings,items:[Item],frames:ClosedRange<Int>,in p:Project) throws -> Prescribed? {
+        guard let body = settings.bodies.first(where:\.followsKeys) else { return nil }
+        let selected = Set(settings.bodies.map(\.id))
+        guard let index = items.firstIndex(where:{ p.layers[$0.index].id == body.id }),
+              !p.localLayerReferences.contains(where:{ selected.contains($0.key) || selected.contains($0.value.source) })
+        else { throw Problem.keyedObstacle }
+        let layer = p.layers[items[index].index], x = layer.anim.x, y = layer.anim.y
+        let start = items[index].origin, extent = items[index].wallExtent
+        let canvas = Vec2(p.canvasWidth,p.canvasHeight),clock = p.frameClock,interval = clock.seconds(1)
+        let fixed = items.indices.filter { $0 != index && items[$0].invMass == 0 }
+        var centers = [Vec2](),velocities = [Vec2]()
+        for frame in frames {
+            let t = clock.seconds(frame)
+            let offset = Vec2(x.isEmpty ? 0 : x.value(at:t),y.isEmpty ? 0 : y.value(at:t))
+            let center = start+offset
+            guard abs(offset.x) <= 1e6,abs(offset.y) <= 1e6,
+                  fits(center,extent:extent,canvas:canvas,boundary:settings.boundary)
+            else { throw Problem.extent }
+            if let previous = centers.last {
+                let velocity = (center-previous)/interval
+                guard abs(velocity.x) <= 4096+1e-8,abs(velocity.y) <= 4096+1e-8 else { throw Problem.keyedObstacle }
+                guard !fixed.contains(where:{ prescribedIntersects(previous,center,extent:extent,fixed:items[$0]) })
+                else { throw Problem.prescribedOverlap }
+                velocities.append(velocity)
+            }
+            centers.append(center)
+        }
+        guard velocities.contains(where:{ $0.length > 1e-7 }) else { throw Problem.keyedObstacle }
+        return Prescribed(index:index,centers:centers,velocities:velocities)
+    }
+
     @discardableResult
     static func bake(_ settings: Settings, in p: inout Project) throws -> Report {
         guard settings.valid, (4...65_536).contains(p.canvasWidth), (4...65_536).contains(p.canvasHeight)
@@ -543,6 +637,7 @@ enum RigidStage {
         // Document order, never dictionary iteration or selection order.
         var items = try settings.bodies.map { try item($0,in:p,start:start,boundary:settings.boundary) }.sorted { $0.index < $1.index }
         let moving = items.indices.filter { items[$0].invMass > 0 }
+        let keyed = try prescribed(settings,items:items,frames:frames,in:p)
         if settings.rolling {
             guard moving.contains(where:{ items[$0].circle || items[$0].rotatingBox }) else { throw Problem.settings }
             for i in moving where items[i].circle || items[i].rotatingBox {
@@ -575,7 +670,29 @@ enum RigidStage {
         for f in frames {
             var normalTotals = Array(repeating:0.0,count:items.count)
             var frictionTotals = Array(repeating:0.0,count:items.count)
-            var remaining = f == settings.first ? 0 : frameInterval
+            let segment = f-settings.first-1
+            var remaining = segment < 0 ? 0 : frameInterval
+            if let keyed,segment >= 0 {
+                let i = keyed.index,newVelocity = keyed.velocities[segment]
+                let priorVelocity = items[i].velocity
+                items[i].center = keyed.centers[segment]
+                items[i].velocity = newVelocity
+                // A key can change velocity discontinuously while two
+                // proxies are already touching. Resolve the NEW velocity
+                // before drifting, once per changed segment, never as a
+                // duplicate bounce using the outgoing segment's velocity.
+                if (newVelocity-priorVelocity).length > 1e-7 {
+                    for (a,b) in pairs where a == i || b == i {
+                        guard let (normal,depth) = contact(items[a],items[b]) else { continue }
+                        var right = items[b]
+                        let impulse = resolve(&items[a],&right,normal,depth,settings)
+                        items[b] = right
+                        if impulse.impact { impacts += 1; if firstImpact == nil { firstImpact = f } }
+                        normalTotals[a] += impulse.normal; normalTotals[b] += impulse.normal
+                        frictionTotals[a] += impulse.friction; frictionTotals[b] += impulse.friction
+                    }
+                }
+            }
             while remaining > 1e-12 {
                 steps += 1
                 guard steps <= 30_000, steps*(pairs.count+moving.count) <= 350_000, !Task.isCancelled else {
@@ -583,7 +700,8 @@ enum RigidStage {
                 }
                 // Re-evaluate speed after every impact. Even two approaching
                 // bodies move under one minimum half-extent per substep.
-                let speed = moving.reduce(0.0) { peak,i in
+                let prescribedSpeed = keyed.map { items[$0.index].velocity.length } ?? 0
+                let speed = moving.reduce(prescribedSpeed) { peak,i in
                     let item = items[i]
                     return max(peak,item.velocity.length+(item.rotatingBox && item.angular ? abs(item.omega)*item.half.length : 0))
                 }
@@ -599,6 +717,14 @@ enum RigidStage {
                     if items[i].rotatingBox && items[i].angular {
                         items[i].axis = Vec2.unitX.rotated(by:items[i].angle)
                     }
+                }
+                if let keyed {
+                    let next = keyed.centers[segment+1]
+                    let fraction = max(0,min(1,remaining/frameInterval))
+                    // Absolute interpolation, not accumulated drifts. At
+                    // the exact right frame use the original track sample.
+                    items[keyed.index].center = remaining <= 1e-12 ? next :
+                        next+(keyed.centers[segment]-next)*fraction
                 }
                 if let joint {
                     try joint.drift(&items,from:axis,dt:dt)
@@ -688,6 +814,10 @@ enum RigidStage {
             PhysicsKeys.append(body.y,to:&draft.layers[j].anim.y,first:settings.first,clock:clock)
         }
         guard changed else { throw PhysicsKeys.Problem.unchanged }
+        if let keyed {
+            let original = p.layers[items[keyed.index].index]
+            guard draft.layer(original.id) == original else { throw PhysicsKeys.Problem.stale }
+        }
         try ProjectFile.validate(draft)
         p = draft
         var report = Report(moving:moving.count,frames:frames.count,impacts:impacts,firstImpact:firstImpact,steps:steps,
@@ -696,6 +826,10 @@ enum RigidStage {
             let a = p.layers[items[joint.i].index], b = p.layers[items[joint.j].index]
             let span = String(format:"%.3f",joint.length)
             report.jointSummary = " · \(joint.mode.title) \(a.name) ↔ \(b.name) · 起始中心距 \(span) px（连接冲量不计入接触载荷）"
+        }
+        if let keyed {
+            let layer = p.layers[items[keyed.index].index]
+            report.prescribedSummary = " · 随键障碍 \(layer.name)（原 XY 轨未改写）"
         }
         return report
     }

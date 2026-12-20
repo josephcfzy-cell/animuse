@@ -2531,11 +2531,12 @@ enum AnimationAgent {
         private static func visibilityEdit(_ a:ActionSpec) -> Bool {
             a.preset == StudioTimeline.sequence.rawValue && ["hide","show","remove"].contains(a.shape)
         }
-        // An explicitly selected boundary or link is part of the user's
-        // physical setup, not a cosmetic parameter the model may drop.
+        // An explicitly selected boundary, link or keyed collider is
+        // part of the physical setup, not a parameter the model may drop.
         private var claimsRigidBoundary:Bool {
             goal.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("刚体碰撞") &&
-                (goal.contains("边界") || goal.contains("定长杆") || goal.contains("限长绳"))
+                (goal.contains("边界") || goal.contains("定长杆") || goal.contains("限长绳") ||
+                 StudioDynamics.claimsKeyedObstacle(goal))
         }
         private var literalRigidBoundary:PlanSpec? {
             guard claimsRigidBoundary, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
@@ -7393,7 +7394,7 @@ enum AnimationAgent {
                     return error("Inspect the exact staged curve smoothing with inspect_curve_smoothing before finishing.")
                 }
                 guard !claimsRigidBoundary || literalRigidBoundary?.actions == plan.actions else {
-                    return error("Complete the exact rigid bake with the requested boundary and connection.")
+                    return error("Complete the exact rigid bake with the requested boundary, connection, and collider roles.")
                 }
                 guard !claimsSpringGust || literalSpringGust?.actions == plan.actions else {
                     return error("Complete the exact spring bake with the requested gust schedule.")
@@ -7643,7 +7644,8 @@ enum AnimationAgent {
                       let body = curveEditBody, StudioToolScope(ids:[id],body:body).checked(exact).actions == exact.actions
                 else { return nil }
                 checked = parsed
-            } else if claimsRigidBoundary || (id == StudioDynamics.rigid.rawValue && !parsed.actions[0].shape.isEmpty) {
+            } else if claimsRigidBoundary || StudioDynamics.keyedObstacle(parsed.actions[0]) ||
+                      (id == StudioDynamics.rigid.rawValue && !parsed.actions[0].shape.isEmpty) {
                 guard plan.actions.isEmpty, let exact = literalRigidBoundary, exact.actions == parsed.actions,
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions
                 else { return nil }

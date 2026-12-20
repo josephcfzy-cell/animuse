@@ -110,7 +110,8 @@ extension StudioDynamics {
                 settings.link = args.rigidLink
                 for (name,body) in zip(args.names,args.colliders) {
                     guard let id = layer(name) else { return (t,bad) }
-                    settings.bodies.append(.init(id:id,proxy:body.proxy,mass:body.mass,velocity:body.velocity,spin:body.spin))
+                    settings.bodies.append(.init(id:id,proxy:body.proxy,mass:body.mass,velocity:body.velocity,
+                                                 spin:body.spin,followsKeys:body.followsKeys))
                 }
                 do { status = try RigidStage.bake(settings,in:&draft).summary }
                 catch { return (t,bad + ": " + error.localizedDescription) }

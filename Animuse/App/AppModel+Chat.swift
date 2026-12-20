@@ -904,6 +904,18 @@ extension AppModel {
             }
             rigLiteral = proposal
         } else { rigLiteral = nil }
+        let keyedRigidPlan:PlanSpec?
+        if StudioDynamics.claimsKeyedObstacle(text) {
+            guard let exact = StudioPhrases.plan(text),!exact.clearFirst,exact.actions.count == 1,
+                  exact.actions.contains(where:StudioDynamics.keyedObstacle) else {
+                answered = true
+                let help = "请单独写出完整碰撞命令，如「刚体碰撞 推板,球 0到24帧 风0 重力0 反弹0.5 摩擦0 动方:0:0:0 圆:1:0:0」。未修改工程。"
+                if inChat { assistantNote(help) }
+                else { showToast(help,error:true) }
+                return
+            }
+            keyedRigidPlan = exact
+        } else { keyedRigidPlan = nil }
         // A late placement's exact name and editing clock are already
         // authoritatively known. Do not ask a configured cloud to reinterpret
         // the action or inherit the time of a previous conversational turn.
@@ -919,7 +931,7 @@ extension AppModel {
             latePlacement = exact
         } else { latePlacement = nil }
         let direct = StudioBatchEdit.command(text) == nil ? nil : StudioWorkflow.parse("制作流程：" + text)
-        let literalBatch = rigLiteral ?? latePlacement ?? direct ?? ScenePlanner.cyclePlan(text) ??
+        let literalBatch = rigLiteral ?? keyedRigidPlan ?? latePlacement ?? direct ?? ScenePlanner.cyclePlan(text) ??
             StudioWorkflow.parse(text) ?? StudioBridge.literal(text)
         let job = StudioBridge.automatic(text)
         if job == nil && literalBatch == nil && (text.hasPrefix("智能编排") || text.hasPrefix("工具调用")) {

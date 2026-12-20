@@ -39,10 +39,18 @@ extension StudioDynamics {
             let velocity: Vec2
             let spin: Double
             let explicitSpin: Bool
+            let followsKeys: Bool
 
             init?(_ token: Substring) {
                 let fields = token.split(separator:":",omittingEmptySubsequences:false)
-                guard (4...5).contains(fields.count), let proxy = RigidStage.Proxy(rawValue:String(fields[0])) else { return nil }
+                guard (4...5).contains(fields.count) else { return nil }
+                let kind = fields[0]
+                let keyPrefix = "keyed-"
+                let follows = kind.hasPrefix(keyPrefix)
+                let geometry = follows ? kind.dropFirst(keyPrefix.count) : kind
+                guard let proxy = RigidStage.Proxy(rawValue:String(geometry)),
+                      !follows || (fields.count == 4 && proxy != .rotatingBox) else { return nil }
+                followsKeys = follows
                 var values = [Double]()
                 for f in fields.dropFirst() {
                     guard f.utf8.count <= 20, f.utf8.allSatisfy({ $0 == 45 || $0 == 46 || (48...57).contains($0) }),
@@ -52,7 +60,8 @@ extension StudioDynamics {
                 self.proxy = proxy; mass = values[0]; velocity = Vec2(values[1],values[2])
                 explicitSpin = values.count == 4
                 spin = explicitSpin ? values[3] : 0
-                guard (mass == 0 ? velocity == .zero : (0.1...100).contains(mass)),
+                guard !followsKeys || mass == 0,
+                      (mass == 0 ? velocity == .zero : (0.1...100).contains(mass)),
                       abs(spin) <= 3600,
                       !explicitSpin || (mass > 0 && proxy.allowsSpin) else { return nil }
             }
@@ -231,8 +240,9 @@ extension StudioDynamics {
                     guard let item = Collider(part), !item.explicitSpin || a.hint == "roll" else { return nil }
                     colliders.append(item)
                 }
-                guard colliders.contains(where:{ $0.mass > 0 }),
-                      link == .free || (colliders.count >= 2 && colliders.prefix(2).contains(where:{ $0.mass > 0 }))
+                guard colliders.contains(where:{ $0.mass > 0 }),colliders.filter(\.followsKeys).count <= 1,
+                      link == .free || (colliders.count >= 2 && colliders.prefix(2).contains(where:{ $0.mass > 0 }) &&
+                                        !colliders.contains(where:\.followsKeys))
                 else { return nil }
                 rigidLink = link; c.shape = a.shape
                 c.switchTo = a.switchTo; c.text = a.text; c.from = a.from; c.to = a.to

@@ -2210,6 +2210,29 @@ enum FilmAgentStory {
         return result
     }
 
+    /// Author-only names, captured before any model adaptation. The local
+    /// location resolver never treats a director's inferred setting as a tag.
+    static func authoredLocationNames(_ visualBrief:String) throws -> [String] {
+        guard let body=storyBody(visualBrief) else { return [] }
+        // The voice parser removes actual dialogue. Also remove surviving
+        // single/typographic quotations before extracting scene controls.
+        let pattern = #"‘[^’]*’|‹[^›]*›|《[^》]*》|'[^'\r\n]*【[^】\r\n]+】[^'\r\n]*'"#
+        let quoted=try NSRegularExpression(pattern:pattern)
+        let source=NSMutableString(string:body)
+        for match in quoted.matches(in:body,range:NSRange(body.startIndex...,in:body)).reversed() {
+            let protected=source.substring(with:match.range).replacingOccurrences(of:#"【[^】]+】"#,
+                with:" ",options:.regularExpression)
+            // Remove only the control-like label, not punctuation that the
+            // scene resolver uses to separate neighboring authored beats.
+            source.replaceCharacters(in:match.range,with:protected)
+        }
+        var names=[String]()
+        for name in try locationTrack(storyBeats(source as String)).compactMap({ $0 }) {
+            if !names.contains(where:{ $0.utf8.elementsEqual(name.utf8) }) { names.append(name) }
+        }
+        return names
+    }
+
     private static let tooManySets = DirectionFailure("单片最多使用六套不同布景。")
     private static let tooManyPlates = DirectionFailure("背景素材多于分镜，无法按镜头完整分配。请减少背景素材或增加分镜。")
     private static let missingPlateLabel = DirectionFailure("多场景使用附件背景时，请在首镜和每次转场、切回时写明【场景名】，例如【森林】和【灯塔湾】。")
@@ -2758,6 +2781,128 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
 }
 
 
+/// Vector sets accepted by the same episodic publication journal as cast.
+/// The predecessor bank is the only source. A stage/location name inferred
+/// by the model is never itself permission to adopt a previous drawing.
+enum FilmEpisodeSetArchive {
+    struct Entry: Codable {
+        let name:String
+        let originEpisode:Int
+        let drawing:DirectorScenery
+        let identity:MediaIdentity
+    }
+    private struct Archive: Decodable { let locationBank:[Entry]? }
+    private static let bound=24
+    private static let invalid = DirectionFailure("分集布景档案与已采用的原画不符，未改写存档或重新绘制。")
+    private static let capacity = DirectionFailure("本系列已登记的布景最多 24 套；不会删除早先的原画来加入新场地。")
+
+    static func authored(in brief:String) throws -> [String] {
+        let visual=DirectorVisualConsent.split(brief).story
+        let controls=FilmAgentStory.productionControls(visual)
+        return try FilmAgentStory.authoredLocationNames(FilmAgentStory.VoicePlan.parse(controls.story).story)
+    }
+
+    static func recorded(in castBytes:Data) throws -> [Entry]? {
+        try PropertyListDecoder().decode(Archive.self,from:castBytes).locationBank
+    }
+
+    static func entries(in castBytes:Data) throws -> [Entry] {
+        try recorded(in:castBytes) ?? []
+    }
+
+    private static func exact(_ a:String,_ b:String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+
+    private static func active(authored:[String],places:[String],inherited:[Entry]) throws -> [String] {
+        var result=[String]()
+        for name in authored {
+            guard places.contains(where:{ exact($0,name) }) else {
+                throw DirectionFailure("分镜没有使用原文标注的【\(name)】，未猜测其他场地。")
+            }
+            if !result.contains(where:{ exact($0,name) }) { result.append(name) }
+        }
+        guard Set(result).count == result.count else { throw invalid }
+        let new=result.filter { name in !inherited.contains(where:{ exact($0.name,name) }) }
+        guard inherited.count+new.count <= bound else { throw capacity }
+        guard new.allSatisfy({ name in !inherited.contains(where:{ $0.name == name }) }) else { throw invalid }
+        return result
+    }
+
+    /// Stable digest of the complete drawing, not just its title or layer
+    /// count. Arrays retain stack/contour order, fill gradients, opacity and
+    /// alpha cutouts. Using known encoder/readback, never a model assertion.
+    static func fingerprint(_ drawing:DirectorScenery) throws -> MediaIdentity {
+        let encoder=JSONEncoder()
+        encoder.outputFormatting=[.sortedKeys]
+        return PortableMedia.fingerprint(try encoder.encode(drawing))
+    }
+
+    static func verify(_ inherited:[Entry],through episode:Int,locations:[String]) throws {
+        guard (0..<FilmEpisodePlan.episodeLimit).contains(episode),inherited.count <= bound,
+              Set(inherited.map(\.name)).count == inherited.count else { throw invalid }
+        for entry in inherited {
+            try Task.checkCancellation()
+            guard (0...episode).contains(entry.originEpisode),!entry.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                  entry.name.count <= 48,entry.name.utf8.count <= 576,
+                  entry.name.rangeOfCharacter(from:.controlCharacters) == nil,
+                  entry.originEpisode != episode || locations.contains(where:{ exact($0,entry.name) }),
+                  try fingerprint(entry.drawing) == entry.identity else { throw invalid }
+            _ = try entry.drawing.layers()
+        }
+    }
+
+    static func reuse(authored:[String],places:[String],inherited:[Entry],focus:Set<String> = [],
+                      requirements:[String:DirectorScenery.FocusLayers] = [:]) throws -> [String:DirectorScenery] {
+        var locked=[String:DirectorScenery]()
+        for name in try active(authored:authored,places:places,inherited:inherited) {
+            guard let entry=inherited.first(where:{ exact($0.name,name) }) else { continue }
+            guard try fingerprint(entry.drawing) == entry.identity else { throw invalid }
+            do {
+                _ = try entry.drawing.layers(requiresFocusForeground:focus.contains(name),focus:requirements[name] ?? .init())
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                throw DirectionFailure("已登记的【\(name)】不具备本集所需的移焦图层。可调整移焦要求，或用新场景名制作新布景；未重绘旧场景。")
+            }
+            locked[name]=entry.drawing
+        }
+        return locked
+    }
+
+    static func requireSuccessor(_ entries:[Entry],of inherited:[Entry],episode:Int) throws {
+        for previous in inherited {
+            guard let entry=entries.first(where:{ exact($0.name,previous.name) }),
+                  entry.originEpisode == previous.originEpisode,entry.identity == previous.identity else { throw invalid }
+        }
+        guard entries.allSatisfy({ entry in
+            entry.originEpisode == episode || inherited.contains(where:{ exact($0.name,entry.name) })
+        }) else { throw invalid }
+    }
+
+    static func requireCurrent(_ locked:[String:DirectorScenery],current:[String:DirectorScenery]) throws {
+        for (name,expected) in locked {
+            guard let installed=current.first(where:{ exact($0.key,name) })?.value,
+                  try fingerprint(installed) == fingerprint(expected) else { throw invalid }
+        }
+    }
+
+    static func freeze(episode:Int,authored:[String],places:[String],current:[String:DirectorScenery],
+                       inherited:[Entry]) throws -> [Entry] {
+        guard (0..<FilmEpisodePlan.episodeLimit).contains(episode),inherited.allSatisfy({ $0.originEpisode < episode }),
+              Set(current.keys) == Set(places) else { throw invalid }
+        var bank=inherited
+        for name in try active(authored:authored,places:places,inherited:inherited) {
+            guard let drawing=current.first(where:{ exact($0.key,name) })?.value else { throw invalid }
+            let identity=try fingerprint(drawing)
+            if let previous=inherited.first(where:{ exact($0.name,name) }) {
+                guard identity == previous.identity else { throw invalid }
+            } else {
+                bank.append(.init(name:name,originEpisode:episode,drawing:drawing,identity:identity))
+            }
+        }
+        try verify(bank,through:episode,locations:places)
+        return bank
+    }
+}
+
 #if !ANIMUSE_FILM_HOST
 /// Immutable local art bank. The only lookup key is a receipt attached to the
 /// immediately preceding episode in the same manifest, never an actor/title
@@ -2794,6 +2939,7 @@ enum FilmEpisodeCastStore {
 
         let artDirection:String
         let actors:[Actor]
+        let locationBank:[FilmEpisodeSetArchive.Entry]?
     }
 
     private static let limit = 24 * 1024 * 1024
@@ -2804,7 +2950,7 @@ enum FilmEpisodeCastStore {
                       project:Project,in folder:URL) throws -> Receipt {
         do {
             try Task.checkCancellation()
-            try validate(bytes,against:project.productionSource?.storyState)
+            try validate(bytes,against:project.productionSource,episode:episode)
             let value = Receipt(series:series,episode:episode,document:publication.id,
                                 documentIdentity:publication.identity,token:UUID(),
                                 castIdentity:PortableMedia.fingerprint(bytes))
@@ -2841,7 +2987,7 @@ enum FilmEpisodeCastStore {
             let bytes = try read(receipt,in:folder)
             let project = try library.publicationProject(publication)
             guard project.productionSource?.storyState == story else { throw DirectionFailure(mismatch) }
-            try validate(bytes,against:story)
+            try validate(bytes,against:project.productionSource,episode:receipt.episode)
             return bytes
         } catch is CancellationError { throw CancellationError() }
         catch { throw DirectionFailure(mismatch) }
@@ -2857,7 +3003,7 @@ enum FilmEpisodeCastStore {
             let bytes = try read(receipt,in:folder)
             let project = try library.publicationProject(id:document,identity:receipt.documentIdentity)
             guard project.productionSource?.storyState == story else { throw DirectionFailure(mismatch) }
-            try validate(bytes,against:story)
+            try validate(bytes,against:project.productionSource,episode:receipt.episode)
             return bytes
         } catch is CancellationError { throw CancellationError() }
         catch { throw DirectionFailure(mismatch) }
@@ -2902,15 +3048,24 @@ enum FilmEpisodeCastStore {
         return result.bytes
     }
 
-    private static func validate(_ bytes:Data,against story:Project.ProductionSource.StoryState?) throws {
-        guard (1...limit).contains(bytes.count),let story,story.actors.count<=3,
+    private static func validate(_ bytes:Data,against source:Project.ProductionSource?,episode:Int) throws {
+        guard (1...limit).contains(bytes.count),let source,let story=source.storyState,story.actors.count<=3,
               let fields = try PropertyListSerialization.propertyList(from:bytes,options:[],format:nil) as? [String:Any],
-              Set(fields.keys).isSubset(of:["artDirection","actors","voices","sets","props"]),
+              Set(fields.keys).isSubset(of:["artDirection","actors","voices","sets","props","locationBank"]),
               let actors = fields["actors"] as? [[String:Any]],actors.count<=24,
               actors.allSatisfy({ Set($0.keys).isSubset(of:[
                   "role","identity","parts","mouths","guide","facingRight","angles","modelParts","wardrobe"
               ]) }),assetFieldsOnly(fields,depth:0) else { throw DirectionFailure(mismatch) }
         let bank = try PropertyListDecoder().decode(Bank.self,from:bytes)
+        let settings=bank.locationBank ?? []
+        try FilmEpisodeSetArchive.verify(settings,through:episode,locations:story.locations)
+        let introduced=settings.filter { $0.originEpisode == episode }
+        if !introduced.isEmpty {
+            let names=try FilmEpisodeSetArchive.authored(in:source.text)
+            guard introduced.allSatisfy({ entry in names.contains(where:{ $0.utf8.elementsEqual(entry.name.utf8) }) }) else {
+                throw DirectionFailure(mismatch)
+            }
+        }
         guard !bank.artDirection.isEmpty,bank.artDirection.utf8.count<=1440,bank.actors.count<=24,
               Set(bank.actors.map(.identity)).count == bank.actors.count else { throw DirectionFailure(mismatch) }
         func nameKey(_ s:String) -> String { s.precomposedStringWithCanonicalMapping.lowercased().filter { !$0.isWhitespace } }

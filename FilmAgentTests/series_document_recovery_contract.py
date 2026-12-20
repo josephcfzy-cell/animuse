@@ -83,6 +83,17 @@ ordered(service,"func inspectVisual(","current authorized base material, overrid
     "The app locally applied the stated current garment palette", "func repairVisualAssets(",
     "scope.joints.isDisjoint(with:colors.keys)","guard views.keys.allSatisfy", "var revisedSets", "try await ask(DirectorScenery.self")
 assert 'input:(isEpisode ? "" : taskReference(history)) + episode' in app
+sets=between(app,"let authoredLocations=isEpisode","phase = \"角色预览\"")
+ordered(sets,"FilmEpisodeSetArchive.authored(in:originalBrief)","saved?.locationDraftVersion == 1",
+    "var originalSets = reusableSceneDraft", "FilmEpisodeSetArchive.reuse(authored:authoredLocations,places:places",
+    "progress?.visualPassed=false", "if let accepted=lockedSets[name]", "originalSets[name]=accepted", "continue",
+    "if let existing = originalSets[name]", "if !isEpisode,let existing = series?.sets?[name]", "client.ask(DirectorScenery.self")
+ordered(app,"FilmEpisodeSetArchive.recorded(in:bytes)","run.predecessorCast(before:pending.index", "FilmEpisodeSetArchive.requireSuccessor(next",
+    "library.publish(pending.reservation)", "let pixelReview=visualConsent.enabled && !reusedAssembledArt",
+    "var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil", "if pixelReview && !cachedVisualApproved",
+    "lockedSets:Set(lockedSets.keys)", "FilmEpisodeSetArchive.requireCurrent(lockedSets,current:revised.sets)",
+    "if pixelReview && hasSpeech", "FilmEpisodeSetArchive.freeze(episode:scope.episode", "locationBank:locationBank)")
+ordered(service,"guard setNames.isDisjoint(with:lockedSets)","var revisedSets", "try await ask(DirectorScenery.self")
 
 
 # Independent operation model, writing real local files with separate physical

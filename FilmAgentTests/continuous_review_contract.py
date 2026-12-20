@@ -48,7 +48,10 @@ ordered(inspect, "let cuts = board.cuts(seconds)", "samplingPlan(shots:board.sho
 assert inspect.count("try await ask(DirectorVisualReview.self") == 1
 assert "guard input.reviewPNGs.count <= 3" in wire and "768*1024" in wire
 assert "let attempts = type == DirectorBoard.self || drawing ? 3 : 2" in source
-assert "if visualConsent.enabled && saved?.visualPassed != true" in app and "if visualReview {" in sheet
+ordered(app, "let reusedAssembledArt = isEpisode", "let pixelReview=visualConsent.enabled && !reusedAssembledArt",
+        "var visualSamples: Int? = pixelReview", "if pixelReview && !cachedVisualApproved",
+        "try await reviewer.inspectVisual", "if pixelReview && hasSpeech")
+assert "if visualReview {" in sheet
 assert "struct EventWindow" not in between(source, "static func actingFrames", "static func samplingPlan")
 assert "func testVisualConsecutiveWindowsUseNativeTransitionAndStayInsideCut()" in native
 

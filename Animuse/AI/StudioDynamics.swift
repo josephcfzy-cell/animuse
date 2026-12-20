@@ -92,7 +92,7 @@ enum StudioDynamics: String, CaseIterable, StudioOperation {
         case .resetTint: return "target past|future. Only on 重置洋葱皮着色; reset only that viewer tint to default."
         case .cloth: return "Only on explicit 布面烘焙. Subdivide target unrigged root vector into editable cloth point keys (axis-aligned rectangle first, optional convex solid insets, no strokes or existing point animation). from/to inclusive 0-based frames 2..241. x,y columns,rows 2..10, size interior seam column 1..<x, text comma-separated 1..32 pin indices, 0-based row-major width x+1. shape none (value=hold=0), frame (value release frame from..<to), strain (value 0.0001..2 stretch fraction); hold how many stitches to release from bottom 1..y+1, unpinned. wind and moveY gravity ±4096, moveX outward pull 0..4096, stiffness .05..1, intensity damping 0..20, floorY 0 disabled or positive up to 65536. switchTo optional static layer as disk obstacle. Optional hint string 1..60 = frame interval between successive stitches only for explicit 逐针N帧. Inspect with inspect_stage shape cloth."
         case .spring: return "Bake follower bone target from another FK bone switchTo. shape position|rotation|scale|all. from/to inclusive zero-based frames, 2..601 frames. rotate signed delay frames -48..96, intensity gain .01..3. value mass .1..100, stiffness 1..1600, moveY damping ratio 0..2. x wind and y gravity ±4096 px/s², zero unless position/all. For exact offset without spring use stiffness=0, value=moveY=1, x=y=0. Relative to first sample. Empty follower tail only, never a live constraint. Only on explicit 骨骼弹性 … 阵风 6:12:360 16:20:-180, copy suffix tokens verbatim to text (without 阵风). 1..8 ordered nonoverlapping start:stop:extra, from<=start<stop<=to absolute frames [start,stop); extra adds local X acceleration, nonzero, extra and x+extra within ±4096. position/all, positive stiffness only."
-        case .rigid: return "Bake XY collision keys. Only for literal suffix 定长杆 set shape=rod (fixed centre distance), 限长绳 shape=rope (maximum). Join first two listed bodies at starting distance, one or both movable. No line drawn. Otherwise omit shape. Optional hint roll only on explicit 滚动 adds rotation keys on centered moving disks and explicitly selected rotatingBox rectangles. With roll, a moving circle or rotatingBox token may include a fifth signed angular velocity (degrees/sec ±3600, positive clockwise); never for box, orientedBox or fixed bodies. Omit spin for old zero-spin behavior. target first root layer, switchTo comma-separated other root layers (1..12 total). text one space-separated circle:mass:vx:vy, box:mass:vx:vy (legacy axis-aligned bounds), or orientedBox:mass:vx:vy (fixed initial angle, Chinese 斜), or rotatingBox:mass:vx:vy (Chinese 转; angular contact only with roll) token per layer in that order. Fixed-angle boxes translate but do not rotate. Transformed bounds, 0.1..100 mass, 0:0:0 fixed, at least one moving. from/to inclusive zero-based project frames, 2..601 frames. x wind, y gravity, ±4096 px/s² (Y down); vx,vy ±4096 px/s. value bounce and moveX friction 0..1. No overlaps, later transform keys, rigs or live drivers. Canvas walls default to closed (side empty). Only on explicit 边界仅地面 use side=floor, or 边界开放舞台 use side=open; object-to-object collision is unchanged. Holds final pose."
+        case .rigid: return "Bake XY collision keys. Only for literal suffix 定长杆 set shape=rod (fixed centre distance), 限长绳 shape=rope (maximum). Join first two listed bodies at starting distance, one or both movable. No line drawn. Otherwise omit shape. Optional hint roll only on explicit 滚动 adds rotation keys on centered moving disks and explicitly selected rotatingBox rectangles. With roll, a moving circle or rotatingBox token may include a fifth signed angular velocity (degrees/sec ±3600, positive clockwise); never for box, orientedBox or fixed bodies. Omit spin for old zero-spin behavior. target first root layer, switchTo comma-separated other root layers (1..12 total). text one space-separated circle:mass:vx:vy, box:mass:vx:vy (legacy axis-aligned bounds), or orientedBox:mass:vx:vy (fixed initial angle, Chinese 斜), or rotatingBox:mass:vx:vy (Chinese 转; angular contact only with roll) token per layer in that order. Fixed-angle boxes translate but do not rotate. Transformed bounds, 0.1..100 mass, 0:0:0 fixed, at least one moving. from/to inclusive zero-based project frames, 2..601 frames. x wind, y gravity, ±4096 px/s² (Y down); vx,vy ±4096 px/s. value bounce and moveX friction 0..1. No overlaps, rigs or live drivers; later transform keys are disallowed except existing linear frame-aligned XY on one explicitly keyed obstacle. Only for literal 动方:0:0:0, 动圆:0:0:0 or 动斜:0:0:0 use keyed-box:0:0:0, keyed-circle:0:0:0 or keyed-orientedBox:0:0:0 respectively. Copy the ordered literal tokens; require at least one ordinary dynamic body and no rod/rope together with this mode. Treat the existing keyed obstacle as an infinite-mass moving collider; only other movable layers are baked. Canvas walls default to closed (side empty). Only on explicit 边界仅地面 use side=floor, or 边界开放舞台 use side=open; object-to-object collision is unchanged. Holds final pose."
         }
     }
 
@@ -168,13 +168,24 @@ enum StudioDynamics: String, CaseIterable, StudioOperation {
         prompt.contains("曲线组缓动") && ["自定义弹跳","自定义弹性","取消自定义回弹"].contains(where:prompt.contains)
     }
 
+    static func claimsKeyedObstacle(_ prompt:String) -> Bool {
+        let value = prompt.trimmingCharacters(in:.whitespacesAndNewlines)
+        return value.hasPrefix("刚体碰撞") &&
+            (value.contains("随键障碍") ||
+             value.range(of:#"\s动[方圆斜转](?=[\s:：]|$)"#,options:.regularExpression) != nil)
+    }
+
+    static func keyedObstacle(_ a:ActionSpec) -> Bool {
+        a.preset == Self.rigid.rawValue && a.text.split(separator:" ").contains { $0.hasPrefix("keyed-") }
+    }
+
     func requiresExactRequest(_ a: ActionSpec) -> Bool {
         switch self {
         case .dropProgress,.unfollow,.unmask,.dropCageKey,.removeCage,.removeGroup,.stopCycle,.resetTint: return true
         case .cloth,.holdFrames,.plant,.handoff,.support,.transition: return true
         case .mask: return Self.isMaskRevision(a) || a.text.contains(":expand") || a.text.contains(":composite")
         case .spring: return !a.text.isEmpty
-        case .rigid: return a.hint == "roll" || !a.side.isEmpty || !a.shape.isEmpty
+        case .rigid: return a.hint == "roll" || !a.side.isEmpty || !a.shape.isEmpty || Self.keyedObstacle(a)
         case .transform: return ["snapFrames","smoothValues","removeRedundant"].contains(a.shape)
         case .easeGroup: return SegmentMotion.Mode(rawValue:a.shape) != nil || a.shape == "clearRebound"
         case .cage: return a.shape == "unbind"

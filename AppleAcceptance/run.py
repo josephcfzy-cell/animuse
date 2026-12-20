@@ -73,6 +73,8 @@ PRODUCTION = tuple(
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseLayerTranslationPreservesAnimatedZAndSetup",
 )
 EXTRA = PRODUCTION + (
+    "AnimuseNativeTests/EpisodeSceneContinuityTests/testSeriesRevisitUsesAcceptedSetAndOnlyUnseenPlaceGetsNewArt",
+    "AnimuseNativeTests/EpisodeSceneContinuityTests/testSeriesSetPredecessorFailsClosedOnMissingOrForeignArchive",
     "AnimuseNativeTests/EpisodePublicationRecoveryTests/testPublicationReopensBeforeAndAfterFirstDocumentWrite",
     "AnimuseNativeTests/EpisodePublicationRecoveryTests/testPublicationConflictPreservesEditedAndCorruptFiles",
     "AnimuseNativeTests/EpisodePublicationRecoveryTests/testSeriesManifestAdoptsTwoEpisodesWithoutRestagingOrLosingContinuity",
@@ -140,6 +142,7 @@ EXTRA = PRODUCTION + (
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedPointBindingPreservesOriginalAndMetalPixels",
     "AnimuseNativeTests/PhysicsBakeAcceptanceTests/testCollisionPromptPackAndMetal",
     "AnimuseNativeTests/PhysicsBakeAcceptanceTests/testDelayedSpringPromptPackAndMetal",
+    "AnimuseNativeTests/PhysicsBakeAcceptanceTests/testKeyedObstacleUsesIncomingVelocityAndPreservesOriginalTrack",
     "AnimuseNativeTests/NestedReferencesAcceptanceTests/testPrivatePointKeysReadBackFromMetal",
     "AnimuseNativeTests/NestedReferencesAcceptanceTests/testPrivateBezierHandlesStayOnTheirSideInMetal",
     "AnimuseNativeTests/NestedReferencesAcceptanceTests/testInteriorPointColoursFollowAnimatedVertexInMetal",

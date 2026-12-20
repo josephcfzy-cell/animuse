@@ -328,6 +328,12 @@ extension StudioActions {
                 return StudioToolScope.reply("骨骼弹性请明确阵风起帧、停帧和叠加风，例如「阵风 6:12:360 16:20:-180」。未修改工程。")
             }
         }
+        if StudioDynamics.claimsKeyedObstacle(prompt) || plan.actions.contains(where:StudioDynamics.keyedObstacle) {
+            guard !plan.clearFirst,let exact = StudioPhrases.plan(prompt),exact.actions == plan.actions,
+                  exact.actions.count == 1,exact.actions.contains(where:StudioDynamics.keyedObstacle) else {
+                return StudioToolScope.reply("请明确保留碰撞层的顺序和随键障碍标记，例如「动方:0:0:0」。未修改工程。")
+            }
+        }
         if (prompt.contains("刚体碰撞") && (prompt.contains("定长杆") || prompt.contains("限长绳"))) ||
             plan.actions.contains(where:{ $0.preset == "rigid_bake" && !$0.shape.isEmpty }) {
             guard !plan.clearFirst, let exact = StudioPhrases.plan(prompt),

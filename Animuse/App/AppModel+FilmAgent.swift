@@ -444,6 +444,7 @@ private struct FilmSavedComposition: Codable {
         let voices: [String:[FilmVoiceCasting.Take]]?
         let sets: [String:DirectorScenery]?
         let props: [String:Prop]?
+        var locationBank:[FilmEpisodeSetArchive.Entry]? = nil
 
         static func applyingWardrobe(_ cue:DirectorWardrobe.Cue,predecessor:MediaIdentity,bytes:Data) throws
             -> (bytes:Data,proof:FilmEpisodeWardrobeProof) {
@@ -468,7 +469,7 @@ private struct FilmSavedComposition: Codable {
                 modelParts:anchor,wardrobe:colors)
             actors[index]=actor
             let result=try PropertyListEncoder().encode(Self(artDirection:bank.artDirection,actors:actors,
-                voices:bank.voices,sets:bank.sets,props:bank.props))
+                voices:bank.voices,sets:bank.sets,props:bank.props,locationBank:bank.locationBank))
             guard (1...FilmSavedComposition.sizeLimit).contains(result.count) else {
                 throw DirectionFailure("换装后的本机角色档案超出上限，原档未改变。")
             }
@@ -514,7 +515,7 @@ private struct FilmSavedComposition: Codable {
         static func freezeEpisode(board:DirectorBoard,script:FilmAgentStory.Script,
                                   actors:[Int:Actor],mouths:[Int:[[VectorShape]]],
                                   guides:[Int:DirectorDrawing.Speaking.Guide],voices:[FilmVoiceCasting.Take],
-                                  prior:Self?) throws -> Data {
+                                  prior:Self?,locationBank:[FilmEpisodeSetArchive.Entry]) throws -> Data {
             let bad = DirectionFailure("本集最终角色原画、口型或角度没有完整登记。未覆盖已接受的角色档案。")
             guard script.sources.count == board.cast.count,actors.count == board.cast.count else { throw bad }
             try requireEpisodeRoles(board.cast,prior:prior)
@@ -595,7 +596,7 @@ private struct FilmSavedComposition: Codable {
                 $0[$1.key] = .init(design:board.propDesigns?[$1.key] ?? $1.key,drawing:$1.value)
             }
             let frozen=Self(artDirection:board.sharedArtDirection,actors:bank,voices:local.isEmpty ? nil : local,
-                sets:bounded(script.originalSets ?? [:],prior?.sets ?? [:]),props:bounded(currentProps,prior?.props ?? [:]))
+                sets:nil,props:bounded(currentProps,prior?.props ?? [:]),locationBank:locationBank)
             let bytes=try PropertyListEncoder().encode(frozen)
             guard (1...FilmSavedComposition.sizeLimit).contains(bytes.count) else { throw bad }
             return bytes
@@ -633,6 +634,7 @@ private struct FilmSavedComposition: Codable {
     var adaptation: DirectorNovelAdaptation.Result? = nil
     var repair: DirectorShotRepair? = nil
     var episodeDraftScope: FilmEpisodeDraftScope? = nil
+    var locationDraftVersion:Int? = nil
 
     static let sizeLimit = 24 * 1_048_576
     @MainActor static var activeDrafts: Set<URL> = []
@@ -1024,6 +1026,14 @@ extension AppModel {
             if let cast=pending.castReceipt {
                 let bytes = try FilmEpisodeCastStore.validatePending(cast,series:run.plan.id,episode:pending.index,
                     publication:pending.reservation,story:pending.castStory,in:folder,library:library)
+                // Old already-staged documents lacked set provenance and
+                // remain recoverable only as previously staged. They never
+                // register or authorize a retroactive location binding.
+                if let next=try FilmEpisodeSetArchive.recorded(in:bytes) {
+                    let prior=try run.predecessorCast(before:pending.index,in:folder,library:library)
+                    let inherited=try prior.map { try FilmEpisodeSetArchive.entries(in:$0) } ?? []
+                    try FilmEpisodeSetArchive.requireSuccessor(next,of:inherited,episode:pending.index)
+                }
                 if let proof=pending.wardrobeProof {
                     try proof.requireStory(pending.castStory)
                     try FilmSavedComposition.Cast.requireWardrobe(proof,bytes:bytes)
@@ -1625,6 +1635,12 @@ extension AppModel {
             let series = try isEpisode ? assets.episodeCast.map {
                 try PropertyListDecoder().decode(FilmSavedComposition.Cast.self,from:$0)
             } : (reuseCast ? FilmSavedComposition.read(FilmSavedComposition.Cast.self,castURL) : nil)
+            let authoredLocations=isEpisode ? try FilmEpisodeSetArchive.authored(in:originalBrief) : []
+            let inheritedSets=isEpisode ? (series?.locationBank ?? []) : []
+            // Pre-archive drafts do not prove whether scenery came from loose
+            // legacy name reuse. Keep their board, faces, roles and audio, but
+            // never reuse those unbound scenery/visual stamps on an upgrade.
+            let reusableSceneDraft = !isEpisode || saved?.locationDraftVersion == 1
             if let notice=assets.episodeCastNotice { filmAgent.steps.append(notice) }
             if let resume, !resume.matches(self) { throw DirectionFailure("续画条件已变化，已停止。") }
             guard !raw.isEmpty, raw.utf8.count <= 4800, assets.actorIDs.count <= 3,
@@ -1786,6 +1802,7 @@ extension AppModel {
             var script: FilmAgentStory.Script
             let origin: String
             var drawnMouths: [Int:[[VectorShape]]] = [:]
+            var lockedSets:[String:DirectorScenery] = [:]
             var eyeGuides: [Int:DirectorDrawing.Speaking.Guide] = [:]
             if let dubbing {
                 guard usesCloud == dubbing.usesCloud, voiceSetup != nil else {
@@ -2053,7 +2070,7 @@ extension AppModel {
                         hasBackdrop:assets.hasBackdrop,board:board,adjusted:adjusted,adaptation:adaptation)
                 }
                 var sources:[DirectorStage.Source] = []
-                var originalSets = saved?.sets ?? resume?.sets ?? [:]
+                var originalSets = reusableSceneDraft ? (saved?.sets ?? resume?.sets ?? [:]) : [:]
                 var originalProps = saved?.props ?? resume?.props ?? [:]
                 if progress == nil, let document = filmProductionDocumentID, progressURL != nil {
                     progress = .init(document:document,brief:fullRaw,seconds:request.seconds,board:board,
@@ -2068,17 +2085,41 @@ extension AppModel {
                     let places = try FilmAgentStory.locations(brief,board:board)
                     let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:places)
                     let requestedLayers = try DirectorStage.focusRequirements(brief,board:board,places:places)
+                    if isEpisode {
+                        progress?.locationDraftVersion=1
+                        lockedSets = try FilmEpisodeSetArchive.reuse(authored:authoredLocations,places:places,
+                            inherited:inheritedSets,focus:focus,requirements:requestedLayers)
+                        let used=Set(places)
+                        originalSets=originalSets.filter { used.contains($0.key) }
+                        if !lockedSets.isEmpty || !reusableSceneDraft {
+                            // Any resumed cloud verdict or shot repair may
+                            // refer to different artwork. It cannot certify
+                            // the authoritative set chosen below.
+                            progress?.visualPassed=false
+                            progress?.repair=nil
+                        }
+                        progress?.sets=originalSets
+                    }
                     var visited = Set<String>()
                     for name in places where visited.insert(name).inserted {
                         try check()
                         let needsForeground = focus.contains(name)
                         let required = requestedLayers[name] ?? .init()
+                        if let accepted=lockedSets[name] {
+                            // A same-episode drawing checkpoint never takes
+                            // precedence over exact, accepted predecessor art.
+                            originalSets[name]=accepted
+                            progress?.sets[name]=accepted
+                            filmAgent.steps.append("已登记场地 · 沿用原布景 · "+name)
+                            saveProgress()
+                            continue
+                        }
                         if let existing = originalSets[name],
                            (try? existing.layers(requiresFocusForeground:needsForeground,focus:required)) != nil { continue }
                         phase = "绘制原创场景 · " + name
                         update(phase,0.19)
                         let set: DirectorScenery
-                        if let existing = series?.sets?[name],
+                        if !isEpisode,let existing = series?.sets?[name],
                            (try? existing.layers(requiresFocusForeground:needsForeground,focus:required)) != nil {
                             set = existing
                             filmAgent.steps.append("复用布景 · " + name)
@@ -2331,9 +2372,28 @@ extension AppModel {
             })
             // Camera, markers, music, speech and mouth keys must share one clock.
             script.board = board
-            script.shotRepair = script.shotRepair ?? saved?.repair
-            voiceScript.shotRepair = script.shotRepair
             let locations = try FilmAgentStory.locations(brief,board:board)
+            if isEpisode {
+                // Separately check the source going to the native compile,
+                // including recoveries that can bypass the drawing loop.
+                lockedSets = try FilmEpisodeSetArchive.reuse(authored:authoredLocations,places:locations,
+                    inherited:inheritedSets,focus:DirectorStage.foregroundFocusLocations(brief,board:board,places:locations),
+                    requirements:DirectorStage.focusRequirements(brief,board:board,places:locations))
+                try FilmEpisodeSetArchive.requireCurrent(lockedSets,current:script.originalSets ?? [:])
+            }
+            script.shotRepair = lockedSets.isEmpty && reusableSceneDraft ? (script.shotRepair ?? saved?.repair) : nil
+            voiceScript.shotRepair = script.shotRepair
+            let reusedAssembledArt = isEpisode && (!lockedSets.isEmpty || board.cast.contains { row in
+                series?.actors.contains { $0.role.name.utf8.elementsEqual(row.name.utf8) } == true
+            } || board.shots.contains { shot in
+                guard let name=shot.prop,let prior=series?.props?[name] else { return false }
+                return prior.design == (board.propDesigns?[name] ?? name)
+            })
+            let pixelReview=visualConsent.enabled && !reusedAssembledArt
+            if reusedAssembledArt { progress?.visualPassed=false }
+            if visualConsent.enabled && !pixelReview {
+                filmAgent.steps.append("本集沿用已登记素材，未上传画面做视觉审片；仍执行本机画面、动作与交付核验。")
+            }
             let plates = try FilmAgentStory.plateAssignments(brief,locations:locations,count:assets.backdropCount)
             let ambience = room.enabled ? try FilmAtmosphereBridge.plan(locations,cuts:board.cuts(seconds)) : nil
             if Set(locations).count > 1 {
@@ -2400,8 +2460,9 @@ extension AppModel {
                 }
                 return notes
             }
-            var visualSamples: Int? = visualConsent.enabled && saved?.visualPassed == true ? count : nil
-            if visualConsent.enabled && saved?.visualPassed != true {
+            let cachedVisualApproved=reusableSceneDraft && saved?.visualPassed == true
+            var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil
+            if pixelReview && !cachedVisualApproved {
                 guard let originalSets = script.originalSets, let originalProps = script.originalProps,
                       script.sources.allSatisfy({ if case .drawing = $0 { return true }; return false }) else {
                     throw DirectionFailure("视觉审片只检查本次 AI 原创分层素材。")
@@ -2436,7 +2497,8 @@ extension AppModel {
                     var shotRepair=try DirectorShotRepair.plan(findings,board:board,brief:brief)
                     var revisedSources = script.sources
                     var revisedAngles = script.actorAngles
-                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,wardrobe:wardrobeByActor,redrawActor:{ i,angle,scope in
+                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,wardrobe:wardrobeByActor,
+                        lockedSets:Set(lockedSets.keys),redrawActor:{ i,angle,scope in
                         guard revisedSources.indices.contains(i) else { throw DirectionFailure("找不到需返修的角色原画。") }
                         let savedActor = progress?.actors[i]
                         let colors=wardrobeByActor[i] ?? [:]
@@ -2467,6 +2529,7 @@ extension AppModel {
                         self.filmAgent.steps.append("角色原画返修 · "+board.cast[i].name)
                     })
                     try check()
+                    try FilmEpisodeSetArchive.requireCurrent(lockedSets,current:revised.sets)
                     script.originalSets = revised.sets
                     script.originalProps = revised.props
                     script.sources = revisedSources
@@ -3304,7 +3367,7 @@ extension AppModel {
                 finalFindings[number-1,default:[]].append("部分动作曲线与站位、接切或时长不符，请核对表演。")
             }
             var dialogueSamples: Int?
-            if visualConsent.enabled && hasSpeech {
+            if pixelReview && hasSpeech {
                 var dialogueFrames = handoffVoiceFrames.compactMapValues { $0.values.min() }
                 let cuts = board.cuts(seconds)
                 for slot in slots {
@@ -3428,8 +3491,13 @@ extension AppModel {
                     previewFrames:deliveryReference.keys.sorted())
                 // Use the actual final sources after any accepted visual
                 // repair, not development checkpoints or unreviewed takes.
+                guard let scope=assets.episodeDraftScope else { throw FilmMaster.Problem.source }
+                try FilmEpisodeSetArchive.requireCurrent(lockedSets,current:script.originalSets ?? [:])
+                let locationBank=try FilmEpisodeSetArchive.freeze(episode:scope.episode,authored:authoredLocations,
+                    places:locations,current:script.originalSets ?? [:],inherited:inheritedSets)
                 let cast = try FilmSavedComposition.Cast.freezeEpisode(board:board,script:script,
-                    actors:progress?.actors ?? [:],mouths:drawnMouths,guides:eyeGuides,voices:localVoices,prior:series)
+                    actors:progress?.actors ?? [:],mouths:drawnMouths,guides:eyeGuides,voices:localVoices,prior:series,
+                    locationBank:locationBank)
                 let publish = try stage(film,seed,cast)
                 // From this boundary the exact staged document may be
                 // published after relaunch. Do not discard its local audio

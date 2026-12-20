@@ -33,7 +33,7 @@ struct RigidStageSheet: View {
                                 .accessibilityIdentifier("rigidStage.preview")
                         }
                     } footer: {
-                        Text("写入可动层的 XY 键；圆体与旋转矩形的角动力学同时写入旋转键。不覆盖已有后续变换。起始碰撞代理不能重叠，也不得穿过已启用的舞台边界。")
+                        Text("只写入可动层的 XY 键；随键障碍保留原有轨道。圆体与旋转矩形的角动力学同时写入旋转键。起始碰撞代理不能重叠，也不得穿过已启用的舞台边界。")
                     }
                 }
                 if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
@@ -76,6 +76,9 @@ struct RigidStageSheet: View {
                 } else {
                     Text("请先添加两个物体，前两个至少一个可动。").font(.caption).foregroundStyle(.orange)
                 }
+            }
+            if settings.link != .free && settings.bodies.contains(where:\.followsKeys) {
+                Text("随键障碍不能和定长杆或限长绳同时使用。").font(.caption).foregroundStyle(.orange)
             }
             Picker("舞台边界",selection:$settings.boundary) {
                 ForEach(RigidStage.Boundary.allCases,id:\.self) { mode in
@@ -161,11 +164,20 @@ private struct PhysicsBodyRow: View {
             }.pickerStyle(.segmented)
             .onChange(of:item.proxy) { _, proxy in
                 if !proxy.allowsSpin { item.spin = 0 }
+                if proxy == .rotatingBox { item.followsKeys = false }
             }
             Toggle("固定为障碍",isOn:Binding(get:{ item.mass == 0 },set:{ pinned in
                 item.mass = pinned ? 0 : 1
                 if pinned { item.velocity = .zero; item.spin = 0 }
+                else { item.followsKeys = false }
             }))
+            if item.mass == 0 && item.proxy != .rotatingBox {
+                Toggle("随整帧线性 XY 键移动",isOn:$item.followsKeys)
+                    .accessibilityIdentifier("rigidStage.keyedObstacle")
+                if item.followsKeys {
+                    Text("每次模拟只能指定一个随键障碍，不会写入它的动画。").font(.caption)
+                }
+            }
             if item.mass != 0 {
                 PhysicsNumber("质量",value:$item.mass)
                 PhysicsNumber("初速 →",value:$item.velocity.x)

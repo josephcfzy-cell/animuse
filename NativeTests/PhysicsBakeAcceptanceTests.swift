@@ -48,6 +48,107 @@ final class PhysicsBakeAcceptanceTests: XCTestCase {
         XCTAssertEqual(StudioDynamics.Arguments(.rigid,floor)?.rigidBoundary,.floor)
     }
 
+    func testKeyedObstacleUsesIncomingVelocityAndPreservesOriginalTrack() async throws {
+        var p = Project(name:"Prescribed moving barrier")
+        p.canvasWidth = 360; p.canvasHeight = 180; p.duration = 2
+        try p.setFrameRate(numerator:24_000,denominator:1_001)
+        let clock = p.frameClock
+        let wallCenter = Vec2(80,90),ballCenter = Vec2(100,90)
+        let wallArt = VectorArt(shapes:[VectorShape(fillHex:"#485B89",
+            commands:Shapes.rect(Rect(center:wallCenter,size:Vec2(20,80))))])
+        let ballArt = VectorArt(shapes:[VectorShape(fillHex:"#BD4B38",commands:Shapes.circle(center:ballCenter,r:10))])
+        var wall = Layer(name:"推板",kind:.vector,art:wallArt,pivot:wallCenter,bounds:wallArt.bounds)
+        wall.anim.x.setKey(time:clock.seconds(0),value:0,easing:.linear)
+        wall.anim.x.setKey(time:clock.seconds(12),value:0,easing:.linear)
+        wall.anim.x.setKey(time:clock.seconds(24),value:60*clock.seconds(12),easing:.linear)
+        wall.anim.x.setKey(time:clock.seconds(30),value:150,easing:.linear)
+        wall.anim.x.keys[1].editorialLabel = .cadetBlue
+        let ball = Layer(name:"球",kind:.vector,order:1,art:ballArt,pivot:ballCenter,bounds:ballArt.bounds)
+        p.layers = [wall,ball]
+        let request = "刚体碰撞 推板,球 0到24帧 风0 重力0 反弹0.5 摩擦0 动方:0:0:0 圆:1:0:0"
+        let literal = try XCTUnwrap(StudioPhrases.plan(request)?.actions.first)
+        XCTAssertEqual(literal.text,"keyed-box:0:0:0 circle:1:0:0")
+        XCTAssertTrue(StudioDynamics.rigid.requiresExactRequest(literal))
+        let gap = request.replacingOccurrences(of:"动方:","动方 :")
+        XCTAssertTrue(StudioDynamics.claimsKeyedObstacle(gap))
+        XCTAssertTrue(StudioPhrases.plan(gap)?.actions.isEmpty ?? true)
+        let result = try await review(request,preset:"rigid_bake",project:p)
+        XCTAssertEqual(result.layer(wall.id),wall)
+        let track = try XCTUnwrap(result.layer(ball.id)?.anim.x)
+        XCTAssertEqual(track.keys.count,25)
+        for f in 0...24 {
+            let pose = Pose(project:result,time:clock.seconds(f))
+            let center = try XCTUnwrap(pose.layerTransform[ball.id]).apply(ballCenter)
+            let travel = f <= 12 ? 0 : 90*clock.seconds(f-12)
+            XCTAssertEqual(center.x,ballCenter.x+travel,accuracy:1e-6)
+            XCTAssertEqual(center.y,ballCenter.y,accuracy:1e-6)
+        }
+
+        // Independently pass the same action through the Agent tool-session
+        // guard, not just through the offline request + review path.
+        var agent = AnimationAgent.Stage(project:p,goal:request,at:0)
+        func call(_ id:String,_ name:String,_ args:[String:Any]) throws -> StudioToolCall {
+            try StudioToolCall(id:id,name:name,arguments:args)
+        }
+        _ = agent.read(try call("inspect","inspect_project",["kind":"scene","page":1]))
+        let first = agent.read(try call("describe1","describe_tool",["id":"rigid_bake","page":1]))
+        let pages = try XCTUnwrap(first["pages"] as? Int)
+        if pages > 1 {
+            for page in 2...pages {
+                _ = agent.read(try call("describe"+String(page),"describe_tool",["id":"rigid_bake","page":page]))
+            }
+        }
+        func proposed(_ id:String,_ text:String) throws -> StudioToolCall {
+            let data = try JSONSerialization.data(withJSONObject:["preset":"rigid_bake","target":"推板",
+                "switchTo":"球","from":0,"to":24,"x":0,"y":0,"value":0.5,"moveX":0,"text":text])
+            return try call(id,"apply_edit",["action_json":String(decoding:data,as:UTF8.self)])
+        }
+        XCTAssertNil(agent.prepare(try proposed("dropped","box:0:0:0 circle:1:0:0")))
+        XCTAssertNil(agent.prepare(try proposed("wrong","keyed-circle:0:0:0 circle:1:0:0")))
+        XCTAssertEqual(agent.prepare(try proposed("exact",literal.text))?.actions,[literal])
+        XCTAssertEqual(agent.draft,p)
+
+        let settings = RigidStage.Settings(first:0,last:24,gravity:0,restitution:0.5,friction:0,
+            bodies:[.init(id:wall.id,proxy:.box,mass:0,followsKeys:true),.init(id:ball.id)])
+        var candidate = p
+        let report = try RigidStage.bake(settings,in:&candidate)
+        XCTAssertEqual(report.impacts,1)
+        // Loads at the F12 opening seam belong to F12→F13.
+        XCTAssertEqual(report.firstImpact,13)
+        XCTAssertEqual(report.peakNormalLoad?.value ?? 0,90/clock.seconds(1),accuracy:1e-6)
+        XCTAssertTrue(report.summary.contains("原 XY 轨未改写"))
+        func rejects(_ source:Project,_ input:RigidStage.Settings) {
+            var draft = source
+            XCTAssertThrowsError(try RigidStage.bake(input,in:&draft))
+            XCTAssertEqual(draft,source)
+        }
+        var malformed = p
+        malformed.layers[0].anim.x.keys[1].time += clock.seconds(1)/2
+        rejects(malformed,settings)
+        malformed = p
+        malformed.layers[0].anim.x.keys[1].easing = .easeInOut
+        rejects(malformed,settings)
+        malformed = p
+        malformed.layers[0].anim.opacity.setKey(time:clock.seconds(12),value:0,easing:.linear)
+        rejects(malformed,settings)
+        malformed = p
+        malformed.layers[0].anim.x.keys[2].value = 100
+        malformed.canvasWidth = 170
+        rejects(malformed,settings)
+        var accidental = settings
+        accidental.bodies[0].followsKeys = false
+        rejects(p,accidental)
+        accidental = settings; accidental.link = .rod
+        rejects(p,accidental)
+        malformed = p
+        let postCenter = Vec2(108,128)
+        let postArt = VectorArt(shapes:[VectorShape(fillHex:"#1C2141",commands:Shapes.circle(center:postCenter,r:4))])
+        let post = Layer(name:"固定柱",kind:.vector,order:2,art:postArt,pivot:postCenter,bounds:postArt.bounds)
+        malformed.layers.append(post)
+        accidental = settings; accidental.bodies.append(.init(id:post.id,mass:0))
+        rejects(malformed,accidental)
+    }
+
     func testAgentCannotSubstituteRigidBoundary() throws {
         var p = Project(name:"Boundary policy")
         p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2
