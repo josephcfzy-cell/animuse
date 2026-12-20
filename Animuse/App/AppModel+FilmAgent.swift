@@ -364,7 +364,9 @@ struct FilmAgentAssets {
     var draft: String? = nil
     var basketID: UUID? = nil
     var continuing: UUID? = nil
-    var episodeInstalled: (@MainActor (String, Project.ProductionSource.StoryState?, Bool, FilmEpisodeReviewSeed) -> Void)? = nil
+    // Stage owns the durable private reservation; the returned closure
+    // publishes it and activates the editor only after the series record exists.
+    var stageEpisode: (@MainActor (Project, FilmEpisodeReviewSeed) throws -> (@MainActor () throws -> Void))? = nil
     var episodeContext: String? = nil
     var episodeThreads: Set<String>? = nil
     var usedEpisodeThreads: Set<String> = []
@@ -621,7 +623,8 @@ extension AppModel {
         #if ANIMUSE_FILM_HOST || ANIMUSE_CONTROLLER_HOST
         return nil
         #else
-        guard let document = filmProductionDocumentID, document.utf8.count <= 96 else { return nil }
+        guard let document = filmProductionDocumentID else { return nil }
+        if item == "draft", document.utf8.count > 96 { return nil }
         let name = item == "draft" ? document.utf8.map { String(format:"%02x",Int($0)) }.joined() : item
         return FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first?
             .appendingPathComponent("FilmProduction",isDirectory:true)
@@ -791,10 +794,79 @@ extension AppModel {
             throw DirectionFailure("该小说分集正在另一个窗口制作。")
         }
         defer { FilmSavedComposition.activeDrafts.remove(manifest) }
+        let existing: FilmSeriesProgress?
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath:manifest.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular,let saved=filmSeriesProgress() else { throw DirectionFailure("分集存档已损坏或暂不可读，未覆盖或重新请求模型。") }
+            existing=saved
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            existing=nil
+        }
         var run: FilmSeriesProgress
-        if let supplied { run = .init(plan:supplied, combine:combine) }
-        else if let saved = filmSeriesProgress() { run = saved }
-        else { throw DirectionFailure("当前任务没有可继续的分集。") }
+        if let supplied, existing?.plan.id != supplied.id {
+            guard existing?.pendingPublication == nil else {
+                throw DirectionFailure("已有一项分集工程待恢复。请先继续原分集，未开始新任务。")
+            }
+            run = .init(plan:supplied,combine:combine)
+        } else if let existing {
+            guard supplied == nil || supplied == existing.plan else {
+                throw DirectionFailure("分集方案标识相同但正文已改变，未覆盖原存档。")
+            }
+            run = existing
+        } else {
+            throw DirectionFailure("当前任务没有可继续的分集。")
+        }
+        let session = activeChatSessionID, configuration = filmConfigurationID
+        let folder = run.folder(in:manifest)
+        let worker = FilmEpisodeWorker()
+        let library = ProjectStore.library
+        chatBusy = true
+        defer { chatBusy = false }
+
+        func store(_ next:FilmSeriesProgress) throws {
+            try FilmSavedComposition.write(next,to:manifest)
+            run = next
+            onProgress(run)
+        }
+        func save() throws { try store(run) }
+        func finishPending(activate:Bool) throws {
+            guard let pending=try run.checkedPendingPublication() else { return }
+            let published = try library.publish(pending.reservation)
+            var next = run
+            try next.adoptPublication(published)
+            // Mark completion before opening the editor or deleting the
+            // recovery bytes. Any interrupted save can replay this exact ID.
+            try store(next)
+            try? library.finishPublication(pending.reservation)
+            if activate, docID != published.handle.id {
+                guard activatePublishedDocument(published,carryingChat:true) else {
+                    throw DirectionFailure("工程已保存并记入分集，切换画布未完成。可从分集继续。")
+                }
+            }
+        }
+        func stage(_ project:Project,kind:FilmSeriesProgress.PendingPublication.Kind,index:Int,
+                   seed:FilmEpisodeReviewSeed? = nil) throws {
+            guard run.pendingPublication == nil else { throw DirectionFailure("仍有未登记的分集工程，未重复保存。") }
+            let receipt = try library.stagePublication(project)
+            var next = run
+            next.pendingPublication = .init(plan:run.plan.id,kind:kind,index:index,reservation:receipt,seed:seed)
+            _ = try next.checkedPendingPublication()
+            try store(next)
+        }
+
+        // A shelved document may already exist, or its exact recoverable
+        // bytes may still be staged. Neither route needs model/voice consent.
+        // Keep local-only commands bound to the same saved series ID.
+        if let localRecheck, supplied != nil || localJoin != nil || localRecheck != run.plan.id {
+            throw DirectionFailure("分集已变化，无法仅在本机复检。请重新打开分集列表。")
+        }
+        if let localJoin, supplied != nil || localJoin != run.plan.id {
+            throw DirectionFailure("分集任务已变化，请重新打开分集列表。")
+        }
+        if run.pendingPublication != nil {
+            try Task.checkCancellation()
+            try finishPending(activate:false)
+        }
         let completed = Set(run.deliveries.map(\.episode))
         let requested = Set(run.plan.episodes.indices)
         guard !requested.isEmpty, requested.count <= FilmEpisodePlan.episodeLimit,
@@ -815,32 +887,16 @@ extension AppModel {
             }
             run.combine = true
         }
-        guard !needsCloud || (effectivePlannerKind == .cloud && !cloudAPIKey.isEmpty) else {
-            throw DirectionFailure("请配置用于分集制作的云端模型。")
-        }
-        guard !needsCloud || run.plan.episodes.allSatisfy({
-                  !DirectorRequest.requestsLocalOnly($0.body) &&
-                  !ChatTaskPrivacy.sensitive($0.body,keys:[cloudAPIKey,miMoAPIKey])
-              }) else { throw DirectionFailure("正文包含仅本机要求或敏感文字，未开始分集。") }
-        let session = activeChatSessionID, configuration = filmConfigurationID
-        let folder = run.folder(in:manifest)
-        let worker = FilmEpisodeWorker()
         var movies: [BatchMovie] = []
         run.finished = false
         run.combined = false
         run.combinedDigest = nil
-        chatBusy = true
-        defer { chatBusy = false }
         func check() throws {
             try Task.checkCancellation()
             guard activeChatSessionID == session, filmConfigurationID == configuration,
-                  (!needsCloud || effectivePlannerKind == .cloud), !isRecording, !renderQueue.isRunning else {
+                  !isRecording, !renderQueue.isRunning else {
                 throw DirectionFailure("会话或模型设置已变化，分集进度已保留。")
             }
-        }
-        func save() throws {
-            try FilmSavedComposition.write(run,to:manifest)
-            onProgress(run)
         }
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         try save()
@@ -853,6 +909,17 @@ extension AppModel {
             var existingMovie:URL?
             var freshReport:FilmDeliveryReport?
             if delivered == nil {
+                // Previously adopted episodes reach their local pack/export
+                // before a later unmade episode needs model configuration.
+                guard effectivePlannerKind == .cloud, !cloudAPIKey.isEmpty else {
+                    throw DirectionFailure("已保存的分集可在本机继续导出。后续未制作的分集需要配置模型。")
+                }
+                // Continuity can include earlier episodes. Retain the
+                // complete story-privacy check at the actual provider boundary.
+                guard run.plan.episodes.allSatisfy({
+                    !DirectorRequest.requestsLocalOnly($0.body) &&
+                    !ChatTaskPrivacy.sensitive($0.body,keys:[cloudAPIKey,miMoAPIKey])
+                }) else { throw DirectionFailure("分集上下文包含仅本机要求或敏感文字，未请求模型。") }
                 let raw = "小说成片：\(episode.seconds)秒，"+episode.body
                 let sameRequest = filmProgressURL("draft").flatMap {
                     FilmSavedComposition.read(FilmSavedComposition.self,$0)
@@ -867,16 +934,13 @@ extension AppModel {
                 let context = FilmSeriesContinuity.context(earlier,upcoming:episode.body)
                 let threads = Set(FilmSeriesContinuity.openThreads(earlier).keys)
                 let usedThreads = Set(earlier.flatMap { $0.opened.map(\.id) + $0.resolved })
-                var recordFailure: Error?
-                let assets = FilmAgentAssets(draft:brief,episodeInstalled:{ id, story, hasAudio, seed in
-                    let result = FilmSeriesProgress.Delivery(episode:i,document:id,story:story,hasAudio:hasAudio,seed:seed)
-                    run.deliveries.append(result)
-                    do { try save() } catch { recordFailure = error }
+                let assets = FilmAgentAssets(draft:brief,stageEpisode:{ film,seed in
+                    try stage(film,kind:.episode,index:i,seed:seed)
+                    return { try finishPending(activate:true) }
                 },episodeContext:context.isEmpty ? prior.map { String($0.suffix(360)) } : context,episodeThreads:threads,
                    usedEpisodeThreads:usedThreads,priorHolders:FilmSeriesContinuity.knownHolders(earlier))
                 await startConversationFilm(.init(brief:brief,seconds:episode.seconds,requiresModelAPI:true),assets:assets,saved:saved)
                 try check()
-                if let recordFailure { throw recordFailure }
                 delivered = run.deliveries.first(where:{ $0.episode == i })
                 existingMovie = filmAgent.outputURL
                 if existingMovie != nil { freshReport = filmAgent.deliveryReport }
@@ -977,11 +1041,8 @@ extension AppModel {
             try check()
             let master = try await worker.master(title:"小说母时间轴 · 卷 \(i+1)",items:items)
             try check()
-            guard createDocument(master,carryingChat:true), let id = docID else {
-                throw DirectionFailure("母时间轴保存失败。各集工程与视频已保留。")
-            }
-            run.masters.append(id)
-            try save()
+            try stage(master,kind:.master,index:i)
+            try finishPending(activate:true)
         }
         run.oversized = volumes.oversized
         // The edit master has a source-package byte budget. The movie is
@@ -1216,14 +1277,17 @@ extension AppModel {
         var keepDubbing: (([FilmVoiceReview.RequestKey:[Float]]) -> FilmDubbingHold)?
         var recoveredPCM = dubbing?.pcm ?? [:]
         var committed: UUID?
+        var publicationOwnsMedia = false
         var paused = false
         var scratch: [URL] = []
         defer {
             if committed == nil {
-                for file in scratch { try? FileManager.default.removeItem(at:file) }
+                if !publicationOwnsMedia {
+                    for file in scratch { try? FileManager.default.removeItem(at:file) }
+                }
                 if paused && priorPlayback && documentEpoch == start && revision == version { play() }
             }
-            if committed == nil { assets.finish?(false) }
+            if committed == nil && !publicationOwnsMedia { assets.finish?(false) }
         }
 
         func check() throws {
@@ -3060,17 +3124,23 @@ extension AppModel {
             phase = "保存工程"
             update("保存独立工程",0.66,"预演通过 · \(previewCount) 个样本 · \(sound)")
             try await waitForRender()
-            guard createDocument(film,carryingChat:true) else { throw DirectionFailure("新工程保存失败，请检查存储空间。") }
-            committed = documentEpoch
-            if let id = filmProductionDocumentID, let installed = assets.episodeInstalled {
+            if let stage = assets.stageEpisode {
                 let flagged = board.shots.indices.compactMap { i -> Int? in
                     finalFindings[i] != nil || !stageAudit[i].messages.isEmpty ? i+1 : nil
                 }
                 let seed = FilmEpisodeReviewSeed(starts:starts,reviewShots:flagged,
                     storyReservation:planNotes.reservation != nil,compareMix:freshStereoMix != nil,
                     previewFrames:deliveryReference.keys.sorted())
-                installed(id,film.productionSource?.storyState,film.audio != nil,seed)
+                let publish = try stage(film,seed)
+                // From this boundary the exact staged document may be
+                // published after relaunch. Do not discard its local audio
+                // just because the journal or editor cannot finish today.
+                publicationOwnsMedia = true
+                try publish()
+            } else {
+                guard createDocument(film,carryingChat:true) else { throw DirectionFailure("新工程保存失败，请检查存储空间。") }
             }
+            committed = documentEpoch
             if let progressURL { try? FileManager.default.removeItem(at:progressURL) }
             if let castURL, let progress, !progress.actors.isEmpty {
                 var voices: [String:[FilmVoiceCasting.Take]] = [:]
@@ -3215,7 +3285,8 @@ extension AppModel {
                     if candidate.draft == chatDraft, candidate.pending > 0 { retainFilmDubbing(candidate) }
                 }
                 let retry = filmDubbingHold.map { "可继续配音一次，复用 \($0.pcm.count) 段并重新确认 \($0.pending) 个未完成请求。" } ?? ""
-                recovery = billing + "原工程未被替换。" + retry
+                recovery = publicationOwnsMedia ? "分集工程已暂存。继续原分集将从本机恢复，无需重复分镜或配音。" :
+                    billing + "原工程未被替换。" + retry
             } else {
                 recovery = "可编辑工程已保存，视频未确认完成。可发送「导出 MP4」重试。"
             }
@@ -3236,9 +3307,24 @@ extension AppModel {
 /// One serial renderer per job; only the most recent sample reaches the UI.
 #if !ANIMUSE_FILM_HOST
 struct FilmSeriesProgress: Codable {
+    /// Private document reservation, scoped to this series and its next
+    /// episode/volume. Names, prompt content and voice approvals are never
+    /// used to locate or authenticate a recoverable library document.
+    struct PendingPublication: Codable {
+        enum Kind: String, Codable { case episode, master }
+        let plan: UUID
+        let kind: Kind
+        let index: Int
+        let reservation: DocumentLibrary.Publication
+        var seed: FilmEpisodeReviewSeed? = nil
+    }
+
     struct Delivery: Codable {
         let episode: Int
         let document: String
+        // If an installed document is edited before its first pack, never
+        // pair the new revision with the old movie / review receipt.
+        var documentIdentity: MediaIdentity? = nil
         var ready = false
         var story: Project.ProductionSource.StoryState? = nil
         var hasAudio: Bool? = nil
@@ -3284,6 +3370,62 @@ struct FilmSeriesProgress: Codable {
     var masters: [String] = []
     var oversized: [String] = []
     var finished = false
+    var pendingPublication: PendingPublication? = nil
+
+    func checkedPendingPublication() throws -> PendingPublication? {
+        guard let saved=pendingPublication else { return nil }
+        let bad = DirectionFailure("分集工程登记与当前任务或顺序不一致，原工程与进度未覆盖。")
+        guard saved.plan == plan.id,!finished,plan.episodes.indices.contains(saved.index),
+              BatchCheckpoint.validID(saved.reservation.id),
+              !deliveries.contains(where:{ $0.document == saved.reservation.id }),
+              !masters.contains(saved.reservation.id),
+              Set(deliveries.map(\.episode)).count == deliveries.count else { throw bad }
+        if saved.kind == .episode {
+            guard saved.index == deliveries.count,Set(deliveries.map(\.episode)) == Set(0..<saved.index),
+                  masters.isEmpty,let seed=saved.seed else { throw bad }
+            let seconds=plan.episodes[saved.index].seconds
+            guard FilmAgentStory.storySeconds.contains(seconds) else { throw bad }
+            let frames=seconds*24
+            guard (4...25).contains(seed.starts.count),seed.starts.first == 0,seed.starts.last == frames,
+                  zip(seed.starts,seed.starts.dropFirst()).allSatisfy({ $0 < $1 }),
+                  Set(seed.reviewShots).count == seed.reviewShots.count,
+                  seed.reviewShots.allSatisfy({ (1..<seed.starts.count).contains($0) }),
+                  seed.previewFrames.count <= 24*6,Set(seed.previewFrames).count == seed.previewFrames.count,
+                  seed.previewFrames.allSatisfy({ (0..<frames).contains($0) }) else { throw bad }
+        } else {
+            guard saved.seed == nil,saved.index == masters.count,
+                  Set(deliveries.map(\.episode)) == Set(plan.episodes.indices),
+                  deliveries.allSatisfy({ !$0.reviewPending }) else { throw bad }
+        }
+        return saved
+    }
+
+    /// Mutate a copy first; the caller persists this whole state atomically.
+    /// A failed write leaves the previous reservation intact for a retry.
+    mutating func adoptPublication(_ published:DocumentLibrary.PublishedDocument) throws {
+        guard let pending=try checkedPendingPublication(),
+              published.handle.id == pending.reservation.id,
+              PortableMedia.fingerprint(published.bytes) == pending.reservation.identity else {
+            throw DirectionFailure("分集工程不是暂存的同一文件，未登记或重建。")
+        }
+        if let seed=pending.seed {
+            let project=published.project
+            guard project.filmMaster == nil,project.frameClock.rate == 24,
+                  project.duration == Double(plan.episodes[pending.index].seconds),
+                  !seed.compareMix || project.audio != nil else { throw FilmMaster.Problem.source }
+            if let source = project.productionSource {
+                let cuts = zip(seed.starts,seed.starts.dropFirst()).map { $0..<$1 }
+                guard source.shots.map(\.frames) == cuts else { throw FilmMaster.Problem.source }
+            }
+            deliveries.append(.init(episode:pending.index,document:pending.reservation.id,
+                documentIdentity:pending.reservation.identity,story:project.productionSource?.storyState,
+                hasAudio:project.audio != nil,seed:seed))
+        } else {
+            guard published.project.filmMaster != nil else { throw FilmMaster.Problem.source }
+            masters.append(pending.reservation.id)
+        }
+        pendingPublication = nil
+    }
 
     func folder(in manifest:URL) -> URL {
         manifest.deletingLastPathComponent().appendingPathComponent(plan.id.uuidString,isDirectory:true)
@@ -3416,7 +3558,11 @@ enum FilmSeriesPackageReceipt {
 private actor FilmEpisodeWorker {
     func verifiedPackage(_ delivery:FilmSeriesProgress.Delivery,at url:URL) throws -> String {
         try FilmSeriesPackageReceipt.resolve(file:url,delivery:delivery,sourceDirectory:ProjectStore.audioDirectory) {
-            try ProjectStore.library.open(id:delivery.document).0
+            let (project,_,bytes)=try ProjectStore.library.openSnapshot(id:delivery.document)
+            if let expected=delivery.documentIdentity, PortableMedia.fingerprint(bytes) != expected {
+                throw DirectionFailure("分集工程已在别处修改，未用新内容覆盖已登记的短片。请恢复原始工程文件后继续。")
+            }
+            return project
         }
     }
 

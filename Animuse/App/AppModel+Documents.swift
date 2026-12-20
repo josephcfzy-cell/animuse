@@ -117,6 +117,19 @@ extension AppModel {
         }
     }
 
+    /// A series publication has already been persisted and acknowledged by
+    /// its manifest. Only activate that validated local handle; save or sync
+    /// from the ordinary editor path later, never duplicate during adoption.
+    @discardableResult
+    func activatePublishedDocument(_ publication:DocumentLibrary.PublishedDocument,
+                                   carryingChat:Bool = false) -> Bool {
+        if docID == publication.handle.id { return true }
+        guard canLeaveDocument(),ProjectStore.library.matchesCurrent(publication.handle) else { return false }
+        let conversation = carryingChat ? chatBook.active : nil
+        activateDocument(publication.project,handle:publication.handle,carryingChat:conversation)
+        return true
+    }
+
     @discardableResult
     func newDocument(_ kind: String) -> Bool {
         let p: Project

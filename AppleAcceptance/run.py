@@ -73,6 +73,9 @@ PRODUCTION = tuple(
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseLayerTranslationPreservesAnimatedZAndSetup",
 )
 EXTRA = PRODUCTION + (
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testPublicationReopensBeforeAndAfterFirstDocumentWrite",
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testPublicationConflictPreservesEditedAndCorruptFiles",
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testSeriesManifestAdoptsTwoEpisodesWithoutRestagingOrLosingContinuity",
     "AnimuseNativeTests/DialogueHandoffSequenceTests/testSequenceClockOwnershipAndUnsupportedSameShot",
     "AnimuseNativeTests/DialogueHandoffSequenceTests/testEditableSequenceKeepsGripAndSpeechAcrossIsolatedRetake",
     "AnimuseNativeTests/DialogueHandoffSequenceTests/testAuthoredTurnThenGiveRequiresSettledSilentFrontView",

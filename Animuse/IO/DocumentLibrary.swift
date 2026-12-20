@@ -55,6 +55,21 @@ final class DocumentLibrary {
         }
     }
 
+    /// Manifest-safe identity. There is no path or project content in the
+    /// reservation; its token names private local staging records.
+    struct Publication: Codable, Hashable {
+        let id:String
+        let token:UUID
+        let identity:MediaIdentity
+    }
+
+    struct PublishedDocument {
+        let project:Project
+        let handle:Handle
+        let bytes:Data
+        let inserted:Bool
+    }
+
     enum LibraryError: LocalizedError {
         case invalidName, conflict, missingAudio, superseded
         var errorDescription: String? {
@@ -186,6 +201,14 @@ final class DocumentLibrary {
         }
     }
 
+    func matchesCurrent(_ handle:Handle) -> Bool {
+        queue.sync {
+            guard let expected = handle.stamp,let url = try? self.url(for:handle.id),
+                  let current = try? self.stamp(at:url) else { return false }
+            return expected == current
+        }
+    }
+
     /// Confirm that all manually selected dependencies are still the exact
     /// saved revisions we inspected. Handles do not confer write permission.
     func checkReadSet(_ handles: [Handle]) throws {
@@ -202,6 +225,161 @@ final class DocumentLibrary {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(project)
+    }
+
+    // This is an encoded document envelope, not a 128 MiB source asset.
+    // A legal 96 MiB embedded master pack already occupies 128 MiB in
+    // base64 before the project's JSON and other small document fields.
+    private static let publicationByteLimit = 192 * 1024 * 1024
+    private var publicationDirectory: URL { directory.appendingPathComponent(".animuse-publications",isDirectory:true) }
+
+    private struct PublicationFiles {
+        let payload:URL
+        let prepared:URL
+        let committed:URL
+        let document:URL
+    }
+
+    private func files(for value:Publication) throws -> PublicationFiles {
+        let digest = value.identity.sha256.utf8
+        guard (1...Self.publicationByteLimit).contains(value.identity.bytes),digest.count == 64,
+              digest.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { throw LibraryError.conflict }
+        let token = value.token.uuidString.lowercased()
+        let base = publicationDirectory.appendingPathComponent(token,isDirectory:false)
+        return .init(payload:base.appendingPathExtension("payload"),
+                     prepared:base.appendingPathExtension("prepared"),
+                     committed:base.appendingPathExtension("committed"),document:try url(for:value.id))
+    }
+
+    private func checkPublicationDirectory() throws {
+        // This is never an attachment, user-selected folder or a redirect.
+        // Refuse a replaced staging directory rather than reading outside it.
+        let values = try publicationDirectory.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
+        guard values.isDirectory == true,values.isSymbolicLink != true else { throw LibraryError.conflict }
+    }
+
+    private func syncWrite(_ bytes:Data, at url:URL) throws {
+        try bytes.write(to:url,options:.atomic)
+        let file = try FileHandle(forWritingTo:url)
+        defer { try? file.close() }
+        try file.synchronize()
+    }
+
+    /// Read only plain files bounded by a trusted receipt. Read into owned
+    /// memory: a later edit must not change a mapped staging buffer.
+    private func publicationBytes(at url:URL, count:Int? = nil, limit:Int) throws -> (Data,Stamp)? {
+        guard let original = try stamp(at:url) else { return nil }
+        guard original.size > 0,original.size <= UInt64(limit),
+              count.map({ UInt64($0) == original.size }) ?? true else { throw LibraryError.conflict }
+        let file = try FileHandle(forReadingFrom:url)
+        defer { try? file.close() }
+        guard let bytes = try file.read(upToCount:Int(original.size)+1),
+              bytes.count == Int(original.size),try stamp(at:url) == original else { throw LibraryError.conflict }
+        return (bytes,original)
+    }
+
+    private func readReceipt(_ url:URL,expecting value:Publication) throws -> Bool {
+        guard let (data,_) = try publicationBytes(at:url,limit:4096) else { return false }
+        guard (try? JSONDecoder().decode(Publication.self,from:data)) == value else { throw LibraryError.conflict }
+        return true
+    }
+
+    /// First write the exact validated UTF-8 bytes to a private tear-resistant
+    /// sidecar. The caller MUST persist this reservation in its own manifest
+    /// before calling publish(). Staging alone creates no library document.
+    func stagePublication(_ project:Project) throws -> Publication {
+        let bytes = try Self.encoded(project)
+        guard (1...Self.publicationByteLimit).contains(bytes.count) else { throw LibraryError.conflict }
+        let identity = PortableMedia.fingerprint(bytes)
+        return try queue.sync {
+            let value = Publication(id:Self.draft(name:project.name).id,token:UUID(),identity:identity)
+            let files = try self.files(for:value)
+            try fm.createDirectory(at:publicationDirectory,withIntermediateDirectories:true)
+            try checkPublicationDirectory()
+            guard try stamp(at:files.document) == nil,try stamp(at:files.payload) == nil,
+                  try stamp(at:files.prepared) == nil,try stamp(at:files.committed) == nil else {
+                throw LibraryError.conflict
+            }
+            try syncWrite(bytes,at:files.payload)
+            do { try syncWrite(JSONEncoder().encode(value),at:files.prepared) }
+            catch {
+                // No manifest could have obtained this token. Do not
+                // leave a known failed staging pair behind.
+                try? fm.removeItem(at:files.prepared)
+                try? fm.removeItem(at:files.payload)
+                throw error
+            }
+            return value
+        }
+    }
+
+    /// Commit the immutable staged revision, or reopen ONLY the byte-for-byte
+    /// document reserved by this transaction. Atomic no-replace linking makes
+    /// even two library instances unable to clobber a competing writer.
+    func publish(_ reservation:Publication) throws -> PublishedDocument {
+        try queue.sync {
+            let files = try self.files(for:reservation),count = reservation.identity.bytes
+            try checkPublicationDirectory()
+            guard try readReceipt(files.prepared,expecting:reservation) else { throw LibraryError.conflict }
+            let committed = try readReceipt(files.committed,expecting:reservation)
+            func exact(_ url:URL) throws -> (Data,Stamp)? {
+                guard let (bytes,witness) = try publicationBytes(at:url,count:count,limit:Self.publicationByteLimit)
+                else { return nil }
+                guard PortableMedia.fingerprint(bytes) == reservation.identity else { throw LibraryError.conflict }
+                return (bytes,witness)
+            }
+            var inserted = false
+            if try stamp(at:files.document) == nil {
+                // Don't resurrect a document the person removed or renamed
+                // after a successful publication. A prepared-only record may
+                // still publish after interruption before the document write.
+                guard !committed,let (payload,_) = try exact(files.payload) else { throw LibraryError.conflict }
+                _ = try ProjectFile.decode(payload)
+                let temp = publicationDirectory.appendingPathComponent(UUID().uuidString + ".publish")
+                // The stage must never share its inode with an editable
+                // project. Link a private checked copy, not the draft source.
+                defer { try? fm.removeItem(at:temp) }
+                try syncWrite(payload,at:temp)
+                do {
+                    try fm.linkItem(at:temp,to:files.document)
+                    inserted = true
+                } catch {
+                    // A writer could have committed while the copy completed.
+                    // Only the readback below can adopt it; never retry by
+                    // replacing this destination or searching by a title.
+                    guard try stamp(at:files.document) != nil else { throw error }
+                }
+            }
+            guard let (bytes,witness) = try exact(files.document) else { throw LibraryError.conflict }
+            let project = try ProjectFile.decode(bytes)
+            guard try stamp(at:files.document) == witness else { throw LibraryError.conflict }
+            if !committed { try syncWrite(JSONEncoder().encode(reservation),at:files.committed) }
+            guard try stamp(at:files.document) == witness else { throw LibraryError.conflict }
+            let handle = Handle(id:reservation.id,stamp:witness)
+            if inserted { announceSaved(rememberSave(reservation.id,stamp:witness)) }
+            return PublishedDocument(project:project,handle:handle,bytes:bytes,inserted:inserted)
+        }
+    }
+
+    /// The manifest now owns the document's ID. Drop only this transaction's
+    /// local staging files. Cleanup retries never touch any public document.
+    func finishPublication(_ reservation:Publication) throws {
+        try queue.sync {
+            let files = try self.files(for:reservation)
+            try checkPublicationDirectory()
+            guard try readReceipt(files.committed,expecting:reservation) else {
+                if try stamp(at:files.prepared) == nil,try stamp(at:files.payload) == nil { return }
+                throw LibraryError.conflict
+            }
+            for url in [files.payload,files.prepared,files.committed] {
+                guard try stamp(at:url) != nil else { continue }
+                do { try fm.removeItem(at:url) }
+                catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                    // Another successful cleanup already removed this record.
+                }
+            }
+        }
     }
 
     private func write(_ project: Project, to handle: Handle) throws -> Data {
@@ -229,13 +407,17 @@ final class DocumentLibrary {
     private func saveAndReceipt(_ project:Project,to handle:Handle) throws -> (Data,SavedRevision) {
         let bytes = try write(project,to:handle)
         guard let stamp = handle.stamp else { throw LibraryError.conflict }
+        return (bytes,rememberSave(handle.id,stamp:stamp))
+    }
+
+    private func rememberSave(_ id:String,stamp:Stamp) -> SavedRevision {
         saveSequence &+= 1
-        let receipt = SavedRevision(id:handle.id,stamp:stamp,libraryID:libraryID,sequence:saveSequence)
-        recentSaves[handle.id] = receipt
+        let receipt = SavedRevision(id:id,stamp:stamp,libraryID:libraryID,sequence:saveSequence)
+        recentSaves[id] = receipt
         if recentSaves.count > 128, let oldest = recentSaves.values.min(by:{ $0.sequence < $1.sequence }) {
             recentSaves.removeValue(forKey:oldest.id)
         }
-        return (bytes,receipt)
+        return receipt
     }
 
     func enqueueSave(_ project: Project, to handle: Handle,
