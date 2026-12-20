@@ -2424,6 +2424,163 @@ enum DirectorStage {
         return .init(bone:bone,before:nil,ink:independentInk,decision:"recovered")
     }
 
+    /// Original two-person drawings only. Rotate the upper body about the
+    /// torso anchor. Keep the stage root, legs, foot contacts and lens intact.
+    private static func poseDuel(_ rigs:[Rig],beat:DirectorBoard.Shot.Duel.Beat,
+                                 gain:Double,in p:inout Project) throws {
+        for frame in beat.start...beat.end {
+            try Task.checkCancellation()
+            let time = p.frameClock.seconds(frame)
+            let phase = beat.sample(frame)
+            for (actor,rig) in rigs.enumerated() {
+                guard let body = rig.joints["躯干"] else { throw DirectionFailure("双人攻防需要独立躯干。") }
+                let pivot = p.layers[body].pivot
+                let side = actor == 0 ? 1.0 : -1.0
+                let attacking = actor == beat.actor
+                let reach = attacking ? phase.reach*gain : 0
+                let load = attacking ? phase.load : 0
+                let dodge = attacking ? 0 : phase.dodge
+                let lean = side*(16*reach-8*load-21*dodge)
+                for part in ["躯干","头","近臂","远臂","衣带"] {
+                    guard let index = rig.joints[part] else { continue }
+                    let offset = p.layers[index].pivot-pivot
+                    let shift = offset.rotated(by:lean*Angle.deg2rad)-offset
+                    var anim = p.layers[index].anim
+                    anim.x.setKey(time:time,value:shift.x,easing:.linear)
+                    anim.y.setKey(time:time,value:shift.y,easing:.linear)
+                    var turn = part == "头" ? lean*0.55 : lean
+                    if part.hasSuffix("臂") {
+                        let near = part == "近臂"
+                        // Arm angles are local to the original drawing. A
+                        // counter reverses the roles, never the stored rig.
+                        let guardPose = near ? side*(16*load-32*dodge) : side*(-32*load+21*reach-43*dodge)
+                        if let chain = rig.drawnLimbs[part], chain.count >= 2 {
+                            let upper = p.bones[chain[0]].restAngle
+                            let aim = actor == 0 ? -6.0 : -174.0
+                            let swing = Angle.difference(aim*Angle.deg2rad,upper*Angle.deg2rad)*Angle.rad2deg
+                            let straight = near ? reach : 0
+                            let shoulder = guardPose+straight*(swing-16*side)
+                            let flex = -side*(55*load+49*dodge+(near ? 0 : 34*reach))
+                            let elbow = flex-straight*p.bones[chain[1]].restAngle
+                            p.bones[chain[0]].anim.rotation.setKey(time:time,value:shoulder,easing:.linear)
+                            p.bones[chain[1]].anim.rotation.setKey(time:time,value:elbow,easing:.linear)
+                            if chain.count == 3 {
+                                let wrist = -straight*p.bones[chain[2]].restAngle-0.22*flex
+                                p.bones[chain[2]].anim.rotation.setKey(time:time,value:wrist,easing:.linear)
+                            }
+                        } else {
+                            turn += guardPose-(near ? side*112*reach : 0)
+                        }
+                    }
+                    // Flexible strips already own their rotation on the
+                    // delayed bone chain. Translate only their attachment.
+                    if rig.drawnTrails[part] == nil {
+                        anim.rotation.setKey(time:time,value:turn,easing:.linear)
+                    }
+                    p.layers[index].anim = anim
+                }
+            }
+        }
+    }
+
+    /// Conservative projected bounds. A small clearance here is a review
+    /// signal, never evidence of physical impact or an exact silhouette test.
+    private static func duelClearance(_ rigs:[Rig],beat:DirectorBoard.Shot.Duel.Beat,times:[Double],
+                                      in p:Project) throws -> Double? {
+        var nearest = Double.infinity
+        for time in times {
+            try Task.checkCancellation()
+            let pose = Pose(project:p,time:time)
+            func bounds(_ actor:Int,_ part:String) -> Rect? {
+                guard let index = rigs[actor].joints[part],
+                      let ink = VectorPointPose(layer:p.layers[index],pose:pose) else { return nil }
+                let rect = ink.canvas.bounds
+                return rect.isEmpty ? nil : rect
+            }
+            guard let arm = bounds(beat.actor,"近臂") else { return nil }
+            for part in ["头","躯干"] {
+                guard let other = bounds(1-beat.actor,part) else { return nil }
+                let horizontal = beat.actor == 0 ? other.minX-arm.maxX : arm.minX-other.maxX
+                let vertical = max(other.minY-arm.maxY,arm.minY-other.maxY)
+                let gap = max(horizontal,vertical)
+                guard gap.isFinite else { return nil }
+                nearest = min(nearest,gap)
+            }
+        }
+        return nearest.isFinite ? nearest : nil
+    }
+
+    private static func stageDuel(_ rigs:[Rig],shot:Int,beats:[DirectorBoard.Shot.Duel.Beat],
+                                  repair:DirectorShotRepair?,in p:inout Project) throws {
+        guard rigs.count == 2,!beats.isEmpty,rigs.allSatisfy({ rig in
+            ["头","躯干","近臂"].allSatisfy { rig.joints[$0] != nil }
+        }) else { throw DirectionFailure("双人攻防需要两位有头、躯干和近臂的原创角色。") }
+        for beat in beats {
+            // Each strike has an independent retry budget. The shared
+            // handoff frame is neutral in both directions.
+            var times = Set((beat.start...beat.end).map(p.frameClock.seconds))
+            for sample in try turnExposureSamples(beat.loaded..<(beat.release+1),in:p) { times.insert(sample.time) }
+            let clock = times.sorted()
+            let budget = (p.layers.count+p.bones.count)*clock.count
+            var best:(project:Project,gain:Double,gap:Double)?
+            for gain in [1.0,0.8,0.65] {
+                var draft = p
+                try poseDuel(rigs,beat:beat,gain:gain,in:&draft)
+                guard budget <= 160_000, let gap = try duelClearance(rigs,beat:beat,times:clock,in:draft) else {
+                    if best == nil { best = (draft,gain,-Double.infinity) }
+                    break
+                }
+                if gap > (best?.gap ?? -Double.infinity) { best = (draft,gain,gap) }
+                if gap >= 4 { break }
+            }
+            guard var result = best else { throw DirectionFailure("攻防姿势生成失败。") }
+            let actor = beat.actor
+            if let change = repair?.gestures[shot]?[actor] {
+                // Apply the requested reduction to the selected take, not
+                // to an untested full swing. Keep the other actor's take.
+                var draft = p
+                let reduced = result.gain*change.factor(moderated:repair?.moderated == true)
+                try poseDuel(rigs,beat:beat,gain:reduced,in:&draft)
+                guard change == .softer, budget <= 160_000,
+                      let gap = try duelClearance(rigs,beat:beat,times:clock,in:draft),gap >= 4,
+                      let body = rigs[actor].joints["躯干"],
+                      abs(draft.layers[body].anim.rotation.value(at:p.frameClock.seconds(beat.peak))) <
+                      abs(result.project.layers[body].anim.rotation.value(at:p.frameClock.seconds(beat.peak))) else {
+                    throw DirectionFailure("攻防返修未能同时核实出手幅度和投影间距。")
+                }
+                result = (draft,reduced,gap)
+            }
+            p = result.project
+            let status = result.gap >= 4 ? "clear" : (result.gap.isFinite ? "close" : "unchecked")
+            let percent = Int((100*result.gain).rounded())
+            p.layers[rigs[actor].base].tags.append("director:duel:\(shot+1):\(percent):\(status)")
+        }
+    }
+
+    static func duelNotes(_ board:DirectorBoard,seconds:Int,in p:Project) -> [(shot:Int,note:String,warning:String?)] {
+        let cuts = board.cuts(seconds)
+        var results = [(shot:Int,note:String,warning:String?)]()
+        for (i,shot) in board.shots.enumerated() where shot.duel != nil && cuts.indices.contains(i) {
+            let prefix = "director:duel:\(i+1):"
+            for beat in shot.duelBeats(cuts[i]) where board.cast.indices.contains(beat.actor) {
+                let name = board.cast[beat.actor].name
+                let root = p.layers.first { $0.parentID == nil && $0.order == 30+beat.actor*50 && $0.name == name }
+                let tag = root?.tags.first { $0.hasPrefix(prefix) }
+                let fields = tag?.dropFirst(prefix.count).split(separator:":") ?? []
+                var note = "镜 \(i+1) · 双人攻防 · \(name) 出手 F\(beat.peak)"
+                if fields.count == 2,let gain = Int(fields[0]),(45...100).contains(gain) {
+                    if gain < 100 { note += " · 出手幅度已收至 \(gain)%" }
+                    if fields[1] == "clear" {
+                        results.append((i,note+" · 出手臂与对方头身投影边界已分离",nil))
+                        continue
+                    }
+                }
+                results.append((i,note+" · 间距待复核","请检查 F\(beat.peak) 附近出手臂是否与对方头身重叠。"))
+            }
+        }
+        return results
+    }
+
     /// Neutral gesture gain. `gestureGain:` must be spelled out below: without it
     /// the call resolves to this wrapper itself and recurses until the stack ends.
     static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0, screenFacing:Double? = nil) {
@@ -4123,7 +4280,7 @@ enum DirectorStage {
                             travel = Double(blocking[run.upperBound-1].end[i]-blocking[run.lowerBound].start[i])*19.2
                         } else { travel = Double(end[i]-from[i])*19.2 }
                         let authored=shot.originalPerformance?.contains(where:{$0.actor==i}) == true
-                        let gain=(authored || shot.listenerReaction?.actor == i) ? 1 : (shotRepair?.gestures[k]?[i]?.factor(moderated:shotRepair?.moderated==true) ?? 1)
+                        let gain=(authored || shot.duel != nil || shot.listenerReaction?.actor == i) ? 1 : (shotRepair?.gestures[k]?[i]?.factor(moderated:shotRepair?.moderated==true) ?? 1)
                         if gain != 1 {
                             let joint=shot.moves[i]=="挥手" ? "近臂" : "头"
                             guard passage[i]==nil,matched[k]?.actor != i,rigs[i].joints[joint] != nil else {
@@ -4133,7 +4290,8 @@ enum DirectorStage {
                         // Start the authored solve from neutral anatomy, not
                         // from the procedural walk cycle. Camera still uses
                         // the established blocking; framing is checked later.
-                        act(rigs[i],authored ? "表情" : shot.moves[i],i,x,actionPhase,t,&p,travel:authored ? 0 : travel,
+                        let baseAction = shot.duel != nil ? "静候" : (authored ? "表情" : shot.moves[i])
+                        act(rigs[i],baseAction,i,x,actionPhase,t,&p,travel:authored ? 0 : travel,
                             screenFacing:pairFacing ?? directions[i],gestureGain:gain,
                             exchangeSide:rigs[i].reference == nil ? DirectorBoard.exchangeSide(shot,actor:i) : nil,
                             pairedProfile:pairFacing != nil)
@@ -4254,6 +4412,14 @@ enum DirectorStage {
                 else if try lockDrawnWalk(rigs[i],cut:cut,in:&p) { status = "ok" }
                 else { status = "fallback" }
                 p.layers[rigs[i].base].tags.append("director:drawn-foot-lock:\(k+1):"+status)
+            }
+            if shot.duel != nil {
+                guard from == end,possessions.isEmpty,move.recalled == nil,matched[k] == nil,passage.isEmpty,
+                      sources.allSatisfy({ if case .drawing = $0 { return true }; return false }) else {
+                    throw DirectionFailure("镜 \(k+1) 的双人攻防不能覆盖持物、接切、走位或导入角色。")
+                }
+                for case .drawing(let parts) in sources { try board.requireDuelArt(parts) }
+                try stageDuel(rigs,shot:k,beats:shot.duelBeats(cut),repair:shotRepair,in:&p)
             }
             for i in rigs.indices where shot.moves[i] == "蓄力" && from[i] == end[i] && passage[i] == nil && matched[k]?.actor != i {
                 guard case .drawing = sources[i] else { continue }
@@ -4503,6 +4669,13 @@ enum DirectorStage {
             }
             for (shot,actors) in shotRepair.gestures {
                 for (actor,gain) in actors {
+                    if board.shots[shot].duel != nil {
+                        let prefix = "director:duel:\(shot+1):"
+                        guard gain == .softer,p.layers[rigs[actor].base].tags.contains(where:{
+                            $0.hasPrefix(prefix) && $0.hasSuffix(":clear")
+                        }) else { throw DirectionFailure("未找到对应出手的攻防返修核对记录。") }
+                        continue
+                    }
                     // A listener has a partner-dependent envelope. gestureNotes
                     // reads every key against it after staging, including cuts.
                     if board.shots[shot].listenerReaction?.actor == actor { continue }

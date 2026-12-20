@@ -318,4 +318,78 @@ for last in range(23,40):
                     assert sorted(set(keys)) == keys and start < arrival < peak
                     assert .73*1.1 < 1
 print("PASS source + math: 24341 hinge samples, reaction clocks, review and turn fallback wiring")
+# One clock drives role changes, native layer and bone keys, and the
+# three stills used by both the first review and the retake.
+ordered(service, "struct Duel:", "func sample(_ frame:Int)", "func duelBeats(",
+        "beat(1-lead,swap,last)", "if s.duel != nil", "holders[i].isEmpty",
+        "shot.duelBeats(cut).isEmpty", "positions == staging[i].end",
+        "shot.duel == nil && shot.handshakeBeat", "return [lead.loaded,lead.peak",
+        "shots[i].duel != nil", "plan.frames = try actingFrames(", "peaks+[voice]",
+        "guard gain == .softer,shot.moves[actor]")
+ordered(stage, "func poseDuel(", "let phase = beat.sample(frame)", "offset.rotated(",
+        "let shoulder = guardPose", "let elbow = flex", "if rig.drawnTrails[part] == nil",
+        "anim.rotation.setKey(time:time,value:turn", "func duelClearance(",
+        "ink.canvas.bounds", "func stageDuel(", "turnExposureSamples(beat.loaded",
+        "for gain in [1.0,0.8,0.65]", "var draft = p", "try poseDuel(",
+        "try duelClearance(", "if gap >= 4", "repair?.gestures[shot]?[actor]",
+        "let reduced = result.gain", "try duelClearance(", "p = result.project",
+        "static func duelNotes", "let baseAction = shot.duel", "try stageDuel(rigs")
+ordered(movie, "DirectorBoard.duelInstruction", "board.requireDuelArt(reused)",
+        "board.requireDuelArt(parts)", "DirectorStage.duelNotes(",
+        "DirectorVisualReview.actingFrames(", "FilmShotPictureAudit.checkpoints(")
+duels = 0
+for counter, minimum in [(False,18),(True,36)]:
+    for count in range(minimum,241):
+        for role in (0,1):
+            left, right = 37, 37+count-1
+            split = (left+right)//2
+            spans = [(left,split,role),(split,right,1-role)] if counter else [(left,right,role)]
+            review = []
+            for a,b,striker in spans:
+                peak = a+int((b-a)*.46+.5)
+                wind = peak-min(5,max(3,(b-a)//5))
+                release = peak+min(2,max(1,(b-a)//18))
+                assert a < wind-2 < wind < peak-1 < peak < release < b
+                if not review:
+                    review.append(wind)
+                review.append(peak)
+                if not counter:
+                    review.append((release+b)//2)
+                def smooth(t, start, end):
+                    v = max(0,min(1,(t-start)/(end-start)))
+                    return v**2*(3-2*v)
+                for f in range(a,b+1):
+                    settle = 1-smooth(f,release,b)
+                    attack = smooth(f,wind,peak)*settle
+                    evade = smooth(f,wind-2,peak-1)*settle
+                    assert 0 <= attack <= evade <= 1
+                    if f == a or f == b: assert attack == evade == 0
+                    if peak <= f <= release: assert attack == evade == 1
+                assert striker in (0,1)
+            assert len(set(review)) == 3 and review == sorted(review)
+            duels += 1
+
+# A local pop requires a connected L or square, never two strips separated
+# by the right edge of a row. Cover all positions, all admissible lengths.
+ordered(movie,"func localPops(", "first+2", "motion[f-2]", "f+length+1 < end",
+        "distance(prior,left,tile)", "distance(right,next,tile)", "changed.count",
+        "tile%columns < columns-1", "square.filter(changed.contains)",
+        "func checkpoints(", "issue.first-1,issue.last+1", "localPops(motion,first:first,end:end")
+ordered(chat, "deliveryReport?.pictureFrames(", "ForEach(checks", "vm.scrub(to:")
+def patch(tiles):
+    return any(len(tiles & {i,i+1,i+16,i+17}) >= 3 for i in range(128) if i%16 != 15)
+assert not patch({15,16,31,32}) and not patch({1,34,84,127})
+patches = 0
+for i in range(128):
+    if i%16 == 15: continue
+    block = {i,i+1,i+16,i+17}
+    for missing in block:
+        assert patch(block-{missing})
+        patches += 1
+for n in range(1,121):
+    for width in (1,2):
+        candidates = [f for f in range(2,n) if f+width+1<n]
+        assert len(candidates) == max(0,n-width-3)
+        assert all(0<=f-2 and f+width+1<n for f in candidates)
+print("PASS source + reference math:",duels,"duel clocks and roles,",patches,"local patch positions")
 print("PASS source + index reference: local continuity protections, binding fallback, episode review and recovery")

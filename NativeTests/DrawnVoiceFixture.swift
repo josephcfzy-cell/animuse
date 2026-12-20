@@ -1229,6 +1229,100 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertThrowsError(try FilmSeriesContinuity.validate(first,known:empty,used:known))
     }
 
+    func testDuelRetakeChangesOnlyRequestedStrikeAndPreservesFeet() throws {
+        let places = [39,61]
+        var exchange = DirectorBoard.Shot(beat:"林舟出拳，阿洛闪避后还击",lens:"双人",moves:["反击","闪避"],end:places,weight:1)
+        exchange.duel = .init(counter:true)
+        var board = DirectorBoard(title:"试招",setting:"庭院",cast:Self.board.cast,shots:[
+            .init(beat:"两人走近",lens:"全景",moves:["前行","前行"],end:places,weight:1),
+            exchange,.init(beat:"两人收势",lens:"全景",moves:["静候","静候"],end:places,weight:1)])
+        let brief = "庭院里两人走近，林舟出拳，阿洛闪避后还击，林舟躲开。"
+        let sources:[DirectorStage.Source] = try [false,true].map { left in
+            let parts = try JSONDecoder().decode(DirectorDrawing.self,from:DrawnVoiceFixture.drawing(left:left)).parts()
+            return .drawing(parts)
+        }
+        func render(_ repair:DirectorShotRepair?) throws -> Project {
+            try DirectorStage.compile(board,brief:brief,seconds:6,sources:sources,original:Project(),
+                                      includeScenery:false,shotRepair:repair)
+        }
+        let original = try render(nil)
+        let repair = DirectorShotRepair(gestures:[1:[0:.softer]])
+        let revised = try render(repair)
+        let cut = board.cuts(6)[1]
+        let beats = exchange.duelBeats(cut)
+        XCTAssertEqual(DirectorStage.duelNotes(board,seconds:6,in:revised).count,2)
+        func rotation(_ project:Project,_ actor:Int,_ frame:Int) throws -> Double {
+            let name = board.cast[actor].name+" · 躯干"
+            let torso = try XCTUnwrap(project.layers.first { $0.name == name })
+            return torso.anim.rotation.value(at:project.frameClock.seconds(frame))
+        }
+        for beat in beats {
+            let before = try rotation(original,beat.actor,beat.peak)
+            let after = try rotation(revised,beat.actor,beat.peak)
+            XCTAssertGreaterThan(abs(before),5)
+            XCTAssertEqual(after,before*(beat.actor == 0 ? 0.7 : 1),accuracy:1e-6)
+            XCTAssertEqual(try rotation(revised,beat.actor,beat.end),0,accuracy:1e-6)
+        }
+        for (i,role) in board.cast.enumerated() {
+            let root = try XCTUnwrap(revised.layers.first { $0.name == role.name })
+            for frame in cut {
+                let time = revised.frameClock.seconds(frame)
+                XCTAssertEqual(root.anim.x.value(at:time),Double(places[i])*19.2,accuracy:1e-6)
+                XCTAssertEqual(root.anim.y.value(at:time),root.anim.y.value(at:revised.frameClock.seconds(cut.lowerBound)),accuracy:1e-6)
+            }
+        }
+        XCTAssertThrowsError(try board.validateGestures(brief:brief,seconds:6,imported:[0]))
+        XCTAssertThrowsError(try DirectorShotRepair(gestures:[1:[0:.later]]).validate(board:board,brief:brief))
+        board.shots[1].duel = .init(counter:false)
+        XCTAssertThrowsError(try DirectorShotRepair(gestures:[1:[1:.softer]]).validate(board:board,brief:brief))
+        board.shots[1].end = [38,62]
+        XCTAssertThrowsError(try board.validateGestures(brief:brief,seconds:6))
+    }
+
+    func testLocalPopsStayInsideTheShotAndProvideScrubFrames() throws {
+        typealias Audit = FilmShotPictureAudit
+        let audit = try FilmDeliveryAudit(duration:1)
+        func image(_ tiles:Set<Int>) -> [UInt8] {
+            var bytes = [UInt8]()
+            for y in 0..<36 {
+                for x in 0..<64 {
+                    let shade:UInt8 = tiles.contains((y/4)*16+x/4) ? 220 : (x<32 ? 30 : 80)
+                    bytes += [shade,shade,shade,255]
+                }
+            }
+            return bytes
+        }
+        let base = image([])
+        func inspect(_ changed:Set<Int>,_ range:Range<Int>,cuts:[Int] = [0,24]) throws -> [Audit.Finding] {
+            let outlier = image(changed)
+            let frames = (0..<24).map { range.contains($0) ? outlier : base }
+            let saved = Dictionary(uniqueKeysWithValues:try audit.samples(starts:cuts).map { ($0,frames[$0]) })
+            let results = try Audit.review(audit:audit,starts:cuts,pictures:saved,
+                allSolids:frames.map(Audit.solid),motion:frames.map(Audit.MotionSignature.make))
+            return results.filter { $0.kind == .localPop }
+        }
+        let cluster:Set<Int> = [33,34,49,50]
+        let pops = try inspect(cluster,7..<9)
+        XCTAssertEqual(pops,[.init(shot:1,first:7,last:8,kind:.localPop,sampled:false,region:"画面左侧")])
+        let check = Audit.checkpoints(pops,starts:[0,24])
+        XCTAssertEqual(check[1],[6,7,8,9])
+        var report = FilmDeliveryReport(frames:24,elapsed:1,phases:[],processPeakBytes:nil,
+            audioCompared:false,visualSamples:nil,dialogueSamples:nil,previewCompared:nil,perShot:[:])
+        let legacy = try JSONDecoder().decode(FilmDeliveryReport.self,from:JSONEncoder().encode(report))
+        XCTAssertTrue(legacy.pictureFrames(shot:1,cut:0..<24,total:24).isEmpty)
+        report.pictureChecks = check
+        let saved = try JSONDecoder().decode(FilmDeliveryReport.self,from:JSONEncoder().encode(report))
+        XCTAssertEqual(saved.pictureFrames(shot:1,cut:0..<24,total:24),[6,7,8,9])
+        XCTAssertTrue(saved.pictureFrames(shot:1,cut:0..<8,total:24).isEmpty)
+        XCTAssertTrue(saved.pictureFrames(shot:1,cut:0..<24,total:48).isEmpty)
+        XCTAssertEqual(try inspect(cluster,7..<8).count,1)
+        XCTAssertTrue(try inspect(cluster,7..<10).isEmpty)
+        XCTAssertTrue(try inspect(cluster,7..<9,cuts:[0,8,24]).isEmpty)
+        XCTAssertTrue(try inspect([15,16,31,32],7..<8).isEmpty)
+        XCTAssertTrue(try inspect([5,33,55,68],7..<8).isEmpty)
+        XCTAssertTrue(try inspect(Set(0..<144),7..<8).isEmpty)
+    }
+
     func testDecodedPictureAuditFlagsDetailedFlashWithinShot() throws {
         let audit = try FilmDeliveryAudit(duration:1)
         func picture(_ offset:Int) -> [UInt8] {

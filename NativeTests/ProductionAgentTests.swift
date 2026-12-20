@@ -2,6 +2,37 @@ import XCTest
 @testable import Animuse
 
 final class ProductionAgentTests:XCTestCase {
+    func testDuelClockHasTwoSeparatedAttacksAndReservesReviewPeaks() throws {
+        var shot = DirectorBoard.Shot(beat:"闪身反击",lens:"双人",moves:["闪避","反击"],end:[39,61],weight:2)
+        shot.duel = .init(counter:true)
+        XCTAssertTrue(shot.duelBeats(11..<46).isEmpty)
+        XCTAssertTrue(shot.duelBeats(11..<252).isEmpty)
+        for count in 36...240 {
+            let cut = 113..<(113+count)
+            let beats = shot.duelBeats(cut)
+            XCTAssertEqual(beats.map(\.actor),[1,0])
+            guard beats.count == 2 else { return }
+            XCTAssertEqual(beats[0].end,beats[1].start)
+            for beat in beats {
+                XCTAssertEqual(beat.sample(beat.loaded).load,1)
+                XCTAssertEqual(beat.sample(beat.peak).reach,1)
+                XCTAssertEqual(beat.sample(beat.peak-1).dodge,1)
+                XCTAssertEqual(beat.sample(beat.start).reach,0)
+                XCTAssertEqual(beat.sample(beat.end).dodge,0)
+                XCTAssertEqual(beat.sample(beat.end).reach,0)
+                XCTAssertTrue((3...5).contains(beat.peak-beat.loaded))
+            }
+            let plan = try DirectorVisualReview.samplingPlan(shots:[shot],cuts:[cut])
+            XCTAssertNil(plan[0].reference)
+            XCTAssertEqual(plan[0].frames,[beats[0].loaded,beats[0].peak,beats[1].peak])
+        }
+        shot.duel = .init(counter:false)
+        XCTAssertEqual(shot.duelBeats(40..<58).count,1)
+        XCTAssertTrue(shot.duelBeats(40..<57).isEmpty)
+        shot.moves = ["反击","反击"]
+        XCTAssertTrue(shot.duelBeats(40..<100).isEmpty)
+    }
+
     func testSmartHingeUsesOnlyBlendedAnchorsAndKeepsNeutralArtwork() throws {
         let limb = DirectorPart.Limb(hinge:Vec2(0,50),tip:Vec2(0,100))
         let shape = VectorShape(fillHex:"#336699",commands:[

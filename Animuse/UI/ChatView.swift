@@ -2098,6 +2098,23 @@ private struct FilmProductionReviewSheet: View {
                                     }
                                 }
                             }
+                            let checks = deliveryReport?.pictureFrames(shot:i+1,cut:shot.frames,
+                                total:vm.project.frameClock.count(seconds:vm.project.duration)) ?? []
+                            if !checks.isEmpty {
+                                ScrollView(.horizontal,showsIndicators:false) {
+                                    HStack {
+                                        Text("交付异常及邻帧 · 定位当前工程").font(.caption)
+                                        ForEach(checks,id:\.self) { frame in
+                                            Button("F\(frame)") {
+                                                vm.scrub(to:vm.project.frameClock.seconds(frame))
+                                                dismiss()
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .accessibilityLabel("在当前工程查看第 \(i+1) 镜的交付核验帧 \(frame)")
+                                        }
+                                    }
+                                }
+                            }
                             let findings = shot.findings + (deliveryReport?.perShot[i+1] ?? [])
                             ForEach(Array(findings.enumerated()),id:\.offset) { _,finding in
                                 Label(finding,systemImage:"exclamationmark.circle")
