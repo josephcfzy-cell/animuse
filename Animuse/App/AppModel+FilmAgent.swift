@@ -2993,8 +2993,8 @@ extension AppModel {
                     let fields=tag.dropFirst(leapPrefix.count).split(separator:":")
                     guard fields.count==2,let shot=Int(fields[0]) else { continue }
                     if let samples=Int(fields[1]),samples>0 {
-                        filmAgent.steps.append("镜 \(shot) · \(role.name) · 起跳准备、抛物线腾空、双脚落地缓冲 · \(samples) 个采样复检（二维舞台运动学）")
-                    } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 原地跳跃约束不可用，保留普通动作，未证明接地") }
+                        filmAgent.steps.append("镜 \(shot) · \(role.name) · 双脚蓄力、腾空收腿、落地缓冲和脚尖位置 · \(samples) 个采样复检（二维舞台运动学）")
+                    } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 跳跃未通过双腿骨链、时长或轨迹检查，保留普通动作，未证明接地") }
                 }
                 let balancePrefix="director:balance-proxy:"
                 for tag in root.tags where tag.hasPrefix(balancePrefix) {

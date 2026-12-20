@@ -623,6 +623,92 @@ for i in range(101):
         assert lo >= -1e-10 and hi <= 1.5+1e-10
 print(f"PASS source and derivative bounds: {tested} joint and 10201 body curves")
 
+# Travelling jumps. Check the feet via forward kinematics from a separate
+# triangle construction. Sample the launch and landing as well as exposure
+# offsets, including a reflected root and nonzero shot origin.
+wired("Animuse/App/DirectorStage.swift", "struct LeapEnvelope",
+      "func progress(_ time:", "func cushion(", "func tuck(", "func swing(",
+      "static func lockDrawnCrouch", "flight.events", "abs(base.anim.x.value(at:last)-x-travel)",
+      "let shortening=drop+fold(", "leg.ankle-Vec2(0,shortening)",
+      "shadow.x.value(at:t)-x-offset", "let target=leg.goal+Vec2(offset,-height-fold(",
+      "distance(to:target)", "p=candidate", "let swingPose =", "let jumpers =",
+      "let leapClock =", "jumpClock?.progress(", "jumpClock:jumpClock",
+      "try lockDrawnCrouch(rigs[i],cut:cut,in:&p,leap:true,travel:distance)",
+      "director:ballistic-leap:", "flight:leapClock")
+wired("Animuse/App/ProductionAgent.swift", "For a jumping biped", "跳跃角色需要两条完整腿链",
+      "For a clear two-footed jump", "static func cutReferenceEligible", '!shot.moves.contains("扑跃")',
+      "static func interactionFrames", "flight.loaded,flight.apex,flight.absorbed")
+
+def jump_check():
+    from math import acos, atan2, hypot
+    def ramp(x, a, b):
+        u = max(0, min(1, (x-a)/(b-a)))
+        return u*u*(3-2*u)
+
+    checks = 0
+    for frames in range(24, 1441):
+        duration = (frames-1)/24
+        air = min(1.2, duration*.52)
+        lift = (duration-air)*.45
+        land = lift+air
+        load, brake = lift-min(.115,lift*.48), land+min(.14,(duration-land)*.46)
+        start, done = max(0,load-.28), min(duration,brake+.36)
+        assert 0 <= start < load < lift < land < brake < done <= duration
+        assert brake+.07 < done
+        review = [round(v*24) for v in (load, lift+air/2, brake)]
+        assert 0 < review[0] < review[1] < review[2] < frames-1
+        for span, fraction in ((lift-load,.85),(brake-land,1)):
+            for depth in (6, 22, 40, 48):
+                rate = min(3,475*air*span/(depth*fraction))
+                # Hermite derivative in normalized time, using Bezier controls.
+                low, high = derivative_range(rate/3, 1, 1)
+                assert low >= -1e-9 and high <= 3+1e-9
+        if frames not in (24, 31, 49, 86, 145, 240, 481):
+            continue
+        times = {0, start, load, lift, lift+air/2, land, brake, done, duration}
+        times.update(max(0,min(duration,(i+dt)/24)) for i in range(frames)
+                     for dt in (-.1875,-.0625,0,.0625,.1875,.5))
+        for t in sorted(times):
+            phase = max(0,min(1,(t-lift)/air))
+            height = 475*air**2*phase*(1-phase)
+            if t <= load:
+                squat = .85*ramp(t,start,load)
+            elif t >= brake:
+                squat = 1-ramp(t,brake,done)
+            elif lift <= t <= land:
+                squat = 0
+            else:
+                span, dist, amount = (lift-load,lift-t,.85) if t < lift else (brake-land,t-land,1)
+                u = dist/span
+                r = min(3,475*air*span/(amount*36))
+                squat = amount*((r-2)*u**3+(3-2*r)*u**2+r*u)
+            assert 0 <= squat <= 1.0000001
+            for near in (True, False):
+                tuck = (29.52*ramp(phase,0,.4)*(1-ramp(phase,.61,1)) if near else
+                        20.88*ramp(phase,.06,.49)*(1-ramp(phase,.53,.94)))
+                # Rest ankle at (6,180), different bend directions, horizontal toe.
+                dx, dy = 6, 180-36*squat-tuck
+                d = hypot(dx,dy)
+                assert abs(99-90) < d < 99+90
+                alpha = acos((99**2+d*d-90**2)/(2*99*d))
+                beta = acos((90**2+d*d-99**2)/(2*90*d))
+                side = 1 if near else -1
+                thigh = atan2(dy,dx)+side*alpha
+                shin = atan2(dy,dx)-side*beta
+                foot_x = 99*cos(thigh)+90*cos(shin)+22
+                foot_y = 36*squat-height+99*sin(thigh)+90*sin(shin)
+                for shift,mirror in ((0,1),(-192,-1),(192,1),(-96,1)):
+                    x = 711+shift*phase+mirror*foot_x
+                    assert abs(x-(711+shift*phase+mirror*28)) < 1e-8
+                    assert abs(foot_y-(180-height-tuck)) < 1e-8
+                    if t <= lift or t >= land:
+                        assert abs(x-(711+mirror*28+(shift if t>=land else 0))) < 1e-8
+                        assert abs(foot_y-180) < 1e-8
+                    checks += 1
+    return checks
+
+print(f"PASS reference leap: 1417 shot lengths, {jump_check()} foot position checks")
+
 # The new inter-island model is a source/numeric check, never invoke Swift here.
 import runpy
 runpy.run_path(str(repo_root / "FilmAgentTests/cloth_lobe_contract.py"))

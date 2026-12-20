@@ -1085,8 +1085,12 @@ extension ProductionAgentTests {
         XCTAssertEqual(flight.sample(flight.launch).height,0,accuracy:1e-8)
         XCTAssertEqual(flight.sample(flight.landing).height,0,accuracy:1e-8)
         XCTAssertEqual(flight.sample(2).compression,0,accuracy:1e-8)
-        XCTAssertGreaterThan(flight.sample(flight.launch/2).compression,0.8)
-        XCTAssertGreaterThan(flight.sample((flight.landing+2)/2).compression,0.95)
+        XCTAssertEqual(flight.sample(flight.loaded).compression,0.85,accuracy:1e-8)
+        XCTAssertEqual(flight.sample(flight.absorbed).compression,1,accuracy:1e-8)
+        let epsilon=1e-6
+        let speed=DirectorStage.LeapEnvelope.gravity*(flight.landing-flight.launch)/2
+        XCTAssertEqual(flight.sample(flight.launch-epsilon).compression*40/epsilon,speed,accuracy:0.02)
+        XCTAssertEqual(flight.sample(flight.landing+epsilon).compression*40/epsilon,speed,accuracy:0.02)
         let apex=(flight.launch+flight.landing)/2
         let height=flight.sample(apex).height
         XCTAssertGreaterThan(height,100)
@@ -1652,6 +1656,95 @@ extension ProductionAgentTests {
             let x = part.pivot.x
             let offset = part.joint == "近腿" ? knee : -knee
             return part.withLimb(.init(hinge:Vec2(x+offset,-70),tip:Vec2(x,-20),end:Vec2(x,toeY)))
+        }
+    }
+
+    func testTravellingLeapKeepsToeTargetsOnBothSidesOfFlight() throws {
+        let parts=trialBiped(knee:15,toeY:0)
+        let cut=12..<61
+        let flight=try XCTUnwrap(DirectorStage.LeapEnvelope(2))
+        for travel in [-192.0,0,192.0] {
+            var film=Project()
+            film.fps=24
+            film.duration=3
+            let rig=try DirectorStage.install(.drawing(parts),name:"甲",index:0,original:Project(),into:&film)
+            let clock=film.frameClock, first=clock.seconds(cut.lowerBound)
+            for frame in cut {
+                let u=Double(frame-cut.lowerBound)/48
+                DirectorStage.act(rig,"扑跃",0,50+u*travel/19.2,u,clock.seconds(frame),&film,travel:travel)
+            }
+            let before=film.layers[rig.base].anim.x
+            XCTAssertNil(try DirectorStage.lockDrawnCrouch(rig,cut:cut,in:&film,leap:true,travel:travel+1))
+            XCTAssertEqual(before,film.layers[rig.base].anim.x)
+            let n=try XCTUnwrap(DirectorStage.lockDrawnCrouch(rig,cut:cut,in:&film,leap:true,travel:travel))
+            XCTAssertGreaterThan(n,cut.count)
+            let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+            let rest=Pose(project:saved,time:first)
+            for name in ["近腿","远腿"] {
+                let layer=saved.layers[try XCTUnwrap(rig.joints[name])]
+                let foot=saved.bones[try XCTUnwrap(rig.drawnLimbs[name]?.last)]
+                let origin=try XCTUnwrap(rest.layerTransform[layer.id]).apply(rest.boneTail(foot))
+                for t in try DirectorStage.drawnWalkSampleTimes(cut,in:saved,shutter:true) {
+                    let local=t-first
+                    let pose=Pose(project:saved,time:t)
+                    let toe=try XCTUnwrap(pose.layerTransform[layer.id]).apply(pose.boneTail(foot))
+                    let dx=travel*flight.progress(local)
+                    XCTAssertEqual(toe.x,origin.x+dx,accuracy:0.0001)
+                    XCTAssertEqual(saved.layers[rig.shadow].anim.x.value(at:t),960+dx,accuracy:0.0001)
+                    if local<=flight.launch || local>=flight.landing {
+                        XCTAssertEqual(toe.y,origin.y,accuracy:0.0001)
+                    } else if abs(local-flight.apex)<0.025 {
+                        XCTAssertLessThan(toe.y,origin.y-flight.sample(local).height-5)
+                    }
+                }
+            }
+        }
+    }
+
+    func testLeapBoardBakesTravelOnlyWithValidatedToeChains() throws {
+        let board=DirectorBoard(title:"越过水坑",setting:"庭院",cast:[.init(name:"林舟",design:"蓝衣青年")],shots:[
+            .init(beat:"林舟站在水坑旁",lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"林舟向右跳过水坑",lens:"全景",moves:["扑跃"],end:[44],weight:1),
+            .init(beat:"林舟落稳",lens:"全景",moves:["静候"],end:[44],weight:1)])
+        let cut=board.cuts(6)[1]
+        let flight=try XCTUnwrap(DirectorStage.LeapEnvelope(Double(cut.count-1)/24))
+        for bound in [true,false] {
+            let parts=bound ? trialBiped(knee:15,toeY:0) : DirectorFixture.drawing
+            let film=try DirectorStage.compile(board,brief:"林舟站在水坑旁，向右跳过水坑，落稳。",seconds:6,
+                                               sources:[.drawing(parts)],original:Project(),includeScenery:false)
+            let root=try XCTUnwrap(film.layers.first(where:{ $0.parentID==nil && $0.name=="林舟" }))
+            let prefix="director:ballistic-leap:2:"
+            let tag=try XCTUnwrap(root.tags.first(where:{ $0.hasPrefix(prefix) }))
+            if !bound {
+                XCTAssertEqual(tag,prefix+"unavailable")
+                continue
+            }
+            XCTAssertGreaterThan(try XCTUnwrap(Int(tag.dropFirst(prefix.count))),cut.count)
+            let t=film.frameClock.seconds(cut.lowerBound)
+            XCTAssertEqual(root.anim.x.value(at:t+flight.loaded),34*19.2,accuracy:1e-5)
+            XCTAssertEqual(root.anim.x.value(at:t+flight.apex),39*19.2,accuracy:1e-5)
+            XCTAssertEqual(root.anim.x.value(at:t+flight.absorbed),44*19.2,accuracy:1e-5)
+            let arm=try XCTUnwrap(film.layers.first(where:{ $0.parentID==root.id && $0.name.hasSuffix("近臂") }))
+            XCTAssertGreaterThan(arm.anim.rotation.value(at:t+flight.loaded),0)
+            XCTAssertLessThan(arm.anim.rotation.value(at:t+flight.apex),0)
+        }
+    }
+
+    func testLeapReviewUsesMotionClockInsteadOfCutQuartiles() throws {
+        let shot=DirectorBoard.Shot(beat:"甲跃过水坑",lens:"全景",moves:["扑跃"],end:[44],weight:2)
+        let cut=24..<169
+        let flight=try XCTUnwrap(DirectorStage.LeapEnvelope(6))
+        let expected=[flight.loaded,flight.apex,flight.absorbed].map { 24+Int(($0*24).rounded()) }
+        XCTAssertEqual(try DirectorVisualReview.actingFrames(shot,cut:cut,index:0,repair:nil),expected)
+        XCTAssertFalse(DirectorVisualReview.cutReferenceEligible(shot))
+        XCTAssertNil(DirectorVisualReview.interactionFrames(shot,cut:0..<14))
+        XCTAssertEqual(flight.sample(1).compression,0)
+        XCTAssertEqual(flight.sample(5).compression,0)
+        XCTAssertGreaterThan(flight.tuck(flight.apex,near:true,depth:30),flight.tuck(flight.apex,near:false,depth:30))
+        for near in [false,true] {
+            XCTAssertLessThan(flight.swing(flight.loaded,near:near).shoulder,0)
+            XCTAssertGreaterThan(flight.swing(flight.apex,near:near).shoulder,0)
+            XCTAssertEqual(flight.swing(6,near:near).elbow,0,accuracy:1e-7)
         }
     }
 
