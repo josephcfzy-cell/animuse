@@ -2570,7 +2570,7 @@ extension AppModel {
             func finishCast(_ sources:[DirectorStage.Source],angles:[DirectorBoard.ActorView:[DirectorPart]],
                             previous:FilmAgentStory.Script? = nil) async throws
                 -> (sources:[DirectorStage.Source],angles:[DirectorBoard.ActorView:[DirectorPart]],changed:Bool) {
-                guard let look=board.originalLook,look.key != .diffuse,!board.needsHandoff else {
+                guard let look=board.originalLook,!board.needsHandoff else {
                     return (sources,angles,false)
                 }
                 var result=sources,bank=angles,changed=false
@@ -2578,29 +2578,42 @@ extension AppModel {
                     guard case .drawing(let parts)=source else { continue }
                     var prior:[DirectorPart]?
                     if let previous,case .drawing(let original)=previous.sources[i] { prior=original }
-                    let main=try await worker.finishMaterials(parts,look:look,angle:nil,previous:prior)
-                    var next=bank,n=main.count
+                    // Continuous turns bake already-posed surfaces into a
+                    // topology-matched bridge. Leave their pen geometry alone.
+                    let bridge=board.shots.contains { $0.turnIntoView==true && $0.actorView?.actor==i }
+                    let style=(brief+" "+board.sharedArtDirection+" "+board.cast[i].design).lowercased()
+                    let lineless=["无描边","无勾线","无线稿","无轮廓线","不描边","极简","剪影",
+                                  "lineless","no outlines","no linework","silhouette"].contains(where:style.contains)
+                    let portrait = !bridge && !lineless
+                    let main=try await worker.finishMaterials(parts,look:look,angle:nil,previous:prior,portrait:portrait)
+                    var next=bank,n=main.count,eyeCount=main.eyes
                     for view in board.actorViews where view.actor == i {
                         guard let drawing=angles[view] else { continue }
                         let plate=try await worker.finishMaterials(drawing,look:look,angle:view.angle,
-                                                                  previous:previous?.actorAngles[view])
+                                                                  previous:previous?.actorAngles[view],portrait:portrait)
                         next[view]=plate.parts
                         n += plate.count
+                        eyeCount += plate.eyes
                     }
                     try check()
-                    guard n>0 else { continue }
+                    guard n>0 || eyeCount>0 else { continue }
                     var candidate=result
                     candidate[i] = .drawing(main.parts)
                     do {
                         try requireOriginalCastInk(candidate,angles:next,only:i)
                     } catch is DirectionFailure {
-                        filmAgent.steps.append(board.cast[i].name+" · 补光影响原画验收，全部角度保留原配色")
+                        filmAgent.steps.append(board.cast[i].name+" · 精修影响原画验收，全部角度保留原稿")
                         continue
                     }
                     result=candidate
                     bank=next
                     changed=true
-                    filmAgent.steps.append(board.cast[i].name+" · "+look.key.label+" · 新增 \(n) 处可编辑材质分色（含转面）")
+                    if n>0 {
+                        filmAgent.steps.append(board.cast[i].name+" · "+look.key.label+" · 新增 \(n) 处可编辑材质分色（含转面）")
+                    }
+                    if eyeCount>0 {
+                        filmAgent.steps.append(board.cast[i].name+" · \(eyeCount) 只眼睛已加可编辑上眼线（含转面）")
+                    }
                 }
                 return (result,bank,changed)
             }
@@ -4476,8 +4489,12 @@ private actor FilmAgentWorker {
     private let media = FilmAgentMedia()
 
     func finishMaterials(_ parts:[DirectorPart],look:DirectorBoard.OriginalLook,
-                         angle:DirectorBoard.ActorAngle?,previous:[DirectorPart]?) throws -> (parts:[DirectorPart],count:Int) {
-        try DirectorDrawing.finishMaterials(parts,look:look,angle:angle,previous:previous)
+                         angle:DirectorBoard.ActorAngle?,previous:[DirectorPart]?,portrait:Bool) throws
+        -> (parts:[DirectorPart],count:Int,eyes:Int) {
+        let base=try DirectorDrawing.finishMaterials(parts,look:look,angle:angle,previous:previous)
+        guard portrait else { return (base.parts,base.count,0) }
+        let face=try DirectorDrawing.finishPortrait(base.parts,look:look,angle:angle,previous:previous)
+        return (face.parts,base.count,face.eyes)
     }
 
     func episodeMovieDigest(_ url:URL) throws -> String {

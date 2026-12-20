@@ -193,3 +193,75 @@ for label in ("衣领","耳饰","近袖口"):
         assert .05<=edge<=.95 and abs(share-fraction)<.07, (label,edge,share)
         cases += 1
 print(f"PASS material reference: {cases} accessory/key pairs, occluded ornament and review order")
+
+# Independent paint and pen oracle on the frontal pair. Use whole contours
+# for visibility and direct quadratic evaluation for edge tests.
+ordered(drawing, "func verifyOriginalArtQuality(", "visibleEyeCount(head,painter:painter)==eyes.count",
+        "func lidProfile(", "socket.contains(inside", "!socket.contains(outside)",
+        "pen.hiddenEdges.append(index)", "func finishPortrait(", "angle != .back",
+        "visibleEyePaint(slot..<(slot+1)", "let line=lidProfile(", "art.shapes[slot].ink=line",
+        "try art.validateInk()", "finished.eyeGroups==head.eyeGroups", "func visibleEyeCount(",
+        "visibleEyePaint(moving,in:iris,painter:painter)")
+ordered(film,"!board.needsHandoff","$0.turnIntoView==true", "let portrait = !bridge && !lineless",
+        "worker.finishMaterials(parts", "portrait:portrait", "worker.finishMaterials(drawing",
+        "eyeCount += plate.eyes","requireOriginalCastInk(candidate")
+assert "testPortraitInkFollowsTheLidWithoutChangingGazeOrSourcePaths" in runner
+
+def lid_probes(paths, slot, mirror):
+    def paint(x,y):
+        return next((i for i,(_,ring) in reversed(list(enumerate(paths))) if contains(ring,x*mirror,y)),None)
+    # Read the actual move/quad controls and the brow contour coordinates.
+    words=front[slot].split()
+    assert words[1]=="M" and words[4]=="Q"
+    x0,y0,cx,cy,x1,y1=[int(words[j]) for j in (2,3,5,6,7,8)]
+    brow_y=max(int(s) for s in re.findall(r"-\d{3}",front[slot+2]))
+    gap=min(y0,cy,y1)-brow_y-2
+    assert gap>=1.5
+    _,ring=paths[slot]
+    _,_,w,h=bounds([ring])
+    step=min(.65,h*.09)
+    for u in (.2,.5,.8):
+        x=mirror*((1-u)**2*x0+2*u*(1-u)*cx+u*u*x1)
+        y=(1-u)**2*y0+2*u*(1-u)*cy+u*u*y1
+        if paint(x,y+step)!=slot or paint(x,y-step) not in range(slot):
+            return False
+    # A pressure stroke follows the vertically compressed source lid.
+    # Check its maximum radius against the gap after the allowed brow fall.
+    pen=min(1.25,w*.075,h*.16,gap*.32)
+    assert 0 < pen/2 < gap*.30
+    return True
+
+for side in (1,-1):
+    for slot in (5,8):
+        assert lid_probes(front_inks,slot,side)
+        assert not lid_probes(front_inks+[hidden_ink],slot,side)
+        _,socket=front_inks[slot]
+        _,iris=front_inks[slot+1]
+        socket=[(x*side,y) for x,y in socket]
+        for sign in (-1,1):
+            for step in range(101):
+                for x,y in iris:
+                    assert contains(socket,x*side+sign*step/100,y)
+print("PASS portrait reference: 4 exposed and 4 covered lids, 3,232 iris containment probes")
+
+ordered(drawing,"func originalViewModelSheet(", "visible iris fills:", "func visibleIrisSwatches(",
+        "group.pupil>0", "case .solid(let pigment)?", "visibleEyePaint(i..<(i+1)",
+        "func matchesIrises(", "a.count==2,b.count==2", "if angle == .front {",
+        "guard matchesIrises(visibleIrisSwatches(sourceHead,painter:model)",
+        "visibleIrisSwatches(head,painter:current)")
+from itertools import permutations
+
+def iris_pairs(source,target):
+    if len(source)>len(target):
+        source,target=target,source
+    return any(all(max(abs(x-y) for x,y in zip(a,b))<=36 for a,b in zip(source,ordered_inks))
+               for ordered_inks in permutations(target,len(source)))
+
+blue=(26,39,59)
+red=(140,52,52)
+assert iris_pairs([blue],[red,blue]) and iris_pairs([blue,red],[red,blue])
+assert not iris_pairs([blue,blue],[red,blue]) and not iris_pairs([blue,red],[red,red])
+assert iris_pairs([], [red]) and iris_pairs([blue],[])
+for n in range(0,100):
+    assert iris_pairs([blue,red], [red,(26,39,59+n)])==(n<=36)
+print("PASS iris continuity reference: 106 colour, distinct pair, side view and missing-data cases")

@@ -152,11 +152,11 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         "273B53 M -53 -395 Q -64 -429 -47 -447 Q -17 -470 10 -461 Q 38 -464 56 -440 Q 70 -418 54 -388 L 46 -416 L 35 -429 L 4 -416 L -17 -427 L -29 -415 L -43 -396 Z",
         "455E78 M -50 -436 Q -32 -455 -8 -453 Q 21 -459 45 -435 L 20 -442 L -9 -440 L -32 -425 Z",
         "F9DFBD M -36 -400 Q -25 -406 -14 -400 L -17 -394 L -33 -394 Z",
-        "1A273B M -26 -403 L -20 -402 L -21 -396 L -26 -396 Z",
-        "492E38 M -36 -411 Q -24 -417 -13 -410 L -16 -408 L -34 -408 Z",
+        "1A273B M -26 -401 L -20 -401 L -21 -396 L -26 -396 Z",
+        "492E38 M -36 -414 Q -24 -420 -13 -413 L -16 -411 L -34 -411 Z",
         "F9DFBD M 17 -400 Q 26 -406 39 -400 L 35 -394 L 18 -394 Z",
-        "1A273B M 26 -403 L 32 -402 L 31 -396 L 26 -396 Z",
-        "492E38 M 17 -411 Q 28 -417 40 -410 L 37 -408 L 19 -408 Z"
+        "1A273B M 26 -401 L 32 -401 L 31 -396 L 26 -396 Z",
+        "492E38 M 17 -414 Q 28 -420 40 -413 L 37 -411 L 19 -411 Z"
     ]}
 
     private var rearHead:[String] {[
@@ -197,6 +197,73 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         return try decode(DirectorDrawing.self,source).parts()
     }
 
+    func testPortraitInkFollowsTheLidWithoutChangingGazeOrSourcePaths() throws {
+        let marks=[[5,2,1,1],[8,2,1,1]]
+        let parts=try turnArt(head:frontHead,eyes:marks)
+        var look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
+            light:"#FFF4CE",accent:"#E2804F",air:"#688CA4",motif:"雨丝与铜扣")
+        for original in [parts,parts.map { $0.lookingLeft() }] {
+            let source=try XCTUnwrap(original.first { $0.joint=="头" })
+            XCTAssertEqual(source.eyeGroups?.map(\.pupil),[1,1])
+            let ink=try DirectorDrawing.finishPortrait(original,look:look,angle:.front)
+            XCTAssertEqual(ink.eyes,2)
+            let restored=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(ink.parts))
+            let portrait=try XCTUnwrap(restored.first { $0.joint=="头" })
+            XCTAssertEqual(portrait.eyeGroups,source.eyeGroups)
+            XCTAssertEqual(portrait.art.bounds,source.art.bounds)
+            XCTAssertEqual(portrait.art.shapes.map(\.commands),source.art.shapes.map(\.commands))
+            for i in source.art.shapes.indices where i != 5 && i != 8 {
+                XCTAssertEqual(portrait.art.shapes[i],source.art.shapes[i])
+            }
+            for i in [5,8] {
+                let white=portrait.art.shapes[i]
+                let pen=try XCTUnwrap(white.ink)
+                XCTAssertEqual(pen.hiddenEdges,[2,3,4])
+                XCTAssertEqual(pen.stops.map(\.command),[0,1,2,3])
+                XCTAssertEqual(white.gradient?.stops?.count,4)
+                XCTAssertEqual(pen.stops[0].width>pen.stops[1].width,i==5)
+            }
+            let rendered=try portrait.art.resolvingInk(at:0)
+            XCTAssertGreaterThan(rendered.shapes.count,source.art.shapes.count)
+            XCTAssertEqual(try DirectorDrawing.finishPortrait(restored,look:look).eyes,0)
+            XCTAssertEqual(try DirectorDrawing.finishPortrait(original,look:look,previous:original).eyes,0)
+            try DirectorDrawing.requireOriginalArtQuality(restored,angle:.front)
+        }
+        let profile=try turnArt(head:frontHead,eyes:[[8,2,1,1]]).map { piece -> DirectorPart in
+            guard let eye=piece.eyeGroups?.first else { return piece }
+            return piece.withProfileEye(eye)
+        }
+        let acted=try DirectorDrawing.finishPortrait(profile,look:look)
+        let speaking=try XCTUnwrap(acted.parts.first(where:{ $0.joint=="头" }))
+        XCTAssertEqual(speaking.profileEye?.pupil,1)
+        XCTAssertNil(speaking.eyeGroups)
+        let stroke=try XCTUnwrap(speaking.art.shapes[8].ink)
+        XCTAssertGreaterThan(stroke.stops[0].width,stroke.stops[1].width)
+        look.key = .diffuse
+        let soft=try DirectorDrawing.finishPortrait(parts,look:look)
+        XCTAssertEqual(soft.eyes,2)
+        XCTAssertNil(soft.parts.first(where:{ $0.joint=="头" })?.art.shapes[5].gradient)
+        XCTAssertEqual(try DirectorDrawing.finishPortrait(parts,look:look,angle:.back).eyes,0)
+        let hidden=try turnArt(head:frontHead+["D2A77E M -41 -419 L -10 -419 L -10 -390 L -41 -390 Z"],eyes:marks)
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalArtQuality(hidden))
+        let skipped=try DirectorDrawing.finishPortrait(hidden,look:look)
+        XCTAssertEqual(skipped.eyes,0)
+        XCTAssertEqual(skipped.parts.map(\.art),hidden.map(\.art))
+        let sheet=try DirectorDrawing.originalViewModelSheet(parts)
+        XCTAssertTrue(sheet.contains("visible iris fills: #1A273B, #1A273B"))
+        var swapped=frontHead
+        swapped[6]="8C3434"+String(swapped[6].dropFirst(6))
+        let drift=try turnArt(head:swapped,eyes:marks)
+        try DirectorDrawing.requireOriginalArtQuality(drift,angle:.front)
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalViewIdentity(drift,against:parts,angle:.front)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("虹膜"))
+        }
+        var blank=frontHead
+        blank[6]="F9DFBD"+String(blank[6].dropFirst(6))
+        let invisible=try turnArt(head:blank,eyes:marks)
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalArtQuality(invisible))
+    }
+
     func testOriginalViewsKeepPaintedIdentityThroughNativeAngleSwitchAndReopen() throws {
         let eyes=[[5,2,1,0],[8,2,1,0]]
         let primary=try turnArt()
@@ -231,7 +298,9 @@ final class OriginalArtAcceptanceTests:XCTestCase {
             try DirectorStage.compile(board,brief:brief,seconds:8,sources:[.drawing(primary)],
                 original:Project(),includeScenery:false,actorAngles:[view:frontArt,back:rear])
         }
-        let film=try ProjectFile.decode(JSONEncoder().encode(make(front)))
+        let finished=try DirectorDrawing.finishPortrait(front,look:XCTUnwrap(board.originalLook),angle:.front)
+        XCTAssertEqual(finished.eyes,2)
+        let film=try ProjectFile.decode(JSONEncoder().encode(make(finished.parts)))
         let roots=try [nil,view,back].map { angle -> Layer in
             try XCTUnwrap(film.layers.first(where:{ layer in
                 if let angle { return layer.tags.contains("director:angle:"+angle.angle.rawValue) }
@@ -243,6 +312,15 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         }
         let cuff=try roots.map { root in
             try XCTUnwrap(film.layers.first(where:{ $0.parentID==root.id && $0.name.hasSuffix(" · 近袖口") }))
+        }
+        let restored=try XCTUnwrap(heads[1].art)
+        XCTAssertTrue(restored.hasInk)
+        let motion=try XCTUnwrap(heads[1].pointAnimation)
+        try motion.validate(for:restored)
+        for key in motion.keys {
+            let pose=try XCTUnwrap(heads[1].vectorArt(at:key.time))
+            let resolved=try pose.resolvingInk(at:key.time,rest:restored)
+            XCTAssertGreaterThan(resolved.shapes.count,restored.shapes.count)
         }
         XCTAssertEqual(Set(heads.map(\.id)).count,3)
         XCTAssertEqual(heads.map { $0.tags.contains(DirectorStage.eyeTag) },[true,true,false])

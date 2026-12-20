@@ -1211,7 +1211,7 @@ struct DirectorDrawing:Decodable {
             if let i = protected.firstIndex(where:{ $0.joint == "头" }) {
                 let profile = face.map { guide in
                     DirectorPart.EyeGroup(first:ink.shapes.count-guide.eyes-guide.brows,eye:guide.eyes,
-                                          brow:guide.brows,pupil:0)
+                                          brow:guide.brows,pupil:guide.pupilInk ?? 0)
                 }
                 protected[i] = protected[i].withProfileEye(profile)
             }
@@ -1560,7 +1560,7 @@ struct DirectorDrawing:Decodable {
 
     static let originalQualityInstructions = """
 
-    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. A directional local finish may add one restrained extra plane to exposed detail fills without cel. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
+    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. Where eyes are visible, use a curved upper lid with a clear arch, an individually drawn iris inset from the eye white, and a separate expressive tapered brow. Leave a clean gap between brow and lid. Mark only visible eyes; preserve their scale, spacing and iris pigment in the front view. Use the prescribed eyeGroups or faceInk schema, never both on the same head. Leave eyes unmarked for deliberate silhouettes and hidden faces. A directional local finish may add one restrained extra plane to exposed detail fills without cel. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
     """
 
     private struct Pigment:Hashable {
@@ -1745,6 +1745,12 @@ struct DirectorDrawing:Decodable {
     private static func verifyOriginalArtQuality(_ parts:[DirectorPart],head:DirectorPart,body:DirectorPart,
                                                   painter:[ArtProbe]) throws -> OriginalArtQuality {
         let h=try torsoOrHeadProof(head,painter:painter),b=try torsoOrHeadProof(body,painter:painter)
+        let eyes=head.eyeGroups ?? head.profileEye.map { [$0] } ?? []
+        if !eyes.isEmpty {
+            guard head.withEyes(eyes).eyeGroups==eyes,visibleEyeCount(head,painter:painter)==eyes.count else {
+                throw DirectionFailure("原画精制 · 标记的眼睛或可动瞳孔在最终画稿中不可见。请检查眼白和瞳孔的明度差、发丝遮挡及路径顺序，只标记实际露出的眼睛。")
+            }
+        }
         func anchored(_ labels:Set<String>,near site:Vec2,radius:Double,also:String? = nil) -> Bool {
             func painted(_ label:String,at p:Vec2) -> Bool {
                 painter.contains { $0.layer==label && $0.field != nil && $0.contains(p,includeEdge:false) }
@@ -1798,6 +1804,137 @@ struct DirectorDrawing:Decodable {
             }
         }
         return painter
+    }
+
+    /// Keep the source contour and every animation address. Upper edges
+    /// have paint immediately below the curve in our y-down drawing space,
+    /// independent of the path's start command and winding.
+    private static func lidProfile(_ socket:ArtProbe,shape:VectorShape,painter:[ArtProbe],
+                                   outerRight:Bool,width:Double,ink:String) -> InkProfile? {
+        guard case .move(let first)?=shape.commands.first,shape.commands.last == .close,
+              (4...40).contains(shape.commands.count) else { return nil }
+        let box=socket.bounds
+        let step=min(0.65,box.height*0.09)
+        var pen=InkProfile(),cursor=first,span=0.0
+        func stop(_ point:Vec2,_ command:Int) -> InkStop {
+            let u=min(1.0,max(0.0,(point.x-box.minX)/box.width))
+            let weight=0.28+0.72*(outerRight ? u : 1-u)
+            return InkStop(command:command,width:width*weight,hex:ink,time:nil)
+        }
+        pen.stops=[stop(first,0)]
+        for (index,command) in shape.commands.enumerated().dropFirst() {
+            let end:Vec2
+            var handles=[Vec2]()
+            switch command {
+            case .move: return nil
+            case .line(let p): end=p
+            case .quad(let c,let p): end=p;handles=[c]
+            case .cubic(let a,let b,let p): end=p;handles=[a,b]
+            case .close: end=first
+            }
+            if command != .close { pen.stops.append(stop(end,index)) }
+            let points=[cursor]+handles+[end]
+            let upper=abs(end.x-cursor.x)>0.1 && [0.2,0.5,0.8].allSatisfy { t in
+                var row=points
+                while row.count>1 {
+                    row=zip(row,row.dropFirst()).map { $0.0.lerp($0.1,t) }
+                }
+                let inside=row[0]+Vec2(0,step),outside=row[0]-Vec2(0,step)
+                guard socket.contains(inside,includeEdge:false),!socket.contains(outside),
+                      let visible=painter.last(where:{ $0.contains(inside) }),
+                      visible.layer==socket.layer,visible.slot==socket.slot,
+                      let skin=painter.last(where:{ $0.contains(outside) }),
+                      skin.layer==socket.layer,skin.slot<socket.slot else { return false }
+                return true
+            }
+            if upper { span += abs(end.x-cursor.x) }
+            else { pen.hiddenEdges.append(index) }
+            cursor=end
+        }
+        guard span>=box.width*0.48,span<=box.width*1.05 else { return nil }
+        return pen
+    }
+
+    /// Only an explicitly rigged, visible light socket with a separate
+    /// dark iris qualifies. Preserve existing line work and elaborate eyes.
+    /// Both eyes of a frontal pair must qualify before modifying either.
+    static func finishPortrait(_ parts:[DirectorPart],look:DirectorBoard.OriginalLook,
+                               angle:DirectorBoard.ActorAngle? = nil,previous:[DirectorPart]? = nil) throws
+        -> (parts:[DirectorPart],eyes:Int) {
+        try Task.checkCancellation()
+        let unchanged=(parts:parts,eyes:0)
+        guard angle != .back,let index=parts.firstIndex(where:{ $0.joint=="头" }),
+              previous?.contains(where:{ $0.joint=="头" && $0.art==parts[index].art }) != true,
+              let shade=DirectorCelPaint.rgb(look.shadow) else { return unchanged }
+        let head=parts[index]
+        guard let eyes=head.eyeGroups ?? head.profileEye.map({ [$0] }),
+              head.withEyes(eyes).eyeGroups==eyes else { return unchanged }
+        try DirectorPartLayout.check(parts)
+        let painter=try artPainter(parts,angle:angle)
+        var art=head.art
+        for group in eyes {
+            try Task.checkCancellation()
+            let slot=group.first
+            guard (2...4).contains(group.eye),group.pupil==0 || group.eye==1+group.pupil,
+                  let range=group.range(in:art),let boxes=group.boxes(in:art),
+                  range.allSatisfy({ i in
+                      let s=art.shapes[i]
+                      return s.ink==nil && s.strokeHex==nil && s.strokeWidth==0 && s.gradient==nil &&
+                          s.opacity==1 && s.paintStyle==nil && s.styleLinks==nil && s.liquidMode == .normal &&
+                          s.liquidHollow != true && s.pointColors==nil && s.bucketRole==nil
+                  }),
+                  let socket=painter.first(where:{ $0.layer=="头" && $0.slot==slot }),
+                  let iris=painter.first(where:{ $0.layer=="头" && $0.slot==slot+1 }),
+                  let white=DirectorCelPaint.rgb(art.shapes[slot].fillHex),
+                  let dark=DirectorCelPaint.rgb(art.shapes[slot+1].fillHex) else { return unchanged }
+            let b=socket.bounds
+            let diff=zip(white,dark).map { $0.0-$0.1 }
+            let gap=boxes.eye.minY-boxes.brow.maxY
+            guard b.width>=8,b.height>=4,b.width>=b.height*0.85,gap>=1.5,
+                  21*diff[0]+72*diff[1]+7*diff[2]>=5600,
+                  socket.contains(iris.bounds.center,includeEdge:false),iris.bounds.width<=b.width*0.72,
+                  iris.bounds.height<=b.height*1.05,
+                  visibleEyePaint(slot..<(slot+1),in:b,painter:painter)>=8,
+                  visibleEyePaint((slot+1)..<(slot+2),in:iris.bounds,painter:painter)>=6 else { return unchanged }
+            let tint=DirectorCelPaint.colour((0..<3).map { (dark[$0]*4+shade[$0])/5 })
+            let width=min(1.25,b.width*0.075,b.height*0.16,gap*0.32)
+            let outerRight:Bool
+            if eyes.count==2,let other=eyes.first(where:{ $0.first != slot })?.boxes(in:art) {
+                outerRight=b.center.x>other.eye.center.x
+            } else {
+                // In a profile the temple is towards the back of the skull.
+                let offset=b.center.x-head.art.bounds.center.x
+                guard abs(offset)>head.art.bounds.width*0.04 else { return unchanged }
+                outerRight=offset<0
+            }
+            guard let line=lidProfile(socket,shape:art.shapes[slot],painter:painter,
+                                      outerRight:outerRight,width:width,ink:tint) else { return unchanged }
+            // Zero base width keeps the rig and gaze boxes identical.
+            // Every live width belongs to the editable pressure stops.
+            art.shapes[slot].strokeHex=tint
+            art.shapes[slot].ink=line
+            if look.key != .diffuse {
+                let base=DirectorCelPaint.colour(white)
+                let shadow=DirectorCelPaint.colour((0..<3).map { (white[$0]*84+shade[$0]*16)/100 })
+                let tilt:Double
+                switch look.key {
+                case .upperLeft: tilt=0.08
+                case .upperRight: tilt = -0.08
+                default: tilt=0
+                }
+                art.shapes[slot].gradient=Gradient(stops:[
+                    .init(offset:0,hex:base),.init(offset:0.752,hex:base),
+                    .init(offset:0.768,hex:shadow),.init(offset:1,hex:shadow)
+                ],start:Vec2(0.5-tilt,1),end:Vec2(0.5+tilt,0))
+            }
+        }
+        try art.validateInk()
+        let finished=head.withArt(art)
+        guard finished.eyeGroups==head.eyeGroups,finished.profileEye==head.profileEye,
+              finished.frontMouths==head.frontMouths,finished.hair==head.hair else { return unchanged }
+        var result=parts
+        result[index]=finished
+        return (result,eyes.count)
     }
 
     /// Work on the neutral, dressed plate. The added tone travels with the
@@ -1907,7 +2044,7 @@ struct DirectorDrawing:Decodable {
 
     static let originalViewInstructions = """
 
-    ORIGINAL ANGLE REGISTRATION. Use the accepted primary model sheet and actual visible material bands below. Draw a distinct native front or rear view of the SAME individual; not a mirror, crop, translation or flat recolour. Preserve the recurring upper hair/hat material and the upper and lower torso material families at approximately the same body heights. Match these actual broad visible bands, not colour chips hidden under later contours. Keep the normal neck and shoulder registration; edit the foreshortening rather than moving body landmarks vertically. If front, carry forward the measured eye line and real editable eye paint below the brow. If rear, paint the back of the head and omit every eyeGroups/face marker; front facial skin, cheek plane and front-only adornments need not be visible. A rear plate still has to have its OWN readable connected hair/hat and body shadow planes. Keep only the same named costume and existing joint anatomy; do not introduce a replacement character, new garment, or background.
+    ORIGINAL ANGLE REGISTRATION. Use the accepted primary model sheet and actual visible material bands below. Draw a distinct native front or rear view of the SAME individual; not a mirror, crop, translation or flat recolour. Preserve the recurring upper hair/hat material and the upper and lower torso material families at approximately the same body heights. Match these actual broad visible bands, not colour chips hidden under later contours. Keep the normal neck and shoulder registration; edit the foreshortening rather than moving body landmarks vertically. If front, carry forward the measured eye line and real editable eye paint below the brow. Match the supplied visible iris colours on the moving iris fills, retaining different colours for differently coloured eyes. Keep any glint separate. If rear, paint the back of the head and omit every eyeGroups/face marker; front facial skin, cheek plane and front-only adornments need not be visible. A rear plate still has to have its OWN readable connected hair/hat and body shadow planes. Keep only the same named costume and existing joint anatomy; do not introduce a replacement character, new garment, or background.
     """
 
     private struct ViewBand {
@@ -1971,32 +2108,74 @@ struct DirectorDrawing:Decodable {
             throw DirectionFailure("原画精制缺少已核对的主视图，不能生成相同角色的新视角。")
         }
         let painter=try artPainter(original,angle:nil)
-        let lines=try identityBands(head:head,body:body,painter:painter).compactMap { label,band -> String? in
+        var lines=try identityBands(head:head,body:body,painter:painter).compactMap { label,band -> String? in
             guard band.count>=32,!band.certain.isEmpty else { return nil }
             return label+": "+band.certain.prefix(4).map(\.hex).joined(separator:", ")
         }
+        let irises=visibleIrisSwatches(head,painter:painter)
+        if !irises.isEmpty { lines.append("visible iris fills: "+irises.map(\.hex).joined(separator:", ")) }
         return lines.isEmpty ? "" : "\nMeasured visible materials in the approved primary drawing: "+lines.joined(separator:" / ")
+    }
+
+    /// Use the marked area itself, including very small pupils. Compare a
+    /// moving group to the socket beneath the entire group, not to a glint
+    /// sitting on another moving shape.
+    private static func visibleEyePaint(_ contour:Range<Int>,in box:Rect,painter:[ArtProbe]) -> Int {
+        guard !box.isEmpty else { return 0 }
+        var seen=0
+        for y in 0..<6 {
+            for x in 0..<6 {
+                let p=Vec2(box.minX+box.width*(Double(x)+0.5)/6,box.minY+box.height*(Double(y)+0.5)/6)
+                guard let top=painter.lastIndex(where:{ $0.contains(p,includeEdge:false) }),
+                      painter[top].layer=="头",contour.contains(painter[top].slot),
+                      let active=painter[top].field?.at(p,in:painter[top].bounds),
+                      let below=painter[..<top].last(where:{
+                          ($0.layer != "头" || !contour.contains($0.slot)) && $0.contains(p,includeEdge:false)
+                      }),below.owner=="头",let substrate=below.field?.at(p,in:below.bounds),
+                      active.distance(substrate)>=14 else { continue }
+                seen += 1
+            }
+        }
+        return seen
+    }
+
+    /// The first moving fill is the iris. No inference from skin, brow,
+    /// stationary marks or a tiny reflection on a hidden pupil.
+    private static func visibleIrisSwatches(_ head:DirectorPart,painter:[ArtProbe]) -> [Pigment] {
+        guard let groups=head.eyeGroups ?? head.profileEye.map({ [$0] }),
+              head.withEyes(groups).eyeGroups==groups else { return [] }
+        return groups.compactMap { group -> Pigment? in
+            guard group.pupil>0,group.range(in:head.art) != nil else { return nil }
+            let i=group.first+group.eye-group.pupil
+            guard let iris=painter.first(where:{ $0.layer==head.joint && $0.slot==i }),
+                  case .solid(let pigment)? = iris.field,
+                  visibleEyePaint(i..<(i+1),in:iris.bounds,painter:painter)>=8 else { return nil }
+            return pigment
+        }
+    }
+
+    private static func matchesIrises(_ a:[Pigment],_ b:[Pigment]) -> Bool {
+        // A profile may reveal only one of two distinct iris colours.
+        guard !a.isEmpty,!b.isEmpty else { return true }
+        if a.count==2,b.count==2 {
+            return (a[0].distance(b[0])<=36 && a[1].distance(b[1])<=36) ||
+                   (a[0].distance(b[1])<=36 && a[1].distance(b[0])<=36)
+        }
+        return a.contains { source in b.contains { source.distance($0)<=36 } }
     }
 
     private static func visibleEyeCount(_ head:DirectorPart,painter:[ArtProbe]) -> Int {
         let groups=head.eyeGroups ?? head.profileEye.map { [$0] } ?? []
         return groups.reduce(0) { count,group in
             guard let eye=group.boxes(in:head.art)?.eye,group.range(in:head.art) != nil else { return count }
-            let contour=group.first..<(group.first+group.eye)
-            var seen=0
-            for y in 0..<4 {
-                for x in 0..<4 {
-                    let p=Vec2(eye.minX+eye.width*(Double(x)+0.5)/4,eye.minY+eye.height*(Double(y)+0.5)/4)
-                    guard let top=painter.lastIndex(where:{ $0.contains(p,includeEdge:false) }),
-                          painter[top].layer==head.joint,contour.contains(painter[top].slot),
-                          let active=painter[top].field?.at(p,in:painter[top].bounds),
-                          let below=painter[..<top].last(where:{ $0.contains(p,includeEdge:false) }),
-                          below.owner==head.joint,let substrate=below.field?.at(p,in:below.bounds),
-                          active.distance(substrate)>=14 else { continue }
-                    seen += 1
-                }
+            let end=group.first+group.eye
+            guard visibleEyePaint(group.first..<end,in:eye,painter:painter)>=3 else { return count }
+            if group.pupil>0 {
+                let moving=(end-group.pupil)..<end
+                let iris=VectorArt(shapes:Array(head.art.shapes[moving])).bounds
+                guard visibleEyePaint(moving,in:iris,painter:painter)>=2 else { return count }
             }
-            return count+(seen>=2 ? 1 : 0)
+            return count+1
         }
     }
 
@@ -2084,6 +2263,10 @@ struct DirectorDrawing:Decodable {
         if angle == .front {
             eyes=visibleEyeCount(head,painter:current)
             let sourceEyes=visibleEyeCount(sourceHead,painter:model)
+            guard matchesIrises(visibleIrisSwatches(sourceHead,painter:model),
+                                visibleIrisSwatches(head,painter:current)) else {
+                throw DirectionFailure("原画精制 · 正面可见虹膜的颜色偏离主稿。请沿用角色设定中的虹膜色，保留独立的瞳孔和高光。")
+            }
             if let old=sourceHead.eyeLine,sourceEyes>0 {
                 guard let new=head.eyeLine,eyes>=sourceEyes,abs(old.y-new.y)<=0.11,
                       (0.55...1.8).contains(new.height/old.height) else {
