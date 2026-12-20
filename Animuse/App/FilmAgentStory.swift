@@ -253,7 +253,7 @@ enum FilmAgentStory {
                 .flatMap { Range($0.range,in:text) }
         }
 
-        private static func timed(_ text: String, first: Range<String.Index>) throws -> Self {
+        private static func timed(_ text:String,first:Range<String.Index>,storyFooter:Bool = false) throws -> Self {
             let prefix = String(text[..<first.lowerBound]).trimmingCharacters(in:separators)
             let (story, cloud) = try multiProvider(prefix, paragraph:false)
             guard !story.isEmpty else { throw cueExample }
@@ -270,7 +270,8 @@ enum FilmAgentStory {
                       let match = nextEntry?.firstMatch(in:remaining,range:NSRange(remaining.startIndex...,in:remaining)),
                       let time = Range(match.range(at:1),in:remaining),
                       let header = Range(match.range,in:remaining),
-                      let start = Double(remaining[time]), (0..<30).contains(start) else { throw cueExample }
+                      let start = Double(remaining[time]),start >= 0,start < (storyFooter ? 60 : 30),
+                      !storyFooter || abs(start*24-(start*24).rounded()) < 1e-7 else { throw cueExample }
                 let who = Range(match.range(at:3),in:remaining)
                     .map { String(remaining[$0]).trimmingCharacters(in:.whitespaces) }
                 guard who != "", who?.range(of:"^" + provider + "$",options:[.regularExpression,.caseInsensitive]) == nil else {
@@ -508,8 +509,32 @@ enum FilmAgentStory {
         func scheduled(for board:DirectorBoard, seconds:Int) throws -> Self {
             try board.validateClock(seconds)
             let edits = try FilmDialogueOverlap.edits(self,board:board,seconds:seconds)
-            guard !speakingBeats.isEmpty else { return self }
             let cuts = board.cuts(seconds)
+            if speakingBeats.isEmpty {
+                // Explicit timed dialogue keeps the user's exact start.
+                // Cap only the available room at the receiver's guarded tail;
+                // never slide a line later or truncate the synthesized take.
+                var result = self
+                for (i,cue) in cues.enumerated() {
+                    guard let name = cue.actor,
+                          let shot = cuts.firstIndex(where:{ $0.contains(cue.startFrame) }),
+                          board.shots[shot].hasTurnHandoff else { continue }
+                    let row = board.shots[shot]
+                    guard let window = row.turnHandoffVoiceSpan(cuts[shot]),window.contains(cue.startFrame),
+                          board.isTurnHandoffReceiver(name,shot:shot),
+                          cue.acting.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                          edits[i] == nil else {
+                        throw DirectionFailure("转身递物同镜只接受接手者在接住后的明确定时台词，不改写开始时间或表演。")
+                    }
+                    let end = min(window.upperBound,cue.shotEnd ?? window.upperBound)
+                    guard end-cue.startFrame >= 12 else {
+                        throw DirectionFailure("这句接手后台词至少需要半秒，请延长这一镜或把台词移到下一镜。")
+                    }
+                    result.cues[i] = Cue(startFrame:cue.startFrame,actor:cue.actor,text:cue.text,subject:cue.subject,
+                                         acting:cue.acting,shotEnd:end)
+                }
+                return result
+            }
             guard cuts.count == max(3,beatCount), cues.count == speakingBeats.count else {
                 throw DirectionFailure("镜头数量与对白不一致，请按句号分镜。")
             }
@@ -549,6 +574,21 @@ enum FilmAgentStory {
         static func parse(_ text: String) throws -> Self {
             let timing = try FilmAgentStory.ShotTiming.parse(text)
             if let body = FilmAgentStory.storyBody(text) {
+                if let header = timedStart(text) {
+                    // Timed footer is outside the scripted shot text. Its
+                    // role names, clock and spoken words never reach the
+                    // visual plan and never create an extra visual beat.
+                    var assigned = try timed(text,first:header,storyFooter:true)
+                    guard let visualBody = FilmAgentStory.storyBody(assigned.story) else { throw cueExample }
+                    let visual = try paragraph(FilmAgentStory.isNovelEntry(text) ? novelized(visualBody) : visualBody)
+                    guard visual.cues.isEmpty,
+                          timing.map({ $0.frames.count == visual.beatCount }) ?? true else {
+                        throw DirectionFailure("定时台词须另写在剧情末尾；不要混写剧情中的自动对白，逐镜时长也必须与剧情句数一致。")
+                    }
+                    assigned.story = visual.story
+                    assigned.beatCount = visual.beatCount
+                    return assigned
+                }
                 let plan = try paragraph(FilmAgentStory.isNovelEntry(text) ? novelized(body) : body)
                 if let timing, plan.beatCount != timing.frames.count {
                     throw DirectionFailure("逐镜时长必须与剧情句数一一对应（至少三句），不会补镜或调整时长。")
@@ -758,6 +798,170 @@ enum FilmAgentStory {
         let frame: Int
         let levels: [Int]
         var active: Range<Int>? = nil
+    }
+
+    /// A composite turn still owns three different grip representations;
+    /// for voice only the original receiving head is eligible. Resolve its
+    /// root from the actual audited near arm, not a similarly named layer.
+    private struct TurnHandoffVoiceFace {
+        let mouth:Layer
+        let head:Layer
+        let failed:DirectionFailure
+
+        init(_ target:UUID,take:DirectorStage.TurnHandoff,receiver:String,in p:Project) throws {
+            let error = DirectionFailure("接手者「\(receiver)」的原画口型没有绑定到可见的原头部或超出机位，保留转身递物构图。")
+            guard let id = take.receiver.parentID,let root = p.layer(id),
+                  root.name == receiver,root.kind == .group,root.parentID == nil,
+                  root.tags.contains("director:drawn-rig"),
+                  let mouth = p.layer(target),mouth.kind == .switchLayer,mouth.tags.contains("mouth"),
+                  mouth.name == receiver+" · 口型", mouth.switchChildInterpolation != true,
+                  mouth.holdLocalShutter != true,mouth.stageLane == nil,mouth.timelineBlock == nil,
+                  mouth.smartChannels == nil,mouth.anim.switchIndex.isDiscrete,!mouth.anim.switchIndex.isMuted,
+                  mouth.anim.switchIndex.modifier == nil,
+                  let face = p.layer(mouth.parentID),face.kind == .group,face.parentID == root.id,
+                  root.childIDs.contains(face.id),face.childIDs.contains(mouth.id),
+                  let h = face.childIDs.first,let head = p.layer(h),head.kind == .vector,head.parentID == face.id,
+                  head.name == receiver+" · 头",head.boundBoneIDs.count==1,head.bindingMode == .rigid,
+                  let bone = p.bone(head.boundBoneIDs.first),bone.tags.contains("director:part:头"),
+                  (4...5).contains(mouth.childIDs.count),Set(mouth.childIDs).count == mouth.childIDs.count
+            else { throw error }
+            for id in mouth.childIDs {
+                guard let cel = p.layer(id),cel.kind == .vector,cel.parentID == mouth.id,
+                      cel.boundBoneIDs == head.boundBoneIDs,cel.bindingMode == .rigid,
+                      !cel.hasPoseOffsets && !head.hasPoseOffsets,
+                      let ink = cel.art,!ink.isEmpty,ink.shapes.contains(where:{ shape in
+                          shape.opacity > 0.001 && (HexColor.parse(shape.fillHex).a > 0.001 ||
+                              (shape.strokeWidth > 0 && shape.strokeHex.map { HexColor.parse($0).a > 0.001 } == true))
+                      }),cel.maskLayerID == nil,cel.maskStencils.isEmpty
+                else { throw error }
+            }
+            self.mouth = mouth; self.head = head; self.failed = error
+        }
+
+        func check(_ value:Int,in pose:Pose,clip:Bool = true) throws {
+            guard mouth.childIDs.indices.contains(value),
+                  let selected = pose.activeSwitchChild(mouth),selected.id == mouth.childIDs[value],
+                  pose.isVisible(selected),pose.isVisible(head) else { throw failed }
+            guard clip else { return }
+            let centre = pose.camera.center,z = pose.camera.zoom
+            let w = pose.project.canvasWidth*0.48,h = pose.project.canvasHeight*0.48
+            guard z.isFinite,z>0,let lips = EvaluatedFraming.bounds(selected.id,pose:pose),
+                  let face = EvaluatedFraming.bounds(head.id,pose:pose),
+                  face.insetBy(-0.1,-0.1).contains(Vec2(lips.minX,lips.minY)),
+                  face.insetBy(-0.1,-0.1).contains(Vec2(lips.maxX,lips.maxY)),
+                  max(abs(lips.maxX-centre.x),abs(lips.minX-centre.x))*z<w,
+                  max(abs(lips.maxY-centre.y),abs(lips.minY-centre.y))*z<h
+            else { throw failed }
+        }
+    }
+
+    /// Verify on the assembled native stage before synthesis. Return the
+    /// camera-lock indices so an out-of-frame mouth can never trigger a
+    /// camera rewrite after the hands, seams and one prop were validated.
+    static func requireTurnHandoffSpeech(_ board:DirectorBoard,cuts:[Range<Int>],slots:[VoicePlan.Slot],
+                                          roles:[Int:Int],mouths:[Int:UUID],in p:Project) throws -> Set<Int> {
+        let combined = board.shots.indices.filter { board.shots[$0].hasTurnHandoff }
+        guard !combined.isEmpty else { return [] }
+        let invalid = DirectionFailure("转身递物的台词必须完整放在接手者的安全时段内。")
+        guard cuts.count == board.shots.count,p.frameClock.rate == 24,slots.count <= 12 else { throw invalid }
+        let clock = p.frameClock
+        var locked = Set<Int>()
+        for shot in combined {
+            let cut = cuts[shot],row = board.shots[shot]
+            for (i,slot) in slots.enumerated() where slot.actor != nil && slot.frames.overlaps(cut) {
+                try Task.checkCancellation()
+                guard let window = row.turnHandoffVoiceSpan(cut),window.lowerBound <= slot.frames.lowerBound,
+                      slot.frames.upperBound <= window.upperBound,slot.frames.count >= 12,
+                      slot.acting.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                      let speaker = roles[i],speaker == row.receivingActor,board.cast.indices.contains(speaker),
+                      let name = slot.actor,board.isTurnHandoffReceiver(name,shot:shot),
+                      let mouth = mouths[speaker],let mouthIndex = p.layerIndex(mouth) else { throw invalid }
+                let transfer = try DirectorStage.turnHandoff(board,shot:shot,cut:cut,in:p)
+                let face = try TurnHandoffVoiceFace(mouth,take:transfer,receiver:board.cast[speaker].name,in:p)
+                // Test the real authored cels on a copy, never mutate the
+                // mouth switch, head track, grip or camera in the live draft.
+                var probe = p
+                let marks = [slot.frames.lowerBound,slot.frames.lowerBound+slot.frames.count/2,slot.frames.upperBound-1]
+                for cel in face.mouth.childIDs.indices {
+                    try Task.checkCancellation()
+                    probe.layers[mouthIndex].anim.switchIndex.keys = [Keyframe(time:0,value:Double(cel),easing:.segmentStep)]
+                    for f in marks { try face.check(cel,in:Pose(project:probe,time:clock.seconds(f))) }
+                }
+                locked.insert(shot)
+            }
+        }
+        return locked
+    }
+
+    /// Read the real switches after generating visemes. The audio analyser's
+    /// frame values (including closed/hummed frames) are authoritative; do
+    /// not count a photo of one vowel as proof of valid timing.
+    static func verifyTurnHandoffSpeech(_ takes:[Phonation],board:DirectorBoard,
+                                         cuts:[Range<Int>],in p:Project) throws {
+        let combined = board.shots.indices.filter { board.shots[$0].hasTurnHandoff }
+        guard !combined.isEmpty else { return }
+        let invalid = DirectionFailure("实际音频或口型超出转身递物的接手者台词范围，未改动原镜。")
+        guard cuts.count == board.shots.count,p.frameClock.rate == 24,
+              let total = p.frameClock.count(seconds:p.duration),total<=1440,total>0,total%24==0,
+              takes.count <= 12 else { throw invalid }
+        let clock = p.frameClock
+        var sawSpeech = false
+        for shot in combined {
+            let cut = cuts[shot],row = board.shots[shot]
+            var edits = [(frames:Range<Int>,take:Phonation)]()
+            for take in takes {
+                guard (0...total).contains(take.frame),(1...(total+1)).contains(take.levels.count),
+                      take.levels.count<=total-take.frame,
+                      take.active.map({ $0.lowerBound>=0 && $0.upperBound<=take.levels.count && !$0.isEmpty }) ?? true
+                else { throw invalid }
+                let frames = take.frame..<(take.frame+take.levels.count)
+                if frames.overlaps(cut) { edits.append((frames,take)) }
+            }
+            guard let first = edits.first else { continue }
+            guard let window = row.turnHandoffVoiceSpan(cut),let speaker = row.receivingActor,
+                  board.cast.indices.contains(speaker),
+                  edits.allSatisfy({ edit in
+                      edit.take.target == first.take.target &&
+                      (edit.take.active != nil || edit.take.levels.contains(where:{ $0>0 })) &&
+                      window.lowerBound<=edit.frames.lowerBound && edit.frames.upperBound<=window.upperBound
+                  }),zip(edits,edits.dropFirst()).allSatisfy({ a,b in a.frames.upperBound<=b.frames.lowerBound })
+            else { throw invalid }
+            let transfer = try DirectorStage.turnHandoff(board,shot:shot,cut:cut,in:p)
+            let face = try TurnHandoffVoiceFace(first.take.target,take:transfer,receiver:board.cast[speaker].name,in:p)
+            let maxRayCount = p.camera.exposure?.active == true ? 34 : 1
+            guard !cut.isEmpty,cut.count<=1440,max(1,p.layers.count+p.bones.count)<=1_800_000/(cut.count*maxRayCount)
+            else { throw invalid }
+            for f in cut {
+                try Task.checkCancellation()
+                let t = clock.seconds(f)
+                let measured = edits.first(where:{ $0.frames.contains(f) }).map { $0.take.levels[f-$0.frames.lowerBound] } ?? 0
+                var stamps = [t]
+                if let exposure = p.camera.exposure,exposure.active {
+                    let rays = try FilmExposureRenderer.meshTimes(project:p,time:t,recipe:exposure)
+                    stamps = Set(rays+[t]).sorted()
+                }
+                for stamp in stamps {
+                    // At other shutter times a discrete switch can
+                    // legitimately retain the preceding vowel, but it can
+                    // never expose a spoken cel outside the approved slot.
+                    let raw = face.mouth.anim.switchIndex.value(at:stamp)
+                    let requested:Int
+                    if stamp == t { requested = measured }
+                    else if !window.contains(f) { requested = 0 }
+                    else {
+                        guard let cel = Int(exactly:raw) else { throw invalid }
+                        requested = cel
+                    }
+                    guard window.contains(f) || requested == 0 else { throw invalid }
+                    let pose = DirectorStage.TurnExposureSample(frame:f,time:stamp).pose(in:p)
+                    try face.check(requested,in:pose,clip:window.contains(f))
+                }
+            }
+            sawSpeech = true
+        }
+        // The caller must also audit its unchanged camera and body drafts;
+        // this is the actual native prop/bridge/dual-palm readback.
+        if sawSpeech { _ = try DirectorStage.handoffNotes(board,seconds:total/24,in:p) }
     }
 
     // Eliminate the constant centre offset d from lower(r) <= d <= upper(r).
@@ -1389,7 +1593,9 @@ enum FilmAgentStory {
             guard beats.count == cuts.count, beats.count >= 3 else { return [] }
             let protected = ["固定机位","锁定机位","定镜","横移","摇镜","推近","拉远","全景","同框","双人","越轴","俯视","仰视","大特写"]
             let staticMoves:Set<String> = ["静候","表情","点头","摇头","回望","挥手"]
-            func locked(_ i:Int) -> Bool { board.shots[i].cameraTiming != nil || protected.contains(where:beats[i].contains) }
+            func locked(_ i:Int) -> Bool {
+                board.shots[i].hasTurnHandoff || board.shots[i].cameraTiming != nil || protected.contains(where:beats[i].contains)
+            }
             var speakers = [Int:Int](), starts = Set<Int>(), occupied = Set<Int>()
             for (i,slot) in slots.enumerated() {
                 // An earlier line can continue across an editorial cut.
@@ -1696,8 +1902,19 @@ enum FilmAgentStory {
               p.layers[owner].kind == .switchLayer, p.layers[owner].childIDs.count == 4 else { throw invalid }
         var cues = Array(repeating:"",count:cuts.count)
         for i in slots.indices where roles[i] == actor {
-            guard let k = cuts.firstIndex(where:{ $0.lowerBound == slots[i].frames.lowerBound }) else { throw invalid }
-            cues[k] = slots[i].acting
+            let slot = slots[i]
+            if let k = cuts.firstIndex(where:{ $0.contains(slot.frames.lowerBound) }),
+               shots.indices.contains(k),shots[k].hasTurnHandoff {
+                // The protected voice is a cel switch only. Do not convert
+                // a late line to an expression envelope over the whole shot.
+                guard let range = shots[k].turnHandoffVoiceSpan(cuts[k]),
+                      range.lowerBound <= slot.frames.lowerBound,slot.frames.upperBound <= range.upperBound,
+                      shots[k].receivingActor == actor,slot.acting.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+                else { throw invalid }
+                continue
+            }
+            guard let k = cuts.firstIndex(where:{ $0.lowerBound == slot.frames.lowerBound }) else { throw invalid }
+            cues[k] = slot.acting
         }
         let moods = cues.map(DrawnMood.init)
         let lip = p.layers[owner].bounds, head = ink.bounds
@@ -1731,6 +1948,18 @@ enum FilmAgentStory {
             for (k,cut) in cuts.enumerated() {
                 try Task.checkCancellation()
                 let first = cut.lowerBound, last = cut.upperBound-1
+                if shots.indices.contains(k),shots[k].hasTurnHandoff {
+                    // Neutral registration only. The new speech slot must
+                    // not create an observer gaze, blink or brow gesture.
+                    listeners.append(nil)
+                    for f in [first,last] {
+                        let time = p.frameClock.seconds(f)
+                        eye.anim.scaleY.setKey(time:time,value:1,easing:.segmentStep)
+                        brow.anim.y.setKey(time:time,value:0,easing:.segmentStep)
+                        brow.anim.rotation.setKey(time:time,value:0,easing:.segmentStep)
+                    }
+                    continue
+                }
                 let beat = first + cut.count*2/5
                 let scaleX = root?.anim.scaleX.value(at:p.frameClock.seconds(beat)) ?? 1
                 let listener = listening(actor,shot:shots.indices.contains(k) ? shots[k] : nil,cut:cut,

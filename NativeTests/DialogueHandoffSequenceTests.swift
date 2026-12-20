@@ -262,7 +262,7 @@ extension DialogueHandoffSequenceTests {
         XCTAssertThrowsError(try board.validateGestures(brief:turnAfterGiving,seconds:10))
     }
 
-    func testSameShotTurnThenGiveReopensWithOnePropAndVerifiedPalms() throws {
+    private func compileTurnThenGive(giver:Int,brief:String? = nil) throws -> Project {
         let grip = DirectorPart("近臂",0,-265,"FA5511 M -12 -274 L 12 -274 L 12 -42 L -12 -42 Z")
             .withLimb(.init(hinge:Vec2(0,-165),tip:Vec2(0,-65),end:Vec2(0,-45)))
         let base = DirectorFixture.drawing.filter { $0.joint != "近臂" }+[grip]
@@ -277,12 +277,16 @@ extension DialogueHandoffSequenceTests {
                 """) : piece
         }
         let sources:[DirectorStage.Source] = [.drawing(base),.drawing(base.map { $0.lookingLeft() })]
+        let fixture = turnThenGive(giver)
+        let angle = giver == 0 ? front : front.map { $0.lookingLeft() }
+        return try DirectorStage.compile(fixture.board,brief:brief ?? fixture.brief,seconds:10,sources:sources,
+                                         original:Project(),includeScenery:false,actorAngles:[fixture.view:angle])
+    }
+
+    func testSameShotTurnThenGiveReopensWithOnePropAndVerifiedPalms() throws {
         for giver in Self.cast.indices {
-            let receiver = 1-giver, fixture = turnThenGive(giver)
-            let board = fixture.board, cuts = board.cuts(10)
-            let angle = giver == 0 ? front : front.map { $0.lookingLeft() }
-            let film = try DirectorStage.compile(board,brief:fixture.brief,seconds:10,sources:sources,
-                                                  original:Project(),includeScenery:false,actorAngles:[fixture.view:angle])
+            let receiver = 1-giver, board = turnThenGive(giver).board, cuts = board.cuts(10)
+            let film = try compileTurnThenGive(giver:giver)
             let p = try ProjectFile.decode(JSONEncoder().encode(film))
             let failed = DirectionFailure("Fixture needs the two real, articulated palms")
             let giverHand = try DirectorStage.transferPalm(giver,board:board,in:p,failed:failed)
@@ -350,6 +354,103 @@ extension DialogueHandoffSequenceTests {
                                      "Recheck must refuse a slipped prop at F\(frame)")
                 XCTAssertEqual(p.layer(prop.id),prop)
             }
+        }
+    }
+}
+
+extension DialogueHandoffSequenceTests {
+    func testSettledRecipientVoicePreservesReopenedPropAndPalms() throws {
+        let giver = 0, receiver = 1
+        let fixture = turnThenGive(giver), board = fixture.board, cuts = board.cuts(10)
+        let cut = cuts[2]
+        XCTAssertEqual(board.shots[2].turnHandoffVoiceSpan(cut),156..<191)
+        let voice = FilmAgentStory.VoicePlan(story:fixture.brief,
+                                             cues:[.init(startFrame:168,actor:Self.cast[receiver],text:"收到了")])
+        let schedule = try voice.scheduled(for:board,seconds:10).slots(seconds:10)
+        XCTAssertEqual(schedule.count,1)
+        let live = try XCTUnwrap(schedule.first)
+        XCTAssertEqual(live.frames,168..<191,"Preserve the explicit start; cap only the available tail room")
+        XCTAssertEqual(live.text,"收到了")
+        XCTAssertNoThrow(try board.validateTurnHandoffSpeech(cuts:cuts,slots:schedule,lead:false))
+        var late = voice
+        late.cues = [.init(startFrame:180,actor:Self.cast[receiver],text:"收到了")]
+        XCTAssertThrowsError(try late.scheduled(for:board,seconds:10),"Eleven available frames are not enough")
+        let unapproved:[FilmAgentStory.VoicePlan.Slot] = [
+            .init(frames:168..<185,actor:Self.cast[giver],text:"收到了"),
+            .init(frames:101..<114,actor:Self.cast[receiver],text:"收到了"),
+            .init(frames:154..<165,actor:Self.cast[receiver],text:"收到了"),
+            .init(frames:182..<193,actor:Self.cast[receiver],text:"收到了")
+        ]
+        for slot in unapproved {
+            XCTAssertThrowsError(try board.validateTurnHandoffSpeech(cuts:cuts,slots:[slot],lead:false),
+                                 "Invalid dialogue window \(slot.frames) or receiver identity")
+        }
+        XCTAssertThrowsError(try board.validateTurnHandoffSpeech(cuts:cuts,slots:[live],lead:true))
+
+        let compiled = try compileTurnThenGive(giver:giver)
+        let head = try XCTUnwrap(compiled.layers.first { $0.name == Self.cast[receiver]+" · 头" })
+        let articulations:[[VectorShape]] = [2.0,4,7,10].map { height in
+            let r = Rect(minX:-11,minY:-317-height/2,maxX:11,maxY:-317+height/2)
+            return [.init(fillHex:"#542238",commands:Shapes.rect(r))]
+        }
+        var prepared = compiled
+        let mouth = try FilmAgentStory.prepareSpeaker(Self.cast[receiver],drawnMouths:articulations,
+                                                      actorIndex:receiver,atFrame:live.frames.lowerBound,in:&prepared)
+        let mouthMap = [receiver:mouth]
+        _ = try FilmAgentStory.performDrawing(mouth,for:receiver,name:Self.cast[receiver],guide:nil,
+                                              cuts:cuts,slots:[live],roles:[0:receiver],shots:board.shots,in:&prepared)
+        let lock = try FilmAgentStory.requireTurnHandoffSpeech(board,cuts:cuts,slots:[live],roles:[0:receiver],
+                                                               mouths:mouthMap,in:prepared)
+        XCTAssertEqual(lock,Set([2]))
+        var mislabeled = prepared
+        let otherMouth = try FilmAgentStory.prepareSpeaker(Self.cast[giver],drawnMouths:articulations,
+                                                           actorIndex:giver,in:&mislabeled)
+        XCTAssertThrowsError(try FilmAgentStory.requireTurnHandoffSpeech(board,cuts:cuts,slots:[live],roles:[0:receiver],
+                                                                        mouths:[receiver:otherMouth],in:mislabeled))
+        let levels = [0,1,2,3,2,1,0]
+        var early = prepared
+        let earlyTake = FilmAgentStory.Phonation(target:mouth,frame:108,levels:levels)
+        try FilmAgentStory.applySpeech(levels,target:mouth,startFrame:earlyTake.frame,to:&early)
+        XCTAssertThrowsError(try FilmAgentStory.verifyTurnHandoffSpeech([earlyTake],board:board,cuts:cuts,in:early))
+        let take = FilmAgentStory.Phonation(target:mouth,frame:live.frames.lowerBound,levels:levels)
+        var voiced = prepared
+        try FilmAgentStory.applySpeech(levels,target:mouth,startFrame:take.frame,to:&voiced)
+        let p = try ProjectFile.decode(JSONEncoder().encode(voiced))
+        try FilmAgentStory.verifyTurnHandoffSpeech([take],board:board,cuts:cuts,in:p)
+        let speaker = try XCTUnwrap(p.layer(mouth))
+        let face = try XCTUnwrap(speaker.parentID.flatMap { p.layer($0) })
+        let root = try XCTUnwrap(face.parentID.flatMap { p.layer($0) })
+        XCTAssertEqual(root.name,Self.cast[receiver])
+        XCTAssertEqual(speaker.childIDs.count,4)
+        for (i,level) in levels.enumerated() {
+            let f = take.frame+i
+            let pose = Pose(project:p,time:p.frameClock.seconds(f))
+            let cel = try XCTUnwrap(pose.activeSwitchChild(speaker))
+            XCTAssertEqual(cel.id,speaker.childIDs[level])
+            XCTAssertTrue(pose.isVisible(cel))
+            XCTAssertEqual(cel.boundBoneIDs,head.boundBoneIDs)
+        }
+        for f in [108,155,167,175,191,192] {
+            let pose = Pose(project:p,time:p.frameClock.seconds(f))
+            XCTAssertEqual(pose.activeSwitchChild(speaker)?.id,speaker.childIDs.first)
+        }
+        XCTAssertEqual(p.layers.filter { $0.id != mouth },prepared.layers.filter { $0.id != mouth })
+        XCTAssertEqual(p.bones,compiled.bones)
+        XCTAssertEqual(p.camera,compiled.camera)
+        XCTAssertEqual(p.markers,compiled.markers)
+        let physical = try FilmPerformanceAudit.inspect(board,cuts:cuts,project:compiled)
+        let afterSpeech = try FilmPerformanceAudit.inspect(board,cuts:cuts,project:p)
+        XCTAssertEqual(afterSpeech[2].contacts,physical[2].contacts)
+        XCTAssertEqual(try DirectorStage.handoffNotes(board,seconds:10,in:p),
+                       try DirectorStage.handoffNotes(board,seconds:10,in:compiled))
+        let item = try XCTUnwrap(p.layers.first { $0.tags.contains("film-prop:star") })
+        XCTAssertEqual(compiled.layer(item.id),item)
+        let hand = try DirectorStage.transferPalm(receiver,board:board,in:p,failed:DirectionFailure("missing receiver palm"))
+        for f in live.frames {
+            let pose = Pose(project:p,time:p.frameClock.seconds(f))
+            let palm = try XCTUnwrap(FilmPropFoley.Grip.layer(hand.id).point(in:p,pose:pose))
+            let world = try XCTUnwrap(pose.layerTransform[item.id])
+            XCTAssertLessThan(world.apply(item.pivot).distance(to:palm),1e-4)
         }
     }
 }

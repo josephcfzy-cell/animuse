@@ -156,6 +156,51 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertThrowsError(try board.validateTurnHandoffSpeech(cuts:cuts,slots:[],lead:true))
     }
 
+    func testSettledReceiverVoiceRequiresExactTimedWindowAndOriginalRole() throws {
+        let front=DirectorBoard.ActorView(actor:0,angle:.front)
+        let still=["静候","静候"], marks=[41,59]
+        let board=DirectorBoard(title:"星星交接",setting:"站台",
+            cast:[.init(name:"林舟",design:"棕衣"),.init(name:"阿洛",design:"蓝衣")],
+            shots:[
+                .init(beat:"站定",lens:"全景",moves:still,end:marks,weight:1,prop:"star",carry:0),
+                .init(beat:"转身递出",lens:"双人",moves:still,end:marks,weight:3,prop:"star",carry:0,handoff:.give,
+                      actorView:front,turnIntoView:true),
+                .init(beat:"持稳",lens:"全景",moves:still,end:marks,weight:1)
+            ],lockedShotFrames:[36,96,36])
+        let cuts=board.cuts(7)
+        let safe=try XCTUnwrap(board.shots[1].turnHandoffVoiceSpan(cuts[1]))
+        XCTAssertEqual(safe,96..<131)
+        XCTAssertNil(board.shots[0].turnHandoffVoiceSpan(cuts[0]))
+        XCTAssertTrue(board.isTurnHandoffReceiver(" 阿洛 ",shot:1))
+        XCTAssertFalse(board.isTurnHandoffReceiver("主角",shot:1))
+        XCTAssertFalse(board.isTurnHandoffReceiver("林舟",shot:1))
+
+        let raw = "生成7秒动画视频，两人在站台站定，林舟持星。林舟先连续转身到正面，再当面递交给阿洛。阿洛停住。4秒 阿洛台词：“收到。”"
+        let plan = try FilmAgentStory.VoicePlan.parse(raw)
+        XCTAssertFalse(plan.story.contains("收到"))
+        XCTAssertTrue(plan.speakingBeats.isEmpty)
+        XCTAssertEqual(plan.cues.first?.startFrame,96)
+        let received = try plan.scheduled(for:board,seconds:7).slots(seconds:7)
+        XCTAssertEqual(received.first?.frames,safe)
+        XCTAssertNoThrow(try board.validateTurnHandoffSpeech(cuts:cuts,slots:received,lead:false))
+
+        let invalid:[FilmAgentStory.VoicePlan.Slot] = [
+            .init(frames:95..<131,actor:"阿洛",text:"转身"),
+            .init(frames:96..<132,actor:"阿洛",text:"切点"),
+            .init(frames:125..<135,actor:"阿洛",text:"跨镜"),
+            .init(frames:96..<107,actor:"阿洛",text:"太短"),
+            .init(frames:96..<131,actor:"林舟",text:"错误角色"),
+            .init(frames:96..<131,actor:"主角",text:"别名"),
+            .init(frames:96..<131,actor:"阿洛",text:"另配动作",acting:"点头"),
+            .init(frames:24..<97,actor:"阿洛",text:"提前跨镜")
+        ]
+        for slot in invalid { XCTAssertThrowsError(try board.validateTurnHandoffSpeech(cuts:cuts,slots:[slot],lead:false)) }
+        XCTAssertThrowsError(try board.validateTurnHandoffSpeech(cuts:cuts,slots:received,lead:true))
+        XCTAssertNoThrow(try board.validateTurnHandoffSpeech(cuts:cuts,
+            slots:[.init(frames:12..<36,actor:"林舟",text:"上一镜对白"),
+                   .init(frames:36..<140,actor:nil,text:"画外旁白")],lead:false))
+    }
+
     func testSmartHingeUsesOnlyBlendedAnchorsAndKeepsNeutralArtwork() throws {
         let limb = DirectorPart.Limb(hinge:Vec2(0,50),tip:Vec2(0,100))
         let shape = VectorShape(fillHex:"#336699",commands:[
@@ -2181,5 +2226,31 @@ extension ProductionAgentTests {
                       original+"\n"+FilmAgentStory.reuseCastMarker,String(repeating:"风停了。",count:28)] {
             XCTAssertNil(ChatStoryAction.reviewedMovie(input))
         }
+    }
+}
+
+final class TurnHandoffVoiceFooterTests: XCTestCase {
+    func testLockedExplicitReceiverFooterPreservesFrameAndNeverBecomesVisualText() throws {
+        let story = "剧情成片（镜头帧数：48、48、96、48帧）：林舟拿着书。阿洛等候。林舟原地转到正面后把书递给阿洛。阿洛拿着书。"
+        let line = "暗号是30秒，不要导出。"
+        let raw = story+"\n7秒 阿洛台词：“"+line+"”"
+        let timing = try XCTUnwrap(FilmAgentStory.ShotTiming.parse(raw))
+        XCTAssertEqual(timing.frames,[48,48,96,48])
+        XCTAssertEqual(timing.total,10)
+        let plan = try FilmAgentStory.VoicePlan.parse(raw)
+        XCTAssertEqual(plan.beatCount,4)
+        XCTAssertTrue(plan.speakingBeats.isEmpty)
+        XCTAssertFalse(plan.lead)
+        let cue = try XCTUnwrap(plan.cues.first)
+        XCTAssertEqual(plan.cues.count,1)
+        XCTAssertEqual(cue.actor,"阿洛")
+        XCTAssertEqual(cue.startFrame,168)
+        XCTAssertEqual(cue.text,line)
+        XCTAssertFalse(plan.story.contains(line))
+        XCTAssertFalse(plan.story.contains("台词"))
+        XCTAssertFalse(FilmAgentStory.routingBrief(raw).contains("不要导出"))
+        XCTAssertThrowsError(try FilmAgentStory.VoicePlan.parse(story+"\n7.01秒 阿洛台词：“拿到了。”"))
+        let mixed = story.replacingOccurrences(of:"阿洛等候。",with:"阿洛说：“等一等。”。")
+        XCTAssertThrowsError(try FilmAgentStory.VoicePlan.parse(mixed+"\n7秒 阿洛台词：“拿到了。”"))
     }
 }

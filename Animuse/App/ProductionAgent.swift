@@ -491,16 +491,38 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
-    /// Exact speaking slots are local data. Do not send or infer their text
-    /// when protecting the turn rig and the receiver from mouth-track changes.
+    /// Exact cast identity, never the lead shortcut, a substring, or an
+    /// alias for another actor's voice. The giver's alternate face stays silent.
+    func isTurnHandoffReceiver(_ name:String, shot:Int) -> Bool {
+        guard shots.indices.contains(shot), shots[shot].hasTurnHandoff,
+              let receiver=shots[shot].receivingActor,cast.indices.contains(receiver) else { return false }
+        func normalized(_ label:String) -> String {
+            label.filter { !$0.isWhitespace }.precomposedStringWithCanonicalMapping.lowercased()
+        }
+        let wanted=normalized(name)
+        guard !wanted.isEmpty, wanted != "主角" else { return false }
+        return cast.indices.filter { normalized(cast[$0].name) == wanted } == [receiver]
+    }
+
+    /// Validate the actual audio AND visual slots. A line starting either
+    /// side of this cut cannot use it as an off-screen or overlapping insert.
+    /// Only timing, role and empty acting are validated here; not the words.
     func validateTurnHandoffSpeech(cuts:[Range<Int>],
                                    slots:[FilmAgentStory.VoicePlan.Slot],lead:Bool) throws {
         let indices=shots.indices.filter { shots[$0].hasTurnHandoff }
         guard !indices.isEmpty else { return }
         guard cuts.count == shots.count else { throw DirectionFailure("同镜转身递交的对白时钟不完整。") }
         for i in indices {
-            if lead || slots.contains(where:{ $0.actor != nil && $0.frames.overlaps(cuts[i]) }) {
-                throw DirectionFailure("镜头 \(i+1) 的同镜转身递交不支持角色对白或跨切口型。请把对白放在不重叠的另一镜内，可使用「对白不跨镜」。")
+            if lead {
+                throw DirectionFailure("同镜转身递交不支持贯穿全片的主角台词。仅接物者可在持稳后的时段单独定时。")
+            }
+            for slot in slots where slot.actor != nil && slot.frames.overlaps(cuts[i]) {
+                guard let allowed=shots[i].turnHandoffVoiceSpan(cuts[i]),
+                      let who=slot.actor,isTurnHandoffReceiver(who,shot:i),
+                      slot.frames.lowerBound >= allowed.lowerBound,slot.frames.upperBound <= allowed.upperBound,
+                      slot.frames.count >= 12,slot.acting.isEmpty else {
+                    throw DirectionFailure("镜头 \(i+1) 的同镜转身递交仅允许接物者在持稳后单独定时开口，至少 12 帧。递出者、转身期间、跨切、普通句首对白和加演动作不支持。")
+                }
             }
         }
     }
@@ -1058,6 +1080,16 @@ struct DirectorBoard: Codable, Equatable {
             guard handoff == .give, active.count >= 48 else { return nil }
             return active.lowerBound+active.count/2
         }
+        /// Keep one exposed frame after transfer and one clean frame before
+        /// the next cut. Caption, phonation and PCM all use the same grid.
+        func turnHandoffVoiceSpan(_ cut:Range<Int>) -> Range<Int>? {
+            guard hasTurnHandoff,actorView?.angle == .front,actorView?.actor == carry,
+                  let first=handoffFirstReceiver(cut) else { return nil }
+            let start=first+1, end=cut.upperBound-1
+            guard end-start >= 12 else { return nil }
+            return start..<end
+        }
+
         var receivingActor:Int? {
             if handoff == .give, let giver = carry, (0...1).contains(giver) { return 1-giver }
             return moves.firstIndex(of:"接住")
@@ -1995,7 +2027,7 @@ struct DirectorBoard: Codable, Equatable {
     For explicit mutual embrace (拥抱), stage two original actors in the preceding approach shot, 8–12 percentage points apart, then ["拥抱","拥抱"] with identical end, no prop/carry, 全景 or 双人, >=2 seconds. Both need two three-bone arms and two authored torso embrace landmarks. A following stationary reaction may preserve the close spacing; ordinary shots retain 18% minimum. Do not use embrace for unilateral action or walking.
     For unprescribed stationary body weight shifts with both feet planted, set originalPerformance.allowPelvisFit=true to permit a local downward compensation of up to 8 stage pixels if either ankle is out of reach. Never request it with steps, travel, contact, exact positions, specified amplitudes or timing.
     For a direct hand-to-hand transfer of a small prop use optional "handoff":"give" (当面递交, 递给, 接过). For an offer pulled back before acceptance use "handoff":"withdraw" (递出又收回). Never substitute a throw. Set prop to its stable ID and carry to the zero-based GIVER. For give only, the OTHER actor owns it afterwards. For withdraw, the giver keeps it. Exactly two original actors, no other held prop. Stage both facing each other at [41,59] in the previous shot. Keep the same marks and location, moves ["静候","静候"], 全景 or 双人, >=48 frames. No other contact moves or extra timing. Omit for a decorative reveal, mere holding or quoted dialogue.
-    Only when the SAME original sentence explicitly orders “先原地连续转身到正面，再当面递交”, use the single-shot exception: "handoff":"give","turnIntoView":true,"actorView":{"actor":0,"angle":"front"} (use the giver's index, not always 0). The preceding shot in the same location already holds the exact same prop using prop/carry on the standing giver in their original view. Keep end exactly unchanged and moves ["静候","静候"] for the composite. Allow at least 70 frames (three seconds if not frame-locked) so the turn finishes, the front drawing settles and the next 48+ frames show the exchange. No character dialogue, walking turn, withdrawal, alternate actions, return, action match, focus/light timing or overlapping moves. Do not invent this composite or combine actions from separate sentences.
+    Only when the SAME original sentence explicitly orders “先原地连续转身到正面，再当面递交”, use the single-shot exception: "handoff":"give","turnIntoView":true,"actorView":{"actor":0,"angle":"front"} (use the giver's index, not always 0). The preceding shot in the same location already holds the exact same prop using prop/carry on the standing giver in their original view. Keep end exactly unchanged and moves ["静候","静候"] for the composite. Allow at least 70 frames (three seconds if not frame-locked) so the turn finishes, the front drawing settles and the next 48+ frames show the exchange. Do not plan any spoken performance or infer dialogue from this brief. The on-device scheduler alone may accept explicitly timed speech from the receiver after the prop has fully transferred. No speaking giver, walking turn, withdrawal, alternate actions, return, action match, focus/light timing or overlapping moves. Do not invent this composite or combine actions from separate sentences.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown or directly given by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
     For explicit 高弧抛接 / 低弧抛接 use shot "throwArc":"high" / "low" in order on the corresponding full shot; otherwise omit. Use two or three original actors. For two, stage [25,75]. For three, stage [12,50,88] and use adjacent partners only, e.g. ["抛出","接住","静候"] then ["点头","抛出","接住"] for a relay. Keep the same prop ID. No carry on a throw. Establish marks in a prior shot, keep everyone stationary and allow >=48 frames per throw. Both active partners need near arms with palm endpoints. A hand cannot own two props.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
@@ -3313,7 +3345,14 @@ extension DirectorService {
                 shotData += " / Walking exchange: actor \(a.actor) \(a.move.rawValue) F\(a.start)–\(a.end), actor \(b.actor) \(b.move.rawValue) F\(b.start)–\(b.end). Both keep walking. Only assess the visible part in this shot."
                 frames = exchange.frames(in:cuts[i],voice:dialogueFrames[i])
             } else if let voice = dialogueFrames[i], cuts[i].contains(voice) {
-                if shot.duel != nil {
+                if shot.hasTurnHandoff {
+                    guard let late=shot.turnHandoffVoiceSpan(cuts[i]),late.contains(voice) else {
+                        throw DirectionFailure("同镜转身递交的口型复审帧超出持稳区间。")
+                    }
+                    let first = min(max(late.lowerBound,voice-1),late.upperBound-3)
+                    frames = [first,first+1,first+2]
+                    phaseCaption = "\nThese are three consecutive exposures after ownership passed to the receiver. A planned overlap of the hands can continue. Inspect the receiver only for visible mouth shape and ownership; neither dialogue text nor audio is supplied. The turn and the earlier ownership switch are outside this sample."
+                } else if shot.duel != nil {
                     let peaks = shot.duelBeats(cuts[i]).map(\.peak)
                     frames = Set(peaks+[voice]).sorted()
                 } else if let reaction = shot.reactionWindow(cuts[i]) {

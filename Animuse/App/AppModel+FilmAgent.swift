@@ -1667,7 +1667,12 @@ extension AppModel {
                     let places = try FilmAgentStory.locations(brief,board:board)
                     _ = try FilmAgentStory.plateAssignments(brief,locations:places,count:assets.backdropCount)
                 }
-                slots = try voicePlan.scheduled(for:voicePlan.paced(board),seconds:seconds).slots(seconds:seconds)
+                let frozenVoiceBoard = voicePlan.paced(board)
+                slots = try voicePlan.scheduled(for:frozenVoiceBoard,seconds:seconds).slots(seconds:seconds)
+                let frozenVoiceEdits = try FilmDialogueOverlap.edits(voicePlan,board:frozenVoiceBoard,seconds:seconds)
+                let frozenPictureSlots = FilmDialogueOverlap.pictureSlots(slots,edits:frozenVoiceEdits)
+                try frozenVoiceBoard.validateTurnHandoffSpeech(cuts:frozenVoiceBoard.cuts(seconds),
+                    slots:slots+frozenPictureSlots,lead:voicePlan.lead)
                 let resolved = try timedRoles(board.cast)
                 if !assets.previewOnly, voiceSetup == nil, localVoices.isEmpty {
                     localVoices = try FilmVoiceCasting.assign(slots,roles:resolved,voices:inventory)
@@ -2466,6 +2471,23 @@ extension AppModel {
                 filmAgent.steps.append(focusCues.isEmpty ? "原创布景已配置分层视差" :
                     "原创布景已配置分层视差 · 镜 \(shots) 的对焦距离轨可编辑")
             }
+            let proofCuts=board.cuts(seconds)
+            let handoffVoiceLocks: Set<Int>
+            if assets.previewOnly {
+                handoffVoiceLocks = []
+            } else {
+                handoffVoiceLocks = try await worker.requireTurnHandoffSpeech(board,cuts:proofCuts,
+                    slots:slots,roles:roles,mouths:timedSpeakers,film:film)
+                try check()
+                let intended = Set(proofCuts.indices.filter { i in
+                    board.shots[i].hasTurnHandoff && slots.contains { $0.actor != nil && $0.frames.overlaps(proofCuts[i]) }
+                })
+                guard handoffVoiceLocks == intended else {
+                    throw DirectionFailure("同镜递交的原生口型预检不完整，未开始配音。")
+                }
+                overlap.cameraLocks.formUnion(handoffVoiceLocks)
+            }
+            var handoffVoiceFrames = [Int:Int]()
             func contactProofProject(_ project:Project) -> Project {
                 guard focusCues != nil else { return project }
                 // The generated actors and props occupy the unchanged
@@ -2742,9 +2764,22 @@ extension AppModel {
                                 filmAgent.steps.append("镜 \(edit.shot+1) · 对白提前 \(edit.offscreen.count) 帧 · F\(placement.heard) 先听声，F\(edit.cut) 对准说话人")
                             }
                         }
+                        let protectedShot = index == nil ? nil : handoffVoiceLocks.sorted().first(where:{ proofCuts[$0].contains(startFrame) })
+                        if let shot=protectedShot {
+                            guard edits[i] == nil, let allowed=board.shots[shot].turnHandoffVoiceSpan(proofCuts[shot]),
+                                  allowed.contains(startFrame), levels.count <= allowed.upperBound-startFrame,
+                                  levels.count <= slot.frames.count, voice.track.duration.isFinite,voice.track.duration > 0,
+                                  voice.track.duration <= film.frameClock.seconds(slot.frames.count)+1e-9 else {
+                                throw DirectionFailure("接物者的实际干声或口型超过本镜持稳区间，未截断或交付。")
+                            }
+                            let audible = levels.indices.filter { levels[$0] > 0 &&
+                                (voice.motion.active?.contains($0) ?? true) }
+                            guard !audible.isEmpty else { throw DirectionFailure("未能核对接物者台词的可读口型。") }
+                            if handoffVoiceFrames[shot] == nil { handoffVoiceFrames[shot] = startFrame+audible[audible.count/2] }
+                        }
                         let pan = index.map { board.cast.count == 1 ? 0 : $0 == 0 ? -0.12 : $0 == board.cast.count-1 ? 0.12 : 0 } ?? 0
                         var track = voice.track
-                        if paragraph, let shot = edits[i]?.shot ?? starts.firstIndex(of:startFrame) {
+                        if let shot = protectedShot ?? (paragraph ? (edits[i]?.shot ?? starts.firstIndex(of:startFrame)) : nil) {
                             // Distinct labels keep retakes by the same actor
                             // addressable without storing the words in metadata.
                             track.displayName += " · 镜\(shot+1)"
@@ -2781,6 +2816,15 @@ extension AppModel {
                     try check()
                     film = revised.project
                     film.camera.multiplane = lens
+                    guard Set(revised.wide).isDisjoint(with:handoffVoiceLocks),
+                          Set(handoffVoiceFrames.keys) == handoffVoiceLocks else {
+                        throw DirectionFailure("同镜递交的对白或固定机位核对不完整，未交付。")
+                    }
+                    if !handoffVoiceLocks.isEmpty {
+                        try await worker.verifyTurnHandoffSpeech(performance,board:board,cuts:proofCuts,film:film)
+                        try check()
+                        filmAgent.steps.append("镜 \(handoffVoiceLocks.sorted().map { String($0+1) }.joined(separator:"、")) · 接物者持稳后开口，口型与机位已核对")
+                    }
                     if !revised.wide.isEmpty {
                         filmAgent.steps.append("镜 \(revised.wide.map { String($0+1) }.joined(separator:"、")) 已返修对白构图并复检入镜")
                     }
@@ -2865,16 +2909,18 @@ extension AppModel {
             }
             var dialogueSamples: Int?
             if visualConsent.enabled && hasSpeech {
-                var dialogueFrames = [Int:Int]()
+                var dialogueFrames = handoffVoiceFrames
                 let cuts = board.cuts(seconds)
                 for slot in slots {
-                    for (i,cut) in cuts.enumerated() where cut.overlaps(slot.frames) && dialogueFrames[i] == nil {
+                    for (i,cut) in cuts.enumerated()
+                        where cut.overlaps(slot.frames) && dialogueFrames[i] == nil && !board.shots[i].hasTurnHandoff {
                         let first = max(cut.lowerBound,slot.frames.lowerBound)
                         let end = min(cut.upperBound,slot.frames.upperBound)
                         dialogueFrames[i] = first+(end-first)/2
                     }
                 }
-                if dialogueFrames.isEmpty, spoken != nil, let i = cuts.indices.first(where:{ starts[$0+1]-starts[$0] > 0 }) {
+                if dialogueFrames.isEmpty, spoken != nil,
+                   let i = cuts.indices.first(where:{ !board.shots[$0].hasTurnHandoff && starts[$0+1]-starts[$0] > 0 }) {
                     dialogueFrames[i] = (starts[i]+starts[i+1])/2
                 }
                 if !dialogueFrames.isEmpty {
@@ -2947,6 +2993,7 @@ extension AppModel {
             var deliveryReference = [Int:[UInt8]]()
             #if !ANIMUSE_FILM_HOST
             var checkpoints = Set(actingSamples.flatMap { $0 })
+            checkpoints.formUnion(handoffVoiceFrames.values)
             for cue in focusCues ?? [] {
                 let cut = board.cuts(seconds)[cue.shot]
                 guard let ramp = cue.window(cut) else { throw DirectionFailure("交付核对未找到移焦时段。") }
@@ -3656,6 +3703,17 @@ private actor FilmAgentWorker {
 
     func dialogueMix(_ mix:AudioArrangement,dry:[UUID:URL],duration:Double) throws -> FilmDialogueMix.Result {
         try FilmDialogueMix.arrange(mix,dry:dry,duration:duration)
+    }
+
+    func requireTurnHandoffSpeech(_ board:DirectorBoard,cuts:[Range<Int>],
+                                  slots:[FilmAgentStory.VoicePlan.Slot],roles:[Int:Int],mouths:[Int:UUID],
+                                  film:Project) throws -> Set<Int> {
+        try FilmAgentStory.requireTurnHandoffSpeech(board,cuts:cuts,slots:slots,roles:roles,mouths:mouths,in:film)
+    }
+
+    func verifyTurnHandoffSpeech(_ takes:[FilmAgentStory.Phonation],board:DirectorBoard,cuts:[Range<Int>],
+                                 film:Project) throws {
+        try FilmAgentStory.verifyTurnHandoffSpeech(takes,board:board,cuts:cuts,in:film)
     }
 
     func frameSpeech(_ takes: [FilmAgentStory.Phonation], cuts: [Int], overlap:FilmDialogueOverlap.Coverage,
