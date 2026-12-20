@@ -442,3 +442,56 @@ for percent in range(75,134):
             for eye,lip in [(-421,-355),(-397,-365),(-450,-361),(-415,-332)]:
                 assert isclose(fitted(lip)-fitted(eye),scale*(lip-eye))
 print("PASS source + reference math: actor art, 360 light directions, 6400 shades, 2124 neck registrations")
+
+# A drawing is identified by actor AND angle. Repeated observations are
+# coalesced. Legacy whole-asset findings dominate only their own drawing.
+ordered(service,"enum Detail:String", "struct ArtScope:", "details.formUnion",
+        "func recheck(", "angle(shot.shot-1,note.actor) == angle(index,note.actor)",
+        "Set(notes.map(", "actors.contains(note.actor)", "names.contains($0.joint)",
+        "DirectorVisualReview.recheck(previous", "views[view,default:.init()].include(note)",
+        "actors[actor,default:.init()].include(note)", "actors.count+views.count <= 3",
+        "redrawActor(actor,nil,scope)", "redrawActor(view.actor,view.angle,scope)")
+ordered(art, "struct Retouch", "targets.isSubset", "part.skinChain", "part.embrace",
+        "private func supports(", "point.distanceToSegment(", "sites.allSatisfy",
+        "pieces.count == targets.count", "piece.limb == nil", "piece.paths.allSatisfy",
+        "part.skinChain?.valid", "supports(part,with:art)", "part.withArt(art)",
+        "targets.contains(part.joint) ? keepShading(matched[index],from:part) : part")
+ordered(service, "func drawActorAngle(", "original:rejected,targets:scope.joints",
+        "patch.apply(drawing.pieces", "anchor.validateAngle(", "func redrawOriginalActor(",
+        "original:parts,targets:scope.joints", "if speaking && !keepFace",
+        "drawing.checkedFace(parts:repaired,offset:0)", "preserveGuide(retainedGuide",
+        "patch.apply(drawing.pieces", "try validateParts(takeInk", "speaking ? retainedMouths")
+for source in (movie,director):
+    ordered(source,"editable:DirectorVisualReview.editable(", "redrawActor:{ i,angle,scope",
+            "scope:scope", "inspect(film,repair:shotRepair,previous:findings)",
+            "guard second.allSatisfy")
+from itertools import product
+jobs = list(product(range(2),("profile","front","back")))
+events = list(product(jobs,("eye","sleeve",None)))
+cases = 0
+for sequence in product(events,repeat=3):
+    whole, local = set(), {}
+    for key,detail in sequence:
+        if detail is None: whole.add(key)
+        else: local.setdefault(key,set()).add(detail)
+    assert whole | local.keys() == {key for key,_ in sequence}
+    for job in jobs:
+        observed = {detail for key,detail in sequence if key == job}
+        assert (job in whole) == (None in observed)
+        assert local.get(job,set()) == observed-{None}
+    cases += 1
+# L-shaped sleeve and solid sleeve have the same box, different elbow coverage.
+def covered(point,polygon):
+    x,y = point
+    crossings = 0
+    for (x0,y0),(x1,y1) in zip(polygon,polygon[1:]+polygon[:1]):
+        if (y0>y)!=(y1>y) and x < x0+(y-y0)*(x1-x0)/(y1-y0): crossings += 1
+    return crossings%2 == 1
+for flip in (-1,1):
+    for shift in range(-80,81):
+        def pos(x,y): return (flip*x+shift,y)
+        full = [pos(70,-415),pos(100,-415),pos(100,-315),pos(70,-315)]
+        bent = full[:2]+[pos(100,-390),pos(73,-390),pos(73,-315),full[-1]]
+        assert covered(pos(75,-405),bent) and covered(pos(85,-357),full)
+        assert not covered(pos(85,-357),bent)
+print("PASS source + reference: localized art review,",cases,"repair sequences and 322 rig coverage probes")

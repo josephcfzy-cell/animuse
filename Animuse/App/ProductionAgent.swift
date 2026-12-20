@@ -2656,7 +2656,94 @@ struct DirectorVisualReview: Decodable {
         // Zero-based cast indices; required for a character finding.
         var actors: [Int]? = nil
         var gestures: [GestureCorrection]? = nil
+        var artNotes: [ArtNote]? = nil
     }
+
+    /// A closed vocabulary: no model prose or image data goes to the artist.
+    enum Detail:String, Decodable, CaseIterable, Hashable, Sendable {
+        case eyes, mouth, hair, torso, nearHand, farHand, nearFoot, farFoot, ribbon, tail, accessory
+
+        var joint:String {
+            switch self {
+            case .eyes,.mouth,.hair: return "头"
+            case .torso: return "躯干"
+            case .nearHand: return "近臂"
+            case .farHand: return "远臂"
+            case .nearFoot: return "近腿"
+            case .farFoot: return "远腿"
+            case .ribbon: return "衣带"
+            case .tail: return "尾"
+            case .accessory: return "饰物"
+            }
+        }
+        var direction:String {
+            switch self {
+            case .eyes: return "Correct eye placement, eye white, iris, highlights and brow separation."
+            case .mouth: return "Correct the lips, jaw line and mouth placement without changing identity."
+            case .hair: return "Restore the hair mass, hairline, fringe separation and highlight rhythm."
+            case .torso: return "Restore garment construction, collar, trim and overlap at the shoulders."
+            case .nearHand,.farHand: return "Redraw the entire indicated arm. Clarify wrist, palm, thumb and finger grouping at the fixed hand position."
+            case .nearFoot,.farFoot: return "Redraw the entire indicated leg. Clarify ankle, heel, sole and toe at the same ground contact."
+            case .ribbon,.tail,.accessory: return "Correct the attachment, silhouette and internal detail of this piece."
+            }
+        }
+    }
+    struct ArtNote:Decodable, Sendable {
+        let actor:Int
+        let details:[Detail]
+    }
+
+    /// Collect by actual drawing, not just actor. A broad finding in any
+    /// shot using that drawing retains the original whole-asset path.
+    struct ArtScope:Sendable {
+        private(set) var details = Set<Detail>()
+        private(set) var whole = false
+        mutating func include(_ note:ArtNote?) {
+            guard let note,!note.details.isEmpty else { whole = true; return }
+            details.formUnion(note.details)
+        }
+        var joints:Set<String> { whole ? [] : Set(details.map(\.joint)) }
+        var directions:String {
+            Detail.allCases.filter { details.contains($0) }.map {
+                $0.joint+" "+$0.direction
+            }.joined(separator:"\n")
+        }
+    }
+
+    static func editable(_ sources:[DirectorStage.Source]) -> [Int:Set<String>] {
+        var result = [Int:Set<String>]()
+        for (i,source) in sources.enumerated() {
+            if case .drawing(let parts) = source { result[i] = Set(parts.map(\.joint)) }
+        }
+        return result
+    }
+    /// Reinspect every use of a repaired drawing, including other shots.
+    /// Never transfer a finding between profile, front and rear drawings.
+    static func recheck(_ previous:[Shot],at index:Int,board:DirectorBoard) -> String {
+        guard board.shots.indices.contains(index),!previous.isEmpty else { return "" }
+        func angle(_ shot:Int,_ actor:Int) -> DirectorBoard.ActorAngle? {
+            guard let view = board.shots[shot].actorView,view.actor == actor else { return nil }
+            return view.angle
+        }
+        var notes = [Int:Set<Detail>]()
+        for shot in previous where shot.shot > 0 && board.shots.indices.contains(shot.shot-1) {
+            for note in shot.artNotes ?? [] where board.cast.indices.contains(note.actor) &&
+                angle(shot.shot-1,note.actor) == angle(index,note.actor) {
+                notes[note.actor,default:[]].formUnion(note.details)
+            }
+        }
+        guard !notes.isEmpty else { return "" }
+        var result = "\nRecheck repaired features and adjacent seams when visible. Judge these new frames independently. Do not assume either success or failure. Still inspect all other issues."
+        for actor in notes.keys.sorted() {
+            let codes = Detail.allCases.filter { notes[actor]?.contains($0) == true }
+            result += "\nActor \(actor) repaired features: "+codes.map(\.rawValue).joined(separator:",")
+        }
+        return result
+    }
+
+    static let detailInstructions = """
+    For a character issue isolated to visible features, also provide "artNotes":[{"actor":0,"details":["hair","eyes"]}]. One entry per affected actor, only for actors already in actors. Use only the eligible codes listed for that actor. near/far refer to the foreground/background limb of the drawing, not screen left/right. Hand and foot codes replace the complete corresponding arm or leg. Never guess a hidden limb or report an intentional blink, pose, foreshortening or occlusion. For wrong viewing angle, overall identity failure, an ambiguous location or a missing piece, omit that actor's note for a full redraw. No note for correct art.
+    """
     /// Only validated codes and shot numbers reach user-facing diagnostics.
     static func summary(_ findings:[Shot]) -> String {
         func label(_ issue:Kind) -> String {
@@ -2671,7 +2758,11 @@ struct DirectorVisualReview: Decodable {
             }
         }
         return findings.filter { !$0.issues.isEmpty }.map { shot in
-            "第 \(shot.shot) 镜 " + shot.issues.map(label).joined(separator:"、")
+            let areas = (shot.artNotes ?? []).map { note in
+                let joints = Set(note.details.map(\.joint)).sorted().joined(separator:"、")
+                return "角色\(note.actor+1)·"+joints
+            }
+            return "第 \(shot.shot) 镜 " + (shot.issues.map(label)+areas).joined(separator:"、")
         }.joined(separator:" / ")
     }
 
@@ -2749,9 +2840,18 @@ struct DirectorVisualReview: Decodable {
         return selected.sorted()
     }
 
-    func checked(expected:[Int],castCount:Int = 0) throws {
+    func checked(expected:[Int],castCount:Int = 0,editable:[Int:Set<String>]? = nil) throws {
         guard shots.map(\.shot) == expected, shots.allSatisfy({ item in
             let actors = item.actors ?? []
+            let notes = item.artNotes ?? []
+            guard notes.count <= actors.count,Set(notes.map(\.actor)).count == notes.count else { return false }
+            for note in notes {
+                guard actors.contains(note.actor),!note.details.isEmpty,
+                      Set(note.details).count == note.details.count else { return false }
+                if let editable {
+                    guard let names = editable[note.actor],note.details.allSatisfy({ names.contains($0.joint) }) else { return false }
+                }
+            }
             let gestures = item.gestures ?? []
             return gestures.count <= castCount && Set(gestures.map(\.actor)).count == gestures.count &&
                 gestures.allSatisfy { (0..<castCount).contains($0.actor) } &&
@@ -2943,7 +3043,8 @@ extension DirectorService {
     @MainActor
     func inspectVisual(brief:String,board:DirectorBoard,render:@MainActor ([Int]) async throws -> [Data],
                        seconds:Int,shotRepair:DirectorShotRepair? = nil,overlapEvidence:((Int)->String)? = nil,
-                       dialogueFrames:[Int:Int] = [:]) async throws -> [DirectorVisualReview.Shot] {
+                       dialogueFrames:[Int:Int] = [:],editable:[Int:Set<String>] = [:],
+                       previous:[DirectorVisualReview.Shot] = []) async throws -> [DirectorVisualReview.Shot] {
         let cuts = board.cuts(seconds)
         // One allocation table per round, cut on the same film clock the
         // renderer samples, so a reserved tail is never chosen or sent twice.
@@ -3021,7 +3122,15 @@ extension DirectorService {
                 }
             }
             let sequence = "\nOverride image grouping: return exactly ONE shot entry for the entire provided chronological sequence. Compare sampled pose progression, identity, composition, grounding and gross discontinuities between these visible samples. Do not treat expected stationary holds as action defects. Projected overlap is only a diagnostic; verify whether visible anatomy is actually malformed or the overlap is an intentional 2D occlusion. Do not report an action defect solely because a proxy is flagged or unavailable. If the diagnostic states an applied native arm gain, the rendered intended arm angles are the listed authored angles times that gain, rounded to integers; all other authored channels remain unchanged. Do not infer full motion or unseen intermediate frames."
-            let review = try await ask(DirectorVisualReview.self,system:DirectorVisualReview.instructions+sequence+angleRule+(reference == nil ? "" : comparison),input:input,reviewPNGs:images) { try $0.checked(expected:[i+1],castCount:board.cast.count) }
+            if !editable.isEmpty {
+                angleRule += "\n"+DirectorVisualReview.detailInstructions
+                angleRule += DirectorVisualReview.recheck(previous,at:i,board:board)
+                for actor in board.cast.indices {
+                    let codes = DirectorVisualReview.Detail.allCases.filter { editable[actor]?.contains($0.joint) == true }
+                    angleRule += "\nActor \(actor) eligible codes: "+codes.map(\.rawValue).joined(separator:",")
+                }
+            }
+            let review = try await ask(DirectorVisualReview.self,system:DirectorVisualReview.instructions+sequence+angleRule+(reference == nil ? "" : comparison),input:input,reviewPNGs:images) { try $0.checked(expected:[i+1],castCount:board.cast.count,editable:editable) }
             try authorize?()
             result.append(contentsOf:review.shots)
         }
@@ -3034,11 +3143,12 @@ extension DirectorService {
     func repairVisualAssets(_ findings:[DirectorVisualReview.Shot],brief:String,board:DirectorBoard,
                             sets:[String:DirectorScenery],props:[String:DirectorPropDrawing],
                             shotRepair:DirectorShotRepair? = nil,
-                            redrawActor: (@MainActor (Int,DirectorBoard.ActorAngle?) async throws -> Void)? = nil) async throws
+                            redrawActor: (@MainActor (Int,DirectorBoard.ActorAngle?,DirectorVisualReview.ArtScope) async throws -> Void)? = nil) async throws
         -> (sets:[String:DirectorScenery],props:[String:DirectorPropDrawing]) {
         let locations = try FilmAgentStory.locations(brief,board:board)
-        var setNames = Set<String>(), propNames = Set<String>(), actors = Set<Int>()
-        var views = Set<DirectorBoard.ActorView>()
+        var setNames = Set<String>(), propNames = Set<String>()
+        var actors = [Int:DirectorVisualReview.ArtScope]()
+        var views = [DirectorBoard.ActorView:DirectorVisualReview.ArtScope]()
         for finding in findings where !finding.issues.isEmpty {
             let i = finding.shot-1
             guard board.shots.indices.contains(i) else { throw DirectionFailure("视觉审片镜号无效。") }
@@ -3054,8 +3164,12 @@ extension DirectorService {
                         throw DirectionFailure("角色返修缺少明确的原创演员目标。")
                     }
                     for actor in targets {
-                        if let view = board.shots[i].actorView,view.actor == actor { views.insert(view) }
-                        else { actors.insert(actor) }
+                        let note = finding.artNotes?.first { $0.actor == actor }
+                        if let view = board.shots[i].actorView,view.actor == actor {
+                            views[view,default:.init()].include(note)
+                        } else {
+                            actors[actor,default:.init()].include(note)
+                        }
                     }
                 case .composition:
                     guard shotRepair?.camera.contains(i) == true else { throw DirectionFailure("构图问题缺少安全返修方案。") }
@@ -3089,9 +3203,13 @@ extension DirectorService {
             revisedProps[name] = revised
         }
         if let redrawActor {
-            for actor in actors.sorted() { try await redrawActor(actor,nil) }
-            for view in views.sorted(by:{ ($0.actor,$0.angle.rawValue) < ($1.actor,$1.angle.rawValue) }) {
-                try await redrawActor(view.actor,view.angle)
+            for (actor,scope) in actors.sorted(by:{ $0.key < $1.key }) {
+                try await redrawActor(actor,nil,scope)
+            }
+            for (view,scope) in views.sorted(by:{
+                ($0.key.actor,$0.key.angle.rawValue) < ($1.key.actor,$1.key.angle.rawValue)
+            }) {
+                try await redrawActor(view.actor,view.angle,scope)
             }
         }
         return (revisedSets,revisedProps)
@@ -3100,7 +3218,8 @@ extension DirectorService {
     @MainActor
     func drawActorAngle(_ view:DirectorBoard.ActorView,board:DirectorBoard,original:[DirectorPart],
                         modelParts:[DirectorPart]? = nil,design:String? = nil,
-                        otherView:[DirectorPart]? = nil) async throws -> [DirectorPart] {
+                        otherView:[DirectorPart]? = nil,scope:DirectorVisualReview.ArtScope = .init(),
+                        rejected:[DirectorPart]? = nil) async throws -> [DirectorPart] {
         let role = board.cast[view.actor]
         let anchor = try DirectorIdentityAnchor(parts:original)
         let master = try modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
@@ -3117,8 +3236,21 @@ extension DirectorService {
         let input = [role.name+" · "+(design ?? role.design),board.sharedArtDirection,
                      anchor.prompt,master.modelSheet].joined(separator:"\n")
         let legs = board.turnArtHint(view.actor,view:view) + DirectorBoard.hingeArtInstruction
-        let response = try await ask(DirectorDrawing.self,system:directions+pairing+legs+(palm ? DirectorStage.anglePalmInstruction : ""),input:input,validate:{ drawing in
-            let parts = try master.matchedPaint(drawing.parts())
+        let patch:DirectorDrawing.Retouch?
+        if scope.joints.isEmpty { patch = nil }
+        else {
+            guard let rejected else { throw DirectionFailure("未找到待返修的角度原画。") }
+            patch = try .init(original:rejected,targets:scope.joints,paired:paired)
+        }
+        func take(_ drawing:DirectorDrawing) throws -> [DirectorPart] {
+            if let patch { return try patch.apply(drawing.pieces,matching:master) }
+            return try master.matchedPaint(drawing.parts())
+        }
+        let request = patch == nil ? directions+pairing+legs+(palm ? DirectorStage.anglePalmInstruction : "")
+            : DirectorDrawing.Retouch.instructions+"\nCurrent view: "+viewText
+        let reference = input+(patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
+        let response = try await ask(DirectorDrawing.self,system:request+"\n"+scope.directions,input:reference,validate:{ drawing in
+            let parts = try take(drawing)
             try anchor.validateAngle(parts,against:original)
             try DirectorIdentityAnchor.checkOtherView(parts,other:otherView)
             if modelParts != nil { try master.validateAngle(parts,against:original) }
@@ -3128,10 +3260,10 @@ extension DirectorService {
             }
         },allButLastAttempt:{ drawing in
             if board.needsTurnFeet(view.actor,view:view) {
-                try board.requireTurnLegArt(view.actor,view:view,parts:try drawing.parts())
+                try board.requireTurnLegArt(view.actor,view:view,parts:try take(drawing))
             }
         })
-        return try master.matchedPaint(response.parts())
+        return try take(response)
     }
 
     /// Redraw the same actor, preserving required joint conventions and all
@@ -3139,7 +3271,9 @@ extension DirectorService {
     @MainActor
     func redrawOriginalActor(_ i:Int,board:DirectorBoard,speaking:Bool,original:DirectorStage.Source,
                              trial:DirectorStage.SupportTrial? = nil,modelParts:[DirectorPart]? = nil,
-                             design:String? = nil,addingSpeech:Bool = false) async throws
+                             design:String? = nil,addingSpeech:Bool = false,
+                             scope:DirectorVisualReview.ArtScope = .init(),retainedMouths:[[VectorShape]]? = nil,
+                             retainedGuide:DirectorDrawing.Speaking.Guide? = nil) async throws
         -> (parts:[DirectorPart],mouths:[[VectorShape]]?,guide:DirectorDrawing.Speaking.Guide?) {
         guard board.cast.indices.contains(i) else { throw DirectionFailure("原创角色序号无效。") }
         guard case .drawing(let parts) = original else {
@@ -3151,25 +3285,51 @@ extension DirectorService {
             ? "\nThe existing actor needs mouth cels. Return the complete character for registration. Keep the head silhouette, hair, facial proportions and neck pivot unchanged. Only the new head and mouth cels will be installed."
             : "\nVisual review rejected this actor. Improve silhouette, costume detail and anatomical joint overlaps."
         let role = board.cast[i], arm = board.needsTimedArm(i)
-        let specification = DirectorDrawing.instructions + board.performanceArtInstruction(i) + (arm ? DirectorDrawing.timedArmInstruction : "") +
+        let paired = board.shots.contains { $0.turnIntoView == true && $0.actorView?.actor == i }
+        let patch:DirectorDrawing.Retouch?
+        if scope.joints.isEmpty { patch = nil }
+        else { patch = try .init(original:parts,targets:scope.joints,paired:paired) }
+        let full = DirectorDrawing.instructions + board.performanceArtInstruction(i) + (arm ? DirectorDrawing.timedArmInstruction : "") +
             (board.needsHandoff ? DirectorStage.handoffArmInstruction : board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") +
             board.turnArtHint(i) + DirectorBoard.hingeArtInstruction +
             purpose + " Preserve the SAME character and costume. For travelling characters use strict side profile and articulated near/far arms and legs."
+        let pairing = paired ? "\nContinuous turn: preserve exact contour counts and order. " +
+            parts.map { "\($0.joint)=\($0.art.shapes.count)" }.joined(separator:", ") : ""
+        var specification = (patch == nil ? full+pairing : DirectorDrawing.Retouch.instructions)+"\n"+scope.directions
+        if retainedGuide != nil && (patch == nil || scope.joints.contains("头")) {
+            specification += "\nKeep an editable eye and brow via faceInk."
+            if retainedGuide?.pupilInk != nil { specification += " Preserve pupilInk with safe pupil travel." }
+        }
         let description = [role.name+" · "+(design ?? role.design)+(i == 0 ? " facing right" : " facing left"),
                            "Shared art direction: "+board.sharedArtDirection,anchor.prompt,master.modelSheet].joined(separator:"\n")
+            + (patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
+        let counts = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0.art.shapes.count) })
         func validateParts(_ parts:[DirectorPart]) throws {
             try anchor.validate(parts)
+            if paired,!parts.allSatisfy({ counts[$0.joint] == $0.art.shapes.count }) {
+                throw DirectionFailure("连续转身的主视角返修必须保留各部件的轮廓数。")
+            }
             if modelParts != nil { try master.validate(parts) }
             try board.requirePerformanceArt(i,parts:parts,trial:trial)
             if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
             else { try DirectorDrawing.requireArm(arm,in:parts) }
         }
-        if speaking {
+        let keepFace = patch != nil && !scope.joints.contains("头")
+        if speaking && !keepFace {
             func take(_ drawing:DirectorDrawing.Speaking) throws
                 -> (parts:[DirectorPart],mouths:[[VectorShape]],guide:DirectorDrawing.Speaking.Guide?) {
+                if let patch {
+                    let repaired = try patch.apply(drawing.pieces,matching:master)
+                    let face = try drawing.checkedFace(parts:repaired,offset:0)
+                    try DirectorDrawing.Speaking.preserveGuide(retainedGuide,in:repaired,replacement:face.guide)
+                    return (repaired,face.poses,face.guide)
+                }
                 let art = try drawing.checked()
                 let matched = try master.matchedPaint(art.parts)
-                if !addingSpeech { return (matched,art.poses,art.guide) }
+                if !addingSpeech {
+                    try DirectorDrawing.Speaking.preserveGuide(retainedGuide,in:matched,replacement:art.guide)
+                    return (matched,art.poses,art.guide)
+                }
                 let fitted = try DirectorIdentityAnchor.fittingSpeech(matched,mouths:art.poses,onto:parts)
                 let guide = art.guide == nil ? nil : drawing.fittedGuide(parts:fitted.parts,poses:fitted.mouths)
                 return (fitted.parts,fitted.mouths,guide)
@@ -3180,10 +3340,15 @@ extension DirectorService {
             let art = try take(drawing)
             return (art.parts,art.mouths,art.guide)
         }
-        let drawing = try await ask(DirectorDrawing.self,system:specification,input:description) {
-            try validateParts(master.matchedPaint($0.parts()))
+        if speaking && retainedMouths?.count != 4 { throw DirectionFailure("局部返修缺少原有的四组口型。") }
+        func takeInk(_ drawing:DirectorDrawing) throws -> [DirectorPart] {
+            if let patch { return try patch.apply(drawing.pieces,matching:master) }
+            return try master.matchedPaint(drawing.parts())
         }
-        return (try master.matchedPaint(drawing.parts()),nil,nil)
+        let drawing = try await ask(DirectorDrawing.self,system:specification,input:description) {
+            try validateParts(takeInk($0))
+        }
+        return (try takeInk(drawing),speaking ? retainedMouths : nil,speaking ? retainedGuide : nil)
     }
 }
 

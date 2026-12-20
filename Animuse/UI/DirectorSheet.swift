@@ -583,28 +583,30 @@ struct DirectorSheet:View {
             var film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets,originalProps:originalProps)
             if visualReview {
                 status = "云端视觉审片"
-                func inspect(_ candidate:Project,repair:DirectorShotRepair? = nil) async throws -> [DirectorVisualReview.Shot] {
+                func inspect(_ candidate:Project,repair:DirectorShotRepair? = nil,
+                             previous:[DirectorVisualReview.Shot] = []) async throws -> [DirectorVisualReview.Shot] {
                     try await setClient.inspectVisual(brief:visualBrief,board:b,render:{ frames in
                         try await builder.directorPreview(candidate,times:frames.map { Double($0)/24 })
                     },seconds:seconds,shotRepair:repair,overlapEvidence:{ shot in
                         DirectorStage.originalOverlapReview(b,in:candidate,shot:shot)
-                    })
+                    },editable:DirectorVisualReview.editable(sources),previous:previous)
                 }
                 let findings = try await inspect(film)
                 if findings.contains(where:{ !$0.issues.isEmpty }) {
                     status = "视觉资产返修"
                     let shotRepair=try DirectorShotRepair.plan(findings,board:b,brief:visualBrief)
                     var revisedSources = sources
-                    let revised = try await setClient.repairVisualAssets(findings,brief:visualBrief,board:b,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i,_ in
+                    let revised = try await setClient.repairVisualAssets(findings,brief:visualBrief,board:b,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i,angle,scope in
+                        guard angle == nil else { throw DirectionFailure("此预览没有独立视角原画，不能用主视图替换。") }
                         guard revisedSources.indices.contains(i) else { throw DirectionFailure("找不到需返修的角色原画。") }
-                        let art = try await setClient.redrawOriginalActor(i,board:b,speaking:false,original:revisedSources[i],trial:trial)
+                        let art = try await setClient.redrawOriginalActor(i,board:b,speaking:false,original:revisedSources[i],trial:trial,scope:scope)
                         try setClient.authorize?()
                         revisedSources[i] = .drawing(art.parts)
                     })
                     sources = revisedSources
                     originalSets = revised.sets; originalProps = revised.props
                     film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets,originalProps:originalProps,shotRepair:shotRepair)
-                    let second = try await inspect(film,repair:shotRepair)
+                    let second = try await inspect(film,repair:shotRepair,previous:findings)
                     guard second.allSatisfy({ $0.issues.isEmpty }) else { throw DirectionFailure("返修后仍需复核，未创建工程。"+DirectorVisualReview.summary(second)) }
                     for i in sources.indices {
                         if case .drawing(let parts) = sources[i] { drawings[i] = parts }

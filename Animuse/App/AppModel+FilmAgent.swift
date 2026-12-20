@@ -2011,7 +2011,8 @@ extension AppModel {
                                                authorize:{ try check() },protocolClass:protocolClass)
                 phase = "视觉审片"
                 update("云端视觉审片",0.39,"每镜最多取三张本次原创画面，同场景可对照上次出现的末帧，不发送用户素材")
-                func inspect(_ candidate:Project,repair:DirectorShotRepair? = nil) async throws -> [DirectorVisualReview.Shot] {
+                func inspect(_ candidate:Project,repair:DirectorShotRepair? = nil,
+                             previous:[DirectorVisualReview.Shot] = []) async throws -> [DirectorVisualReview.Shot] {
                     var posed = candidate
                     _ = try stageFaces([:],in:&posed)
                     let reviewCopy = posed
@@ -2022,7 +2023,7 @@ extension AppModel {
                         return images
                     },seconds:seconds,shotRepair:repair,overlapEvidence:{ shot in
                         DirectorStage.originalOverlapReview(board,in:candidate,shot:shot)
-                    })
+                    },editable:DirectorVisualReview.editable(script.sources),previous:previous)
                 }
                 let findings = try await inspect(film)
                 if findings.contains(where:{ !$0.issues.isEmpty }) {
@@ -2032,21 +2033,24 @@ extension AppModel {
                     var shotRepair=try DirectorShotRepair.plan(findings,board:board,brief:brief)
                     var revisedSources = script.sources
                     var revisedAngles = script.actorAngles
-                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i,angle in
+                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i,angle,scope in
                         guard revisedSources.indices.contains(i) else { throw DirectionFailure("找不到需返修的角色原画。") }
                         let savedActor = progress?.actors[i]
                         if let angle, case .drawing(let original) = revisedSources[i] {
                             let view = DirectorBoard.ActorView(actor:i,angle:angle)
                             let opposite = DirectorBoard.ActorView(actor:i,angle:angle == .front ? .back : .front)
                             let other = revisedAngles[opposite]
+                            let rejected = revisedAngles[view]
                             revisedAngles[view] = try await reviewer.drawActorAngle(view,board:board,original:original,
-                                modelParts:savedActor?.modelParts ?? savedActor?.parts,design:savedActor?.role.design,otherView:other)
+                                modelParts:savedActor?.modelParts ?? savedActor?.parts,design:savedActor?.role.design,otherView:other,
+                                scope:scope,rejected:rejected)
                             try check()
                             return
                         }
                         let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil,original:revisedSources[i],
                             trial:DirectorStage.SupportTrial(cuts:board.cuts(seconds),brief:brief),
-                            modelParts:savedActor?.modelParts,design:savedActor?.role.design)
+                            modelParts:savedActor?.modelParts,design:savedActor?.role.design,scope:scope,
+                            retainedMouths:drawnMouths[i],retainedGuide:eyeGuides[i])
                         try check()
                         revisedSources[i] = .drawing(art.parts)
                         drawnMouths[i] = art.mouths
@@ -2082,7 +2086,7 @@ extension AppModel {
                     if shotRepair.moderated==true {
                         filmAgent.steps.append("动作返修 · 已将调整量减半，保留动作方向和脚步落点，等待画面复检")
                     }
-                    let second = try await inspect(film,repair:shotRepair)
+                    let second = try await inspect(film,repair:shotRepair,previous:findings)
                     guard second.allSatisfy({ $0.issues.isEmpty }) else {
                         throw DirectionFailure("返修后仍需复核，已停止交付。"+DirectorVisualReview.summary(second))
                     }

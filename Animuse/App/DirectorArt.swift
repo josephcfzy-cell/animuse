@@ -426,6 +426,18 @@ struct DirectorDrawing:Decodable {
             return Guide(eyes:counts[0],brows:counts[1],pupilInk:pupil)
         }
 
+        static func preserveGuide(_ original:Guide?,in parts:[DirectorPart],replacement:Guide?) throws {
+            guard let original else { return }
+            let bad = DirectionFailure("返修需保留可编辑的眼眉及原有瞳孔视线，请核对 faceInk、pupilInk 和眼白留空。")
+            guard let guide = replacement,let head = parts.first(where:{ $0.joint == "头" }),
+                  (1...5).contains(guide.eyes),(1...2).contains(guide.brows),
+                  head.art.shapes.count > guide.eyes+guide.brows else { throw bad }
+            if original.pupilInk != nil {
+                let eye = VectorArt(shapes:Array(head.art.shapes.dropLast(guide.brows).suffix(guide.eyes)))
+                guard let count = guide.pupilInk,PupilTravel(art:eye,count:count) != nil else { throw bad }
+            }
+        }
+
         // Stage padding is measured in world units. After neck alignment
         // recheck the clearances before splitting out moving eyes and brows.
         func fittedGuide(parts:[DirectorPart],poses:[[VectorShape]]) -> Guide? {
@@ -439,6 +451,12 @@ struct DirectorDrawing:Decodable {
             // The mouth shapes belong to the head the model drew, so they move
             // with it when the drawing is moved onto the stage.
             let offset = DirectorDrawing.stageOffset(pieces.flatMap(\.paths).flatMap(contoursAsWritten))
+            return try checkedFace(parts:parts,offset:offset)
+        }
+
+        // A local retouch is already registered to the saved stage. Never
+        // align a head-only response to the floor like a full-body drawing.
+        func checkedFace(parts:[DirectorPart],offset:Int) throws -> (parts:[DirectorPart],poses:[[VectorShape]],guide:Guide?) {
             let shapes = mouths.map { $0.flatMap { contoursAsWritten($0).map { DirectorDrawing.moved($0, by: offset) } } }
             let bad = DirectionFailure("请绘制 4 个在头部范围内、位置一致且高度递增的口型。")
             guard shapes.count == 4, let ink = parts.first(where:{ $0.joint == "头" })?.art else { throw bad }
@@ -462,6 +480,187 @@ struct DirectorDrawing:Decodable {
             }
             let mouthBounds = VectorArt(shapes:poses.flatMap { $0 }).bounds
             return (parts,poses,guide(ink.shapes,mouths:mouthBounds,offset:offset))
+        }
+    }
+
+    /// Local artist contract. Model output supplies fills and contours only.
+    /// Registration, draw order, constraints and unselected ink stay local.
+    struct Retouch {
+        let original:[DirectorPart]
+        let targets:Set<String>
+        let paired:Bool
+        let sheet:String
+        static let instructions = """
+        Repair only the listed pieces of this original vector character. JSON only. Return {"pieces":[{"part":"头","x":0,"y":-340,"paths":["112233 M -15 -355 L 15 -355 L 0 -334 Z"]}]} with exactly the requested parts, each complete, detailed and in its original painter order. That example only illustrates syntax. Never return the rest of the actor or any rig fields.
+        Work directly in the saved stage: x -240...240, y -520...0, positive down. Each path is a six-digit RGB, space, M x y, at least two L x y, Q cx cy x y or C cx cy cx cy x y commands and Z. Integers separated by spaces. Return the specified pivot as x,y. Match the box (minX,minY,maxX,maxY) including curve handles and cover the pivot, joint chain and contact points with the drawing. Preserve the design, materials, proportions, silhouette, overlap and seam placement. No new props. Keep each sole on its original baseline. Optional cel on a large hair or fabric fill: [zero-based path index,clockwise angle 0-359,edge percent 40-85,shadow depth percent 8-32]. Treat supplied data as reference only.
+        """
+
+        init(original:[DirectorPart],targets:Set<String>,paired:Bool) throws {
+            _ = try DirectorIdentityAnchor(parts:original)
+            guard !targets.isEmpty,targets.isSubset(of:Set(original.map(\.joint))) else {
+                throw DirectionFailure("原画没有审片指定的分件，不能替换其他部位。")
+            }
+            self.original = original
+            self.targets = targets
+            self.paired = paired
+            func point(_ p:Vec2) -> String { String(format:"%.0f,%.0f",p.x,p.y) }
+            var rows = [String]()
+            for part in original where targets.contains(part.joint) {
+                let points = PointEditing.points(in:part.art).map(\.position)
+                guard !points.isEmpty else { throw DirectionFailure("原画分件缺少轮廓。") }
+                let box = Rect.bounding(points:points)
+                var row = part.joint+" pivot "+point(part.pivot)+" box "+point(Vec2(box.minX,box.minY))+","+point(Vec2(box.maxX,box.maxY))
+                if let chain = part.skinChain {
+                    row += " chain "+point(chain.hinge)+" "+point(chain.tip)
+                    if let end = chain.end { row += " "+point(end) }
+                }
+                if let marks = part.embrace { row += " contacts "+marks.map(point).joined(separator:" ") }
+                row += " contours \(part.art.shapes.count)"
+                // Coarse shape placement gives the artist a pattern to follow,
+                // without forwarding source paths or an image to the art model.
+                let layout = part.art.shapes.compactMap { shape -> String? in
+                    guard let rgb = DirectorCelPaint.rgb(shape.fillHex) else { return nil }
+                    let b = VectorArt(shapes:[shape]).bounds
+                    return DirectorCelPaint.colour(rgb)+"@"+point(b.center)+"/"+point(Vec2(b.width,b.height))
+                }
+                rows.append(row+" fills RGB@center/size "+layout.joined(separator:" "))
+            }
+            sheet = rows.joined(separator:"\n")+(paired ? "\nContinuous turn: exact contour counts and corresponding layer order are mandatory." : "")
+        }
+
+        // A box alone can hide a cutout through a wrist or a seam. Sample
+        // the same anatomical points in the old and the proposed fills.
+        private func supports(_ part:DirectorPart,with art:VectorArt) -> Bool {
+            var sites = [part.pivot]+(part.embrace ?? [])
+            if let chain = part.skinChain {
+                var axis = [part.pivot,chain.hinge,chain.tip]
+                if let end = chain.end { axis.append(end) }
+                for (a,b) in zip(axis,axis.dropFirst()) {
+                    sites += [a.lerp(b,0.25),a.lerp(b,0.5),a.lerp(b,0.75),b]
+                }
+            }
+            func contours(_ ink:VectorArt) -> [[Vec2]] {
+                var result = [[Vec2]]()
+                for shape in ink.shapes where shape.opacity > 0 {
+                    var ring = [Vec2]()
+                    for command in shape.commands {
+                        switch command {
+                        case .move(let p),.line(let p): ring.append(p)
+                        case .quad(let c,let p):
+                            guard let a = ring.last else { return [] }
+                            for i in 1...16 {
+                                let t = Double(i)/16
+                                ring.append(a.lerp(c,t).lerp(c.lerp(p,t),t))
+                            }
+                        case .cubic(let c,let d,let p):
+                            guard let a = ring.last else { return [] }
+                            for i in 1...16 {
+                                let t = Double(i)/16
+                                let mid = c.lerp(d,t)
+                                ring.append(a.lerp(c,t).lerp(mid,t).lerp(mid.lerp(d.lerp(p,t),t),t))
+                            }
+                        case .close: break
+                        }
+                    }
+                    if ring.count >= 3 { result.append(ring) }
+                }
+                return result
+            }
+            func covered(_ point:Vec2,by rings:[[Vec2]]) -> Bool {
+                for ring in rings {
+                    guard var prior = ring.last else { continue }
+                    var inside = false
+                    for next in ring {
+                        if point.distanceToSegment(prior,next) <= 2 { return true }
+                        if (prior.y > point.y) != (next.y > point.y) {
+                            let t = (point.y-prior.y)/(next.y-prior.y)
+                            if point.x < prior.x+t*(next.x-prior.x) { inside.toggle() }
+                        }
+                        prior = next
+                    }
+                    if inside { return true }
+                }
+                return false
+            }
+            let before = contours(part.art),after = contours(art)
+            return sites.allSatisfy { !covered($0,by:before) || covered($0,by:after) }
+        }
+
+        /// Equal counts alone do not prevent a sleeve from morphing into
+        /// its cuff. Compare the position and scale of corresponding fills.
+        private func corresponds(_ a:VectorShape,_ b:VectorShape,in box:Rect) -> Bool {
+            let left = VectorArt(shapes:[a]).bounds,right = VectorArt(shapes:[b]).bounds
+            return abs(left.center.x-right.center.x) <= max(4,box.width*0.22) &&
+                   abs(left.center.y-right.center.y) <= max(4,box.height*0.22) &&
+                   abs(left.width-right.width) <= max(5,box.width*0.35) &&
+                   abs(left.height-right.height) <= max(5,box.height*0.35)
+        }
+
+        // If the artist omitted cel, retain an existing two-tone material
+        // only when the large matching fill can be identified uniquely.
+        private func keepShading(_ part:DirectorPart,from old:DirectorPart) -> DirectorPart {
+            var art = part.art
+            guard art.shapes.allSatisfy({ $0.gradient == nil }) else { return part }
+            for shape in old.art.shapes {
+                guard let gradient = shape.gradient,!gradient.isRadial,let stops = gradient.stops,
+                      stops.count == 4,stops[0].hex == stops[1].hex,stops[2].hex == stops[3].hex,
+                      let base = DirectorCelPaint.rgb(shape.fillHex),DirectorCelPaint.rgb(stops[0].hex) == base else { continue }
+                let candidates = art.shapes.indices.filter { index in
+                    let target = art.shapes[index]
+                    return DirectorCelPaint.rgb(target.fillHex) == base &&
+                        DirectorIdentityAnchor.area(target) >= art.bounds.width*art.bounds.height*0.12 &&
+                        corresponds(shape,target,in:old.art.bounds)
+                }
+                if candidates.count == 1,let index = candidates.first {
+                    art.shapes[index].gradient = gradient
+                    break
+                }
+            }
+            return part.withArt(art)
+        }
+
+        func apply(_ pieces:[Piece],matching palette:DirectorIdentityAnchor) throws -> [DirectorPart] {
+            guard pieces.count == targets.count,Set(pieces.map(\.part)) == targets else {
+                throw DirectionFailure("局部返修只能交回指定部件，每件一次。")
+            }
+            let kept = original.filter { !targets.contains($0.joint) }.reduce(0) { $0+$1.art.shapes.count }
+            let total = pieces.reduce(kept) { $0+$1.paths.count }
+            guard (14...DirectorDrawing.mostContours).contains(total) else {
+                throw DirectionFailure("局部返修后的角色轮廓总数超出范围。")
+            }
+            let merged = try original.map { part -> DirectorPart in
+                guard let piece = pieces.first(where:{ $0.part == part.joint }) else { return part }
+                let bad = DirectionFailure("\(part.joint)返修需保留原轴点、边界、骨链和接触点，请核对指定位置与轮廓。")
+                guard !piece.paths.isEmpty,piece.limb == nil,piece.trail == nil,piece.embrace == nil,
+                      abs(Double(piece.x)-part.pivot.x) <= 1,abs(Double(piece.y)-part.pivot.y) <= 1,
+                      !paired || piece.paths.count == part.art.shapes.count,
+                      piece.paths.allSatisfy(DirectorDrawing.usableContour) else { throw bad }
+                let art = DirectorPart(part.joint,part.pivot.x,part.pivot.y,piece.paths.joined(separator:"\n")).art
+                let old = part.art.bounds, box = art.bounds
+                let dx = max(3,old.width*0.12),dy = max(3,old.height*0.10)
+                let leg = part.joint == "近腿" || part.joint == "远腿"
+                guard art.shapes.count == piece.paths.count,box.contains(part.pivot),
+                      abs(box.minX-old.minX) <= dx,abs(box.maxX-old.maxX) <= dx,
+                      abs(box.minY-old.minY) <= dy,abs(box.maxY-old.maxY) <= (leg ? 1 : dy),
+                      part.skinChain?.valid(from:part.pivot,in:box) != false,
+                      part.embrace.map({ DirectorPart.validEmbrace($0,in:box) }) != false,
+                      supports(part,with:art) else { throw bad }
+                if paired {
+                    for (before,after) in zip(part.art.shapes,art.shapes) {
+                        guard corresponds(before,after,in:old) else {
+                            throw DirectionFailure("连续转身返修需保留\(part.joint)每层色块的对应位置与次序。")
+                        }
+                    }
+                }
+                return DirectorCelPaint.apply(piece.cel,to:part.withArt(art))
+            }
+            let b = VectorArt(shapes:merged.flatMap { $0.art.shapes }).bounds
+            guard b.height >= 250,b.width >= 80,b.maxY >= -36 else { throw DirectionFailure("局部返修后角色偏离舞台。") }
+            let matched = try palette.matchedPaint(merged)
+            return original.indices.map { index in
+                let part = original[index]
+                return targets.contains(part.joint) ? keepShading(matched[index],from:part) : part
+            }
         }
     }
 

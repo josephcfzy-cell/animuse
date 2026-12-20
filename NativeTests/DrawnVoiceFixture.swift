@@ -1842,6 +1842,130 @@ final class DirectorIdentityAnchorTests: XCTestCase {
         XCTAssertTrue(DirectorDrawing.detailNotes(plain,style:"剪影").isEmpty)
     }
 
+    func testArtNotesRejectUnknownMissingOrMisroutedTargets() throws {
+        func checked(_ notes:String) throws -> DirectorVisualReview {
+            let json = #"{"shots":[{"shot":1,"issues":["character"],"actors":[0],"artNotes":["# + notes + "]}]}"
+            let review = try JSONDecoder().decode(DirectorVisualReview.self,from:Data(json.utf8))
+            try review.checked(expected:[1],castCount:2,editable:[0:["头","近臂"],1:["头"]])
+            return review
+        }
+        let note = #"{"actor":0,"details":["eyes","hair","nearHand"]}"#
+        let review = try checked(note)
+        XCTAssertTrue(DirectorVisualReview.summary(review.shots).contains("近臂"))
+        XCTAssertThrowsError(try checked(note+","+note))
+        for bad in [#"{"actor":0,"details":[]}"#,#"{"actor":1,"details":["hair"]}"#,
+                    #"{"actor":0,"details":["hair","hair"]}"#,#"{"actor":0,"details":["nearFoot"]}"#,
+                    #"{"actor":0,"details":["freeform"]}"#] { XCTAssertThrowsError(try checked(bad)) }
+        var board = DrawnVoiceFixture.board
+        board.shots[1].actorView = .init(actor:0,angle:.back)
+        XCTAssertTrue(DirectorVisualReview.recheck(review.shots,at:1,board:board).isEmpty)
+        XCTAssertTrue(DirectorVisualReview.recheck(review.shots,at:2,board:board).contains("eyes,hair,nearHand"))
+    }
+
+    func testRetouchPreservesRigAndRejectsHollowLimbsAndUnrequestedChanges() throws {
+        let original = actor().map { part in
+            part.joint == "近臂" ? part.withLimb(.init(hinge:Vec2(85,-357),tip:Vec2(85,-313),end:Vec2(85,-301))) : part
+        }
+        let palette = try DirectorIdentityAnchor(parts:original)
+        let repair = try DirectorDrawing.Retouch(original:original,targets:["近臂"],paired:false)
+        XCTAssertTrue(repair.sheet.contains("85,-357"))
+        XCTAssertFalse(repair.sheet.contains(" M "))
+        XCTAssertFalse(repair.sheet.contains("远臂"))
+        func arm(_ x:Int = 75,hollow:Bool = false) -> DirectorDrawing.Piece {
+            let base = hollow ? "2E4A7D M 70 -415 L 100 -415 L 100 -390 L 73 -390 L 73 -315 L 70 -315 Z"
+                              : Self.box("304C7F",70,-415,30,100)
+            return .init(part:"近臂",x:x,y:-405,paths:[base,Self.box("E8E4DC",70,-320,30,8),
+                Self.box("F0C8A0",70,-312,30,14),Self.box("D4AF37",76,-328,6,4)])
+        }
+        let patched = try repair.apply([arm()],matching:palette)
+        try palette.validate(patched)
+        XCTAssertEqual(patched.map(\.joint),original.map(\.joint))
+        for i in original.indices where original[i].joint != "近臂" {
+            XCTAssertEqual(patched[i].art,original[i].art)
+        }
+        let piece = try XCTUnwrap(patched.first { $0.joint == "近臂" })
+        XCTAssertEqual(piece.art.shapes.count,4)
+        XCTAssertEqual(piece.art.shapes[0].fillHex,"#2E4A7D")
+        XCTAssertEqual(piece.limb?.end,Vec2(85,-301))
+        XCTAssertThrowsError(try repair.apply([arm(hollow:true)],matching:palette))
+        XCTAssertThrowsError(try repair.apply([arm(82)],matching:palette))
+        XCTAssertThrowsError(try repair.apply([arm(),arm()],matching:palette))
+        XCTAssertThrowsError(try repair.apply([.init(part:"头",x:0,y:-440,paths:[])],matching:palette))
+        let turn = try DirectorDrawing.Retouch(original:original,targets:["近臂"],paired:true)
+        XCTAssertThrowsError(try turn.apply([arm()],matching:palette))
+    }
+
+    func testTurnRetouchRejectsSwappedPaintAndRestoresOmittedCel() throws {
+        let original = actor().map { part in
+            part.joint == "近臂" ? DirectorCelPaint.apply([0,120,65,20],to:part) : part
+        }
+        let palette = try DirectorIdentityAnchor(parts:original)
+        let patch = try DirectorDrawing.Retouch(original:original,targets:["近臂"],paired:true)
+        let paths = [Self.box("304C7F",70,-415,29,100),Self.box("E8E4DC",70,-320,30,8),
+                     Self.box("F0C8A0",70,-312,30,14)]
+        let changed = try patch.apply([.init(part:"近臂",x:75,y:-405,paths:paths)],matching:palette)
+        let arm = try XCTUnwrap(changed.first { $0.joint == "近臂" })
+        XCTAssertEqual(arm.art.shapes[0].gradient?.toHex,"#253B64")
+        XCTAssertThrowsError(try patch.apply([.init(part:"近臂",x:75,y:-405,
+            paths:[paths[1],paths[0],paths[2]])],matching:palette))
+    }
+
+    func testHeadOnlyRetouchKeepsWorldCoordinatesAndRequiresEditableEyes() throws {
+        let data = DrawnVoiceFixture.drawing(left:false)
+        let original = try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:data).checked()
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        let pieces = try XCTUnwrap(json["pieces"] as? [[String:Any]])
+        json["pieces"] = pieces.filter { $0["part"] as? String == "头" }
+        let reply = try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:JSONSerialization.data(withJSONObject:json))
+        let patch = try DirectorDrawing.Retouch(original:original.parts,targets:["头"],paired:false)
+        let parts = try patch.apply(reply.pieces,matching:DirectorIdentityAnchor(parts:original.parts))
+        let result = try reply.checkedFace(parts:parts,offset:0)
+        XCTAssertEqual(result.poses,original.poses)
+        XCTAssertEqual(result.parts.map(\.art),original.parts.map(\.art))
+        let guide = try XCTUnwrap(original.guide)
+        XCTAssertNoThrow(try DirectorDrawing.Speaking.preserveGuide(guide,in:parts,replacement:result.guide))
+        XCTAssertThrowsError(try DirectorDrawing.Speaking.preserveGuide(guide,in:parts,replacement:nil))
+    }
+
+    @MainActor
+    func testRetouchUsesOneRequestPerViewAndKeepsSpeechWithArmOnlyEdits() async throws {
+        let service = DirectorService(provider:.anthropic,url:"https://story-review.invalid/v1",
+            key:"local-fixture",model:"fixture",trace:ProductionTrace(),generation:.init(requiredMaxTokens:64000),
+            protocolClass:StoryReviewProtocol.self)
+        var board = DrawnVoiceFixture.board
+        board.shots[2].actorView = .init(actor:0,angle:.front)
+        let findings:[DirectorVisualReview.Shot] = [
+            .init(shot:1,issues:[.character],actors:[0],artNotes:[.init(actor:0,details:[.hair])]),
+            .init(shot:2,issues:[.character],actors:[0],artNotes:[.init(actor:0,details:[.eyes,.torso])]),
+            .init(shot:3,issues:[.character],actors:[0],artNotes:[.init(actor:0,details:[.nearHand])])]
+        var jobs = [DirectorVisualReview.ArtScope]()
+        _ = try await service.repairVisualAssets(findings,brief:"灯塔湾",board:board,sets:[:],props:[:],
+            redrawActor:{ _,_,scope in jobs.append(scope) })
+        XCTAssertEqual(jobs.map(\.joints),[Set(["头","躯干"]),Set(["近臂"])])
+        var wide = try XCTUnwrap(jobs.first)
+        wide.include(nil)
+        XCTAssertTrue(wide.joints.isEmpty)
+
+        let data = DrawnVoiceFixture.drawing(left:false)
+        let original = try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:data).checked()
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        let pieces = try XCTUnwrap(json["pieces"] as? [[String:Any]])
+        var arm = try XCTUnwrap(pieces.first { $0["part"] as? String == "近臂" })
+        var paths = try XCTUnwrap(arm["paths"] as? [String])
+        paths.append(Self.box("EDAB66",-49,-191,7,4))
+        arm["paths"] = paths
+        let body = try JSONSerialization.data(withJSONObject:["pieces":[arm]])
+        StoryReviewProtocol.reset([String(decoding:body,as:UTF8.self)])
+        let result = try await service.redrawOriginalActor(0,board:DrawnVoiceFixture.board,speaking:true,
+            original:.drawing(original.parts),scope:try XCTUnwrap(jobs.last),
+            retainedMouths:original.poses,retainedGuide:original.guide)
+        XCTAssertEqual(StoryReviewProtocol.count,1)
+        XCTAssertEqual(result.mouths,original.poses)
+        XCTAssertEqual(result.guide?.eyes,original.guide?.eyes)
+        XCTAssertEqual(result.parts.first { $0.joint == "近臂" }?.art.shapes.count,paths.count)
+        XCTAssertEqual(result.parts.first { $0.joint == "头" }?.art,original.parts.first { $0.joint == "头" }?.art)
+    }
+
     func testWardrobeAndHairBandsAreBoundToTheNamedPiece() throws {
         let original = actor()
         let anchor = try DirectorIdentityAnchor(parts:original)
