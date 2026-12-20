@@ -93,3 +93,42 @@ for start in range(4):
         assert not tone_pass([base,(start,0,start+width,24,70)])
 assert not tone_pass([(2,2,5,5,50),(2,2,4,4,210)])
 print("PASS source: one explicit fresh art lane, no implicit image consent; 2,000 palette and 229 visible-paint reference cases; no Swift/API.")
+
+# Independent (x,y) components for the physical subject and its facets.
+# Each negative below passed the previous histogram-only check.
+def modelled(rects):
+    ink = {(x,y):c for x0,y0,x1,y1,c in rects for x in range(x0,x1) for y in range(y0,y1)}
+    def neighbors(p):
+        x,y=p
+        return {(x-1,y),(x+1,y),(x,y+1),(x,y-1)}
+    def components(points):
+        left=set(points)
+        while left:
+            group={left.pop()}
+            frontier=group.copy()
+            while frontier:
+                more=neighbors(frontier.pop()) & left
+                left-=more
+                frontier|=more
+                group|=more
+            yield group
+    body=max(components(ink),key=len)
+    if len(body)<.72*len(ink):
+        return False
+    planes=[(value,group) for value in set(ink.values())
+            for group in components(p for p in body if ink[p]==value)
+            if len(group)>=max(8,.08*len(ink))]
+    return any(abs(c-d)>=38 and sum(len(neighbors(p)&b) for p in a)>=4
+               for c,a in planes for d,b in planes)
+
+for gap in range(1,6):
+    for cut in range(5,15):
+        separate=[(0,0,cut,24,32),(cut+gap,0,24,24,203)]
+        assert tone_pass(separate) and not modelled(separate)
+        joined=[(0,0,cut,24,32),(cut,0,24,24,203)]
+        assert tone_pass(joined) and modelled(joined)
+for false_volume in ([(x,0,x+1,24,32 if x%2 else 203) for x in range(24)],
+                     [(0,0,17,24,105),(18,0,21,24,32),(21,0,24,24,203)],
+                     [(0,0,12,12,32),(12,11,24,23,203)]):
+    assert tone_pass(false_volume) and not modelled(false_volume)
+print("PASS prop reference: 50 joined, 50 separated, stripes, remote pair and single-edge contact")

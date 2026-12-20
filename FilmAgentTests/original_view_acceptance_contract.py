@@ -4,6 +4,7 @@
 This never executes Swift, runs a provider, or rates finished picture quality.
 """
 import json
+from math import hypot
 from collections import Counter
 from pathlib import Path
 import re
@@ -58,7 +59,9 @@ ordered(angle_request, "func take(_ drawing:DirectorDrawing)", "declaresEyeGroup
 assert "validate:{ try validateAngleInk(takeFront($0)) }" in angle_request
 assert "validate:{ try validateAngleInk(take($0)) }" in angle_request
 
-for name in ("testOriginalViewsKeepPaintedIdentityThroughNativeAngleSwitchAndReopen",
+for name in ("testDirectionalFinishKeepsTheDrawingAndDoesNotStackOnResume",
+             "testPropValueContrastMustBelongToAdjoiningPlanesOnTheSubject",
+             "testOriginalViewsKeepPaintedIdentityThroughNativeAngleSwitchAndReopen",
              "testOriginalCrossViewRejectsCoveredEyesWrongActorAndHiddenPalette"):
     assert '    func ' + name + '() throws {' in art
     assert name in section(runner, "EXTRA = PRODUCTION", "\ndef ")
@@ -127,3 +130,66 @@ covered = Counter(visible(coat+[cover],*p) for p in points)
 assert old["952C18"] == 0
 assert covered["952C18"] >= len(points)*.94, covered
 print(f"original view fixtures and source route: 2 eyes, {sum(old.values())} coat samples; native tests not executed")
+
+# A separate reference in *actor coordinates*. The shader stores a unit
+# axis in local box coordinates, so check both orderings on real contours.
+drawing = (ROOT / "Animuse/App/DirectorArt.swift").read_text()
+ordered(drawing, "static func finishMaterials(", "case .diffuse: return (parts,0)",
+        "DirectorPartLayout.owners[part.joint] != nil", "$0.art==part.art", "DirectorWardrobe.layers",
+        "front.layer==label", "hits[slot].count>=60", "let contrast=",
+        "Vec2(key.x*b.width,key.y*b.height)", "let projections=", "let edge=",
+        "gradient=Gradient(stops:", "result[i]=part.withArt(art)")
+ordered(film, "func finishCast(", "!board.needsHandoff", "worker.finishMaterials(parts",
+        "worker.finishMaterials(drawing", "requireOriginalCastInk(candidate,angles:next,only:i)",
+        "catch is DirectionFailure", "continue", "result=candidate",
+        "try requireOriginalCastInk(script.sources", "let finish=try await finishCast(",
+        "voiceScript.actorAngles=finish.angles", "progress?.visualPassed=false",
+        "let cachedVisualApproved = !rebuiltProductionSet && !finish.changed",
+        "try requireOriginalCastInk(revisedSources", "let retake=try await finishCast(",
+        "revisedAngles=retake.angles", "voiceScript.actorAngles = revisedAngles",
+        "try await worker.compile(script")
+ordered(drawing, "func planeEvidence", "body.slots[i]==largest", "distinct(painted.colours",
+        "func checkedArt(requireVolume", "high-low>=38", "DirectorDrawing.planeEvidence",
+        "proof.largest*100>=total*72,proof.adjoining")
+
+stack = ["远腿", "远臂", "躯干", "衣领", "头", "耳饰", "近腿", "近臂", "近袖口"]
+layers = [(label,i,contour(path)[1]) for label in stack for i,path in enumerate(body[label])]
+
+def bounds(rings):
+    x,y = zip(*(p for ring in rings for p in ring))
+    return min(x),min(y),max(x)-min(x),max(y)-min(y)
+
+def samples(label, extra=()):
+    left,top,w,h = bounds(r for name,_,r in layers if name==label)
+    found = []
+    for i in range(20):
+        for j in range(20):
+            x,y = left+(i+.5)*w/20,top+(j+.5)*h/20
+            for name,index,ring in reversed(layers+list(extra)):
+                if contains(ring,x,y):
+                    if (name,index)==(label,0):
+                        found.append((x,y))
+                    break
+    return found
+
+occluder = ("头饰",0,contour("3D4052 M -21 -382 L 5 -382 L 5 -359 L -21 -359 Z")[1])
+assert not samples("耳饰",[occluder])
+cases = 0
+for label in ("衣领","耳饰","近袖口"):
+    pts = samples(label)
+    assert len(pts)>=60, (label,len(pts))
+    glint = label=="耳饰"
+    l,t,w,h = bounds([contour(body[label][0])[1]])
+    for dx,dy in ((.65,.76),(-.65,.76),(0,1)):
+        if glint:
+            dx,dy = -dx,-dy
+        length = hypot(w*dx,h*dy)
+        actual = [((x-l)/w-.5)*(w*dx/length)+((y-t)/h-.5)*(h*dy/length)+.5 for x,y in pts]
+        expected = [(x-l-w/2)*dx+(y-t-h/2)*dy for x,y in pts]
+        assert all(abs((a-.5)*length-b)<1e-8 for a,b in zip(actual,expected))
+        fraction = .14 if glint else .30
+        edge = sorted(actual)[int(len(pts)*(1-fraction))]
+        share = sum(p>=edge+.008 for p in actual)/len(pts)
+        assert .05<=edge<=.95 and abs(share-fraction)<.07, (label,edge,share)
+        cases += 1
+print(f"PASS material reference: {cases} accessory/key pairs, occluded ornament and review order")

@@ -2538,12 +2538,12 @@ extension AppModel {
             })
             try board.requireOriginalLook(active:controls.originalArt)
             func requireOriginalCastInk(_ sources:[DirectorStage.Source],
-                                        angles:[DirectorBoard.ActorView:[DirectorPart]]) throws {
+                                        angles:[DirectorBoard.ActorView:[DirectorPart]],only actor:Int? = nil) throws {
                 guard board.originalLook != nil else { return }
                 guard sources.count == board.cast.count,Set(angles.keys) == board.actorViews else {
                     throw DirectionFailure("原画精制的角色或分镜指定的转面原画不完整。")
                 }
-                for (i,source) in sources.enumerated() {
+                for (i,source) in sources.enumerated() where actor == nil || actor == i {
                     guard case .drawing(let parts)=source else {
                         throw DirectionFailure("原画精制只接受当前任务的原创角色原画。")
                     }
@@ -2564,7 +2564,55 @@ extension AppModel {
                     }
                 }
             }
+            // First prove the artist's actual planes. A generated shadow must
+            // never rescue a flat submission. Treat each actor and all their
+            // angles as one transaction, including on a visual retake.
+            func finishCast(_ sources:[DirectorStage.Source],angles:[DirectorBoard.ActorView:[DirectorPart]],
+                            previous:FilmAgentStory.Script? = nil) async throws
+                -> (sources:[DirectorStage.Source],angles:[DirectorBoard.ActorView:[DirectorPart]],changed:Bool) {
+                guard let look=board.originalLook,look.key != .diffuse,!board.needsHandoff else {
+                    return (sources,angles,false)
+                }
+                var result=sources,bank=angles,changed=false
+                for (i,source) in sources.enumerated() {
+                    guard case .drawing(let parts)=source else { continue }
+                    var prior:[DirectorPart]?
+                    if let previous,case .drawing(let original)=previous.sources[i] { prior=original }
+                    let main=try await worker.finishMaterials(parts,look:look,angle:nil,previous:prior)
+                    var next=bank,n=main.count
+                    for view in board.actorViews where view.actor == i {
+                        guard let drawing=angles[view] else { continue }
+                        let plate=try await worker.finishMaterials(drawing,look:look,angle:view.angle,
+                                                                  previous:previous?.actorAngles[view])
+                        next[view]=plate.parts
+                        n += plate.count
+                    }
+                    try check()
+                    guard n>0 else { continue }
+                    var candidate=result
+                    candidate[i] = .drawing(main.parts)
+                    do {
+                        try requireOriginalCastInk(candidate,angles:next,only:i)
+                    } catch is DirectionFailure {
+                        filmAgent.steps.append(board.cast[i].name+" · 补光影响原画验收，全部角度保留原配色")
+                        continue
+                    }
+                    result=candidate
+                    bank=next
+                    changed=true
+                    filmAgent.steps.append(board.cast[i].name+" · "+look.key.label+" · 新增 \(n) 处可编辑材质分色（含转面）")
+                }
+                return (result,bank,changed)
+            }
             try requireOriginalCastInk(script.sources,angles:script.actorAngles)
+            let finish=try await finishCast(script.sources,angles:script.actorAngles)
+            if finish.changed {
+                script.sources=finish.sources
+                script.actorAngles=finish.angles
+                voiceScript.sources=finish.sources
+                voiceScript.actorAngles=finish.angles
+                progress?.visualPassed=false
+            }
             if board.originalLook != nil,!board.actorViews.isEmpty {
                 filmAgent.steps.append("转面原画 · 已用当前主视角复核 \(board.actorViews.count) 个正背面画稿（本机矢量抽样）")
             }
@@ -2668,7 +2716,7 @@ extension AppModel {
                 }
                 return notes
             }
-            let cachedVisualApproved = !rebuiltProductionSet && reusableSceneDraft &&
+            let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true
             var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil
             if pixelReview && !cachedVisualApproved {
@@ -2747,6 +2795,9 @@ extension AppModel {
                     try FilmEpisodeSetArchive.requireCurrent(lockedSets,current:revised.sets)
                     try FilmEpisodePropArchive.requireCurrent(lockedProps,current:revised.props)
                     try requireOriginalCastInk(revisedSources,angles:revisedAngles)
+                    let retake=try await finishCast(revisedSources,angles:revisedAngles,previous:script)
+                    revisedSources=retake.sources
+                    revisedAngles=retake.angles
                     script.originalSets = revised.sets
                     script.originalProps = revised.props
                     script.sources = revisedSources
@@ -4423,6 +4474,11 @@ private actor FilmEpisodeWorker {
 
 private actor FilmAgentWorker {
     private let media = FilmAgentMedia()
+
+    func finishMaterials(_ parts:[DirectorPart],look:DirectorBoard.OriginalLook,
+                         angle:DirectorBoard.ActorAngle?,previous:[DirectorPart]?) throws -> (parts:[DirectorPart],count:Int) {
+        try DirectorDrawing.finishMaterials(parts,look:look,angle:angle,previous:previous)
+    }
 
     func episodeMovieDigest(_ url:URL) throws -> String {
         #if ANIMUSE_FILM_HOST

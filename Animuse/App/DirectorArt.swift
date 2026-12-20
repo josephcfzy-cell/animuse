@@ -1560,7 +1560,7 @@ struct DirectorDrawing:Decodable {
 
     static let originalQualityInstructions = """
 
-    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
+    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. A directional local finish may add one restrained extra plane to exposed detail fills without cel. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
     """
 
     private struct Pigment:Hashable {
@@ -1650,23 +1650,10 @@ struct DirectorDrawing:Decodable {
         init(_ x:Int,_ y:Int) { a=min(x,y);b=max(x,y) }
     }
 
-    private static func torsoOrHeadProof(_ part:DirectorPart,painter:[ArtProbe]) throws -> Int {
-        let side=24,box=part.art.bounds
-        guard !box.isEmpty else { throw DirectionFailure("原画的\(part.joint)没有可核对的体积。") }
-        var grid=[Pigment?]()
-        for y in 0..<side {
-            try Task.checkCancellation()
-            for x in 0..<side {
-                let p=Vec2(box.minX+box.width*(Double(x)+0.5)/Double(side),
-                           box.minY+box.height*(Double(y)+0.5)/Double(side))
-                // Unsupported visible paint still occludes the underlying
-                // swatch. Do not award volume to a fully hidden shadow.
-                if let front=painter.last(where:{ $0.contains(p) }),front.owner==part.joint,let material=front.field {
-                    grid.append(material.at(p,in:front.bounds))
-                } else { grid.append(nil) }
-            }
-        }
-        let seen=grid.compactMap { $0 }.count
+    /// A remote pair of bright/dark chips cannot provide modelling for
+    /// the subject. Count shared edges only on the largest visible island.
+    fileprivate static func planeEvidence<Ink:Equatable>(_ grid:[Ink?],side:Int,minimum:Int,
+                                                        distinct:(Ink,Ink)->Bool) -> (largest:Int,adjoining:Bool) {
         func adjacent(_ i:Int) -> [Int] {
             var out=[Int]()
             if i%side>0 { out.append(i-1) }
@@ -1677,8 +1664,8 @@ struct DirectorDrawing:Decodable {
         }
         // Deliberately no use of shape count, sketch scores or bounding
         // box overlap. Find actual connected silhouette + painted regions.
-        func regions(sameTone:Bool) -> (slots:[Int],counts:[Int],colours:[Pigment]) {
-            var ids=Array(repeating:-1,count:grid.count),sizes=[Int](),colors=[Pigment]()
+        func regions(sameTone:Bool) -> (slots:[Int],counts:[Int],colours:[Ink]) {
+            var ids=Array(repeating:-1,count:grid.count),sizes=[Int](),colors=[Ink]()
             for i in grid.indices {
                 guard ids[i]<0,let shade=grid[i] else { continue }
                 let id=sizes.count
@@ -1696,23 +1683,47 @@ struct DirectorDrawing:Decodable {
             }
             return (ids,sizes,colors)
         }
-        let maxSilhouette=regions(sameTone:false).counts.max() ?? 0
-        guard seen>=96,maxSilhouette*100 >= seen*72 else {
-            throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。请用连贯大形保留清晰的头部／衣服轮廓，不要以散点、碎边代替。")
-        }
-        let painted=regions(sameTone:true), minimum=max(14,(seen*8+99)/100)
+        let body=regions(sameTone:false)
+        guard let largest=body.counts.indices.max(by:{ body.counts[$0]<body.counts[$1] }) else { return (0,false) }
+        let painted=regions(sameTone:true)
         var borders=[PlanePair:Int]()
         for i in grid.indices {
             let a=painted.slots[i]
-            guard a>=0,painted.counts[a]>=minimum else { continue }
+            guard body.slots[i]==largest,a>=0,painted.counts[a]>=minimum else { continue }
             for j in adjacent(i) where j>i {
                 let b=painted.slots[j]
-                if b>=0,a != b,painted.counts[b]>=minimum,painted.colours[a].distinguishesPlane(painted.colours[b]) {
+                if b>=0,a != b,painted.counts[b]>=minimum,distinct(painted.colours[a],painted.colours[b]) {
                     borders[.init(a,b),default:0] += 1
                 }
             }
         }
-        guard borders.values.contains(where:{ $0>=4 }) else {
+        return (body.counts[largest],borders.values.contains(where:{ $0>=4 }))
+    }
+
+    private static func torsoOrHeadProof(_ part:DirectorPart,painter:[ArtProbe]) throws -> Int {
+        let side=24,box=part.art.bounds
+        guard !box.isEmpty else { throw DirectionFailure("原画的\(part.joint)没有可核对的体积。") }
+        var grid=[Pigment?]()
+        for y in 0..<side {
+            try Task.checkCancellation()
+            for x in 0..<side {
+                let p=Vec2(box.minX+box.width*(Double(x)+0.5)/Double(side),
+                           box.minY+box.height*(Double(y)+0.5)/Double(side))
+                // Unsupported visible paint still occludes the underlying
+                // swatch. Do not award volume to a fully hidden shadow.
+                if let front=painter.last(where:{ $0.contains(p) }),front.owner==part.joint,let material=front.field {
+                    grid.append(material.at(p,in:front.bounds))
+                } else { grid.append(nil) }
+            }
+        }
+        let seen=grid.compactMap { $0 }.count
+        let minimum=max(14,(seen*8+99)/100)
+        let proof=planeEvidence(grid,side:side,minimum:minimum) { $0.distinguishesPlane($1) }
+        let maxSilhouette=proof.largest
+        guard seen>=96,maxSilhouette*100 >= seen*72 else {
+            throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。请用连贯大形保留清晰的头部／衣服轮廓，不要以散点、碎边代替。")
+        }
+        guard proof.adjoining else {
             throw DirectionFailure("原画精制 · \(part.joint)缺少相接的宽亮暗面。请画较大、色相连贯的主色面与阴影面，或把双色值放在实际可见的大填色上；不要靠同色重复、小亮点或被遮住的色块。")
         }
         return seen
@@ -1787,6 +1798,105 @@ struct DirectorDrawing:Decodable {
             }
         }
         return painter
+    }
+
+    /// Work on the neutral, dressed plate. The added tone travels with the
+    /// shape, just like authored cel ink. This is not per-frame relighting.
+    static func finishMaterials(_ parts:[DirectorPart],look:DirectorBoard.OriginalLook,
+                                angle:DirectorBoard.ActorAngle? = nil,previous:[DirectorPart]? = nil) throws -> (parts:[DirectorPart],count:Int) {
+        try Task.checkCancellation()
+        try look.checked()
+        let key:Vec2
+        switch look.key {
+        case .upperLeft: key=Vec2(0.65,0.76)
+        case .upperRight: key=Vec2(-0.65,0.76)
+        case .overhead: key=Vec2(0,1)
+        case .diffuse: return (parts,0)
+        }
+        try DirectorPartLayout.check(parts)
+        // A retake can expose previously hidden details. Keep those
+        // unchanged layers intact unless their drawing itself changed.
+        let eligible=parts.indices.filter { i in
+            let part=parts[i]
+            return DirectorPartLayout.owners[part.joint] != nil &&
+                previous?.contains(where:{ $0.joint==part.joint && $0.art==part.art }) != true &&
+                part.art.shapes.allSatisfy { $0.gradient == nil }
+        }
+        guard !eligible.isEmpty else { return (parts,0) }
+        let painter=try artPainter(parts,angle:angle)
+        var result=parts,count=0
+        for i in eligible {
+            let part=parts[i],label=part.joint,box=part.art.bounds
+            // Never change the core rig, mouth/eye/finger art, authored cel
+            // layers, or single-swatch clothing eligible for episode recolour.
+            guard !box.isEmpty,!DirectorWardrobe.layers.contains(label) ||
+                    Set(part.art.shapes.map { $0.fillHex.uppercased() }).count>1 else { continue }
+            let hair=label=="前发" || label=="后发"
+            let glint=label=="耳饰" || label=="头饰"
+            let light=hair || glint
+            guard let tint=DirectorCelPaint.rgb(light ? look.light : look.shadow) else { continue }
+
+            // Count exposed paint only. A full-size underdrawing covered
+            // except for a sliver is a poor place for a new highlight.
+            let side=20
+            var hits=Array(repeating:[Vec2](),count:part.art.shapes.count)
+            for y in 0..<side {
+                try Task.checkCancellation()
+                for x in 0..<side {
+                    let p=Vec2(box.minX+box.width*(Double(x)+0.5)/Double(side),
+                               box.minY+box.height*(Double(y)+0.5)/Double(side))
+                    guard let front=painter.last(where:{ $0.contains(p) }),front.layer==label,
+                          case .solid(_)? = front.field else { continue }
+                    hits[front.slot].append(p)
+                }
+            }
+            guard let slot=hits.indices.max(by:{ hits[$0].count<hits[$1].count }),
+                  hits[slot].count>=60,
+                  let surface=painter.first(where:{ $0.layer==label && $0.slot==slot }) else { continue }
+            var art=part.art
+            let shape=art.shapes[slot],b=surface.bounds
+            guard shape.strokeHex==nil,shape.ink==nil,shape.opacity==1,
+                  shape.liquidHollow != true,shape.bucketRole==nil,
+                  let rgb=DirectorCelPaint.rgb(shape.fillHex) else { continue }
+            let swatch=DirectorCelPaint.colour(rgb)
+            // Keep the local pigment dominant. Cap the channel shift so even
+            // a saturated show palette cannot turn a costume into a new one.
+            let weight=glint ? 38 : (hair ? 23 : 18)
+            let second=(0..<3).map { c -> Int in
+                let v=rgb[c]
+                let mix=(tint[c]-v)*weight/100
+                let lift=light ? (255-v)/18 : -v/10
+                return v+min(60,max(-48,mix+lift))
+            }
+            let delta=zip(second,rgb).map { $0.0-$0.1 }
+            let contrast=21*delta[0]+72*delta[1]+7*delta[2]
+            guard (light ? contrast : -contrast)>=1300 else { continue }
+
+            // The shader projects in normalized shape coordinates. Compensate
+            // for aspect ratio so a long sleeve and square collar share a key.
+            let axis=Vec2(key.x*b.width,key.y*b.height).normalized * (light ? -1.0 : 1.0)
+            let start=Vec2(0.5,0.5)-axis*0.5
+            let projections=hits[slot].map { p -> Double in
+                let q=Vec2((p.x-b.minX)/b.width,(p.y-b.minY)/b.height)
+                return (q-start).dot(axis)
+            }.sorted()
+            // Visible-area quantiles, not a fixed cut through the bounding box.
+            let percent=glint ? 86 : (hair ? 80 : 70)
+            let edge=projections[projections.count*percent/100]
+            let target=projections.count*(100-percent)/100
+            let exposed=projections.filter { $0>=edge+0.008 }.count
+            guard (0.05...0.95).contains(edge),exposed>=max(6,target/2),
+                  exposed<=target+target/2,
+                  projections.filter({ $0<=edge-0.008 }).count>=projections.count/2 else { continue }
+            let other=DirectorCelPaint.colour(second)
+            art.shapes[slot].gradient=Gradient(stops:[
+                .init(offset:0,hex:swatch),.init(offset:edge-0.008,hex:swatch),
+                .init(offset:edge+0.008,hex:other),.init(offset:1,hex:other)
+            ],start:start,end:start+axis)
+            result[i]=part.withArt(art)
+            count += 1
+        }
+        return (result,count)
     }
 
     struct OriginalViewIdentity {
@@ -2639,7 +2749,7 @@ struct DirectorPropDrawing: Codable, Sendable {
         return "Object: \(name)\nDesign: \(board.propDesigns?[name] ?? name)\nShared art direction: \(board.sharedAssetDirection)\nStory data: \(brief)\nRelevant shots: \(beats)"
     }
     static let originalArtInstructions = """
-    For this original art subject, paint the same physical prop as a solid readable silhouette. Give it broad visible light and shadow surfaces shaped for this material (e.g. a bevel and side plane for metal, broad overlapped tones for fabric). Use the supplied original look as tonal reference. Both sides must remain visible in the final painted stack, not only exist as hidden or tiny accent paths. Leave the grip and contact faces smooth; do not add unrelated objects, floor, annotations or a backdrop.
+    For this original art subject, paint the same physical prop as a solid readable silhouette. Give it broad visible light and shadow surfaces shaped for this material (e.g. a bevel and side plane for metal, broad overlapped tones for fabric). Use the supplied original look as tonal reference. Keep both broad, connected planes directly touching along a visible edge on the main silhouette, even after painting the details. Leave at least a tenth of the subject in each, with strong lightness separation. Detached bright chips, scattered texture and outlines alone cannot establish volume. Leave the grip and contact faces smooth; do not add unrelated objects, floor, annotations or a backdrop.
     """
 
     /// Measure the finished painted stack, not the number of submitted paths
@@ -2694,6 +2804,13 @@ struct DirectorPropDrawing: Codable, Sendable {
         }
         guard high-low>=38 else {
             throw DirectionFailure("道具的亮面和暗面未在最终画稿中清楚露出；请把两块真实色面画在同一物体上，不要靠极小装饰或被盖住的色块。")
+        }
+        let gridInk:[Int?]=pixels.map { $0<0 ? nil : $0 }
+        let proof=DirectorDrawing.planeEvidence(gridInk,side:grid,minimum:max(8,(total*8+99)/100)) {
+            abs($0-$1)>=38
+        }
+        guard proof.largest*100>=total*72,proof.adjoining else {
+            throw DirectionFailure("道具主体需要连贯轮廓和沿同一条边相接的大块亮暗面。请把高光和阴影画在主体上，去掉孤立色片和碎点。")
         }
         return drawing
     }

@@ -312,6 +312,76 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         XCTAssertThrowsError(try DirectorDrawing.requireOriginalViewIdentity(changed,against:primary,angle:.front))
     }
 
+    func testDirectionalFinishKeepsTheDrawingAndDoesNotStackOnResume() throws {
+        let parts=try decode(DirectorDrawing.self,fields(OriginalArtAcceptanceFixture.character)).parts()
+        var look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
+            light:"#FFF4CE",accent:"#E2804F",air:"#688CA4",motif:"雨丝与铜扣")
+        let finished=try DirectorDrawing.finishMaterials(parts,look:look)
+        XCTAssertGreaterThanOrEqual(finished.count,2)
+        try DirectorDrawing.requireOriginalArtQuality(finished.parts)
+        for (a,b) in zip(parts,finished.parts) {
+            XCTAssertEqual(a.joint,b.joint)
+            XCTAssertEqual(a.pivot,b.pivot)
+            XCTAssertEqual(a.art.shapes.map(\.commands),b.art.shapes.map(\.commands))
+            XCTAssertEqual(a.art.shapes.map(\.fillHex),b.art.shapes.map(\.fillHex))
+            if DirectorPartLayout.base.contains(a.joint) { XCTAssertEqual(a.art,b.art) }
+        }
+        func plane(_ label:String,_ stack:[DirectorPart]) throws -> Gradient {
+            let piece=try XCTUnwrap(stack.first { $0.joint==label })
+            return try XCTUnwrap(piece.art.shapes.first?.gradient)
+        }
+        let collar=try plane("衣领",finished.parts),ear=try plane("耳饰",finished.parts)
+        XCTAssertGreaterThan(try XCTUnwrap(collar.end).x,try XCTUnwrap(collar.start).x)
+        XCTAssertGreaterThan(try XCTUnwrap(collar.end).y,try XCTUnwrap(collar.start).y)
+        XCTAssertLessThan(try XCTUnwrap(ear.end).x,try XCTUnwrap(ear.start).x)
+        XCTAssertLessThan(try XCTUnwrap(ear.end).y,try XCTUnwrap(ear.start).y)
+        XCTAssertEqual(collar.stops?.count,4)
+        XCTAssertEqual(collar.stops?.first?.hex,"#AD704B")
+        XCTAssertEqual(ear.stops?.first?.hex,"#AB8055")
+        let again=try DirectorDrawing.finishMaterials(finished.parts,look:look)
+        XCTAssertEqual(again.count,0)
+        XCTAssertEqual(again.parts.map(\.art),finished.parts.map(\.art))
+        let saved=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(finished.parts))
+        XCTAssertEqual(saved.map(\.art),finished.parts.map(\.art))
+        look.key = .upperRight
+        let reverse=try plane("衣领",DirectorDrawing.finishMaterials(parts,look:look).parts)
+        XCTAssertLessThan(try XCTUnwrap(reverse.end).x,try XCTUnwrap(reverse.start).x)
+        look.key = .overhead
+        let overhead=try plane("衣领",DirectorDrawing.finishMaterials(parts,look:look).parts)
+        XCTAssertEqual(overhead.end?.x,overhead.start?.x)
+        look.key = .diffuse
+        XCTAssertEqual(try DirectorDrawing.finishMaterials(parts,look:look).parts.map(\.art),parts.map(\.art))
+
+        // Cover the accessory in the final native order. Hidden highlights
+        // cannot be counted merely because their source path still exists.
+        let cover=DirectorPart("头饰",0,-370,"3D4052 M -21 -382 L 5 -382 L 5 -359 L -21 -359 Z")
+        look.key = .upperLeft
+        let untouched=try DirectorDrawing.finishMaterials(parts,look:look,previous:parts+[cover])
+        XCTAssertEqual(untouched.count,0,"Removing another layer does not authorise repainting the ear")
+        let obscured=try DirectorDrawing.finishMaterials(parts+[cover],look:look)
+        XCTAssertNil(obscured.parts.first(where:{ $0.joint=="耳饰" })?.art.shapes.first?.gradient)
+    }
+
+    func testPropValueContrastMustBelongToAdjoiningPlanesOnTheSubject() throws {
+        func block(_ ink:String,_ a:Int,_ b:Int) -> String {
+            "\(ink) M \(a) -48 L \(b) -48 L \(b) 48 L \(a) 48 Z"
+        }
+        let base=block("273449",-96,96),bright=block("D7B375",0,96)
+        let joined=DirectorPropDrawing(paths:[base,bright,base,bright])
+        XCTAssertNoThrow(try joined.checkedArt(requireVolume:true))
+        let split=DirectorPropDrawing(paths:[block("273449",-96,-16),block("D7B375",16,96),
+                                            block("273449",-96,-16),block("D7B375",16,96)])
+        XCTAssertNoThrow(try split.checkedArt(requireVolume:false))
+        XCTAssertThrowsError(try split.checkedArt(requireVolume:true))
+        let stripes=DirectorPropDrawing(paths:(0..<24).map { i in
+            block(i.isMultiple(of:2) ? "273449" : "D7B375",i*8-96,i*8-88)
+        })
+        XCTAssertThrowsError(try stripes.checkedArt(requireVolume:true))
+        let detached=DirectorPropDrawing(paths:[block("696969",-96,40),block("273449",48,72),
+                                               block("D7B375",72,96),block("696969",-96,40)])
+        XCTAssertThrowsError(try detached.checkedArt(requireVolume:true))
+    }
+
     func testOriginalCharacterPreservesRealEditablePartsAndRejectsFlatOrUnpaintedBind() throws {
         let drawings=try fields(OriginalArtAcceptanceFixture.character)
         let pieces=try XCTUnwrap(drawings["pieces"] as? [[String:Any]])
