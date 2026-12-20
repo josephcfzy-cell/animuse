@@ -460,6 +460,80 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         XCTAssertThrowsError(try detached.checkedArt(requireVolume:true))
     }
 
+    func testBodyInkFollowsExposedEdgesAndLeavesContactArtUntouched() throws {
+        let parts=try decode(DirectorDrawing.self,fields(OriginalArtAcceptanceFixture.character)).parts()
+        let look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
+            light:"#FFF4CE",accent:"#E2804F",air:"#688CA4",motif:"雨丝与铜扣")
+        let sash=DirectorPart("衣带",108,-276,"688CAA M 104 -281 L 143 -281 L 143 -210 L 104 -210 Z")
+        let coat=DirectorPart("外衣",-29,-276,"""
+        708CA8 M -54 -300 L 15 -300 L 15 -241 L -54 -241 Z
+        485E78 M -42 -289 L -36 -289 L -39 -252 Z
+        """)
+        let input=parts+[sash,coat]
+        let result=try DirectorDrawing.finishLinework(input,look:look)
+        XCTAssertGreaterThanOrEqual(result.rims,4)
+        XCTAssertGreaterThanOrEqual(result.folds,1)
+        func pen(_ label:String,_ slot:Int,_ stack:[DirectorPart]) throws -> InkProfile {
+            let layer=try XCTUnwrap(stack.first { $0.joint==label })
+            return try XCTUnwrap(layer.art.shapes[slot].ink)
+        }
+        let full=try pen("衣带",0,result.parts)
+        XCTAssertTrue(full.hiddenEdges.isEmpty)
+        XCTAssertLessThan(full.stops[0].width,full.stops[2].width)
+        let crease=try pen("外衣",1,result.parts)
+        XCTAssertEqual(crease.hiddenEdges.count,2,"Only one long fold edge is accented")
+        XCTAssertEqual(crease.stops.count,2)
+        XCTAssertNotEqual(crease.stops[0].width,crease.stops[1].width)
+        let reverse=DirectorPart("外衣",-29,-276,"""
+        708CA8 M -54 -300 L 15 -300 L 15 -241 L -54 -241 Z
+        485E78 M -42 -289 L -39 -252 L -36 -289 Z
+        """)
+        let reversed=try DirectorDrawing.finishLinework(parts+[sash,reverse],look:look)
+        let other=try pen("外衣",1,reversed.parts)
+        XCTAssertEqual(crease.hiddenEdges,[1,2])
+        XCTAssertEqual(other.hiddenEdges,[2,3])
+        XCTAssertGreaterThan(crease.stops[0].width,crease.stops[1].width)
+        XCTAssertEqual(crease.stops.map(\.width),other.stops.map(\.width))
+        for (a,b) in zip(input,result.parts) {
+            XCTAssertEqual(a.art.bounds,b.art.bounds)
+            XCTAssertEqual(a.art.shapes.map(\.commands),b.art.shapes.map(\.commands))
+            XCTAssertEqual(a.art.shapes.map(\.fillHex),b.art.shapes.map(\.fillHex))
+            XCTAssertEqual(a.art.shapes.map(\.gradient),b.art.shapes.map(\.gradient))
+            if a.joint.hasSuffix("腿") {
+                XCTAssertTrue(b.art.shapes.allSatisfy { $0.strokeHex==nil && $0.strokeWidth==0 })
+            }
+            try b.art.validateInk()
+        }
+        let repeated=try DirectorDrawing.finishLinework(result.parts,look:look)
+        XCTAssertEqual(repeated.rims+repeated.folds,0)
+        XCTAssertEqual(repeated.parts.map(\.art),result.parts.map(\.art))
+        let cover=DirectorPart("饰物",110,-273,"936649 M 100 -290 L 126 -290 L 126 -200 L 100 -200 Z")
+        let obscured=try DirectorDrawing.finishLinework(input+[cover],look:look)
+        XCTAssertEqual(try pen("衣带",0,obscured.parts).hiddenEdges,[1,3,4])
+        let pinned=try DirectorDrawing.finishLinework(input,look:look,previous:input+[cover])
+        XCTAssertEqual(pinned.parts.map(\.art),input.map(\.art))
+        let contact=try DirectorDrawing.finishLinework(input,look:look,protectContact:true)
+        for (a,b) in zip(input,contact.parts) {
+            let owner=DirectorPartLayout.owners[a.joint] ?? a.joint
+            if ["近臂","远臂","躯干"].contains(owner) { XCTAssertEqual(a.art,b.art) }
+        }
+    }
+
+    func testOriginalArmGapBetweenQuarterPointsFailsWithOrWithoutSleeve() throws {
+        let parts=try decode(DirectorDrawing.self,fields(OriginalArtAcceptanceFixture.character)).parts()
+        let arm=DirectorPart("远臂",-39,-330,"""
+        213145 M -52 -342 L -26 -342 L -26 -302 L -52 -302 Z
+        213145 M -52 -296 L -26 -296 L -26 -156 L -52 -156 Z
+        """).withLimb(.init(hinge:Vec2(-39,-250),tip:Vec2(-39,-185),end:Vec2(-39,-165)))
+        let broken=parts.map { $0.joint=="远臂" ? arm : $0 }
+        let sleeve=DirectorPart("远袖",-39,-300,"213145 M -52 -325 L -26 -325 L -26 -280 L -52 -280 Z")
+        for candidate in [broken,broken+[sleeve]] {
+            XCTAssertThrowsError(try DirectorDrawing.requireOriginalArtQuality(candidate)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("连续底色"))
+            }
+        }
+    }
+
     func testOriginalCharacterPreservesRealEditablePartsAndRejectsFlatOrUnpaintedBind() throws {
         let drawings=try fields(OriginalArtAcceptanceFixture.character)
         let pieces=try XCTUnwrap(drawings["pieces"] as? [[String:Any]])
@@ -476,13 +550,22 @@ final class OriginalArtAcceptanceTests:XCTestCase {
             .init(beat:"检票员放下手",lens:"全景",moves:["静候"],end:[34],weight:1)
         ])
         board.lockedShotFrames=[48,48,48]
+        let look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
+            light:"#FFF4CE",accent:"#E2804F",air:"#688CA4",motif:"雨丝与铜扣")
+        let finished=try DirectorDrawing.finishLinework(source,look:look)
+        XCTAssertGreaterThan(finished.rims,0)
+        try DirectorDrawing.requireOriginalArtQuality(finished.parts)
         let compiled=try DirectorStage.compile(board,brief:"剧情成片：6秒，【雨站】检票员在檐下等车。检票员挥手。检票员放下手。",
-                            seconds:6,sources:[.drawing(source)],original:Project(),includeScenery:false)
+                            seconds:6,sources:[.drawing(finished.parts)],original:Project(),includeScenery:false)
         let saved=try ProjectFile.decode(JSONEncoder().encode(compiled))
         let arm=try XCTUnwrap(saved.layers.first { $0.name==actor.name+" · 近臂" })
         let sleeve=try XCTUnwrap(saved.layers.first { $0.name==actor.name+" · 近袖口" })
         let body=try XCTUnwrap(saved.layers.first { $0.name==actor.name+" · 躯干" })
         XCTAssertEqual(arm.boundBoneIDs.count,3)
+        let restored=try XCTUnwrap(arm.art)
+        XCTAssertTrue(restored.hasInk)
+        try restored.validateInk()
+        XCTAssertGreaterThan(try restored.resolvingInk(at:0).shapes.count,restored.shapes.count)
         XCTAssertEqual(sleeve.boundBoneIDs,arm.boundBoneIDs);XCTAssertNotEqual(sleeve.id,arm.id)
         let range=try XCTUnwrap(body.art?.shapes.first?.gradient)
         XCTAssertEqual(range.stops?.count,4,"The cel shadows are stored on the editable native shape")

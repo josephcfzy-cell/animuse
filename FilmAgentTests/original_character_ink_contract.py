@@ -173,3 +173,86 @@ for delta in range(-25,26):
 assert not anchored((0,0), lambda x,y: -20<x<20 and -40<y<0 and 0<y<50, 12)
 continuity+=1
 print(f"original character source/geometry: {cases} visible-tonal and silhouette cases; {continuity} anchored/interval probes")
+
+# In the native model a pressure stop is indexed on the original command.
+# Check the call chain separately from the independent geometry below.
+service=(repo/"Animuse/App/ProductionAgent.swift").read_text()
+for token in (
+    "try requireOpenHand(part)", "try connectedLimb(from:part.pivot",
+    "try connectedLimb(from:chain.hinge", "part.withFingers(digits).fingers==digits",
+    "surface.contains(p,includeEdge:false)", "side(other.base,digit)*side(other.tip,digit)",
+    "clear.count>=2", "guard folds==steps || rims==steps", "back.slot<surface.slot",
+    "narrowStart:firstWidth<lastWidth", "min(firstWidth,lastWidth)*1.25",
+    "pen.hiddenEdges=(1...last).filter", "if !leg { art.shapes[s].strokeHex=color }",
+    "art.shapes[s].ink=plan.pen", "next.fingers==part.fingers",
+    "try art.validateInk()", "if protectContact", "part.profileEye.map",
+):
+    assert token in quality,token
+assert fresh.count("requireHandDeclarations(drawing.pieces,in:parts)")==2
+for route in ("in:result","in:parts","in:repaired","in:art.parts"):
+    assert "requireHandDeclarations(drawing.pieces,"+route+")" in service
+worker=app.split("private actor FilmAgentWorker {",1)[1].split("func episodeMovieDigest",1)[0]
+assert worker.index("guard portrait else")<worker.index("finishPortrait(")<worker.index("finishLinework(")
+assert "protectContact:contact" in app and "folds += plate.folds" in app
+
+# Straight and bent limb corridors, disconnected islands, and a one-row
+# jump between two strips. Reachability is via a breadth-first walk along
+# the long axis, never through a sleeve or directly from one end to another.
+def through(points,n):
+    q=deque((x,1) for x in range(-3,4) if (x,1) in points)
+    reached=set(q)
+    while q:
+        x,y=q.popleft()
+        if y==n-1:
+            return True
+        for xx in range(x-1,x+2):
+            p=(xx,y+1)
+            if p in points and p not in reached:
+                q.append(p)
+                reached.add(p)
+    return False
+
+corridors=0
+for n in range(12,101):
+    curve={(x,y) for y in range(1,n) for x in range(-3,4) if abs(x-min(y,n-y,3))<=1}
+    assert through(curve,n)
+    assert not through({(-2 if y<n//2 else 2,y) for y in range(1,n)},n)
+    gap=next(y for y in range(2,n-1) if y not in {n//4,n//2,3*n//4})
+    assert not through({(x,y) for x,y in curve if y!=gap},n)
+    corridors+=3
+
+# Permute four finger endpoints without changing the index-to-little base
+# order. Only one of the 24 fans is free of proper crossings, in either hand.
+from itertools import permutations
+def cross(p,q,r):
+    return (q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0])
+def crosses(a,b,c,d):
+    return cross(a,b,c)*cross(a,b,d)<0 and cross(c,d,a)*cross(c,d,b)<0
+fans=0
+for flip,tilt,fan in product((-1,1),range(-4,5),permutations(range(4))):
+    bones=[((flip*i*6,0),(flip*(j*7+tilt),17)) for i,j in enumerate(fan)]
+    clash=any(crosses(*bone,*other) for i,bone in enumerate(bones) for other in bones[:i])
+    assert clash==(fan!=(0,1,2,3))
+    fans+=1
+
+# Independent edge tests with a rectangular cover and actual triangular
+# cross-sections. Reversing winding must not reverse the physical taper.
+def exposed(point):
+    x,y=point
+    return not (100<=x<=126 and -290<=y<=-200)
+corners=[(104,-281),(143,-281),(143,-210),(104,-210)]
+def entire(a,b):
+    return all(exposed((a[0]+(b[0]-a[0])*i/100,a[1]+(b[1]-a[1])*i/100)) for i in range(101))
+assert [entire(a,b) for a,b in zip(corners,corners[1:]+corners[:1])]==[False,True,False,False]
+tapers=0
+for length,width,reverse in product(range(20,121,2),range(3,8),(False,True)):
+    tip=(0,length)
+    root=(-width/2,0)
+    a,b=(tip,root) if reverse else (root,tip)
+    def across(t):
+        y=(1-t)*a[1]+t*b[1]
+        return width*(1-y/length)
+    narrow=a if across(.1)<across(.9) else b
+    assert narrow==tip
+    tapers+=1
+print(f"PASS body ink reference: {corridors} limb corridors, {fans} finger fans, {tapers} fold directions and partial occlusion")

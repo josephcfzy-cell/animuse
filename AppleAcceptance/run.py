@@ -73,6 +73,9 @@ PRODUCTION = tuple(
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseLayerTranslationPreservesAnimatedZAndSetup",
 )
 EXTRA = PRODUCTION + (
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testBodyInkFollowsExposedEdgesAndLeavesContactArtUntouched",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalArmGapBetweenQuarterPointsFailsWithOrWithoutSleeve",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testRefinedOpenHandRejectsCrossingAndHollowFingerBodies",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testPortraitInkFollowsTheLidWithoutChangingGazeOrSourcePaths",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testDirectionalFinishKeepsTheDrawingAndDoesNotStackOnResume",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testPropValueContrastMustBelongToAdjoiningPlanesOnTheSubject",

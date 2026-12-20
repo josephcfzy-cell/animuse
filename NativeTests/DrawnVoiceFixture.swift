@@ -772,6 +772,33 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         return try JSONDecoder().decode(DirectorDrawing.self,from:updated).parts()
     }
 
+    func testRefinedOpenHandRejectsCrossingAndHollowFingerBodies() throws {
+        func hand(_ parts:[DirectorPart]) throws -> DirectorPart {
+            try XCTUnwrap(parts.first { $0.joint=="近臂" })
+        }
+        let valid=try hand(fingerDrawing())
+        try DirectorDrawing.requireOpenHand(valid)
+        try DirectorDrawing.requireOpenHand(valid.lookingLeft())
+        let gap=try hand(fingerDrawing { _,paths in
+            paths[3]="EDA26E M -8 -110 L -4 -110 L -4 -103 L -7 -103 L -7 -100 L -4 -100 L -4 -92 L -8 -92 Z"
+        })
+        let crossed=try hand(fingerDrawing { rows,paths in
+            rows[1][4]=0
+            rows[2][4] = -6
+            paths[3]="EDA26E M -8 -110 L -4 -110 L 2 -92 L -2 -92 Z"
+            paths[4]="EDA26E M -2 -110 L 2 -110 L -4 -89 L -8 -89 Z"
+        })
+        let wrongOrder=try hand(fingerDrawing { rows,_ in rows.swapAt(1,2) })
+        for arm in [gap,crossed,wrongOrder] {
+            XCTAssertEqual(arm.fingers?.count,5,"The original endpoint and binding checks alone still pass")
+            XCTAssertThrowsError(try DirectorDrawing.requireOpenHand(arm))
+            XCTAssertThrowsError(try DirectorDrawing.requireOpenHand(arm.lookingLeft()))
+        }
+        let missing=DirectorDrawing.Piece(part:"近臂",x:0,y:-300,paths:[],fingers:[[1,1,0,0,0,1]])
+        XCTAssertThrowsError(try DirectorDrawing.requireHandDeclarations([missing],in:[valid]))
+        XCTAssertNoThrow(try DirectorDrawing.requireHandDeclarations([],in:[valid]))
+    }
+
     func testFingerCoverageMirrorAndFallback() throws {
         let parts = try fingerDrawing()
         let arm = try XCTUnwrap(parts.first { $0.joint == "近臂" })

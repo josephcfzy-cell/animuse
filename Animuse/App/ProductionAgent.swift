@@ -3806,6 +3806,7 @@ extension DirectorService {
             let result:[DirectorPart]
             if let patch { result = try patch.apply(drawing.pieces,matching:master) }
             else { result = try master.matchedPaint(drawing.parts()) }
+            if strict { try DirectorDrawing.requireHandDeclarations(drawing.pieces,in:result) }
             return view.angle == .back ? result.map { $0.withEyes(nil) } : result
         }
         let fingerArms = DirectorPart.fingerArms(rejected ?? [])
@@ -3841,6 +3842,7 @@ extension DirectorService {
             let frontInstruction = "\nFor the approved settled front view only, draw four separate editable frontal mouth cels registered to this head. Use the same head and contour counts as required for the turn. Do not copy the side-view mouth or bake speech, the prop or expressions into the face. No line text or motion instruction is supplied."
             func takeFront(_ drawing:DirectorDrawing.Speaking) throws -> [DirectorPart] {
                 let parts = try master.matchedPaint(drawing.checkedFrontAngleParts())
+                if strict { try DirectorDrawing.requireHandDeclarations(drawing.pieces,in:parts) }
                 try DirectorDrawing.Speaking.requireFrontMouths(true,in:parts)
                 return parts
             }
@@ -3937,11 +3939,13 @@ extension DirectorService {
                 -> (parts:[DirectorPart],mouths:[[VectorShape]],guide:DirectorDrawing.Speaking.Guide?) {
                 if let patch {
                     let repaired = try patch.apply(drawing.pieces,matching:master)
+                    if board.originalLook != nil { try DirectorDrawing.requireHandDeclarations(drawing.pieces,in:repaired) }
                     let face = try drawing.checkedFace(parts:repaired,offset:0)
                     try DirectorDrawing.Speaking.preserveGuide(retainedGuide,in:repaired,replacement:face.guide)
                     return (face.parts,face.poses,face.guide)
                 }
                 let art = try drawing.checked()
+                if board.originalLook != nil { try DirectorDrawing.requireHandDeclarations(drawing.pieces,in:art.parts) }
                 let matched = try master.matchedPaint(art.parts)
                 if !addingSpeech {
                     try DirectorDrawing.Speaking.preserveGuide(retainedGuide,in:matched,replacement:art.guide)
@@ -3959,8 +3963,11 @@ extension DirectorService {
         }
         if speaking && retainedMouths?.count != 4 { throw DirectionFailure("局部返修缺少原有的四组口型。") }
         func takeInk(_ drawing:DirectorDrawing) throws -> [DirectorPart] {
-            if let patch { return try patch.apply(drawing.pieces,matching:master) }
-            return try master.matchedPaint(drawing.parts())
+            let result:[DirectorPart]
+            if let patch { result = try patch.apply(drawing.pieces,matching:master) }
+            else { result = try master.matchedPaint(drawing.parts()) }
+            if board.originalLook != nil { try DirectorDrawing.requireHandDeclarations(drawing.pieces,in:result) }
+            return result
         }
         let drawing = try await ask(DirectorDrawing.self,system:specification,input:description) {
             try validateParts(takeInk($0))

@@ -879,6 +879,7 @@ struct DirectorDrawing:Decodable {
         var hair:[[Int]]? = nil
         var fingers:[[Int]]? = nil
         var eyeGroups:[[Int]]? = nil
+        private(set) var declaresFingers = false
         private(set) var declaresEyeGroups = false
         var underpaint:[String]? = nil
         private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair, fingers, eyeGroups, underpaint }
@@ -903,6 +904,7 @@ struct DirectorDrawing:Decodable {
             hair = try? box.decode([[Int]].self,forKey:.hair)
             declaresEyeGroups = box.contains(.eyeGroups)
             eyeGroups = try? box.decode([[Int]].self,forKey:.eyeGroups)
+            declaresFingers = box.contains(.fingers) && (try? box.decodeNil(forKey:.fingers)) == false
             fingers = try? box.decode([[Int]].self,forKey:.fingers)
             if let trail = try? box.decode(Trail.self, forKey: .trail) { self.trail = trail }
             else { trail = box.whole(.trail).map { Trail(points: $0, flex: 60) } }
@@ -1560,7 +1562,7 @@ struct DirectorDrawing:Decodable {
 
     static let originalQualityInstructions = """
 
-    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. Where eyes are visible, use a curved upper lid with a clear arch, an individually drawn iris inset from the eye white, and a separate expressive tapered brow. Leave a clean gap between brow and lid. Mark only visible eyes; preserve their scale, spacing and iris pigment in the front view. Use the prescribed eyeGroups or faceInk schema, never both on the same head. Leave eyes unmarked for deliberate silhouettes and hidden faces. A directional local finish may add one restrained extra plane to exposed detail fills without cel. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
+    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Use a flowing line of action, distinct shoulder and hip angles and naturally tapering limbs. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Shape a few narrow, darker fabric planes following tension from waist, elbow or shoulder, with a long edge tapering back into the same material. Keep open hand digits separate and uncrossed in thumb-to-little order, with continuous paint along each finger axis. Do not mark a clenched hand as five open fingers. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. Where eyes are visible, use a curved upper lid with a clear arch, an individually drawn iris inset from the eye white, and a separate expressive tapered brow. Leave a clean gap between brow and lid. Mark only visible eyes; preserve their scale, spacing and iris pigment in the front view. Use the prescribed eyeGroups or faceInk schema, never both on the same head. Leave eyes unmarked for deliberate silhouettes and hidden faces. A directional local finish may add one restrained extra plane to exposed detail fills without cel. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
     """
 
     private struct Pigment:Hashable {
@@ -1729,6 +1731,93 @@ struct DirectorDrawing:Decodable {
         return seen
     }
 
+    /// In refinement a submitted five-digit rig must survive path cleanup
+    /// and binding. An absent hand specification still permits a fist, a
+    /// hidden hand, a mitten or a non-human limb.
+    static func requireHandDeclarations(_ pieces:[Piece],in parts:[DirectorPart]) throws {
+        for piece in pieces where piece.declaresFingers || piece.fingers != nil {
+            if piece.fingers?.isEmpty==true { continue }
+            guard ["近臂","远臂"].contains(piece.part),piece.fingers?.count==5,
+                  parts.first(where:{ $0.joint==piece.part })?.fingers?.count==5 else {
+                throw DirectionFailure("原画精制 · fingers 需要从拇指到小指的五组独立轮廓，指根落在掌面，指尖落在本指内。请核对路径序号和腕掌标记。非张开的手请省略此项。")
+            }
+        }
+    }
+
+    /// The five rows describe an open rest pose, not the final clenched
+    /// pose. Verify actual finger bodies independently of nail highlights.
+    static func requireOpenHand(_ part:DirectorPart) throws {
+        guard let digits=part.fingers else { return }
+        let bad=DirectionFailure("原画精制 · \(part.joint)张开的手指须各自从掌面连到指尖，四指按顺序展开，拇指和小指不能异常拉长。请重绘交叉、重叠或断开的手指。")
+        guard digits.count==5,part.withFingers(digits).fingers==digits else { throw bad }
+        let across=digits[4].base-digits[1].base
+        guard across.length>=4 else { throw bad }
+        let row=across.normalized
+        for i in 2...4 {
+            guard (digits[i].base-digits[i-1].base).dot(row)>0.4 else { throw bad }
+        }
+        let lengths=digits.map { $0.base.distance(to:$0.tip) }
+        guard lengths[0]<=lengths[2]*1.12,lengths[4]<=lengths[2]*1.08 else { throw bad }
+        func side(_ p:Vec2,_ d:DirectorPart.Finger) -> Double {
+            (p-d.base).dot((d.tip-d.base).normalized.perpendicular)
+        }
+        let bodies=digits.map { digit -> ArtProbe in
+            let shape=part.art.shapes[digit.first],ring=LiveCloth.polygon(shape)
+            return ArtProbe(slot:digit.first,layer:part.joint,owner:part.joint,ring:ring,
+                            bounds:Rect.bounding(points:ring),field:TonalField(shape))
+        }
+        for (i,digit) in digits.enumerated() {
+            try Task.checkCancellation()
+            for other in digits.prefix(i) {
+                guard digit.tip.distance(to:other.tip)>=1.5,
+                      side(other.base,digit)*side(other.tip,digit)>=0 ||
+                      side(digit.base,other)*side(digit.tip,other)>=0 else { throw bad }
+            }
+            let surface=bodies[i]
+            guard surface.field != nil,surface.ring.count>=3 else { throw bad }
+            // Distinct metadata alone cannot turn five overpainted strips
+            // into a readable hand. Allow webbing near the shared palm.
+            let clear=[0.65,0.78,0.90].filter { t in
+                let p=digit.base.lerp(digit.tip,t)
+                return !bodies.contains { $0.slot != digit.first && $0.contains(p,includeEdge:false) }
+            }
+            guard clear.count>=2 else { throw bad }
+            let offset=(digit.tip-digit.base).normalized.perpendicular*min(0.7,lengths[i]*0.07)
+            let steps=max(10,Int(ceil(lengths[i])))
+            var broad=0
+            for j in 1..<steps {
+                let p=digit.base.lerp(digit.tip,Double(j)/Double(steps))
+                guard surface.contains(p,includeEdge:false) else { throw bad }
+                if surface.contains(p-offset) && surface.contains(p+offset) { broad += 1 }
+            }
+            guard broad*2>=steps-1 else { throw bad }
+        }
+    }
+
+    /// A thin cross-section follows each long bone. Allow a curved outer
+    /// silhouette and overlapping fills, but not detached islands at the
+    /// quarter-point probes. Sleeves and costume details do not count.
+    private static func connectedLimb(from a:Vec2,to b:Vec2,paint:[ArtProbe]) throws -> Bool {
+        let span=a.distance(to:b)
+        guard span.isFinite,span<=1024 else { return false }
+        guard span>=24 else { return true }
+        let steps=Int(ceil(span/2))
+        let cross=(b-a).normalized.perpendicular*min(2.5,max(1.0,span*0.03))
+        var reachable=Set(-3...3)
+        for j in 1..<steps {
+            if j.isMultiple(of:8) { try Task.checkCancellation() }
+            let pivot=a.lerp(b,Double(j)/Double(steps))
+            var next=Set<Int>()
+            for lane in -3...3 where reachable.contains(lane) || reachable.contains(lane-1) || reachable.contains(lane+1) {
+                let p=pivot+cross*Double(lane)
+                if paint.contains(where:{ $0.contains(p,includeEdge:false) }) { next.insert(lane) }
+            }
+            if next.isEmpty { return false }
+            reachable=next
+        }
+        return true
+    }
+
     /// Read one neutral native vector stack, never the raster render, camera
     /// or unobserved silhouettes. Rear plates use native rear paint order.
     @discardableResult
@@ -1772,6 +1861,7 @@ struct DirectorDrawing:Decodable {
         }
         var sites=0
         for part in parts where ["近臂","远臂","近腿","远腿"].contains(part.joint) {
+            try requireOpenHand(part)
             guard let chain=part.limb else { continue } // No invented anatomical chain.
             try Task.checkCancellation()
             let art=[part.pivot,chain.hinge,chain.tip]+(chain.end.map { [$0] } ?? [])
@@ -1782,6 +1872,13 @@ struct DirectorDrawing:Decodable {
             }
             guard art.allSatisfy({ anchored([part.joint],near:$0,radius:8) }),paintedBetween else {
                 throw DirectionFailure("原画精制 · \(part.joint)已标记的肢体轴点落在可编辑底稿的空白处。请画完整肢体及关节叠盖，不能用袖口或配饰替代骨节。")
+            }
+            let tissue=painter.filter { $0.layer==part.joint && $0.field != nil }
+            // The optional toe or palm can turn sharply at the terminal
+            // joint. Keep its existing anchor and interval tests.
+            guard try connectedLimb(from:part.pivot,to:chain.hinge,paint:tissue),
+                  try connectedLimb(from:chain.hinge,to:chain.tip,paint:tissue) else {
+                throw DirectionFailure("原画精制 · \(part.joint)骨节之间缺少连续底色。请沿骨骼画连贯的肢体，即使衣袖或裙摆遮挡也要补齐。")
             }
             sites += art.count
         }
@@ -1811,7 +1908,7 @@ struct DirectorDrawing:Decodable {
     /// independent of the path's start command and winding.
     private static func lidProfile(_ socket:ArtProbe,shape:VectorShape,painter:[ArtProbe],
                                    outerRight:Bool,width:Double,ink:String) -> InkProfile? {
-        guard case .move(let first)?=shape.commands.first,shape.commands.last == .close,
+        guard case .move(let first)? = shape.commands.first,shape.commands.last == .close,
               (4...40).contains(shape.commands.count) else { return nil }
         let box=socket.bounds
         let step=min(0.65,box.height*0.09)
@@ -1935,6 +2032,213 @@ struct DirectorDrawing:Decodable {
         var result=parts
         result[index]=finished
         return (result,eyes.count)
+    }
+
+    /// An edge is addressed by its existing destination command. Classify
+    /// it on the dressed plate, but store widths on the original anchors
+    /// so skinning, cloth simulation and the artist's edits still drive it.
+    private struct DrawingEdge {
+        let command:Int
+        let length:Double
+        let width:Double
+        let fold:Bool
+        let narrowStart:Bool
+        let midpoint:Vec2
+    }
+
+    private static func lineEdge(_ command:Int,path:[Vec2],surface:ArtProbe,painter:[ArtProbe],
+                                 key:Vec2,fabric:Bool,weight:Double) -> DrawingEdge? {
+        let length=zip(path,path.dropFirst()).reduce(0.0) { $0+$1.0.distance(to:$1.1) }
+        guard length>=3,length<=600 else { return nil }
+        let cloth=length>=14 && fabric
+        let steps=min(15,max(3,Int(ceil(length/9))))
+        var shadow=0.0,folds=0,rims=0,side=0
+        let probe=max(0.48,min(1.25,weight*0.72))
+        var firstWidth=0.0,lastWidth=0.0
+        for j in 0..<steps {
+            let t=(Double(j)+0.5)/Double(steps)
+            var row=path
+            while row.count>2 { row=zip(row,row.dropFirst()).map { $0.0.lerp($0.1,t) } }
+            let p=row[0].lerp(row[1],t),tangent=row[1]-row[0]
+            guard tangent.length>0.01 else { return nil }
+            let normal=tangent.normalized.perpendicular
+            var offset=probe
+            var left=surface.contains(p+normal*offset,includeEdge:false)
+            var right=surface.contains(p-normal*offset,includeEdge:false)
+            // A taper can be narrower than the outer pen near its tip.
+            if cloth,!left,!right {
+                offset=0.22
+                left=surface.contains(p+normal*offset,includeEdge:false)
+                right=surface.contains(p-normal*offset,includeEdge:false)
+            }
+            let sign=left ? -1 : 1
+            guard left != right,side==0 || side==sign else { return nil }
+            side=sign
+            let out=normal*Double(sign)
+            let inner=p-out*offset,outer=p+out*offset
+            guard let front=painter.last(where:{ $0.contains(inner) }),
+                  front.layer==surface.layer,front.slot==surface.slot else { return nil }
+            if let back=painter.last(where:{ $0.contains(outer) }) {
+                // Model just one boundary of an elongated, darker facet
+                // painted over the same cloth. No lines at bone joins,
+                // across different layers, or around printed insignia.
+                guard cloth,back.layer==surface.layer,back.slot<surface.slot,
+                      let a=surface.field?.at(inner,in:surface.bounds),
+                      let b=back.field?.at(outer,in:back.bounds),a.distinguishesPlane(b),
+                      21*(b.r-a.r)+72*(b.g-a.g)+7*(b.b-a.b)>0,
+                      !surface.contains(p-out*min(26,length*0.40)) else { return nil }
+                if j==0 || j==steps-1 {
+                    var lo=offset,hi=min(26,length*0.40)
+                    for _ in 0..<7 {
+                        let mid=(lo+hi)*0.5
+                        if surface.contains(p-out*mid) { lo=mid } else { hi=mid }
+                    }
+                    if j==0 { firstWidth=lo } else { lastWidth=lo }
+                }
+                folds += 1
+            } else {
+                // A very narrow gap is usually a joint seam or an opening
+                // between overlapping cutouts. Leave it free of extra ink.
+                guard offset==probe,!painter.contains(where:{ $0.contains(p+out*(probe*2.1)) }) else { return nil }
+                rims += 1
+                shadow += out.dot(key)
+            }
+        }
+        guard folds==steps || rims==steps else { return nil }
+        let width=folds>0 ? weight*0.52 : weight*(1+0.30*shadow/Double(steps))
+        if folds>0,min(firstWidth,lastWidth)*1.25>max(firstWidth,lastWidth) { return nil }
+        return DrawingEdge(command:command,length:length,width:width,fold:folds>0,
+                           narrowStart:firstWidth<lastWidth,midpoint:path[0].lerp(path[path.count-1],0.5))
+    }
+
+    private static func bodyPen(_ shape:VectorShape,surface:ArtProbe,painter:[ArtProbe],key:Vec2,
+                                fabric:Bool,weight:Double,ink:String) -> (pen:InkProfile,rims:Int,folds:Int)? {
+        guard case .move(let first)? = shape.commands.first,shape.commands.last == .close,
+              (4...64).contains(shape.commands.count) else { return nil }
+        var edges=[DrawingEdge](),crease:DrawingEdge?,cursor=first
+        for (i,command) in shape.commands.enumerated().dropFirst() {
+            let path:[Vec2]
+            switch command {
+            case .move: return nil
+            case .line(let p): path=[cursor,p]
+            case .quad(let c,let p): path=[cursor,c,p]
+            case .cubic(let c,let d,let p): path=[cursor,c,d,p]
+            case .close: path=[cursor,first]
+            }
+            cursor=path[path.count-1]
+            // Never extend a sole below the authored floor.
+            if surface.owner.hasSuffix("腿"),path.contains(where:{ $0.y >= -2 }) { continue }
+            guard let edge=lineEdge(i,path:path,surface:surface,painter:painter,key:key,
+                                    fabric:fabric,weight:weight) else { continue }
+            if edge.fold {
+                if let prior=crease {
+                    let a=edge.midpoint,b=prior.midpoint
+                    if edge.length>prior.length ||
+                        (edge.length==prior.length && (a.y<b.y || (a.y==b.y && a.x<b.x))) { crease=edge }
+                } else { crease=edge }
+            } else { edges.append(edge) }
+        }
+        let rims=edges.count
+        if let crease { edges.append(crease) }
+        guard !edges.isEmpty else { return nil }
+        let indices=Set(edges.map(\.command))
+        let last=shape.commands.count-1
+        var pen=InkProfile(),widths=[Int:Double]()
+        pen.hiddenEdges=(1...last).filter { !indices.contains($0) }
+        for edge in edges {
+            let a=edge.command-1,b=edge.command==last ? 0 : edge.command
+            let joinsLeft=indices.contains(a==0 ? last : a)
+            let joinsRight=indices.contains(edge.command==last ? 1 : edge.command+1)
+            // A loose fold tapers down its length. Adjacent outer edges
+            // share the same width at a common anchor without a seam.
+            let start=edge.fold ? (edge.narrowStart ? 0.12 : 1.0) : (joinsLeft ? 1.0 : 0.60)
+            let end=edge.fold ? (edge.narrowStart ? 1.0 : 0.12) : (joinsRight ? 1.0 : 0.60)
+            widths[a]=max(widths[a] ?? 0,edge.width*start)
+            widths[b]=max(widths[b] ?? 0,edge.width*end)
+        }
+        pen.stops=widths.keys.sorted().map { InkStop(command:$0,width:widths[$0] ?? 0,hex:ink,time:nil) }
+        return (pen,rims,crease==nil ? 0 : 1)
+    }
+
+    static func finishLinework(_ parts:[DirectorPart],look:DirectorBoard.OriginalLook,
+                               angle:DirectorBoard.ActorAngle? = nil,previous:[DirectorPart]? = nil,
+                               protectContact:Bool = false) throws -> (parts:[DirectorPart],rims:Int,folds:Int) {
+        try Task.checkCancellation()
+        try DirectorPartLayout.check(parts)
+        try look.checked()
+        let key:Vec2
+        switch look.key {
+        case .upperLeft: key=Vec2(0.65,0.76)
+        case .upperRight: key=Vec2(-0.65,0.76)
+        case .overhead: key=Vec2(0,1)
+        case .diffuse: key = .zero
+        }
+        let painter=try artPainter(parts,angle:angle)
+        let height=VectorArt(shapes:parts.flatMap { $0.art.shapes }).bounds.height
+        let scale=min(1.8,max(0.9,height/310))
+        let shadow=DirectorCelPaint.rgb(look.shadow) ?? [0,0,0]
+        var result=parts,rims=0,folds=0
+        for (i,part) in parts.enumerated() {
+            let label=part.joint,owner=DirectorPartLayout.owners[part.joint] ?? part.joint
+            if protectContact && ["近臂","远臂","躯干"].contains(owner) { continue }
+            if previous?.contains(where:{ $0.joint==label && $0.art==part.art })==true { continue }
+            let costume=DirectorWardrobe.layers.contains(label)
+            if costume,Set(part.art.shapes.map { $0.fillHex.uppercased() }).count<=1 { continue }
+            var art=part.art,protected=Set<Int>(),digits=Set<Int>()
+            for group in part.eyeGroups ?? part.profileEye.map({ [$0] }) ?? [] {
+                if let range=group.range(in:art) { protected.formUnion(range) }
+            }
+            for finger in part.fingers ?? [] {
+                if let range=finger.slots(in:art) {
+                    protected.formUnion(range.dropFirst())
+                    digits.insert(finger.first)
+                }
+            }
+            // Never build another coat of ink on resume or overwrite a
+            // hand-authored pen. The separate portrait pass owns eye ink.
+            guard !art.shapes.indices.contains(where:{ !protected.contains($0) &&
+                (art.shapes[$0].ink != nil || art.shapes[$0].strokeHex != nil)
+            }) else { continue }
+            let fabric=costume || label=="躯干"
+            let layer=painter.filter { $0.layer==label }
+            let area=art.bounds.width*art.bounds.height
+            var strokes=0,creases=0
+            for surface in layer where !protected.contains(surface.slot) {
+                try Task.checkCancellation()
+                let s=surface.slot,shape=art.shapes[s],finger=digits.contains(s)
+                let box=surface.bounds
+                guard surface.field != nil,shape.opacity==1,shape.strokeWidth==0,
+                      shape.liquidHollow != true,shape.bucketRole==nil,
+                      let rgb=DirectorCelPaint.rgb(shape.fillHex),
+                      finger || box.width*box.height>=area*(label=="头" ? 0.11 : 0.025) else { continue }
+                // Footstep registration requires an absent strokeHex. Use
+                // the native default pen there, retaining zero source padding.
+                let leg=label=="近腿" || label=="远腿"
+                let color=leg ? "#202531" : DirectorCelPaint.colour((0..<3).map {
+                    (rgb[$0]*24+shadow[$0]*42)/100
+                })
+                let weight=finger ? min(0.76,scale*0.48) : scale
+                let nearby=painter.filter {
+                    $0.bounds.maxX>=box.minX-3 && $0.bounds.minX<=box.maxX+3 &&
+                        $0.bounds.maxY>=box.minY-3 && $0.bounds.minY<=box.maxY+3
+                }
+                guard let plan=bodyPen(shape,surface:surface,painter:nearby,key:key,
+                                       fabric:fabric,weight:weight,ink:color) else { continue }
+                if !leg { art.shapes[s].strokeHex=color }
+                art.shapes[s].ink=plan.pen
+                strokes += plan.rims
+                creases += plan.folds
+            }
+            guard strokes+creases>0 else { continue }
+            try art.validateInk()
+            let next=part.withArt(art)
+            guard next.fingers==part.fingers,next.hair==part.hair,next.eyeGroups==part.eyeGroups,
+                  next.profileEye==part.profileEye,next.frontMouths==part.frontMouths else { continue }
+            result[i]=next
+            rims += strokes
+            folds += creases
+        }
+        return (result,rims,folds)
     }
 
     /// Work on the neutral, dressed plate. The added tone travels with the

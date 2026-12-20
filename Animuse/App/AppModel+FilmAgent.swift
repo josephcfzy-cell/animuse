@@ -2387,7 +2387,10 @@ extension AppModel {
                                 input:description,
                                 validate:{ drawing in
                                     let parts = try drawing.checked().parts
-                                    if board.originalLook != nil { quality = try DirectorDrawing.requireOriginalArtQuality(parts) }
+                                    if board.originalLook != nil {
+                                        try DirectorDrawing.requireHandDeclarations(drawing.pieces,in:parts)
+                                        quality = try DirectorDrawing.requireOriginalArtQuality(parts)
+                                    }
                                     try board.requireDuelArt(parts)
                                     if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
                                     if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
@@ -2409,7 +2412,10 @@ extension AppModel {
                                 system:specification + refined,input:description,
                                 validate:{ drawing in
                                     let parts = try drawing.parts()
-                                    if board.originalLook != nil { quality = try DirectorDrawing.requireOriginalArtQuality(parts) }
+                                    if board.originalLook != nil {
+                                        try DirectorDrawing.requireHandDeclarations(drawing.pieces,in:parts)
+                                        quality = try DirectorDrawing.requireOriginalArtQuality(parts)
+                                    }
                                     try board.requireDuelArt(parts)
                                     if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
                                     if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
@@ -2585,18 +2591,27 @@ extension AppModel {
                     let lineless=["无描边","无勾线","无线稿","无轮廓线","不描边","极简","剪影",
                                   "lineless","no outlines","no linework","silhouette"].contains(where:style.contains)
                     let portrait = !bridge && !lineless
-                    let main=try await worker.finishMaterials(parts,look:look,angle:nil,previous:prior,portrait:portrait)
+                    let contact=board.needsPalm || board.shots.contains { shot in
+                        shot.duel != nil || shot.prop != nil ||
+                            shot.moves.contains(where:{ ["拥抱","共同抬举","共同搬运","共同推拉"].contains($0) })
+                    }
+                    let main=try await worker.finishMaterials(parts,look:look,angle:nil,previous:prior,
+                                                              portrait:portrait,protectContact:contact)
                     var next=bank,n=main.count,eyeCount=main.eyes
+                    var rims=main.rims,folds=main.folds
                     for view in board.actorViews where view.actor == i {
                         guard let drawing=angles[view] else { continue }
                         let plate=try await worker.finishMaterials(drawing,look:look,angle:view.angle,
-                                                                  previous:previous?.actorAngles[view],portrait:portrait)
+                                                                  previous:previous?.actorAngles[view],
+                                                                  portrait:portrait,protectContact:contact)
                         next[view]=plate.parts
                         n += plate.count
                         eyeCount += plate.eyes
+                        rims += plate.rims
+                        folds += plate.folds
                     }
                     try check()
-                    guard n>0 || eyeCount>0 else { continue }
+                    guard n+eyeCount+rims+folds>0 else { continue }
                     var candidate=result
                     candidate[i] = .drawing(main.parts)
                     do {
@@ -2610,6 +2625,9 @@ extension AppModel {
                     changed=true
                     if n>0 {
                         filmAgent.steps.append(board.cast[i].name+" · "+look.key.label+" · 新增 \(n) 处可编辑材质分色（含转面）")
+                    }
+                    if rims+folds>0 {
+                        filmAgent.steps.append(board.cast[i].name+" · 可编辑线稿 · 外轮廓 \(rims) 段，衣褶 \(folds) 段（含转面）")
                     }
                     if eyeCount>0 {
                         filmAgent.steps.append(board.cast[i].name+" · \(eyeCount) 只眼睛已加可编辑上眼线（含转面）")
@@ -4489,12 +4507,14 @@ private actor FilmAgentWorker {
     private let media = FilmAgentMedia()
 
     func finishMaterials(_ parts:[DirectorPart],look:DirectorBoard.OriginalLook,
-                         angle:DirectorBoard.ActorAngle?,previous:[DirectorPart]?,portrait:Bool) throws
-        -> (parts:[DirectorPart],count:Int,eyes:Int) {
+                         angle:DirectorBoard.ActorAngle?,previous:[DirectorPart]?,portrait:Bool,
+                         protectContact:Bool) throws -> (parts:[DirectorPart],count:Int,eyes:Int,rims:Int,folds:Int) {
         let base=try DirectorDrawing.finishMaterials(parts,look:look,angle:angle,previous:previous)
-        guard portrait else { return (base.parts,base.count,0) }
+        guard portrait else { return (base.parts,base.count,0,0,0) }
         let face=try DirectorDrawing.finishPortrait(base.parts,look:look,angle:angle,previous:previous)
-        return (face.parts,base.count,face.eyes)
+        let drawing=try DirectorDrawing.finishLinework(face.parts,look:look,angle:angle,previous:previous,
+                                                       protectContact:protectContact)
+        return (drawing.parts,base.count,face.eyes,drawing.rims,drawing.folds)
     }
 
     func episodeMovieDigest(_ url:URL) throws -> String {
