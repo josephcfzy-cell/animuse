@@ -421,8 +421,8 @@ ordered(service,"func drawActorAngle(", "master.modelSheet", "master.matchedPain
         "func redrawOriginalActor(", "master.modelSheet", "try anchor.validate(parts)",
         "try master.validate(parts)", "DirectorIdentityAnchor.fittingSpeech(", "drawing.fittedGuide(")
 ordered(movie,"var modelParts:[DirectorPart]?", "modelParts:modelParts?.map",
-        "addingSpeech:true", "modelParts = modelParts ?? reused", "master.matchedPaint(previous)",
-        "master.validateAngle(", "checkOtherView(", "modelParts = previous.parts",
+        "addingSpeech:true", "modelParts = modelParts ?? reused", "lockedColors.isEmpty ? (try? master.matchedPaint($0)) : $0",
+        "DirectorWardrobe.requirePalette(lockedColors,in:matched)", "master.validateAngle(", "checkOtherView(", "modelParts = previous.parts",
         "DirectorDrawing.detailNotes(")
 ordered(stage,"try anchor.validateAngle(drawing", "DirectorIdentityAnchor.checkOtherView(",
         "install(.drawing(drawing)")

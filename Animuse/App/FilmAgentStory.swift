@@ -2650,6 +2650,7 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
         let body: String
         let seconds: Int
         var heading: String? = nil
+        var wardrobe:DirectorWardrobe.Cue? = nil
     }
 
     let id: UUID
@@ -2667,7 +2668,21 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
         let brackets:[Character:Character] = ["“":"”","「":"」","『":"』","\"":"\"","《":"》","【":"】","（":"）"]
         var pieces:[(String,Bool)] = [], stack:[Character] = [], unit = ""
         let rawLines = text.replacingOccurrences(of:"\r\n",with:"\n").components(separatedBy:.newlines)
+        var wardrobe = [Int:DirectorWardrobe.Cue]()
+        var bodyStart = 0
         for row in rawLines {
+            if row.trimmingCharacters(in:.whitespaces).isEmpty { bodyStart += 1; continue }
+            guard let entry = try DirectorWardrobe.header(row) else { break }
+            guard wardrobe.count < 4,wardrobe[entry.index] == nil else {
+                throw DirectionFailure("正文前最多四条分集换装指令，同一集只能指定一件服饰。")
+            }
+            wardrobe[entry.index] = entry.cue
+            bodyStart += 1
+        }
+        for row in rawLines.dropFirst(bodyStart) {
+            if stack.isEmpty,try DirectorWardrobe.header(row) != nil {
+                throw DirectionFailure("分集换装指令须放在全部小说正文之前，并注明实际集号。")
+            }
             let heading = stack.isEmpty && row.range(of:#"^\s*(?:第[0-9０-９零〇一二两三四五六七八九十百千]+[章节卷幕集]|[Cc]hapter\s+[0-9]+).*$"#,
                                                      options:.regularExpression) != nil
             if heading {
@@ -2708,7 +2723,8 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
             let title = FilmMaster.nameOK(titled) ? titled : label
             let dialogue = voice.cues.reduce(0) { $0 + max(2,($1.text.count+3)/4+1) }
             let seconds = min(60,max(8,dialogue+max(3,voice.beatCount-voice.cues.count)*3+3))
-            output.append(.init(title:title,body:body,seconds:seconds,heading:heading.isEmpty ? nil : heading))
+            output.append(.init(title:title,body:body,seconds:seconds,heading:heading.isEmpty ? nil : heading,
+                                wardrobe:wardrobe[n-1]))
             buffer = ""
             guard output.count <= Self.episodeLimit else { throw Self.tooLong }
         }
@@ -2731,6 +2747,9 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
         }
         try flush()
         guard !output.isEmpty else { throw DirectionFailure("没有可制作的分集正文。") }
+        guard wardrobe.keys.allSatisfy(output.indices.contains) else {
+            throw DirectionFailure("换装指定的集号不在实际分集内；未自动移动到其他集。")
+        }
         id = UUID()
         episodes = output
     }
@@ -2770,6 +2789,7 @@ enum FilmEpisodeCastStore {
             let guide:DirectorDrawing.Speaking.Guide?
             let angles:[DirectorBoard.ActorAngle:[DirectorPart]]?
             let modelParts:[DirectorPart]?
+            let wardrobe:[String:String]?
         }
 
         let artDirection:String
@@ -2888,7 +2908,7 @@ enum FilmEpisodeCastStore {
               Set(fields.keys).isSubset(of:["artDirection","actors","voices","sets","props"]),
               let actors = fields["actors"] as? [[String:Any]],actors.count<=24,
               actors.allSatisfy({ Set($0.keys).isSubset(of:[
-                  "role","identity","parts","mouths","guide","facingRight","angles","modelParts"
+                  "role","identity","parts","mouths","guide","facingRight","angles","modelParts","wardrobe"
               ]) }),assetFieldsOnly(fields,depth:0) else { throw DirectionFailure(mismatch) }
         let bank = try PropertyListDecoder().decode(Bank.self,from:bytes)
         guard !bank.artDirection.isEmpty,bank.artDirection.utf8.count<=1440,bank.actors.count<=24,
@@ -2917,9 +2937,11 @@ enum FilmEpisodeCastStore {
                   let head = actor.parts.first(where:{ $0.joint == "头" }) else { throw DirectionFailure(mismatch) }
             try charge(actor.parts)
             let anchor = try DirectorIdentityAnchor(parts:actor.parts)
+            if let palette = actor.wardrobe { try DirectorWardrobe.requirePalette(palette,in:actor.parts) }
             if let original = actor.modelParts {
                 try charge(original)
                 _ = try DirectorIdentityAnchor(parts:original)
+                if let palette = actor.wardrobe { try DirectorWardrobe.requirePalette(palette,in:original) }
             }
             if let mouths = actor.mouths {
                 guard mouths.count == 4,mouths.allSatisfy({ (1...4).contains($0.count) })
@@ -2943,6 +2965,7 @@ enum FilmEpisodeCastStore {
             for (angle,parts) in actor.angles ?? [:] {
                 try charge(parts)
                 try anchor.validateAngle(parts,against:actor.parts)
+                if let palette = actor.wardrobe { try DirectorWardrobe.requirePalette(palette,in:parts) }
                 if angle == .front { try DirectorDrawing.Speaking.requireFrontMouths(false,in:parts) }
                 else if parts.contains(where:{ $0.frontMouths != nil }) { throw DirectionFailure(mismatch) }
             }

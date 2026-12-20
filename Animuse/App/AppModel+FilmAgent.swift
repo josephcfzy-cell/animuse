@@ -355,6 +355,27 @@ struct FilmEpisodeDraftScope: Codable, Equatable {
     let series: UUID
     let episode: Int
     let predecessor: MediaIdentity?
+    var wardrobe: DirectorWardrobe.Cue? = nil
+}
+
+/// Local proof of the accepted predecessor and the exact actor named in
+/// the user's plan. This is not a prompt, voice permission or asset upload.
+struct FilmEpisodeWardrobeProof: Codable, Equatable {
+    let cue: DirectorWardrobe.Cue
+    let actorIdentity: UUID
+    let predecessor: MediaIdentity
+
+    func requireRole(in cast:[DirectorBoard.Role]) throws {
+        guard cast.filter({ $0.name.utf8.elementsEqual(cue.actor.utf8) }).count == 1 else {
+            throw DirectionFailure("本集分镜必须实际包含你指定换装的演员，不能替换成其他角色。")
+        }
+    }
+
+    func requireStory(_ story:Project.ProductionSource.StoryState?) throws {
+        guard story?.actors.filter({ $0.id == actorIdentity && $0.name.utf8.elementsEqual(cue.actor.utf8) }).count == 1 else {
+            throw DirectionFailure("换装角色与已登记工程的演员身份不符，未采用。")
+        }
+    }
 }
 
 struct FilmAgentAssets {
@@ -377,6 +398,7 @@ struct FilmAgentAssets {
     var episodeDraftScope: FilmEpisodeDraftScope? = nil
     var episodeCast: Data? = nil
     var episodeCastNotice: String? = nil
+    var wardrobeProof: FilmEpisodeWardrobeProof? = nil
     var episodeContext: String? = nil
     var episodeThreads: Set<String>? = nil
     var usedEpisodeThreads: Set<String> = []
@@ -402,13 +424,14 @@ private struct FilmSavedComposition: Codable {
         // Keep the first approved design across later voice work and
         // successive repairs. Untouched actors need no second art copy.
         var modelParts:[DirectorPart]? = nil
+        var wardrobe:[String:String]? = nil
 
         func reflected() -> Self {
             let mirror = AffineTransform.scale(-1,1)
             return .init(role:role,parts:parts.map { $0.lookingLeft() },
                          mouths:mouths?.map { VectorArt(shapes:$0).transformed(by:mirror).shapes },guide:guide,
                          facingRight:facingRight.map { !$0 },identity:identity,angles:angles,
-                         modelParts:modelParts?.map { $0.lookingLeft() })
+                         modelParts:modelParts?.map { $0.lookingLeft() },wardrobe:wardrobe)
         }
     }
     struct Cast: Codable {
@@ -421,6 +444,48 @@ private struct FilmSavedComposition: Codable {
         let voices: [String:[FilmVoiceCasting.Take]]?
         let sets: [String:DirectorScenery]?
         let props: [String:Prop]?
+
+        static func applyingWardrobe(_ cue:DirectorWardrobe.Cue,predecessor:MediaIdentity,bytes:Data) throws
+            -> (bytes:Data,proof:FilmEpisodeWardrobeProof) {
+            let bank=try PropertyListDecoder().decode(Self.self,from:bytes)
+            let matching=bank.actors.indices.filter { bank.actors[$0].role.name.utf8.elementsEqual(cue.actor.utf8) }
+            guard matching.count == 1,let index=matching.first,let identity=bank.actors[index].identity else {
+                throw DirectionFailure("换装需要上一集已登记的同名演员，不支持别名或重新生成角色。")
+            }
+            var actors=bank.actors
+            var actor=actors[index]
+            let exact=try DirectorWardrobe.apply([cue.recolor],to:actor.parts,angles:actor.angles ?? [:])
+            let anchor=try actor.modelParts.map { try DirectorWardrobe.apply([cue.recolor],to:$0).parts }
+            var colors=actor.wardrobe ?? [:]
+            colors[cue.recolor.part]=cue.recolor.to
+            try DirectorWardrobe.requirePalette(colors,in:exact.parts)
+            if let anchor { try DirectorWardrobe.requirePalette(colors,in:anchor) }
+            for art in exact.angles.values { try DirectorWardrobe.requirePalette(colors,in:art) }
+            // Keep Role, identity, pose, all authored views, all facial and
+            // voice assignments. Write only the detached accepted-bank copy.
+            actor = .init(role:actor.role,parts:exact.parts,mouths:actor.mouths,guide:actor.guide,
+                facingRight:actor.facingRight,identity:identity,angles:exact.angles.isEmpty ? nil : exact.angles,
+                modelParts:anchor,wardrobe:colors)
+            actors[index]=actor
+            let result=try PropertyListEncoder().encode(Self(artDirection:bank.artDirection,actors:actors,
+                voices:bank.voices,sets:bank.sets,props:bank.props))
+            guard (1...FilmSavedComposition.sizeLimit).contains(result.count) else {
+                throw DirectionFailure("换装后的本机角色档案超出上限，原档未改变。")
+            }
+            return (result,.init(cue:cue,actorIdentity:identity,predecessor:predecessor))
+        }
+
+        static func requireWardrobe(_ proof:FilmEpisodeWardrobeProof,bytes:Data) throws {
+            let bank=try PropertyListDecoder().decode(Self.self,from:bytes)
+            guard let actor=bank.actors.first(where:{ $0.identity == proof.actorIdentity &&
+                      $0.role.name.utf8.elementsEqual(proof.cue.actor.utf8) }),
+                  let colors=actor.wardrobe,colors[proof.cue.recolor.part] == proof.cue.recolor.to else {
+                throw DirectionFailure("最终角色档案没有装入你确认的衣料改色，未刊登分集。")
+            }
+            try DirectorWardrobe.requirePalette(colors,in:actor.parts)
+            if let anchor=actor.modelParts { try DirectorWardrobe.requirePalette(colors,in:anchor) }
+            for angle in (actor.angles ?? [:]).values { try DirectorWardrobe.requirePalette(colors,in:angle) }
+        }
 
         /// Aliases are not identities. Refuse ambiguous typography rather than
         /// silently casting a new actor for an established name or switching
@@ -462,11 +527,15 @@ private struct FilmSavedComposition: Codable {
                 let master = try row.modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
                 let old=prior?.actors.first(where:{ $0.role.name.utf8.elementsEqual(role.name.utf8) })
                 if let old { guard old.identity == identity else { throw bad } }
+                let colors=old?.wardrobe ?? [:]
+                try DirectorWardrobe.requirePalette(colors,in:parts)
+                if let baseline=row.modelParts { try DirectorWardrobe.requirePalette(colors,in:baseline) }
                 func validate(_ art:[DirectorPart],angle:DirectorBoard.ActorAngle) throws {
                     try anchor.validateAngle(art,against:parts)
                     try master.validateAngle(art,against:parts)
                     guard angle == .front || !art.contains(where:{ $0.frontMouths != nil }) else { throw bad }
                     try DirectorDrawing.Speaking.requireFrontMouths(false,in:art)
+                    try DirectorWardrobe.requirePalette(colors,in:art)
                 }
                 var angles:[DirectorBoard.ActorAngle:[DirectorPart]] = [:]
                 // Views not present today can only come from the exact
@@ -491,8 +560,13 @@ private struct FilmSavedComposition: Codable {
                         else { throw error }
                     }
                 }
+                if !colors.isEmpty,let old {
+                    guard (old.angles ?? [:]).allSatisfy({ view,art in
+                        angles[view].map { current in current.map(\.art) == art.map(\.art) } == true
+                    }) else { throw bad }
+                }
                 return .init(role:role,parts:parts,mouths:mouths[i],guide:guides[i],facingRight:i == 0,
-                    identity:identity,angles:angles.isEmpty ? nil : angles,modelParts:row.modelParts)
+                    identity:identity,angles:angles.isEmpty ? nil : angles,modelParts:row.modelParts,wardrobe:old?.wardrobe)
             }
             let currentNames=Set(current.map { $0.role.name })
             let retained=(prior?.actors ?? []).filter { !currentNames.contains($0.role.name) }
@@ -948,8 +1022,12 @@ extension AppModel {
         func finishPending(activate:Bool) throws {
             guard let pending=try run.checkedPendingPublication() else { return }
             if let cast=pending.castReceipt {
-                _ = try FilmEpisodeCastStore.validatePending(cast,series:run.plan.id,episode:pending.index,
+                let bytes = try FilmEpisodeCastStore.validatePending(cast,series:run.plan.id,episode:pending.index,
                     publication:pending.reservation,story:pending.castStory,in:folder,library:library)
+                if let proof=pending.wardrobeProof {
+                    try proof.requireStory(pending.castStory)
+                    try FilmSavedComposition.Cast.requireWardrobe(proof,bytes:bytes)
+                }
             }
             let published = try library.publish(pending.reservation)
             var next = run
@@ -968,16 +1046,21 @@ extension AppModel {
             }
         }
         func stage(_ project:Project,kind:FilmSeriesProgress.PendingPublication.Kind,index:Int,
-                   seed:FilmEpisodeReviewSeed? = nil, castBytes:Data? = nil) throws {
+                   seed:FilmEpisodeReviewSeed? = nil, castBytes:Data? = nil,
+                   wardrobeProof:FilmEpisodeWardrobeProof? = nil) throws {
             guard run.pendingPublication == nil else { throw DirectionFailure("仍有未登记的分集工程，未重复保存。") }
             guard (kind == .episode) == (castBytes != nil) else { throw FilmMaster.Problem.source }
+            if let wardrobeProof,let castBytes {
+                try wardrobeProof.requireStory(project.productionSource?.storyState)
+                try FilmSavedComposition.Cast.requireWardrobe(wardrobeProof,bytes:castBytes)
+            }
             let receipt = try library.stagePublication(project)
             let cast = try castBytes.map { bytes in
                 try FilmEpisodeCastStore.stage(bytes,series:run.plan.id,episode:index,publication:receipt,project:project,in:folder)
             }
             var next = run
             next.pendingPublication = .init(plan:run.plan.id,kind:kind,index:index,reservation:receipt,seed:seed,
-                castReceipt:cast,castStory:cast == nil ? nil : project.productionSource?.storyState)
+                castReceipt:cast,castStory:cast == nil ? nil : project.productionSource?.storyState,wardrobeProof:wardrobeProof)
             _ = try next.checkedPendingPublication()
             try store(next)
         }
@@ -1039,7 +1122,24 @@ extension AppModel {
             if delivered == nil {
                 // Load only the exact previous delivery; old unbound runs
                 // never fall back to a single-film cast or another series.
-                let cast = try run.predecessorCast(before:i,in:folder,library:library)
+                let inheritedCast = try run.predecessorCast(before:i,in:folder,library:library)
+                let predecessor=run.deliveries.first(where:{ $0.episode == i-1 })?.castReceipt?.castIdentity
+                let cast:Data?,wardrobeProof:FilmEpisodeWardrobeProof?
+                if let cue=episode.wardrobe {
+                    guard let inheritedCast,let predecessor else {
+                        throw DirectionFailure("第 \(i+1) 集换装需要上一集已核对的角色原画，旧存档不会被猜测或替换。")
+                    }
+                    let visual=try FilmAgentStory.VoicePlan.parse("小说成片："+episode.body).story
+                    guard visual.range(of:cue.actor,options:.literal) != nil else {
+                        throw DirectionFailure("请在第 \(i+1) 集的剧情正文中写明要换装的演员："+cue.actor+"。未请求模型。")
+                    }
+                    let edited=try FilmSavedComposition.Cast.applyingWardrobe(cue,predecessor:predecessor,bytes:inheritedCast)
+                    cast=edited.bytes
+                    wardrobeProof=edited.proof
+                } else {
+                    cast=inheritedCast
+                    wardrobeProof=nil
+                }
                 // Previously adopted episodes reach their local pack/export
                 // before a later unmade episode needs model configuration.
                 guard effectivePlannerKind == .cloud, !cloudAPIKey.isEmpty else {
@@ -1053,14 +1153,18 @@ extension AppModel {
                 }) else { throw DirectionFailure("分集上下文包含仅本机要求或敏感文字，未请求模型。") }
                 let brief = "小说成片：\(episode.seconds)秒，"+episode.body
                 let draft = run.episodeDraft(i,in:folder)
-                let scope = FilmEpisodeDraftScope(series:run.plan.id,episode:i,
-                    predecessor:run.deliveries.first(where:{ $0.episode == i-1 })?.castReceipt?.castIdentity)
+                let scope = FilmEpisodeDraftScope(series:run.plan.id,episode:i,predecessor:predecessor,wardrobe:episode.wardrobe)
                 let saved = FilmSeriesProgress.isArtifact(draft) ? FilmSavedComposition.read(FilmSavedComposition.self,draft).flatMap {
                     $0.episodeDraftScope == scope && $0.brief == brief && $0.document == filmProductionDocumentID ? $0 : nil
                 } : nil
-                let castNotice = i == 0 ? nil : cast == nil
-                    ? "上一集是未登记角色原画的旧存档；本集不沿用未验证的角色原画。"
-                    : "已核对上一集角色档案，沿用名字相同且美术设计一致的角色原画。"
+                let castNotice:String?
+                if let cue=wardrobeProof?.cue {
+                    castNotice = "已按你的换装指令在本机锁定 \(cue.actor) 的\(cue.recolor.part)为 \(cue.recolor.to)，并保留原角色、已登记角度和口型。"
+                } else {
+                    castNotice = i == 0 ? nil : cast == nil
+                        ? "上一集是未登记角色原画的旧存档；本集不沿用未验证的角色原画。"
+                        : "已核对上一集角色档案，沿用名字相同且美术设计一致的角色原画。"
+                }
                 let prior = try run.plan.episodes.prefix(i).last.map {
                     try FilmAgentStory.VoicePlan.parse("小说成片："+$0.body).story
                 }
@@ -1069,10 +1173,10 @@ extension AppModel {
                 let threads = Set(FilmSeriesContinuity.openThreads(earlier).keys)
                 let usedThreads = Set(earlier.flatMap { $0.opened.map(\.id) + $0.resolved })
                 let assets = FilmAgentAssets(draft:brief,stageEpisode:{ film,seed,cast in
-                    try stage(film,kind:.episode,index:i,seed:seed,castBytes:cast)
+                    try stage(film,kind:.episode,index:i,seed:seed,castBytes:cast,wardrobeProof:wardrobeProof)
                     return { try finishPending(activate:true) }
                 },episodeDraftURL:draft,episodeDraftScope:scope,episodeCast:cast,episodeCastNotice:castNotice,
-                   episodeContext:context.isEmpty ? prior.map { String($0.suffix(360)) } : context,episodeThreads:threads,
+                   wardrobeProof:wardrobeProof,episodeContext:context.isEmpty ? prior.map { String($0.suffix(360)) } : context,episodeThreads:threads,
                    usedEpisodeThreads:usedThreads,priorHolders:FilmSeriesContinuity.knownHolders(earlier))
                 await startConversationFilm(.init(brief:brief,seconds:episode.seconds,requiresModelAPI:true),assets:assets,saved:saved)
                 try check()
@@ -1774,12 +1878,13 @@ extension AppModel {
                     _ = try board.checked(brief:brief)
                     if isEpisode {
                         try FilmSavedComposition.Cast.requireEpisodeRoles(board.cast,prior:series)
+                        try assets.wardrobeProof?.requireRole(in:board.cast)
                         for (index,actor) in saved?.actors ?? [:] {
                             guard board.cast.indices.contains(index),actor.identity != nil,
                                   actor.role.name.utf8.elementsEqual(board.cast[index].name.utf8),
                                   actor.role.design.utf8.elementsEqual(board.cast[index].design.utf8),
                                   series?.actors.first(where:{ $0.role.name.utf8.elementsEqual(actor.role.name.utf8) })
-                                    .map({ $0.identity == actor.identity }) ?? true else {
+                                    .map({ $0.identity == actor.identity && $0.wardrobe == actor.wardrobe }) ?? true else {
                                 throw DirectionFailure("本集续画原稿与已登记演员不一致，未重新绘制或配音。")
                             }
                         }
@@ -1869,6 +1974,15 @@ extension AppModel {
                             ? "Use only exact listed names for returning actors and copy their design strings verbatim. Never swap the designs of two names. Stage them freely; do not invent a costume revision for an established actor. Prior episode cast: "
                             : "If the story uses previously drawn actors, keep their exact names, designs and relative slots where possible. User-approved prior cast: "
                         instruction += "\n" + continuity + roster + "\nPrior art direction: " + series.artDirection
+                        if isEpisode {
+                            let facts=series.actors.compactMap { actor -> String? in
+                                guard let palette=actor.wardrobe,!palette.isEmpty else { return nil }
+                                return actor.role.name+": "+DirectorWardrobe.paletteFact(palette)
+                            }
+                            if !facts.isEmpty {
+                                instruction += "\nThe app has already painted these current outfit colors. They take precedence over historical color prose; keep each returning actor's design text unchanged. Do not create wardrobe changes: "+facts.joined(separator:" / ")
+                            }
+                        }
                     }
                     if let threads = assets.episodeThreads {
                         let known = threads.sorted().prefix(48).joined(separator:", ")
@@ -2031,10 +2145,12 @@ extension AppModel {
                         .init(role:role,parts:$0,mouths:resume?.mouths[i],guide:resume?.eyeGuides[i])
                     }
                     let reused = actor?.parts
+                    let lockedColors=isEpisode ? (actor?.wardrobe ?? [:]) : [:]
                     var modelParts = actor?.modelParts
                     if assets.actorIDs.indices.contains(i) {
                         sources.append(.branch(assets.actorIDs[i]))
                     } else if let reused {
+                        try DirectorWardrobe.requirePalette(lockedColors,in:reused)
                         try board.requireDuelArt(reused)
                         if trial.pairedWalk { try DirectorBoard.requirePairLegs(reused) }
                         if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:reused) }
@@ -2042,7 +2158,7 @@ extension AppModel {
                         if needsMouth, actor?.mouths == nil {
                             update("补绘已选演员的口型",0.25,"校验原演员的部件、比例和主色")
                             let art = try await client.redrawOriginalActor(i,board:board,speaking:true,original:.drawing(reused),trial:trial,
-                                modelParts:modelParts,design:actor?.role.design,addingSpeech:true)
+                                modelParts:modelParts,design:actor?.role.design,addingSpeech:true,wardrobe:lockedColors)
                             try check()
                             modelParts = modelParts ?? reused
                             filmAgent.steps.append(role.name+" · 头部与口型已对齐原颈部轴点，沿用原服装和肢体绑定")
@@ -2142,7 +2258,7 @@ extension AppModel {
                         func checkpointActor() {
                             progress?.actors[i] = .init(role:actor?.role ?? role,parts:parts,mouths:drawnMouths[i],
                                 guide:eyeGuides[i],facingRight:i == 0,identity:identity,angles:bank.isEmpty ? nil : bank,
-                                modelParts:modelParts)
+                                modelParts:modelParts,wardrobe:actor?.wardrobe)
                             saveProgress()
                         }
                         checkpointActor()
@@ -2159,7 +2275,9 @@ extension AppModel {
                             let needsPalm = board.anglePalmViews.contains(view)
                             let speaksFromFront = frontSpeakingViews.contains(view)
                             let counts = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0.art.shapes.count) })
-                            if let previous,let matched = try? master.matchedPaint(previous),
+                            let candidate=previous.flatMap { lockedColors.isEmpty ? (try? master.matchedPaint($0)) : $0 }
+                            if let matched=candidate,
+                               (try? DirectorWardrobe.requirePalette(lockedColors,in:matched)) != nil,
                                (try? anchor.validateAngle(matched,against:parts)) != nil,
                                (try? master.validateAngle(matched,against:parts)) != nil,
                                (try? DirectorIdentityAnchor.checkOtherView(matched,other:other)) != nil,
@@ -2168,9 +2286,12 @@ extension AppModel {
                                !paired || matched.allSatisfy({ counts[$0.joint] == $0.art.shapes.count }) {
                                 drawing = matched
                             } else {
+                                guard previous == nil || lockedColors.isEmpty else {
+                                    throw DirectionFailure("已有换装原画与本镜角度或口型要求不兼容，不自动重画已定稿的角度。")
+                                }
                                 update("绘制 \(role.name) 的\(view.angle.label)原画",0.36)
                                 drawing = try await client.drawActorAngle(view,board:board,original:parts,
-                                    modelParts:modelParts,design:actor?.role.design,otherView:other,speaking:speaksFromFront)
+                                    modelParts:modelParts,design:actor?.role.design,otherView:other,speaking:speaksFromFront,wardrobe:lockedColors)
                                 try check()
                             }
                             bank[view.angle] = drawing
@@ -2200,6 +2321,11 @@ extension AppModel {
             phase = "编排动作"
             var voiceScript = script
             let board = voicePlan.paced(script.board)
+            let wardrobeByActor=Dictionary(uniqueKeysWithValues:board.cast.enumerated().compactMap { i,role -> (Int,[String:String])? in
+                guard isEpisode,let colors=series?.actors.first(where:{ $0.role.name.utf8.elementsEqual(role.name.utf8) })?.wardrobe,
+                      !colors.isEmpty else { return nil }
+                return (i,colors)
+            })
             // Camera, markers, music, speech and mouth keys must share one clock.
             script.board = board
             script.shotRepair = script.shotRepair ?? saved?.repair
@@ -2297,7 +2423,7 @@ extension AppModel {
                         return images
                     },seconds:seconds,shotRepair:repair,overlapEvidence:{ shot in
                         DirectorStage.originalOverlapReview(board,in:candidate,shot:shot)
-                    },editable:DirectorVisualReview.editable(script.sources),previous:previous)
+                    },editable:DirectorVisualReview.editable(script.sources),previous:previous,wardrobe:wardrobeByActor)
                 }
                 let findings = try await inspect(film)
                 if findings.contains(where:{ !$0.issues.isEmpty }) {
@@ -2307,9 +2433,15 @@ extension AppModel {
                     var shotRepair=try DirectorShotRepair.plan(findings,board:board,brief:brief)
                     var revisedSources = script.sources
                     var revisedAngles = script.actorAngles
-                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i,angle,scope in
+                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,wardrobe:wardrobeByActor,redrawActor:{ i,angle,scope in
                         guard revisedSources.indices.contains(i) else { throw DirectionFailure("找不到需返修的角色原画。") }
                         let savedActor = progress?.actors[i]
+                        let colors=wardrobeByActor[i] ?? [:]
+                        if !colors.isEmpty {
+                            guard angle == nil,!scope.joints.isEmpty,Set(scope.joints).isDisjoint(with:colors.keys) else {
+                                throw DirectionFailure("审片需要改变已定稿的换装原画或服饰；未自动覆盖你批准的服饰。")
+                            }
+                        }
                         if let angle, case .drawing(let original) = revisedSources[i] {
                             let view = DirectorBoard.ActorView(actor:i,angle:angle)
                             let opposite = DirectorBoard.ActorView(actor:i,angle:angle == .front ? .back : .front)
@@ -2324,7 +2456,7 @@ extension AppModel {
                         let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil,original:revisedSources[i],
                             trial:DirectorStage.SupportTrial(cuts:board.cuts(seconds),brief:brief),
                             modelParts:savedActor?.modelParts,design:savedActor?.role.design,scope:scope,
-                            retainedMouths:drawnMouths[i],retainedGuide:eyeGuides[i])
+                            retainedMouths:drawnMouths[i],retainedGuide:eyeGuides[i],wardrobe:colors)
                         try check()
                         revisedSources[i] = .drawing(art.parts)
                         drawnMouths[i] = art.mouths
@@ -2386,7 +2518,7 @@ extension AppModel {
                             }
                             progress?.actors[i] = .init(role:previous?.role ?? board.cast[i],parts:parts,mouths:drawnMouths[i],
                                 guide:eyeGuides[i],facingRight:i == 0,identity:previous?.identity ?? UUID(),
-                                angles:bank.isEmpty ? nil : bank,modelParts:modelParts)
+                                angles:bank.isEmpty ? nil : bank,modelParts:modelParts,wardrobe:previous?.wardrobe)
                         }
                     }
                     saveProgress()
@@ -3196,7 +3328,7 @@ extension AppModel {
                                 try await waitForRender()
                                 return try await worker.reviewFrames(film,frames:frames)
                             },seconds:seconds,shotRepair:script.shotRepair,dialogueFrames:dialogueFrames,
-                               handoffVoiceFrames:handoffVoiceFrames)
+                               handoffVoiceFrames:handoffVoiceFrames,wardrobe:wardrobeByActor)
                             try check()
                             dialogueSamples = review.count
                             for item in review where !item.issues.isEmpty {
@@ -3483,6 +3615,7 @@ struct FilmSeriesProgress: Codable {
         var seed: FilmEpisodeReviewSeed? = nil
         var castReceipt: FilmEpisodeCastStore.Receipt? = nil
         var castStory: Project.ProductionSource.StoryState? = nil
+        var wardrobeProof: FilmEpisodeWardrobeProof? = nil
     }
 
     struct Delivery: Codable {
@@ -3492,6 +3625,7 @@ struct FilmSeriesProgress: Codable {
         // pair the new revision with the old movie / review receipt.
         var documentIdentity: MediaIdentity? = nil
         var castReceipt: FilmEpisodeCastStore.Receipt? = nil
+        var wardrobeProof: FilmEpisodeWardrobeProof? = nil
         var ready = false
         var story: Project.ProductionSource.StoryState? = nil
         var hasAudio: Bool? = nil
@@ -3549,7 +3683,13 @@ struct FilmSeriesProgress: Codable {
               Set(deliveries.map(\.episode)).count == deliveries.count else { throw bad }
         if saved.kind == .episode {
             guard saved.index == deliveries.count,Set(deliveries.map(\.episode)) == Set(0..<saved.index),
-                  masters.isEmpty,let seed=saved.seed,(saved.castReceipt == nil) == (saved.castStory == nil) else { throw bad }
+                  masters.isEmpty,let seed=saved.seed,(saved.castReceipt == nil) == (saved.castStory == nil),
+                  saved.wardrobeProof?.cue == plan.episodes[saved.index].wardrobe else { throw bad }
+            if let proof=saved.wardrobeProof {
+                guard saved.castReceipt != nil,saved.index > 0,
+                      deliveries.first(where:{ $0.episode == saved.index-1 })?.castReceipt?.castIdentity == proof.predecessor else { throw bad }
+                try proof.requireStory(saved.castStory)
+            }
             let seconds=plan.episodes[saved.index].seconds
             guard FilmAgentStory.storySeconds.contains(seconds) else { throw bad }
             let frames=seconds*24
@@ -3560,7 +3700,7 @@ struct FilmSeriesProgress: Codable {
                   seed.previewFrames.count <= 24*6,Set(seed.previewFrames).count == seed.previewFrames.count,
                   seed.previewFrames.allSatisfy({ (0..<frames).contains($0) }) else { throw bad }
         } else {
-            guard saved.seed == nil,saved.castReceipt == nil,saved.castStory == nil,saved.index == masters.count,
+            guard saved.seed == nil,saved.castReceipt == nil,saved.castStory == nil,saved.wardrobeProof == nil,saved.index == masters.count,
                   Set(deliveries.map(\.episode)) == Set(plan.episodes.indices),
                   deliveries.allSatisfy({ !$0.reviewPending }) else { throw bad }
         }
@@ -3590,7 +3730,8 @@ struct FilmSeriesProgress: Codable {
                       let story=project.productionSource?.storyState,story == pending.castStory else { throw FilmMaster.Problem.source }
             }
             deliveries.append(.init(episode:pending.index,document:pending.reservation.id,
-                documentIdentity:pending.reservation.identity,castReceipt:pending.castReceipt,story:project.productionSource?.storyState,
+                documentIdentity:pending.reservation.identity,castReceipt:pending.castReceipt,wardrobeProof:pending.wardrobeProof,
+                story:project.productionSource?.storyState,
                 hasAudio:project.audio != nil,seed:seed))
         } else {
             guard published.project.filmMaster != nil else { throw FilmMaster.Problem.source }
@@ -3607,12 +3748,21 @@ struct FilmSeriesProgress: Codable {
         guard nextEpisode > 0 else { return nil }
         let previous = deliveries.filter { $0.episode == nextEpisode-1 }
         guard previous.count == 1, let delivery=previous.first else { throw bad }
-        guard let receipt=delivery.castReceipt else { return nil }
+        guard delivery.wardrobeProof?.cue == plan.episodes[nextEpisode-1].wardrobe else { throw bad }
+        guard let receipt=delivery.castReceipt else {
+            guard delivery.wardrobeProof == nil else { throw bad }
+            return nil
+        }
         guard let identity=delivery.documentIdentity,receipt.documentIdentity == identity,
               receipt.series == plan.id,receipt.episode == nextEpisode-1,receipt.document == delivery.document,
               let story=delivery.story else { throw bad }
-        return try FilmEpisodeCastStore.restore(receipt,series:plan.id,preceding:nextEpisode,
+        let bytes=try FilmEpisodeCastStore.restore(receipt,series:plan.id,preceding:nextEpisode,
             document:delivery.document,story:story,in:folder,library:library)
+        if let proof=delivery.wardrobeProof {
+            try proof.requireStory(story)
+            try FilmSavedComposition.Cast.requireWardrobe(proof,bytes:bytes)
+        }
+        return bytes
     }
 
     func folder(in manifest:URL) -> URL {

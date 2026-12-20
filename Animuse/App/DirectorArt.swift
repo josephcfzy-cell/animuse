@@ -477,6 +477,142 @@ enum DirectorCelPaint {
     }
 }
 
+/// Explicitly authorised solid-fill replacement on a named, separately
+/// drawn garment detail. Never infer "main clothes" from shared skin/ink
+/// colours, outline shape, paint order or a model description.
+enum DirectorWardrobe {
+    struct Recolor: Codable, Hashable, Sendable {
+        let part:String
+        let from:String
+        let to:String
+    }
+
+    struct Cue: Codable, Hashable, Sendable {
+        let actor:String
+        let recolor:Recolor
+    }
+
+    struct Result {
+        let parts:[DirectorPart]
+        let angles:[DirectorBoard.ActorAngle:[DirectorPart]]
+        let changedShapes:Int
+    }
+
+    static let layers:Set<String> = ["披风","外衣","衣领","腰封","裙摆",
+                                     "远袖","远袖口","近袖","近袖口","远裤腿","近裤腿"]
+    private static let syntax = DirectionFailure("请在正文前单独写明集号、已有角色、独立纯色服饰层和两个色号，例如「第2集换装：林舟｜外衣 #AABBCC → #445566」。")
+
+    private static func rgb(_ written:String) -> String? {
+        guard written.hasPrefix("#"),let channels = DirectorCelPaint.rgb(written) else { return nil }
+        return DirectorCelPaint.colour(channels)
+    }
+
+    /// Recognise only a reserved, user-authored first-line command. A model
+    /// reply, inline dialogue, or descriptive wardrobe mention is not a cue.
+    static func header(_ text:String) throws -> (index:Int,cue:Cue)? {
+        let claim = #"^\s*第[^\s：:]{1,8}集[ \t]*换装[ \t]*[:：]"#
+        guard text.range(of:claim,options:.regularExpression) != nil else { return nil }
+        let pattern = #"^[ \t]*第([1-9][0-9]?)集[ \t]*换装[ \t]*[:：][ \t]*([\p{L}\p{N}_ ·.-]{1,32})[ \t]*[｜|][ \t]*([\p{L}]{1,6})[ \t]+(#[0-9a-fA-F]{6})[ \t]*→[ \t]*(#[0-9a-fA-F]{6})[ \t]*$"#
+        guard let regex = try? NSRegularExpression(pattern:pattern),
+              let m = regex.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)),
+              let n = Range(m.range(at:1),in:text),let episode = Int(text[n]),
+              (2...FilmEpisodePlan.episodeLimit).contains(episode),
+              let name = Range(m.range(at:2),in:text),let garment = Range(m.range(at:3),in:text),
+              let old = Range(m.range(at:4),in:text),let next = Range(m.range(at:5),in:text),
+              let from = rgb(String(text[old])),let to = rgb(String(text[next])),from != to
+        else { throw syntax }
+        let actor = text[name].trimmingCharacters(in:.whitespaces)
+        let part = String(text[garment])
+        guard !actor.isEmpty,layers.contains(part) else { throw syntax }
+        return (episode-1,.init(actor:actor,recolor:.init(part:part,from:from,to:to)))
+    }
+
+    private static func certifiedIndex(_ label:String,swatch:String,in sources:[DirectorPart],
+                                       view:String) throws -> Int {
+        let failed = DirectionFailure("\(view)的「\(label)」不是已单独分层且全部使用所选色号的实色服饰；未修改演员。")
+        guard layers.contains(label),DirectorPartLayout.owners[label] != nil,let colour = rgb(swatch),
+              let i = sources.firstIndex(where:{ $0.joint == label }),
+              sources[i].hiddenInk == nil,sources[i].frontMouths == nil,
+              (1...32).contains(sources[i].art.shapes.count) else { throw failed }
+        // All contours must assert exactly one unlinked opaque fill. A
+        // shared base swatch is not permission to modify a pattern,
+        // gradient, hair highlight, hidden underpaint or a mask operand.
+        for shape in sources[i].art.shapes {
+            guard shape.opacity==1,shape.gradient==nil,shape.paintStyle==nil,shape.styleLinks==nil,
+                  shape.ink==nil,shape.strokeHex==nil,shape.strokeWidth.isFinite,shape.strokeWidth>=0,
+                  shape.liquidMode == .normal,shape.liquidHollow != true,shape.liquidRounding==nil,
+                  shape.liquidRadiusTrack==nil,shape.paintOrderTrack==nil,shape.pointRig==nil,
+                  !shape.hasPointLabels,(4...128).contains(shape.commands.count),
+                  case .move = shape.commands[0],shape.commands.last == .close,
+                  shape.commands.dropFirst().dropLast().allSatisfy({ command in
+                      switch command {
+                      case .line,.quad,.cubic: return true
+                      case .move,.close: return false
+                      }
+                  }),
+                  DirectorCelPaint.rgb(shape.fillHex) == DirectorCelPaint.rgb(colour),
+                  PointEditing.points(in:VectorArt(shapes:[shape])).allSatisfy({ VectorPointAnimation.valid($0.position) }),
+                  DirectorIdentityAnchor.area(shape)>0.5 else { throw failed }
+        }
+        return i
+    }
+
+    /// Read back every recorded effective palette field without touching art.
+    /// Used by an accepted cast bank and by a newly authored alternate view.
+    static func requirePalette(_ colors:[String:String],in parts:[DirectorPart]) throws {
+        // An actor with no approved wardrobe changes has nothing to certify here.
+        guard !colors.isEmpty else { return }
+        guard colors.count <= layers.count else { throw syntax }
+        try DirectorPartLayout.check(parts)
+        for name in colors.keys.sorted() {
+            guard let colour = colors[name] else { throw syntax }
+            _ = try certifiedIndex(name,swatch:colour,in:parts,view:"存档视角")
+        }
+    }
+
+    static func apply(_ changes:[Recolor],to parts:[DirectorPart],
+                      angles:[DirectorBoard.ActorAngle:[DirectorPart]] = [:]) throws -> Result {
+        guard (1...4).contains(changes.count),Set(changes.map { $0.part }).count == changes.count
+        else { throw syntax }
+        let edits = try changes.map { change -> Recolor in
+            guard layers.contains(change.part),let base = rgb(change.from),let colour = rgb(change.to),base != colour
+            else { throw syntax }
+            return .init(part:change.part,from:base,to:colour)
+        }
+        var changed = 0
+        func repaint(_ sources:[DirectorPart],label:String) throws -> [DirectorPart] {
+            try DirectorPartLayout.check(sources)
+            var result = sources
+            for edit in edits {
+                try Task.checkCancellation()
+                let i = try certifiedIndex(edit.part,swatch:edit.from,in:sources,view:label)
+                var art = sources[i].art
+                for index in art.shapes.indices {
+                    let original = art.shapes[index]
+                    art.shapes[index].fillHex = edit.to
+                    // Full shape witness: compare topology/handles and
+                    // every other field, not just a layer or shape count.
+                    var proof = art.shapes[index]
+                    proof.fillHex = original.fillHex
+                    guard proof == original else { throw syntax }
+                    changed += 1
+                }
+                result[i] = sources[i].withArt(art)
+            }
+            return result
+        }
+        // Work on detached values. A missing or differently painted inherited
+        // angle fails the whole edit; never return a partly recolored actor.
+        let primary = try repaint(parts,label:"主视角")
+        var variants = angles
+        for view in angles.keys.sorted(by:{ $0.rawValue < $1.rawValue }) {
+            guard let art = angles[view] else { throw syntax }
+            variants[view] = try repaint(art,label:view.label)
+        }
+        return Result(parts:primary,angles:variants,changedShapes:changed)
+    }
+}
+
 /// Extra paint layers are children of a known anatomical part. Their
 /// order in pieces controls occlusion, independently of the bind order.
 /// Never accept arbitrary model text as a joint or parent identifier.

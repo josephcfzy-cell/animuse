@@ -26,7 +26,9 @@ ordered(series,"FilmSavedComposition.activeDrafts.insert(manifest)",".typeRegula
     "func stage(", "library.stagePublication(project)", "FilmEpisodeCastStore.stage(bytes", "next.pendingPublication =",
     "try next.checkedPendingPublication()", "try store(next)", "try finishPending(activate:false)",
     "let completed = Set(run.deliveries.map", "for (i,episode)", "if delivered == nil",
-    "run.predecessorCast(before:i,in:folder,library:library)", "guard effectivePlannerKind == .cloud",
+    "run.predecessorCast(before:i,in:folder,library:library)", "if let cue=episode.wardrobe",
+    "let inheritedCast,let predecessor", "visual.range(of:cue.actor,options:.literal)",
+    "FilmSavedComposition.Cast.applyingWardrobe(cue", "guard effectivePlannerKind == .cloud",
     "run.plan.episodes.allSatisfy", "let draft = run.episodeDraft(i,in:folder)", "FilmEpisodeDraftScope(series:run.plan.id,episode:i",
     "$0.episodeDraftScope == scope", "FilmAgentAssets(draft:brief,stageEpisode:",
     "try stage(film,kind:.episode", "try finishPending(activate:true)", "await startConversationFilm",
@@ -39,9 +41,9 @@ ordered(adopt,"saved.plan == plan.id","saved.index == deliveries.count","seed.st
     "source.shots.map(\\.frames) == cuts", "cast.documentIdentity == pending.reservation.identity",
     "documentIdentity:pending.reservation.identity,castReceipt:pending.castReceipt",
     "story:project.productionSource?.storyState", "masters.append", "pendingPublication = nil",
-    "func predecessorCast(before nextEpisode:Int", "$0.episode == nextEpisode-1", "guard let receipt=delivery.castReceipt else { return nil }",
+    "func predecessorCast(before nextEpisode:Int", "$0.episode == nextEpisode-1", "guard let receipt=delivery.castReceipt else",
     "receipt.documentIdentity == identity", "receipt.series == plan.id,receipt.episode == nextEpisode-1",
-    "FilmEpisodeCastStore.restore(receipt")
+    "FilmEpisodeCastStore.restore(receipt", "proof.requireStory(story)", "FilmSavedComposition.Cast.requireWardrobe(proof,bytes:bytes)")
 ordered(app,"var publicationOwnsMedia = false","if !publicationOwnsMedia","scratch",
     "if let stage = assets.stageEpisode","FilmSavedComposition.Cast.freezeEpisode(board:board,script:script",
     "let publish = try stage(film,seed,cast)",
@@ -66,6 +68,22 @@ ordered(freeze,"case .drawing(let parts)=script.sources[i]", "old.identity == id
     "try validate(art,angle:view.angle)", "mouths:mouths[i],guide:guides[i]", "prefix(24)",
     "options.append(.init(actor:index,voice:take.voice,pitch:take.pitch))", "PropertyListEncoder().encode(frozen)")
 assert not any(x in freeze for x in ('.pcm','.cues','miMoAPIKey','consentGrant','deliveryDigest'))
+wardrobe=between(app,"static func applyingWardrobe(","/// Aliases are not identities.")
+ordered(wardrobe,"role.name.utf8.elementsEqual(cue.actor.utf8)","let identity=bank.actors[index].identity",
+    "DirectorWardrobe.apply([cue.recolor],to:actor.parts,angles:actor.angles ?? [:])",
+    "actor.modelParts.map { try DirectorWardrobe.apply", "DirectorWardrobe.requirePalette(colors,in:exact.parts)",
+    "role:actor.role,parts:exact.parts,mouths:actor.mouths,guide:actor.guide",
+    "identity:identity,angles:exact.angles", "voices:bank.voices", "actorIdentity:identity,predecessor:predecessor")
+ordered(app,"func requireRole(in cast:","name.utf8.elementsEqual(cue.actor.utf8)","func requireStory(",
+    "$0.id == actorIdentity", "if let proof=pending.wardrobeProof", "proof.requireStory(pending.castStory)",
+    "FilmSavedComposition.Cast.requireWardrobe(proof,bytes:bytes)", "library.publish(pending.reservation)",
+    "try assets.wardrobeProof?.requireRole(in:board.cast)", "wardrobe:wardrobeByActor")
+service=(root/"Animuse/App/ProductionAgent.swift").read_text()
+ordered(service,"func inspectVisual(","current authorized base material, overrides historical color words",
+    "The app locally applied the stated current garment palette", "func repairVisualAssets(",
+    "scope.joints.isDisjoint(with:colors.keys)","guard views.keys.allSatisfy", "var revisedSets", "try await ask(DirectorScenery.self")
+assert 'input:(isEpisode ? "" : taskReference(history)) + episode' in app
+
 
 # Independent operation model, writing real local files with separate physical
 # byte payload and atomic manifest. It does not invoke the Swift journal.

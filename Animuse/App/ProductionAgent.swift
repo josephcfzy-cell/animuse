@@ -3340,13 +3340,21 @@ extension DirectorVisualReview {
     }
 }
 
+extension DirectorWardrobe {
+    /// Describes locally applied art, not the user's raw command or a
+    /// model-callable wardrobe operation. Illuminated pixels may differ.
+    static func paletteFact(_ colors:[String:String]) -> String {
+        colors.sorted(by:{ $0.key < $1.key }).map { $0.key+" "+$0.value }.joined(separator:", ")
+    }
+}
+
 extension DirectorService {
     @MainActor
     func inspectVisual(brief:String,board:DirectorBoard,render:@MainActor ([Int]) async throws -> [Data],
                        seconds:Int,shotRepair:DirectorShotRepair? = nil,overlapEvidence:((Int)->String)? = nil,
                        dialogueFrames:[Int:Int] = [:],handoffVoiceFrames:[Int:[Int:Int]] = [:],
                        editable:[Int:Set<String>] = [:],
-                       previous:[DirectorVisualReview.Shot] = []) async throws -> [DirectorVisualReview.Shot] {
+                       previous:[DirectorVisualReview.Shot] = [],wardrobe:[Int:[String:String]] = [:]) async throws -> [DirectorVisualReview.Shot] {
         let cuts = board.cuts(seconds)
         // One allocation table per round, cut on the same film clock the
         // renderer samples, so a reserved tail is never chosen or sent twice.
@@ -3453,13 +3461,20 @@ extension DirectorService {
             sentFrames.formUnion(frames)
             let choreography=String(decoding:try JSONEncoder().encode(authored),as:UTF8.self)
             let overlap=overlapEvidence?(i) ?? ""
-            let cast=board.cast.enumerated().map { "\($0.offset): \($0.element.name) \($0.element.design)" }.joined(separator:" / ")
+            let cast=board.cast.enumerated().map { i,role -> String in
+                let design="\(i): \(role.name) \(role.design)"
+                guard let colors=wardrobe[i],!colors.isEmpty else { return design }
+                return design+" (current authorized base material, overrides historical color words: "+DirectorWardrobe.paletteFact(colors)+")"
+            }.joined(separator:" / ")
             let origin=reference == nil ? nil : plan[i].returnFrom
             let grouping=DirectorVisualReview.imageGrouping(frames,reference:reference,shot:i+1,returnFrom:origin)
             let comparison=origin == nil ? DirectorVisualReview.cutReference : "\n"+DirectorVisualReview.sceneReference
             let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nPlanned holders after this shot (not necessarily on screen): "+held+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative projected overlap diagnostic (data, not proof of physical collision): "+overlap+grouping+phaseCaption+(event?.caption ?? "")
             var angleRule = shot.actorView == nil ? "" :
                 "\nFor the requested front or back view, report a clearly wrong viewing angle as a character issue and name that actor's index."
+            if !wardrobe.isEmpty {
+                angleRule += "\nThe app locally applied the stated current garment palette. Do not flag this intentional change as a design inconsistency or request reverting it. Compare the visible clothing piece under local lighting; the RGB values are base pigment, not expected pixels."
+            }
             if shot.turnIntoView == true {
                 angleRule += event?.event == .turnExit && !shot.hasTurnHandoff ?
                     " Compare the last visible transition exposure to the first settled exposures. Judge the requested angle only where actually settled." :
@@ -3496,7 +3511,7 @@ extension DirectorService {
     @MainActor
     func repairVisualAssets(_ findings:[DirectorVisualReview.Shot],brief:String,board:DirectorBoard,
                             sets:[String:DirectorScenery],props:[String:DirectorPropDrawing],
-                            shotRepair:DirectorShotRepair? = nil,
+                            shotRepair:DirectorShotRepair? = nil,wardrobe:[Int:[String:String]] = [:],
                             redrawActor: (@MainActor (Int,DirectorBoard.ActorAngle?,DirectorVisualReview.ArtScope) async throws -> Void)? = nil) async throws
         -> (sets:[String:DirectorScenery],props:[String:DirectorPropDrawing]) {
         let locations = try FilmAgentStory.locations(brief,board:board)
@@ -3537,6 +3552,18 @@ extension DirectorService {
         guard setNames.count+propNames.count+actors.count+views.count <= 3, setNames.isSubset(of:Set(sets.keys)), propNames.isSubset(of:Set(props.keys)) else {
             throw DirectionFailure("视觉返修超出本轮三件原创资产的范围，未保存工程。")
         }
+        // Reject an unapproved wardrobe redraw before any repair requests,
+        // including scene/prop repair that precedes actor callbacks below.
+        for (i,scope) in actors {
+            if let colors=wardrobe[i],!colors.isEmpty {
+                guard !scope.joints.isEmpty,scope.joints.isDisjoint(with:colors.keys) else {
+                    throw DirectionFailure("审片建议涉及已经锁定的服饰，未自动覆盖你批准的换装。")
+                }
+            }
+        }
+        guard views.keys.allSatisfy({ wardrobe[$0.actor]?.isEmpty ?? true }) else {
+            throw DirectionFailure("审片建议重画已换装的独立角度，未自动覆盖已定稿的原画。")
+        }
         var revisedSets = sets, revisedProps = props
         let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:locations)
         let requestedLayers = try DirectorStage.focusRequirements(brief,board:board,places:locations)
@@ -3573,7 +3600,7 @@ extension DirectorService {
     func drawActorAngle(_ view:DirectorBoard.ActorView,board:DirectorBoard,original:[DirectorPart],
                         modelParts:[DirectorPart]? = nil,design:String? = nil,
                         otherView:[DirectorPart]? = nil,speaking:Bool = false,scope:DirectorVisualReview.ArtScope = .init(),
-                        rejected:[DirectorPart]? = nil) async throws -> [DirectorPart] {
+                        rejected:[DirectorPart]? = nil,wardrobe:[String:String] = [:]) async throws -> [DirectorPart] {
         let role = board.cast[view.actor]
         let anchor = try DirectorIdentityAnchor(parts:original)
         let master = try modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
@@ -3591,8 +3618,11 @@ extension DirectorService {
         if view.angle == .front,let line = original.first(where:{ $0.joint == "头" })?.eyeLine {
             eyeLine = " Match the master eye centre at \(Int((100*line.y).rounded()))% from the top of the head, eye height \(Int((100*line.height).rounded()))% of head height."
         }
-        let input = [role.name+" · "+(design ?? role.design),board.sharedArtDirection,
+        var input = [role.name+" · "+(design ?? role.design),board.sharedArtDirection,
                      anchor.prompt,master.modelSheet].joined(separator:"\n")
+        if !wardrobe.isEmpty {
+            input += "\nCurrent material fact (supersedes old color prose only). Copy this exact uniform opaque fill on each named cloth layer: "+DirectorWardrobe.paletteFact(wardrobe)
+        }
         let legs = board.turnArtHint(view.actor,view:view) + DirectorBoard.hingeArtInstruction
         let patch:DirectorDrawing.Retouch?
         if scope.joints.isEmpty { patch = nil }
@@ -3613,6 +3643,7 @@ extension DirectorService {
             : DirectorDrawing.Retouch.instructions+"\nCurrent view: "+viewText+eyeLine
         let reference = input+(patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
         func validateAngleInk(_ parts:[DirectorPart]) throws {
+            try DirectorWardrobe.requirePalette(wardrobe,in:parts)
             if view.angle == .front,let rejected { try DirectorPart.preserveEyes(rejected,in:parts) }
             try DirectorPart.preserveFingers(fingerArms,in:parts)
             try anchor.validateAngle(parts,against:original)
@@ -3656,7 +3687,7 @@ extension DirectorService {
                              trial:DirectorStage.SupportTrial? = nil,modelParts:[DirectorPart]? = nil,
                              design:String? = nil,addingSpeech:Bool = false,
                              scope:DirectorVisualReview.ArtScope = .init(),retainedMouths:[[VectorShape]]? = nil,
-                             retainedGuide:DirectorDrawing.Speaking.Guide? = nil) async throws
+                             retainedGuide:DirectorDrawing.Speaking.Guide? = nil,wardrobe:[String:String] = [:]) async throws
         -> (parts:[DirectorPart],mouths:[[VectorShape]]?,guide:DirectorDrawing.Speaking.Guide?) {
         guard board.cast.indices.contains(i) else { throw DirectionFailure("原创角色序号无效。") }
         guard case .drawing(let parts) = original else {
@@ -3687,15 +3718,19 @@ extension DirectorService {
             specification += "\nKeep an editable eye and brow via faceInk."
             if retainedGuide?.pupilInk != nil { specification += " Preserve pupilInk with safe pupil travel." }
         }
-        let description = [role.name+" · "+(design ?? role.design)+(i == 0 ? " facing right" : " facing left"),
+        var description = [role.name+" · "+(design ?? role.design)+(i == 0 ? " facing right" : " facing left"),
                            "Shared art direction: "+board.sharedArtDirection,anchor.prompt,master.modelSheet].joined(separator:"\n")
             + (patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
+        if !wardrobe.isEmpty {
+            description += "\nDo not alter the app-approved costume. Current pigment takes precedence over historical color prose: "+DirectorWardrobe.paletteFact(wardrobe)
+        }
         let priorDrawing = parts
         if !speaking,patch == nil,parts.contains(where:{ $0.eyeGroups != nil }) {
             specification += "\nKeep all editable eyeGroups and existing pupil travel."
         }
         let counts = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0.art.shapes.count) })
         func validateParts(_ parts:[DirectorPart]) throws {
+            try DirectorWardrobe.requirePalette(wardrobe,in:parts)
             if !speaking { try DirectorPart.preserveEyes(priorDrawing,in:parts) }
             try DirectorPart.preserveFingers(fingerArms,in:parts)
             try anchor.validate(parts)
