@@ -764,13 +764,15 @@ extension AppModel {
     }
 
     func filmSeriesArtifact(_ delivery:FilmSeriesProgress.Delivery, in run:FilmSeriesProgress, movie:Bool) -> URL? {
-        guard delivery.episode >= 0, let manifest = filmProgressURL("episodes") else { return nil }
+        guard run.plan.episodes.indices.contains(delivery.episode), !delivery.reviewPending,
+              let manifest = filmProgressURL("episodes") else { return nil }
         let file = run.folder(in:manifest).appendingPathComponent(run.fileName(delivery.episode,movie:movie))
         return FilmSeriesProgress.isArtifact(file) ? file : nil
     }
 
     func filmSeriesMovie(_ run:FilmSeriesProgress) -> URL? {
-        guard run.finished, run.combined == true, let manifest = filmProgressURL("episodes") else { return nil }
+        guard run.finished, run.combined == true, run.combinedDigest != nil, !run.deliveries.contains(where:{ $0.reviewPending }),
+              let manifest = filmProgressURL("episodes") else { return nil }
         let movie = run.combinedURL(in:run.folder(in:manifest))
         return FilmSeriesProgress.isArtifact(movie) ? movie : nil
     }
@@ -826,6 +828,7 @@ extension AppModel {
         var movies: [BatchMovie] = []
         run.finished = false
         run.combined = false
+        run.combinedDigest = nil
         chatBusy = true
         defer { chatBusy = false }
         func check() throws {
@@ -885,13 +888,32 @@ extension AppModel {
                 }
             }
             guard let delivered else { throw FilmMaster.Problem.source }
-            if !FilmSeriesProgress.isArtifact(package) {
-                try await worker.writePackage(document:delivered.document,to:package)
+            guard let index = run.deliveries.firstIndex(where:{ $0.episode == i }) else { throw FilmMaster.Problem.source }
+            do {
+                let digest = try await worker.verifiedPackage(delivered,at:package)
+                try check()
+                run.deliveries[index].packageHold = nil
+                if delivered.packageDigest == nil {
+                    run.deliveries[index].packageDigest = digest
+                    // A legacy MP4 receipt did not bind a package. Recheck
+                    // that pair locally, even if the MP4 bytes still match.
+                    run.deliveries[index].invalidateReview()
+                    try save()
+                }
+            } catch {
+                try check()
+                // Preserve the distinction between a first write and a
+                // missing/substituted frozen file after invalidating "ready".
+                if delivered.ready || delivered.movieDigest != nil || delivered.packageDigest != nil ||
+                    FileManager.default.fileExists(atPath:package.path) {
+                    run.deliveries[index].packageHold = true
+                }
+                run.deliveries[index].invalidateReview()
+                try save()
+                throw error
             }
-            try check()
             let spec = try await worker.spec(for:delivered,seconds:episode.seconds)
             let clip = BatchMovie(url:video,spec:spec)
-            guard let index = run.deliveries.firstIndex(where:{ $0.episode == i }) else { throw FilmMaster.Problem.source }
             let priorStatus = filmAgent.status
             defer {
                 if activeChatSessionID == session { filmAgent.status = priorStatus }
@@ -914,7 +936,8 @@ extension AppModel {
                 } else {
                     // A saved episode with an interrupted export needs only a
                     // render retry. It never sends a new model or voice request.
-                    let episodeMaster = try await worker.master(title:episode.title,items:[(episode.title,package)])
+                    guard let digest = run.deliveries[index].packageDigest else { throw FilmMaster.Problem.source }
+                    let episodeMaster = try await worker.master(title:episode.title,items:[(episode.title,package,digest)])
                     let movie = try await NativeFilmMaster.render(project:episodeMaster,
                         settings:.init(includeAudio:true,halfSize:false),directory:folder,
                         recoverCuts:true,recoveryDocument:run.plan.id.uuidString+"-episode-\(i)",progress:{ _ in })
@@ -931,21 +954,23 @@ extension AppModel {
                         needsReview:freshReport.needsReview,note:nil)
                 } else {
                     filmAgent.status = "第 \(i+1) 集 · 本机复检画面与音轨"
-                    let result = try await worker.recheck(clip,package:package,delivery:delivered)
+                    let result = try await worker.recheck(clip,package:package,delivery:run.deliveries[index])
                     guard try await worker.movieDigest(video) == digest else { throw BatchRenderProblem.badMedia }
                     run.deliveries[index].record(digest:digest,shots:result.shots,
                         needsReview:result.needsReview,note:result.note)
                 }
             }
             try check()
-            movies.append(clip)
+            guard let reviewed = run.deliveries[index].movieDigest else { throw BatchRenderProblem.badMedia }
+            movies.append(BatchMovie(url:video,spec:spec,digest:reviewed))
             run.deliveries[index].hasAudio = spec.hasAudio
             run.deliveries[index].ready = true
             try save()
         }
 
-        let packages = run.plan.episodes.indices.map { i in
-            (run.plan.episodes[i].title,folder.appendingPathComponent(run.fileName(i,movie:false)))
+        let packages = try run.plan.episodes.indices.map { i -> (String,URL,String) in
+            guard let digest=run.deliveries.first(where:{ $0.episode == i })?.packageDigest else { throw FilmMaster.Problem.source }
+            return (run.plan.episodes[i].title,folder.appendingPathComponent(run.fileName(i,movie:false)),digest)
         }
         let volumes = try await worker.volumes(packages)
         for (i,items) in volumes.groups.enumerated() where run.masters.count <= i {
@@ -966,7 +991,7 @@ extension AppModel {
             try check()
             guard movies.count == run.plan.episodes.count else { throw FilmMaster.Problem.source }
             do {
-                try await worker.join(movies,to:run.combinedURL(in:folder))
+                run.combinedDigest = try await worker.join(movies,to:run.combinedURL(in:folder))
             } catch {
                 try check()
                 throw DirectionFailure("分集已保存，整片合成失败。可继续合成，无需重新请求分镜。"+error.localizedDescription)
@@ -3134,10 +3159,12 @@ struct FilmSeriesProgress: Codable {
         var needsReview: Bool? = nil
         var seed: FilmEpisodeReviewSeed? = nil
         var movieDigest: String? = nil
+        var packageDigest: String? = nil
+        var packageHold: Bool? = nil // a rejected legacy file cannot become a fresh write if removed
         var reviewNote: String? = nil
 
         var reviewPending: Bool {
-            !ready || movieDigest == nil || needsReview == nil || reviewShots == nil
+            !ready || packageDigest == nil || movieDigest == nil || needsReview == nil || reviewShots == nil
         }
         var requiresAttention: Bool {
             reviewPending || needsReview == true || !(reviewShots ?? []).isEmpty || reviewNote != nil
@@ -3165,6 +3192,7 @@ struct FilmSeriesProgress: Codable {
     // Older jobs retain the original episodes-only delivery policy.
     var combine: Bool? = nil
     var combined: Bool? = nil
+    var combinedDigest: String? = nil
     var deliveries: [Delivery] = []
     var masters: [String] = []
     var oversized: [String] = []
@@ -3189,12 +3217,120 @@ struct FilmSeriesProgress: Codable {
     }
 }
 
-private actor FilmEpisodeWorker {
-    func writePackage(document:String,to destination:URL) throws {
-        let (project,_) = try ProjectStore.library.open(id:document)
-        let sound = project.audio.flatMap { ProjectStore.audioURL(fileName:$0.fileName) }
+/// A digest here binds a *locally accepted* editable package, not a model
+/// assertion or an author signature. Only migrate an old package after checking
+/// the decoded project AND every original sound byte against its own document.
+enum FilmSeriesPackageReceipt {
+    static let migrationLimit = 192 * 1024 * 1024
+    static let mismatch = "分集工程包与存档不一致。原文件已保留；请恢复原工程包后在本机复检。"
+
+    static func verifiedFile(_ file:URL, digest:String) throws -> URL {
+        guard FilmSeriesProgress.isArtifact(file), try BatchCheckpoint.digest(file) == digest
+        else { throw DirectionFailure(mismatch) }
+        return file
+    }
+
+    /// A share sheet may request the URL now but copy it later, after a
+    /// concurrent re-export has atomically replaced the original pathname.
+    /// Give it a separately verified, immutable copy in the OS temp cache.
+    static func shareSnapshot(_ original:URL,digest:String,in cache:URL) throws -> URL {
+        guard digest.utf8.count == 64, digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              FilmSeriesProgress.isArtifact(original) else { throw DirectionFailure(mismatch) }
+        let fm=FileManager.default, folder=cache.appendingPathComponent(digest,isDirectory:true)
+        try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+        let out=folder.appendingPathComponent(original.lastPathComponent)
+        // Never serve a stale cached snapshot when the user requested today's
+        // file and the live asset no longer matches its recorded receipt.
+        _ = try verifiedFile(original,digest:digest)
+        if fm.fileExists(atPath:out.path) { return try verifiedFile(out,digest:digest) }
+        let stage=folder.appendingPathComponent(UUID().uuidString+".tmp")
+        defer { try? fm.removeItem(at:stage) }
+        try fm.copyItem(at:original,to:stage)
+        _ = try verifiedFile(stage,digest:digest)
+        do { try fm.moveItem(at:stage,to:out) }
+        catch { return try verifiedFile(out,digest:digest) } // another share may have won
+        return out
+    }
+
+    /// Decode the exact verified bytes, rather than hashing a path and then
+    /// reopening it to decode possibly different data. Native iOS file and
+    /// in-memory digests both use SHA-256. Limit peak readback on the phone.
+    static func boundData(_ file:URL,digest:String) throws -> Data {
+        let attrs = try FileManager.default.attributesOfItem(atPath:file.path)
+        guard attrs[.type] as? FileAttributeType == .typeRegular, let n=(attrs[.size] as? NSNumber)?.intValue,
+              (22...migrationLimit).contains(n) else { throw DirectionFailure(mismatch) }
+        let data = try Data(contentsOf:file)
+        guard data.count == n, PortableMedia.fingerprint(data).sha256 == digest else { throw DirectionFailure(mismatch) }
+        return data
+    }
+
+    static func verifyLegacy(_ data:Data, project:Project, sourceDirectory:URL) throws {
+        let memberNames = try ProjectPack.storedMemberNames(data,byteLimit:migrationLimit,
+            memberLimit:AudioArrangement.maximumClips+2)
+        let pack = try ProjectPack.loadSources(data)
+        let master = project.audio?.fileName
+        var expected:Set<String> = ["project.json"]
+        guard pack.project == project, pack.audioName == master, (pack.audio == nil) == (master == nil)
+        else { throw DirectionFailure(mismatch) }
+        func compare(_ data:Data,_ name:String) throws {
+            try Task.checkCancellation()
+            guard !data.isEmpty, let file = DocumentLibrary.audioURL(fileName:name,in:sourceDirectory),
+                  let n = try file.resourceValues(forKeys:[.fileSizeKey]).fileSize, n == data.count,
+                  try Data(contentsOf:file,options:.mappedIfSafe) == data else { throw DirectionFailure(mismatch) }
+        }
+        if let master, let audio=pack.audio {
+            expected.insert("audio/"+master)
+            try compare(audio,master)
+        }
+        for (name,data) in pack.sources where name != master {
+            expected.insert("mixer/"+name)
+            try compare(data,name)
+        }
+        guard memberNames == expected else { throw DirectionFailure(mismatch) }
+    }
+
+    /// Never replace an existing package on a failed migration or digest check.
+    /// A previously published but missing package is not recreated from a
+    /// potentially edited library document and paired with yesterday's movie.
+    static func resolve(file:URL, delivery:FilmSeriesProgress.Delivery, sourceDirectory:URL,
+                        source:() throws -> Project) throws -> String {
+        if let expected = delivery.packageDigest {
+            _ = try verifiedFile(file,digest:expected)
+            return expected
+        }
+        let attrs: [FileAttributeKey:Any]?
+        do { attrs = try FileManager.default.attributesOfItem(atPath:file.path) }
+        catch let e as CocoaError where e.code == .fileNoSuchFile || e.code == .fileReadNoSuchFile { attrs = nil }
+        if let attrs {
+            guard attrs[.type] as? FileAttributeType == .typeRegular, let size = (attrs[.size] as? NSNumber)?.intValue,
+                  (22...migrationLimit).contains(size) else { throw DirectionFailure(mismatch) }
+            let before = try BatchCheckpoint.digest(file)
+            let bytes = try Data(contentsOf:file,options:.mappedIfSafe)
+            guard bytes.count == size else { throw DirectionFailure(mismatch) }
+            try verifyLegacy(bytes,project:source(),sourceDirectory:sourceDirectory)
+            _ = try verifiedFile(file,digest:before)
+            return before
+        }
+        guard delivery.packageHold != true, !delivery.ready, delivery.movieDigest == nil else { throw DirectionFailure(mismatch) }
+        let project = try source()
+        let sound = project.audio.flatMap { DocumentLibrary.audioURL(fileName:$0.fileName,in:sourceDirectory) }
         guard project.audio == nil || sound != nil else { throw FilmMaster.Problem.mix }
-        try ProjectPack.save(project,audioURL:sound,to:destination,sourceDirectory:ProjectStore.audioDirectory)
+        let fm = FileManager.default
+        let staged = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString+".animuse-pack")
+        defer { try? fm.removeItem(at:staged) }
+        try ProjectPack.save(project,audioURL:sound,to:staged,sourceDirectory:sourceDirectory)
+        let digest = try BatchCheckpoint.digest(staged)
+        try Task.checkCancellation()
+        try fm.moveItem(at:staged,to:file) // no overwrite if a destination appeared
+        return digest
+    }
+}
+
+private actor FilmEpisodeWorker {
+    func verifiedPackage(_ delivery:FilmSeriesProgress.Delivery,at url:URL) throws -> String {
+        try FilmSeriesPackageReceipt.resolve(file:url,delivery:delivery,sourceDirectory:ProjectStore.audioDirectory) {
+            try ProjectStore.library.open(id:delivery.document).0
+        }
     }
 
     func spec(for delivery:FilmSeriesProgress.Delivery,seconds:Int) throws -> BatchMovieSpec {
@@ -3236,7 +3372,8 @@ private actor FilmEpisodeWorker {
         let previewFrames = seed?.previewFrames ?? []
         var preview = [Int:[UInt8]]()
         if seed == nil || seed?.compareMix == true || !previewFrames.isEmpty {
-            let pack = try ProjectPack.loadSources(Data(contentsOf:package,options:.mappedIfSafe))
+            guard let digest=delivery.packageDigest else { throw FilmMaster.Problem.source }
+            let pack = try ProjectPack.loadSources(FilmSeriesPackageReceipt.boundData(package,digest:digest))
             if seed == nil {
                 // Older jobs may lack the original story verdict. Do not infer
                 // approval from a technically sound file.
@@ -3285,17 +3422,27 @@ private actor FilmEpisodeWorker {
         return (flagged.sorted(),!notes.isEmpty || !flagged.isEmpty,notes.isEmpty ? nil : notes.joined(separator:"。"))
     }
 
-    func join(_ movies:[BatchMovie],to destination:URL) async throws {
-        try Task.checkCancellation()
-        if movies.count == 1, movies.first?.url == destination { return }
+    func join(_ movies:[BatchMovie],to destination:URL) async throws -> String {
+        func verifyInputs() throws {
+            for movie in movies {
+                try Task.checkCancellation()
+                guard let digest=movie.digest else { throw BatchRenderProblem.badMedia }
+                _ = try FilmSeriesPackageReceipt.verifiedFile(movie.url,digest:digest)
+            }
+        }
+        try verifyInputs()
+        if movies.count == 1, let only=movies.first, only.url == destination, let digest=only.digest { return digest }
         let plan = try BatchReelPlan(movies)
         let temp = destination.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at:temp) }
-        // assemble verifies the output time grid before returning. Replace the
-        // previous delivery only after the entire new movie has been read.
+        // Recheck the inputs after the asynchronous export, and receipt the
+        // temporary output before atomically publishing that exact file.
         try await NativeBatchReel.assemble(plan,to:temp,progress:{ _ in })
+        try verifyInputs()
+        let digest = try BatchCheckpoint.digest(temp)
         try Task.checkCancellation()
         guard rename(temp.path,destination.path) == 0 else { throw FilmMaster.Problem.source }
+        return digest
     }
 
     func copyVideo(_ video:URL,to destination:URL) throws {
@@ -3306,8 +3453,8 @@ private actor FilmEpisodeWorker {
         guard rename(temp.path,destination.path) == 0 else { throw FilmMaster.Problem.source }
     }
 
-    func volumes(_ packages:[(String,URL)]) throws -> (groups:[[(String,URL)]],oversized:[String]) {
-        var groups:[[(String,URL)]] = [], current:[(String,URL)] = [], bytes = 0, oversized:[String] = []
+    func volumes(_ packages:[(String,URL,String)]) throws -> (groups:[[(String,URL,String)]],oversized:[String]) {
+        var groups:[[(String,URL,String)]] = [], current:[(String,URL,String)] = [], bytes = 0, oversized:[String] = []
         for item in packages {
             try Task.checkCancellation()
             guard FilmSeriesProgress.isArtifact(item.1), let size = try item.1.resourceValues(forKeys:[.fileSizeKey]).fileSize
@@ -3326,15 +3473,16 @@ private actor FilmEpisodeWorker {
         return (groups,oversized)
     }
 
-    func master(title:String,items:[(String,URL)]) async throws -> Project {
+    func master(title:String,items:[(String,URL,String)]) async throws -> Project {
         guard !items.isEmpty else { throw FilmMaster.Problem.empty }
         var project = Project(name:title)
         project.canvasWidth = 1920; project.canvasHeight = 1080; project.fps = 24
-        for (title,file) in items {
+        for (title,file,digest) in items {
             try Task.checkCancellation()
             let staged = try await NativeFilmMaster.stage(url:file,project:project,replacing:nil)
             guard let source = staged.filmMaster?.sources.last, let index = staged.filmMaster?.sources.count,
                   FilmMaster.nameOK(title) else { throw FilmMaster.Problem.title }
+            guard PortableMedia.fingerprint(source.pack).sha256 == digest else { throw DirectionFailure(FilmSeriesPackageReceipt.mismatch) }
             project = staged
             try project.editFilmMaster { $0.cuts.append(.init(source:index,start:0,count:source.frames,scene:title)) }
         }

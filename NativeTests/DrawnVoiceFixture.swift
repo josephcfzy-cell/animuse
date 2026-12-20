@@ -2346,6 +2346,46 @@ final class DirectorIdentityAnchorTests: XCTestCase {
         XCTAssertEqual(wrist.edge(ring[0],ring[1],ring[0],ring[1]),1)
     }
 
+    func testDrapeGuardsDiagonalAndConcavePaintIslandsButAllowsAuthoredOverlap() {
+        func shape(_ p:[Vec2]) -> VectorShape {
+            VectorShape(fillHex:"#784166",commands:[.move(p[0])]+p.dropFirst().map { .line($0) }+[.close])
+        }
+        func cap(_ p:[Vec2],_ q:[Vec2],_ u:Vec2,_ v:Vec2) -> Double {
+            let base = VectorArt(shapes:[shape(p),shape(q)])
+            let to = VectorArt(shapes:[shape(p.map { $0+u }),shape(q.map { $0+v })])
+            return LiveCloth.surfaceLimit(base,to,matrix:.identity,obstacles:[])
+        }
+        // Positive distance but strongly overlapping AABBs. Both ends of
+        // the full step are disjoint; the second ribbon tunnels in between.
+        let a = [Vec2(0,0),Vec2(40,40),Vec2(40,44),Vec2(0,4)]
+        let b = a.map { $0+Vec2(0,12) }
+        let fall = Vec2(0,-24)
+        let g = cap(a,b,.zero,fall)
+        XCTAssertGreaterThan(g,0.1)
+        XCTAssertLessThan(g,8.0/24)
+        XCTAssertGreaterThanOrEqual((8-24*g)/sqrt(2.0),1.41)
+        XCTAssertEqual(g,cap(b,a,fall,.zero),accuracy:1e-8)
+        XCTAssertEqual(g,cap(a,b,Vec2(19,21),Vec2(19,-3)),accuracy:1e-8)
+        XCTAssertEqual(cap(a,b,fall,fall),1)
+        XCTAssertEqual(cap(a,b,.zero,-fall),1)
+        // The tab sits in the empty notch, NOT inside U's filled interior.
+        let u = [Vec2(0,0),Vec2(40,0),Vec2(40,40),Vec2(32,40),
+                 Vec2(32,8),Vec2(8,8),Vec2(8,40),Vec2(0,40)]
+        let tab = [Vec2(14,18),Vec2(22,18),Vec2(22,25),Vec2(14,25)]
+        let stop = cap(u,tab,.zero,Vec2(30,0))
+        XCTAssertGreaterThan(stop,0)
+        XCTAssertLessThan(stop,10.0/30)
+        // Highlights intentionally inside a base, authored touching paint,
+        // and crossing shapes with all corners outside must remain separate
+        // paint operations, not be pushed apart by the wardrobe simulation.
+        let outer = [Vec2(-10,-10),Vec2(50,-10),Vec2(50,50),Vec2(-10,50)]
+        XCTAssertEqual(cap(outer,tab,.zero,Vec2(80,0)),1)
+        XCTAssertEqual(cap(a,a.map { $0+Vec2(0,4) },.zero,fall),1)
+        let h = [Vec2(-8,-1),Vec2(8,-1),Vec2(8,1),Vec2(-8,1)]
+        let v = [Vec2(-1,-8),Vec2(1,-8),Vec2(1,8),Vec2(-1,8)]
+        XCTAssertEqual(cap(h,v,.zero,fall),1)
+    }
+
     func testLiveDrapeIsSeekableAndUsesEditedMotionWithoutRebaking() throws {
         let cape = DirectorPart("披风",-42,-386,Self.box("713141",-137,-397,250,350))
         var film = Project()

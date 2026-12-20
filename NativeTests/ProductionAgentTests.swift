@@ -110,6 +110,9 @@ final class ProductionAgentTests:XCTestCase {
                                          storyReservation:false,compareMix:true,previewFrames:[10,24,35])
         item.seed = seed
         item.record(digest:"old",shots:[2,1,2],needsReview:false,note:nil)
+        XCTAssertTrue(item.reviewPending) // old MP4-only review cannot approve the editable package
+        XCTAssertFalse(item.matchesReview("old"))
+        item.packageDigest="frozen-package"
         XCTAssertEqual(item.reviewShots,[1,2])
         XCTAssertTrue(item.requiresAttention)
         XCTAssertTrue(item.matchesReview("old"))
@@ -118,6 +121,7 @@ final class ProductionAgentTests:XCTestCase {
         let data = try PropertyListEncoder().encode(item)
         var restored = try PropertyListDecoder().decode(FilmSeriesProgress.Delivery.self,from:data)
         XCTAssertTrue(restored.reviewPending)
+        XCTAssertEqual(restored.packageDigest,"frozen-package")
         XCTAssertEqual(restored.seed?.starts,[0,48,96,144])
         XCTAssertEqual(restored.seed?.previewFrames,[10,24,35])
         XCTAssertFalse(restored.matchesReview("old"))
@@ -127,6 +131,64 @@ final class ProductionAgentTests:XCTestCase {
         restored.record(digest:"new",shots:[],needsReview:false,note:nil)
         XCTAssertFalse(restored.requiresAttention)
         XCTAssertTrue(restored.matchesReview("new"))
+    }
+
+    func testSeriesEditablePackageBindingAndLegacyMigration() throws {
+        let fm=FileManager.default, folder=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+        defer { try? fm.removeItem(at:folder) }
+        let file=folder.appendingPathComponent("Episode-001.animuse-pack")
+        let audio=folder.appendingPathComponent("voice.wav"), clip=Data([0,1,2,3,4,5])
+        try clip.write(to:audio)
+        var film=Project(name:"原集")
+        film.audio = .init(fileName:audio.lastPathComponent,displayName:"旁白",duration:1)
+        var delivery=FilmSeriesProgress.Delivery(episode:0,document:"author-library-document")
+        func resolve(_ item:FilmSeriesProgress.Delivery, _ get:() throws -> Project) throws -> String {
+            try FilmSeriesPackageReceipt.resolve(file:file,delivery:item,sourceDirectory:folder,source:get)
+        }
+        let published=try resolve(delivery) { film }
+        let bytes=try Data(contentsOf:file)
+        XCTAssertEqual(try FilmSeriesPackageReceipt.boundData(file,digest:published),bytes)
+        let shareCache = folder.appendingPathComponent("share")
+        let shared = try FilmSeriesPackageReceipt.shareSnapshot(file,digest:published,in:shareCache)
+        XCTAssertNotEqual(shared,file)
+        XCTAssertEqual(try Data(contentsOf:shared),bytes)
+        delivery.ready=true // old receipt, no package ID yet
+        XCTAssertEqual(try resolve(delivery) { film },published)
+        var other=film; other.name="另集"
+        XCTAssertThrowsError(try resolve(delivery) { other })
+        XCTAssertEqual(try Data(contentsOf:file),bytes)
+        // Identical serialized project, different soundtrack with identical length.
+        try Data([5,4,3,2,1,0]).write(to:audio)
+        XCTAssertThrowsError(try resolve(delivery) { film })
+        XCTAssertEqual(try Data(contentsOf:file),bytes)
+        try clip.write(to:audio)
+
+        delivery.packageDigest=published
+        func noSource() throws -> Project { XCTFail("a frozen delivery must not access a mutable document"); return film }
+        XCTAssertEqual(try resolve(delivery,noSource),published)
+        try ProjectPack.save(other,audioURL:audio,to:file,sourceDirectory:folder)
+        let otherBytes=try Data(contentsOf:file)
+        XCTAssertThrowsError(try FilmSeriesPackageReceipt.shareSnapshot(file,digest:published,in:shareCache))
+        XCTAssertEqual(try Data(contentsOf:shared),bytes) // a previously approved transfer is immutable
+        XCTAssertThrowsError(try resolve(delivery,noSource))
+        XCTAssertThrowsError(try FilmSeriesPackageReceipt.boundData(file,digest:published))
+        XCTAssertEqual(try Data(contentsOf:file),otherBytes)
+        let truncated=Data(bytes.prefix(40)); try truncated.write(to:file)
+        XCTAssertThrowsError(try resolve(delivery,noSource))
+        delivery.packageDigest=nil
+        XCTAssertThrowsError(try resolve(delivery) { film })
+        XCTAssertEqual(try Data(contentsOf:file),truncated)
+        try fm.removeItem(at:file)
+        XCTAssertThrowsError(try resolve(delivery,noSource)) // missing already-published legacy file
+        delivery.ready=false; delivery.packageHold=true
+        XCTAssertThrowsError(try resolve(delivery,noSource)) // also after invalidation/reopen
+        XCTAssertFalse(fm.fileExists(atPath:file.path))
+        try fm.createSymbolicLink(at:file,withDestinationURL:audio)
+        XCTAssertThrowsError(try resolve(delivery,noSource))
+        try fm.removeItem(at:file)
+        try bytes.write(to:file)
+        XCTAssertEqual(try resolve(delivery) { film },published)
     }
 
     func testBriefAndNoSubstitution() throws {

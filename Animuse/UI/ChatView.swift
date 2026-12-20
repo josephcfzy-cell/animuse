@@ -1,5 +1,32 @@
 import SwiftUI
 import AVKit
+import CoreTransferable
+import UniformTypeIdentifiers
+
+/// SwiftUI can lay out this row repeatedly; never scan large files in body.
+/// Check the native receipt when a share actually requests the file. Series
+/// artifacts are app-private. Do not grant access to the original for editing.
+private struct ReviewedSeriesArtifact: Transferable {
+    let url:URL
+    let digest:String
+    let movie:Bool
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType:.mpeg4Movie) { item in
+            let url = try await checkedURL(item)
+            return SentTransferredFile(url,allowAccessingOriginalFile:false)
+        }.exportingCondition { $0.movie }
+        FileRepresentation(exportedContentType:.data) { item in
+            let url = try await checkedURL(item)
+            return SentTransferredFile(url,allowAccessingOriginalFile:false)
+        }.exportingCondition { !$0.movie }
+    }
+    private static func checkedURL(_ item:Self) async throws -> URL {
+        try await Task.detached(priority:.utility) {
+            let cache=FileManager.default.temporaryDirectory.appendingPathComponent("Animuse-Series-Share",isDirectory:true)
+            return try FilmSeriesPackageReceipt.shareSnapshot(item.url,digest:item.digest,in:cache)
+        }.value
+    }
+}
 
 /// The conversation remains mounted when a tool is requested. There is one
 /// editing surface, one submit path, and one presenter for every review.
@@ -2300,8 +2327,8 @@ private struct FilmSeriesWorkbench: View {
                 if let progress {
                     Section("制作进度") {
                         Text("\(progress.deliveries.filter { !$0.reviewPending }.count) / \(progress.plan.episodes.count) 集已核验")
-                        if let movie = vm.filmSeriesMovie(progress), progress.plan.episodes.count > 1 {
-                            ShareLink(item:movie) { Label("分享完整动画",systemImage:"square.and.arrow.up") }
+                        if let digest=progress.combinedDigest, let movie = vm.filmSeriesMovie(progress), progress.plan.episodes.count > 1 {
+                            ShareLink(item:ReviewedSeriesArtifact(url:movie,digest:digest,movie:true),preview:SharePreview(movie.lastPathComponent)) { Label("分享完整动画",systemImage:"square.and.arrow.up") }
                                 .accessibilityIdentifier("chat.series.shareMovie")
                         }
                         if job != nil {
@@ -2340,11 +2367,11 @@ private struct FilmSeriesWorkbench: View {
                                         Text("本机交付核验通过").font(.caption).foregroundStyle(Theme.secondary)
                                     }
                                     HStack {
-                                        if delivery.ready, let video = vm.filmSeriesArtifact(delivery,in:progress,movie:true) {
-                                            ShareLink(item:video) { Label("视频",systemImage:"film") }
+                                        if let digest=delivery.movieDigest, let video = vm.filmSeriesArtifact(delivery,in:progress,movie:true) {
+                                            ShareLink(item:ReviewedSeriesArtifact(url:video,digest:digest,movie:true),preview:SharePreview(video.lastPathComponent)) { Label("视频",systemImage:"film") }
                                         }
-                                        if let pack = vm.filmSeriesArtifact(delivery,in:progress,movie:false) {
-                                            ShareLink(item:pack) { Label("工程包",systemImage:"shippingbox") }
+                                        if let digest=delivery.packageDigest, let pack = vm.filmSeriesArtifact(delivery,in:progress,movie:false) {
+                                            ShareLink(item:ReviewedSeriesArtifact(url:pack,digest:digest,movie:false),preview:SharePreview(pack.lastPathComponent)) { Label("工程包",systemImage:"shippingbox") }
                                         }
                                     }.buttonStyle(.borderless)
                                 }

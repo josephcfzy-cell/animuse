@@ -119,7 +119,8 @@ print("PASS source-only: local novel draft, clock, actor repair and 24 index pla
 # The production paths persist once at the editable document boundary.
 run = between(movie, "func runFilmSeries(", "func filmDrawingOffer(")
 ordered(run, "func save() throws", "for (i,episode)", "episodeInstalled:", "await startConversationFilm(",
-        "writePackage(document:", "copyVideo", "worker.volumes", "createDocument(master,carryingChat:true)")
+        "worker.verifiedPackage(delivered,at:package)", "run.deliveries[index].packageDigest = digest",
+        "copyVideo", "worker.volumes", "createDocument(master,carryingChat:true)")
 assert "try check()" in run and "run.deliveries[index].ready = true" in run
 retake = between(movie, "func prepareFilmMotionReview(", "func repairInstalledFilmShot(")
 ordered(retake, "DirectorService(", "provider.ask(ShotMotionRetake.self", "worker.motionReview",
@@ -176,12 +177,14 @@ assert "chat.agent.review" in chat
 # Only fully installed episodes can be joined with no model configuration.
 ordered(run, "completed.isSubset(of:requested)", "let needsCloud = completed != requested",
         "localJoin == run.plan.id, !needsCloud", "guard !needsCloud || (effectivePlannerKind == .cloud",
-        "worker.isVerified(clip)", "NativeBatchReel.verify(clip)", "movies.append(clip)",
+        "worker.isVerified(clip)", "NativeBatchReel.verify(clip)", "let reviewed = run.deliveries[index].movieDigest",
+        "movies.append(BatchMovie(url:video,spec:spec,digest:reviewed))",
         "run.deliveries[index].ready = true", "movies.count == run.plan.episodes.count",
-        "worker.join(movies", "run.combined = true", "run.finished = true")
+        "run.combinedDigest = try await worker.join(movies", "run.combined = true", "run.finished = true")
 join = between(movie,"func join(_ movies:", "\n    }\n")
-ordered(join, "movies.count == 1", "BatchReelPlan(movies)", "NativeBatchReel.assemble(plan,to:temp",
-        "try Task.checkCancellation()", "rename(temp.path,destination.path)")
+ordered(join, "try verifyInputs()", "movies.count == 1", "BatchReelPlan(movies)",
+        "NativeBatchReel.assemble(plan,to:temp", "try verifyInputs()", "try BatchCheckpoint.digest(temp)",
+        "try Task.checkCancellation()", "rename(temp.path,destination.path)", "return digest")
 assert "chat.series.shareMovie" in chat and "chat.series.combine" in chat
 print("PASS source-only: shared novel parsing, spacing, body and walk scope, review notes and verified series delivery")
 
@@ -266,7 +269,8 @@ for n in range(3,25):
 ordered(run, "localRecheck == run.plan.id, !needsCloud", "episodeInstalled:", "seed:seed", "worker.isVerified(clip)",
         "delivered.matchesReview(priorDigest)", "invalidateReview()", "try save()", "worker.copyVideo",
         "NativeBatchReel.verify(clip)", "worker.recheck(clip", "worker.movieDigest(video) == digest",
-        ".record(digest:digest,shots:result.shots", "movies.append(clip)", ".ready = true", "try save()")
+        ".record(digest:digest,shots:result.shots", "let reviewed = run.deliveries[index].movieDigest",
+        "movies.append(BatchMovie(url:video,spec:spec,digest:reviewed))", ".ready = true", "try save()")
 ordered(movie, "func recheck(_ clip:", "FilmAgentMedia.verify(clip.url", "flagged.formUnion(pictures",
         "FilmAgentMedia.verifySound(clip.url", "flagged.formUnion(receipt.findings")
 assert "run.deliveries.filter { $0.requiresAttention }" in run

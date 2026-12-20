@@ -575,3 +575,7 @@ for y in range(-480,-150,5):
         assert not allow_gap((y,y+dy),(y-1,y+dy-1),("red","red"))
         assert not allow_gap((y,y+dy),(y-1,y+dy+1),("red","blue"))
 print("PASS covered gaps: 396 supported and 1188 rejected examples")
+
+# The new inter-island model is a source/numeric check, never invoke Swift here.
+import runpy
+runpy.run_path(str(repo_root / "FilmAgentTests/cloth_lobe_contract.py"))

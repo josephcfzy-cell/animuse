@@ -151,6 +151,28 @@ class RunnerContract(unittest.TestCase):
             launch.assert_not_called()
         self.assertEqual(output.getvalue().splitlines()[1:], chosen)
 
+    def test_walk_cloth_and_art_fixtures_are_focusable_without_expanding_production(self):
+        # These are test class names, not the names of their Swift source files.
+        chosen = [
+            "AnimuseNativeTests/ProductionAgentTests/testTravelOnlyWalkDecodingClockAndReview",
+            "AnimuseNativeTests/ProductionAgentTests/testAutomaticWalkHoldsBothFeetAndRecoversAuthoredHeadOnReopen",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testDrapesFollowActorAcrossWalkButIgnoreCameraAndResetAtCuts",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testDrapeContactAndReflection",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testClothEdgesCannotCrossEachOtherOrTunnelThroughWrist",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testLiveDrapeIsSeekableAndUsesEditedMotionWithoutRebaking",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testOcclusionCompletesOnlyAnOpaqueSameColourGapAndChangesRank",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testViewRegistrationRejectsBeltMovedToCollar",
+        ]
+        self.assertTrue(set(chosen).isdisjoint((*run.TESTS, *run.PRODUCTION)))
+        argv = ["run.py", "--list"]
+        for name in chosen:
+            argv.extend(["--case", name])
+        output = io.StringIO()
+        with patch("sys.argv", argv), contextlib.redirect_stdout(output), patch("run.run") as launch:
+            run.main()  # checks the Swift declarations before listing the exact selectors
+            launch.assert_not_called()
+        self.assertEqual(output.getvalue().splitlines()[1:], chosen)
+
     def test_invalid_focus_never_starts_apple_tools(self):
         for arg in (["--case", run.TESTS[0] + "*"],
                     ["--case", run.TESTS[0], "--case", run.TESTS[0]],

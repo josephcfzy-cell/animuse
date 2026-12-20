@@ -216,30 +216,38 @@ public enum ProjectPack {
     }
 }
 
-extension FilmMaster {
-    /// Embedded shots accept Animuse's stored, single-disk pack variant only.
-    /// Check the cumulative decoded size *before* invoking the common decoder.
-    /// Never follow a name from JSON to another file or nested project.
-    static func unpack(_ data: Data, in host: Project) throws -> (Project,Data?) {
-        guard data.startIndex == 0, (22...FilmMaster.byteLimit).contains(data.count) else { throw Problem.source }
+extension ProjectPack {
+    /// Bound decoded storage and disallow compression, duplicate or unrecognized
+    /// members *before* using the common decoder on an app-written archive.
+    static func storedMemberNames(_ data:Data, byteLimit:Int, memberLimit:Int) throws -> Set<String> {
+        guard data.startIndex == 0, (22...byteLimit).contains(data.count) else { throw ZipReader.ZipError.corrupt("stored package") }
         let end = data.count - 22
-        guard ZipReader.u32(data,end) == 0x06054b50, ZipReader.u16(data,end+20) == 0 else { throw Problem.source }
+        guard ZipReader.u32(data,end) == 0x06054b50, ZipReader.u16(data,end+20) == 0 else { throw ZipReader.ZipError.corrupt("stored package") }
         let n = ZipReader.u16(data,end+10)
         var pos = ZipReader.u32(data,end+16), remaining = data.count
-        guard (1...32).contains(n) else { throw Problem.source }
+        guard (1...memberLimit).contains(n) else { throw ZipReader.ZipError.corrupt("stored package") }
         var names = Set<String>()
         for _ in 0..<n {
             guard pos + 46 <= end, ZipReader.u32(data,pos) == 0x02014b50,
-                  ZipReader.u16(data,pos+10) == 0 else { throw Problem.source }
+                  ZipReader.u16(data,pos+10) == 0 else { throw ZipReader.ZipError.corrupt("stored package") }
             let size = ZipReader.u32(data,pos+20), len = ZipReader.u16(data,pos+28)
             guard size == ZipReader.u32(data,pos+24), size > 0, size <= remaining,
                   pos+46+len <= end, let name = String(data:data[(pos+46)..<(pos+46+len)],encoding:.utf8),
                   names.insert(name).inserted, name == "project.json" || name.hasPrefix("audio/") || name.hasPrefix("mixer/")
-            else { throw Problem.source }
+            else { throw ZipReader.ZipError.corrupt("stored package") }
             remaining -= size
             pos += 46 + len + ZipReader.u16(data,pos+30) + ZipReader.u16(data,pos+32)
         }
-        guard pos == end else { throw Problem.source }
+        guard pos == end else { throw ZipReader.ZipError.corrupt("stored package") }
+        return names
+    }
+}
+
+extension FilmMaster {
+    /// Embedded masters retain their original byte and member budgets.
+    static func unpack(_ data: Data, in host: Project) throws -> (Project,Data?) {
+        guard let names = try? ProjectPack.storedMemberNames(data,byteLimit:FilmMaster.byteLimit,memberLimit:32)
+        else { throw Problem.source }
         let (p,sound,name) = try ProjectPack.load(data)
         guard p.filmMaster == nil else { throw Problem.nesting }
         guard p.frameClock == host.frameClock, p.canvasWidth == host.canvasWidth, p.canvasHeight == host.canvasHeight else { throw Problem.format }

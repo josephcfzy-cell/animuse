@@ -34,3 +34,13 @@ ANIMUSE_DYNAMICS_EVIDENCE="$PWD/ClothChatProof" bash StudioChatTests/run.sh
 1. `ClothStageTests` 在 Swift 主机调用原生图层、物理提案、接受与历史逻辑，外壳替代系统 UI。测试 29.97 帧轨、钉点、局部与整体释放、应变、接触、边界、失效预演、重做和带五条可编辑配乐轨的工程包重开。用原生合成器混音，读回工程并经 `RenderInputs` 及 HTML/SVG 导出。像素测试独立对照 96 帧的面心、投影面积、开缝透底、首帧原画和音频字节；MP4 是 640×360、24 fps、4 秒有声参考编码，**不是** iPhone 录屏或商业模型直接生成。
 2. `StudioChatTests/Dynamics.swift` 的独立演示用「飘带」图层，依次重放 `00-base` 到 `08-cloth`，可检查 `08-cloth.txt`、动作 JSON、回执和重开包。覆盖实际本地指令、控制器、模型参数归一化与两套模拟供应商协议。不是联网调用或设备 Foundation Models 运行。
 3. Apple 专项为 `AnimuseNativeTests/ClothStageAcceptanceTests/testClothPromptPackAndMetal`，需在 Apple SDK 与 Metal 设备上另行执行。主机截图与语法检查不能替代该验收。
+
+## 导演角色的披风、裙摆和后发：与网格撕裂分开
+
+从剧情成片入口安装原创角色时，`DirectorStage.bakeDrapes` 会对支持的刚性单骨矢量服饰生成节点键。实时绘制 `LiveCloth.evaluate` 与服饰烘焙共用 `surfaceLimit`；本节不是给任意层添加布料动力学的工具。
+
+同一服饰层中，斜向并排的两片布、或凹形裙边开口中的另一块布，即使包围盒重叠，也可能互不相连。对**起始互不接触的闭合轮廓**，现在逐对检查折线段，用分离轴约束每对端点在整段位移中的投影；不是仅看结束位置。原稿已接触、相交或内嵌的绣纹仍按原始绘制顺序，不会被碰撞强行拆开。预算耗尽时不施加本次形变；并不会无限放大计算量。
+
+边界：这是在二维局部坐标中，从原画到当前提议轮廓的线性位移限制（每圈最多 192 个展平点）；不能证明连续时间内每个实际渲染帧或未采样的贝塞尔弧无交叉。没有跨衣片图层接触力、摩擦、厚度、任意布网格或三维自碰撞。角色相互碰撞另由投影代理和采样审查处理，不能代替完整人体物理。与 [Moho 官方 Dynamics / Physics 说明](https://moho.lostmarble.com/pages/features) 比较，也不据此称两套引擎已全面对齐。
+
+可在不编译时运行 `python3 FilmAgentTests/cloth_lobe_contract.py`：源码入口核对、独立分离轴算例，以及用运动线段方向多项式的事件时间判定检查帧间穿越。原生 XCTest 为 `testDrapeGuardsDiagonalAndConcavePaintIslandsButAllowsAuthoredOverlap`，仍需后续使用 Apple 工具链运行。两者都不是整片美术审片。
