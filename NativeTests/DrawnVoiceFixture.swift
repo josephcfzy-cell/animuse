@@ -2326,6 +2326,106 @@ final class DirectorIdentityAnchorTests: XCTestCase {
         XCTAssertGreaterThan(peak,1)
     }
 
+    func testClothEdgesCannotCrossEachOtherOrTunnelThroughWrist() throws {
+        let ring = [Vec2(0,0),Vec2(40,0),Vec2(40,12),Vec2(0,12)]
+        let folded = [ring[0],ring[1],Vec2(40,-10),Vec2(0,-10)]
+        let gain = LiveCloth.selfLimit(ring,folded)
+        XCTAssertGreaterThan(gain,0)
+        XCTAssertLessThan(gain,1)
+        XCTAssertGreaterThanOrEqual(ring[2].lerp(folded[2],gain).y,1.49)
+        XCTAssertEqual(LiveCloth.selfLimit(ring,ring.map { $0+Vec2(120,42) }),1)
+        let strips = DirectorPart("裙摆",0,0,[Self.box("123456",-60,-200,30,90),
+                                            Self.box("123456",0,-200,30,90)].joined(separator:"\n")).art
+        var shifted = strips
+        shifted.shapes[1] = VectorArt(shapes:[strips.shapes[1]]).transformed(by:.translation(Vec2(-42,0))).shapes[0]
+        let cap = LiveCloth.surfaceLimit(strips,shifted,matrix:.identity,obstacles:[])
+        XCTAssertGreaterThan(cap,0)
+        XCTAssertLessThan(cap,30.0/42)
+        let wrist = LiveCloth.Capsule(a:Vec2(20,3),b:Vec2(20,7),radius:2)
+        XCTAssertEqual(wrist.edge(ring[0],ring[1],ring[3],ring[2]),1.0/12,accuracy:1e-7)
+        XCTAssertEqual(wrist.edge(ring[0],ring[1],ring[0],ring[1]),1)
+    }
+
+    func testLiveDrapeIsSeekableAndUsesEditedMotionWithoutRebaking() throws {
+        let cape = DirectorPart("披风",-42,-386,Self.box("713141",-137,-397,250,350))
+        var film = Project()
+        film.fps = 24
+        film.duration = 2
+        let rig = try DirectorStage.install(.drawing([cape]+actor(tail:false)),name:"林舟",index:0,
+                                            original:Project(),into:&film)
+        try DirectorStage.bakeDrapes(rig,actor:0,cuts:[0..<24,24..<48],in:&film)
+        let i = try XCTUnwrap(rig.joints["披风"])
+        let layer = film.layers[i]
+        XCTAssertTrue(layer.tags.contains(LiveCloth.enabled))
+        let rest = try XCTUnwrap(layer.art)
+        film.layers[rig.base].anim.x.setKey(time:0,value:0,easing:.linear)
+        film.layers[rig.base].anim.x.setKey(time:2,value:500,easing:.linear)
+        func art(_ frame:Int,_ project:Project) throws -> VectorArt {
+            let pose = Pose(project:project,time:project.frameClock.seconds(frame))
+            return try XCTUnwrap(VectorPointPose(layer:project.layers[i],pose:pose)).local
+        }
+        let moving = try art(14,film)
+        XCTAssertNotEqual(moving,rest)
+        XCTAssertEqual(try art(24,film),rest)
+        XCTAssertEqual(try art(14,film),moving)
+        let pose = Pose(project:film,time:0.5)
+        let report = try XCTUnwrap(DirectorStage.originalCollisionSample(rig,pose:pose,in:film))
+        XCTAssertNotNil(report.scores["head:近臂:2"])
+        XCTAssertNotNil(report.scores["head:远腿:1"])
+        XCTAssertGreaterThanOrEqual(LiveCloth.colliders(film.layers,pose:pose).count,10)
+        let restored = try ProjectFile.decode(JSONEncoder().encode(film))
+        XCTAssertEqual(try art(14,restored),moving)
+        film.layers[i].tags.append(LiveCloth.paused)
+        XCTAssertEqual(try art(14,film),rest)
+        XCTAssertEqual(film.layers[i].pointAnimation,layer.pointAnimation)
+    }
+
+    func testOcclusionCompletesOnlyAnOpaqueSameColourGapAndChangesRank() throws {
+        let body = DirectorPart("躯干",0,-300,[Self.box("214364",-50,-405,100,56),
+                                           Self.box("214364",-50,-315,100,70)].joined(separator:"\n"))
+        let coat = DirectorPart("外衣",0,-332,Self.box("721344",-51,-362,102,61))
+        let cape = DirectorPart("披风",0,-390,Self.box("671211",-75,-400,150,300))
+        let parts = actor(tail:false).filter { $0.joint != "躯干" }+[body,coat,cape]
+        var supplied = body
+        supplied.hiddenInk = DirectorPart("补绘",0,-332,Self.box("214364",-36,-352,72,40)).art
+        let hint = Self.box("214364",-36,-352,72,40)
+        let payload = try JSONSerialization.data(withJSONObject:["part":"躯干","x":0,"y":-300,
+            "paths":[Self.box("214364",-50,-405,100,56)],"underpaint":[hint]] as [String:Any])
+        XCTAssertEqual(try JSONDecoder().decode(DirectorDrawing.Piece.self,from:payload).underpaint,[hint])
+        let clean = DirectorPartLayout.underpaint(supplied,behind:[coat])
+        XCTAssertEqual(clean,supplied.hiddenInk?.shapes)
+        XCTAssertEqual(supplied.lookingLeft().hiddenInk,supplied.hiddenInk?.transformed(by:.scale(-1,1)))
+        supplied.hiddenInk = DirectorPart("补绘",0,-332,Self.box("214364",-36,-390,72,80)).art
+        XCTAssertNotEqual(DirectorPartLayout.underpaint(supplied,behind:[coat]),supplied.hiddenInk?.shapes)
+        let patch = DirectorPartLayout.underpaint(body,behind:[coat])
+        XCTAssertFalse(patch.isEmpty)
+        XCTAssertTrue(DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:patch))(Vec2(0,-332)))
+        XCTAssertTrue(DirectorPartLayout.underpaint(body,behind:[]).isEmpty)
+        let mixed = DirectorPart("躯干",0,-300,[Self.box("214364",-50,-405,100,56),
+                                             Self.box("AA3131",-50,-315,100,70)].joined(separator:"\n"))
+        XCTAssertTrue(DirectorPartLayout.underpaint(mixed,behind:[coat]).isEmpty)
+        var p = Project()
+        let rig = try DirectorStage.install(.drawing(parts),name:"甲",index:0,original:Project(),into:&p)
+        let torso = p.layers[try XCTUnwrap(rig.joints["躯干"])]
+        let fill = try XCTUnwrap(p.layers.first { $0.tags.contains("director:underpaint") })
+        XCTAssertEqual(fill.boundBoneIDs,torso.boundBoneIDs)
+        XCTAssertLessThan(fill.order,torso.order)
+        let back = DirectorPartLayout.stack(parts,angle:.back).map(\.name)
+        let front = DirectorPartLayout.stack(parts,angle:.front).map(\.name)
+        XCTAssertLessThan(try XCTUnwrap(front.firstIndex(of:"披风")),try XCTUnwrap(front.firstIndex(of:"躯干")))
+        XCTAssertGreaterThan(try XCTUnwrap(back.firstIndex(of:"披风")),try XCTUnwrap(back.firstIndex(of:"躯干")))
+    }
+
+    func testViewRegistrationRejectsBeltMovedToCollar() throws {
+        let source = actor()+[DirectorPart("腰封",0,-278,Self.box("AC5123",-65,-290,130,24))]
+        let moved = actor()+[DirectorPart("腰封",0,-388,Self.box("AC5123",-65,-400,130,24))]
+        let anchor = try DirectorIdentityAnchor(parts:source)
+        XCTAssertTrue(anchor.modelSheet.contains("腰封 on 躯干"))
+        XCTAssertThrowsError(try anchor.validateAngle(moved,against:source)) {
+            XCTAssertTrue($0.localizedDescription.contains("腰封"))
+        }
+    }
+
     func testRejectsInvalidDetailBeforeInstallingAnyLayer() throws {
         let base = actor()
         let lost = DirectorPart("近袖口",-180,-30,Self.box("AABBCC",-190,-40,20,20))

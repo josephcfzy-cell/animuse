@@ -299,7 +299,8 @@ struct VectorPointPose {
     init?(layer: Layer, pose: Pose) {
         let tween = pose.switchDrawings[layer.id]
         guard layer.kind == .vector, let base = layer.art,
-              let authored = tween ?? layer.vectorArt(at: pose.time) else { return nil }
+              let keyed = tween ?? layer.vectorArt(at: pose.time) else { return nil }
+        let authored = tween == nil ? LiveCloth.evaluate(layer:layer,authored:keyed,pose:pose) : keyed
         let offsets = layer.smartOffsets(in: authored, rotations: pose.dialRotations)
         let nib = SmartPaint(layer,pose.dialRotations).widths(authored)
         corrective = offsets
@@ -3659,4 +3660,293 @@ enum EvaluatedFraming {
         return result
     }
     enum Problem: Error { case duplicateLayer }
+}
+
+/// Secondary movement for the director's bound wardrobe. Playback, scrubbing
+/// and offline rendering evaluate the same bounded interval without retaining
+/// mutable simulation state or evaluating a recursive project pose.
+enum LiveCloth {
+    static let enabled = "director:live-cloth"
+    static let paused = "director:cloth-baked"
+    static let anatomy = "director:body:"
+    static let floorTag = "director:cloth-floor:"
+    static let role = "director:cloth-part:"
+
+    struct Capsule {
+        let a:Vec2
+        let b:Vec2
+        let radius:Double
+
+        // Keep the swept displacement outside a supporting half-plane.
+        // Already-overlapping paint may belong on opposite depth planes.
+        func fraction(_ p:Vec2,_ delta:Vec2) -> Double {
+            let line = b-a
+            let u = min(1,max(0,(p-a).dot(line)/max(1e-9,line.dot(line))))
+            let normal = p-(a+line*u)
+            let distance = normal.length
+            let toward = -delta.dot(normal)
+            guard distance >= radius,toward > 1e-9 else { return 1 }
+            return min(1,(distance-radius)*distance/toward)
+        }
+
+        // Both endpoints can miss a narrow wrist crossed by a long hem.
+        // Separate the whole edge from the axis, then bound both swept ends
+        // against the same supporting plane.
+        func edge(_ p:Vec2,_ q:Vec2,_ nextP:Vec2,_ nextQ:Vec2) -> Double {
+            if min(p.x,q.x,nextP.x,nextQ.x) > max(a.x,b.x)+radius ||
+               max(p.x,q.x,nextP.x,nextQ.x) < min(a.x,b.x)-radius ||
+               min(p.y,q.y,nextP.y,nextQ.y) > max(a.y,b.y)+radius ||
+               max(p.y,q.y,nextP.y,nextQ.y) < min(a.y,b.y)-radius { return 1 }
+            func nearest(_ x:Vec2,_ y:Vec2,_ z:Vec2) -> Vec2 {
+                let d = z-y
+                return y+d*min(1,max(0,(x-y).dot(d)/max(1e-10,d.dot(d))))
+            }
+            var n = p-nearest(p,a,b)
+            func consider(_ v:Vec2) {
+                if v.dot(v) < n.dot(n) { n = v }
+            }
+            consider(q-nearest(q,a,b))
+            consider(nearest(a,p,q)-a)
+            consider(nearest(b,p,q)-b)
+            guard n.length > 1e-7 else { return 1 }
+            let unit = n.normalized
+            let plane = max(a.dot(unit),b.dot(unit))+radius
+            let d0 = p.dot(unit)-plane,d1 = q.dot(unit)-plane
+            guard min(d0,d1) >= -1e-7 else { return 1 }
+            let s0 = (p-nextP).dot(unit),s1 = (q-nextQ).dot(unit)
+            return min(1,s0 > 1e-8 ? max(0,d0)/s0 : 1,s1 > 1e-8 ? max(0,d1)/s1 : 1)
+        }
+    }
+
+    static func polygon(_ shape:VectorShape) -> [Vec2] {
+        var result = [Vec2]()
+        for cmd in shape.commands {
+            switch cmd {
+            case .move(let p):
+                guard result.isEmpty else { return [] }
+                result.append(p)
+            case .line(let p): result.append(p)
+            case .quad(let a,let b):
+                guard let p = result.last else { return [] }
+                for i in 1...6 {
+                    let t = Double(i)/6
+                    result.append(p.lerp(a,t).lerp(a.lerp(b,t),t))
+                }
+            case .cubic(let a,let b,let c):
+                guard let p = result.last else { return [] }
+                for i in 1...8 {
+                    let t = Double(i)/8
+                    let mid = a.lerp(b,t)
+                    result.append(p.lerp(a,t).lerp(mid,t).lerp(mid.lerp(b.lerp(c,t),t),t))
+                }
+            case .close: break
+            }
+        }
+        if result.first == result.last && !result.isEmpty { result.removeLast() }
+        return result
+    }
+
+    // A pair of non-neighbouring boundary segments cannot close a gap
+    // faster than its largest endpoint-relative speed. Common translation
+    // cancels. Leave a small clearance even between opposing thin folds.
+    static func selfLimit(_ ring:[Vec2],_ next:[Vec2]) -> Double {
+        let n = ring.count
+        guard n == next.count,n >= 4 else { return 1 }
+        guard n <= 192 else { return 0 }
+        let v = zip(ring,next).map { $0.1-$0.0 }
+        var gain = 1.0
+        for i in 0..<(n-2) {
+            let j = i+1
+            for k in (i+2)..<n {
+                let l = (k+1)%n
+                if l == i { continue }
+                let speed = max((v[i]-v[k]).length,(v[i]-v[l]).length,
+                                (v[j]-v[k]).length,(v[j]-v[l]).length)
+                guard speed > 1e-7 else { continue }
+                let margin = speed*gain+1.5
+                if max(ring[i].x,ring[j].x)+margin < min(ring[k].x,ring[l].x) ||
+                   max(ring[k].x,ring[l].x)+margin < min(ring[i].x,ring[j].x) ||
+                   max(ring[i].y,ring[j].y)+margin < min(ring[k].y,ring[l].y) ||
+                   max(ring[k].y,ring[l].y)+margin < min(ring[i].y,ring[j].y) { continue }
+                let d = min(ring[i].distanceToSegment(ring[k],ring[l]),ring[j].distanceToSegment(ring[k],ring[l]),
+                            ring[k].distanceToSegment(ring[i],ring[j]),ring[l].distanceToSegment(ring[i],ring[j]))
+                if d > 1e-6 { gain = min(gain,(d-min(1.5,0.25*d))/speed) }
+            }
+        }
+        return gain
+    }
+
+    static func surfaceLimit(_ base:VectorArt,_ proposed:VectorArt,
+                             matrix:AffineTransform,obstacles:[Capsule]) -> Double {
+        guard base.shapes.count == proposed.shapes.count else { return 0 }
+        var gain = 1.0, budget = 48_000
+        // Separate initially disjoint lobes of a garment as well. Nested
+        // highlights and trim are deliberately painted over the base.
+        var lobes = [(bounds:Rect,velocity:Rect)]()
+        func barrier(_ gap:Double,_ closing:Double) -> Double {
+            guard gap > 1e-6 else { return 0 }
+            return closing > 1e-8 ? min(1,(gap-min(1.5,gap*0.25))/closing) : 1
+        }
+        for (a,b) in zip(base.shapes,proposed.shapes) {
+            let ring = polygon(a)
+            guard ring.count <= 192 else { return 0 }
+            budget -= ring.count*ring.count
+            guard budget >= 0 else { return 0 }
+            let next = polygon(b)
+            guard next.count == ring.count,ring.count >= 3 else { return 0 }
+            gain = min(gain,selfLimit(ring,next))
+            let box = Rect.bounding(points:ring)
+            let v = Rect.bounding(points:zip(ring,next).map { $0.1-$0.0 })
+            for (other,speed) in lobes {
+                let x = max(barrier(box.minX-other.maxX,speed.maxX-v.minX),
+                            barrier(other.minX-box.maxX,v.maxX-speed.minX))
+                let y = max(barrier(box.minY-other.maxY,speed.maxY-v.minY),
+                            barrier(other.minY-box.maxY,v.maxY-speed.minY))
+                if x > 0 || y > 0 { gain = min(gain,max(x,y)) }
+            }
+            lobes.append((box,v))
+            let from = ring.map { matrix.apply($0) }
+            let to = next.map { matrix.apply($0) }
+            for i in from.indices {
+                let j = (i+1)%from.count
+                for body in obstacles {
+                    gain = min(gain,body.edge(from[i],from[j],to[i],to[j]))
+                    if gain <= 1e-8 { return 0 }
+                }
+            }
+        }
+        return gain
+    }
+
+    static func stage(_ layer:Layer,_ pose:Pose) -> AffineTransform? {
+        guard let m = pose.layerTransform[layer.id] else { return nil }
+        return (pose.depthPlanes?[layer.id]?.projection.inverted ?? .identity)*m
+    }
+
+    static func colliders(_ layers:[Layer],pose:Pose) -> [Capsule] {
+        var out = [Capsule]()
+        for layer in layers {
+            guard let tag = layer.tags.first(where:{ $0.hasPrefix(anatomy) }),
+                  let world = stage(layer,pose),let id = layer.boundBoneIDs.first,
+                  !pose.inactiveBoneIDs.contains(id),pose.isVisible(layer) else { continue }
+            let label = String(tag.dropFirst(anatomy.count))
+            let box = layer.art?.bounds ?? layer.bounds
+            let scaled = min(world.scaleX,world.scaleY)
+            if label == "头" || label == "躯干" {
+                let m = world*pose.skinMatrix(forBone:id)
+                let r = min(box.width*0.35,box.height*(label == "头" ? 0.39 : 0.24))
+                out.append(.init(a:m.apply(Vec2(box.center.x,box.minY+r)),
+                                 b:m.apply(Vec2(box.center.x,box.maxY-r)),radius:r*min(m.scaleX,m.scaleY)))
+            } else if ["近腿","远腿","近臂","远臂","尾"].contains(label) {
+                let width = min(36,min(box.width,box.height)*0.28)
+                var tip:Vec2?
+                if layer.boundBoneIDs.count > 1 {
+                    for boneID in layer.boundBoneIDs.prefix(3) {
+                        guard let bone = pose.project.bone(boneID),pose.boneWorld[boneID] != nil else { continue }
+                        let a = world.apply(pose.boneHead(bone)),b = world.apply(pose.boneTail(bone))
+                        let r = min(width*scaled,0.32*a.distance(to:b))
+                        out.append(.init(a:a,b:b,radius:max(1,r)))
+                        tip = b
+                    }
+                } else {
+                    let m = world*pose.skinMatrix(forBone:id)
+                    let end = (PointEditing.points(in:layer.art ?? VectorArt(shapes:[])).map(\.position)
+                        .max { $0.distance(to:layer.pivot) < $1.distance(to:layer.pivot) }) ?? box.center
+                    let b = m.apply(end)
+                    out.append(.init(a:m.apply(layer.pivot),b:b,radius:width*scaled))
+                    tip = b
+                }
+                if let tip,label != "尾" {
+                    out.append(.init(a:tip,b:tip,radius:max(2,width*scaled*0.86)))
+                }
+            }
+        }
+        return out
+    }
+
+    // The long, low-frequency swing lives in the editable point keys.
+    // Integrate a shorter, faster ripple against the current root motion.
+    // At a hold boundary no force is carried into a different shot.
+    static func ripple(time:Double,keys:[VectorPointKey],rate:Double,
+                       position:(Double)->Vec2,axis:Vec2) -> Double {
+        guard rate > 0,rate <= 240,time.isFinite,!keys.isEmpty else { return 0 }
+        var lo = 0,hi = keys.count
+        while lo < hi {
+            let mid = (lo+hi)/2
+            if keys[mid].time <= time { lo = mid+1 } else { hi = mid }
+        }
+        guard lo > 0,lo < keys.count,!keys[lo-1].hold else { return 0 }
+        var start = lo-1
+        while start > 0,lo-start <= 10,!keys[start-1].hold { start -= 1 }
+        let span = min(0.35,time-keys[start].time)
+        guard span > 1e-6 else { return 0 }
+        var end = lo
+        while end < keys.count-1,end < lo+3,!keys[end].hold { end += 1 }
+        let fade = min(1,(keys[end].time-time)*rate/3,span*rate/3)
+        let steps = max(1,Int(ceil(span*rate)))
+        let h = span/Double(steps)
+        let sub = max(1,Int(ceil(h*120)))
+        let dt = h/Double(sub)
+        var prior = position(time-span)
+        var x = 0.0,v = 0.0
+        for i in 1...steps {
+            let p = position(time-span+h*Double(i))
+            let speed = (p-prior).dot(axis)/(h*max(0.0001,axis.dot(axis)))
+            prior = p
+            let target = max(-7,min(7,-speed*0.016))
+            for _ in 0..<sub {
+                v += ((target-x)*900-v*38)*dt
+                x += v*dt
+            }
+        }
+        return min(9,max(-9,x))*fade
+    }
+
+    static func evaluate(layer:Layer,authored:VectorArt,pose:Pose) -> VectorArt {
+        guard layer.tags.contains(enabled),!layer.tags.contains(paused),
+              layer.bindingMode == .rigid,layer.boundBoneIDs.count == 1,
+              let id = layer.boundBoneIDs.first,let base = layer.art,let track = layer.pointAnimation,
+              let parent = layer.parentID,let root = pose.layerAt(parent),
+              root.tags.contains("director:drawn-rig"),pose.isVisible(layer),
+              let world = stage(layer,pose),pose.boneWorld[id] != nil,
+              let floorText = layer.tags.first(where:{ $0.hasPrefix(floorTag) }),
+              let ground = Double(floorText.dropFirst(floorTag.count)),ground.isFinite else { return authored }
+        let m = world*pose.skinMatrix(forBone:id)
+        guard layer.bindInverse(slot:0) == nil,!layer.hasPointRig,!layer.hasCurvers,
+              !layer.hasSmartShapes,layer.pinOverlayCount == nil else { return authored }
+        let rest = PointEditing.points(in:base).map(\.position)
+        let baked = PointEditing.points(in:authored).map(\.position)
+        guard rest.count == baked.count,(3...4096).contains(rest.count) else { return authored }
+        let box = Rect.bounding(points:rest)
+        let seam = box.minY+box.height*(layer.tags.contains(role+"后发") ? 0.42 : 0.18)
+        let span = box.maxY-seam
+        guard span > 1 else { return authored }
+        let probe = Vec2(box.center.x,seam+0.7*span)
+        func place(_ p:Vec2,_ l:Layer,_ t:Double) -> Vec2 {
+            let a = l.anim,q = p-l.pivot
+            let local = Vec2(q.x*a.scaleX.value(at:t),q.y*a.scaleY.value(at:t))
+            let angle = a.rotation.value(at:t)*Angle.deg2rad
+            return l.pivot+Vec2(a.x.value(at:t),a.y.value(at:t))+local.rotated(by:angle)
+        }
+        let wave = ripple(time:pose.time,keys:track.keys,rate:pose.project.frameClock.rate,
+                          position:{ t in place(place(probe,layer,t),root,t) },axis:m.applyVector(.unitX))
+        if abs(wave) < 1e-9 && baked == rest { return authored }
+        let obstacles = colliders(pose.project.layers,pose:pose)
+        var candidate = baked,gain = 1.0
+        for i in rest.indices where rest[i].y > seam {
+            let u = min(1,(rest[i].y-seam)/span)
+            let dx = min(0.10*span,9)*wave/9*u*u
+            candidate[i] += Vec2(dx,-0.5*dx*dx/(span*u))
+            let p = m.apply(rest[i]),delta = m.applyVector(candidate[i]-rest[i])
+            if delta.y > 1e-9 { gain = min(gain,max(0,(ground-p.y)/delta.y)) }
+            for obstacle in obstacles { gain = min(gain,obstacle.fraction(p,delta)) }
+        }
+        guard let attempt = authored.replacingPositions(candidate) else { return authored }
+        gain = min(gain,surfaceLimit(base,attempt,matrix:m,obstacles:obstacles))
+        var result = baked
+        for i in rest.indices where rest[i].y > seam {
+            result[i] = rest[i].lerp(candidate[i],gain)
+        }
+        return authored.replacingPositions(result) ?? authored
+    }
 }

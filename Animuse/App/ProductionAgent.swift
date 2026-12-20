@@ -3264,9 +3264,9 @@ extension DirectorService {
         let master = try modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
         let viewText = view.angle == .front
             ? "front view, looking into the camera, two visible eyes on a human face with separate matching eyeGroups"
-            : "rear view, back of the head and clothing toward camera, no front facial features"
+            : "rear view, back of the head and clothing toward camera, no front facial features. Put rear hair and cape over the silhouette, fringe behind the head. Keep matching trim and seam heights"
         let directions = DirectorDrawing.instructions + "\nOverride the initial default 3/4 direction. Draw the same character in a true " + viewText +
-            ". Redraw its contours for that angle. Preserve the height, proportions, identifiable clothes and clothing palette. Return the same named editable parts and aligned feet at y=0."
+            ". Redraw its contours for that angle. Preserve the height, proportions, identifiable clothes and clothing palette. Return the same named editable parts and aligned feet at y=0. Follow the wardrobe registration measurements. Paint occluded body contours fully on their own parts."
         let paired = board.shots.contains { $0.actorView == view && $0.turnIntoView == true }
         let contours = Dictionary(uniqueKeysWithValues:original.map { ($0.joint,$0.art.shapes.count) })
         let palm = board.anglePalmViews.contains(view)

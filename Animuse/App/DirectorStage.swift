@@ -8,6 +8,7 @@ enum DirectorStage {
     struct Rig {
         var base:Int
         var joints:[String:Int]
+        var fills:[String:String] = [:]
         var scale:Double
         var shadow:Int
         var reference:FilmReferenceRig.Motion? = nil
@@ -459,7 +460,7 @@ enum DirectorStage {
     }
     static func syncDetails(_ rig:Rig,in p:inout Project) throws {
         for (joint,index) in rig.joints {
-            guard let owner = DirectorPartLayout.owners[joint] else { continue }
+            guard let owner = DirectorPartLayout.owners[joint] ?? rig.fills[joint] else { continue }
             guard let parent = rig.joints[owner],p.layers.indices.contains(index),
                   p.layers.indices.contains(parent),p.layers[index].tags.contains("director:detail-of:"+owner)
             else { throw DirectionFailure("缺少\(joint)对应的\(owner)动作层。") }
@@ -524,7 +525,15 @@ enum DirectorStage {
                 }
             } else if layer.bindingMode != .rigid || layer.boundBoneIDs.count != 1 { throw bad }
         }
-        return [root.name+" · 分层绑定和动作已复检 · "+details.map(\.joint).joined(separator:"、")]
+        var notes = [root.name+" · 分层绑定和动作已复检 · "+details.map(\.joint).joined(separator:"、")]
+        for layer in children where layer.tags.contains("director:underpaint") {
+            guard let tag = layer.tags.first(where:{ $0.hasPrefix("director:detail-of:") }),
+                  let owner = child(String(tag.dropFirst("director:detail-of:".count))),
+                  layer.order < owner.order,layer.boundBoneIDs == owner.boundBoneIDs,
+                  layer.art?.isEmpty == false else { throw DirectionFailure("遮挡补绘层缺失或脱离原部件。") }
+            notes.append(layer.name+" · 已补绘被服饰遮挡的区域")
+        }
+        return notes
     }
 
     /// A drawing hint alone is not a receipt. Read back the exact actor,
@@ -1135,7 +1144,7 @@ enum DirectorStage {
     }
 
     static func install(_ source:Source, name:String, index:Int, original:Project, into p:inout Project,
-                        reusingShadow:Int? = nil) throws -> Rig {
+                        reusingShadow:Int? = nil,angle:DirectorBoard.ActorAngle? = nil) throws -> Rig {
         // Preflight before even adding the shadow: malformed cutouts must
         // not leave a partially installed character in a caller's draft.
         let bind:DrawingBind?
@@ -1156,15 +1165,19 @@ enum DirectorStage {
             var group = Layer(name:name,kind:.group,order:order,pivot:.zero,bounds:bounds,tags:["animuse:branch-transform",LinkedScene.stackTag])
             if bind != nil { group.tags.append("director:drawn-rig") }
             p.layers.append(group)
-            let byName = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0) })
-            var joints:[String:Int] = [:]
-            for part in parts {
-                let owner = DirectorPartLayout.owners[part.joint]
-                let driver = owner.flatMap { byName[$0] } ?? part
-                var layer = vector(name+" · "+part.joint,part.art.shapes,order+1+joints.count)
+            var joints:[String:Int] = [:],fills:[String:String] = [:]
+            for piece in DirectorPartLayout.stack(parts,angle:angle) {
+                let driver = piece.driver
+                let owner = piece.repair ? driver.joint : DirectorPartLayout.owners[piece.name]
+                var layer = vector(name+" · "+piece.name,piece.art.shapes,order+1+joints.count)
+                if piece.repair {
+                    fills[piece.name] = driver.joint
+                    layer.tags.append("director:underpaint")
+                }
                 layer.parentID = group.id
                 layer.pivot = driver.pivot
                 if let owner { layer.tags.append("director:detail-of:"+owner) }
+                else { layer.tags.append(LiveCloth.anatomy+piece.name) }
                 if let ids = bind?.ids[driver.joint] {
                     layer.boundBoneIDs = ids
                     layer.bindingMode = ids.count > 1 ? .smooth : .rigid
@@ -1182,7 +1195,7 @@ enum DirectorStage {
                         }
                     }
                 }
-                joints[part.joint] = p.layers.count
+                joints[piece.name] = p.layers.count
                 p.layers[root].childIDs.append(layer.id)
                 p.layers.append(layer)
             }
@@ -1201,7 +1214,7 @@ enum DirectorStage {
                 p.bones.append(contentsOf:bind.bones)
             }
             let marks = bind == nil ? [] : (parts.first(where:{ $0.joint=="躯干" })?.embrace ?? [])
-            return Rig(base:root,joints:joints,scale:1,shadow:shadow,drawnLimbs:drawnLimbs,drawnTrails:drawnTrails,embraceMarks:marks)
+            return Rig(base:root,joints:joints,fills:fills,scale:1,shadow:shadow,drawnLimbs:drawnLimbs,drawnTrails:drawnTrails,embraceMarks:marks)
         case .branch(let id):
             let count = p.layers.count
             let transfer = try LayerTransfer(id,from:original)
@@ -4320,35 +4333,42 @@ enum DirectorStage {
     struct OriginalCollisionGeometry {
         let core:Rect
         let segments:[[OriginalCollisionSegment]]
+        var head:OriginalCollisionSegment? = nil
     }
     static func originalCollisionGeometry(_ rig:Rig,pose:Pose,in p:Project)->OriginalCollisionGeometry? {
         guard let torso=rig.joints["躯干"],p.layers.indices.contains(torso),
               let ink=VectorPointPose(layer:p.layers[torso],pose:pose),!ink.canvas.bounds.isEmpty else { return nil }
-        let bounds=ink.canvas.bounds
+        guard let m = LiveCloth.stage(p.layers[torso],pose) else { return nil }
+        let bounds = ink.posed.transformed(by:m).bounds
         guard [bounds.minX,bounds.maxX,bounds.minY,bounds.maxY].allSatisfy(\.isFinite),
               bounds.width>=8,bounds.height>=8 else { return nil }
         let core=bounds.insetBy(bounds.width*0.25,bounds.height*0.20)
         let labels=["近臂","远臂","近腿","远腿"]
-        var segments=[[OriginalCollisionSegment]]()
+        guard let headIndex = rig.joints["头"],p.layers.indices.contains(headIndex),
+              let skull = LiveCloth.colliders([p.layers[headIndex]],pose:pose).first else { return nil }
+        var segments = [[OriginalCollisionSegment]]()
         for label in labels {
-            guard let layerIndex=rig.joints[label],p.layers.indices.contains(layerIndex),
-                  let chain=rig.drawnLimbs[label],chain.count==3,Set(chain).count==3,
-                  chain.allSatisfy({p.bones.indices.contains($0)}) else { return nil }
-            let layer=p.layers[layerIndex]
-            guard layer.boundBoneIDs==chain.map({p.bones[$0].id}),
-                  let m=pose.layerTransform[layer.id] else { return nil }
-            var row=[OriginalCollisionSegment]()
-            for index in chain {
-                let bone=p.bones[index]
-                guard pose.boneWorld[bone.id] != nil,!pose.inactiveBoneIDs.contains(bone.id) else { return nil }
-                let a=m.apply(pose.boneHead(bone)),b=m.apply(pose.boneTail(bone))
-                let length=a.distance(to:b)
-                guard [a.x,a.y,b.x,b.y,length].allSatisfy(\.isFinite),length>=1 else { return nil }
-                row.append(.init(a:a,b:b,radius:max(2,min(8,length*0.07))))
+            guard let layerIndex = rig.joints[label],p.layers.indices.contains(layerIndex) else { return nil }
+            let layer = p.layers[layerIndex]
+            let count = layer.boundBoneIDs.count
+            guard (1...3).contains(count),Set(layer.boundBoneIDs).count == count else { return nil }
+            let proxies = LiveCloth.colliders([layer],pose:pose)
+            // Last proxy is the palm or sole. Keep actual articulated
+            // endpoints; subdivide a rigid cutout only for overlap tests.
+            guard proxies.count == count+1,let end = proxies.last else { return nil }
+            var row = proxies.prefix(count).map { OriginalCollisionSegment(a:$0.a,b:$0.b,radius:$0.radius) }
+            if count == 1 {
+                let s = row[0],mid = s.a.lerp(s.b,0.5)
+                row = [.init(a:s.a,b:mid,radius:s.radius),.init(a:mid,b:s.b,radius:s.radius)]
             }
+            if count < 3 { row.append(.init(a:end.a,b:end.b,radius:end.radius)) }
+            guard row.allSatisfy({ x in
+                [x.a.x,x.a.y,x.b.x,x.b.y,x.radius].allSatisfy(\.isFinite) && x.radius > 0
+            }) else { return nil }
             segments.append(row)
         }
-        return .init(core:core,segments:segments)
+        let head = OriginalCollisionSegment(a:skull.a,b:skull.b,radius:skull.radius)
+        return .init(core:core,segments:segments,head:head)
     }
     static func originalCollisionSample(_ rig:Rig,pose:Pose,in p:Project)->OriginalCollisionSample? {
         guard let geometry=originalCollisionGeometry(rig,pose:pose,in:p) else { return nil }
@@ -4358,6 +4378,11 @@ enum DirectorStage {
         for i in segments.indices {
             let row=segments[i]
             scores["fold:\(labels[i])"]=originalOverlap(row[0],row[2])
+            if let head = geometry.head {
+                for j in row.indices {
+                    scores["head:\(labels[i]):\(j)"] = originalOverlap(head,row[j])
+                }
+            }
             // Upper segments are intentionally attached to the torso.
             for j in 1...2 {
                 scores["torso:\(labels[i]):\(j)"]=torsoPenetration(row[j].a,row[j].b,in:core)
@@ -4449,7 +4474,9 @@ enum DirectorStage {
 
     static func originalActorOverlap(_ a:OriginalCollisionGeometry,_ b:OriginalCollisionGeometry)->Double? {
         var worst=originalCoreOverlap(a.core,b.core)
-        let aa=a.segments.flatMap{$0},bb=b.segments.flatMap{$0}
+        var aa=a.segments.flatMap{$0},bb=b.segments.flatMap{$0}
+        if let head = a.head { aa.append(head) }
+        if let head = b.head { bb.append(head) }
         for segment in aa {
             worst=max(worst,torsoPenetration(segment.a,segment.b,in:b.core))
             for other in bb { worst=max(worst,originalOverlap(segment,other)) }
@@ -4540,7 +4567,7 @@ enum DirectorStage {
                         if perf.avoidSelfOverlap==true && flagged != 0 { throw DirectionFailure("原创动作投影分离验证未通过。") }
                         notes.append("镜 \(shot+1) · \(root.name) · 二维肢体重叠代理：\(flagged)/\(total) 个采样出现新增深重叠，最大新增量 \(String(format:"%.2f",worst)) px（非三维碰撞证明）")
                     } else if perf.avoidSelfOverlap==true { throw DirectionFailure("缺少有效的肢体分离验证记录。") }
-                    else { notes.append("镜 \(shot+1) · \(root.name) · 肢体重叠代理不可用（需四条三段骨链）") }
+                    else { notes.append("镜 \(shot+1) · \(root.name) · 肢体重叠检查不可用（需可见的头、躯干和四肢）") }
                 } else if perf.avoidSelfOverlap==true { throw DirectionFailure("缺少肢体分离验证记录。") }
                 if let distance=perf.travel {
                     guard root.tags.contains("director:original-travel:\(shot+1):\(distance)") else { throw DirectionFailure("原创行走缺少站位衔接验证记录。") }
@@ -6341,7 +6368,7 @@ enum DirectorStage {
                     if views.contains(back) { try DirectorIdentityAnchor.checkOtherView(drawing,other:art[back]) }
                 }
                 var rig = try install(.drawing(drawing),name:board.cast[actor].name+" · "+view.angle.label,
-                                      index:actor,original:original,into:&p,reusingShadow:rigs[actor].shadow)
+                                      index:actor,original:original,into:&p,reusingShadow:rigs[actor].shadow,angle:view.angle)
                 try applyFingers(drawing,rig:rig,actor:actor,board:board,cuts:cuts,carryRun:nil,walks:walks,in:&p)
                 let root = rig.base
                 let box = p.layers[root].bounds
@@ -6584,7 +6611,13 @@ enum DirectorStage {
         }
         _ = try work.addRigSet(name:"分镜转身",roots:roots)
         let layerStart = work.layers.count, boneStart = work.bones.count
+        // A local fill can exist on one view only. Never relax correspondence
+        // for the character, clothing or authored contours themselves.
+        let sourceNames = Set(source.joints.keys).subtracting(source.fills.keys)
+        let targetNames = Set(target.joints.keys).subtracting(target.fills.keys)
+        guard sourceNames == targetNames else { throw DirectionFailure("转身缺少对应角色部件。") }
         _ = try work.bakePerspectiveTurn(fromRoot:roots[0],toRoot:roots[1],start:start,end:end,degrees:angle,
+                                         allowOcclusion:!source.fills.isEmpty || !target.fills.isEmpty,
                                          followMotion:followMotion,motionTimes:motionTimes)
         var made = Array(work.layers.dropFirst(layerStart))
         guard !made.isEmpty else { throw DirectionFailure("原画无法形成可编辑转身。") }
@@ -8163,23 +8196,7 @@ extension DirectorStage {
             }
         }
 
-        struct Capsule {
-            let a:Vec2
-            let b:Vec2
-            let radius:Double
-
-            // Tangent half-plane at the closest point on the capsule.
-            // A painted overlap in the original pose is intentional.
-            func fraction(_ p:Vec2,_ delta:Vec2) -> Double {
-                let line = b-a
-                let u = min(1,max(0,(p-a).dot(line)/max(1e-9,line.dot(line))))
-                let normal = p-(a+line*u)
-                let distance = normal.length
-                let toward = -delta.dot(normal)
-                guard distance >= radius,toward > 1e-9 else { return 1 }
-                return min(1,(distance-radius)*distance/toward)
-            }
-        }
+        typealias Capsule = LiveCloth.Capsule
 
         static func clearance(_ p:Vec2,_ delta:Vec2,floor:Double,obstacles:[Capsule]) -> Double {
             var gain = delta.y > 1e-9 ? min(1,max(0,(floor-p.y)/delta.y)) : 1
@@ -8206,6 +8223,8 @@ extension DirectorStage {
                     gain = min(gain,Self.clearance(world,matrix.applyVector(offset),floor:floor,obstacles:obstacles))
                     positions[i] += offset
                 }
+                guard let proposed = art.replacingPositions(positions) else { throw VectorPointError.topology }
+                gain = min(gain,LiveCloth.surfaceLimit(art,proposed,matrix:matrix,obstacles:obstacles))
                 release = gain
                 // A shared gain prevents a collision from splitting a painted seam.
                 for i in rest.indices {
@@ -8233,7 +8252,7 @@ extension DirectorStage {
         let clock = p.frameClock
         let spans = drapeSpans(cuts,joining:joining)
         let count = spans.reduce(0) { $0+$1.count }
-        guard (1...1440).contains(count),clock.rate == 24,let torso = rig.joints["躯干"] else { return }
+        guard (1...1440).contains(count),clock.rate == 24,rig.joints["躯干"] != nil else { return }
         var panels = Drape.labels.compactMap { name -> Drape? in
             guard let i = rig.joints[name] else { return nil }
             return Drape(index:i,label:name,layer:p.layers[i],frames:count)
@@ -8249,8 +8268,6 @@ extension DirectorStage {
         local.layers = members.map { p.layers[$0] }
         let bones = Set(local.layers.flatMap { $0.boundBoneIDs })
         local.bones = p.bones.filter { bones.contains($0.id) }
-        let body = p.layers[torso]
-        let legs = ["近腿","远腿"].compactMap { rig.joints[$0] }.map { p.layers[$0] }
         let floor = 869.0+Double(actor)*11
         let invalid = DirectionFailure("服饰随动缺少原画骨骼或舞台变换。")
         for span in spans {
@@ -8262,25 +8279,7 @@ extension DirectorStage {
                           pose.boneWorld[id] != nil else { throw invalid }
                     return world * pose.skinMatrix(forBone:id)
                 }
-                let m = try rigid(body)
-                let box = body.bounds
-                let radius = min(box.width*0.32,box.height*0.24)
-                var obstacles = [Drape.Capsule(a:m.apply(Vec2(box.center.x,box.minY+radius)),
-                    b:m.apply(Vec2(box.center.x,box.maxY-radius)),radius:radius*min(m.scaleX,m.scaleY))]
-                for leg in legs {
-                    guard let id = leg.boundBoneIDs.first,let bone = local.bone(id),
-                          let world = pose.layerTransform[leg.id] else { throw invalid }
-                    let hip = world.apply(pose.boneHead(bone))
-                    let knee:Vec2
-                    if leg.boundBoneIDs.count > 1 {
-                        knee = world.apply(pose.boneTail(bone))
-                    } else {
-                        let distal = Vec2(leg.bounds.center.x,leg.bounds.maxY)
-                        knee = try rigid(leg).apply(leg.pivot.lerp(distal,0.5))
-                    }
-                    let width = min(leg.bounds.width*0.26,leg.bounds.height*0.09)
-                    obstacles.append(.init(a:hip,b:knee,radius:width*min(world.scaleX,world.scaleY)))
-                }
+                let obstacles = LiveCloth.colliders(local.layers,pose:pose)
                 for j in panels.indices {
                     let matrix = try rigid(p.layers[panels[j].index])
                     try panels[j].append(matrix:matrix,obstacles:obstacles,floor:floor,
@@ -8288,11 +8287,13 @@ extension DirectorStage {
                 }
             }
         }
-        for panel in panels where panel.moved {
+        for panel in panels {
             try panel.track.validate(for:panel.art)
             p.layers[panel.index].pointAnimation = panel.track
             p.layers[panel.index].bounds = panel.box
-            p.layers[panel.index].tags.append(Drape.tag)
+            p.layers[panel.index].tags += [LiveCloth.enabled,LiveCloth.role+panel.label,
+                                           LiveCloth.floorTag+String(Int(floor))]
+            if panel.moved { p.layers[panel.index].tags.append(Drape.tag) }
         }
     }
 
@@ -8335,7 +8336,9 @@ extension DirectorStage {
                 first = key.hold
             }
             guard moved else { throw bad }
-            notes.append("\(layer.name) · 惯性摆动 · 已复核固定点和 \(track.keys.count) 个节点关键帧")
+            let mode = layer.tags.contains(LiveCloth.enabled) && !layer.tags.contains(LiveCloth.paused)
+                ? "实时随动与轮廓防穿插" : "惯性摆动"
+            notes.append("\(layer.name) · \(mode) · 已复核固定点和 \(track.keys.count) 个节点关键帧")
         }
         return notes
     }

@@ -41,6 +41,9 @@ func contourAsWritten(_ value: String) -> String {
 /// Local cut-outs use stage units, relative to the contact between feet and ground.
 /// The third field of every path is an SVG contour, never markup from a provider.
 struct DirectorPart: Codable {
+    // Optional clean plate from the same drawing request. Never insert it
+    // into the indexed contours used by fingers, eyes or a paired turn.
+    var hiddenInk:VectorArt? = nil
     let joint:String
     let pivot:Vec2
     let art:VectorArt
@@ -323,6 +326,7 @@ struct DirectorPart: Codable {
     }
     func withArt(_ replacement:VectorArt) -> Self {
         var copy = Self(joint:joint,pivot:pivot,art:replacement,limb:limb,trail:trail,embrace:embrace)
+        copy.hiddenInk = hiddenInk
         if let fingers,art.shapes.count == replacement.shapes.count,
            fingers.allSatisfy({ digit in
                guard let slots = digit.slots(in:art) else { return false }
@@ -345,13 +349,17 @@ struct DirectorPart: Codable {
         return copy
     }
     func withLimb(_ limb:Limb) -> Self {
-        Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace).withFingers(fingers)
+        var part = Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace).withFingers(fingers)
+        part.hiddenInk = hiddenInk
+        return part
     }
     func withTrail(_ trail:Trail) -> Self {
         Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace)
     }
     func withEmbrace(_ points:[Vec2]) -> Self {
-        Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:points)
+        var part = Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:points)
+        part.hiddenInk = hiddenInk
+        return part
     }
     static func validEmbrace(_ points:[Vec2],in bounds:Rect) -> Bool {
         points.count == 2 && points.allSatisfy { $0.x.isFinite && $0.y.isFinite && bounds.contains($0) } &&
@@ -365,10 +373,11 @@ struct DirectorPart: Codable {
                 reflected.shapes[i].gradient = Gradient(stops:stops,start:Vec2(1-a.x,a.y),end:Vec2(1-b.x,b.y))
             }
         }
-        let copy = Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:reflected,
+        var copy = Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:reflected,
              limb:limb?.mirrored,trail:trail?.mirrored,embrace:embrace?.map { Vec2(-$0.x,$0.y) })
             .withHair(hair?.map { $0.transformed(.scale(-1,1)) })
             .withFingers(fingers?.map { $0.mirrored })
+        copy.hiddenInk = hiddenInk?.transformed(by:.scale(-1,1))
         return profileEye == nil ? copy.withEyes(eyeGroups) : copy.withProfileEye(profileEye)
     }
     init(_ joint:String,_ x:Double,_ y:Double,_ paths:String) {
@@ -504,6 +513,192 @@ enum DirectorPartLayout {
             }
         }
     }
+    // Preserve anatomical depth chosen by the artist. Reposition only
+    // wardrobe pieces, including sleeves on the far side of the torso.
+    static func dressed(_ parts:[DirectorPart],rear:Bool) -> [DirectorPart] {
+        let map = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0) })
+        var output = [DirectorPart]()
+        func add(_ labels:[String]) { output += labels.compactMap { map[$0] } }
+        if !rear { add(["披风","后发"]) }
+        for part in parts where owners[part.joint] == nil {
+            if part.joint == "头",rear { add(["前发"]) }
+            output.append(part)
+            switch part.joint {
+            case "头":
+                if !rear { add(["前发","耳饰","头饰"]) }
+            case "躯干":
+                add(["外衣","裙摆","腰封","衣领"])
+            case "近臂": add(["近袖","近袖口"])
+            case "远臂": add(["远袖","远袖口"])
+            case "近腿": add(["近裤腿"])
+            case "远腿": add(["远裤腿"])
+            default: break
+            }
+        }
+        if rear { add(["披风","后发","耳饰","头饰"]) }
+        // A dress covers the top of both legs even when the artist put
+        // the near leg above the torso. Keep its separate trousers with it.
+        if let skirt = output.firstIndex(where:{ $0.joint == "裙摆" }) {
+            let legs = Set(["近腿","远腿","近裤腿","远裤腿"])
+            let above = output.dropFirst(skirt+1).filter { legs.contains($0.joint) }
+            if !above.isEmpty {
+                output.removeAll { part in above.contains(where:{ $0.joint == part.joint }) }
+                output.insert(contentsOf:above,at:skirt)
+            }
+        }
+        return output
+    }
+
+    private struct Strip {
+        let start:Double
+        var end:Double
+        let ink:String
+    }
+
+    // Intersect closed colour contours with an axis-aligned scan line.
+    // Each opaque interval is used only as geometric evidence, never as
+    // replacement artwork for an exposed part of the silhouette.
+    private static func intervals(_ rings:[(String,[Vec2])],at x:Double) -> [Strip] {
+        var spans = [Strip]()
+        for (ink,ring) in rings {
+            guard var a = ring.last else { continue }
+            var crossings = [Double]()
+            for b in ring {
+                if (a.x <= x && x < b.x) || (b.x <= x && x < a.x) {
+                    crossings.append(a.y+(b.y-a.y)*(x-a.x)/(b.x-a.x))
+                }
+                a = b
+            }
+            crossings.sort()
+            for j in stride(from:1,to:crossings.count,by:2) {
+                spans.append(Strip(start:crossings[j-1],end:crossings[j],ink:ink))
+            }
+        }
+        return spans.sorted { $0.start == $1.start ? $0.end > $1.end : $0.start < $1.start }
+    }
+
+    // Complete a missing strip only if the same local material is painted
+    // on both sides and opaque foreground clothing actually covers the gap.
+    static func underpaint(_ body:DirectorPart,behind covers:[DirectorPart]) -> [VectorShape] {
+        guard ["躯干","近腿","远腿","近臂","远臂"].contains(body.joint),!covers.isEmpty else { return [] }
+        let b = body.art.bounds
+        if let hidden = body.hiddenInk,(1...4).contains(hidden.shapes.count) {
+            let inks = Set(body.art.shapes.map { $0.fillHex.uppercased() })
+            let opaque = covers.flatMap { $0.art.shapes }.filter { $0.opacity >= 0.99 }
+            let veiled = DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:opaque),tolerance:0.2)
+            let painted = DirectorDrawing.Retouch.paintCoverage(body.art,tolerance:0.5)
+            let accepted = hidden.shapes.filter { shape in
+                guard inks.contains(shape.fillHex.uppercased()),shape.opacity == 1,
+                      shape.strokeHex == nil,shape.gradient == nil else { return false }
+                let ring = LiveCloth.polygon(shape)
+                guard let last = ring.last,(3...192).contains(ring.count) else { return false }
+                var previous = last,attached = false,missing = false
+                for point in ring {
+                    let distance = previous.distance(to:point)
+                    guard distance.isFinite,distance <= 720 else { return false }
+                    let n = max(1,Int(ceil(distance/3)))
+                    for i in 1...n {
+                        let p = previous.lerp(point,Double(i)/Double(n))
+                        guard b.contains(p),veiled(p) else { return false }
+                        if painted(p) { attached = true } else { missing = true }
+                    }
+                    previous = point
+                }
+                let inside = DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[shape]),tolerance:0)
+                let box = Rect.bounding(points:ring)
+                for x in 0..<12 {
+                    for y in 0..<12 {
+                        let p = Vec2(box.minX+box.width*(Double(x)+0.5)/12,box.minY+box.height*(Double(y)+0.5)/12)
+                        if inside(p) && !veiled(p) { return false }
+                    }
+                }
+                return attached && missing
+            }
+            if !accepted.isEmpty { return accepted }
+        }
+        let sideways = b.width > b.height && body.joint != "躯干"
+        func turn(_ p:Vec2) -> Vec2 { sideways ? Vec2(p.y,p.x) : p }
+        func contours(_ art:VectorArt) -> [(String,[Vec2])] {
+            art.shapes.filter { $0.opacity >= 0.99 }.map { ($0.fillHex,LiveCloth.polygon($0).map(turn)) }
+        }
+        let surface = contours(body.art)
+        let masks = covers.flatMap { contours($0.art) }
+        guard surface.count >= 2,!masks.isEmpty else { return [] }
+        let width = sideways ? b.height : b.width
+        let height = sideways ? b.width : b.height
+        let left = sideways ? b.minY : b.minX
+        let step = width/32
+        guard step > 0.1,height > 12 else { return [] }
+        func gap(_ x:Double) -> Strip? {
+            let spans = intervals(surface,at:x)
+            guard var prior = spans.first else { return nil }
+            let veil = intervals(masks,at:x)
+            for band in spans.dropFirst() {
+                let d = band.start-prior.end
+                if d >= 2,d <= min(128,height*0.55),prior.ink == band.ink,
+                   prior.end-prior.start >= 2,band.end-band.start >= 2,
+                   veil.contains(where:{ $0.start <= prior.end && $0.end >= band.start }) {
+                    return Strip(start:prior.end-0.6,end:band.start+0.6,ink:prior.ink)
+                }
+                if band.end > prior.end { prior = band }
+            }
+            return nil
+        }
+        var upper = [Vec2](),lower = [Vec2](),fills = [VectorShape]()
+        var ink = ""
+        func flush() {
+            if upper.count >= 3,let start = upper.first,fills.count < 4 {
+                let edge = Array(upper.dropFirst())+Array(lower.reversed())
+                var path:[PathCommand] = [.move(turn(start))]
+                path += edge.map { .line(turn($0)) }
+                path.append(.close)
+                fills.append(VectorShape(fillHex:ink,commands:path))
+            }
+            upper.removeAll()
+            lower.removeAll()
+        }
+        for i in 0..<65 {
+            let x = left+step*Double(i)/2
+            guard let strip = gap(x) else { flush(); continue }
+            if let top = upper.last,let bottom = lower.last,
+               ink != strip.ink || abs(top.y-strip.start) > 2*step+1 || abs(bottom.y-strip.end) > 2*step+1 { flush() }
+            ink = strip.ink
+            upper.append(Vec2(x,strip.start))
+            lower.append(Vec2(x,strip.end))
+        }
+        flush()
+        return fills
+    }
+
+    struct PaintLayer {
+        let name:String
+        let driver:DirectorPart
+        let art:VectorArt
+        let repair:Bool
+    }
+
+    static func stack(_ parts:[DirectorPart],angle:DirectorBoard.ActorAngle?) -> [PaintLayer] {
+        let order = dressed(parts,rear:angle == .back)
+        let map = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0) })
+        var layers = [PaintLayer]()
+        for (i,part) in order.enumerated() {
+            let driver = owners[part.joint].flatMap { map[$0] } ?? part
+            let covers = order.dropFirst(i+1).filter { cover in
+                let name = cover.joint
+                if owners[name] == part.joint { return true }
+                if part.joint.hasSuffix("腿") { return ["裙摆","外衣","披风"].contains(name) }
+                return name == "披风"
+            }
+            let patch = underpaint(part,behind:Array(covers))
+            if !patch.isEmpty {
+                let name = "补绘"+(angle?.label ?? "侧面")+part.joint
+                layers.append(PaintLayer(name:name,driver:part,art:VectorArt(shapes:patch),repair:true))
+            }
+            layers.append(PaintLayer(name:part.joint,driver:driver,art:part.art,repair:false))
+        }
+        return layers
+    }
+
 }
 
 struct DirectorDrawing:Decodable {
@@ -541,7 +736,8 @@ struct DirectorDrawing:Decodable {
         var hair:[[Int]]? = nil
         var fingers:[[Int]]? = nil
         var eyeGroups:[[Int]]? = nil
-        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair, fingers, eyeGroups }
+        var underpaint:[String]? = nil
+        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair, fingers, eyeGroups, underpaint }
         init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil, cel:[Int]? = nil, hair:[[Int]]? = nil, fingers:[[Int]]? = nil, eyeGroups:[[Int]]? = nil) {
             self.part = part; self.x = x; self.y = y; self.paths = paths
             self.limb = limb; self.embrace = embrace; self.trail = trail; self.cel = cel; self.hair = hair; self.fingers = fingers; self.eyeGroups = eyeGroups
@@ -556,6 +752,7 @@ struct DirectorDrawing:Decodable {
             x = try box.whole(.x)
             y = try box.whole(.y)
             paths = try box.decode([String].self, forKey: .paths)
+            underpaint = try? box.decode([String].self,forKey:.underpaint)
             limb = box.whole(.limb)
             embrace = box.whole(.embrace)
             cel = box.whole(.cel)
@@ -608,6 +805,8 @@ struct DirectorDrawing:Decodable {
     {"pieces":[{"part":"躯干","x":0,"y":-210,"paths":["223344 M -80 -340 L 70 -340 L 50 -160 L -45 -160 Z"]}]}
     Use 4-9 base pieces in painter order with unique names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物 including 躯干 and 头.
     For a layered costume or hairstyle, draw its visible features as additional independently editable pieces. Up to 24 pieces total. Use only these optional names under the indicated existing base (owner → available part names): \(DirectorPartLayout.guide). Keep one flat pieces array, back to front, with each piece name used at most once. Put 后发 or 披风 behind the silhouette and foreground details over their owner. Each detail must overlap its owner. Use its own in-bounds x,y and paths, with optional cel only. It inherits its owner's motion and skin. Keep complete anatomy underneath, with all eyeGroups, hair, fingers, limb, trail and embrace markers on base pieces only. Keep fingers, palms, eyes and mouths unobstructed. Omit absent details and avoid duplicate paint.
+    For a torso, leg or arm interrupted by a separate foreground garment, optionally supply "underpaint" on the body piece as 1-4 extra closed path strings. Reconstruct the missing surface entirely behind that garment, overlapping the existing material. Use colours already present on that body piece. These paths are not part of the indexed paths array. Omit if already complete.
+    Paint the complete silhouette under every removable garment. Keep underlying limb colours continuous on either side of a cuff, hem or belt. Draw front and rear hair separately and keep the collar, belt and cuff registered to the same anatomical locations in every view.
     When a cape, skirt or long back hair is part of this design, give it its own 披风, 裙摆 or 后发 piece respectively. The top band is attached and the lower section will swing. Draw hanging fabric or hair at rest with a clear hem, keep fasteners near the top and paint complete anatomy underneath. Do not bake wind, motion trails or loose head hair markers into these pieces.
     For base pieces: Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours for simple actors, up to 96 for complex layered designs, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
     Design the head as a readable silhouette with a hair mass and, where visible, a face plane and distinct eye detail. Carry one costume motif and a small accent through the outfit. Use broad shadows under overlaps and reserve thin highlights for focal details. Keep fingers and garment hems legible. Match the requested art direction and anatomy.
@@ -1030,7 +1229,9 @@ struct DirectorDrawing:Decodable {
                 let styled = piece.hair == nil ? repaired : repaired.withHair(piece.locks())
                 let eyes = styled.withEyes(piece.eyeGroups == nil ? styled.eyeGroups : piece.eyes())
                 try DirectorPart.preserveEyes([part],in:[eyes])
-                return eyes
+                var result = eyes
+                if let paths = piece.underpaint { result.hiddenInk = DirectorDrawing.hiddenArt(paths,offset:0) }
+                return result
             }
             let b = VectorArt(shapes:merged.flatMap { $0.art.shapes }).bounds
             guard b.height >= 250,b.width >= 80,b.maxY >= -36 else { throw DirectionFailure("局部返修后角色偏离舞台。") }
@@ -1041,6 +1242,14 @@ struct DirectorDrawing:Decodable {
                 return targets.contains(part.joint) ? keepShading(matched[index],from:part) : part
             }
         }
+    }
+
+    private static func hiddenArt(_ paths:[String],offset:Int) -> VectorArt? {
+        guard (1...4).contains(paths.count),paths.allSatisfy(spelled) else { return nil }
+        let aligned = paths.map { moved($0,by:offset) }
+        guard aligned.allSatisfy(usableContour) else { return nil }
+        let art = DirectorPart("补绘",0,0,aligned.joined(separator:"\n")).art
+        return art.shapes.count == paths.count ? art : nil
     }
 
     private static func validContour(_ d:String) -> Bool {
@@ -1252,6 +1461,11 @@ struct DirectorDrawing:Decodable {
                 // of its shot, not paid for with the whole film.
             }
             result.append(part)
+        }
+        for i in result.indices {
+            if let hint = pieces.first(where:{ $0.part == result[i].joint })?.underpaint {
+                result[i].hiddenInk = Self.hiddenArt(hint,offset:offset)
+            }
         }
         // Pieces left out above may have thinned the actor below its own rule.
         try DirectorPartLayout.check(result)
@@ -1613,7 +1827,14 @@ struct DirectorIdentityAnchor {
             }.joined(separator:" ")
             return "\(name) \(Self.round(part.pivot.x*100)),\(Self.round(part.pivot.y*100)) "+bands
         }
-        modelSheet = "Model sheet. For each part, pivot x,y in percent of its own box, then material RGB@vertical centre percent from top. Match the original colours and relative heights. Adapt foreshortening to the view.\n"+rows.joined(separator:"\n")
+        let attachments = kept.compactMap { name,piece -> String? in
+            guard let owner = DirectorPartLayout.owners[name],let parent = r.parts[owner] else { return nil }
+            let y = Self.percent(piece.centre.y-parent.centre.y,parent.height)
+            let extent = Self.percent(piece.height,r.total.height)
+            return "\(name) on \(owner) centreY \(y)% of owner height from centre, height \(extent)% of actor"
+        }
+        let garment = attachments.isEmpty ? "" : "\nWardrobe registration:\n"+attachments.joined(separator:"\n")
+        modelSheet = "Model sheet. For each part, pivot x,y in percent of its own box, then material RGB@vertical centre percent from top. Match the original colours and relative heights. Adapt foreshortening to the view.\n"+rows.joined(separator:"\n")+garment
         prompt = (["parts "+Self.listed(r.parts)] + kept.map { "\($0.0) W\(Self.round($0.1.width)) H\(Self.round($0.1.height)) "+$0.1.main.joined(separator:" ") } +
                   ["head/torso-height \(Self.percent(r.head.height,r.torso.height)) head-height/total-height \(Self.percent(r.head.height,r.total.height))",
                    "total-height \(Self.round(r.total.height)) total-width \(Self.round(r.total.width))"]).joined(separator:"\n")
@@ -1637,6 +1858,7 @@ struct DirectorIdentityAnchor {
             throw DirectionFailure("返修后\(name)的主色与原演员不符（原 \(a.main.joined(separator:" "))；返修 \(b.main.joined(separator:" "))），判定为换人，未采用。")
         }
         try checkMaterials(now,angle:false)
+        try Self.checkAttachments(reading,now)
         let place = { (a:Seal, b:Seal) -> Vec2 in Vec2((a.centre.x-b.centre.x)/b.width,(a.centre.y-b.centre.y)/b.height) }
         let before = place(h,t), after = place(nh,nt)
         guard abs(abs(after.x)-abs(before.x)) <= Self.slack, abs(after.y-before.y) <= Self.slack, (after.y < 0) == (before.y < 0) else {
@@ -1655,6 +1877,7 @@ struct DirectorIdentityAnchor {
             throw DirectionFailure("另一角度的角色部件、身高、头身比例或服装主色与原角色不一致。")
         }
         try checkMaterials(now,angle:true)
+        try Self.checkAttachments(reading,now)
         if let reference = oldHead.eyeLine,let candidate = newHead.eyeLine {
             guard abs(reference.y-candidate.y) <= 0.12,
                   (0.55...1.8).contains(candidate.height/reference.height) else {
@@ -1715,8 +1938,31 @@ struct DirectorIdentityAnchor {
         return true
     }
 
+    /// Horizontal positions may reverse or foreshorten. Compare height
+    /// along the owner, size relative to the actor and dominant trim inks.
+    private static func checkAttachments(_ reference:Reading,_ next:Reading) throws {
+        for name in Self.joints {
+            guard let owner = DirectorPartLayout.owners[name] else { continue }
+            let bad = DirectionFailure("另一视角的\(name)与定稿不一致，请保持在\(owner)上的位置、大小与饰边颜色。")
+            if reference.parts[name] == nil && next.parts[name] == nil { continue }
+            guard let a = reference.parts[name],let b = next.parts[name],
+                  let parent = reference.parts[owner],let target = next.parts[owner] else { throw bad }
+            let dy = (a.centre.y-parent.centre.y)/parent.height
+            let nextY = (b.centre.y-target.centre.y)/target.height
+            let size = (b.height/next.total.height)/(a.height/reference.total.height)
+            let long = ["披风","后发","裙摆"].contains(name)
+            guard abs(dy-nextY) <= (long ? 0.28 : 0.19),
+                  size >= (long ? 0.64 : 0.48),size <= (long ? 1.55 : 2.1) else { throw bad }
+            for swatch in a.swatches where swatch.share >= 0.18 {
+                guard b.swatches.contains(where:{ $0.share >= 0.06 && Self.distance($0.ink,swatch.ink) <= 36 &&
+                    abs($0.y-swatch.y) < 0.38 }) else { throw bad }
+            }
+        }
+    }
+
     static func checkOtherView(_ proposed:[DirectorPart],other:[DirectorPart]?) throws {
         guard let other else { return }
+        try checkAttachments(checked(other),checked(proposed))
         guard let a = proposed.first(where:{ $0.joint == "头" }),
               let b = other.first(where:{ $0.joint == "头" }),distinctPortrait(a.art,from:b.art) else {
             throw DirectionFailure("正面与背面使用了相同或近似复制的头部，请按指定视角重绘头发、脸部和外轮廓。")

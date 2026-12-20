@@ -499,6 +499,20 @@ struct LayersPanel: View {
                     outlineDraft = .init(layer: layer, epoch: vm.documentEpoch, revision: vm.revision)
                 }.accessibilityIdentifier("outline.open")
             }
+            if layer.tags.contains(LiveCloth.enabled) {
+                let paused = layer.tags.contains(LiveCloth.paused)
+                Button(paused ? "启用实时布料" : "仅播放布料关键帧", systemImage:"wind") {
+                    vm.pause()
+                    guard vm.project.canEditLocalLayer(layer.id) else { return }
+                    vm.mutate(label:"实时布料",coalesce:0) { p in
+                        guard let i = p.layerIndex(layer.id) else { return }
+                        p.layers[i].tags.removeAll { $0 == LiveCloth.paused }
+                        if !paused { p.layers[i].tags.append(LiveCloth.paused) }
+                    }
+                }
+                .disabled(!vm.project.canEditLocalLayer(layer.id))
+                .accessibilityIdentifier("layer.liveCloth")
+            }
             Button { openProduction([layer.id]) } label: {
                 Label("制作标签、注释和颜色…", systemImage: "tag")
             }.accessibilityIdentifier("production.edit.open")

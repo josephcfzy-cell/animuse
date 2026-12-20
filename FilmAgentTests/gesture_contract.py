@@ -427,10 +427,10 @@ wired("Animuse/App/DirectorStage.swift", "try syncDetails(rig,in:&p)",
       "if copy == source", "for row in nodChannels(head:nod.head",
       "try bakeDrapes(rig,actor:actor,cuts:holds", "struct Drape {",
       "frames <= 240_000/points.count", "let force = Vec2(0,1100)-next*9-acceleration*0.64",
-      "ceil(dt*120)", "func fraction(", "static func clearance(", "if start == 0",
+      "ceil(dt*120)", "typealias Capsule = LiveCloth.Capsule", "static func clearance(", "if start == 0",
       "gain = min(gain,Self.clearance(", "hold:end == 0", "func drapeSpans(",
       "prior.upperBound == cut.lowerBound", "let pose = Pose.unprojected(project:local",
-      "pose.skinMatrix(forBone:id)", "pose.boneTail(bone)", "try panel.track.validate(",
+      "pose.skinMatrix(forBone:id)", "LiveCloth.colliders(local.layers", "try panel.track.validate(",
       "pointAnimation = panel.track", "static func drapeNotes(", "first || key.hold || u == 0")
 wired("Animuse/App/AppModel+FilmAgent.swift", "DirectorStage.nodChannels(",
       "let drapeNotes = try DirectorStage.drapeNotes(in:film)", "try await worker.frameSpeech",
@@ -493,3 +493,85 @@ for freq, curve in zip((14, 18, 22), curves):
     assert curve[0] == 0 and 15 < max(curve) <= 26 and abs(curve[-1]) < 1e-8
 assert curves[0][2] < curves[1][2] < curves[2][2]
 print(f"PASS drape arithmetic: 5000 paths, {hits} limited, 3 damped responses")
+
+
+# Shared native draw path, shot solver, turn occlusion and attachment guard.
+wired("Animuse/Core/VectorPointAnimation.swift", "struct VectorPointPose",
+      "LiveCloth.evaluate(layer:layer,authored:keyed,pose:pose)", "enum LiveCloth",
+      "func edge(", "static func selfLimit(", "distanceToSegment", "func surfaceLimit(",
+      "body.edge(", "func colliders(", "pose.boneTail(bone)", "func ripple(",
+      "keys[start-1].hold", "func evaluate(", "colliders(pose.project.layers,pose:pose)",
+      "surfaceLimit(base,attempt")
+wired("Animuse/Render/RenderInputs.swift", "static func pointFrame(", "VectorPointPose(")
+wired("Animuse/UI/LayersPanel.swift", "LiveCloth.enabled", "LiveCloth.paused", "layer.liveCloth")
+wired("Animuse/App/DirectorArt.swift", "func dressed(", "func intervals(", "func underpaint(",
+      "veiled(p)", "prior.ink == band.ink", "func stack(", "let patch = underpaint(",
+      "forKey:.underpaint", "func hiddenArt(", "hiddenInk = Self.hiddenArt(",
+      "Wardrobe registration:", "func validateAngle(", "Self.checkAttachments(reading,now)",
+      "func checkOtherView(", "checkAttachments(checked(other),checked(proposed))")
+wired("Animuse/App/DirectorStage.swift", "DirectorPartLayout.stack(parts,angle:angle)",
+      "LiveCloth.anatomy+piece.name", "let skull = LiveCloth.colliders(",
+      'scores["head:', "angle:view.angle", "guard sourceNames == targetNames",
+      "allowOcclusion:!source.fills.isEmpty", "LiveCloth.surfaceLimit(", "LiveCloth.enabled")
+wired("NativeTests/DrawnVoiceFixture.swift", "testClothEdgesCannotCrossEachOther",
+      "testLiveDrapeIsSeekable", "testOcclusionCompletesOnly", "testViewRegistrationRejects")
+
+# The relative-velocity limit must preserve strictly positive separation
+# across an entire sweep, including endpoints that move in opposite ways.
+def point_gap(q, a, b):
+    if a == b:
+        return abs(q-a)
+    return abs(q-(a+max(0, min(1, ((q-a)/(b-a)).real))*(b-a)))
+
+
+def edge_gap(a, b, c, d):
+    def side(p, q, r):
+        return ((q-p).conjugate()*(r-p)).imag
+    if side(a,b,c)*side(a,b,d) < 0 and side(c,d,a)*side(c,d,b) < 0:
+        return 0.
+    return min(point_gap(a,c,d), point_gap(b,c,d), point_gap(c,a,b), point_gap(d,a,b))
+
+
+rng_cloth = Random(711)
+limited = 0
+for case in range(2400):
+    gap = rng_cloth.uniform(.1, 24)
+    ends = [-31+0j, 30+0j, -22+gap*1j, 43+gap*1j]
+    travel = .01 if case % 10 == 0 else 40
+    delta = [complex(rng_cloth.uniform(-travel, travel), rng_cloth.uniform(-travel, travel)) for _ in ends]
+    speed = max(abs(x-y) for x in delta[:2] for y in delta[2:])
+    keep = min(1.5, gap*.25)
+    gain = min(1., (gap-keep)/speed)
+    limited += gain < 1
+    for j in range(9):
+        pts = [p+v*(j/8)*gain for p,v in zip(ends,delta)]
+        assert edge_gap(*pts) >= keep-1e-8
+assert 2000 < limited < 2250
+
+
+# A moving long edge hits an obstacle even if both vertices stay clear.
+for width in range(8, 110):
+    for r in range(1, 6):
+        center = 6+r
+        approach = 24
+        gain = (center-r)/approach
+        assert abs(complex(width, 0)) > r
+        assert abs(point_gap(complex(0,center), complex(-width,approach*gain),
+                             complex(width,approach*gain))-r) < 1e-8
+print(f"PASS live cloth: 2400 swept edge pairs ({limited} limited), 510 interior contacts")
+
+
+# Monotone scanline gaps must have continuous same-ink support on both
+# sides. A cover on the wrong side or a missing edge cannot authorize fill.
+def allow_gap(ends, cover, ink, height=200):
+    hi, lo = ends
+    return 2 <= lo-hi <= min(128,height*.55) and cover[0] <= hi and cover[1] >= lo and ink[0] == ink[1]
+
+
+for y in range(-480,-150,5):
+    for dy in (2,7,12,35,64,90):
+        assert allow_gap((y,y+dy),(y-1,y+dy+1),("red","red"))
+        assert not allow_gap((y,y+dy),(y+1,y+dy+1),("red","red"))
+        assert not allow_gap((y,y+dy),(y-1,y+dy-1),("red","red"))
+        assert not allow_gap((y,y+dy),(y-1,y+dy+1),("red","blue"))
+print("PASS covered gaps: 396 supported and 1188 rejected examples")
