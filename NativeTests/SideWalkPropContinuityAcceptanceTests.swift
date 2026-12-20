@@ -55,7 +55,7 @@ final class SideWalkPropContinuityAcceptanceTests:XCTestCase {
             ],propDesigns:["star":"扁平五角铜星，暖色金属边"],artDirection:"墨蓝站台、暖铜道具、两位不同外衣的侧身原创人物")
     }
 
-    private static func drawing(left:Bool) -> DirectorDrawing {
+    private static func drawing(left:Bool,bootToes:Bool=false) -> DirectorDrawing {
         // The signed, bent knee / ankle / toe lengths and rectangular foot
         // support are based on the native walking fixture, not wrist-only
         // proxies. Use opposite authored side views, with only one eye.
@@ -75,7 +75,7 @@ final class SideWalkPropContinuityAcceptanceTests:XCTestCase {
         }
         return DirectorDrawing(pieces:[
             piece("远腿",-25,-120,["223344 M -45 -120 L -10 -120 L -10 0 L -45 0 Z",
-                                    "38445A M -44 -12 L -11 -12 L -11 -1 L -44 -1 Z"],[-40,-70,-25,-20,-25,0]),
+                                    "38445A M -44 -12 L -11 -12 L -11 -1 L -44 -1 Z"],[-40,-70,-25,-20,bootToes ? -15 : -25,0]),
             piece("远臂",-60,-288,["445566 M -58 -295 L -100 -150 L -80 -150 L -47 -285 Z",
                                     "B7845E M -98 -151 L -80 -151 L -78 -132 L -95 -131 Z"]),
             piece("躯干",0,-210,["223344 M -60 -300 L 60 -300 L 50 -120 L -50 -120 Z",
@@ -86,7 +86,7 @@ final class SideWalkPropContinuityAcceptanceTests:XCTestCase {
                                  "421E23 M 27 -349 L 36 -348 L 35 -338 L 28 -339 Z",
                                  "A7695A M 35 -313 L 42 -316 L 42 -310 Z"]),
             piece("近腿",25,-120,["334455 M 10 -120 L 45 -120 L 45 0 L 10 0 Z",
-                                  "485080 M 11 -12 L 44 -12 L 44 -1 L 11 -1 Z"],[40,-70,25,-20,25,0]),
+                                  "485080 M 11 -12 L 44 -12 L 44 -1 L 11 -1 Z"],[40,-70,25,-20,bootToes ? 35 : 25,0]),
             piece("近臂",0,-265,["FA5511 M -12 -274 L 12 -274 L 12 -42 L -12 -42 Z",
                                 "\(coat) M -11 -274 L 11 -274 L 11 -70 L -11 -70 Z"],[0,-165,0,-65,0,-45])
         ])
@@ -243,7 +243,7 @@ final class SideWalkPropContinuityAcceptanceTests:XCTestCase {
                 neutralSoles.append(soleY)
                 let start=try XCTUnwrap(before.layerTransform[layer.id]).apply(before.boneTail(toe))
                 let end=try XCTUnwrap(after.layerTransform[layer.id]).apply(after.boneTail(toe))
-                if abs(start.y-soleY)<0.20 && abs(end.y-soleY)<0.20 {
+                if abs(start.y-soleY)<0.01 && abs(end.y-soleY)<0.01 {
                     XCTAssertLessThan(start.distance(to:end),0.20)
                     aHeldToe=true
                 }
@@ -320,4 +320,122 @@ final class SideWalkPropContinuityAcceptanceTests:XCTestCase {
             XCTAssertThrowsError(try DirectorStage.verifyHandoffCarry(carry,in:jump))
         }
     }
+
+    func testReceivingActorWalksAwayWithSameEditablePropAndNativeFeet() throws {
+        let prompt = "Agent：剧情成片（镜头帧数：48、48、72、72、48帧）：静音，【站台】林舟和阿宁相对站立。" +
+            "两人走近，林舟拿着星星。当面递交，林舟把星星递给阿宁。" +
+            "阿宁拿着星星向右后退。阿宁停下，仍拿着同一颗星星。"
+        let brief=try XCTUnwrap(DirectorRequest.agentFilmBrief(prompt))
+        let timing=try XCTUnwrap(FilmAgentStory.ShotTiming.parse(brief))
+        let rest=["静候","静候"], wide=[19,84], contact=[41,59], depart=[41,61]
+        let cast=Self.board.cast
+        let board=try timing.apply(.init(title:"接住星星后离开",setting:"站台",cast:cast,shots:[
+            .init(beat:"相对站立",lens:"全景",moves:rest,end:wide,weight:1),
+            .init(beat:"走近",lens:"全景",moves:["前行","前行"],end:contact,weight:1,prop:"star",carry:0),
+            .init(beat:"当面递交",lens:"全景",moves:rest,end:contact,weight:1,prop:"star",carry:0,handoff:.give),
+            .init(beat:"阿宁持星向右后退",lens:"双人",moves:["静候","前行"],end:depart,weight:1,prop:"star",carry:1),
+            .init(beat:"阿宁停步，仍持星",lens:"全景",moves:rest,end:depart,weight:1)
+        ]))
+        let cuts=board.cuts(12)
+        XCTAssertEqual(cuts,[0..<48,48..<96,96..<168,168..<240,240..<288])
+        XCTAssertEqual(try board.propHolders().map { $0["star"] },[nil,0,1,1,1])
+        let place=try FilmAgentStory.locations(brief,board:board)
+        let blocking=try FilmSceneContinuity.plan(board,brief:brief,places:place)
+        XCTAssertEqual(blocking[3].start,contact)
+        XCTAssertEqual(blocking[3].end,depart)
+        // These authored two toes extend 10 units toward the original face,
+        // inside the painted boot contours. Preserve the prior gait fixture's
+        // separately calibrated vertical feet in its own test.
+        let parts=try [Self.drawing(left:false,bootToes:true).parts(),Self.drawing(left:true,bootToes:true).parts()]
+        for actor in parts { try DirectorBoard.requirePairLegs(actor);try DirectorStage.requireHandshakeArm(true,in:actor) }
+        var p=try DirectorStage.compile(board,brief:brief,seconds:12,sources:parts.map(DirectorStage.Source.drawing),
+                                         original:Project(),includeScenery:false,originalProps:["star":Self.star])
+        let receipts=try DirectorStage.handoffCarryNotes(board,brief:brief,seconds:12,in:p)
+        let moving=try XCTUnwrap(receipts.first { $0.following == cuts[3] })
+        XCTAssertEqual(moving.preceding,cuts[2]);XCTAssertEqual(moving.actor,1);XCTAssertEqual(moving.name,"star")
+        XCTAssertEqual(moving.walk?.from,59);XCTAssertEqual(moving.walk?.to,61)
+        let nextHold=try XCTUnwrap(receipts.first { $0.following == cuts[4] })
+        XCTAssertEqual(nextHold.preceding,cuts[3])
+        XCTAssertNil(nextHold.walk,"The later hold keeps the same prop but is not another walk")
+        XCTAssertEqual(nextHold.owner,moving.owner)
+        XCTAssertEqual(nextHold.prop,moving.prop)
+        let marks=try XCTUnwrap(p.markers)
+        p.productionSource = .init(text:brief,shots:cuts.indices.map { index in
+            .init(marker:marks[index].id,frames:cuts[index],source:[],canReframe:false,
+                  handoffCarry:receipts.first { $0.following == cuts[index] })
+        })
+        let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+        XCTAssertEqual(saved.productionSource?.cuts(in:saved),cuts)
+        XCTAssertEqual(saved.productionSource?.shots[3].handoffCarry,moving)
+        XCTAssertEqual(saved.productionSource?.shots[4].handoffCarry,nextHold)
+        // Provider's identical storyboard and same layer IDs do not turn an
+        // ordinary walk-away sentence into authority to preserve facing.
+        let generalWalk=brief.replacingOccurrences(of:"向右后退",with:"向右走开")
+        XCTAssertFalse(try DirectorStage.handoffCarryNotes(board,brief:generalWalk,seconds:12,in:saved)
+            .contains { $0.walk != nil })
+        for unrelated in ["阿宁拿着星星，林舟后退","阿宁看着林舟拿着星星后退",
+                          "阿宁说：“拿着星星后退”","阿宁没拿着星星向右后退","林舟拿着星星向右后退"] {
+            XCTAssertFalse(DirectorStage.authoredHandoffRetreat(unrelated,actor:"阿宁",other:"林舟"),unrelated)
+        }
+        let swappedItem=brief.replacingOccurrences(of:"阿宁拿着星星向右后退",with:"阿宁拿着行李向右后退")
+        XCTAssertThrowsError(try DirectorStage.handoffCarryNotes(board,brief:swappedItem,seconds:12,in:saved),
+                             "Naming a new object must not certify the model's old star")
+        var tooFar=board
+        tooFar.shots[3].end=[41,65]
+        tooFar.shots[4].end=[41,65]
+        XCTAssertThrowsError(try DirectorStage.handoffCarryNotes(tooFar,brief:brief,seconds:12,in:saved))
+        XCTAssertGreaterThan(try DirectorStage.verifyHandoffCarry(moving,in:saved),72)
+        let prop=try XCTUnwrap(saved.layer(moving.prop)),clock=saved.frameClock
+        XCTAssertEqual(saved.layers.filter { $0.tags.contains("film-prop:star") }.map(\.id),[moving.prop])
+        let walkRoot=try XCTUnwrap(saved.layers.first { $0.parentID == nil && $0.name == cast[1].name })
+        let holdRoot=try XCTUnwrap(saved.layers.first { $0.parentID == nil && $0.name == cast[0].name })
+        let start=clock.seconds(cuts[3].lowerBound),end=clock.seconds(cuts[3].upperBound-1)
+        XCTAssertEqual(walkRoot.anim.x.value(at:end)-walkRoot.anim.x.value(at:start),38.4,accuracy:0.001)
+        XCTAssertEqual(holdRoot.anim.x.value(at:end),holdRoot.anim.x.value(at:start),accuracy:0.001)
+        let outgoing=clock.seconds(cuts[3].lowerBound-1)
+        let facing=walkRoot.anim.scaleX.value(at:outgoing)
+        XCTAssertEqual(walkRoot.anim.scaleX.value(at:start),facing,accuracy:1e-8)
+        XCTAssertEqual(walkRoot.anim.scaleX.value(at:end),facing,accuracy:1e-8)
+        let head=try XCTUnwrap(saved.layers.first { $0.parentID == walkRoot.id && $0.name.hasSuffix(" · 头") })
+        let face=try XCTUnwrap(Pose.unprojected(project:saved,time:clock.seconds(204)).layerTransform[head.id])
+        XCTAssertLessThan(face.apply(Vec2(-62,-330)).x-face.apply(Vec2(-28,-339)).x,-15,
+                          "An explicit backstep moves right without flipping the original left-facing profile")
+        var previous:Vec2?
+        for frame in [167,168,169,192,216,239,240,287] {
+            let pose=Pose.unprojected(project:saved,time:clock.seconds(frame))
+            let palm=try XCTUnwrap(FilmPerformanceAudit.point(moving.owner,in:pose))
+            let placement=try XCTUnwrap(pose.layerTransform[prop.id])
+            XCTAssertTrue(pose.isVisible(prop))
+            XCTAssertLessThan(placement.apply(prop.pivot).distance(to:palm),1e-4,"Wrong original palm at F\(frame)")
+            if frame == 167 { previous=palm }
+            if frame == 168 { XCTAssertLessThan(palm.distance(to:try XCTUnwrap(previous)),0.25) }
+        }
+        // The inherited centre keys can still match when the current
+        // drawing's real toe has acquired a bad transform at a shutter ray.
+        var misplacedToe=saved
+        let foot=try XCTUnwrap(saved.layers.first { $0.parentID == walkRoot.id && $0.name.hasSuffix(" · 近腿") })
+        let toe=try XCTUnwrap(foot.boundBoneIDs.last)
+        let bone=try XCTUnwrap(saved.bones.firstIndex { $0.id == toe })
+        let centre=clock.seconds(204),before=clock.seconds(203),after=clock.seconds(205)
+        let recipe=FilmExposure(angle:180,samples:4,grain:0,profile:.sine)
+        let ray=try XCTUnwrap(try FilmExposureRenderer.times(project:saved,time:centre,recipe:recipe)
+            .first { $0 > centre && $0 < after })
+        var toeTrack=misplacedToe.bones[bone].anim.rotation
+        let baseline=toeTrack
+        XCTAssertTrue(baseline.keys.contains { $0.time == ray })
+        toeTrack.setKey(time:ray,value:baseline.value(at:ray)+12,easing:.linear)
+        misplacedToe.bones[bone].anim.rotation=toeTrack
+        for t in [before,centre,after] {
+            XCTAssertEqual(toeTrack.value(at:t),baseline.value(at:t),accuracy:1e-8)
+        }
+        XCTAssertThrowsError(try DirectorStage.verifyHandoffCarry(moving,in:misplacedToe))
+        XCTAssertThrowsError(try DirectorStage.preserveInstalledHandoffCarry(cut:cuts[3],before:saved,after:misplacedToe))
+        XCTAssertEqual(saved.layers,misplacedToe.layers,"A valid prop pivot cannot substitute for verified animated foot contact")
+        var flipped=saved
+        let ri=try XCTUnwrap(flipped.layerIndex(walkRoot.id))
+        flipped.layers[ri].anim.scaleX.setKey(time:centre,value:-facing,easing:.linear)
+        XCTAssertThrowsError(try DirectorStage.verifyHandoffCarry(moving,in:flipped),
+                             "A new facing, even with the same arm UUID, is not a continuous retreat")
+    }
+
 }

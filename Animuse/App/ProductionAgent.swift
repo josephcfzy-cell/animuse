@@ -2071,6 +2071,7 @@ struct DirectorBoard: Codable, Equatable {
     For explicit mutual embrace (拥抱), stage two original actors in the preceding approach shot, 8–12 percentage points apart, then ["拥抱","拥抱"] with identical end, no prop/carry, 全景 or 双人, >=2 seconds. Both need two three-bone arms and two authored torso embrace landmarks. A following stationary reaction may preserve the close spacing; ordinary shots retain 18% minimum. Do not use embrace for unilateral action or walking.
     For unprescribed stationary body weight shifts with both feet planted, set originalPerformance.allowPelvisFit=true to permit a local downward compensation of up to 8 stage pixels if either ankle is out of reach. Never request it with steps, travel, contact, exact positions, specified amplitudes or timing.
     For a direct hand-to-hand transfer of a small prop use optional "handoff":"give" (当面递交, 递给, 接过). For an offer pulled back before acceptance use "handoff":"withdraw" (递出又收回). Never substitute a throw. Set prop to its stable ID and carry to the zero-based GIVER. For give only, the OTHER actor owns it afterwards. For withdraw, the giver keeps it. Exactly two original actors, no other held prop. Stage both facing each other at [41,59] in the previous shot. Keep the same marks and location, moves ["静候","静候"], 全景 or 双人, >=48 frames. No other contact moves or extra timing. Omit for a decorative reveal, mere holding or quoted dialogue.
+    If the next original sentence expressly shows the receiver keeping the same object and retreating a short step, use 前行 for that receiver only, in a separate same-place wide or two-shot at least two seconds long. Move their end away from the stationary giver by 1–5 stage percent; omit a new handoff, turn, throw and originalPerformance. The app preserves their existing side-facing art and verifies the new grounded motion, not a generic continuation of an arbitrary walk. Do not invent a retreat or shorten an explicitly longer move to fit this rule.
     Only when the SAME original sentence explicitly orders “先原地连续转身到正面，再当面递交”, use the single-shot exception: "handoff":"give","turnIntoView":true,"actorView":{"actor":0,"angle":"front"} (use the giver's index, not always 0). The preceding shot in the same location already holds the exact same prop using prop/carry on the standing giver in their original view. Keep end exactly unchanged and moves ["静候","静候"] for the composite. Allow at least 70 frames (three seconds if not frame-locked) so the turn finishes, the front drawing settles and the next 48+ frames show the exchange. Do not plan any spoken performance or infer dialogue from this brief. The on-device scheduler alone may accept explicitly timed speech from the settled front-view giver before the change of ownership and from the receiver after the prop has transferred. Keep the actual handoff silent. No walking turn, withdrawal, alternate actions, return, action match, focus/light timing or overlapping moves. Do not invent this composite or combine actions from separate sentences.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown or directly given by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
     For explicit 高弧抛接 / 低弧抛接 use shot "throwArc":"high" / "low" in order on the corresponding full shot; otherwise omit. Use two or three original actors. For two, stage [25,75]. For three, stage [12,50,88] and use adjacent partners only, e.g. ["抛出","接住","静候"] then ["点头","抛出","接住"] for a relay. Keep the same prop ID. No carry on a throw. Establish marks in a prior shot, keep everyone stationary and allow >=48 frames per throw. Both active partners need near arms with palm endpoints. A hand cannot own two props.
@@ -3461,6 +3462,7 @@ extension DirectorService {
             sentFrames.formUnion(frames)
             let choreography=String(decoding:try JSONEncoder().encode(authored),as:UTF8.self)
             let overlap=overlapEvidence?(i) ?? ""
+            try Task.checkCancellation()
             let cast=board.cast.enumerated().map { i,role -> String in
                 let design="\(i): \(role.name) \(role.design)"
                 guard let colors=wardrobe[i],!colors.isEmpty else { return design }
@@ -3469,7 +3471,7 @@ extension DirectorService {
             let origin=reference == nil ? nil : plan[i].returnFrom
             let grouping=DirectorVisualReview.imageGrouping(frames,reference:reference,shot:i+1,returnFrom:origin)
             let comparison=origin == nil ? DirectorVisualReview.cutReference : "\n"+DirectorVisualReview.sceneReference
-            let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nPlanned holders after this shot (not necessarily on screen): "+held+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative projected overlap diagnostic (data, not proof of physical collision): "+overlap+grouping+phaseCaption+(event?.caption ?? "")
+            let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nPlanned holders after this shot (not necessarily on screen): "+held+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative vector diagnostics (data, not proof of physical collision or final pixels): "+overlap+grouping+phaseCaption+(event?.caption ?? "")
             var angleRule = shot.actorView == nil ? "" :
                 "\nFor the requested front or back view, report a clearly wrong viewing angle as a character issue and name that actor's index."
             if !wardrobe.isEmpty {
@@ -3480,6 +3482,9 @@ extension DirectorService {
                     " Compare the last visible transition exposure to the first settled exposures. Judge the requested angle only where actually settled." :
                     " This shot turns from the preceding angle. Compare the intended angle and the visible gait and identity only in the phases actually sampled."
                 angleRule += " Compare eye line and eye size relative to head height only when clearly visible. Expect foreshortening and hidden eyes in rear views."
+                if shot.hasTurnHandoff {
+                    angleRule += " The native local grip-paint diagnostic distinguishes a sleeve lying over the grip from a possible unpainted gap. Count neither as an art defect unless the supplied frames actually show a defect. Do not extrapolate to a frame number not included here or infer a hidden hand or hidden prop."
+                }
             }
             if let repair=shotRepair,let gains=repair.gestures[i] {
                 for actor in gains.keys.sorted() {

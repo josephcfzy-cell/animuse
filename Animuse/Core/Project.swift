@@ -3845,12 +3845,18 @@ public struct Project: Codable, Hashable {
         /// Optional installed native evidence for a directly adjacent held
         /// prop. Legacy files have no receipt; it is not an edit permission.
         struct HandoffCarry: Codable, Hashable {
+            struct Walk: Codable, Hashable {
+                let from:Int
+                let to:Int
+            }
             let preceding: Range<Int>
             let following: Range<Int>
             let owner: Contact.Palm
             let actor: Int
             let prop: UUID
             let name: String
+            // Older certified stationary continuations have no walk proof.
+            var walk:Walk? = nil
         }
         struct MotionVersion: Codable, Hashable {
             struct Change: Codable, Hashable {

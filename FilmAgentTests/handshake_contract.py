@@ -115,6 +115,14 @@ linked("Animuse/App/DirectorStage.swift","static func handoffNotes(","static fun
        "static func verifyHandoffCarry(","matrix.apply(prop.pivot).distance(to:palm)<1e-4",
        "previous.distance(to:next)<=0.25","turnExposureSamples(outgoing..<(outgoing+1)",
        "turnExposureSamples(record.following","record.following.dropLast()")
+linked("Animuse/App/DirectorStage.swift", "handoffRetreatMark(board,shot:k,actor:i", "continue",
+       "private static func parseHandoffRetreat(", "range(of:actor,options:[.anchored,.literal])",
+       "String(action[..<hold.lowerBound]).range(of:", "throughVerb.range(of:other,options:.literal)",
+       "cue.keeps(key)", "(1...5).contains(away)", "if claim,walk==nil { throw heldWalkFailure }",
+       "director:drawn-foot-lock:\\(i+1):shutter", "private struct HandoffDeparture",
+       "let q=smooth(base)+(smooth(base+1)-smooth(base))*mix", "point.distance(to:plant)<=0.25",
+       "DirectorStage.ProfileStep(distance:abs(travel),progress:q)", "expected+ankleOffsets[i]",
+       "(toe.x-ankle.x)*outward <= -8", "try departure?.verify(pose,stamp:stamp)", "previous.distance(to:next)<=0.25")
 linked("Animuse/App/DirectorStage.swift","static func preserveInstalledHandoffCarry(","record.preceding==cut", "updated.shots[index].handoffCarry==record",
        "verifyHandoffCarry(record,in:before)","verifyHandoffCarry(record,in:after)",
        "DirectorStage.preserveInstalledHandoffCarry(cut:cut,before:original,after:candidate)",

@@ -3418,7 +3418,8 @@ extension AppModel {
             try check()
             let carryByStart = Dictionary(uniqueKeysWithValues:carriedProps.map { ($0.following.lowerBound,$0) })
             for hold in carriedProps {
-                filmAgent.steps.append("切接后持物 · \(hold.name) · \(board.cast[hold.actor].name) · F\(hold.following.lowerBound)–F\(hold.following.upperBound-1) 及默认快门、切点已核验")
+                let motion=hold.walk == nil ? "持物" : "短步持物 · 原侧向与双脚"
+                filmAgent.steps.append("切接后\(motion) · \(hold.name) · \(board.cast[hold.actor].name) · F\(hold.following.lowerBound)–F\(hold.following.upperBound-1) 及默认快门、切点已核验")
             }
             if let markers = film.markers, markers.count == board.shots.count {
                 let declaredCamera = ["固定机位","锁定机位","保留机位","横移","摇镜","推近","拉远","俯拍","仰拍"]
