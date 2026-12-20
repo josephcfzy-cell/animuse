@@ -1099,6 +1099,45 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertThrowsError(try board.checked(brief:"灯塔湾"))
     }
 
+    func testTimedPartnerAndListenerSurviveNativeStaging() throws {
+        var board = Self.board
+        board.shots[1].lens = "全景"
+        board.shots[1].moves = ["表情","点头"]
+        board.shots[1].gestureTiming = [.init(actor:1,start:0,end:56,strength:80)]
+        let decode = JSONDecoder()
+        let a = try decode.decode(DirectorDrawing.self,from:DrawnVoiceFixture.drawing(left:false)).parts()
+        let b = try decode.decode(DirectorDrawing.self,from:DrawnVoiceFixture.drawing(left:true)).parts()
+        func staged(_ value:DirectorBoard) throws -> Project {
+            try DirectorStage.compile(value,brief:"灯塔湾",seconds:12,sources:[.drawing(a),.drawing(b)],
+                                      original:Project(name:"双人反应"),includeScenery:false)
+        }
+        let base = try staged(board)
+        board.shots[1].listenerReaction = .init(actor:0,toward:1,
+            timing:.init(start:34,peak:54,release:71,end:95,strength:65))
+        let cut = board.cuts(12)[1]
+        let window = try XCTUnwrap(board.shots[1].reactionWindow(cut))
+        let edit = try staged(board)
+        let notes = try DirectorStage.gestureNotes(board,seconds:12,in:edit)
+        XCTAssertTrue(notes.contains { $0.contains("林舟 → 阿洛") })
+        XCTAssertTrue(notes.contains { $0.contains("阿洛 · 点头") })
+        for name in ["林舟","阿洛"] {
+            let before = try XCTUnwrap(base.layers.first { $0.name == name+" · 头" })
+            let after = try XCTUnwrap(edit.layers.first { $0.name == name+" · 头" })
+            for frame in cut {
+                let t = edit.frameClock.seconds(frame)
+                let delta = after.anim.rotation.value(at:t)-before.anim.rotation.value(at:t)
+                XCTAssertEqual(delta,name == "林舟" ? window.tilt(frame) : 0,accuracy:1e-6)
+            }
+        }
+        var corrupt = edit
+        let head = try XCTUnwrap(corrupt.layers.firstIndex { $0.name == "林舟 · 头" })
+        corrupt.layers[head].anim.rotation.setKey(time:edit.frameClock.seconds(window.hold),value:0,easing:.linear)
+        XCTAssertThrowsError(try DirectorStage.gestureNotes(board,seconds:12,in:corrupt))
+        XCTAssertThrowsError(try board.validateGestures(brief:"灯塔湾",seconds:12,imported:[0]))
+        board.shots[1].lens = "对手"
+        XCTAssertThrowsError(try board.checked(brief:"灯塔湾"))
+    }
+
     func testRetakePreservesMeasuredHandContact() throws {
         var p = Project(name:"双人手部接触")
         for i in 0...1 {

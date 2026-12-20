@@ -2083,6 +2083,21 @@ private struct FilmProductionReviewSheet: View {
                                 Text(excerpts[index]).textSelection(.enabled)
                             }
                             if let view = shot.actorView { Label(view,systemImage:"person.crop.rectangle") }
+                            if !shot.reviewLandmarks.isEmpty {
+                                ScrollView(.horizontal,showsIndicators:false) {
+                                    HStack {
+                                        Text("原始表演抽查帧").font(.caption)
+                                        ForEach(shot.reviewLandmarks,id:\.self) { frame in
+                                            Button("F\(frame)") {
+                                                vm.scrub(to:vm.project.frameClock.seconds(frame))
+                                                dismiss()
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .accessibilityLabel("查看第 \(i+1) 镜第 \(frame) 帧")
+                                        }
+                                    }
+                                }
+                            }
                             let findings = shot.findings + (deliveryReport?.perShot[i+1] ?? [])
                             ForEach(Array(findings.enumerated()),id:\.offset) { _,finding in
                                 Label(finding,systemImage:"exclamationmark.circle")

@@ -1492,7 +1492,7 @@ extension AppModel {
                 if !continuityLocks.isEmpty {
                     let numbers = continuityLocks.sorted().map { String($0+1) }.joined(separator:",")
                     instruction += "\nContinuity locks (one-based shots): " + numbers +
-                        ". Omit originalPerformance and gestureTiming there. In independent shots preserve the requested acting. For hesitation, use a visible preparation, a brief hold and release. Do not turn an unfinished gesture into a completed exchange."
+                        ". Omit originalPerformance, listenerReaction and gestureTiming there. In independent shots preserve the requested acting. For hesitation, use a visible preparation, a brief hold and release. Do not turn an unfinished gesture into a completed exchange."
                 }
                 if matchingAction {
                     instruction += "\n动作接切 matches the preceding shot's same named actor and stationary gesture. For those two adjacent shots keep that actor's end x unchanged. Use the same moves token: 挥手, 点头, 摇头 or 鞠躬. Preserve the requested lens. Do not invent any new JSON fields."
@@ -2315,11 +2315,21 @@ extension AppModel {
             phase = "检查镜头"
             update("检查镜头与构图",0.42,"已写入 \(film.layers.count) 层可编辑草稿")
             try await waitForRender()
+            var actingSamples = [[Int]]()
+            var previewCount = 0
             try await worker.prepare(film)
             for i in 0..<count {
                 let startFrame = starts[i], last = starts[i+1]-1
                 update("预演 \(i+1)/\(count) · \(board.shots[i].beat)",0.42+0.16*Double(i)/Double(count))
-                for frame in [startFrame,(startFrame+last)/2,last] {
+                let cut = startFrame..<starts[i+1]
+                let samples = try DirectorVisualReview.actingFrames(board.shots[i],cut:cut,index:i,repair:script.shotRepair)
+                guard samples.count <= 3, samples.allSatisfy({ cut.contains($0) }) else {
+                    throw DirectionFailure("镜 \(i+1) 的动作抽查帧越界。")
+                }
+                actingSamples.append(samples)
+                let previewFrames = Set([startFrame,(startFrame+last)/2,last]+samples).sorted()
+                previewCount += previewFrames.count
+                for frame in previewFrames {
                     try check()
                     try await waitForRender()
                     let image = try await worker.sample(frame)
@@ -2349,7 +2359,7 @@ extension AppModel {
                     try check()
                     filmAgent.steps.append(contentsOf:contacts)
                 }
-                update("预演完成",1,"已检查 \(count*3) 个画面样本")
+                update("预演完成",1,"已检查 \(previewCount) 个画面样本")
                 if progressWriteFailed { filmAgent.steps.append("设备存储无法保存续做进度。") }
                 rememberTaskRequest(brief,result:.previewed,destination:history)
                 assistantNote("\(origin) · 《\(film.name)》已预演 \(count) 镜，未保存、导出或更改原工程。")
@@ -2752,7 +2762,8 @@ extension AppModel {
                                  shot.cameraTiming == nil && shot.actorView == nil && !DirectorBoard.hasPerformanceContact(shot),
                                  nod:nod,findings:(finalFindings[i] ?? [])+stageAudit[i].messages,
                                  contacts:stageAudit[i].contacts,
-                                 actorView:shot.actorView.map { board.cast[$0.actor].name+" · "+(shot.turnIntoView == true ? "连续转身至" : "")+$0.angle.label })
+                                 actorView:shot.actorView.map { board.cast[$0.actor].name+" · "+(shot.turnIntoView == true ? "连续转身至" : "")+$0.angle.label },
+                                 actingFrames:actingSamples[i].isEmpty ? nil : actingSamples[i])
                 })
                 let identities = (progress?.actors ?? [:]).compactMapValues(\.identity)
                 film.productionSource?.storyState = FilmSeriesContinuity.snapshot(board:board,locations:locations,
@@ -2760,22 +2771,34 @@ extension AppModel {
             }
             var deliveryReference = [Int:[UInt8]]()
             #if !ANIMUSE_FILM_HOST
+            var checkpoints = Set(actingSamples.flatMap { $0 })
             for cue in focusCues ?? [] {
                 let cut = board.cuts(seconds)[cue.shot]
                 guard let ramp = cue.window(cut) else { throw DirectionFailure("交付核对未找到移焦时段。") }
                 let frames = [ramp.lowerBound,ramp.lowerBound+(ramp.upperBound-ramp.lowerBound)/2,ramp.upperBound]
+                checkpoints.formUnion(frames)
+            }
+            if !checkpoints.isEmpty {
+                phase = "核对最终表演与移焦"
                 try await waitForRender()
-                let stills = try await worker.reviewFrames(film,frames:frames)
-                try check()
-                for (frame,png) in zip(frames,stills) {
+                try await worker.prepare(film)
+                // One prepared renderer and one PNG at a time. Only the tiny
+                // local reference is retained until the MP4 decoder reaches it.
+                for (n,frame) in checkpoints.sorted().enumerated() {
+                    try check()
+                    try await waitForRender()
+                    update("\(phase) · \(n+1)/\(checkpoints.count)",0.65)
+                    let png = try await worker.sample(frame)
                     deliveryReference[frame] = try FilmAgentMedia.previewThumbnail(png)
                 }
+                await worker.release()
+                try check()
             }
             #endif
             let sound = film.audio == nil ? "无声" : !slots.isEmpty ? "含 \(slots.count) 句分时台词" :
                 spoken == nil ? "含音轨" : voicePlan.lead ? "含主角台词" : "含旁白"
             phase = "保存工程"
-            update("保存独立工程",0.66,"预演通过 · \(count*3) 个样本 · \(sound)")
+            update("保存独立工程",0.66,"预演通过 · \(previewCount) 个样本 · \(sound)")
             try await waitForRender()
             guard createDocument(film,carryingChat:true) else { throw DirectionFailure("新工程保存失败，请检查存储空间。") }
             committed = documentEpoch
@@ -3078,9 +3101,9 @@ private actor FilmEpisodeWorker {
             } else {
                 if seed?.compareMix == true { mix = pack.audio }
                 if !previewFrames.isEmpty {
-                    guard previewFrames.count <= 72, Set(previewFrames).count == previewFrames.count,
+                    guard previewFrames.count <= 24*6, Set(previewFrames).count == previewFrames.count,
                           previewFrames.allSatisfy({ (0..<frames).contains($0) }) else { throw FilmDeliveryAudit.Problem.shots }
-                    // Regenerate only the focus checkpoints from the frozen
+                    // Regenerate only the acting and focus checkpoints from the frozen
                     // package. A saved receipt never needs to store pixels.
                     let media = FilmAgentMedia()
                     defer { media.release() }
@@ -3093,7 +3116,7 @@ private actor FilmEpisodeWorker {
                         }
                     } catch {
                         try Task.checkCancellation()
-                        notes.append("未能完成工程预览对照，请检查移焦")
+                        notes.append("未能完成工程预览对照，请检查表演和移焦")
                     }
                 }
             }

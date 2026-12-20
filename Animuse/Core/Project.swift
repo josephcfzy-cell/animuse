@@ -3830,6 +3830,14 @@ public struct Project: Codable, Hashable {
             var findings: [String] = []
             var contacts: [Contact]? = nil
             var actorView: String? = nil
+            // Original inspection landmarks in project frames, not an approval
+            // of edits made after production. Absent in older projects.
+            var actingFrames: [Int]? = nil
+            var reviewLandmarks: [Int] {
+                guard let values = actingFrames, values.count <= 3,
+                      values.allSatisfy({ frames.contains($0) }) else { return [] }
+                return Set(values).sorted()
+            }
             var motionVersions: [MotionVersion]? = nil
             var undoneMotionVersions: [MotionVersion]? = nil
         }

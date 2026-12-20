@@ -290,6 +290,12 @@ struct DirectorBoard: Codable, Equatable {
                   result.upperBound-result.lowerBound >= 8 else { return nil }
             return result
         }
+        /// Avoid sampling the neutral crossing of a shake or the dip
+        /// between the two accents of a nod.
+        func accent(_ move:String,in span:ClosedRange<Int>) -> Int {
+            let percent = move == "摇头" ? 42 : move == "点头" ? 31 : 50
+            return span.lowerBound+((span.upperBound-span.lowerBound)*percent+50)/100
+        }
         /// Include the two exact rest keys. Bound the number of authored
         /// samples independently from the actor's companion and camera.
         func samples(_ cut:Range<Int>) -> [Int] {
@@ -813,6 +819,90 @@ struct DirectorBoard: Codable, Equatable {
         struct ListenerReaction: Codable, Equatable {
             let actor: Int
             let toward: Int
+            // Percentages are local to the final shot, including dialogue retiming.
+            struct Timing: Codable, Equatable {
+                let start:Int
+                let peak:Int
+                let release:Int
+                let end:Int
+                var strength:Int? = nil
+                var valid:Bool {
+                    [start,peak,release,end].allSatisfy { (0...100).contains($0) } &&
+                    peak-start >= 10 && release-peak >= 5 && end-release >= 10 &&
+                    (40...100).contains(strength ?? 100)
+                }
+            }
+            var timing:Timing? = nil
+
+            struct Window {
+                let start:Int
+                let peak:Int
+                let release:Int
+                let end:Int
+                let degrees:Double
+                var legacyCut:Range<Int>? = nil
+                var hold:Int { peak+(release-peak)/2 }
+                func tilt(_ frame:Int) -> Double {
+                    if let cut = legacyCut {
+                        let t = Double(frame-cut.lowerBound)/Double(cut.count-1)
+                        let u = max(0,min(1,(t-0.15)/0.20,(0.90-t)/0.24))
+                        return degrees*u*u*(3-2*u)
+                    }
+                    let rise = Double(frame-start)/Double(peak-start)
+                    let fall = Double(end-frame)/Double(end-release)
+                    let u = max(0,min(1,rise,fall))
+                    return degrees*u*u*(3-2*u)
+                }
+            }
+        }
+        func partnerAccent(_ cut:Range<Int>) -> Int? {
+            guard let cue = listenerReaction, moves.indices.contains(cue.toward) else { return nil }
+            if let gesture = gestureTiming?.first(where:{ $0.actor == cue.toward }),
+               let span = gesture.window(cut) {
+                return gesture.accent(moves[cue.toward],in:span)
+            }
+            guard let partner = originalPerformance?.first(where:{ $0.actor == cue.toward }) else { return nil }
+            var best: (frame:Int,angle:Double)?
+            for curve in partner.curves {
+                guard let keys = try? curve.frames(cut) else { continue }
+                for key in keys where abs(key.angle) > abs(best?.angle ?? 0) { best = key }
+            }
+            if let best { return best.frame }
+            // A weight shift or step may have no joint curves.
+            return (try? DirectorVisualReview.reviewFrames(cut,performances:[partner]))?.first
+        }
+
+        /// A quiet shot keeps the original 15/35/66/90 rhythm. In a duet
+        /// the default tilt follows the partner's gesture, unless the author
+        /// explicitly timed an anticipation or a simultaneous reaction.
+        func reactionWindow(_ cut:Range<Int>) -> ListenerReaction.Window? {
+            guard let cue = listenerReaction, cut.count >= 24 else { return nil }
+            let timing:ListenerReaction.Timing
+            if let explicit = cue.timing {
+                timing = explicit
+            } else if let accent = partnerAccent(cut) {
+                let span = cut.count-1
+                // A late cue can shorten the hold and ramps, but must never
+                // pull an automatic response ahead of the partner's accent.
+                let remaining = cut.upperBound-1-accent
+                guard remaining >= 8 else { return nil }
+                let delay = min(remaining-8,max(1,span*4/100))
+                let onset = accent+delay
+                let budget = remaining-delay
+                let rise = min(max(3,span*14/100),(budget-2)/2)
+                let hold = min(max(2,span*10/100),budget-2*rise)
+                return .init(start:onset,peak:onset+rise,release:onset+rise+hold,
+                             end:onset+2*rise+hold,degrees:12)
+            } else {
+                timing = .init(start:15,peak:35,release:66,end:90)
+            }
+            guard timing.valid else { return nil }
+            func at(_ percent:Int) -> Int { cut.lowerBound+((cut.count-1)*percent+50)/100 }
+            let a = at(timing.start), b = at(timing.peak), c = at(timing.release), d = at(timing.end)
+            guard b-a >= 3, c-b >= 2, d-c >= 3 else { return nil }
+            let legacy = cue.timing == nil && gestureTiming == nil && originalPerformance == nil
+            return .init(start:a,peak:b,release:c,end:d,degrees:12*Double(timing.strength ?? 100)/100,
+                         legacyCut:legacy ? cut : nil)
         }
         var listenerReaction: ListenerReaction? = nil
         var actorView: ActorView? = nil
@@ -1096,10 +1186,11 @@ struct DirectorBoard: Codable, Equatable {
             // opening one in the first shot.
             let previous = i == 0 ? FilmSceneContinuity.initial(cast.count) : shots[i - 1].end
             let protected = lockedShots.contains(i) || walkShots.contains(i) ||
-                Self.hasPerformanceContact(shots[i]) || shots[i].actorView != nil || shots[i].listenerReaction != nil
+                Self.hasPerformanceContact(shots[i]) || shots[i].actorView != nil
             let kept:[OriginalPerformance] = protected ? [] : performances.filter { performance -> Bool in
                 guard !(hasContact && performance.travel != nil), performance.valid, cast.indices.contains(performance.actor), !actors.contains(performance.actor),
                       shots[i].gestureTiming == nil,
+                      shots[i].listenerReaction.map({ $0.toward == performance.actor && performance.travel == nil }) ?? true,
                       Self.performanceFits(shots[i], performance:performance, cast:cast.count),
                       previous.indices.contains(performance.actor), shots[i].end.indices.contains(performance.actor),
                       shots[i].end[performance.actor] - previous[performance.actor] == (performance.travel ?? 0) else { return false }
@@ -1318,9 +1409,21 @@ struct DirectorBoard: Codable, Equatable {
             }
             if let cue = s.listenerReaction {
                 guard cast.indices.contains(cue.actor),cast.indices.contains(cue.toward),cue.actor != cue.toward,
-                      s.moves.allSatisfy({ ["静候","表情"].contains($0) }),
-                      s.originalPerformance == nil,s.gestureTiming == nil,s.prop == nil,s.carry == nil else {
-                    throw DirectionFailure("\(shot) 的对手反应需要两位不同的原地演员，且无道具、接触或其他表演曲线。")
+                      cue.timing?.valid != false, s.prop == nil, s.carry == nil, s.actorView == nil,
+                      !matchedShots.contains(i), !recalledShots.contains(i),
+                      (Self.focusIndex(s.lens,count:cast.count) ?? cue.actor) == cue.actor else {
+                    throw DirectionFailure("\(shot) 的 listenerReaction 需要不同的两名演员、听者出镜、无道具或接切。timing 的 start/peak/release/end 为递增的 0–100 百分比，间隔至少 10/5/10，strength 为 40–100。")
+                }
+                let gestures = s.gestureTiming ?? []
+                let performances = s.originalPerformance ?? []
+                guard gestures.allSatisfy({ $0.actor == cue.toward }),
+                      performances.allSatisfy({ $0.actor == cue.toward && $0.travel == nil }),
+                      s.moves.indices.allSatisfy({ role in
+                          ["静候","表情"].contains(s.moves[role]) ||
+                          (role == cue.toward && gestures.contains(where:{ $0.actor == role }))
+                      }),
+                      (gestures.isEmpty && performances.isEmpty) || ["双人","全景"].contains(s.lens) else {
+                    throw DirectionFailure("\(shot) 请让听者静候或表情。双人或全景镜头可只给 toward 演员安排原地 originalPerformance 或 gestureTiming。")
                 }
             }
             if s.avoidActorOverlap==true {
@@ -1508,7 +1611,7 @@ struct DirectorBoard: Codable, Equatable {
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only. Include top-level artDirection (1–360 characters) describing a single story-specific art direction: visual genre, line and shape language, color palette, material, proportions and key light. All character, scene and prop artists will receive this same direction. Do not rely on generic quality adjectives.
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
     For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. Omit originalPerformance in the shot with a prop, carry or contact. A separate stationary shot may retain it. Omit travelling originalPerformance if any shot uses props, carries or contact. For 动作接切 omit originalPerformance on the matched pair only. For 切回【 or 接回原场 omit it on the returning shot only. Preserve independent acting in other shots, especially hesitation and reactions. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] only with body. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Then both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Supply the entire original body and steps, allow adequate time. This is a short planted step-together walk, not an action match or a full run. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
-    Optional shot "listenerReaction":{"actor":1,"toward":0} gives one stationary drawn actor a subtle editable head tilt toward a specific acting partner during a quiet reaction beat. Use only if the listener is visible and reacting to another named cast member. Both roles are zero-based, distinct; all moves are 静候 or 表情. Omit for attachments, travel, props, contact, scene recalls, action matches or any other authored performance or timing.
+    Optional shot "listenerReaction":{"actor":1,"toward":0} gives one stationary drawn actor a subtle editable head tilt toward a specific acting partner during a quiet reaction beat. Use only if the listener is visible and reacting to another named cast member. Both roles are zero-based, distinct. Use 静候 or 表情 for the listener. In 全景/双人 only, the partner (toward) may simultaneously have a stationary originalPerformance with 表情 OR a gestureTiming with its corresponding move. Other actors stay quiet. The listener reacts automatically to a timed gesture. For story-specific beats use optional nested "listenerReaction":{"actor":1,"toward":0,"timing":{"start":36,"peak":52,"release":74,"end":95,"strength":75}}. Design the onset, rise, pause and return for this story, not a fixed rhythm. Integers 0–100 percent, three gaps >= 10,5,10 percent and at least 3,2,3 frames respectively. Strength 40–100 percent. Keep all actors stationary for at least one second. Omit for attachments, travel, props, contact, scene recalls, action matches or turns.
     For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
     Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.
@@ -1629,7 +1732,7 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     func validateGestures(brief:String,seconds:Int,imported:Set<Int> = []) throws {
-        guard needsPalm || shots.contains(where:{ $0.gestureTiming != nil }) else { return }
+        guard needsPalm || shots.contains(where:{ $0.gestureTiming != nil || $0.listenerReaction != nil }) else { return }
         // Continuity indexes all cast slots; validate the entire board first,
         // including partial drafts passed directly from the editor.
         _ = try checked(brief:brief)
@@ -1647,6 +1750,12 @@ struct DirectorBoard: Codable, Equatable {
                 let required = beat == 1 ? 48 : 72
                 guard imported.isEmpty,staging[i].start == staging[i].end,clock[i].count >= required else {
                     throw DirectionFailure("镜头 \(i+1) 的 handshakeBeat 需要两位原创分层角色原地握手，当前次数至少 \(required) 帧，请按指定次数延长这一镜。")
+                }
+            }
+            if let cue = shot.listenerReaction {
+                guard !imported.contains(cue.actor), staging[i].start == staging[i].end,
+                      staging[i].recalled == nil, shot.reactionWindow(clock[i]) != nil else {
+                    throw DirectionFailure("镜头 \(i+1) 的听者反应需要原创听者、全员原地站定、至少一秒且起势、保持和收势分别不少于 3、2、3 帧间隔。请提前对手动作、延长镜头或调整 timing。")
                 }
             }
             for cue in shot.gestureTiming ?? [] {
@@ -2337,7 +2446,7 @@ extension DirectorVisualReview {
     /// beats, prop holds and light changes keep their own review: no peak,
     /// landing, cue or handoff is re-read across a reference.
     static func cutReferenceEligible(_ shot:DirectorBoard.Shot) -> Bool {
-        (shot.originalPerformance ?? []).isEmpty && shot.gestureTiming == nil && shot.throwArc == nil &&
+        shot.listenerReaction == nil && (shot.originalPerformance ?? []).isEmpty && shot.gestureTiming == nil && shot.throwArc == nil &&
             shot.handshakeBeat == nil && shot.carry == nil && shot.lightCue == nil && shot.turnIntoView != true &&
             !shot.moves.contains(where:DirectorBoard.contactMoves.contains)
     }
@@ -2364,14 +2473,45 @@ extension DirectorVisualReview {
         }
         if let cues=shot.gestureTiming,!cues.isEmpty {
             let peaks=cues.compactMap { cue -> Int? in
-                guard let window=cue.window(cut) else { return nil }
-                return (window.lowerBound+window.upperBound)/2
+                guard let window=cue.window(cut), shot.moves.indices.contains(cue.actor) else { return nil }
+                return cue.accent(shot.moves[cue.actor],in:window)
             }
             var frames=Set(peaks)
             for n in [at(15),at(85),at(50)] where frames.count<3 { frames.insert(n) }
             return Array(frames.sorted().prefix(3))
         }
         return nil
+    }
+
+    /// Three local or authorized review stills. Include the partner's actual
+    /// action and the listener's hold without spending a fourth upload.
+    static func reactionFrames(_ shot:DirectorBoard.Shot,cut:Range<Int>) throws -> [Int] {
+        guard shot.listenerReaction != nil else { return [] }
+        guard let window = shot.reactionWindow(cut) else {
+            throw DirectionFailure("听者反应与本镜时钟不符。")
+        }
+        var frames:Set<Int> = [window.hold]
+        if let moment = shot.partnerAccent(cut) { frames.insert(moment) }
+        for f in [window.end,window.start,window.peak] where frames.count < 3 { frames.insert(f) }
+        return frames.sorted()
+    }
+
+    /// Local checks use only the current shot, never a neighboring reference.
+    /// The final MP4 is compared at the same moments, after face and audio work.
+    static func actingFrames(_ shot:DirectorBoard.Shot,cut:Range<Int>,index:Int,
+                             repair:DirectorShotRepair?) throws -> [Int] {
+        if shot.listenerReaction != nil { return try reactionFrames(shot,cut:cut) }
+        if shot.turnIntoView == true, cut.count >= 48 {
+            let bridge = DirectorBoard.actorTurnSpan(cut)
+            return [bridge.lowerBound-1,bridge.lowerBound+bridge.count/2,cut.upperBound-1]
+        }
+        if let interaction = interactionFrames(shot,cut:cut) { return interaction }
+        guard let curves = shot.originalPerformance, !curves.isEmpty else { return [] }
+        let resolved = try curves.map { performance in
+            guard let gain = repair?.gestures[index]?[performance.actor] else { return performance }
+            return try performance.revised(gain,moderated:repair?.moderated == true)
+        }
+        return try reviewFrames(cut,performances:resolved)
     }
 
     /// Adjacent continuity has priority. A new visit can consume the
@@ -2413,12 +2553,11 @@ extension DirectorVisualReview {
             }
             return [start]+(interior.map { [$0] } ?? [])
         }
-        return shots.indices.map { i in
+        return try shots.indices.map { i in
             var plan=Sampling()
             let cut = cuts[i]
-            if shots[i].turnIntoView == true,cut.count >= 48 {
-                let bridge = DirectorBoard.actorTurnSpan(cut)
-                plan.frames = [bridge.lowerBound-1,bridge.lowerBound+bridge.count/2,cut.upperBound-1]
+            if shots[i].listenerReaction != nil || (shots[i].turnIntoView == true && cut.count >= 48) {
+                plan.frames = try actingFrames(shots[i],cut:cut,index:i,repair:nil)
                 return plan
             }
             let leads=reserved.contains(i),follows=references[i] != nil
@@ -2475,7 +2614,10 @@ extension DirectorService {
                 guard let actor=holders[i][key] else { return nil }
                 return "\(key) -> actor \(actor)"
             }.joined(separator:", ")
-            let shotData = "Shot \(i+1): \(shot.beat) / \(shot.lens) / \(shot.moves.joined(separator:",")) / prop \(shot.prop ?? "none")"+view
+            var shotData = "Shot \(i+1): \(shot.beat) / \(shot.lens) / \(shot.moves.joined(separator:",")) / prop \(shot.prop ?? "none")"+view
+            if let cue = shot.listenerReaction, let window = shot.reactionWindow(cuts[i]) {
+                shotData += " / listener actor \(cue.actor) tilts toward actor \(cue.toward) during F\(window.start)-F\(window.end), holding F\(window.peak)-F\(window.release). Judge only visible phases."
+            }
             let authored=try (shot.originalPerformance ?? []).map { performance in
                 if let gain=shotRepair?.gestures[i]?[performance.actor] { return try performance.revised(gain,moderated:shotRepair?.moderated==true) }
                 return performance
@@ -2486,7 +2628,13 @@ extension DirectorService {
             let frames:[Int]
             let reference = dialogueFrames.isEmpty ? plan[i].reference : nil
             if let voice = dialogueFrames[i], cuts[i].contains(voice) {
-                frames = Set([cuts[i].lowerBound,voice,cuts[i].upperBound-1]).sorted()
+                if let reaction = shot.reactionWindow(cuts[i]) {
+                    var moments:Set<Int> = [voice,reaction.hold]
+                    for f in [reaction.start,reaction.end] where moments.count < 3 { moments.insert(f) }
+                    frames = moments.sorted()
+                } else {
+                    frames = Set([cuts[i].lowerBound,voice,cuts[i].upperBound-1]).sorted()
+                }
             } else if plan[i].frames != nil { frames=DirectorVisualReview.requestFrames(plan[i]) }
             else if let interaction=DirectorVisualReview.interactionFrames(shot,cut:cuts[i]) { frames=interaction }
             else { frames=try DirectorVisualReview.reviewFrames(cuts[i],performances:authored) }

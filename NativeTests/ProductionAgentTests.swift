@@ -1168,6 +1168,58 @@ extension ProductionAgentTests {
         XCTAssertTrue(FilmActionMatch.reservedShots("剧情成片：甲低头。乙点头。甲挥手。").isEmpty)
     }
 
+    func testListenerFollowsAuthoredPartnerWithoutLosingTheCurve() throws {
+        var board = performingBoard()
+        board.shots[1].end = board.shots[0].end
+        board.shots[1].listenerReaction = .init(actor:1,toward:0)
+        try board.validateGestures(brief:"测试场地",seconds:12)
+        let ranges = cuts(Array(repeating:101,count:board.shots.count))
+        XCTAssertTrue(board.omitUnusablePerformances(brief:"测试场地",cuts:ranges).isEmpty)
+        XCTAssertEqual(board.shots[1].originalPerformance?.first?.curves,[standingCurve])
+        let shot = board.shots[1], cut = ranges[1]
+        let reaction = try XCTUnwrap(shot.reactionWindow(cut))
+        XCTAssertEqual(shot.partnerAccent(cut),151)
+        XCTAssertGreaterThan(reaction.start,151)
+        XCTAssertEqual(reaction.tilt(reaction.hold),12,accuracy:0.001)
+        let frames = try DirectorVisualReview.actingFrames(shot,cut:cut,index:1,repair:nil)
+        XCTAssertEqual(frames,[151,reaction.hold,reaction.end])
+        let plan = try DirectorVisualReview.samplingPlan(shots:board.shots,cuts:ranges)
+        XCTAssertEqual(plan[1].frames,frames)
+        XCTAssertNil(plan[1].reference)
+        XCTAssertNil(plan[1].reserved)
+        let saved = Project.ProductionSource.Shot(marker:UUID(),frames:cut,source:[],canReframe:false,actingFrames:frames)
+        var restored = try JSONDecoder().decode(Project.ProductionSource.Shot.self,from:JSONEncoder().encode(saved))
+        XCTAssertEqual(restored.reviewLandmarks,frames)
+        restored.actingFrames = [cut.upperBound]
+        XCTAssertTrue(restored.reviewLandmarks.isEmpty)
+        restored.actingFrames = nil
+        XCTAssertTrue(restored.reviewLandmarks.isEmpty)
+    }
+
+    func testReactionWindowEnforcesFinalFrameGapsAndRejectsConflicts() throws {
+        typealias Cue = DirectorBoard.Shot.ListenerReaction
+        var shot = DirectorBoard.Shot(beat:"甲点头，乙迟疑",lens:"双人",moves:["点头","表情"],end:[19,84],weight:1)
+        shot.gestureTiming = [.init(actor:0,start:0,end:55)]
+        shot.listenerReaction = .init(actor:1,toward:0)
+        let cut = 42..<143
+        let auto = try XCTUnwrap(shot.reactionWindow(cut))
+        XCTAssertGreaterThan(auto.start,try XCTUnwrap(shot.partnerAccent(cut)))
+        XCTAssertNil(shot.reactionWindow(0..<23))
+        shot.listenerReaction?.timing = .init(start:30,peak:40,release:45,end:55,strength:40)
+        XCTAssertNil(shot.reactionWindow(0..<24))
+        let explicit = try XCTUnwrap(shot.reactionWindow(cut))
+        XCTAssertEqual([explicit.start,explicit.peak,explicit.release,explicit.end],[72,82,87,97])
+        XCTAssertEqual(explicit.tilt(82),4.8,accuracy:0.001)
+        XCTAssertEqual(explicit.tilt(97),0)
+        XCTAssertFalse(Cue.Timing(start:30,peak:29,release:60,end:80).valid)
+        XCTAssertFalse(Cue.Timing(start:10,peak:40,release:60,end:80,strength:101).valid)
+        let quiet = try JSONDecoder().decode(Cue.self,from:Data(#"{"actor":1,"toward":0}"#.utf8))
+        XCTAssertNil(quiet.timing)
+        var board = performingBoard()
+        board.shots[1].listenerReaction = .init(actor:0,toward:1)
+        XCTAssertThrowsError(try board.checked(brief:"测试场地"))
+    }
+
     func testMissingWristDoesNotEraseHeadMotion() throws {
         typealias Motion = DirectorBoard.OriginalPerformance
         var board = performingBoard()
