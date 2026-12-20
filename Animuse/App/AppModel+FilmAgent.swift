@@ -351,6 +351,12 @@ struct FilmEpisodeReviewSeed: Codable, Sendable {
     let previewFrames: [Int]
 }
 
+struct FilmEpisodeDraftScope: Codable, Equatable {
+    let series: UUID
+    let episode: Int
+    let predecessor: MediaIdentity?
+}
+
 struct FilmAgentAssets {
     var source: Project? = nil
     var actorIDs: [UUID] = []
@@ -366,7 +372,11 @@ struct FilmAgentAssets {
     var continuing: UUID? = nil
     // Stage owns the durable private reservation; the returned closure
     // publishes it and activates the editor only after the series record exists.
-    var stageEpisode: (@MainActor (Project, FilmEpisodeReviewSeed) throws -> (@MainActor () throws -> Void))? = nil
+    var stageEpisode: (@MainActor (Project, FilmEpisodeReviewSeed, Data) throws -> (@MainActor () throws -> Void))? = nil
+    var episodeDraftURL: URL? = nil
+    var episodeDraftScope: FilmEpisodeDraftScope? = nil
+    var episodeCast: Data? = nil
+    var episodeCastNotice: String? = nil
     var episodeContext: String? = nil
     var episodeThreads: Set<String>? = nil
     var usedEpisodeThreads: Set<String> = []
@@ -375,7 +385,7 @@ struct FilmAgentAssets {
     fileprivate var canSaveProgress: Bool {
         source == nil && actorIDs.isEmpty && !hasBackdrop && basketID == nil && decorate == nil && finish == nil
     }
-    fileprivate var canKeepDubbing: Bool { canSaveProgress && !previewOnly }
+    fileprivate var canKeepDubbing: Bool { canSaveProgress && !previewOnly && stageEpisode == nil }
 }
 
 /// Local checkpoints carry reviewed production data. Cloud approvals and keys
@@ -411,6 +421,111 @@ private struct FilmSavedComposition: Codable {
         let voices: [String:[FilmVoiceCasting.Take]]?
         let sets: [String:DirectorScenery]?
         let props: [String:Prop]?
+
+        /// Aliases are not identities. Refuse ambiguous typography rather than
+        /// silently casting a new actor for an established name or switching
+        /// the drawing, face and voice associated with a stable role.
+        static func requireEpisodeRoles(_ roles:[DirectorBoard.Role],prior:Self?) throws {
+            func label(_ name:String) -> String {
+                name.precomposedStringWithCanonicalMapping.folding(
+                    options:[.caseInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX"))
+                    .filter { !$0.isWhitespace }
+            }
+            let names=roles.map { label($0.name) }
+            guard Set(names).count == names.count else {
+                throw DirectionFailure("本集有容易混淆的角色名，请使用不同的确切名字。")
+            }
+            for role in roles {
+                let matches=(prior?.actors ?? []).filter { label($0.role.name) == label(role.name) }
+                if let matched=matches.first {
+                    guard matches.count == 1,matched.role.name.utf8.elementsEqual(role.name.utf8),
+                          matched.role.design.utf8.elementsEqual(role.design.utf8) else {
+                        throw DirectionFailure("续集必须沿用同一演员的确切名字和已登记的造型。未替换原角色。")
+                    }
+                }
+            }
+        }
+
+        static func freezeEpisode(board:DirectorBoard,script:FilmAgentStory.Script,
+                                  actors:[Int:Actor],mouths:[Int:[[VectorShape]]],
+                                  guides:[Int:DirectorDrawing.Speaking.Guide],voices:[FilmVoiceCasting.Take],
+                                  prior:Self?) throws -> Data {
+            let bad = DirectionFailure("本集最终角色原画、口型或角度没有完整登记。未覆盖已接受的角色档案。")
+            guard script.sources.count == board.cast.count,actors.count == board.cast.count else { throw bad }
+            try requireEpisodeRoles(board.cast,prior:prior)
+            let current = try board.cast.enumerated().map { i,role -> Actor in
+                guard let row=actors[i],let identity=row.identity,
+                      row.role.name.utf8.elementsEqual(role.name.utf8),
+                      row.role.design.utf8.elementsEqual(role.design.utf8),
+                      case .drawing(let parts)=script.sources[i] else { throw bad }
+                let anchor = try DirectorIdentityAnchor(parts:parts)
+                let master = try row.modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
+                let old=prior?.actors.first(where:{ $0.role.name.utf8.elementsEqual(role.name.utf8) })
+                if let old { guard old.identity == identity else { throw bad } }
+                func validate(_ art:[DirectorPart],angle:DirectorBoard.ActorAngle) throws {
+                    try anchor.validateAngle(art,against:parts)
+                    try master.validateAngle(art,against:parts)
+                    guard angle == .front || !art.contains(where:{ $0.frontMouths != nil }) else { throw bad }
+                    try DirectorDrawing.Speaking.requireFrontMouths(false,in:art)
+                }
+                var angles:[DirectorBoard.ActorAngle:[DirectorPart]] = [:]
+                // Views not present today can only come from the exact
+                // predecessor's accepted bank, rechecked against today's
+                // actor. Never promote the transient drawing checkpoint.
+                for (angle,art) in old?.angles ?? [:] {
+                    if (try? validate(art,angle:angle)) != nil { angles[angle]=art }
+                }
+                for view in board.actorViews where view.actor == i {
+                    guard let art=script.actorAngles[view] else { throw bad }
+                    try validate(art,angle:view.angle)
+                    angles[view.angle]=art
+                }
+                if let back=angles[.back],let front=angles[.front] {
+                    do { try DirectorIdentityAnchor.checkOtherView(front,other:back) }
+                    catch {
+                        let currentViews = Set(board.actorViews.filter { $0.actor == i }.map(\.angle))
+                        // Never discard a current view to accommodate older
+                        // art from a scene the episode did not stage.
+                        if currentViews == [.front] { angles[.back]=nil }
+                        else if currentViews == [.back] { angles[.front]=nil }
+                        else { throw error }
+                    }
+                }
+                return .init(role:role,parts:parts,mouths:mouths[i],guide:guides[i],facingRight:i == 0,
+                    identity:identity,angles:angles.isEmpty ? nil : angles,modelParts:row.modelParts)
+            }
+            let currentNames=Set(current.map { $0.role.name })
+            let retained=(prior?.actors ?? []).filter { !currentNames.contains($0.role.name) }
+            let bank=Array((current+retained).prefix(24))
+            let identities=Set(bank.compactMap(\.identity))
+            guard identities.count == bank.count else { throw bad }
+            let names=Set(bank.map { $0.role.name })
+            var local=(prior?.voices ?? [:]).filter { names.contains($0.key) }
+            for take in voices {
+                guard let index=take.actor,board.cast.indices.contains(index) else { continue }
+                let name=board.cast[index].name
+                var options=local[name] ?? []
+                options.removeAll { $0.voice.language == take.voice.language }
+                // Assignments only: no cue text, consent, credentials or PCM.
+                options.append(.init(actor:index,voice:take.voice,pitch:take.pitch))
+                local[name]=options
+            }
+            func bounded<T>(_ accepted:[String:T],_ older:[String:T]) -> [String:T] {
+                var result=accepted
+                for key in older.keys.sorted() where result.count < 24 && result[key] == nil {
+                    result[key]=older[key]
+                }
+                return result
+            }
+            let currentProps=(script.originalProps ?? [:]).reduce(into:[String:Prop]()) {
+                $0[$1.key] = .init(design:board.propDesigns?[$1.key] ?? $1.key,drawing:$1.value)
+            }
+            let frozen=Self(artDirection:board.sharedArtDirection,actors:bank,voices:local.isEmpty ? nil : local,
+                sets:bounded(script.originalSets ?? [:],prior?.sets ?? [:]),props:bounded(currentProps,prior?.props ?? [:]))
+            let bytes=try PropertyListEncoder().encode(frozen)
+            guard (1...FilmSavedComposition.sizeLimit).contains(bytes.count) else { throw bad }
+            return bytes
+        }
     }
     struct Dub: Codable {
         let line: FilmVoiceReview.Line
@@ -443,6 +558,7 @@ private struct FilmSavedComposition: Codable {
     var planNotes: FilmPlanNotes? = nil
     var adaptation: DirectorNovelAdaptation.Result? = nil
     var repair: DirectorShotRepair? = nil
+    var episodeDraftScope: FilmEpisodeDraftScope? = nil
 
     static let sizeLimit = 24 * 1_048_576
     @MainActor static var activeDrafts: Set<URL> = []
@@ -831,6 +947,10 @@ extension AppModel {
         func save() throws { try store(run) }
         func finishPending(activate:Bool) throws {
             guard let pending=try run.checkedPendingPublication() else { return }
+            if let cast=pending.castReceipt {
+                _ = try FilmEpisodeCastStore.validatePending(cast,series:run.plan.id,episode:pending.index,
+                    publication:pending.reservation,story:pending.castStory,in:folder,library:library)
+            }
             let published = try library.publish(pending.reservation)
             var next = run
             try next.adoptPublication(published)
@@ -838,6 +958,9 @@ extension AppModel {
             // recovery bytes. Any interrupted save can replay this exact ID.
             try store(next)
             try? library.finishPublication(pending.reservation)
+            if pending.kind == .episode {
+                try? FileManager.default.removeItem(at:run.episodeDraft(pending.index,in:folder))
+            }
             if activate, docID != published.handle.id {
                 guard activatePublishedDocument(published,carryingChat:true) else {
                     throw DirectionFailure("工程已保存并记入分集，切换画布未完成。可从分集继续。")
@@ -845,11 +968,16 @@ extension AppModel {
             }
         }
         func stage(_ project:Project,kind:FilmSeriesProgress.PendingPublication.Kind,index:Int,
-                   seed:FilmEpisodeReviewSeed? = nil) throws {
+                   seed:FilmEpisodeReviewSeed? = nil, castBytes:Data? = nil) throws {
             guard run.pendingPublication == nil else { throw DirectionFailure("仍有未登记的分集工程，未重复保存。") }
+            guard (kind == .episode) == (castBytes != nil) else { throw FilmMaster.Problem.source }
             let receipt = try library.stagePublication(project)
+            let cast = try castBytes.map { bytes in
+                try FilmEpisodeCastStore.stage(bytes,series:run.plan.id,episode:index,publication:receipt,project:project,in:folder)
+            }
             var next = run
-            next.pendingPublication = .init(plan:run.plan.id,kind:kind,index:index,reservation:receipt,seed:seed)
+            next.pendingPublication = .init(plan:run.plan.id,kind:kind,index:index,reservation:receipt,seed:seed,
+                castReceipt:cast,castStory:cast == nil ? nil : project.productionSource?.storyState)
             _ = try next.checkedPendingPublication()
             try store(next)
         }
@@ -909,6 +1037,9 @@ extension AppModel {
             var existingMovie:URL?
             var freshReport:FilmDeliveryReport?
             if delivered == nil {
+                // Load only the exact previous delivery; old unbound runs
+                // never fall back to a single-film cast or another series.
+                let cast = try run.predecessorCast(before:i,in:folder,library:library)
                 // Previously adopted episodes reach their local pack/export
                 // before a later unmade episode needs model configuration.
                 guard effectivePlannerKind == .cloud, !cloudAPIKey.isEmpty else {
@@ -920,13 +1051,16 @@ extension AppModel {
                     !DirectorRequest.requestsLocalOnly($0.body) &&
                     !ChatTaskPrivacy.sensitive($0.body,keys:[cloudAPIKey,miMoAPIKey])
                 }) else { throw DirectionFailure("分集上下文包含仅本机要求或敏感文字，未请求模型。") }
-                let raw = "小说成片：\(episode.seconds)秒，"+episode.body
-                let sameRequest = filmProgressURL("draft").flatMap {
-                    FilmSavedComposition.read(FilmSavedComposition.self,$0)
-                }
-                let withCast = i > 0 && FilmSavedComposition.read(FilmSavedComposition.Cast.self,filmProgressURL("cast")) != nil
-                let brief = withCast ? FilmAgentStory.addingProductionControl(FilmAgentStory.reuseCastMarker,to:raw) : raw
-                let saved = sameRequest.flatMap { $0.brief == brief && $0.document == filmProductionDocumentID ? $0 : nil }
+                let brief = "小说成片：\(episode.seconds)秒，"+episode.body
+                let draft = run.episodeDraft(i,in:folder)
+                let scope = FilmEpisodeDraftScope(series:run.plan.id,episode:i,
+                    predecessor:run.deliveries.first(where:{ $0.episode == i-1 })?.castReceipt?.castIdentity)
+                let saved = FilmSeriesProgress.isArtifact(draft) ? FilmSavedComposition.read(FilmSavedComposition.self,draft).flatMap {
+                    $0.episodeDraftScope == scope && $0.brief == brief && $0.document == filmProductionDocumentID ? $0 : nil
+                } : nil
+                let castNotice = i == 0 ? nil : cast == nil
+                    ? "上一集是未登记角色原画的旧存档；本集不沿用未验证的角色原画。"
+                    : "已核对上一集角色档案，沿用名字相同且美术设计一致的角色原画。"
                 let prior = try run.plan.episodes.prefix(i).last.map {
                     try FilmAgentStory.VoicePlan.parse("小说成片："+$0.body).story
                 }
@@ -934,10 +1068,11 @@ extension AppModel {
                 let context = FilmSeriesContinuity.context(earlier,upcoming:episode.body)
                 let threads = Set(FilmSeriesContinuity.openThreads(earlier).keys)
                 let usedThreads = Set(earlier.flatMap { $0.opened.map(\.id) + $0.resolved })
-                let assets = FilmAgentAssets(draft:brief,stageEpisode:{ film,seed in
-                    try stage(film,kind:.episode,index:i,seed:seed)
+                let assets = FilmAgentAssets(draft:brief,stageEpisode:{ film,seed,cast in
+                    try stage(film,kind:.episode,index:i,seed:seed,castBytes:cast)
                     return { try finishPending(activate:true) }
-                },episodeContext:context.isEmpty ? prior.map { String($0.suffix(360)) } : context,episodeThreads:threads,
+                },episodeDraftURL:draft,episodeDraftScope:scope,episodeCast:cast,episodeCastNotice:castNotice,
+                   episodeContext:context.isEmpty ? prior.map { String($0.suffix(360)) } : context,episodeThreads:threads,
                    usedEpisodeThreads:usedThreads,priorHolders:FilmSeriesContinuity.knownHolders(earlier))
                 await startConversationFilm(.init(brief:brief,seconds:episode.seconds,requiresModelAPI:true),assets:assets,saved:saved)
                 try check()
@@ -1136,7 +1271,8 @@ extension AppModel {
             assets.finish?(false)
             return
         }
-        let progressURL = assets.canSaveProgress ? filmProgressURL("draft") : nil
+        let progressURL = assets.stageEpisode == nil
+            ? (assets.canSaveProgress ? filmProgressURL("draft") : nil) : assets.episodeDraftURL
         if let progressURL, !FilmSavedComposition.activeDrafts.insert(progressURL).inserted {
             assistantNote("这个制作任务已在另一个窗口运行。")
             return
@@ -1245,12 +1381,16 @@ extension AppModel {
         let visualConsent = DirectorVisualConsent.split(fullRaw)
         let controls = FilmAgentStory.productionControls(visualConsent.story)
         let originalBrief = controls.story
-        let reuseCast = controls.reuseCast, lockAdaptation = controls.lockAdaptation
+        let isEpisode = assets.stageEpisode != nil
+        let reuseCast = isEpisode ? assets.episodeCast != nil : controls.reuseCast
+        let lockAdaptation = controls.lockAdaptation
         var adaptation = saved?.adaptation ?? resume?.adaptation
         var raw = adaptation?.text ?? originalBrief
-        let castURL = assets.canSaveProgress ? filmProgressURL("cast") : nil
-        let series = reuseCast ? FilmSavedComposition.read(FilmSavedComposition.Cast.self,castURL) : nil
-        let progressURL = assets.canSaveProgress ? filmProgressURL("draft") : nil
+        // Explicit standalone carry remains compatible. Its unbound legacy
+        // `cast` checkpoint is never read or replaced by an episode job.
+        let castURL = !isEpisode && assets.canSaveProgress ? filmProgressURL("cast") : nil
+        let progressURL = assets.stageEpisode == nil
+            ? (assets.canSaveProgress ? filmProgressURL("draft") : nil) : assets.episodeDraftURL
         let savedForDubbing = dubbing == nil ? nil : FilmSavedComposition.read(FilmSavedComposition.self,progressURL)
         var progress = saved ?? (savedForDubbing?.brief == fullRaw ? savedForDubbing : nil)
         var planNotes = progress?.planNotes ?? resume?.planNotes ?? FilmPlanNotes()
@@ -1378,6 +1518,10 @@ extension AppModel {
 
         do {
             try check()
+            let series = try isEpisode ? assets.episodeCast.map {
+                try PropertyListDecoder().decode(FilmSavedComposition.Cast.self,from:$0)
+            } : (reuseCast ? FilmSavedComposition.read(FilmSavedComposition.Cast.self,castURL) : nil)
+            if let notice=assets.episodeCastNotice { filmAgent.steps.append(notice) }
             if let resume, !resume.matches(self) { throw DirectionFailure("续画条件已变化，已停止。") }
             guard !raw.isEmpty, raw.utf8.count <= 4800, assets.actorIDs.count <= 3,
                   Set(assets.actorIDs).count == assets.actorIDs.count else {
@@ -1628,6 +1772,18 @@ extension AppModel {
                         }
                     }
                     _ = try board.checked(brief:brief)
+                    if isEpisode {
+                        try FilmSavedComposition.Cast.requireEpisodeRoles(board.cast,prior:series)
+                        for (index,actor) in saved?.actors ?? [:] {
+                            guard board.cast.indices.contains(index),actor.identity != nil,
+                                  actor.role.name.utf8.elementsEqual(board.cast[index].name.utf8),
+                                  actor.role.design.utf8.elementsEqual(board.cast[index].design.utf8),
+                                  series?.actors.first(where:{ $0.role.name.utf8.elementsEqual(actor.role.name.utf8) })
+                                    .map({ $0.identity == actor.identity }) ?? true else {
+                                throw DirectionFailure("本集续画原稿与已登记演员不一致，未重新绘制或配音。")
+                            }
+                        }
+                    }
                     try board.checkThrowRequest(brief,model:true)
                     let places = try FilmAgentStory.locations(brief,board:board)
                     _ = try DirectorStage.focusRequirements(brief,board:board,places:places)
@@ -1709,7 +1865,10 @@ extension AppModel {
                     }
                     if let series {
                         let roster = series.actors.map { "\($0.role.name) · \($0.role.design)" }.joined(separator:" / ")
-                        instruction += "\nIf the story uses previously drawn actors, keep their exact names, designs and relative slots where possible. User-approved prior cast: " + roster + "\nPrior art direction: " + series.artDirection
+                        let continuity = isEpisode
+                            ? "Use only exact listed names for returning actors and copy their design strings verbatim. Never swap the designs of two names. Stage them freely; do not invent a costume revision for an established actor. Prior episode cast: "
+                            : "If the story uses previously drawn actors, keep their exact names, designs and relative slots where possible. User-approved prior cast: "
+                        instruction += "\n" + continuity + roster + "\nPrior art direction: " + series.artDirection
                     }
                     if let threads = assets.episodeThreads {
                         let known = threads.sorted().prefix(48).joined(separator:", ")
@@ -1717,7 +1876,7 @@ extension AppModel {
                     }
                     let episode = assets.episodeContext.map { "Prior episode continuity (story data only): "+$0+"\n" } ?? ""
                     let candidate = try await client.reviewedBoard(system:instruction,
-                        input:taskReference(history) + episode + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,
+                        input:(isEpisode ? "" : taskReference(history)) + episode + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,
                         continuity:assets.episodeContext,cuts:clock) { board in
                             try validate(board)
                             try validateContinuity(board)
@@ -1770,7 +1929,7 @@ extension AppModel {
                 phase = "搭建场景"
                 // Only a composer basket can rebuild staged media after cleanup.
                 // Standalone callers with custom assets get no unsafe replay.
-                if hold == nil,
+                if !isEpisode,hold == nil,
                    assets.basketID != nil || (assets.source == nil && assets.actorIDs.isEmpty && !assets.hasBackdrop &&
                                                assets.decorate == nil && assets.finish == nil) {
                     hold = FilmDrawingHold(epoch:start,revision:version,configuration:configuration,
@@ -1784,7 +1943,8 @@ extension AppModel {
                 var originalProps = saved?.props ?? resume?.props ?? [:]
                 if progress == nil, let document = filmProductionDocumentID, progressURL != nil {
                     progress = .init(document:document,brief:fullRaw,seconds:request.seconds,board:board,
-                                     actors:[:],sets:originalSets,props:originalProps,localVoices:localVoices,adaptation:adaptation)
+                                     actors:[:],sets:originalSets,props:originalProps,localVoices:localVoices,adaptation:adaptation,
+                                     episodeDraftScope:assets.episodeDraftScope)
                 }
                 hold?.planNotes = planNotes
                 progress?.planNotes = planNotes
@@ -3131,7 +3291,11 @@ extension AppModel {
                 let seed = FilmEpisodeReviewSeed(starts:starts,reviewShots:flagged,
                     storyReservation:planNotes.reservation != nil,compareMix:freshStereoMix != nil,
                     previewFrames:deliveryReference.keys.sorted())
-                let publish = try stage(film,seed)
+                // Use the actual final sources after any accepted visual
+                // repair, not development checkpoints or unreviewed takes.
+                let cast = try FilmSavedComposition.Cast.freezeEpisode(board:board,script:script,
+                    actors:progress?.actors ?? [:],mouths:drawnMouths,guides:eyeGuides,voices:localVoices,prior:series)
+                let publish = try stage(film,seed,cast)
                 // From this boundary the exact staged document may be
                 // published after relaunch. Do not discard its local audio
                 // just because the journal or editor cannot finish today.
@@ -3317,6 +3481,8 @@ struct FilmSeriesProgress: Codable {
         let index: Int
         let reservation: DocumentLibrary.Publication
         var seed: FilmEpisodeReviewSeed? = nil
+        var castReceipt: FilmEpisodeCastStore.Receipt? = nil
+        var castStory: Project.ProductionSource.StoryState? = nil
     }
 
     struct Delivery: Codable {
@@ -3325,6 +3491,7 @@ struct FilmSeriesProgress: Codable {
         // If an installed document is edited before its first pack, never
         // pair the new revision with the old movie / review receipt.
         var documentIdentity: MediaIdentity? = nil
+        var castReceipt: FilmEpisodeCastStore.Receipt? = nil
         var ready = false
         var story: Project.ProductionSource.StoryState? = nil
         var hasAudio: Bool? = nil
@@ -3382,7 +3549,7 @@ struct FilmSeriesProgress: Codable {
               Set(deliveries.map(\.episode)).count == deliveries.count else { throw bad }
         if saved.kind == .episode {
             guard saved.index == deliveries.count,Set(deliveries.map(\.episode)) == Set(0..<saved.index),
-                  masters.isEmpty,let seed=saved.seed else { throw bad }
+                  masters.isEmpty,let seed=saved.seed,(saved.castReceipt == nil) == (saved.castStory == nil) else { throw bad }
             let seconds=plan.episodes[saved.index].seconds
             guard FilmAgentStory.storySeconds.contains(seconds) else { throw bad }
             let frames=seconds*24
@@ -3393,7 +3560,7 @@ struct FilmSeriesProgress: Codable {
                   seed.previewFrames.count <= 24*6,Set(seed.previewFrames).count == seed.previewFrames.count,
                   seed.previewFrames.allSatisfy({ (0..<frames).contains($0) }) else { throw bad }
         } else {
-            guard saved.seed == nil,saved.index == masters.count,
+            guard saved.seed == nil,saved.castReceipt == nil,saved.castStory == nil,saved.index == masters.count,
                   Set(deliveries.map(\.episode)) == Set(plan.episodes.indices),
                   deliveries.allSatisfy({ !$0.reviewPending }) else { throw bad }
         }
@@ -3417,8 +3584,13 @@ struct FilmSeriesProgress: Codable {
                 let cuts = zip(seed.starts,seed.starts.dropFirst()).map { $0..<$1 }
                 guard source.shots.map(\.frames) == cuts else { throw FilmMaster.Problem.source }
             }
+            if let cast=pending.castReceipt {
+                guard cast.series == plan.id,cast.episode == pending.index,cast.document == pending.reservation.id,
+                      cast.documentIdentity == pending.reservation.identity,
+                      let story=project.productionSource?.storyState,story == pending.castStory else { throw FilmMaster.Problem.source }
+            }
             deliveries.append(.init(episode:pending.index,document:pending.reservation.id,
-                documentIdentity:pending.reservation.identity,story:project.productionSource?.storyState,
+                documentIdentity:pending.reservation.identity,castReceipt:pending.castReceipt,story:project.productionSource?.storyState,
                 hasAudio:project.audio != nil,seed:seed))
         } else {
             guard published.project.filmMaster != nil else { throw FilmMaster.Problem.source }
@@ -3427,12 +3599,32 @@ struct FilmSeriesProgress: Codable {
         pendingPublication = nil
     }
 
+    /// Exact episode N-1 only. Legacy rows have no bound cast and may produce
+    /// new art, but a broken or substituted bound receipt stops the queue.
+    func predecessorCast(before nextEpisode:Int,in folder:URL,library:DocumentLibrary) throws -> Data? {
+        let bad = DirectionFailure("上一集的角色档案与已保存工程不符。请恢复原分集文件；未重新请求模型。")
+        guard plan.episodes.indices.contains(nextEpisode) else { throw bad }
+        guard nextEpisode > 0 else { return nil }
+        let previous = deliveries.filter { $0.episode == nextEpisode-1 }
+        guard previous.count == 1, let delivery=previous.first else { throw bad }
+        guard let receipt=delivery.castReceipt else { return nil }
+        guard let identity=delivery.documentIdentity,receipt.documentIdentity == identity,
+              receipt.series == plan.id,receipt.episode == nextEpisode-1,receipt.document == delivery.document,
+              let story=delivery.story else { throw bad }
+        return try FilmEpisodeCastStore.restore(receipt,series:plan.id,preceding:nextEpisode,
+            document:delivery.document,story:story,in:folder,library:library)
+    }
+
     func folder(in manifest:URL) -> URL {
         manifest.deletingLastPathComponent().appendingPathComponent(plan.id.uuidString,isDirectory:true)
     }
 
     func fileName(_ index:Int,movie:Bool) -> String {
         String(format:"Episode-%03d",index+1)+(movie ? ".mp4" : ".animuse-pack")
+    }
+
+    func episodeDraft(_ index:Int,in folder:URL) -> URL {
+        folder.appendingPathComponent(String(format:"Episode-%03d-draft.plist",index+1))
     }
 
     func combinedURL(in folder:URL) -> URL {

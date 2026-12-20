@@ -252,3 +252,185 @@ extension EpisodePublicationRecoveryTests {
         XCTAssertFalse(progress.finished,"The recovered series still needs local export and media review")
     }
 }
+
+
+extension EpisodePublicationRecoveryTests {
+    private func castDrawings() -> (profile:[DirectorPart],front:[DirectorPart],mouths:[[VectorShape]]) {
+        let base = DirectorFixture.drawing
+        let mouths:[[VectorShape]] = [2.0,4,7,10].map { height in
+            let r = Rect(minX:-11,minY:-317-height/2,maxX:11,maxY:-317+height/2)
+            return [.init(fillHex:"#542238",commands:Shapes.rect(r))]
+        }
+        let front = base.map { part -> DirectorPart in
+            guard part.joint == "头" else { return part }
+            var redrawn = DirectorPart("头",0,-310,
+                """
+                FFCCAA M -39 -302 L -44 -339 Q -32 -363 0 -361 Q 31 -363 43 -338 L 37 -301 Z
+                221100 M -24 -335 L -17 -342 L -10 -336 L -17 -330 Z
+                221100 M 9 -336 L 17 -342 L 25 -334 L 16 -330 Z
+                """)
+            redrawn.frontMouths = mouths
+            return redrawn
+        }
+        return (base,front,mouths)
+    }
+}
+
+extension EpisodePublicationRecoveryTests {
+    // Shape of the private Cast plist: no transport, approval, media bytes,
+    // source paths or draft dialogue. The store must decode it independently.
+    private struct CastFixture: Codable {
+        struct Actor: Codable {
+            let role: DirectorBoard.Role
+            let parts:[DirectorPart]
+            let mouths:[[VectorShape]]?
+            let identity:UUID
+            let facingRight:Bool
+            var angles:[DirectorBoard.ActorAngle:[DirectorPart]]
+        }
+        let artDirection:String
+        var actors:[Actor]
+    }
+
+    private func makeCast(actorID:UUID) throws -> CastFixture {
+        let ink = castDrawings()
+        try DirectorIdentityAnchor(parts:ink.profile).validateAngle(ink.front,against:ink.profile)
+        try DirectorDrawing.Speaking.requireFrontMouths(true,in:ink.front)
+        return .init(artDirection:"本集原画：低饱和夜景",actors:[
+            .init(role:.init(name:"林舟",design:"蓝外衣"),parts:ink.profile,mouths:ink.mouths,
+                  identity:actorID,facingRight:true,angles:[.front:ink.front])
+        ])
+    }
+
+    func testEpisodeCastPublicationOnlyRestoresExactAcceptedPredecessor() throws {
+        let root = try sandbox()
+        defer { try? FileManager.default.removeItem(at:root) }
+        let plan = try novel(), actorID = UUID()
+        let (project,seed) = try scene(plan.episodes[0],actorID:actorID)
+        let original = DocumentLibrary(directory:root.appendingPathComponent("Projects"))
+        let publication = try original.stagePublication(project)
+        let encodedCast = try PropertyListEncoder().encode(makeCast(actorID:actorID))
+        let receipt = try FilmEpisodeCastStore.stage(encodedCast,series:plan.id,episode:0,
+                                                     publication:publication,project:project,in:root)
+        var pending = FilmSeriesProgress(plan:plan,combine:false)
+        pending.pendingPublication = .init(plan:plan.id,kind:.episode,index:0,reservation:publication,seed:seed)
+        pending.pendingPublication?.castReceipt = receipt
+        let journal = root.appendingPathComponent("episodes.plist")
+        let savedPending = try PropertyListEncoder().encode(pending)
+        try savedPending.write(to:journal,options:.atomic)
+        _ = try original.publish(publication)
+        // Crash after the real document write. Nothing has updated the
+        // user's manifest, and the next process may not pick a loose cast.
+        XCTAssertEqual(try Data(contentsOf:journal),savedPending)
+        var recovered = try PropertyListDecoder().decode(FilmSeriesProgress.self,from:Data(contentsOf:journal))
+        let cold = DocumentLibrary(directory:root.appendingPathComponent("Projects"))
+        let published = try cold.publish(try XCTUnwrap(recovered.pendingPublication?.reservation))
+        XCTAssertFalse(published.inserted)
+        let stagedCast = try XCTUnwrap(recovered.pendingPublication?.castReceipt)
+        XCTAssertEqual(try FilmEpisodeCastStore.restore(stagedCast,series:plan.id,preceding:1,document:publication.id,
+                                                        story:published.project.productionSource?.storyState,in:root,library:cold),
+                       encodedCast)
+        try recovered.adoptPublication(published)
+        XCTAssertNil(recovered.pendingPublication)
+        let delivered = try XCTUnwrap(recovered.deliveries.first)
+        XCTAssertEqual(delivered.document,publication.id)
+        XCTAssertNotNil(delivered.castReceipt)
+        try PropertyListEncoder().encode(recovered).write(to:journal,options:.atomic)
+        try cold.finishPublication(publication)
+
+        let final = try PropertyListDecoder().decode(FilmSeriesProgress.self,from:Data(contentsOf:journal))
+        XCTAssertNil(try final.predecessorCast(before:0,in:root,library:cold))
+        let trusted = try XCTUnwrap(final.predecessorCast(before:1,in:root,library:cold))
+        XCTAssertEqual(trusted,encodedCast,"Restore exact accepted vector art, not a re-encoded or name-matched replacement")
+        let cast = try PropertyListDecoder().decode(CastFixture.self,from:trusted)
+        XCTAssertEqual(cast.actors.map(\.identity),[actorID])
+        XCTAssertEqual(cast.actors.first?.role.name,"林舟")
+        XCTAssertEqual(cast.actors.first?.angles[.front]?.first(where:{ $0.joint == "头" })?.frontMouths,
+                       castDrawings().mouths)
+        XCTAssertEqual(try cold.openSnapshot(id:publication.id).2,published.bytes)
+
+        var old = FilmSeriesProgress(plan:plan,combine:false)
+        old.deliveries = [.init(episode:0,document:publication.id,story:project.productionSource?.storyState)]
+        let oldOnDisk = try roundTrip(old)
+        XCTAssertNil(try oldOnDisk.predecessorCast(before:1,in:root,library:cold),
+                     "An old unbound delivery never gains reuse simply because cast art exists beside it")
+        var other = FilmSeriesProgress(plan:try novel(),combine:false)
+        other.deliveries = final.deliveries
+        XCTAssertThrowsError(try other.predecessorCast(before:1,in:root,library:cold))
+
+        let manifest = try PropertyListSerialization.propertyList(from:Data(contentsOf:journal),options:[],format:nil)
+        let top = try XCTUnwrap(manifest as? [String:Any])
+        let rows = try XCTUnwrap(top["deliveries"] as? [[String:Any]])
+        let binding = try XCTUnwrap(rows.first?["castReceipt"] as? [String:Any])
+        let allowed = Set(["series","episode","document","documentIdentity","token","castIdentity"])
+        XCTAssertEqual(Set(binding.keys),allowed,"Only scoped identity data enters the manifest, never actor art, paths or media")
+    }
+
+    func testEpisodeCastRefusesSwapsAndInvisibleFrontMouthsWithoutOverwriting() throws {
+        let root = try sandbox()
+        defer { try? FileManager.default.removeItem(at:root) }
+        let plan = try novel(), actorID = UUID(), library = DocumentLibrary(directory:root.appendingPathComponent("Projects"))
+        let (project,_) = try scene(plan.episodes[0],actorID:actorID)
+        let publication = try library.stagePublication(project)
+        let accepted = try makeCast(actorID:actorID)
+        let bytes = try PropertyListEncoder().encode(accepted)
+        let receipt = try FilmEpisodeCastStore.stage(bytes,series:plan.id,episode:0,publication:publication,project:project,in:root)
+        let stored = try library.publish(publication)
+        let story = project.productionSource?.storyState
+        func restore(series:UUID,episode:Int,document:String) throws -> Data {
+            try FilmEpisodeCastStore.restore(receipt,series:series,preceding:episode,document:document,
+                                            story:story,in:root,library:library)
+        }
+        XCTAssertEqual(try restore(series:plan.id,episode:1,document:publication.id),bytes)
+        XCTAssertThrowsError(try restore(series:UUID(),episode:1,document:publication.id))
+        XCTAssertThrowsError(try restore(series:plan.id,episode:2,document:publication.id))
+        XCTAssertThrowsError(try restore(series:plan.id,episode:1,document:"Unrelated-Document"))
+
+        var hidden = accepted
+        var front = try XCTUnwrap(hidden.actors[0].angles[.front])
+        let head = try XCTUnwrap(front.firstIndex { $0.joint == "头" })
+        var transparent = try XCTUnwrap(front[head].frontMouths)
+        transparent[2][0].opacity = 0
+        front[head].frontMouths = transparent
+        hidden.actors[0].angles[.front] = front
+        XCTAssertThrowsError(try DirectorDrawing.Speaking.requireFrontMouths(true,in:front))
+        XCTAssertThrowsError(try FilmEpisodeCastStore.stage(PropertyListEncoder().encode(hidden),series:plan.id,
+                                                             episode:0,publication:publication,project:project,in:root))
+        XCTAssertEqual(try restore(series:plan.id,episode:1,document:publication.id),bytes)
+
+        func castFile(_ receipt:FilmEpisodeCastStore.Receipt,in folder:URL) throws -> URL {
+            let matching = try FileManager.default.contentsOfDirectory(at:folder.appendingPathComponent(".episode-cast"),
+                                                                       includingPropertiesForKeys:nil)
+            let token = receipt.token.uuidString.lowercased()
+            return try XCTUnwrap(matching.first { $0.lastPathComponent.lowercased().contains(token) })
+        }
+
+        // A second valid archive with the same project and role metadata is
+        // not the accepted one. Preserve either substituted or corrupt bytes.
+        let frozen = try castFile(receipt,in:root)
+        let originalFrozen = try Data(contentsOf:frozen)
+        let decoyFolder = root.appendingPathComponent("Another-Cast",isDirectory:true)
+        try FileManager.default.createDirectory(at:decoyFolder,withIntermediateDirectories:true)
+        let other = CastFixture(artDirection:"另一个有效调色版本",actors:accepted.actors)
+        let otherBytes = try PropertyListEncoder().encode(other)
+        let decoy = try FilmEpisodeCastStore.stage(otherBytes,series:plan.id,episode:0,publication:publication,
+                                                   project:project,in:decoyFolder)
+        XCTAssertEqual(try FilmEpisodeCastStore.restore(decoy,series:plan.id,preceding:1,document:publication.id,
+                                                        story:story,in:decoyFolder,library:library),otherBytes)
+        let switched = try Data(contentsOf:castFile(decoy,in:decoyFolder))
+        for substitute in [switched,originalFrozen + Data([0x00])] {
+            try substitute.write(to:frozen,options:.atomic)
+            XCTAssertThrowsError(try restore(series:plan.id,episode:1,document:publication.id))
+            XCTAssertEqual(try Data(contentsOf:frozen),substitute,"Do not overwrite mismatched archive bytes")
+        }
+        try originalFrozen.write(to:frozen,options:.atomic)
+        XCTAssertEqual(try restore(series:plan.id,episode:1,document:publication.id),bytes)
+
+        var edited = project
+        edited.layers[1].anim.x.setKey(time:1,value:340,easing:.linear)
+        let editedBytes = try library.save(edited,to:stored.handle)
+        XCTAssertThrowsError(try restore(series:plan.id,episode:1,document:publication.id))
+        XCTAssertEqual(try library.openSnapshot(id:publication.id).2,editedBytes)
+        XCTAssertEqual(try Data(contentsOf:frozen),originalFrozen)
+    }
+}

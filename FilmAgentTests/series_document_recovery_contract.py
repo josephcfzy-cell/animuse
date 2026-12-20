@@ -21,12 +21,14 @@ ordered(series,"FilmSavedComposition.activeDrafts.insert(manifest)",".typeRegula
     "existing?.pendingPublication == nil","func store(_ next:FilmSeriesProgress)",
     "try FilmSavedComposition.write(next,to:manifest)","run = next",
     "func finishPending(activate:Bool)", "run.checkedPendingPublication()",
-    "library.publish(pending.reservation)", "next.adoptPublication(published)", "try store(next)",
+    "FilmEpisodeCastStore.validatePending(cast", "library.publish(pending.reservation)", "next.adoptPublication(published)", "try store(next)",
     "library.finishPublication(pending.reservation)", "activatePublishedDocument",
-    "func stage(", "library.stagePublication(project)", "next.pendingPublication =",
+    "func stage(", "library.stagePublication(project)", "FilmEpisodeCastStore.stage(bytes", "next.pendingPublication =",
     "try next.checkedPendingPublication()", "try store(next)", "try finishPending(activate:false)",
     "let completed = Set(run.deliveries.map", "for (i,episode)", "if delivered == nil",
-    "guard effectivePlannerKind == .cloud", "run.plan.episodes.allSatisfy", "FilmAgentAssets(draft:brief,stageEpisode:",
+    "run.predecessorCast(before:i,in:folder,library:library)", "guard effectivePlannerKind == .cloud",
+    "run.plan.episodes.allSatisfy", "let draft = run.episodeDraft(i,in:folder)", "FilmEpisodeDraftScope(series:run.plan.id,episode:i",
+    "$0.episodeDraftScope == scope", "FilmAgentAssets(draft:brief,stageEpisode:",
     "try stage(film,kind:.episode", "try finishPending(activate:true)", "await startConversationFilm",
     "worker.verifiedPackage(delivered,at:package)", "try stage(master,kind:.master", "try finishPending(activate:true)")
 adopt=between(app,"func checkedPendingPublication()","func folder(in manifest:")
@@ -34,10 +36,15 @@ ordered(adopt,"saved.plan == plan.id","saved.index == deliveries.count","seed.st
     "seed.previewFrames.count <= 24*6", "saved.index == masters.count",
     "func adoptPublication", "published.handle.id == pending.reservation.id",
     "PortableMedia.fingerprint(published.bytes) == pending.reservation.identity",
-    "source.shots.map(\\.frames) == cuts", "documentIdentity:pending.reservation.identity",
-    "story:project.productionSource?.storyState", "masters.append", "pendingPublication = nil")
+    "source.shots.map(\\.frames) == cuts", "cast.documentIdentity == pending.reservation.identity",
+    "documentIdentity:pending.reservation.identity,castReceipt:pending.castReceipt",
+    "story:project.productionSource?.storyState", "masters.append", "pendingPublication = nil",
+    "func predecessorCast(before nextEpisode:Int", "$0.episode == nextEpisode-1", "guard let receipt=delivery.castReceipt else { return nil }",
+    "receipt.documentIdentity == identity", "receipt.series == plan.id,receipt.episode == nextEpisode-1",
+    "FilmEpisodeCastStore.restore(receipt")
 ordered(app,"var publicationOwnsMedia = false","if !publicationOwnsMedia","scratch",
-    "if let stage = assets.stageEpisode","let publish = try stage(film,seed)",
+    "if let stage = assets.stageEpisode","FilmSavedComposition.Cast.freezeEpisode(board:board,script:script",
+    "let publish = try stage(film,seed,cast)",
     "publicationOwnsMedia = true","try publish()","committed = documentEpoch",
     "phase = \"导出视频\"")
 ordered(app,"func verifiedPackage(", "ProjectStore.library.openSnapshot(id:delivery.document)",
@@ -47,6 +54,18 @@ ordered(app,"func verifiedPackage(", "ProjectStore.library.openSnapshot(id:deliv
 assert "startConversationFilm" not in between(series,"func finishPending(","if delivered == nil")
 assert "confirmFilmVoice" not in series
 assert "activatePublishedDocument" in series
+assert 'filmProgressURL("cast")' not in series and 'filmProgressURL("draft")' not in series
+ordered(app,"let isEpisode = assets.stageEpisode != nil","let castURL = !isEpisode && assets.canSaveProgress",
+    "let series = try isEpisode ? assets.episodeCast.map", "if !isEpisode,hold == nil,",
+    "if let castURL, let progress")
+assert 'input:(isEpisode ? "" : taskReference(history)) + episode' in app
+assert 'canSaveProgress && !previewOnly && stageEpisode == nil' in app
+freeze=between(app,"static func freezeEpisode(","struct Dub:")
+ordered(freeze,"case .drawing(let parts)=script.sources[i]", "old.identity == identity",
+    "DirectorDrawing.Speaking.requireFrontMouths(false,in:art)", "let art=script.actorAngles[view]",
+    "try validate(art,angle:view.angle)", "mouths:mouths[i],guide:guides[i]", "prefix(24)",
+    "options.append(.init(actor:index,voice:take.voice,pitch:take.pitch))", "PropertyListEncoder().encode(frozen)")
+assert not any(x in freeze for x in ('.pcm','.cues','miMoAPIKey','consentGrant','deliveryDigest'))
 
 # Independent operation model, writing real local files with separate physical
 # byte payload and atomic manifest. It does not invoke the Swift journal.

@@ -14,7 +14,7 @@ for snippet in (
     'struct Publication: Codable, Hashable',
     'PortableMedia.fingerprint(bytes) == reservation.identity',
     'publicationByteLimit = 192 * 1024 * 1024',
-    '(1...Self.publicationByteLimit).contains(value.identity.bytes),digest.count == 64',
+    '(1...Self.publicationByteLimit).contains(identity.bytes),digest.count == 64',
     '(1...Self.publicationByteLimit).contains(bytes.count)',
     'count:count,limit:Self.publicationByteLimit',
     'readReceipt(files.prepared,expecting:reservation)',

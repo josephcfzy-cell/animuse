@@ -240,11 +240,15 @@ final class DocumentLibrary {
         let document:URL
     }
 
-    private func files(for value:Publication) throws -> PublicationFiles {
-        let digest = value.identity.sha256.utf8
-        guard (1...Self.publicationByteLimit).contains(value.identity.bytes),digest.count == 64,
+    private func validatePublicationIdentity(_ identity:MediaIdentity) throws {
+        let digest = identity.sha256.utf8
+        guard (1...Self.publicationByteLimit).contains(identity.bytes),digest.count == 64,
               digest.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
         else { throw LibraryError.conflict }
+    }
+
+    private func files(for value:Publication) throws -> PublicationFiles {
+        try validatePublicationIdentity(value.identity)
         let token = value.token.uuidString.lowercased()
         let base = publicationDirectory.appendingPathComponent(token,isDirectory:false)
         return .init(payload:base.appendingPathExtension("payload"),
@@ -312,6 +316,37 @@ final class DocumentLibrary {
             }
             return value
         }
+    }
+
+    /// Same exact content check as publish(), without inserting, reusing
+    /// a write handle or announcing a saved revision. Used by cast recovery
+    /// before exposing a pending document or routing the next episode.
+    func publicationProject(_ reservation:Publication) throws -> Project {
+        try queue.sync {
+            let files = try self.files(for:reservation)
+            try checkPublicationDirectory()
+            guard try readReceipt(files.prepared,expecting:reservation) else { throw LibraryError.conflict }
+            // If the leaf already exists (process interrupted after link),
+            // do not allow a good stage to hide a changed or corrupt leaf.
+            let destination = try stamp(at:files.document) != nil
+            if !destination,try readReceipt(files.committed,expecting:reservation) { throw LibraryError.conflict }
+            return try exactPublicationProject(at:destination ? files.document : files.payload,identity:reservation.identity)
+        }
+    }
+
+    func publicationProject(id:String,identity:MediaIdentity) throws -> Project {
+        try queue.sync {
+            try validatePublicationIdentity(identity)
+            return try exactPublicationProject(at:url(for:id),identity:identity)
+        }
+    }
+
+    private func exactPublicationProject(at leaf:URL,identity:MediaIdentity) throws -> Project {
+        guard let (bytes,witness) = try publicationBytes(at:leaf,count:identity.bytes,limit:Self.publicationByteLimit),
+              PortableMedia.fingerprint(bytes) == identity else { throw LibraryError.conflict }
+        let project = try ProjectFile.decode(bytes)
+        guard try stamp(at:leaf) == witness else { throw LibraryError.conflict }
+        return project
     }
 
     /// Commit the immutable staged revision, or reopen ONLY the byte-for-byte

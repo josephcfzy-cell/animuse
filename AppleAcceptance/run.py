@@ -76,6 +76,8 @@ EXTRA = PRODUCTION + (
     "AnimuseNativeTests/EpisodePublicationRecoveryTests/testPublicationReopensBeforeAndAfterFirstDocumentWrite",
     "AnimuseNativeTests/EpisodePublicationRecoveryTests/testPublicationConflictPreservesEditedAndCorruptFiles",
     "AnimuseNativeTests/EpisodePublicationRecoveryTests/testSeriesManifestAdoptsTwoEpisodesWithoutRestagingOrLosingContinuity",
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testEpisodeCastPublicationOnlyRestoresExactAcceptedPredecessor",
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testEpisodeCastRefusesSwapsAndInvisibleFrontMouthsWithoutOverwriting",
     "AnimuseNativeTests/DialogueHandoffSequenceTests/testSequenceClockOwnershipAndUnsupportedSameShot",
     "AnimuseNativeTests/DialogueHandoffSequenceTests/testEditableSequenceKeepsGripAndSpeechAcrossIsolatedRetake",
     "AnimuseNativeTests/DialogueHandoffSequenceTests/testAuthoredTurnThenGiveRequiresSettledSilentFrontView",

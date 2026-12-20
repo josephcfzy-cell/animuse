@@ -2739,6 +2739,233 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
 }
 
 
+#if !ANIMUSE_FILM_HOST
+/// Immutable local art bank. The only lookup key is a receipt attached to the
+/// immediately preceding episode in the same manifest, never an actor/title
+/// search or the editor window's rolling cast state.
+enum FilmEpisodeCastStore {
+    struct Receipt: Codable, Hashable {
+        let series:UUID
+        let episode:Int
+        let document:String
+        let documentIdentity:MediaIdentity
+        let token:UUID
+        let castIdentity:MediaIdentity
+    }
+
+    private struct Envelope: Codable {
+        let receipt:Receipt
+        let bytes:Data
+    }
+
+    /// Read a schema projection of FilmSavedComposition.Cast without moving
+    /// its private UI/checkpoint type or dropping uninspected fields from
+    /// the accepted bytes. Asset import/voice permissions are not in here.
+    private struct Bank: Decodable {
+        struct Actor: Decodable {
+            let role:DirectorBoard.Role
+            let identity:UUID
+            let parts:[DirectorPart]
+            let mouths:[[VectorShape]]?
+            let guide:DirectorDrawing.Speaking.Guide?
+            let angles:[DirectorBoard.ActorAngle:[DirectorPart]]?
+            let modelParts:[DirectorPart]?
+        }
+
+        let artDirection:String
+        let actors:[Actor]
+    }
+
+    private static let limit = 24 * 1024 * 1024
+    private static let envelopeLimit = limit + 8192
+    private static let mismatch = "分集角色原画与上一集已接收的本机存档不一致，未沿用或改写原工程。"
+
+    static func stage(_ bytes:Data,series:UUID,episode:Int,publication:DocumentLibrary.Publication,
+                      project:Project,in folder:URL) throws -> Receipt {
+        do {
+            try Task.checkCancellation()
+            try validate(bytes,against:project.productionSource?.storyState)
+            let value = Receipt(series:series,episode:episode,document:publication.id,
+                                documentIdentity:publication.identity,token:UUID(),
+                                castIdentity:PortableMedia.fingerprint(bytes))
+            let leaf = try file(value,in:folder,create:true)
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            let sealed = try encoder.encode(Envelope(receipt:value,bytes:bytes))
+            guard (1...envelopeLimit).contains(sealed.count) else { throw DirectionFailure(mismatch) }
+            let fm = FileManager.default
+            let scratch = leaf.deletingLastPathComponent().appendingPathComponent(UUID().uuidString+".tmp")
+            defer { try? fm.removeItem(at:scratch) }
+            #if os(iOS)
+            try sealed.write(to:scratch,options:[.atomic,.completeFileProtection])
+            #else
+            try sealed.write(to:scratch,options:.atomic)
+            #endif
+            let stream = try FileHandle(forWritingTo:scratch)
+            defer { try? stream.close() }
+            try stream.synchronize()
+            // No overwrite: simultaneous or stale jobs cannot replace an
+            // existing accepted snapshot, even if validation raced.
+            try fm.linkItem(at:scratch,to:leaf)
+            return value
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw DirectionFailure(mismatch) }
+    }
+
+    static func validatePending(_ receipt:Receipt,series:UUID,episode:Int,publication:DocumentLibrary.Publication,
+                                story:Project.ProductionSource.StoryState?,in folder:URL,
+                                library:DocumentLibrary) throws -> Data {
+        do {
+            guard receipt.series == series,receipt.episode == episode,receipt.document == publication.id,
+                  receipt.documentIdentity == publication.identity else { throw DirectionFailure(mismatch) }
+            let bytes = try read(receipt,in:folder)
+            let project = try library.publicationProject(publication)
+            guard project.productionSource?.storyState == story else { throw DirectionFailure(mismatch) }
+            try validate(bytes,against:story)
+            return bytes
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw DirectionFailure(mismatch) }
+    }
+
+    static func restore(_ receipt:Receipt,series:UUID,preceding nextEpisode:Int,document:String,
+                        story:Project.ProductionSource.StoryState?,in folder:URL,
+                        library:DocumentLibrary) throws -> Data {
+        do {
+            try Task.checkCancellation()
+            guard (1..<FilmEpisodePlan.episodeLimit).contains(nextEpisode),receipt.series == series,
+                  receipt.episode == nextEpisode-1,receipt.document == document else { throw DirectionFailure(mismatch) }
+            let bytes = try read(receipt,in:folder)
+            let project = try library.publicationProject(id:document,identity:receipt.documentIdentity)
+            guard project.productionSource?.storyState == story else { throw DirectionFailure(mismatch) }
+            try validate(bytes,against:story)
+            return bytes
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw DirectionFailure(mismatch) }
+    }
+
+    private static func file(_ receipt:Receipt,in folder:URL,create:Bool = false) throws -> URL {
+        guard folder.isFileURL,UUID(uuidString:folder.lastPathComponent) == receipt.series,
+              (0..<FilmEpisodePlan.episodeLimit).contains(receipt.episode),
+              ProjectFile.isFileName(receipt.document),
+              (1...limit).contains(receipt.castIdentity.bytes) else { throw DirectionFailure(mismatch) }
+        try receipt.castIdentity.validate()
+        // A document envelope may legitimately exceed the source-media limit;
+        // the native Library's acceptance read validates its separate bound.
+        let hex = receipt.documentIdentity.sha256.utf8
+        guard receipt.documentIdentity.bytes > 0,hex.count==64,
+              hex.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw DirectionFailure(mismatch) }
+        let keys:Set<URLResourceKey> = [.isDirectoryKey,.isSymbolicLinkKey]
+        let root = try folder.resourceValues(forKeys:keys)
+        guard root.isDirectory == true,root.isSymbolicLink != true else { throw DirectionFailure(mismatch) }
+        let dir = folder.appendingPathComponent(".episode-cast",isDirectory:true)
+        if create { try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true) }
+        let attrs = try dir.resourceValues(forKeys:keys)
+        guard attrs.isDirectory == true,attrs.isSymbolicLink != true else { throw DirectionFailure(mismatch) }
+        return dir.appendingPathComponent(String(receipt.episode)+"-"+receipt.token.uuidString.lowercased()+".plist")
+    }
+
+    private static func read(_ receipt:Receipt,in folder:URL) throws -> Data {
+        let leaf = try file(receipt,in:folder)
+        let keys:Set<URLResourceKey> = [.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey,.contentModificationDateKey]
+        let attrs = try leaf.resourceValues(forKeys:keys)
+        guard attrs.isRegularFile == true,attrs.isSymbolicLink != true,let n = attrs.fileSize,
+              (1...envelopeLimit).contains(n) else { throw DirectionFailure(mismatch) }
+        let stream = try FileHandle(forReadingFrom:leaf)
+        defer { try? stream.close() }
+        guard let sealed = try stream.read(upToCount:n+1),sealed.count == n else { throw DirectionFailure(mismatch) }
+        let result = try PropertyListDecoder().decode(Envelope.self,from:sealed)
+        let after = try URL(fileURLWithPath:leaf.path).resourceValues(forKeys:keys)
+        guard after.isRegularFile == true,after.isSymbolicLink != true,after.fileSize == n,
+              after.contentModificationDate == attrs.contentModificationDate,
+              result.receipt == receipt,result.bytes.count == receipt.castIdentity.bytes,
+              PortableMedia.fingerprint(result.bytes) == receipt.castIdentity else { throw DirectionFailure(mismatch) }
+        return result.bytes
+    }
+
+    private static func validate(_ bytes:Data,against story:Project.ProductionSource.StoryState?) throws {
+        guard (1...limit).contains(bytes.count),let story,story.actors.count<=3,
+              let fields = try PropertyListSerialization.propertyList(from:bytes,options:[],format:nil) as? [String:Any],
+              Set(fields.keys).isSubset(of:["artDirection","actors","voices","sets","props"]),
+              let actors = fields["actors"] as? [[String:Any]],actors.count<=24,
+              actors.allSatisfy({ Set($0.keys).isSubset(of:[
+                  "role","identity","parts","mouths","guide","facingRight","angles","modelParts"
+              ]) }),assetFieldsOnly(fields,depth:0) else { throw DirectionFailure(mismatch) }
+        let bank = try PropertyListDecoder().decode(Bank.self,from:bytes)
+        guard !bank.artDirection.isEmpty,bank.artDirection.utf8.count<=1440,bank.actors.count<=24,
+              Set(bank.actors.map(.identity)).count == bank.actors.count else { throw DirectionFailure(mismatch) }
+        func nameKey(_ s:String) -> String { s.precomposedStringWithCanonicalMapping.lowercased().filter { !$0.isWhitespace } }
+        guard Set(bank.actors.map { nameKey($0.role.name) }).count==bank.actors.count,
+              Set(story.actors.map { nameKey($0.name) }).count==story.actors.count,
+              story.actors.allSatisfy({ row in bank.actors.contains { actor in
+                  row.id==actor.identity && row.name==actor.role.name && row.design==actor.role.design
+              }}) else { throw DirectionFailure(mismatch) }
+        var budget = 400_000
+        func charge(_ points:[DirectorPart]) throws {
+            guard (1...24).contains(points.count) else { throw DirectionFailure(mismatch) }
+            for part in points {
+                for shape in part.art.shapes {
+                    budget -= shape.commands.count
+                    guard budget >= 0 else { throw DirectionFailure(mismatch) }
+                }
+            }
+        }
+        for actor in bank.actors {
+            try Task.checkCancellation()
+            guard !nameKey(actor.role.name).isEmpty,actor.role.name.utf8.count<=128,
+                  !actor.role.design.isEmpty,actor.role.design.utf8.count<=2048,
+                  actor.parts.allSatisfy({ $0.frontMouths == nil }),
+                  let head = actor.parts.first(where:{ $0.joint == "头" }) else { throw DirectionFailure(mismatch) }
+            try charge(actor.parts)
+            let anchor = try DirectorIdentityAnchor(parts:actor.parts)
+            if let original = actor.modelParts {
+                try charge(original)
+                _ = try DirectorIdentityAnchor(parts:original)
+            }
+            if let mouths = actor.mouths {
+                guard mouths.count == 4,mouths.allSatisfy({ (1...4).contains($0.count) })
+                else { throw DirectionFailure(mismatch) }
+                let headBox = head.art.bounds
+                var prior = 0.0
+                for paths in mouths {
+                    let art = VectorArt(shapes:paths),box = art.bounds
+                    guard !box.isEmpty,box.height>prior,headBox.contains(Vec2(box.minX,box.minY)),
+                          headBox.contains(Vec2(box.maxX,box.maxY)) else { throw DirectionFailure(mismatch) }
+                    prior = box.height
+                    budget -= paths.reduce(0) { $0+$1.commands.count }
+                    guard budget >= 0 else { throw DirectionFailure(mismatch) }
+                }
+            }
+            if let guide = actor.guide {
+                guard actor.mouths != nil,(1...5).contains(guide.eyes),(1...2).contains(guide.brows),
+                      (guide.pupilInk.map({ (1...3).contains($0) && $0<guide.eyes }) ?? true)
+                else { throw DirectionFailure(mismatch) }
+            }
+            for (angle,parts) in actor.angles ?? [:] {
+                try charge(parts)
+                try anchor.validateAngle(parts,against:actor.parts)
+                if angle == .front { try DirectorDrawing.Speaking.requireFrontMouths(false,in:parts) }
+                else if parts.contains(where:{ $0.frontMouths != nil }) { throw DirectionFailure(mismatch) }
+            }
+            if let front = actor.angles?[.front] {
+                try DirectorIdentityAnchor.checkOtherView(front,other:actor.angles?[.back])
+            }
+        }
+    }
+
+    /// No imported image buffers, raw voice, signed consent, tokens or
+    /// request transcripts in a cast snapshot. All expected art is vectors
+    /// and the optional local voice selections are scalar descriptors.
+    private static func assetFieldsOnly(_ value:Any,depth:Int) -> Bool {
+        guard depth<=32 else { return false }
+        if value is Data || value is Date { return false }
+        if let map = value as? [String:Any] { return map.values.allSatisfy { assetFieldsOnly($0,depth:depth+1) } }
+        if let array = value as? [Any] { return array.allSatisfy { assetFieldsOnly($0,depth:depth+1) } }
+        return value is String || value is NSNumber
+    }
+}
+
+#endif
+
 /// Series memory is derived from the storyboard that actually reached the
 /// saved project. A draft cannot contribute new episode events.
 enum FilmSeriesContinuity {
