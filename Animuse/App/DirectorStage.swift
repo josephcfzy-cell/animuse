@@ -693,9 +693,9 @@ enum DirectorStage {
             var amount = 0.0
             for beat in beats where frame >= beat.start && frame <= beat.end {
                 let close = ramp(Double(frame-beat.start)/Double(max(1,beat.loaded-beat.start)))
-                let relax = ramp(Double(beat.end-frame)/Double(max(1,beat.end-beat.release)))
+                let relax = ramp(Double(beat.retract-frame)/Double(max(1,beat.retract-beat.release)))
                 let attacking = beat.actor == actor && near
-                amount = max(amount,close*relax*(attacking ? 1 : 0.52))
+                amount = max(amount,0.5*beat.guardWeight(frame),close*relax*(attacking ? 1 : 0.52))
             }
             let contact = near && beats.contains { $0.impact && $0.actor == actor && ($0.peak...$0.release).contains(frame) }
             return .init(curl:amount,pressure:contact ? 0.8 : 0)
@@ -967,16 +967,19 @@ enum DirectorStage {
         let side = (actor == 0) != mirrored ? 1.0 : -1.0
         let focus = min(1,Double(min(frame-first.start,last.end-frame))/2)
         let look = side*0.84*focus
+        let guardFocus=beat.guardWeight(frame)
         if beat.actor == actor {
-            let tense = max(phase.load,phase.reach)
+            let tense = max(phase.load,phase.reach,0.45*guardFocus)
             return EyePose(height:1-0.29*tense,lift:-0.12*tense,tilt:13*tense,gaze:look)
         }
         if beat.impact {
             let close = min(1,max(0,Double(frame-beat.peak+1)/2),max(0,Double(beat.recoilPeak+2-frame)/4))
-            return EyePose(height:1-0.85*close,lift:-0.12*close,tilt:12*close,gaze:look)
+            let strain = beat.recovery?.sample(Double(frame)).down ?? 0
+            return EyePose(height:1-0.85*close-0.32*strain,lift:-0.12*close,tilt:12*close+8*strain,gaze:look)
         }
         let alert = min(1,phase.dodge+0.65*phase.load)
-        return EyePose(height:1+0.16*alert,lift:0.20*alert,tilt:-5*alert,gaze:look)
+        let tense=0.45*guardFocus
+        return EyePose(height:1+0.16*alert-0.29*tense,lift:0.20*alert-0.12*tense,tilt:-5*alert+13*tense,gaze:look)
     }
 
     static func eyePose(_ shot:DirectorBoard.Shot,actor:Int,index:Int,cut:Range<Int>,
@@ -1498,14 +1501,17 @@ enum DirectorStage {
 
     // Shared vertical translation of the two hips. Stay above the ankle
     // and inside the two-link reach annulus; never accept IK's clamped goal.
-    static func drawnReachInterval(hip:Vec2,ankle:Vec2,upper:Double,lower:Double) -> ClosedRange<Double>? {
+    static func drawnReachInterval(hip:Vec2,ankle:Vec2,upper:Double,lower:Double,allowSeated:Bool = false) -> ClosedRange<Double>? {
         let dx = abs(ankle.x-hip.x), gap = ankle.y-hip.y
         let outer = upper+lower-1e-5, inner = abs(upper-lower)+1e-5
         guard dx.isFinite,gap.isFinite,outer.isFinite,inner.isFinite,outer>inner,dx<outer else { return nil }
         let maxGap = sqrt(max(0,(outer-dx)*(outer+dx)))
         let minGap = max(1e-5,sqrt(max(0,(inner-dx)*(inner+dx))))
         guard maxGap>=minGap else { return nil }
-        return (gap-maxGap)...(gap-minGap)
+        // Hips can pass below the ankle in a seated pose only if the
+        // horizontal span clears the entire folded-chain dead zone.
+        let lowest = allowSeated && dx>inner ? gap+maxGap : gap-minGap
+        return (gap-maxGap)...lowest
     }
 
     struct TurnExposureSample {
@@ -2061,12 +2067,35 @@ enum DirectorStage {
         }
     }
 
+    struct DuelStance {
+        typealias Beat=DirectorBoard.Shot.Duel.Beat
+        let actor:Int
+        let beats:[Beat]
+        var recovery:DirectorBoard.Shot.Duel.Recovery? {
+            guard let beat=beats.first,beat.actor != actor else { return nil }
+            return beat.recovery
+        }
+        /// Both sides share a low guard between attacks. During the
+        /// contact hold both stand at the calibrated strike height.
+        func compression(_ frame:Double) -> Double {
+            func key(_ n:Int) -> Double {
+                guard let beat=beats.first(where:{ n >= $0.start && n <= $0.end }) else { return 0 }
+                let sample=beat.sample(n)
+                let load=beat.actor==actor ? 0.55*sample.load : 0.67*sample.dodge+0.58*beat.recoil(n)
+                return max(0.28*beat.guardWeight(n),load)
+            }
+            let left=Int(floor(frame)),u=frame-Double(left)
+            return key(left)*(1-u)+key(left+1)*u
+        }
+    }
+
     /// Coupled bilateral crouch or leap for an original biped.
     /// Authored toe markers are independent fixed world goals. One root
     /// displacement serves both 3-bone legs, preserving foot headings.
     /// All keys and verification are transactional. This is planar IK,
     /// not a claim of inertial dynamics or a true mass-distribution model.
-    static func lockDrawnCrouch(_ rig:Rig,cut:Range<Int>,in p:inout Project,leap:Bool = false,travel:Double = 0) throws -> Int? {
+    static func lockDrawnCrouch(_ rig:Rig,cut:Range<Int>,in p:inout Project,leap:Bool = false,travel:Double = 0,
+                                duel:DuelStance? = nil) throws -> Int? {
         guard cut.count>=12,rig.scale==1,p.layers.indices.contains(rig.base),
               let near = rig.drawnLimbs["近腿"],let far = rig.drawnLimbs["远腿"],
               near.count==3,far.count==3,Set(near+far).count==6,
@@ -2075,6 +2104,11 @@ enum DirectorStage {
               [ni,fi].allSatisfy({p.layers.indices.contains($0)}) else { return nil }
         var times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,let first=times.first,let last=times.last,last>first else { return nil }
+        if let duel {
+            guard !leap,travel==0,duel.beats.first?.start==cut.lowerBound,
+                  duel.beats.last?.end==cut.upperBound-1,rig.joints["尾"]==nil,
+                  ["躯干","近臂","远臂","头"].allSatisfy({ rig.joints[$0] != nil }) else { return nil }
+        }
         let flight=leap ? LeapEnvelope(Double(cut.count-1)/24) : nil
         if leap {
             guard let flight,p.layers.indices.contains(rig.shadow),flight.accepts(travel:travel),
@@ -2122,7 +2156,8 @@ enum DirectorStage {
             let bend=abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : 1.0
             legs.append(.init(indices:chain,layer:index,hip:hip,ankle:ankle,toe:toe,goal:m.apply(rest.boneTail(foot)),floor:ink.canvas.bounds.maxY,bend:bend,yaw:yaw))
         }
-        if leap {
+        if leap || duel != nil {
+            guard p.layers.indices.contains(rig.shadow) else { return nil }
             let ground=p.layers[rig.shadow].anim.y.value(at:first)
             guard abs(legs[0].goal.y-legs[1].goal.y)<=4,
                   legs.allSatisfy({ abs($0.goal.y-$0.floor)<=3 && abs($0.toe.y)<=3 &&
@@ -2140,20 +2175,62 @@ enum DirectorStage {
         func fold(_ leg:Leg,_ time:Double) -> Double {
             flight?.tuck(time,near:leg.layer==ni,depth:depth) ?? 0
         }
+        let recovery=duel?.recovery
+        let side:Double=duel?.actor==0 ? 1 : -1
+        let legHeight=legs.map { $0.ankle.y-$0.hip.y }.min() ?? 0
+        let floorY=legs.map { $0.goal.y }.min() ?? y
+        if recovery != nil {
+            guard sx==1,legHeight>=40,legs.allSatisfy({ leg in
+                abs(p.bones[leg.indices[1]].restAngle)<1e-6 || leg.bend == -side
+            }) else { return nil }
+        }
         var candidate=p
         var peak=0.0,apex=0.0
+        var seatedDepth:Double?
         for t in times {
             try Task.checkCancellation()
             let u=(t-first)/(last-first),endpoint=t==first || t==last
             let phase=flight?.sample(t-first,depth:depth)
             let offset=travel*(flight?.progress(t-first) ?? 0)
             let height=phase?.height ?? 0
-            let desired=phase.map { depth*$0.compression } ?? (limit*pow(sin(.pi*u),2))
-            let neutral=endpoint || desired<1e-8
-            guard neutral || coupledSupportDrop(intervals,desired:desired,limit:limit) != nil else { return nil }
-            let drop=neutral ? 0 : (coupledSupportDrop(intervals,desired:desired,limit:limit) ?? 0)
+            let compression=duel?.compression(t*24) ?? phase?.compression
+            var desired=compression.map { depth*$0 } ?? (limit*pow(sin(.pi*u),2))
+            var shift=0.0,maximum=limit
+            var reachable=intervals
+            if let recovery {
+                let amount=recovery.sample(t*24).down
+                if amount>1e-8 {
+                    // Use the posed lower torso contour as the seat, not a
+                    // percentage of the nominal actor bounding rectangle.
+                    guard let torso=rig.joints["躯干"],
+                          let ink=VectorPointPose(layer:p.layers[torso],pose:Pose.unprojected(project:p,time:t)),
+                          !ink.canvas.bounds.isEmpty else { return nil }
+                    maximum=floorY-ink.canvas.bounds.maxY
+                    guard maximum.isFinite,maximum>=0.35*legHeight else { return nil }
+                    // When the torso rotates forward its lowest point
+                    // changes. Do not let that drive the hips down again.
+                    if t*24>=Double(recovery.seated)-1e-7,seatedDepth==nil { seatedDepth=maximum }
+                    let depthAtSeat=seatedDepth ?? maximum
+                    desired=min(maximum,depthAtSeat*amount+desired*(1-amount))
+                    shift = -side*legHeight*0.68*amount
+                    reachable=[]
+                    for leg in legs {
+                        guard let span=drawnReachInterval(hip:leg.hip,ankle:leg.ankle-Vec2(shift,0),
+                                  upper:p.bones[leg.indices[0]].length,lower:p.bones[leg.indices[1]].length,
+                                  allowSeated:true) else { return nil }
+                        reachable.append(span)
+                    }
+                }
+            }
+            let drop:Double
+            if endpoint || desired<1e-8 { drop=0 }
+            else if let solved=coupledSupportDrop(reachable,desired:desired,limit:maximum) { drop=solved }
+            else { return nil }
             peak=max(peak,drop); apex=max(apex,height)
-            candidate.layers[rig.base].anim.x.setKey(time:t,value:x+offset,easing:.linear)
+            candidate.layers[rig.base].anim.x.setKey(time:t,value:x+offset+shift,easing:.linear)
+            if recovery != nil {
+                candidate.layers[rig.shadow].anim.x.setKey(time:t,value:x+shift*0.5,easing:.linear)
+            }
             candidate.layers[rig.base].anim.y.setKey(time:t,value:y+drop-height,easing:.linear)
             if leap {
                 candidate.layers[rig.shadow].anim.x.setKey(time:t,value:x+offset,easing:.linear)
@@ -2166,7 +2243,9 @@ enum DirectorStage {
             for leg in legs {
                 let a=p.bones[leg.indices[0]],b=p.bones[leg.indices[1]],foot=p.bones[leg.indices[2]]
                 let shortening=drop+fold(leg,t-first)
-                let sol=IK.solve(root:leg.hip,l1:a.length,l2:b.length,target:leg.ankle-Vec2(0,shortening),bend:leg.bend)
+                let goal=leg.ankle-Vec2(shift,0)
+                let bend=duel != nil && abs(b.restAngle)<1e-6 ? -side*sx : leg.bend
+                let sol=IK.solve(root:leg.hip,l1:a.length,l2:b.length,target:goal-Vec2(0,shortening),bend:bend)
                 let angles=shortening<1e-8 ? [0.0,0,0] : [sol.a*Angle.rad2deg-a.restAngle,
                     (sol.b-sol.a)*Angle.rad2deg-b.restAngle,(leg.yaw-sol.b)*Angle.rad2deg-foot.restAngle]
                 for (j,index) in leg.indices.enumerated() {
@@ -2190,6 +2269,23 @@ enum DirectorStage {
                       abs(shadow.opacity.value(at:t)-(1-height/250))<1e-5 else { return nil }
             }
             let pose=Pose(project:candidate,time:t)
+            if let recovery {
+                let base=candidate.layers[rig.base].anim
+                let frame=t*24
+                if frame>=Double(recovery.seated),let seatedDepth,
+                   base.y.value(at:t)>y+seatedDepth+1e-4 { return nil }
+                if frame<=Double(recovery.start-3) || t==last {
+                    guard abs(base.x.value(at:t)-x)<1e-5,abs(base.y.value(at:t)-y)<1e-5 else { return nil }
+                }
+                for part in ["躯干","头","近臂","远臂"] {
+                    guard let index=rig.joints[part],
+                          let ink=VectorPointPose(layer:candidate.layers[index],pose:pose),
+                          !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY<=floorY+3 else { return nil }
+                    if part=="躯干",t*24>=Double(recovery.seated)-1e-7,t*24<=Double(recovery.gather)+1e-7 {
+                        guard abs(ink.canvas.bounds.maxY-floorY)<=3 else { return nil }
+                    }
+                }
+            }
             for leg in legs {
                 let foot=candidate.bones[leg.indices[2]],layer=candidate.layers[leg.layer]
                 let target=leg.goal+Vec2(offset,-height-fold(leg,t-first))
@@ -2197,7 +2293,7 @@ enum DirectorStage {
                       !pose.inactiveBoneIDs.contains(foot.id),
                       abs(Angle.difference(transform.rotation,leg.yaw))<1e-6,
                       m.apply(pose.boneTail(foot)).distance(to:target)<1e-4 else { return nil }
-                if leap {
+                if leap || duel != nil {
                     guard let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty,
                           ink.canvas.bounds.maxY.isFinite,ink.canvas.bounds.maxY<=leg.floor-height+8,
                           height>1e-6 || ink.canvas.bounds.maxY>=leg.floor-8 else { return nil }
@@ -3458,8 +3554,8 @@ enum DirectorStage {
         guard (1...4096).contains(base.count) else { return }
         let source = layer.pointAnimation
         try source?.validate(for:art)
-        let frames = beat.loaded...beat.end
-        let range = clock.seconds(beat.loaded)...clock.seconds(beat.end)
+        let frames = beat.loaded...beat.retract
+        let range = clock.seconds(beat.loaded)...clock.seconds(beat.retract)
         var track = source ?? VectorPointAnimation(art:art)
         track.keys.removeAll { range.contains($0.time) }
         guard track.keys.count+frames.count <= 360_000/base.count else { return }
@@ -3485,9 +3581,9 @@ enum DirectorStage {
 
     /// Original two-person drawings only. Rotate the upper body about the
     /// torso anchor. Keep the stage root, legs, foot contacts and lens intact.
-    private static func poseDuel(_ rigs:[Rig],beat:DirectorBoard.Shot.Duel.Beat,
-                                 gain:Double,drive:Double = 16,pitch:Double = -6,probe:Bool = false,
-                                 in p:inout Project) throws {
+    static func poseDuel(_ rigs:[Rig],beat:DirectorBoard.Shot.Duel.Beat,
+                         gain:Double,drive:Double = 16,pitch:Double = -6,probe:Bool = false,
+                         in p:inout Project) throws {
         let frames = probe ? beat.peak...beat.peak : beat.start...beat.end
         for frame in frames {
             try Task.checkCancellation()
@@ -3495,14 +3591,20 @@ enum DirectorStage {
             let phase = beat.sample(frame)
             for (actor,rig) in rigs.enumerated() {
                 guard let body = rig.joints["躯干"] else { throw DirectionFailure("双人攻防需要独立躯干。") }
-                let pivot = p.layers[body].pivot
                 let side = actor == 0 ? 1.0 : -1.0
                 let attacking = actor == beat.actor
+                let ready = beat.guardWeight(frame)
+                let fall = attacking ? nil : beat.recovery?.sample(Double(frame))
+                var pivot = p.layers[body].pivot
+                if fall != nil,let near=rig.joints["近腿"],let far=rig.joints["远腿"] {
+                    pivot=(p.layers[near].pivot+p.layers[far].pivot)*0.5
+                }
                 let reach = attacking ? phase.reach*gain : 0
                 let load = attacking ? phase.load : 0
                 let dodge = attacking ? 0 : phase.dodge
                 let recoil = attacking ? 0 : beat.recoil(frame)
-                let lean = side*(drive*reach-8*load-21*dodge-14*recoil)
+                let lag = attacking ? 0 : beat.recoil(frame-2)*min(1,Double(beat.end-frame)/3)
+                let lean = side*(drive*reach-8*load-21*dodge-14*recoil+(fall?.lean ?? 0))
                 for part in ["躯干","头","近臂","远臂","衣带","尾"] {
                     guard let index = rig.joints[part] else { continue }
                     let offset = p.layers[index].pivot-pivot
@@ -3510,19 +3612,22 @@ enum DirectorStage {
                     var anim = p.layers[index].anim
                     anim.x.setKey(time:time,value:shift.x,easing:.linear)
                     anim.y.setKey(time:time,value:shift.y,easing:.linear)
-                    var turn = part == "头" ? lean*0.55-side*5*recoil : lean
+                    var turn = part == "头" ? lean*0.55-side*5*lag : lean
                     if part.hasSuffix("臂") {
                         let near = part == "近臂"
                         // Arm angles are local to the original drawing. A
                         // counter reverses the roles, never the stored rig.
-                        let guardPose = near ? side*(16*load-32*dodge-26*recoil) : side*(-32*load+21*reach-43*dodge+14*recoil)
+                        let reaction = near ? 16*load-32*dodge-26*recoil : -32*load+21*reach-43*dodge+14*recoil
+                        let cover = (near ? 25.0 : 18.0)*ready+(near ? 40.0 : 55.0)*(fall?.arms ?? 0)
+                        let guardPose = side*(reaction-cover)
                         if let chain = rig.drawnLimbs[part], chain.count >= 2 {
                             let upper = p.bones[chain[0]].restAngle
                             let aim = actor == 0 ? pitch : -180-pitch
                             let swing = Angle.difference(aim*Angle.deg2rad,upper*Angle.deg2rad)*Angle.rad2deg
                             let straight = near ? reach : 0
                             let shoulder = guardPose+straight*(swing-drive*side)
-                            let flex = -side*(55*load+49*dodge+(near ? 0 : 34*reach))
+                            let brace = 52*ready+18*(fall?.arms ?? 0)
+                            let flex = -side*(55*load+49*dodge+(near ? 0 : 34*reach)+brace)
                             let elbow = flex-straight*p.bones[chain[1]].restAngle
                             p.bones[chain[0]].anim.rotation.setKey(time:time,value:shoulder,easing:.linear)
                             p.bones[chain[1]].anim.rotation.setKey(time:time,value:elbow,easing:.linear)
@@ -3620,6 +3725,15 @@ enum DirectorStage {
                 guard strikeContact(rigs,actor:beat.actor,time:peak,in:draft) else { continue }
                 try poseDuel(rigs,beat:beat,gain:1,drive:drive,pitch:pitch,in:&draft)
                 guard times.allSatisfy({ strikeContact(rigs,actor:beat.actor,time:$0,in:draft) }) else { continue }
+                if beat.recovery != nil {
+                    let victim=1-beat.actor
+                    let stance=DuelStance(actor:victim,beats:[beat])
+                    guard let n=try lockDrawnCrouch(rigs[victim],cut:beat.start..<(beat.end+1),in:&draft,duel:stance),
+                          times.allSatisfy({ strikeContact(rigs,actor:beat.actor,time:$0,in:draft) }) else {
+                        throw DirectionFailure("跌坐起身无法同时保持命中、落座与双脚支撑。请确认受击者双膝朝向对手、脚尖落地、躯干止于髋部，双臂不触地。")
+                    }
+                    draft.layers[rigs[victim].base].tags.append("director:seated-rise:\(beat.peak):\(n)")
+                }
                 p = draft
                 return
             }
@@ -3655,10 +3769,19 @@ enum DirectorStage {
     }
 
     private static func stageDuel(_ rigs:[Rig],shot:Int,beats:[DirectorBoard.Shot.Duel.Beat],
-                                  repair:DirectorShotRepair?,in p:inout Project) throws {
+                                  repair:DirectorShotRepair?,in project:inout Project) throws {
+        var p=project
         guard rigs.count == 2,!beats.isEmpty,rigs.allSatisfy({ rig in
             ["头","躯干","近臂"].allSatisfy { rig.joints[$0] != nil }
         }) else { throw DirectionFailure("双人攻防需要两位有头、躯干和近臂的原创角色。") }
+        let cut=beats[0].start..<(beats[beats.count-1].end+1)
+        for (actor,rig) in rigs.enumerated() {
+            let stance=DuelStance(actor:actor,beats:beats)
+            // A seated fall needs the final upper-body contour first.
+            if stance.recovery == nil,let n=try lockDrawnCrouch(rig,cut:cut,in:&p,duel:stance) {
+                p.layers[rig.base].tags.append("director:duel-support:\(shot+1):\(n)")
+            }
+        }
         for beat in beats {
             if beat.impact {
                 guard repair?.gestures[shot] == nil else { throw DirectionFailure("已指定的命中动作不接受挥空幅度返修。") }
@@ -3667,7 +3790,7 @@ enum DirectorStage {
                 continue
             }
             // Each strike has an independent retry budget. The shared
-            // handoff frame is neutral in both directions.
+            // handoff frame keeps both fighters in the same guard.
             var times = Set((beat.start...beat.end).map(p.frameClock.seconds))
             for sample in try turnExposureSamples(beat.loaded..<(beat.release+1),in:p) { times.insert(sample.time) }
             let clock = times.sorted()
@@ -3707,6 +3830,7 @@ enum DirectorStage {
             let percent = Int((100*result.gain).rounded())
             p.layers[rigs[actor].base].tags.append("director:duel:\(shot+1):\(beat.peak):\(percent):\(status)")
         }
+        project=p
     }
 
     /// Follow the selected (possibly repaired) torso keys. Each section
@@ -3855,6 +3979,13 @@ enum DirectorStage {
                 let tag = root?.tags.first { $0.hasPrefix(prefix) }
                 let fields = tag?.dropFirst(prefix.count).split(separator:":") ?? []
                 var note = "镜 \(i+1) · 双人攻防 · \(name) 出手 F\(beat.peak)"
+                let support = "director:duel-support:\(i+1):"
+                let seated = "director:seated-rise:\(beat.peak):"
+                let grounded = p.layers.filter { layer in
+                    layer.parentID == nil && layer.tags.contains { $0.hasPrefix(support) || $0.hasPrefix(seated) }
+                }.count
+                note += " · 双脚锁定 \(grounded)/2 人"
+                if beat.continues { note += " · F\(beat.end) 收拳转防守" }
                 if let root,let arm = root.childIDs.compactMap({ p.layer($0) }).first(where:{ $0.name == name+" · 近臂" }),
                    arm.tags.contains(punchTag+":\(beat.peak)"),arm.pointAnimation?.key(at:p.frameClock.seconds(beat.peak)) != nil {
                     note += " · 前臂缩短与拳面放大"
@@ -3866,6 +3997,15 @@ enum DirectorStage {
                 }
                 if fields.count == 2,let gain = Int(fields[0]),(45...100).contains(gain) {
                     if beat.impact,fields[1] == "impact" {
+                        if let recovery=beat.recovery {
+                            guard p.layers.contains(where:{ layer in
+                                layer.order == 30+(1-beat.actor)*50 && layer.tags.contains { $0.hasPrefix(seated) }
+                            }) else {
+                                results.append((i,note+" · 跌坐待复核","受击者缺少落座与脚点复核记录。"))
+                                continue
+                            }
+                            note += " · F\(recovery.seated) 跌坐，F\(recovery.push) 前倾起身，F\(recovery.end) 站稳"
+                        }
                         results.append((i,note+" · 拳面与躯干二维覆盖复核通过 · 停顿至 F\(beat.release)，F\(beat.recoilPeak) 后仰峰值",nil))
                         continue
                     }

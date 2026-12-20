@@ -629,7 +629,7 @@ print(f"PASS source and derivative bounds: {tested} joint and 10201 body curves"
 wired("Animuse/App/DirectorStage.swift", "struct LeapEnvelope",
       "func progress(_ time:", "func cushion(", "func tuck(", "func swing(",
       "static func lockDrawnCrouch", "flight.events", "abs(base.anim.x.value(at:last)-x-travel)",
-      "let shortening=drop+fold(", "leg.ankle-Vec2(0,shortening)",
+      "let shortening=drop+fold(", "leg.ankle-Vec2(shift,0)", "goal-Vec2(0,shortening)",
       "shadow.x.value(at:t)-x-offset", "let target=leg.goal+Vec2(offset,-height-fold(",
       "distance(to:target)", "p=candidate", "let swingPose =", "let jumpers =",
       "let leapClock =", "jumpClock?.progress(", "jumpClock:jumpClock",
@@ -791,6 +791,69 @@ def sprint_check():
     return clocks,anchors,flights
 
 print("PASS reference sprint: %d clocks, %d stance anchors, %d airborne pairs" % sprint_check())
+
+# Seated recovery is a distinct shot. Check the authored clock and a
+# separate two-link construction against world-space ankle and seat goals.
+wired("Animuse/App/ProductionAgent.swift", "var fallAndRise:Bool?", "struct Recovery",
+      "func guardWeight", "func recoil", "let falling=duel.fallAndRise==true",
+      "falling ? 72", "hit.recovery=Duel.Recovery", "next.continues", "func seatedRecovery",
+      "Self.seatedRecovery(direction ?? visual", "[lead.peak,recovery.seated,recovery.push]")
+wired("Animuse/App/DirectorStage.swift", "struct DuelStance", "func compression",
+      "let recovery=duel?.recovery", "maximum=floorY-ink.canvas.bounds.maxY",
+      "let depthAtSeat=seatedDepth ?? maximum", "allowSeated:true", "candidate.layers[rig.base].anim.x.setKey",
+      "abs(ink.canvas.bounds.maxY-floorY)<=3", "distance(to:target)", "p=candidate",
+      "func poseDuel", "let ready = beat.guardWeight", "let cover =", "let brace =",
+      "func stageHit", "strikeContact(", "lockDrawnCrouch(rigs[victim]", "strikeContact(",
+      "director:seated-rise:", "func stageDuel", "director:duel-support:", "try stageHit", "project=p")
+
+
+def seated_geometry():
+    from math import hypot, radians, sqrt
+
+    def ramp(f, a, b):
+        u = max(0, min(1, (f-a)/(b-a)))
+        return u*u*(3-2*u)
+
+    count = 0
+    for length in range(72, 241):
+        peak, release, start, end = 17, 19, 22, length-1
+        seat = start+min(14, (end-start)//3)
+        push = end-min(24, (end-start)*42//100)
+        gather = push-min(10, (end-start)//6)
+        assert peak < release < start < release+10 < seat < gather < push < end
+        previous = {}
+        for tick in range(4*peak, 4*end+1):
+            f = tick/4
+            fall, rock, rise = ramp(f, start, seat), ramp(f, gather, push), ramp(f, push, end)
+            down = fall*(1-.26*rock-.74*rise)
+            recoil = ramp(f, release, start)*(1-ramp(f, start, start+7))
+            lean = radians(-14*recoil-42*fall+62*rock-20*rise)
+            if f <= release or f == end:
+                assert down == recoil == lean == 0
+            for side, width, thigh, shin in [(1, 50, 52, 54), (-1, 22, 53, 51)]:
+                limit = 120-width*abs(sin(lean))
+                depth = 120-width*sin(radians(42)) if f >= seat else limit
+                drop = min(limit, depth*down+20*.58*recoil*(1-down))
+                if f > seat:
+                    assert drop <= previous[side]+1e-8
+                previous[side] = drop
+                if seat <= f <= gather:
+                    assert abs(drop+width*abs(sin(lean))-120) < 1e-8
+                # Reconstruct knee from the intersection of two circles.
+                hx, hy = -side*68*down, -120+drop
+                dx, dy = -hx, -20-hy
+                d = hypot(dx, dy)
+                assert abs(thigh-shin) < d < thigh+shin
+                a = (thigh**2-shin**2+d*d)/(2*d)
+                b = side*sqrt(thigh**2-a*a)
+                kx, ky = hx+(a*dx+b*dy)/d, hy+(a*dy-b*dx)/d
+                assert abs(hypot(kx-hx, ky-hy)-thigh) < 1e-7
+                assert abs(hypot(kx, ky+20)-shin) < 1e-7 and ky < 0
+                count += 1
+    print(f"PASS seated timing and independent 2D leg geometry: {count} samples")
+
+
+seated_geometry()
 
 # The new inter-island model is a source/numeric check, never invoke Swift here.
 import runpy
