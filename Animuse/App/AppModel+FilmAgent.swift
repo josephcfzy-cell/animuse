@@ -2182,6 +2182,15 @@ extension AppModel {
                    let track = head.pointAnimation {
                     filmAgent.steps.append("\(role.name) · \(locks.count) 束头发跟随头身动作 · \(track.keys.count) 个可编辑节点关键帧")
                 }
+                let fronts = film.layers.filter {
+                    $0.tags.contains("director:angle-owner:"+root.id.uuidString) && $0.tags.contains("director:angle:front")
+                }
+                for view in [root]+fronts {
+                    if let head = view.childIDs.compactMap({ film.layer($0) }).first(where:{ $0.tags.contains(DirectorStage.eyeTag) }),
+                       let track = head.pointAnimation {
+                        filmAgent.steps.append("\(view.name) · 眼眉动画已合入头部 · \(track.keys.count) 个可编辑节点关键帧")
+                    }
+                }
                 let hands = root.childIDs.compactMap { film.layer($0) }.filter {
                     $0.tags.contains(DirectorStage.fingerTag) && $0.hasPointRig && $0.pointAnimation != nil
                 }

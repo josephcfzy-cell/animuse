@@ -3073,7 +3073,7 @@ extension DirectorService {
                 shotData += " / release F\(flight.release), arrival F\(flight.arrival). The receiver closes after arrival."
             }
             for beat in shot.duelBeats(cuts[i]) {
-                shotData += " / intentional miss: actor \(beat.actor) loads at F\(beat.loaded), reaches at F\(beat.peak), actor \(1-beat.actor) evades. Check visible arm direction, separation, and role order. Do not require contact or infer unseen action."
+                shotData += " / intentional miss: actor \(beat.actor) loads at F\(beat.loaded), reaches at F\(beat.peak), actor \(1-beat.actor) evades. Check visible arm direction, separation, role order and gaze toward the opponent when eyes are readable. Do not require contact or infer unseen action."
             }
             if let cue = shot.listenerReaction, let window = shot.reactionWindow(cuts[i]) {
                 shotData += " / listener actor \(cue.actor) tilts toward actor \(cue.toward) during F\(window.start)-F\(window.end), holding F\(window.peak)-F\(window.release). Judge only visible phases."
@@ -3117,7 +3117,7 @@ extension DirectorService {
             var angleRule = shot.actorView == nil ? "" :
                 "\nFor the requested front or back view, report a clearly wrong viewing angle as a character issue and name that actor's index."
             if shot.turnIntoView == true {
-                angleRule += " This shot turns from the preceding angle. Assess the requested angle in the settled late frames and compare the visible gait and identity through the intermediate turning pose."
+                angleRule += " This shot turns from the preceding angle. Assess the requested angle in the settled late frames and compare the visible gait and identity through the intermediate turning pose. Compare eye line and eye size relative to head height only when clearly visible. Expect foreshortening and hidden eyes in rear views."
             }
             if let repair=shotRepair,let gains=repair.gestures[i] {
                 for actor in gains.keys.sorted() {
@@ -3231,7 +3231,7 @@ extension DirectorService {
         let anchor = try DirectorIdentityAnchor(parts:original)
         let master = try modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
         let viewText = view.angle == .front
-            ? "front view, looking into the camera, two visible eyes on a human face"
+            ? "front view, looking into the camera, two visible eyes on a human face with separate matching eyeGroups"
             : "rear view, back of the head and clothing toward camera, no front facial features"
         let directions = DirectorDrawing.instructions + "\nOverride the initial default 3/4 direction. Draw the same character in a true " + viewText +
             ". Redraw its contours for that angle. Preserve the height, proportions, identifiable clothes and clothing palette. Return the same named editable parts and aligned feet at y=0."
@@ -3240,6 +3240,10 @@ extension DirectorService {
         let palm = board.anglePalmViews.contains(view)
         let pairing = paired ? "\nFor a continuous turn use the same contour count and corresponding paint order in each part: " +
             contours.sorted(by:{ $0.key < $1.key }).map { "\($0.key)=\($0.value)" }.joined(separator:", ") : ""
+        var eyeLine = ""
+        if view.angle == .front,let line = original.first(where:{ $0.joint == "头" })?.eyeLine {
+            eyeLine = " Match the master eye centre at \(Int((100*line.y).rounded()))% from the top of the head, eye height \(Int((100*line.height).rounded()))% of head height."
+        }
         let input = [role.name+" · "+(design ?? role.design),board.sharedArtDirection,
                      anchor.prompt,master.modelSheet].joined(separator:"\n")
         let legs = board.turnArtHint(view.actor,view:view) + DirectorBoard.hingeArtInstruction
@@ -3250,17 +3254,20 @@ extension DirectorService {
             patch = try .init(original:rejected,targets:scope.joints,paired:paired)
         }
         func take(_ drawing:DirectorDrawing) throws -> [DirectorPart] {
-            if let patch { return try patch.apply(drawing.pieces,matching:master) }
-            return try master.matchedPaint(drawing.parts())
+            let result:[DirectorPart]
+            if let patch { result = try patch.apply(drawing.pieces,matching:master) }
+            else { result = try master.matchedPaint(drawing.parts()) }
+            return view.angle == .back ? result.map { $0.withEyes(nil) } : result
         }
         let fingerArms = DirectorPart.fingerArms(rejected ?? [])
         let preferred = fingerArms.union(DirectorPart.fingerArms(original))
         let hands = preferred.isEmpty ? "" : "\nMatch the master hand anatomy. Keep editable fingers and full limb where visible on "+preferred.sorted().joined(separator:", ")
-        let request = patch == nil ? directions+pairing+legs+hands+(palm ? DirectorStage.anglePalmInstruction : "")
-            : DirectorDrawing.Retouch.instructions+"\nCurrent view: "+viewText
+        let request = patch == nil ? directions+pairing+legs+hands+eyeLine+(palm ? DirectorStage.anglePalmInstruction : "")
+            : DirectorDrawing.Retouch.instructions+"\nCurrent view: "+viewText+eyeLine
         let reference = input+(patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
         let response = try await ask(DirectorDrawing.self,system:request+"\n"+scope.directions,input:reference,validate:{ drawing in
             let parts = try take(drawing)
+            if view.angle == .front,let rejected { try DirectorPart.preserveEyes(rejected,in:parts) }
             try DirectorPart.preserveFingers(fingerArms,in:parts)
             try anchor.validateAngle(parts,against:original)
             try DirectorIdentityAnchor.checkOtherView(parts,other:otherView)
@@ -3318,8 +3325,13 @@ extension DirectorService {
         let description = [role.name+" · "+(design ?? role.design)+(i == 0 ? " facing right" : " facing left"),
                            "Shared art direction: "+board.sharedArtDirection,anchor.prompt,master.modelSheet].joined(separator:"\n")
             + (patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
+        let priorDrawing = parts
+        if !speaking,patch == nil,parts.contains(where:{ $0.eyeGroups != nil }) {
+            specification += "\nKeep all editable eyeGroups and existing pupil travel."
+        }
         let counts = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0.art.shapes.count) })
         func validateParts(_ parts:[DirectorPart]) throws {
+            if !speaking { try DirectorPart.preserveEyes(priorDrawing,in:parts) }
             try DirectorPart.preserveFingers(fingerArms,in:parts)
             try anchor.validate(parts)
             if paired,!parts.allSatisfy({ counts[$0.joint] == $0.art.shapes.count }) {

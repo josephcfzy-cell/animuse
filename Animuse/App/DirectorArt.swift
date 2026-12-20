@@ -150,6 +150,98 @@ struct DirectorPart: Codable {
         copy.hair = locks
         return copy
     }
+    /// Explicit eye / brow groups on a non-speaking head, in paint order.
+    /// The profile mouth contract owns its own faceInk suffix instead.
+    struct EyeGroup:Codable,Equatable {
+        let first:Int
+        let eye:Int
+        let brow:Int
+        let pupil:Int
+
+        func range(in art:VectorArt) -> Range<Int>? {
+            guard (1...5).contains(eye),(1...2).contains(brow),(0...3).contains(pupil),
+                  pupil < eye,first >= 0,first <= art.shapes.count-eye-brow else { return nil }
+            return first..<(first+eye+brow)
+        }
+        func boxes(in art:VectorArt) -> (eye:Rect,brow:Rect)? {
+            guard let range = range(in:art) else { return nil }
+            let shapes = art.shapes[range]
+            return (VectorArt(shapes:Array(shapes.prefix(eye))).bounds,
+                    VectorArt(shapes:Array(shapes.suffix(brow))).bounds)
+        }
+    }
+    // A speaking profile contributes a landmark to angle checks, while
+    // its actual motion remains owned by the dialogue overlay.
+    private(set) var profileEye:EyeGroup? = nil
+    func withProfileEye(_ group:EyeGroup?) -> Self {
+        var copy = withEyes(nil)
+        if let group,let verified = copy.withEyes([group]).eyeGroups?.first { copy.profileEye = verified }
+        return copy
+    }
+    private(set) var eyeGroups:[EyeGroup]? = nil
+    func withEyes(_ requested:[EyeGroup]?) -> Self {
+        var copy = self
+        copy.eyeGroups = nil
+        copy.profileEye = nil
+        guard joint == "头",let requested,(1...2).contains(requested.count) else { return copy }
+        var occupied = Set<Int>(),boxes = [Rect](),groups = [EyeGroup]()
+        for lock in hair ?? [] {
+            guard let range = lock.slots(in:art) else { return copy }
+            occupied.formUnion(range)
+        }
+        for group in requested {
+            guard let range = group.range(in:art),occupied.isDisjoint(with:range),
+                  let (eye,brow) = group.boxes(in:art),!eye.isEmpty,!brow.isEmpty,
+                  eye.width >= 3,eye.height >= 3,brow.maxY < eye.minY,
+                  abs(brow.center.x-eye.center.x) <= max(brow.width,eye.width)*0.55 else { return copy }
+            occupied.formUnion(range)
+            boxes.append(eye)
+            let ink = VectorArt(shapes:Array(art.shapes[range].prefix(group.eye)))
+            // A bad pupil disables translation, never eyelid motion.
+            let moving = DirectorDrawing.Speaking.PupilTravel(art:ink,count:group.pupil) != nil
+            groups.append(.init(first:group.first,eye:group.eye,brow:group.brow,pupil:moving ? group.pupil : 0))
+        }
+        guard occupied.count < art.shapes.count else { return copy }
+        let skull = VectorArt(shapes:art.shapes.indices.filter { !occupied.contains($0) }.map { art.shapes[$0] }).bounds
+        guard !skull.isEmpty else { return copy }
+        for group in groups {
+            guard let (eye,brow) = group.boxes(in:art) else { return copy }
+            let box = eye.union(brow)
+            guard skull.contains(Vec2(box.minX,box.minY)),skull.contains(Vec2(box.maxX,box.maxY)),
+                  eye.width <= skull.width*0.42,eye.height <= skull.height*0.4,
+                  brow.width <= skull.width*0.55,brow.height <= skull.height*0.22 else { return copy }
+        }
+        if boxes.count == 2 {
+            let a = boxes[0],b = boxes[1]
+            guard a.maxX < b.minX || b.maxX < a.minX,
+                  abs(a.center.y-b.center.y) <= max(a.height,b.height)*0.65,
+                  (0.4...2.5).contains(a.height/b.height) else { return copy }
+        }
+        copy.eyeGroups = groups
+        return copy
+    }
+
+    /// Unitless landmarks survive a different canvas origin or camera size.
+    var eyeLine:(y:Double,height:Double)? {
+        guard let groups = eyeGroups ?? profileEye.map({ [$0] }),
+              withEyes(groups).eyeGroups == groups,art.bounds.height > 0 else { return nil }
+        let boxes = groups.compactMap { $0.boxes(in:art)?.eye }
+        guard boxes.count == groups.count,!boxes.isEmpty else { return nil }
+        let n = Double(boxes.count)
+        let y = boxes.reduce(0.0) { $0+$1.center.y }/n
+        let h = boxes.reduce(0.0) { $0+$1.height }/n
+        let line = (y-art.bounds.minY)/art.bounds.height,ratio = h/art.bounds.height
+        guard (0...1).contains(line),ratio.isFinite,ratio > 0,ratio <= 1 else { return nil }
+        return (line,ratio)
+    }
+    static func preserveEyes(_ old:[DirectorPart],in parts:[DirectorPart]) throws {
+        guard let before = old.first(where:{ $0.joint == "头" })?.eyeGroups else { return }
+        guard let after = parts.first(where:{ $0.joint == "头" })?.eyeGroups,
+              before.count == after.count,
+              before.filter({ $0.pupil > 0 }).count <= after.filter({ $0.pupil > 0 }).count else {
+            throw DirectionFailure("返修需保留原有的眼眉分组和可移动瞳孔，请核对 eyeGroups。")
+        }
+    }
     /// Thumb through little finger. A digit may carry its nail or highlight
     /// in the next contours. Never derive digit identity from paint colour.
     struct Finger:Codable,Equatable {
@@ -236,12 +328,21 @@ struct DirectorPart: Codable {
                guard let slots = digit.slots(in:art) else { return false }
                return slots.allSatisfy { art.shapes[$0].commands == replacement.shapes[$0].commands }
            }) { copy = copy.withFingers(fingers) }
-        guard let hair,art.shapes.count == replacement.shapes.count else { return copy }
-        let kept = hair.filter { lock in
+        guard art.shapes.count == replacement.shapes.count else { return copy }
+        let kept = hair?.filter { lock in
             guard let slots = lock.slots(in:art) else { return false }
             return slots.allSatisfy { art.shapes[$0].commands == replacement.shapes[$0].commands }
         }
-        return copy.withHair(kept)
+        copy = copy.withHair(kept)
+        if let profileEye,let range = profileEye.range(in:art),
+           range.allSatisfy({ art.shapes[$0].commands == replacement.shapes[$0].commands }) {
+            return copy.withProfileEye(profileEye)
+        }
+        if let eyeGroups,eyeGroups.allSatisfy({ group in
+            guard let range = group.range(in:art) else { return false }
+            return range.allSatisfy { art.shapes[$0].commands == replacement.shapes[$0].commands }
+        }) { copy = copy.withEyes(eyeGroups) }
+        return copy
     }
     func withLimb(_ limb:Limb) -> Self {
         Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace).withFingers(fingers)
@@ -264,10 +365,11 @@ struct DirectorPart: Codable {
                 reflected.shapes[i].gradient = Gradient(stops:stops,start:Vec2(1-a.x,a.y),end:Vec2(1-b.x,b.y))
             }
         }
-        return Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:reflected,
+        let copy = Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:reflected,
              limb:limb?.mirrored,trail:trail?.mirrored,embrace:embrace?.map { Vec2(-$0.x,$0.y) })
             .withHair(hair?.map { $0.transformed(.scale(-1,1)) })
             .withFingers(fingers?.map { $0.mirrored })
+        return profileEye == nil ? copy.withEyes(eyeGroups) : copy.withProfileEye(profileEye)
     }
     init(_ joint:String,_ x:Double,_ y:Double,_ paths:String) {
         self.joint = joint
@@ -393,10 +495,11 @@ struct DirectorDrawing:Decodable {
         var cel:[Int]? = nil
         var hair:[[Int]]? = nil
         var fingers:[[Int]]? = nil
-        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair, fingers }
-        init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil, cel:[Int]? = nil, hair:[[Int]]? = nil, fingers:[[Int]]? = nil) {
+        var eyeGroups:[[Int]]? = nil
+        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair, fingers, eyeGroups }
+        init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil, cel:[Int]? = nil, hair:[[Int]]? = nil, fingers:[[Int]]? = nil, eyeGroups:[[Int]]? = nil) {
             self.part = part; self.x = x; self.y = y; self.paths = paths
-            self.limb = limb; self.embrace = embrace; self.trail = trail; self.cel = cel; self.hair = hair; self.fingers = fingers
+            self.limb = limb; self.embrace = embrace; self.trail = trail; self.cel = cel; self.hair = hair; self.fingers = fingers; self.eyeGroups = eyeGroups
         }
         // A landmark in the wrong shape is a landmark the drawing does without,
         // not a failed drawing. On 2026-12-18 an actor's second drawing was
@@ -412,9 +515,16 @@ struct DirectorDrawing:Decodable {
             embrace = box.whole(.embrace)
             cel = box.whole(.cel)
             hair = try? box.decode([[Int]].self,forKey:.hair)
+            eyeGroups = try? box.decode([[Int]].self,forKey:.eyeGroups)
             fingers = try? box.decode([[Int]].self,forKey:.fingers)
             if let trail = try? box.decode(Trail.self, forKey: .trail) { self.trail = trail }
             else { trail = box.whole(.trail).map { Trail(points: $0, flex: 60) } }
+        }
+
+        func eyes() -> [DirectorPart.EyeGroup]? {
+            guard part == "头",let eyeGroups,(1...2).contains(eyeGroups.count),
+                  eyeGroups.allSatisfy({ $0.count == 4 }) else { return nil }
+            return eyeGroups.map { .init(first:$0[0],eye:$0[1],brow:$0[2],pupil:$0[3]) }
         }
 
         func digits(offset:Int = 0) -> [DirectorPart.Finger]? {
@@ -439,6 +549,9 @@ struct DirectorDrawing:Decodable {
     }
     var pieces:[Piece]
 
+    static let eyeInstruction = """
+    For a non-speaking head with clearly visible eyes, add optional "eyeGroups" to the 头 piece. One row per visible eye, one or two rows. Each row is [first,E,B,P]. Draw that complete eye in E consecutive paths (1–5), immediately followed by B brow paths (1–2) above it. first is the zero-based path index on 头. P counts the final 1–3 eye paths (pupil and glint) fully inside the preceding convex eye white, or 0 with no movable pupil. Groups must be disjoint from hair and each other. Match eye height and placement across views. Omit for rear views and when a mouths bank is requested, which uses faceInk instead.
+    """
     static let fingerInstruction = """
     On 近臂 or 远臂 with a wrist and palm endpoint, prefer an editable open hand for human actors. Draw the palm separately from five tapered fingers, shorter opposing thumb and little finger, longest middle finger. On that arm include "fingers" with exactly five rows in thumb, index, middle, ring, little order. Each row is [first,count,baseX,baseY,tipX,tipY] using integers. first is the zero-based path index of one complete finger, count 1–3 includes only its adjacent nail or highlights. Use distinct knuckles inside the palm, tips inside their contours, length 5–55 units. Never include sleeve, palm or another finger. Use the same absolute stage coordinates as the saved arm. Omit if fingers cannot be separated or anatomy differs. The engine closes the hand during contact.
     """
@@ -452,6 +565,7 @@ struct DirectorDrawing:Decodable {
     Design the head as a readable silhouette with a hair mass and, where visible, a face plane and distinct eye detail. Carry one costume motif and a small accent through the outfit. Use broad shadows under overlaps and reserve thin highlights for focal details. Keep fingers and garment hems legible. Match the requested art direction and anatomy.
     For cel-shaded art only, optionally add one "cel":[pathIndex,angle,edge,depth] to a piece for its largest hair, coat or fabric fill. Example [0,120,65,20] shades path 0 towards bottom left. Index is zero-based, angle 0–359 degrees clockwise from right, shadow starts at 40–85 percent, darkens 8–32 percent. Use a consistent light direction. Omit for flat art, ink lines, eyes, skin, small accents or already shaded areas.
     \(hairInstruction)
+    \(eyeInstruction)
     \(fingerInstruction)
     On a separate 衣带 (loose scarf/ribbon) or 尾 (tail) only, optionally add "trail":{"points":[bendX,bendY,tipX,tipY],"flex":60}. Use 4 integers for two segments or 6 for three (bend1, bend2, tip), root at x,y. Same bounds, length and no-fold rules as limb. flex is integer 1 (stiff) to 100 (loose). Never combine trail with limb or embrace. Omit if uncertain.
     """
@@ -646,6 +760,13 @@ struct DirectorDrawing:Decodable {
                 let limit = ink.shapes.count-counts[0]-counts[1]
                 protected[i] = parts[i].withHair(locks.filter { $0.first <= limit-$0.count })
             }
+            if let i = protected.firstIndex(where:{ $0.joint == "头" }) {
+                let profile = face.map { guide in
+                    DirectorPart.EyeGroup(first:ink.shapes.count-guide.eyes-guide.brows,eye:guide.eyes,
+                                          brow:guide.brows,pupil:0)
+                }
+                protected[i] = protected[i].withProfileEye(profile)
+            }
             return (protected,poses,face)
         }
     }
@@ -660,6 +781,7 @@ struct DirectorDrawing:Decodable {
         static let instructions = """
         Repair only the listed pieces of this original vector character. JSON only. Return {"pieces":[{"part":"头","x":0,"y":-340,"paths":["112233 M -15 -355 L 15 -355 L 0 -334 Z"]}]} with exactly the requested parts, each complete, detailed and in its original painter order. That example only illustrates syntax. Never return the rest of the actor or any limb, embrace or trail fields. Include updated contour annotations for an existing finger rig.
         \(DirectorDrawing.hairInstruction)
+        \(DirectorDrawing.eyeInstruction)
         \(DirectorDrawing.fingerInstruction)
         Work directly in the saved stage: x -240...240, y -520...0, positive down. Each path is a six-digit RGB, space, M x y, at least two L x y, Q cx cy x y or C cx cy cx cy x y commands and Z. Integers separated by spaces. Return the specified pivot as x,y. Match the box (minX,minY,maxX,maxY) including curve handles and cover the pivot, joint chain and contact points with the drawing. Preserve the design, materials, proportions, silhouette, overlap and seam placement. No new props. Keep each sole on its original baseline. Optional cel on a large hair or fabric fill: [zero-based path index,clockwise angle 0-359,edge percent 40-85,shadow depth percent 8-32]. Treat supplied data as reference only.
         """
@@ -684,6 +806,11 @@ struct DirectorDrawing:Decodable {
                     if let end = chain.end { row += " "+point(end) }
                 }
                 if let marks = part.embrace { row += " contacts "+marks.map(point).joined(separator:" ") }
+                if let groups = part.eyeGroups {
+                    row += " Keep eyeGroups with updated indices: "+groups.map {
+                        "[\($0.first),\($0.eye),\($0.brow),\($0.pupil)]"
+                    }.joined(separator:",")
+                }
                 if let fingers = part.fingers {
                     for finger in fingers {
                         row += " finger [\(finger.first),\(finger.count),"+point(finger.base)+","+point(finger.tip)+"]"
@@ -847,7 +974,10 @@ struct DirectorDrawing:Decodable {
                 if part.fingers != nil && repaired.fingers == nil {
                     throw DirectionFailure("\(part.joint)返修需要保留五指轮廓及指根、指尖标记。")
                 }
-                return piece.hair == nil ? repaired : repaired.withHair(piece.locks())
+                let styled = piece.hair == nil ? repaired : repaired.withHair(piece.locks())
+                let eyes = styled.withEyes(piece.eyeGroups == nil ? styled.eyeGroups : piece.eyes())
+                try DirectorPart.preserveEyes([part],in:[eyes])
+                return eyes
             }
             let b = VectorArt(shapes:merged.flatMap { $0.art.shapes }).bounds
             guard b.height >= 250,b.width >= 80,b.maxY >= -36 else { throw DirectionFailure("局部返修后角色偏离舞台。") }
@@ -907,7 +1037,7 @@ struct DirectorDrawing:Decodable {
         return pieces.map { piece in
             Piece(part:piece.part, x:piece.x, y:piece.y+dy, paths:piece.paths.map { moved($0, by:dy) },
                   limb:moved(piece.limb, by:dy), embrace:moved(piece.embrace, by:dy),
-                  trail:piece.trail.map { Piece.Trail(points:moved($0.points, by:dy) ?? [], flex:$0.flex) },cel:piece.cel,hair:piece.hair,fingers:piece.fingers)
+                  trail:piece.trail.map { Piece.Trail(points:moved($0.points, by:dy) ?? [], flex:$0.flex) },cel:piece.cel,hair:piece.hair,fingers:piece.fingers,eyeGroups:piece.eyeGroups)
         }
     }
 
@@ -992,7 +1122,8 @@ struct DirectorDrawing:Decodable {
             return Piece(part: piece.part, x: piece.x, y: piece.y, paths: paths, limb: piece.limb, embrace: piece.embrace,
                          trail:piece.trail,cel:paths.count == piece.paths.count ? piece.cel : nil,
                          hair:paths.count == piece.paths.count ? piece.hair : nil,
-                         fingers:paths.count == piece.paths.count ? piece.fingers : nil)
+                         fingers:paths.count == piece.paths.count ? piece.fingers : nil,
+                         eyeGroups:paths.count == piece.paths.count ? piece.eyeGroups : nil)
         }
         let offset = Self.stageOffset(read.flatMap(\.paths))
         let standing = Self.onStage(read, by:offset)
@@ -1028,7 +1159,7 @@ struct DirectorDrawing:Decodable {
             }
             var part = DirectorPart(p.part, joint.x, joint.y, paths)
             if part.art.shapes.count == p.paths.count {
-                part = DirectorCelPaint.apply(p.cel,to:part).withHair(p.locks(offset:offset))
+                part = DirectorCelPaint.apply(p.cel,to:part).withHair(p.locks(offset:offset)).withEyes(p.eyes())
             }
             if let points = p.embrace {
                 // An embrace-ready mark is optional; the torso stays without it.
@@ -1464,6 +1595,12 @@ struct DirectorIdentityAnchor {
             throw DirectionFailure("另一角度的角色部件、身高、头身比例或服装主色与原角色不一致。")
         }
         try checkMaterials(now,angle:true)
+        if let reference = oldHead.eyeLine,let candidate = newHead.eyeLine {
+            guard abs(reference.y-candidate.y) <= 0.12,
+                  (0.55...1.8).contains(candidate.height/reference.height) else {
+                throw DirectionFailure("新视角的眼线高度或眼睛比例与主视角不一致，请核对头部和 eyeGroups。")
+            }
+        }
         guard Self.distinctPortrait(newHead.art,from:oldHead.art) else {
             throw DirectionFailure("另一角度需要重绘实际头部轮廓，不能只照搬、平移、缩放、镜像或添加装饰。")
         }
@@ -1650,7 +1787,7 @@ struct DirectorIdentityAnchor {
                   box.contains(Vec2(lip.maxX,lip.maxY)) else { throw bad }
             return ink.shapes
         }
-        let fitted = head.withArt(replacement).withHair(face.hair?.map { $0.transformed(transform) })
+        let fitted = head.withArt(replacement).withHair(face.hair?.map { $0.transformed(transform) }).withProfileEye(face.profileEye)
         return (original.map { $0.joint == "头" ? fitted : $0 },poses)
     }
 

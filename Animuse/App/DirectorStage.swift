@@ -840,6 +840,157 @@ enum DirectorStage {
         try bakeHair(part,body:body,head:&p.layers[index],cuts:cuts,clock:clock)
     }
 
+    static let eyeTag = "director:eye-motion"
+    struct EyePose:Equatable {
+        var height = 1.0
+        var lift = 0.0
+        var tilt = 0.0
+        var gaze = 0.0
+    }
+
+    /// A dodge reads the wind-up before the arm reaches full extension.
+    /// Keep watching the opponent through the role swap. No impact blink
+    /// on a choreographed miss. Gaze is a fraction of certified travel.
+    static func duelEyes(_ beats:[DirectorBoard.Shot.Duel.Beat],actor:Int,frame:Int,
+                         mirrored:Bool) -> EyePose? {
+        guard let first = beats.first,let last = beats.last,
+              let beat = beats.first(where:{ ($0.start...$0.end).contains(frame) }) else { return nil }
+        let phase = beat.sample(frame)
+        let side = (actor == 0) != mirrored ? 1.0 : -1.0
+        let focus = min(1,Double(min(frame-first.start,last.end-frame))/2)
+        let look = side*0.84*focus
+        if beat.actor == actor {
+            let tense = max(phase.load,phase.reach)
+            return EyePose(height:1-0.29*tense,lift:-0.12*tense,tilt:13*tense,gaze:look)
+        }
+        let alert = min(1,phase.dodge+0.65*phase.load)
+        return EyePose(height:1+0.16*alert,lift:0.20*alert,tilt:-5*alert,gaze:look)
+    }
+
+    static func eyePose(_ shot:DirectorBoard.Shot,actor:Int,index:Int,cut:Range<Int>,
+                        frame:Int,mirrored:Bool,gain:Double) -> EyePose {
+        guard cut.count >= 7,cut.contains(frame),shot.moves.indices.contains(actor),
+              frame != cut.lowerBound,frame != cut.upperBound-1 else { return .init() }
+        if let duel = duelEyes(shot.duelBeats(cut),actor:actor,frame:frame,mirrored:mirrored) { return duel }
+        let listener = FilmAgentStory.listening(actor,shot:shot,cut:cut,slots:[],roles:[:],mirrored:mirrored,gain:gain)
+        if let listener,let window = listener.window {
+            let mark = FilmAgentStory.DrawnMood(listener.expression ?? "").eyes
+            let amount = min(1,window.tilt(frame)/12*listener.gain)
+            let look = min(1,max(0,Double(frame-window.start)/2),
+                           max(0,Double(window.end-frame)/Double(max(1,window.end-window.release))))
+            return EyePose(height:1+(mark.height-1)*amount,lift:mark.lift*amount,tilt:mark.angle*amount,
+                           gaze:listener.localX*0.73*look*min(1,window.degrees/12*listener.gain))
+        }
+        let elapsed = frame-cut.lowerBound,remaining = cut.upperBound-1-frame
+        let move = shot.moves[actor]
+        if (shot.handoff != nil || DirectorBoard.contactMoves.contains(move)),
+           shot.end.count == 2,shot.end[0] != shot.end[1],(0...1).contains(actor) {
+            let right = shot.end[1-actor] > shot.end[actor]
+            let amount = min(1,Double(elapsed)/3,Double(remaining)/4)
+            return EyePose(height:1-0.06*amount,lift:0.06*amount,gaze:(right != mirrored ? 0.72 : -0.72)*amount)
+        }
+        // A short asymmetric blink in quiet holds, staggered across the cast.
+        let front = shot.actorView?.actor == actor && shot.actorView?.angle == .front
+        guard cut.count >= 18,front || move == "表情" || (move == "静候" && (index+2*actor)%3 == 1) else { return .init() }
+        let centre = cut.count*(actor%2 == 0 ? 2 : 3)/5
+        let d = elapsed-centre
+        let shut = max(0,min(1,Double(d+2)/2,Double(4-d)/3))
+        return EyePose(height:1-0.92*shut,lift:-0.05*shut)
+    }
+
+    /// Preserve painter order and combine disjoint hair and face deltas on
+    /// the same editable head. Only subdivide linear native hair segments.
+    static func bakeEyes(_ part:DirectorPart,body:Layer,head:inout Layer,actor:Int,
+                         board:DirectorBoard,cuts:[Range<Int>],clock:FrameClock,
+                         repair:DirectorShotRepair? = nil) throws {
+        guard let groups = part.eyeGroups,part.withEyes(groups).eyeGroups == groups,
+              let art = head.art,art == part.art,head.smartShapes == nil,
+              board.shots.count == cuts.count,clock.rate > 0 else { return }
+        let points = PointEditing.points(in:art)
+        guard (1...4096).contains(points.count) else { return }
+        let rest = points.map(\.position)
+        let hair = head.pointAnimation
+        if let hair {
+            guard head.tags.contains(hairTag),hair.keys.allSatisfy({ $0.easing == .linear }) else { return }
+            try hair.validate(for:art)
+        }
+        var edits = [(slot:Int,pose:(EyePose)->Vec2)]()
+        for group in groups {
+            guard let range = group.range(in:art),let (eye,brow) = group.boxes(in:art) else { return }
+            let ink = VectorArt(shapes:Array(art.shapes[range].prefix(group.eye)))
+            let travel = DirectorDrawing.Speaking.PupilTravel(art:ink,count:group.pupil)
+            let gap = eye.minY-brow.maxY
+            let rise = min(gap*0.3,art.bounds.maxY-eye.maxY)
+            let limit = 1+2*max(0,rise)/eye.height
+            let side = (eye.center.x > art.bounds.center.x ? 1.0 : -1.0)*(groups.count == 2 ? -1 : 1)
+            let up = max(0,brow.minY-art.bounds.minY)
+            for j in points.indices where range.contains(points[j].ref.shape) {
+                let local = points[j].ref.shape-group.first,point = rest[j]
+                if local < group.eye {
+                    let radius = travel.map { local >= $0.firstShape ? $0.radius : 0 } ?? 0
+                    edits.append((j,{ pose in
+                        let scale = max(0.08,min(limit,pose.height))
+                        return Vec2(point.x+radius*pose.gaze,point.y+(point.y-eye.center.y)*(scale-1))
+                    }))
+                } else {
+                    edits.append((j,{ pose in
+                        // Shear only in y. Its clearance is independent of
+                        // gaze and leaves at least 30% of the brow gap open.
+                        let shift = max(-up*0.6,min(gap*0.24,-pose.lift*eye.height))
+                        let cap = min(up*0.35,gap*0.16)
+                        let shear = (point.x-brow.center.x)*side*tan(pose.tilt*Angle.deg2rad)
+                        return point+Vec2(0,shift+max(-cap,min(cap,shear)))
+                    }))
+                }
+            }
+        }
+        let slots = edits.map { $0.slot }
+        if let hair {
+            guard hair.keys.allSatisfy({ key in slots.allSatisfy { key.positions[$0] == rest[$0] } }) else { return }
+        }
+        var keys = Dictionary(uniqueKeysWithValues:(hair?.keys ?? []).map { ($0.time,$0) })
+        var moved = false
+        for (i,cut) in cuts.enumerated() where !cut.isEmpty {
+            try Task.checkCancellation()
+            let gain = repair?.listenerGain(i,actor:actor) ?? 1
+            let poses = cut.map { frame in
+                eyePose(board.shots[i],actor:actor,index:i,cut:cut,frame:frame,
+                        mirrored:body.anim.scaleX.value(at:clock.seconds(frame)) < 0,gain:gain)
+            }
+            for j in poses.indices {
+                let time = clock.seconds(cut.lowerBound+j)
+                let end = j == poses.count-1
+                let pose = poses[j]
+                if j > 0 && !end && pose == poses[j-1] && pose == poses[j+1] && keys[time] == nil { continue }
+                var key = keys[time] ?? VectorPointKey(time:time,positions:hair?.positions(at:time) ?? rest,
+                                                       easing:.linear,hold:end)
+                if pose != EyePose() {
+                    for edit in edits {
+                        let q = edit.pose(pose)
+                        key.positions[edit.slot] = q
+                        if q.distance(to:rest[edit.slot]) > 0.01 { moved = true }
+                    }
+                }
+                keys[time] = key
+                guard keys.count <= 360_000/points.count else { return }
+            }
+        }
+        guard moved else { return }
+        var track = VectorPointAnimation(art:art)
+        track.keys = keys.values.sorted { $0.time < $1.time }
+        try track.validate(for:art)
+        head.pointAnimation = track
+        head.tags += [eyeTag,"director:eyes:\(groups.count)"]
+    }
+
+    private static func applyEyes(_ parts:[DirectorPart],rig:Rig,actor:Int,board:DirectorBoard,
+                                  cuts:[Range<Int>],repair:DirectorShotRepair? = nil,in p:inout Project) throws {
+        guard let index = rig.joints["头"],let part = parts.first(where:{ $0.joint == "头" }),
+              part.eyeGroups != nil else { return }
+        let body = p.layers[rig.base],clock = p.frameClock
+        try bakeEyes(part,body:body,head:&p.layers[index],actor:actor,board:board,cuts:cuts,clock:clock,repair:repair)
+    }
+
     /// The original drawing's face overlays can share its exact head bind.
     /// Do not infer bindings for stock or imported rigs.
     static func inheritDrawnHeadBinding(_ head:Layer,into overlay:inout Layer,in p:Project) {
@@ -2757,6 +2908,62 @@ enum DirectorStage {
         return .init(bone:bone,before:nil,ink:independentInk,decision:"recovered")
     }
 
+    static let punchTag = "director:punch-depth"
+
+    /// A short perspective accent along the drawn forearm. Cubic Hermite
+    /// spacing leaves the elbow and its tangent untouched. At the wrist
+    /// both derivatives match the single scale used by the whole fist.
+    static func punchPoint(_ point:Vec2,elbow:Vec2,wrist:Vec2,amount:Double) -> Vec2 {
+        let arm = wrist-elbow,length = arm.length
+        guard length >= 8,amount > 0 else { return point }
+        let axis = arm.normalized
+        let along = (point-elbow).dot(axis)
+        guard along > 0 else { return point }
+        let t = min(1,along/length),ease = t*t*(3-2*t)
+        let strength = min(1,amount)
+        let shorten = 0.105*strength,grow = 0.16*strength
+        let shift = -length*(shorten*ease+grow*t*t*(1-t))+grow*max(0,along-length)
+        let across = (point-elbow)-axis*along
+        return point+axis*shift+across*(grow*ease)
+    }
+
+    /// Each collision candidate starts from the same untouched source.
+    /// Sample the existing editable finger track first and preserve keys
+    /// outside the attack, including any earlier counter in the same film.
+    static func bakePunch(_ beat:DirectorBoard.Shot.Duel.Beat,gain:Double,elbow:Vec2,wrist:Vec2,
+                          layer:inout Layer,clock:FrameClock) throws {
+        guard let art = layer.art,layer.boundBoneIDs.count == 3,layer.bindingMode == .smooth,
+              layer.pointAnimation == nil || layer.tags.contains(fingerTag) || layer.tags.contains(punchTag)
+        else { return }
+        let base = PointEditing.points(in:art).map(\.position)
+        guard (1...4096).contains(base.count) else { return }
+        let source = layer.pointAnimation
+        try source?.validate(for:art)
+        let frames = beat.loaded...beat.end
+        let range = clock.seconds(beat.loaded)...clock.seconds(beat.end)
+        var track = source ?? VectorPointAnimation(art:art)
+        track.keys.removeAll { range.contains($0.time) }
+        guard track.keys.count+frames.count <= 360_000/base.count else { return }
+        var moved = false
+        for frame in frames {
+            try Task.checkCancellation()
+            let time = clock.seconds(frame)
+            let pose = source?.positions(at:time) ?? base
+            let amount = beat.sample(frame).reach*gain
+            let projected = pose.map { punchPoint($0,elbow:elbow,wrist:wrist,amount:amount) }
+            if projected != pose { moved = true }
+            var key = source?.key(at:time) ?? VectorPointKey(time:time,positions:pose,easing:.linear)
+            key.positions = projected
+            track.keys.append(key)
+        }
+        guard moved else { return }
+        track.keys.sort { $0.time < $1.time }
+        try track.validate(for:art)
+        layer.pointAnimation = track
+        if !layer.tags.contains(punchTag) { layer.tags.append(punchTag) }
+        layer.tags.append(punchTag+":\(beat.peak)")
+    }
+
     /// Original two-person drawings only. Rotate the upper body about the
     /// torso anchor. Keep the stage root, legs, foot contacts and lens intact.
     private static func poseDuel(_ rigs:[Rig],beat:DirectorBoard.Shot.Duel.Beat,
@@ -2813,6 +3020,13 @@ enum DirectorStage {
                     p.layers[index].anim = anim
                 }
             }
+        }
+        let attacker = rigs[beat.actor]
+        if let arm = attacker.joints["近臂"],let chain = attacker.drawnLimbs["近臂"],chain.count == 3 {
+            let clock = p.frameClock,forearm = p.bones[chain[1]]
+            let rest = Pose(project:p,time:clock.seconds(beat.start))
+            try bakePunch(beat,gain:gain,elbow:rest.restHead(forearm),wrist:rest.restTail(forearm),
+                          layer:&p.layers[arm],clock:clock)
         }
     }
 
@@ -2901,6 +3115,10 @@ enum DirectorStage {
                 let tag = root?.tags.first { $0.hasPrefix(prefix) }
                 let fields = tag?.dropFirst(prefix.count).split(separator:":") ?? []
                 var note = "镜 \(i+1) · 双人攻防 · \(name) 出手 F\(beat.peak)"
+                if let root,let arm = root.childIDs.compactMap({ p.layer($0) }).first(where:{ $0.name == name+" · 近臂" }),
+                   arm.tags.contains(punchTag+":\(beat.peak)"),arm.pointAnimation?.key(at:p.frameClock.seconds(beat.peak)) != nil {
+                    note += " · 前臂缩短与拳面放大"
+                }
                 if fields.count == 2,let gain = Int(fields[0]),(45...100).contains(gain) {
                     if gain < 100 { note += " · 出手幅度已收至 \(gain)%" }
                     if fields[1] == "clear" {
@@ -5076,13 +5294,14 @@ enum DirectorStage {
         p.layers.append(contentsOf:light.layers)
         for (actor,rig) in rigs.enumerated() {
             guard case .drawing(let parts) = sources[actor] else { continue }
-            let visible = cuts.enumerated().compactMap { i,cut -> Range<Int>? in
+            let visible = cuts.enumerated().map { i,cut -> Range<Int> in
                 let shot = board.shots[i]
                 guard shot.actorView?.actor == actor else { return cut }
-                guard shot.turnIntoView == true else { return nil }
+                guard shot.turnIntoView == true else { return cut.lowerBound..<cut.lowerBound }
                 return cut.lowerBound..<DirectorBoard.actorTurnSpan(cut).lowerBound
             }
-            try applyHair(parts,rig:rig,cuts:visible,in:&p)
+            try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },in:&p)
+            try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,in:&p)
         }
         try verifyOriginalTravelSeams(board,cuts:cuts,blocking:blocking,locations:locations,rigs:rigs,in:&p)
         try auditOriginalActorShots(board,cuts:cuts,rigs:rigs,sources:sources,in:&p)
@@ -6054,12 +6273,15 @@ enum DirectorStage {
                         try followAngleGrip(prop,target:rig,cut:cut,in:&p)
                     }
                 }
-                let holds = cuts.enumerated().compactMap { i,cut -> Range<Int>? in
-                    guard board.shots[i].actorView == view else { return nil }
+                let holds = cuts.enumerated().map { i,cut -> Range<Int> in
+                    guard board.shots[i].actorView == view else { return cut.lowerBound..<cut.lowerBound }
                     let start = board.shots[i].turnIntoView == true ? DirectorBoard.actorTurnSpan(cut).upperBound : cut.lowerBound
                     return start..<cut.upperBound
                 }
-                try applyHair(drawing,rig:rig,cuts:holds,in:&p)
+                try applyHair(drawing,rig:rig,cuts:holds.filter { !$0.isEmpty },in:&p)
+                if view.angle == .front {
+                    try applyEyes(drawing,rig:rig,actor:actor,board:board,cuts:holds,in:&p)
+                }
                 p.layers[root].anim.opacity = visible
                 p.layers[root].holdOpacityShutter = true
                 let id = p.layers[root].id

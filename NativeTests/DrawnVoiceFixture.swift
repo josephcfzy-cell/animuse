@@ -839,6 +839,114 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         }
     }
 
+    func testSilentEyesShareHairKeysWithoutChangingOtherInk() throws {
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with:DrawnVoiceFixture.drawing(left:false)) as? [String:Any])
+        var pieces = try XCTUnwrap(object["pieces"] as? [[String:Any]])
+        let h = try XCTUnwrap(pieces.firstIndex { $0["part"] as? String == "头" })
+        var paths = try XCTUnwrap(pieces[h]["paths"] as? [String])
+        paths.removeLast(5)
+        let first = paths.count
+        paths += ["FFF5DF M 35 -430 L 75 -430 L 75 -402 L 35 -402 Z",
+                  "15283B M 50 -422 L 60 -422 L 60 -410 L 50 -410 Z",
+                  "372031 M 31 -449 L 79 -449 L 79 -443 L 31 -443 Z"]
+        pieces[h]["paths"] = paths
+        pieces[h]["hair"] = [[0,1,-70,-457,-72,-355,90]]
+        pieces[h]["eyeGroups"] = [[first,2,1,1]]
+        object["pieces"] = pieces
+        object["faceInk"] = [2,1]
+        let data = try JSONSerialization.data(withJSONObject:object)
+        let decoder = JSONDecoder()
+        let speaking = try decoder.decode(DirectorDrawing.Speaking.self,from:data).checked()
+        let profile = try XCTUnwrap(speaking.parts.first { $0.joint == "头" })
+        XCTAssertNil(profile.eyeGroups)
+        XCTAssertNotNil(profile.eyeLine)
+        XCTAssertNotNil(profile.lookingLeft().withArt(profile.lookingLeft().art).eyeLine)
+        let parts = try decoder.decode(DirectorDrawing.self,from:data).parts()
+        let head = try XCTUnwrap(parts.first { $0.joint == "头" })
+        let group = try XCTUnwrap(head.eyeGroups?.first)
+        XCTAssertEqual(group.pupil,1)
+        XCTAssertEqual(head.lookingLeft().eyeGroups,[group])
+        XCTAssertEqual(head.withArt(head.art).eyeGroups,[group])
+        XCTAssertEqual(try decoder.decode(DirectorPart.self,from:JSONEncoder().encode(head)).eyeGroups,[group])
+        XCTAssertNil(head.withEyes([group,group]).eyeGroups)
+        XCTAssertNil(head.withEyes([.init(first:Int.max,eye:2,brow:1,pupil:1)]).eyeGroups)
+        XCTAssertThrowsError(try DirectorPart.preserveEyes(parts,in:[head.withEyes(nil)]))
+        let partner = try decoder.decode(DirectorDrawing.self,from:DrawnVoiceFixture.drawing(left:true)).parts()
+        func film(_ actor:[DirectorPart]) throws -> Project {
+            try DirectorStage.compile(Self.board,brief:"灯塔湾",seconds:12,sources:[.drawing(actor),.drawing(partner)],
+                                      original:Project(),includeScenery:false)
+        }
+        let reference = try film(parts.map { $0.withEyes(nil) })
+        let saved = try ProjectFile.decode(JSONEncoder().encode(film(parts)))
+        let layer = try XCTUnwrap(saved.layers.first { $0.tags.contains(DirectorStage.eyeTag) })
+        XCTAssertTrue(layer.tags.contains(DirectorStage.hairTag))
+        let original = try XCTUnwrap(reference.layers.first { $0.tags.contains(DirectorStage.hairTag) }?.pointAnimation)
+        let track = try XCTUnwrap(layer.pointAnimation)
+        try track.validate(for:head.art)
+        let points = PointEditing.points(in:head.art)
+        let rest = points.map(\.position)
+        var blink = false
+        for key in track.keys {
+            let old = try XCTUnwrap(original.positions(at:key.time))
+            for j in points.indices {
+                if points[j].ref.shape < first { XCTAssertEqual(key.positions[j],old[j]) }
+                else if points[j].ref.shape == first && key.positions[j] != rest[j] { blink = true }
+            }
+        }
+        XCTAssertTrue(blink)
+        for cut in Self.board.cuts(12) {
+            let last = try XCTUnwrap(track.key(at:saved.frameClock.seconds(cut.upperBound-1)))
+            XCTAssertTrue(last.hold)
+            XCTAssertEqual(last.positions,rest)
+        }
+    }
+
+    func testDuelFocusAndPunchDepthPreserveFingerKeys() throws {
+        var shot = Self.board.shots[0]
+        shot.moves = ["反击","闪避"]
+        shot.duel = .init(counter:true)
+        let cut = 12..<84,beats = shot.duelBeats(cut)
+        XCTAssertEqual(beats.count,2)
+        for beat in beats {
+            let focus = try XCTUnwrap(DirectorStage.duelEyes(beats,actor:beat.actor,frame:beat.peak,mirrored:false))
+            let dodge = try XCTUnwrap(DirectorStage.duelEyes(beats,actor:1-beat.actor,frame:beat.peak,mirrored:false))
+            let mirror = try XCTUnwrap(DirectorStage.duelEyes(beats,actor:beat.actor,frame:beat.peak,mirrored:true))
+            XCTAssertLessThan(focus.height,1)
+            XCTAssertGreaterThan(dodge.height,1)
+            XCTAssertEqual(focus.gaze,-dodge.gaze)
+            XCTAssertEqual(mirror.gaze,-focus.gaze)
+        }
+        let beat = try XCTUnwrap(beats.first)
+        let board = DirectorBoard(title:"试招",setting:"庭院",cast:Self.board.cast,shots:[shot])
+        let parts = try fingerDrawing()
+        let arm = try XCTUnwrap(parts.first { $0.joint == "近臂" })
+        let limb = try XCTUnwrap(arm.limb)
+        var p = Project()
+        let rig = try DirectorStage.install(.drawing(parts),name:"林舟",index:0,original:Project(),into:&p)
+        let index = try XCTUnwrap(rig.joints["近臂"])
+        let clock = p.frameClock
+        var layer = p.layers[index]
+        try DirectorStage.bakeFingers(arm,layer:&layer,board:board,actor:0,cuts:[cut],owners:[[:]],
+                                      carryRun:nil,matches:[:],walks:[],clock:clock)
+        let original = try XCTUnwrap(layer.pointAnimation)
+        try DirectorStage.bakePunch(beat,gain:1,elbow:limb.hinge,wrist:limb.tip,layer:&layer,clock:clock)
+        let depth = try XCTUnwrap(layer.pointAnimation)
+        XCTAssertTrue(layer.tags.contains(DirectorStage.punchTag))
+        XCTAssertTrue(layer.hasPointRig)
+        try depth.validate(for:arm.art)
+        for frame in [beat.start,beat.loaded,beat.end,cut.upperBound-1] {
+            XCTAssertEqual(depth.positions(at:clock.seconds(frame)),original.positions(at:clock.seconds(frame)))
+        }
+        let time = clock.seconds(beat.peak)
+        let fist = try XCTUnwrap(original.positions(at:time))
+        let projected = try XCTUnwrap(depth.positions(at:time))
+        XCTAssertNotEqual(projected,fist)
+        for j in fist.indices {
+            let expected = DirectorStage.punchPoint(fist[j],elbow:limb.hinge,wrist:limb.tip,amount:1)
+            XCTAssertEqual(projected[j],expected)
+        }
+    }
+
     func testHairFollowsStagedMotionButLeavesFacialAnimationIndependent() throws {
         let json = DrawnVoiceFixture.drawing(left:false)
         var payload = try XCTUnwrap(JSONSerialization.jsonObject(with:json) as? [String:Any])
@@ -1202,7 +1310,9 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
                     "EDA26E M -76 -424 Q 0 -499 76 -424 Q 65 -335 7 -331 Q -67 -335 -76 -424 Z",
                     "162238 M -86 -414 Q -79 -499 4 -487 L 87 -424 L 4 -445 L -12 -417 L -22 -440 Z",
                     "162238 M -50 -411 Q -29 -427 -15 -408 Q -31 -400 -50 -411 Z",
+                    "162238 M -50 -434 L -14 -433 L -16 -430 L -43 -430 Z",
                     "162238 M 50 -411 Q 29 -427 15 -408 Q 31 -400 50 -411 Z",
+                    "162238 M 50 -434 L 14 -433 L 16 -430 L 43 -430 Z",
                     "CC7056 M -13 -365 Q 0 -359 13 -365 Q 1 -354 -13 -365 Z"]
             } else if offset > 0 {
                 paths = [
@@ -1218,6 +1328,7 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
                     paths.append("FFD3A0 M \(x) -370 L \(x+9) -370 L \(x+4) -362 Z")
                 }
             }
+            if offset == 0 { pieces[head]["eyeGroups"] = [[3,1,1,0],[5,1,1,0]] }
             pieces[head]["paths"] = paths
             json["pieces"] = pieces
             return try decoder.decode(DirectorDrawing.self,from:JSONSerialization.data(withJSONObject:json)).parts()
@@ -1250,6 +1361,16 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertTrue(a.tags.contains("director:angle-owner:"+base.id.uuidString))
         let ink = try [base,a,b].map { group in
             try XCTUnwrap(p.layers.first(where:{ $0.parentID == group.id && $0.name.hasSuffix(" · 头") }))
+        }
+        XCTAssertEqual(ink.map { $0.tags.contains(DirectorStage.eyeTag) },[false,true,false])
+        let face = try XCTUnwrap(ink[1].pointAnimation)
+        let art = try XCTUnwrap(ink[1].art)
+        try face.validate(for:art)
+        let rest = PointEditing.points(in:art)
+        for shape in [3,5] {
+            XCTAssertTrue(face.keys.contains { key in
+                rest.indices.contains { rest[$0].ref.shape == shape && rest[$0].position != key.positions[$0] }
+            })
         }
         XCTAssertTrue(ink.allSatisfy { !$0.boundBoneIDs.isEmpty })
         let cuts = board.cuts(8)

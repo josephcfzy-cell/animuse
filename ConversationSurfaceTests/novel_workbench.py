@@ -601,3 +601,65 @@ for step in range(101):
         curl = scale*max(0,(step/100-delay)/(1-delay))
         assert max(.20,cos(1.45*curl)) > .045/.36
 print("PASS source + reference: finger rigs, 1393 handoff and flight clocks, 505 compression probes")
+
+# One or two eyes on a silent head. A full speaking redraw instead
+# reserves its own faceInk suffix before the hair track is split.
+ordered(art, "struct EyeGroup:", "first <= art.shapes.count-eye-brow", "func withEyes(",
+        "occupied.isDisjoint(with:range)", "Speaking.PupilTravel(", "if boxes.count == 2",
+        "func preserveEyes(", "copy.withEyes(eyeGroups)", "func eyes()", "static let eyeInstruction",
+        "protected[i].withProfileEye(profile)", "preserveEyes([part],in:[eyes])",
+        "eyeGroups:paths.count == piece.paths.count", "piece.paths.filter(Self.usableContour)",
+        "withEyes(p.eyes())", "let reference = oldHead.eyeLine", "candidate.height/reference.height")
+ordered(stage, "func duelEyes(", "let phase = beat.sample(frame)", "func eyePose(",
+        "FilmAgentStory.listening(", "func bakeEyes(", "part.withEyes(groups)",
+        "head.tags.contains(hairTag)", "PupilTravel(", "point.x+radius*pose.gaze",
+        "hair.keys.allSatisfy", "hair?.positions(at:time)", "key.positions[edit.slot]",
+        "try track.validate(for:art)", "head.tags += [eyeTag", "try applyHair(parts",
+        "try applyEyes(parts", "try applyHair(drawing", "if view.angle == .front",
+        "try applyEyes(drawing")
+ordered(story, "if let watch = duelGaze[k]", "listeners.append(listener)", "!beats.isEmpty,cues[k].isEmpty",
+        "DirectorStage.duelEyes(", "duelGaze:duelGaze")
+ordered(service, "let line = original.first", "view.angle == .back ? result.map", "preserveEyes(rejected",
+        "try anchor.validateAngle", "preserveEyes(priorDrawing")
+assert "tags.contains(DirectorStage.eyeTag)" in movie
+ordered(stage, "func punchPoint(", "guard along > 0", "let shorten =", "let shift = -length",
+        "func bakePunch(", "source?.positions(at:time)", "beat.sample(frame).reach*gain",
+        "try track.validate(for:art)", "func poseDuel(", "try bakePunch(", "func duelClearance(",
+        "ink.canvas.bounds", "try poseDuel(", "try duelClearance(")
+# Verify the longitudinal map independently via cubic Bezier interpolation.
+# Control points have positive gaps even at max gain. The derivative at
+# each end agrees with the unwarped elbow and isotropically scaled fist.
+punch_probes = 0
+for i in range(101):
+    gain = i/100
+    end = 1-.105*gain
+    zoom = 1+.16*gain
+    ctrl = [0,1/3,end-zoom/3,end]
+    assert all(b>a for a,b in zip(ctrl,ctrl[1:]))
+    assert isclose(3*(ctrl[3]-ctrl[2]),zoom)
+    previous = -1
+    for j in range(201):
+        t = j/200
+        values = ctrl
+        for _ in range(3):
+            values = [a*(1-t)+b*t for a,b in zip(values,values[1:])]
+        v = t-gain*(.105*t*t*(3-2*t)+.16*t*t*(1-t))
+        assert abs(v-values[0])<1e-12 and v>previous
+        previous = v
+        punch_probes += 1
+# Eyelid expansion and brow shear share a gap, including intermediate
+# frames between the maximum surprise and attack poses.
+eye_probes = 0
+for gap in (.125,1,5,24,90):
+    for height in (3,8,15,26,70):
+        for clearance in (0,.1,2,8,60):
+            for j in range(101):
+                t = j/100
+                aperture = min(.08+1.17*t,1+.6*gap/height)
+                top = (1-aperture)*height/2
+                shift = max(-clearance*.6,min(gap*.24,(.15-.55*t)*height))
+                shear = min(.35*clearance,.16*gap)
+                assert shift-shear >= -clearance-1e-10
+                assert top+gap-shift-shear >= .3*gap-1e-10
+                eye_probes += 1
+print("PASS source + reference: silent and speaking eyes,",eye_probes,"brow clearances,",punch_probes,"punch depth samples")

@@ -1544,7 +1544,7 @@ enum FilmAgentStory {
         }
     }
 
-    private enum DrawnMood {
+    enum DrawnMood {
         case neutral, happy, worried, surprised, angry
         init(_ token:String) {
             if ["惊讶","惊喜","吃惊"].contains(where:token.contains) { self = .surprised }
@@ -1627,7 +1627,7 @@ enum FilmAgentStory {
     /// a head turn and bone edits must transform both in exactly the same way.
     private static func keyDrawnPupil(_ eye:inout Layer, count:Int, facing:Double,
                                       cuts:[Range<Int>], cues:[String], moods:[DrawnMood],
-                                      listeners:[Listening?], project:Project) throws {
+                                      listeners:[Listening?],duelGaze:[Int:Double],project:Project) throws {
         guard let art = eye.art, let travel = DirectorDrawing.Speaking.PupilTravel(art:art,count:count) else { return }
         let points = PointEditing.points(in:art)
         var track = VectorPointAnimation(art:art)
@@ -1636,7 +1636,8 @@ enum FilmAgentStory {
             try Task.checkCancellation()
             guard !cut.isEmpty else { continue }
             let direction:Vec2
-            if cues[k].contains("抬眼") { direction = Vec2(0,-1) }
+            if let watch = duelGaze[k] { direction = Vec2(watch,0) }
+            else if cues[k].contains("抬眼") { direction = Vec2(0,-1) }
             else if cues[k].contains("垂眼") { direction = Vec2(0,1) }
             else {
                 switch moods[k] {
@@ -1726,6 +1727,7 @@ enum FilmAgentStory {
             DirectorStage.inheritDrawnHeadBinding(p.layers[h],into:&brow,in:p)
             let root = p.layers[face].parentID.flatMap { p.layer($0) }
             var listeners = [Listening?]()
+            var duelGaze = [Int:Double]()
             for (k,cut) in cuts.enumerated() {
                 try Task.checkCancellation()
                 let first = cut.lowerBound, last = cut.upperBound-1
@@ -1735,6 +1737,23 @@ enum FilmAgentStory {
                                          slots:slots,roles:roles,mirrored:scaleX < 0,
                                          gain:repair?.listenerGain(k,actor:actor) ?? 1)
                 listeners.append(listener)
+                // Give explicit dialogue delivery priority. Otherwise match
+                // the same beat and eye line as the non-speaking actor.
+                let beats = shots.indices.contains(k) ? shots[k].duelBeats(cut) : []
+                if !beats.isEmpty,cues[k].isEmpty {
+                    for frame in cut {
+                        guard let gaze = DirectorStage.duelEyes(beats,actor:actor,frame:frame,mirrored:scaleX < 0) else { continue }
+                        if frame == beat { duelGaze[k] = gaze.gaze }
+                        let time = p.frameClock.seconds(frame)
+                        let ease:Easing = frame == last ? .segmentStep : .linear
+                        let rise = min((b.minY-head.minY)*0.5,max(-gap*0.2,gaze.lift*e.height))
+                        let tilt = facing*min(turn,max(-turn,gaze.tilt))
+                        eye.anim.scaleY.setKey(time:time,value:min(gaze.height,maxHeight),easing:ease)
+                        brow.anim.y.setKey(time:time,value:-rise,easing:ease)
+                        brow.anim.rotation.setKey(time:time,value:tilt,easing:ease)
+                    }
+                    continue
+                }
                 let response = listener?.window
                 let blink = cues[k].contains("眨眼") || (response == nil && moods[k] == .neutral && (k+actor*2)%3 == 1)
                 let expression = listener?.expression
@@ -1759,7 +1778,7 @@ enum FilmAgentStory {
             }
             if let count = guide.pupilInk {
                 try keyDrawnPupil(&eye,count:count,facing:facing,cuts:cuts,cues:cues,moods:moods,
-                                  listeners:listeners,project:p)
+                                  listeners:listeners,duelGaze:duelGaze,project:p)
                 pupilKeys = eye.pointAnimation?.keys.count ?? 0
             }
             let remaining = VectorArt(shapes:Array(ink.shapes.dropLast(top.count)))
