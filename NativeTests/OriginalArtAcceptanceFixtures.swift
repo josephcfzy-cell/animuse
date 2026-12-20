@@ -332,12 +332,36 @@ final class OriginalArtAcceptanceTests:XCTestCase {
             XCTAssertEqual(trim.boundBoneIDs,arm.boundBoneIDs)
         }
         XCTAssertTrue(roots.dropFirst().allSatisfy { $0.tags.contains("director:angle-owner:"+roots[0].id.uuidString) })
+        let reflections=film.layers.filter { $0.name.hasSuffix(" · 环境反光") }
+        let collars=film.layers.filter { $0.name.hasSuffix(" · 衣领 · 投影") }
+        XCTAssertEqual(reflections.count,3)
+        XCTAssertEqual(collars.count,3)
+        let foot=try XCTUnwrap(film.layers.first { $0.tags.contains("director:foot-shadow:近脚") })
+        XCTAssertEqual(foot.art?.shapes.first?.fillHex,board.originalLook?.shadow)
+        XCTAssertTrue(roots[0].tags.contains { $0.hasPrefix("director:foot-shadow-proof:") })
         for (shot,visible) in [0,1,2,0].enumerated() {
             let time=film.frameClock.seconds(48*shot)
             var fixed=film
             fixed.camera.exposureFrameTime=time
+            let current=Pose(project:fixed,time:time)
+            let leg=try XCTUnwrap(film.layers.first { $0.parentID==roots[visible].id && $0.name.hasSuffix(" · 近腿") })
+            let ankle=try XCTUnwrap(film.bone(leg.boundBoneIDs.last))
+            let m=try XCTUnwrap(current.layerTransform[leg.id])
+            let midpoint=(m.apply(current.boneHead(ankle))+m.apply(current.boneTail(ankle)))*0.5
+            let contact=try XCTUnwrap(current.layerTransform[foot.id])
+            XCTAssertEqual(contact.apply(.zero).x,midpoint.x,accuracy:1e-5)
             for delta in [-0.25,0.0,0.25] {
                 let pose=Pose(project:fixed,time:max(0,time+delta/24))
+                if delta<0,shot>0 {
+                    let incoming=try XCTUnwrap(pose.layerTransform[foot.id])
+                    XCTAssertEqual(incoming.apply(.zero).x,midpoint.x,accuracy:1e-5)
+                }
+                for group in [reflections,collars] {
+                    let lit=group.filter { pose.isVisible($0) }
+                    XCTAssertEqual(lit.count,1)
+                    let receiver=try XCTUnwrap(lit.first?.maskStencils.first?.source)
+                    XCTAssertEqual(film.layer(receiver)?.parentID,roots[visible].id)
+                }
                 XCTAssertEqual(heads.indices.filter { pose.isVisible(heads[$0]) },[visible])
             }
         }
@@ -349,7 +373,9 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         XCTAssertNoThrow(try anchor.validateAngle(unmarked,against:primary))
         XCTAssertThrowsError(try DirectorDrawing.requireOriginalViewIdentity(unmarked,against:primary,angle:.front))
         board.originalLook=nil
-        XCTAssertNoThrow(try make(unmarked))
+        let plain=try make(unmarked)
+        XCTAssertFalse(plain.layers.contains { $0.tags.contains("director:local-light") ||
+            $0.tags.contains("director:foot-contact-shadow") })
     }
 
     func testOriginalCrossViewRejectsCoveredEyesWrongActorAndHiddenPalette() throws {
@@ -458,6 +484,65 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         let detached=DirectorPropDrawing(paths:[block("696969",-96,40),block("273449",48,72),
                                                block("D7B375",72,96),block("696969",-96,40)])
         XCTAssertThrowsError(try detached.checkedArt(requireVolume:true))
+    }
+
+    func testLocalLightSurvivesReflectionCutsAndReopen() throws {
+        var parts=try turnArt()
+        parts.append(DirectorPart("前发",0,-425,"273B53 M -32 -430 L 25 -436 L 5 -398 Z"))
+        var p=Project()
+        p.duration=2
+        p.fps=24
+        let cuts=[0..<24,24..<48]
+        let rig=try DirectorStage.install(.drawing(parts),name:"雨站",index:0,original:Project(),into:&p)
+        let h=try XCTUnwrap(rig.joints["头"])
+        let fringe=try XCTUnwrap(rig.joints["前发"])
+        p.layers[rig.base].anim.scaleX.setKey(time:0,value:-1.2)
+        p.layers[rig.base].anim.scaleY.setKey(time:0,value:0.8)
+        p.layers[rig.base].anim.rotation.setKey(time:0,value:13)
+        p.layers[h].anim.rotation.setKey(time:0,value:-18)
+        p.layers[h].anim.rotation.setKey(time:1,value:23)
+        try DirectorStage.syncDetails(rig,in:&p)
+        let look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#172639",mid:"#66809B",light:"#EADCC5",
+            accent:"#E8A05F",air:"#324A66",motif:"雨棚拱窗和铜色袖扣")
+        func finish(_ key:DirectorBoard.OriginalLook.Key,allow:Bool=true) throws -> Project {
+            var project=p,design=look
+            design.key=key
+            for _ in 0..<2 {
+                try DirectorStage.installCharacterLight(design,rig:rig,actor:0,parts:parts,angles:[:],
+                    cuts:cuts,allowOverlays:allow,in:&project)
+            }
+            return try ProjectFile.decode(JSONEncoder().encode(project))
+        }
+        for (key,ray) in [(DirectorBoard.OriginalLook.Key.upperLeft,Vec2(0.65,0.76)),
+                          (.upperRight,Vec2(-0.65,0.76)),(.overhead,Vec2(0,1))] {
+            let film=try finish(key)
+            let lights=film.layers.filter { $0.name.hasSuffix(" · 前发 · 投影") }
+            XCTAssertEqual(lights.count,1)
+            let shade=try XCTUnwrap(lights.first)
+            let caster=film.layers[fringe]
+            XCTAssertEqual(shade.parentID,caster.id)
+            XCTAssertEqual(shade.boundBoneIDs,caster.boundBoneIDs)
+            XCTAssertEqual(shade.maskStencils,[MaskStencil(source:p.layers[h].id,excludeStrokes:true)])
+            XCTAssertEqual(film.layers[h].art,p.layers[h].art)
+            let order=film.sortedLayers.map(\.id)
+            let slot=try XCTUnwrap(order.firstIndex(of:shade.id))
+            XCTAssertLessThan(try XCTUnwrap(order.firstIndex(of:p.layers[h].id)),slot)
+            XCTAssertLessThan(slot,try XCTUnwrap(order.firstIndex(of:caster.id)))
+            XCTAssertEqual(shade.anim.x.keys.count,48)
+            XCTAssertEqual(shade.anim.x.keys.dropFirst(23).first?.easing,.segmentStep)
+            for frame in 0..<48 {
+                let pose=Pose(project:film,time:film.frameClock.seconds(frame))
+                let a=try XCTUnwrap(pose.layerTransform[caster.id])
+                let b=try XCTUnwrap(pose.layerTransform[shade.id])
+                XCTAssertLessThan((b.apply(.zero)-a.apply(.zero)).distance(to:ray*7),1e-5)
+            }
+        }
+        let soft=try finish(.diffuse)
+        XCTAssertFalse(soft.layers.contains { $0.name.hasSuffix(" · 投影") })
+        XCTAssertTrue(soft.layers.contains { $0.name.hasSuffix(" · 环境反光") })
+        let fallback=try finish(.upperLeft,allow:false)
+        XCTAssertNotNil(fallback.layers[rig.shadow].art?.shapes.first?.gradient)
+        XCTAssertFalse(fallback.layers.contains { $0.tags.contains("director:local-light") })
     }
 
     func testBodyInkFollowsExposedEdgesAndLeavesContactArtUntouched() throws {

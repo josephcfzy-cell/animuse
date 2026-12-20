@@ -3008,6 +3008,13 @@ extension AppModel {
                         filmAgent.steps.append("镜 \(shot) · \(role.name) · 估算重心越界 \(outside)/\(support) 接地帧，动态投影越界 \(unstable)/\(dynamic)，最小静态余量 \(formatted) px（二维近似诊断，非受力证明）")
                     } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 重心诊断不适用当前骨架或采样预算") }
                 }
+                let lightPrefix="director:look-layers:"
+                for tag in root.tags where tag.hasPrefix(lightPrefix) {
+                    let counts=tag.dropFirst(lightPrefix.count).split(separator:":")
+                    guard counts.count==2,let casts=Int(counts[0]),let washes=Int(counts[1]) else { continue }
+                    let detail=casts+washes>0 ? "，各角度共 \(casts) 层局部投影、\(washes) 层衣物反光" : ""
+                    filmAgent.steps.append("\(role.name) · 原画色板柔边地影\(detail)（可编辑二维图层）")
+                }
                 let shadowPrefix = "director:foot-shadow-proof:"
                 for tag in root.tags where tag.hasPrefix(shadowPrefix) {
                     if let count = Int(tag.dropFirst(shadowPrefix.count)),count>0 {

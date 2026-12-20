@@ -974,6 +974,36 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             XCTAssertTrue(last.hold)
             XCTAssertEqual(last.positions,rest)
         }
+        // Reuse the animated head with both independent blink and hair
+        // motion. Only the lock's command stream belongs in either plate.
+        var draft=Project()
+        let rig=try DirectorStage.install(.drawing(parts),name:"发束",index:0,original:Project(),into:&draft)
+        draft.duration=saved.duration
+        draft.fps=saved.fps
+        let index=try XCTUnwrap(rig.joints["头"])
+        draft.layers[index].pointAnimation=track
+        let look=DirectorBoard.OriginalLook(key:.upperRight,shadow:"#172639",mid:"#66809B",light:"#EADCC5",
+            accent:"#E8A05F",air:"#324A66",motif:"雨棚拱窗和铜色袖扣")
+        try DirectorStage.installCharacterLight(look,rig:rig,actor:0,parts:parts,angles:[:],
+            cuts:Self.board.cuts(12),allowOverlays:true,in:&draft)
+        let lit=try ProjectFile.decode(JSONEncoder().encode(draft))
+        let cast=try XCTUnwrap(lit.layers.first { $0.name.hasSuffix(" · 发束投影") })
+        let matte=try XCTUnwrap(lit.layers.first { $0.name.hasSuffix(" · 发束遮片") })
+        XCTAssertFalse(matte.visible)
+        XCTAssertEqual(cast.maskStencils,[MaskStencil(source:lit.layers[index].id,excludeStrokes:true),
+                                           MaskStencil(source:matte.id,operation:.subtract)])
+        let indices=points.indices.filter { points[$0].ref.shape==0 }
+        for plate in [matte,cast] {
+            let motion=try XCTUnwrap(plate.pointAnimation)
+            XCTAssertEqual(motion.keys.count,track.keys.count)
+            for (a,b) in zip(motion.keys,track.keys) {
+                XCTAssertEqual(a.positions,indices.map { b.positions[$0] })
+                XCTAssertEqual(a.time,b.time)
+                XCTAssertEqual(a.hold,b.hold)
+                XCTAssertEqual(a.easing,b.easing)
+                XCTAssertEqual(a.curveWindow,b.curveWindow)
+            }
+        }
     }
 
     func testDuelFocusAndPunchDepthPreserveFingerKeys() throws {

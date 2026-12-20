@@ -256,3 +256,67 @@ for length,width,reverse in product(range(20,121,2),range(3,8),(False,True)):
     assert narrow==tip
     tapers+=1
 print(f"PASS body ink reference: {corridors} limb corridors, {fans} finger fans, {tapers} fold directions and partial occlusion")
+
+# Local light is baked in stage space, then sampled through the actor and
+# part transforms. Check against a separate sequential inverse on both axes.
+from math import cos, sin, radians, dist
+stage=(repo / "Animuse/App/DirectorStage.swift").read_text()
+lighting=stage.split("private static func projectLight(",1)[1].split("struct FootShadowSample",1)[0]
+for item in ("offset.length<=64", "frame==cut.upperBound-1 ? .segmentStep",
+             "caster.order>receiver.order", "caster.boundBoneIDs==receiver.boundBoneIDs",
+             "MaskStencil(source:receiver.id,excludeStrokes:true)", "guard ray != .zero",
+             "MaskStencil(source:matte.id,operation:.subtract)", "sample.curveWindow=key.curveWindow",
+             "try ProjectFile.validate(candidate)", "director:look-ground"):
+    assert item in lighting,item
+assert "active.count==1,let pair=active.first,pair.allSatisfy" in stage
+assert "director:look-layers:" in app
+
+def rotate(v,degrees):
+    x,y=v
+    a=radians(degrees)
+    return x*cos(a)-y*sin(a),x*sin(a)+y*cos(a)
+
+def forward(v,angle,sx,sy):
+    return rotate((v[0]*sx,v[1]*sy),angle)
+
+def inverse(v,angle,sx,sy):
+    x,y=rotate(v,-angle)
+    return x/sx,y/sy
+
+poses=0
+for side,pan,nod,zoom,ray in product((-1,1),range(-75,76,15),range(-45,46,5),(.5,1,1.8),
+                                      ((.65,.76),(-.65,.76),(0,1))):
+    body=(pan,side*zoom,zoom*.82)
+    head=(nod,1.05,.9)
+    def world(v):
+        return forward(forward(v,*head),*body)
+    a,c=world((1,0))
+    b,d=world((0,1))
+    det=a*d-b*c
+    u,v=ray
+    local=((d*u-b*v)/det,(a*v-c*u)/det)
+    assert dist(local,inverse(inverse(ray,*body),*head))<1e-10
+    assert dist(world(local),ray)<1e-10
+    poses+=1
+
+# A swinging lock translated to the right: remove self-coverage and clip
+# at the cheek. A shadow frozen at the initial pose fails both later samples.
+face=set(range(0,20))
+for tip,expected in [(7,{8,9,10}),(18,{19}),(21,set())]:
+    lock=set(range(tip-5,tip+1))
+    shifted={x+3 for x in lock}
+    assert (shifted & face)-lock==expected
+print(f"PASS local light reference: {poses} reflected/rotated poses and three animated matte samples")
+
+assert "let seam=(samples[prior].time+sample.time)*0.5" in stage
+assert "if let switchTime { write(switchTime,.segmentStep) }" in stage
+checked=0
+for frame in range(1,1440):
+    before,after=(frame-1)/24,frame/24
+    switch=(before+after)/2
+    for centre,plate in [(before,"old"),(after,"new")]:
+        for offset in (-.25,-.125,0,.125,.25):
+            sampled="old" if centre+offset/24<switch else "new"
+            assert sampled==plate
+            checked+=1
+print(f"PASS contact-shadow switch reference: {checked} shutter samples around angle cuts")

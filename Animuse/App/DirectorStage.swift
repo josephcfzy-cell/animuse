@@ -6514,16 +6514,6 @@ enum DirectorStage {
                 }
             }
         }
-        // The cinematic set is an explicit story control. Its lighting
-        // pass runs after all contact, gait and camera repairs, not before.
-        if includeScenery,FilmAgentStory.cinematicSet(brief) {
-            for (i,rig) in rigs.enumerated() {
-                guard case .drawing = sources[i] else { continue }
-                if let samples = try installDrawnFootShadows(rig,cuts:cuts,in:&p) {
-                    p.layers[rig.base].tags.append("director:foot-shadow-proof:\(samples)")
-                }
-            }
-        }
         let light = try lightProgram(board,seconds:seconds)
         p.layers.append(contentsOf:light.layers)
         for (actor,rig) in rigs.enumerated() {
@@ -6572,10 +6562,178 @@ enum DirectorStage {
         try checkFraming(board,cuts:cuts,rigs:rigs,alternates:alternates,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         _ = try pairedWalkNotes(board,brief:brief,seconds:seconds,in:p)
+        // Sample after all rig repairs and visible angle switches. A
+        // perspective bridge has no pair of independently bound ankles.
+        if board.originalLook != nil || (includeScenery && FilmAgentStory.cinematicSet(brief)) {
+            for (i,rig) in rigs.enumerated() {
+                guard case .drawing(let parts)=sources[i] else { continue }
+                let turning=board.shots.contains { $0.actorView?.actor==i && $0.turnIntoView==true }
+                if let look=board.originalLook {
+                    try installCharacterLight(look,rig:rig,actor:i,parts:parts,angles:actorAngles,cuts:cuts,
+                                              allowOverlays:!turning && !board.needsHandoff,in:&p)
+                }
+                if !turning,let samples = try installDrawnFootShadows(rig,cuts:cuts,look:board.originalLook,in:&p) {
+                    p.layers[rig.base].tags.append("director:foot-shadow-proof:\(samples)")
+                }
+            }
+        }
         for actor in profilePlates.keys {
             p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)
         }
         return p
+    }
+
+    // Shadow offsets are authored after skinning but before the two
+    // layer transforms. Invert their linear part so a reflected actor
+    // still casts away from the same stage light while nodding.
+    private static func projectLight(_ ray:Vec2,from part:Layer,on root:Layer,
+                                     cuts:[Range<Int>],clock:FrameClock,layer:inout Layer) throws -> Bool {
+        for cut in cuts {
+            for frame in cut {
+                try Task.checkCancellation()
+                let t=clock.seconds(frame)
+                let origin=hairPosition(.zero,head:part,body:root,time:t)
+                let x=hairPosition(Vec2(1,0),head:part,body:root,time:t)-origin
+                let y=hairPosition(Vec2(0,1),head:part,body:root,time:t)-origin
+                let det=x.x*y.y-x.y*y.x
+                guard det.isFinite,abs(det)>1e-6 else { return false }
+                let offset=Vec2((y.y*ray.x-y.x*ray.y)/det,(x.x*ray.y-x.y*ray.x)/det)
+                guard offset.length<=64,(x*offset.x+y*offset.y).distance(to:ray)<1e-6 else { return false }
+                let ease:Easing = frame==cut.upperBound-1 ? .segmentStep : .linear
+                layer.anim.x.keys.append(Keyframe(time:t,value:offset.x,easing:ease))
+                layer.anim.y.keys.append(Keyframe(time:t,value:offset.y,easing:ease))
+            }
+        }
+        return true
+    }
+
+    // Only copy explicitly identified lock contours. Keep the head's eye,
+    // expression and ink tracks intact. The unshifted matte removes the
+    // lock itself from the projected area, including during a swing.
+    private static func lockPlate(_ locks:[DirectorPart.HairLock],head:Layer,tint:String) -> Layer? {
+        guard let art=head.art,!locks.isEmpty else { return nil }
+        var slots=Set<Int>()
+        for lock in locks {
+            guard let range=lock.slots(in:art),slots.isDisjoint(with:range) else { return nil }
+            slots.formUnion(range)
+        }
+        let shapes=slots.sorted().map { VectorShape(fillHex:tint,commands:art.shapes[$0].commands) }
+        var plate=vector(head.name+" · 发束投影",shapes,2)
+        if let track=head.pointAnimation {
+            let points=PointEditing.points(in:art)
+            let indices=points.indices.filter { slots.contains(points[$0].ref.shape) }
+            guard let copy=plate.art,!indices.isEmpty,track.keys.count<=30_000/indices.count,
+                  track.keys.allSatisfy({ $0.positions.count==points.count }) else { return nil }
+            var motion=VectorPointAnimation(art:copy)
+            motion.keys=track.keys.map { key in
+                var sample=VectorPointKey(time:key.time,positions:indices.map { key.positions[$0] },
+                                          easing:key.easing,hold:key.hold)
+                sample.curveWindow=key.curveWindow
+                return sample
+            }
+            guard (try? motion.validate(for:copy)) != nil else { return nil }
+            plate.pointAnimation=motion
+        }
+        return plate
+    }
+
+    /// Native child layers inherit the source pose and angle switches.
+    /// Raw fill stencils are sampled at render time, never from bounding
+    /// boxes. Keep each actor's optional finish transactional.
+    static func installCharacterLight(_ look:DirectorBoard.OriginalLook,rig:Rig,actor:Int,
+                                      parts:[DirectorPart],angles:[DirectorBoard.ActorView:[DirectorPart]],
+                                      cuts:[Range<Int>],allowOverlays:Bool,in p:inout Project) throws {
+        try look.checked()
+        let clock=p.frameClock
+        guard let total=clock.count(seconds:p.duration),clock.rate==24,(1...1440).contains(total),
+              cuts.first?.lowerBound==0,cuts.last?.upperBound==total,cuts.allSatisfy({ !$0.isEmpty }),
+              zip(cuts,cuts.dropFirst()).allSatisfy({ $0.upperBound==$1.lowerBound }),
+              p.layers.indices.contains(rig.base),p.layers.indices.contains(rig.shadow),
+              p.layers[rig.base].tags.contains("director:drawn-rig"),
+              !p.layers[rig.base].tags.contains("director:look-ground"),
+              var ground=p.layers[rig.shadow].art,ground.shapes.count==1 else { return }
+        let primary=p.layers[rig.base],tint=look.shadow
+        var candidate=p
+        ground.shapes[0].fillHex=tint
+        ground.shapes[0].gradient=Gradient.ramp([(0,tint+"C0"),(0.4,tint+"82"),(1,tint+"00")],
+                                               from:Vec2(0.5,0.5),radius:0.5)
+        candidate.layers[rig.shadow].art=ground
+        candidate.layers[rig.base].tags.append("director:look-ground")
+        let ray:Vec2
+        switch look.key {
+        case .upperLeft: ray=Vec2(0.65,0.76)
+        case .upperRight: ray=Vec2(-0.65,0.76)
+        case .overhead: ray=Vec2(0,1)
+        case .diffuse: ray = .zero
+        }
+        var casts=0,bounces=0
+        func add(_ source:Layer,parent:Layer,masks:[MaskStencil],strength:Double) {
+            guard let index=candidate.layers.firstIndex(where:{ $0.id==parent.id }) else { return }
+            var layer=source
+            layer.parentID=parent.id
+            layer.boundBoneIDs=parent.boundBoneIDs
+            layer.tags.append("director:local-light")
+            if !masks.isEmpty { layer.installMaskStack(masks) }
+            layer.anim.opacity.setKey(time:0,value:strength,easing:.linear)
+            candidate.layers[index].childIDs.append(layer.id)
+            candidate.layers.append(layer)
+        }
+        let owner="director:angle-owner:"+primary.id.uuidString
+        let views=[primary]+p.layers.filter { $0.tags.contains(owner) }
+        for root in views where allowOverlays {
+            try Task.checkCancellation()
+            let children=root.childIDs.compactMap { p.layer($0) }
+            func piece(_ name:String) -> Layer? {
+                children.first { $0.parentID==root.id && $0.name==root.name+" · "+name &&
+                    $0.kind == .vector && $0.boundBoneIDs.count==1 && $0.maskStencils.isEmpty &&
+                    !$0.hasVisualEffects && $0.art != nil }
+            }
+            let garment=piece("外衣") ?? piece("躯干")
+            if let cloth=garment {
+                let light=Gradient.ramp([(0,look.air+"00"),(0.56,look.air+"00"),(1,look.air+"CF")],
+                                        from:Vec2(0.5,0),to:Vec2(0.5,1))
+                let wash=VectorShape(fillHex:look.air,commands:Shapes.rect(cloth.bounds),gradient:light)
+                add(vector(cloth.name+" · 环境反光",[wash],1),parent:cloth,
+                    masks:[MaskStencil(source:cloth.id,excludeStrokes:true)],strength:0.19)
+                bounces+=1
+            }
+            guard ray != .zero else { continue }
+            let head=piece("头")
+            let pairs:[(String,Layer?,Double)]=[("前发",head,7),("衣领",garment,5),("腰封",garment,3)]
+            for (name,target,distance) in pairs {
+                guard let receiver=target,let caster=piece(name),caster.order>receiver.order,
+                      caster.boundBoneIDs==receiver.boundBoneIDs,caster.pointAnimation==nil,
+                      let art=caster.art else { continue }
+                let shapes=art.shapes.map { VectorShape(fillHex:tint,commands:$0.commands) }
+                // Negative suborder puts the contact shade immediately
+                // under its caster, including if the artist moves it later.
+                var shade=vector(caster.name+" · 投影",shapes,-1)
+                guard try projectLight(ray*distance,from:caster,on:root,cuts:cuts,clock:clock,layer:&shade)
+                else { continue }
+                add(shade,parent:caster,masks:[MaskStencil(source:receiver.id,excludeStrokes:true)],strength:0.24)
+                casts+=1
+            }
+            let drawing = root.id==primary.id ? parts : angles.first { item in
+                item.key.actor==actor && root.tags.contains("director:angle:"+item.key.angle.rawValue)
+            }?.value
+            if let head,let part=drawing?.first(where:{ $0.joint=="头" }),part.art==head.art,
+               let locks=part.hair,var shade=lockPlate(locks,head:head,tint:tint),
+               var matte=lockPlate(locks,head:head,tint:tint),
+               try projectLight(ray*5,from:head,on:root,cuts:cuts,clock:clock,layer:&shade) {
+                matte.visible=false
+                matte.name=head.name+" · 发束遮片"
+                matte.order=1
+                add(matte,parent:head,masks:[],strength:1)
+                add(shade,parent:head,masks:[MaskStencil(source:head.id,excludeStrokes:true),
+                                            MaskStencil(source:matte.id,operation:.subtract)],strength:0.21)
+                casts+=1
+            }
+        }
+        candidate.layers[rig.base].tags.append("director:look-layers:\(casts):\(bounces)")
+        do { try ProjectFile.validate(candidate) }
+        catch is CancellationError { throw CancellationError() }
+        catch { return }
+        p=candidate
     }
 
     struct FootShadowSample {
@@ -6604,7 +6762,8 @@ enum DirectorStage {
     /// native pose (including repaired leg tracks). Keep the old broad
     /// ambient shadow intact. Unsupported rigs or budget failures leave
     /// the project unchanged; never infer a foot from a layer rectangle.
-    static func installDrawnFootShadows(_ rig:Rig,cuts:[Range<Int>],in p:inout Project) throws -> Int? {
+    static func installDrawnFootShadows(_ rig:Rig,cuts:[Range<Int>],look:DirectorBoard.OriginalLook? = nil,
+                                        in p:inout Project) throws -> Int? {
         let clock = p.frameClock
         guard let total = clock.count(seconds:p.duration),clock.rate==24,total>0,total<=1440,
               !cuts.isEmpty,cuts.first?.lowerBound==0,cuts.last?.upperBound==total,
@@ -6628,6 +6787,20 @@ enum DirectorStage {
         }
         guard feet[0].0.id != feet[1].0.id,feet[0].1.id != feet[1].1.id else { return nil }
 
+        var variants=[feet]
+        let viewTag="director:angle-owner:"+root.id.uuidString
+        for view in p.layers where view.tags.contains(viewTag) {
+            var pair=[(Layer,Bone)]()
+            for label in ["近腿","远腿"] {
+                let matches=view.childIDs.compactMap { p.layer($0) }.filter { $0.name==view.name+" · "+label }
+                guard matches.count==1,let leg=matches.first,leg.parentID==view.id,
+                      leg.boundBoneIDs.count==3,Set(leg.boundBoneIDs).count==3,
+                      let foot=p.bone(leg.boundBoneIDs.last),foot.tags.contains("director:foot") else { return nil }
+                pair.append((leg,foot))
+            }
+            guard pair[0].1.id != pair[1].1.id else { return nil }
+            variants.append(pair)
+        }
         var samples:[(time:Double,end:Bool)] = []
         for cut in cuts {
             let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
@@ -6637,9 +6810,10 @@ enum DirectorStage {
         guard p.layers.count+p.bones.count+2<=500_000/samples.count else { return nil }
         var shadows:[Layer] = []
         for label in ["近脚","远脚"] {
-            let gradient = Gradient.ramp([(0,"#101322E8"),(0.40,"#101322B8"),(1,"#10132200")],
-                                              from:Vec2(0.5,0.5),radius:0.5)
-            let art = VectorShape(fillHex:"#101322",commands:Shapes.ellipse(center:.zero,rx:24,ry:7),
+            let tint=look?.shadow ?? "#101322"
+            let gradient = Gradient.ramp([(0,tint+"E8"),(0.40,tint+"B8"),(1,tint+"00")],
+                                         from:Vec2(0.5,0.5),radius:0.5)
+            let art = VectorShape(fillHex:tint,commands:Shapes.ellipse(center:.zero,rx:24,ry:7),
                                   gradient:gradient)
             var layer = vector("接触阴影 · "+root.name+" · "+label,[art],ambient.order+8)
             layer.pivot = .zero
@@ -6647,36 +6821,61 @@ enum DirectorStage {
             shadows.append(layer)
         }
         var expected:[[FootShadowSample]] = []
+        var previousLeg:UUID?
+        var seamChecks:[(time:Double,index:Int)] = []
         for sample in samples {
             try Task.checkCancellation()
             let pose = Pose(project:p,time:sample.time)
             guard pose.depthPlanes==nil,let ground = pose.layerTransform[ambient.id] else { return nil }
             let floor = ground.apply(.zero).y
             var row:[FootShadowSample] = []
-            for (i,entry) in feet.enumerated() {
+            // Never mix an ankle from one plate with the other foot
+            // from another, or keep a hidden profile's shadow on a cut.
+            let active=variants.filter { pair in pair.contains { pose.isVisible($0.0) } }
+            guard active.count==1,let pair=active.first,pair.allSatisfy({ pose.isVisible($0.0) }) else { return nil }
+            // The angle selector holds the centre frame during exposure.
+            // The clamped sample sets leave a one-frame gap at a cut.
+            // Switch at its midpoint so early incoming shutter rays cannot
+            // pick up the outgoing feet, without freezing the whole walk.
+            var switchTime:Double?
+            if let previousLeg,previousLeg != pair[0].0.id {
+                guard let prior=expected.indices.last,samples[prior].end else { return nil }
+                let seam=(samples[prior].time+sample.time)*0.5
+                seamChecks.append(((samples[prior].time+seam)*0.5,prior))
+                seamChecks.append(((seam+sample.time)*0.5,expected.count))
+                switchTime=seam
+            }
+            previousLeg=pair[0].0.id
+            for (i,entry) in pair.enumerated() {
                 let (leg,foot) = entry
                 guard let m = pose.layerTransform[leg.id],pose.boneWorld[foot.id] != nil,
                       !pose.inactiveBoneIDs.contains(foot.id),
                       let s = footShadowSample(ankle:m.apply(pose.boneHead(foot)),toe:m.apply(pose.boneTail(foot)),
                           floor:floor,opacity:min(pose.effectiveOpacity(leg),pose.effectiveOpacity(ambient))) else { return nil }
                 row.append(s)
-                let ease:Easing = sample.end ? .segmentStep : .linear
-                shadows[i].anim.x.keys.append(Keyframe(time:sample.time,value:s.centre.x,easing:ease))
-                shadows[i].anim.y.keys.append(Keyframe(time:sample.time,value:s.centre.y,easing:ease))
-                shadows[i].anim.scaleX.keys.append(Keyframe(time:sample.time,value:s.scaleX,easing:ease))
-                shadows[i].anim.scaleY.keys.append(Keyframe(time:sample.time,value:s.scaleY,easing:ease))
-                shadows[i].anim.opacity.keys.append(Keyframe(time:sample.time,value:s.opacity,easing:ease))
+                func write(_ t:Double,_ ease:Easing) {
+                    shadows[i].anim.x.keys.append(Keyframe(time:t,value:s.centre.x,easing:ease))
+                    shadows[i].anim.y.keys.append(Keyframe(time:t,value:s.centre.y,easing:ease))
+                    shadows[i].anim.scaleX.keys.append(Keyframe(time:t,value:s.scaleX,easing:ease))
+                    shadows[i].anim.scaleY.keys.append(Keyframe(time:t,value:s.scaleY,easing:ease))
+                    shadows[i].anim.opacity.keys.append(Keyframe(time:t,value:s.opacity,easing:ease))
+                }
+                if let switchTime { write(switchTime,.segmentStep) }
+                write(sample.time,sample.end ? .segmentStep : .linear)
             }
             expected.append(row)
         }
+        let count=samples.count+seamChecks.count
+        guard count<=3600,p.layers.count+p.bones.count+2<=500_000/count else { return nil }
         var candidate = p
         candidate.layers += shadows
         do { try ProjectFile.validate(candidate) }
         catch is CancellationError { throw CancellationError() }
         catch { return nil }
-        for (index,sample) in samples.enumerated() {
+        let probes=samples.enumerated().map { (time:$0.element.time,index:$0.offset) } + seamChecks
+        for (time,index) in probes {
             try Task.checkCancellation()
-            let pose = Pose(project:candidate,time:sample.time)
+            let pose = Pose(project:candidate,time:time)
             for (i,layer) in shadows.enumerated() {
                 let s = expected[index][i]
                 guard let m = pose.layerTransform[layer.id],
@@ -6687,7 +6886,7 @@ enum DirectorStage {
             }
         }
         p = candidate
-        return samples.count
+        return probes.count
     }
 
     private static func actReferenceWalk(_ rig:Rig,reference:FilmReferenceRig.Motion,actor:Int,walk:FilmWalkMatch.Run,
@@ -8134,7 +8333,7 @@ enum DirectorStage {
     private static func framingMembers(_ rigs:[Rig],in p:Project) -> [[Layer]] {
         rigs.map { rig in
             let ids = Set(p.descendants(ofLayer:p.layers[rig.base].id))
-            return p.layers.filter { ids.contains($0.id) && $0.isRenderable }
+            return p.layers.filter { ids.contains($0.id) && $0.isRenderable && !$0.tags.contains("director:local-light") }
         }
     }
 
@@ -8152,7 +8351,7 @@ enum DirectorStage {
         let members = primary.map { root -> [Layer] in
             let alternates = groups.filter { $0.tags.contains(prefix+root.id.uuidString) }
             let ids = Set(([root]+alternates).flatMap { project.descendants(ofLayer:$0.id) })
-            return project.layers.filter { ids.contains($0.id) && $0.isRenderable }
+            return project.layers.filter { ids.contains($0.id) && $0.isRenderable && !$0.tags.contains("director:local-light") }
         }
         var candidate = project
         let repairs = try repairEnsembleCamera(cuts:cuts,members:members,eligible:[i],in:&candidate,safeFraction:0.88)
