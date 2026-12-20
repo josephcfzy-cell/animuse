@@ -439,3 +439,149 @@ final class SideWalkPropContinuityAcceptanceTests:XCTestCase {
     }
 
 }
+
+extension SideWalkPropContinuityAcceptanceTests {
+    /// A real native cut after an ordinary two-palm transfer. Distinguishes
+    /// stage-space ownership, a crop chosen by the story, and an explicit
+    /// promise that the complete held prop and palm stay in the picture.
+    func testRecipientCloseUpKeepsOffscreenGripAndRejectsFalseInFrameProofThroughRetake() throws {
+        let prompt = "Agent：剧情成片（镜头帧数：48、48、72、48、24帧）：静音，【站台】林舟和阿宁相对站立。" +
+            "两人走近，林舟拿着星星。当面递交，林舟把星星递给阿宁。" +
+            "阿宁拿着星星，给阿宁特写。给林舟特写。"
+        let brief=try XCTUnwrap(DirectorRequest.agentFilmBrief(prompt))
+        let timer=try XCTUnwrap(FilmAgentStory.ShotTiming.parse(brief))
+        let ready=[19,84], transfer=[41,59], hold=["静候","静候"]
+        let cast=Self.board.cast
+        let board=try timer.apply(.init(title:"反应特写",setting:"站台",cast:cast,shots:[
+            .init(beat:"站定",lens:"全景",moves:hold,end:ready,weight:1),
+            .init(beat:"带星走近",lens:"全景",moves:["前行","前行"],end:transfer,weight:1,prop:"star",carry:0),
+            .init(beat:"当面递交",lens:"全景",moves:hold,end:transfer,weight:1,prop:"star",carry:0,handoff:.give),
+            .init(beat:"阿宁反应特写",lens:"对手",moves:hold,end:transfer,weight:1),
+            .init(beat:"林舟特写",lens:"主角",moves:hold,end:transfer,weight:1)
+        ]))
+        let parts=try [Self.drawing(left:false).parts(),Self.drawing(left:true).parts()]
+        func compile(_ b:DirectorBoard,_ text:String) throws -> Project {
+            try DirectorStage.compile(b,brief:text,seconds:10,sources:parts.map(DirectorStage.Source.drawing),
+                                      original:Project(),includeScenery:false,originalProps:["star":Self.star])
+        }
+        let cuts=board.cuts(10), close=cuts[3]
+        XCTAssertEqual(cuts,[0..<48,48..<96,96..<168,168..<216,216..<240])
+        var project=try compile(board,brief)
+        let receipts=try DirectorStage.handoffCarryNotes(board,brief:brief,seconds:10,in:project)
+        XCTAssertEqual(receipts.map(\.following),[close],"The donor's later close-up has no receipt")
+        let kept=try XCTUnwrap(receipts.first)
+        XCTAssertEqual(kept.preceding,cuts[2]);XCTAssertEqual(kept.actor,1)
+        XCTAssertEqual(kept.closeUp,.stageOnly);XCTAssertNil(kept.walk)
+        let markers=try XCTUnwrap(project.markers)
+        func install(_ crop:Project.ProductionSource.HandoffCarry,text:String,in p:inout Project) {
+            p.productionSource = .init(text:text,shots:cuts.indices.map { i in
+                .init(marker:markers[i].id,frames:cuts[i],source:[],canReframe:false,
+                      handoffCarry:i == 3 ? crop : nil)
+            })
+        }
+        install(kept,text:brief,in:&project)
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent("Animuse-Reaction-"+UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:directory) }
+        let library=DocumentLibrary(directory:directory)
+        let handle=DocumentLibrary.draft(name:project.name)
+        let bytes=try library.save(project,to:handle)
+        let (cold,coldHandle,persisted)=try DocumentLibrary(directory:directory).openSnapshot(id:handle.id)
+        XCTAssertEqual(bytes,persisted)
+        XCTAssertEqual(cold.productionSource?.shots[3].handoffCarry,kept)
+        XCTAssertNil(cold.productionSource?.shots[4].handoffCarry)
+        XCTAssertEqual(cold.productionSource?.cuts(in:cold),cuts)
+        XCTAssertGreaterThan(try DirectorStage.verifyHandoffCarry(kept,in:cold),close.count)
+        let prop=try XCTUnwrap(cold.layer(kept.prop))
+        let arm=try XCTUnwrap(cold.layer(kept.owner.layer))
+        let root=try XCTUnwrap(arm.parentID.flatMap { cold.layer($0) })
+        let head=try XCTUnwrap(cold.layers.first { $0.parentID == root.id && $0.name.hasSuffix(" · 头") })
+        let bone=try XCTUnwrap(head.boundBoneIDs.first)
+        func picture(_ point:Vec2,at pose:Pose) -> Vec2 {
+            (point-pose.camera.center)*pose.camera.zoom+Vec2(cold.canvasWidth/2,cold.canvasHeight/2)
+        }
+        func pictureBounds(_ layer:Layer,in pose:Pose) throws -> Rect {
+            let m=try XCTUnwrap(pose.layerTransform[layer.id]), b=layer.bounds
+            return Rect.bounding(points:[Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.minX,b.maxY),Vec2(b.maxX,b.maxY)]
+                .map { picture(m.apply($0),at:pose) })
+        }
+        for frame in [167,168,192,215] {
+            let pose=Pose.unprojected(project:cold,time:cold.frameClock.seconds(frame))
+            let palm=try XCTUnwrap(FilmPerformanceAudit.point(kept.owner,in:pose))
+            let placement=try XCTUnwrap(pose.layerTransform[prop.id])
+            XCTAssertTrue(pose.isVisible(prop),"Visibility of the stage layer is not camera visibility")
+            XCTAssertLessThan(placement.apply(prop.pivot).distance(to:palm),1e-4)
+            let ink=try pictureBounds(prop,in:pose)
+            if close.contains(frame) {
+                XCTAssertGreaterThan(ink.minY,cold.canvasHeight,"The entire held prop is intentionally cropped")
+                XCTAssertGreaterThan(picture(palm,at:pose).y,cold.canvasHeight)
+                let face=try pictureBounds(head,in:pose)
+                XCTAssertGreaterThan(face.minY,0);XCTAssertLessThan(face.maxY,cold.canvasHeight)
+            } else {
+                XCTAssertLessThan(ink.maxY,cold.canvasHeight,"Outgoing wide shot still shows the grip")
+            }
+        }
+
+        let roster=ShotMotionRetake.targets(in:cold,cut:close)
+        let headChannel=try XCTUnwrap(roster.firstIndex { $0.row == .bone(bone,.rotation) })
+        let headEdit=ShotMotionRetake(changes:[.init(channel:headChannel+1,keys:[.init(frame:19,delta:6)])])
+        let edited=try headEdit.applying(to:cold,cut:close,roster:roster)
+        XCTAssertNotEqual(edited.bone(bone),cold.bone(bone))
+        XCTAssertEqual(edited.layers,cold.layers);XCTAssertEqual(edited.camera,cold.camera)
+        XCTAssertEqual(edited.productionSource?.shots[3].handoffCarry,kept)
+        let writer=DocumentLibrary(directory:directory)
+        _ = try writer.save(edited,to:coldHandle)
+        let (versioned,restoreHandle,beforeBadEdit)=try DocumentLibrary(directory:directory).openSnapshot(id:handle.id)
+        XCTAssertEqual(versioned.productionSource?.shots[3].motionVersions?.count,1)
+        let wristChannel=try XCTUnwrap(roster.firstIndex { $0.row == .bone(kept.owner.bone,.rotation) })
+        let wristEdit=ShotMotionRetake(changes:[.init(channel:wristChannel+1,keys:[.init(frame:19,delta:10)])])
+        XCTAssertThrowsError(try wristEdit.applying(to:versioned,cut:close,roster:roster),
+                             "A cropped hand remains protected even though no public picture can see it")
+        XCTAssertEqual(try writer.openSnapshot(id:handle.id).2,beforeBadEdit)
+        let restored=try FilmShotVersions.restoreLast(3,in:versioned)
+        XCTAssertEqual(restored.layers,cold.layers);XCTAssertEqual(restored.bones,cold.bones)
+        XCTAssertEqual(restored.camera,cold.camera)
+        _ = try writer.save(restored,to:restoreHandle)
+        XCTAssertEqual(try DocumentLibrary(directory:directory).open(id:handle.id).0.productionSource?.shots[3].handoffCarry,kept)
+
+        let quoted=brief.replacingOccurrences(of:"给阿宁特写。",with:"给阿宁特写，『手和道具全程入镜』。")
+        XCTAssertTrue(DirectorStage.authoredHandoffGripShots(quoted).isEmpty,"Quoted words are not a camera instruction")
+        let requireShown=brief.replacingOccurrences(of:"给阿宁特写。",with:"给阿宁特写，手和道具全程入镜。")
+        XCTAssertEqual(DirectorStage.authoredHandoffGripShots(requireShown),[3])
+        XCTAssertThrowsError(try DirectorStage.handoffCarryNotes(board,brief:requireShown,seconds:10,in:cold),
+                             "The same close-up may not be certified as on-camera when the user requires it")
+        var reframed=cold
+        // This changes the user's separate picture copy, not the approved
+        // stage track. The guard must never invent this adjustment itself.
+        for frame in close {
+            let t=cold.frameClock.seconds(frame), e:Easing=frame == close.upperBound-1 ? .segmentStep : .linear
+            reframed.camera.x.setKey(time:t,value:59*19.2,easing:e)
+            reframed.camera.y.setKey(time:t,value:680,easing:e)
+            reframed.camera.zoom.setKey(time:t,value:1.5,easing:e)
+        }
+        XCTAssertEqual(reframed.layers,cold.layers);XCTAssertEqual(reframed.bones,cold.bones)
+        let shown=try XCTUnwrap(try DirectorStage.handoffCarryNotes(board,brief:requireShown,seconds:10,in:reframed).first)
+        XCTAssertEqual(shown.closeUp,.gripInFrame);XCTAssertEqual(shown.prop,kept.prop);XCTAssertEqual(shown.owner,kept.owner)
+        for frame in [168,192,215] {
+            let pose=Pose.unprojected(project:reframed,time:cold.frameClock.seconds(frame))
+            let ink=try pictureBounds(prop,in:pose)
+            XCTAssertGreaterThan(ink.minX,1);XCTAssertLessThan(ink.maxX,cold.canvasWidth-1)
+            XCTAssertGreaterThan(ink.minY,1);XCTAssertLessThan(ink.maxY,cold.canvasHeight-1)
+        }
+        install(shown,text:requireShown,in:&reframed)
+        XCTAssertGreaterThan(try DirectorStage.verifyHandoffCarry(shown,in:reframed),close.count)
+        var reCropped=reframed
+        reCropped.camera=cold.camera
+        XCTAssertThrowsError(try DirectorStage.preserveInstalledHandoffCarry(cut:close,before:reframed,after:reCropped))
+        XCTAssertEqual(reframed.layers,reCropped.layers,"Picture-proof failure is not a world-space continuity failure")
+
+        var donor=board
+        donor.shots[3].lens="主角";donor.shots[3].beat="林舟接续特写"
+        let donorText=brief.replacingOccurrences(of:"阿宁拿着星星，给阿宁特写",with:"给林舟特写，阿宁画外持星")
+        let donorCut=try compile(donor,donorText)
+        XCTAssertTrue(try DirectorStage.handoffCarryNotes(donor,brief:donorText,seconds:10,in:donorCut).isEmpty,
+                      "A cut on another character does not get the recipient's crop exemption")
+        XCTAssertThrowsError(try DirectorStage.handoffCarryNotes(donor,brief:requireShown,seconds:10,in:donorCut),
+                             "The storyboard may not move the recipient's explicit proof to the donor lens")
+    }
+}

@@ -6001,8 +6001,11 @@ enum DirectorStage {
         let rings:[[Vec2]]
         let alpha:Double
         let stroke:Double
+        let fillRGB:HexColor.RGBA
+        let strokeRGB:HexColor.RGBA?
+        let opacity:Double
 
-        init?(_ shape:VectorShape,alpha:Double,stroke:Double,budget:inout Int) {
+        init?(_ shape:VectorShape,alpha:Double,stroke:Double,opacity:Double,budget:inout Int) {
             var rings = [[Vec2]](), ring = [Vec2]()
             func valid(_ v:Vec2) -> Bool { abs(v.x) <= 1e6 && abs(v.y) <= 1e6 }
             func append(_ v:Vec2) -> Bool {
@@ -6036,10 +6039,12 @@ enum DirectorStage {
                 }
             }
             guard ring.isEmpty,!rings.isEmpty else { return nil }
-            self.rings=rings; self.alpha=alpha; self.stroke=stroke
+            self.rings=rings; self.alpha=alpha; self.stroke=stroke; self.opacity=opacity
+            fillRGB=HexColor.parse(shape.fillHex)
+            strokeRGB=stroke>0 ? shape.strokeHex.map(HexColor.parse) : nil
         }
 
-        func probe(_ point:Vec2,radius:Double) -> GripArea {
+        private func signedDistance(_ point:Vec2) -> Double {
             var winding=0, nearest=Double.infinity
             for ring in rings {
                 guard var a=ring.last else { continue }
@@ -6051,11 +6056,27 @@ enum DirectorStage {
                     a=b
                 }
             }
-            let inside = winding != 0
+            return winding != 0 ? -nearest : nearest
+        }
+
+        func probe(_ point:Vec2,radius:Double) -> GripArea {
+            let signed = signedDistance(point),inside = signed<0,nearest = abs(signed)
             if alpha >= 0.999,inside,nearest > radius+Self.edgeSlack { return .solid }
             if (alpha > 0 && (inside || nearest <= radius+Self.edgeSlack)) ||
                 (stroke > 0 && nearest <= radius+Self.edgeSlack+stroke) { return .uncertain }
             return .clear
+        }
+
+        func localInk(at grip:Vec2) -> GripInk? {
+            guard probe(grip,radius:9) != .clear else { return nil }
+            // Sample only the grip-relative patch. Far shoulder/body
+            // geometry must not freeze merely because it shares a contour.
+            let distances = [-6.0,-3,0,3,6].flatMap { y in
+                [-6.0,-3,0,3,6].map { x in
+                    max(-8,min(8,signedDistance(grip+Vec2(x,y))))
+                }
+            }
+            return GripInk(fill:fillRGB,stroke:strokeRGB,opacity:opacity,strokeReach:stroke,distances:distances)
         }
 
         private func subtractCross(_ a:Vec2,_ b:Vec2,_ p:Vec2) -> Double {
@@ -6063,8 +6084,36 @@ enum DirectorStage {
         }
     }
 
+    private struct GripInk {
+        let fill:HexColor.RGBA
+        let stroke:HexColor.RGBA?
+        let opacity:Double
+        let strokeReach:Double
+        let distances:[Double]
+
+        func agrees(with other:GripInk) -> Bool {
+            fill == other.fill && stroke == other.stroke && abs(opacity-other.opacity)<1e-6 &&
+                abs(strokeReach-other.strokeReach)<0.1 && distances.count==other.distances.count &&
+                zip(distances,other.distances).allSatisfy { abs($0.0-$0.1)<=0.65 }
+        }
+    }
+
+    private struct GripPaintWitness {
+        let layer:UUID
+        let ink:[GripInk]
+
+        func agrees(with other:GripPaintWitness) -> Bool {
+            layer == other.layer && ink.count==other.ink.count &&
+                zip(ink,other.ink).allSatisfy { $0.0.agrees(with:$0.1) }
+        }
+    }
+
     private struct GripDrawing {
         let contours:[GripContour]
+
+        func localWitness(layer:UUID,grip:Vec2) -> GripPaintWitness {
+            GripPaintWitness(layer:layer,ink:contours.compactMap { $0.localInk(at:grip) })
+        }
 
         func probe(_ point:Vec2,radius:Double) -> GripArea {
             var uncertainty=false
@@ -6116,7 +6165,8 @@ enum DirectorStage {
                     ? shape.strokeWidth*max(1,scale)*2 : 0 // conservative for the rounded native joins
                 if fill==0 && stroke==0 { continue }
                 guard shape.commands.count<=128,
-                      let contour=GripContour(Self.shapeInStage(shape,world:world),alpha:fill,stroke:stroke,budget:&budget)
+                      let contour=GripContour(Self.shapeInStage(shape,world:world),alpha:fill,stroke:stroke,
+                                               opacity:opacity*shape.opacity,budget:&budget)
                 else { return nil }
                 result.append(contour)
             }
@@ -6130,27 +6180,33 @@ enum DirectorStage {
         }
     }
 
+    private static func ordinaryGripParents(_ layer:Layer,in pose:Pose) -> Bool {
+        var current=layer,depth=0
+        while let id=current.parentID {
+            guard depth<8,let parent=pose.layerAt(id),
+                  parent.isolatedGroup != true,parent.memberMask==nil,parent.maskStencils.isEmpty,
+                  parent.maskLayerID == nil,!parent.hasVisualEffects,
+                  (parent.blendMode ?? .normal) == .normal else { return false }
+            current=parent;depth += 1
+        }
+        return true
+    }
     /// Only trust the native flat painter stack. Clearance is not inferred
     /// from boxes on a deforming layer; a safely distant rigid rectangle
     /// merely culls an unrelated draw. Unknown foreground compositing wins
     /// over any positive or negative claim.
     static func gripPaintState(arm:Layer,prop:Layer,grip:Vec2,pose:Pose,stack:[Layer]) -> GripPaintState {
+        var ignored:[GripPaintWitness]? = nil
+        return readGripPaint(arm:arm,prop:prop,grip:grip,pose:pose,stack:stack,evidence:&ignored)
+    }
+
+    private static func readGripPaint(arm:Layer,prop:Layer,grip:Vec2,pose:Pose,stack:[Layer],
+                                      evidence:inout [GripPaintWitness]?) -> GripPaintState {
         guard abs(grip.x)<=1e6,abs(grip.y)<=1e6,pose.depthPlanes == nil,
               pose.project.camera.multiplane?.enabled != true,stack.count<=256,
               arm.id != prop.id,let a=stack.firstIndex(where:{ $0.id == arm.id }),
               let b=stack.firstIndex(where:{ $0.id == prop.id }),
               pose.isVisible(stack[a]),pose.isVisible(stack[b]) else { return .indeterminate }
-        func ordinaryParents(_ layer:Layer) -> Bool {
-            var current=layer,depth=0
-            while let id=current.parentID {
-                guard depth<8,let parent=pose.layerAt(id),
-                      parent.isolatedGroup != true,parent.memberMask==nil,parent.maskStencils.isEmpty,
-                      parent.maskLayerID == nil,!parent.hasVisualEffects,
-                      (parent.blendMode ?? .normal) == .normal else { return false }
-                current=parent;depth += 1
-            }
-            return true
-        }
         func isSleeve(_ layer:Layer) -> Bool {
             guard let id=arm.parentID,layer.parentID==id,let group=pose.layerAt(id) else { return false }
             if group.tags.contains("director:drawn-rig") {
@@ -6161,11 +6217,11 @@ enum DirectorStage {
                 ["近袖","近袖口"].contains { layer.name.hasPrefix($0+" · ") }
         }
         var budget=4096
-        guard ordinaryParents(stack[a]),ordinaryParents(stack[b]),
+        guard ordinaryGripParents(stack[a],in:pose),ordinaryGripParents(stack[b],in:pose),
               let paintedArm=GripDrawing(layer:stack[a],pose:pose,budget:&budget),
               let paintedProp=GripDrawing(layer:stack[b],pose:pose,budget:&budget),
               paintedProp.probe(grip,radius:1) == .solid else { return .indeterminate }
-        var sleeve=false,uncertainSleeve=false
+        var sleeves=[(rank:Int,drawing:GripDrawing)](),uncertainSleeve=false
         for (rank,layer) in stack.enumerated() where rank>min(a,b) && rank != a && rank != b {
             if !pose.isVisible(layer) { continue }
             // A foreign mesh, mask or texture must not be assumed empty.
@@ -6182,23 +6238,127 @@ enum DirectorStage {
                                               Vec2(l.maxX,l.minY),Vec2(l.maxX,l.maxY)].map(m.apply))
                 if !box.insetBy(-12,-12).contains(grip) { continue }
             }
-            guard ordinaryParents(layer),let cover=GripDrawing(layer:layer,pose:pose,budget:&budget)
+            guard ordinaryGripParents(layer,in:pose),let cover=GripDrawing(layer:layer,pose:pose,budget:&budget)
             else { return .indeterminate }
             if cover.probe(grip,radius:6) == .clear { continue }
             if rank>a,isSleeve(layer) {
-                if cover.probe(grip,radius:2) == .solid { sleeve = true }
+                if cover.probe(grip,radius:2) == .solid { sleeves.append((rank,cover)) }
                 else { uncertainSleeve = true }
             } else {
                 return .indeterminate
             }
         }
-        if sleeve { return .sleeveCover }
+        func witness(_ rows:[(rank:Int,drawing:GripDrawing)]) -> [GripPaintWitness] {
+            rows.sorted { $0.rank<$1.rank }.map { $0.drawing.localWitness(layer:stack[$0.rank].id,grip:grip) }
+        }
+        if !sleeves.isEmpty {
+            if evidence != nil { evidence = witness(sleeves+[(b,paintedProp)]) }
+            return .sleeveCover
+        }
         if uncertainSleeve { return .indeterminate }
         // A hand painted in front of the prop can itself hide the prop
         // at the measured centre. Do not call that a visible contact.
         if a>b,paintedArm.probe(grip,radius:1) != .clear { return .indeterminate }
-        if paintedArm.probe(grip,radius:0.5) == .solid { return .paintedContact }
+        if paintedArm.probe(grip,radius:0.5) == .solid {
+            if evidence != nil { evidence = witness([(a,paintedArm),(b,paintedProp)]) }
+            return .paintedContact
+        }
         return paintedArm.probe(grip,radius:6) == .clear ? .openGap : .indeterminate
+    }
+
+    private static func gripPaintFrames(_ cut:Range<Int>) -> [Int] {
+        let span=DirectorBoard.actorTurnSpan(cut),phaseStart=span.upperBound+1
+        let exchange=phaseStart+(cut.upperBound-1-phaseStart)/2
+        let chosen = [span.lowerBound-1,span.lowerBound,span.lowerBound+span.count/2,
+                      span.upperBound-1,span.upperBound,exchange-1,exchange+1,cut.upperBound-1]
+        return Set(chosen.filter(cut.contains)).sorted()
+    }
+
+    /// Appearance protection for an already accepted turn, not an automatic
+    /// defect judgment. Only a positive original native paint witness is
+    /// eligible. Stage-space evidence intentionally ignores camera cropping.
+    /// Unknown samples (including legacy/masked artwork) never constitute an
+    /// assertion of unchanged paint or a new categorical veto by themselves.
+    static func protectTurnGripPaint(_ contacts:[FilmPerformanceAudit.Contact],cut:Range<Int>,
+                                    before:Project,after:Project) throws {
+        let tag=turnHandoffTag(cut)
+        let oldBridge=before.layers.filter { $0.tags.contains(tag) }
+        guard (1...2).contains(oldBridge.count),cut.lowerBound>=0,
+              before.frameClock.rate==24,before.frameClock==after.frameClock,
+              before.duration==after.duration,before.layers.count<=256,after.layers.count<=256,
+              before.bones.count<=1024,after.bones.count<=1024,
+              let total=before.frameClock.count(seconds:before.duration),cut.upperBound<=total,cut.count>=70,
+              (1...8).contains(contacts.count) else { return }
+        let span=DirectorBoard.actorTurnSpan(cut)
+        let ids=Set(contacts.compactMap(\.prop))
+        guard ids.count==1,let id=ids.first,let prop=before.layer(id),let editedProp=after.layer(id),
+              prop.tags.contains(where:{ $0.hasPrefix("film-prop:") }) else { return }
+        let newBridge=after.layers.filter { $0.tags.contains(tag) }
+        let firstStack=before.renderOrder,secondStack=after.renderOrder,clock=before.frameClock
+        let frames=gripPaintFrames(cut)
+        func pose(_ p:Project,_ frame:Int,_ time:Double) -> Pose {
+            var f=p
+            f.camera.exposureFrameTime=clock.seconds(frame)
+            return Pose.unprojected(project:f,time:time)
+        }
+        for frame in frames {
+            try Task.checkCancellation()
+            let time=clock.seconds(frame)
+            let a=pose(before,frame,time)
+            guard let oldM=a.layerTransform[id],a.isVisible(prop) else { continue }
+            let anchor=oldM.apply(prop.pivot)
+            let candidates:[Layer]
+            if span.contains(frame) {
+                let visible=oldBridge.filter(a.isVisible)
+                guard visible.count==1,let marker=turnMarker("director:turn-grip",in:visible,pose:a)?.first,
+                      marker.distance(to:anchor)<=1e-4 else { continue }
+                candidates=visible
+            } else {
+                // Geometric owner(s), not the first key with a matching
+                // name. During a shared hold both palms may be eligible.
+                var used=Set<UUID>()
+                candidates=contacts.compactMap { contact in
+                    guard contact.frames.contains(frame),contact.peer==nil,contact.prop==id,
+                          contact.anchor==prop.pivot,
+                          let arm=a.layerAt(contact.palm.layer),
+                          let palm=FilmPerformanceAudit.point(contact.palm,in:a),palm.distance(to:anchor)<=1e-4,
+                          used.insert(arm.id).inserted else { return nil }
+                    return arm
+                }
+            }
+            for arm in candidates {
+                var approved:[GripPaintWitness]? = []
+                let original=readGripPaint(arm:arm,prop:prop,grip:anchor,pose:a,stack:firstStack,evidence:&approved)
+                guard original == .sleeveCover || original == .paintedContact,
+                      let proof=approved,!proof.isEmpty else { continue }
+                let failed=DirectionFailure("F"+String(frame)+" 的原有握点画稿、颜色或遮挡顺序会被返修改变，已保留原镜。")
+                let b=pose(after,frame,time)
+                if span.contains(frame),newBridge.filter(b.isVisible).map(\.id) != [arm.id] { throw failed }
+                guard let updated=b.layerAt(arm.id),let m=b.layerTransform[id],b.isVisible(editedProp) else { continue }
+                let nextAnchor=m.apply(editedProp.pivot)
+                var current:[GripPaintWitness]? = []
+                let outcome=readGripPaint(arm:updated,prop:editedProp,grip:nextAnchor,pose:b,stack:secondStack,evidence:&current)
+                if outcome == .openGap { throw failed }
+                if outcome != .indeterminate,let current,!current.isEmpty {
+                    guard original==outcome,proof.count==current.count,
+                          zip(proof,current).allSatisfy({ $0.0.agrees(with:$0.1) }) else { throw failed }
+                } else {
+                    // An unknown overall result is not a failure. If the
+                    // same previously measured layers are still supported,
+                    // independently compare their actual ordered paint.
+                    let wanted=Set(proof.map(\.layer))
+                    let ordered=secondStack.filter { wanted.contains($0.id) }
+                    guard ordered.count==proof.count else { continue }
+                    var room=4096
+                    let exact=ordered.compactMap { row -> GripPaintWitness? in
+                        guard ordinaryGripParents(row,in:b) else { return nil }
+                        return GripDrawing(layer:row,pose:b,budget:&room)?.localWitness(layer:row.id,grip:nextAnchor)
+                    }
+                    if exact.count==proof.count,
+                       !zip(proof,exact).allSatisfy({ $0.0.agrees(with:$0.1) }) { throw failed }
+                }
+            }
+        }
     }
 
     private struct GripPaintReport {
@@ -6222,13 +6382,8 @@ enum DirectorStage {
     }
 
     private static func gripPaintReport(_ take:TurnHandoff,cut:Range<Int>,in p:Project) throws -> GripPaintReport {
-        let span=take.span,phase=take.phase
-        // Bounded witnesses of original, turning, settled, shared, and
-        // receiving phases; no claim about frames between these probes.
-        let exchange=phase.lowerBound+(phase.count-1)/2
-        let chosen = [span.lowerBound-1,span.lowerBound,span.lowerBound+span.count/2,
-                      span.upperBound-1,span.upperBound,exchange-1,exchange+1,cut.upperBound-1]
-        let frames=Set(chosen.filter(cut.contains)).sorted(), clock=p.frameClock
+        let span=take.span
+        let frames=gripPaintFrames(cut),clock=p.frameClock
         guard p.layers.count <= 256,p.bones.count <= 1024 else {
             return GripPaintReport(counts:[.indeterminate:frames.count],gaps:[],samples:frames.count)
         }
@@ -6334,6 +6489,30 @@ enum DirectorStage {
     typealias HandoffCarry = Project.ProductionSource.HandoffCarry
     private static let heldPropFailure = DirectionFailure("交接后的同场持物未通过逐帧或切点检查；道具必须留在同一只实画近手。未保存变更。")
     private static let heldWalkFailure = DirectionFailure("接物后退步未通过原侧面站姿、接切或原画双脚逐帧复检。未替换道具、改机位或强行走位。")
+    private static let closeUpGripCue = "手和道具全程入镜"
+    private static let closeUpGripUnsupported = DirectionFailure("「手和道具全程入镜」只核对同场递交后紧接的接物者原侧面特写，人物须原地站定。请保留这两个相邻镜头。")
+    private static let closeUpGripCropped = DirectionFailure("接物者特写裁到了握点或道具轮廓，未通过全程入镜核对。未改机位；请用构图更宽的镜头并自行确认，或移除入镜要求，仅保留持物连续性。")
+
+    /// Read a standalone control in the original visual beat, not quoted
+    /// dialogue or provider shot names. Preserve punctuation for shot alignment.
+    static func authoredHandoffGripShots(_ brief:String) -> Set<Int> {
+        guard let body=FilmAgentStory.storyBody(FilmAgentStory.routingBrief(brief)),
+              body.utf8.count<=4800,body.contains(closeUpGripCue) else { return [] }
+        let pattern = #"“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|‘[^’]*(?:’|$)|"[^"]*(?:"|$)|'[^']*(?:'|$)|《[^》]*(?:》|$)|«[^»]*(?:»|$)|‹[^›]*(?:›|$)|【[^】]*(?:】|$)|（[^）]*(?:）|$)|\([^)]*(?:\)|$)"#
+        guard let quotes=try? NSRegularExpression(pattern:pattern) else { return [] }
+        let clean=NSMutableString(string:body)
+        for match in quotes.matches(in:body,range:NSRange(body.startIndex...,in:body)).reversed() {
+            let protected=clean.substring(with:match.range).replacingOccurrences(of:closeUpGripCue,with:"")
+            clean.replaceCharacters(in:match.range,with:protected)
+        }
+        let beats=FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats(clean as String))
+        return Set(beats.indices.filter { i in
+            guard let beat=beats[i] else { return false }
+            return beat.components(separatedBy:CharacterSet(charactersIn:"，,")).contains {
+                $0.trimmingCharacters(in:.whitespacesAndNewlines) == closeUpGripCue
+            }
+        })
+    }
 
     private static func handoffRetreatBeats(_ brief:String) -> [String?] {
         let visual=FilmAgentStory.routingBrief(brief)
@@ -6409,10 +6588,14 @@ enum DirectorStage {
 
     /// Read actual blocking and owner history, not a phrase such as “接住”.
     /// Alongside the existing stationary hold, certify one independent
-    /// short departure immediately after a real give; no alternate view,
-    /// close-up, scene recall or moving exchange enters this proof.
+    /// short departure or stationary receiver reaction immediately after a
+    /// real give. A reaction does not itself require a visible grip.
     private static func handoffCarryPlan(_ board:DirectorBoard,brief:String,seconds:Int,in p:Project) throws -> [HandoffCarry] {
-        guard board.needsHandoff else { return [] }
+        let gripShots=authoredHandoffGripShots(brief)
+        guard board.needsHandoff else {
+            if !gripShots.isEmpty { throw closeUpGripUnsupported }
+            return []
+        }
         try board.validateClock(seconds)
         let places=try FilmAgentStory.locations(brief,board:board)
         let staging=try FilmSceneContinuity.plan(board,brief:brief,places:places)
@@ -6420,6 +6603,7 @@ enum DirectorStage {
         let walkRuns=try board.validateContinuousWalk(brief:brief,seconds:seconds)
         let retreatBeats=handoffRetreatBeats(brief)
         var run:(name:String,actor:Int)?
+        var validatedGripShots=Set<Int>()
         var result=[HandoffCarry]()
         for (i,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
@@ -6432,9 +6616,12 @@ enum DirectorStage {
             let claim=i>0 && board.shots[i-1].handoff == .give && board.cast.count==2 && (0...1).contains(actor) &&
                 retreatBeats.indices.contains(i) && authoredHandoffRetreat(retreatBeats[i],actor:board.cast[actor].name,
                                                                            other:board.cast[1-actor].name)
+            let closeUp=i>0 && board.cast.count==2 && board.shots[i-1].handoff == .give &&
+                board.shots[i-1].receivingActor==actor &&
+                DirectorBoard.focusIndex(shot.lens,count:board.cast.count)==actor
             guard i>0,places[i-1].utf8.elementsEqual(places[i].utf8),cuts[i].count>=3,
                   board.cast.indices.contains(actor),shot.moves.indices.contains(actor),
-                  ["全景","双人"].contains(shot.lens),!hasContactOutsideHold(shot,owner:actor),
+                  closeUp || ["全景","双人"].contains(shot.lens),!hasContactOutsideHold(shot,owner:actor),
                   staging[i].recalled == nil,staging[i-1].end[actor] == staging[i].start[actor],
                   owners[i-1][key] == actor,owners[i][key] == actor,
                   shot.prop == nil || (shot.prop == key && (shot.carry == nil || shot.carry == actor))
@@ -6446,6 +6633,16 @@ enum DirectorStage {
             let walk=handoffRetreatMark(board,shot:i,actor:actor,beats:retreatBeats,clips:cuts,places:places,staging:staging,walks:walkRuns)
             if claim,walk==nil { throw heldWalkFailure }
             guard still || walk != nil else { run=nil;continue }
+            let reaction:HandoffCarry.CloseUp?
+            if closeUp {
+                guard still,walk==nil,(12...240).contains(cuts[i].count),shot.actorView==nil,shot.turnIntoView != true,
+                      shot.cameraTiming==nil,shot.focusTiming==nil,shot.duel==nil,shot.walkExchange==nil,
+                      shot.gestureTiming==nil,shot.originalPerformance==nil,shot.listenerReaction==nil,
+                      staging[i-1].end==staging[i].start,staging[i].start==staging[i].end,!staging[i].matchCamera,
+                      shot.moves.allSatisfy({ ["静候","表情","点头","摇头"].contains($0) }) else { run=nil;continue }
+                reaction=gripShots.contains(i) ? .gripInFrame : .stageOnly
+                if reaction == .gripInFrame { validatedGripShots.insert(i) }
+            } else { reaction=nil }
             let items=p.layers.filter { $0.tags.contains("film-prop:"+key) }
             let palm=try transferPalm(actor,board:board,in:p,failed:heldPropFailure)
             guard items.count == 1,let prop=items.first,let bone=palm.boundBoneIDs.last else { throw heldPropFailure }
@@ -6456,14 +6653,16 @@ enum DirectorStage {
                       root.tags.contains("director:drawn-foot-lock:\(i+1):shutter") else { throw heldWalkFailure }
             }
             result.append(.init(preceding:cuts[i-1],following:cuts[i],owner:.init(bone:bone,layer:palm.id),
-                                actor:actor,prop:prop.id,name:key,walk:walk))
+                                actor:actor,prop:prop.id,name:key,walk:walk,closeUp:reaction))
         }
+        guard gripShots==validatedGripShots else { throw closeUpGripUnsupported }
         // Bound the whole staging pass, not just each individual cut. The
         // reserve includes editable-tree key construction and independent
         // centre/default-ray/seam readback. Failure never mutates the take.
         let frames=result.reduce(0) { $0+$1.following.count }
-        let evaluations=frames*12+result.count*12
-        guard result.count<=24,frames<=1440,
+        let projectedFrames=result.filter { $0.closeUp == .gripInFrame }.reduce(0) { $0+$1.following.count }
+        let evaluations=frames*12+result.count*12+projectedFrames*6
+        guard result.count<=24,frames<=1440,projectedFrames<=480,
               evaluations<=6_000_000/max(1,p.bones.count+p.layers.count) else { throw heldPropFailure }
         return result
     }
@@ -6486,6 +6685,8 @@ enum DirectorStage {
               record.preceding.lowerBound>=0,!record.preceding.isEmpty,
               record.preceding.upperBound == record.following.lowerBound,record.following.count>=3,
               record.following.upperBound<=total,(0...1).contains(record.actor),
+              record.closeUp==nil || (record.walk==nil && (12...240).contains(record.following.count) &&
+                  p.camera.multiplane?.enabled != true),
               !record.name.isEmpty,record.name.utf8.count<=288,
               let prop=p.layer(record.prop),prop.parentID==nil,prop.kind == .vector,
               prop.boundBoneIDs.isEmpty,prop.art?.shapes.isEmpty == false,!prop.bounds.isEmpty,
@@ -6613,9 +6814,27 @@ enum DirectorStage {
                      mark:mark,cut:cut,clock:p.frameClock)
     }
 
+    private static func requireCloseUpGrip(_ record:HandoffCarry,prop:Layer,at stamp:TurnExposureSample,in p:Project) throws {
+        let projected=stamp.pose(in:p),camera=projected.camera
+        guard projected.depthPlanes==nil,projected.isVisible(prop),
+              let box=EvaluatedFraming.bounds(prop.id,pose:projected),
+              let palm=FilmPerformanceAudit.point(record.owner,in:projected),palm.x.isFinite,palm.y.isFinite,
+              camera.zoom.isFinite,camera.zoom>0,camera.center.x.isFinite,camera.center.y.isFinite,
+              p.canvasWidth.isFinite,p.canvasWidth>2,p.canvasHeight.isFinite,p.canvasHeight>2 else {
+            throw closeUpGripCropped
+        }
+        // Conservative evaluated vector box plus one pixel of screen reserve.
+        // This cannot certify individual fingers, masks, or pixel occlusion.
+        let w=(p.canvasWidth*0.5-1)/camera.zoom,h=(p.canvasHeight*0.5-1)/camera.zoom
+        guard w.isFinite,h.isFinite,min(box.minX,palm.x)>=camera.center.x-w,max(box.maxX,palm.x)<=camera.center.x+w,
+              min(box.minY,palm.y)>=camera.center.y-h,max(box.maxY,palm.y)<=camera.center.y+h else {
+            throw closeUpGripCropped
+        }
+    }
+
     /// Native readback combines exact integer/half clocks with the default
-    /// renderer's actual (not manually clamped) shutter rays. This measures
-    /// the stage-space pivot and basis, not occlusion or camera-on-screen pixels.
+    /// renderer's actual (not manually clamped) shutter rays. All holds need
+    /// native geometry; only explicit grip coverage checks the camera too.
     static func verifyHandoffCarry(_ record:HandoffCarry,in p:Project) throws -> Int {
         let (prop,arm)=try carryLayers(record,in:p),clock=p.frameClock
         let times=try carryKeyTimes(record,in:p)
@@ -6630,6 +6849,20 @@ enum DirectorStage {
         let referencePose=stageCarryPose(.init(frame:outgoing,time:clock.seconds(outgoing)),in:p)
         guard let reference=referencePose.layerTransform[prop.id],reference.array.allSatisfy(\.isFinite) else { throw heldPropFailure }
         let departure=try handoffDeparture(record,arm:arm,reference:referencePose,in:p)
+        let reactionRoot:Layer?
+        let reactionBasis:AffineTransform?
+        if record.closeUp != nil {
+            guard let root=arm.parentID.flatMap({ p.layer($0) }),referencePose.effectiveOpacity(root)>0.001,
+                  let basis=referencePose.layerTransform[root.id],basis.array.allSatisfy(\.isFinite) else {
+                throw heldPropFailure
+            }
+            reactionRoot=root;reactionBasis=basis
+        } else { reactionRoot=nil;reactionBasis=nil }
+        if record.closeUp == .gripInFrame {
+            guard let art=prop.art,art.shapes.count<=64,
+                  art.shapes.reduce(0,{ $0+$1.commands.count })<=512,
+                  (p.bones.count+p.layers.count)*times.count<=750_000 else { throw closeUpGripCropped }
+        }
         @discardableResult func check(_ stamp:TurnExposureSample) throws -> Vec2 {
             let pose=stageCarryPose(stamp,in:p)
             guard pose.isVisible(prop),let matrix=pose.layerTransform[prop.id],
@@ -6637,7 +6870,15 @@ enum DirectorStage {
                     .allSatisfy({ abs($0) <= 1e-6 }),
                   let palm=FilmPerformanceAudit.point(record.owner,in:pose),
                   matrix.apply(prop.pivot).distance(to:palm)<1e-4 else { throw heldPropFailure }
-            if record.following.contains(stamp.frame) { try departure?.verify(pose,stamp:stamp) }
+            if let root=reactionRoot,let basis=reactionBasis {
+                guard pose.effectiveOpacity(root)>0.001,let m=pose.layerTransform[root.id],
+                      [m.a-basis.a,m.b-basis.b,m.c-basis.c,m.d-basis.d].allSatisfy({ abs($0)<=1e-6 }),
+                      m.apply(root.pivot).distance(to:basis.apply(root.pivot))<=1e-4 else { throw heldPropFailure }
+            }
+            if record.following.contains(stamp.frame) {
+                try departure?.verify(pose,stamp:stamp)
+                if record.closeUp == .gripInFrame { try requireCloseUpGrip(record,prop:prop,at:stamp,in:p) }
+            }
             return palm
         }
         let entering=record.following.lowerBound
@@ -6913,6 +7154,7 @@ enum DirectorStage {
             throw DirectionFailure("没有找到通过安全框验证的构图修正。")
         }
         try preserveInstalledHandoffCarry(cut:cuts[i],before:project,after:candidate)
+        try protectTurnGripPaint(source.shots[i].contacts ?? [],cut:cuts[i],before:project,after:candidate)
         try ProjectFile.validate(candidate)
         return candidate
     }
@@ -6968,6 +7210,7 @@ enum DirectorStage {
         }
         candidate.productionSource?.shots[i].nod?.strength = strength
         try preserveInstalledHandoffCarry(cut:cut,before:project,after:candidate)
+        try protectTurnGripPaint(source.shots[i].contacts ?? [],cut:cut,before:project,after:candidate)
         try ProjectFile.validate(candidate)
         return candidate
     }
@@ -8721,6 +8964,8 @@ enum FilmShotVersions {
         source.shots[index] = shot
         candidate.productionSource = source
         try DirectorStage.preserveInstalledHandoffCarry(cut:cut,before:project,after:candidate)
+        let installed=project.productionSource?.shots[index].contacts ?? []
+        try DirectorStage.protectTurnGripPaint(installed,cut:cut,before:project,after:candidate)
         try ProjectFile.validate(candidate)
         return candidate
     }
@@ -9034,6 +9279,7 @@ enum FilmPerformanceAudit {
                       m.apply(item.pivot).distance(to:left) <= 1e-4,
                       n.apply(edited.pivot).distance(to:right) <= 1e-4 else { throw failed }
             }
+            try DirectorStage.protectTurnGripPaint(contacts,cut:cut,before:before,after:after)
         }
     }
 

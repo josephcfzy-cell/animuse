@@ -1495,6 +1495,7 @@ extension AppModel {
         let visualConsent = DirectorVisualConsent.split(fullRaw)
         let controls = FilmAgentStory.productionControls(visualConsent.story)
         let originalBrief = controls.story
+        let authoredGripShots = DirectorStage.authoredHandoffGripShots(originalBrief)
         let isEpisode = assets.stageEpisode != nil
         let reuseCast = isEpisode ? assets.episodeCast != nil : controls.reuseCast
         let lockAdaptation = controls.lockAdaptation
@@ -1659,7 +1660,10 @@ extension AppModel {
                     throw DirectionFailure("云端视觉审片只允许本次完全原创的画面；不上传附件、已有工程素材或用户图片。")
                 }
             }
-            if adaptation == nil, dubbing == nil, !lockAdaptation, FilmAgentStory.isNovelEntry(raw),
+            // Exact grip coverage must stay in the user's original shot.
+            // Do not delegate splitting or merging that authored timeline.
+            if adaptation == nil, dubbing == nil, !lockAdaptation, authoredGripShots.isEmpty,
+               FilmAgentStory.isNovelEntry(raw),
                !request.localOnly, !DirectorRequest.requestsLocalOnly(raw), effectivePlannerKind == .cloud,
                !ChatTaskPrivacy.sensitive(raw,keys:[cloudAPIKey,miMoAPIKey]),
                let plan = try? DirectorNovelAdaptation.Source(raw), plan.canEdit {
@@ -1698,6 +1702,9 @@ extension AppModel {
             let room = FilmAtmosphereBridge.directive(duck.0)
             let foley = FilmFoleyRequest(room.story)
             let brief = foley.story, dialogueFirst = duck.1
+            guard DirectorStage.authoredHandoffGripShots(brief)==authoredGripShots else {
+                throw DirectionFailure("原文中的持物入镜要求与旧分镜的位置不同。请以原文新开成片，旧稿未改。")
+            }
             voicePlan.story = brief
             if room.enabled {
                 try FilmAtmosphereBridge.check(brief,hasImportedMaster:assets.source?.audio != nil)
@@ -3418,7 +3425,12 @@ extension AppModel {
             try check()
             let carryByStart = Dictionary(uniqueKeysWithValues:carriedProps.map { ($0.following.lowerBound,$0) })
             for hold in carriedProps {
-                let motion=hold.walk == nil ? "持物" : "短步持物 · 原侧向与双脚"
+                let motion:String
+                switch hold.closeUp {
+                case .some(.stageOnly): motion="接物者特写持物 · 只核对舞台连续性，持物的手和道具可出画"
+                case .some(.gripInFrame): motion="接物者特写持物 · 已核对握点与道具边界入镜，不判定遮挡"
+                case .none: motion=hold.walk == nil ? "持物" : "短步持物 · 原侧向与双脚"
+                }
                 filmAgent.steps.append("切接后\(motion) · \(hold.name) · \(board.cast[hold.actor].name) · F\(hold.following.lowerBound)–F\(hold.following.upperBound-1) 及默认快门、切点已核验")
             }
             if let markers = film.markers, markers.count == board.shots.count {

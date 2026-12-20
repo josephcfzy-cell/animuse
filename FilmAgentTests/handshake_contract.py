@@ -130,6 +130,28 @@ linked("Animuse/App/DirectorStage.swift","static func preserveInstalledHandoffCa
 linked("Animuse/App/AppModel+FilmAgent.swift","let carriedProps = try await worker.handoffCarryNotes(","let carry=carryByStart[cut.lowerBound]",
        "contacts:contacts","handoffCarry:carry","try stage(film,seed,cast)")
 
+# A recipient close-up turns on native holding independently of projected crop.
+linked("Animuse/App/DirectorStage.swift", "static func authoredHandoffGripShots(", "FilmAgentStory.routingBrief(brief)",
+       "quotes.matches(in:body", "replacingOccurrences(of:closeUpGripCue,with:",
+       "FilmAgentStory.shotBeatAlignment", "beat.components(separatedBy:CharacterSet(charactersIn:",
+       "== closeUpGripCue")
+linked("Animuse/App/DirectorStage.swift","private static func handoffCarryPlan(",
+       "let gripShots=authoredHandoffGripShots(brief)", "board.shots[i-1].handoff == .give",
+       "board.shots[i-1].receivingActor==actor", "DirectorBoard.focusIndex(shot.lens,count:board.cast.count)==actor",
+       "closeUp ||", "let reaction:HandoffCarry.CloseUp?", "staging[i-1].end==staging[i].start",
+       "staging[i].start==staging[i].end", "reaction=gripShots.contains(i) ? .gripInFrame : .stageOnly",
+       "closeUp:reaction", "guard gripShots==validatedGripShots", "projectedFrames<=480")
+linked("Animuse/App/DirectorStage.swift","private static func requireCloseUpGrip(",
+       "stamp.pose(in:p)", "projected.depthPlanes==nil", "EvaluatedFraming.bounds(prop.id,pose:projected)",
+       "FilmPerformanceAudit.point(record.owner,in:projected)", "min(box.minX,palm.x)", "max(box.maxY,palm.y)")
+linked("Animuse/App/DirectorStage.swift","static func verifyHandoffCarry(", "reactionBasis=basis",
+       "let pose=stageCarryPose(stamp,in:p)", "m.apply(root.pivot).distance(to:basis.apply(root.pivot))<=1e-4",
+       "record.closeUp == .gripInFrame { try requireCloseUpGrip(", "previous.distance(to:next)<=0.25")
+linked("Animuse/App/AppModel+FilmAgent.swift","let authoredGripShots = DirectorStage.authoredHandoffGripShots(originalBrief)",
+       "authoredGripShots.isEmpty", "DirectorStage.authoredHandoffGripShots(brief)==authoredGripShots",
+       "case .some(.stageOnly)", "case .some(.gripInFrame)", "handoffCarry:carry")
+linked("Animuse/Core/Project.swift","enum CloseUp: String, Codable, Hashable", "case stageOnly, gripInFrame", "var closeUp:CloseUp? = nil")
+
 linked("Animuse/App/FilmAgentStory.swift", "let receiver = shot.finalHolder")
 linked("NativeTests/ProductionAgentTests.swift", "testDirectTransferChecksDirectionPriorOwnerAndFinalClock",
        "testDirectTransferAndWithdrawalReopenAndRetainTheCorrectGrip", "ProjectFile.decode",

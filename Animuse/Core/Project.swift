@@ -3849,6 +3849,9 @@ public struct Project: Codable, Hashable {
                 let from:Int
                 let to:Int
             }
+            enum CloseUp: String, Codable, Hashable {
+                case stageOnly, gripInFrame
+            }
             let preceding: Range<Int>
             let following: Range<Int>
             let owner: Contact.Palm
@@ -3857,6 +3860,9 @@ public struct Project: Codable, Hashable {
             let name: String
             // Older certified stationary continuations have no walk proof.
             var walk:Walk? = nil
+            // Geometry-only reaction by default; a separately authored cue can
+            // require camera containment in addition to the stage-space check.
+            var closeUp:CloseUp? = nil
         }
         struct MotionVersion: Codable, Hashable {
             struct Change: Codable, Hashable {

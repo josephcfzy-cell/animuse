@@ -262,7 +262,8 @@ extension DialogueHandoffSequenceTests {
         XCTAssertThrowsError(try board.validateGestures(brief:turnAfterGiving,seconds:10))
     }
 
-    private func compileTurnThenGive(giver:Int,brief:String? = nil,stageFrontMouths:Bool = false) throws -> Project {
+    private func compileTurnThenGive(giver:Int,brief:String? = nil,stageFrontMouths:Bool = false,
+                                     recipientSleeve:Bool = false) throws -> Project {
         let grip = DirectorPart("近臂",0,-265,"FA5511 M -12 -274 L 12 -274 L 12 -42 L -12 -42 Z")
             .withLimb(.init(hinge:Vec2(0,-165),tip:Vec2(0,-65),end:Vec2(0,-45)))
         let base = DirectorFixture.drawing.filter { $0.joint != "近臂" }+[grip]
@@ -276,7 +277,17 @@ extension DialogueHandoffSequenceTests {
                 221100 M 9 -336 L 17 -342 L 25 -334 L 16 -330 Z
                 """) : piece
         }
-        let sources:[DirectorStage.Source] = [.drawing(base),.drawing(base.map { $0.lookingLeft() })]
+        let sleeve=DirectorPart("近袖口",0,-64,"84466E M -21 -98 L 21 -98 L 21 -28 L -21 -28 Z")
+        let sources:[DirectorStage.Source] = [0,1].map { actor in
+            let art=base+(recipientSleeve && actor != giver ? [sleeve] : [])
+            return .drawing(actor == 0 ? art : art.map { $0.lookingLeft() })
+        }
+        let paint:DirectorPropDrawing? = recipientSleeve ? .init(paths:[
+            "FFBA46 M -52 -30 L 52 -30 L 52 30 L -52 30 Z",
+            "CB6E2A M -50 15 L 50 15 L 50 29 L -50 29 Z",
+            "F9D173 M -48 -29 L 48 -29 L 48 -14 L -48 -14 Z",
+            "D88C36 M -29 -10 L -4 -10 L -4 -3 L -29 -3 Z"
+        ]) : nil
         let fixture = turnThenGive(giver)
         var angle = giver == 0 ? front : front.map { $0.lookingLeft() }
         if stageFrontMouths {
@@ -284,7 +295,56 @@ extension DialogueHandoffSequenceTests {
             angle[head].frontMouths = Self.fixtureMouths
         }
         return try DirectorStage.compile(fixture.board,brief:brief ?? fixture.brief,seconds:10,sources:sources,
-                                         original:Project(),includeScenery:false,actorAngles:[fixture.view:angle])
+                                         original:Project(),includeScenery:false,originalProps:paint.map { ["star":$0] },
+                                         actorAngles:[fixture.view:angle])
+    }
+
+    func testTurnHandoffRetakeRejectsChangedLocalSleeveInkNotUnrelatedCamera() throws {
+        let fixture=turnThenGive(0),board=fixture.board,cuts=board.cuts(10),cut=cuts[2]
+        var film=try compileTurnThenGive(giver:0,recipientSleeve:true)
+        let contacts=try FilmPerformanceAudit.inspect(board,cuts:cuts,project:film)[2].contacts
+        // The accepted terminal receiver picture is one of the production
+        // guard's bounded grip-paint sampling landmarks.
+        let witness=cut.upperBound-1
+        XCTAssertTrue(contacts.contains { $0.prop != nil && $0.frames.contains(witness) })
+        let marks=try XCTUnwrap(film.markers)
+        film.productionSource = .init(text:fixture.brief,shots:cuts.indices.map { i in
+            .init(marker:marks[i].id,frames:cuts[i],source:[],canReframe:false,contacts:i == 2 ? contacts : nil)
+        })
+        let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+        let hand=try DirectorStage.transferPalm(1,board:board,in:saved,failed:DirectionFailure("Fixture recipient arm missing"))
+        let sleeve=try XCTUnwrap(saved.layers.first { $0.parentID == hand.parentID && $0.name.hasSuffix(" · 近袖口") })
+        let prop=try XCTUnwrap(saved.layers.first { $0.tags.contains("film-prop:star") })
+        let stamp=DirectorStage.TurnExposureSample(frame:witness,time:saved.frameClock.seconds(witness))
+        let sample=stamp.pose(in:saved)
+        let grip=try XCTUnwrap(FilmPropFoley.Grip.layer(hand.id).point(in:saved,pose:sample))
+        let order=saved.renderOrder.map(\.id)
+        let armOrder=try XCTUnwrap(order.firstIndex(of:hand.id)),sleeveOrder=try XCTUnwrap(order.firstIndex(of:sleeve.id))
+        XCTAssertLessThan(armOrder,sleeveOrder)
+        XCTAssertLessThan(sleeveOrder,try XCTUnwrap(order.firstIndex(of:prop.id)))
+        XCTAssertEqual(DirectorStage.gripPaintState(arm:hand,prop:prop,grip:grip,pose:sample,stack:saved.renderOrder),.sleeveCover)
+        XCTAssertNoThrow(try FilmPerformanceAudit.preserves(contacts,cut:cut,before:saved,after:saved))
+        var cameraOnly=saved
+        let panTime=saved.frameClock.seconds(witness)
+        cameraOnly.camera.y.setKey(time:panTime,value:420,easing:.segmentStep)
+        cameraOnly.camera.zoom.setKey(time:panTime,value:2.4,easing:.segmentStep)
+        let crop=stamp.pose(in:cameraOnly).camera
+        XCTAssertGreaterThan((grip.y-crop.center.y)*crop.zoom,saved.canvasHeight/2,
+                             "The approved ink remains on stage even if this test camera excludes the grip")
+        XCTAssertNotEqual(cameraOnly.camera,saved.camera)
+        XCTAssertNoThrow(try FilmPerformanceAudit.preserves(contacts,cut:cut,before:saved,after:cameraOnly),
+                         "The local contour witness is independent of camera framing")
+        var changed=saved
+        let si=try XCTUnwrap(changed.layerIndex(sleeve.id))
+        var ink=try XCTUnwrap(changed.layers[si].art)
+        ink.shapes[0].fillHex="#345C8E"
+        changed.layers[si].art=ink
+        XCTAssertEqual(changed.bones,saved.bones)
+        XCTAssertEqual(changed.layer(prop.id),saved.layer(prop.id))
+        let changedPose=stamp.pose(in:changed)
+        XCTAssertEqual(FilmPropFoley.Grip.layer(hand.id).point(in:changed,pose:changedPose),grip,
+                       "Known coordinates alone would miss a retake modifying approved sleeve pigment")
+        XCTAssertThrowsError(try FilmPerformanceAudit.preserves(contacts,cut:cut,before:saved,after:changed))
     }
 
     func testSameShotTurnThenGiveReopensWithOnePropAndVerifiedPalms() throws {
