@@ -44,3 +44,9 @@ ANIMUSE_DYNAMICS_EVIDENCE="$PWD/ClothChatProof" bash StudioChatTests/run.sh
 边界：这是在二维局部坐标中，从原画到当前提议轮廓的线性位移限制（每圈最多 192 个展平点）；不能证明连续时间内每个实际渲染帧或未采样的贝塞尔弧无交叉。没有跨衣片图层接触力、摩擦、厚度、任意布网格或三维自碰撞。角色相互碰撞另由投影代理和采样审查处理，不能代替完整人体物理。与 [Moho 官方 Dynamics / Physics 说明](https://moho.lostmarble.com/pages/features) 比较，也不据此称两套引擎已全面对齐。
 
 可在不编译时运行 `python3 FilmAgentTests/cloth_lobe_contract.py`：源码入口核对、独立分离轴算例，以及用运动线段方向多项式的事件时间判定检查帧间穿越。原生 XCTest 为 `testDrapeGuardsDiagonalAndConcavePaintIslandsButAllowsAuthoredOverlap`，仍需后续使用 Apple 工具链运行。两者都不是整片美术审片。
+
+### 改一镜，不把披风动作带进下一镜
+
+连续两个镜头可共用服饰烘焙区间。即使下一镜的骨骼和图层关键帧都没被改动，实时随动仍可能读到前一镜最多 0.35 秒的根部或衣片运动。模型的单镜动作提案、恢复上一版和重做，在提交前都会核对受影响窗口内邻镜的实际服饰轮廓和可见性。核对时间包含整数帧和共享的全局/滚动快门采样点；不通过会指出镜外帧和衣片，不会截断既有连续动作、覆盖邻镜或自动应用。建议把返修移早，让随动在切镜前结束。这里没有覆盖任意材质效果或整帧像素比较。
+
+源码及数值回归：`python3 FilmAgentTests/wardrobe_retake_contract.py`。原生测试为 `AnimuseNativeTests/DrawnVoiceStoryReviewTests/testRetakeRefusesLiveWardrobeLeakAfterAnOtherwiseExactCut`，须后续 Apple 构建验证。

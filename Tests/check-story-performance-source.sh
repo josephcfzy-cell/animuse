@@ -22,7 +22,7 @@ for check in \
     StudioChatTests/tool_fade_contract.py StudioChatTests/tool_nod_contract.py \
     MotionTrackingTests/reseed_reference.py \
     FilmAgentTests/score_contract.py FilmAgentTests/timed_lens_contract.py FilmAgentTests/gesture_contract.py \
-    FilmAgentTests/light_contract.py FilmAgentTests/trail_contract.py FilmAgentTests/handshake_contract.py FilmAgentTests/series_package_contract.py \
+    FilmAgentTests/light_contract.py FilmAgentTests/trail_contract.py FilmAgentTests/handshake_contract.py FilmAgentTests/series_package_contract.py FilmAgentTests/continuous_review_contract.py \
     Tests/staged-character-contract.py
 do
     python3 "$check"

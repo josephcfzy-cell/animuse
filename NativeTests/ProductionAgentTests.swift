@@ -33,6 +33,62 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertTrue(shot.duelBeats(40..<100).isEmpty)
     }
 
+    func testVisualConsecutiveWindowsUseNativeTransitionAndStayInsideCut() throws {
+        typealias Window = DirectorVisualReview.EventWindow
+        XCTAssertNil(Window(.turnExit,anchor:10,cut:10..<11))
+        XCTAssertNil(Window(.turnExit,anchor:11,cut:10..<12))
+        XCTAssertNil(Window(.turnExit,anchor:13,cut:10..<13))
+        XCTAssertEqual(Window(.turnExit,anchor:10,cut:10..<15)?.frames,[10,11,12])
+        XCTAssertEqual(Window(.turnExit,anchor:14,cut:10..<15)?.frames,[12,13,14])
+
+        var shot = DirectorBoard.Shot(beat:"递交",lens:"双人",moves:["静候","静候"],end:[39,61],weight:2)
+        shot.location = "站台"
+        shot.handoff = .give
+        shot.carry = 0
+        shot.prop = "star"
+        for n in 48...240 {
+            let cut=100..<(100+n)
+            let w=try XCTUnwrap(DirectorVisualReview.eventWindow(shot,cut:cut))
+            XCTAssertEqual(w.event,.transfer)
+            let next = 100+n/2
+            XCTAssertEqual(w.frames,[next-1,next,next+1])
+            XCTAssertTrue(w.frames.allSatisfy(cut.contains))
+            for j in 0..<3 { XCTAssertTrue(w.caption.contains("image \(j+1) = F\(w.frames[j])")) }
+            let plan=try DirectorVisualReview.samplingPlan(shots:[shot,shot],cuts:[cut,(100+n)..<(100+2*n)])
+            XCTAssertTrue(plan.allSatisfy { $0.reference == nil && $0.reserved == nil })
+        }
+        let cut = 100..<201
+        shot.handoff = .withdraw
+        XCTAssertEqual(DirectorVisualReview.eventWindow(shot,cut:cut)?.frames,[167,168,169])
+        XCTAssertNil(DirectorVisualReview.eventWindow(shot,cut:100..<147))
+        shot.handoff = nil
+        shot.carry = nil
+        shot.moves = ["抛出","接住"]
+        let catchBeat=try XCTUnwrap(DirectorVisualReview.eventWindow(shot,cut:cut))
+        XCTAssertEqual(catchBeat.event,.catchGrip)
+        XCTAssertEqual(catchBeat.anchor,DirectorStage.flightFrames(cut).arrival)
+
+        shot.prop = nil; shot.moves = ["静候","静候"]
+        shot.actorView = .init(actor:0,angle:.back)
+        shot.turnIntoView = true
+        let turn=try XCTUnwrap(DirectorVisualReview.eventWindow(shot,cut:cut))
+        XCTAssertEqual(turn.event,.turnExit)
+        XCTAssertEqual(turn.anchor,DirectorBoard.actorTurnSpan(cut).upperBound)
+        XCTAssertEqual(turn.frames,[120,121,122])
+        shot.actorView = nil; shot.turnIntoView = nil
+        XCTAssertNil(DirectorVisualReview.eventWindow(shot,cut:cut))
+
+        shot.listenerReaction = .init(actor:1,toward:0,timing:.init(start:36,peak:61,release:80,end:100))
+        let reaction=try XCTUnwrap(DirectorVisualReview.eventWindow(shot,cut:cut))
+        XCTAssertEqual(reaction.event,.reactionPeak)
+        XCTAssertEqual(reaction.anchor,shot.reactionWindow(cut)?.peak)
+        XCTAssertEqual(reaction.frames,[160,161,162])
+        XCTAssertNotEqual(reaction.frames,try DirectorVisualReview.actingFrames(shot,cut:cut,index:0,repair:nil))
+        let longer = 100..<241
+        XCTAssertEqual(DirectorVisualReview.eventWindow(shot,cut:longer)?.anchor,shot.reactionWindow(longer)?.peak)
+        XCTAssertNotEqual(DirectorVisualReview.eventWindow(shot,cut:longer)?.anchor,reaction.anchor)
+    }
+
     func testSmartHingeUsesOnlyBlendedAnchorsAndKeepsNeutralArtwork() throws {
         let limb = DirectorPart.Limb(hinge:Vec2(0,50),tip:Vec2(0,100))
         let shape = VectorShape(fillHex:"#336699",commands:[

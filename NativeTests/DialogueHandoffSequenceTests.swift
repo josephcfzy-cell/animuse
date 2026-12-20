@@ -1,0 +1,200 @@
+import Foundation
+import XCTest
+@testable import Animuse
+
+/// A reproducible, editable paragraph sequence: a silent two-shot, two voices,
+/// an in-place turn, an approach, a handoff and the recipient's hold. Authored
+/// vector fixtures and deterministic lip levels: no model, TTS, or movie export.
+final class DialogueHandoffSequenceTests: XCTestCase {
+    private static let seconds = 12
+    private static let stage = "站台"
+    private static let cast = DrawnVoiceFixture.cast
+    private static let lines = ["Is it time", "Almost"]
+    private static let runs = [0..<36,36..<78,78..<120,120..<168,168..<204,204..<264,264..<288]
+    private static let angle = DirectorBoard.ActorView(actor:0,angle:.front)
+    private static let brief = "剧情成片：12秒，对话正反打，对白不跨镜，【站台】林舟和阿洛相对而立。" +
+        "林舟问：“Is it time”。阿洛答：“Almost”。林舟连续转身到正面。" +
+        "两人走近，林舟拿着星星。当面递交，林舟递给阿洛星星，阿洛的袖口遮住近手。" +
+        "阿洛稳稳拿住星星。"
+
+    private static var board:DirectorBoard {
+        let wide = [19,84], close = [41,59]
+        let rest = ["静候","静候"]
+        var board = DirectorBoard(title:"候车的星星",setting:stage,cast:DrawnVoiceFixture.board.cast,
+            shots:[
+                .init(beat:"两人相对",lens:"全景",moves:rest,end:wide,weight:1),
+                .init(beat:"林舟问",lens:"对手",moves:["表情","静候"],end:wide,weight:1),
+                .init(beat:"阿洛答",lens:"主角",moves:["静候","表情"],end:wide,weight:1),
+                .init(beat:"林舟转至正面",lens:"全景",moves:rest,end:wide,weight:1,actorView:angle,turnIntoView:true),
+                .init(beat:"走近",lens:"全景",moves:["前行","前行"],end:close,weight:1,prop:"star",carry:0),
+                .init(beat:"递交",lens:"全景",moves:rest,end:close,weight:1,prop:"star",carry:0,handoff:.give),
+                .init(beat:"阿洛持星",lens:"全景",moves:rest,end:close,weight:1)
+            ])
+        board.lockedShotFrames = runs.map(\.count)
+        return board
+    }
+
+    func testSequenceClockOwnershipAndUnsupportedSameShot() throws {
+        let board = Self.board, brief = Self.brief, runs = Self.runs
+        XCTAssertNoThrow(try board.validateClock(Self.seconds))
+        XCTAssertThrowsError(try board.validateClock(Self.seconds+1))
+        XCTAssertEqual(board.cuts(Self.seconds),runs)
+        let places = try FilmAgentStory.locations(brief,board:board)
+        XCTAssertEqual(places,Array(repeating:Self.stage,count:runs.count))
+        let blocks = try FilmSceneContinuity.plan(board,brief:brief,places:places)
+        XCTAssertEqual(blocks[4].start,[19,84])
+        XCTAssertEqual(blocks[4].end,[41,59])
+        XCTAssertEqual(blocks[5].start,blocks[5].end)
+        try board.validateGestures(brief:brief,seconds:Self.seconds)
+        XCTAssertTrue(FilmAgentStory.wantsShotReverseShot(brief))
+        let owners:[Int?] = [nil,nil,nil,nil,0,1,1]
+        XCTAssertEqual(try board.propHolders().map { $0["star"] },owners)
+        let story = FilmSeriesContinuity.snapshot(board:board,locations:places,identities:[:],known:nil)
+        XCTAssertEqual(FilmSeriesContinuity.knownHolders([story])["star"],Self.cast[1])
+        XCTAssertEqual(try DirectorVisualReview.actingFrames(board.shots[3],cut:runs[3],index:3,repair:nil),
+                       [122,132,167])
+        XCTAssertEqual(try DirectorVisualReview.actingFrames(board.shots[5],cut:runs[5],index:5,repair:nil),
+                       [222,234,254])
+
+        var unsupported = board
+        unsupported.shots[5].actorView = Self.angle
+        unsupported.shots[5].turnIntoView = true
+        XCTAssertThrowsError(try unsupported.checked(brief:brief)) {
+            XCTAssertTrue($0.localizedDescription.contains("不能与抛接、转身或接切混用"),$0.localizedDescription)
+        }
+        var wrongOwner = board
+        wrongOwner.shots[6].prop = "star"
+        wrongOwner.shots[6].carry = 0
+        XCTAssertThrowsError(try wrongOwner.propHolders())
+    }
+
+    func testEditableSequenceKeepsGripAndSpeechAcrossIsolatedRetake() throws {
+        let board = Self.board, cuts = Self.runs
+        let words = try FilmAgentStory.VoicePlan.parse(Self.brief)
+        XCTAssertEqual(words.cues.map(\.text),Self.lines)
+        XCTAssertEqual(words.speakingBeats,[1,2])
+        let brief = words.story
+        let data = [DrawnVoiceFixture.drawing(left:false),DrawnVoiceFixture.drawing(left:true)]
+        let decoder = JSONDecoder()
+        let art = try data.map { try decoder.decode(DirectorDrawing.Speaking.self,from:$0).checked() }
+        let grip = DirectorPart("近臂",0,-265,"FA5511 M -12 -274 L 12 -274 L 12 -42 L -12 -42 Z")
+            .withLimb(.init(hinge:Vec2(0,-165),tip:Vec2(0,-65),end:Vec2(0,-45)))
+        let cuff = DirectorPart("近袖口",0,-62,"84466E M -11 -86 L 11 -86 L 11 -43 L -11 -43 Z")
+        let left = art[0].parts.filter { $0.joint != "近臂" }+[grip]
+        let right = art[1].parts.filter { $0.joint != "近臂" }+[grip.lookingLeft(),cuff.lookingLeft()]
+
+        // Make a second independently editable drawing with a narrowed face,
+        // preserving its original palette, pose anchors, and costume parts.
+        var frontJSON = try XCTUnwrap(JSONSerialization.jsonObject(with:data[0]) as? [String:Any])
+        var pieces = try XCTUnwrap(frontJSON["pieces"] as? [[String:Any]])
+        let h = try XCTUnwrap(pieces.firstIndex { $0["part"] as? String == "头" })
+        var paths = try XCTUnwrap(pieces[h]["paths"] as? [String])
+        for i in 2..<8 {
+            var tokens = paths[i].split(separator:" ").map(String.init)
+            var xCoordinate = true
+            for j in 1..<tokens.count {
+                guard let value = Int(tokens[j]) else { continue }
+                if xCoordinate { tokens[j] = String(value*9/10) }
+                xCoordinate.toggle()
+            }
+            paths[i] = tokens.joined(separator:" ")
+        }
+        pieces[h]["paths"] = paths
+        frontJSON["pieces"] = pieces
+        let front = try decoder.decode(DirectorDrawing.self,from:JSONSerialization.data(withJSONObject:frontJSON))
+            .parts().filter { $0.joint != "近臂" }+[grip]
+        var film = try DirectorStage.compile(board,brief:brief,seconds:Self.seconds,sources:[.drawing(left),.drawing(right)],
+                                              original:Project(),includeScenery:false,actorAngles:[Self.angle:front])
+        let slots:[FilmAgentStory.VoicePlan.Slot] = Self.lines.enumerated().map { i,line in
+            .init(frames:cuts[i+1].lowerBound..<(cuts[i+1].lowerBound+14),actor:Self.cast[i],text:line)
+        }
+        let roles = [0:0,1:1]
+        var mouths = [Int:UUID]()
+        for actor in Self.cast.indices {
+            let id = try FilmAgentStory.prepareSpeaker(Self.cast[actor],drawnMouths:art[actor].poses,actorIndex:actor,in:&film)
+            mouths[actor] = id
+            _ = try FilmAgentStory.performDrawing(id,for:actor,name:Self.cast[actor],guide:art[actor].guide,
+                                                 cuts:cuts,slots:slots,roles:roles,shots:board.shots,in:&film)
+            try FilmAgentStory.applySpeech([0,0,1,3,2,1,0],target:id,startFrame:cuts[actor+1].lowerBound,to:&film)
+        }
+        let places = try FilmAgentStory.locations(brief,board:board)
+        let coverage = try FilmAgentStory.DialogueLens.apply(brief:brief,board:board,cuts:cuts,places:places,
+                                                            actors:roles,slots:slots,mouths:mouths,into:&film)
+        XCTAssertEqual(coverage,[1,2],"Only the two eligible dialogue cuts are reverse shots")
+        for actor in Self.cast.indices {
+            let pose = Pose(project:film,time:film.frameClock.seconds(cuts[actor+1].lowerBound+3))
+            let mouthID = try XCTUnwrap(mouths[actor])
+            let mouth = try XCTUnwrap(film.layer(mouthID))
+            XCTAssertEqual(pose.activeSwitchChild(mouth)?.id,mouth.childIDs[3])
+            let eye = try XCTUnwrap(film.layers.first { $0.name == Self.cast[actor]+" · 眼神" })
+            let at = try XCTUnwrap(pose.layerTransform[eye.id]).apply(eye.bounds.center)
+            let screenX = 960+(at.x-pose.camera.center.x)*pose.camera.zoom
+            XCTAssertEqual(screenX,actor == 0 ? 646 : 1274,accuracy:54)
+        }
+        let bridge = film.layers.filter { $0.tags.contains("turn:surface") }
+        XCTAssertFalse(bridge.isEmpty)
+        XCTAssertTrue(bridge.allSatisfy(\.hasPointKeys))
+        let primaryRoot = try XCTUnwrap(film.layers.first { $0.name == Self.cast[0] && $0.parentID == nil })
+        let alternate = try XCTUnwrap(film.layers.first { $0.tags.contains("director:angle:"+Self.angle.angle.rawValue) })
+        for (frame,phase) in [(122,0),(132,1),(167,2)] {
+            let pose = Pose(project:film,time:film.frameClock.seconds(frame))
+            XCTAssertEqual(pose.isVisible(primaryRoot),phase == 0)
+            XCTAssertEqual(bridge.contains(where:pose.isVisible),phase == 1)
+            XCTAssertEqual(pose.isVisible(alternate),phase == 2)
+        }
+        let partner = try XCTUnwrap(film.layers.first { $0.name == Self.cast[1] && $0.parentID == nil })
+        let hand = try DirectorStage.transferPalm(1,board:board,in:film,failed:DirectionFailure("missing recipient grip"))
+        let sleeve = try XCTUnwrap(film.layers.first { $0.name == Self.cast[1]+" · 近袖口" })
+        XCTAssertEqual(sleeve.parentID,partner.id)
+        XCTAssertEqual(sleeve.boundBoneIDs,hand.boundBoneIDs)
+        XCTAssertGreaterThan(sleeve.order,hand.order)
+        let pose = Pose(project:film,time:film.frameClock.seconds(234))
+        let palm = try XCTUnwrap(FilmPropFoley.Grip.layer(hand.id).point(in:film,pose:pose))
+        let matrix = try XCTUnwrap(pose.layerTransform[hand.id])
+        let bone = try XCTUnwrap(hand.boundBoneIDs.last.flatMap { film.bone($0) })
+        let wrist = matrix.apply(pose.boneHead(bone))
+        let sleeveGeometry = try XCTUnwrap(VectorPointPose(layer:sleeve,pose:pose))
+        let cover = DirectorDrawing.Retouch.paintCoverage(sleeveGeometry.posed,tolerance:0.25)
+        XCTAssertTrue(pose.isVisible(sleeve))
+        XCTAssertTrue(cover(sleeveGeometry.world.inverted.apply(wrist.lerp(palm,0.65))),
+                      "The front cuff's posed outline must actually cover the palm segment")
+
+        XCTAssertEqual(try DirectorStage.handoffNotes(board,seconds:Self.seconds,in:film).count,1)
+        let audit = try FilmPerformanceAudit.inspect(board,cuts:cuts,project:film)
+        XCTAssertEqual(audit[5].contacts.count,2)
+        let props = film.layers.filter { $0.tags.contains("film-prop:star") }
+        XCTAssertEqual(props.count,1)
+        let item = try XCTUnwrap(props.first)
+        for f in cuts[6] {
+            let pose = Pose(project:film,time:film.frameClock.seconds(f))
+            let grip = try XCTUnwrap(FilmPropFoley.Grip.layer(hand.id).point(in:film,pose:pose))
+            let placement = try XCTUnwrap(pose.layerTransform[item.id])
+            XCTAssertLessThan(placement.apply(item.pivot).distance(to:grip),1e-4)
+        }
+
+        let markers = try XCTUnwrap(film.markers)
+        XCTAssertEqual(markers.count,cuts.count)
+        film.productionSource = .init(text:brief,shots:cuts.enumerated().map { i,cut in
+            .init(marker:markers[i].id,frames:cut,source:[],canReframe:false,
+                  contacts:audit[i].contacts.isEmpty ? nil : audit[i].contacts)
+        })
+        let before = try ProjectFile.decode(JSONEncoder().encode(film))
+        let replyCut = cuts[1]
+        let roster = ShotMotionRetake.targets(in:before,cut:replyCut)
+        let head = try XCTUnwrap(before.layers.first { $0.name == Self.cast[0]+" · 头" })
+        let headBone = try XCTUnwrap(head.boundBoneIDs.first)
+        let rotate = try XCTUnwrap(roster.firstIndex { $0.row == .bone(headBone,.rotation) })
+        let edit = ShotMotionRetake(changes:[.init(channel:rotate+1,keys:[.init(frame:18,delta:5)])])
+        let after = try edit.applying(to:before,cut:replyCut,roster:roster)
+        XCTAssertNotEqual(after.bone(headBone),before.bone(headBone))
+        XCTAssertEqual(after.layers,before.layers,"Prop, sleeve and both editable mouth channels must remain unchanged")
+        XCTAssertEqual(after.camera,before.camera)
+        XCTAssertEqual(after.markers,before.markers)
+        XCTAssertEqual(after.productionSource?.cuts(in:after),cuts)
+        XCTAssertEqual(after.productionSource?.shots[5].contacts,before.productionSource?.shots[5].contacts)
+        try FilmPerformanceAudit.preserves(audit[5].contacts,cut:cuts[5],before:before,after:after)
+        let restored = try FilmShotVersions.restoreLast(1,in:ProjectFile.decode(JSONEncoder().encode(after)))
+        XCTAssertEqual(restored.bones,before.bones)
+        XCTAssertEqual(restored.layers,before.layers)
+    }
+}

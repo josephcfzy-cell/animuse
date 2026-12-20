@@ -29,6 +29,18 @@ python3 AppleAcceptance/run.py --ios-major 17 \
 
 票据的 `selection` 区分 `focused`、`smoke`（默认清单）、`production` 和 `extended`。单项通过只确认所选用例；不能替全部 Apple 项目或完整 Moho 迁移代签。
 
+## 双人段落：转身、袖口遮手、递交与对话正反打
+
+```bash
+python3 AppleAcceptance/run.py --list \
+  --case AnimuseNativeTests/DialogueHandoffSequenceTests/testSequenceClockOwnershipAndUnsupportedSameShot \
+  --case AnimuseNativeTests/DialogueHandoffSequenceTests/testEditableSequenceKeepsGripAndSpeechAcrossIsolatedRetake
+```
+
+第一项检查固定 12 秒／288 帧的 7 镜分镜、唯一道具的归属、交接采样帧，以及拒绝“同一镜既转身又直接递交”；当前支持拆为相邻镜。第二项在同一个可编辑工程中检查双人建立镜与两句正反打、转身中间画格、绑定袖口对掌部的几何覆盖、两人握持及返修的镜头隔离。它使用测试原画和确定性口型，不请求模型或 TTS，也不导出成片。去掉 `--list` 才会运行原生 XCTest；清单通过不代表原生用例通过。
+
+要签收真实成片，还需从最终 MP4 逐帧回读 122/132/167（转身前、中、后）与 222/234/254（递出、同持、接过）帧，核对正反打视线方向、近手与袖口的合成前后关系、交接后不跳位，和两句声音的起止及口型。返修只改选中的对白镜，比较非目标镜原生轨道与输出画面、音轨；首轮须保留修订前后工程及同一帧率的审片证据。上述 XCTest 不替代成片或艺术质量验收。
+
 ## 没有本机 Mac：可在私有 GitHub 仓库手动跑模拟器
 
 将源码合入你自己的仓库后，可以在 Actions 选择 **Apple acceptance (source candidate)**，手动运行 iPhone 或 iPad 模拟器。选择平台与测试范围，不会自动执行或发布 App。工作流选择 Xcode 26.3，权限只读，使用隔离测试 app，不读 API Key，不签名/发布，保存 14 天的测试日志和结果包。仓库为公开时要先检查工作流运行日志、工件的可见范围，只使用合成验收素材。自托管或缺少 Xcode/Metal 的环境应使用本机验收；模拟器成绩不能替代真机。参考 [GitHub 托管的 macOS 15 软件清单](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md)。

@@ -3671,6 +3671,7 @@ enum LiveCloth {
     static let anatomy = "director:body:"
     static let floorTag = "director:cloth-floor:"
     static let role = "director:cloth-part:"
+    static let historyWindow = 0.35 // seconds of transform history for the live ripple
 
     struct Capsule {
         let a:Vec2
@@ -3960,7 +3961,7 @@ enum LiveCloth {
         guard lo > 0,lo < keys.count,!keys[lo-1].hold else { return 0 }
         var start = lo-1
         while start > 0,lo-start <= 10,!keys[start-1].hold { start -= 1 }
-        let span = min(0.35,time-keys[start].time)
+        let span = min(historyWindow,time-keys[start].time)
         guard span > 1e-6 else { return 0 }
         var end = lo
         while end < keys.count-1,end < lo+3,!keys[end].hold { end += 1 }

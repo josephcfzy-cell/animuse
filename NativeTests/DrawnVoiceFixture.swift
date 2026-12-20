@@ -1800,6 +1800,70 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertThrowsError(try invalid.applying(to:p,cut:cut,roster:roster))
     }
 
+    func testRetakeRefusesLiveWardrobeLeakAfterAnOtherwiseExactCut() throws {
+        var p = Project(name:"三镜连续披风")
+        p.fps = 24; p.duration = 3
+        let clock = p.frameClock
+        let bone = Bone(name:"披风钉点",head:Vec2(100,100),length:20)
+        var root = Layer(name:"林舟",kind:.group)
+        root.tags = ["director:drawn-rig"]
+        let art = VectorArt(shapes:[VectorShape(fillHex:"884422",
+            commands:Shapes.rect(Rect(minX:100,minY:100,maxX:170,maxY:300)))])
+        var cape = Layer(name:"林舟的披风",kind:.vector,parentID:root.id,art:art,
+                         bounds:art.bounds,boundBoneIDs:[bone.id],bindingMode:.rigid)
+        root.childIDs = [cape.id]
+        cape.tags = [LiveCloth.enabled,LiveCloth.role+"披风",LiveCloth.floorTag+"900"]
+        let rest = PointEditing.points(in:art).map(\.position)
+        var poses = VectorPointAnimation(art:art)
+        poses.keys = (0..<72).map { VectorPointKey(time:clock.seconds($0),positions:rest,easing:.linear,hold:$0==47) }
+        cape.pointAnimation = poses
+        p.bones = [bone]; p.layers = [root,cape]
+        let markers = (0..<3).map { Marker(time:Double($0),name:"\($0+1) · 连续镜") }
+        p.markers = markers
+        p.productionSource = .init(text:"三镜连续披风",shots:markers.enumerated().map {
+            .init(marker:$0.element.id,frames:($0.offset*24)..<(($0.offset+1)*24),source:[],canReframe:false)
+        })
+        p.camera.exposure = FilmExposure(angle:360,samples:4,grain:0,profile:.sine,readout:1)
+        let cut = 24..<48
+        let roster = ShotMotionRetake.targets(in:p,cut:cut)
+        let slot = try XCTUnwrap(roster.firstIndex { $0.row == .layer(root.id,.x) })
+        let edit = ShotMotionRetake(changes:[.init(channel:slot+1,keys:[.init(frame:19,delta:55)])])
+        let safe = try edit.applying(to:p,cut:cut,roster:roster)
+        XCTAssertEqual(safe.layers[1],p.layers[1])
+        XCTAssertEqual(safe.camera.exposure,p.camera.exposure)
+        XCTAssertEqual(safe.markers,p.markers)
+
+        // A later wardrobe edit joins the cuts. The version still has every
+        // expected stored key, and no outside track/pivot moves at frame 49.
+        // The live vector geometry DOES move in shot 3.
+        var original = p, changed = safe
+        original.layers[1].pointAnimation?.keys[47].hold = false
+        changed.layers[1].pointAnimation?.keys[47].hold = false
+        let a = Pose(project:original,time:clock.seconds(48)), b = Pose(project:changed,time:clock.seconds(48))
+        XCTAssertEqual(a.layerTransform[cape.id],b.layerTransform[cape.id])
+        let u = try XCTUnwrap(VectorPointPose(layer:original.layers[1],pose:a)?.local)
+        let v = try XCTUnwrap(VectorPointPose(layer:changed.layers[1],pose:b)?.local)
+        XCTAssertNotEqual(u,v)
+        XCTAssertThrowsError(try edit.applying(to:original,cut:cut,roster:roster)) {
+            XCTAssertTrue($0.localizedDescription.contains("服饰随动会变化"))
+        }
+        XCTAssertThrowsError(try FilmShotVersions.restoreLast(1,in:changed)) {
+            XCTAssertTrue($0.localizedDescription.contains("服饰随动会变化"))
+        }
+        var restored = try FilmShotVersions.restoreLast(1,in:safe)
+        restored.layers[1].pointAnimation?.keys[47].hold = false
+        XCTAssertThrowsError(try FilmShotVersions.redoLast(1,in:restored)) {
+            XCTAssertTrue($0.localizedDescription.contains("服饰随动会变化"))
+        }
+        let early = ShotMotionRetake(changes:[.init(channel:slot+1,keys:[
+            .init(frame:6,delta:55),.init(frame:10,delta:0)
+        ])])
+        let isolated = try early.applying(to:original,cut:cut,roster:roster)
+        XCTAssertEqual(isolated.layers[1],original.layers[1])
+        XCTAssertEqual(isolated.camera.exposure,original.camera.exposure)
+        XCTAssertEqual(isolated.productionSource?.shots[1].motionVersions?.count,1)
+    }
+
     func testWorldIKRetakeReachesExactCanvasPointAndRestoresBothAxes() throws {
         var p = Project(name:"三镜手势")
         p.fps = 24; p.duration = 3

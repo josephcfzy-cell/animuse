@@ -28,6 +28,14 @@ enum FilmExposureRenderer {
         return clock.raw.map { clock.clipped($0) }
     }
 
+    /// Render callback timestamps, including the temporal mesh used for
+    /// rolling readout. Reuse this clock for local edit isolation proofs.
+    static func meshTimes(project p:Project,time t:Double,recipe r:FilmExposure) throws -> [Double] {
+        let clock = try schedule(project:p,time:t,recipe:r)
+        guard let scan = r.readout,scan != 0 else { return clock.raw.map { clock.clipped($0) } }
+        return rollingNodes(clock,seconds:scan/p.frameRate)
+    }
+
     private struct Schedule {
         let raw: [Double]
         let lo, hi: Double
@@ -69,8 +77,7 @@ enum FilmExposureRenderer {
     /// rows and interpolate in premultiplied linear light. Keep every original
     /// sample as a node, so infinitesimal scans converge to the global shutter.
     /// Each kernel conserves both energy and its first temporal moment.
-    private static func rolling(_ clock: Schedule, seconds: Double, height: Int,
-                                sample: (Double, [Float]) throws -> Void) throws {
+    private static func rollingNodes(_ clock: Schedule, seconds: Double) -> [Double] {
         let half = abs(seconds) * 0.5
         let extra = (clock.raw.count + 1) / 2
         var nodes = clock.raw
@@ -80,7 +87,12 @@ enum FilmExposureRenderer {
             nodes.append(clock.raw[clock.raw.count-1] + distance)
         }
         // At most 33 unique full-frame evaluations, even for very tall images.
-        nodes = Array(Set(nodes.map { clock.clipped($0) })).sorted()
+        return Array(Set(nodes.map { clock.clipped($0) })).sorted()
+    }
+
+    private static func rolling(_ clock: Schedule, seconds: Double, height: Int,
+                                sample: (Double, [Float]) throws -> Void) throws {
+        let nodes = rollingNodes(clock,seconds:seconds)
         var weights = [[Float]](repeating: [Float](repeating: 0, count: height), count: nodes.count)
         for row in 0..<height {
             if row & 63 == 0 { try Task.checkCancellation() }

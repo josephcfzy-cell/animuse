@@ -579,3 +579,4 @@ print("PASS covered gaps: 396 supported and 1188 rejected examples")
 # The new inter-island model is a source/numeric check, never invoke Swift here.
 import runpy
 runpy.run_path(str(repo_root / "FilmAgentTests/cloth_lobe_contract.py"))
+runpy.run_path(str(repo_root / "FilmAgentTests/wardrobe_retake_contract.py"))

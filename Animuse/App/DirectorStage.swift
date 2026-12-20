@@ -7663,6 +7663,7 @@ struct ShotMotionRetake: Decodable {
            let contacts = shot.contacts {
             try FilmPerformanceAudit.preserves(contacts,cut:cut,before:original,after:candidate)
         }
+        try FilmShotVersions.protectWardrobe(cut:cut,before:original,after:candidate)
         try FilmShotVersions.record(rows:normalized.map { roster[$0.channel-1].row },cut:cut,before:original,after:&candidate)
         try ProjectFile.validate(candidate)
         return candidate
@@ -7750,6 +7751,7 @@ enum FilmShotVersions {
             guard probes.allSatisfy({ abs(track.value(at:$0)-edited.value(at:$0)) <= 1e-7 }) else { throw stale }
             row.edit(in:&candidate) { $0 = track }
         }
+        try protectWardrobe(cut:cut,before:project,after:candidate)
         if redo {
             shot.undoneMotionVersions = versions.isEmpty ? nil : versions
             shot.motionVersions = Array((shot.motionVersions ?? []).suffix(2)) + [version]
@@ -7769,6 +7771,59 @@ enum FilmShotVersions {
         candidate.productionSource = source
         try ProjectFile.validate(candidate)
         return candidate
+    }
+
+    /// A late root/panel retake may leave the next shot's stored keys and
+    /// matrix unchanged yet move its visible hem: LiveCloth reads recent
+    /// transform history. Check the renderer's native vector pose, never
+    /// declare isolation just from the touched rows or the actor's pivot.
+    static func protectWardrobe(cut:Range<Int>,before:Project,after:Project) throws {
+        let wardrobe = before.layers.filter { $0.tags.contains(LiveCloth.enabled) &&
+            !$0.tags.contains(LiveCloth.paused) && $0.hasPointKeys }
+        guard !wardrobe.isEmpty else { return }
+        let clock = before.frameClock
+        let budget = DirectionFailure("镜外服饰核对超出范围，请缩短镜头或将服饰随动烘焙后再返修。")
+        guard clock.rate > 0,clock.rate <= 240,let total = clock.count(seconds:before.duration),
+              cut.lowerBound >= 0,cut.upperBound <= total,total <= 1440 else { throw budget }
+        // For both global and rolling shutter, phase + exposure half-width
+        // + half the sensor readout reaches at most 1.5 frames. The ripple
+        // is causal and reads no further than historyWindow into the past.
+        // Check just those neighbouring exposures, not the whole scene at
+        // every shutter time. Existing whole-film track/pose checks stay in place.
+        let lead = max(0,cut.lowerBound-2)..<cut.lowerBound
+        let tailEnd = min(total,cut.upperBound+Int(ceil(clock.rate*LiveCloth.historyWindow))+2)
+        let tail = cut.upperBound..<tailEnd
+        let recipe = before.camera.exposure ?? FilmExposure(angle:180,samples:4,grain:0,profile:.sine)
+        var stamps = [DirectorStage.TurnExposureSample]()
+        for frame in Array(lead)+Array(tail) {
+            try Task.checkCancellation()
+            let centre = clock.seconds(frame)
+            let rays = try FilmExposureRenderer.meshTimes(project:before,time:centre,recipe:recipe)
+            stamps += Set(rays+[centre]).sorted().map { .init(frame:frame,time:$0) }
+        }
+        let commands = wardrobe.reduce(0) { total,layer in
+            total + (layer.art?.shapes.reduce(0) { $0+$1.commands.count } ?? 0)
+        }
+        guard max(1,stamps.count) <= 250_000/max(1,before.layers.count+before.bones.count),
+              max(1,stamps.count) <= 200_000/max(1,commands) else { throw budget }
+        for stamp in stamps {
+            try Task.checkCancellation()
+            let a = stamp.pose(in:before), b = stamp.pose(in:after)
+            for layer in wardrobe {
+                let conflict = DirectionFailure("第 \(stamp.frame+1) 帧不在返修镜头内，但「\(layer.name)」的服饰随动会变化。请把改动移早或保留切镜前的动作。")
+                guard let prior = a.layerAt(layer.id),let other = b.layerAt(layer.id),
+                      abs(a.effectiveOpacity(prior)-b.effectiveOpacity(other)) <= 1e-7,
+                      a.isVisible(prior) == b.isVisible(other) else { throw conflict }
+                if !a.isVisible(prior) { continue }
+                guard let u = VectorPointPose(layer:prior,pose:a)?.local,
+                      let v = VectorPointPose(layer:other,pose:b)?.local else { throw conflict }
+                if u == v { continue }
+                let positions = PointEditing.points(in:u), repaired = PointEditing.points(in:v)
+                guard u.pointTopology == v.pointTopology,positions.count == repaired.count,
+                      zip(positions,repaired).allSatisfy({ $0.0.position.distance(to:$0.1.position) <= 1e-6 })
+                else { throw conflict }
+            }
+        }
     }
 
     private static func channel(_ id:String,in p:Project) -> TimelineChannel? {

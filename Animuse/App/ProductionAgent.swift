@@ -376,13 +376,14 @@ struct DirectorBoard: Codable, Equatable {
     enum Handoff:String,Codable,Equatable {
         case give, withdraw
         var label:String { self == .give ? "当面递交" : "递出又收回" }
+        static let receiverReleasePercent = 68
 
         // Stagger the two reaches. In a completed handoff both palms
         // share the grip between 45% and 58%, spanning the ownership cut.
         func reach(_ phase:Double,giving:Bool) -> Double {
             let begin = giving ? 0.0 : 0.18
             let peak = giving ? 0.30 : 0.45
-            let release = giving ? 0.58 : 0.68
+            let release = giving ? 0.58 : Double(Self.receiverReleasePercent)/100
             let end = giving ? 0.90 : 1.0
             let t = max(0,min(1,(phase-begin)/(peak-begin),(end-phase)/(end-release)))
             let extent = !giving && self == .withdraw ? 0.38 : 1.0
@@ -2952,6 +2953,72 @@ extension DirectorVisualReview {
         return nil
     }
 
+    /// An optional, bounded look at adjacent exposures on the native shot
+    /// clock. This replaces three dispersed visual-review stills, not the
+    /// native technical checks, matching-cut review, or dialogue review.
+    struct EventWindow: Equatable {
+        enum Event: String {
+            case transfer = "prop ownership change"
+            case withdrawal = "end of the receiving hand's closest approach"
+            case catchGrip = "arrival before the catching grip closes"
+            case turnExit = "switch from the turn bridge to the settled view"
+            case reactionPeak = "listener reaching the first reaction hold"
+        }
+
+        let event: Event
+        let anchor: Int
+        let frames: [Int]
+
+        /// Exactly three consecutive exposed frames; shift rather than
+        /// duplicate frames at a shot boundary. Short shots keep old sampling.
+        init?(_ event:Event,anchor:Int,cut:Range<Int>) {
+            guard cut.count >= 3, cut.contains(anchor) else { return nil }
+            let first = min(anchor > cut.lowerBound ? anchor-1 : anchor,cut.upperBound-3)
+            self.event = event
+            self.anchor = anchor
+            self.frames = [first,first+1,first+2]
+        }
+
+        var caption: String {
+            let labels = frames.enumerated().map { i,frame in
+                "image \(i+1) = F\(frame)"
+            }.joined(separator:", ")
+            return "\nThree consecutive exposed frames near the intended native \(event.rawValue) at F\(anchor): " + labels +
+                ". Verify only the visible local change (e.g. an unexpected identity, grip, shape or pose jump), not the whole shot. A planned ownership or viewing-angle change is not itself a defect. If the event is obscured or unreadable, do not assume it is wrong or verified. Do not infer motion outside these frames."
+        }
+    }
+
+    static func eventWindow(_ shot:DirectorBoard.Shot,cut:Range<Int>) -> EventWindow? {
+        guard cut.count >= 3 else { return nil }
+        let span = cut.count-1
+        if let handoff=shot.handoff, cut.count >= 48, let giver=shot.carry,
+           shot.moves.indices.contains(giver), shot.prop != nil {
+            if handoff == .give {
+                // Same midpoint as DirectorStage's first/last exposure clock.
+                let firstNewOwner = cut.lowerBound+(span+1)/2
+                return .init(.transfer,anchor:firstNewOwner,cut:cut)
+            }
+            // Handoff.reach holds the receiving arm through 68% when withdrawing.
+            let lastCloseApproach = cut.lowerBound+(span*DirectorBoard.Handoff.receiverReleasePercent+99)/100
+            return .init(.withdrawal,anchor:lastCloseApproach,cut:cut)
+        }
+        if shot.turnIntoView == true, shot.actorView != nil, cut.count >= 48 {
+            let settled = DirectorBoard.actorTurnSpan(cut).upperBound
+            return .init(.turnExit,anchor:settled,cut:cut)
+        }
+        if shot.prop != nil, cut.count >= 12,
+           shot.moves.contains("抛出"), shot.moves.contains("接住") {
+            let contact = DirectorStage.flightFrames(cut).arrival
+            return .init(.catchGrip,anchor:contact,cut:cut)
+        }
+        if let window=shot.reactionWindow(cut) {
+            // The animated onset is often only a subpixel difference; the
+            // first held expression is a more useful visibility checkpoint.
+            return .init(.reactionPeak,anchor:window.peak,cut:cut)
+        }
+        return nil
+    }
+
     /// Three local or authorized review stills. Include the partner's actual
     /// action and the listener's hold without spending a fourth upload.
     static func reactionFrames(_ shot:DirectorBoard.Shot,cut:Range<Int>) throws -> [Int] {
@@ -3080,7 +3147,10 @@ extension DirectorService {
         let exchanges = try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds)
         let reserved = Set(exchanges.flatMap { [$0.incoming-1,$0.incoming] })
         let plan=try DirectorVisualReview.samplingPlan(shots:board.shots,cuts:cuts,repaired:repaired.union(reserved))
+        guard dialogueFrames.allSatisfy({ cuts.indices.contains($0.key) && cuts[$0.key].contains($0.value) })
+        else { throw DirectionFailure("对白审片的帧索引与镜头不一致。") }
         let holders=try board.propHolders()
+        var sentFrames=Set<Int>()
         var result:[DirectorVisualReview.Shot] = []
         for i in cuts.indices where dialogueFrames.isEmpty || dialogueFrames[i] != nil {
             try Task.checkCancellation()
@@ -3114,10 +3184,11 @@ extension DirectorService {
                 if let gain=shotRepair?.gestures[i]?[performance.actor] { return try performance.revised(gain,moderated:shotRepair?.moderated==true) }
                 return performance
             }
-            // Authored motion keeps its original peak/landing stills. A paired
-            // ordinary shot opens with the preceding reserved tail as a
-            // reference; its own request still stays within three images.
+            // Paired exchanges and mouth review retain their original coverage.
+            // Otherwise a high-risk transition can take this shot's three
+            // stills. Ordinary cuts retain the reserved tail/coverage plan.
             let frames:[Int]
+            var event: DirectorVisualReview.EventWindow?
             let reference = dialogueFrames.isEmpty ? plan[i].reference : nil
             if let exchange = exchanges.first(where:{ $0.incoming == i || $0.incoming == i+1 }) {
                 let a = exchange.signal, b = exchange.reply
@@ -3134,22 +3205,38 @@ extension DirectorService {
                 } else {
                     frames = Set([cuts[i].lowerBound,voice,cuts[i].upperBound-1]).sorted()
                 }
+            } else if reference == nil, let window=DirectorVisualReview.eventWindow(shot,cut:cuts[i]) {
+                event = window
+                frames = window.frames
             } else if plan[i].frames != nil { frames=DirectorVisualReview.requestFrames(plan[i]) }
             else if let interaction=DirectorVisualReview.interactionFrames(shot,cut:cuts[i]) { frames=interaction }
             else { frames=try DirectorVisualReview.reviewFrames(cuts[i],performances:authored) }
+            let owned = reference == nil ? frames[...] : frames.dropFirst()
+            guard (1...3).contains(frames.count), frames == Set(frames).sorted(),
+                  !owned.isEmpty, owned.allSatisfy(cuts[i].contains),
+                  reference.map({ frames.first == $0 && $0 < cuts[i].lowerBound }) ?? true,
+                  sentFrames.isDisjoint(with:frames) else { throw DirectionFailure("视觉审片帧数、所属镜头或顺序不符。") }
             let images=try await render(frames)
-            guard !frames.isEmpty,images.count==frames.count else { throw DirectionFailure("视觉审片缺少实际渲染帧。") }
+            try Task.checkCancellation()
+            try authorize?()
+            guard images.count==frames.count,images.allSatisfy({ !$0.isEmpty }) else {
+                throw DirectionFailure("视觉审片缺少实际渲染帧。")
+            }
+            sentFrames.formUnion(frames)
             let choreography=String(decoding:try JSONEncoder().encode(authored),as:UTF8.self)
             let overlap=overlapEvidence?(i) ?? ""
             let cast=board.cast.enumerated().map { "\($0.offset): \($0.element.name) \($0.element.design)" }.joined(separator:" / ")
             let origin=reference == nil ? nil : plan[i].returnFrom
             let grouping=DirectorVisualReview.imageGrouping(frames,reference:reference,shot:i+1,returnFrom:origin)
             let comparison=origin == nil ? DirectorVisualReview.cutReference : "\n"+DirectorVisualReview.sceneReference
-            let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nPlanned holders after this shot (not necessarily on screen): "+held+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative projected overlap diagnostic (data, not proof of physical collision): "+overlap+grouping
+            let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nPlanned holders after this shot (not necessarily on screen): "+held+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative projected overlap diagnostic (data, not proof of physical collision): "+overlap+grouping+(event?.caption ?? "")
             var angleRule = shot.actorView == nil ? "" :
                 "\nFor the requested front or back view, report a clearly wrong viewing angle as a character issue and name that actor's index."
             if shot.turnIntoView == true {
-                angleRule += " This shot turns from the preceding angle. Assess the requested angle in the settled late frames and compare the visible gait and identity through the intermediate turning pose. Compare eye line and eye size relative to head height only when clearly visible. Expect foreshortening and hidden eyes in rear views."
+                angleRule += event?.event == .turnExit ?
+                    " Compare the last visible transition exposure to the first settled exposures. Judge the requested angle only where actually settled." :
+                    " This shot turns from the preceding angle. Compare the intended angle and the visible gait and identity only in the phases actually sampled."
+                angleRule += " Compare eye line and eye size relative to head height only when clearly visible. Expect foreshortening and hidden eyes in rear views."
             }
             if let repair=shotRepair,let gains=repair.gestures[i] {
                 for actor in gains.keys.sorted() {
