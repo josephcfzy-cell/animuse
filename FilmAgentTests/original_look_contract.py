@@ -30,10 +30,10 @@ assert 'originalLook = try box.decodeIfPresent(OriginalLook.self' in board
 order(board, 'func checkRevision(', 'guard revised.originalLook == original.originalLook', 'guard localizedOnly')
 order(art, 'func checkedArt(requireVolume', 'let drawing=try art()', 'guard requireVolume else',
       'for shape in drawing.shapes', 'hits.sort', 'if winding != 0 { pixels', 'high-low>=38')
-order(film, 'func requireOriginalCastInk(_ sources:[DirectorStage.Source])',
-      'try DirectorDrawing.requireOriginalArtQuality(parts)', 'try requireOriginalCastInk(script.sources)',
+order(film, 'func requireOriginalCastInk(_ sources:[DirectorStage.Source],',
+      'try DirectorDrawing.requireOriginalArtQuality(parts)', 'try requireOriginalCastInk(script.sources,angles:script.actorAngles)',
       'drawing.checkedArt(requireVolume:true)', 'script.board = board', 'let miMoLines')
-order(film, 'try requireOriginalCastInk(revisedSources)', 'script.sources = revisedSources', 'try await worker.compile(script')
+order(film, 'try requireOriginalCastInk(revisedSources,angles:revisedAngles)', 'script.sources = revisedSources', 'try await worker.compile(script')
 order(board, 'for name in propNames.sorted()', 'DirectorPropDrawing.originalArtInstructions',
       'try $0.checkedArt(requireVolume:board.originalLook != nil)')
 

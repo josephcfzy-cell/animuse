@@ -73,6 +73,8 @@ PRODUCTION = tuple(
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseLayerTranslationPreservesAnimatedZAndSetup",
 )
 EXTRA = PRODUCTION + (
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalViewsKeepPaintedIdentityThroughNativeAngleSwitchAndReopen",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalCrossViewRejectsCoveredEyesWrongActorAndHiddenPalette",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalCharacterPreservesRealEditablePartsAndRejectsFlatOrUnpaintedBind",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalSceneryInstallsMeasuredPlanesAndRejectsFlatOrOccludedDepth",
     "AnimuseNativeTests/EpisodeMovieLineageAcceptanceTests/testValidUnboundEpisodeMovieRequiresFrozenRenderEvenWithSameDecodedSound",

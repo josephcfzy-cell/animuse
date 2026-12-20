@@ -3696,7 +3696,9 @@ extension DirectorService {
                         modelParts:[DirectorPart]? = nil,design:String? = nil,
                         otherView:[DirectorPart]? = nil,speaking:Bool = false,scope:DirectorVisualReview.ArtScope = .init(),
                         rejected:[DirectorPart]? = nil,wardrobe:[String:String] = [:]) async throws -> [DirectorPart] {
+        guard board.cast.indices.contains(view.actor) else { throw DirectionFailure("原创角色视角序号无效。") }
         let role = board.cast[view.actor]
+        let strict=board.originalLook != nil
         let anchor = try DirectorIdentityAnchor(parts:original)
         let master = try modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
         let viewText = view.angle == .front
@@ -3715,6 +3717,7 @@ extension DirectorService {
         }
         var input = [role.name+" · "+(design ?? role.design),board.sharedAssetDirection,
                      anchor.prompt,master.modelSheet].joined(separator:"\n")
+        if strict { input += try DirectorDrawing.originalViewModelSheet(original) }
         if !wardrobe.isEmpty {
             input += "\nCurrent material fact (supersedes old color prose only). Copy this exact uniform opaque fill on each named cloth layer: "+DirectorWardrobe.paletteFact(wardrobe)
         }
@@ -3726,6 +3729,9 @@ extension DirectorService {
             patch = try .init(original:rejected,targets:scope.joints,paired:paired)
         }
         func take(_ drawing:DirectorDrawing) throws -> [DirectorPart] {
+            if strict,view.angle == .back,drawing.pieces.contains(where:{ $0.declaresEyeGroups || $0.eyeGroups != nil }) {
+                throw DirectionFailure("原画精制 · 背面原画请求中不能填写眼眉标记，请按真实后脑和发型重绘。")
+            }
             let result:[DirectorPart]
             if let patch { result = try patch.apply(drawing.pieces,matching:master) }
             else { result = try master.matchedPaint(drawing.parts()) }
@@ -3734,8 +3740,10 @@ extension DirectorService {
         let fingerArms = DirectorPart.fingerArms(rejected ?? [])
         let preferred = fingerArms.union(DirectorPart.fingerArms(original))
         let hands = preferred.isEmpty ? "" : "\nMatch the master hand anatomy. Keep editable fingers and full limb where visible on "+preferred.sorted().joined(separator:", ")
-        let request = patch == nil ? directions+pairing+legs+hands+eyeLine+(palm ? DirectorStage.anglePalmInstruction : "")
-            : DirectorDrawing.Retouch.instructions+"\nCurrent view: "+viewText+eyeLine
+        let qualityRequest = !strict ? "" : patch == nil ? DirectorDrawing.originalViewInstructions :
+            "\nRepair only the named parts of this same angle. Keep the measured visible material bands, vertical neck and body anchors and already established view/face registration."
+        let request = (patch == nil ? directions+pairing+legs+hands+eyeLine+(palm ? DirectorStage.anglePalmInstruction : "")
+            : DirectorDrawing.Retouch.instructions+"\nCurrent view: "+viewText+eyeLine) + qualityRequest
         let reference = input+(patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
         func validateAngleInk(_ parts:[DirectorPart]) throws {
             try DirectorWardrobe.requirePalette(wardrobe,in:parts)
@@ -3744,6 +3752,7 @@ extension DirectorService {
             try anchor.validateAngle(parts,against:original)
             try DirectorIdentityAnchor.checkOtherView(parts,other:otherView)
             if modelParts != nil { try master.validateAngle(parts,against:original) }
+            if strict { try DirectorDrawing.requireOriginalViewIdentity(parts,against:original,angle:view.angle,pairedTurn:paired) }
             try DirectorStage.requireHandshakeArm(palm,in:parts)
             if paired, !parts.allSatisfy({ contours[$0.joint] == $0.art.shapes.count }) {
                 throw DirectionFailure("连续转身的两份原画必须按部件保留相同轮廓数量和绘制顺序。")
@@ -3782,7 +3791,8 @@ extension DirectorService {
                              trial:DirectorStage.SupportTrial? = nil,modelParts:[DirectorPart]? = nil,
                              design:String? = nil,addingSpeech:Bool = false,
                              scope:DirectorVisualReview.ArtScope = .init(),retainedMouths:[[VectorShape]]? = nil,
-                             retainedGuide:DirectorDrawing.Speaking.Guide? = nil,wardrobe:[String:String] = [:]) async throws
+                             retainedGuide:DirectorDrawing.Speaking.Guide? = nil,wardrobe:[String:String] = [:],
+                             existingAngles:[DirectorBoard.ActorAngle:[DirectorPart]] = [:]) async throws
         -> (parts:[DirectorPart],mouths:[[VectorShape]]?,guide:DirectorDrawing.Speaking.Guide?) {
         guard board.cast.indices.contains(i) else { throw DirectionFailure("原创角色序号无效。") }
         guard case .drawing(let parts) = original else {
@@ -3805,6 +3815,9 @@ extension DirectorService {
         let pairing = paired ? "\nContinuous turn: preserve exact contour counts and order. " +
             parts.map { "\($0.joint)=\($0.art.shapes.count)" }.joined(separator:", ") : ""
         var specification = (patch == nil ? full+pairing : DirectorDrawing.Retouch.instructions)+"\n"+scope.directions
+        if board.originalLook != nil {
+            specification += "\nIn this original-art repair keep the same visible material bands, original cervical and limb registration, and existing readable facial ink. Keep the approved front/rear designs registered to this primary view. Apply only the requested revision."
+        }
         let fingerArms = DirectorPart.fingerArms(parts)
         if patch == nil && !fingerArms.isEmpty {
             specification += "\nKeep editable fingers and full limb on "+fingerArms.sorted().joined(separator:", ")
@@ -3833,6 +3846,16 @@ extension DirectorService {
                 throw DirectionFailure("连续转身的主视角返修必须保留各部件的轮廓数。")
             }
             if modelParts != nil { try master.validate(parts) }
+            if board.originalLook != nil {
+                try DirectorDrawing.requireOriginalArtQuality(parts)
+                let repaired=try DirectorIdentityAnchor(parts:parts)
+                for angle in DirectorBoard.ActorAngle.allCases {
+                    guard let retained=existingAngles[angle] else { continue }
+                    try repaired.validateAngle(retained,against:parts)
+                    let continuous=board.shots.contains { $0.actorView == DirectorBoard.ActorView(actor:i,angle:angle) && $0.turnIntoView == true }
+                    try DirectorDrawing.requireOriginalViewIdentity(retained,against:parts,angle:angle,pairedTurn:continuous)
+                }
+            }
             try board.requirePerformanceArt(i,parts:parts,trial:trial)
             if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
             else { try DirectorDrawing.requireArm(arm,in:parts) }

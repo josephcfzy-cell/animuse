@@ -142,6 +142,176 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         paths.map { color+String($0.dropFirst(6)) }
     }
 
+    /// Independently redrawn planes, not a translated or mirrored profile
+    /// and not an AI-generation receipt. Every other named piece stays
+    /// registered to the same coat, accessories, and articulated joints.
+    private var frontHead:[String] {[
+        "D2A77E M -52 -423 Q 2 -459 55 -426 Q 65 -412 53 -371 Q 41 -345 20 -347 L 18 -329 L -18 -330 L -20 -348 Q -44 -353 -53 -377 Z",
+        "A87963 M -52 -424 L -29 -432 Q -35 -406 -29 -386 L -20 -348 L -18 -330 L -39 -340 L -46 -366 L -55 -391 Z",
+        "E9BA8E M -14 -418 Q 17 -439 43 -425 L 49 -405 L 42 -367 Q 26 -353 11 -352 L 3 -375 L -8 -382 Z",
+        "273B53 M -53 -395 Q -64 -429 -47 -447 Q -17 -470 10 -461 Q 38 -464 56 -440 Q 70 -418 54 -388 L 46 -416 L 35 -429 L 4 -416 L -17 -427 L -29 -415 L -43 -396 Z",
+        "455E78 M -50 -436 Q -32 -455 -8 -453 Q 21 -459 45 -435 L 20 -442 L -9 -440 L -32 -425 Z",
+        "F9DFBD M -36 -400 Q -25 -406 -14 -400 L -17 -394 L -33 -394 Z",
+        "1A273B M -26 -403 L -20 -402 L -21 -396 L -26 -396 Z",
+        "492E38 M -36 -411 Q -24 -417 -13 -410 L -16 -408 L -34 -408 Z",
+        "F9DFBD M 17 -400 Q 26 -406 39 -400 L 35 -394 L 18 -394 Z",
+        "1A273B M 26 -403 L 32 -402 L 31 -396 L 26 -396 Z",
+        "492E38 M 17 -411 Q 28 -417 40 -410 L 37 -408 L 19 -408 Z"
+    ]}
+
+    private var rearHead:[String] {[
+        "A87963 M -40 -411 Q 4 -451 48 -410 L 42 -364 L 25 -349 L 18 -330 L -19 -330 L -23 -346 L -44 -373 Z",
+        "273B53 M -58 -412 Q -63 -439 -43 -450 Q -27 -468 5 -464 Q 41 -466 60 -439 Q 70 -423 54 -392 L 39 -372 L 22 -361 L 5 -369 L -14 -358 L -35 -371 L -49 -383 Z",
+        "455E78 M -50 -437 Q -31 -454 -4 -453 Q 22 -457 48 -437 L 31 -416 L 2 -395 L -18 -403 L -37 -395 L -48 -409 Z",
+        "324A66 M -54 -423 L -45 -432 Q -48 -405 -35 -383 L -19 -374 L -18 -366 L -36 -374 L -49 -390 Z",
+        "708FA3 M -33 -445 Q -13 -455 11 -450 L 30 -444 Q 8 -444 -15 -438 L -30 -429 Z",
+        "455E78 M 27 -425 L 45 -437 L 50 -427 Q 41 -401 25 -391 L 12 -386 Z",
+        "324A66 M 33 -400 L 51 -424 L 56 -423 Q 50 -402 40 -390 L 26 -382 Z",
+        "273B53 M -34 -404 Q -24 -418 -13 -425 L -18 -407 L -20 -394 Z",
+        "455E78 M -10 -439 L -3 -448 Q 17 -446 28 -440 L 10 -439 Z",
+        "273B53 M -21 -387 L -9 -399 L -7 -379 L 2 -371 L -13 -374 Z",
+        "324A66 M 13 -389 L 20 -393 L 18 -378 L 16 -370 L 7 -373 Z"
+    ]}
+
+    private func turnArt(head:[String]? = nil,eyes:[[Int]]? = nil,omitNearArmChain:Bool = false) throws -> [DirectorPart] {
+        var source=try fields(OriginalArtAcceptanceFixture.character)
+        var pieces=try XCTUnwrap(source["pieces"] as? [[String:Any]])
+        let index=try XCTUnwrap(pieces.firstIndex { $0["part"] as? String == "头" })
+        if let head {
+            pieces[index]["paths"]=head
+            pieces[index]["eyeGroups"]=eyes
+        } else {
+            // Put the profile eye, iris, brow in native eye-group order.
+            // Make a native-safe gap above the eye in this independent input.
+            var paths=try XCTUnwrap(pieces[index]["paths"] as? [String])
+            paths.remove(at:4)
+            paths.insert("492E38 M 31 -415 Q 43 -422 56 -414 L 54 -411 L 32 -410 Z",at:6)
+            pieces[index]["paths"]=paths
+            pieces[index]["eyeGroups"]=[[4,2,1,0]]
+        }
+        if omitNearArmChain {
+            let arm=try XCTUnwrap(pieces.firstIndex { $0["part"] as? String == "近臂" })
+            pieces[arm]["limb"]=nil
+        }
+        source["pieces"]=pieces
+        return try decode(DirectorDrawing.self,source).parts()
+    }
+
+    func testOriginalViewsKeepPaintedIdentityThroughNativeAngleSwitchAndReopen() throws {
+        let eyes=[[5,2,1,0],[8,2,1,0]]
+        let primary=try turnArt()
+        let front=try turnArt(head:frontHead,eyes:eyes)
+        let rear=try turnArt(head:rearHead)
+        XCTAssertEqual(primary.first(where:{ $0.joint=="头" })?.eyeGroups?.count,1)
+        XCTAssertEqual(front.first(where:{ $0.joint=="头" })?.eyeGroups?.count,2)
+        XCTAssertNil(rear.first(where:{ $0.joint=="头" })?.eyeGroups)
+        let anchor=try DirectorIdentityAnchor(parts:primary)
+        try anchor.validateAngle(front,against:primary)
+        try anchor.validateAngle(rear,against:primary)
+        try DirectorIdentityAnchor.checkOtherView(front,other:rear)
+        let frontProof=try DirectorDrawing.requireOriginalViewIdentity(front,against:primary,angle:.front,pairedTurn:true)
+        let rearProof=try DirectorDrawing.requireOriginalViewIdentity(rear,against:primary,angle:.back)
+        XCTAssertEqual(frontProof.paintBands,3)
+        XCTAssertEqual(rearProof.paintBands,3)
+        XCTAssertEqual(frontProof.visibleEyes,2)
+        XCTAssertEqual(rearProof.visibleEyes,0)
+        XCTAssertGreaterThanOrEqual(frontProof.costumeDetails,1)
+
+        let marks=[34],view=DirectorBoard.ActorView(actor:0,angle:.front)
+        let back=DirectorBoard.ActorView(actor:0,angle:.back)
+        let actor=DirectorBoard.Role(name:"检票员",design:"冷蓝雨衣，同一件铜色衣领和袖扣")
+        var board=DirectorBoard(title:"檐下的背影",setting:Self.place,cast:[actor],
+            shots:[nil,view,back,nil].enumerated().map { index,angle in
+                .init(beat:"原地取景 \(index+1)",lens:"全景",moves:["静候"],end:marks,weight:1,actorView:angle)
+            },lockedShotFrames:[48,48,48,48])
+        board.originalLook = .init(key:.upperLeft,shadow:"#172639",mid:"#66809B",light:"#EADCC5",
+                                   accent:"#E8A05F",air:"#324A66",motif:"雨棚拱窗和铜色袖扣")
+        let brief="剧情成片：8秒，【雨站】检票员原地等车。取正面镜头。取背面镜头。切回原来方向。"
+        func make(_ frontArt:[DirectorPart]) throws -> Project {
+            try DirectorStage.compile(board,brief:brief,seconds:8,sources:[.drawing(primary)],
+                original:Project(),includeScenery:false,actorAngles:[view:frontArt,back:rear])
+        }
+        let film=try ProjectFile.decode(JSONEncoder().encode(make(front)))
+        let roots=try [nil,view,back].map { angle -> Layer in
+            try XCTUnwrap(film.layers.first(where:{ layer in
+                if let angle { return layer.tags.contains("director:angle:"+angle.angle.rawValue) }
+                return layer.name==actor.name
+            }))
+        }
+        let heads=try roots.map { root in
+            try XCTUnwrap(film.layers.first(where:{ $0.parentID==root.id && $0.name.hasSuffix(" · 头") }))
+        }
+        let cuff=try roots.map { root in
+            try XCTUnwrap(film.layers.first(where:{ $0.parentID==root.id && $0.name.hasSuffix(" · 近袖口") }))
+        }
+        XCTAssertEqual(Set(heads.map(\.id)).count,3)
+        XCTAssertEqual(heads.map { $0.tags.contains(DirectorStage.eyeTag) },[true,true,false])
+        XCTAssertTrue(heads.allSatisfy { !$0.boundBoneIDs.isEmpty })
+        XCTAssertTrue(cuff.dropFirst().allSatisfy { $0.art?.shapes==cuff[0].art?.shapes })
+        for (root,trim) in zip(roots,cuff) {
+            let arm=try XCTUnwrap(film.layers.first(where:{ $0.parentID==root.id && $0.name.hasSuffix(" · 近臂") }))
+            XCTAssertEqual(arm.boundBoneIDs.count,3)
+            XCTAssertEqual(trim.boundBoneIDs,arm.boundBoneIDs)
+        }
+        XCTAssertTrue(roots.dropFirst().allSatisfy { $0.tags.contains("director:angle-owner:"+roots[0].id.uuidString) })
+        for (shot,visible) in [0,1,2,0].enumerated() {
+            let time=film.frameClock.seconds(48*shot)
+            var fixed=film
+            fixed.camera.exposureFrameTime=time
+            for delta in [-0.25,0.0,0.25] {
+                let pose=Pose(project:fixed,time:max(0,time+delta/24))
+                XCTAssertEqual(heads.indices.filter { pose.isVisible(heads[$0]) },[visible])
+            }
+        }
+
+        // First exercise structurally plausible misses through both the
+        // same native evidence API used by the refined generation route. The
+        // generic stage entry deliberately remains compatible with old art.
+        let unmarked=try turnArt(head:frontHead)
+        XCTAssertNoThrow(try anchor.validateAngle(unmarked,against:primary))
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalViewIdentity(unmarked,against:primary,angle:.front))
+        board.originalLook=nil
+        XCTAssertNoThrow(try make(unmarked))
+    }
+
+    func testOriginalCrossViewRejectsCoveredEyesWrongActorAndHiddenPalette() throws {
+        let eyes=[[5,2,1,0],[8,2,1,0]]
+        let primary=try turnArt()
+        let front=try turnArt(head:frontHead,eyes:eyes)
+        let hiddenEyes=try turnArt(head:frontHead+[
+            "D2A77E M -45 -420 L 44 -420 L 44 -390 L -45 -390 Z"
+        ],eyes:eyes)
+        XCTAssertEqual(hiddenEyes.first(where:{ $0.joint=="头" })?.eyeGroups?.count,2,
+                       "Metadata remains plausible; the paint above both eye groups actually covers them")
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalViewIdentity(hiddenEyes,against:primary,angle:.front))
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalViewIdentity(front,against:primary,angle:.back))
+        let unbound=try turnArt(head:frontHead,eyes:eyes,omitNearArmChain:true)
+        XCTAssertNoThrow(try DirectorDrawing.requireOriginalViewIdentity(unbound,against:primary,angle:.front))
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalViewIdentity(unbound,against:primary,angle:.front,pairedTurn:true))
+
+        // Replace visible material with a new pigment while leaving every
+        // old coat contour, gradient, joint, and costume part in place.
+        let switched=front.map { part -> DirectorPart in
+            guard part.joint=="躯干" else { return part }
+            var art=part.art
+            let cover=DirectorPart("躯干",0,-255,"952C18 M -68 -332 Q -45 -357 -14 -355 L 24 -357 Q 61 -346 66 -323 L 82 -160 Q 21 -133 -66 -160 L -79 -224 Z")
+            let original=art.shapes
+            for _ in 0..<5 { art.shapes+=original }
+            art.shapes+=cover.art.shapes
+            return part.withArt(art)
+        }
+        XCTAssertNoThrow(try DirectorIdentityAnchor(parts:primary).validateAngle(switched,against:primary),
+                         "An area-weighted sum can still be dominated by the buried original pigment")
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalViewIdentity(switched,against:primary,angle:.front)) { error in
+            XCTAssertTrue((error as? DirectionFailure)?.message.contains("躯干") == true)
+        }
+        let differentHair=frontHead.enumerated().map { index,path in
+            (index==3 || index==4) ? "923124"+String(path.dropFirst(6)) : path
+        }
+        let changed=try turnArt(head:differentHair,eyes:eyes)
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalViewIdentity(changed,against:primary,angle:.front))
+    }
+
     func testOriginalCharacterPreservesRealEditablePartsAndRejectsFlatOrUnpaintedBind() throws {
         let drawings=try fields(OriginalArtAcceptanceFixture.character)
         let pieces=try XCTUnwrap(drawings["pieces"] as? [[String:Any]])

@@ -879,6 +879,7 @@ struct DirectorDrawing:Decodable {
         var hair:[[Int]]? = nil
         var fingers:[[Int]]? = nil
         var eyeGroups:[[Int]]? = nil
+        private(set) var declaresEyeGroups = false
         var underpaint:[String]? = nil
         private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair, fingers, eyeGroups, underpaint }
         init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil, cel:[Int]? = nil, hair:[[Int]]? = nil, fingers:[[Int]]? = nil, eyeGroups:[[Int]]? = nil) {
@@ -900,6 +901,7 @@ struct DirectorDrawing:Decodable {
             embrace = box.whole(.embrace)
             cel = box.whole(.cel)
             hair = try? box.decode([[Int]].self,forKey:.hair)
+            declaresEyeGroups = box.contains(.eyeGroups)
             eyeGroups = try? box.decode([[Int]].self,forKey:.eyeGroups)
             fingers = try? box.decode([[Int]].self,forKey:.fingers)
             if let trail = try? box.decode(Trail.self, forKey: .trail) { self.trail = trail }
@@ -1569,6 +1571,12 @@ struct DirectorDrawing:Decodable {
             r=rgb[0];g=rgb[1];b=rgb[2]
         }
 
+        var hex:String { DirectorCelPaint.colour([r,g,b]) }
+
+        func distance(_ other:Self) -> Int {
+            max(abs(r-other.r),abs(g-other.g),abs(b-other.b))
+        }
+
         func distinguishesPlane(_ other:Self) -> Bool {
             let dr=r-other.r,dg=g-other.g,db=b-other.b
             // Approximate relative sRGB lightness, not a photometric
@@ -1611,6 +1619,7 @@ struct DirectorDrawing:Decodable {
     }
 
     private struct ArtProbe {
+        let slot:Int
         let layer:String
         let owner:String
         let ring:[Vec2]
@@ -1709,30 +1718,21 @@ struct DirectorDrawing:Decodable {
         return seen
     }
 
-    /// Read the native vector stack at the neutral primary view only. Cubics
-    /// are flattened by the existing local vector sampler; this diagnostic
-    /// does not grade a raster render, camera or any unobserved silhouette.
+    /// Read one neutral native vector stack, never the raster render, camera
+    /// or unobserved silhouettes. Rear plates use native rear paint order.
     @discardableResult
-    static func requireOriginalArtQuality(_ parts:[DirectorPart]) throws -> OriginalArtQuality {
+    static func requireOriginalArtQuality(_ parts:[DirectorPart],angle:DirectorBoard.ActorAngle? = nil) throws -> OriginalArtQuality {
         try DirectorPartLayout.check(parts)
         guard let head=parts.first(where:{ $0.joint=="头" }),let body=parts.first(where:{ $0.joint=="躯干" }),
               parts.reduce(0,{ $0+$1.art.shapes.count })<=Self.mostContours else {
             throw DirectionFailure("原画精制需要完整的分层角色头部和躯干，不能以局部素材代替。")
         }
-        var painter=[ArtProbe](),segments=0
-        for part in DirectorPartLayout.dressed(parts,rear:false) {
-            try Task.checkCancellation()
-            for shape in part.art.shapes {
-                guard shape.opacity>=0.01,
-                      shape.gradient != nil || shape.paintStyle != nil || HexColor.parse(shape.fillHex).a>=0.01 else { continue }
-                let ring=LiveCloth.polygon(shape),b=Rect.bounding(points:ring)
-                guard ring.count>=3,!b.isEmpty,ring.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { continue }
-                segments += ring.count
-                guard segments<=36_000 else { throw DirectionFailure("角色轮廓过密，超出精制原画测量上限。请保留大色面，减少碎细节。") }
-                painter.append(.init(layer:part.joint,owner:DirectorPartLayout.owners[part.joint] ?? part.joint,
-                                     ring:ring,bounds:b,field:TonalField(shape)))
-            }
-        }
+        let painter=try artPainter(parts,angle:angle)
+        return try verifyOriginalArtQuality(parts,head:head,body:body,painter:painter)
+    }
+
+    private static func verifyOriginalArtQuality(_ parts:[DirectorPart],head:DirectorPart,body:DirectorPart,
+                                                  painter:[ArtProbe]) throws -> OriginalArtQuality {
         let h=try torsoOrHeadProof(head,painter:painter),b=try torsoOrHeadProof(body,painter:painter)
         func anchored(_ labels:Set<String>,near site:Vec2,radius:Double,also:String? = nil) -> Bool {
             func painted(_ label:String,at p:Vec2) -> Bool {
@@ -1769,6 +1769,222 @@ struct DirectorDrawing:Decodable {
             sites += art.count
         }
         return .init(headSamples:h,bodySamples:b,articulatedSites:sites)
+    }
+
+    private static func artPainter(_ parts:[DirectorPart],angle:DirectorBoard.ActorAngle?) throws -> [ArtProbe] {
+        var painter=[ArtProbe](),segments=0
+        for part in DirectorPartLayout.dressed(parts,rear:angle == .back) {
+            try Task.checkCancellation()
+            for (slot,shape) in part.art.shapes.enumerated() {
+                guard shape.opacity>=0.01,
+                      shape.gradient != nil || shape.paintStyle != nil || HexColor.parse(shape.fillHex).a>=0.01 else { continue }
+                let ring=LiveCloth.polygon(shape),b=Rect.bounding(points:ring)
+                guard ring.count>=3,!b.isEmpty,ring.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { continue }
+                segments += ring.count
+                guard segments<=36_000 else { throw DirectionFailure("角色轮廓过密，超出精制原画测量上限。请保留大色面，减少碎细节。") }
+                painter.append(.init(slot:slot,layer:part.joint,owner:DirectorPartLayout.owners[part.joint] ?? part.joint,
+                                     ring:ring,bounds:b,field:TonalField(shape)))
+            }
+        }
+        return painter
+    }
+
+    struct OriginalViewIdentity {
+        let paintBands:Int
+        let costumeDetails:Int
+        let visibleEyes:Int
+    }
+
+    static let originalViewInstructions = """
+
+    ORIGINAL ANGLE REGISTRATION. Use the accepted primary model sheet and actual visible material bands below. Draw a distinct native front or rear view of the SAME individual; not a mirror, crop, translation or flat recolour. Preserve the recurring upper hair/hat material and the upper and lower torso material families at approximately the same body heights. Match these actual broad visible bands, not colour chips hidden under later contours. Keep the normal neck and shoulder registration; edit the foreshortening rather than moving body landmarks vertically. If front, carry forward the measured eye line and real editable eye paint below the brow. If rear, paint the back of the head and omit every eyeGroups/face marker; front facial skin, cheek plane and front-only adornments need not be visible. A rear plate still has to have its OWN readable connected hair/hat and body shadow planes. Keep only the same named costume and existing joint anatomy; do not introduce a replacement character, new garment, or background.
+    """
+
+    private struct ViewBand {
+        var palette:[Pigment:Int] = [:]
+        var y=0.0
+        var count:Int { palette.values.reduce(0,+) }
+        var certain:[Pigment] {
+            let minimum=max(10,(count*12+99)/100)
+            return palette.filter { $0.value>=minimum }.sorted { a,b in
+                a.value==b.value ? a.key.hex<b.key.hex : a.value>b.value
+            }.map(\.key)
+        }
+
+        func matches(_ proposal:Self,sourcePercent:Int = 45,viewPercent:Int = 55) -> Bool {
+            let a=certain,b=proposal.certain
+            guard !a.isEmpty,!b.isEmpty else { return false }
+            func covered(_ colours:[Pigment:Int],by references:[Pigment]) -> Int {
+                colours.reduce(0) { n,kv in n+(references.contains(where:{ $0.distance(kv.key)<=36 }) ? kv.value : 0) }
+            }
+            return covered(palette,by:b)*100 >= count*sourcePercent &&
+                   covered(proposal.palette,by:a)*100 >= proposal.count*viewPercent
+        }
+    }
+
+    private static func viewBand(_ part:DirectorPart,painter:[ArtProbe],rows:ClosedRange<Double>,
+                                 columns:ClosedRange<Double>,owner:String? = nil) throws -> ViewBand {
+        let b=part.art.bounds
+        var samples=ViewBand()
+        for y in 0..<12 {
+            try Task.checkCancellation()
+            for x in 0..<18 {
+                let s=rows.lowerBound+(rows.upperBound-rows.lowerBound)*(Double(y)+0.5)/12
+                let t=columns.lowerBound+(columns.upperBound-columns.lowerBound)*(Double(x)+0.5)/18
+                let point=Vec2(b.minX+b.width*t,b.minY+b.height*s)
+                guard let front=painter.last(where:{ $0.contains(point) }),
+                      (owner.map { front.owner==$0 } ?? (front.layer==part.joint)),
+                      let pigment=front.field?.at(point,in:front.bounds) else { continue }
+                samples.palette[pigment,default:0] += 1
+                samples.y += point.y
+            }
+        }
+        return samples
+    }
+
+    private static func identityBands(head:DirectorPart,body:DirectorPart,
+                                      painter:[ArtProbe]) throws -> [(String,ViewBand)] {
+        let wide=0.12...0.88
+        return [
+            ("upper head",try viewBand(head,painter:painter,rows:(0.05...0.42),columns:wide,owner:head.joint)),
+            ("upper torso",try viewBand(body,painter:painter,rows:(0.14...0.50),columns:wide,owner:body.joint)),
+            ("lower torso",try viewBand(body,painter:painter,rows:(0.50...0.86),columns:wide,owner:body.joint))
+        ]
+    }
+
+    /// Send verified material bands as existing model-sheet facts only.
+    /// No original SVG, assets, production text or private device paths.
+    static func originalViewModelSheet(_ original:[DirectorPart]) throws -> String {
+        try DirectorPartLayout.check(original)
+        guard let head=original.first(where:{ $0.joint=="头" }),let body=original.first(where:{ $0.joint=="躯干" }),
+              original.reduce(0,{ $0+$1.art.shapes.count })<=Self.mostContours else {
+            throw DirectionFailure("原画精制缺少已核对的主视图，不能生成相同角色的新视角。")
+        }
+        let painter=try artPainter(original,angle:nil)
+        let lines=try identityBands(head:head,body:body,painter:painter).compactMap { label,band -> String? in
+            guard band.count>=32,!band.certain.isEmpty else { return nil }
+            return label+": "+band.certain.prefix(4).map(\.hex).joined(separator:", ")
+        }
+        return lines.isEmpty ? "" : "\nMeasured visible materials in the approved primary drawing: "+lines.joined(separator:" / ")
+    }
+
+    private static func visibleEyeCount(_ head:DirectorPart,painter:[ArtProbe]) -> Int {
+        let groups=head.eyeGroups ?? head.profileEye.map { [$0] } ?? []
+        return groups.reduce(0) { count,group in
+            guard let eye=group.boxes(in:head.art)?.eye,group.range(in:head.art) != nil else { return count }
+            let contour=group.first..<(group.first+group.eye)
+            var seen=0
+            for y in 0..<4 {
+                for x in 0..<4 {
+                    let p=Vec2(eye.minX+eye.width*(Double(x)+0.5)/4,eye.minY+eye.height*(Double(y)+0.5)/4)
+                    guard let top=painter.lastIndex(where:{ $0.contains(p,includeEdge:false) }),
+                          painter[top].layer==head.joint,contour.contains(painter[top].slot),
+                          let active=painter[top].field?.at(p,in:painter[top].bounds),
+                          let below=painter[..<top].last(where:{ $0.contains(p,includeEdge:false) }),
+                          below.owner==head.joint,let substrate=below.field?.at(p,in:below.bounds),
+                          active.distance(substrate)>=14 else { continue }
+                    seen += 1
+                }
+            }
+            return count+(seen>=2 ? 1 : 0)
+        }
+    }
+
+    /// An opt-in supplement to native distinct-portrait, exact rig/joint and
+    /// locked costume checks. Verify visible pigments and registered landmarks
+    /// on these two actual vector plates, not identity from a face classifier.
+    @discardableResult
+    static func requireOriginalViewIdentity(_ revised:[DirectorPart],against original:[DirectorPart],
+                                            angle:DirectorBoard.ActorAngle,pairedTurn:Bool = false) throws -> OriginalViewIdentity {
+        try DirectorPartLayout.check(original)
+        try DirectorPartLayout.check(revised)
+        let a=Dictionary(uniqueKeysWithValues:original.map { ($0.joint,$0) })
+        let b=Dictionary(uniqueKeysWithValues:revised.map { ($0.joint,$0) })
+        let key=angle.label
+        guard Set(a.keys)==Set(b.keys),let sourceHead=a["头"],let sourceBody=a["躯干"],
+              let head=b["头"],let torso=b["躯干"],
+              original.reduce(0,{ $0+$1.art.shapes.count })<=Self.mostContours,
+              revised.reduce(0,{ $0+$1.art.shapes.count })<=Self.mostContours else {
+            throw DirectionFailure("原画精制 · \(key)必须保留同一演员的原画分层。")
+        }
+        let oldBox=VectorArt(shapes:original.flatMap { $0.art.shapes }).bounds
+        let newBox=VectorArt(shapes:revised.flatMap { $0.art.shapes }).bounds
+        guard oldBox.height>0,newBox.height>0,sourceHead.art.bounds.height>0,head.art.bounds.height>0 else {
+            throw DirectionFailure("原画精制 · \(key)原画头部或全身比例不可读。")
+        }
+        func height(_ part:DirectorPart) -> Double {
+            (part.pivot.y-part.art.bounds.minY)/part.art.bounds.height
+        }
+        let neckA=(sourceBody.pivot.y-sourceHead.pivot.y)/oldBox.height
+        let neckB=(torso.pivot.y-head.pivot.y)/newBox.height
+        guard abs(height(sourceHead)-height(head))<=0.18,abs(neckA-neckB)<=0.10 else {
+            throw DirectionFailure("原画精制 · \(key)的颈轴或头身垂直关系偏离主稿。保留实际颈肩位置，横向可以透视缩短。")
+        }
+        for label in ["近臂","远臂","近腿","远腿"] {
+            guard let old=a[label],let new=b[label] else { continue }
+            func depth(_ mark:DirectorPart.Limb?) -> Int {
+                guard let mark else { return 0 }
+                return mark.end==nil ? 2 : 3
+            }
+            if pairedTurn,depth(old.limb) != depth(new.limb) {
+                throw DirectionFailure("原画精制 · \(key)连续转身的\(label)须保留主稿同样的骨链级数和掌／趾标记，不能用静态轮廓代替。")
+            }
+            guard let u=old.limb,let v=new.limb else { continue }
+            let left=[old.pivot,u.hinge,u.tip]+(u.end.map { [$0] } ?? [])
+            let right=[new.pivot,v.hinge,v.tip]+(v.end.map { [$0] } ?? [])
+            guard zip(left,right).allSatisfy({ x,y in
+                abs((x.y-sourceHead.pivot.y)/oldBox.height-(y.y-head.pivot.y)/newBox.height)<=0.13
+            }) else {
+                throw DirectionFailure("原画精制 · \(key)的\(label)原画骨节高度偏离模特表。不用复制横向轮廓，请保留肩肘、髋膝等原注册比例。")
+            }
+        }
+
+        if angle == .back,head.eyeGroups != nil || head.profileEye != nil || head.frontMouths != nil {
+            throw DirectionFailure("原画精制 · 背面不能申报正面眼眉原画或口型用眼部标记。")
+        }
+        let model=try artPainter(original,angle:nil),current=try artPainter(revised,angle:angle)
+        let from=try identityBands(head:sourceHead,body:sourceBody,painter:model)
+        let to=try identityBands(head:head,body:torso,painter:current)
+        for (i,pair) in zip(from,to).enumerated() {
+            let label=["头部上方发型或帽饰","上躯干","下躯干"][i]
+            guard pair.0.1.count>=32,pair.1.1.count>=32,pair.0.1.matches(pair.1.1) else {
+                throw DirectionFailure("原画精制 · \(key)的\(label)可见大色面与主稿不一致。请保留相同材质的主色和阴影，不能用隐藏色块或微小点缀充数。")
+            }
+        }
+        _ = try verifyOriginalArtQuality(revised,head:head,body:torso,painter:current)
+
+        var details=0
+        // A rear view may legitimately hide its front collar or buckle.
+        // When a separately authored strip really shows in both views,
+        // compare the pigments and height of the visible strip (not hidden art).
+        for label in ["衣领","腰封","近袖口","远袖口"] {
+            guard let first=a[label],let second=b[label],let owner=DirectorPartLayout.owners[label],
+                  let pa=a[owner],let pb=b[owner],pa.art.bounds.height>0,pb.art.bounds.height>0 else { continue }
+            let band=try viewBand(first,painter:model,rows:0...1,columns:0...1)
+            let rest=try viewBand(second,painter:current,rows:0...1,columns:0...1)
+            guard band.count>=24,rest.count>=24 else { continue }
+            let heightA=(band.y/Double(band.count)-pa.pivot.y)/pa.art.bounds.height
+            let heightB=(rest.y/Double(rest.count)-pb.pivot.y)/pb.art.bounds.height
+            guard abs(heightA-heightB)<=0.20,band.matches(rest,sourcePercent:40,viewPercent:45) else {
+                throw DirectionFailure("原画精制 · \(key)可见的\(label)饰边色或佩戴高度偏离主稿。")
+            }
+            details += 1
+        }
+        var eyes=0
+        if angle == .front {
+            eyes=visibleEyeCount(head,painter:current)
+            let sourceEyes=visibleEyeCount(sourceHead,painter:model)
+            if let old=sourceHead.eyeLine,sourceEyes>0 {
+                guard let new=head.eyeLine,eyes>=sourceEyes,abs(old.y-new.y)<=0.11,
+                      (0.55...1.8).contains(new.height/old.height) else {
+                    throw DirectionFailure("原画精制 · 正面没有保留主稿的可见眼线。请重画实际可见的原画眼眉并保留眼高，不要用被盖住的标注。")
+                }
+            }
+            if let groups=head.eyeGroups,eyes != groups.count {
+                throw DirectionFailure("原画精制 · 正面标记的眼眉须有实际可见的原画填色，不能盖在面层或发丝下面。")
+            }
+        }
+        return .init(paintBands:to.count,costumeDetails:details,visibleEyes:eyes)
     }
 
     /// Advisory on the final attempt. Do not force facial features onto a

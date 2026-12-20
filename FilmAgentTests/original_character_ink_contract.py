@@ -12,7 +12,7 @@ app = (repo / "Animuse/App/AppModel+FilmAgent.swift").read_text()
 quality = art.split("struct OriginalArtQuality", 1)[1].split("/// Advisory on the final attempt", 1)[0]
 for item in (
     "let headSamples:Int", "let bodySamples:Int", "let articulatedSites:Int",
-    "DirectorPartLayout.dressed(parts,rear:false)", "let front=painter.last(where:{ $0.contains(p) })",
+    "DirectorPartLayout.dressed(parts,rear:angle == .back)", "let front=painter.last(where:{ $0.contains(p) })",
     "front.owner==part.joint", "TonalField(shape)", "abs(21*dr+72*dg+7*db)>=1_300",
     "maxSilhouette*100 >= seen*72", "minimum=max(14,(seen*8+99)/100)",
     "borders.values.contains(where:{ $0>=4 })", 'anchored(["头"],near:head.pivot,radius:12,also:"躯干")',

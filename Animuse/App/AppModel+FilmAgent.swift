@@ -284,16 +284,19 @@ private struct FilmDrawingHold {
 
     var next: Int { localActors + drawings.count }
     var remaining: Int { board.cast.count - next }
-    var pendingAssets: Int {
+    var pendingDrawingRequests: Int {
         let setCount = hasBackdrop ? 0 : (try? Set(FilmAgentStory.locations(request.brief,board:board)).subtracting(sets.keys).count) ?? 6
         let propCount = Set(board.shots.compactMap(\.prop)).subtracting(props.keys).count
-        return max(0,remaining) + setCount + propCount + board.actorViews.subtracting(actorAngles.keys).count
+        let roleCount = max(0,remaining) + board.actorViews.subtracting(actorAngles.keys).count
+        // DirectorService allows three attempts for a character drawing,
+        // including alternate views, and two for a scene or prop.
+        return 3*roleCount + 2*(setCount+propCount)
     }
 
     @MainActor func matches(_ vm:AppModel) -> Bool {
         epoch == vm.documentEpoch && revision == vm.revision && configuration == vm.filmConfigurationID &&
         (voiceConfiguration == nil || voiceConfiguration == vm.miMoConfigurationVersion) &&
-        vm.effectivePlannerKind == .cloud && pendingAssets > 0
+        vm.effectivePlannerKind == .cloud && pendingDrawingRequests > 0
     }
 }
 
@@ -1396,7 +1399,7 @@ extension AppModel {
     func filmDrawingOffer(basketID: UUID?) -> FilmDrawingOffer? {
         guard !filmAgent.isRunning, let saved = filmAgent.drawingHold,
               saved.basketID == basketID, saved.draft == chatDraft, saved.matches(self) else { return nil }
-        return .init(id:saved.id, actor:min(saved.next+1,max(1,saved.board.cast.count)), maximumRequests:2*saved.pendingAssets)
+        return .init(id:saved.id, actor:min(saved.next+1,max(1,saved.board.cast.count)), maximumRequests:saved.pendingDrawingRequests)
     }
 
     func filmDubbingOffer(basketID: UUID?) -> FilmDubbingOffer? {
@@ -2479,6 +2482,8 @@ extension AppModel {
                             let counts = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0.art.shapes.count) })
                             let candidate=previous.flatMap { lockedColors.isEmpty ? (try? master.matchedPaint($0)) : $0 }
                             if let matched=candidate,
+                               board.originalLook == nil || (try? DirectorDrawing.requireOriginalViewIdentity(
+                                   matched,against:parts,angle:view.angle,pairedTurn:paired)) != nil,
                                (try? DirectorWardrobe.requirePalette(lockedColors,in:matched)) != nil,
                                (try? anchor.validateAngle(matched,against:parts)) != nil,
                                (try? master.validateAngle(matched,against:parts)) != nil,
@@ -2491,6 +2496,9 @@ extension AppModel {
                                 guard previous == nil || lockedColors.isEmpty else {
                                     throw DirectionFailure("已有换装原画与本镜角度或口型要求不兼容，不自动重画已定稿的角度。")
                                 }
+                                // A rejected alternate is not a finished asset
+                                // if this attempt is interrupted and resumed.
+                                hold?.actorAngles[view] = nil
                                 update("绘制 \(role.name) 的\(view.angle.label)原画",0.36)
                                 drawing = try await client.drawActorAngle(view,board:board,original:parts,
                                     modelParts:modelParts,design:actor?.role.design,otherView:other,speaking:speaksFromFront,wardrobe:lockedColors)
@@ -2529,17 +2537,37 @@ extension AppModel {
                 return (i,colors)
             })
             try board.requireOriginalLook(active:controls.originalArt)
-            func requireOriginalCastInk(_ sources:[DirectorStage.Source]) throws {
+            func requireOriginalCastInk(_ sources:[DirectorStage.Source],
+                                        angles:[DirectorBoard.ActorView:[DirectorPart]]) throws {
                 guard board.originalLook != nil else { return }
-                guard sources.count==board.cast.count else { throw DirectionFailure("原画精制的角色原画不完整。") }
-                for source in sources {
+                guard sources.count == board.cast.count,Set(angles.keys) == board.actorViews else {
+                    throw DirectionFailure("原画精制的角色或分镜指定的转面原画不完整。")
+                }
+                for (i,source) in sources.enumerated() {
                     guard case .drawing(let parts)=source else {
                         throw DirectionFailure("原画精制只接受当前任务的原创角色原画。")
                     }
                     try DirectorDrawing.requireOriginalArtQuality(parts)
+                    let views = board.actorViews.filter { $0.actor == i }.sorted { $0.angle.rawValue < $1.angle.rawValue }
+                    if !views.isEmpty {
+                        let anchor=try DirectorIdentityAnchor(parts:parts)
+                        for view in views {
+                            guard let art=angles[view] else {
+                                throw DirectionFailure("原画精制缺少分镜指定的角色角度。")
+                            }
+                            let paired = board.shots.contains { $0.actorView == view && $0.turnIntoView == true }
+                            let opposite = DirectorBoard.ActorView(actor:i,angle:view.angle == .front ? .back : .front)
+                            try anchor.validateAngle(art,against:parts)
+                            if view.angle == .front { try DirectorIdentityAnchor.checkOtherView(art,other:angles[opposite]) }
+                            try DirectorDrawing.requireOriginalViewIdentity(art,against:parts,angle:view.angle,pairedTurn:paired)
+                        }
+                    }
                 }
             }
-            try requireOriginalCastInk(script.sources)
+            try requireOriginalCastInk(script.sources,angles:script.actorAngles)
+            if board.originalLook != nil,!board.actorViews.isEmpty {
+                filmAgent.steps.append("转面原画 · 已用当前主视角复核 \(board.actorViews.count) 个正背面画稿（本机矢量抽样）")
+            }
             if board.originalLook != nil {
                 for name in Set(board.shots.compactMap(\.prop)).sorted() {
                     guard let drawing=script.originalProps?[name] else {
@@ -2699,10 +2727,16 @@ extension AppModel {
                             try check()
                             return
                         }
+                        var approvedAngles:[DirectorBoard.ActorAngle:[DirectorPart]] = [:]
+                        if board.originalLook != nil {
+                            for (view,art) in revisedAngles where view.actor == i {
+                                approvedAngles[view.angle] = art
+                            }
+                        }
                         let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil,original:revisedSources[i],
                             trial:DirectorStage.SupportTrial(cuts:board.cuts(seconds),brief:brief),
                             modelParts:savedActor?.modelParts,design:savedActor?.role.design,scope:scope,
-                            retainedMouths:drawnMouths[i],retainedGuide:eyeGuides[i],wardrobe:colors)
+                            retainedMouths:drawnMouths[i],retainedGuide:eyeGuides[i],wardrobe:colors,existingAngles:approvedAngles)
                         try check()
                         revisedSources[i] = .drawing(art.parts)
                         drawnMouths[i] = art.mouths
@@ -2712,7 +2746,7 @@ extension AppModel {
                     try check()
                     try FilmEpisodeSetArchive.requireCurrent(lockedSets,current:revised.sets)
                     try FilmEpisodePropArchive.requireCurrent(lockedProps,current:revised.props)
-                    try requireOriginalCastInk(revisedSources)
+                    try requireOriginalCastInk(revisedSources,angles:revisedAngles)
                     script.originalSets = revised.sets
                     script.originalProps = revised.props
                     script.sources = revisedSources
