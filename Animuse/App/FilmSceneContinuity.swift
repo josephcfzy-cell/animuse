@@ -37,6 +37,25 @@ enum FilmSceneContinuity {
         FilmAgentStory.storyBody(brief).map { FilmAgentStory.storyBeats($0).contains(where:recall) } ?? false
     }
 
+    /// Restoring a previous exit constrains the incoming shot. Earlier
+    /// stationary curves finish at zero and may keep their full performance.
+    static func recalledShots(_ brief:String) -> Set<Int> {
+        guard let body = FilmAgentStory.storyBody(brief) else { return [] }
+        let beats = FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats(body))
+        return Set(beats.indices.filter { recall(beats[$0] ?? "") })
+    }
+
+    /// A camera edit must protect both ends of the remembered camera cut.
+    static func cameraLocks(_ staging:[Staging]) -> Set<Int> {
+        var result = Set<Int>()
+        for (i,shot) in staging.enumerated() {
+            guard let source = shot.recalled else { continue }
+            result.insert(i)
+            if shot.matchCamera { result.insert(source) }
+        }
+        return result
+    }
+
     static func plan(_ board:DirectorBoard,brief:String,places:[String]) throws -> [Staging] {
         guard places.count == board.shots.count, (1...3).contains(board.cast.count) else {
             throw DirectionFailure("镜头与场地无法对应。")

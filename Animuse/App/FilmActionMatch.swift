@@ -35,6 +35,18 @@ enum FilmActionMatch {
         FilmAgentStory.storyBody(brief).map { FilmAgentStory.storyBeats($0).contains(where:requested) } ?? false
     }
 
+    /// Use exactly the authored pair indices consumed by pairs(_:brief:seconds:staging:).
+    /// An invalid first marker still fails in pairs, never reassign it to a later beat.
+    static func reservedShots(_ brief:String) -> Set<Int> {
+        guard let body = FilmAgentStory.storyBody(brief) else { return [] }
+        var result = Set<Int>()
+        for (i,beat) in FilmAgentStory.storyBeats(body).enumerated() where requested(beat) {
+            result.insert(i)
+            if i > 0 { result.insert(i-1) }
+        }
+        return result
+    }
+
     private struct Mark: Equatable {
         let actor: Int
         let gesture: Gesture

@@ -17,6 +17,35 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertNotEqual(selection.fileName(0,movie:true),selection.combinedURL(in:folder).lastPathComponent)
     }
 
+    func testReviewIsBoundToOneDeliveredMovieAndSurvivesRelaunch() throws {
+        var item = FilmSeriesProgress.Delivery(episode:0,document:"test")
+        item.ready = true
+        XCTAssertTrue(item.reviewPending)
+        XCTAssertTrue(item.requiresAttention)
+        XCTAssertFalse(item.matchesReview(nil))
+        let seed = FilmEpisodeReviewSeed(starts:[0,48,96,144],reviewShots:[2],
+                                         storyReservation:false,compareMix:true,previewFrames:[10,24,35])
+        item.seed = seed
+        item.record(digest:"old",shots:[2,1,2],needsReview:false,note:nil)
+        XCTAssertEqual(item.reviewShots,[1,2])
+        XCTAssertTrue(item.requiresAttention)
+        XCTAssertTrue(item.matchesReview("old"))
+        XCTAssertFalse(item.matchesReview("different"))
+        item.invalidateReview()
+        let data = try PropertyListEncoder().encode(item)
+        var restored = try PropertyListDecoder().decode(FilmSeriesProgress.Delivery.self,from:data)
+        XCTAssertTrue(restored.reviewPending)
+        XCTAssertEqual(restored.seed?.starts,[0,48,96,144])
+        XCTAssertEqual(restored.seed?.previewFrames,[10,24,35])
+        XCTAssertFalse(restored.matchesReview("old"))
+        restored.record(digest:"new",shots:[],needsReview:false,note:"复核移焦")
+        restored.ready = true
+        XCTAssertTrue(restored.requiresAttention)
+        restored.record(digest:"new",shots:[],needsReview:false,note:nil)
+        XCTAssertFalse(restored.requiresAttention)
+        XCTAssertTrue(restored.matchesReview("new"))
+    }
+
     func testBriefAndNoSubstitution() throws {
         XCTAssertTrue(DirectorRequest.routes("生成一段武松打虎的动画视频，影视级"))
         XCTAssertTrue(DirectorRequest.routes("帮我生成一段动画视频，14秒"))
@@ -1112,6 +1141,45 @@ extension ProductionAgentTests {
     }
     private var stroll: String { "角色向右小步行走，然后停下。" }
 
+    func testRecallAndActionCutKeepIndependentActing() throws {
+        let recalled = "剧情成片：【车站】甲欲言又止。【车厢】乙在看窗外。切回【车站】甲低头。"
+        let matched = "剧情成片：甲欲言又止。甲挥手。动作接切，甲继续挥手。"
+        let motion = DirectorBoard.OriginalPerformance(actor:0,curves:[standingCurve])
+        var shot = DirectorBoard.Shot(beat:"甲犹豫",lens:"全景",moves:["表情"],end:[34],weight:1)
+        shot.originalPerformance = [motion]
+        var board = DirectorBoard(title:"送别",setting:"车站",cast:[.init(name:"甲",design:"蓝衣旅客")],
+                                  shots:[shot,shot,shot])
+        let ranges = cuts([72,72,72])
+        XCTAssertEqual(FilmSceneContinuity.recalledShots(recalled),Set([2]))
+        XCTAssertEqual(FilmActionMatch.reservedShots(matched),Set([1,2]))
+        XCTAssertEqual(board.omitUnusablePerformances(brief:recalled,cuts:ranges),[3])
+        XCTAssertEqual(board.shots[0].originalPerformance,[motion])
+        XCTAssertEqual(board.shots[1].originalPerformance,[motion])
+        board.shots[2].moves = ["点头"]
+        _ = try board.checked(brief:recalled)
+        let staging = try FilmSceneContinuity.plan(board,brief:recalled,places:["车站","车厢","车站"])
+        XCTAssertEqual(FilmSceneContinuity.cameraLocks(staging),Set([0,2]))
+        board.shots = [shot,shot,shot]
+        XCTAssertEqual(board.omitUnusablePerformances(brief:matched,cuts:ranges),[2,3])
+        board.shots[1].moves = ["挥手"]
+        board.shots[2].moves = ["挥手"]
+        _ = try board.checked(brief:matched)
+        XCTAssertEqual(board.shots[0].originalPerformance,[motion])
+        XCTAssertTrue(FilmActionMatch.reservedShots("剧情成片：甲低头。乙点头。甲挥手。").isEmpty)
+    }
+
+    func testMissingWristDoesNotEraseHeadMotion() throws {
+        typealias Motion = DirectorBoard.OriginalPerformance
+        var board = performingBoard()
+        let head = Motion.Curve(joint:.head,keys:[.init(at:0,degrees:0),.init(at:45,degrees:16),.init(at:100,degrees:0)])
+        let wrist = Motion.Curve(joint:.nearWrist,keys:head.keys)
+        board.shots[1].originalPerformance = [.init(actor:0,curves:[head,wrist])]
+        let result = board.omittingUnsupportedPerformances(actor:0,parts:DirectorFixture.drawing)
+        XCTAssertEqual(result.curves,[2])
+        XCTAssertEqual(result.board.shots[1].originalPerformance?.first?.curves,[head])
+        XCTAssertNoThrow(try result.board.requirePerformanceArt(0,parts:DirectorFixture.drawing))
+    }
+
     func testWalkCutLeavesLaterBodyPerformanceIntact() throws {
         let brief = "剧情成片：林舟向右侧身走。行走接切，林舟向右侧身走。林舟停下屈身。"
         var board = walkingBoard()
@@ -1136,9 +1204,8 @@ extension ProductionAgentTests {
     /// shot, its move and everything else in the storyboard are kept, and the
     /// shot is reported. Refusing the board would lose a whole film over an
     /// optional extra. Shots are independent: a prop or a contact move in
-    /// another shot leaves a standing performance alone. Only an original walk,
-    /// and a story that asks for matched action or a recalled location, still
-    /// needs the whole board free of them.
+    /// another shot leaves a standing performance alone. Original travel
+    /// still needs the whole board free of contact.
     func testUnusableOriginalPerformancesAreOmittedWithoutLosingTheShot() {
         let brief = "测试场地里两人对峙"
         let roomy = cuts(Array(repeating: 48, count: 6))
@@ -1182,8 +1249,8 @@ extension ProductionAgentTests {
         XCTAssertEqual(strollBoard.omitUnusablePerformances(brief: stroll, cuts: strides), [1])
         XCTAssertEqual(strollBoard.shots[0].moves, ["前行"])
 
-        // A story that asks for matched action or a recalled location does too.
-        for marked in ["剧情成片：动作接切【测试场地】甲挥手，乙闪避。乙点头。",
+        // A protected pair or returning shot cannot be overwritten.
+        for marked in ["剧情成片：【测试场地】甲挥手。动作接切，甲挥手。",
                        "剧情成片：【测试场地】甲挥手。切回【测试场地】乙点头。"] {
             var markedBoard = performingBoard()
             XCTAssertEqual(markedBoard.omitUnusablePerformances(brief: marked, cuts: roomy), [2], marked)

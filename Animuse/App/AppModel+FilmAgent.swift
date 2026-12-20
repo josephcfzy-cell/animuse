@@ -341,6 +341,16 @@ struct FilmDubbingOffer {
     let reused: Int
 }
 
+/// Small, content-free checkpoint written with the document before any MP4 exists.
+/// Never retain model input, dialogue, raw images or audio in the series receipt.
+struct FilmEpisodeReviewSeed: Codable, Sendable {
+    let starts: [Int]
+    let reviewShots: [Int]
+    let storyReservation: Bool
+    let compareMix: Bool
+    let previewFrames: [Int]
+}
+
 struct FilmAgentAssets {
     var source: Project? = nil
     var actorIDs: [UUID] = []
@@ -354,7 +364,7 @@ struct FilmAgentAssets {
     var draft: String? = nil
     var basketID: UUID? = nil
     var continuing: UUID? = nil
-    var episodeInstalled: (@MainActor (String, Project.ProductionSource.StoryState?, Bool) -> Void)? = nil
+    var episodeInstalled: (@MainActor (String, Project.ProductionSource.StoryState?, Bool, FilmEpisodeReviewSeed) -> Void)? = nil
     var episodeContext: String? = nil
     var episodeThreads: Set<String>? = nil
     var usedEpisodeThreads: Set<String> = []
@@ -757,6 +767,7 @@ extension AppModel {
     /// Only the explicit Start/Continue button authorizes the cloud queue.
     /// Every episode commits an independent editable document before export.
     func runFilmSeries(plan supplied:FilmEpisodePlan? = nil, combine:Bool = true, localJoin:UUID? = nil,
+                       localRecheck:UUID? = nil,
                        onProgress: @escaping @MainActor (FilmSeriesProgress) -> Void) async throws {
         guard !chatBusy, !isPlanning, !filmAgent.isRunning, filmAgentTask == nil,
               !isRecording, !renderQueue.isRunning, exportTask == nil, !inputActive, !baking,
@@ -780,6 +791,11 @@ extension AppModel {
         // A packaging retry has no model work. It should still succeed
         // after the author switches to local mode or removes a provider.
         let needsCloud = completed != requested
+        if let localRecheck {
+            guard supplied == nil, localJoin == nil, localRecheck == run.plan.id, !needsCloud else {
+                throw DirectionFailure("分集已变化，无法仅在本机复检。请重新打开分集列表。")
+            }
+        }
         if let localJoin {
             guard supplied == nil, localJoin == run.plan.id, !needsCloud else {
                 throw DirectionFailure("分集任务已变化，请重新打开分集列表。")
@@ -821,6 +837,7 @@ extension AppModel {
             let video = folder.appendingPathComponent(run.fileName(i,movie:true))
             var delivered = run.deliveries.first(where:{ $0.episode == i })
             var existingMovie:URL?
+            var freshReport:FilmDeliveryReport?
             if delivered == nil {
                 let raw = "小说成片：\(episode.seconds)秒，"+episode.body
                 let sameRequest = filmProgressURL("draft").flatMap {
@@ -837,8 +854,8 @@ extension AppModel {
                 let threads = Set(FilmSeriesContinuity.openThreads(earlier).keys)
                 let usedThreads = Set(earlier.flatMap { $0.opened.map(\.id) + $0.resolved })
                 var recordFailure: Error?
-                let assets = FilmAgentAssets(draft:brief,episodeInstalled:{ id, story, hasAudio in
-                    let result = FilmSeriesProgress.Delivery(episode:i,document:id,story:story,hasAudio:hasAudio)
+                let assets = FilmAgentAssets(draft:brief,episodeInstalled:{ id, story, hasAudio, seed in
+                    let result = FilmSeriesProgress.Delivery(episode:i,document:id,story:story,hasAudio:hasAudio,seed:seed)
                     run.deliveries.append(result)
                     do { try save() } catch { recordFailure = error }
                 },episodeContext:context.isEmpty ? prior.map { String($0.suffix(360)) } : context,episodeThreads:threads,
@@ -848,12 +865,7 @@ extension AppModel {
                 if let recordFailure { throw recordFailure }
                 delivered = run.deliveries.first(where:{ $0.episode == i })
                 existingMovie = filmAgent.outputURL
-                if existingMovie != nil,let report=filmAgent.deliveryReport,
-                   let index=run.deliveries.firstIndex(where:{ $0.episode==i }) {
-                    run.deliveries[index].reviewShots=report.reviewShots
-                    run.deliveries[index].needsReview=report.needsReview
-                    try save()
-                }
+                if existingMovie != nil { freshReport = filmAgent.deliveryReport }
                 if let failure = filmAgent.failure {
                     throw DirectionFailure("第 \(i+1) 集中断。"+failure)
                 }
@@ -868,11 +880,23 @@ extension AppModel {
             try check()
             let spec = try await worker.spec(for:delivered,seconds:episode.seconds)
             let clip = BatchMovie(url:video,spec:spec)
-            if !(try await worker.isVerified(clip)) {
-                if let index = run.deliveries.firstIndex(where:{ $0.episode == i }), run.deliveries[index].ready {
-                    run.deliveries[index].ready = false
-                    try save()
-                }
+            guard let index = run.deliveries.firstIndex(where:{ $0.episode == i }) else { throw FilmMaster.Problem.source }
+            let priorStatus = filmAgent.status
+            defer {
+                if activeChatSessionID == session { filmAgent.status = priorStatus }
+            }
+            filmAgent.status = "第 \(i+1) 集 · 核验交付文件"
+            let validFile = try await worker.isVerified(clip)
+            let priorDigest: String? = validFile ? try await worker.movieDigest(video) : nil
+            let reuse = existingMovie == nil && delivered.matchesReview(priorDigest)
+            if !reuse {
+                // Invalidate first: a crash after replacing the MP4 cannot expose
+                // the old report, even if both files have identical frame counts.
+                run.deliveries[index].invalidateReview()
+                try save()
+            }
+            let replaced = delivered.movieDigest != nil && priorDigest != delivered.movieDigest
+            if existingMovie != nil || !validFile || replaced {
                 try check()
                 if let existingMovie {
                     try await worker.copyVideo(existingMovie,to:video)
@@ -888,12 +912,25 @@ extension AppModel {
                 try await NativeBatchReel.verify(clip)
             }
             try check()
-            movies.append(clip)
-            if let index = run.deliveries.firstIndex(where:{ $0.episode == i }) {
-                run.deliveries[index].hasAudio = spec.hasAudio
-                run.deliveries[index].ready = true
-                try save()
+            if !reuse {
+                let digest = try await worker.movieDigest(video)
+                if let freshReport, let existingMovie {
+                    guard try await worker.movieDigest(existingMovie) == digest else { throw BatchRenderProblem.badMedia }
+                    run.deliveries[index].record(digest:digest,shots:freshReport.reviewShots ?? [],
+                        needsReview:freshReport.needsReview,note:nil)
+                } else {
+                    filmAgent.status = "第 \(i+1) 集 · 本机复检画面与音轨"
+                    let result = try await worker.recheck(clip,package:package,delivery:delivered)
+                    guard try await worker.movieDigest(video) == digest else { throw BatchRenderProblem.badMedia }
+                    run.deliveries[index].record(digest:digest,shots:result.shots,
+                        needsReview:result.needsReview,note:result.note)
+                }
             }
+            try check()
+            movies.append(clip)
+            run.deliveries[index].hasAudio = spec.hasAudio
+            run.deliveries[index].ready = true
+            try save()
         }
 
         let packages = run.plan.episodes.indices.map { i in
@@ -929,7 +966,7 @@ extension AppModel {
         run.finished = true
         try save()
         let result = run.combined == true ? "整片 MP4 与分集已就绪" : "分集已就绪"
-        let flagged=run.deliveries.filter { $0.needsReview==true }.map { String($0.episode+1) }
+        let flagged=run.deliveries.filter { $0.requiresAttention }.map { String($0.episode+1) }
         let hint=flagged.isEmpty ? "" : " 第 "+flagged.joined(separator:"、")+" 集待复核。"
         assistantNote("\(result) · \(run.deliveries.count) 集 · \(run.masters.count) 卷可编辑母时间轴。"+hint)
     }
@@ -1451,6 +1488,12 @@ extension AppModel {
                     instruction += "\n对白提前 (J cut) places a listener's close-up BEFORE the speaking shot. 对白延续 (L cut) places it AFTER. Keep the named listener in close-up with the speaker off screen, and show the speaker in the speaking shot. The app moves the audio, never the picture cuts. No extra timing fields or dialogue."
                 }
                 let matchingAction = FilmActionMatch.hasRequest(brief)
+                let continuityLocks = FilmActionMatch.reservedShots(brief).union(FilmSceneContinuity.recalledShots(brief))
+                if !continuityLocks.isEmpty {
+                    let numbers = continuityLocks.sorted().map { String($0+1) }.joined(separator:",")
+                    instruction += "\nContinuity locks (one-based shots): " + numbers +
+                        ". Omit originalPerformance and gestureTiming there. In independent shots preserve the requested acting. For hesitation, use a visible preparation, a brief hold and release. Do not turn an unfinished gesture into a completed exchange."
+                }
                 if matchingAction {
                     instruction += "\n动作接切 matches the preceding shot's same named actor and stationary gesture. For those two adjacent shots keep that actor's end x unchanged. Use the same moves token: 挥手, 点头, 摇头 or 鞠躬. Preserve the requested lens. Do not invent any new JSON fields."
                 }
@@ -1774,7 +1817,7 @@ extension AppModel {
                         let settled = staged.omittingUnsupportedPerformances(actor: i, parts: parts)
                         for number in settled.curves {
                             let retained = settled.board.shots[number-1].originalPerformance?.contains { $0.actor == i } == true
-                            let detail = retained ? "腿部绑定不足，已保留上身表演。" : "原画缺少所需关节，已改用基础动作。"
+                            let detail = retained ? "部分关节无法绑定，已保留可执行的表演，请核对动作。" : "原画缺少所需关节，已改用基础动作。"
                             motionWarnings[number-1,default:[]].append(role.name+" · "+detail)
                         }
                         for number in settled.separation {
@@ -2683,7 +2726,9 @@ extension AppModel {
             try check()
             if let markers = film.markers, markers.count == board.shots.count {
                 let declaredCamera = ["固定机位","锁定机位","保留机位","横移","摇镜","推近","拉远","俯拍","仰拍"]
-                let protected = film.camera.multiplane != nil || FilmActionMatch.hasRequest(brief) || FilmSceneContinuity.requested(brief) ||
+                let staging = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
+                let lockedShots = FilmActionMatch.reservedShots(brief).union(FilmSceneContinuity.cameraLocks(staging))
+                let protected = film.camera.multiplane != nil ||
                     declaredCamera.contains(where:FilmAgentStory.routingBrief(brief).contains) ||
                     !script.sources.allSatisfy { if case .drawing = $0 { return true }; return false }
                 let source = adaptation?.source ?? []
@@ -2695,7 +2740,7 @@ extension AppModel {
                         ? source[event] : []
                     let cut = starts[i]..<starts[i+1]
                     var nod: Project.ProductionSource.Shot.Nod?
-                    if !protected, shot.gestureTiming == nil, shot.originalPerformance == nil,
+                    if !protected, !lockedShots.contains(i), shot.gestureTiming == nil, shot.originalPerformance == nil,
                        !DirectorBoard.hasPerformanceContact(shot), spoken == nil, !slots.contains(where:{ $0.frames.overlaps(cut) }),
                        let actor = shot.moves.firstIndex(of:"点头"), board.cast.indices.contains(actor),
                        (DirectorBoard.focusIndex(shot.lens,count:board.cast.count) ?? actor) == actor,
@@ -2703,7 +2748,7 @@ extension AppModel {
                         nod = .init(head:head.id,actor:actor)
                     }
                     return .init(marker:markers[i].id,frames:cut,source:ranges,
-                                 canReframe:!protected && ["全景","双人"].contains(shot.lens) &&
+                                 canReframe:!protected && !lockedShots.contains(i) && ["全景","双人"].contains(shot.lens) &&
                                  shot.cameraTiming == nil && shot.actorView == nil && !DirectorBoard.hasPerformanceContact(shot),
                                  nod:nod,findings:(finalFindings[i] ?? [])+stageAudit[i].messages,
                                  contacts:stageAudit[i].contacts,
@@ -2734,7 +2779,15 @@ extension AppModel {
             try await waitForRender()
             guard createDocument(film,carryingChat:true) else { throw DirectionFailure("新工程保存失败，请检查存储空间。") }
             committed = documentEpoch
-            if let id = filmProductionDocumentID { assets.episodeInstalled?(id,film.productionSource?.storyState,film.audio != nil) }
+            if let id = filmProductionDocumentID, let installed = assets.episodeInstalled {
+                let flagged = board.shots.indices.compactMap { i -> Int? in
+                    finalFindings[i] != nil || !stageAudit[i].messages.isEmpty ? i+1 : nil
+                }
+                let seed = FilmEpisodeReviewSeed(starts:starts,reviewShots:flagged,
+                    storyReservation:planNotes.reservation != nil,compareMix:freshStereoMix != nil,
+                    previewFrames:deliveryReference.keys.sorted())
+                installed(id,film.productionSource?.storyState,film.audio != nil,seed)
+            }
             if let progressURL { try? FileManager.default.removeItem(at:progressURL) }
             if let castURL, let progress, !progress.actors.isEmpty {
                 var voices: [String:[FilmVoiceCasting.Take]] = [:]
@@ -2772,6 +2825,7 @@ extension AppModel {
             filmAgent.preview = nil
             fitView()
             phase = "导出视频"
+            if GenerationBackgroundLease.isBackground { update("等待前台继续渲染 MP4",0.67) }
             try await GenerationBackgroundLease.waitForForegroundGPU()
             try Task.checkCancellation()
             update("正在导出 MP4",0.68,"可编辑工程已保存")
@@ -2906,6 +2960,34 @@ struct FilmSeriesProgress: Codable {
         var hasAudio: Bool? = nil
         var reviewShots: [Int]? = nil
         var needsReview: Bool? = nil
+        var seed: FilmEpisodeReviewSeed? = nil
+        var movieDigest: String? = nil
+        var reviewNote: String? = nil
+
+        var reviewPending: Bool {
+            !ready || movieDigest == nil || needsReview == nil || reviewShots == nil
+        }
+        var requiresAttention: Bool {
+            reviewPending || needsReview == true || !(reviewShots ?? []).isEmpty || reviewNote != nil
+        }
+
+        func matchesReview(_ digest:String?) -> Bool {
+            !reviewPending && digest == movieDigest
+        }
+
+        mutating func invalidateReview() {
+            ready = false
+            // Keep the expected identity until a replacement has passed.
+            // This also lets a restarted job detect a substituted movie.
+            needsReview = nil
+        }
+
+        mutating func record(digest:String,shots:[Int],needsReview:Bool,note:String?) {
+            movieDigest = digest
+            reviewShots = Set(shots).sorted()
+            self.needsReview = needsReview || !shots.isEmpty || note != nil
+            reviewNote = note
+        }
     }
     let plan: FilmEpisodePlan
     // Older jobs retain the original episodes-only delivery policy.
@@ -2964,6 +3046,71 @@ private actor FilmEpisodeWorker {
             try Task.checkCancellation()
             return false
         }
+    }
+
+    func movieDigest(_ url:URL) throws -> String { try BatchCheckpoint.digest(url) }
+
+    /// Compressed-sample validation alone cannot see a black or frozen picture.
+    /// Use the single-film decoder on the actual episode, with no cloud calls.
+    func recheck(_ clip:BatchMovie,package:URL,delivery:FilmSeriesProgress.Delivery) async throws
+        -> (shots:[Int],needsReview:Bool,note:String?) {
+        try Task.checkCancellation()
+        let seed = delivery.seed
+        var notes = [String]()
+        var flagged = Set(seed?.reviewShots ?? delivery.reviewShots ?? [])
+        let frames = clip.spec.frames
+        var starts = seed?.starts ?? [0,frames]
+        var mix:Data?
+        let previewFrames = seed?.previewFrames ?? []
+        var preview = [Int:[UInt8]]()
+        if seed == nil || seed?.compareMix == true || !previewFrames.isEmpty {
+            let pack = try ProjectPack.loadSources(Data(contentsOf:package,options:.mappedIfSafe))
+            if seed == nil {
+                // Older jobs may lack the original story verdict. Do not infer
+                // approval from a technically sound file.
+                notes.append("旧存档缺少完整审片记录，请核对剧情与声音")
+                if let shots = pack.project.productionSource?.shots, !shots.isEmpty,
+                   shots.first?.frames.lowerBound == 0, shots.last?.frames.upperBound == frames,
+                   zip(shots,shots.dropFirst()).allSatisfy({ $0.frames.upperBound == $1.frames.lowerBound }) {
+                    starts = shots.map { $0.frames.lowerBound } + [frames]
+                    for (i,shot) in shots.enumerated() where !shot.findings.isEmpty { flagged.insert(i+1) }
+                }
+            } else {
+                if seed?.compareMix == true { mix = pack.audio }
+                if !previewFrames.isEmpty {
+                    guard previewFrames.count <= 72, Set(previewFrames).count == previewFrames.count,
+                          previewFrames.allSatisfy({ (0..<frames).contains($0) }) else { throw FilmDeliveryAudit.Problem.shots }
+                    // Regenerate only the focus checkpoints from the frozen
+                    // package. A saved receipt never needs to store pixels.
+                    let media = FilmAgentMedia()
+                    defer { media.release() }
+                    do {
+                        try await GenerationBackgroundLease.waitForForegroundGPU()
+                        try media.prepare(pack.project)
+                        for frame in previewFrames {
+                            try await GenerationBackgroundLease.waitForForegroundGPU()
+                            preview[frame] = try FilmAgentMedia.previewThumbnail(media.sample(frame))
+                        }
+                    } catch {
+                        try Task.checkCancellation()
+                        notes.append("未能完成工程预览对照，请检查移焦")
+                    }
+                }
+            }
+        }
+        let pictures = try await FilmAgentMedia.verify(clip.url,duration:Double(frames)/24,
+                                                       audio:clip.spec.hasAudio,starts:starts,preview:preview)
+        flagged.formUnion(pictures.map(\.shot))
+        if seed?.compareMix == true {
+            guard clip.spec.hasAudio, let mix else { throw FilmMaster.Problem.mix }
+            let temp = package.deletingLastPathComponent().appendingPathComponent(UUID().uuidString+".wav")
+            try mix.write(to:temp,options:.withoutOverwriting)
+            defer { try? FileManager.default.removeItem(at:temp) }
+            let receipt = try await FilmAgentMedia.verifySound(clip.url,reference:temp,starts:starts)
+            flagged.formUnion(receipt.findings.map(\.shot))
+        }
+        if seed?.storyReservation == true { notes.append("剧情待复核") }
+        return (flagged.sorted(),!notes.isEmpty || !flagged.isEmpty,notes.isEmpty ? nil : notes.joined(separator:"。"))
     }
 
     func join(_ movies:[BatchMovie],to destination:URL) async throws {

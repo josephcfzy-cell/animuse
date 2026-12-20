@@ -3465,10 +3465,12 @@ enum DirectorStage {
         let blocking = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
         let matches = try FilmActionMatch.pairs(board,brief:brief,seconds:seconds,staging:blocking)
         let walks = try FilmWalkMatch.runs(board,brief:brief,seconds:seconds,staging:blocking,places:locations)
+        let matchedShots = Set(matches.flatMap { [$0.incoming-1,$0.incoming] })
+        let recalledShots = Set(blocking.indices.filter { blocking[$0].recalled != nil })
         if board.shots.contains(where:{$0.originalPerformance != nil}) {
             let reservedWalkShots = Set(walks.flatMap { Array($0.shots) })
             guard reservedWalkShots.allSatisfy({ board.shots[$0].originalPerformance == nil }),
-                  matches.isEmpty,!blocking.contains(where:{$0.recalled != nil || $0.matchCamera}) else {
+                  matchedShots.union(recalledShots).allSatisfy({ board.shots[$0].originalPerformance == nil }) else {
                 throw DirectionFailure("原创表演不能覆盖行走接切镜头、动作接切或连续场景约束。")
             }
             for (k,shot) in board.shots.enumerated() {
@@ -4073,8 +4075,10 @@ enum DirectorStage {
         if let shotRepair, !shotRepair.isEmpty {
             let targets=shotRepair.camera.union(shotRepair.gestures.keys)
             let touchesCarry=carryRun.map { !targets.isDisjoint(with:$0) } ?? false
-            guard matches.isEmpty,!touchesCarry,walks.allSatisfy({ targets.isDisjoint(with:$0.shots) }),
-                  !blocking.contains(where:{$0.recalled != nil || $0.matchCamera}) else {
+            guard targets.isDisjoint(with:matchedShots), !touchesCarry,
+                  walks.allSatisfy({ targets.isDisjoint(with:$0.shots) }),
+                  targets.isDisjoint(with:recalledShots),
+                  shotRepair.camera.isDisjoint(with:FilmSceneContinuity.cameraLocks(blocking)) else {
                 throw DirectionFailure("镜头含连续动作或场景接回保护，不执行视觉返修。")
             }
             if !shotRepair.camera.isEmpty {

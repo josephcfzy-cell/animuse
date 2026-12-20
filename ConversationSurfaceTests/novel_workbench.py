@@ -86,7 +86,8 @@ asked = between(service, "func ask<T:Decodable>(", "\n    }\n")
 ordered(asked, "board.spacingForGeneration()", "board = placement.board", "let amended = await amend(board)", "if let adjusted = board as? T { value = adjusted }",
         "try await validate(value)", "本机省略原创表演")
 omit = between(service, "mutating func omitUnusablePerformances(", "\n    }\n")
-for required in ("FilmActionMatch.hasRequest(brief)", "FilmSceneContinuity.requested(brief)", "Self.hasPerformanceContact(shots[i])",
+for required in ("FilmActionMatch.reservedShots(brief).union(recalled)", "FilmSceneContinuity.recalledShots(brief)",
+                 "lockedShots.contains(i)", "Self.hasPerformanceContact(shots[i])",
                  "hasContact && performance.travel != nil",
                  "performance.valid", "actors.insert(performance.actor).inserted", "shots[i].gestureTiming == nil",
                  "Self.performanceFits(shots[i]", "performance.validateTiming(clock[i])",
@@ -238,3 +239,36 @@ ordered(chat,"private func submitReviewedStory", "attachments.isEmpty", "ticket.
         "ChatStoryAction.reviewedMovie(ticket.draft)", "sendFromComposer(request,reviewConfiguration:ticket.configuration)")
 assert "vm.filmConfigurationID==reviewConfiguration" in chat
 print("PASS source + reference math: 1000 irregular hip paths, 33000 leg reach probes, 1429 relay clocks, scene references and bounded visual retake")
+
+# An unrelated shot must not be stripped or refused because another cut
+# carries a continuity directive. Check both plan passes and the native stage.
+assert "FilmActionMatch.hasRequest(brief)" not in omit and "FilmSceneContinuity.requested(brief)" not in omit
+pairs=(app / "App/FilmActionMatch.swift").read_text()
+recalls=(app / "App/FilmSceneContinuity.swift").read_text()
+ordered(pairs, "func reservedShots(", "where requested(beat)", "result.insert(i)", "result.insert(i-1)")
+ordered(recalls, "func recalledShots(", "FilmAgentStory.shotBeatAlignment", "recall(beats[$0]")
+ordered(service, "let matchedShots = FilmActionMatch.reservedShots", "if matchedShots.contains(i)", "if recalledShots.contains(i)")
+ordered(stage, "let matchedShots = Set(matches.flatMap", "matchedShots.union(recalledShots).allSatisfy",
+        "targets.isDisjoint(with:matchedShots)", "shotRepair.camera.isDisjoint(with:FilmSceneContinuity.cameraLocks")
+assert "motion.curves = motion.curves.filter" in service and "supported(probe)" in service
+for n in range(3,25):
+    for cut in range(1,n):
+        matched={cut-1,cut}
+        for recall in range(2,n):
+            locked=matched|{recall}
+            kept=[i for i in range(n) if i not in locked]
+            assert all(i+1!=cut and i!=cut and i!=recall for i in kept)
+            assert len(kept)==n-2-int(recall not in matched)
+
+# A pending job can never be counted as checked, including on relaunch.
+ordered(run, "localRecheck == run.plan.id, !needsCloud", "episodeInstalled:", "seed:seed", "worker.isVerified(clip)",
+        "delivered.matchesReview(priorDigest)", "invalidateReview()", "try save()", "worker.copyVideo",
+        "NativeBatchReel.verify(clip)", "worker.recheck(clip", "worker.movieDigest(video) == digest",
+        ".record(digest:digest,shots:result.shots", "movies.append(clip)", ".ready = true", "try save()")
+ordered(movie, "func recheck(_ clip:", "FilmAgentMedia.verify(clip.url", "flagged.formUnion(pictures",
+        "FilmAgentMedia.verifySound(clip.url", "flagged.formUnion(receipt.findings")
+assert "run.deliveries.filter { $0.requiresAttention }" in run
+assert "delivery.reviewPending" in chat and "localRecheck:progress.plan.id" in chat
+assert "storyButtons(inMenu:true)" in chat and "storyButtons(inMenu:false)" in chat
+assert "含重试最多 8 次请求" not in chat
+print("PASS source + index reference: local continuity protections, binding fallback, episode review and recovery")

@@ -427,6 +427,41 @@ struct ChatView: View {
         sendFromComposer(request,reviewConfiguration:ticket.configuration)
     }
 
+    /// Both layouts use the same draft, attachment and consent checks.
+    /// Keep the menu fallback for a collapsed composer or an imported cast.
+    @ViewBuilder private func storyButtons(inMenu:Bool) -> some View {
+        let generate = Button { submitStory(preview:false) } label: {
+            Label("生成动画",systemImage:"movieclapper.fill")
+        }
+        .accessibilityIdentifier(inMenu ? "chat.storyMovie" : "chat.story.quickMovie")
+        .disabled(!canSubmit || submitting)
+        if inMenu { generate } else { generate.buttonStyle(.borderedProminent) }
+        Button { submitStory(preview:true) } label: {
+            Label("先看分镜",systemImage:"play.rectangle")
+        }
+        .accessibilityIdentifier(inMenu ? "chat.novelPreview" : "chat.story.quickPreview")
+        .accessibilityHint("预演使用配置的模型，可在同一会话继续成片。")
+        .disabled(!canSubmit || submitting)
+        if vm.effectivePlannerKind == .cloud && attachments.isEmpty &&
+            vm.chatDraft.utf8.count <= FilmAgentStory.NovelEditPlan.byteLimit {
+            Button {
+                prepareMenuAction()
+                visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,
+                    document:vm.documentEpoch,configuration:vm.filmConfigurationID)
+            } label: {
+                if inMenu {
+                    Label("生成并自动审片",systemImage:"checkmark.rectangle.stack")
+                } else {
+                    Image(systemName:"checkmark.rectangle.stack").frame(minWidth:32,minHeight:32)
+                }
+            }
+            .accessibilityIdentifier(inMenu ? "chat.story.reviewedMovie" : "chat.story.quickReview")
+            .accessibilityLabel("生成并自动审片")
+            .accessibilityHint("确认后向当前云端模型发送原创画面，可能额外计费")
+            .disabled(!canSubmit || submitting)
+        }
+    }
+
     @ViewBuilder private var chatActions: some View {
         let dubbing = vm.filmDubbingOffer(basketID:attachments.filmBasketID)
         if !receiptVisible, dubbing != nil || vm.filmDrawingOffer(basketID:attachments.filmBasketID) != nil {
@@ -445,26 +480,9 @@ struct ChatView: View {
             Label("放大对话区", systemImage:"bubble.left.and.bubble.right")
         }.accessibilityIdentifier("chat.history")
         Menu {
-            Button { submitStory(preview:false) } label: {
-                Label("生成动画",systemImage:"film.stack")
+            if !vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                storyButtons(inMenu:true)
             }
-            .accessibilityIdentifier("chat.storyMovie")
-            .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-            if vm.effectivePlannerKind == .cloud && attachments.isEmpty {
-                Button {
-                    prepareMenuAction()
-                    visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,
-                        document:vm.documentEpoch,configuration:vm.filmConfigurationID)
-                } label: { Label("生成并自动审片",systemImage:"checkmark.rectangle.stack") }
-                .accessibilityIdentifier("chat.story.reviewedMovie")
-                .disabled(!canSubmit || submitting || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-            }
-            Button { submitStory(preview:true) } label: {
-                Label("先看分镜",systemImage:"play.rectangle")
-            }
-            .accessibilityIdentifier("chat.novelPreview")
-            .accessibilityHint("预演使用配置的模型，可在同一会话继续成片。")
-            .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             Button {
                 prepareMenuAction()
                 novelWorkbench = NovelWorkbenchDraft(draft:vm.chatDraft,session:vm.activeChatSessionID,document:vm.documentEpoch)
@@ -597,16 +615,22 @@ struct ChatView: View {
             }
             if !compressed, !sending, !vm.showsToolDrawer, attachments.isEmpty,
                ChatStoryAction.isProse(vm.chatDraft) {
-                HStack(spacing:12) {
-                    Button { submitStory(preview:false) } label: {
-                        Label("生成动画",systemImage:"movieclapper.fill")
-                    }.buttonStyle(.borderedProminent).accessibilityIdentifier("chat.story.quickMovie")
-                    Button { submitStory(preview:true) } label: {
-                        Label("先看分镜",systemImage:"play.rectangle")
-                    }.buttonStyle(.bordered).accessibilityIdentifier("chat.story.quickPreview")
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:8) {
+                        if vm.chatDraft.utf8.count > FilmAgentStory.NovelEditPlan.byteLimit {
+                            Button {
+                                prepareMenuAction()
+                                showFilmSeries = true
+                            } label: { Label("本机分集预览",systemImage:"rectangle.stack") }
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("chat.story.quickSeries")
+                            .disabled(!canSubmit || submitting)
+                        } else {
+                            storyButtons(inMenu:false)
+                        }
+                    }
+                    .font(.subheadline).buttonStyle(.bordered)
                 }
-                .font(.subheadline)
-                .disabled(!canSubmit || submitting)
             }
             if !vm.filmAgent.isRunning || !compressed {
                 ChatModelControls()
@@ -997,9 +1021,11 @@ private struct AgentFilmCard: View {
                         Label("播放成片", systemImage: "play.fill").frame(minHeight:44)
                     }
                     .accessibilityIdentifier("chat.agent.play")
-                    if film.deliveryReport?.needsReview == true, vm.project.productionSource != nil {
+                    if vm.project.productionSource != nil {
+                        let flagged = film.deliveryReport?.needsReview == true
                         Button(action:review) {
-                            Label("复核",systemImage:"exclamationmark.circle").frame(minHeight:44)
+                            Label(flagged ? "待复核" : "修镜",systemImage:flagged ? "exclamationmark.circle" : "film")
+                                .frame(minHeight:44)
                         }
                         .accessibilityIdentifier("chat.agent.review")
                     }
@@ -1542,7 +1568,7 @@ struct ChatSettingsSheet: View {
                         CloudQuickButtonsRow()
                         CloudModelRow()
                         CloudStatusRow()
-                        Label2(text: "短片使用外接模型时，会向你配置的服务发送故事文字和角色描述。含重试最多 8 次请求，可能计费。")
+                        Label2(text: "短片会向你配置的服务发送故事和角色描述。分镜、绘制、返修及审片可能多次调用模型并计费。上传原创画面审片需要另行确认。")
                     }
                 } header: { Text("AI") }
                 .disabled(!vm.canChangeCloudService)
@@ -1556,12 +1582,14 @@ struct ChatSettingsSheet: View {
                     Button { vm.pendingAfterSettings = "history"; dismiss() } label: {
                         Label("对话历史", systemImage: "bubble.left.and.bubble.right")
                     }
+                    #if DEBUG
                     NavigationLink {
                         PhoneDeveloperConsole().environmentObject(vm)
                     } label: {
                         Label("开发调试", systemImage: "hammer")
                     }
                     .accessibilityIdentifier("developer.open")
+                    #endif
                     Button { vm.pendingAfterSettings = "log"; dismiss() } label: {
                         Label("诊断日志", systemImage: "doc.text.magnifyingglass")
                     }
@@ -2021,7 +2049,9 @@ private struct FilmProductionReviewSheet: View {
                             Text("\(report.frames) 帧 · 制作 \(Int(report.elapsed.rounded())) 秒")
                             Text(report.audioCompared ? "已与工程混音对照" : "本次无新混音对照")
                             if let shots = report.visualSamples {
-                                Text("视觉模型抽样 \(shots) 镜")
+                                Text("云端视觉抽查 \(shots) 镜")
+                            } else {
+                                Text("未进行云端视觉审片").foregroundStyle(Theme.secondary)
                             }
                             if let shots = report.dialogueSamples {
                                 Text("合成口型后复审 \(shots) 镜")
@@ -2237,7 +2267,7 @@ private struct FilmSeriesWorkbench: View {
                 }
                 if let progress {
                     Section("制作进度") {
-                        Text("\(progress.deliveries.filter(\.ready).count) / \(progress.plan.episodes.count) 集已交付")
+                        Text("\(progress.deliveries.filter { !$0.reviewPending }.count) / \(progress.plan.episodes.count) 集已核验")
                         if let movie = vm.filmSeriesMovie(progress), progress.plan.episodes.count > 1 {
                             ShareLink(item:movie) { Label("分享完整动画",systemImage:"square.and.arrow.up") }
                                 .accessibilityIdentifier("chat.series.shareMovie")
@@ -2252,6 +2282,8 @@ private struct FilmSeriesWorkbench: View {
                             Button("暂停本次制作",role:.cancel) { job?.cancel() }
                         } else if !progress.finished {
                             Button("从上一集或中断位置继续") { run(nil) }.disabled(vm.chatBusy)
+                        } else if progress.deliveries.contains(where:{ $0.reviewPending }) {
+                            Button("本机复检已存分集") { run(nil,localRecheck:progress.plan.id) }.disabled(vm.chatBusy)
                         } else if progress.plan.episodes.count > 1 && vm.filmSeriesMovie(progress) == nil {
                             Button("用现有分集合成整片") { run(nil,localJoin:progress.plan.id) }
                                 .disabled(vm.chatBusy)
@@ -2262,10 +2294,18 @@ private struct FilmSeriesWorkbench: View {
                                     Button(progress.plan.episodes[delivery.episode].title) {
                                         vm.openDocument(id:delivery.document);dismiss()
                                     }.disabled(job != nil)
-                                    if delivery.needsReview==true {
-                                        let numbers=(delivery.reviewShots ?? []).map(String.init).joined(separator:"、")
-                                        Text(numbers.isEmpty ? "剧情待复核" : "待复核 · 第 "+numbers+" 镜")
+                                    if delivery.reviewPending {
+                                        Text("交付核验未完成，继续制作可在本机复检")
                                             .font(.caption).foregroundStyle(.orange)
+                                    } else if delivery.requiresAttention {
+                                        let numbers=(delivery.reviewShots ?? []).map(String.init).joined(separator:"、")
+                                        Text(numbers.isEmpty ? "本集待复核" : "待复核 · 第 "+numbers+" 镜")
+                                            .font(.caption).foregroundStyle(.orange)
+                                        if let note = delivery.reviewNote {
+                                            Text(note).font(.caption).foregroundStyle(Theme.secondary)
+                                        }
+                                    } else {
+                                        Text("本机交付核验通过").font(.caption).foregroundStyle(Theme.secondary)
                                     }
                                     HStack {
                                         if delivery.ready, let video = vm.filmSeriesArtifact(delivery,in:progress,movie:true) {
@@ -2318,13 +2358,13 @@ private struct FilmSeriesWorkbench: View {
         }
     }
 
-    private func run(_ selected:FilmEpisodePlan?,localJoin:UUID? = nil) {
+    private func run(_ selected:FilmEpisodePlan?,localJoin:UUID? = nil,localRecheck:UUID? = nil) {
         problem = nil
         outline = nil
         job = Task {
             defer { job = nil }
             do {
-                try await vm.runFilmSeries(plan:selected,combine:combine,localJoin:localJoin) { progress = $0 }
+                try await vm.runFilmSeries(plan:selected,combine:combine,localJoin:localJoin,localRecheck:localRecheck) { progress = $0 }
             } catch {
                 if !(error is CancellationError) { problem = error.localizedDescription }
                 progress = vm.filmSeriesProgress()
