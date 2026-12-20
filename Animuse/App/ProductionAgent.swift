@@ -1122,6 +1122,18 @@ struct DirectorBoard: Codable, Equatable {
                          legacyCut:legacy ? cut : nil)
         }
         var listenerReaction: ListenerReaction? = nil
+        // On the incoming walk shot only. Names, action and response
+        // come from the two visual clauses. No timing field is required.
+        struct WalkExchange: Codable, Equatable {
+            var delay:Int? = nil
+            var strength:Int? = nil
+            var replyStrength:Int? = nil
+            var valid:Bool {
+                (2...8).contains(delay ?? 4) && (40...100).contains(strength ?? 90) &&
+                (40...100).contains(replyStrength ?? 85)
+            }
+        }
+        var walkExchange: WalkExchange? = nil
         var actorView: ActorView? = nil
         var turnIntoView: Bool? = nil
         func checkedCue(number:Int) throws {
@@ -1608,6 +1620,12 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("\(shot) 的时长权重 weight 必须为 1–8 的整数。")
             }
             try s.checkedCue(number:i+1)
+            if let exchange = s.walkExchange {
+                guard i > 0,exchange.valid,cast.count == 2,FilmWalkMatch.requestsPair(brief),
+                      s.moves == ["前行","前行"],shots[i-1].moves == s.moves else {
+                    throw DirectionFailure("\(shot) 的 walkExchange 只能用于双人同向前行的接入镜头。delay 为 2–8 帧，strength 和 replyStrength 为 40–100。")
+                }
+            }
             if let timing = s.cameraTiming {
                 guard timing.valid, ["推进","拉远"].contains(s.lens),
                       !["固定机位","锁定机位","横移","定镜"].contains(where:s.beat.contains) else {
@@ -1969,7 +1987,7 @@ struct DirectorBoard: Codable, Equatable {
         if FilmWalkMatch.requestsPair(brief) {
             let beats = FilmWalkMatch.continuityBeats(FilmAgentStory.storyBeats(FilmAgentStory.storyBody(brief) ?? ""))
             let joins = beats.indices.filter { FilmWalkMatch.flagged(beats[$0]) }.map { String($0+1) }.joined(separator:",")
-            return "\nFor 双人行走接切 use exactly two named original bipeds in fixed cast order. Keep one shot per sentence. The following shot numbers continue the previous walk, even if the script just says 两人继续: \(joins) (one-based). Both actors use 前行 in each such shot and its preceding shot, same location and direction, 全景 or 双人, no props, turns, action matches, timing or independent performance curves during the walk. For a walk starting in shot 1 the initial pair is [24,54] moving right or [46,76] moving left. Advance each actor by at least 4 percentage points per shot, preferably equal distances, keeping positions 12 through 88 and at least 18 apart throughout. Leave room before the first walk if it begins later. The stage solves each actor's legs continuously across up to four shots."
+            return "\nFor 双人行走接切 use exactly two named original bipeds in fixed cast order. Keep one shot per sentence. The following shot numbers continue the previous walk, even if the script just says 两人继续: \(joins) (one-based). Both actors use 前行 in each such shot and its preceding shot, same location and direction, 全景 or 双人, no props, turns, action matches, timing or independent performance curves during the walk. For a walk starting in shot 1 the initial pair is [24,54] moving right or [46,76] moving left. Advance each actor by at least 4 percentage points per shot, preferably equal distances, keeping positions 12 through 88 and at least 18 apart throughout. Leave room before the first walk if it begins later. The stage solves each actor's legs continuously across up to four shots. For a named head signal at the end of a walking sentence (e.g. ，林舟点头) followed by a named reply at the end of the next (e.g. ，阿宁摇头回应), keep both moves as 前行 and each shot at least one second. Exact names, 点头/摇头 and the suffix 回应 are read from the story. Only on that incoming shot you can adjust the rhythm with optional \"walkExchange\":{\"delay\":4,\"strength\":90,\"replyStrength\":85}. Integer delay in frames after the cut (2–8), strengths in percent (40–100). Omit for other shots. Do not set gestureTiming or listenerReaction on a walk."
         }
         return "\nFor explicit 行走接切, preserve the exact named original biped and one shot per original sentence. The marked shot and preceding shot must both use 前行, in the same named location, same signed travel direction, at least 4 stage-percent displacement each. Keep the walk free of props and contact. Do not combine with 动作接切 in this sequence. On both sides of each walk cut use full-body 全景 or 双人 framing without timed gestures, cameraTiming or originalPerformance. Independent shots outside the walk may use originalPerformance. One original biped only. The native engine keeps the gait phase continuous through the cut. Draw both legs with explicit ankle/toe endpoints; do not substitute stock characters."
     }
@@ -2002,6 +2020,7 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("原创行走接切需全身可见，接切两侧不能混入独立动作曲线或定时运镜。")
             }
         }
+        _ = try FilmWalkMatch.exchanges(self,brief:brief,seconds:seconds)
         return runs
     }
     static func requirePairLegs(_ parts:[DirectorPart]) throws {
@@ -3051,7 +3070,9 @@ extension DirectorService {
         // Consent stays with the caller's marker; authorization and cancellation
         // are still checked around every request below.
         let repaired=Set(board.shots.indices.filter { shotRepair?.gestures[$0] != nil })
-        let plan=try DirectorVisualReview.samplingPlan(shots:board.shots,cuts:cuts,repaired:repaired)
+        let exchanges = try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds)
+        let reserved = Set(exchanges.flatMap { [$0.incoming-1,$0.incoming] })
+        let plan=try DirectorVisualReview.samplingPlan(shots:board.shots,cuts:cuts,repaired:repaired.union(reserved))
         let holders=try board.propHolders()
         var result:[DirectorVisualReview.Shot] = []
         for i in cuts.indices where dialogueFrames.isEmpty || dialogueFrames[i] != nil {
@@ -3091,7 +3112,11 @@ extension DirectorService {
             // reference; its own request still stays within three images.
             let frames:[Int]
             let reference = dialogueFrames.isEmpty ? plan[i].reference : nil
-            if let voice = dialogueFrames[i], cuts[i].contains(voice) {
+            if let exchange = exchanges.first(where:{ $0.incoming == i || $0.incoming == i+1 }) {
+                let a = exchange.signal, b = exchange.reply
+                shotData += " / Walking exchange: actor \(a.actor) \(a.move.rawValue) F\(a.start)–\(a.end), actor \(b.actor) \(b.move.rawValue) F\(b.start)–\(b.end). Both keep walking. Only assess the visible part in this shot."
+                frames = exchange.frames(in:cuts[i],voice:dialogueFrames[i])
+            } else if let voice = dialogueFrames[i], cuts[i].contains(voice) {
                 if shot.duel != nil {
                     let peaks = shot.duelBeats(cuts[i]).map(\.peak)
                     frames = Set(peaks+[voice]).sorted()

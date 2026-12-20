@@ -114,7 +114,8 @@ wired("Animuse/App/DirectorStage.swift", "func gestureNotes(", "keys.count == cu
       "scale < 0 ? -toward : toward", "abs(key.value-expected) < 0.04",
       "static func compile(", "let window = shot.reactionWindow(cut)",
       "rootScale.value(at:time) < 0 ? -toward : toward", "sign*window.tilt(f)")
-wired("Animuse/App/AppModel+FilmAgent.swift", "let samples = try DirectorVisualReview.actingFrames",
+wired("Animuse/App/AppModel+FilmAgent.swift", "let walkExchanges = try FilmWalkMatch.exchanges",
+      "samples = exchange.frames(in:cut)", "samples = try DirectorVisualReview.actingFrames",
       "actingSamples.append(samples)", "guard try DirectorStage.gestureNotes",
       "actingFrames:actingSamples", "var checkpoints = Set(actingSamples.flatMap",
       "checkpoints.formUnion(frames)", "checkpoints.sorted().enumerated()",
@@ -300,7 +301,7 @@ for who in ["林舟和阿宁", "【站台】阿宁与林舟", "Ann跟Bo"]:
 for unrelated in ["“两人继续向右走”", "她们向右走", "【桥边】两人继续向右走", "两人继续向右走了又停"]:
     assert not re.fullmatch(continuation, unrelated)
 wired("Animuse/App/FilmActionMatch.swift", "func continuityBeats(", "original.count-(hold ? 1 : 0)",
-      "FilmAgentStory.walkingDirection(original[i]) == d", "func runs(",
+      "FilmAgentStory.walkingDirection(stripped[i]) == d", "func runs(",
       "beats = continuityBeats(FilmAgentStory.storyBeats(body))")
 
 # Use Bezier control polygons as an independent evaluation of two paths.
@@ -331,3 +332,35 @@ for sign in [-1, 1]:
             if sign*speed_difference > 0:
                 assert distances[128] < gap-1
 print(f"PASS pair spacing arithmetic: {pair_samples} signed subframe samples")
+
+# A head signal overlaps the edit, while the reply always starts after it.
+# Cross-check the native sine envelope with the double-angle identity.
+wired("Animuse/App/FilmActionMatch.swift", "func headClause(", "func movementBeats(",
+      "b.reply, a.name != b.name", "struct Exchange", "sin(2*phase)*envelope",
+      "func exchanges(", "board.cast[1-actor].name == b.name", "seam+(timing?.delay ?? 4)")
+wired("Animuse/App/DirectorStage.swift", "func pairedWalkNotes(", "gestureNotesChannels(",
+      "try verify(face.anim.rotation", "try verify(face.anim.x", "let walkExchanges =",
+      "let offset = cue.offset(frame)", "baseAngle+offset.rotation", "value:offset.x")
+wired("Animuse/App/ProductionAgent.swift", "struct WalkExchange:", "var walkExchange:",
+      "try FilmWalkMatch.exchanges(self", "repaired.union(reserved)", "exchange.frames(in:cuts[i],voice:")
+wired("Animuse/UI/DirectorSheet.swift", "exchange:exchanges.first", "private func exchangeValue(",
+      "private var exchangeControls", "恢复自动回应节奏")
+wired("NativeTests/ProductionAgentTests.swift", "testWalkingExchangeUsesStoryRolesAndFinalClock",
+      "FilmAgentStory.prepareSpeaker", "ProjectFile.decode", "XCTAssertThrowsError(try DirectorStage.pairedWalkNotes")
+
+windows = 0
+for n in range(24, 1441):
+    for delay in range(2, 9):
+        duration = min(24, n-delay-1)
+        assert duration >= 15 and delay+duration < n
+        radius = min(12, n//3)
+        assert 0 < delay <= radius and 2*radius <= n
+        for length in [duration, 2*radius]:
+            phase = [j*pi/length for j in range(length+1)]
+            nod = [(1-cos(2*u))/2 for u in phase]
+            shake = [(sin(2*u)/2-sin(4*u)/4) for u in phase]
+            assert nod[0] == nod[-1] == 0 and max(nod) > .98
+            assert max(shake) > .60 and min(shake) < -.60
+            assert all(isclose(a, -b, abs_tol=1e-12) for a,b in zip(shake,reversed(shake)))
+        windows += 1
+print(f"PASS walking signal and reply arithmetic: {windows} timing combinations")

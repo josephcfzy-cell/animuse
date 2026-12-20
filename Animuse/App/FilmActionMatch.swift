@@ -158,11 +158,56 @@ enum FilmWalkMatch {
 
     static func flagged(_ beat:String) -> Bool { seats(beat) != 0 }
 
+    enum HeadMove:String { case nod = "点头", shake = "摇头" }
+
+    // Keep dialogue, negation and unrelated subjects out of the motion
+    // parser. The planner may adjust performance, never swap the speakers.
+    private struct HeadClause {
+        let name:String
+        let move:HeadMove
+        let reply:Bool
+        let gentle:Bool
+        let movement:String
+    }
+    private static func headClause(_ beat:String) -> HeadClause? {
+        guard let comma = beat.lastIndex(where:{ $0 == "，" || $0 == "," }) else { return nil }
+        var text = String(beat[beat.index(after:comma)...]).trimmingCharacters(in:.whitespacesAndNewlines)
+        let reply = text.hasSuffix("回应")
+        if reply || text.hasSuffix("示意") { text.removeLast(2) }
+        guard let move = HeadMove(rawValue:String(text.suffix(2))) else { return nil }
+        text.removeLast(2)
+        let gentle = text.hasSuffix("轻轻")
+        if gentle { text.removeLast(2) }
+        guard text.range(of:#"^[\p{Han}A-Za-z]{1,8}$"#,options:.regularExpression) != nil,
+              !["没","未","不","别","请","叫","让","说","拒绝","没有","不要"].contains(where:text.contains) else { return nil }
+        return HeadClause(name:text,move:move,reply:reply,gentle:gentle,movement:String(beat[..<comma]))
+    }
+
+    // Only promote a complete named exchange. A lone head movement
+    // remains available to ordinary story planning.
+    private static func movementBeats(_ original:[String]) -> [String]? {
+        var result = original
+        var i = 0
+        while i < original.count {
+            guard let a = headClause(original[i]) else { i += 1; continue }
+            guard !a.reply, i+1 < original.count, let b = headClause(original[i+1]),
+                  b.reply, a.name != b.name else { return nil }
+            let opening = result[0].replacingOccurrences(of:#"^【[^】]*】"#,with:"",options:.regularExpression)
+            guard ["和","与","及","跟"].contains(where:{
+                opening.hasPrefix(a.name+$0+b.name) || opening.hasPrefix(b.name+$0+a.name)
+            }) else { return nil }
+            result[i] = a.movement
+            result[i+1] = b.movement
+            i += 2
+        }
+        return result
+    }
+
     // Only infer a self-contained walk with explicit continuation and
     // unambiguous direction. Keep the user's text and voice timing intact.
     static func continuityBeats(_ original:[String]) -> [String] {
-        guard (2...5).contains(original.count), !original.contains(where:flagged),
-              let first = original.first, let last = original.last else { return original }
+        guard (2...5).contains(original.count), original[1].contains("继续"), !original.contains(where:flagged),
+              let stripped = movementBeats(original), let first = stripped.first, let last = stripped.last else { return original }
         let hold = last.range(of:#"^(?:两人|二人|他们|她们)(?:一起)?(?:停步|停下|停住|站定)$"#,options:.regularExpression) != nil
         let count = original.count-(hold ? 1 : 0)
         guard (2...4).contains(count) else { return original }
@@ -174,10 +219,11 @@ enum FilmWalkMatch {
         let follow = #"^(?:两人|二人|他们|她们)继续(?:一起|一同|并肩|并排)?"#+walk
         guard first.range(of:start,options:.regularExpression) != nil,
               let d = FilmAgentStory.walkingDirection(first) else { return original }
+        guard !hold || last == original.last else { return original }
         var beats = original
         for i in 1..<count {
-            guard original[i].range(of:follow,options:.regularExpression) != nil,
-                  FilmAgentStory.walkingDirection(original[i]) == d else { return original }
+            guard stripped[i].range(of:follow,options:.regularExpression) != nil,
+                  FilmAgentStory.walkingDirection(stripped[i]) == d else { return original }
             beats[i] = "双人行走接切，"+original[i]
         }
         return beats
@@ -244,6 +290,78 @@ enum FilmWalkMatch {
             return ids.count == 2 ? (ids,d) : nil
         }
         return answers.count == 1 ? answers[0] : nil
+    }
+
+    struct Exchange {
+        struct Cue {
+            let actor:Int
+            let move:HeadMove
+            let start:Int
+            let end:Int
+            let strength:Int
+            func offset(_ frame:Int) -> (rotation:Double,x:Double) {
+                guard frame > start,frame < end else { return (0,0) }
+                let phase = Double.pi*Double(frame-start)/Double(end-start)
+                let envelope = sin(phase)*sin(phase)*Double(strength)/100
+                let side = actor == 0 ? 1.0 : -1.0
+                switch move {
+                case .nod: return (side*13*envelope,0)
+                case .shake:
+                    let sway = sin(2*phase)*envelope
+                    return (side*16*sway,13*sway)
+                }
+            }
+        }
+        let incoming:Int
+        let signal:Cue
+        let reply:Cue
+        func frames(in cut:Range<Int>,voice:Int? = nil) -> [Int] {
+            var result = Set<Int>()
+            if let voice, cut.contains(voice) { result.insert(voice) }
+            for cue in [reply,signal] {
+                // A shake crosses neutral at its midpoint. Inspect an
+                // excursion on the visible side of the cut instead.
+                let visible = cut.filter { $0 > cue.start && $0 < cue.end }
+                if let peak = visible.max(by:{ abs(cue.offset($0).rotation) < abs(cue.offset($1).rotation) }) {
+                    result.insert(peak)
+                }
+            }
+            for f in [cut.lowerBound,cut.upperBound-1,cut.lowerBound+cut.count/2] where result.count < 3 { result.insert(f) }
+            return result.sorted()
+        }
+    }
+
+    // A single clock straddles the cut. The first actor returns to
+    // neutral while the partner begins to answer on the incoming shot.
+    static func exchanges(_ board:DirectorBoard,brief:String,seconds:Int) throws -> [Exchange] {
+        guard requestsPair(brief) || board.shots.contains(where:{ $0.walkExchange != nil }) else { return [] }
+        try board.validateClock(seconds)
+        let beats = FilmAgentStory.storyBody(brief).map { continuityBeats(FilmAgentStory.storyBeats($0)) } ?? []
+        let cuts = board.cuts(seconds)
+        var result = [Exchange]()
+        for (i,shot) in board.shots.enumerated() {
+            let timing = shot.walkExchange
+            let bad = DirectionFailure("镜 \(i+1) 的 walkExchange 需要两位同行者在相邻镜各自点头或摇头回应，每镜至少一秒，延迟 2–8 帧，强度 40–100。")
+            guard i > 0,beats.indices.contains(i),seats(beats[i]) == 2,
+                  let b = headClause(beats[i]), b.reply else {
+                if timing != nil { throw bad }
+                continue
+            }
+            guard let a = headClause(beats[i-1]), !a.reply, board.cast.count == 2,
+                  let actor = board.cast.firstIndex(where:{ $0.name == a.name }),
+                  board.cast[1-actor].name == b.name, timing?.valid != false,
+                  cuts[i-1].count >= 24, cuts[i].count >= 24 else { throw bad }
+            let seam = cuts[i].lowerBound
+            let radius = min(12,cuts[i-1].count/3,cuts[i].count/3)
+            let onset = seam+(timing?.delay ?? 4)
+            let length = min(24,cuts[i].upperBound-1-onset)
+            let signal = Exchange.Cue(actor:actor,move:a.move,start:seam-radius,end:seam+radius,
+                                      strength:timing?.strength ?? (a.gentle ? 55 : 90))
+            let reply = Exchange.Cue(actor:1-actor,move:b.move,start:onset,end:onset+length,
+                                     strength:timing?.replyStrength ?? (b.gentle ? 55 : 85))
+            result.append(.init(incoming:i,signal:signal,reply:reply))
+        }
+        return result
     }
 
     // Separation is cubic between cut marks. Endpoint checks alone can

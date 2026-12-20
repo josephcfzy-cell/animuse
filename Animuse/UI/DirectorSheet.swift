@@ -344,9 +344,11 @@ struct DirectorSheet:View {
             }
         }
         Section("分镜 · 点击展开修改") {
+            let exchanges = (try? FilmWalkMatch.exchanges(b,brief:visualBrief,seconds:seconds)) ?? []
             ForEach(b.shots.indices,id:\.self) { i in
                 DirectorShotEditor(number:i+1,shot:binding.shots[i],cast:b.cast,frames:b.cuts(seconds)[i],locked:b.lockedShotFrames != nil,
                                    musicEnabled:music,lightEnabled:DirectorBoard.lightRequested(clean),
+                                   exchange:exchanges.first(where:{ $0.incoming == i }),
                                    beat:guarded(binding.shots[i].beat))
             }
         }
@@ -523,6 +525,7 @@ struct DirectorSheet:View {
             }
             _ = try b.checked(brief:visualBrief)
             try b.validateClock(seconds)
+            try b.validateContinuousWalk(brief:visualBrief,seconds:seconds,imported:Set(branches.keys))
             try b.validateGestures(brief:visualBrief,seconds:seconds,imported:Set(branches.keys))
             if let timing = try exactTiming(),try timing.apply(b).lockedShotFrames != b.lockedShotFrames {
                 throw DirectionFailure("分镜时钟已变更，请重新规划。")
@@ -622,6 +625,7 @@ struct DirectorSheet:View {
             }
             for note in try DirectorStage.lightNotes(b,brief:visualBrief,seconds:seconds,in:film) { trace.step(note) }
             for note in try DirectorStage.gestureNotes(b,seconds:seconds,in:film) { trace.step(note) }
+            for note in try DirectorStage.pairedWalkNotes(b,brief:visualBrief,seconds:seconds,in:film) { trace.step(note) }
             for note in try DirectorStage.originalPerformanceNotes(b,in:film) { trace.step(note) }
             for note in try DirectorStage.timedLensNotes(b,brief:visualBrief,seconds:seconds,in:film) { trace.step(note) }
             status = "渲染并检查预演"
@@ -690,6 +694,7 @@ private struct DirectorShotEditor:View {
     let locked:Bool
     let musicEnabled:Bool
     let lightEnabled:Bool
+    let exchange:FilmWalkMatch.Exchange?
     @Binding var beat:String
 
     private var lensChoice:Binding<String> {
@@ -724,6 +729,31 @@ private struct DirectorShotEditor:View {
                 }
             }
             Text("起动前、到位后保持机位；动作仍按原镜头时长进行。").font(.caption)
+        }
+    }
+
+    private func exchangeValue(_ field:WritableKeyPath<DirectorBoard.Shot.WalkExchange,Int?>,
+                               _ fallback:Int) -> Binding<Int> {
+        Binding(get:{ shot.walkExchange?[keyPath:field] ?? fallback },set:{ value in
+            var timing = shot.walkExchange ?? .init()
+            timing[keyPath:field] = value
+            shot.walkExchange = timing
+        })
+    }
+
+    @ViewBuilder private var exchangeControls:some View {
+        if let exchange,cast.count == 2 {
+            let a = exchange.signal, b = exchange.reply
+            let delay = b.start-frames.lowerBound
+            Text("同行回应 · \(cast[a.actor].name)\(a.move.rawValue) → \(cast[b.actor].name)\(b.move.rawValue)")
+            Stepper("切镜后 \(delay) 帧回应 · F\(b.start)",value:exchangeValue(\.delay,delay),in:2...8)
+            Stepper("发起强度 \(a.strength)%",value:exchangeValue(\.strength,a.strength),in:40...100)
+            Stepper("回应强度 \(b.strength)%",value:exchangeValue(\.replyStrength,b.strength),in:40...100)
+        } else if shot.walkExchange != nil {
+            Text("请确认相邻两镜各至少一秒，且两位同行者分别发起和回应。").font(.caption)
+        }
+        if shot.walkExchange != nil {
+            Button("恢复自动回应节奏") { shot.walkExchange = nil }.font(.caption)
         }
     }
 
@@ -845,6 +875,7 @@ private struct DirectorShotEditor:View {
                             value:cueEntry,in:0...75)
                 }
             }
+            exchangeControls
             ForEach(cast.indices,id:\.self) { i in
                 Picker(cast[i].name,selection:$shot.moves[i]) {
                     ForEach(DirectorBoard.moves,id:\.self) { Text($0).tag($0) }

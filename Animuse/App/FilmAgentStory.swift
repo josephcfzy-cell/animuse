@@ -2202,7 +2202,8 @@ struct DirectorNovelAdaptation: Decodable {
         private let raw: String
         private let events: [Event]
         private let baseline: FilmAgentStory.NovelEditPlan
-        var canEdit: Bool { !baseline.locked && !events.isEmpty }
+        private let walkEvents:Set<Int>
+        var canEdit: Bool { !baseline.locked && events.count > walkEvents.count }
 
         init(_ raw:String) throws {
             let baseline = try FilmAgentStory.NovelEditPlan(raw)
@@ -2245,6 +2246,16 @@ struct DirectorNovelAdaptation: Decodable {
             }
             guard open.isEmpty, events.count == baseline.rows.compactMap(\.beat).count else { throw Self.invalid }
             self.raw = raw
+            // The two halves of a walk exchange must survive the
+            // earlier novel adaptation pass, including their comma cues.
+            let visual = baseline.rows.filter { $0.beat != nil }.map(\.text)
+            let beats = FilmWalkMatch.continuityBeats(visual)
+            var protected = Set<Int>()
+            for i in beats.indices where FilmWalkMatch.flagged(beats[i]) {
+                protected.insert(i)
+                if i > 0 { protected.insert(i-1) }
+            }
+            self.walkEvents = protected
             self.events = events
             self.baseline = baseline
         }
@@ -2255,6 +2266,9 @@ struct DirectorNovelAdaptation: Decodable {
                 let (event,row) = pair
                 let parts = event.clauses.indices.map { "clause \($0+1)" }.joined(separator:", ")
                 let speech = row.dialogue == nil ? "" : " · dialogue cue"
+                if walkEvents.contains(i) {
+                    return "Event \(i+1) · \(row.text)\(speech) · locked walk: never split or merge this event"
+                }
                 // No raw quotations or dialogue from the source are sent here.
                 return "Event \(i+1) · \(row.text)\(speech) · \(parts)"
             }.joined(separator:"\n")
@@ -2268,9 +2282,10 @@ struct DirectorNovelAdaptation: Decodable {
             for edit in commands.reversed() {
                 guard (1...events.count).contains(edit.event), consumed.insert(edit.event).inserted else { throw Self.invalid }
                 let i = edit.event-1, event = events[i]
+                guard !walkEvents.contains(i) else { throw Self.invalid }
                 switch edit.operation {
                 case .mergeNext:
-                    guard edit.clause == nil, i+1 < events.count, let separator = event.separator,
+                    guard edit.clause == nil, i+1 < events.count, !walkEvents.contains(i+1), let separator = event.separator,
                           separator.location+separator.length == events[i+1].span.location,
                           consumed.insert(edit.event+1).inserted,
                           !(raw as NSString).substring(with:events[i+1].span).contains("【") else { throw Self.invalid }

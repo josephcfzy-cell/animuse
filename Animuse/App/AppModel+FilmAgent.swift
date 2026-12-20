@@ -2442,6 +2442,7 @@ extension AppModel {
             phase = "检查镜头"
             update("检查镜头与构图",0.42,"已写入 \(film.layers.count) 层可编辑草稿")
             try await waitForRender()
+            let walkExchanges = try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds)
             var actingSamples = [[Int]]()
             var previewCount = 0
             try await worker.prepare(film)
@@ -2449,7 +2450,12 @@ extension AppModel {
                 let startFrame = starts[i], last = starts[i+1]-1
                 update("预演 \(i+1)/\(count) · \(board.shots[i].beat)",0.42+0.16*Double(i)/Double(count))
                 let cut = startFrame..<starts[i+1]
-                let samples = try DirectorVisualReview.actingFrames(board.shots[i],cut:cut,index:i,repair:script.shotRepair)
+                let samples:[Int]
+                if let exchange = walkExchanges.first(where:{ $0.incoming == i || $0.incoming == i+1 }) {
+                    samples = exchange.frames(in:cut)
+                } else {
+                    samples = try DirectorVisualReview.actingFrames(board.shots[i],cut:cut,index:i,repair:script.shotRepair)
+                }
                 guard samples.count <= 3, samples.allSatisfy({ cut.contains($0) }) else {
                     throw DirectionFailure("镜 \(i+1) 的动作抽查帧越界。")
                 }

@@ -3450,30 +3450,32 @@ enum DirectorStage {
         guard meaningful else { throw bad }
     }
 
+    private static func gestureNotesChannels(_ actor:Int,_ label:String,_ fail:DirectionFailure,
+                                             board:DirectorBoard,in p:Project) throws -> (Layer,Layer) {
+        let name = board.cast[actor].name
+        let roots = p.layers.filter { $0.kind == .group && $0.name == name &&
+            $0.parentID == nil && $0.order == 30+actor*50 }
+        guard roots.count == 1, let root = roots.first else { throw fail }
+        let parts = root.childIDs.compactMap { p.layer($0) }.filter { child in
+            guard child.parentID == root.id else { return false }
+            if child.kind == .vector && child.name == name+" · "+label { return true }
+            // A mouth switch or a facial performance moves the original
+            // transform onto the group containing the same head art.
+            guard label == "头", child.kind == .group, child.name == name+" · 面部",
+                  let headID = child.childIDs.first, let head = p.layer(headID),
+                  head.parentID == child.id, head.kind == .vector,
+                  head.anim.rotation.keys.isEmpty else { return false }
+            return head.name == name+" · 头"
+        }
+        guard parts.count == 1, let part = parts.first else { throw fail }
+        return (root,part)
+    }
+
     static func gestureNotes(_ board:DirectorBoard,seconds:Int,repair:DirectorShotRepair? = nil,in p:Project) throws -> [String] {
         guard board.shots.contains(where:{ $0.gestureTiming != nil || $0.listenerReaction != nil }) else { return [] }
         try board.validateClock(seconds)
         let cuts = board.cuts(seconds)
         var notes = [String]()
-        func channels(_ actor:Int,_ label:String,_ fail:DirectionFailure) throws -> (Layer,Layer) {
-            let name = board.cast[actor].name
-            let roots = p.layers.filter { $0.kind == .group && $0.name == name &&
-                $0.parentID == nil && $0.order == 30+actor*50 }
-            guard roots.count == 1, let root = roots.first else { throw fail }
-            let parts = root.childIDs.compactMap { p.layer($0) }.filter { child in
-                guard child.parentID == root.id else { return false }
-                if child.kind == .vector && child.name == name+" · "+label { return true }
-                // A mouth switch or a facial performance moves the original
-                // transform onto the group containing the same head art.
-                guard label == "头", child.kind == .group, child.name == name+" · 面部",
-                      let headID = child.childIDs.first, let head = p.layer(headID),
-                      head.parentID == child.id, head.kind == .vector,
-                      head.anim.rotation.keys.isEmpty else { return false }
-                return head.name == name+" · 头"
-            }
-            guard parts.count == 1, let part = parts.first else { throw fail }
-            return (root,part)
-        }
         for (i,shot) in board.shots.enumerated() {
             if let cue = shot.listenerReaction {
                 let fail = DirectionFailure("镜头 \(i+1) 的听者反应与实际头部关键帧不符，请检查朝向和反应时段。")
@@ -3481,7 +3483,7 @@ enum DirectorStage {
                 guard let window = shot.reactionWindow(cut), board.cast.indices.contains(cue.actor),
                       board.cast.indices.contains(cue.toward), shot.end.indices.contains(cue.actor),
                       shot.end.indices.contains(cue.toward), cue.actor != cue.toward else { throw fail }
-                let (root,part) = try channels(cue.actor,"头",fail)
+                let (root,part) = try gestureNotesChannels(cue.actor,"头",fail,board:board,in:p)
                 let responseGain = repair?.listenerGain(i,actor:cue.actor) ?? 1
                 let track = part.anim.rotation
                 let keys = track.keys.filter { $0.time >= Double(cut.lowerBound)/24 && $0.time < Double(cut.upperBound)/24 }
@@ -3514,7 +3516,7 @@ enum DirectorStage {
                       shot.moves.indices.contains(actor) else { throw fail }
                 let move = shot.moves[actor], name = board.cast[actor].name
                 let label = move == "挥手" ? "近臂" : "头"
-                let (root,part) = try channels(actor,label,fail)
+                let (root,part) = try gestureNotesChannels(actor,label,fail,board:board,in:p)
                 let track:Track
                 if label == "近臂", part.boundBoneIDs.count > 1 {
                     guard let id = part.boundBoneIDs.first, let upper = p.bone(id),
@@ -4118,6 +4120,43 @@ enum DirectorStage {
             }
         }
         guard !notes.isEmpty else { throw failure }
+        let cuts = board.cuts(seconds)
+        for exchange in try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds) {
+            let i = exchange.incoming
+            let span = cuts[i-1].lowerBound..<cuts[i].upperBound
+            let bad = DirectionFailure("镜 \(i+1) 同行回应的头部动作、节奏或说话后的面部轨道不符。")
+            for cue in [exchange.signal,exchange.reply] {
+                guard let run = walks.first(where:{ $0.actor == cue.actor && $0.shots.contains(i-1) && $0.shots.contains(i) }) else { throw bad }
+                let (root,face) = try gestureNotesChannels(cue.actor,"头",bad,board:board,in:p)
+                let side = cue.actor == 0 ? 1.0 : -1.0
+                let clock = p.frameClock
+                func verify(_ track:Track,angle:Bool) throws {
+                    let keys = track.keys.filter { $0.time >= clock.seconds(span.lowerBound) && $0.time < clock.seconds(span.upperBound) }
+                    guard !track.isMuted,!track.isDiscrete,track.modifier == nil,keys.count == span.count else { throw bad }
+                    for (f,key) in zip(span,keys) {
+                        try Task.checkCancellation()
+                        let time = clock.seconds(f)
+                        let base = -3*side*sin(Double.pi*run.pose(f).acting)
+                        let offset = cue.offset(f)
+                        let expected = angle ? base+offset.rotation : offset.x
+                        let stop = f == span.upperBound-1 && run.shots.upperBound == i && i+1 < cuts.count
+                        guard key.time == time, key.motion == nil,key.curveWindow == nil,
+                              key.easing == (stop ? .segmentStep : .linear),
+                              abs(root.anim.scaleX.value(at:time)-side*run.direction) < 1e-6,
+                              abs(key.value-expected) < 1e-6 else { throw bad }
+                    }
+                }
+                try verify(face.anim.rotation,angle:true)
+                try verify(face.anim.x,angle:false)
+                for frame in exchange.frames(in:cuts[i-1])+exchange.frames(in:cuts[i]) {
+                    let pose = Pose(project:p,time:clock.seconds(frame))
+                    let art = face.kind == .group ? face.childIDs.first.flatMap { p.layer($0) } : face
+                    guard let art,pose.isVisible(art),pose.layerTransform[art.id] != nil else { throw bad }
+                }
+            }
+            let a = exchange.signal, b = exchange.reply
+            notes.append("镜 \(i)→\(i+1) 同行回应 · \(board.cast[a.actor].name)\(a.move.rawValue) F\(a.start)–\(a.end) · \(board.cast[b.actor].name)\(b.move.rawValue) F\(b.start)–\(b.end)")
+        }
         return notes
     }
 
@@ -4683,11 +4722,13 @@ enum DirectorStage {
             guard case .drawing(let parts) = sources[actor] else { continue }
             try applyFingers(parts,rig:rig,actor:actor,board:board,cuts:cuts,carryRun:carryRun,walks:walks,matches:matched,in:&p)
         }
+        let walkExchanges = try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds)
         var pairFacing:Double?
         for (k,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
             let cut = cuts[k], move = blocking[k], from = move.start, end = move.end
             let passage = walked[k] ?? [:]
+            let exchange = walkExchanges.first { $0.incoming == k || $0.incoming == k+1 }
             if passage.count == 2 {
                 pairFacing = passage[0]?.direction
             } else if from != end || move.recalled != nil || k == 0 || locations[k] != locations[k-1] ||
@@ -4828,6 +4869,18 @@ enum DirectorStage {
                         } else {
                             act(rigs[i],shot.moves[i],i,sample.x/19.2,sample.acting,t,&p,travel:walk.direction*walk.distance,
                                 screenFacing:walk.direction,gestureGain:1,pairedProfile:passage.count == 2)
+                            if let exchange {
+                                let cue = exchange.signal.actor == i ? exchange.signal : exchange.reply
+                                guard let head = rigs[i].joints["头"],passage.count == 2 else {
+                                    throw DirectionFailure("同行回应需要两位独立头部的原创角色。")
+                                }
+                                // Add only local head motion to the unbroken walk.
+                                // The same root reflection moves the face and its mouth.
+                                let offset = cue.offset(frame)
+                                let baseAngle = p.layers[head].anim.rotation.value(at:t)
+                                p.layers[head].anim.rotation.setKey(time:t,value:baseAngle+offset.rotation,easing:.linear)
+                                p.layers[head].anim.x.setKey(time:t,value:offset.x,easing:.linear)
+                            }
                         }
                     } else {
                         let travel:Double

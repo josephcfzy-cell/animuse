@@ -1303,6 +1303,66 @@ extension ProductionAgentTests {
         }
     }
 
+    func testWalkingExchangeUsesStoryRolesAndFinalClock() throws {
+        let first = "林舟和阿宁并肩向右走，林舟轻轻点头"
+        let second = "两人继续向右走，阿宁摇头回应"
+        let brief = "剧情成片：\(first)。\(second)。两人停下。"
+        let plain = "剧情成片：林舟和阿宁并肩向右走。两人继续向右走。两人停下。"
+        var board = DirectorBoard(title:"同行",setting:"站台",
+            cast:[.init(name:"林舟",design:"蓝衣"),.init(name:"阿宁",design:"红衣")],
+            shots:[.init(beat:first,lens:"全景",moves:["前行","前行"],end:[29,59],weight:1),
+                   .init(beat:second,lens:"双人",moves:["前行","前行"],end:[34,64],weight:1),
+                   .init(beat:"停下",lens:"全景",moves:["静候","静候"],end:[34,64],weight:1)])
+        XCTAssertTrue(FilmWalkMatch.requestsPair(brief))
+        let novel = try DirectorNovelAdaptation.Source(brief.replacingOccurrences(of:"剧情成片",with:"小说成片"))
+        XCTAssertThrowsError(try novel.apply(.init(edits:[.init(event:1,operation:.split,clause:1)])))
+        XCTAssertThrowsError(try novel.apply(.init(edits:[.init(event:1,operation:.mergeNext,clause:nil)])))
+        let automatic = try XCTUnwrap(FilmWalkMatch.exchanges(board,brief:brief,seconds:9).first)
+        XCTAssertEqual(automatic.signal.strength,55)
+        XCTAssertEqual(automatic.reply.start,board.cuts(9)[1].lowerBound+4)
+        for bad in ["林舟摇头回应","阿远摇头回应","阿宁没有摇头回应","“阿宁摇头回应”"] {
+            let changed = brief.replacingOccurrences(of:"阿宁摇头回应",with:bad)
+            XCTAssertFalse(FilmWalkMatch.requestsPair(changed))
+        }
+        let swapped = brief.replacingOccurrences(of:"林舟轻轻点头",with:"阿宁摇头")
+            .replacingOccurrences(of:"阿宁摇头回应",with:"林舟点头回应")
+        let other = try XCTUnwrap(FilmWalkMatch.exchanges(board,brief:swapped,seconds:9).first)
+        XCTAssertEqual(other.signal.actor,1)
+        XCTAssertEqual(other.reply.actor,0)
+        board.shots[1].walkExchange = .init(delay:9)
+        XCTAssertThrowsError(try board.validateContinuousWalk(brief:brief,seconds:9))
+        board.shots[1].walkExchange = .init(delay:6,strength:80,replyStrength:75)
+        XCTAssertThrowsError(try board.validateContinuousWalk(brief:plain,seconds:9))
+        board.lockedShotFrames = [51,69,96]
+        let copy = try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(board))
+        XCTAssertEqual(copy.shots[1].walkExchange,board.shots[1].walkExchange)
+        let cue = try XCTUnwrap(FilmWalkMatch.exchanges(copy,brief:brief,seconds:9).first)
+        XCTAssertEqual(cue.signal.actor,0)
+        XCTAssertEqual(cue.signal.offset(51).rotation,10.4,accuracy:1e-8)
+        XCTAssertEqual(cue.reply.start,57)
+        XCTAssertEqual(cue.reply.offset(57).x,0)
+        let review = cue.frames(in:51..<120,voice:80)
+        XCTAssertEqual(review.count,3)
+        XCTAssertTrue(review.contains(80))
+        XCTAssertTrue(review.contains(where:{ abs(cue.reply.offset($0).x) > 5 }))
+
+        let art = trialBiped(knee:15,toeY:0)
+        var film = try DirectorStage.compile(copy,brief:brief,seconds:9,
+            sources:[.drawing(art),.drawing(art.map { $0.lookingLeft() })],
+            original:Project(),includeScenery:false)
+        let mouth = VectorShape(fillHex:"#CC8899",commands:Shapes.ellipse(center:Vec2(-10,-312),rx:6,ry:2))
+        _ = try FilmAgentStory.prepareSpeaker("阿宁",drawnMouths:Array(repeating:[mouth],count:4),
+                                              actorIndex:1,in:&film)
+        var reopened = try ProjectFile.decode(JSONEncoder().encode(film))
+        let notes = try DirectorStage.pairedWalkNotes(copy,brief:brief,seconds:9,in:reopened)
+        XCTAssertTrue(notes.contains(where:{ $0.contains("阿宁摇头 F57") }))
+        let face = try XCTUnwrap(reopened.layers.firstIndex { $0.name == "阿宁 · 面部" })
+        let t = reopened.frameClock.seconds(63)
+        XCTAssertEqual(reopened.layers[face].anim.x.value(at:t),4.875,accuracy:1e-6)
+        reopened.layers[face].anim.x.setKey(time:t,value:0,easing:.linear)
+        XCTAssertThrowsError(try DirectorStage.pairedWalkNotes(copy,brief:brief,seconds:9,in:reopened))
+    }
+
     func testPairGapCanDipBetweenValidMarks() throws {
         let gap = 18*19.2
         let left = FilmWalkMatch.Run(actor:0,shots:0...1,times:[0,48,96],travel:[0,100,200],
