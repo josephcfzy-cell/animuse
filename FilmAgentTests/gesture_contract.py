@@ -1,12 +1,13 @@
 """Independent clock/gesture bounds and source wiring. No Swift, models or builds."""
 from math import pi, sin, cos, isclose
 from pathlib import Path
+import re
 
-root = Path(__file__).resolve().parents[1]
+repo_root = Path(__file__).resolve().parents[1]
 
 
 def wired(path, *needles):
-    text = (root / path).read_text(encoding="utf-8")
+    text = (repo_root / path).read_text(encoding="utf-8")
     i = 0
     for needle in needles:
         i = text.index(needle, i) + len(needle)
@@ -40,7 +41,7 @@ wired("FilmAgentTests/BoardChecks.swift", "private static func timedGestureCheck
 
 # Both the one-click preflight and engine should admit the same moving
 # view. A blanket stationary test in the agent would bypass this contract.
-agent = (root / "Animuse/App/AppModel+FilmAgent.swift").read_text()
+agent = (repo_root / "Animuse/App/AppModel+FilmAgent.swift").read_text()
 angles = agent.split("if !paced.actorViews.isEmpty {", 1)[1].split("let expected = Set(", 1)[0]
 assert "staging[i].start == staging[i].end" not in angles
 wired("Animuse/App/ProductionAgent.swift", "if checkTurn { try requireTurnLegArt(",
@@ -261,3 +262,72 @@ for length in range(24, 241):
                         assert lead == trail == root == delta
                     walk_samples += 1
 print(f"PASS auto stride arithmetic: {walk_clocks} clocks, {walk_samples} signed position samples")
+
+# Check the named-pair path from the story through the saved take.
+wired("Animuse/App/FilmActionMatch.swift", "func requestsPair(", "func openingMarks(",
+      "seats(beats[1]) == 2", "[24,54] : [46,76]", "func pairHeading(",
+      "NSRegularExpression.escapedPattern", "两人|二人|他们|她们", "func minimumGap(",
+      "let disc = b*b-3*a*c", "minimumGap(runs[0],runs[1])", "gap >= 18*19.2")
+wired("Animuse/App/FilmSceneContinuity.swift", "FilmWalkMatch.openingMarks", "current = opening")
+wired("Animuse/App/ProductionAgent.swift", "func validateContinuousWalk(", "let holders = try propHolders()",
+      "actors == Array(cast.indices)", "holders[$0].isEmpty", "func requirePairLegs(", "abs(toe.y)")
+wired("Animuse/App/DirectorStage.swift", "abs(sx) == 1", "direction*sx*step.armSwing",
+      "func pairedWalkNotes(", "for seam in left.times", "drawnWalkSampleTimes((seam-2)",
+      "pose.isVisible(layer)", "matrix.apply(pose.boneTail(bone))", "board.validateContinuousWalk(",
+      "try DirectorBoard.requirePairLegs(parts)", "pairedProfile:passage.count == 2",
+      "shutter:true,continuous:walk", "try pairedWalkNotes(board")
+wired("Animuse/App/AppModel+FilmAgent.swift", "requirePairLegs(reused)", "walkArtInstruction(brief)",
+      "requirePairLegs(parts)", "requirePairLegs(parts)", "worker.handshakeNotes(board,brief:brief",
+      "worker.handshakeNotes(board,brief:brief", "DirectorStage.pairedWalkNotes(")
+wired("NativeTests/ProductionAgentTests.swift", "testNamedPairWalkKeepsGaitAcrossCutAndDetectsShift",
+      "ProjectFile.decode", "XCTAssertThrowsError(try DirectorStage.pairedWalkNotes(", "testPairGapCanDipBetweenValidMarks")
+
+# Exercise the production phrase patterns on basic Han and Latin names.
+# Python re lacks ICU scripts, so restrict Han here to the basic CJK block.
+source = (repo_root / "Animuse/App/FilmActionMatch.swift").read_text()
+def literal(field):
+    return re.search('let '+field+' = #"(.*?)"#', source).group(1)
+
+
+name_pattern = literal("name").replace(r"\p{Han}", "\u4e00-\u9fff")
+intro = literal("start")+name_pattern+"[和与及跟]"+name_pattern+r"(?:一起|一同|并肩|并排)"+literal("walk")
+continuation = literal("follow")+literal("walk")
+for who in ["林舟和阿宁", "【站台】阿宁与林舟", "Ann跟Bo"]:
+    for direction in ["向右", "往左", "朝右"]:
+        assert re.fullmatch(intro, who+"并肩"+direction+"走")
+        for subject in ["两人", "他们", "她们"]:
+            assert re.fullmatch(continuation, subject+"继续"+direction+"侧身走")
+for unrelated in ["“两人继续向右走”", "她们向右走", "【桥边】两人继续向右走", "两人继续向右走了又停"]:
+    assert not re.fullmatch(continuation, unrelated)
+wired("Animuse/App/FilmActionMatch.swift", "func continuityBeats(", "original.count-(hold ? 1 : 0)",
+      "FilmAgentStory.walkingDirection(original[i]) == d", "func runs(",
+      "beats = continuityBeats(FilmAgentStory.storyBeats(body))")
+
+# Use Bezier control polygons as an independent evaluation of two paths.
+# At equal start/end gaps an unequal exit velocity can still pinch the pair.
+def bezier(p, t):
+    while len(p) > 1:
+        p = [(1-t)*a+t*b for a, b in zip(p, p[1:])]
+    return p[0]
+
+
+pair_samples = 0
+for sign in [-1, 1]:
+    for span in [24, 48, 73, 96]:
+        for speed_difference in [-1, 0, 0.5, 1]:
+            gap = 18*19.2
+            paths = []
+            for x, speed in [(740, 2), (740+gap, 2+speed_difference)]:
+                end = x+sign*span*2.5
+                paths.append([x, x, end-sign*span*speed/3, end])
+            distances = []
+            for n in range(193):
+                left, right = (bezier(p, n/192) for p in paths)
+                distances.append(right-left)
+                pair_samples += 1
+            assert all(isclose(distances[i], gap) for i in [0, -1])
+            expected = gap-max(0, sign*span*speed_difference)*4/27
+            assert isclose(min(distances), expected, abs_tol=1e-8)
+            if sign*speed_difference > 0:
+                assert distances[128] < gap-1
+print(f"PASS pair spacing arithmetic: {pair_samples} signed subframe samples")

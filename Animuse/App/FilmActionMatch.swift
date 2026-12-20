@@ -113,7 +113,7 @@ enum FilmActionMatch {
     }
 }
 
-/// A stock actor crosses actual picture edits without restarting a walk.
+/// Actors cross picture edits without restarting their walk.
 /// Use one monotone path through the staged positions and one footfall clock.
 enum FilmWalkMatch {
     struct Run {
@@ -158,8 +158,33 @@ enum FilmWalkMatch {
 
     static func flagged(_ beat:String) -> Bool { seats(beat) != 0 }
 
+    // Only infer a self-contained walk with explicit continuation and
+    // unambiguous direction. Keep the user's text and voice timing intact.
+    static func continuityBeats(_ original:[String]) -> [String] {
+        guard (2...5).contains(original.count), !original.contains(where:flagged),
+              let first = original.first, let last = original.last else { return original }
+        let hold = last.range(of:#"^(?:两人|二人|他们|她们)(?:一起)?(?:停步|停下|停住|站定)$"#,options:.regularExpression) != nil
+        let count = original.count-(hold ? 1 : 0)
+        guard (2...4).contains(count) else { return original }
+        guard first.filter({ "和与及跟".contains($0) }).count == 1,
+              !["不","没","别","未","禁止","让","叫","要求","请"].contains(where:first.contains) else { return original }
+        let name = #"[\p{Han}A-Za-z]{1,8}"#
+        let walk = #"(?:缓缓|慢慢)?(?:向|往|朝)[左右](?:侧身)?(?:行走|走|迈步|前行)$"#
+        let start = #"^(?:【[^】]{1,48}】)?"#+name+"[和与及跟]"+name+#"(?:一起|一同|并肩|并排)"#+walk
+        let follow = #"^(?:两人|二人|他们|她们)继续(?:一起|一同|并肩|并排)?"#+walk
+        guard first.range(of:start,options:.regularExpression) != nil,
+              let d = FilmAgentStory.walkingDirection(first) else { return original }
+        var beats = original
+        for i in 1..<count {
+            guard original[i].range(of:follow,options:.regularExpression) != nil,
+                  FilmAgentStory.walkingDirection(original[i]) == d else { return original }
+            beats[i] = "双人行走接切，"+original[i]
+        }
+        return beats
+    }
+
     static func hasRequest(_ visual:String) -> Bool {
-        FilmAgentStory.storyBody(visual).map { FilmAgentStory.storyBeats($0).contains(where:flagged) } ?? false
+        FilmAgentStory.storyBody(visual).map { continuityBeats(FilmAgentStory.storyBeats($0)).contains(where:flagged) } ?? false
     }
 
     private static let disallowed = ["停","不要","不再","并未","转身","回头","跑","奔","跳","挥手","鞠躬","演示"]
@@ -180,11 +205,39 @@ enum FilmWalkMatch {
         return qualified.count == 1 ? qualified[0] : nil
     }
 
+    static func requestsPair(_ visual:String) -> Bool {
+        guard let body = FilmAgentStory.storyBody(visual) else { return false }
+        return continuityBeats(FilmAgentStory.storyBeats(body)).contains { seats($0) == 2 }
+    }
+
+    // The normal two-person opening [19,84] leaves no room to walk twice
+    // in either direction. Move only the initial marks for an opening pair.
+    static func openingMarks(_ original:[String],cast:[DirectorBoard.Role]) -> [Int]? {
+        let beats = continuityBeats(original)
+        guard cast.count == 2, beats.count >= 2, seats(beats[1]) == 2,
+              let a = pairHeading(beats[0],cast:cast),
+              let b = pairHeading(beats[1],cast:cast), a.direction == b.direction else { return nil }
+        return a.direction > 0 ? [24,54] : [46,76]
+    }
+
     private static func pairHeading(_ beat:String,cast:[DirectorBoard.Role]) -> (actors:[Int],direction:Int)? {
-        let phrases = beat.components(separatedBy:CharacterSet(charactersIn:"，,、"))
+        let visual = beat.replacingOccurrences(of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*""#,with:" ",options:.regularExpression)
+        let phrases = visual.components(separatedBy:CharacterSet(charactersIn:"，,、"))
         let answers = phrases.compactMap { phrase -> (actors:[Int],direction:Int)? in
             guard phrase.range(of:#"走|迈步|前行"#,options:.regularExpression) != nil,
                   !disallowed.contains(where:phrase.contains), let d = FilmAgentStory.walkingDirection(phrase) else { return nil }
+            // Match literal storyboard names before consulting old material
+            // aliases. Require both names in subject position, not a target
+            // of 看向 or an actor named inside a line of dialogue.
+            if cast.count == 2 {
+                let names = cast.map { NSRegularExpression.escapedPattern(for:$0.name) }
+                let pair = "(?:"+names[0]+"[和与及跟]"+names[1]+"|"+names[1]+"[和与及跟]"+names[0]+")"
+                let prefix = #"^(?:【[^】]*】)?(?:固定机位|全景|双人镜头|镜头横移)?"#
+                let group = seats(beat) == 2 ? "(?:"+pair+"|两人|二人|他们|她们)" : pair
+                let move = #"(?:(?:继续|一起|一同|并排|并肩|缓缓|慢慢|快步|侧身|朝左|朝右|往左|往右|向左|向右|从左向右|从右向左|从左往右|从右往左|从左到右|从右到左))*?(?:行走|走|迈步|前行)"#
+                let compact = String(phrase.filter { !$0.isWhitespace })
+                if compact.range(of:prefix+group+move,options:.regularExpression) != nil { return ([0,1],d) }
+            }
             let pair = FilmAgentStory.coordinatedSubjects(phrase)
             guard pair.count == 2, Set(FilmAgentStory.cast(phrase)) == Set(pair) else { return nil }
             let ids = pair.compactMap { name in cast.firstIndex(where:{ $0.name == name }) }.sorted()
@@ -193,10 +246,44 @@ enum FilmWalkMatch {
         return answers.count == 1 ? answers[0] : nil
     }
 
+    // Separation is cubic between cut marks. Endpoint checks alone can
+    // miss an interior squeeze even with monotone individual trajectories.
+    static func minimumGap(_ left:Run,_ right:Run) -> Double? {
+        guard left.times == right.times, left.times.count >= 2,
+              [left.travel,left.tangents,right.travel,right.tangents].allSatisfy({ $0.count == left.times.count }) else { return nil }
+        var minimum = Double.infinity
+        for i in 0..<(left.times.count-1) {
+            let dt = Double(left.times[i+1]-left.times[i])
+            guard dt > 0 else { return nil }
+            func gap(_ j:Int) -> Double {
+                (right.firstX+right.direction*right.travel[j])-(left.firstX+left.direction*left.travel[j])
+            }
+            func slope(_ j:Int) -> Double {
+                dt*(right.direction*right.tangents[j]-left.direction*left.tangents[j])
+            }
+            let start = gap(i), end = gap(i+1), c = slope(i), last = slope(i+1)
+            let a = 2*(start-end)+c+last
+            let b = 3*(end-start)-2*c-last
+            guard [a,b,c,start,end].allSatisfy(\.isFinite) else { return nil }
+            minimum = min(minimum,start,end)
+            var roots = [Double]()
+            if abs(a) < 1e-10 {
+                if abs(b) > 1e-10 { roots.append(-c/(2*b)) }
+            } else {
+                let disc = b*b-3*a*c
+                if disc >= 0 { roots = [(-b-sqrt(disc))/(3*a),(-b+sqrt(disc))/(3*a)] }
+            }
+            for u in roots where u > 0 && u < 1 {
+                minimum = min(minimum,((a*u+b)*u+c)*u+start)
+            }
+        }
+        return minimum
+    }
+
     static func runs(_ board:DirectorBoard,brief:String,seconds:Int,staging:[FilmSceneContinuity.Staging],
                      places:[String]) throws -> [Run] {
         guard hasRequest(brief), let body = FilmAgentStory.storyBody(brief) else { return [] }
-        let cuts = board.cuts(seconds), beats = FilmAgentStory.storyBeats(body)
+        let cuts = board.cuts(seconds), beats = continuityBeats(FilmAgentStory.storyBeats(body))
         guard beats.count <= cuts.count, staging.count == cuts.count, places.count == cuts.count else {
             throw DirectionFailure("行走接切需要原文和分镜逐镜对应。")
         }
@@ -255,12 +342,12 @@ enum FilmWalkMatch {
                 throw DirectionFailure("行走接切中的转身只能放在最后一镜，之前请保留同一侧身视角。")
             }
         }
-        return groups.flatMap { group in
+        return try groups.flatMap { group -> [Run] in
             let r = group.range
             let frames = r.map { cuts[$0].lowerBound } + [cuts[r.upperBound].upperBound-1]
             let width = zip(frames,frames.dropFirst()).map { Double($1-$0) }
             let alternate = group.actors.dropFirst().first
-            return group.actors.map { actor in
+            let runs = group.actors.map { actor in
                 let first = staging[r.lowerBound].start[actor]
                 let distance = [0.0] + r.map { Double(abs(staging[$0].end[actor]-first))*19.2 }
                 let secants = distance.indices.dropLast().map { (distance[$0+1]-distance[$0])/width[$0] }
@@ -274,6 +361,12 @@ enum FilmWalkMatch {
                 return Run(actor:actor,shots:r,times:frames,travel:distance,tangents:derivative,firstX:Double(first)*19.2,
                            direction:Double(group.heading),alternateCadence:alternate == actor)
             }
+            if runs.count == 2 {
+                guard let gap = minimumGap(runs[0],runs[1]), gap >= 18*19.2-1e-8 else {
+                    throw DirectionFailure("双人行走接切途中两位演员过于接近，间距不足舞台宽度的 18%，请拉开站位或统一两人的位移。")
+                }
+            }
+            return runs
         }
     }
 }

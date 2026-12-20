@@ -1754,6 +1754,7 @@ extension AppModel {
                     if assets.actorIDs.indices.contains(i) {
                         sources.append(.branch(assets.actorIDs[i]))
                     } else if let reused {
+                        if trial.pairedWalk { try DirectorBoard.requirePairLegs(reused) }
                         if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:reused) }
                         else { try DirectorDrawing.requireArm(board.needsTimedArm(i),in:reused) }
                         if needsMouth, actor?.mouths == nil {
@@ -1775,7 +1776,7 @@ extension AppModel {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
-                        let specification = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(brief) ? DirectorBoard.continuousWalkArtInstruction : "") +
+                        let specification = DirectorDrawing.instructions + DirectorBoard.walkArtInstruction(brief) +
                             (board.needsTurnFeet(i) ? DirectorBoard.turningFootArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandoff ? DirectorStage.handoffArmInstruction : board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
                         if needsMouth {
@@ -1785,6 +1786,7 @@ extension AppModel {
                                 input:description,
                                 validate:{ drawing in
                                     let parts = try drawing.checked().parts
+                                    if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
                                     if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                 },
@@ -1804,6 +1806,7 @@ extension AppModel {
                                 system:specification,input:description,
                                 validate:{ drawing in
                                     let parts = try drawing.parts()
+                                    if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
                                     if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                 },
@@ -2366,8 +2369,8 @@ extension AppModel {
             await worker.release()
             try check()
             if assets.previewOnly {
-                if board.needsPalm || board.needsAutomaticWalk {
-                    let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:contactProofProject(film))
+                if board.needsPalm || board.needsAutomaticWalk || FilmWalkMatch.requestsPair(brief) {
+                    let contacts = try await worker.handshakeNotes(board,brief:brief,seconds:seconds,film:contactProofProject(film))
                     try check()
                     filmAgent.steps.append(contentsOf:contacts)
                 }
@@ -2685,8 +2688,8 @@ extension AppModel {
             guard try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film) == cameraNotes else {
                 throw DirectionFailure("声音制作后镜头时段已变化，未保存。")
             }
-            if board.needsPalm || board.needsAutomaticWalk {
-                let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:contactProofProject(film))
+            if board.needsPalm || board.needsAutomaticWalk || FilmWalkMatch.requestsPair(brief) {
+                let contacts = try await worker.handshakeNotes(board,brief:brief,seconds:seconds,film:contactProofProject(film))
                 try check()
                 filmAgent.steps.append(contentsOf:contacts)
             }
@@ -3291,12 +3294,13 @@ private actor FilmAgentWorker {
         return try DirectorStage.reframeInstalledShot(shot,in:project)
     }
 
-    func handshakeNotes(_ board:DirectorBoard,seconds:Int,film:Project) throws -> [String] {
+    func handshakeNotes(_ board:DirectorBoard,brief:String,seconds:Int,film:Project) throws -> [String] {
         let hands = try DirectorStage.handshakeNotes(board,seconds:seconds,in:film)
         let throwsFound = try DirectorStage.throwNotes(board,seconds:seconds,in:film)
         let transfers = try DirectorStage.handoffNotes(board,seconds:seconds,in:film)
         let strides = try DirectorStage.strideNotes(board,seconds:seconds,in:film)
-        return hands + throwsFound + transfers + strides
+        let pairs = try DirectorStage.pairedWalkNotes(board,brief:brief,seconds:seconds,in:film)
+        return hands + throwsFound + transfers + strides + pairs
     }
 
     func voiceInventory() -> [FilmVoiceCasting.Voice] { AppModel.availableFilmVoices() }

@@ -66,6 +66,10 @@ enum FilmSceneContinuity {
         var changed = false
         let authored = FilmAgentStory.storyBody(brief).map(FilmAgentStory.storyBeats) ?? []
         let beats = FilmAgentStory.shotBeatAlignment(authored)
+        if let opening = FilmWalkMatch.openingMarks(authored,cast:board.cast) {
+            old = opening
+            current = opening
+        }
         if let first = authored.first,recall(first) {
             // Synthetic establishing coverage is not a prior visit.
             throw DirectionFailure("首句要求切回未建立的场景。请先拍摄该场景，再切到别处。")

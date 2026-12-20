@@ -546,7 +546,7 @@ struct DirectorSheet:View {
                         let role = b.cast[i]
                         let client = try service()
                         let input = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")+"\nShared art direction: "+b.sharedArtDirection
-                        let spec = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(visualBrief) ? DirectorBoard.continuousWalkArtInstruction : "") + b.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandoff ? DirectorStage.handoffArmInstruction : b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : b.needsThrowArc ? DirectorStage.throwArmInstruction : "")
+                        let spec = DirectorDrawing.instructions + DirectorBoard.walkArtInstruction(visualBrief) + b.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandoff ? DirectorStage.handoffArmInstruction : b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : b.needsThrowArc ? DirectorStage.throwArmInstruction : "")
                         let response = try await client.ask(DirectorDrawing.self,system:spec,input:input) {
                             try b.requirePerformanceArt(i,parts:$0.parts(),trial:trial)
                             if b.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }

@@ -884,6 +884,7 @@ struct DirectorBoard: Codable, Equatable {
     func requirePerformanceArt(_ actor:Int,parts:[DirectorPart],checkTurn:Bool = false,
                                trial:DirectorStage.SupportTrial? = nil) throws {
         if checkTurn { try requireTurnLegArt(actor,parts:parts) }
+        if trial?.pairedWalk == true { try Self.requirePairLegs(parts) }
         if needsSeparatedPerformance(actor) {
             for label in ["近臂","远臂","近腿","远腿"] {
                 guard parts.contains(where:{$0.joint==label && $0.limb?.end != nil}) else { throw DirectionFailure("肢体分离约束需要四条完整三段骨链。") }
@@ -1330,7 +1331,7 @@ struct DirectorBoard: Codable, Equatable {
         // body/step curve is independent of the procedural walk solver.
         var walkShots = Set<Int>()
         if let body = FilmAgentStory.storyBody(brief) {
-            for (i,beat) in FilmAgentStory.storyBeats(body).enumerated() where FilmWalkMatch.flagged(beat) {
+            for (i,beat) in FilmWalkMatch.continuityBeats(FilmAgentStory.storyBeats(body)).enumerated() where FilmWalkMatch.flagged(beat) {
                 walkShots.insert(i)
                 if i > 0 { walkShots.insert(i-1) }
             }
@@ -1879,7 +1880,12 @@ struct DirectorBoard: Codable, Equatable {
 
     static func continuousWalkInstruction(_ brief:String)->String {
         guard FilmWalkMatch.hasRequest(brief) else { return "" }
-        return "\nFor explicit 行走接切, preserve the exact named original biped and one shot per original sentence. The marked shot and preceding shot must both use 前行, in the same named location, same signed travel direction, at least 4 stage-percent displacement each. Keep the whole sequence free of props and action matches. On both sides of each walk cut use full-body 全景 or 双人 framing without timed gestures, cameraTiming or originalPerformance. Independent shots outside the walk may use originalPerformance. One original biped only. The native engine keeps the gait phase continuous through the cut. Draw both legs with explicit ankle/toe endpoints; do not substitute stock characters."
+        if FilmWalkMatch.requestsPair(brief) {
+            let beats = FilmWalkMatch.continuityBeats(FilmAgentStory.storyBeats(FilmAgentStory.storyBody(brief) ?? ""))
+            let joins = beats.indices.filter { FilmWalkMatch.flagged(beats[$0]) }.map { String($0+1) }.joined(separator:",")
+            return "\nFor 双人行走接切 use exactly two named original bipeds in fixed cast order. Keep one shot per sentence. The following shot numbers continue the previous walk, even if the script just says 两人继续: \(joins) (one-based). Both actors use 前行 in each such shot and its preceding shot, same location and direction, 全景 or 双人, no props, turns, action matches, timing or independent performance curves during the walk. For a walk starting in shot 1 the initial pair is [24,54] moving right or [46,76] moving left. Advance each actor by at least 4 percentage points per shot, preferably equal distances, keeping positions 12 through 88 and at least 18 apart throughout. Leave room before the first walk if it begins later. The stage solves each actor's legs continuously across up to four shots."
+        }
+        return "\nFor explicit 行走接切, preserve the exact named original biped and one shot per original sentence. The marked shot and preceding shot must both use 前行, in the same named location, same signed travel direction, at least 4 stage-percent displacement each. Keep the walk free of props and contact. Do not combine with 动作接切 in this sequence. On both sides of each walk cut use full-body 全景 or 双人 framing without timed gestures, cameraTiming or originalPerformance. Independent shots outside the walk may use originalPerformance. One original biped only. The native engine keeps the gait phase continuous through the cut. Draw both legs with explicit ankle/toe endpoints; do not substitute stock characters."
     }
     @discardableResult
     func validateContinuousWalk(brief:String,seconds:Int,imported:Set<Int> = []) throws -> [FilmWalkMatch.Run] {
@@ -1890,15 +1896,46 @@ struct DirectorBoard: Codable, Equatable {
         let staging=try FilmSceneContinuity.plan(self,brief:brief,places:places)
         let runs=try FilmWalkMatch.runs(self,brief:brief,seconds:seconds,staging:staging,places:places)
         guard !runs.isEmpty else { throw DirectionFailure("行走接切缺少可执行的连续镜头。") }
-        if imported.isEmpty {
-            guard cast.count==1,!FilmActionMatch.hasRequest(brief),
-                  !shots.contains(where:{$0.prop != nil || $0.carry != nil}),
+        if !imported.isEmpty {
+            guard cast.count == 1, imported == Set([0]) else {
+                throw DirectionFailure("双人行走接切需要两位原创分层角色，暂不支持附件合走。")
+            }
+        } else {
+            let holders = try propHolders()
+            for run in runs {
+                let actors = runs.filter { $0.shots == run.shots }.map(\.actor)
+                guard actors == Array(cast.indices), (1...2).contains(cast.count),
+                      run.shots.allSatisfy({ holders[$0].isEmpty && !Self.hasPerformanceContact(shots[$0]) }),
+                      cast.count == 1 || run.shots.allSatisfy({ shots[$0].actorView == nil && shots[$0].listenerReaction == nil }) else {
+                    throw DirectionFailure("行走接切需全员同向前行，接切期间不可持物或接触。双人接切请保持两位角色的侧身视角。")
+                }
+            }
+            guard !FilmActionMatch.hasRequest(brief),
                   runs.allSatisfy({ run in run.shots.allSatisfy { shots[$0].originalPerformance == nil } }),
                   runs.allSatisfy({run in run.shots.allSatisfy{["全景","双人"].contains(shots[$0].lens) && shots[$0].gestureTiming==nil && shots[$0].cameraTiming==nil}}) else {
-                throw DirectionFailure("原创行走接切目前支持单人、无道具、全身可见的连续步态，接切两侧不能混入独立动作曲线。")
+                throw DirectionFailure("原创行走接切需全身可见，接切两侧不能混入独立动作曲线或定时运镜。")
             }
         }
         return runs
+    }
+    static func requirePairLegs(_ parts:[DirectorPart]) throws {
+        let bad = DirectionFailure("双人行走接切需要独立头部、躯干、双臂和两条三段腿链，脚尖均在地面 y=0，脚踝位于脚尖上方，膝盖自然弯曲。")
+        guard !parts.contains(where:{ $0.joint == "尾" }),
+              ["头","躯干","近臂","远臂"].allSatisfy({ name in parts.contains(where:{ $0.joint == name }) }),
+              parts.filter({ $0.joint.hasSuffix("臂") }).allSatisfy({ $0.art.bounds.maxY < -36 }) else { throw bad }
+        for name in ["近腿","远腿"] {
+            guard let leg = parts.first(where:{ $0.joint == name }), let limb = leg.limb,
+                  let toe = limb.end, abs(toe.y) < 1e-6, limb.tip.y < toe.y, limb.tip.y > leg.pivot.y,
+                  abs(leg.art.bounds.maxY) <= 2, limb.valid(from:leg.pivot,in:leg.art.bounds) else { throw bad }
+        }
+    }
+
+    static func walkArtInstruction(_ brief:String) -> String {
+        guard FilmWalkMatch.hasRequest(brief) else { return "" }
+        if FilmWalkMatch.requestsPair(brief) {
+            return "\nDraw the neutral side profile facing exactly as specified for this actor. The stage mirrors it for shared travel. Draw a biped with independent head, torso and both arms above the ground. Both legs need six limb integers: knee, ankle above the foot, toe exactly at ground y=0. Keep both soles at y=0 with natural knee flexion."
+        }
+        return continuousWalkArtInstruction
     }
     static let continuousWalkArtInstruction = "\nFor continuous walk cuts, create a standing original biped with a strict side profile, both near/far legs visibly articulated, six limb integers per leg (knee, ankle, toe), toes at the neutral floor y=0 and adequate knee flexion. Both arms separately drawn above the ground; no quadrupedal foreleg support. Use the requested screen travel direction as the artwork facing."
     func needsTimedArm(_ actor:Int) -> Bool {

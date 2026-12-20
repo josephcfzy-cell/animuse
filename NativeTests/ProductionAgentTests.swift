@@ -1141,13 +1141,94 @@ extension ProductionAgentTests {
     }
     private var stroll: String { "角色向右小步行走，然后停下。" }
 
-    private func trialBiped(knee:Double) -> [DirectorPart] {
+    private func trialBiped(knee:Double,toeY:Double = -1) -> [DirectorPart] {
         DirectorFixture.drawing.filter { $0.joint != "尾" }.map { part in
             guard part.joint.hasSuffix("腿") else { return part }
             let x = part.pivot.x
             let offset = part.joint == "近腿" ? knee : -knee
-            return part.withLimb(.init(hinge:Vec2(x+offset,-70),tip:Vec2(x,-20),end:Vec2(x,-1)))
+            return part.withLimb(.init(hinge:Vec2(x+offset,-70),tip:Vec2(x,-20),end:Vec2(x,toeY)))
         }
+    }
+
+    func testNamedPairWalkKeepsGaitAcrossCutAndDetectsShift() throws {
+        let parts = trialBiped(knee:15,toeY:0)
+        XCTAssertThrowsError(try DirectorBoard.requirePairLegs(trialBiped(knee:15)))
+        try DirectorBoard.requirePairLegs(parts)
+        for d in [-1,1] {
+            let direction = d == 1 ? "向右" : "向左"
+            let first = "林舟和阿宁一起\(direction)侧身走"
+            let second = "双人行走接切，两人继续\(direction)侧身走"
+            let brief = "剧情成片：\(first)。\(second)。两人停步。"
+            let start = d == 1 ? [24,54] : [46,76]
+            let mid = start.map { $0+5*d }, last = start.map { $0+10*d }
+            let board = DirectorBoard(title:"同行",setting:"站台",
+                cast:[.init(name:"林舟",design:"蓝衣"),.init(name:"阿宁",design:"红衣")],
+                shots:[.init(beat:first,lens:"全景",moves:["前行","前行"],end:mid,weight:1),
+                       .init(beat:second,lens:"双人",moves:["前行","前行"],end:last,weight:1),
+                       .init(beat:"两人停步",lens:"全景",moves:["静候","静候"],end:last,weight:1)])
+            let runs = try board.validateContinuousWalk(brief:brief,seconds:9)
+            XCTAssertEqual(runs.map(\.actor),[0,1])
+            XCTAssertEqual(runs.map(\.alternateCadence),[false,true])
+            XCTAssertEqual(runs.map(\.firstX),start.map { Double($0)*19.2 })
+            let plain = brief.replacingOccurrences(of:"双人行走接切，",with:"")
+            let inferred = try board.validateContinuousWalk(brief:plain,seconds:9)
+            XCTAssertEqual(inferred.map(\.travel),runs.map(\.travel))
+            XCTAssertEqual(inferred.map(\.times),runs.map(\.times))
+            XCTAssertThrowsError(try board.validateContinuousWalk(brief:brief,seconds:9,imported:[1]))
+            let reverse = d == 1 ? "向左" : "向右"
+            for bad in ["两人继续\(reverse)侧身走","“两人继续\(direction)侧身走”","阿宁继续\(direction)侧身走"] {
+                let changed = brief.replacingOccurrences(of:"两人继续\(direction)侧身走",with:bad)
+                XCTAssertThrowsError(try board.validateContinuousWalk(brief:changed,seconds:9))
+            }
+            let film = try DirectorStage.compile(board,brief:brief,seconds:9,
+                sources:[.drawing(parts),.drawing(parts.map { $0.lookingLeft() })],
+                original:Project(),includeScenery:false)
+            var reopened = try ProjectFile.decode(JSONEncoder().encode(film))
+            let notes = try DirectorStage.pairedWalkNotes(board,brief:brief,seconds:9,in:reopened)
+            XCTAssertEqual(notes.count,1)
+            let seam = board.cuts(9)[1].lowerBound
+            let clock = reopened.frameClock
+            for (i,role) in board.cast.enumerated() {
+                let root = try XCTUnwrap(reopened.layers.first { $0.name == role.name && $0.parentID == nil })
+                let move = root.anim.x.value(at:clock.seconds(seam+1))-root.anim.x.value(at:clock.seconds(seam-1))
+                XCTAssertGreaterThan(move*Double(d),0)
+                for f in [seam,board.cuts(9)[2].lowerBound] {
+                    XCTAssertEqual(root.anim.scaleX.value(at:clock.seconds(f)),Double(i == 0 ? d : -d),accuracy:1e-6)
+                }
+            }
+            let leg = try XCTUnwrap(reopened.layers.first { $0.name == "阿宁 · 近腿" })
+            let foot = try XCTUnwrap(reopened.bones.firstIndex { $0.id == leg.boundBoneIDs.last })
+            let t = clock.seconds(seam)
+            let angle = reopened.bones[foot].anim.rotation.value(at:t)
+            reopened.bones[foot].anim.rotation.setKey(time:t,value:angle+8,easing:.linear)
+            XCTAssertThrowsError(try DirectorStage.pairedWalkNotes(board,brief:brief,seconds:9,in:reopened))
+        }
+    }
+
+    func testPlainDuetWalkNeedsAnUnambiguousContinuation() throws {
+        let first = "林舟和阿宁并肩向右走"
+        let next = "两人继续向右走"
+        let original = [first,next,next,"两人停下"]
+        let directed = FilmWalkMatch.continuityBeats(original)
+        XCTAssertEqual(directed,[first,"双人行走接切，"+next,"双人行走接切，"+next,"两人停下"])
+        XCTAssertEqual(FilmWalkMatch.continuityBeats(directed),directed)
+        XCTAssertTrue(FilmWalkMatch.requestsPair("剧情成片："+original.joined(separator:"。")))
+        for ambiguous in [[first,"两人向右走"],[first,"两人继续向左走"],[first,"【桥边】"+next],
+                          [first,"“"+next+"”"],["林舟和阿宁没有一起向右走",next],
+                          ["甲和乙和丙一起向右走",next],[first,next,next,next,next]] {
+            XCTAssertEqual(FilmWalkMatch.continuityBeats(ambiguous),ambiguous)
+        }
+    }
+
+    func testPairGapCanDipBetweenValidMarks() throws {
+        let gap = 18*19.2
+        let left = FilmWalkMatch.Run(actor:0,shots:0...1,times:[0,48,96],travel:[0,100,200],
+                                     tangents:[0,2,0],firstX:400,direction:1,alternateCadence:false)
+        let right = FilmWalkMatch.Run(actor:1,shots:0...1,times:[0,48,96],travel:[0,100,400],
+                                      tangents:[0,3,0],firstX:400+gap,direction:1,alternateCadence:true)
+        let actual = try XCTUnwrap(FilmWalkMatch.minimumGap(left,right))
+        XCTAssertEqual(actual,gap-48*4/27,accuracy:1e-8)
+        XCTAssertLessThan(actual,gap)
     }
 
     func testTravelOnlyWalkDecodingClockAndReview() throws {

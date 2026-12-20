@@ -760,7 +760,7 @@ enum DirectorStage {
             guard continuous == nil,shutter,pivot == .zero,sx == 1,sy == 1,distance <= 96.000001 else { return false }
         }
         if let continuous {
-            guard shutter,pivot == .zero,sx == 1,sy == 1,
+            guard shutter,pivot == .zero,abs(sx) == 1,sy == 1,
                   continuous.times.first==cut.lowerBound,continuous.times.last==cut.upperBound-1,
                   abs(continuous.firstX-startX)<1e-6,abs(continuous.distance-distance)<1e-6,
                   continuous.direction==direction else { return false }
@@ -823,10 +823,10 @@ enum DirectorStage {
                   abs(base.anim.scaleY.value(at:time)-sy)<1e-7 else { return false }
             previousProgress = q
             let step = native ?? ProfileStep(distance:distance,progress:max(0,min(1,q)),alternateCadence:continuous?.alternateCadence ?? false)
-            if native != nil {
+            if native != nil || continuous != nil {
                 // Swing opposite the advancing foot. Authored rotation tracks
                 // are applied after the solve and own their whole channel.
-                let swing = direction*step.armSwing*min(1,distance/72)*16
+                let swing = direction*sx*step.armSwing*min(1,distance/72)*16
                 for label in ["近臂","远臂"] {
                     let angle = label == "近臂" ? -swing : swing
                     if let bone = rig.drawnLimbs[label]?.first, candidate.bones.indices.contains(bone) {
@@ -2367,10 +2367,13 @@ enum DirectorStage {
 
     private static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project,
                             travel:Double,screenFacing:Double?,
-                            gestureGain:Double = 1, drawShadow:Bool = true, exchangeSide:Double? = nil) {
+                            gestureGain:Double = 1, drawShadow:Bool = true, exchangeSide:Double? = nil,
+                            pairedProfile:Bool = false) {
         let side = actor == 0 ? 1.0 : -1.0
         let facing = screenFacing ?? rig.authoredFacing ?? side
-        let reflection = facing*(rig.authoredFacing ?? facing)
+        // Paired artwork stays in canonical cast orientation. Reflect the
+        // root, never the stored rig or its individual bone channels.
+        let reflection = facing*(rig.authoredFacing ?? (pairedProfile ? side : facing))
         let pulse = sin(Double.pi*u)
         // Phase is derived from the eased distance travelled, not just wall
         // time. A short shuffle and a long crossing should not take two identical
@@ -2528,7 +2531,11 @@ enum DirectorStage {
                 }
             }
         }
-        if lowest.isFinite && jump < 1 {
+        if pairedProfile {
+            // The two paired toe landmarks are authored at y=0. The
+            // bottom of a costume is not an alternate ground anchor.
+            p.layers[rig.base].anim.y.setKey(time:t,value:ground,easing:.linear)
+        } else if lowest.isFinite && jump < 1 {
             let corrected = ground-pivot.y-jump-min(48,max(-18,lowest))
             p.layers[rig.base].anim.y.setKey(time:t,value:corrected,easing:.linear)
         }
@@ -2924,9 +2931,11 @@ enum DirectorStage {
     struct SupportTrial {
         let cuts:[Range<Int>]
         let allowsFit:Bool
+        let pairedWalk:Bool
 
         init(cuts:[Range<Int>],brief:String) {
             self.cuts = cuts
+            pairedWalk = FilmWalkMatch.requestsPair(brief)
             allowsFit = DirectorStage.allowsPelvisAdjustment(FilmAgentStory.routingBrief(brief).lowercased())
         }
 
@@ -3273,6 +3282,65 @@ enum DirectorStage {
             }
             notes.append("镜 \(i+1) · 自动两步走位 · 双脚停顿 \(window.resume-window.plant) 帧 · \(times.count) 个踝部和脚尖采样通过")
         }
+        return notes
+    }
+
+    /// Test the actual root and both toe tracks on both sides of every
+    /// edit. A cut changes the camera, never the actors' gait clock.
+    static func pairedWalkNotes(_ board:DirectorBoard,brief:String,seconds:Int,in p:Project) throws -> [String] {
+        guard FilmWalkMatch.requestsPair(brief) else { return [] }
+        let walks = try board.validateContinuousWalk(brief:brief,seconds:seconds)
+        let failure = DirectionFailure("双人行走接切的角色朝向、脚尖或走位与原分镜不一致。")
+        guard board.cast.count == 2, !walks.isEmpty, p.duration == Double(seconds) else { throw failure }
+        var notes = [String]()
+        for left in walks where left.actor == 0 {
+            guard let right = walks.first(where:{ $0.shots == left.shots && $0.actor == 1 }),
+                  let gap = FilmWalkMatch.minimumGap(left,right) else { throw failure }
+            let pair = [left,right]
+            let roots:[Layer] = try pair.map { walk in
+                let matches = p.layers.filter { $0.parentID == nil && $0.name == board.cast[walk.actor].name &&
+                    $0.tags.contains("director:drawn-rig") }
+                guard matches.count == 1, let root = matches.first else { throw failure }
+                return root
+            }
+            let feet:[[(Layer,Bone)]] = try roots.map { root in
+                try ["近腿","远腿"].map { label in
+                    let legs = p.layers.filter { $0.parentID == root.id && $0.name == root.name+" · "+label }
+                    guard legs.count == 1,let leg = legs.first,leg.boundBoneIDs.count == 3,
+                          let id = leg.boundBoneIDs.last,let foot = p.bone(id),
+                          foot.tags.contains("director:foot") else { throw failure }
+                    return (leg,foot)
+                }
+            }
+            for seam in left.times.dropFirst().dropLast() {
+                let times = try drawnWalkSampleTimes((seam-2)..<(seam+3),in:p,shutter:true)
+                guard times.count >= 5 else { throw failure }
+                for t in times {
+                    try Task.checkCancellation()
+                    let pose = Pose(project:p,time:t)
+                    for (i,walk) in pair.enumerated() {
+                        let sample = walk.pose(t*24)
+                        let sx = walk.direction*(i == 0 ? 1.0 : -1.0)
+                        let track = roots[i].anim
+                        guard abs(track.x.value(at:t)-sample.x)<1e-5,
+                              abs(track.scaleX.value(at:t)-sx)<1e-6 else { throw failure }
+                        let step = ProfileStep(distance:walk.distance,progress:sample.leg,alternateCadence:walk.alternateCadence)
+                        for (j,foot) in feet[i].enumerated() {
+                            let (layer,bone) = foot
+                            let toe = pose.restTail(bone)
+                            let target = step.position(near:j == 0)
+                            let x = sample.x+sx*toe.x+walk.direction*target.offset
+                            let y = 869.0+11*Double(i)+toe.y-target.lift
+                            guard pose.isVisible(layer), let matrix = pose.layerTransform[layer.id],
+                                  pose.boneWorld[bone.id] != nil, !pose.inactiveBoneIDs.contains(bone.id),
+                                  matrix.apply(pose.boneTail(bone)).distance(to:Vec2(x,y)) < 1e-4 else { throw failure }
+                        }
+                    }
+                }
+                notes.append("第 \(seam) 帧 · 双人连续步态 · 两人四脚通过 \(times.count) 个时间采样 · 最小站位间距 \(Int(gap.rounded())) px")
+            }
+        }
+        guard !notes.isEmpty else { throw failure }
         return notes
     }
 
@@ -3708,7 +3776,7 @@ enum DirectorStage {
         let locations = try FilmAgentStory.locations(brief,board:board)
         let blocking = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
         let matches = try FilmActionMatch.pairs(board,brief:brief,seconds:seconds,staging:blocking)
-        let walks = try FilmWalkMatch.runs(board,brief:brief,seconds:seconds,staging:blocking,places:locations)
+        let walks = try board.validateContinuousWalk(brief:brief,seconds:seconds,imported:imported)
         let matchedShots = Set(matches.flatMap { [$0.incoming-1,$0.incoming] })
         let recalledShots = Set(blocking.indices.filter { blocking[$0].recalled != nil })
         if board.shots.contains(where:{$0.originalPerformance != nil}) {
@@ -3733,15 +3801,16 @@ enum DirectorStage {
         var walked = [Int:[Int:FilmWalkMatch.Run]]()
         for walk in walks {
             switch sources[walk.actor] {
-            case .drawing(let parts) where board.cast.count==1:
+            case .drawing(let parts) where board.cast.count <= 2:
+                if board.cast.count == 2 { try DirectorBoard.requirePairLegs(parts) }
                 let legs=parts.filter { ["近腿","远腿"].contains($0.joint) }
                 guard legs.count==2,legs.allSatisfy({part in part.limb?.end != nil}),
-                      board.shots.allSatisfy({$0.prop==nil && $0.carry==nil}),matches.isEmpty,
+                      matches.isEmpty,
                       walk.shots.allSatisfy({["全景","双人"].contains(board.shots[$0].lens) && board.shots[$0].cameraTiming==nil}) else {
-                    throw DirectionFailure("原创行走接切需单人双侧三段腿骨、全景、无道具与独立镜头约束。")
+                    throw DirectionFailure("原创行走接切要求每位演员具有双侧三段腿骨，使用全景或双人镜头。")
                 }
             case .branch where board.cast.count == 1: break
-            default: throw DirectionFailure("行走接切需要单人原创三段腿骨或已验证的侧身附件演员，不接受未验证原画或附件合走。")
+            default: throw DirectionFailure("行走接切需要一至两位原创双足演员或一位已验证的侧身附件演员。")
             }
             for shot in walk.shots { walked[shot,default:[:]][walk.actor] = walk }
         }
@@ -3833,10 +3902,18 @@ enum DirectorStage {
                 throw DirectionFailure("搬运接切要求同场地连续两镜、每镜至少两秒，不能与其他动作接切或场景召回混用。")
             }
         }
+        var pairFacing:Double?
         for (k,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
             let cut = cuts[k], move = blocking[k], from = move.start, end = move.end
             let passage = walked[k] ?? [:]
+            if passage.count == 2 {
+                pairFacing = passage[0]?.direction
+            } else if from != end || move.recalled != nil || k == 0 || locations[k] != locations[k-1] ||
+                        shot.moves.contains(where:{ $0 != "静候" }) || DirectorBoard.hasPerformanceContact(shot) ||
+                        shot.actorView != nil || shot.listenerReaction != nil {
+                pairFacing = nil
+            }
             if let recalled = move.recalled { directions = exitDirections[recalled] }
             p.markers?.append(Marker(time:Double(cut.lowerBound)/24,name:"\(k+1) · \(shot.beat)",colorHex:"#FAB956"))
             for i in directions.indices where directions[i] != nil && end[i] != from[i] {
@@ -3969,7 +4046,7 @@ enum DirectorStage {
                             try actReferenceWalk(rigs[i],reference:reference,actor:i,walk:walk,sample:sample,time:t,in:&p)
                         } else {
                             act(rigs[i],shot.moves[i],i,sample.x/19.2,sample.acting,t,&p,travel:walk.direction*walk.distance,
-                                screenFacing:walk.direction)
+                                screenFacing:walk.direction,gestureGain:1,pairedProfile:passage.count == 2)
                         }
                     } else {
                         let travel:Double
@@ -3988,8 +4065,9 @@ enum DirectorStage {
                         // from the procedural walk cycle. Camera still uses
                         // the established blocking; framing is checked later.
                         act(rigs[i],authored ? "表情" : shot.moves[i],i,x,actionPhase,t,&p,travel:authored ? 0 : travel,
-                            screenFacing:directions[i],gestureGain:gain,
-                            exchangeSide:rigs[i].reference == nil ? DirectorBoard.exchangeSide(shot,actor:i) : nil)
+                            screenFacing:pairFacing ?? directions[i],gestureGain:gain,
+                            exchangeSide:rigs[i].reference == nil ? DirectorBoard.exchangeSide(shot,actor:i) : nil,
+                            pairedProfile:pairFacing != nil)
                     }
                 }
                 if shot.cameraTiming != nil { continue }
@@ -4428,6 +4506,7 @@ enum DirectorStage {
                                                 sources:sources,art:actorAngles,possessions:possessions,original:original,in:&p)
         try checkFraming(board,cuts:cuts,rigs:rigs,alternates:alternates,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
+        _ = try pairedWalkNotes(board,brief:brief,seconds:seconds,in:p)
         for actor in profilePlates.keys {
             p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)
         }
