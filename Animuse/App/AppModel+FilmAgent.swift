@@ -3083,6 +3083,13 @@ extension AppModel {
                         filmAgent.steps.append("镜 \(shot) · 双人握手 · 双侧手掌 IK 接触及默认快门采样复检通过")
                     }
                 }
+                let sprintPrefix="director:sprint:"
+                for tag in root.tags where tag.hasPrefix(sprintPrefix) {
+                    let fields=tag.dropFirst(sprintPrefix.count).split(separator:":")
+                    guard fields.count==4,let shot=Int(fields[0]),let steps=Int(fields[2]) else { continue }
+                    let evidence=fields[3]=="shutter" ? "双腿 IK、脚尖与脚踝轨迹及快门采样复检通过" : "使用简化动作，脚底锁定未通过验证"
+                    filmAgent.steps.append("镜 \(shot) · \(role.name) · \(fields[1]) · \(steps) 步 · "+evidence)
+                }
                 let prefix = "director:drawn-foot-lock:"
                 for tag in root.tags where tag.hasPrefix(prefix) {
                     let fields = tag.dropFirst(prefix.count).split(separator:":")

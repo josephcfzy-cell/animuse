@@ -1279,6 +1279,168 @@ enum DirectorStage {
         }
     }
 
+    /// One 24 fps shot clock for acceleration, alternating ground contacts,
+    /// braking and an optional running jump. Times are seconds from the cut.
+    /// Anchor each foot in world space, including across shutter samples.
+    struct SprintClock {
+        let action:String
+        let runEnd:Double
+        let finish:Double
+        let settle:Double
+        let ramp:Double
+        let brake:Double
+        let steps:Int
+        let leap:LeapEnvelope?
+        let origin:Double
+
+        init?(action:String,cut:Range<Int>) {
+            guard DirectorBoard.isSprint(action),cut.lowerBound>=0,
+                  (24...1440).contains(cut.count) else { return nil }
+            let duration=min(3.5,Double(cut.count-1)/24)
+            let jump=action=="助跑起跳"
+            guard !jump || cut.count>=42 else { return nil }
+            let flight=jump ? LeapEnvelope(min(1.5,duration*0.56)) : nil
+            if jump && flight==nil { return nil }
+            let offset=duration-(flight?.duration ?? 0)
+            let stop=flight.map { offset+$0.landing } ?? (duration-min(0.32,duration*0.20))
+            let running=flight.map { offset+$0.launch } ?? stop
+            self.action=action
+            settle=duration
+            leap=flight
+            origin=offset
+            finish=stop
+            runEnd=running
+            ramp=min(0.32,running*0.28)
+            brake=jump ? 0 : min(action=="奔跑急停" ? 0.15 : 0.46,running*0.32)
+            steps=max(3,Int((running/0.26).rounded()))
+        }
+
+        var period:Double { runEnd/Double(steps) }
+        var effectiveTime:Double { finish-(ramp+brake)*0.5 }
+        func accepts(_ distance:Double) -> Bool {
+            distance.isFinite && abs(distance)>=6*19.2-1e-6 && abs(distance)<=440*effectiveTime
+        }
+        /// Integral of a trapezoidal velocity curve. The running jump
+        /// preserves horizontal velocity from the push through touchdown.
+        func progress(_ time:Double) -> Double {
+            if time<=0 { return 0 }
+            if time>=finish { return 1 }
+            if time<ramp { return time*time/(2*ramp*effectiveTime) }
+            if brake>0 && time>finish-brake {
+                let left=finish-time
+                return 1-left*left/(2*brake*effectiveTime)
+            }
+            return (time-ramp*0.5)/effectiveTime
+        }
+
+        var events:[Double] {
+            var times=[0.0,ramp,finish-brake,runEnd,finish,settle]
+            for i in 0..<steps {
+                for phase in [0.0,0.33,0.50,0.67] { times.append((Double(i)+phase)*period) }
+            }
+            if let leap { times += leap.events.map { origin+$0 } }
+            else { times.append(finish+(settle-finish)*0.32) }
+            return times
+        }
+        var witnesses:[Double] {
+            if let leap { return [period*1.5,origin+leap.apex,origin+leap.absorbed] }
+            return [period,period*(Double(steps/2)+0.5),finish+0.32*(settle-finish)]
+        }
+
+        typealias Foot = (offset:Double,lift:Double)
+        struct Sample {
+            let near:Foot
+            let far:Foot
+            let bodyRise:Double
+            let nearArm:(shoulder:Double,elbow:Double)
+            let farArm:(shoulder:Double,elbow:Double)
+            let nod:Double
+            let shadowHeight:Double
+        }
+
+        func sample(_ time:Double,distance:Double,depth:Double,nearFirst:Bool) -> Sample {
+            let t=max(0,min(settle,time))
+            let phase=min(Double(steps),t/period)
+            let travelled=distance*progress(t)
+            let local=t-origin
+            let air=leap?.sample(local,depth:depth)
+            let height=air?.height ?? 0
+            func ease(_ value:Double) -> Double {
+                let x=max(0,min(1,value))
+                return x*x*(3-2*x)
+            }
+            func foot(_ near:Bool) -> Foot {
+                if t>=runEnd {
+                    return (0,height+(leap?.tuck(local,near:near,depth:depth) ?? 0))
+                }
+                // Contacts are centered on whole step numbers. Between
+                // 0.33 and 0.67 of a step neither foot bears weight.
+                let parity=near==nearFirst ? 0 : 1
+                let index=Int(phase)
+                let previous=index%2==parity ? index : index-1
+                let next=previous+2
+                let leave=previous<0 ? 0 : Double(previous)+0.33
+                let arrive=next>steps ? Double(steps) : Double(next)-0.33
+                let a=distance*progress(Double(max(0,previous))*period)
+                let b=distance*progress(Double(min(steps,next))*period)
+                let u=max(0,min(1,(phase-leave)/(arrive-leave)))
+                let lift=min(1.3*depth,0.46*abs(b-a))*pow(sin(Double.pi*u),2)
+                return (a+(b-a)*ease(u)-travelled,lift)
+            }
+            let near=foot(true),far=foot(false)
+            let envelope=ease(phase)*ease(Double(steps)-phase)
+            let bob=depth*envelope*(0.52*pow(cos(Double.pi*phase),2)-0.09)
+            var compression=air?.compression ?? 0
+            if leap==nil {
+                let stop=finish+(settle-finish)*0.32
+                let load=ease((t-(finish-brake))/(stop-finish+brake))
+                compression=(action=="奔跑急停" ? 0.90 : 0.38)*load*(1-ease((t-stop)/(settle-stop)))
+            }
+            let stride=max(1,distance*period/effectiveTime)
+            let counter=max(-1,min(1,(near.offset-far.offset)/stride))
+            func arm(_ near:Bool) -> (Double,Double) {
+                let drive=leap?.swing(local,near:near)
+                let swing=(near ? 34.0 : -31.0)*counter
+                let flex=(46+0.28*swing)*envelope
+                return (swing-(drive?.shoulder ?? 0),flex+(drive?.elbow ?? 0))
+            }
+            return Sample(near:near,far:far,bodyRise:bob+depth*compression-height,
+                          nearArm:arm(true),farArm:arm(false),nod:5*envelope+9*compression,
+                          shadowHeight:max(height,-bob))
+        }
+    }
+
+    /// The artist draws actor zero facing right and the rest facing left.
+    /// Reflect the root only, retaining the same anatomy on an adjacent
+    /// quiet mark or until a separately drawn stationary turn takes over.
+    static func sprintFacings(_ board:DirectorBoard,staging:[FilmSceneContinuity.Staging],
+                              places:[String]) -> [Int:[Int:Double]] {
+        guard staging.count==board.shots.count,places.count==staging.count else { return [:] }
+        var result=[Int:[Int:Double]]()
+        for (i,shot) in board.shots.enumerated() {
+            for (actor,move) in shot.moves.enumerated() where DirectorBoard.isSprint(move) {
+                let direction=staging[i].end[actor]>staging[i].start[actor] ? 1.0 : -1.0
+                result[i,default:[:]][actor]=direction
+                for delta in [-1,1] {
+                    var j=i+delta
+                    while board.shots.indices.contains(j),places[i]==places[j],staging[j].recalled==nil {
+                        let row=board.shots[j]
+                        let turn=delta==1 && board.turnsAfterSprint(j,actor:actor)
+                        guard result[j]?[actor]==nil,staging[j].start==staging[j].end,
+                              row.actorView==nil || turn,row.originalPerformance==nil,
+                              row.gestureTiming==nil,row.listenerReaction==nil,
+                              !DirectorBoard.hasPerformanceContact(row),
+                              row.moves.allSatisfy({ $0=="静候" || $0=="表情" }) else { break }
+                        result[j,default:[:]][actor]=direction
+                        if turn { break }
+                        j+=delta
+                    }
+                }
+            }
+        }
+        return result
+    }
+
     /// A stock profile is drawn as two rigid hinged cutouts. Lock the
     /// bottom-center sole marker in stage coordinates through each stance;
     /// the foot's curved outline may still roll around that marker.
@@ -1424,14 +1586,18 @@ enum DirectorStage {
     /// FK, placement and deformed silhouette readbacks have succeeded.
     private static func solveDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project,shutter:Bool,
                                        continuous:FilmWalkMatch.Run?,stride:DirectorBoard.OriginalPerformance.StrideFrames?,
-                                       pelvisPreference:Double) throws -> DrawnWalkAttempt {
+                                       pelvisPreference:Double,sprint:SprintClock? = nil) throws -> DrawnWalkAttempt {
         guard cut.count>=3,cut.count<=1440, p.frameClock.rate == 24,
               let near = rig.drawnLimbs["近腿"],let far = rig.drawnLimbs["远腿"],
               near.count == 3,far.count == 3,Set(near+far).count == 6,
               let nearLayer = rig.joints["近腿"],let farLayer = rig.joints["远腿"],
               [rig.base,rig.shadow,nearLayer,farLayer].allSatisfy({ p.layers.indices.contains($0) }),
               (near+far).allSatisfy({ p.bones.indices.contains($0) }) else { return .invalid }
-        let times = try drawnWalkSampleTimes(cut,in:p,shutter:shutter)
+        var times = try drawnWalkSampleTimes(cut,in:p,shutter:shutter)
+        if let sprint {
+            guard shutter,stride==nil,continuous==nil,let first=times.first,let last=times.last else { return .invalid }
+            times=Set(times+sprint.events.map { min(last,first+$0) }).sorted()
+        }
         guard !times.isEmpty,times.count<=8640,
               !shutter || p.bones.count+p.layers.count<=1_500_000/times.count else { return .invalid }
         let base = p.layers[rig.base], first = p.frameClock.seconds(cut.lowerBound)
@@ -1448,6 +1614,13 @@ enum DirectorStage {
         let startY = base.anim.y.value(at:first)
         let travel = endX-startX, distance = abs(travel), direction = travel>0 ? 1.0 : -1.0
         guard distance>1, distance<=1920, abs(base.anim.y.value(at:last)-startY)<1e-5 else { return .invalid }
+        if let sprint {
+            guard sprint.accepts(distance),pivot == .zero,abs(sx)==1,sy==1,
+                  ["近臂","远臂"].allSatisfy({ name in
+                      guard let layer=rig.joints[name],p.layers.indices.contains(layer) else { return false }
+                      return p.layers[layer].bounds.maxY < -36
+                  }) else { return .invalid }
+        }
         if stride != nil {
             guard continuous == nil,shutter,pivot == .zero,sx == 1,sy == 1,distance <= 96.000001 else { return .invalid }
         }
@@ -1494,6 +1667,12 @@ enum DirectorStage {
                               upper:a,lower:b,foot:d,bend:bend,yaw:yaw))
         }
         let limit = (legs.map { $0.upper.length+$0.lower.length }.min() ?? 0)*0.25
+        let depth=min(36,limit*0.75)
+        let nearFirst=(legs[0].toe.x-legs[1].toe.x)*sx*direction <= 0
+        if sprint != nil {
+            guard depth>=8,legs.allSatisfy({ abs($0.toe.y)<=2 && $0.ankle.y < $0.toe.y &&
+                    abs(p.layers[$0.layer].bounds.maxY)<=3 }) else { return .invalid }
+        }
         var candidate = p
         var marks:[[Vec2]] = []
         var priorAngles = [[0.0,0,0],[0.0,0,0]]
@@ -1505,8 +1684,11 @@ enum DirectorStage {
             let native = stride.map {
                 automaticStep(travel:travel,nearX:legs[0].toe.x,farX:legs[1].toe.x,window:$0,frame:time*24)
             }
-            let x = native.map { startX+direction*$0.travelled } ?? continuous?.pose(time*24).x ?? base.anim.x.value(at:time)
-            if continuous != nil || native != nil {
+            let running=sprint?.sample(time-first,distance:distance,depth:depth,nearFirst:nearFirst)
+            let x:Double
+            if let sprint { x=startX+travel*sprint.progress(time-first) }
+            else { x=native.map { startX+direction*$0.travelled } ?? continuous?.pose(time*24).x ?? base.anim.x.value(at:time) }
+            if continuous != nil || native != nil || running != nil {
                 candidate.layers[rig.base].anim.x.setKey(time:time,value:x,easing:.linear)
                 candidate.layers[rig.shadow].anim.x.setKey(time:time,value:x,easing:.linear)
             }
@@ -1517,7 +1699,30 @@ enum DirectorStage {
                   abs(base.anim.scaleY.value(at:time)-sy)<1e-7 else { return .invalid }
             previousProgress = q
             let step = native ?? ProfileStep(distance:distance,progress:max(0,min(1,q)),alternateCadence:continuous?.alternateCadence ?? false)
-            if native != nil || continuous != nil {
+            if let running {
+                let sign=direction*sx
+                for name in ["近臂","远臂"] {
+                    let arm=name=="近臂" ? running.nearArm : running.farArm
+                    let angles=[sign*arm.shoulder,-sign*arm.elbow,sign*arm.elbow*0.16]
+                    if let chain=rig.drawnLimbs[name] {
+                        guard (2...3).contains(chain.count) else { return .invalid }
+                        for (j,index) in chain.enumerated() {
+                            guard candidate.bones.indices.contains(index) else { return .invalid }
+                            let bone=candidate.bones[index]
+                            guard !bone.isIKTarget,bone.ikTargetID==nil,
+                                  abs((bone.constraints?.clamp(angles[j]) ?? angles[j])-angles[j])<1e-6 else { return .invalid }
+                            candidate.bones[index].anim.rotation.setKey(time:time,value:angles[j],easing:.linear)
+                        }
+                    } else if let layer=rig.joints[name] {
+                        candidate.layers[layer].anim.rotation.setKey(time:time,value:angles[0],easing:.linear)
+                    }
+                }
+                if let head=rig.joints["头"],candidate.layers.indices.contains(head) {
+                    candidate.layers[head].anim.rotation.setKey(time:time,value:sign*running.nod,easing:.linear)
+                }
+                candidate.layers[rig.shadow].anim.scaleX.setKey(time:time,value:1-running.shadowHeight/430,easing:.linear)
+                candidate.layers[rig.shadow].anim.opacity.setKey(time:time,value:1-running.shadowHeight/250,easing:.linear)
+            } else if native != nil || continuous != nil {
                 // Swing opposite the advancing foot. Authored rotation tracks
                 // are applied after the solve and own their whole channel.
                 let swing = direction*sx*step.armSwing*min(1,distance/72)*16
@@ -1531,12 +1736,13 @@ enum DirectorStage {
                 }
             }
             let targets = legs.enumerated().map { i,leg -> Vec2 in
-                let target = step.position(near:i==0)
+                let target = running.map { i==0 ? $0.near : $0.far } ?? step.position(near:i==0)
                 let neutral = pivot+Vec2(startX,startY)+scaled(leg.toe-pivot)
-                return neutral+Vec2(direction*(step.travelled+target.offset),-target.lift)
+                let travelled = running == nil ? step.travelled : distance*q
+                return neutral+Vec2(direction*(travelled+target.offset),-target.lift)
             }
             let endpoint = time == first || time == last || (stride != nil && (q <= 0 || q >= 1))
-            let baselineY = startY+step.bodyRise
+            let baselineY = startY+(running?.bodyRise ?? step.bodyRise)
             var lo = -limit, hi = limit
             if !endpoint {
                 for (leg,toe) in zip(legs,targets) {
@@ -1590,9 +1796,16 @@ enum DirectorStage {
             marks.append(targets)
         }
         var inkTooLow = false
+        var airborne=Set<Int>()
+        var stanceAnchors=[Int:Vec2]()
         for (i,time) in times.enumerated() {
             try Task.checkCancellation()
             let pose = continuous == nil ? Pose(project:candidate,time:time) : Pose.unprojected(project:candidate,time:time)
+            if let sprint {
+                let x=startX+travel*sprint.progress(time-first)
+                guard let root=pose.layerTransform[base.id],abs(root.apply(base.pivot).x-x)<1e-5,
+                      abs(candidate.layers[rig.shadow].anim.x.value(at:time)-x)<1e-5 else { return .invalid }
+            }
             if let continuous {
                 let x = continuous.pose(time*24).x
                 guard let root = pose.layerTransform[base.id],
@@ -1608,13 +1821,42 @@ enum DirectorStage {
                       abs(Angle.difference(foot.rotation,leg.yaw))<1e-6,
                       m.apply(pose.boneTail(leg.foot)).distance(to:marks[i][j])<1e-5,
                       m.apply(pose.boneHead(leg.foot)).distance(to:marks[i][j]-scaled(leg.toe-leg.ankle))<1e-5 else { return .invalid }
-                if continuous != nil || stride != nil {
+                if let sprint {
+                    // Audit the evaluated toes against the contact schedule,
+                    // independently of the targets used by the IK solve.
+                    let elapsed=time-first
+                    let toe=m.apply(pose.boneTail(leg.foot))
+                    let floor=startY+leg.toe.y
+                    let phase=elapsed/sprint.period
+                    if elapsed<sprint.runEnd {
+                        let beat=Int(phase.rounded())
+                        let planted=(j==0)==((beat%2==0)==nearFirst)
+                        if planted && abs(phase-Double(beat))<=0.33+1e-7 {
+                            guard abs(toe.y-floor)<1e-4 else { return .invalid }
+                            if let anchor=stanceAnchors[beat],toe.distance(to:anchor)>1e-4 { return .invalid }
+                            stanceAnchors[beat]=toe
+                        }
+                        let mid=Int(phase)
+                        if abs(phase-Double(mid)-0.5)<1e-7 {
+                            guard floor-toe.y>1e-4 else { return .invalid }
+                            airborne.insert(mid)
+                        }
+                    } else if elapsed>=sprint.finish {
+                        let goal=Vec2(endX+sx*leg.toe.x,floor)
+                        guard toe.distance(to:goal)<1e-4 else { return .invalid }
+                    }
+                }
+                if continuous != nil || stride != nil || sprint != nil {
                     guard let ink=VectorPointPose(layer:layer,pose:pose) else { return .invalid }
                     let bounds = ink.canvas.bounds
                     guard !bounds.isEmpty,bounds.maxY.isFinite else { return .invalid }
                     if bounds.maxY > startY+leg.toe.y+10 { inkTooLow = true }
+                    if sprint != nil,abs(bounds.maxY-marks[i][j].y)>10 { return .invalid }
                 }
             }
+        }
+        if let sprint {
+            guard airborne.count==sprint.steps,stanceAnchors.count==sprint.steps+1 else { return .invalid }
         }
         guard !inkTooLow else { return .inkTooLow }
         if pelvisPreference > 0 {
@@ -2071,17 +2313,32 @@ enum DirectorStage {
         return .init(supported:supported,outside:outside,dynamicSamples:dynamic,dynamicOutside:dynamicOutside,worstMargin:worst)
     }
 
-    private static func tagDrawnBalance(_ rig:Rig,shot:Int,cut:Range<Int>,in p:inout Project,flight:LeapEnvelope? = nil) throws {
+    private static func tagDrawnBalance(_ rig:Rig,shot:Int,cut:Range<Int>,in p:inout Project,flight:LeapEnvelope? = nil,
+                                        sprint:SprintClock? = nil) throws {
         let prefix="director:balance-proxy:\(shot):"
         // Authored steps already carry a contact-aware diagnostic. Never
         // overwrite it using the old near-ground heuristic.
         if p.layers[rig.base].tags.contains(where:{$0.hasPrefix(prefix)}) { return }
-        let contact:((Int,Int)->Bool)? = flight.map { clock in
-            { (frame:Int,_:Int) -> Bool in
+        let contact:((Int,Int)->Bool)?
+        if let sprint {
+            let first=p.frameClock.seconds(cut.lowerBound)
+            let root=p.layers[rig.base].anim
+            let delta=root.x.value(at:p.frameClock.seconds(cut.upperBound-1))-root.x.value(at:first)
+            let rest=Pose(project:p,time:first)
+            let feet=["近腿","远腿"].compactMap { turnToe(rig,joint:$0,pose:rest) }
+            guard feet.count==2 else { return }
+            let nearFirst=(feet[0].x-feet[1].x)*delta<=0
+            contact = { frame,foot in
                 let t=Double(frame-cut.lowerBound)/24
-                return t<=clock.launch || t>=clock.landing
+                let sample=sprint.sample(t,distance:abs(delta),depth:28,nearFirst:nearFirst)
+                return (foot==0 ? sample.near.lift : sample.far.lift)<1e-7
             }
-        }
+        } else if let flight {
+            contact = { frame,_ in
+                let t=Double(frame-cut.lowerBound)/24
+                return t<=flight.launch || t>=flight.landing
+            }
+        } else { contact=nil }
         if let r=try auditDrawnBalance(rig,cut:cut,in:p,contact:contact) {
             p.layers[rig.base].tags.append(prefix+"\(r.supported):\(r.outside):\(r.dynamicSamples):\(r.dynamicOutside):\(r.worstMargin)")
         } else { p.layers[rig.base].tags.append(prefix+"unavailable") }
@@ -3633,12 +3890,13 @@ enum DirectorStage {
     private static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project,
                             travel:Double,screenFacing:Double?,
                             gestureGain:Double = 1, drawShadow:Bool = true, exchangeSide:Double? = nil,
-                            pairedProfile:Bool = false,jumpClock:LeapEnvelope? = nil) {
+                            pairedProfile:Bool = false,jumpClock:LeapEnvelope? = nil,
+                            sprint:SprintClock.Sample? = nil,sprintFacing:Double? = nil) {
         let side = actor == 0 ? 1.0 : -1.0
-        let facing = screenFacing ?? rig.authoredFacing ?? side
+        let facing = sprintFacing ?? screenFacing ?? rig.authoredFacing ?? side
         // Paired artwork stays in canonical cast orientation. Reflect the
         // root, never the stored rig or its individual bone channels.
-        let reflection = facing*(rig.authoredFacing ?? (pairedProfile ? side : facing))
+        let reflection = facing*(rig.authoredFacing ?? (pairedProfile || sprintFacing != nil ? side : facing))
         let pulse = sin(Double.pi*u)
         // Phase is derived from the eased distance travelled, not just wall
         // time. A short shuffle and a long crossing should not take two identical
@@ -3657,7 +3915,9 @@ enum DirectorStage {
         let evade = action == "闪避"
         let strike = action == "反击"
         let crouch = action == "蓄力" ? pulse : (leap || strike ? prep : 0)
-        let jump = phaseSample?.height ?? (leap ? 176*pow(sin(Double.pi*max(0,(u-0.18)/0.82)),2) : evade ? 65*pulse : 0)
+        let jump:Double
+        if let sprint { jump=max(0,-sprint.bodyRise) }
+        else { jump=phaseSample?.height ?? (leap ? 176*pow(sin(Double.pi*max(0,(u-0.18)/0.82)),2) : evade ? 65*pulse : 0) }
         let gesture = pow(pulse,2)
         let accent = gesture*gestureGain
         let nod = action == "点头" ? accent * (8 - 7*cos(4*Double.pi*u)) : 0
@@ -3707,7 +3967,10 @@ enum DirectorStage {
             let sign = label == "近腿" ? 1.0 : -1.0
             let reach = max(64,p.layers[i].bounds.maxY-p.layers[i].pivot.y)
             let stride = asin(min(0.49,max(-0.49,legStroke/reach))) / Angle.deg2rad
-            let lift = run && leg && abs(travel) > 1 ? -min(23,0.13*reach)*max(0,-sign*cos(phase))*min(1,16*u,16*(1-u)) : 0
+            let sprintFoot=sprint.map { label=="近腿" ? $0.near : $0.far }
+            let lift:Double
+            if leg,let sprintFoot { lift = -min(16,max(0,sprintFoot.lift-jump)*0.4) }
+            else { lift = run && leg && abs(travel) > 1 ? -min(23,0.13*reach)*max(0,-sign*cos(phase))*min(1,16*u,16*(1-u)) : 0 }
             if leg {
                 p.layers[i].anim.y.setKey(time:t,value:lift,easing:.linear)
             }
@@ -3721,6 +3984,13 @@ enum DirectorStage {
             case "近腿": rotation = run ? stride : leap ? -30*hit : 0
             case "远腿": rotation = run ? -stride : leap ? -17*hit : 0
             default: continue
+            }
+            let sprintSide=(travel<0 ? -1.0 : 1.0)*reflection
+            let sprintArm=sprint.map { label=="近臂" ? $0.nearArm : $0.farArm }
+            if let sprint,let sprintFoot,let sprintArm {
+                if leg { rotation = -sprintSide*atan2(sprintFoot.offset,reach)*Angle.rad2deg }
+                else if label=="头" { rotation=sprintSide*sprint.nod }
+                else if label.hasSuffix("臂") { rotation=sprintSide*sprintArm.shoulder }
             }
             let swingPose = (label=="近臂" || label=="远臂") ? jumpClock?.swing(jumpTime,near:label=="近臂") : nil
             if let swingPose { rotation = -side*swingPose.shoulder }
@@ -3749,7 +4019,10 @@ enum DirectorStage {
                 // the existing action envelope, returning to neutral on holds.
                 let near = label == "近臂" || label == "近腿"
                 let flex:Double
-                if leg {
+                if let sprintFoot,let sprintArm {
+                    if leg { flex=sprintSide*min(46,max(0,sprintFoot.lift-jump)*1.2) }
+                    else { flex = -sprintSide*sprintArm.elbow }
+                } else if leg {
                     let swing = run ? max(0,-sign*cos(phase))*min(1,16*u,16*(1-u)) : 0
                     flex = side*(26*swing+18*crouch+(leap ? 32*hit : 0))
                 } else {
@@ -5265,6 +5538,7 @@ enum DirectorStage {
         }
         let walkExchanges = try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds)
         let retreatBeats=handoffRetreatBeats(brief)
+        let runningDirections=sprintFacings(board,staging:blocking,places:locations)
         var pairFacing:Double?
         for (k,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
@@ -5389,7 +5663,8 @@ enum DirectorStage {
                 return true
             })
             let leapClock = jumpers.isEmpty ? nil : LeapEnvelope(Double(cut.count-1)/24)
-            let steps = exactProfile || leapClock != nil ? cut.count-1 : min(cut.count-1,isTravel || gestures ? 96 : 24)
+            let sprintClocks=shot.moves.map { SprintClock(action:$0,cut:cut) }
+            let steps = exactProfile || leapClock != nil || sprintClocks.contains(where:{ $0 != nil }) ? cut.count-1 : min(cut.count-1,isTravel || gestures ? 96 : 24)
             for j in 0...steps {
                 let frame = cut.lowerBound + (cut.count-1)*j/steps
                 let t = Double(frame)/24
@@ -5410,7 +5685,9 @@ enum DirectorStage {
                 for i in rigs.indices {
                     let distance=Double(end[i]-from[i])*19.2
                     let jumpClock = jumpers.contains(i) && leapClock?.accepts(travel:distance)==true ? leapClock : nil
-                    let progress = jumpClock?.progress(Double(frame-cut.lowerBound)/24) ?? eased
+                    let localTime=Double(frame-cut.lowerBound)/24
+                    let sprint=sprintClocks[i]
+                    let progress = sprint?.progress(localTime) ?? jumpClock?.progress(localTime) ?? eased
                     let x = Double(from[i])+Double(end[i]-from[i])*progress
                     positions.append(x)
                     if matched[k]?.actor == i || actingSlots.contains(i) { continue }
@@ -5464,7 +5741,9 @@ enum DirectorStage {
                         act(rigs[i],baseAction,i,x,actionPhase,t,&p,travel:authored ? 0 : travel,
                             screenFacing:pairFacing ?? directions[i],gestureGain:gain,
                             exchangeSide:rigs[i].reference == nil ? DirectorBoard.exchangeSide(shot,actor:i) : nil,
-                            pairedProfile:pairFacing != nil,jumpClock:jumpClock)
+                            pairedProfile:pairFacing != nil,jumpClock:jumpClock,
+                            sprint:sprint?.sample(localTime,distance:abs(distance),depth:28,nearFirst:true),
+                            sprintFacing:runningDirections[k]?[i])
                     }
                 }
                 if shot.cameraTiming != nil { continue }
@@ -5574,6 +5853,17 @@ enum DirectorStage {
             for i in rigs.indices where !sharedCarry && DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i] {
                 guard case .drawing = sources[i],passage[i] == nil,
                       shot.originalPerformance?.contains(where:{$0.actor==i}) != true else { continue }
+                if let sprint=sprintClocks[i] {
+                    let result=try solveDrawnWalk(rigs[i],cut:cut,in:&p,shutter:true,
+                        continuous:nil,stride:nil,pelvisPreference:0,sprint:sprint)
+                    let verified=result == .installed
+                    let status=verified ? "shutter" : "fallback"
+                    p.layers[rigs[i].base].tags.append("director:sprint:\(k+1):\(sprint.action):\(sprint.steps):"+status)
+                    if verified {
+                        try tagDrawnBalance(rigs[i],shot:k+1,cut:cut,in:&p,sprint:sprint)
+                    }
+                    continue
+                }
                 // Keep the old integer-only proof as a safe degradation
                 // when the denser solve is unreachable or over budget.
                 let dense = try lockDrawnWalk(rigs[i],cut:cut,in:&p,shutter:true)
@@ -7949,8 +8239,24 @@ enum DirectorStage {
                         let stationary = !walking && turnLegNames.allSatisfy {
                             primaryRig.drawnLimbs[$0]?.count == 3 && rig.drawnLimbs[$0]?.count == 3
                         }
+                        let fromSprint=board.turnsAfterSprint(shot,actor:actor)
+                        if fromSprint {
+                            let tag="director:sprint:\(shot):"
+                            guard stationary,primaryLayer.tags.contains(where:{ $0.hasPrefix(tag) && $0.hasSuffix(":shutter") }) else {
+                                throw DirectionFailure("跑动转身要求跑动已完成脚底复检，且两个角度都有完整双腿骨链。")
+                            }
+                            let exit=Pose.unprojected(project:p,time:clock.seconds(cut.lowerBound-1))
+                            let entry=Pose.unprojected(project:p,time:clock.seconds(cut.lowerBound))
+                            for name in turnLegNames {
+                                guard let a=turnToe(primaryRig,joint:name,pose:exit),
+                                      let b=turnToe(primaryRig,joint:name,pose:entry),
+                                      a.distance(to:b)<1e-4 else {
+                                    throw DirectionFailure("跑动落稳与转身首帧的脚尖位置不一致，请保持同一站位与朝向。")
+                                }
+                            }
+                        }
                         if (walking && contact) || stationary {
-                            let attempts = run != nil ? [true] : ((certified || stationary) ? [true,false] : [false])
+                            let attempts = run != nil || fromSprint ? [true] : ((certified || stationary) ? [true,false] : [false])
                             for shutter in attempts {
                                 var planted = p
                                 guard try matchTurnFeet(from:primaryRig,to:rig,cut:cut,shutter:shutter,
@@ -7976,7 +8282,7 @@ enum DirectorStage {
                                 if bridge != nil { p = planted; break }
                             }
                         }
-                        if bridge == nil,run != nil {
+                        if bridge == nil,run != nil || fromSprint {
                             throw DirectionFailure("镜 \(shot+1) 的接切转身未保持两套原画在快门采样时的脚尖位置。请检查腿长、脚尖和转身轮廓。")
                         }
                         if bridge == nil {

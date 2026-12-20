@@ -1057,6 +1057,9 @@ struct DirectorBoard: Codable, Equatable {
         if shots.contains(where:{ $0.moves.contains("受击") && $0.moves.indices.contains(actor) && $0.moves[actor] == "反击" }) {
             text += "\nFor a torso punch, give 近臂 a visible skin-filled palm around its explicit end, wrist and elbow. Use a straight relaxed arm hanging from the forward shoulder, total length around 45% of the character height."
         }
+        if shots.contains(where:{ $0.moves.indices.contains(actor) && Self.isSprint($0.moves[actor]) }) {
+            text += "\nRunning needs a side-view biped, two independent arms hanging clear of the floor and two full legs. Give BOTH legs limb:[kneeX,kneeY,ankleX,ankleY,toeX,0] with a slight natural knee bend, the ankle above the sole and the visible toe at y=0. Give both arms elbow, wrist and hand marks. Draw the neutral standing pose."
+        }
         if shots.contains(where:{ $0.moves.indices.contains(actor) && $0.moves[actor]=="扑跃" }) {
             text += "\nFor a jumping biped, supply separate near and far legs with limb:[kneeX,kneeY,ankleX,ankleY,toeX,0]. Place both soles at y=0 with visible foot length, ankles above toes and knees slightly bent. Give both non-supporting arms explicit elbow, wrist and palm landmarks for the launch swing. Keep the drawing in neutral stance."
         }
@@ -1095,15 +1098,19 @@ struct DirectorBoard: Codable, Equatable {
         if checkTurn { try requireTurnLegArt(actor,parts:parts) }
         // Only request corrections while the artist can retry. A pinned
         // drawing or the last attempt keeps the ordinary fallback path.
-        if checkTurn,shots.contains(where:{ $0.moves.indices.contains(actor) && $0.moves[actor]=="扑跃" }),
-           !parts.contains(where:{ $0.joint=="尾" }),
-           ["近臂","远臂"].allSatisfy({ name in parts.contains(where:{ $0.joint==name && $0.art.bounds.maxY < -36 }) }) {
-            for name in ["近腿","远腿"] {
-                guard let leg=parts.first(where:{ $0.joint==name }),let limb=leg.limb,
-                      let toe=limb.end,abs(toe.y)<=1,abs(leg.art.bounds.maxY)<=2,
-                      limb.tip.y<toe.y,limb.tip.y>leg.pivot.y,
-                      limb.valid(from:leg.pivot,in:leg.art.bounds) else {
-                    throw DirectionFailure("跳跃角色需要两条完整腿链，请为近腿、远腿分别标注膝盖、脚踝、脚尖，脚尖和鞋底都应落在 y=0。")
+        if checkTurn {
+            let runs=shots.contains { $0.moves.indices.contains(actor) && Self.isSprint($0.moves[actor]) }
+            let jumps=shots.contains { $0.moves.indices.contains(actor) && $0.moves[actor]=="扑跃" }
+            let biped = !parts.contains(where:{ $0.joint=="尾" }) &&
+                ["近臂","远臂"].allSatisfy({ name in parts.contains(where:{ $0.joint==name && $0.art.bounds.maxY < -36 }) })
+            if runs || (jumps && biped) {
+                for name in ["近腿","远腿"] {
+                    guard let leg=parts.first(where:{ $0.joint==name }),let limb=leg.limb,
+                          let toe=limb.end,abs(toe.y)<=1,abs(leg.art.bounds.maxY)<=2,
+                          limb.tip.y<toe.y,limb.tip.y>leg.pivot.y,
+                          limb.valid(from:leg.pivot,in:leg.art.bounds) else {
+                        throw DirectionFailure("奔跑和跳跃角色需要两条完整腿链，请为近腿、远腿分别标注膝盖、脚踝、脚尖，脚尖和鞋底都应落在 y=0。")
+                    }
                 }
             }
         }
@@ -1557,7 +1564,7 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     func requireTurnLegArt(_ actor:Int,view:ActorView? = nil,parts:[DirectorPart]) throws {
-        guard needsTurnFeet(actor,view:view) else { return }
+        guard needsTurnFeet(actor,view:view) || needsSprintTurnFeet(actor,view:view) else { return }
         for label in ["近腿","远腿"] {
             guard let leg = parts.first(where:{ $0.joint == label }),let toe = leg.limb?.end,
                   abs(toe.y) <= 8 else {
@@ -1566,6 +1573,16 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    func turnsAfterSprint(_ i:Int,actor:Int) -> Bool {
+        guard i>0,shots.indices.contains(i),shots[i].turnIntoView==true,
+              shots[i].actorView?.actor==actor,shots[i].moves.indices.contains(actor),
+              shots[i-1].moves.indices.contains(actor),shots[i].moves[actor] != "前行",
+              Self.isSprint(shots[i-1].moves[actor]) else { return false }
+        return shots[i-1].moves.enumerated().allSatisfy { $0.offset==actor || $0.element=="静候" }
+    }
+    func needsSprintTurnFeet(_ actor:Int,view:ActorView? = nil) -> Bool {
+        shots.indices.contains { turnsAfterSprint($0,actor:actor) && (view==nil || shots[$0].actorView==view) }
+    }
     func needsTurnFeet(_ actor:Int,view:ActorView? = nil) -> Bool {
         shots.contains { shot in
             shot.turnIntoView == true && shot.actorView?.actor == actor &&
@@ -1604,8 +1621,8 @@ struct DirectorBoard: Codable, Equatable {
                 }
                 guard i > 0,places[i-1] == places[i],staging[i-1].end == stage.start,
                       shots[i-1].actorView?.actor != actor,
-                      joined || shots[i-1].moves.allSatisfy({ ["静候","表情"].contains($0) }) else {
-                    throw DirectionFailure("镜 \(i+1) 的转身需要同场地原角度的静候镜头，或从同向行走接切的最后一镜转身。")
+                      joined || turnsAfterSprint(i,actor:actor) || shots[i-1].moves.allSatisfy({ ["静候","表情"].contains($0) }) else {
+                    throw DirectionFailure("镜 \(i+1) 的转身请从同场地静候、原角度跑动落稳或同向行走接切的最后一镜进入。")
                 }
             }
         }
@@ -1620,7 +1637,7 @@ struct DirectorBoard: Codable, Equatable {
     static let hingeArtInstruction = "\nFor articulated arms and legs put outline anchors on both sides of each elbow or knee at the hinge. Keep wrists and soles separate. Do not invent hidden anatomy."
 
     func turnArtHint(_ actor:Int,view:ActorView? = nil) -> String {
-        if needsTurnFeet(actor,view:view) { return Self.turningFootArtInstruction }
+        if needsTurnFeet(actor,view:view) || needsSprintTurnFeet(actor,view:view) { return Self.turningFootArtInstruction }
         guard shots.contains(where:{
             $0.turnIntoView == true && $0.actorView?.actor == actor && (view == nil || $0.actorView == view)
         }) else { return "" }
@@ -1635,7 +1652,7 @@ struct DirectorBoard: Codable, Equatable {
 
     static let actorAngleInstruction = """
     For an explicitly requested front or back view use "actorView":{"actor":0,"angle":"front"} (or "back") in a 全景 or 双人 shot. This commissions a separate drawing of the same actor. At most three distinct actor/angle pairs per film. Omit extra acting cues, action matches and location recalls. A quiet angle cut uses 静候 or 表情 for everyone with no change of position.
-    For 连续转身 or an explicit walking turn such as 边走边转身, set turnIntoView:true, allow at least two seconds and start at the previous normal view's exit positions in the same location. Everyone in the preceding shot uses 静候 or 表情 unless this is the last shot of an explicit 行走接切 run. For 行走接切 with 边走边转身, use 前行 in both shots with the same walking direction, one original actor, and turnIntoView only in the final shot. For a walking turn only the turning actor uses 前行 and must have a different end coordinate. Other actors stay still. For a stationary turn use 静候 or 表情 and keep all positions unchanged.
+    For 连续转身 or an explicit walking turn such as 边走边转身, set turnIntoView:true, allow at least two seconds and start at the previous normal view's exit positions in the same location. Everyone in the preceding shot uses 静候 or 表情 unless this is the last shot of an explicit 行走接切 run, or the turning actor alone just finished 奔跑, 奔跑急停 or 助跑起跳 with everyone else in 静候. After a run turn in place with the same end marks. For 行走接切 with 边走边转身, use 前行 in both shots with the same walking direction, one original actor, and turnIntoView only in the final shot. For a walking turn only the turning actor uses 前行 and must have a different end coordinate. Other actors stay still. For a stationary turn use 静候 or 表情 and keep all positions unchanged.
     The actor can hold one prop. Use the same prop ID and holder as the preceding shot for a continuous turn. Request a three-segment near arm with a palm endpoint for both angles. A turn to the back can continue the actor's dialogue as their face turns away.
     """
     var sharedArtDirection: String { artDirection ?? "Coherent original 2D animated-film artwork; consistent proportions, color palette and lighting across all assets." }
@@ -1666,8 +1683,9 @@ struct DirectorBoard: Codable, Equatable {
         default: return nil
         }
     }
-    static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","受击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运","共同推拉","拥抱"]
-    static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场","共同搬运"].contains(action) }
+    static let moves = ["静候","前行","前行挥手","奔跑","奔跑急停","助跑起跳","蓄力","扑跃","闪避","反击","受击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运","共同推拉","拥抱"]
+    static func isSprint(_ action:String) -> Bool { ["奔跑","奔跑急停","助跑起跳"].contains(action) }
+    static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场","共同搬运"].contains(action) || isSprint(action) }
     func verifyCast(_ required:[String]) throws {
         let names = Set(cast.map(\.name))
         guard Set(required).isSubset(of:names) else {
@@ -2012,6 +2030,14 @@ struct DirectorBoard: Codable, Equatable {
             if let j = s.moves.firstIndex(where:{ !Self.moves.contains($0) }) {
                 throw DirectionFailure("\(shot) 第 \(j+1) 位角色的动作 moves 不支持，请选用\(Self.moves.joined(separator:"、"))。")
             }
+            if s.moves.contains(where:Self.isSprint) {
+                guard ["全景","双人"].contains(s.lens),!Self.hasPerformanceContact(s),holders[i].isEmpty,
+                      s.actorView==nil,s.listenerReaction==nil,s.originalPerformance==nil,s.gestureTiming==nil,
+                      s.duel==nil,s.moves.allSatisfy({ Self.isSprint($0) || $0=="静候" }),
+                      Set(s.moves.filter(Self.isSprint)).count==1 else {
+                    throw DirectionFailure("\(shot) 的奔跑、奔跑急停或助跑起跳需要全身全景或双人镜头，其他角色须静候或做同种跑动，不可同时持物、接触、换角度或叠加表演。")
+                }
+            }
             if s.moves.contains("受击") {
                 let visual = FilmAgentStory.routingBrief(brief)
                 let beats = FilmAgentStory.storyBody(visual).map { FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats($0)) }
@@ -2283,6 +2309,7 @@ struct DirectorBoard: Codable, Equatable {
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only. Include top-level artDirection (1–360 characters) describing a single story-specific art direction: visual genre, line and shape language, color palette, material, proportions and key light. All character, scene and prop artists will receive this same direction. Do not rely on generic quality adjectives.
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
+    For an original biped running in one wide shot, choose 奔跑 (accelerate then ease to rest), 奔跑急停 (run then stop sharply), or 助跑起跳 (one uninterrupted run, jump and landing). Prefer 2–3 seconds and move the actor's end 12–28 percentage points along the stage. Do not use for walking or in-place actions. Use 全景 or 双人, no held props, contact, view changes or overlapping cues. Every other actor stands still at its previous mark or executes the same run. Use a separate shot for a subsequent turn.
     For a clear two-footed jump use 扑跃 with a full-body wide shot, ideally 1.5–3 seconds. Keep end unchanged for a vertical jump or give a modest signed displacement via end for a travelling jump (usually 4–15 stage percentage points). Keep room above the head and ahead of the landing. Do not combine the jumper with held props, contact or originalPerformance. Leave takeoff, tuck and landing to the engine.
     Direct acting from the character's intention. In originalPerformance.curves use optional "phrasing" per joint. Choose "fluid" for linked movement (shoulder leads, elbow follows, wrist trails within each interval), "accented" for a single emphatic three-key stroke with room for a small counter-move and settling, "precise" for literal linear timing. Omission gives smooth interpolation without added poses. Preserve specified angles and times. For subtle acting use a look or head turn before a weight shift, then the arm, with distinct peak times and a readable pause (repeat the angle). For complex beats author preparation and recovery explicitly. Avoid moving every joint in unison. Do not add secondary movement to locked cues.
     For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. Omit originalPerformance in the shot with a prop, carry or contact. Other shots may retain originalPerformance, including walking before a pickup or after a decorative reveal. Omit travelling originalPerformance while the actor still holds an item from an earlier shot, even if carry is omitted. For 动作接切 omit originalPerformance on the matched pair only. For 切回【 or 接回原场 omit it on the returning shot only. Preserve independent acting in other shots, especially hesitation and reactions. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] with body or native travel. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Prefer native steps: use "originalPerformance":[{"actor":0,"travel":2}] for a 2% rightward walk. Omit body and steps together. Optional head or arm curves can play over the walk. For hesitation add "stride":{"start":8,"plant":38,"resume":62,"end":94} with integer shot percentages: first foot lands at plant, both feet stay down until resume, second foot lands at end. Allow 2–10 seconds, at least 1.25 seconds per moving step for larger travel. No stride with manual body or steps. If the story specifies individual foot goals, supply BOTH body and steps instead. In manual mode both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Both modes describe a short planted step-together walk. Reserve action matches and runs for separate shots. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
@@ -2454,7 +2481,7 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     func validateGestures(brief:String,seconds:Int,imported:Set<Int> = []) throws {
-        guard needsPalm || shots.contains(where:{ $0.gestureTiming != nil || $0.listenerReaction != nil || $0.duel != nil }) else { return }
+        guard needsPalm || shots.contains(where:{ $0.gestureTiming != nil || $0.listenerReaction != nil || $0.duel != nil || $0.moves.contains(where:Self.isSprint) }) else { return }
         // Continuity indexes all cast slots; validate the entire board first,
         // including partial drafts passed directly from the editor.
         _ = try checked(brief:brief)
@@ -2463,6 +2490,19 @@ struct DirectorBoard: Codable, Equatable {
         let staging = try FilmSceneContinuity.plan(self,brief:brief,places:places)
         let clock = cuts(seconds)
         for (i,shot) in shots.enumerated() {
+            if shot.moves.contains(where:Self.isSprint) {
+                for (actor,action) in shot.moves.enumerated() {
+                    let delta=staging[i].end[actor]-staging[i].start[actor]
+                    if action=="静候" {
+                        guard delta==0 else { throw DirectionFailure("镜 \(i+1) 的静候角色须保持站位。") }
+                        continue
+                    }
+                    guard !imported.contains(actor),let run=DirectorStage.SprintClock(action:action,cut:clock[i]),
+                          run.accepts(Double(delta)*19.2) else {
+                        throw DirectionFailure("镜 \(i+1) 的\(action)需要原创双足角色，至少移动 6% 舞台宽度。奔跑至少 24 帧，助跑起跳至少 42 帧，位移过大请缩短距离或延长镜头。")
+                    }
+                }
+            }
             if shot.duel != nil {
                 let positions = staging[i].start
                 guard i > 0,places[i] == places[i-1],staging[i].recalled == nil,
@@ -3330,6 +3370,7 @@ extension DirectorVisualReview {
     /// beats, prop holds and light changes keep their own review: no peak,
     /// landing, cue or handoff is re-read across a reference.
     static func cutReferenceEligible(_ shot:DirectorBoard.Shot) -> Bool {
+        !shot.moves.contains(where:DirectorBoard.isSprint) &&
         !shot.moves.contains("扑跃") && shot.listenerReaction == nil && (shot.originalPerformance ?? []).isEmpty && shot.gestureTiming == nil && shot.throwArc == nil &&
             shot.duel == nil && shot.handshakeBeat == nil && shot.carry == nil && shot.lightCue == nil && shot.turnIntoView != true &&
             !shot.moves.contains(where:DirectorBoard.contactMoves.contains)
@@ -3364,6 +3405,10 @@ extension DirectorVisualReview {
             var frames=Set(peaks)
             for n in [at(15),at(85),at(50)] where frames.count<3 { frames.insert(n) }
             return Array(frames.sorted().prefix(3))
+        }
+        if let action=shot.moves.first(where:DirectorBoard.isSprint),
+           let sprint=DirectorStage.SprintClock(action:action,cut:cut) {
+            return sprint.witnesses.map { cut.lowerBound+Int(($0*24).rounded()) }
         }
         if shot.moves.contains("扑跃"),shot.prop==nil,shot.carry==nil,
            (shot.originalPerformance ?? []).isEmpty,
@@ -3950,7 +3995,7 @@ extension DirectorService {
             }
         }
         func validateTurnLegInk(_ parts:[DirectorPart]) throws {
-            if board.needsTurnFeet(view.actor,view:view) {
+            if board.needsTurnFeet(view.actor,view:view) || board.needsSprintTurnFeet(view.actor,view:view) {
                 try board.requireTurnLegArt(view.actor,view:view,parts:parts)
             }
         }

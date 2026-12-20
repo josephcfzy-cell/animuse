@@ -1659,6 +1659,102 @@ extension ProductionAgentTests {
         }
     }
 
+    func testSprintWorldAnchorsAirtimeAndBraking() throws {
+        typealias Clock=DirectorStage.SprintClock
+        let cut=24..<73
+        XCTAssertNil(Clock(action:"前行",cut:cut))
+        XCTAssertNil(Clock(action:"奔跑",cut:0..<23))
+        XCTAssertNil(Clock(action:"助跑起跳",cut:0..<41))
+        let slow=try XCTUnwrap(Clock(action:"奔跑",cut:cut))
+        let fast=try XCTUnwrap(Clock(action:"奔跑急停",cut:cut))
+        XCTAssertLessThan(fast.brake,slow.brake)
+        XCTAssertLessThan(fast.progress(0.05)-fast.progress(0),fast.progress(0.25)-fast.progress(0.20))
+        XCTAssertGreaterThan(fast.sample(fast.witnesses[2],distance:300,depth:28,nearFirst:true).bodyRise,
+                             slow.sample(slow.witnesses[2],distance:300,depth:28,nearFirst:true).bodyRise)
+        for action in ["奔跑","奔跑急停","助跑起跳"] {
+            let clock=try XCTUnwrap(Clock(action:action,cut:cut))
+            XCTAssertTrue(clock.accepts(-300))
+            XCTAssertFalse(clock.accepts(10))
+            XCTAssertFalse(clock.accepts(1700))
+            for nearFirst in [true,false] {
+                for i in 0..<clock.steps {
+                    let near=(i%2==0)==nearFirst
+                    let center=Double(i)*clock.period
+                    let x=300*clock.progress(center)
+                    for f in [0.0,0.12,0.31] {
+                        let time=center+f*clock.period
+                        let pose=clock.sample(time,distance:300,depth:28,nearFirst:nearFirst)
+                        let foot=near ? pose.near : pose.far
+                        XCTAssertEqual(foot.lift,0,accuracy:1e-7)
+                        XCTAssertEqual(300*clock.progress(time)+foot.offset,x,accuracy:1e-7)
+                    }
+                    let air=clock.sample(center+clock.period/2,distance:300,depth:28,nearFirst:nearFirst)
+                    XCTAssertGreaterThan(min(air.near.lift,air.far.lift),0.01)
+                }
+                let rest=clock.sample(2,distance:300,depth:28,nearFirst:nearFirst)
+                XCTAssertEqual(rest.bodyRise,0,accuracy:1e-7)
+                XCTAssertEqual(rest.near.lift+rest.far.lift,0,accuracy:1e-7)
+                XCTAssertEqual(rest.nearArm.shoulder,0,accuracy:1e-7)
+            }
+            if let jump=clock.leap {
+                let t=clock.runEnd
+                XCTAssertEqual(clock.progress(t)-clock.progress(t-0.01),clock.progress(t+0.01)-clock.progress(t),accuracy:1e-9)
+                let apex=clock.sample(clock.origin+jump.apex,distance:300,depth:28,nearFirst:true)
+                XCTAssertLessThan(apex.bodyRise,-40)
+                XCTAssertGreaterThan(apex.near.lift,apex.far.lift)
+                XCTAssertEqual(clock.progress(clock.finish),1)
+            }
+        }
+    }
+
+    func testSprintPlanAndSavedNativeTracks() throws {
+        let brief="林舟向右奔跑，然后急停。"
+        let board=DirectorBoard(title:"急停",setting:"站台",cast:[.init(name:"林舟",design:"蓝衣青年")],shots:[
+            .init(beat:"林舟站好",lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"林舟向右奔跑急停",lens:"全景",moves:["奔跑急停"],end:[49],weight:1),
+            .init(beat:"林舟停稳",lens:"全景",moves:["静候"],end:[49],weight:1)])
+        try board.validateGestures(brief:brief,seconds:6)
+        XCTAssertThrowsError(try board.validateGestures(brief:brief,seconds:6,imported:[0]))
+        let cut=board.cuts(6)[1]
+        let clock=try XCTUnwrap(DirectorStage.SprintClock(action:"奔跑急停",cut:cut))
+        let selected=try DirectorVisualReview.actingFrames(board.shots[1],cut:cut,index:1,repair:nil)
+        XCTAssertEqual(selected,clock.witnesses.map { cut.lowerBound+Int(($0*24).rounded()) })
+        for bound in [false,true] {
+            let parts=bound ? trialBiped(knee:15,toeY:0) : DirectorFixture.drawing
+            let film=try DirectorStage.compile(board,brief:brief,seconds:6,sources:[.drawing(parts)],
+                                               original:Project(),includeScenery:false)
+            let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+            let root=try XCTUnwrap(saved.layers.first(where:{ $0.parentID==nil && $0.name=="林舟" }))
+            let expected=bound ? "shutter" : "fallback"
+            XCTAssertTrue(root.tags.contains("director:sprint:2:奔跑急停:\(clock.steps):"+expected))
+            XCTAssertFalse(root.tags.contains(where:{ $0.hasPrefix("director:drawn-foot-lock:2:") }))
+            for frame in cut {
+                let t=saved.frameClock.seconds(frame)
+                let u=clock.progress(Double(frame-cut.lowerBound)/24)
+                XCTAssertEqual(root.anim.x.value(at:t),(34+15*u)*19.2,accuracy:1e-5)
+            }
+        }
+        let front=DirectorBoard.ActorView(actor:0,angle:.front)
+        var turn=board
+        turn.shots[2].actorView=front
+        turn.shots[2].turnIntoView=true
+        XCTAssertTrue(turn.turnsAfterSprint(2,actor:0))
+        XCTAssertTrue(turn.needsSprintTurnFeet(0,view:front))
+        let places=Array(repeating:"站台",count:3)
+        var reverse=turn
+        reverse.shots[1].end=[19]
+        reverse.shots[2].end=[19]
+        let left=try FilmSceneContinuity.plan(reverse,brief:"林舟向左奔跑急停后转身",places:places)
+        let facing=DirectorStage.sprintFacings(reverse,staging:left,places:places)
+        for shot in 0...2 { XCTAssertEqual(facing[shot]?[0],-1) }
+        XCTAssertNil(DirectorStage.sprintFacings(reverse,staging:left,places:["庭院","站台","站台"])[0])
+        let marks=try FilmSceneContinuity.plan(turn,brief:brief,places:places)
+        try turn.validateAngleStaging(cuts:turn.cuts(6),staging:marks,places:places)
+        turn.shots[2].moves=["前行"]
+        XCTAssertFalse(turn.turnsAfterSprint(2,actor:0))
+        XCTAssertThrowsError(try turn.validateAngleStaging(cuts:turn.cuts(6),staging:marks,places:places))
+    }
+
     func testTravellingLeapKeepsToeTargetsOnBothSidesOfFlight() throws {
         let parts=trialBiped(knee:15,toeY:0)
         let cut=12..<61

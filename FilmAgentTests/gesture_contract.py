@@ -709,6 +709,89 @@ def jump_check():
 
 print(f"PASS reference leap: 1417 shot lengths, {jump_check()} foot position checks")
 
+# Sprint: independent contact list and analytical root integration. Check
+# left/right anchor placement at held and airborne times on a 24 fps clock.
+wired("Animuse/App/DirectorStage.swift", "struct SprintClock", "var effectiveTime:",
+      "func progress(_ time:", "var events:", "var witnesses:", "let parity=near==nearFirst",
+      "let leave=previous<0", "let arrive=next>steps", "sprint.events.map",
+      "sprint?.sample(time-first", "sprint.progress(time-first)", "running.nearArm",
+      "let target = running.map", "running?.bodyRise", "distance(to:marks[i][j])",
+      "toe.distance(to:anchor)>1e-4", "airborne.insert(mid)", "bounds.maxY-marks[i][j].y",
+      "airborne.count==sprint.steps,stanceAnchors.count==sprint.steps+1",
+      "let runningDirections=sprintFacings", "sprintClocks=shot.moves.map",
+      "sprint?.progress(localTime)", "pelvisPreference:0,sprint:sprint",
+      "director:sprint:", "let fromSprint=board.turnsAfterSprint", "a.distance(to:b)<1e-4",
+      "let attempts = run != nil || fromSprint ? [true]", "if bridge == nil,run != nil || fromSprint")
+wired("Animuse/App/ProductionAgent.swift", "func turnsAfterSprint", "joined || turnsAfterSprint",
+      'static func isSprint(', "s.moves.contains(where:Self.isSprint)", "Set(s.moves.filter(Self.isSprint))",
+      "func validateGestures(", "let run=DirectorStage.SprintClock(", "run.accepts(Double(delta)*19.2)",
+      "static func cutReferenceEligible", "!shot.moves.contains(where:DirectorBoard.isSprint)",
+      "sprint.witnesses.map")
+wired("Animuse/App/AppModel+FilmAgent.swift", "director:sprint:", "使用简化动作，脚底锁定未通过验证")
+
+def sprint_check():
+    from math import floor
+    clocks = anchors = flights = 0
+    for kind in ("normal","stop","jump"):
+        for count in range(42 if kind=="jump" else 24,1441):
+            end = min(3.5,(count-1)/24)
+            if kind=="jump":
+                span = min(1.5,end*.56)
+                run = end-span+span*.48*.45
+                finish = run+span*.52
+                brake = 0
+            else:
+                run = finish = end-min(.32,.2*end)
+                brake = min(.15 if kind=="stop" else .46,.32*run)
+            ramp = min(.32,.28*run)
+            cruise = finish-ramp-brake
+            area = cruise+(ramp+brake)/2
+            steps = max(3,floor(run/.26+.5))
+            period = run/steps
+            def x(t):
+                a = min(ramp,max(0,t))
+                b = min(cruise,max(0,t-ramp))
+                c = min(brake,max(0,t-ramp-cruise))
+                return (a*a/(2*ramp)+b+(c-c*c/(2*brake) if brake else 0))/area
+            assert cruise>0 and x(0)==0 and abs(x(end)-1)<1e-10
+            assert period*.34*24 > 1
+            if kind=="jump":
+                assert abs(x(run+.01)+x(run-.01)-2*x(run))<1e-10
+                observers = [1.5*period,(run+finish)/2,finish+min(.14,(end-finish)*.46)]
+            else:
+                observers = [period,(steps//2+.5)*period,finish+.32*(end-finish)]
+            frames = [floor(t*24+.5) for t in observers]
+            assert 0<frames[0]<frames[1]<frames[2]<count-1
+            clocks += 1
+            if count>85 and count!=1440:
+                continue
+            distance = min(440*area,480)
+            curves = [[i for i in range(steps+1) if i%2==foot or i in (0,steps)] for foot in [0,1]]
+            def sample(u, foot):
+                marks = curves[foot]
+                prev = max(i for i in marks if i<=u)
+                nxt = min((i for i in marks if i>u),default=steps)
+                release = prev+(.33 if prev%2==foot else 0)
+                strike = nxt-(.33 if nxt%2==foot else 0)
+                f = 0 if prev==steps else min(1,max(0,(u-release)/(strike-release)))
+                before,after = distance*x(prev*period),distance*x(nxt*period)
+                return before+(after-before)*f*f*(3-2*f), min(36,.46*(after-before))*sin(pi*f)**2
+            for i in range(steps):
+                for offset in (0,.125,.25,.33):
+                    world,lift = sample(i+offset,i%2)
+                    assert abs(world-distance*x(i*period))<1e-7 and abs(lift)<1e-7
+                    for sign in [-1,1]:
+                        root=860+sign*distance*x((i+offset)*period)
+                        local=world-distance*x((i+offset)*period)
+                        assert abs(root+sign*local-(860+sign*distance*x(i*period)))<1e-7
+                        anchors+=1
+                for offset in (.42,.5,.58):
+                    assert min(sample(i+offset,j)[1] for j in (0,1))>0
+                    flights+=1
+    return clocks,anchors,flights
+
+print("PASS reference sprint: %d clocks, %d stance anchors, %d airborne pairs" % sprint_check())
+
 # The new inter-island model is a source/numeric check, never invoke Swift here.
 import runpy
 runpy.run_path(str(repo_root / "FilmAgentTests/cloth_lobe_contract.py"))
