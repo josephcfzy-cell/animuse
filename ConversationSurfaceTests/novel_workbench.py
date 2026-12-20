@@ -330,7 +330,7 @@ print("PASS source + math: 24341 hinge samples, reaction clocks, review and turn
 # One clock drives role changes, native layer and bone keys, and the
 # three stills used by both the first review and the retake.
 ordered(service, "struct Duel:", "func sample(_ frame:Int)", "func duelBeats(",
-        "beat(1-lead,swap,last)", "if s.duel != nil", "holders[i].isEmpty",
+        "duel.counter && i == count-1 ? 1-lead : lead", "if s.duel != nil", "holders[i].isEmpty",
         "shot.duelBeats(cut).isEmpty", "positions == staging[i].end",
         "shot.duel == nil && shot.handshakeBeat", "return [lead.loaded,lead.peak",
         "shots[i].duel != nil", "plan.frames = try actingFrames(", "peaks+[voice]",
@@ -672,3 +672,18 @@ for gap in (.125,1,5,24,90):
                 assert top+gap-shift-shear >= .3*gap-1e-10
                 eye_probes += 1
 print("PASS source + reference: silent and speaking eyes,",eye_probes,"brow clearances,",punch_probes,"punch depth samples")
+
+ordered(stage, "func torsoContact(", "paintCoverage(arm", "hand(q)", "func strikeContact(",
+        "func stageHit(", "probe:true", "times.allSatisfy", "func stageDuel(", "if beat.impact",
+        "try stageHit(", "func duelFabric(", "func duelEchoes(", "travel >= 24", "ghost.holdOpacityShutter",
+        "func duelCamera(", "ensembleFits(", "p.camera = draft.camera")
+ordered(service,"var strikes:Int?", "func recoil(", "let dodge = impact ? 0", "func torsoStrike(",
+        "Self.torsoStrike(", "if lead.impact", "if beats.count == 3", "moments.count > 3")
+for size in range(54,241):
+    limits = [0]+[17*(i+1)+(size-52)*n//100 for i,n in enumerate([32,59,100])]
+    assert limits[-1] == size-1
+    assert all(b-a>=17 for a,b in zip(limits,limits[1:]))
+for size in range(24,241):
+    peak = int(.46*(size-1)+.5)
+    assert peak < peak+2 < peak+5 < size-1
+print("PASS combo spacing and torso recoil, 404 retimed shot lengths")

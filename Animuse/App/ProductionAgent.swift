@@ -970,6 +970,9 @@ struct DirectorBoard: Codable, Equatable {
         if shots.contains(where:{ $0.duel != nil }) {
             text += "\nFor a two-person feint, draw a standing biped with independent 近臂 and 远臂 hanging from the shoulders, hands clear of the torso. Give 近臂 limb:[elbowX,elbowY,wristX,wristY,handX,handY]. Keep the torso pivot at the waist, feet on the floor."
         }
+        if shots.contains(where:{ $0.moves.contains("受击") && $0.moves.indices.contains(actor) && $0.moves[actor] == "反击" }) {
+            text += "\nFor a torso punch, give 近臂 a visible skin-filled palm around its explicit end, wrist and elbow. Use a straight relaxed arm hanging from the forward shoulder, total length around 45% of the character height."
+        }
         if needsPerformanceSupport(actor) { text += "\nThe requested body motion needs a standing biped with explicit near and far three-bone legs, both toe endpoints at ground level, natural knee bend and six limb integers for each leg. Leave enough knee flexion to reach the planned steps without stretching. Keep hips above ankles and knees inside the leg silhouettes. Draw both arms separately above the ground and a visible torso/head. No tail or quadrupedal support." }
         // Give the artist the largest demands in stage pixels before the
         // first drawing. Keep directions independent of dialogue and names.
@@ -1139,13 +1142,27 @@ struct DirectorBoard: Codable, Equatable {
             return moves.firstIndex(of:"接住")
         }
         var finalHolder:Int? { receivingActor ?? carry }
-        /// A choreographed miss, not an impact. The two roles share one
+        /// The default exchange is a miss. Only an explicit 受击 role
+        /// requests a separately verified torso strike. Both roles share one
         /// picture clock, including after dialogue retimes the shot.
         struct Duel: Codable, Equatable {
             let counter:Bool
+            var strikes:Int? = nil
+            var valid:Bool {
+                (1...(counter ? 2 : 3)).contains(strikes ?? 1)
+            }
             struct Beat {
                 let actor:Int
                 let start,loaded,peak,release,end:Int
+                var impact = false
+                var ordinal = 0
+                var recoilPeak:Int { min(end-2,release+3) }
+                func recoil(_ frame:Int) -> Double {
+                    guard impact,frame > release,frame < end else { return 0 }
+                    let u = frame <= recoilPeak ? Double(frame-release)/Double(recoilPeak-release)
+                        : Double(end-frame)/Double(end-recoilPeak)
+                    return u*u*(3-2*u)
+                }
                 func sample(_ frame:Int) -> (load:Double,reach:Double,dodge:Double) {
                     func ramp(_ a:Int,_ b:Int) -> Double {
                         let u = min(1,max(0,Double(frame-a)/Double(b-a)))
@@ -1156,7 +1173,7 @@ struct DirectorBoard: Codable, Equatable {
                     let load = ramp(start,loaded)*(1-launch)
                     // The defender reads the windup. Their head clears
                     // the line one frame before maximum extension.
-                    let dodge = ramp(max(start,loaded-2),peak-1)*recover
+                    let dodge = impact ? 0 : ramp(max(start,loaded-2),peak-1)*recover
                     return (load,launch*recover,dodge)
                 }
             }
@@ -1164,8 +1181,11 @@ struct DirectorBoard: Codable, Equatable {
         var duel:Duel? = nil
 
         func duelBeats(_ cut:Range<Int>) -> [Duel.Beat] {
-            guard let duel, moves.count == 2, let lead = moves.firstIndex(of:"反击"),
-                  moves[1-lead] == "闪避", (duel.counter ? 36 : 18) <= cut.count,cut.count <= 240 else { return [] }
+            guard let duel,duel.valid,moves.count == 2,let lead = moves.firstIndex(of:"反击") else { return [] }
+            let count = (duel.strikes ?? 1)+(duel.counter ? 1 : 0)
+            let impact = moves[1-lead] == "受击"
+            guard impact ? count == 1 : moves[1-lead] == "闪避",
+                  cut.count >= (impact ? 24 : count*18),cut.count <= 240 else { return [] }
             let first = cut.lowerBound, last = cut.upperBound-1
             func beat(_ actor:Int,_ a:Int,_ b:Int) -> Duel.Beat {
                 let span = b-a
@@ -1173,9 +1193,27 @@ struct DirectorBoard: Codable, Equatable {
                 return .init(actor:actor,start:a,loaded:peak-min(5,max(3,span/5)),
                              peak:peak,release:peak+min(2,max(1,span/18)),end:b)
             }
-            if !duel.counter { return [beat(lead,first,last)] }
-            let swap = first+(last-first)/2
-            return [beat(lead,first,swap),beat(1-lead,swap,last)]
+            if count == 1 {
+                let single = beat(lead,first,last)
+                if !impact { return [single] }
+                return [.init(actor:lead,start:first,loaded:single.loaded,peak:single.peak,
+                              release:single.peak+2,end:last,impact:true)]
+            }
+            // A brief second jab and a longer finishing beat. Bound each
+            // span below so a retimed shot never loses its anticipation.
+            let spare = last-first-17*count
+            let weights = count == 2 ? [43,100] : [32,59,100]
+            var start = first,result = [Duel.Beat]()
+            for i in 0..<count {
+                let end = count == 2 && duel.counter && i == 0 ? first+(last-first)/2
+                    : first+17*(i+1)+spare*weights[i]/100
+                let actor = duel.counter && i == count-1 ? 1-lead : lead
+                var next = beat(actor,start,end)
+                next.ordinal = i
+                result.append(next)
+                start = end
+            }
+            return result
         }
 
         struct ListenerReaction: Codable, Equatable {
@@ -1473,6 +1511,8 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     static let duelInstruction = """
+    For explicit successive missed punches, add strikes:2 or 3 inside duel. It counts the lead's punches only, with at most three strikes INCLUDING any counter. Use at least one second per strike. Do not infer a combination from a single punch.
+    Only for an explicitly landed single punch to chest/abdomen use moves ["反击","受击"] or reversed, duel:{"counter":false}, 1–3 seconds, stationary 全景 or 双人 with exactly two original actors 18–19 apart, no other performance controls. Give the attacker a long hanging arm and an articulated hand. Never mark a miss, threat, quoted line, face strike or ambiguous blow as 受击.
     For an explicitly described two-person dodge in a fight, use an optional shot "duel":{"counter":false}. Use moves ["反击","闪避"] when actor 0 strikes and actor 1 dodges, reversed for actor 1. This is an intentional miss. Set counter true ONLY if the defender immediately strikes back and the first attacker evades in this same beat. Only two original actors, 全景 or 双人, stationary, no props, angle changes, matched cuts, recall or other performance controls. Place them 18–28 units apart by walking in the previous shot (e.g. end [39,61]), repeat that end here. Allow 1–3 seconds or 2–4 for a counter. Omit duel if incompatible. Never invent combat or replace actual contact with a miss.
     """
 
@@ -1525,7 +1565,7 @@ struct DirectorBoard: Codable, Equatable {
         default: return nil
         }
     }
-    static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运","共同推拉","拥抱"]
+    static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","受击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运","共同推拉","拥抱"]
     static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场","共同搬运"].contains(action) }
     func verifyCast(_ required:[String]) throws {
         let names = Set(cast.map(\.name))
@@ -1790,6 +1830,15 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    /// Require a visual direction, never a quoted line or a model-invented
+    /// beat. When the paragraph is aligned, search only its own sentence.
+    static func torsoStrike(_ text:String) -> Bool {
+        let raw = text.replacingOccurrences(of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'"#,with:" ",options:.regularExpression)
+        return raw.components(separatedBy:CharacterSet(charactersIn:"，,。；;！？!?\n")).contains { clause in
+            guard !["不","没","未","别","禁止","险些","差点","试图","想要","假装","躲开","避开","闪避","挥空","落空","如果","要是","仿佛"].contains(where:clause.contains) else { return false }
+            return clause.range(of:#"拳.{0,10}(?:击中|打中|命中|砸中|打在|击在|落在|砸在|击打到).{0,12}(?:胸|腹|肚子|躯干)"#,options:.regularExpression) != nil
+        }
+    }
     func checked(brief:String) throws -> Self {
         func valid(_ v:String,_ n:Int) -> Bool {
             !v.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && v.count <= n && v.utf8.count <= 6*n &&
@@ -1862,13 +1911,26 @@ struct DirectorBoard: Codable, Equatable {
             if let j = s.moves.firstIndex(where:{ !Self.moves.contains($0) }) {
                 throw DirectionFailure("\(shot) 第 \(j+1) 位角色的动作 moves 不支持，请选用\(Self.moves.joined(separator:"、"))。")
             }
+            if s.moves.contains("受击") {
+                let visual = FilmAgentStory.routingBrief(brief)
+                let beats = FilmAgentStory.storyBody(visual).map { FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats($0)) }
+                let direction:String?
+                if let beats,beats.count == shots.count { direction = beats[i] ?? "" }
+                else { direction = nil }
+                guard let attack = s.duel,!attack.counter,(attack.strikes ?? 1) == 1,
+                      Self.torsoStrike(direction ?? visual),
+                      direction != nil || shots.filter({ $0.moves.contains("受击") }).count == 1 else {
+                    throw DirectionFailure("\(shot) 的受击需要原文明示一拳击中胸腹，只允许单次命中，不能把闪避或对白改成命中。")
+                }
+            }
             if s.duel != nil {
-                guard s.moves == ["反击","闪避"] || s.moves == ["闪避","反击"],
+                guard s.duel?.valid == true,s.moves.count == 2,s.moves.contains("反击"),
+                      s.moves.contains("闪避") || s.moves.contains("受击"),
                       ["双人","全景"].contains(s.lens), s.prop == nil, s.carry == nil, holders[i].isEmpty,
                       s.actorView == nil, s.turnIntoView != true, s.listenerReaction == nil,
                       s.gestureTiming == nil, s.originalPerformance == nil, s.handoff == nil,
                       !matchedShots.contains(i), !recalledShots.contains(i) else {
-                    throw DirectionFailure("\(shot) 的 duel 仅用于双人或全景，两位原创演员原地反击与闪避，不叠加道具、接切、转身或其他表演。")
+                    throw DirectionFailure("\(shot) 的 duel 仅用于双人或全景，两位原创演员原地攻防，含回击最多三拳，不叠加道具、接切、转身或其他表演。")
                 }
             }
             if s.turnIntoView == true {
@@ -2209,7 +2271,7 @@ struct DirectorBoard: Codable, Equatable {
         guard ranges.count==shots.count else { throw DirectionFailure("原创动作镜头时钟不完整。") }
         for (shot,cut) in zip(shots,ranges) {
             if shot.duel != nil && shot.duelBeats(cut).isEmpty {
-                throw DirectionFailure("双人攻防需要 18–240 帧，带回击至少 36 帧。请调整权重或移除 duel。")
+                throw DirectionFailure("双人攻防每拳至少 18 帧，单次躯干命中至少 24 帧，全镜最多 240 帧。请调整权重或移除 duel。")
             }
             if shot.hasTurnHandoff, shot.handoffSpan(cut).count < 48 {
                 throw DirectionFailure("同镜转身递交需要完整转身、稳定交割及至少 48 帧递交；本镜总计至少 70 帧。")
@@ -3320,6 +3382,8 @@ extension DirectorVisualReview {
         if shot.duel != nil {
             let beats = shot.duelBeats(cut)
             guard let lead = beats.first else { throw DirectionFailure("攻防镜头时钟无效。") }
+            if lead.impact { return [lead.loaded,lead.peak,lead.recoilPeak] }
+            if beats.count == 3 { return beats.map(\.peak) }
             return [lead.loaded,lead.peak,beats.count == 2 ? beats[1].peak : lead.release+(lead.end-lead.release)/2]
         }
         if shot.listenerReaction != nil { return try reactionFrames(shot,cut:cut) }
@@ -3466,7 +3530,11 @@ extension DirectorService {
                 shotData += " / release F\(flight.release), arrival F\(flight.arrival). The receiver closes after arrival."
             }
             for beat in shot.duelBeats(cuts[i]) {
-                shotData += " / intentional miss: actor \(beat.actor) loads at F\(beat.loaded), reaches at F\(beat.peak), actor \(1-beat.actor) evades. Check visible arm direction, separation, role order and gaze toward the opponent when eyes are readable. Do not require contact or infer unseen action."
+                if beat.impact {
+                    shotData += " / actor \(beat.actor) lands one torso punch at F\(beat.peak), held through F\(beat.release), recoil F\(beat.recoilPeak). Intentional overlap at the fist, never a head strike. Do not request a gain change."
+                    continue
+                }
+                shotData += " / intentional miss: actor \(beat.actor) loads at F\(beat.loaded), reaches at F\(beat.peak), actor \(1-beat.actor) evades. Check visible arm direction, separation, role order and gaze toward the opponent when eyes are readable. A faint trailing arm during a fast punch may be an intentional afterimage. Do not require contact or infer unseen action."
             }
             if let cue = shot.listenerReaction, let window = shot.reactionWindow(cuts[i]) {
                 shotData += " / listener actor \(cue.actor) tilts toward actor \(cue.toward) during F\(window.start)-F\(window.end), holding F\(window.peak)-F\(window.release). Judge only visible phases."
@@ -3500,7 +3568,10 @@ extension DirectorService {
                     phaseCaption=shown.caption
                 } else if shot.duel != nil {
                     let peaks = shot.duelBeats(cuts[i]).map(\.peak)
-                    frames = Set(peaks+[voice]).sorted()
+                    var moments = Set(peaks+[voice])
+                    if moments.count > 3,let middle = peaks.dropFirst().first { moments.remove(middle) }
+                    if moments.count < 3,let hit = shot.duelBeats(cuts[i]).first,hit.impact { moments.insert(hit.recoilPeak) }
+                    frames = moments.sorted()
                 } else if let reaction = shot.reactionWindow(cuts[i]) {
                     var moments:Set<Int> = [voice,reaction.hold]
                     for f in [reaction.start,reaction.end] where moments.count < 3 { moments.insert(f) }
@@ -3992,6 +4063,7 @@ struct DirectorShotRepair: Codable, Sendable {
                 guard board.cast.indices.contains(actor),shot.moves.indices.contains(actor) else { throw bad }
                 if let duel = shot.duel {
                     guard gain == .softer,shot.moves[actor] == "反击" || duel.counter,
+                          !shot.moves.contains("受击"),
                           blocking[i].start == blocking[i].end else { throw bad }
                     continue
                 }

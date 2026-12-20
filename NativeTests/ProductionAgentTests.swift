@@ -255,6 +255,42 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertNil(DirectorVisualReview.handoffSpeechImages(shot,cut:cuts[2],witnesses:[0:178,1:138]))
     }
 
+    func testComboAndImpactUseDistinctExposureClocks() throws {
+        var shot = DirectorBoard.Shot(beat:"连击",lens:"双人",moves:["反击","闪避"],end:[41,59],weight:1)
+        let cut = 24..<96
+        shot.duel = .init(counter:true,strikes:2)
+        let beats = shot.duelBeats(cut)
+        XCTAssertEqual(beats.map(\.actor),[0,0,1])
+        XCTAssertEqual(try DirectorVisualReview.actingFrames(shot,cut:cut,index:0,repair:nil),beats.map(\.peak))
+        XCTAssertTrue(beats.allSatisfy { $0.recoil($0.recoilPeak) == 0 })
+        shot.duel = .init(counter:true,strikes:3)
+        XCTAssertTrue(shot.duelBeats(cut).isEmpty)
+        shot.moves = ["反击","受击"]
+        shot.duel = .init(counter:false)
+        let hit = try XCTUnwrap(shot.duelBeats(cut).first)
+        XCTAssertTrue(hit.impact)
+        for f in hit.peak...hit.release {
+            XCTAssertEqual(hit.sample(f).reach,1)
+            XCTAssertEqual(hit.sample(f).dodge,0)
+            XCTAssertEqual(hit.recoil(f),0)
+        }
+        XCTAssertEqual(hit.recoil(hit.recoilPeak),1)
+        XCTAssertEqual(hit.recoil(hit.end),0)
+        XCTAssertTrue(DirectorBoard.torsoStrike("林舟一拳击中阿洛胸口"))
+        XCTAssertFalse(DirectorBoard.torsoStrike("他说：“一拳击中阿洛胸口。”"))
+        XCTAssertFalse(DirectorBoard.torsoStrike("一拳没能击中胸口"))
+        let arm=DirectorPart("近臂",0,0,"FFEECC M 0 0 L 70 0 L 70 20 L 0 20 Z").art
+        let body=DirectorPart("躯干",60,5,"EEAA44 M 60 0 L 100 0 L 100 80 L 60 80 Z").art
+        let head=Rect(minX:50,minY:-30,maxX:95,maxY:-5)
+        XCTAssertTrue(DirectorStage.torsoContact(arm:arm,torso:body,head:head,palm:Vec2(65,10),radius:8))
+        XCTAssertFalse(DirectorStage.torsoContact(arm:arm,torso:body,head:head,palm:Vec2(30,10),radius:8))
+        XCTAssertFalse(DirectorStage.torsoContact(arm:arm,torso:body,head:body.bounds,palm:Vec2(65,10),radius:8))
+        let fabric = DirectorStage.duelFabric(cut.map { 32*hit.sample($0).reach },segments:3,flex:90)
+        XCTAssertEqual(fabric.first,[0,0,0])
+        XCTAssertEqual(fabric.last,[0,0,0])
+        XCTAssertTrue(fabric.contains { abs($0[2]) > 0.1 })
+    }
+
     func testSmartHingeUsesOnlyBlendedAnchorsAndKeepsNeutralArtwork() throws {
         let limb = DirectorPart.Limb(hinge:Vec2(0,50),tip:Vec2(0,100))
         let shape = VectorShape(fillHex:"#336699",commands:[

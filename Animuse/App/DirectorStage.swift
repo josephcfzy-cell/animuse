@@ -697,7 +697,8 @@ enum DirectorStage {
                 let attacking = beat.actor == actor && near
                 amount = max(amount,close*relax*(attacking ? 1 : 0.52))
             }
-            return .init(curl:amount)
+            let contact = near && beats.contains { $0.impact && $0.actor == actor && ($0.peak...$0.release).contains(frame) }
+            return .init(curl:amount,pressure:contact ? 0.8 : 0)
         }
         if move == "反击" || move == "蓄力" {
             let amount = ramp(min(u/0.18,(1-u)/0.26))
@@ -969,6 +970,10 @@ enum DirectorStage {
         if beat.actor == actor {
             let tense = max(phase.load,phase.reach)
             return EyePose(height:1-0.29*tense,lift:-0.12*tense,tilt:13*tense,gaze:look)
+        }
+        if beat.impact {
+            let close = min(1,max(0,Double(frame-beat.peak+1)/2),max(0,Double(beat.recoilPeak+2-frame)/4))
+            return EyePose(height:1-0.85*close,lift:-0.12*close,tilt:12*close,gaze:look)
         }
         let alert = min(1,phase.dodge+0.65*phase.load)
         return EyePose(height:1+0.16*alert,lift:0.20*alert,tilt:-5*alert,gaze:look)
@@ -3141,8 +3146,10 @@ enum DirectorStage {
     /// Original two-person drawings only. Rotate the upper body about the
     /// torso anchor. Keep the stage root, legs, foot contacts and lens intact.
     private static func poseDuel(_ rigs:[Rig],beat:DirectorBoard.Shot.Duel.Beat,
-                                 gain:Double,in p:inout Project) throws {
-        for frame in beat.start...beat.end {
+                                 gain:Double,drive:Double = 16,pitch:Double = -6,probe:Bool = false,
+                                 in p:inout Project) throws {
+        let frames = probe ? beat.peak...beat.peak : beat.start...beat.end
+        for frame in frames {
             try Task.checkCancellation()
             let time = p.frameClock.seconds(frame)
             let phase = beat.sample(frame)
@@ -3154,26 +3161,27 @@ enum DirectorStage {
                 let reach = attacking ? phase.reach*gain : 0
                 let load = attacking ? phase.load : 0
                 let dodge = attacking ? 0 : phase.dodge
-                let lean = side*(16*reach-8*load-21*dodge)
-                for part in ["躯干","头","近臂","远臂","衣带"] {
+                let recoil = attacking ? 0 : beat.recoil(frame)
+                let lean = side*(drive*reach-8*load-21*dodge-14*recoil)
+                for part in ["躯干","头","近臂","远臂","衣带","尾"] {
                     guard let index = rig.joints[part] else { continue }
                     let offset = p.layers[index].pivot-pivot
                     let shift = offset.rotated(by:lean*Angle.deg2rad)-offset
                     var anim = p.layers[index].anim
                     anim.x.setKey(time:time,value:shift.x,easing:.linear)
                     anim.y.setKey(time:time,value:shift.y,easing:.linear)
-                    var turn = part == "头" ? lean*0.55 : lean
+                    var turn = part == "头" ? lean*0.55-side*5*recoil : lean
                     if part.hasSuffix("臂") {
                         let near = part == "近臂"
                         // Arm angles are local to the original drawing. A
                         // counter reverses the roles, never the stored rig.
-                        let guardPose = near ? side*(16*load-32*dodge) : side*(-32*load+21*reach-43*dodge)
+                        let guardPose = near ? side*(16*load-32*dodge-26*recoil) : side*(-32*load+21*reach-43*dodge+14*recoil)
                         if let chain = rig.drawnLimbs[part], chain.count >= 2 {
                             let upper = p.bones[chain[0]].restAngle
-                            let aim = actor == 0 ? -6.0 : -174.0
+                            let aim = actor == 0 ? pitch : -180-pitch
                             let swing = Angle.difference(aim*Angle.deg2rad,upper*Angle.deg2rad)*Angle.rad2deg
                             let straight = near ? reach : 0
-                            let shoulder = guardPose+straight*(swing-16*side)
+                            let shoulder = guardPose+straight*(swing-drive*side)
                             let flex = -side*(55*load+49*dodge+(near ? 0 : 34*reach))
                             let elbow = flex-straight*p.bones[chain[1]].restAngle
                             p.bones[chain[0]].anim.rotation.setKey(time:time,value:shoulder,easing:.linear)
@@ -3195,13 +3203,88 @@ enum DirectorStage {
                 }
             }
         }
-        let attacker = rigs[beat.actor]
+        if !beat.impact { try projectPunch(rigs[beat.actor],beat:beat,gain:gain,in:&p) }
+    }
+
+    private static func projectPunch(_ attacker:Rig,beat:DirectorBoard.Shot.Duel.Beat,
+                                     gain:Double,in p:inout Project) throws {
         if let arm = attacker.joints["近臂"],let chain = attacker.drawnLimbs["近臂"],chain.count == 3 {
             let clock = p.frameClock,forearm = p.bones[chain[1]]
             let rest = Pose(project:p,time:clock.seconds(beat.start))
             try bakePunch(beat,gain:gain,elbow:rest.restHead(forearm),wrist:rest.restTail(forearm),
                           layer:&p.layers[arm],clock:clock)
         }
+    }
+
+    /// Common painted samples near the end of the striking hand, in
+    /// stage coordinates. Bounds alone cannot certify a chest contact.
+    static func torsoContact(arm:VectorArt,torso:VectorArt,head:Rect,palm:Vec2,radius:Double) -> Bool {
+        guard (4...40).contains(radius),!arm.bounds.isEmpty,!torso.bounds.isEmpty,!head.isEmpty,
+              (arm.bounds.maxX+2 < head.minX || arm.bounds.minX > head.maxX+2 ||
+               arm.bounds.minY > head.maxY+2 || arm.bounds.maxY+2 < head.minY) else { return false }
+        let hand = DirectorDrawing.Retouch.paintCoverage(arm,tolerance:0.01)
+        let body = DirectorDrawing.Retouch.paintCoverage(torso,tolerance:0.01)
+        let step = radius/5
+        for y in -4...4 {
+            for x in -4...4 where x*x+y*y <= 16 {
+                let q = palm+Vec2(Double(x)*step,Double(y)*step)
+                guard hand(q),body(q) else { continue }
+                // Reject coincident borders and a lone tangent point.
+                let d = min(1,step*0.65)
+                if [Vec2(d,0),Vec2(-d,0),Vec2(0,d),Vec2(0,-d)].allSatisfy({ hand(q+$0) && body(q+$0) }) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func strikeContact(_ rigs:[Rig],actor:Int,time:Double,in p:Project) -> Bool {
+        let target = rigs[1-actor]
+        guard let chain = rigs[actor].drawnLimbs["近臂"],chain.count == 3,
+              let a = rigs[actor].joints["近臂"],let b = target.joints["躯干"],let h = target.joints["头"] else { return false }
+        let pose = Pose(project:p,time:time),bone = p.bones[chain[2]]
+        guard [a,b,h].allSatisfy({ pose.isVisible(p.layers[$0]) }),
+              let matrix = pose.layerTransform[p.layers[a].id],
+              let arm = VectorPointPose(layer:p.layers[a],pose:pose)?.canvas,
+              let torso = VectorPointPose(layer:p.layers[b],pose:pose)?.canvas,
+              let head = VectorPointPose(layer:p.layers[h],pose:pose)?.canvas else { return false }
+        let end = matrix.apply(pose.boneTail(bone)),wrist = matrix.apply(pose.boneHead(bone))
+        let radius = min(40,max(4,end.distance(to:wrist)))
+        let centre = end.lerp(wrist,0.25)
+        let depth = actor == 0 ? arm.bounds.maxX-torso.bounds.minX : torso.bounds.maxX-arm.bounds.minX
+        guard depth > 0,depth <= 2.5*radius+16,
+              abs(centre.x-torso.bounds.center.x) <= torso.bounds.width/2+radius,
+              abs(centre.y-torso.bounds.center.y) <= torso.bounds.height/2+radius else { return false }
+        return torsoContact(arm:arm,torso:torso,head:head.bounds,palm:centre,radius:radius)
+    }
+
+    /// Fit one planted torso hit. A failed candidate never writes to the
+    /// caller. Establish contact at the peak first, then check every held
+    /// exposure and shutter sample on the complete animated candidate.
+    private static func stageHit(_ rigs:[Rig],beat:DirectorBoard.Shot.Duel.Beat,in p:inout Project) throws {
+        guard rigs[beat.actor].drawnLimbs["近臂"]?.count == 3 else {
+            throw DirectionFailure("躯干命中需要出手方近臂有肘、腕和掌端标记。")
+        }
+        var base = p
+        try projectPunch(rigs[beat.actor],beat:beat,gain:1,in:&base)
+        let peak = p.frameClock.seconds(beat.peak),last = p.frameClock.seconds(beat.release)
+        let exposures = try turnExposureSamples(beat.peak..<(beat.release+1),in:p)
+        let times = Set(exposures.map(\.time).filter { $0 >= peak && $0 <= last } +
+                        (beat.peak...beat.release).map(p.frameClock.seconds))
+        for drive in [12.0,19,26,33,40,46] {
+            for pitch in [16.0,26,36,6,46] {
+                try Task.checkCancellation()
+                var draft = base
+                try poseDuel(rigs,beat:beat,gain:1,drive:drive,pitch:pitch,probe:true,in:&draft)
+                guard strikeContact(rigs,actor:beat.actor,time:peak,in:draft) else { continue }
+                try poseDuel(rigs,beat:beat,gain:1,drive:drive,pitch:pitch,in:&draft)
+                guard times.allSatisfy({ strikeContact(rigs,actor:beat.actor,time:$0,in:draft) }) else { continue }
+                p = draft
+                return
+            }
+        }
+        throw DirectionFailure("拳面未能在停顿期间持续触及躯干，或与头部投影重叠。请让双方靠近至 18–19 个站位单位并保留完整近臂。")
     }
 
     /// Conservative projected bounds. A small clearance here is a review
@@ -3237,6 +3320,12 @@ enum DirectorStage {
             ["头","躯干","近臂"].allSatisfy { rig.joints[$0] != nil }
         }) else { throw DirectionFailure("双人攻防需要两位有头、躯干和近臂的原创角色。") }
         for beat in beats {
+            if beat.impact {
+                guard repair?.gestures[shot] == nil else { throw DirectionFailure("已指定的命中动作不接受挥空幅度返修。") }
+                try stageHit(rigs,beat:beat,in:&p)
+                p.layers[rigs[beat.actor].base].tags.append("director:duel:\(shot+1):\(beat.peak):100:impact")
+                continue
+            }
             // Each strike has an independent retry budget. The shared
             // handoff frame is neutral in both directions.
             var times = Set((beat.start...beat.end).map(p.frameClock.seconds))
@@ -3246,7 +3335,8 @@ enum DirectorStage {
             var best:(project:Project,gain:Double,gap:Double)?
             for gain in [1.0,0.8,0.65] {
                 var draft = p
-                try poseDuel(rigs,beat:beat,gain:gain,in:&draft)
+                let pitch = beat.ordinal == 1 && beats.first?.actor == beat.actor ? 11.0 : -6.0
+                try poseDuel(rigs,beat:beat,gain:gain,pitch:pitch,in:&draft)
                 guard budget <= 160_000, let gap = try duelClearance(rigs,beat:beat,times:clock,in:draft) else {
                     if best == nil { best = (draft,gain,-Double.infinity) }
                     break
@@ -3261,7 +3351,8 @@ enum DirectorStage {
                 // to an untested full swing. Keep the other actor's take.
                 var draft = p
                 let reduced = result.gain*change.factor(moderated:repair?.moderated == true)
-                try poseDuel(rigs,beat:beat,gain:reduced,in:&draft)
+                let pitch = beat.ordinal == 1 && beats.first?.actor == beat.actor ? 11.0 : -6.0
+                try poseDuel(rigs,beat:beat,gain:reduced,pitch:pitch,in:&draft)
                 guard change == .softer, budget <= 160_000,
                       let gap = try duelClearance(rigs,beat:beat,times:clock,in:draft),gap >= 4,
                       let body = rigs[actor].joints["躯干"],
@@ -3274,16 +3365,151 @@ enum DirectorStage {
             p = result.project
             let status = result.gap >= 4 ? "clear" : (result.gap.isFinite ? "close" : "unchecked")
             let percent = Int((100*result.gain).rounded())
-            p.layers[rigs[actor].base].tags.append("director:duel:\(shot+1):\(percent):\(status)")
+            p.layers[rigs[actor].base].tags.append("director:duel:\(shot+1):\(beat.peak):\(percent):\(status)")
         }
+    }
+
+    /// Follow the selected (possibly repaired) torso keys. Each section
+    /// follows the preceding section with a damped lag. Bake differences
+    /// between absolute angles, so FK does not accumulate the root swing.
+    static func duelFabric(_ angles:[Double],segments:Int,flex:Int) -> [[Double]] {
+        guard (2...3).contains(segments),(1...100).contains(flex),angles.count >= 2 else { return [] }
+        let softness = Double(flex)/100
+        var value = Array(repeating:0.0,count:segments),speed = value
+        return angles.indices.map { frame in
+            let envelope = min(1,Double(min(frame,angles.count-1-frame))/4)
+            for _ in 0..<5 {
+                for j in value.indices {
+                    let target = j == 0 ? angles[frame] : value[j-1]
+                    let omega = (36-15*softness)/(1+Double(j)*0.12)
+                    let acceleration = omega*omega*(target-value[j])-1.35*omega*speed[j]
+                    speed[j] += acceleration/120
+                    value[j] += speed[j]/120
+                }
+            }
+            var prior = 0.0,relative = [Double]()
+            for j in value.indices {
+                let lag = (value[j]-angles[frame])*softness
+                let absolute = (angles[frame]+max(-24,min(24,lag)))*envelope
+                relative.append(absolute-prior)
+                prior = absolute
+            }
+            return relative
+        }
+    }
+
+    private static func followDuel(_ rigs:[Rig],cut:Range<Int>,in p:inout Project) throws {
+        let clock = p.frameClock
+        for rig in rigs where !rig.drawnTrails.isEmpty {
+            guard let torso = rig.joints["躯干"] else { continue }
+            let rotation = p.layers[torso].anim.rotation
+            let angles = cut.map { rotation.value(at:clock.seconds($0)) }
+            for trail in rig.drawnTrails.values {
+                try Task.checkCancellation()
+                let offsets = duelFabric(angles,segments:trail.bones.count,flex:trail.flex)
+                guard offsets.count == cut.count else { continue }
+                for (j,index) in trail.bones.enumerated() {
+                    let original = p.bones[index].anim.rotation
+                    var channel = original
+                    for (k,frame) in cut.enumerated() {
+                        let t = clock.seconds(frame)
+                        channel.setKey(time:t,value:original.value(at:t)+offsets[k][j],easing:.linear)
+                    }
+                    p.bones[index].anim.rotation = channel
+                }
+            }
+        }
+    }
+
+    /// Display the previous posed arm for one output exposure behind the
+    /// actors. The snapshot is in world space and has no second skin pass.
+    private static func duelEchoes(_ rigs:[Rig],shot:Int,beat:DirectorBoard.Shot.Duel.Beat,
+                                   in p:inout Project) throws {
+        let rig = rigs[beat.actor],opponent = rigs[1-beat.actor]
+        guard let index = rig.joints["近臂"],let head = opponent.joints["头"],let body = opponent.joints["躯干"],
+              p.layers[rig.base].tags.contains(where:{
+                  $0.hasPrefix("director:duel:\(shot+1):\(beat.peak):") && ($0.hasSuffix(":clear") || $0.hasSuffix(":impact"))
+              }) else { return }
+        let clock = p.frameClock,layer = p.layers[index]
+        for frame in (beat.peak-2)...(beat.peak-1) {
+            try Task.checkCancellation()
+            guard p.layers.count < 1200 else { return }
+            let pose = Pose(project:p,time:clock.seconds(frame))
+            let prior = Pose(project:p,time:clock.seconds(frame-1))
+            guard let previous = VectorPointPose(layer:layer,pose:prior)?.canvas,
+                  let current = VectorPointPose(layer:layer,pose:pose)?.canvas,
+                  (1...48).contains(previous.shapes.count),
+                  let h = EvaluatedFraming.bounds(p.layers[head].id,pose:pose),
+                  let b = EvaluatedFraming.bounds(p.layers[body].id,pose:pose) else { continue }
+            let target = h.union(b),box = previous.bounds
+            guard (beat.actor == 0 ? box.maxX+4 < target.minX : box.minX-4 > target.maxX) else { continue }
+            let a = PointEditing.points(in:previous),baked = PointEditing.points(in:current)
+            guard (1...1024).contains(a.count),a.count == baked.count else { continue }
+            let travel = zip(a,baked).map { $0.0.position.distance(to:$0.1.position) }.max() ?? 0
+            guard travel >= 24 else { continue }
+            var shapes = previous.shapes
+            for j in shapes.indices { shapes[j].pointRig = nil }
+            var ghost = vector("镜 \(shot+1) · 出拳残影 F\(frame)",shapes,24)
+            ghost.tags = ["director:duel-echo:\(beat.peak)"]
+            ghost.anim.opacity = Track(defaultValue:0)
+            ghost.anim.opacity.setKey(time:0,value:0,easing:.segmentStep)
+            ghost.anim.opacity.setKey(time:clock.seconds(frame),value:min(0.21,travel/480),easing:.segmentStep)
+            ghost.anim.opacity.setKey(time:clock.seconds(frame+1),value:0)
+            ghost.holdOpacityShutter = true
+            p.layers.append(ghost)
+        }
+    }
+
+    /// Try a shallow push following the direction of the strike. Reject
+    /// the whole camera edit if either actor loses safe framing at any ray.
+    private static func duelCamera(_ rigs:[Rig],shot:Int,cut:Range<Int>,beats:[DirectorBoard.Shot.Duel.Beat],
+                                   in p:inout Project) throws {
+        guard let first = beats.first,let last = beats.last,first.start == cut.lowerBound,
+              last.end == cut.upperBound-1,p.camera.multiplane == nil,p.camera.useTrackCenter,
+              p.camera.smartChannels == nil,p.camera.subjectCues == nil else { return }
+        let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,times.count <= 1440,p.layers.count+p.bones.count <= 360_000/times.count else { return }
+        let members = framingMembers(rigs,in:p).flatMap { $0 }
+        let clock = p.frameClock,original = p.camera
+        var draft = p
+        for beat in beats {
+            let side = beat.actor == 0 ? 1.0 : -1.0
+            for frame in beat.start...beat.end {
+                let time = clock.seconds(frame)
+                let read = clock.seconds(min(frame,beat.peak))
+                let fixed = beat.impact && frame >= beat.peak && frame <= beat.release
+                let source = fixed ? read : time
+                let sample = beat.sample(frame)
+                let strength = sample.reach+0.26*sample.load
+                let recoil = beat.recoil(frame)
+                let zoom = original.zoom.value(at:source)*(1+0.047*strength)
+                let x = original.x.value(at:source)+side*(15*sample.reach+9*recoil)
+                let y = original.y.value(at:source)-12*strength+5*recoil
+                let ease:Easing = frame == last.end ? .segmentStep : .linear
+                draft.camera.x.setKey(time:time,value:min(1920-960/zoom,max(960/zoom,x)),easing:ease)
+                draft.camera.y.setKey(time:time,value:min(1080-540/zoom,max(540/zoom,y)),easing:ease)
+                draft.camera.zoom.setKey(time:time,value:zoom,easing:ease)
+            }
+        }
+        for time in times {
+            try Task.checkCancellation()
+            let pose = Pose(project:draft,time:time)
+            for layer in members {
+                guard let box = EvaluatedFraming.bounds(layer.id,pose:pose),
+                      ensembleFits(box,centre:pose.camera.center,zoom:pose.camera.zoom,
+                                   width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.97) else { return }
+            }
+        }
+        p.camera = draft.camera
+        p.layers[rigs[0].base].tags.append("director:duel-camera:\(shot+1)")
     }
 
     static func duelNotes(_ board:DirectorBoard,seconds:Int,in p:Project) -> [(shot:Int,note:String,warning:String?)] {
         let cuts = board.cuts(seconds)
         var results = [(shot:Int,note:String,warning:String?)]()
         for (i,shot) in board.shots.enumerated() where shot.duel != nil && cuts.indices.contains(i) {
-            let prefix = "director:duel:\(i+1):"
             for beat in shot.duelBeats(cuts[i]) where board.cast.indices.contains(beat.actor) {
+                let prefix = "director:duel:\(i+1):\(beat.peak):"
                 let name = board.cast[beat.actor].name
                 let root = p.layers.first { $0.parentID == nil && $0.order == 30+beat.actor*50 && $0.name == name }
                 let tag = root?.tags.first { $0.hasPrefix(prefix) }
@@ -3293,7 +3519,16 @@ enum DirectorStage {
                    arm.tags.contains(punchTag+":\(beat.peak)"),arm.pointAnimation?.key(at:p.frameClock.seconds(beat.peak)) != nil {
                     note += " · 前臂缩短与拳面放大"
                 }
+                let echoes = p.layers.filter { $0.tags.contains("director:duel-echo:\(beat.peak)") }.count
+                if echoes > 0 { note += " · \(echoes) 帧出拳残影" }
+                if p.layers.contains(where:{ $0.tags.contains("director:duel-camera:\(i+1)") }) {
+                    note += " · 跟拳运镜"
+                }
                 if fields.count == 2,let gain = Int(fields[0]),(45...100).contains(gain) {
+                    if beat.impact,fields[1] == "impact" {
+                        results.append((i,note+" · 拳面与躯干二维覆盖复核通过 · 停顿至 F\(beat.release)，F\(beat.recoilPeak) 后仰峰值",nil))
+                        continue
+                    }
                     if gain < 100 { note += " · 出手幅度已收至 \(gain)%" }
                     if fields[1] == "clear" {
                         results.append((i,note+" · 出手臂与对方头身投影边界已分离",nil))
@@ -5230,6 +5465,7 @@ enum DirectorStage {
                 }
                 for case .drawing(let parts) in sources { try board.requireDuelArt(parts) }
                 try stageDuel(rigs,shot:k,beats:shot.duelBeats(cut),repair:shotRepair,in:&p)
+                try followDuel(rigs,cut:cut,in:&p)
             }
             for i in rigs.indices where shot.moves[i] == "蓄力" && from[i] == end[i] && passage[i] == nil && matched[k]?.actor != i {
                 guard case .drawing = sources[i] else { continue }
@@ -5572,6 +5808,20 @@ enum DirectorStage {
             try bakeDrapes(rig,actor:actor,cuts:visible,joining:Set(joins),in:&p)
             try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },in:&p)
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,in:&p)
+        }
+        let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
+        let noEcho = ["不要残影","无残影","关闭残影","不用残影","不加残影","no afterimage"].contains(where:cameraIntent.lowercased().contains)
+        for (i,cut) in cuts.enumerated() where board.shots[i].duel != nil {
+            let shot = board.shots[i],beats = shot.duelBeats(cut)
+            let controls = ["固定","锁定","横移","定镜","静止机位","locked","static camera"]
+            if !explicitCamera,!lockedCamera.contains(i),shotRepair?.camera.contains(i) != true,
+               shot.cameraTiming == nil,shot.focusTiming == nil,!requestsStageFocus(brief),
+               !controls.contains(where:(cameraIntent+" "+shot.beat).lowercased().contains) {
+                try duelCamera(rigs,shot:i,cut:cut,beats:beats,in:&p)
+            }
+            if !noEcho {
+                for beat in beats { try duelEchoes(rigs,shot:i,beat:beat,in:&p) }
+            }
         }
         try verifyOriginalTravelSeams(board,cuts:cuts,blocking:blocking,locations:locations,rigs:rigs,in:&p)
         try auditOriginalActorShots(board,cuts:cuts,rigs:rigs,sources:sources,in:&p)
