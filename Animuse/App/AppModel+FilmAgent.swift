@@ -1820,8 +1820,8 @@ extension AppModel {
                         if staged.needsPerformanceSupport(i) {
                             let reduced = settled.curves.filter { number in
                                 let motions = staged.shots[number-1].originalPerformance ?? []
-                                return motions.contains { $0.actor == i && $0.body != nil } &&
-                                    settled.board.shots[number-1].originalPerformance?.contains { $0.actor == i && $0.body != nil } != true
+                                return motions.contains { $0.actor == i && $0.requiresLegs } &&
+                                    settled.board.shots[number-1].originalPerformance?.contains { $0.actor == i && $0.requiresLegs } != true
                             }
                             let note = reduced.isEmpty ? "腿部可达性检查通过" : "镜头 " + reduced.map(String.init).joined(separator:"、") + " 的身体动作未通过原画检查"
                             filmAgent.steps.append("动作试摆 · " + role.name + " · " + note)
@@ -2366,7 +2366,7 @@ extension AppModel {
             await worker.release()
             try check()
             if assets.previewOnly {
-                if board.needsPalm {
+                if board.needsPalm || board.needsAutomaticWalk {
                     let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:contactProofProject(film))
                     try check()
                     filmAgent.steps.append(contentsOf:contacts)
@@ -2685,7 +2685,7 @@ extension AppModel {
             guard try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film) == cameraNotes else {
                 throw DirectionFailure("声音制作后镜头时段已变化，未保存。")
             }
-            if board.needsPalm {
+            if board.needsPalm || board.needsAutomaticWalk {
                 let contacts = try await worker.handshakeNotes(board,seconds:seconds,film:contactProofProject(film))
                 try check()
                 filmAgent.steps.append(contentsOf:contacts)
@@ -3295,7 +3295,8 @@ private actor FilmAgentWorker {
         let hands = try DirectorStage.handshakeNotes(board,seconds:seconds,in:film)
         let throwsFound = try DirectorStage.throwNotes(board,seconds:seconds,in:film)
         let transfers = try DirectorStage.handoffNotes(board,seconds:seconds,in:film)
-        return hands + throwsFound + transfers
+        let strides = try DirectorStage.strideNotes(board,seconds:seconds,in:film)
+        return hands + throwsFound + transfers + strides
     }
 
     func voiceInventory() -> [FilmVoiceCasting.Voice] { AppModel.availableFilmVoices() }

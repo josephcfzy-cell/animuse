@@ -198,3 +198,66 @@ for stride in [-38.4, 38.4]:
 assert 100 < 104 < 2*abs(complex(15, 50))
 assert 104-8 < 100 < 109-8
 print(f"PASS source/geometry only: {samples} leg samples across 12 signed step and posture cases")
+
+
+# A short native walk derives both swing targets from one signed displacement.
+# Check the model boundary, preflight, native track writes and post-speech audit.
+wired("Animuse/App/ProductionAgent.swift", "struct Stride:Codable", "var automaticWalk:Bool",
+      "func strideFrames(", "shortest >= 10", "guard !automaticWalk", "result.stride=stride",
+      "if automaticWalk { _ = try strideFrames(cut) }", "var needsAutomaticWalk:Bool",
+      "Prefer native steps", "extension DirectorBoard.OriginalPerformance",
+      "if !box.contains(.curves), travel != nil, body == nil, steps == nil",
+      "if performance.automaticWalk", "window.start+window.plant", "window.resume+window.end",
+      "window.plant+window.resume")
+wired("Animuse/App/DirectorStage.swift", "private static func automaticStep(",
+      "alternateCadence:(nearX-farX)*travel > 0", "let native = stride.map",
+      "candidate.layers[rig.shadow].anim.x.setKey", "step.armSwing", "private func checkStride(",
+      "DirectorStage.drawnReachInterval", "return try checkStride(", "static func strideNotes(",
+      "pose.boneHead(bone)", "pose.boneTail(bone)", "if motion.automaticWalk",
+      "shutter:true,stride:window", "try applyOriginalPerformance(motion", "try strideNotes(board")
+wired("Animuse/App/AppModel+FilmAgent.swift", "board.needsPalm || board.needsAutomaticWalk",
+      "try await worker.frameSpeech", "board.needsPalm || board.needsAutomaticWalk",
+      "try DirectorStage.strideNotes(board")
+wired("NativeTests/ProductionAgentTests.swift", "testTravelOnlyWalkDecodingClockAndReview",
+      "testAutomaticWalkHoldsBothFeetAndRecoversAuthoredHeadOnReopen", "ProjectFile.decode",
+      "XCTAssertThrowsError(try DirectorStage.strideNotes")
+
+# Compute in world space, independently of the native local offsets and IK.
+# Enumerate every legal shot length with 0%, 20% and asymmetric pauses.
+walk_clocks = 0
+walk_samples = 0
+for length in range(24, 241):
+    for percentages in [(0, 50, 50, 100), (10, 40, 60, 90), (6, 45, 52, 85)]:
+        start, plant, resume, end = [((length-1)*p+50)//100 for p in percentages]
+        for n in range(1, 6):
+            shortest = min(plant-start, end-resume)
+            swing_seconds = max(2.25*n*19.2/180, 1.5*pi*25*min(1,n*19.2/72)/200)
+            if shortest < 10 or shortest/24 < swing_seconds or resume-plant == 1:
+                continue
+            walk_clocks += 1
+            # Use integer, half-frame and interior shutter phases on both
+            # sides of every contact, for either travel direction.
+            probes = {0, length-1, (start+plant)/2, (plant+resume)/2, (resume+end)/2}
+            for event in [start, plant, resume, end]:
+                probes.update(event+d for d in [-.5, -.17, 0, .17, .5] if 0 <= event+d <= length-1)
+            for sign in [-1, 1]:
+                delta = sign*n*19.2
+                previous = 0
+                for f in sorted(probes):
+                    a = smooth((f-start)/(plant-start))
+                    b = smooth((f-resume)/(end-resume))
+                    root = delta*(a+b)/2
+                    assert previous <= abs(root)+1e-8 <= abs(delta)+1e-7
+                    previous = abs(root)
+                    lead, trail = delta*smooth(a), delta*smooth(b)
+                    lift = [25*min(1, abs(delta)/72)*sin(pi*t)**2 for t in (a,b)]
+                    assert min(lift) < 1e-8 and (lead-trail)*sign >= -1e-8
+                    if plant <= f <= resume:
+                        assert isclose(root, delta/2) and isclose(lead, delta) and trail == 0
+                        assert max(lift) < 1e-8
+                    if f <= start:
+                        assert lead == trail == root == 0
+                    if f >= end:
+                        assert lead == trail == root == delta
+                    walk_samples += 1
+print(f"PASS auto stride arithmetic: {walk_clocks} clocks, {walk_samples} signed position samples")

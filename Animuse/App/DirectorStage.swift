@@ -655,6 +655,15 @@ enum DirectorStage {
         }
     }
 
+    // In a two-step stride, move the leading foot out first. The trailing
+    // foot stays planted until the weight transfer, then catches up.
+    private static func automaticStep(travel:Double,nearX:Double,farX:Double,
+                                      window:DirectorBoard.OriginalPerformance.StrideFrames,
+                                      frame:Double) -> ProfileStep {
+        ProfileStep(distance:abs(travel), progress:window.progress(frame),
+                    alternateCadence:(nearX-farX)*travel > 0)
+    }
+
     // Shared vertical translation of the two hips. Stay above the ankle
     // and inside the two-link reach annulus; never accept IK's clamped goal.
     static func drawnReachInterval(hip:Vec2,ankle:Vec2,upper:Double,lower:Double) -> ClosedRange<Double>? {
@@ -722,7 +731,8 @@ enum DirectorStage {
     /// gait on a stationary pivot basis, including reflected or resized art.
     /// Read back the resulting contacts before committing the take.
     /// With shutter enabled, verify the actual default exposure rays too.
-    static func lockDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project,shutter:Bool = false,continuous:FilmWalkMatch.Run? = nil) throws -> Bool {
+    static func lockDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project,shutter:Bool = false,continuous:FilmWalkMatch.Run? = nil,
+                              stride:DirectorBoard.OriginalPerformance.StrideFrames? = nil) throws -> Bool {
         guard cut.count>=3,cut.count<=1440, p.frameClock.rate == 24,
               let near = rig.drawnLimbs["近腿"],let far = rig.drawnLimbs["远腿"],
               near.count == 3,far.count == 3,Set(near+far).count == 6,
@@ -746,6 +756,9 @@ enum DirectorStage {
         let startY = base.anim.y.value(at:first)
         let travel = endX-startX, distance = abs(travel), direction = travel>0 ? 1.0 : -1.0
         guard distance>1, distance<=1920, abs(base.anim.y.value(at:last)-startY)<1e-5 else { return false }
+        if stride != nil {
+            guard continuous == nil,shutter,pivot == .zero,sx == 1,sy == 1,distance <= 96.000001 else { return false }
+        }
         if let continuous {
             guard shutter,pivot == .zero,sx == 1,sy == 1,
                   continuous.times.first==cut.lowerBound,continuous.times.last==cut.upperBound-1,
@@ -795,8 +808,11 @@ enum DirectorStage {
         var previousProgress = 0.0
         for time in times {
             try Task.checkCancellation()
-            let x = continuous?.pose(time*24).x ?? base.anim.x.value(at:time)
-            if continuous != nil {
+            let native = stride.map {
+                automaticStep(travel:travel,nearX:legs[0].toe.x,farX:legs[1].toe.x,window:$0,frame:time*24)
+            }
+            let x = native.map { startX+direction*$0.travelled } ?? continuous?.pose(time*24).x ?? base.anim.x.value(at:time)
+            if continuous != nil || native != nil {
                 candidate.layers[rig.base].anim.x.setKey(time:time,value:x,easing:.linear)
                 candidate.layers[rig.shadow].anim.x.setKey(time:time,value:x,easing:.linear)
             }
@@ -806,13 +822,26 @@ enum DirectorStage {
                   abs(base.anim.scaleX.value(at:time)-sx)<1e-7,
                   abs(base.anim.scaleY.value(at:time)-sy)<1e-7 else { return false }
             previousProgress = q
-            let step = ProfileStep(distance:distance,progress:max(0,min(1,q)),alternateCadence:continuous?.alternateCadence ?? false)
+            let step = native ?? ProfileStep(distance:distance,progress:max(0,min(1,q)),alternateCadence:continuous?.alternateCadence ?? false)
+            if native != nil {
+                // Swing opposite the advancing foot. Authored rotation tracks
+                // are applied after the solve and own their whole channel.
+                let swing = direction*step.armSwing*min(1,distance/72)*16
+                for label in ["近臂","远臂"] {
+                    let angle = label == "近臂" ? -swing : swing
+                    if let bone = rig.drawnLimbs[label]?.first, candidate.bones.indices.contains(bone) {
+                        candidate.bones[bone].anim.rotation.setKey(time:time,value:angle,easing:.linear)
+                    } else if let layer = rig.joints[label],candidate.layers.indices.contains(layer) {
+                        candidate.layers[layer].anim.rotation.setKey(time:time,value:angle,easing:.linear)
+                    }
+                }
+            }
             let targets = legs.enumerated().map { i,leg -> Vec2 in
                 let target = step.position(near:i==0)
                 let neutral = pivot+Vec2(startX,startY)+scaled(leg.toe-pivot)
                 return neutral+Vec2(direction*(step.travelled+target.offset),-target.lift)
             }
-            let endpoint = time == first || time == last
+            let endpoint = time == first || time == last || (stride != nil && (q <= 0 || q >= 1))
             let baselineY = startY+step.bodyRise
             var lo = -limit, hi = limit
             if !endpoint {
@@ -866,7 +895,7 @@ enum DirectorStage {
                       abs(Angle.difference(foot.rotation,leg.yaw))<1e-6,
                       m.apply(pose.boneTail(leg.foot)).distance(to:marks[i][j])<1e-5,
                       m.apply(pose.boneHead(leg.foot)).distance(to:marks[i][j]-scaled(leg.toe-leg.ankle))<1e-5 else { return false }
-                if continuous != nil {
+                if continuous != nil || stride != nil {
                     guard let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite,
                           ink.canvas.bounds.maxY<=startY+leg.toe.y+10 else { return false }
                 }
@@ -2901,13 +2930,53 @@ enum DirectorStage {
             allowsFit = DirectorStage.allowsPelvisAdjustment(FilmAgentStory.routingBrief(brief).lowercased())
         }
 
+        private func checkStride(_ motion:DirectorBoard.OriginalPerformance,cut:Range<Int>,
+                                 index:Int,parts:[DirectorPart]) throws {
+            let window = try motion.strideFrames(cut)
+            let bad = DirectionFailure("镜头 \(index+1) 的自动走位需要两条有效腿链，踝部高于脚尖，脚尖贴近地面。")
+            struct Leg {
+                let hip,ankle,toe:Vec2
+                let upper,lower:Double
+            }
+            let legs:[Leg] = try ["近腿","远腿"].map { name in
+                guard let part = parts.first(where:{ $0.joint == name }), let limb = part.limb,
+                      let toe = limb.end, abs(toe.y) <= 8, limb.tip.y < toe.y, limb.tip.y > part.pivot.y,
+                      limb.valid(from:part.pivot,in:part.art.bounds) else { throw bad }
+                return Leg(hip:part.pivot,ankle:limb.tip,toe:toe,upper:part.pivot.distance(to:limb.hinge),
+                           lower:limb.hinge.distance(to:limb.tip))
+            }
+            let travel = motion.travelPixels
+            let limit = min(legs[0].upper+legs[0].lower,legs[1].upper+legs[1].lower)*0.25
+            for tick in 1..<(2*(window.end-window.start)) {
+                let frame = Double(window.start)+Double(tick)/2
+                let step = DirectorStage.automaticStep(travel:travel,nearX:legs[0].toe.x,farX:legs[1].toe.x,
+                                                        window:window,frame:frame)
+                var low = -limit, high = limit
+                for (j,leg) in legs.enumerated() {
+                    let target = step.position(near:j == 0)
+                    let ankle = leg.ankle+Vec2(travel > 0 ? target.offset : -target.offset,-target.lift-step.bodyRise)
+                    guard let range = DirectorStage.drawnReachInterval(hip:leg.hip,ankle:ankle,
+                                                                      upper:leg.upper,lower:leg.lower) else { throw bad }
+                    low = max(low,range.lowerBound)
+                    high = min(high,range.upperBound)
+                }
+                guard low <= high else {
+                    throw DirectionFailure("镜头 \(index+1) 自动走位在第 \(frame-Double(cut.lowerBound)+1) 帧双腿无法同时落位，请调整髋膝比例和膝部弯曲。")
+                }
+            }
+        }
+
         func check(_ shot:DirectorBoard.Shot,index:Int,actor:Int,parts:[DirectorPart]) throws {
             typealias Motion = DirectorBoard.OriginalPerformance
             guard let motion = shot.originalPerformance?.first(where:{ $0.actor == actor }),
-                  let keys = motion.body else { return }
+                  motion.requiresLegs else { return }
             let bad = DirectionFailure("镜头 \(index+1) 的原创身体动作需要完整的双腿和可用的步点时钟。")
             guard cuts.indices.contains(index), motion.valid else { throw bad }
             let cut = cuts[index], travel = motion.travel ?? 0
+            if motion.automaticWalk {
+                return try checkStride(motion,cut:cut,index:index,parts:parts)
+            }
+            guard let keys = motion.body else { throw bad }
             let frames = try Motion.bodyFrames(keys,cut:cut,travel:travel)
             let steps = motion.steps ?? []
             let spans = steps.isEmpty ? [] : try Motion.stepFrames(steps,cut:cut,travel:travel)
@@ -3157,6 +3226,54 @@ enum DirectorStage {
         }
         p=candidate
         return times.count
+    }
+
+    /// Reopen the installed channels, including the interval of double
+    /// support. Do not infer an intact walk from the end mark or tags alone.
+    static func strideNotes(_ board:DirectorBoard,seconds:Int,in p:Project) throws -> [String] {
+        guard board.needsAutomaticWalk else { return [] }
+        try board.validateClock(seconds)
+        let cuts = board.cuts(seconds)
+        var notes = [String]()
+        for (i,shot) in board.shots.enumerated() {
+            guard let motion = shot.originalPerformance?.first(where:{ $0.automaticWalk }) else { continue }
+            let bad = DirectionFailure("镜头 \(i+1) 的自动走位、落脚或停顿与分镜不一致。")
+            guard board.cast.count == 1, motion.actor == 0, shot.end.count == 1,
+                  let root = p.layers.first(where:{ $0.parentID == nil && $0.name == board.cast[0].name &&
+                      $0.tags.contains("director:drawn-rig") }) else { throw bad }
+            let cut = cuts[i], window = try motion.strideFrames(cut)
+            let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
+            guard let first = times.first, times.count <= 1440,
+                  p.layers.count+p.bones.count <= 1_500_000/times.count else { throw bad }
+            let rest = Pose(project:p,time:first)
+            let travel = motion.travelPixels, x = Double(shot.end[0])*19.2-travel
+            let origin = Vec2(x,root.anim.y.value(at:first))
+            let feet:[(Layer,Bone)] = try ["近腿","远腿"].map { label in
+                let layers = p.layers.filter { $0.parentID == root.id && $0.name == root.name+" · "+label }
+                guard layers.count == 1,let layer = layers.first,layer.boundBoneIDs.count == 3,
+                      let id = layer.boundBoneIDs.last,let foot = p.bone(id),foot.tags.contains("director:foot") else { throw bad }
+                return (layer,foot)
+            }
+            let toes = feet.map { rest.restTail($0.1) }
+            for t in times {
+                try Task.checkCancellation()
+                let step = automaticStep(travel:travel,nearX:toes[0].x,farX:toes[1].x,window:window,frame:t*24)
+                let pose = Pose(project:p,time:t)
+                let sign = travel > 0 ? 1.0 : -1.0
+                guard abs(root.anim.x.value(at:t)-x-sign*step.travelled) < 1e-5 else { throw bad }
+                for (j,pair) in feet.enumerated() {
+                    let (layer,bone) = pair
+                    let target = step.position(near:j == 0)
+                    let base = origin+Vec2(sign*(step.travelled+target.offset),-target.lift)
+                    guard pose.isVisible(layer),let matrix = pose.layerTransform[layer.id],
+                          pose.boneWorld[bone.id] != nil,!pose.inactiveBoneIDs.contains(bone.id),
+                          matrix.apply(pose.boneHead(bone)).distance(to:base+rest.restHead(bone)) < 1e-4,
+                          matrix.apply(pose.boneTail(bone)).distance(to:base+toes[j]) < 1e-4 else { throw bad }
+                }
+            }
+            notes.append("镜 \(i+1) · 自动两步走位 · 双脚停顿 \(window.resume-window.plant) 帧 · \(times.count) 个踝部和脚尖采样通过")
+        }
+        return notes
     }
 
     /// After all cuts have been authored, verify the actual final placement.
@@ -4076,7 +4193,17 @@ enum DirectorStage {
                 func bake(_ motion:DirectorBoard.OriginalPerformance) throws -> (project:Project,samples:Int,support:Int,collision:OriginalCollisionReport?) {
                     try motion.validateTiming(cut)
                     var candidate=p
-                    let samples=motion.curves.isEmpty ? 0 : try applyOriginalPerformance(motion,rig:rig,cut:cut,in:&candidate)
+                    var samples = 0
+                    if motion.automaticWalk {
+                        let window = try motion.strideFrames(cut)
+                        guard try lockDrawnWalk(rig,cut:cut,in:&candidate,shutter:true,stride:window) else {
+                            throw DirectionFailure("镜 \(k+1) 的自动走位未通过双腿 IK 和脚底接触检查，请缩短步幅或调整角色腿部。")
+                        }
+                        samples = try drawnWalkSampleTimes(cut,in:candidate,shutter:true).count
+                    }
+                    if !motion.curves.isEmpty {
+                        samples = try applyOriginalPerformance(motion,rig:rig,cut:cut,in:&candidate)
+                    }
                     let support=try applyOriginalSupport(motion,rig:rig,cut:cut,in:&candidate)
                     let collision=try auditOriginalCollision(rig,cut:cut,in:candidate)
                     return (candidate,samples,support,collision)
@@ -4135,6 +4262,7 @@ enum DirectorStage {
                         p.layers[rig.base].tags.append("director:balance-proxy:\(k+1):\(r.supported):\(r.outside):\(r.dynamicSamples):\(r.dynamicOutside):\(r.worstMargin)")
                     } else { try tagDrawnBalance(rig,shot:k+1,cut:cut,in:&p) }
                 }
+                if performance.automaticWalk { try tagDrawnBalance(rig,shot:k+1,cut:cut,in:&p) }
                 if let distance=performance.travel {
                     p.layers[rig.base].tags.append("director:original-travel:\(k+1):\(distance)")
                 }
@@ -4294,6 +4422,7 @@ enum DirectorStage {
         _ = try handshakeNotes(board,seconds:seconds,in:p)
         _ = try throwNotes(board,seconds:seconds,in:p)
         _ = try handoffNotes(board,seconds:seconds,in:p)
+        _ = try strideNotes(board,seconds:seconds,in:p)
         _ = try originalPerformanceNotes(board,in:p)
         let alternates = try installActorAngles(board,cuts:cuts,blocking:blocking,walks:walks,rigs:rigs,
                                                 sources:sources,art:actorAngles,possessions:possessions,original:original,in:&p)

@@ -705,6 +705,51 @@ struct DirectorBoard: Codable, Equatable {
         // Opt-in for generated stationary weight shifts only. Never move
         // an ankle, retime a key or stretch a bone to satisfy a reach limit.
         var allowPelvisFit:Bool? = nil
+
+        // A travel-only performance delegates both legs and the pelvis to
+        // the native solver. Never replace a partially authored pair.
+        struct Stride:Codable,Equatable {
+            let start:Int
+            let plant:Int
+            let resume:Int
+            let end:Int
+            var valid:Bool {
+                (0...100).contains(start) && (0...100).contains(plant) &&
+                (0...100).contains(resume) && (0...100).contains(end) &&
+                plant-start >= 12 && resume >= plant && end-resume >= 12
+            }
+        }
+        var stride:Stride? = nil
+        var automaticWalk:Bool { travel != nil && body == nil && steps == nil }
+        var requiresLegs:Bool { body != nil || automaticWalk }
+
+        struct StrideFrames {
+            let start,plant,resume,end:Int
+            func progress(_ frame:Double) -> Double {
+                func eased(_ a:Int,_ b:Int) -> Double {
+                    let t = max(0,min(1,(frame-Double(a))/Double(b-a)))
+                    return t*t*(3-2*t)
+                }
+                if frame < Double(plant) { return 0.5*eased(start,plant) }
+                return 0.5+0.5*eased(resume,end)
+            }
+        }
+        func strideFrames(_ cut:Range<Int>) throws -> StrideFrames {
+            let bad = DirectionFailure("自动走位需要 24–240 帧，两步各至少 10 帧，停顿须为零或至少两帧，请延长镜头或缩短位移。")
+            let timing = stride ?? Stride(start:0,plant:50,resume:50,end:100)
+            guard automaticWalk,valid,cut.lowerBound >= 0,(24...240).contains(cut.count) else { throw bad }
+            func at(_ percent:Int) -> Int { cut.lowerBound+((cut.count-1)*percent+50)/100 }
+            let window = StrideFrames(start:at(timing.start),plant:at(timing.plant),resume:at(timing.resume),end:at(timing.end))
+            let shortest = min(window.plant-window.start,window.end-window.resume)
+            // Progress eases once for the root and again for the swing.
+            // Bound peak horizontal and vertical toe speeds, not averages.
+            let duration = Double(shortest)/24
+            let lift = 25*min(1,abs(travelPixels)/72)
+            guard shortest >= 10, timing.resume == timing.plant || window.resume-window.plant >= 2,
+                  2.25*abs(travelPixels) <= 180*duration,
+                  1.5*Double.pi*lift <= 200*duration else { throw bad }
+            return window
+        }
         func scaled(_ gain:Double) throws -> Self {
             guard valid,travel==nil,gain.isFinite,(0.70...1.10).contains(gain) else { throw DirectionFailure("原创动作返修幅度无效。") }
             var result=Self(actor:actor,curves:curves.map { curve in
@@ -742,6 +787,7 @@ struct DirectorBoard: Codable, Equatable {
                 // Preserve planted targets, order and timing. Only swing lift changes.
                 result.steps=steps.map { Step(foot:$0.foot,start:$0.start,end:$0.end,x:$0.x,lift:scaledInt($0.lift)) }
             case .earlier,.later:
+                guard !automaticWalk else { throw DirectionFailure("自动走位的落脚和停顿已锁定，请在分镜中调整 stride。") }
                 let pivot=correction == .earlier ? (moderated ? 46 : 42) : (moderated ? 54 : 58)
                 func mapped(_ at:Int)->Int { Self.retimedPercentage(at,midpoint:pivot) }
                 result=Self(body:body?.map { BodyKey(at:mapped($0.at),x:$0.x,y:$0.y,lean:$0.lean) },
@@ -750,6 +796,7 @@ struct DirectorBoard: Codable, Equatable {
             default: throw DirectionFailure("不支持的原创动作返修。")
             }
             result.allowPelvisFit=allowPelvisFit
+            result.stride=stride
             guard result.valid,result != self else { throw DirectionFailure("指定动作返修无实际变化或破坏了原动作边界。") }
             return result
         }
@@ -765,6 +812,7 @@ struct DirectorBoard: Codable, Equatable {
                 return Curve(joint:curve.joint,keys:curve.keys.map { Key(at:$0.at,degrees:Int((Double($0.degrees)*Double(percent)/100).rounded())) })
             })
             result.allowPelvisFit=allowPelvisFit
+            result.stride=stride
             guard result.valid,result != self else { throw DirectionFailure("原生避让不能产生有效手臂曲线。") }
             return result
         }
@@ -776,24 +824,35 @@ struct DirectorBoard: Codable, Equatable {
         func validateTiming(_ cut:Range<Int>) throws {
             guard valid else { throw DirectionFailure("原创动作结构无效。") }
             for curve in curves { _ = try curve.frames(cut) }
+            if automaticWalk { _ = try strideFrames(cut) }
             if let body { _ = try Self.bodyFrames(body,cut:cut,travel:travel ?? 0) }
             if let steps { _ = try Self.stepFrames(steps,cut:cut,travel:travel ?? 0) }
         }
         var valid:Bool {
-            (!curves.isEmpty || body != nil) && curves.count<=Joint.allCases.count &&
-                Set(curves.map(\.joint)).count==curves.count && curves.allSatisfy(\.valid) && (body.map { Self.validBody($0,travel:travel ?? 0) } ?? true) &&
-                (steps.map { body != nil && Self.validSteps($0,travel:travel ?? 0) } ?? true) &&
-                (travel.map { $0 != 0 && Self.travelGoal($0) != nil && body != nil && steps != nil } ?? true) &&
-                (allowPelvisFit != true || (body != nil && steps == nil && travel == nil)) &&
-                (allowOverlapRepair != true || (avoidSelfOverlap==true && curves.contains(where:{$0.joint != .head})))
+            guard !curves.isEmpty || requiresLegs, curves.count <= Joint.allCases.count,
+                  Set(curves.map(\.joint)).count == curves.count, curves.allSatisfy(\.valid),
+                  allowPelvisFit != true || (body != nil && steps == nil && travel == nil),
+                  allowOverlapRepair != true || (avoidSelfOverlap==true && curves.contains(where:{$0.joint != .head})) else { return false }
+            if let travel {
+                guard travel != 0, Self.travelGoal(travel) != nil else { return false }
+                if automaticWalk { return stride?.valid ?? true }
+                guard body != nil, steps != nil else { return false }
+            }
+            if stride != nil { return false }
+            if let body, !Self.validBody(body,travel:travel ?? 0) { return false }
+            if let steps, body == nil || !Self.validSteps(steps,travel:travel ?? 0) { return false }
+            return true
         }
     }
 
     func performanceJoints(_ actor:Int) -> Set<OriginalPerformance.Joint> {
         Set(shots.flatMap { ($0.originalPerformance ?? []).filter { $0.actor==actor }.flatMap { $0.curves.map(\.joint) } })
     }
+    var needsAutomaticWalk:Bool {
+        shots.contains { shot in shot.originalPerformance?.contains(where:{ $0.automaticWalk }) == true }
+    }
     func needsPerformanceSupport(_ actor:Int)->Bool {
-        shots.contains { shot in shot.originalPerformance?.contains(where:{$0.actor==actor && $0.body != nil}) == true }
+        shots.contains { shot in shot.originalPerformance?.contains(where:{$0.actor==actor && $0.requiresLegs}) == true }
     }
     func needsSeparatedPerformance(_ actor:Int)->Bool {
         shots.contains { $0.avoidActorOverlap==true || $0.originalPerformance?.contains(where:{$0.actor==actor && $0.avoidSelfOverlap==true}) == true }
@@ -815,6 +874,9 @@ struct DirectorBoard: Codable, Equatable {
             let lean = poses.map { abs($0.lean) }.max() ?? 0
             let lift = steps.map(\.lift).max() ?? 0
             text += "\nMotion range across shots (separate maxima): body rises \(rise) px, shifts horizontally \(shift) px, leans \(lean) degrees, foot lifts \(lift) px. Draw the neutral pose with leg reach in reserve, not these extremes."
+        }
+        if shots.contains(where:{ $0.originalPerformance?.contains(where:{ $0.actor == actor && $0.automaticWalk }) == true }) {
+            text += "\nFor native walking, draw a side-view biped with both feet resting at y=0. Both ankles must be above the toes. Keep the two legs independently articulated, with gently flexed knees."
         }
         if needsSeparatedPerformance(actor) { text += "\nFor the separated-limb performance, draw both arms and both legs with explicit shoulder/elbow/wrist/palm and hip/knee/ankle/toe landmarks (six limb integers for each), plus a distinct torso. Preserve the intended neutral silhouette." }
         return text
@@ -1724,7 +1786,7 @@ struct DirectorBoard: Codable, Equatable {
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only. Include top-level artDirection (1–360 characters) describing a single story-specific art direction: visual genre, line and shape language, color palette, material, proportions and key light. All character, scene and prop artists will receive this same direction. Do not rely on generic quality adjectives.
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
-    For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. Omit originalPerformance in the shot with a prop, carry or contact. Other shots may retain originalPerformance, including walking before a pickup or after a decorative reveal. Omit travelling originalPerformance while the actor still holds an item from an earlier shot, even if carry is omitted. For 动作接切 omit originalPerformance on the matched pair only. For 切回【 or 接回原场 omit it on the returning shot only. Preserve independent acting in other shots, especially hesitation and reactions. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] only with body. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Then both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Supply the entire original body and steps, allow adequate time. This is a short planted step-together walk, not an action match or a full run. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
+    For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. Omit originalPerformance in the shot with a prop, carry or contact. Other shots may retain originalPerformance, including walking before a pickup or after a decorative reveal. Omit travelling originalPerformance while the actor still holds an item from an earlier shot, even if carry is omitted. For 动作接切 omit originalPerformance on the matched pair only. For 切回【 or 接回原场 omit it on the returning shot only. Preserve independent acting in other shots, especially hesitation and reactions. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] with body or native travel. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Prefer native steps: use "originalPerformance":[{"actor":0,"travel":2}] for a 2% rightward walk. Omit body and steps together. Optional head or arm curves can play over the walk. For hesitation add "stride":{"start":8,"plant":38,"resume":62,"end":94} with integer shot percentages: first foot lands at plant, both feet stay down until resume, second foot lands at end. Allow 2–10 seconds, at least 1.25 seconds per moving step for larger travel. No stride with manual body or steps. If the story specifies individual foot goals, supply BOTH body and steps instead. In manual mode both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Both modes describe a short planted step-together walk. Reserve action matches and runs for separate shots. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
     Optional shot "listenerReaction":{"actor":1,"toward":0} gives one stationary drawn actor a subtle editable head tilt toward a specific acting partner during a quiet reaction beat. Use only if the listener is visible and reacting to another named cast member. Both roles are zero-based, distinct. Use 静候 or 表情 for the listener. In 全景/双人 only, the partner (toward) may simultaneously have a stationary originalPerformance with 表情 OR a gestureTiming with its corresponding move. Other actors stay quiet. The listener reacts automatically to a timed gesture. For story-specific beats use optional nested "listenerReaction":{"actor":1,"toward":0,"timing":{"start":36,"peak":52,"release":74,"end":95,"strength":75}}. Design the onset, rise, pause and return for this story, not a fixed rhythm. Integers 0–100 percent, three gaps >= 10,5,10 percent and at least 3,2,3 frames respectively. Strength 40–100 percent. Keep all actors stationary for at least one second. Omit for attachments, travel, props, contact, scene recalls, action matches or turns.
     For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
@@ -1908,6 +1970,27 @@ struct DirectorBoard: Codable, Equatable {
             let end = (index+1)*12 + used*spare/sum
             defer { cursor = end }
             return cursor..<end
+        }
+    }
+}
+
+// The director may specify only actor and travel. Preserve strict type
+// checks for any channels it did supply and keep memberwise construction.
+extension DirectorBoard.OriginalPerformance {
+    init(from decoder:Decoder) throws {
+        let box = try decoder.container(keyedBy:CodingKeys.self)
+        actor = try box.decode(Int.self,forKey:.actor)
+        travel = try box.decodeIfPresent(Int.self,forKey:.travel)
+        body = try box.decodeIfPresent([BodyKey].self,forKey:.body)
+        steps = try box.decodeIfPresent([Step].self,forKey:.steps)
+        stride = try box.decodeIfPresent(Stride.self,forKey:.stride)
+        avoidSelfOverlap = try box.decodeIfPresent(Bool.self,forKey:.avoidSelfOverlap)
+        allowOverlapRepair = try box.decodeIfPresent(Bool.self,forKey:.allowOverlapRepair)
+        allowPelvisFit = try box.decodeIfPresent(Bool.self,forKey:.allowPelvisFit)
+        if !box.contains(.curves), travel != nil, body == nil, steps == nil {
+            curves = []
+        } else {
+            curves = try box.decode([Curve].self,forKey:.curves)
         }
     }
 }
@@ -2486,6 +2569,12 @@ struct DirectorVisualReview: Decodable {
         var peaks=Set<Int>(),landings=Set<Int>(),poses=Set<Int>()
         for performance in performances {
             try performance.validateTiming(cut)
+            if performance.automaticWalk {
+                let window = try performance.strideFrames(cut)
+                peaks.insert((window.start+window.plant)/2)
+                peaks.insert((window.resume+window.end)/2)
+                landings.insert((window.plant+window.resume)/2)
+            }
             if let steps=performance.steps {
                 let spans=try Performance.stepFrames(steps,cut:cut,travel:performance.travel ?? 0)
                 for span in spans {

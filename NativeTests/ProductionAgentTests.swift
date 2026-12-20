@@ -1150,6 +1150,83 @@ extension ProductionAgentTests {
         }
     }
 
+    func testTravelOnlyWalkDecodingClockAndReview() throws {
+        typealias P = DirectorBoard.OriginalPerformance
+        let raw = Data(#"{"actor":0,"travel":-3}"#.utf8)
+        var walk = try JSONDecoder().decode(P.self,from:raw)
+        XCTAssertTrue(walk.valid && walk.automaticWalk)
+        XCTAssertEqual(walk.curves,[])
+        XCTAssertThrowsError(try walk.validateTiming(0..<20))
+        XCTAssertThrowsError(try walk.validateTiming(0..<241))
+        XCTAssertThrowsError(try JSONDecoder().decode(P.self,from:Data(#"{"actor":0,"travel":2,"curves":false}"#.utf8)))
+        walk.stride = .init(start:10,plant:40,resume:60,end:90)
+        walk.curves = [standingCurve]
+        let cut = 48..<149
+        try walk.validateTiming(cut)
+        let window = try walk.strideFrames(cut)
+        XCTAssertEqual(window.progress(50.5),0)
+        XCTAssertEqual(window.progress(91.25),0.5)
+        XCTAssertEqual(window.progress(123),0.75,accuracy:1e-8)
+        XCTAssertEqual(window.progress(139),1)
+        XCTAssertEqual(try DirectorVisualReview.reviewFrames(cut,performances:[walk]),[73,98,123])
+        XCTAssertEqual(try walk.revised(.armsSofter).stride,walk.stride)
+        XCTAssertThrowsError(try walk.revised(.earlier))
+        XCTAssertEqual(try JSONDecoder().decode(P.self,from:JSONEncoder().encode(walk)),walk)
+        walk.stride = .init(start:10,plant:40,resume:41,end:90)
+        XCTAssertThrowsError(try walk.validateTiming(cut))
+        walk.stride = .init(start:10,plant:70,resume:60,end:90)
+        XCTAssertFalse(walk.valid)
+        let manual = try XCTUnwrap(walkingBoard().shots[0].originalPerformance?.first)
+        XCTAssertFalse(manual.automaticWalk)
+        walk.stride = nil
+        walk.steps = manual.steps
+        XCTAssertFalse(walk.valid)
+        walk.steps = nil
+        walk.body = manual.body
+        walk.travel = 2
+        XCTAssertFalse(walk.valid)
+        walk.steps = manual.steps
+        XCTAssertTrue(walk.valid)
+        walk.stride = .init(start:0,plant:50,resume:50,end:100)
+        XCTAssertFalse(walk.valid)
+    }
+
+    func testAutomaticWalkHoldsBothFeetAndRecoversAuthoredHeadOnReopen() throws {
+        typealias P = DirectorBoard.OriginalPerformance
+        let head = P.Curve(joint:.head,keys:[.init(at:0,degrees:0),.init(at:50,degrees:8),.init(at:100,degrees:0)])
+        for travel in [-2,2] {
+            var board = walkingBoard()
+            var walk = P(travel:travel,actor:0,curves:[head])
+            walk.stride = .init(start:10,plant:40,resume:60,end:90)
+            board.shots[0].originalPerformance = [walk]
+            for i in board.shots.indices { board.shots[i].end = [34+travel] }
+            board.lockedShotFrames = [101,43,48]
+            let clock = board.cuts(8)
+            XCTAssertTrue(board.omitUnusablePerformances(brief:stroll,cuts:clock).isEmpty)
+            let parts = trialBiped(knee:15)
+            let trial = DirectorStage.SupportTrial(cuts:clock,brief:stroll)
+            try board.requirePerformanceArt(0,parts:parts,trial:trial)
+            let lostLeg = board.omittingUnsupportedPerformances(actor:0,parts:DirectorFixture.drawing,trial:trial)
+            XCTAssertEqual(lostLeg.curves,[1])
+            XCTAssertEqual(lostLeg.board.shots[0].end,[34+travel])
+            let film = try DirectorStage.compile(board,brief:stroll,seconds:8,sources:[.drawing(parts)],
+                                                 original:Project(),includeScenery:false)
+            var reopened = try ProjectFile.decode(JSONEncoder().encode(film))
+            let notes = try DirectorStage.strideNotes(board,seconds:8,in:reopened)
+            XCTAssertTrue(notes.first?.contains("停顿 20 帧") == true)
+            let root = try XCTUnwrap(reopened.layers.first { $0.name == "林舟" })
+            let t = reopened.frameClock.seconds(50)
+            XCTAssertEqual(root.anim.x.value(at:t),(34+Double(travel)/2)*19.2,accuracy:1e-5)
+            let face = try XCTUnwrap(reopened.layers.first { $0.name == "林舟 · 头" })
+            XCTAssertEqual(face.anim.rotation.value(at:t),8,accuracy:1e-5)
+            let layer = try XCTUnwrap(reopened.layers.first { $0.name == "林舟 · 近腿" })
+            let foot = try XCTUnwrap(reopened.bones.firstIndex { $0.id == layer.boundBoneIDs.last })
+            let angle = reopened.bones[foot].anim.rotation.value(at:t)
+            reopened.bones[foot].anim.rotation.setKey(time:t,value:angle+8,easing:.linear)
+            XCTAssertThrowsError(try DirectorStage.strideNotes(board,seconds:8,in:reopened))
+        }
+    }
+
     func testSupportTrialUsesActualCutAndPreservesIndependentHeadCurve() throws {
         typealias P = DirectorBoard.OriginalPerformance
         let head = P.Curve(joint:.head,keys:[.init(at:0,degrees:0),.init(at:50,degrees:8),.init(at:100,degrees:0)])
