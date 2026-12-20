@@ -2267,7 +2267,10 @@ extension AppModel {
                             phase = "角色原画 · "+view.angle.label
                             let anchor = try DirectorIdentityAnchor(parts:parts)
                             let master = try modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
-                            let previous = bank[view.angle] ?? resume?.actorAngles[view]
+                            // A locked established view takes precedence even
+                            // over this episode's partly saved working copy.
+                            let protectedView=lockedColors.isEmpty ? nil : pinned?.angles?[view.angle]
+                            let previous = protectedView ?? bank[view.angle] ?? resume?.actorAngles[view]
                             let opposite = DirectorBoard.ActorView(actor:i,angle:view.angle == .front ? .back : .front)
                             let other = actorAngles[opposite]
                             let drawing: [DirectorPart]
