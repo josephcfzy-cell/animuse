@@ -2880,6 +2880,83 @@ enum DirectorStage {
         return drop
     }
 
+    // The same exact-motion requests disable automatic compensation both
+    // when commissioning a drawing and when baking the final performance.
+    static let explicitMotion = ["角度","度数","幅度","定时","时序","同步","伸直","触碰","接触","精确","exact","angle","amplitude","timing","touch","reach"]
+    static func allowsPelvisAdjustment(_ text:String) -> Bool {
+        let locked = explicitMotion + ["像素","高度","位移","帧","同步","pixel","height","position"]
+        return !locked.contains(where:text.contains)
+    }
+
+    /// Reject drawings that cannot reach the requested steps before paying
+    /// for more assets. Drawn rigs use stage coordinates and unit scale.
+    /// This solves reach only. Final IK checks shutter samples, angular
+    /// limits, balance, skin and floor contacts on the installed project.
+    struct SupportTrial {
+        let cuts:[Range<Int>]
+        let allowsFit:Bool
+
+        init(cuts:[Range<Int>],brief:String) {
+            self.cuts = cuts
+            allowsFit = DirectorStage.allowsPelvisAdjustment(FilmAgentStory.routingBrief(brief).lowercased())
+        }
+
+        func check(_ shot:DirectorBoard.Shot,index:Int,actor:Int,parts:[DirectorPart]) throws {
+            typealias Motion = DirectorBoard.OriginalPerformance
+            guard let motion = shot.originalPerformance?.first(where:{ $0.actor == actor }),
+                  let keys = motion.body else { return }
+            let bad = DirectionFailure("镜头 \(index+1) 的原创身体动作需要完整的双腿和可用的步点时钟。")
+            guard cuts.indices.contains(index), motion.valid else { throw bad }
+            let cut = cuts[index], travel = motion.travel ?? 0
+            let frames = try Motion.bodyFrames(keys,cut:cut,travel:travel)
+            let steps = motion.steps ?? []
+            let spans = steps.isEmpty ? [] : try Motion.stepFrames(steps,cut:cut,travel:travel)
+            let fit = allowsFit && motion.allowPelvisFit == true && steps.isEmpty && travel == 0
+            struct Leg {
+                let name:String
+                let hip,ankle:Vec2
+                let upper,lower:Double
+            }
+            let legs:[Leg] = try ["近腿","远腿"].map { name in
+                guard let part = parts.first(where:{ $0.joint == name }), let limb = part.limb,
+                      limb.end != nil,limb.tip.y > part.pivot.y,
+                      limb.valid(from:part.pivot,in:part.art.bounds) else { throw bad }
+                return Leg(name:name,hip:part.pivot,ankle:limb.tip,
+                           upper:part.pivot.distance(to:limb.hinge),lower:limb.hinge.distance(to:limb.tip))
+            }
+            var limits = [ClosedRange<Double>](), times = [Double]()
+            for tick in 0...((cut.count-1)*2) {
+                if tick.isMultiple(of:64) { try Task.checkCancellation() }
+                let frame = Double(cut.lowerBound)+Double(tick)/2
+                guard let body = Motion.bodySample(keys,frames:frames,frame:frame,travel:travel) else { throw bad }
+                var low = 0.0, high = min(8.0,48-body.y)
+                for (j,leg) in legs.enumerated() {
+                    let hip = leg.hip.rotated(by:body.lean*Angle.deg2rad)+Vec2(body.x,body.y)
+                    var ankle = leg.ankle
+                    if !steps.isEmpty {
+                        guard let goal = Motion.footSample(steps,spans:spans,foot:j == 0 ? .near : .far,
+                                                           frame:frame,travel:travel) else { throw bad }
+                        ankle = ankle+Vec2(goal.x,goal.y)
+                    }
+                    if fit, let range = DirectorStage.plantedDrop(hip:hip,ankle:ankle,upper:leg.upper,lower:leg.lower) {
+                        low = max(low,range.lowerBound)
+                        high = min(high,range.upperBound)
+                        if low <= high { continue }
+                    } else if !fit {
+                        let distance = hip.distance(to:ankle)
+                        if distance >= abs(leg.upper-leg.lower)-1e-6,
+                           distance <= leg.upper+leg.lower+1e-6 { continue }
+                    }
+                    throw DirectionFailure("镜头 \(index+1) 内第 \(frame-Double(cut.lowerBound)+1) 帧，\(leg.name)无法够到指定脚踝位置。请保留角色外形和脚底位置，调整髋、膝、踝与腿部轮廓，给屈膝留出余量。")
+                }
+                if fit { limits.append(low...high); times.append(frame/24) }
+            }
+            if fit, DirectorStage.plantedEnvelope(limits,times:times) == nil {
+                throw DirectionFailure("镜头 \(index+1) 双脚固定时骨盆无法平顺补偿，请让双膝在原画中自然微屈，保留双脚位置。")
+            }
+        }
+    }
+
     /// Resolve an authored root path while keeping both original toe and
     /// ankle goals in world space. Each leg sees the SAME root placement.
     /// Recompute both chains from the inverse evaluated layer transform,
@@ -4005,12 +4082,10 @@ enum DirectorStage {
                     return (candidate,samples,support,collision)
                 }
                 var appliedPercent:Int?
-                let explicitMotion=["角度","度数","幅度","定时","时序","同步","伸直","触碰","接触","精确","exact","angle","amplitude","timing","touch","reach"]
                 let routeBrief=FilmAgentStory.routingBrief(brief).lowercased()
                 var fitted=performance
-                let locked=explicitMotion+["像素","高度","位移","帧","同步","pixel","height","position"]
                 let adjustsBody=gain != nil && gain != .armsSofter && gain != .armsStronger
-                if adjustsBody || locked.contains(where:routeBrief.contains) { fitted.allowPelvisFit=nil }
+                if adjustsBody || !allowsPelvisAdjustment(routeBrief) { fitted.allowPelvisFit=nil }
                 var baked=try bake(fitted)
                 if performance.avoidSelfOverlap==true,performance.allowOverlapRepair==true,gain==nil,
                    let collision=baked.collision,collision.flagged>0,

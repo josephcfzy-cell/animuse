@@ -1735,6 +1735,7 @@ extension AppModel {
                 // drawing was paid for. It is settled once more against the
                 // artwork that came back: a curve for an arm the drawing never
                 // articulated leaves its shot, and the shot keeps its moves.
+                let trial = DirectorStage.SupportTrial(cuts:voicePlan.paced(board).cuts(seconds),brief:brief)
                 var staged = board
                 for (i, role) in board.cast.enumerated() {
                     try check()
@@ -1757,7 +1758,7 @@ extension AppModel {
                         else { try DirectorDrawing.requireArm(board.needsTimedArm(i),in:reused) }
                         if needsMouth, actor?.mouths == nil {
                             update("补绘已选演员的口型",0.25,"校验原演员的部件、比例和主色")
-                            let art = try await client.redrawOriginalActor(i,board:board,speaking:true,original:.drawing(reused))
+                            let art = try await client.redrawOriginalActor(i,board:board,speaking:true,original:.drawing(reused),trial:trial)
                             try check()
                             sources.append(.drawing(art.parts))
                             drawnMouths[i] = art.mouths
@@ -1789,7 +1790,7 @@ extension AppModel {
                                 },
                                 // Acting that needs an articulated arm earns the
                                 // drawing a correction on every attempt but the last.
-                                allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true) })
+                                allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true,trial:trial) })
                             try check()
                             let art = try drawing.checked()
                             drawnMouths[i] = art.poses
@@ -1806,7 +1807,7 @@ extension AppModel {
                                     if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                 },
-                                allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true) })
+                                allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true,trial:trial) })
                             try check()
                             let parts = try drawing.parts()
                             hold?.drawings[i] = parts
@@ -1814,10 +1815,20 @@ extension AppModel {
                         }
                     }
                     if case .drawing(let parts) = sources[i] {
-                        let settled = staged.omittingUnsupportedPerformances(actor: i, parts: parts)
+                        let settled = staged.omittingUnsupportedPerformances(actor: i, parts: parts, trial: trial)
+                        try check()
+                        if staged.needsPerformanceSupport(i) {
+                            let reduced = settled.curves.filter { number in
+                                let motions = staged.shots[number-1].originalPerformance ?? []
+                                return motions.contains { $0.actor == i && $0.body != nil } &&
+                                    settled.board.shots[number-1].originalPerformance?.contains { $0.actor == i && $0.body != nil } != true
+                            }
+                            let note = reduced.isEmpty ? "腿部可达性检查通过" : "镜头 " + reduced.map(String.init).joined(separator:"、") + " 的身体动作未通过原画检查"
+                            filmAgent.steps.append("动作试摆 · " + role.name + " · " + note)
+                        }
                         for number in settled.curves {
                             let retained = settled.board.shots[number-1].originalPerformance?.contains { $0.actor == i } == true
-                            let detail = retained ? "部分关节无法绑定，已保留可执行的表演，请核对动作。" : "原画缺少所需关节，已改用基础动作。"
+                            let detail = retained ? "部分关节或步点不适配，已保留可执行的表演，请核对动作。" : "原画关节或活动范围不满足要求，已改用基础动作。"
                             motionWarnings[number-1,default:[]].append(role.name+" · "+detail)
                         }
                         for number in settled.separation {
@@ -1826,7 +1837,7 @@ extension AppModel {
                         if !settled.curves.isEmpty {
                             let shots = settled.curves.map(String.init).joined(separator: "、")
                             trace.step("原画 · \(role.name) · 本机省略原创表演 · 镜头 \(settled.curves)")
-                            filmAgent.steps.append("镜头 " + shots + " · \(role.name) 的原画关节不足，已保留可执行的动作")
+                            filmAgent.steps.append("镜头 " + shots + " · \(role.name) 的原画与部分动作不匹配，已保留可执行的动作")
                         }
                         if !settled.separation.isEmpty {
                             trace.step("原画 · \(role.name) · 本机取消多角色分离约束 · 镜头 \(settled.separation)")
@@ -1964,7 +1975,8 @@ extension AppModel {
                             try check()
                             return
                         }
-                        let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil,original:revisedSources[i])
+                        let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil,original:revisedSources[i],
+                                                                        trial:DirectorStage.SupportTrial(cuts:board.cuts(seconds),brief:brief))
                         try check()
                         revisedSources[i] = .drawing(art.parts)
                         drawnMouths[i] = art.mouths

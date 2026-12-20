@@ -1141,6 +1141,62 @@ extension ProductionAgentTests {
     }
     private var stroll: String { "角色向右小步行走，然后停下。" }
 
+    private func trialBiped(knee:Double) -> [DirectorPart] {
+        DirectorFixture.drawing.filter { $0.joint != "尾" }.map { part in
+            guard part.joint.hasSuffix("腿") else { return part }
+            let x = part.pivot.x
+            let offset = part.joint == "近腿" ? knee : -knee
+            return part.withLimb(.init(hinge:Vec2(x+offset,-70),tip:Vec2(x,-20),end:Vec2(x,-1)))
+        }
+    }
+
+    func testSupportTrialUsesActualCutAndPreservesIndependentHeadCurve() throws {
+        typealias P = DirectorBoard.OriginalPerformance
+        let head = P.Curve(joint:.head,keys:[.init(at:0,degrees:0),.init(at:50,degrees:8),.init(at:100,degrees:0)])
+        let keys:[P.BodyKey] = [.init(at:0,x:0,y:0,lean:0),.init(at:50,x:0,y:-4,lean:0),.init(at:100,x:0,y:0,lean:0)]
+        var motion = P(body:keys,actor:0,curves:[head])
+        var board = performingBoard()
+        board.shots[1].originalPerformance = [motion]
+        let clock = cuts([12,97,36,36,36,36])
+        let trial = DirectorStage.SupportTrial(cuts:clock,brief:"抬头")
+        let straight = trialBiped(knee:0), bent = trialBiped(knee:15)
+        XCTAssertTrue(board.performanceArtInstruction(0).contains("body rises 4 px"))
+        XCTAssertFalse(board.performanceArtInstruction(1).contains("body rises"))
+        XCTAssertNoThrow(try board.requirePerformanceArt(0,parts:straight))
+        XCTAssertThrowsError(try board.requirePerformanceArt(0,parts:straight,trial:trial)) { error in
+            XCTAssertTrue((error as? DirectionFailure)?.message.contains("镜头 2") == true)
+        }
+        XCTAssertNoThrow(try board.requirePerformanceArt(0,parts:bent,trial:trial))
+        let fallback = board.omittingUnsupportedPerformances(actor:0,parts:straight,trial:trial)
+        XCTAssertEqual(fallback.curves,[2])
+        let kept = try XCTUnwrap(fallback.board.shots[1].originalPerformance?.first)
+        XCTAssertNil(kept.body)
+        XCTAssertEqual(kept.curves,[head])
+        motion.allowPelvisFit = true
+        board.shots[1].originalPerformance = [motion]
+        XCTAssertNoThrow(try board.requirePerformanceArt(0,parts:straight,trial:trial))
+        let locked = DirectorStage.SupportTrial(cuts:clock,brief:"精确抬高4像素")
+        XCTAssertThrowsError(try board.requirePerformanceArt(0,parts:straight,trial:locked))
+        XCTAssertTrue(board.omittingUnsupportedPerformances(actor:0,parts:straight,trial:trial).curves.isEmpty)
+    }
+
+    func testSupportTrialChecksSwingBetweenNeutralEndpoints() throws {
+        typealias P = DirectorBoard.OriginalPerformance
+        var board = walkingBoard()
+        let trial = DirectorStage.SupportTrial(cuts:cuts([121,48,48]),brief:stroll)
+        let straight = trialBiped(knee:0)
+        XCTAssertNoThrow(try board.requirePerformanceArt(0,parts:straight,trial:trial))
+        var walk = try XCTUnwrap(board.shots[0].originalPerformance?.first)
+        walk.body = [P.BodyKey(at:0,x:0,y:0,lean:0),.init(at:50,x:19,y:0,lean:0),.init(at:100,x:38,y:0,lean:0)]
+        board.shots[0].originalPerformance = [walk]
+        XCTAssertThrowsError(try board.requirePerformanceArt(0,parts:straight,trial:trial))
+        let fallback = board.omittingUnsupportedPerformances(actor:0,parts:straight,trial:trial)
+        XCTAssertEqual(fallback.curves,[1])
+        XCTAssertNil(fallback.board.shots[0].originalPerformance)
+        XCTAssertEqual(fallback.board.shots[0].end,[36])
+        XCTAssertEqual(fallback.board.shots[0].moves,["前行"])
+    }
+
     func testRecallAndActionCutKeepIndependentActing() throws {
         let recalled = "剧情成片：【车站】甲欲言又止。【车厢】乙在看窗外。切回【车站】甲低头。"
         let matched = "剧情成片：甲欲言又止。甲挥手。动作接切，甲继续挥手。"
@@ -1256,8 +1312,8 @@ extension ProductionAgentTests {
     /// shot, its move and everything else in the storyboard are kept, and the
     /// shot is reported. Refusing the board would lose a whole film over an
     /// optional extra. Shots are independent: a prop or a contact move in
-    /// another shot leaves a standing performance alone. Original travel
-    /// still needs the whole board free of contact.
+    /// another shot leaves a standing performance alone. A walk is locked
+    /// only while the walking actor actually carries a prop or makes contact.
     func testUnusableOriginalPerformancesAreOmittedWithoutLosingTheShot() {
         let brief = "测试场地里两人对峙"
         let roomy = cuts(Array(repeating: 48, count: 6))
@@ -1298,6 +1354,10 @@ extension ProductionAgentTests {
         XCTAssertEqual(strollBoard.omitUnusablePerformances(brief: stroll, cuts: strides), [])
         XCTAssertEqual(strollBoard.shots[0].originalPerformance?.first?.travel,2)
         strollBoard.shots[2].prop = "长棍"
+        strollBoard.shots[2].carry = 0
+        XCTAssertEqual(strollBoard.omitUnusablePerformances(brief: stroll, cuts: strides), [])
+        XCTAssertEqual(strollBoard.shots[0].originalPerformance, walkingBoard().shots[0].originalPerformance)
+        strollBoard.shots[0].prop = "长棍"
         XCTAssertEqual(strollBoard.omitUnusablePerformances(brief: stroll, cuts: strides), [1])
         XCTAssertEqual(strollBoard.shots[0].moves, ["前行"])
 
@@ -1396,10 +1456,23 @@ extension ProductionAgentTests {
         let conflict = try reason(own)
         XCTAssertTrue(conflict.contains("镜头 2") && conflict.contains("道具或接触动作冲突"), conflict)
 
-        // An original walk with a prop anywhere in the board is refused by name.
+        // Both planning passes agree on the actual grip interval.
         var strollBoard = walkingBoard()
         strollBoard.shots[2].prop = "长棍"
-        XCTAssertTrue(try reason(strollBoard, stroll).contains("原创走位需整段无接触"))
+        strollBoard.shots[2].carry = 0
+        XCTAssertNoThrow(try strollBoard.checked(brief:stroll))
+        var reveal = strollBoard.shots[2]
+        reveal.end = [34]
+        reveal.carry = nil
+        strollBoard.shots.insert(reveal,at:0)
+        let strides = cuts([48,121,48,48])
+        XCTAssertNoThrow(try strollBoard.checked(brief:stroll))
+        XCTAssertEqual(strollBoard.omitUnusablePerformances(brief:stroll,cuts:strides),[])
+        strollBoard.shots[0].carry = 0
+        XCTAssertTrue(try reason(strollBoard, stroll).contains("仍持有之前的道具"))
+        XCTAssertEqual(strollBoard.omitUnusablePerformances(brief:stroll,cuts:strides),[2])
+        XCTAssertNil(strollBoard.shots[1].originalPerformance)
+        XCTAssertEqual(strollBoard.shots[1].moves,["前行"])
 
         var gesturing = performingBoard()
         gesturing.shots[1].gestureTiming = [.init(actor: 0, start: 0, end: 100)]

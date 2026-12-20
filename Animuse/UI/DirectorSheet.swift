@@ -83,7 +83,7 @@ struct DirectorCastLock {
     /// still the same approved role, under the same art direction, and each
     /// kept drawing can still act what the new shots ask of it. An imported
     /// material keeps its own checks; it is not original artwork.
-    func validate(_ board:DirectorBoard) throws {
+    func validate(_ board:DirectorBoard,trial:DirectorStage.SupportTrial? = nil) throws {
         guard board.cast == original.cast else {
             throw DirectionFailure("已开启「重新分镜时保留选角」：新分镜的 cast 必须与上一版一致（相同的顺序、name 和 design），不能增删角色或修改角色设定。未采用，当前分镜和原画未变。")
         }
@@ -98,7 +98,7 @@ struct DirectorCastLock {
         for i in board.cast.indices where branches[i] == nil {
             guard let parts = drawings[i] else { continue }
             do {
-                try board.requirePerformanceArt(i,parts:parts)
+                try board.requirePerformanceArt(i,parts:parts,trial:trial)
                 if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:parts) }
                 else { try DirectorDrawing.requireArm(board.needsTimedArm(i),in:parts) }
             } catch {
@@ -496,7 +496,7 @@ struct DirectorSheet:View {
                 try checked.verifyCast(names)
                 // A kept cast replaces the approved board only when every
                 // actor and every kept drawing still fit the new shots.
-                try lock?.validate(checked)
+                try lock?.validate(checked,trial:DirectorStage.SupportTrial(cuts:checked.cuts(seconds),brief:visualBrief))
             }
             try client.authorize?()
             let response = try timing?.apply(candidate) ?? candidate
@@ -531,6 +531,7 @@ struct DirectorSheet:View {
             if !cloud && branches.count != b.cast.count {
                 throw DirectionFailure("请为每个角色选择已导入的顶层素材。没有可选项时请先导入分层文件。")
             }
+            let trial = DirectorStage.SupportTrial(cuts:b.cuts(seconds),brief:visualBrief)
             var sources:[DirectorStage.Source] = []
             for i in b.cast.indices {
                 try Task.checkCancellation()
@@ -539,7 +540,7 @@ struct DirectorSheet:View {
                 } else {
                     let needArm = b.needsTimedArm(i)
                     let missingHand = b.needsPalm && drawings[i]?.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil }) != true
-                    let performanceReady=drawings[i].map { (try? b.requirePerformanceArt(i,parts:$0)) != nil } ?? false
+                    let performanceReady=drawings[i].map { (try? b.requirePerformanceArt(i,parts:$0,trial:trial)) != nil } ?? false
                     if !performanceReady || drawings[i] == nil || missingHand || (needArm && drawings[i]?.contains(where:{ $0.joint == "近臂" }) != true) {
                         status = "绘制角色 \(i+1) / \(b.cast.count)"
                         let role = b.cast[i]
@@ -547,7 +548,7 @@ struct DirectorSheet:View {
                         let input = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")+"\nShared art direction: "+b.sharedArtDirection
                         let spec = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(visualBrief) ? DirectorBoard.continuousWalkArtInstruction : "") + b.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandoff ? DirectorStage.handoffArmInstruction : b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : b.needsThrowArc ? DirectorStage.throwArmInstruction : "")
                         let response = try await client.ask(DirectorDrawing.self,system:spec,input:input) {
-                            try b.requirePerformanceArt(i,parts:$0.parts())
+                            try b.requirePerformanceArt(i,parts:$0.parts(),trial:trial)
                             if b.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
                             else { try DirectorDrawing.requireArm(needArm,in:$0.parts()) }
                         }
@@ -596,7 +597,7 @@ struct DirectorSheet:View {
                     var revisedSources = sources
                     let revised = try await setClient.repairVisualAssets(findings,brief:visualBrief,board:b,sets:originalSets,props:originalProps,shotRepair:shotRepair,redrawActor:{ i,_ in
                         guard revisedSources.indices.contains(i) else { throw DirectionFailure("找不到需返修的角色原画。") }
-                        let art = try await setClient.redrawOriginalActor(i,board:b,speaking:false,original:revisedSources[i])
+                        let art = try await setClient.redrawOriginalActor(i,board:b,speaking:false,original:revisedSources[i],trial:trial)
                         try setClient.authorize?()
                         revisedSources[i] = .drawing(art.parts)
                     })

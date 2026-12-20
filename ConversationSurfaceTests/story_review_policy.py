@@ -231,12 +231,12 @@ ordered(asked, "case .cutOff = failure, attempt == 1", "Your previous answer was
         "try await validate(value)", "if attempt < attempts, let allButLastAttempt { try await allButLastAttempt(value) }")
 assert "var idle: TimeInterval { self == .artwork ? 180 : 45 }" in planner
 assert "var total: TimeInterval { self == .artwork ? 300 : 60 }" in planner
-support = between(service, "func omittingUnsupportedPerformances(actor: Int, parts: [DirectorPart])", "\n    }\n")
-ordered(support, "probe.shots = [candidate]", "probe.requirePerformanceArt(actor, parts: parts)", "rest.originalPerformance = (rest.originalPerformance ?? []).filter { $0.actor != actor }",
+support = between(service, "func omittingUnsupportedPerformances(actor: Int, parts: [DirectorPart], trial:", "\n    }\n")
+ordered(support, "probe.shots = [candidate]", "probe.requirePerformanceArt(actor, parts: parts)", "trial?.check(candidate,index:i,actor:actor,parts:parts)", "rest.originalPerformance = (rest.originalPerformance ?? []).filter { $0.actor != actor }",
         "rest.originalPerformance == nil || !supported(rest)", "rest.avoidActorOverlap = nil")
 assert movie.count("requirePerformanceArt(i,parts:") == 2, "the rule is asked of each drawing, on every attempt but the last"
 assert movie.count("allButLastAttempt:{ try board.requirePerformanceArt(i,parts:") == 2
-ordered(movie, "var staged = board", "staged.omittingUnsupportedPerformances(actor: i, parts: parts)", "staged = settled.board",
+ordered(movie, "var staged = board", "staged.omittingUnsupportedPerformances(actor: i, parts: parts, trial: trial)", "staged = settled.board",
         "script = .init(board:staged,sources:sources")
 assert "performancesOmitted:{ shots in" in movie and "await performancesOmitted?(omitted)" in service
 print("PASS source-only: story review verdict, GLM drawing requests, kick on drawn characters, "

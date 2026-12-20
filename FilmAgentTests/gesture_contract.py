@@ -20,8 +20,8 @@ wired("Animuse/App/ProductionAgent.swift", "struct GestureTiming:", "end-start >
 wired("Animuse/App/AppModel+FilmAgent.swift", "try voicePlan.paced(board).validateGestures",
       "try paced.validateAngleStaging(cuts:cuts,staging:staging,places:places,walks:walks)",
       "client.reviewedBoard(system:instruction", "let needArm = board.needsTimedArm(i)",
-      "try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true)", "requireArm(needArm,in:parts)",
-      "try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true)",
+      "try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true,trial:trial)", "requireArm(needArm,in:parts)",
+      "try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true,trial:trial)",
       "let board = voicePlan.paced(script.board)", "worker.compile(script",
       "let gestureNotes = try DirectorStage.gestureNotes", "try await worker.frameSpeech",
       "guard try DirectorStage.gestureNotes", "guard createDocument(film")
@@ -150,3 +150,51 @@ for span in range(23, 1440):
         assert 3 * (pi * (last - first) / span) ** 2 / 8 < .04
 assert duets and late
 print(f"PASS listener timing reference: {duets} valid, {late} late, 24–1440 frames")
+
+
+# A drawing with all landmarks can still be short of reach. Verify the
+# production paths and independently exercise the two-circle geometry.
+wired("Animuse/App/DirectorStage.swift", "struct SupportTrial", "Motion.bodyFrames(",
+      "Motion.stepFrames(", "0...((cut.count-1)*2)", "Motion.bodySample(",
+      "leg.hip.rotated(by:body.lean*Angle.deg2rad)", "Motion.footSample(",
+      "DirectorStage.plantedDrop(", "abs(leg.upper-leg.lower)", "leg.upper+leg.lower",
+      "DirectorStage.plantedEnvelope(", "if adjustsBody || !allowsPelvisAdjustment(routeBrief)")
+wired("Animuse/App/AppModel+FilmAgent.swift", "SupportTrial(cuts:voicePlan.paced(board).cuts(seconds)",
+      "original:.drawing(reused),trial:trial", "checkTurn:true,trial:trial", "checkTurn:true,trial:trial",
+      "omittingUnsupportedPerformances(actor: i, parts: parts, trial: trial)",
+      "动作试摆", "original:revisedSources[i]", "trial:DirectorStage.SupportTrial(cuts:board.cuts(seconds)")
+wired("Animuse/UI/DirectorSheet.swift", "try lock?.validate(checked,trial:",
+      "SupportTrial(cuts:b.cuts(seconds)", "b.requirePerformanceArt(i,parts:$0,trial:trial)",
+      "b.requirePerformanceArt(i,parts:$0.parts(),trial:trial)", "original:revisedSources[i],trial:trial")
+
+
+def smooth(t):
+    u = max(0, min(1, t))
+    return u*u*(3-2*u)
+
+
+def reach_margin(t, stride, knee, dip, leg):
+    # 121 frames, stance at +/-25, a 100-pixel hip-to-ankle rest distance.
+    f = t/2
+    a, b = ((14, 46) if leg == 0 else (74, 106))
+    u = max(0, min(1, (f-a)/(b-a)))
+    ankle = complex(stride*smooth(u), 100-20*sin(pi*u)**2)
+    root = complex(stride*(smooth(f/60)+smooth((f-60)/60))/2,
+                   dip*smooth(1-abs(f-60)/60))
+    return 2*abs(complex(knee, 50))-abs(ankle-root)
+
+
+samples = 0
+for stride in [-38.4, 38.4]:
+    for leg in [0, 1]:
+        for knee, dip, passes in [(0, 20, True), (0, 0, False), (15, 0, True)]:
+            margins = [reach_margin(t, stride, knee, dip, leg) for t in range(241)]
+            assert margins[0] >= -1e-6 and margins[-1] >= -1e-6
+            assert (min(margins) >= -1e-6) == passes
+            samples += len(margins)
+
+# Straight legs cannot reach a four-pixel rise with both ankles fixed.
+# A gentle bend can. The permitted pelvis drop can cover 4 but never 9.
+assert 100 < 104 < 2*abs(complex(15, 50))
+assert 104-8 < 100 < 109-8
+print(f"PASS source/geometry only: {samples} leg samples across 12 signed step and posture cases")

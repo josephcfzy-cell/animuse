@@ -56,7 +56,7 @@ def ordered(section, *needles):
 lock = between(director, "struct DirectorCastLock {", "@MainActor\nstruct DirectorSheet")
 assert "board.cast == original.cast" in lock
 assert "board.sharedArtDirection == original.sharedArtDirection" in lock
-assert "board.requirePerformanceArt(i,parts:parts)" in lock
+assert "board.requirePerformanceArt(i,parts:parts,trial:trial)" in lock
 assert "DirectorStage.requireHandshakeArm(true,in:parts)" in lock
 assert "DirectorDrawing.requireArm(board.needsTimedArm(i),in:parts)" in lock
 assert "where branches[i] == nil" in lock, "imported material is not original artwork"
@@ -66,7 +66,7 @@ assert "$" not in rule and ".design" not in rule, "the rule text never interpola
 ordered(director, "@State private var keepCast = false", 'Toggle("重新分镜时保留选角",isOn:$keepCast)',
         "private func plan()", "DirectorCastLock(board:board,drawings:drawings,branches:branches)",
         "client.reviewedBoard(system:instruction,input:input,brief:visualBrief",
-        "try lock?.validate(checked)", "try client.authorize?()", "board = response",
+        "try lock?.validate(checked,trial:DirectorStage.SupportTrial(cuts:checked.cuts(seconds),brief:visualBrief))", "try client.authorize?()", "board = response",
         "branches = lock?.branches ?? [:]")
 assert "if lock != nil { instruction += DirectorCastLock.instruction }" in director
 assert "failure = nil; keepCast = false }" in director
@@ -88,7 +88,7 @@ ordered(asked, "board.spacingForGeneration()", "board = placement.board", "let a
 omit = between(service, "mutating func omitUnusablePerformances(", "\n    }\n")
 for required in ("FilmActionMatch.reservedShots(brief).union(recalled)", "FilmSceneContinuity.recalledShots(brief)",
                  "lockedShots.contains(i)", "Self.hasPerformanceContact(shots[i])",
-                 "hasContact && performance.travel != nil",
+                 "let holders = try? propHolders()", "holders?[i].values.contains(performance.actor) == false",
                  "performance.valid", "actors.insert(performance.actor).inserted", "shots[i].gestureTiming == nil",
                  "Self.performanceFits(shots[i]", "performance.validateTiming(clock[i])",
                  "shots[i].originalPerformance = kept.isEmpty ? nil : kept", "shots[i].avoidActorOverlap = nil"):
@@ -220,7 +220,9 @@ for case in range(1000):
 
 # A relay uses actual hands. Its review must see release, midpoint and catch.
 ordered(service,"func propHolders()", "owners[key]=receiver", "history.append(owners)")
-assert "_ = try propHolders()" in service and "abs(giver-receiver)==1" in service
+assert "let holders = try propHolders()" in service and "abs(giver-receiver)==1" in service
+assert "holders[i].values.contains($0.actor)" in service
+assert "shots.contains(where: Self.hasPerformanceContact)" not in service
 assert "catcher>sender ? 1.0 : -1.0" in stage
 assert "exchangeSide:rigs[i].reference == nil ? DirectorBoard.exchangeSide" in stage
 for span in range(11,1440):
