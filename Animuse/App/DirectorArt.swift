@@ -44,6 +44,9 @@ struct DirectorPart: Codable {
     // Optional clean plate from the same drawing request. Never insert it
     // into the indexed contours used by fingers, eyes or a paired turn.
     var hiddenInk:VectorArt? = nil
+    // Separately drawn cels from this exact front-angle response. Stored
+    // with the head for checkpoints, not mixed into its bridge contours.
+    var frontMouths:[[VectorShape]]? = nil
     let joint:String
     let pivot:Vec2
     let art:VectorArt
@@ -327,6 +330,9 @@ struct DirectorPart: Codable {
     func withArt(_ replacement:VectorArt) -> Self {
         var copy = Self(joint:joint,pivot:pivot,art:replacement,limb:limb,trail:trail,embrace:embrace)
         copy.hiddenInk = hiddenInk
+        if joint == "头",art.shapes.map(\.commands) == replacement.shapes.map(\.commands) {
+            copy.frontMouths = frontMouths
+        }
         if let fingers,art.shapes.count == replacement.shapes.count,
            fingers.allSatisfy({ digit in
                guard let slots = digit.slots(in:art) else { return false }
@@ -378,6 +384,7 @@ struct DirectorPart: Codable {
             .withHair(hair?.map { $0.transformed(.scale(-1,1)) })
             .withFingers(fingers?.map { $0.mirrored })
         copy.hiddenInk = hiddenInk?.transformed(by:.scale(-1,1))
+        copy.frontMouths = frontMouths?.map { VectorArt(shapes:$0).transformed(by:.scale(-1,1)).shapes }
         return profileEye == nil ? copy.withEyes(eyeGroups) : copy.withProfileEye(profileEye)
     }
     init(_ joint:String,_ x:Double,_ y:Double,_ paths:String) {
@@ -973,6 +980,62 @@ struct DirectorDrawing:Decodable {
             // with it when the drawing is moved onto the stage.
             let offset = DirectorDrawing.stageOffset(pieces.flatMap(\.paths).flatMap(contoursAsWritten))
             return try checkedFace(parts:parts,offset:offset)
+        }
+
+        /// A separate speaking front is not a profile revision. Keep the
+        /// angle's two authored eye groups and all bridge contours intact.
+        static let frontAngleMouthInstructions = instructions + """
+
+        For this front view draw four front-facing mouth cels registered to this exact head.
+        Put their shared centre near the middle of the face, below the eyes and within the painted chin/cheeks.
+        The closed shape is also the resting front-view mouth. Do not put a second mouth in the head paths.
+        Keep the two independently marked eyeGroups from the front-angle instructions. Do not add faceInk or pupilInk.
+        Do not copy, mirror or translate a mouth from the side-view model sheet.
+        """
+
+        func checkedFrontAngleParts() throws -> [DirectorPart] {
+            var original = try DirectorDrawing(pieces:pieces).parts()
+            let offset = DirectorDrawing.stageOffset(pieces.flatMap { $0.paths }.flatMap(contoursAsWritten))
+            let speech = try checkedFace(parts:original,offset:offset)
+            guard let h = original.firstIndex(where:{ $0.joint == "头" }) else {
+                throw DirectionFailure("正面原画缺少可绑定的头层。")
+            }
+            original[h].frontMouths = speech.poses
+            try Self.requireFrontMouths(true,in:original)
+            return original
+        }
+
+        static func requireFrontMouths(_ needed:Bool,in parts:[DirectorPart]) throws {
+            let heads = parts.filter { $0.joint == "头" }
+            let bad = DirectionFailure("正面原画需要四个独立绘制、位于实际脸部且高度递增的口型；不沿用侧面口型。")
+            guard !parts.contains(where:{ $0.joint != "头" && $0.frontMouths != nil }) else { throw bad }
+            guard let head = heads.first,heads.count == 1,let bank = head.frontMouths else {
+                if needed { throw bad }
+                return
+            }
+            let box = head.art.bounds
+            guard bank.count == 4,!box.isEmpty else { throw bad }
+            let contains = DirectorDrawing.Retouch.paintCoverage(head.art,tolerance:0.05)
+            let eyes = (head.eyeGroups ?? []).compactMap { $0.boxes(in:head.art)?.eye }
+            var origin:Vec2?,height = 0.0
+            for cel in bank {
+                let ink = VectorArt(shapes:cel),mouth = ink.bounds
+                guard (1...4).contains(cel.count),cel.allSatisfy({ shape in
+                          shape.opacity>0.001 && HexColor.parse(shape.fillHex).a>0.001 &&
+                          shape.commands.count<=128 && shape.strokeHex==nil && shape.gradient==nil &&
+                          shape.pointRig==nil && shape.ink==nil
+                      }),
+                      mouth.width>=4,mouth.width<=box.width*0.65,mouth.height>height,mouth.height<=box.height*0.4,
+                      abs(mouth.center.x-box.center.x)<=box.width*0.20,
+                      mouth.center.y>=box.minY+box.height*0.40,mouth.center.y<=box.minY+box.height*0.90,
+                      eyes.allSatisfy({ $0.maxY < mouth.minY }),
+                      PointEditing.points(in:ink).allSatisfy({ contains($0.position) }) else { throw bad }
+                if let origin {
+                    guard abs(origin.x-mouth.center.x)<=box.width*0.1,
+                          abs(origin.y-mouth.center.y)<=box.height*0.12 else { throw bad }
+                } else { origin=mouth.center }
+                height = mouth.height
+            }
         }
 
         // A local retouch is already registered to the saved stage. Never

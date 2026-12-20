@@ -6702,6 +6702,11 @@ enum DirectorStage {
                 p.layers[root].anim.opacity = visible
                 p.layers[root].holdOpacityShutter = true
                 let id = p.layers[root].id
+                if view.angle == .front,let h = rig.joints["头"],
+                   let bank = drawing.first(where:{ $0.joint == "头" })?.frontMouths {
+                    try DirectorDrawing.Speaking.requireFrontMouths(true,in:drawing)
+                    try FilmAgentStory.installFrontAngleMouth(bank,head:p.layers[h].id,root:id,in:&p)
+                }
                 output[actor,default:[]] += p.layers.filter { $0.parentID == id && $0.isRenderable }
             }
             p.layers[primary].anim.opacity = baseVisible

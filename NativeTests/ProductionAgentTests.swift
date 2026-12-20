@@ -201,6 +201,60 @@ final class ProductionAgentTests:XCTestCase {
                    .init(frames:36..<140,actor:nil,text:"画外旁白")],lead:false))
     }
 
+    func testTimedGiverAndReceiverUseDisjointSettledMouthWindowsAndOneVisualRequest() throws {
+        let front=DirectorBoard.ActorView(actor:0,angle:.front), marks=[41,59], still=["静候","静候"]
+        let board=DirectorBoard(title:"交接",setting:"站台",
+            cast:[.init(name:"林舟",design:"棕衣"),.init(name:"阿洛",design:"蓝衣")],
+            shots:[
+                .init(beat:"两人走近",lens:"全景",moves:["前行","前行"],end:marks,weight:1),
+                .init(beat:"站定持星",lens:"全景",moves:still,end:marks,weight:1,prop:"star",carry:0),
+                .init(beat:"转稳后递出",lens:"双人",moves:still,end:marks,weight:3,prop:"star",carry:0,
+                      handoff:.give,actorView:front,turnIntoView:true),
+                .init(beat:"接手站稳",lens:"全景",moves:still,end:marks,weight:1)
+            ],lockedShotFrames:[48,48,96,48])
+        let cuts=board.cuts(10)
+        XCTAssertEqual(cuts[2],96..<192)
+        let shot=board.shots[2]
+        XCTAssertEqual(shot.turnHandoffGiverVoiceSpan(cuts[2]),119..<154)
+        XCTAssertEqual(shot.turnHandoffVoiceSpan(cuts[2]),156..<191)
+        XCTAssertNil(shot.turnHandoffVoiceSpan(cuts[2],actor:2))
+        XCTAssertEqual(board.turnHandoffVoicing(" 林舟 ",shot:2,cut:cuts[2])?.role,0)
+        XCTAssertEqual(board.turnHandoffVoicing("阿洛",shot:2,cut:cuts[2])?.role,1)
+        XCTAssertNil(board.turnHandoffVoicing("主角",shot:2,cut:cuts[2]))
+
+        let raw="剧情成片（镜头帧数：48、48、96、48帧）：两人走近。林舟站定持星。"
+            + "林舟先连续转身到正面，再当面递交给阿洛。阿洛握住星星。\n5秒 林舟台词：“拿好。”；7秒 阿洛台词：“收到了。”"
+        let plan=try FilmAgentStory.VoicePlan.parse(raw)
+        XCTAssertFalse(plan.story.contains("拿好"))
+        XCTAssertFalse(plan.story.contains("收到了"))
+        XCTAssertTrue(plan.speakingBeats.isEmpty)
+        let voices=try plan.scheduled(for:board,seconds:10).slots(seconds:10)
+        XCTAssertEqual(voices.map(\.frames),[120..<154,168..<191])
+        XCTAssertEqual(board.turnHandoffGiverShot(voices[0],cuts:cuts),2)
+        XCTAssertNil(board.turnHandoffGiverShot(voices[1],cuts:cuts))
+        XCTAssertNoThrow(try board.validateTurnHandoffSpeech(cuts:cuts,slots:voices+voices,lead:false))
+
+        typealias Slot=FilmAgentStory.VoicePlan.Slot
+        let bad:[Slot] = [
+            .init(frames:118..<146,actor:"林舟",text:"尚未转稳"),
+            .init(frames:120..<155,actor:"林舟",text:"占用休止帧"),
+            .init(frames:168..<191,actor:"林舟",text:"道具已易主"),
+            .init(frames:120..<154,actor:"阿洛",text:"尚未接稳"),
+            .init(frames:120..<154,actor:"林舟",text:"加入其它表演",acting:"点头")
+        ]
+        for slot in bad { XCTAssertThrowsError(try board.validateTurnHandoffSpeech(cuts:cuts,slots:[slot],lead:false)) }
+        let overlap=Slot(frames:132..<153,actor:"林舟",text:"重叠")
+        XCTAssertThrowsError(try board.validateTurnHandoffSpeech(cuts:cuts,slots:[voices[0],overlap],lead:false))
+
+        let review=try XCTUnwrap(DirectorVisualReview.handoffSpeechImages(shot,cut:cuts[2],witnesses:[0:138,1:178]))
+        XCTAssertEqual(review.frames,[138,155,178])
+        XCTAssertTrue(review.caption.contains("Image 1 = F138"))
+        XCTAssertTrue(review.caption.contains("Image 3 = F178"))
+        XCTAssertTrue(review.caption.contains("not a dialogue sample"))
+        XCTAssertEqual(DirectorVisualReview.handoffSpeechImages(shot,cut:cuts[2],witnesses:[0:119])?.frames,[119,120,121])
+        XCTAssertNil(DirectorVisualReview.handoffSpeechImages(shot,cut:cuts[2],witnesses:[0:178,1:138]))
+    }
+
     func testSmartHingeUsesOnlyBlendedAnchorsAndKeepsNeutralArtwork() throws {
         let limb = DirectorPart.Limb(hinge:Vec2(0,50),tip:Vec2(0,100))
         let shape = VectorShape(fillHex:"#336699",commands:[

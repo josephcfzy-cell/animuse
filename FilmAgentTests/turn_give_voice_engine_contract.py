@@ -4,17 +4,26 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 src = (root / "Animuse/App/FilmAgentStory.swift").read_text(encoding="utf-8")
+art = (root / "Animuse/App/DirectorArt.swift").read_text(encoding="utf-8")
+stage = (root / "Animuse/App/DirectorStage.swift").read_text(encoding="utf-8")
 for token in (
     "timed(text,first:header,storyFooter:true)",
     "assigned.story = visual.story",
     "assigned.beatCount = visual.beatCount",
-    "row.turnHandoffVoiceSpan(cuts[shot])",
+    "board.turnHandoffVoicing(name,shot:shot,cut:cuts[shot])",
+    "row.turnHandoffGiverVoiceSpan(cut)",
+    "guard slotMouths[i] == expected",
+    "arm:front ? transfer.settled : transfer.receiver",
+    "mouth.name == root.name+",
+    "parentID:head.id",
+    "!p.layers[i].tags.contains(frontAngleMouth)",
+    "if face.front && f < transfer.span.upperBound",
     "Cue(startFrame:cue.startFrame",
-    "slot.frames.upperBound <= window.upperBound",
+    "slot.frames.upperBound <= route.span.upperBound",
     "let transfer = try DirectorStage.turnHandoff",
     "var probe = p",
     "cel.boundBoneIDs == head.boundBoneIDs",
-    "board.isTurnHandoffReceiver(name,shot:shot)",
+    "board.turnHandoffVoicing(name,shot:shot,cut:cut)",
     "func verifyTurnHandoffSpeech",
     "FilmExposureRenderer.meshTimes(project:p",
     "pose.activeSwitchChild(mouth)",
@@ -23,6 +32,10 @@ for token in (
     "listeners.append(nil)",
 ):
     assert token in src, token
+for token in ("var frontMouths:[[VectorShape]]?", "func checkedFrontAngleParts()",
+              "original[h].frontMouths = speech.poses", "PointEditing.points(in:ink).allSatisfy"):
+    assert token in art, token
+assert "FilmAgentStory.installFrontAngleMouth(bank,head:" in stage
 start = src.index("static func requireTurnHandoffSpeech")
 end = src.index("// Eliminate the constant",start)
 speech = src[start:end]
@@ -53,3 +66,21 @@ for first in (48,96,252,1008):
 assert Fraction("7")*24 == 168
 assert (-(-Fraction(118+191,2).numerator // Fraction(118+191,2).denominator)+1,191) == (156,191)
 print(f"PASS source/timing only: {count} receiver voice-window probes; locked explicit footer F168.")
+
+
+# Two different mouth IDs, never one actor channel toggled through the
+# profile. Independently verify even/odd span lengths and both pause gaps.
+phases = 0
+for length in range(70,1441):
+    span = range(22,length)
+    switch = (span.start+span.stop-1 + 1)//2
+    first = range(span.start+1,switch-1)
+    second = range(switch+1,length-1)
+    assert len(first)>=12 and len(second)>=12
+    assert first.stop<switch<second.start
+    assert set(first).isdisjoint(second)
+    assert first.start>21 and second.stop<length
+    assert switch-1 not in first and switch not in second
+    phases += 1
+assert range(119,154) == range(118+1,155-1)
+print(f"PASS source/timing only: {phases} separated speaking phases; authored front bank and distinct per-slot targets.")
