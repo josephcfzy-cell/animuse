@@ -1128,6 +1128,79 @@ extension ProductionAgentTests {
 
 
 extension ProductionAgentTests {
+    func testJointPhrasingSurvivesRepairsAndSelectsActualSecondaryPoses() throws {
+        typealias P = DirectorBoard.OriginalPerformance
+        let raw = #"{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":50,"degrees":-60},{"at":100,"degrees":0}]}"#
+        let legacy = try JSONDecoder().decode(P.Curve.self,from:Data(raw.utf8))
+        XCTAssertNil(legacy.phrasing)
+        let cut = 48..<97
+        let smooth = try legacy.motion(cut)
+        XCTAssertEqual(smooth.map(\.frame),[48,72,96])
+        XCTAssertNotNil(smooth[0].outgoing)
+        var cue = legacy
+        cue.phrasing = .precise
+        let literal = try cue.motion(cut)
+        XCTAssertEqual(literal.map(\.angle),[0,-60,0])
+        XCTAssertTrue(literal.allSatisfy { $0.outgoing == nil })
+        cue.phrasing = .accented
+        let motion = try cue.motion(cut)
+        XCTAssertEqual(motion.map(\.frame),[48,54,72,90,96])
+        XCTAssertEqual(motion.filter(\.secondary).map(\.frame),[54,90])
+        XCTAssertEqual(motion[1].angle,6,accuracy:1e-8)
+        XCTAssertEqual(motion[3].angle,3.9,accuracy:1e-8)
+        XCTAssertEqual(try cue.motion(0..<13).count,3)
+        let perf = P(avoidSelfOverlap:true,allowOverlapRepair:true,actor:0,curves:[cue])
+        XCTAssertEqual(try DirectorVisualReview.reviewFrames(cut,performances:[perf]),[54,72,90])
+        XCTAssertEqual(try JSONDecoder().decode(P.self,from:JSONEncoder().encode(perf)),perf)
+        let variants = try [perf.scaled(0.8),perf.revised(.earlier),perf.revised(.armsSofter),perf.avoidingOverlap(percent:90)]
+        for variant in variants { XCTAssertEqual(variant.curves.first?.phrasing,.accented) }
+    }
+
+    func testJointPhrasingPreservesHoldsAndContinuousPassThrough() throws {
+        typealias P = DirectorBoard.OriginalPerformance
+        let curve = P.Curve(joint:.nearElbow,keys:[
+            .init(at:0,degrees:0),.init(at:20,degrees:12),.init(at:50,degrees:48),
+            .init(at:70,degrees:48),.init(at:100,degrees:0)],phrasing:.accented)
+        let points = try curve.motion(0..<101)
+        XCTAssertEqual(points.map(\.angle),[0,12,48,48,0])
+        let a = try XCTUnwrap(points[0].outgoing)
+        let b = try XCTUnwrap(points[1].outgoing)
+        let incoming = 0.6*(1-a.cp2.y)/(1-a.cp2.x)
+        XCTAssertGreaterThan(incoming,0)
+        XCTAssertEqual(incoming,1.2*b.cp1.y/b.cp1.x,accuracy:1e-9)
+        XCTAssertEqual(b.cp2.y,1)
+        XCTAssertNil(points[2].outgoing)
+        XCTAssertEqual(points[3].outgoing?.cp1.y,0)
+    }
+
+    func testJointSpeedCeilingAndStaggerInsideTheAuthoredBeat() throws {
+        typealias P = DirectorBoard.OriginalPerformance
+        func first(_ joint:P.Joint,_ degrees:Int) throws -> P.MotionKey {
+            let curve = P.Curve(joint:joint,keys:[.init(at:0,degrees:0),.init(at:50,degrees:degrees),
+                                                  .init(at:100,degrees:0)],phrasing:.fluid)
+            return try curve.motion(0..<13)[0]
+        }
+        let shoulder = try XCTUnwrap(first(.nearShoulder,30).outgoing)
+        let elbow = try XCTUnwrap(first(.nearElbow,30).outgoing)
+        let wrist = try XCTUnwrap(first(.nearWrist,30).outgoing)
+        XCTAssertGreaterThan(shoulder.value(x:0.5),elbow.value(x:0.5))
+        XCTAssertGreaterThan(elbow.value(x:0.5),wrist.value(x:0.5))
+        XCTAssertNil(try first(.nearShoulder,90).outgoing)
+        XCTAssertThrowsError(try first(.nearShoulder,91))
+        let fast = try XCTUnwrap(first(.nearShoulder,-89).outgoing)
+        for i in 0...1000 {
+            let t = Double(i)/1000, u = 1-t
+            func derivative(_ a:Double,_ b:Double) -> Double {
+                u*u*a + 2*t*u*(b-a) + t*t*(1-b)
+            }
+            let dx = derivative(fast.cp1.x,fast.cp2.x)
+            let dy = derivative(fast.cp1.y,fast.cp2.y)
+            XCTAssertGreaterThan(dx,0)
+            XCTAssertGreaterThanOrEqual(dy,0)
+            XCTAssertLessThanOrEqual(89*dy,90*dx+1e-9)
+        }
+    }
+
     func testOriginalPerformanceRepairRetainsJointAndTimeIdentity() throws {
         typealias Perf=DirectorBoard.OriginalPerformance
         let original=Perf(actor:0,curves:[.init(joint:.nearElbow,keys:[.init(at:0,degrees:0),.init(at:50,degrees:60),.init(at:100,degrees:0)])])
@@ -1144,6 +1217,27 @@ extension ProductionAgentTests {
 
 
 extension ProductionAgentTests {
+    func testBodyPassesThroughWeightShiftWithoutBobbingOrStoppingHorizontalMotion() throws {
+        typealias P = DirectorBoard.OriginalPerformance
+        let keys:[P.BodyKey] = [.init(at:0,x:0,y:0,lean:0),.init(at:20,x:12,y:16,lean:4),
+                                .init(at:55,x:30,y:16,lean:-4),.init(at:100,x:0,y:0,lean:0)]
+        let frames = try P.bodyFrames(keys,cut:0..<101)
+        func at(_ frame:Double) throws -> P.BodySample {
+            try XCTUnwrap(P.bodySample(keys,frames:frames,frame:frame))
+        }
+        let before = try at(19.999), pose = try at(20), after = try at(20.001)
+        XCTAssertGreaterThan(after.x-pose.x,0.0005)
+        XCTAssertEqual(pose.x-before.x,after.x-pose.x,accuracy:1e-7)
+        XCTAssertEqual(try at(38).y,16)
+        XCTAssertLessThan(after.lean,4)
+        XCTAssertLessThan(before.lean,4)
+        for i in 1...400 {
+            let p = try at(Double(i-1)/4), q = try at(Double(i)/4)
+            XCTAssertLessThanOrEqual(hypot(p.x-q.x,p.y-q.y)*96,120.00001)
+            XCTAssertLessThanOrEqual(abs(p.lean-q.lean)*96,90.00001)
+        }
+    }
+
     func testOriginalBodyCurvesAreBoundedAndNeutral() throws {
         typealias P=DirectorBoard.OriginalPerformance
         let keys:[P.BodyKey]=[.init(at:0,x:0,y:0,lean:0),.init(at:50,x:16,y:20,lean:-6),.init(at:100,x:0,y:0,lean:0)]

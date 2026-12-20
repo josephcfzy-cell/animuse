@@ -647,9 +647,20 @@ struct DirectorBoard: Codable, Equatable {
             let at:Int
             let degrees:Int
         }
+        enum Phrasing: String, Codable { case precise, fluid, accented }
+        struct MotionKey {
+            let frame:Int
+            let angle:Double
+            var outgoing:CubicBezier? = nil
+            var secondary = false
+        }
         struct Curve: Codable, Equatable {
             let joint:Joint
             let keys:[Key]
+            var phrasing:Phrasing? = nil
+            func replacingKeys(_ revised:[Key]) -> Self {
+                Self(joint:joint,keys:revised,phrasing:phrasing)
+            }
             var valid:Bool {
                 guard (3...9).contains(keys.count),keys.first?.at==0,keys.last?.at==100,
                       keys.first?.degrees==0,keys.last?.degrees==0,
@@ -667,6 +678,62 @@ struct DirectorBoard: Codable, Equatable {
                     return dt>=2 && abs(b.angle-a.angle)*24<=360*Double(dt)
                 }) else { throw DirectionFailure("原创动作相邻关键帧过近或旋转速度过大。") }
                 return mapped
+            }
+
+            /// Keep the director's key times, including pauses. Only a single
+            /// unambiguous impulse can acquire extra, opposite-direction poses.
+            func motion(_ cut:Range<Int>) throws -> [MotionKey] {
+                var points = try frames(cut).map { MotionKey(frame:$0.frame,angle:$0.angle) }
+                guard phrasing != .precise else { return points }
+                if phrasing == .accented, points.count == 3, abs(points[1].angle) >= 8 {
+                    let start = points[0], peak = points[1], end = points[2]
+                    let sign:Double = peak.angle > 0 ? -1 : 1
+                    let load = sign * min(6,abs(peak.angle)*0.10)
+                    let release = load * 0.65
+                    let rise = peak.frame-start.frame, fall = end.frame-peak.frame
+                    let lead = min(6,(rise+2)/4), tail = min(7,(fall+2)/4)
+                    // Leave room for easing. Never force a faster main
+                    // stroke to make space for an optional secondary pose.
+                    if rise >= 10, abs(peak.angle-load) <= 10*Double(rise-lead) {
+                        points.insert(MotionKey(frame:start.frame+lead,angle:load,secondary:true),at:1)
+                    }
+                    if fall >= 10, abs(peak.angle-release) <= 10*Double(fall-tail) {
+                        points.insert(MotionKey(frame:end.frame-tail,angle:release,secondary:true),at:points.count-1)
+                    }
+                }
+                // An arm leads at the shoulder and trails at the wrist.
+                // Shift the velocity peak within the interval, never its ends.
+                let skew = phrasing == nil || joint == .head ? 0.0 : Double(joint.segment-1)*0.10
+                let slopes = zip(points,points.dropFirst()).map { a,b in
+                    (b.angle-a.angle)/Double(b.frame-a.frame)
+                }
+                var tangents = Array(repeating:0.0,count:points.count)
+                for i in 1..<(points.count-1) {
+                    let a = slopes[i-1], b = slopes[i]
+                    guard a*b > 0 else { continue }
+                    // One shared angular velocity on both sides of an
+                    // in-between. Stop at reversals, rests and endpoints.
+                    let speed = min(abs(2*a*b/(a+b)),1.1*min(abs(a),abs(b)))
+                    tangents[i] = a > 0 ? speed : -speed
+                }
+                for i in slopes.indices {
+                    let speed = abs(slopes[i])
+                    guard speed <= 15 else { throw DirectionFailure("原创动作超出每秒 360 度的速度上限。") }
+                    guard speed > 0, speed < 15 else { continue }
+                    let left = 1.0/3 + skew, right = 1.0/3 - skew
+                    let v0 = abs(tangents[i]), v1 = abs(tangents[i+1])
+                    // In degrees/frame the ceiling is 15 at 24 fps. The
+                    // quadratic (15*x' - speed*y')/3 has Bernstein coefficients
+                    // s*A, 15-speed-s*(A+B), s*B. It stays nonnegative iff the
+                    // middle coefficient >= -s*sqrt(A*B). Shorten handles
+                    // together to enforce this even between shutter samples.
+                    let a = left*(15-v0), b = right*(15-v1)
+                    let scale = min(1.0,(15-speed)/(a+b-sqrt(a*b)))
+                    let x = scale*left, z = scale*right
+                    points[i].outgoing = CubicBezier(cp1:Vec2(x,x*v0/speed),
+                                                     cp2:Vec2(1-z,1-z*v1/speed))
+                }
+                return points
             }
         }
         /// Stage-independent pixel offsets relative to the initial pelvis.
@@ -788,7 +855,7 @@ struct DirectorBoard: Codable, Equatable {
             for i in 1..<keys.count {
                 let dt=Double(frames[i]-frames[i-1])/24
                 let a=keys[i-1],b=keys[i]
-                // Smoothstep peak speed is 1.5 times the secant.
+                // Each Hermite component stays within 1.5 times its secant.
                 guard dt>=2.0/24,1.5*hypot(Double(b.x-a.x)*scale,Double(b.y-a.y))<=120*dt,
                       1.5*Double(abs(b.lean-a.lean))<=90*dt else { throw bad }
             }
@@ -802,10 +869,27 @@ struct DirectorBoard: Codable, Equatable {
             let right=frames.firstIndex(where:{Double($0)>=frame}) ?? frames.count-1
             let left=max(0,right-1)
             let t=left==right ? 0 : max(0,min(1,(frame-Double(frames[left]))/Double(frames[right]-frames[left])))
-            let u=t*t*(3-2*t),a=keys[left],b=keys[right]
             let scale=goal==0 ? 1 : Double(travel)*19.2/Double(goal)
-            return .init(x:(Double(a.x)+Double(b.x-a.x)*u)*scale,y:Double(a.y)+Double(b.y-a.y)*u,
-                         lean:Double(a.lean)+Double(b.lean-a.lean)*u)
+            // Carry weight across passing poses. A pause or change of
+            // direction on one axis must not stop the other two channels.
+            func sample(_ field:KeyPath<BodyKey,Int>) -> Double {
+                func value(_ i:Int) -> Double { Double(keys[i][keyPath:field]) }
+                func velocity(_ i:Int) -> Double {
+                    guard i>0,i+1<keys.count else { return 0 }
+                    let a=(value(i)-value(i-1))/Double(frames[i]-frames[i-1])
+                    let b=(value(i+1)-value(i))/Double(frames[i+1]-frames[i])
+                    guard a*b>0 else { return 0 }
+                    return abs(a)<abs(b) ? a : b
+                }
+                let a=value(left), b=value(right)
+                guard a != b else { return a }
+                // Normalized edge slopes in [0,1] keep the derivative
+                // between 0 and 1.5, so bodyFrames still bounds vector speed.
+                let span=Double(frames[right]-frames[left])
+                let tangent=(1-t)*velocity(left)-t*velocity(right)
+                return a+(b-a)*t*t*(3-2*t)+span*t*(1-t)*tangent
+            }
+            return .init(x:sample(\.x)*scale,y:sample(\.y),lean:sample(\.lean))
         }
         let actor:Int
         var curves:[Curve]
@@ -860,7 +944,7 @@ struct DirectorBoard: Codable, Equatable {
         func scaled(_ gain:Double) throws -> Self {
             guard valid,travel==nil,gain.isFinite,(0.70...1.10).contains(gain) else { throw DirectionFailure("原创动作返修幅度无效。") }
             var result=Self(actor:actor,curves:curves.map { curve in
-                Curve(joint:curve.joint,keys:curve.keys.map { Key(at:$0.at,degrees:Int((Double($0.degrees)*gain).rounded())) })
+                curve.replacingKeys(curve.keys.map { Key(at:$0.at,degrees:Int((Double($0.degrees)*gain).rounded())) })
             })
             func adjust(_ n:Int)->Int { Int((Double(n)*gain).rounded()) }
             result.body=body?.map { BodyKey(at:$0.at,x:adjust($0.x),y:adjust($0.y),lean:adjust($0.lean)) }
@@ -884,7 +968,7 @@ struct DirectorBoard: Codable, Equatable {
             case .armsSofter,.armsStronger:
                 guard !curves.isEmpty else { throw DirectionFailure("没有可返修的上肢关节曲线。") }
                 result=Self(body:body,steps:steps,travel:travel,avoidSelfOverlap:avoidSelfOverlap,allowOverlapRepair:allowOverlapRepair,actor:actor,curves:curves.map { curve in
-                    Curve(joint:curve.joint,keys:curve.keys.map { Key(at:$0.at,degrees:scaledInt($0.degrees)) })
+                    curve.replacingKeys(curve.keys.map { Key(at:$0.at,degrees:scaledInt($0.degrees)) })
                 })
             case .bodySofter,.bodyStronger:
                 guard let body,travel==nil else { throw DirectionFailure("没有可缩放的原地身体曲线；行走终点不可改变。") }
@@ -899,7 +983,7 @@ struct DirectorBoard: Codable, Equatable {
                 func mapped(_ at:Int)->Int { Self.retimedPercentage(at,midpoint:pivot) }
                 result=Self(body:body?.map { BodyKey(at:mapped($0.at),x:$0.x,y:$0.y,lean:$0.lean) },
                             steps:steps?.map { Step(foot:$0.foot,start:mapped($0.start),end:mapped($0.end),x:$0.x,lift:$0.lift) },
-                            travel:travel,avoidSelfOverlap:avoidSelfOverlap,allowOverlapRepair:allowOverlapRepair,actor:actor,curves:curves.map { Curve(joint:$0.joint,keys:$0.keys.map { Key(at:mapped($0.at),degrees:$0.degrees) }) })
+                            travel:travel,avoidSelfOverlap:avoidSelfOverlap,allowOverlapRepair:allowOverlapRepair,actor:actor,curves:curves.map { $0.replacingKeys($0.keys.map { Key(at:mapped($0.at),degrees:$0.degrees) }) })
             default: throw DirectionFailure("不支持的原创动作返修。")
             }
             result.allowPelvisFit=allowPelvisFit
@@ -916,7 +1000,7 @@ struct DirectorBoard: Codable, Equatable {
             var result=Self(body:body,steps:steps,travel:travel,avoidSelfOverlap:avoidSelfOverlap,
                             allowOverlapRepair:allowOverlapRepair,actor:actor,curves:curves.map { curve in
                 guard curve.joint != .head else { return curve }
-                return Curve(joint:curve.joint,keys:curve.keys.map { Key(at:$0.at,degrees:Int((Double($0.degrees)*Double(percent)/100).rounded())) })
+                return curve.replacingKeys(curve.keys.map { Key(at:$0.at,degrees:Int((Double($0.degrees)*Double(percent)/100).rounded())) })
             })
             result.allowPelvisFit=allowPelvisFit
             result.stride=stride
@@ -930,7 +1014,7 @@ struct DirectorBoard: Codable, Equatable {
         }
         func validateTiming(_ cut:Range<Int>) throws {
             guard valid else { throw DirectionFailure("原创动作结构无效。") }
-            for curve in curves { _ = try curve.frames(cut) }
+            for curve in curves { _ = try curve.motion(cut) }
             if automaticWalk { _ = try strideFrames(cut) }
             if let body { _ = try Self.bodyFrames(body,cut:cut,travel:travel ?? 0) }
             if let steps { _ = try Self.stepFrames(steps,cut:cut,travel:travel ?? 0) }
@@ -2182,6 +2266,7 @@ struct DirectorBoard: Codable, Equatable {
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only. Include top-level artDirection (1–360 characters) describing a single story-specific art direction: visual genre, line and shape language, color palette, material, proportions and key light. All character, scene and prop artists will receive this same direction. Do not rely on generic quality adjectives.
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
+    Direct acting from the character's intention. In originalPerformance.curves use optional "phrasing" per joint. Choose "fluid" for linked movement (shoulder leads, elbow follows, wrist trails within each interval), "accented" for a single emphatic three-key stroke with room for a small counter-move and settling, "precise" for literal linear timing. Omission gives smooth interpolation without added poses. Preserve specified angles and times. For subtle acting use a look or head turn before a weight shift, then the arm, with distinct peak times and a readable pause (repeat the angle). For complex beats author preparation and recovery explicitly. Avoid moving every joint in unison. Do not add secondary movement to locked cues.
     For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. Omit originalPerformance in the shot with a prop, carry or contact. Other shots may retain originalPerformance, including walking before a pickup or after a decorative reveal. Omit travelling originalPerformance while the actor still holds an item from an earlier shot, even if carry is omitted. For 动作接切 omit originalPerformance on the matched pair only. For 切回【 or 接回原场 omit it on the returning shot only. Preserve independent acting in other shots, especially hesitation and reactions. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] with body or native travel. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Prefer native steps: use "originalPerformance":[{"actor":0,"travel":2}] for a 2% rightward walk. Omit body and steps together. Optional head or arm curves can play over the walk. For hesitation add "stride":{"start":8,"plant":38,"resume":62,"end":94} with integer shot percentages: first foot lands at plant, both feet stay down until resume, second foot lands at end. Allow 2–10 seconds, at least 1.25 seconds per moving step for larger travel. No stride with manual body or steps. If the story specifies individual foot goals, supply BOTH body and steps instead. In manual mode both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Both modes describe a short planted step-together walk. Reserve action matches and runs for separate shots. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
     Optional shot "listenerReaction":{"actor":1,"toward":0} gives one stationary drawn actor a subtle editable head tilt toward a specific acting partner during a quiet reaction beat. Use only if the listener is visible and reacting to another named cast member. Both roles are zero-based, distinct. For a silent reaction you may add "expression" inside listenerReaction, one of 平静, 惊讶, 担心, 开心, 生气. Use 静候 or 表情 for the listener. In 全景/双人 only, the partner (toward) may simultaneously have a stationary originalPerformance with 表情 OR a gestureTiming with its corresponding move. Other actors stay quiet. The listener reacts automatically to a timed gesture. For story-specific beats use optional nested "listenerReaction":{"actor":1,"toward":0,"timing":{"start":36,"peak":52,"release":74,"end":95,"strength":75}}. Design the onset, rise, pause and return for this story, not a fixed rhythm. Integers 0–100 percent, three gaps >= 10,5,10 percent and at least 3,2,3 frames respectively. Strength 40–100 percent. Keep all actors stationary for at least one second. Omit for attachments, travel, props, contact, scene recalls, action matches or turns.
     For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
@@ -3121,7 +3206,7 @@ struct DirectorVisualReview: Decodable {
         let baseline=reviewFrames(cut)
         guard cut.count>=4,!performances.isEmpty else { return baseline }
         typealias Performance=DirectorBoard.OriginalPerformance
-        var peaks=Set<Int>(),landings=Set<Int>(),poses=Set<Int>()
+        var peaks=Set<Int>(),landings=Set<Int>(),poses=Set<Int>(),secondary=Set<Int>()
         for performance in performances {
             try performance.validateTiming(cut)
             if performance.automaticWalk {
@@ -3142,7 +3227,8 @@ struct DirectorVisualReview: Decodable {
                 for (key,frame) in zip(body,frames) where !key.neutral { poses.insert(frame) }
             }
             for curve in performance.curves {
-                let keys=try curve.frames(cut)
+                let keys=try curve.motion(cut)
+                secondary.formUnion(keys.filter(\.secondary).map(\.frame))
                 if let peak=keys.max(by:{abs($0.angle)<abs($1.angle)}),abs(peak.angle)>0 { poses.insert(peak.frame) }
             }
         }
@@ -3158,6 +3244,11 @@ struct DirectorVisualReview: Decodable {
         if let hold=holds.first(where:{!selected.contains($0)}) { selected.insert(hold) }
         if selected.isEmpty,let first=authored.first { selected.insert(first) }
         if selected.count<3,let last=authored.last { selected.insert(last) }
+        // Inspect anticipation and recovery only after reserving actual
+        // landings and principal poses. Do not expand the image budget.
+        let accents=interior(secondary)
+        if selected.count<3,let first=accents.first { selected.insert(first) }
+        if selected.count<3,let last=accents.last { selected.insert(last) }
         // Farthest-first completion improves temporal coverage; tie-break
         // by frame number to keep the review deterministic across retries.
         let pool=Set(authored+baseline+swings+holds)
@@ -3603,6 +3694,9 @@ extension DirectorService {
                 throw DirectionFailure("视觉审片缺少实际渲染帧。")
             }
             sentFrames.formUnion(frames)
+            if authored.contains(where:{ $0.curves.contains(where:{ $0.phrasing == .accented }) }) {
+                phaseCaption += "\nAccented single strokes may include small opposite rotations for preparation or settling. Judge the visible poses in context. Do not infer a timing defect from widely separated stills."
+            }
             let choreography=String(decoding:try JSONEncoder().encode(authored),as:UTF8.self)
             let overlap=overlapEvidence?(i) ?? ""
             try Task.checkCancellation()

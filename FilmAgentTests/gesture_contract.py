@@ -576,6 +576,53 @@ for y in range(-480,-150,5):
         assert not allow_gap((y,y+dy),(y-1,y+dy+1),("red","blue"))
 print("PASS covered gaps: 396 supported and 1188 rejected examples")
 
+# Independent derivative checks for the native timing handles. These
+# exercise the mathematical limits and wiring, not the Swift runtime.
+wired("Animuse/App/ProductionAgent.swift", "enum Phrasing:", "func motion(_ cut:",
+      "guard phrasing != .precise", "phrasing == .accented", "points.count == 3",
+      "joint.segment-1", "15-speed", "sqrt(a*b)", "points[i].outgoing = CubicBezier",
+      "func sample(_ field:KeyPath<BodyKey,Int>)", "velocity(left)-t*velocity(right)",
+      "curve.replacingKeys(", "try curve.motion(cut)", 'optional "phrasing" per joint',
+      "secondary.formUnion", "let accents=interior(secondary)")
+wired("Animuse/App/DirectorStage.swift", "static func applyOriginalPerformance(",
+      "let keys=try curve.motion(cut)", "cp1:handles?.cp1,cp2:handles?.cp2",
+      "a.outgoing?.value(x:u)", "abs(observed-expected)", "director:joint-phrasing:",
+      "p=candidate", "try applyOriginalPerformance(motion")
+
+def handles(speed, left_speed, right_speed, skew):
+    left, right = 1/3+skew, 1/3-skew
+    a, b = left*(15-left_speed), right*(15-right_speed)
+    factor = min(1, (15-speed)/(a+b-(a*b)**0.5))
+    x, z = factor*left, factor*right
+    return x, 1-z, x*left_speed/speed, 1-z*right_speed/speed
+
+def derivative_range(a, b, c):
+    # Extrema of the derivative, in the polynomial basis, for a cubic
+    # with controls (0, a, b, c). Includes sub-frame interior extrema.
+    q, r, s = 3*(3*a-3*b+c), 6*(b-2*a), 3*a
+    values = [s, q+r+s]
+    if q and 0 < -r/(2*q) < 1:
+        values.append(s-r*r/(4*q))
+    return min(values), max(values)
+
+tested = 0
+for speed in (0.001, 0.25, 1, 5, 9.9, 10, 12, 14, 14.99, 14.99999):
+    for skew in (-0.1, 0, 0.1):
+        for i in range(12):
+            for j in range(12):
+                a, b = min(speed*i/10, 14.999999), min(speed*j/10, 14.999999)
+                x1, x2, y1, y2 = handles(speed, a, b, skew)
+                assert 0 < x1 < x2 < 1 and 0 <= y1 <= y2 <= 1
+                assert isclose(speed*y1, x1*a, abs_tol=1e-10)
+                assert isclose(speed*(1-y2), (1-x2)*b, abs_tol=1e-10)
+                assert derivative_range(15*x1-speed*y1, 15*x2-speed*y2, 15-speed)[0] >= -1e-10
+                tested += 1
+for i in range(101):
+    for j in range(101):
+        lo, hi = derivative_range(i/300, 1-j/300, 1)
+        assert lo >= -1e-10 and hi <= 1.5+1e-10
+print(f"PASS source and derivative bounds: {tested} joint and 10201 body curves")
+
 # The new inter-island model is a source/numeric check, never invoke Swift here.
 import runpy
 runpy.run_path(str(repo_root / "FilmAgentTests/cloth_lobe_contract.py"))

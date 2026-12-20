@@ -2388,6 +2388,47 @@ final class DirectorIdentityAnchorTests: XCTestCase {
         XCTAssertThrowsError(try DirectorStage.detailNotes(updated,root:actor,in:saved))
     }
 
+    func testOriginalArmAndHeadPhrasingSurvivesNativeProjectRoundTrip() throws {
+        typealias P = DirectorBoard.OriginalPerformance
+        let parts = actor(tail:false).map { part in
+            part.joint == "近臂" ? part.withLimb(.init(hinge:Vec2(85,-357),tip:Vec2(85,-313),end:Vec2(85,-301))) : part
+        }
+        var film = Project()
+        film.fps = 24
+        film.duration = 3
+        let rig = try DirectorStage.install(.drawing(parts),name:"林舟",index:0,original:Project(),into:&film)
+        let chain = try XCTUnwrap(rig.drawnLimbs["近臂"])
+        let head = try XCTUnwrap(rig.joints["头"])
+        let keys:[P.Key] = [.init(at:0,degrees:0),.init(at:50,degrees:24),.init(at:100,degrees:0)]
+        let joints:[P.Joint] = [.nearShoulder,.nearElbow,.nearWrist]
+        var curves = joints.map { P.Curve(joint:$0,keys:keys,phrasing:.fluid) }
+        curves.append(.init(joint:.head,keys:keys,phrasing:.accented))
+        let perf = P(actor:0,curves:curves)
+        let clock = film.frameClock
+        let cut = 12..<61
+        let before = film.layers[rig.base].anim.rotation
+        let n = try DirectorStage.applyOriginalPerformance(perf,rig:rig,cut:cut,in:&film,shot:1)
+        XCTAssertGreaterThan(n,cut.count)
+        let saved = try ProjectFile.decode(JSONEncoder().encode(film))
+        XCTAssertEqual(saved.layers[rig.base].anim.rotation,before)
+        XCTAssertTrue(saved.layers[rig.base].tags.contains("director:joint-phrasing:1:4:2"))
+        let nod = saved.layers[head].anim.rotation
+        XCTAssertEqual(nod.value(at:clock.seconds(18)),-2.4,accuracy:1e-6)
+        XCTAssertEqual(nod.value(at:clock.seconds(36)),24,accuracy:1e-6)
+        XCTAssertEqual(nod.value(at:clock.seconds(54)),-1.56,accuracy:1e-6)
+        let angles = chain.map { saved.bones[$0].anim.rotation.value(at:clock.seconds(24)) }
+        guard angles.count == 3 else { return XCTFail("缺少肩肘腕骨链") }
+        XCTAssertGreaterThan(angles[0],angles[1])
+        XCTAssertGreaterThan(angles[1],angles[2])
+        for index in chain {
+            let track = saved.bones[index].anim.rotation
+            XCTAssertEqual(track.keys.count,3)
+            XCTAssertEqual(track.keys.first?.easing,.bezier)
+            XCTAssertEqual(track.value(at:clock.seconds(36)),24,accuracy:1e-6)
+            XCTAssertEqual(track.value(at:clock.seconds(60)),0,accuracy:1e-6)
+        }
+    }
+
     func testDrapesFollowActorAcrossWalkButIgnoreCameraAndResetAtCuts() throws {
         let parts = actor(tail:false) + [
             DirectorPart("披风",-45,-394,Self.box("713141",-131,-409,182,327)),

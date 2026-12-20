@@ -4870,7 +4870,18 @@ enum DirectorStage {
                 let prefix="director:original-performance:\(shot+1):\(perf.curves.count):"
                 guard let tag=root.tags.first(where:{$0.hasPrefix(prefix)}),
                       let count=Int(tag.dropFirst(prefix.count)),count>0 else { throw DirectionFailure("原创表演缺少原生曲线验证记录。") }
-                if !perf.curves.isEmpty { notes.append("镜 \(shot+1) · \(root.name) · AI 原创 \(perf.curves.count) 条关节曲线 · \(count) 个时间采样") }
+                if !perf.curves.isEmpty {
+                    let timing="director:joint-phrasing:\(shot+1):"
+                    var detail=""
+                    if let receipt=root.tags.first(where:{$0.hasPrefix(timing)}) {
+                        let fields=receipt.dropFirst(timing.count).split(separator:":")
+                        if fields.count==2,let eased=Int(fields[0]),let extra=Int(fields[1]),
+                           (0...perf.curves.count).contains(eased),(0...(2*eased)).contains(extra) {
+                            detail=" · \(eased) 条缓动 · \(extra) 个预备或收势姿势"
+                        }
+                    }
+                    notes.append("镜 \(shot+1) · \(root.name) · AI 原创 \(perf.curves.count) 条关节曲线 · \(count) 个时间采样"+detail)
+                }
                 let adjustment="director:native-arm-avoidance:\(shot+1):"
                 if let tag=root.tags.first(where:{$0.hasPrefix(adjustment)}) {
                     guard perf.allowOverlapRepair==true,let percent=Int(tag.dropFirst(adjustment.count)),[90,85].contains(percent) else { throw DirectionFailure("原生避让记录无效。") }
@@ -4925,7 +4936,7 @@ enum DirectorStage {
     /// animation tracks. The original stationary root and leg tracks remain
     /// untouched. Work on a copy and commit only after evaluated readback.
     static func applyOriginalPerformance(_ performance:DirectorBoard.OriginalPerformance,rig:Rig,
-                                         cut:Range<Int>,in p:inout Project) throws -> Int {
+                                         cut:Range<Int>,in p:inout Project,shot:Int? = nil) throws -> Int {
         let bad=DirectionFailure("原创表演的骨骼、关键帧或接地边界验证失败。")
         guard performance.valid,rig.scale==1,p.layers.indices.contains(rig.base),
               p.layers[rig.base].tags.contains("director:drawn-rig") else { throw bad }
@@ -4933,11 +4944,11 @@ enum DirectorStage {
         let root=p.layers[rig.base]
         guard abs(root.anim.x.value(at:last)-root.anim.x.value(at:first)-performance.travelPixels)<1e-7 else { throw bad }
         var candidate=p
-        var written=[(bone:Bool,index:Int,keys:[(frame:Int,angle:Double)])]()
+        var written=[(bone:Bool,index:Int,keys:[DirectorBoard.OriginalPerformance.MotionKey])]()
         var armLayers=Set<Int>()
         for curve in performance.curves {
             try Task.checkCancellation()
-            let keys=try curve.frames(cut)
+            let keys=try curve.motion(cut)
             guard let layerIndex=rig.joints[curve.joint.part],p.layers.indices.contains(layerIndex) else { throw bad }
             let layer=p.layers[layerIndex]
             let isBone=curve.joint != .head
@@ -4955,7 +4966,11 @@ enum DirectorStage {
             var track=isBone ? candidate.bones[index].anim.rotation : candidate.layers[index].anim.rotation
             guard !track.isMuted,!track.isDiscrete,track.modifier==nil else { throw bad }
             track.keys.removeAll { $0.time>=first && $0.time<=last }
-            for key in keys { track.setKey(time:p.frameClock.seconds(key.frame),value:key.angle,easing:.linear) }
+            for key in keys {
+                let handles=key.outgoing
+                track.setKey(time:p.frameClock.seconds(key.frame),value:key.angle,
+                             easing:handles == nil ? .linear : .bezier,cp1:handles?.cp1,cp2:handles?.cp2)
+            }
             if isBone { candidate.bones[index].anim.rotation=track }
             else { candidate.layers[index].anim.rotation=track }
             written.append((isBone,index,keys))
@@ -4973,8 +4988,11 @@ enum DirectorStage {
                 let left=max(0,right-1),a=keys[left],b=keys[right]
                 let ta=candidate.frameClock.seconds(a.frame),tb=candidate.frameClock.seconds(b.frame)
                 let u=tb>ta ? max(0,min(1,(t-ta)/(tb-ta))) : 0
-                let expected=a.angle+(b.angle-a.angle)*u
-                guard abs(track.value(at:t)-expected)<1e-6 else { throw bad }
+                let phase=a.outgoing?.value(x:u) ?? u
+                let expected=a.angle+(b.angle-a.angle)*phase
+                let observed=track.value(at:t)
+                guard abs(observed-expected)<1e-6,
+                      observed >= min(a.angle,b.angle)-1e-6, observed <= max(a.angle,b.angle)+1e-6 else { throw bad }
                 if entry.bone {
                     let bone=candidate.bones[entry.index]
                     guard after.boneWorld[bone.id] != nil,!after.inactiveBoneIDs.contains(bone.id),
@@ -4989,6 +5007,13 @@ enum DirectorStage {
                       !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite,
                       ink.canvas.bounds.maxY<=floor+2 else { throw bad }
             }
+        }
+        if let shot {
+            let eased=written.filter { entry in entry.keys.contains { $0.outgoing != nil } }.count
+            let secondary=written.reduce(0) { $0 + $1.keys.filter(\.secondary).count }
+            let prefix="director:joint-phrasing:\(shot):"
+            candidate.layers[rig.base].tags.removeAll { $0.hasPrefix(prefix) }
+            candidate.layers[rig.base].tags.append(prefix+"\(eased):\(secondary)")
         }
         p=candidate
         return times.count
@@ -5571,7 +5596,7 @@ enum DirectorStage {
                         samples = try drawnWalkSampleTimes(cut,in:candidate,shutter:true).count
                     }
                     if !motion.curves.isEmpty {
-                        samples = try applyOriginalPerformance(motion,rig:rig,cut:cut,in:&candidate)
+                        samples = try applyOriginalPerformance(motion,rig:rig,cut:cut,in:&candidate,shot:k+1)
                     }
                     let support=try applyOriginalSupport(motion,rig:rig,cut:cut,in:&candidate)
                     let collision=try auditOriginalCollision(rig,cut:cut,in:candidate)
