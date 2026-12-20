@@ -88,11 +88,11 @@ ordered(sets,"FilmEpisodeSetArchive.authored(in:originalBrief)","saved?.location
     "var originalSets = reusableSceneDraft", "FilmEpisodeSetArchive.reuse(authored:authoredLocations,places:places",
     "progress?.visualPassed=false", "if let accepted=lockedSets[name]", "originalSets[name]=accepted", "continue",
     "if let existing = originalSets[name]", "if !isEpisode,let existing = series?.sets?[name]", "client.ask(DirectorScenery.self")
-ordered(app,"FilmEpisodeSetArchive.recorded(in:bytes)","run.predecessorCast(before:pending.index", "FilmEpisodeSetArchive.requireSuccessor(next",
+ordered(app,"FilmEpisodeSetArchive.recorded(in:bytes)","run.predecessorCast(before:pending.index", "FilmEpisodeSetArchive.requireSuccessor(currentSets",
     "library.publish(pending.reservation)", "let pixelReview=visualConsent.enabled && !reusedAssembledArt",
     "var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil", "if pixelReview && !cachedVisualApproved",
     "lockedSets:Set(lockedSets.keys)", "FilmEpisodeSetArchive.requireCurrent(lockedSets,current:revised.sets)",
-    "if pixelReview && hasSpeech", "FilmEpisodeSetArchive.freeze(episode:scope.episode", "locationBank:locationBank)")
+    "if pixelReview && hasSpeech", "FilmEpisodeSetArchive.freeze(episode:scope.episode", "locationBank:locationBank,props:propLedger)")
 ordered(service,"guard setNames.isDisjoint(with:lockedSets)","var revisedSets", "try await ask(DirectorScenery.self")
 
 

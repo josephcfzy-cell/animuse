@@ -2674,6 +2674,7 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
         let seconds: Int
         var heading: String? = nil
         var wardrobe:DirectorWardrobe.Cue? = nil
+        var propCues:[FilmEpisodePropArchive.Cue]? = nil
     }
 
     let id: UUID
@@ -2692,9 +2693,18 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
         var pieces:[(String,Bool)] = [], stack:[Character] = [], unit = ""
         let rawLines = text.replacingOccurrences(of:"\r\n",with:"\n").components(separatedBy:.newlines)
         var wardrobe = [Int:DirectorWardrobe.Cue]()
+        var propCues = [Int:FilmEpisodePropArchive.Cue]()
         var bodyStart = 0
         for row in rawLines {
             if row.trimmingCharacters(in:.whitespaces).isEmpty { bodyStart += 1; continue }
+            if let entry=try FilmEpisodePropArchive.header(row) {
+                guard propCues.count<Self.episodeLimit,propCues[entry.index]==nil else {
+                    throw DirectionFailure("同一集只登记或沿用一件实物。")
+                }
+                propCues[entry.index]=entry.cue
+                bodyStart += 1
+                continue
+            }
             guard let entry = try DirectorWardrobe.header(row) else { break }
             guard wardrobe.count < 4,wardrobe[entry.index] == nil else {
                 throw DirectionFailure("正文前最多四条分集换装指令，同一集只能指定一件服饰。")
@@ -2703,6 +2713,9 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
             bodyStart += 1
         }
         for row in rawLines.dropFirst(bodyStart) {
+            if stack.isEmpty,try FilmEpisodePropArchive.header(row) != nil {
+                throw DirectionFailure("分集道具指令只可写在全部小说正文之前。")
+            }
             if stack.isEmpty,try DirectorWardrobe.header(row) != nil {
                 throw DirectionFailure("分集换装指令须放在全部小说正文之前，并注明实际集号。")
             }
@@ -2747,7 +2760,7 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
             let dialogue = voice.cues.reduce(0) { $0 + max(2,($1.text.count+3)/4+1) }
             let seconds = min(60,max(8,dialogue+max(3,voice.beatCount-voice.cues.count)*3+3))
             output.append(.init(title:title,body:body,seconds:seconds,heading:heading.isEmpty ? nil : heading,
-                                wardrobe:wardrobe[n-1]))
+                                wardrobe:wardrobe[n-1],propCues:propCues[n-1].map { [$0] }))
             buffer = ""
             guard output.count <= Self.episodeLimit else { throw Self.tooLong }
         }
@@ -2773,11 +2786,235 @@ struct FilmEpisodePlan: Codable, Equatable, Sendable {
         guard wardrobe.keys.allSatisfy(output.indices.contains) else {
             throw DirectionFailure("换装指定的集号不在实际分集内；未自动移动到其他集。")
         }
+        guard propCues.keys.allSatisfy(output.indices.contains) else {
+            throw DirectionFailure("道具指定的集号不在实际分集内；未自动移动到其他集。")
+        }
         id = UUID()
         episodes = output
     }
 
     static func == (lhs:Self, rhs:Self) -> Bool { lhs.id == rhs.id && lhs.episodes == rhs.episodes }
+}
+
+
+/// Exact, locally authored cross-episode physical prop continuity. Optional
+/// legacy drawings are not provenance and are never imported into this bank.
+enum FilmEpisodePropArchive {
+    struct Cue: Codable, Hashable, Sendable {
+        enum Kind: String, Codable, Hashable, Sendable { case register, reuse }
+        let kind:Kind
+        let key:String
+    }
+    struct Entry: Codable, Sendable {
+        let key:String
+        let originEpisode:Int
+        let design:String
+        let drawing:DirectorPropDrawing
+        let identity:MediaIdentity
+    }
+    struct Use: Codable, Hashable, Sendable {
+        let cue:Cue
+        let witness:FilmSeriesContinuity.LinkedPropWitness
+    }
+    struct Ledger {
+        let entries:[Entry]
+        let uses:[Use]
+    }
+    private struct Saved: Decodable { let propBank:[Entry]?;let propUses:[Use]? }
+    private static let cap=24
+    private static let invalid=DirectionFailure("道具档案与已保存工程、原画或持有人不符，未沿用或改写。")
+
+    private static func exact(_ a:String,_ b:String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+    private static func keyOK(_ key:String) -> Bool {
+        key.range(of:#"^[\p{Han}A-Za-z0-9_-]{1,28}$"#,options:.regularExpression) != nil
+    }
+
+    static func header(_ raw:String) throws -> (index:Int,cue:Cue)? {
+        let row=raw.trimmingCharacters(in:.whitespaces)
+        let likely = #"^第\s*[0-9０-９零〇一二两三四五六七八九十百]+\s*集\s*(?:登记道具|沿用道具)"#
+        guard row.range(of:likely,options:.regularExpression) != nil else { return nil }
+        let regex=try NSRegularExpression(pattern:#"^第([1-9][0-9]?)集(登记道具|沿用道具)[：:]([\p{Han}A-Za-z0-9_-]{1,28})$"#)
+        guard let match=regex.firstMatch(in:row,range:NSRange(row.startIndex...,in:row)),
+              let number=Range(match.range(at:1),in:row).flatMap({ Int(row[$0]) }),
+              let verb=Range(match.range(at:2),in:row),let key=Range(match.range(at:3),in:row),
+              (1...FilmEpisodePlan.episodeLimit).contains(number) else {
+            throw DirectionFailure("请在全部正文前单列：第1集登记道具：星星，或第2集沿用道具：星星。不使用别名、括号或复合指令。")
+        }
+        let kind:Cue.Kind=row[verb]=="登记道具" ? .register : .reuse
+        guard number>1 || kind == .register else { throw DirectionFailure("第一集没有上一集持有记录，只能登记新道具。") }
+        return (number-1,.init(kind:kind,key:String(row[key])))
+    }
+
+    static func recorded(in bytes:Data) throws -> Ledger? {
+        let bank=try PropertyListDecoder().decode(Saved.self,from:bytes)
+        if bank.propBank==nil,bank.propUses==nil { return nil }
+        guard let entries=bank.propBank,let uses=bank.propUses else { throw invalid }
+        return .init(entries:entries,uses:uses)
+    }
+
+    static func entries(in bytes:Data) throws -> [Entry] { try recorded(in:bytes)?.entries ?? [] }
+
+    private static func fingerprint(_ drawing:DirectorPropDrawing) throws -> MediaIdentity {
+        guard (1...48).contains(drawing.paths.count),
+              drawing.paths.reduce(0,{ $0+$1.utf8.count })<=48*901 else { throw invalid }
+        _ = try drawing.art()
+        let encoder=JSONEncoder()
+        encoder.outputFormatting=[.sortedKeys]
+        return PortableMedia.fingerprint(try encoder.encode(drawing))
+    }
+
+    private static func named(_ key:String,brief:String) -> Bool {
+        guard let body=FilmAgentStory.storyBody(FilmAgentStory.routingBrief(brief)) else { return false }
+        let clean=body.replacingOccurrences(of:#"“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*'|【[^】]*】|《[^》]*》"#,
+                                           with:" ",options:.regularExpression)
+        return clean.range(of:key,options:.literal) != nil
+    }
+
+    struct Scope {
+        let cues:[Cue]
+        let episode:Int
+        fileprivate let inherited:Ledger
+
+        func priorHolder(_ key:String) -> FilmSeriesContinuity.LinkedHolder? {
+            guard cues.contains(where:{ $0.kind == .reuse && FilmEpisodePropArchive.exact($0.key,key) }) else { return nil }
+            return inherited.uses.first(where:{ FilmEpisodePropArchive.exact($0.cue.key,key) })?.witness.last
+        }
+
+        var promptData:String {
+            cues.map { cue in
+                if let previous=priorHolder(cue.key),
+                   let entry=inherited.entries.first(where:{ FilmEpisodePropArchive.exact($0.key,cue.key) }) {
+                    return "Reuse exact object ID \(cue.key); opening owner \(previous.name); copy design verbatim: \(entry.design)"
+                }
+                return "Register a new physically held object with exact ID \(cue.key)."
+            }.joined(separator:"\n")
+        }
+
+        func requireBoard(_ board:DirectorBoard,brief:String) throws {
+            for cue in cues {
+                guard board.shots.compactMap(\.prop).contains(where:{ FilmEpisodePropArchive.exact($0,cue.key) }),
+                      let design=board.propDesigns?.first(where:{ FilmEpisodePropArchive.exact($0.key,cue.key) })?.value,
+                      !design.isEmpty else { throw DirectionFailure("分镜没有使用你指定的确切实物道具「"+cue.key+"」。") }
+                if cue.kind == .reuse {
+                    guard let entry=inherited.entries.first(where:{ FilmEpisodePropArchive.exact($0.key,cue.key) }),
+                          FilmEpisodePropArchive.exact(design,entry.design),priorHolder(cue.key) != nil else {
+                        throw DirectionFailure("分镜改动了已登记道具的确切设计或持有人，没有重画或调换实物。")
+                    }
+                }
+                try FilmSeriesContinuity.requireLinkedProp(cue.key,prior:priorHolder(cue.key),board:board,brief:brief)
+            }
+        }
+
+        func lockedArt(_ board:DirectorBoard) -> [String:DirectorPropDrawing] {
+            Dictionary(uniqueKeysWithValues:cues.compactMap { cue -> (String,DirectorPropDrawing)? in
+                guard cue.kind == .reuse,
+                      let entry=inherited.entries.first(where:{ FilmEpisodePropArchive.exact($0.key,cue.key) }),
+                      board.shots.compactMap(\.prop).contains(where:{ FilmEpisodePropArchive.exact($0,cue.key) }) else { return nil }
+                return (cue.key,entry.drawing)
+            })
+        }
+
+        func freeze(board:DirectorBoard,brief:String,seconds:Int,current:[String:DirectorPropDrawing],
+                    identities:[Int:UUID],project:Project) throws -> Ledger {
+            try requireBoard(board,brief:brief)
+            try FilmEpisodePropArchive.requireCurrent(lockedArt(board),current:current)
+            var entries=inherited.entries
+            var uses=[Use]()
+            for cue in cues {
+                try Task.checkCancellation()
+                let witness=try FilmSeriesContinuity.verifyLinkedProp(cue.key,prior:priorHolder(cue.key),
+                    board:board,brief:brief,seconds:seconds,identities:identities,in:project)
+                if cue.kind == .register {
+                    guard let drawing=current.first(where:{ FilmEpisodePropArchive.exact($0.key,cue.key) })?.value,
+                          let design=board.propDesigns?.first(where:{ FilmEpisodePropArchive.exact($0.key,cue.key) })?.value else {
+                        throw FilmEpisodePropArchive.invalid
+                    }
+                    entries.append(.init(key:cue.key,originEpisode:episode,design:design,drawing:drawing,
+                                         identity:try FilmEpisodePropArchive.fingerprint(drawing)))
+                }
+                uses.append(.init(cue:cue,witness:witness))
+            }
+            let ledger=Ledger(entries:entries,uses:uses)
+            try FilmEpisodePropArchive.requireSuccessor(ledger,of:inherited,episode:episode)
+            try FilmEpisodePropArchive.verify(ledger,episode:episode,expected:cues,in:project)
+            return ledger
+        }
+    }
+
+    static func prepare(_ cues:[Cue],brief:String,episode:Int,prior:Data?) throws -> Scope {
+        let previous=try prior.flatMap { try recorded(in:$0) } ?? .init(entries:[],uses:[])
+        guard cues.count<=1,(0..<FilmEpisodePlan.episodeLimit).contains(episode),
+              previous.entries.allSatisfy({ $0.originEpisode<episode }) else { throw invalid }
+        for cue in cues {
+            guard keyOK(cue.key),named(cue.key,brief:brief) else {
+                throw DirectionFailure("请在这一集实际剧情正文中写明要用的道具「"+cue.key+"」，不能只写标题或对白。未请求模型。")
+            }
+            let entries=previous.entries.filter { exact($0.key,cue.key) }
+            if cue.kind == .register {
+                guard entries.isEmpty,previous.entries.count<cap else {
+                    throw DirectionFailure("此道具已登记或档案已有24件。新道具请另起确切名称，不会覆盖或自动删除原画。")
+                }
+            } else {
+                guard episode>0,entries.count==1,
+                      previous.uses.filter({ exact($0.cue.key,cue.key) }).count==1 else {
+                    throw DirectionFailure("沿用道具需要上一集已绑定的同一原画和实际持有人。旧档或跨集缺口不能猜测补接。未请求模型。")
+                }
+            }
+        }
+        return .init(cues:cues,episode:episode,inherited:previous)
+    }
+
+    static func requireCurrent(_ locked:[String:DirectorPropDrawing],current:[String:DirectorPropDrawing]) throws {
+        for (key,drawing) in locked {
+            guard let staged=current.first(where:{ exact($0.key,key) })?.value,
+                  try fingerprint(staged)==fingerprint(drawing) else { throw invalid }
+        }
+    }
+
+    static func requireSuccessor(_ next:Ledger,of previous:Ledger,episode:Int) throws {
+        for old in previous.entries {
+            guard let new=next.entries.first(where:{ exact($0.key,old.key) }),
+                  new.originEpisode==old.originEpisode,new.identity==old.identity,exact(new.design,old.design) else { throw invalid }
+        }
+        guard next.entries.allSatisfy({ row in
+            row.originEpisode==episode || previous.entries.contains(where:{ exact($0.key,row.key) })
+        }) else { throw invalid }
+        for use in next.uses where use.cue.kind == .reuse {
+            guard let old=previous.uses.first(where:{ exact($0.cue.key,use.cue.key) }),
+                  old.witness.last==use.witness.first else { throw invalid }
+        }
+    }
+
+    static func verify(_ ledger:Ledger,episode:Int,expected:[Cue]?,in project:Project) throws {
+        guard let source=project.productionSource,let story=source.storyState,
+              ledger.entries.count<=cap,Set(ledger.entries.map(\.key)).count==ledger.entries.count,
+              ledger.uses.count<=1,expected.map({ $0==ledger.uses.map(\.cue) }) ?? true else { throw invalid }
+        for row in ledger.entries {
+            try Task.checkCancellation()
+            guard (0...episode).contains(row.originEpisode),keyOK(row.key),!row.design.isEmpty,row.design.count<=180,
+                  try fingerprint(row.drawing)==row.identity,
+                  row.originEpisode != episode || ledger.uses.contains(where:{ $0.cue.kind == .register && exact($0.cue.key,row.key) })
+            else { throw invalid }
+        }
+        for use in ledger.uses {
+            let cue=use.cue,witness=use.witness
+            guard named(cue.key,brief:source.text),
+                  let row=ledger.entries.first(where:{ exact($0.key,cue.key) }),
+                  (cue.kind == .reuse ? row.originEpisode<episode : row.originEpisode==episode),
+                  story.props.filter({ exact($0.name,cue.key) && $0.holder.map({ exact($0,witness.last.name) }) == true }).count==1,
+                  story.actors.filter({ $0.id==witness.first.id && exact($0.name,witness.first.name) }).count==1,
+                  story.actors.filter({ $0.id==witness.last.id && exact($0.name,witness.last.name) }).count==1,
+                  witness.firstFrame>=0,witness.firstFrame<=witness.lastFrame,
+                  let n=project.frameClock.count(seconds:project.duration),witness.lastFrame==n-1 else { throw invalid }
+            let items=project.layers.filter { $0.tags.contains(where:{ exact($0,"film-prop:"+cue.key) }) }
+            let native=PropFactory.makeLayer(name:cue.key,art:try row.drawing.art(),position:.zero,size:125,order:0)
+            guard items.count==1,let installed=items.first,installed.id==witness.layer,
+                  installed.kind == .vector,installed.parentID==nil,installed.boundBoneIDs.isEmpty,
+                  installed.art==native.art,installed.bounds==native.bounds,installed.pivot==native.pivot,
+                  installed.pointAnimation==nil else { throw invalid }
+            try FilmSeriesContinuity.verifyInstalledLinkedProp(cue.key,witness:witness,in:project)
+        }
+    }
 }
 
 
@@ -2940,6 +3177,8 @@ enum FilmEpisodeCastStore {
         let artDirection:String
         let actors:[Actor]
         let locationBank:[FilmEpisodeSetArchive.Entry]?
+        let propBank:[FilmEpisodePropArchive.Entry]?
+        let propUses:[FilmEpisodePropArchive.Use]?
     }
 
     private static let limit = 24 * 1024 * 1024
@@ -2947,10 +3186,10 @@ enum FilmEpisodeCastStore {
     private static let mismatch = "分集角色原画与上一集已接收的本机存档不一致，未沿用或改写原工程。"
 
     static func stage(_ bytes:Data,series:UUID,episode:Int,publication:DocumentLibrary.Publication,
-                      project:Project,in folder:URL) throws -> Receipt {
+                      project:Project,in folder:URL,expectedProps:[FilmEpisodePropArchive.Cue]? = nil) throws -> Receipt {
         do {
             try Task.checkCancellation()
-            try validate(bytes,against:project.productionSource,episode:episode)
+            try validate(bytes,against:project,episode:episode,expectedProps:expectedProps)
             let value = Receipt(series:series,episode:episode,document:publication.id,
                                 documentIdentity:publication.identity,token:UUID(),
                                 castIdentity:PortableMedia.fingerprint(bytes))
@@ -2980,14 +3219,14 @@ enum FilmEpisodeCastStore {
 
     static func validatePending(_ receipt:Receipt,series:UUID,episode:Int,publication:DocumentLibrary.Publication,
                                 story:Project.ProductionSource.StoryState?,in folder:URL,
-                                library:DocumentLibrary) throws -> Data {
+                                library:DocumentLibrary,expectedProps:[FilmEpisodePropArchive.Cue]? = nil) throws -> Data {
         do {
             guard receipt.series == series,receipt.episode == episode,receipt.document == publication.id,
                   receipt.documentIdentity == publication.identity else { throw DirectionFailure(mismatch) }
             let bytes = try read(receipt,in:folder)
             let project = try library.publicationProject(publication)
             guard project.productionSource?.storyState == story else { throw DirectionFailure(mismatch) }
-            try validate(bytes,against:project.productionSource,episode:receipt.episode)
+            try validate(bytes,against:project,episode:receipt.episode,expectedProps:expectedProps)
             return bytes
         } catch is CancellationError { throw CancellationError() }
         catch { throw DirectionFailure(mismatch) }
@@ -2995,7 +3234,7 @@ enum FilmEpisodeCastStore {
 
     static func restore(_ receipt:Receipt,series:UUID,preceding nextEpisode:Int,document:String,
                         story:Project.ProductionSource.StoryState?,in folder:URL,
-                        library:DocumentLibrary) throws -> Data {
+                        library:DocumentLibrary,expectedProps:[FilmEpisodePropArchive.Cue]? = nil) throws -> Data {
         do {
             try Task.checkCancellation()
             guard (1..<FilmEpisodePlan.episodeLimit).contains(nextEpisode),receipt.series == series,
@@ -3003,7 +3242,7 @@ enum FilmEpisodeCastStore {
             let bytes = try read(receipt,in:folder)
             let project = try library.publicationProject(id:document,identity:receipt.documentIdentity)
             guard project.productionSource?.storyState == story else { throw DirectionFailure(mismatch) }
-            try validate(bytes,against:project.productionSource,episode:receipt.episode)
+            try validate(bytes,against:project,episode:receipt.episode,expectedProps:expectedProps)
             return bytes
         } catch is CancellationError { throw CancellationError() }
         catch { throw DirectionFailure(mismatch) }
@@ -3048,15 +3287,21 @@ enum FilmEpisodeCastStore {
         return result.bytes
     }
 
-    private static func validate(_ bytes:Data,against source:Project.ProductionSource?,episode:Int) throws {
-        guard (1...limit).contains(bytes.count),let source,let story=source.storyState,story.actors.count<=3,
+    private static func validate(_ bytes:Data,against project:Project,episode:Int,
+                                 expectedProps:[FilmEpisodePropArchive.Cue]?) throws {
+        guard (1...limit).contains(bytes.count),let source=project.productionSource,let story=source.storyState,story.actors.count<=3,
               let fields = try PropertyListSerialization.propertyList(from:bytes,options:[],format:nil) as? [String:Any],
-              Set(fields.keys).isSubset(of:["artDirection","actors","voices","sets","props","locationBank"]),
+              Set(fields.keys).isSubset(of:["artDirection","actors","voices","sets","props","locationBank","propBank","propUses"]),
               let actors = fields["actors"] as? [[String:Any]],actors.count<=24,
               actors.allSatisfy({ Set($0.keys).isSubset(of:[
                   "role","identity","parts","mouths","guide","facingRight","angles","modelParts","wardrobe"
               ]) }),assetFieldsOnly(fields,depth:0) else { throw DirectionFailure(mismatch) }
         let bank = try PropertyListDecoder().decode(Bank.self,from:bytes)
+        if let entries=bank.propBank,let uses=bank.propUses {
+            try FilmEpisodePropArchive.verify(.init(entries:entries,uses:uses),episode:episode,expected:expectedProps,in:project)
+        } else {
+            guard bank.propBank==nil,bank.propUses==nil,expectedProps?.isEmpty != false else { throw DirectionFailure(mismatch) }
+        }
         let settings=bank.locationBank ?? []
         try FilmEpisodeSetArchive.verify(settings,through:episode,locations:story.locations)
         let introduced=settings.filter { $0.originEpisode == episode }
@@ -3204,6 +3449,231 @@ enum FilmSeriesContinuity {
         return state
     }
 
+    // Neither a provider alias nor the legacy name advisory is identity.
+    // An approved predecessor contributes an exact stable cast UUID, while
+    // native arms and the held prop are bound in each separate local project.
+    struct LinkedHolder: Codable, Hashable, Sendable {
+        let id:UUID
+        let name:String
+    }
+
+    struct LinkedPalm: Codable, Hashable, Sendable {
+        let layer:UUID
+        let bone:UUID
+    }
+
+    struct LinkedPropWitness: Codable, Hashable, Sendable {
+        let first:LinkedHolder
+        let last:LinkedHolder
+        let layer:UUID
+        let firstFrame:Int
+        let lastFrame:Int
+        let firstPalm:LinkedPalm
+        let lastPalm:LinkedPalm
+    }
+
+    private struct LinkedExchange: Equatable {
+        let giver:Int
+        let receiver:Int
+    }
+
+    private struct LinkedPlan {
+        let firstShot:Int
+        let firstActor:Int
+        let lastActor:Int
+        let owners:[[String:Int]]
+        let exchangeShot:Int?
+    }
+
+    private static func linkedEqual(_ a:String,_ b:String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+
+    private static func linkedLiteral(_ value:String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 288 && value == value.trimmingCharacters(in:.whitespacesAndNewlines) &&
+        !value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) } &&
+        !value.contains(where:{ "，,。；;！？!?：:“”「」『』‘’\"'《》【】（）()\u{60}".contains($0) })
+    }
+
+    private static let linkedMismatch = DirectionFailure("沿用道具须由上集经过原画掌端核对的同一角色先持有。不会换人、换物或猜测集间交接。")
+    private static let linkedUnsupported = DirectionFailure("登记或沿用道具需要一件明确命名的道具、原画近手和首个实际持有镜。只支持持续持有，或按剧情在同一镜内完成一次明确递交，例如「林舟把星星递给阿宁」。不支持仅展示、抛接、收回或默默换人。")
+    private static let linkedUnproved = DirectionFailure("分集道具未通过原画掌端、唯一图层或持物帧位置复检。未保存本集；请检查持物与递交镜头。")
+
+    /// Neutralize only the verified command tokens inside original quoted
+    /// spans. Preserve all existing authored beat delimiters, including the
+    /// shared parser's “然后” split, so a later unquoted give cannot drift.
+    private static func linkedAuthoredExchanges(_ key:String,board:DirectorBoard,brief:String) throws -> [Int:LinkedExchange] {
+        guard let body=FilmAgentStory.storyBody(FilmAgentStory.routingBrief(brief)),!body.isEmpty,
+              body.utf8.count<=4800 else { throw linkedUnsupported }
+        let quotes = #"“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|‘[^’]*(?:’|$)|"[^"]*(?:"|$)|'[^']*(?:'|$)|《[^》]*(?:》|$)|«[^»]*(?:»|$)|‹[^›]*(?:›|$)|【[^】]*(?:】|$)|（[^）]*(?:）|$)|\([^)]*(?:\)|$)|\x60[^\x60]*(?:\x60|$)"#
+        let mask = try NSRegularExpression(pattern:quotes)
+        let clean = NSMutableString(string:body)
+        let connectors=["把"+key+"递给","把"+key+"当面递给"]
+        for match in mask.matches(in:body,range:NSRange(body.startIndex...,in:body)).reversed() {
+            let quoted = clean.substring(with:match.range)
+            let masked=connectors.reduce(quoted) { line,token in
+                line.replacingOccurrences(of:token,with:String(repeating:"·",count:token.count),options:.literal)
+            }
+            clean.replaceCharacters(in:match.range,with:masked)
+        }
+        let original=FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats(body))
+        let beats=FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats(clean as String))
+        var result=[Int:LinkedExchange]()
+        for (i,beat) in beats.enumerated() {
+            for segment in (beat ?? "").components(separatedBy:CharacterSet(charactersIn:"，,")) {
+                let clause=segment.trimmingCharacters(in:.whitespacesAndNewlines)
+                let hits=connectors.compactMap { clause.range(of:$0,options:.literal) }
+                guard !hits.isEmpty else { continue }
+                guard beats.count==board.shots.count,original.count==beats.count,original[i] != nil,
+                      hits.count==1,let split=hits.first,result.isEmpty else { throw linkedUnsupported }
+                let giver=String(clause[..<split.lowerBound]),receiver=String(clause[split.upperBound...])
+                guard let from=board.cast.firstIndex(where:{ linkedEqual($0.name,giver) }),
+                      let to=board.cast.firstIndex(where:{ linkedEqual($0.name,receiver) }),from != to else { throw linkedUnsupported }
+                result[i] = .init(giver:from,receiver:to)
+            }
+        }
+        return result
+    }
+
+    private static func linkedPlan(_ key:String,prior:LinkedHolder?,board:DirectorBoard,brief:String,
+                                   identities:[Int:UUID]?) throws -> LinkedPlan {
+        guard linkedLiteral(key),(1...3).contains(board.cast.count),(3...24).contains(board.shots.count),
+              board.cast.allSatisfy({ linkedLiteral($0.name) }),Set(board.cast.map(\.name)).count==board.cast.count else {
+            throw linkedUnsupported
+        }
+        let ownerHistory = try board.propHolders()
+        let exact = try linkedAuthoredExchanges(key,board:board,brief:brief)
+        var firstShot:Int?, firstActor:Int?, exchangeShot:Int?
+        for (i,shot) in board.shots.enumerated() {
+            guard shot.prop == key else {
+                if exact[i] != nil { throw linkedUnsupported }
+                continue
+            }
+            guard let prop=shot.prop,linkedEqual(prop,key),shot.throwArc==nil,
+                  !shot.moves.contains(where:{ ["抛出","接住","共同抬举","共同搬运","共同推拉"].contains($0) }) else {
+                throw linkedUnsupported
+            }
+            if firstShot==nil {
+                // Earlier decorative duplicates are not the registered item.
+                guard let owner=shot.carry,board.cast.indices.contains(owner) else { throw linkedUnsupported }
+                firstShot=i;firstActor=owner
+            }
+            if let handoff=shot.handoff {
+                guard handoff == .give,exchangeShot==nil,let giver=shot.carry,let receiver=shot.receivingActor,
+                      exact[i] == LinkedExchange(giver:giver,receiver:receiver) else { throw linkedUnsupported }
+                exchangeShot=i
+            } else if exact[i] != nil { throw linkedUnsupported }
+        }
+        guard let start=firstShot,let first=firstActor,let last=ownerHistory.last?[key],
+              exact.keys.first==exchangeShot else { throw linkedUnsupported }
+        if let prior {
+            guard linkedEqual(board.cast[first].name,prior.name),
+                  identities.map({ $0[first] == prior.id }) ?? true else { throw linkedMismatch }
+        }
+        if let ids=identities {
+            guard Set(ids.values).count==ids.count,ids[first] != nil,ids[last] != nil else { throw linkedMismatch }
+        }
+        for i in start..<board.shots.count where i != exchangeShot {
+            let shot=board.shots[i]
+            // An alternate angle is not an implicitly shareable hand.
+            // The directly measured give owns its turn/settled bridge.
+            guard let owner=ownerHistory[i][key],shot.actorView?.actor != owner else { throw linkedUnsupported }
+        }
+        return .init(firstShot:start,firstActor:first,lastActor:last,owners:ownerHistory,exchangeShot:exchangeShot)
+    }
+
+    static func requireLinkedProp(_ key:String,prior:LinkedHolder?,board:DirectorBoard,brief:String,
+                                  identities:[Int:UUID]? = nil) throws {
+        _ = try linkedPlan(key,prior:prior,board:board,brief:brief,identities:identities)
+    }
+
+    private static func linkedLayer(_ key:String,expected:UUID? = nil,in p:Project) throws -> Layer {
+        let prefix="film-prop:"
+        let rows=p.layers.filter { row in row.tags.contains { $0 == prefix+key } }
+        guard rows.count==1,let item=rows.first,expected==nil || item.id==expected,
+              item.tags.filter({ $0.hasPrefix(prefix) }).count==1,item.tags.contains(where:{ linkedEqual($0,prefix+key) }),
+              item.parentID==nil,item.kind == .vector,item.boundBoneIDs.isEmpty,
+              item.art?.shapes.isEmpty==false,item.pointAnimation==nil,!item.bounds.isEmpty,
+              item.pivot==item.bounds.center else { throw linkedUnproved }
+        return item
+    }
+
+    private static func linkedBinding(_ actor:Int,name:String,in p:Project) throws -> LinkedPalm {
+        let hand=try DirectorStage.transferPalm(actor,name:name,in:p,failed:linkedUnproved)
+        guard let bone=hand.boundBoneIDs.last else { throw linkedUnproved }
+        return .init(layer:hand.id,bone:bone)
+    }
+
+    private static func linkedMeasure(_ palm:LinkedPalm,prop:Layer,frame:Int,in p:Project) throws {
+        let time=p.frameClock.seconds(frame)
+        var sample=p
+        sample.camera.exposureFrameTime=time
+        let pose=Pose.unprojected(project:sample,time:time)
+        guard pose.isVisible(prop),let matrix=pose.layerTransform[prop.id],
+              let hand=FilmPerformanceAudit.point(.init(bone:palm.bone,layer:palm.layer),in:pose),
+              hand.distance(to:matrix.apply(prop.pivot)) < 1e-4 else { throw linkedUnproved }
+    }
+
+    /// No rewrite of board, cast, native actor, or prop keys. Read the
+    /// authored palm and prop position at every ordinary held picture
+    /// exposure, plus the existing shutter-aware whole-give verification.
+    static func verifyLinkedProp(_ key:String,prior:LinkedHolder?,board:DirectorBoard,brief:String,seconds:Int,
+                                 identities:[Int:UUID],in p:Project) throws -> LinkedPropWitness {
+        let plan=try linkedPlan(key,prior:prior,board:board,brief:brief,identities:identities)
+        try board.validateClock(seconds)
+        let cuts=board.cuts(seconds)
+        guard cuts.indices.contains(plan.firstShot),let end=cuts.last?.upperBound,
+              p.frameClock.rate==24,p.frameClock.count(seconds:p.duration)==end,(3...1440).contains(end),
+              p.layers.count<=1024,p.bones.count<=1024,
+              end-cuts[plan.firstShot].lowerBound <= 1_500_000/max(1,p.layers.count+p.bones.count),
+              let first=identities[plan.firstActor],let last=identities[plan.lastActor] else { throw linkedUnproved }
+        let layer=try linkedLayer(key,in:p)
+        let a=try linkedBinding(plan.firstActor,name:board.cast[plan.firstActor].name,in:p)
+        let b=try linkedBinding(plan.lastActor,name:board.cast[plan.lastActor].name,in:p)
+        if plan.exchangeShot != nil { _ = try DirectorStage.handoffNotes(board,seconds:seconds,in:p) }
+        let firstFrame=cuts[plan.firstShot].lowerBound,lastFrame=end-1
+        // An exchange in the first or last cut must also match the respective
+        // original palm on the actual exposed entrance/exit frame.
+        try linkedMeasure(a,prop:layer,frame:firstFrame,in:p)
+        try linkedMeasure(b,prop:layer,frame:lastFrame,in:p)
+        for i in plan.firstShot..<cuts.count where i != plan.exchangeShot {
+            guard let owner=plan.owners[i][key],owner==plan.firstActor || owner==plan.lastActor else { throw linkedUnproved }
+            let palm=owner==plan.firstActor ? a : b
+            for frame in cuts[i] where frame != firstFrame && frame != lastFrame {
+                try Task.checkCancellation()
+                try linkedMeasure(palm,prop:layer,frame:frame,in:p)
+            }
+        }
+        return .init(first:.init(id:first,name:board.cast[plan.firstActor].name),
+                     last:.init(id:last,name:board.cast[plan.lastActor].name),layer:layer.id,
+                     firstFrame:firstFrame,lastFrame:lastFrame,firstPalm:a,lastPalm:b)
+    }
+
+    /// A frozen delivery can be recovered with no API call or provider board.
+    /// Publication separately verifies exact document identity and original
+    /// art bytes; this readback checks the actual local endpoint bindings.
+    static func verifyInstalledLinkedProp(_ key:String,witness:LinkedPropWitness,in p:Project) throws {
+        guard linkedLiteral(key),linkedLiteral(witness.first.name),linkedLiteral(witness.last.name),
+              let source=p.productionSource,let cuts=source.cuts(in:p),let state=source.storyState,
+              (1...3).contains(state.actors.count),state.props.count<=24,
+              witness.firstFrame>=0,cuts.contains(where:{ $0.lowerBound==witness.firstFrame }),
+              let end=cuts.last?.upperBound,witness.lastFrame==end-1,witness.firstFrame<witness.lastFrame,
+              p.layers.count<=1024,p.bones.count<=1024 else { throw linkedUnproved }
+        func role(_ holder:LinkedHolder) throws -> Int {
+            let matched=state.actors.indices.filter { state.actors[$0].id==holder.id || state.actors[$0].name==holder.name }
+            guard matched.count==1,let i=matched.first,state.actors[i].id==holder.id,
+                  linkedEqual(state.actors[i].name,holder.name) else { throw linkedMismatch }
+            return i
+        }
+        let rows=state.props.filter { $0.name==key }
+        guard rows.count==1,let row=rows.first,linkedEqual(row.name,key),let holder=row.holder,
+              linkedEqual(holder,witness.last.name) else { throw linkedMismatch }
+        let layer=try linkedLayer(key,expected:witness.layer,in:p)
+        let first=try linkedBinding(role(witness.first),name:witness.first.name,in:p)
+        let last=try linkedBinding(role(witness.last),name:witness.last.name,in:p)
+        guard first==witness.firstPalm,last==witness.lastPalm else { throw linkedUnproved }
+        try linkedMeasure(first,prop:layer,frame:witness.firstFrame,in:p)
+        try linkedMeasure(last,prop:layer,frame:witness.lastFrame,in:p)
+    }
+
     /// A decorative insert never proves a transfer. Compare the first
     /// physical use of each returning prop, including the thrower before
     /// the first catch. A time jump can explain a change, so flag it for
@@ -3231,7 +3701,7 @@ enum FilmSeriesContinuity {
 
     /// Latest explicit fact wins for each asset while older referenced
     /// characters and objects are still available to returning storylines.
-    static func context(_ states:[State], upcoming:String) -> String {
+    static func context(_ states:[State], upcoming:String,includePropInventory:Bool = true) -> String {
         guard let latest = states.last else { return "" }
         var actors:[String:State.Actor] = [:], props:[String:State.Prop] = [:]
         for state in states {
@@ -3250,7 +3720,9 @@ enum FilmSeriesContinuity {
         var lines = ["Ending: "+latest.ending.joined(separator:" / "),
                      "Recent locations: "+latest.locations.suffix(4).joined(separator:" / ")]
         lines += relevant.map { "Cast \($0.name): \($0.design); previous x=\($0.endX)" }
-        lines += inventory.map { "Prop \($0.name): place \($0.location), holder \($0.holder ?? "unconfirmed")" }
+        if includePropInventory {
+            lines += inventory.map { "Prop \($0.name): place \($0.location), holder \($0.holder ?? "unconfirmed")" }
+        }
         let ids = open.keys.sorted().prefix(32)
         lines += ids.map { "Unresolved thread \($0): "+String((open[$0] ?? "").prefix(90)) }
         return String(lines.joined(separator:"\n").prefix(5500))

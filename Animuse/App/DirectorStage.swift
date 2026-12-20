@@ -5803,7 +5803,13 @@ enum DirectorStage {
     static func transferPalm(_ actor:Int,board:DirectorBoard,in p:Project,failed:DirectionFailure,
                              angle:DirectorBoard.ActorAngle? = nil) throws -> Layer {
         guard board.cast.indices.contains(actor) else { throw failed }
-        let primary = board.cast[actor].name
+        return try transferPalm(actor,name:board.cast[actor].name,in:p,failed:failed,angle:angle)
+    }
+
+    /// The frozen local source ledger still has the original cast order
+    /// and display names, even though no provider board is needed to reopen it.
+    static func transferPalm(_ actor:Int,name primary:String,in p:Project,failed:DirectionFailure,
+                             angle:DirectorBoard.ActorAngle? = nil) throws -> Layer {
         let name = primary+(angle.map { " · "+$0.label } ?? "")
         let matches = p.layers.filter { $0.kind == .vector && $0.name == name+" · 近臂" && $0.boundBoneIDs.count == 3 }
         guard matches.count == 1,let part = matches.first,let id = part.parentID,
