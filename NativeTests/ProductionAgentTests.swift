@@ -89,6 +89,73 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertNotEqual(DirectorVisualReview.eventWindow(shot,cut:longer)?.anchor,reaction.anchor)
     }
 
+    func testTurnBeforeGiveKeepsLateContactClockAndRejectsUnapprovedCombinations() throws {
+        let rest = ["静候","静候"], close = [41,59], wide = [30,70]
+        let before = "两人走近至相距十八。林舟站定持星。"
+        let after = "阿洛静候并继续持星。"
+        let beat = "林舟先原地连续转身到正面，再当面递交，林舟把星星递给阿洛。"
+        let brief = "剧情成片：" + before + beat + after
+        let front = DirectorBoard.ActorView(actor:0,angle:.front)
+        var board = DirectorBoard(title:"星星交接",setting:"站台",
+            cast:[.init(name:"林舟",design:"棕衣"),.init(name:"阿洛",design:"蓝衣")],
+            shots:[
+                .init(beat:"走近",lens:"全景",moves:["前行","前行"],end:close,weight:1),
+                .init(beat:"站定持星",lens:"全景",moves:rest,end:close,weight:1,prop:"star",carry:0),
+                .init(beat:"转到正面后递出星星",lens:"双人",moves:rest,end:close,weight:2,prop:"star",carry:0,
+                      handoff:.give,actorView:front,turnIntoView:true),
+                .init(beat:"接住后的持有",lens:"全景",moves:rest,end:close,weight:1)
+            ])
+        board.lockedShotFrames = [36,36,70,26]
+        XCTAssertNoThrow(try board.checked(brief:brief))
+        XCTAssertNoThrow(try board.validateGestures(brief:brief,seconds:7))
+        let cuts=board.cuts(7)
+        XCTAssertEqual(cuts[2],72..<142)
+        XCTAssertEqual(board.shots[2].handoffSpan(cuts[2]),94..<142)
+        XCTAssertEqual(board.shots[2].handoffFirstReceiver(cuts[2]),118)
+        XCTAssertEqual(try board.propHolders().map { $0["star"] },[nil,0,1,1])
+        XCTAssertTrue(board.anglePalmViews.contains(front))
+        XCTAssertTrue(board.needsTurnPalm(0))
+        XCTAssertEqual(DirectorVisualReview.eventWindow(board.shots[2],cut:cuts[2])?.frames,[117,118,119])
+        XCTAssertEqual(try DirectorVisualReview.actingFrames(board.shots[2],cut:cuts[2],index:2,repair:nil),[92,117,118])
+
+        for body in [
+            before + "林舟先当面递交，再连续转身到正面。" + after,
+            before + "林舟连续转身到正面。林舟当面递交星星。" + after,
+            before + "阿洛先连续转身到正面，再递给林舟星星。" + after,
+            before + "林舟不要连续转身到正面，再当面递交。" + after,
+            before + "林舟先连续转身到正面，再当面递交，林舟说：“拿好。”" + after
+        ] {
+            XCTAssertThrowsError(try board.checked(brief:"剧情成片："+body),body)
+        }
+
+        var changed=board
+        changed.lockedShotFrames = [36,36,69,27]
+        XCTAssertThrowsError(try changed.validateGestures(brief:brief,seconds:7))
+        changed=board;changed.shots[2].handoff = .withdraw
+        XCTAssertThrowsError(try changed.checked(brief:brief))
+        changed=board;changed.shots[2].actorView = .init(actor:0,angle:.back)
+        XCTAssertThrowsError(try changed.checked(brief:brief))
+        changed=board;changed.shots[2].actorView = .init(actor:1,angle:.front)
+        XCTAssertThrowsError(try changed.checked(brief:brief))
+        changed=board;changed.shots[2].moves[0]="前行"
+        XCTAssertThrowsError(try changed.checked(brief:brief))
+        changed=board;changed.shots[2].actorView=nil;changed.shots[2].turnIntoView=nil
+        XCTAssertThrowsError(try changed.checked(brief:brief)) // do not silently drop the turn
+        changed=board;changed.shots[2].location="另一处"
+        XCTAssertThrowsError(try changed.validateGestures(brief:brief,seconds:7))
+        changed=board;changed.shots[0].end=wide
+        XCTAssertThrowsError(try changed.validateGestures(brief:brief,seconds:7))
+        XCTAssertThrowsError(try board.validateGestures(brief:brief,seconds:7,imported:[1]))
+
+        typealias Slot = FilmAgentStory.VoicePlan.Slot
+        let clean = Slot(frames:36..<72,actor:"林舟",text:"未进入同镜")
+        let crossing = Slot(frames:36..<73,actor:"林舟",text:"跨切")
+        let silentNarration = Slot(frames:72..<143,actor:nil,text:"旁白不驱动口型")
+        XCTAssertNoThrow(try board.validateTurnHandoffSpeech(cuts:cuts,slots:[clean,silentNarration],lead:false))
+        XCTAssertThrowsError(try board.validateTurnHandoffSpeech(cuts:cuts,slots:[crossing],lead:false))
+        XCTAssertThrowsError(try board.validateTurnHandoffSpeech(cuts:cuts,slots:[],lead:true))
+    }
+
     func testSmartHingeUsesOnlyBlendedAnchorsAndKeepsNeutralArtwork() throws {
         let limb = DirectorPart.Limb(hinge:Vec2(0,50),tip:Vec2(0,100))
         let shape = VectorShape(fillHex:"#336699",commands:[

@@ -449,6 +449,62 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    /// A composite must come from the same *original* story beat, not from
+    /// two unrelated turns/transfers or quoted speech. "…到正面，再递给…" is
+    /// one beat; punctuation that already cuts to a new shot remains a cut.
+    private func checkTurnHandoffRequest(_ brief:String) throws {
+        let text = FilmAgentStory.routingBrief(brief).replacingOccurrences(
+            of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'"#,with:" ",options:.regularExpression)
+        let body = FilmAgentStory.storyBody(text)
+        let beats = FilmAgentStory.storyBeats(body ?? text)
+        let pattern = #"(?<!不要)(?<!不能)(?<!禁止)(?<!没有)(?<!别)(?<!不)(?<!未)连续转身[^，,。！？；;\r\n]{0,18}?[，,]?\s*(?:(?:之后|以后|后)(?:[，,]?\s*(?:再|才))?|再|才)\s*(?:当面)?(?:(?:把|将)[^，,。！？；;\r\n]{1,12})?(?:当面)?(?:递交|递给|交给)"#
+        let issue = DirectionFailure("同镜转身递交须对应原文同一句「先原地连续转身到正面，再当面递交」，不从对白或两镜分别出现的动作推断。")
+        let combined = Set(shots.indices.filter { shots[$0].hasTurnHandoff })
+        guard !combined.isEmpty || beats.contains(where:{ $0.range(of:pattern,options:.regularExpression) != nil })
+        else { return }
+
+        func inspect(_ beat:String,at index:Int) throws {
+            guard !beat.contains("开口"), let giver=shots[index].carry,cast.indices.contains(giver),
+                  let found=beat.range(of:pattern,options:.regularExpression) else { throw issue }
+            let prefix = String(beat[..<found.lowerBound]).components(separatedBy:CharacterSet(charactersIn:"，,；;")).last ?? ""
+            // If an explicit actor immediately leads the turn, it cannot be
+            // assigned to a different cast member who happens to hold the prop.
+            let named = cast.indices.filter { actor in
+                let name = NSRegularExpression.escapedPattern(for:cast[actor].name)
+                return prefix.range(of:name+#"(?:先|原地|慢慢|轻轻|在原地|\s){0,6}$"#,options:.regularExpression) != nil
+            }
+            if !named.isEmpty, named != [giver] { throw issue }
+        }
+        if body != nil {
+            let aligned = FilmAgentStory.shotBeatAlignment(beats)
+            let expected = Set(aligned.indices.filter { aligned[$0]?.range(of:pattern,options:.regularExpression) != nil })
+            guard aligned.count == shots.count, expected == combined else { throw issue }
+            for i in combined.sorted() {
+                guard let beat=aligned[i] else { throw issue }
+                try inspect(beat,at:i)
+            }
+        } else {
+            let candidates=beats.filter { $0.range(of:pattern,options:.regularExpression) != nil }
+            guard candidates.count == 1, combined.count == 1, let i=combined.first,let beat=candidates.first
+            else { throw issue }
+            try inspect(beat,at:i)
+        }
+    }
+
+    /// Exact speaking slots are local data. Do not send or infer their text
+    /// when protecting the turn rig and the receiver from mouth-track changes.
+    func validateTurnHandoffSpeech(cuts:[Range<Int>],
+                                   slots:[FilmAgentStory.VoicePlan.Slot],lead:Bool) throws {
+        let indices=shots.indices.filter { shots[$0].hasTurnHandoff }
+        guard !indices.isEmpty else { return }
+        guard cuts.count == shots.count else { throw DirectionFailure("同镜转身递交的对白时钟不完整。") }
+        for i in indices {
+            if lead || slots.contains(where:{ $0.actor != nil && $0.frames.overlaps(cuts[i]) }) {
+                throw DirectionFailure("镜头 \(i+1) 的同镜转身递交不支持角色对白或跨切口型。请把对白放在不重叠的另一镜内，可使用「对白不跨镜」。")
+            }
+        }
+    }
+
     /// One near-hand attachment per actor. An omitted prop cue never
     /// releases a physical item. A decorative reveal creates no owner.
     func propHolders() throws -> [[String:Int]] {
@@ -985,6 +1041,23 @@ struct DirectorBoard: Codable, Equatable {
         // carry identifies the incoming holder. Only a completed direct
         // exchange switches hands. Throws keep their separate flight clock.
         var handoff:Handoff? = nil
+        var hasTurnHandoff: Bool { turnIntoView == true && handoff != nil }
+
+        /// Give the front view one complete exposure before enabling the
+        /// existing hand-to-hand solver. Ordinary holds use the whole shot.
+        func handoffSpan(_ cut:Range<Int>) -> Range<Int> {
+            guard hasTurnHandoff else { return cut }
+            let start = min(cut.upperBound,DirectorBoard.actorTurnSpan(cut).upperBound+1)
+            return start..<cut.upperBound
+        }
+
+        /// The first integer exposure at or after the shared fractional
+        /// contact midpoint. Rendered subframes still use the continuous time.
+        func handoffFirstReceiver(_ cut:Range<Int>) -> Int? {
+            let active=handoffSpan(cut)
+            guard handoff == .give, active.count >= 48 else { return nil }
+            return active.lowerBound+active.count/2
+        }
         var receivingActor:Int? {
             if handoff == .give, let giver = carry, (0...1).contains(giver) { return 1-giver }
             return moves.firstIndex(of:"接住")
@@ -1172,10 +1245,11 @@ struct DirectorBoard: Codable, Equatable {
         var owners: [String:Int] = [:]
         var cues: [(ActorView,Bool)] = []
         for shot in shots {
+            let incomingGiver = shot.hasTurnHandoff ? shot.carry : nil
             if let name = shot.prop, let owner = shot.finalHolder {
                 owners[name] = owner
             }
-            if let view = shot.actorView, owners.values.contains(view.actor) {
+            if let view = shot.actorView, owners.values.contains(view.actor) || incomingGiver == view.actor {
                 cues.append((view,shot.turnIntoView == true))
             }
         }
@@ -1754,8 +1828,21 @@ struct DirectorBoard: Codable, Equatable {
                       s.end.allSatisfy(Self.stage.contains), s.end[1]-s.end[0] == 18,
                       s.prop != nil, s.carry != nil, ["全景","双人"].contains(s.lens),
                       s.moves.allSatisfy({ ["静候","表情"].contains($0) }),
-                      s.actorView == nil, s.throwArc == nil, !matchedShots.contains(i), !recalledShots.contains(i) else {
-                    throw DirectionFailure("\(shot) 的 handoff 要求两位原创演员前镜走近至相距 18（如 [41,59]），本镜站定。填 prop、递出方 carry、静候或表情，使用全景或双人，不能与抛接、转身或接切混用。")
+                      s.actorView == nil || s.hasTurnHandoff, s.throwArc == nil,
+                      !matchedShots.contains(i), !recalledShots.contains(i) else {
+                    throw DirectionFailure("\(shot) 的 handoff 要求两位原创演员前镜就位至相距 18（如 [41,59]），本镜站定。填 prop、递出方 carry、静候或表情，使用全景或双人，不能与抛接或接切混用。")
+                }
+                if s.hasTurnHandoff {
+                    let before = shots[i-1]
+                    guard s.handoff == .give, let view=s.actorView,view.actor == s.carry,view.angle == .front,
+                          before.actorView == nil, before.handoff == nil, before.prop == s.prop, before.carry == s.carry,
+                          before.moves.allSatisfy({ ["静候","表情"].contains($0) }),
+                          s.moves == ["静候","静候"], s.focusTiming == nil, s.cameraTiming == nil,
+                          s.gestureTiming == nil, s.originalPerformance == nil, s.listenerReaction == nil,
+                          s.duel == nil, s.walkExchange == nil, s.handshakeBeat == nil, s.lightCue == nil,
+                          s.avoidActorOverlap != true, !matchedShots.contains(i-1), !recalledShots.contains(i-1) else {
+                        throw DirectionFailure("\(shot) 的同镜转身递交仅支持前镜原视角站定持有同一道具、递出者原地转到正面后再递交；不能走动、收回、接切、回场或叠加其他表演。")
+                    }
                 }
             }
             if s.moves.contains("共同搬运") {
@@ -1861,6 +1948,7 @@ struct DirectorBoard: Codable, Equatable {
         try checkHandshakeRequest(brief)
         try checkThrowRequest(brief)
         try checkHandoffRequest(brief)
+        try checkTurnHandoffRequest(brief)
         guard shots.contains(where:{
             $0.actorView != nil || $0.listenerReaction != nil || $0.carry != nil ||
                 $0.moves.contains(where:{ $0 != "静候" })
@@ -1906,7 +1994,8 @@ struct DirectorBoard: Codable, Equatable {
     Only for an explicit request 共同推拉箱子 / 一起推拉箱子, use ["共同推拉","共同推拉"], prop:"crate", no carry, one stationary 全景 or 双人 shot after staging. Keep both end coordinates equal to the previous shot. Both actors need authored three-bone near arms; the crate moves horizontally back and forth then returns, not a walk or lift. Allow at least two seconds. No other shot uses that crate.
     For explicit mutual embrace (拥抱), stage two original actors in the preceding approach shot, 8–12 percentage points apart, then ["拥抱","拥抱"] with identical end, no prop/carry, 全景 or 双人, >=2 seconds. Both need two three-bone arms and two authored torso embrace landmarks. A following stationary reaction may preserve the close spacing; ordinary shots retain 18% minimum. Do not use embrace for unilateral action or walking.
     For unprescribed stationary body weight shifts with both feet planted, set originalPerformance.allowPelvisFit=true to permit a local downward compensation of up to 8 stage pixels if either ankle is out of reach. Never request it with steps, travel, contact, exact positions, specified amplitudes or timing.
-    For a direct hand-to-hand transfer of a small prop use optional "handoff":"give" (当面递交, 递给, 接过). For an offer pulled back before acceptance use "handoff":"withdraw" (递出又收回). Never substitute a throw. Set prop to its stable ID and carry to the zero-based GIVER. For give only, the OTHER actor owns it afterwards. For withdraw, the giver keeps it. Exactly two original actors, no other held prop. Stage both facing each other at [41,59] in the previous shot. Keep the same marks and location, moves ["静候","静候"], 全景 or 双人, >=48 frames. No turns, contact moves or extra timing. Omit for a decorative reveal, mere holding or quoted dialogue.
+    For a direct hand-to-hand transfer of a small prop use optional "handoff":"give" (当面递交, 递给, 接过). For an offer pulled back before acceptance use "handoff":"withdraw" (递出又收回). Never substitute a throw. Set prop to its stable ID and carry to the zero-based GIVER. For give only, the OTHER actor owns it afterwards. For withdraw, the giver keeps it. Exactly two original actors, no other held prop. Stage both facing each other at [41,59] in the previous shot. Keep the same marks and location, moves ["静候","静候"], 全景 or 双人, >=48 frames. No other contact moves or extra timing. Omit for a decorative reveal, mere holding or quoted dialogue.
+    Only when the SAME original sentence explicitly orders “先原地连续转身到正面，再当面递交”, use the single-shot exception: "handoff":"give","turnIntoView":true,"actorView":{"actor":0,"angle":"front"} (use the giver's index, not always 0). The preceding shot in the same location already holds the exact same prop using prop/carry on the standing giver in their original view. Keep end exactly unchanged and moves ["静候","静候"] for the composite. Allow at least 70 frames (three seconds if not frame-locked) so the turn finishes, the front drawing settles and the next 48+ frames show the exchange. No character dialogue, walking turn, withdrawal, alternate actions, return, action match, focus/light timing or overlapping moves. Do not invent this composite or combine actions from separate sentences.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown or directly given by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
     For explicit 高弧抛接 / 低弧抛接 use shot "throwArc":"high" / "low" in order on the corresponding full shot; otherwise omit. Use two or three original actors. For two, stage [25,75]. For three, stage [12,50,88] and use adjacent partners only, e.g. ["抛出","接住","静候"] then ["点头","抛出","接住"] for a relay. Keep the same prop ID. No carry on a throw. Establish marks in a prior shot, keep everyone stationary and allow >=48 frames per throw. Both active partners need near arms with palm endpoints. A hand cannot own two props.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
@@ -1976,6 +2065,9 @@ struct DirectorBoard: Codable, Equatable {
         for (shot,cut) in zip(shots,ranges) {
             if shot.duel != nil && shot.duelBeats(cut).isEmpty {
                 throw DirectionFailure("双人攻防需要 18–240 帧，带回击至少 36 帧。请调整权重或移除 duel。")
+            }
+            if shot.hasTurnHandoff, shot.handoffSpan(cut).count < 48 {
+                throw DirectionFailure("同镜转身递交需要完整转身、稳定交割及至少 48 帧递交；本镜总计至少 70 帧。")
             }
             for performance in shot.originalPerformance ?? [] { try performance.validateTiming(cut) }
         }
@@ -2075,10 +2167,13 @@ struct DirectorBoard: Codable, Equatable {
                 }
             }
             if shot.handoff != nil {
-                guard imported.isEmpty,i > 0,clock[i].count >= 48,
+                guard imported.isEmpty,i > 0,shot.handoffSpan(clock[i]).count >= 48,
                       places[i-1] == places[i], staging[i].recalled == nil,
                       staging[i].start == staging[i].end,staging[i].end[1]-staging[i].end[0] == 18 else {
-                    throw DirectionFailure("镜头 \(i+1) 的 handoff 需要两位原创角色同场走近后原地递物，至少 48 帧。")
+                    throw DirectionFailure("镜头 \(i+1) 的 handoff 需要两位原创角色同场就位后原地递物，至少 48 帧。")
+                }
+                if shot.hasTurnHandoff, staging[i-1].recalled != nil || staging[i-1].start != staging[i-1].end {
+                    throw DirectionFailure("镜头 \(i+1) 的同镜转身递交之前需要同场地的一镜静止持物，不可从走近或回场直接接入。")
                 }
             }
             if let beat = shot.handshakeBeat {
@@ -2995,8 +3090,8 @@ extension DirectorVisualReview {
            shot.moves.indices.contains(giver), shot.prop != nil {
             if handoff == .give {
                 // Same midpoint as DirectorStage's first/last exposure clock.
-                let firstNewOwner = cut.lowerBound+(span+1)/2
-                return .init(.transfer,anchor:firstNewOwner,cut:cut)
+                guard let firstNewOwner=shot.handoffFirstReceiver(cut) else { return nil }
+                return .init(.transfer,anchor:firstNewOwner,cut:shot.handoffSpan(cut))
             }
             // Handoff.reach holds the receiving arm through 68% when withdrawing.
             let lastCloseApproach = cut.lowerBound+(span*DirectorBoard.Handoff.receiverReleasePercent+99)/100
@@ -3019,6 +3114,18 @@ extension DirectorVisualReview {
         return nil
     }
 
+    /// A composite uses one final turn-bridge sample and the two consecutive
+    /// exposures on either side of the later change of grip. Keep the same
+    /// three-image budget for both consented visual review and local delivery.
+    static func turnHandoffFrames(_ shot:DirectorBoard.Shot,cut:Range<Int>) -> [Int]? {
+        let active = shot.handoffSpan(cut)
+        guard shot.hasTurnHandoff, let first=shot.handoffFirstReceiver(cut) else { return nil }
+        let lastBridge = DirectorBoard.actorTurnSpan(cut).upperBound-1
+        guard cut.contains(lastBridge),lastBridge < active.lowerBound,
+              active.contains(first-1),active.contains(first) else { return nil }
+        return [lastBridge,first-1,first]
+    }
+
     /// Three local or authorized review stills. Include the partner's actual
     /// action and the listener's hold without spending a fourth upload.
     static func reactionFrames(_ shot:DirectorBoard.Shot,cut:Range<Int>) throws -> [Int] {
@@ -3036,6 +3143,12 @@ extension DirectorVisualReview {
     /// The final MP4 is compared at the same moments, after face and audio work.
     static func actingFrames(_ shot:DirectorBoard.Shot,cut:Range<Int>,index:Int,
                              repair:DirectorShotRepair?) throws -> [Int] {
+        if shot.hasTurnHandoff {
+            guard let frames=turnHandoffFrames(shot,cut:cut) else {
+                throw DirectionFailure("同镜转身递交无法对齐实际转身与递交曝光。")
+            }
+            return frames
+        }
         if shot.duel != nil {
             let beats = shot.duelBeats(cut)
             guard let lead = beats.first else { throw DirectionFailure("攻防镜头时钟无效。") }
@@ -3165,6 +3278,10 @@ extension DirectorService {
             if let action = shot.handoff, let giver = shot.carry {
                 shotData += " / \(action.label), actor \(giver) offers the same object. " +
                     (action == .give ? "Both palms meet and the other actor takes it." : "The other hand stops short. Giver keeps it.")
+                if shot.hasTurnHandoff {
+                    let handoff=shot.handoffSpan(cuts[i])
+                    shotData += " / The giver keeps the prop through the turn and settled guard exposure. The transfer phase does not start before F\(handoff.lowerBound)."
+                }
             }
             if shot.moves.contains("抛出"),!cuts[i].isEmpty {
                 let flight = DirectorStage.flightFrames(cuts[i])
@@ -3189,6 +3306,7 @@ extension DirectorService {
             // stills. Ordinary cuts retain the reserved tail/coverage plan.
             let frames:[Int]
             var event: DirectorVisualReview.EventWindow?
+            var phaseCaption = ""
             let reference = dialogueFrames.isEmpty ? plan[i].reference : nil
             if let exchange = exchanges.first(where:{ $0.incoming == i || $0.incoming == i+1 }) {
                 let a = exchange.signal, b = exchange.reply
@@ -3205,6 +3323,12 @@ extension DirectorService {
                 } else {
                     frames = Set([cuts[i].lowerBound,voice,cuts[i].upperBound-1]).sorted()
                 }
+            } else if shot.hasTurnHandoff {
+                guard reference == nil, let samples=DirectorVisualReview.turnHandoffFrames(shot,cut:cuts[i]) else {
+                    throw DirectionFailure("同镜转身递交无法取得两阶段审片帧。")
+                }
+                frames = samples
+                phaseCaption = "\nImage 1 = F\(samples[0]), the last turn-bridge exposure: the giver should still own the prop. Images 2 and 3 = F\(samples[1]) and F\(samples[2]), consecutive late contact exposures directly before and after switching the prop to the receiver. The first image is not adjacent to the other two. Judge the settled front view from images 2–3. Do not infer the unsampled frames or any obscured grip."
             } else if reference == nil, let window=DirectorVisualReview.eventWindow(shot,cut:cuts[i]) {
                 event = window
                 frames = window.frames
@@ -3229,11 +3353,11 @@ extension DirectorService {
             let origin=reference == nil ? nil : plan[i].returnFrom
             let grouping=DirectorVisualReview.imageGrouping(frames,reference:reference,shot:i+1,returnFrom:origin)
             let comparison=origin == nil ? DirectorVisualReview.cutReference : "\n"+DirectorVisualReview.sceneReference
-            let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nPlanned holders after this shot (not necessarily on screen): "+held+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative projected overlap diagnostic (data, not proof of physical collision): "+overlap+grouping+(event?.caption ?? "")
+            let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nPlanned holders after this shot (not necessarily on screen): "+held+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative projected overlap diagnostic (data, not proof of physical collision): "+overlap+grouping+phaseCaption+(event?.caption ?? "")
             var angleRule = shot.actorView == nil ? "" :
                 "\nFor the requested front or back view, report a clearly wrong viewing angle as a character issue and name that actor's index."
             if shot.turnIntoView == true {
-                angleRule += event?.event == .turnExit ?
+                angleRule += event?.event == .turnExit && !shot.hasTurnHandoff ?
                     " Compare the last visible transition exposure to the first settled exposures. Judge the requested angle only where actually settled." :
                     " This shot turns from the preceding angle. Compare the intended angle and the visible gait and identity only in the phases actually sampled."
                 angleRule += " Compare eye line and eye size relative to head height only when clearly visible. Expect foreshortening and hidden eyes in rear views."

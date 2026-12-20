@@ -59,9 +59,9 @@ final class DialogueHandoffSequenceTests: XCTestCase {
         var unsupported = board
         unsupported.shots[5].actorView = Self.angle
         unsupported.shots[5].turnIntoView = true
-        XCTAssertThrowsError(try unsupported.checked(brief:brief)) {
-            XCTAssertTrue($0.localizedDescription.contains("不能与抛接、转身或接切混用"),$0.localizedDescription)
-        }
+        // This source still authored two separate events. The validator
+        // may not combine them by silently adding a turn to the plain handoff.
+        XCTAssertThrowsError(try unsupported.checked(brief:brief))
         var wrongOwner = board
         wrongOwner.shots[6].prop = "star"
         wrongOwner.shots[6].carry = 0
@@ -196,5 +196,160 @@ final class DialogueHandoffSequenceTests: XCTestCase {
         let restored = try FilmShotVersions.restoreLast(1,in:ProjectFile.decode(JSONEncoder().encode(after)))
         XCTAssertEqual(restored.bones,before.bones)
         XCTAssertEqual(restored.layers,before.layers)
+    }
+}
+
+// This is a separate, silent four-shot fixture. Keep the earlier seven-shot
+// dialogue and sleeve regression on its original story and picture clock.
+extension DialogueHandoffSequenceTests {
+    private func turnThenGive(_ giver:Int) -> (board:DirectorBoard,brief:String,view:DirectorBoard.ActorView) {
+        let view = DirectorBoard.ActorView(actor:giver,angle:.front)
+        let marks = [41,59], rest = ["静候","静候"]
+        let a = Self.cast[giver], b = Self.cast[1-giver]
+        let brief = "剧情成片：10秒，【站台】林舟和阿洛走近，\(a)拿着星星。两人原地站定，\(a)继续拿着星星。" +
+            "\(a)先连续转身到正面，再当面递交，\(a)把星星递给\(b)。\(b)稳稳拿住星星。"
+        var board = DirectorBoard(title:"转身递星",setting:Self.stage,cast:DrawnVoiceFixture.board.cast,
+            shots:[
+                .init(beat:"两人走近",lens:"全景",moves:["前行","前行"],end:marks,weight:1,prop:"star",carry:giver),
+                .init(beat:"持物站定",lens:"全景",moves:rest,end:marks,weight:1,prop:"star",carry:giver),
+                .init(beat:"先转正面再递交",lens:"全景",moves:rest,end:marks,weight:2,prop:"star",carry:giver,
+                      handoff:.give,actorView:view,turnIntoView:true),
+                .init(beat:"确认接手",lens:"全景",moves:rest,end:marks,weight:1)
+            ])
+        board.lockedShotFrames = [48,48,96,48]
+        return (board,brief,view)
+    }
+
+    func testAuthoredTurnThenGiveRequiresSettledSilentFrontView() throws {
+        let fixture = turnThenGive(0), board = fixture.board, brief = fixture.brief
+        try board.validateGestures(brief:brief,seconds:10)
+        XCTAssertEqual(board.cuts(10),[0..<48,48..<96,96..<192,192..<240])
+        XCTAssertEqual(DirectorBoard.actorTurnSpan(96..<192),99..<117)
+        XCTAssertEqual(board.shots[2].handoffSpan(96..<192),118..<192)
+        XCTAssertEqual(board.shots[2].handoffSpan(96..<166),118..<166)
+        XCTAssertEqual(board.shots[2].handoffSpan(96..<165).count,47)
+        XCTAssertEqual(try DirectorVisualReview.actingFrames(board.shots[2],cut:96..<192,index:2,repair:nil),
+                       [116,154,155],"Three review frames must span the morph and the later change of ownership")
+        XCTAssertEqual(try board.propHolders().map { $0["star"] },[0,0,1,1])
+
+        var short = board
+        short.lockedShotFrames = [48,48,69,75]
+        XCTAssertThrowsError(try short.validateGestures(brief:brief,seconds:10))
+        var rear = board
+        rear.shots[2].actorView = .init(actor:0,angle:.back)
+        XCTAssertThrowsError(try rear.validateGestures(brief:brief,seconds:10))
+        var receiverTurns = board
+        receiverTurns.shots[2].actorView = .init(actor:1,angle:.front)
+        XCTAssertThrowsError(try receiverTurns.validateGestures(brief:brief,seconds:10))
+        var withdraw = board
+        withdraw.shots[2].handoff = .withdraw
+        XCTAssertThrowsError(try withdraw.validateGestures(brief:brief,seconds:10))
+        var noPriorHoldingCue = board
+        noPriorHoldingCue.shots[1].prop = nil
+        noPriorHoldingCue.shots[1].carry = nil
+        XCTAssertThrowsError(try noPriorHoldingCue.validateGestures(brief:brief,seconds:10))
+        XCTAssertThrowsError(try board.validateGestures(brief:brief,seconds:10,imported:[1]))
+        let speaksWhilePassing = brief.replacingOccurrences(of:"把星星递给阿洛。",with:"把星星递给阿洛，林舟说：“接住”。")
+        XCTAssertThrowsError(try board.validateGestures(brief:speaksWhilePassing,seconds:10))
+        let spokenVisual = try FilmAgentStory.VoicePlan.parse(speaksWhilePassing).story
+        XCTAssertThrowsError(try board.validateGestures(brief:spokenVisual,seconds:10))
+        let overlapping:FilmAgentStory.VoicePlan.Slot = .init(frames:90..<105,actor:Self.cast[0],text:"接住")
+        XCTAssertThrowsError(try board.validateTurnHandoffSpeech(cuts:board.cuts(10),slots:[overlapping],lead:false))
+        let before:FilmAgentStory.VoicePlan.Slot = .init(frames:80..<96,actor:Self.cast[0],text:"等等")
+        XCTAssertNoThrow(try board.validateTurnHandoffSpeech(cuts:board.cuts(10),slots:[before],lead:false))
+        let turnAfterGiving = brief.replacingOccurrences(of:"先连续转身到正面，再当面递交，林舟把星星递给阿洛",
+                                                          with:"先当面递交，林舟把星星递给阿洛，再连续转身到正面")
+        XCTAssertThrowsError(try board.validateGestures(brief:turnAfterGiving,seconds:10))
+    }
+
+    func testSameShotTurnThenGiveReopensWithOnePropAndVerifiedPalms() throws {
+        let grip = DirectorPart("近臂",0,-265,"FA5511 M -12 -274 L 12 -274 L 12 -42 L -12 -42 Z")
+            .withLimb(.init(hinge:Vec2(0,-165),tip:Vec2(0,-65),end:Vec2(0,-45)))
+        let base = DirectorFixture.drawing.filter { $0.joint != "近臂" }+[grip]
+        // A real redraw in three material contours, not a mirror or a scale
+        // of the source face. The limbs and the registered palm are unchanged.
+        let front = base.map { piece in
+            piece.joint == "头" ? DirectorPart("头",0,-310,
+                """
+                FFCCAA M -39 -302 L -44 -339 Q -32 -363 0 -361 Q 31 -363 43 -338 L 37 -301 Z
+                221100 M -24 -335 L -17 -342 L -10 -336 L -17 -330 Z
+                221100 M 9 -336 L 17 -342 L 25 -334 L 16 -330 Z
+                """) : piece
+        }
+        let sources:[DirectorStage.Source] = [.drawing(base),.drawing(base.map { $0.lookingLeft() })]
+        for giver in Self.cast.indices {
+            let receiver = 1-giver, fixture = turnThenGive(giver)
+            let board = fixture.board, cuts = board.cuts(10)
+            let angle = giver == 0 ? front : front.map { $0.lookingLeft() }
+            let film = try DirectorStage.compile(board,brief:fixture.brief,seconds:10,sources:sources,
+                                                  original:Project(),includeScenery:false,actorAngles:[fixture.view:angle])
+            let p = try ProjectFile.decode(JSONEncoder().encode(film))
+            let failed = DirectionFailure("Fixture needs the two real, articulated palms")
+            let giverHand = try DirectorStage.transferPalm(giver,board:board,in:p,failed:failed)
+            let recipient = try DirectorStage.transferPalm(receiver,board:board,in:p,failed:failed)
+            let oldRoot = try XCTUnwrap(giverHand.parentID.flatMap { p.layer($0) })
+            let newRoot = try XCTUnwrap(p.layers.first {
+                $0.tags.contains("director:angle:front") && $0.tags.contains("director:angle-owner:"+oldRoot.id.uuidString)
+            })
+            let newHand = try XCTUnwrap(p.layers.first { $0.parentID == newRoot.id && $0.name.hasSuffix(" · 近臂") })
+            XCTAssertNotEqual(giverHand.boundBoneIDs,newHand.boundBoneIDs)
+            XCTAssertEqual(newHand.boundBoneIDs.count,3)
+            let surfaces = p.layers.filter { $0.tags.contains("turn:surface") }
+            XCTAssertFalse(surfaces.isEmpty)
+            XCTAssertTrue(surfaces.allSatisfy(\.hasPointKeys))
+            let props = p.layers.filter { $0.tags.contains("film-prop:star") }
+            XCTAssertEqual(props.count,1)
+            let prop = try XCTUnwrap(props.first)
+            XCTAssertTrue(prop.anim.rotation.keys.isEmpty)
+            XCTAssertFalse(prop.tags.contains { $0.hasPrefix("film-catch:") })
+
+            func check(_ pose:Pose,to target:Vec2,frame:Int,file:StaticString = #filePath,line:UInt = #line) throws {
+                XCTAssertTrue(pose.isVisible(prop),file:file,line:line)
+                let matrix = try XCTUnwrap(pose.layerTransform[prop.id],file:file,line:line)
+                XCTAssertLessThan(matrix.apply(prop.pivot).distance(to:target),1e-4,
+                                  "wrong owner or a contact jump at F\(frame), giver \(giver)",file:file,line:line)
+            }
+
+            for ray in try DirectorStage.turnExposureSamples(99..<117,in:p) {
+                let pose = ray.pose(in:p)
+                XCTAssertFalse(pose.isVisible(oldRoot))
+                XCTAssertFalse(pose.isVisible(newRoot))
+                let marker = try XCTUnwrap(DirectorStage.turnMarker("director:turn-grip",in:surfaces,pose:pose)?.first)
+                let waiting = try XCTUnwrap(FilmPropFoley.Grip.layer(recipient.id).point(in:p,pose:pose))
+                XCTAssertGreaterThan(marker.distance(to:waiting),30,"The waiting recipient must not touch during the morph")
+                try check(pose,to:marker,frame:ray.frame)
+            }
+            for frame in Array(96..<99)+Array(117..<240) {
+                let pose = Pose(project:p,time:p.frameClock.seconds(frame))
+                let holdingHand = frame < 99 ? giverHand : (frame < 155 ? newHand : recipient)
+                let target = try XCTUnwrap(FilmPropFoley.Grip.layer(holdingHand.id).point(in:p,pose:pose))
+                try check(pose,to:target,frame:frame)
+                XCTAssertEqual(pose.isVisible(oldRoot),frame < 99 || frame >= 192)
+                XCTAssertEqual(pose.isVisible(newRoot),(117..<192).contains(frame))
+            }
+            // A finite, real dual grip, not a midpoint teleport or a throw.
+            let together = Pose(project:p,time:p.frameClock.seconds(155))
+            let a = try XCTUnwrap(FilmPropFoley.Grip.layer(newHand.id).point(in:p,pose:together))
+            let b = try XCTUnwrap(FilmPropFoley.Grip.layer(recipient.id).point(in:p,pose:together))
+            XCTAssertLessThan(a.distance(to:b),1e-4)
+            let notes = try DirectorStage.handoffNotes(board,seconds:10,in:p)
+            XCTAssertTrue(notes.contains { $0.contains(Self.cast[receiver]+" 持有") })
+            let report = try FilmPerformanceAudit.inspect(board,cuts:cuts,project:p)
+            let contacts = report[2].contacts.filter { $0.prop == prop.id }
+            XCTAssertTrue(contacts.contains { $0.palm.layer == recipient.id && $0.frames.contains(155) })
+            XCTAssertTrue(contacts.contains { $0.palm.layer == newHand.id && $0.frames.contains(155) })
+            XCTAssertTrue(contacts.allSatisfy { !$0.frames.overlaps(99..<117) },
+                          "The bridge marker is an editable witness, not an exposed source palm bone")
+            for frame in [108,155] {
+                var broken = p
+                let pi = try XCTUnwrap(broken.layerIndex(prop.id))
+                let t = broken.frameClock.seconds(frame)
+                let x = broken.layers[pi].anim.x.value(at:t)
+                broken.layers[pi].anim.x.setKey(time:t,value:x+25,easing:.linear)
+                XCTAssertThrowsError(try DirectorStage.handoffNotes(board,seconds:10,in:broken),
+                                     "Recheck must refuse a slipped prop at F\(frame)")
+                XCTAssertEqual(p.layer(prop.id),prop)
+            }
+        }
     }
 }

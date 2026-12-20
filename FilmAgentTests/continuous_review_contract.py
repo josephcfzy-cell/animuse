@@ -26,7 +26,8 @@ def ordered(text, *needles):
 window = between(source, "struct EventWindow: Equatable", "    static func reactionFrames")
 ordered(window, "guard cut.count >= 3, cut.contains(anchor)", "min(anchor > cut.lowerBound ? anchor-1 : anchor,cut.upperBound-3)",
         "[first,first+1,first+2]", "image \\(i+1) = F\\(frame)", "obscured or unreadable", "Do not infer motion outside these frames")
-ordered(window, "cut.count >= 48", "(span+1)/2", "span*DirectorBoard.Handoff.receiverReleasePercent+99",
+ordered(source, "func handoffFirstReceiver(", "let active=handoffSpan(cut)", "active.lowerBound+active.count/2")
+ordered(window, "cut.count >= 48", "shot.handoffFirstReceiver(cut)", "span*DirectorBoard.Handoff.receiverReleasePercent+99",
         "DirectorBoard.actorTurnSpan(cut).upperBound", "DirectorStage.flightFrames(cut).arrival", "shot.reactionWindow(cut)", "anchor:window.peak")
 assert "static let receiverReleasePercent = 68" in source and "Double(Self.receiverReleasePercent)/100" in source
 assert "time >= (first+last)/2 ? 1-cue.holder" in stage
@@ -37,7 +38,8 @@ inspect = between(source, "    func inspectVisual(", "    func repairVisualAsset
 ordered(inspect, "let cuts = board.cuts(seconds)", "samplingPlan(shots:board.shots,cuts:cuts",
         "dialogueFrames.allSatisfy", "var sentFrames=Set<Int>()", "for i in cuts.indices",
         "try Task.checkCancellation()", "try authorize?()", "let reference = dialogueFrames.isEmpty ? plan[i].reference : nil",
-        "exchange.frames(in:cuts[i],voice:dialogueFrames[i])", "let voice = dialogueFrames[i]", "reference == nil, let window=",
+        "exchange.frames(in:cuts[i],voice:dialogueFrames[i])", "let voice = dialogueFrames[i]",
+        "DirectorVisualReview.turnHandoffFrames(shot,cut:cuts[i])", "reference == nil, let window=",
         "frames = window.frames", "if plan[i].frames != nil", "(1...3).contains(frames.count)", "frames == Set(frames).sorted()",
         "owned.allSatisfy(cuts[i].contains)", "reference.map({ frames.first == $0 && $0 < cuts[i].lowerBound })",
         "sentFrames.isDisjoint(with:frames)", "try await render(frames)", "try Task.checkCancellation()", "try authorize?()",

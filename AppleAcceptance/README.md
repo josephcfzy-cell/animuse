@@ -37,9 +37,19 @@ python3 AppleAcceptance/run.py --list \
   --case AnimuseNativeTests/DialogueHandoffSequenceTests/testEditableSequenceKeepsGripAndSpeechAcrossIsolatedRetake
 ```
 
-第一项检查固定 12 秒／288 帧的 7 镜分镜、唯一道具的归属、交接采样帧，以及拒绝“同一镜既转身又直接递交”；当前支持拆为相邻镜。第二项在同一个可编辑工程中检查双人建立镜与两句正反打、转身中间画格、绑定袖口对掌部的几何覆盖、两人握持及返修的镜头隔离。它使用测试原画和确定性口型，不请求模型或 TTS，也不导出成片。去掉 `--list` 才会运行原生 XCTest；清单通过不代表原生用例通过。
+第一项检查固定 12 秒／288 帧的 7 镜分镜、唯一道具的归属、交接采样帧，以及拒绝擅自合并原文分开的转身和递交。第二项在同一个可编辑工程中检查双人建立镜与两句正反打、转身中间画格、绑定袖口对掌部的几何覆盖、两人握持及返修的镜头隔离。它使用测试原画和确定性口型，不请求模型或 TTS，也不导出成片。去掉 `--list` 才会运行原生 XCTest；清单通过不代表原生用例通过。
 
 要签收真实成片，还需从最终 MP4 逐帧回读 122/132/167（转身前、中、后）与 222/234/254（递出、同持、接过）帧，核对正反打视线方向、近手与袖口的合成前后关系、交接后不跳位，和两句声音的起止及口型。返修只改选中的对白镜，比较非目标镜原生轨道与输出画面、音轨；首轮须保留修订前后工程及同一帧率的审片证据。上述 XCTest 不替代成片或艺术质量验收。
+
+同镜先转正面、站稳后递交另有两个可选原生用例：
+
+```bash
+python3 AppleAcceptance/run.py --list \
+  --case AnimuseNativeTests/DialogueHandoffSequenceTests/testAuthoredTurnThenGiveRequiresSettledSilentFrontView \
+  --case AnimuseNativeTests/DialogueHandoffSequenceTests/testSameShotTurnThenGiveReopensWithOnePropAndVerifiedPalms
+```
+
+这组仅覆盖原文明确要求的无对白同镜组合：前一镜已同场原地持物，递出者转正面，转身结束后用不少于 48 帧完成递交；合计至少 70 帧。四镜样本的第 3 镜为 `96..<192`：过渡 `99..<117`，F117 展示已转好的原画，`118..<192` 为交接区间，F155 起由接手者持同一个道具。审片采样为 F116/F154/F155。测试会重开工程并检查两侧角色分别递出、过渡标记与原生掌端、共享握持与次镜归属。背向、接手者转身、反序、收回、对白同镜或缺前一镜明确持物仍应拒绝。此原生夹具不验证 Metal 最终像素、音频或美术质量。
 
 ## 没有本机 Mac：可在私有 GitHub 仓库手动跑模拟器
 

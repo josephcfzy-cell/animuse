@@ -95,7 +95,7 @@ linked("Animuse/App/ProductionAgent.swift", "enum Handoff:", "case give, withdra
        "self == .withdraw ? 0.38", "private func checkHandoffRequest(", "func propHolders(",
        "let receiver=shot.receivingActor", "owners[key]=receiver", "var handoff:Handoff?",
        "var finalHolder:", "s.end[1]-s.end[0] == 18", "try checkHandoffRequest(brief)",
-       "func validateGestures(", "if shot.handoff != nil", "clock[i].count >= 48",
+       "func validateGestures(", "if shot.handoff != nil", "shot.handoffSpan(clock[i]).count >= 48",
        "if shot.handoff != nil { return [at(30),at(50),at(85)] }")
 linked("Animuse/App/DirectorStage.swift", "handoff:(giver:Int,mode:DirectorBoard.Handoff)?",
        "mode.reach(phase", "gap > 16", "gap < 1e-5", "let receiver = shot.receivingActor",
@@ -103,7 +103,8 @@ linked("Animuse/App/DirectorStage.swift", "handoff:(giver:Int,mode:DirectorBoard
        "pivot.distance(to:expected)", "placement.inverted.apply(b)", "guard excursion >= 40",
        "if let receiver = cue.receiver, cue.handoff == nil", "if let action = cue.handoff",
        "time >= (first+last)/2", "grip(owner)?.point", "let transferStart", "let transferEnd",
-       "report.contacts.append(proof)")
+       "try contact(takes.source", "try contact(takes.settled", "try contact(takes.receiver",
+       "report.contacts.append(try contact(layer,frames,contactPose))")
 linked("Animuse/App/AppModel+FilmAgent.swift", "DirectorStage.handoffArmInstruction",
        "try DirectorStage.handoffNotes(board")
 linked("Animuse/App/FilmAgentStory.swift", "let receiver = shot.finalHolder")

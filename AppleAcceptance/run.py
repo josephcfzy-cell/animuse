@@ -75,6 +75,8 @@ PRODUCTION = tuple(
 EXTRA = PRODUCTION + (
     "AnimuseNativeTests/DialogueHandoffSequenceTests/testSequenceClockOwnershipAndUnsupportedSameShot",
     "AnimuseNativeTests/DialogueHandoffSequenceTests/testEditableSequenceKeepsGripAndSpeechAcrossIsolatedRetake",
+    "AnimuseNativeTests/DialogueHandoffSequenceTests/testAuthoredTurnThenGiveRequiresSettledSilentFrontView",
+    "AnimuseNativeTests/DialogueHandoffSequenceTests/testSameShotTurnThenGiveReopensWithOnePropAndVerifiedPalms",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedOrderAndLongerTailMatchNativeFrames",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testExplicitOfflineConflictCannotSpendOrStripPrivacyOnRetry",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testTimedDialogueThroughSendChat",
@@ -83,6 +85,7 @@ EXTRA = PRODUCTION + (
     "AnimuseNativeTests/DirectorIdentityAnchorTests/testDrapeGuardsDiagonalAndConcavePaintIslandsButAllowsAuthoredOverlap",
     "AnimuseNativeTests/ProductionAgentTests/testSeriesEditablePackageBindingAndLegacyMigration",
     "AnimuseNativeTests/ProductionAgentTests/testVisualConsecutiveWindowsUseNativeTransitionAndStayInsideCut",
+    "AnimuseNativeTests/ProductionAgentTests/testTurnBeforeGiveKeepsLateContactClockAndRejectsUnapprovedCombinations",
     "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testRetakeRefusesLiveWardrobeLeakAfterAnOtherwiseExactCut",
     "AnimuseNativeTests/ProductionAgentTests/testReviewIsBoundToOneDeliveredMovieAndSurvivesRelaunch",
     "AnimuseNativeTests/DirectorIdentityAnchorTests/testDrapesFollowActorAcrossWalkButIgnoreCameraAndResetAtCuts",

@@ -1593,6 +1593,7 @@ extension AppModel {
                         try paced.validateAngleStaging(cuts:cuts,staging:staging,places:places,walks:walks)
                         let overlaps = try FilmDialogueOverlap.edits(voicePlan,board:paced,seconds:seconds)
                         let picture = FilmDialogueOverlap.pictureSlots(schedule,edits:overlaps)
+                        try paced.validateTurnHandoffSpeech(cuts:cuts,slots:schedule+picture,lead:voicePlan.lead)
                         for (i,shot) in paced.shots.enumerated() {
                             guard let view = shot.actorView else { continue }
                             let role = paced.cast[view.actor].name
@@ -1972,6 +1973,7 @@ extension AppModel {
             let edits = try FilmDialogueOverlap.edits(voicePlan,board:board,seconds:seconds)
             slots = try voicePlan.scheduled(for:board,seconds:seconds).slots(seconds:seconds)
             let pictureSlots = FilmDialogueOverlap.pictureSlots(slots,edits:edits)
+            try board.validateTurnHandoffSpeech(cuts:board.cuts(seconds),slots:slots+pictureSlots,lead:voicePlan.lead)
             let roles = try timedRoles(board.cast)
             if !assets.previewOnly, voiceSetup == nil {
                 guard localVoices.count == slots.count, slots.indices.allSatisfy({ i in
