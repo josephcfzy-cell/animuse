@@ -3414,7 +3414,12 @@ extension AppModel {
                 }
             }
             let stageAudit = try await worker.auditPerformance(board:board,cuts:board.cuts(seconds),project:film)
+            let carriedProps = try await worker.handoffCarryNotes(board,brief:brief,seconds:seconds,film:film)
             try check()
+            let carryByStart = Dictionary(uniqueKeysWithValues:carriedProps.map { ($0.following.lowerBound,$0) })
+            for hold in carriedProps {
+                filmAgent.steps.append("切接后持物 · \(hold.name) · \(board.cast[hold.actor].name) · F\(hold.following.lowerBound)–F\(hold.following.upperBound-1) 及默认快门、切点已核验")
+            }
             if let markers = film.markers, markers.count == board.shots.count {
                 let declaredCamera = ["固定机位","锁定机位","保留机位","横移","摇镜","推近","拉远","俯拍","仰拍"]
                 let staging = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
@@ -3430,6 +3435,12 @@ extension AppModel {
                     let ranges = spanIndices.indices.contains(i) && spanIndices[i] != nil && source.indices.contains(event)
                         ? source[event] : []
                     let cut = starts[i]..<starts[i+1]
+                    let carry=carryByStart[cut.lowerBound]
+                    var contacts=stageAudit[i].contacts
+                    if let carry,let item=film.layer(carry.prop) {
+                        let hold=Project.ProductionSource.Contact(palm:carry.owner,peer:nil,prop:item.id,anchor:item.pivot,frames:cut)
+                        if !contacts.contains(hold) { contacts.append(hold) }
+                    }
                     var nod: Project.ProductionSource.Shot.Nod?
                     if !protected, !lockedShots.contains(i), shot.gestureTiming == nil, shot.originalPerformance == nil,
                        !DirectorBoard.hasPerformanceContact(shot), spoken == nil, !slots.contains(where:{ $0.frames.overlaps(cut) }),
@@ -3442,9 +3453,9 @@ extension AppModel {
                                  canReframe:!protected && !lockedShots.contains(i) && ["全景","双人"].contains(shot.lens) &&
                                  shot.cameraTiming == nil && shot.actorView == nil && !DirectorBoard.hasPerformanceContact(shot),
                                  nod:nod,findings:(finalFindings[i] ?? [])+stageAudit[i].messages,
-                                 contacts:stageAudit[i].contacts,
+                                 contacts:contacts,
                                  actorView:shot.actorView.map { board.cast[$0.actor].name+" · "+(shot.turnIntoView == true ? "连续转身至" : "")+$0.angle.label },
-                                 actingFrames:actingSamples[i].isEmpty ? nil : actingSamples[i])
+                                 actingFrames:actingSamples[i].isEmpty ? nil : actingSamples[i],handoffCarry:carry)
                 })
                 let identities = (progress?.actors ?? [:]).compactMapValues(\.identity)
                 film.productionSource?.storyState = FilmSeriesContinuity.snapshot(board:board,locations:locations,
@@ -4229,6 +4240,10 @@ private actor FilmAgentWorker {
         let strides = try DirectorStage.strideNotes(board,seconds:seconds,in:film)
         let pairs = try DirectorStage.pairedWalkNotes(board,brief:brief,seconds:seconds,in:film)
         return hands + throwsFound + transfers + strides + pairs
+    }
+
+    func handoffCarryNotes(_ board:DirectorBoard,brief:String,seconds:Int,film:Project) throws -> [Project.ProductionSource.HandoffCarry] {
+        try DirectorStage.handoffCarryNotes(board,brief:brief,seconds:seconds,in:film)
     }
 
     func voiceInventory() -> [FilmVoiceCasting.Voice] { AppModel.availableFilmVoices() }

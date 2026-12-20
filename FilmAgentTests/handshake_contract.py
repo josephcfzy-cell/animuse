@@ -107,6 +107,21 @@ linked("Animuse/App/DirectorStage.swift", "handoff:(giver:Int,mode:DirectorBoard
        "report.contacts.append(try contact(layer,frames,contactPose))")
 linked("Animuse/App/AppModel+FilmAgent.swift", "DirectorStage.handoffArmInstruction",
        "try DirectorStage.handoffNotes(board")
+linked("Animuse/App/DirectorStage.swift","static func handoffNotes(","static func handoffCarryPlan(",
+       "places[i-1].utf8.elementsEqual(places[i].utf8)","staging[i].recalled == nil",
+       "owners[i-1][key] == actor,owners[i][key] == actor","evaluations<=6_000_000",
+       "private static func bakeHandoffCarry(","item.anim.x.keys.removeAll","let pose=stageCarryPose(",
+       "FilmPerformanceAudit.point(record.owner,in:pose)","verifyHandoffCarry(record,in:draft)",
+       "static func verifyHandoffCarry(","matrix.apply(prop.pivot).distance(to:palm)<1e-4",
+       "previous.distance(to:next)<=0.25","turnExposureSamples(outgoing..<(outgoing+1)",
+       "turnExposureSamples(record.following","record.following.dropLast()")
+linked("Animuse/App/DirectorStage.swift","static func preserveInstalledHandoffCarry(","record.preceding==cut", "updated.shots[index].handoffCarry==record",
+       "verifyHandoffCarry(record,in:before)","verifyHandoffCarry(record,in:after)",
+       "DirectorStage.preserveInstalledHandoffCarry(cut:cut,before:original,after:candidate)",
+       "DirectorStage.preserveInstalledHandoffCarry(cut:cut,before:project,after:candidate)")
+linked("Animuse/App/AppModel+FilmAgent.swift","let carriedProps = try await worker.handoffCarryNotes(","let carry=carryByStart[cut.lowerBound]",
+       "contacts:contacts","handoffCarry:carry","try stage(film,seed,cast)")
+
 linked("Animuse/App/FilmAgentStory.swift", "let receiver = shot.finalHolder")
 linked("NativeTests/ProductionAgentTests.swift", "testDirectTransferChecksDirectionPriorOwnerAndFinalClock",
        "testDirectTransferAndWithdrawalReopenAndRetainTheCorrectGrip", "ProjectFile.decode",

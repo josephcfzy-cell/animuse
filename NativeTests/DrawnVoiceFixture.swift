@@ -458,8 +458,56 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             XCTAssertEqual(primary.anim.x.value(at:sample.time),run.pose(sample.time*24).x,accuracy:1e-6)
         }
         XCTAssertGreaterThan(run.pose(seam+1).x-run.pose(seam-1).x,1)
-        let sounds = try FilmFootstepFoley.plan(joined,brief:brief,seconds:9,in:continuous)
+
+        let first = try XCTUnwrap(run.times.first),last = try XCTUnwrap(run.times.last)
+        let tag = "director:continuous-walk-pelvis:\(first):\(last):"
+        let repair = try XCTUnwrap(primary.tags.first(where:{ $0.hasPrefix(tag) }))
+        let amount = try XCTUnwrap(Double(repair.dropFirst(tag.count)))
+        XCTAssertGreaterThan(amount,0)
+        XCTAssertLessThanOrEqual(amount,4+1e-7)
+        let restored = try ProjectFile.decode(JSONEncoder().encode(continuous))
+        let reopenedRoot = try XCTUnwrap(restored.layer(primary.id))
+        XCTAssertTrue(reopenedRoot.tags.contains(repair))
+        let feet:[(Layer,Bone)] = try ["近腿","远腿"].map { name in
+            let leg = try XCTUnwrap(restored.layers.first { $0.parentID == reopenedRoot.id &&
+                $0.name == reopenedRoot.name+" · "+name })
+            return (leg,try XCTUnwrap(restored.bone(leg.boundBoneIDs.last)))
+        }
+        let t0 = restored.frameClock.seconds(first)
+        let neutral = Pose.unprojected(project:restored,time:t0)
+        let floor = try XCTUnwrap(neutral.layerTransform[feet[0].0.id]).apply(neutral.boneTail(feet[0].1)).y
+        let n = Int(ceil(run.distance/68))
+        XCTAssertEqual(n,4)
+        for frame in first...last {
+            let t = restored.frameClock.seconds(frame),sample = run.pose(frame)
+            let pose = Pose.unprojected(project:restored,time:t)
+            let phase = sample.leg*Double(n)
+            let phaseIndex = min(n-1,Int(phase)),u = phase-Double(phaseIndex)
+            func mark(_ index:Int) -> Double {
+                index <= 0 ? 0 : index >= n-1 ? run.distance : (Double(index)+0.5)*run.distance/Double(n)
+            }
+            for (i,foot) in feet.enumerated() {
+                let remainsPlanted = (i == 0) == (phaseIndex.isMultiple(of:2))
+                let dx = remainsPlanted ? mark(phaseIndex) : mark(phaseIndex-1) +
+                    (mark(phaseIndex+1)-mark(phaseIndex-1))*u*u*(3-2*u)
+                let dy = remainsPlanted ? 0 : -25*pow(sin(.pi*u),2)
+                let localToe = neutral.restTail(foot.1)
+                let matrix = try XCTUnwrap(pose.layerTransform[foot.0.id])
+                let checked = matrix.apply(pose.boneTail(foot.1))
+                XCTAssertEqual(checked.x,run.firstX+localToe.x+dx,accuracy:1e-5)
+                XCTAssertEqual(checked.y,floor+dy,accuracy:1e-5)
+                let ink = try XCTUnwrap(VectorPointPose(layer:foot.0,pose:pose))
+                XCTAssertLessThanOrEqual(ink.canvas.bounds.maxY,floor+10)
+            }
+        }
+        let sounds = try FilmFootstepFoley.plan(joined,brief:brief,seconds:9,in:restored)
         XCTAssertGreaterThanOrEqual(sounds.count,2)
+        // The padding calibration is not permission to move the first
+        // support frame, even if both feet remain level with each other.
+        var forged = restored
+        let rootIndex = try XCTUnwrap(forged.layerIndex(reopenedRoot.id))
+        forged.layers[rootIndex].anim.y.setKey(time:t0,value:reopenedRoot.anim.y.value(at:t0)+0.25,easing:.linear)
+        XCTAssertThrowsError(try FilmFootstepFoley.plan(joined,brief:brief,seconds:9,in:forged))
     }
 
     func testPairedWalkingViewsMatchToesAtTheirOwnScale() throws {

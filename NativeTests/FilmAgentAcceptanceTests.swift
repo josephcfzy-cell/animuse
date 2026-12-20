@@ -196,109 +196,42 @@ final class FilmAgentAcceptanceTests: XCTestCase {
     }
 
     @MainActor
-    func testCoordinatedSideWalkThroughSendChat() async throws {
-        let vm = AppModel()
-        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
-        let prior = try XCTUnwrap(vm.docID), planner = vm.plannerKind
-        defer {
-            vm.pause()
-            vm.plannerKind = planner
-            if let result = vm.docID, result != prior {
-                vm.openDocument(id:prior)
-                if vm.docID == prior { vm.deleteDocument(id:result) }
-            }
-        }
-        vm.plannerKind = .builtin
-        await vm.sendChat("仅本机，Agent：剧情成片：10秒，【暮色竹林】固定机位小狐狸点头，小兔向左侧身走。固定机位小兔继续向左侧身走。固定机位小狐狸和小兔一起向右侧身走。双人行走接切，小狐狸和小兔继续一起向右侧身走，镜头横移。固定机位两人鞠躬。")
-        vm.pause()
-        XCTAssertNil(vm.filmAgent.failure,vm.filmAgent.failure ?? "")
-        let id = try XCTUnwrap(vm.docID)
-        XCTAssertNotEqual(prior,id)
-        let p = try ProjectStore.library.open(id:id).0
-        XCTAssertEqual(p,vm.project)
-        XCTAssertEqual(p.markersList.map { Int(($0.time*24).rounded()) },[0,51,102,153,204])
-        let names = ["小狐狸","小兔"]
-        let b = p.frameClock.seconds(153), a = p.frameClock.seconds(152)
-        let old = Pose(project:p,time:a), next = Pose(project:p,time:b)
-        var rootX = [Double]()
-        for (i,name) in names.enumerated() {
-            let root = try XCTUnwrap(p.layers.first { $0.name == name })
-            let face = try XCTUnwrap(p.layers.first { $0.name == name+" · 头" })
-            let m = try XCTUnwrap(next.layerTransform[face.id])
-            let orientation:Double = i == 0 ? 1 : -1
-            XCTAssertGreaterThan(m.apply(Vec2(142*orientation,-359)).x-m.apply(Vec2(57*orientation,-389)).x,65)
-            XCTAssertGreaterThan(root.anim.x.value(at:b)-root.anim.x.value(at:a),3.5)
-            rootX.append(root.anim.x.value(at:b))
-            var contacts = 0
-            for part in ["近腿","远腿"] {
-                let foot = try XCTUnwrap(p.layers.first { $0.name == name+" · "+part })
-                let sole = Vec2(foot.bounds.center.x,foot.bounds.maxY)
-                let before = try XCTUnwrap(old.layerTransform[foot.id]).apply(sole)
-                let after = try XCTUnwrap(next.layerTransform[foot.id]).apply(sole)
-                let ground = 869.0+Double(i)*11
-                if abs(before.y-ground) < 1e-6 && abs(after.y-ground) < 1e-6 {
-                    XCTAssertLessThan(before.distance(to:after),1e-6)
-                    contacts += 1
-                }
-            }
-            XCTAssertGreaterThanOrEqual(contacts,1)
-        }
-        XCTAssertEqual(rootX[1]-rootX[0],672,accuracy:1e-6)
-        let movie = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
-        let picture = try await movie.loadTracks(withMediaType:.video)
-        XCTAssertEqual(picture.count,1)
+    func testOfflineDuetSideWalkDoesNotGenerateStockFilmThroughSendChat() async throws {
+        try await assertOfflineWalkLeavesDocumentUntouched(
+            "仅本机，Agent：剧情成片：10秒，【暮色竹林】固定机位小狐狸点头，小兔向左侧身走。固定机位小兔继续向左侧身走。固定机位小狐狸和小兔一起向右侧身走。双人行走接切，小狐狸和小兔继续一起向右侧身走，镜头横移。固定机位两人鞠躬。")
     }
 
     @MainActor
-    func testContinuousSideWalkThroughSendChat() async throws {
+    func testOfflinePropSideWalkKeepsOriginalThroughSendChat() async throws {
+        try await assertOfflineWalkLeavesDocumentUntouched(
+            "仅本机，Agent：剧情成片：8秒，【暮色竹林】固定机位小狐狸拿着星星向右侧身走，小兔点头。行走接切，小狐狸拿着星星继续向右侧身走，镜头横移。行走接切，固定机位小狐狸拿着星星继续向右侧身走。固定机位小兔挥手。")
+    }
+
+    @MainActor
+    private func assertOfflineWalkLeavesDocumentUntouched(_ prompt:String) async throws {
         let vm = AppModel()
-        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
-        let prior = try XCTUnwrap(vm.docID), planner = vm.plannerKind
+        try XCTSkipIf(vm.autoSyncCloud,"Use an isolated local test library")
+        let id = try XCTUnwrap(vm.docID), priorSession=vm.activeChatSessionID
+        let prior = vm.project, planner = vm.plannerKind
+        guard vm.newChatSession() else { throw XCTSkip("Needs a spare isolated conversation slot") }
+        let fixtureSession=vm.activeChatSessionID
+        vm.plannerKind = .builtin
         defer {
             vm.pause()
+            if vm.docID==id {
+                _ = vm.selectChatSession(priorSession)
+                _ = vm.deleteChatSession(fixtureSession)
+            }
             vm.plannerKind = planner
-            if let result = vm.docID, result != prior {
-                vm.openDocument(id:prior)
-                if vm.docID == prior { vm.deleteDocument(id:result) }
-            }
         }
-        vm.plannerKind = .builtin
-        await vm.sendChat("仅本机，Agent：剧情成片：8秒，【暮色竹林】固定机位小狐狸拿着星星向右侧身走，小兔点头。行走接切，小狐狸拿着星星继续向右侧身走，镜头横移。行走接切，固定机位小狐狸拿着星星继续向右侧身走。固定机位小兔挥手。")
-        vm.pause()
-        XCTAssertNil(vm.filmAgent.failure, vm.filmAgent.failure ?? "")
-        let id = try XCTUnwrap(vm.docID)
-        XCTAssertNotEqual(prior,id)
-        let p = try ProjectStore.library.open(id:id).0
-        XCTAssertEqual(p,vm.project)
-        XCTAssertEqual(p.markersList.map { Int(($0.time*24).rounded()) },[0,39,96,153])
-        let walker = try XCTUnwrap(p.layers.first { $0.name == "小狐狸" })
-        let head = try XCTUnwrap(p.layers.first { $0.name == "小狐狸 · 头" })
-        let feet = try ["近腿","远腿"].map { part in try XCTUnwrap(p.layers.first { $0.name == "小狐狸 · "+part }) }
-        let movie = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
-        let grab = AVAssetImageGenerator(asset:movie)
-        grab.requestedTimeToleranceBefore = .zero
-        grab.requestedTimeToleranceAfter = .zero
-        for cut in [39,96] {
-            let a = p.frameClock.seconds(cut-1), b = p.frameClock.seconds(cut)
-            let before = Pose(project:p,time:a), after = Pose(project:p,time:b)
-            XCTAssertGreaterThan(walker.anim.x.value(at:b)-walker.anim.x.value(at:a),3.8)
-            let face = try XCTUnwrap(after.layerTransform[head.id])
-            XCTAssertGreaterThan(face.apply(Vec2(142,-359)).x-face.apply(Vec2(57,-389)).x,65)
-            var contacts = 0
-            for foot in feet {
-                let mark = Vec2(foot.bounds.center.x,foot.bounds.maxY)
-                let old = try XCTUnwrap(before.layerTransform[foot.id]).apply(mark)
-                let new = try XCTUnwrap(after.layerTransform[foot.id]).apply(mark)
-                if abs(old.y-869) < 1e-6 && abs(new.y-869) < 1e-6 {
-                    XCTAssertLessThan(old.distance(to:new),1e-6)
-                    contacts += 1
-                }
-            }
-            XCTAssertGreaterThanOrEqual(contacts,1)
-            let outgoing = try await grab.image(at:CMTime(value:Int64(cut-1),timescale:24)).image
-            let incoming = try await grab.image(at:CMTime(value:Int64(cut),timescale:24)).image
-            XCTAssertNotEqual(UIImage(cgImage:outgoing).pngData(),UIImage(cgImage:incoming).pngData())
-        }
+        // Like a real user turn, this must reach the offline guard before
+        // trying to replace the missing production assets with test art.
+        await vm.sendChat(prompt)
+        XCTAssertEqual(vm.docID,id)
+        XCTAssertEqual(vm.project,prior)
+        XCTAssertNil(vm.filmAgent.outputURL)
+        let stopped = try XCTUnwrap(vm.filmAgent.failure)
+        XCTAssertTrue(stopped.contains("仅本机") && stopped.contains("不会发送"),stopped)
     }
 
     @MainActor

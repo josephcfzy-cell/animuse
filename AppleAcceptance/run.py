@@ -73,6 +73,8 @@ PRODUCTION = tuple(
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseLayerTranslationPreservesAnimatedZAndSetup",
 )
 EXTRA = PRODUCTION + (
+    "AnimuseNativeTests/SideWalkPropContinuityAcceptanceTests/testTwentyFourSecondSideWalkAndHandoffStayEditableThroughConversation",
+    "AnimuseNativeTests/SideWalkPropContinuityAcceptanceTests/testWalkAndAcceptedPropCarryDetectSeparateCalibratedDefects",
     "AnimuseNativeTests/EpisodeSceneContinuityTests/testSeriesRevisitUsesAcceptedSetAndOnlyUnseenPlaceGetsNewArt",
     "AnimuseNativeTests/EpisodeSceneContinuityTests/testSeriesSetPredecessorFailsClosedOnMissingOrForeignArchive",
     "AnimuseNativeTests/EpisodePublicationRecoveryTests/testPublicationReopensBeforeAndAfterFirstDocumentWrite",
@@ -118,8 +120,8 @@ EXTRA = PRODUCTION + (
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testCinematicHarborReturnsToTheSameEditableSet",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testSceneRecallMatchesPreviousVisitThroughSendChat",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testActionMatchKeepsOneGestureAcrossACutThroughSendChat",
-    "AnimuseNativeTests/FilmAgentAcceptanceTests/testContinuousSideWalkThroughSendChat",
-    "AnimuseNativeTests/FilmAgentAcceptanceTests/testCoordinatedSideWalkThroughSendChat",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testOfflinePropSideWalkKeepsOriginalThroughSendChat",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testOfflineDuetSideWalkDoesNotGenerateStockFilmThroughSendChat",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testDialogueLeadKeepsEditableStemsAndReactionThroughSendChat",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testDialogueFirstKeepsEditableMixBusesThroughSendChat",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testDialogueTailKeepsEditableStemsAndReactionThroughSendChat",

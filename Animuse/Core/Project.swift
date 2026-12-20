@@ -3840,6 +3840,17 @@ public struct Project: Codable, Hashable {
             }
             var motionVersions: [MotionVersion]? = nil
             var undoneMotionVersions: [MotionVersion]? = nil
+            var handoffCarry: HandoffCarry? = nil
+        }
+        /// Optional installed native evidence for a directly adjacent held
+        /// prop. Legacy files have no receipt; it is not an edit permission.
+        struct HandoffCarry: Codable, Hashable {
+            let preceding: Range<Int>
+            let following: Range<Int>
+            let owner: Contact.Palm
+            let actor: Int
+            let prop: UUID
+            let name: String
         }
         struct MotionVersion: Codable, Hashable {
             struct Change: Codable, Hashable {

@@ -1374,25 +1374,47 @@ enum DirectorStage {
         return times.sorted()
     }
 
-    /// Newly generated three-bone legs can follow a shared world-space
-    /// gait on a stationary pivot basis, including reflected or resized art.
-    /// Read back the resulting contacts before committing the take.
-    /// With shutter enabled, verify the actual default exposure rays too.
+    private enum DrawnWalkAttempt: Equatable { case installed, invalid, inkTooLow }
+
+    /// An independently drawn broad boot can dip below its planted toe
+    /// even if the FK readback proves that both ankle and toe are exact.
+    /// Try one smooth shared pelvis preference, not more floor allowance,
+    /// lifted landmarks, retimed steps, or edits to the painted skin.
     static func lockDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project,shutter:Bool = false,continuous:FilmWalkMatch.Run? = nil,
                               stride:DirectorBoard.OriginalPerformance.StrideFrames? = nil) throws -> Bool {
+        let original = try solveDrawnWalk(rig,cut:cut,in:&p,shutter:shutter,continuous:continuous,
+                                          stride:stride,pelvisPreference:0)
+        if original == .installed { return true }
+        guard original == .inkTooLow,continuous != nil else { return false }
+        return try solveDrawnWalk(rig,cut:cut,in:&p,shutter:shutter,continuous:continuous,
+                                  stride:stride,pelvisPreference:4) == .installed
+    }
+
+    private static func continuousWalkPelvisPreference(progress:Double,maximum:Double) -> Double {
+        guard progress > 0,progress < 1,maximum > 0 else { return 0 }
+        let rise = sin(.pi*progress)
+        return maximum*rise*rise
+    }
+
+    /// Newly generated three-bone legs follow the shared world gait on a
+    /// stationary pivot basis. Publish neither attempt until all native
+    /// FK, placement and deformed silhouette readbacks have succeeded.
+    private static func solveDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project,shutter:Bool,
+                                       continuous:FilmWalkMatch.Run?,stride:DirectorBoard.OriginalPerformance.StrideFrames?,
+                                       pelvisPreference:Double) throws -> DrawnWalkAttempt {
         guard cut.count>=3,cut.count<=1440, p.frameClock.rate == 24,
               let near = rig.drawnLimbs["近腿"],let far = rig.drawnLimbs["远腿"],
               near.count == 3,far.count == 3,Set(near+far).count == 6,
               let nearLayer = rig.joints["近腿"],let farLayer = rig.joints["远腿"],
-              [rig.base,nearLayer,farLayer].allSatisfy({ p.layers.indices.contains($0) }),
-              (near+far).allSatisfy({ p.bones.indices.contains($0) }) else { return false }
+              [rig.base,rig.shadow,nearLayer,farLayer].allSatisfy({ p.layers.indices.contains($0) }),
+              (near+far).allSatisfy({ p.bones.indices.contains($0) }) else { return .invalid }
         let times = try drawnWalkSampleTimes(cut,in:p,shutter:shutter)
         guard !times.isEmpty,times.count<=8640,
-              !shutter || p.bones.count+p.layers.count<=1_500_000/times.count else { return false }
+              !shutter || p.bones.count+p.layers.count<=1_500_000/times.count else { return .invalid }
         let base = p.layers[rig.base], first = p.frameClock.seconds(cut.lowerBound)
         let last = p.frameClock.seconds(cut.upperBound-1)
         let sx = base.anim.scaleX.value(at:first), sy = base.anim.scaleY.value(at:first)
-        guard base.parentID == nil,(0.05...16).contains(sy),abs(abs(sx)-sy)<1e-7 else { return false }
+        guard base.parentID == nil,(0.05...16).contains(sy),abs(abs(sx)-sy)<1e-7 else { return .invalid }
         let pivot = base.pivot
         func scaled(_ v:Vec2) -> Vec2 { Vec2(v.x*sx,v.y*sy) }
         func local(_ world:Vec2,x:Double,y:Double) -> Vec2 {
@@ -1402,15 +1424,15 @@ enum DirectorStage {
         let startX = base.anim.x.value(at:first),endX = base.anim.x.value(at:last)
         let startY = base.anim.y.value(at:first)
         let travel = endX-startX, distance = abs(travel), direction = travel>0 ? 1.0 : -1.0
-        guard distance>1, distance<=1920, abs(base.anim.y.value(at:last)-startY)<1e-5 else { return false }
+        guard distance>1, distance<=1920, abs(base.anim.y.value(at:last)-startY)<1e-5 else { return .invalid }
         if stride != nil {
-            guard continuous == nil,shutter,pivot == .zero,sx == 1,sy == 1,distance <= 96.000001 else { return false }
+            guard continuous == nil,shutter,pivot == .zero,sx == 1,sy == 1,distance <= 96.000001 else { return .invalid }
         }
         if let continuous {
             guard shutter,pivot == .zero,abs(sx) == 1,sy == 1,
                   continuous.times.first==cut.lowerBound,continuous.times.last==cut.upperBound-1,
                   abs(continuous.firstX-startX)<1e-6,abs(continuous.distance-distance)<1e-6,
-                  continuous.direction==direction else { return false }
+                  continuous.direction==direction else { return .invalid }
         }
         let rest = Pose(project:p,time:first)
         struct Leg {
@@ -1430,20 +1452,20 @@ enum DirectorStage {
             let a = p.bones[chain[0]],b = p.bones[chain[1]],d = p.bones[chain[2]]
             // Check each neutral joint separately to keep Swift's constraint solver bounded.
             for bone in [a,b,d] {
-                guard rest.boneRest[bone.id] != nil, rest.boneWorld[bone.id] != nil else { return false }
-                guard !bone.isIKTarget, bone.ikTargetID == nil else { return false }
+                guard rest.boneRest[bone.id] != nil, rest.boneWorld[bone.id] != nil else { return .invalid }
+                guard !bone.isIKTarget, bone.ikTargetID == nil else { return .invalid }
                 let initialRotation: Double = bone.anim.rotation.value(at:first)
                 let finalRotation: Double = bone.anim.rotation.value(at:last)
-                guard abs(initialRotation) < 1e-6, abs(finalRotation) < 1e-6 else { return false }
+                guard abs(initialRotation) < 1e-6, abs(finalRotation) < 1e-6 else { return .invalid }
             }
             guard b.parentID == a.id,d.parentID == b.id,
                   p.layers[layer].boundBoneIDs == [a.id,b.id,d.id],
                   let rootID = a.parentID,let root = p.bone(rootID),root.tags.contains("director:drawn-root"),
-                  abs(root.restAngle)<1e-8 else { return false }
+                  abs(root.restAngle)<1e-8 else { return .invalid }
             let hip = rest.restHead(a),ankle = rest.restHead(d),toe = rest.restTail(d)
             guard ankle.y>hip.y,abs(rest.restTail(a).distance(to:rest.restHead(b)))<1e-7,
                   rest.restTail(b).distance(to:ankle)<1e-7,
-                  let yaw = rest.boneRest[d.id]?.rotation else { return false }
+                  let yaw = rest.boneRest[d.id]?.rotation else { return .invalid }
             let bend = abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : direction*(sx < 0 ? -1 : 1)
             legs.append(.init(chain:chain,layer:layer,hip:hip,ankle:ankle,toe:toe,
                               upper:a,lower:b,foot:d,bend:bend,yaw:yaw))
@@ -1453,6 +1475,8 @@ enum DirectorStage {
         var marks:[[Vec2]] = []
         var priorAngles = [[0.0,0,0],[0.0,0,0]]
         var previousProgress = 0.0
+        var maxExtra = 0.0
+        var priorExtra:(time:Double,value:Double)?
         for time in times {
             try Task.checkCancellation()
             let native = stride.map {
@@ -1467,7 +1491,7 @@ enum DirectorStage {
             guard q.isFinite,q>=previousProgress-1e-9,q >= -1e-9,q<=1+1e-9,
                   abs(base.anim.rotation.value(at:time))<1e-7,
                   abs(base.anim.scaleX.value(at:time)-sx)<1e-7,
-                  abs(base.anim.scaleY.value(at:time)-sy)<1e-7 else { return false }
+                  abs(base.anim.scaleY.value(at:time)-sy)<1e-7 else { return .invalid }
             previousProgress = q
             let step = native ?? ProfileStep(distance:distance,progress:max(0,min(1,q)),alternateCadence:continuous?.alternateCadence ?? false)
             if native != nil || continuous != nil {
@@ -1495,18 +1519,32 @@ enum DirectorStage {
                 for (leg,toe) in zip(legs,targets) {
                     let ankle = local(toe,x:x,y:baselineY)-(leg.toe-leg.ankle)
                     guard let interval = drawnReachInterval(hip:leg.hip,ankle:ankle,
-                        upper:leg.upper.length,lower:leg.lower.length) else { return false }
+                        upper:leg.upper.length,lower:leg.lower.length) else { return .invalid }
                     lo = max(lo,interval.lowerBound); hi = min(hi,interval.upperBound)
                 }
-                guard lo<=hi else { return false }
+                guard lo<=hi else { return .invalid }
             }
-            let y = endpoint ? startY : baselineY+sy*max(lo,min(hi,0))
+            let preferred = continuousWalkPelvisPreference(progress:q,maximum:pelvisPreference)/sy
+            let nominal = max(lo,min(hi,0))
+            let chosen = max(lo,min(hi,preferred))
+            let extra = endpoint ? 0 : sy*(chosen-nominal)
+            if pelvisPreference > 0 {
+                guard extra >= 0,extra <= pelvisPreference+1e-7 else { return .invalid }
+                // Don't exchange a low heel for a one-exposure body pop.
+                // This limits ADDED motion, not the original accepted gait.
+                if let prior = priorExtra,abs(extra-prior.value) > 96*(time-prior.time)+1e-6 {
+                    return .invalid
+                }
+                priorExtra = (time,extra)
+                maxExtra = max(maxExtra,extra)
+            }
+            let y = endpoint ? startY : baselineY+sy*chosen
             candidate.layers[rig.base].anim.y.setKey(time:time,value:y,easing:.linear)
             for (i,leg) in legs.enumerated() {
                 let ankle = local(targets[i],x:x,y:y)-(leg.toe-leg.ankle)
                 let angles:[Double]
                 if endpoint {
-                    guard ankle.distance(to:leg.ankle)<1e-6 else { return false }
+                    guard ankle.distance(to:leg.ankle)<1e-6 else { return .invalid }
                     angles = [0,0,0]
                 } else {
                     let sol = IK.solve(root:leg.hip,l1:leg.upper.length,l2:leg.lower.length,target:ankle,bend:leg.bend)
@@ -1518,7 +1556,7 @@ enum DirectorStage {
                     let prior = priorAngles[i][j]
                     let angle = prior+Angle.difference(angles[j]*Angle.deg2rad,prior*Angle.deg2rad)*Angle.rad2deg
                     guard angle.isFinite,abs(angle-prior)<180,
-                          abs((candidate.bones[index].constraints?.clamp(angle) ?? angle)-angle)<1e-6 else { return false }
+                          abs((candidate.bones[index].constraints?.clamp(angle) ?? angle)-angle)<1e-6 else { return .invalid }
                     priorAngles[i][j] = angle
                     candidate.bones[index].anim.rotation.setKey(time:time,value:angle,easing:.linear)
                 }
@@ -1528,12 +1566,17 @@ enum DirectorStage {
             }
             marks.append(targets)
         }
+        var inkTooLow = false
         for (i,time) in times.enumerated() {
             try Task.checkCancellation()
-            let pose = Pose(project:candidate,time:time)
+            let pose = continuous == nil ? Pose(project:candidate,time:time) : Pose.unprojected(project:candidate,time:time)
             if let continuous {
-                guard abs(candidate.layers[rig.base].anim.x.value(at:time)-continuous.pose(time*24).x)<1e-6,
-                      legs.indices.contains(where:{abs(marks[i][$0].y-(startY+legs[$0].toe.y))<1e-6}) else { return false }
+                let x = continuous.pose(time*24).x
+                guard let root = pose.layerTransform[base.id],
+                      abs(candidate.layers[rig.base].anim.x.value(at:time)-x)<1e-6,
+                      abs(candidate.layers[rig.shadow].anim.x.value(at:time)-x)<1e-6,
+                      abs(root.apply(base.pivot).x-x)<1e-5,
+                      legs.indices.contains(where:{abs(marks[i][$0].y-(startY+legs[$0].toe.y))<1e-6}) else { return .invalid }
             }
             for (j,leg) in legs.enumerated() {
                 let layer = candidate.layers[leg.layer]
@@ -1541,15 +1584,22 @@ enum DirectorStage {
                       let foot = pose.boneWorld[leg.foot.id],!pose.inactiveBoneIDs.contains(leg.foot.id),
                       abs(Angle.difference(foot.rotation,leg.yaw))<1e-6,
                       m.apply(pose.boneTail(leg.foot)).distance(to:marks[i][j])<1e-5,
-                      m.apply(pose.boneHead(leg.foot)).distance(to:marks[i][j]-scaled(leg.toe-leg.ankle))<1e-5 else { return false }
+                      m.apply(pose.boneHead(leg.foot)).distance(to:marks[i][j]-scaled(leg.toe-leg.ankle))<1e-5 else { return .invalid }
                 if continuous != nil || stride != nil {
-                    guard let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite,
-                          ink.canvas.bounds.maxY<=startY+leg.toe.y+10 else { return false }
+                    guard let ink=VectorPointPose(layer:layer,pose:pose) else { return .invalid }
+                    let bounds = ink.canvas.bounds
+                    guard !bounds.isEmpty,bounds.maxY.isFinite else { return .invalid }
+                    if bounds.maxY > startY+leg.toe.y+10 { inkTooLow = true }
                 }
             }
         }
+        guard !inkTooLow else { return .inkTooLow }
+        if pelvisPreference > 0 {
+            guard maxExtra > 1e-6 else { return .invalid }
+            candidate.layers[rig.base].tags.append("director:continuous-walk-pelvis:\(cut.lowerBound):\(cut.upperBound-1):\(maxExtra)")
+        }
         p = candidate
-        return true
+        return .installed
     }
 
     private static let turnLegNames = ["近腿","远腿"]
@@ -5505,6 +5555,7 @@ enum DirectorStage {
         let alternates = try installActorAngles(board,cuts:cuts,blocking:blocking,walks:walks,rigs:rigs,
                                                 sources:sources,art:actorAngles,possessions:possessions,original:original,in:&p)
         _ = try handoffNotes(board,seconds:seconds,in:p)
+        try bakeHandoffCarry(board,brief:brief,seconds:seconds,in:&p)
         _ = try drapeNotes(in:p)
         try checkFraming(board,cuts:cuts,rigs:rigs,alternates:alternates,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
@@ -6003,6 +6054,195 @@ enum DirectorStage {
         return notes
     }
 
+    typealias HandoffCarry = Project.ProductionSource.HandoffCarry
+    private static let heldPropFailure = DirectionFailure("交接后的同场持物未通过逐帧或切点检查；道具必须留在同一只实画近手。未保存变更。")
+
+    /// Read actual blocking and owner history, not a phrase such as “接住”.
+    /// A different scene, moving/alternate view, close-up or new exchange is
+    /// an editorial choice and ends this narrowly supported proof streak.
+    private static func handoffCarryPlan(_ board:DirectorBoard,brief:String,seconds:Int,in p:Project) throws -> [HandoffCarry] {
+        guard board.needsHandoff else { return [] }
+        try board.validateClock(seconds)
+        let places=try FilmAgentStory.locations(brief,board:board)
+        let staging=try FilmSceneContinuity.plan(board,brief:brief,places:places)
+        let cuts=board.cuts(seconds),owners=try board.propHolders()
+        var run:(name:String,actor:Int)?
+        var result=[HandoffCarry]()
+        for (i,shot) in board.shots.enumerated() {
+            try Task.checkCancellation()
+            if let handoff=shot.handoff,let key=shot.prop,let giver=shot.carry {
+                run=(key,handoff == .give ? 1-giver : giver)
+                continue
+            }
+            guard let held=run else { continue }
+            let actor=held.actor,key=held.name
+            guard i>0,places[i-1].utf8.elementsEqual(places[i].utf8),cuts[i].count>=3,
+                  board.cast.indices.contains(actor),shot.moves.indices.contains(actor),
+                  ["全景","双人"].contains(shot.lens),["静候","表情","点头","摇头"].contains(shot.moves[actor]),
+                  !hasContactOutsideHold(shot,owner:actor),
+                  staging[i].recalled == nil,staging[i-1].end[actor] == staging[i].start[actor],
+                  staging[i].start[actor] == staging[i].end[actor],owners[i-1][key] == actor,owners[i][key] == actor,
+                  shot.prop == nil || (shot.prop == key && (shot.carry == nil || shot.carry == actor))
+            else { run=nil;continue }
+            let items=p.layers.filter { $0.tags.contains("film-prop:"+key) }
+            let palm=try transferPalm(actor,board:board,in:p,failed:heldPropFailure)
+            guard items.count == 1,let prop=items.first,let bone=palm.boundBoneIDs.last else { throw heldPropFailure }
+            result.append(.init(preceding:cuts[i-1],following:cuts[i],owner:.init(bone:bone,layer:palm.id),
+                                actor:actor,prop:prop.id,name:key))
+        }
+        // Bound the whole staging pass, not just each individual cut. The
+        // reserve includes editable-tree key construction and independent
+        // centre/default-ray/seam readback. Failure never mutates the take.
+        let frames=result.reduce(0) { $0+$1.following.count }
+        let evaluations=frames*12+result.count*12
+        guard result.count<=24,frames<=1440,
+              evaluations<=6_000_000/max(1,p.bones.count+p.layers.count) else { throw heldPropFailure }
+        return result
+    }
+
+    private static func hasContactOutsideHold(_ shot:DirectorBoard.Shot,owner:Int) -> Bool {
+        shot.actorView?.actor == owner || shot.throwArc != nil ||
+            shot.moves.contains(where:DirectorBoard.contactMoves.contains) ||
+            shot.originalPerformance?.contains(where:{ $0.actor == owner }) == true ||
+            shot.gestureTiming?.contains(where:{ $0.actor == owner }) == true || shot.listenerReaction?.actor == owner
+    }
+
+    private static func stageCarryPose(_ stamp:TurnExposureSample,in p:Project) -> Pose {
+        var sample=p
+        sample.camera.exposureFrameTime=p.frameClock.seconds(stamp.frame)
+        return Pose.unprojected(project:sample,time:stamp.time)
+    }
+
+    private static func carryLayers(_ record:HandoffCarry,in p:Project) throws -> (Layer,Layer) {
+        guard let total=p.frameClock.count(seconds:p.duration),p.frameClock.rate==24,total<=1440,
+              record.preceding.lowerBound>=0,!record.preceding.isEmpty,
+              record.preceding.upperBound == record.following.lowerBound,record.following.count>=3,
+              record.following.upperBound<=total,(0...1).contains(record.actor),
+              !record.name.isEmpty,record.name.utf8.count<=288,
+              let prop=p.layer(record.prop),prop.parentID==nil,prop.kind == .vector,
+              prop.boundBoneIDs.isEmpty,prop.art?.shapes.isEmpty == false,!prop.bounds.isEmpty,
+              prop.tags.contains("film-prop:"+record.name),
+              p.layers.filter({ $0.tags.contains("film-prop:"+record.name) }).count==1,
+              let arm=p.layer(record.owner.layer),arm.kind == .vector,
+              let rootID=arm.parentID,let root=p.layer(rootID),root.parentID==nil,root.kind == .group,
+              root.tags.contains("director:drawn-rig"),!root.tags.contains(where:{ $0.hasPrefix("director:angle:") }),
+              root.childIDs.contains(arm.id),arm.name == root.name+" · 近臂",arm.boundBoneIDs.count==3,
+              arm.boundBoneIDs.last==record.owner.bone else { throw heldPropFailure }
+        let chain=arm.boundBoneIDs.compactMap { p.bone($0) }
+        guard chain.count==3,chain[1].parentID==chain[0].id,chain[2].parentID==chain[1].id,
+              chain[2].tags.contains("director:hand"),chain.allSatisfy({
+                  $0.tags.contains("director:actor:\(record.actor)") && $0.tags.contains("director:part:近臂")
+              }) else { throw heldPropFailure }
+        return (prop,arm)
+    }
+
+    private static func carryKeyTimes(_ record:HandoffCarry,in p:Project) throws -> [Double] {
+        let times=try drawnWalkSampleTimes(record.following,in:p,shutter:true)
+        guard !times.isEmpty,times.count<=8640,p.bones.count+p.layers.count<=1_500_000/times.count
+        else { throw heldPropFailure }
+        return times
+    }
+
+    /// Only generated prop X/Y is re-baked. Both hands, bones, visibility,
+    /// rotation/scale, dialogue, cut timing and all neighboring keys stay intact.
+    private static func bakeHandoffCarry(_ board:DirectorBoard,brief:String,seconds:Int,in p:inout Project) throws {
+        let records=try handoffCarryPlan(board,brief:brief,seconds:seconds,in:p)
+        guard !records.isEmpty else { return }
+        var draft=p
+        for record in records {
+            let (prop,_)=try carryLayers(record,in:draft)
+            let times=try carryKeyTimes(record,in:draft),clock=draft.frameClock
+            guard let i=draft.layerIndex(prop.id),let first=times.first,let last=times.last else { throw heldPropFailure }
+            var item=prop
+            item.anim.x.keys.removeAll { $0.time>=first && $0.time<=last }
+            item.anim.y.keys.removeAll { $0.time>=first && $0.time<=last }
+            for time in times {
+                try Task.checkCancellation()
+                let frame=min(record.following.upperBound-1,max(record.following.lowerBound,Int((time*clock.rate+1e-8).rounded())))
+                let pose=stageCarryPose(.init(frame:frame,time:time),in:draft)
+                guard let palm=FilmPerformanceAudit.point(record.owner,in:pose) else { throw heldPropFailure }
+                let ease:Easing=time == last ? .segmentStep : .linear
+                item.anim.x.setKey(time:time,value:palm.x-item.pivot.x,easing:ease)
+                item.anim.y.setKey(time:time,value:palm.y-item.pivot.y,easing:ease)
+            }
+            draft.layers[i]=item
+        }
+        for record in records { _ = try verifyHandoffCarry(record,in:draft) }
+        try ProjectFile.validate(draft)
+        p=draft
+    }
+
+    /// Native readback combines exact integer/half clocks with the default
+    /// renderer's actual (not manually clamped) shutter rays. This measures
+    /// the stage-space pivot and basis, not occlusion or camera-on-screen pixels.
+    static func verifyHandoffCarry(_ record:HandoffCarry,in p:Project) throws -> Int {
+        let (prop,_)=try carryLayers(record,in:p),clock=p.frameClock
+        let times=try carryKeyTimes(record,in:p)
+        guard let first=times.first,let last=times.last else { throw heldPropFailure }
+        for track in [prop.anim.x,prop.anim.y] {
+            let keys=track.keys.filter { $0.time>=first && $0.time<=last }
+            guard keys.count==times.count,!track.isMuted,!track.isDiscrete,track.modifier==nil,
+                  zip(keys,times).allSatisfy({ key,t in key.time==t && key.motion==nil && key.curveWindow==nil &&
+                      key.easing==(t == last ? .segmentStep : .linear) }) else { throw heldPropFailure }
+        }
+        let outgoing=record.preceding.upperBound-1
+        let referencePose=stageCarryPose(.init(frame:outgoing,time:clock.seconds(outgoing)),in:p)
+        guard let reference=referencePose.layerTransform[prop.id],reference.array.allSatisfy(\.isFinite) else { throw heldPropFailure }
+        @discardableResult func check(_ stamp:TurnExposureSample) throws -> Vec2 {
+            let pose=stageCarryPose(stamp,in:p)
+            guard pose.isVisible(prop),let matrix=pose.layerTransform[prop.id],
+                  [matrix.a-reference.a,matrix.b-reference.b,matrix.c-reference.c,matrix.d-reference.d]
+                    .allSatisfy({ abs($0) <= 1e-6 }),
+                  let palm=FilmPerformanceAudit.point(record.owner,in:pose),
+                  matrix.apply(prop.pivot).distance(to:palm)<1e-4 else { throw heldPropFailure }
+            return palm
+        }
+        let entering=record.following.lowerBound
+        let previous=try check(.init(frame:outgoing,time:clock.seconds(outgoing)))
+        let next=try check(.init(frame:entering,time:clock.seconds(entering)))
+        // Both cuts have the same actor's stationary marks. A camera cut
+        // may change screen coordinates, but not the installed world grip.
+        guard previous.distance(to:next)<=0.25 else { throw heldPropFailure }
+        for stamp in try turnExposureSamples(outgoing..<(outgoing+1),in:p) {
+            try Task.checkCancellation(); try check(stamp)
+        }
+        var checked=0
+        for stamp in try turnExposureSamples(record.following,in:p) {
+            try Task.checkCancellation(); try check(stamp); checked += 1
+        }
+        for frame in record.following.dropLast() {
+            try Task.checkCancellation()
+            let mid=(clock.seconds(frame)+clock.seconds(frame+1))*0.5
+            try check(.init(frame:frame+1,time:mid));checked += 1
+        }
+        return checked
+    }
+
+    static func handoffCarryNotes(_ board:DirectorBoard,brief:String,seconds:Int,in p:Project) throws -> [HandoffCarry] {
+        let records=try handoffCarryPlan(board,brief:brief,seconds:seconds,in:p)
+        for record in records { _ = try verifyHandoffCarry(record,in:p) }
+        return records
+    }
+
+    /// Repairs and version replay may affect the prior or following shot.
+    /// Old projects without a typed receipt are unchanged; no guessed remap.
+    static func preserveInstalledHandoffCarry(cut:Range<Int>,before:Project,after:Project) throws {
+        guard let source=before.productionSource else { return }
+        let relevant=source.shots.enumerated().compactMap { index,row -> (Int,HandoffCarry)? in
+            guard let record=row.handoffCarry,row.frames==cut || record.preceding==cut || record.following==cut else { return nil }
+            return (index,record)
+        }
+        guard !relevant.isEmpty else { return }
+        guard let cuts=source.cuts(in:before),let updated=after.productionSource,updated.cuts(in:after)==cuts,
+              relevant.count<=2 else { throw heldPropFailure }
+        for (index,record) in relevant {
+            guard index>0,updated.shots.indices.contains(index),cuts[index]==record.following,
+                  cuts[index-1]==record.preceding,updated.shots[index].handoffCarry==record else { throw heldPropFailure }
+            _ = try verifyHandoffCarry(record,in:before)
+            _ = try verifyHandoffCarry(record,in:after)
+        }
+    }
+
     /// No trust in a cue label: the two native palm chains and editable
     /// prop channels must reproduce the same exchange on every picture
     /// frame. This is a 2D pivot/contact check, not a silhouette test.
@@ -6229,6 +6469,7 @@ enum DirectorStage {
         guard repairs.count == 1, repairs.first?.shot == i else {
             throw DirectionFailure("没有找到通过安全框验证的构图修正。")
         }
+        try preserveInstalledHandoffCarry(cut:cuts[i],before:project,after:candidate)
         try ProjectFile.validate(candidate)
         return candidate
     }
@@ -6283,6 +6524,7 @@ enum DirectorStage {
             }
         }
         candidate.productionSource?.shots[i].nod?.strength = strength
+        try preserveInstalledHandoffCarry(cut:cut,before:project,after:candidate)
         try ProjectFile.validate(candidate)
         return candidate
     }
@@ -7300,6 +7542,42 @@ enum FilmFootstepFoley {
             }
         }
 
+        /// The director levels a single drawn profile with padded VectorArt
+        /// bounds, while a paired profile uses its exact sole datum. A
+        /// strictly neutral original pair may therefore be registered one
+        /// fill-only art pad above the nominal ground. Do not learn a
+        /// different floor from later steps or from imported texture.
+        func registeredGround(_ nominal:Double,points:[Vec2],pose:Pose) throws -> Double {
+            let epsilon = FilmFootstepFoley.epsilon
+            guard case .articulated(let views) = self, points.count == 2,
+                  abs(points.map(\.y).max()!-nominal) > epsilon else { return nominal }
+            guard views.count == 2,abs(points[0].y-points[1].y) <= epsilon else {
+                throw FilmFootstepFoley.failure
+            }
+            var pads = [Double](),ids = Set<UUID>()
+            for versions in views {
+                guard let layer = versions.first,pose.isVisible(layer),layer.boundBoneIDs.count == 3,
+                      let terminalID = layer.boundBoneIDs.last,ids.insert(terminalID).inserted,
+                      let foot = pose.project.bone(terminalID),foot.tags.contains("director:foot"),
+                      foot.tags.contains("director:drawn-rig"),
+                      !pose.inactiveBoneIDs.contains(terminalID),pose.boneWorld[terminalID] != nil,
+                      abs(pose.restTail(foot).y) <= epsilon,
+                      pose.boneHead(foot).distance(to:pose.restHead(foot)) <= epsilon,
+                      pose.boneTail(foot).distance(to:pose.restTail(foot)) <= epsilon,
+                      let art = layer.art,!art.isEmpty,art.bounds == layer.bounds,
+                      art.bounds == VectorArt.computeBounds(art.shapes),
+                      art.shapes.allSatisfy({$0.strokeHex == nil && (0...1).contains($0.strokeWidth)})
+                else { throw FilmFootstepFoley.failure }
+                let pad = 1+(art.shapes.map(\.strokeWidth).max() ?? 0)*0.5
+                guard abs(art.bounds.maxY-pad) <= epsilon else { throw FilmFootstepFoley.failure }
+                pads.append(pad)
+            }
+            guard let pad = pads.max(),abs(nominal-points[0].y-pad) <= epsilon else {
+                throw FilmFootstepFoley.failure
+            }
+            return points[0].y
+        }
+
         func positions(_ p:Project,pose:Pose,frame:Int) throws -> [Vec2] {
             switch self {
             case .articulated(let views):
@@ -7385,13 +7663,15 @@ enum FilmFootstepFoley {
             let feet = try feet(role,in:p)
             let labels = feet.labels
             let first = walk.times[0], last = walk.times[walk.times.count-1]
-            let ground = 869.0+Double(walk.actor)*11
+            let nominal = 869.0+Double(walk.actor)*11
+            var ground = nominal
             var samples = [[Vec2]](), projections = [[Vec2]]()
             let w = Double(p.canvasWidth)/2, h = Double(p.canvasHeight)/2
             for f in first...min(seconds*24-1,last+1) {
                 try Task.checkCancellation()
                 let pose = Pose(project:p,time:p.frameClock.seconds(f))
                 let points = try feet.positions(p,pose:pose,frame:f)
+                if f == first { ground = try feet.registeredGround(nominal,points:points,pose:pose) }
                 if f <= last {
                     guard abs(points.map(\.y).max()!-ground) <= epsilon else {
                         throw DirectionFailure("第 \(f) 帧没有可靠的贴地脚点，未添加拟音。")
@@ -7890,6 +8170,7 @@ struct ShotMotionRetake: Decodable {
         } else if original.layers.contains(where:{ $0.tags.contains(DirectorStage.turnHandoffTag(cut)) }) {
             throw DirectionFailure("此转身递物镜头缺少已核验的接触记录，不能局部覆盖动作。")
         }
+        try DirectorStage.preserveInstalledHandoffCarry(cut:cut,before:original,after:candidate)
         try FilmShotVersions.protectWardrobe(cut:cut,before:original,after:candidate)
         try FilmShotVersions.record(rows:normalized.map { roster[$0.channel-1].row },cut:cut,before:original,after:&candidate)
         try ProjectFile.validate(candidate)
@@ -7996,6 +8277,7 @@ enum FilmShotVersions {
         }
         source.shots[index] = shot
         candidate.productionSource = source
+        try DirectorStage.preserveInstalledHandoffCarry(cut:cut,before:project,after:candidate)
         try ProjectFile.validate(candidate)
         return candidate
     }
