@@ -1461,6 +1461,99 @@ extension ProductionAgentTests {
         XCTAssertThrowsError(try board.propHolders())
     }
 
+    private func directBoard(_ mode:DirectorBoard.Handoff,giver:Int = 0) -> DirectorBoard {
+        let receiver = mode == .give ? 1-giver : giver
+        return DirectorBoard(title:"归还",setting:"站台",cast:[.init(name:"甲",design:"蓝衣"),.init(name:"乙",design:"红衣")],
+            shots:[.init(beat:"两人靠近",lens:"全景",moves:["前行","前行"],end:[41,59],weight:1,prop:"star",carry:giver),
+                   .init(beat:mode.label,lens:"全景",moves:["静候","静候"],end:[41,59],weight:2,
+                         prop:"star",carry:giver,handoff:mode),
+                   .init(beat:"停步",lens:"全景",moves:["静候","静候"],end:[41,59],weight:1,prop:"star",carry:receiver)])
+    }
+
+    func testDirectTransferChecksDirectionPriorOwnerAndFinalClock() throws {
+        let story = "剧情成片：甲乙靠近。当面递交，甲把星星递给乙。乙拿着星星。"
+        let board = directBoard(.give)
+        try board.validateGestures(brief:story,seconds:6)
+        let owners = try board.propHolders()
+        XCTAssertEqual(owners.compactMap { $0["star"] },[0,1,1])
+        XCTAssertThrowsError(try board.validateGestures(brief:story,seconds:6,imported:[1]))
+        XCTAssertThrowsError(try directBoard(.withdraw).checked(brief:story))
+        XCTAssertThrowsError(try board.checked(brief:"剧情成片：甲乙靠近。接下来甲举起星星。甲停住。"))
+        XCTAssertThrowsError(try board.checked(brief:"剧情成片：甲乙靠近。甲不要把星星递给乙。甲停住。"))
+        XCTAssertThrowsError(try board.checked(brief:"剧情成片：甲乙靠近。甲念着“当面递交”。甲停住。"))
+        XCTAssertThrowsError(try board.checked(brief:"剧情成片：甲乙靠近。甲递出星星又缩回手。甲停住。"))
+        var bad = board
+        bad.shots[1].handoff = nil
+        bad.shots[2].carry = 0
+        XCTAssertThrowsError(try bad.checked(brief:story))
+        bad = board
+        bad.shots[1].carry = 1
+        XCTAssertThrowsError(try bad.propHolders())
+        bad = board
+        bad.shots[2].carry = 0
+        XCTAssertThrowsError(try bad.propHolders())
+        bad = board
+        bad.shots[0].prop = "letter"
+        bad.shots[0].carry = 1
+        XCTAssertThrowsError(try bad.propHolders())
+        bad = board
+        bad.lockedShotFrames = [49,47,48]
+        XCTAssertThrowsError(try bad.validateGestures(brief:story,seconds:6))
+        bad = board
+        bad.shots[1].end = [40,60]
+        XCTAssertThrowsError(try bad.checked(brief:story))
+        let frames = try DirectorVisualReview.actingFrames(board.shots[1],cut:100..<201,index:1,repair:nil)
+        XCTAssertEqual(frames,[130,150,185])
+    }
+
+    func testDirectTransferAndWithdrawalReopenAndRetainTheCorrectGrip() throws {
+        let arm = DirectorPart("近臂",0,-265,"FA5511 M -12 -274 L 12 -274 L 12 -42 L -12 -42 Z")
+            .withLimb(.init(hinge:Vec2(0,-165),tip:Vec2(0,-65),end:Vec2(0,-45)))
+        let parts = DirectorFixture.drawing.filter { $0.joint != "近臂" }+[arm]
+        let sources:[DirectorStage.Source] = [.drawing(parts),.drawing(parts.map { $0.lookingLeft() })]
+        for mode in [DirectorBoard.Handoff.give,.withdraw] {
+            for giver in 0...1 {
+                let board = directBoard(mode,giver:giver)
+                let owner = mode == .give ? 1-giver : giver
+                let brief = "剧情成片：甲乙靠近。"+mode.label+"。两人停步。"
+                let staged = try DirectorStage.compile(board,brief:brief,seconds:6,sources:sources,
+                                                       original:Project(),includeScenery:false)
+                let p = try ProjectFile.decode(JSONEncoder().encode(staged))
+                let notes = try DirectorStage.handoffNotes(board,seconds:6,in:p)
+                XCTAssertEqual(notes.count,1)
+                XCTAssertTrue(notes[0].contains(board.cast[owner].name+" 持有"))
+                let items = p.layers.filter { $0.tags.contains("film-prop:star") }
+                XCTAssertEqual(items.count,1)
+                let item = try XCTUnwrap(items.first)
+                XCTAssertFalse(item.tags.contains { $0.hasPrefix("film-catch:") })
+                XCTAssertTrue(item.anim.rotation.keys.isEmpty)
+                let cuts = board.cuts(6), cut = cuts[1]
+                let reports = try FilmPerformanceAudit.inspect(board,cuts:cuts,project:p)
+                XCTAssertEqual(reports[1].contacts.count,mode == .give ? 2 : 1)
+                let recipient = try XCTUnwrap(p.layers.first { $0.name == board.cast[owner].name+" · 近臂" })
+                for f in cuts[2] {
+                    let pose = Pose(project:p,time:p.frameClock.seconds(f))
+                    let mark = try XCTUnwrap(FilmPropFoley.Grip.layer(recipient.id).point(in:p,pose:pose))
+                    let transform = try XCTUnwrap(pose.layerTransform[item.id])
+                    XCTAssertLessThan(transform.apply(item.pivot).distance(to:mark),0.001)
+                }
+                // Omit the reminder carry: the exchange itself must set the next episode's holder.
+                var noReminder = board
+                noReminder.shots[2].prop = nil
+                noReminder.shots[2].carry = nil
+                let state = FilmSeriesContinuity.snapshot(board:noReminder,locations:["站台","站台","车厢"],
+                                                           identities:[:],known:nil)
+                XCTAssertEqual(FilmSeriesContinuity.knownHolders([state])["star"],board.cast[owner].name)
+                var broken = p
+                let i = try XCTUnwrap(p.layerIndex(item.id))
+                let t = p.frameClock.seconds(cut.lowerBound+cut.count/2)
+                broken.layers[i].anim.x.setKey(time:t,value:10,easing:.linear)
+                XCTAssertThrowsError(try DirectorStage.handoffNotes(board,seconds:6,in:broken))
+                XCTAssertThrowsError(try FilmPerformanceAudit.preserves(reports[1].contacts,cut:cut,before:p,after:broken))
+            }
+        }
+    }
+
     func testReturnAndRelayChooseDifferentReviewFrames() throws {
         var shots=relayBoard().shots
         let cuts=[0..<101,101..<202,202..<303]

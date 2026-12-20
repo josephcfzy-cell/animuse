@@ -545,7 +545,7 @@ struct DirectorSheet:View {
                         let role = b.cast[i]
                         let client = try service()
                         let input = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")+"\nShared art direction: "+b.sharedArtDirection
-                        let spec = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(visualBrief) ? DirectorBoard.continuousWalkArtInstruction : "") + b.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : b.needsThrowArc ? DirectorStage.throwArmInstruction : "")
+                        let spec = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(visualBrief) ? DirectorBoard.continuousWalkArtInstruction : "") + b.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandoff ? DirectorStage.handoffArmInstruction : b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : b.needsThrowArc ? DirectorStage.throwArmInstruction : "")
                         let response = try await client.ask(DirectorDrawing.self,system:spec,input:input) {
                             try b.requirePerformanceArt(i,parts:$0.parts())
                             if b.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
@@ -612,6 +612,7 @@ struct DirectorSheet:View {
                 } else { trace.step("视觉审片通过 · 逐镜抽样") }
             }
             for (i,s) in b.shots.enumerated() {
+                if let handoff = s.handoff { trace.step("镜 \(i+1) · \(handoff.label) · 掌端与道具已复检") }
                 if let arc = s.throwArc { trace.step("镜 \(i+1) · \(arc.title) · 掌端和逐帧轨迹已复检") }
                 if let beat = s.handshakeBeat { trace.step("镜 \(i+1) · 双侧掌端同步起落 \(beat) 次，已复检") }
                 trace.step("镜 \(i+1) \(b.cuts(seconds)[i]) · \(s.lens) · \(s.moves.joined(separator:"/")) → \(s.end)")
@@ -781,6 +782,11 @@ private struct DirectorShotEditor:View {
                 }
             }
             if ["推进","拉远"].contains(shot.lens) { timingControls }
+            if let handoff = shot.handoff, cast.count == 2, let giver = shot.carry, cast.indices.contains(giver),
+               let holder = shot.finalHolder, cast.indices.contains(holder) {
+                Text("\(handoff.label) · \(cast[giver].name)递出 · 结尾由\(cast[holder].name)持有")
+                    .font(.caption)
+            }
             if shot.moves == ["握手","握手"] || shot.handshakeBeat != nil {
                 Picker("握手节奏",selection:$shot.handshakeBeat) {
                     Text("静握").tag(nil as Int?)

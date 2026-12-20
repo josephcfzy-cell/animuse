@@ -533,7 +533,7 @@ enum FilmShotTable {
         text += "\n连续性：同一场景的布景、道具位置和人物站位在换镜后保持一致；换场景时重新建立空间。"
         text += "\n开口 表示本镜有本地配音提示，只影响构图，不需要生成声音。说话者姓名与故事完全一致，不带表演说明：林舟担心地开口 的演员是 林舟。"
         text += "\n先确定每镜观众必须看清的动作结果，在 beat 中写出可见变化。对白镜要交代听者反应，沉默可用视线和停顿，不要给每句都加点头或推镜。"
-        text += "\n递交与收回是不同结果。保持物件归属，未接过前不可转移。接触、转身和接切镜遵守专用动作规则，不叠加独立表演曲线。"
+        text += "\n递交与收回是不同结果。当面递交填 handoff 为 give，递出又收回填 withdraw。carry 写递出方。两人先在同一地点走近至相距 18 个百分点，再原地完成动作，至少两秒。接触、转身和接切镜遵守专用动作规则，不叠加独立表演曲线。"
         text += "\n需要屈身、重心转移或小步时，仅给结构清楚且脚部可见的原创双足角色设计 body 或 steps。优先选自然的预备、停顿、回稳，保持原文动作方向。"
         text += "\n总片长 \(seconds) 秒，24 fps。"
         return text
@@ -1753,7 +1753,7 @@ extension AppModel {
                     if assets.actorIDs.indices.contains(i) {
                         sources.append(.branch(assets.actorIDs[i]))
                     } else if let reused {
-                        if board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:reused) }
+                        if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:reused) }
                         else { try DirectorDrawing.requireArm(board.needsTimedArm(i),in:reused) }
                         if needsMouth, actor?.mouths == nil {
                             update("补绘已选演员的口型",0.25,"校验原演员的部件、比例和主色")
@@ -1775,7 +1775,7 @@ extension AppModel {
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
                         let specification = DirectorDrawing.instructions + (FilmWalkMatch.hasRequest(brief) ? DirectorBoard.continuousWalkArtInstruction : "") +
-                            (board.needsTurnFeet(i) ? DirectorBoard.turningFootArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
+                            (board.needsTurnFeet(i) ? DirectorBoard.turningFootArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandoff ? DirectorStage.handoffArmInstruction : board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
                         if needsMouth {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
@@ -1784,7 +1784,7 @@ extension AppModel {
                                 input:description,
                                 validate:{ drawing in
                                     let parts = try drawing.checked().parts
-                                    if board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
+                                    if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                 },
                                 // Acting that needs an articulated arm earns the
@@ -1803,7 +1803,7 @@ extension AppModel {
                                 system:specification,input:description,
                                 validate:{ drawing in
                                     let parts = try drawing.parts()
-                                    if board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
+                                    if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                 },
                                 allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true) })
@@ -3282,7 +3282,8 @@ private actor FilmAgentWorker {
     func handshakeNotes(_ board:DirectorBoard,seconds:Int,film:Project) throws -> [String] {
         let hands = try DirectorStage.handshakeNotes(board,seconds:seconds,in:film)
         let throwsFound = try DirectorStage.throwNotes(board,seconds:seconds,in:film)
-        return hands + throwsFound
+        let transfers = try DirectorStage.handoffNotes(board,seconds:seconds,in:film)
+        return hands + throwsFound + transfers
     }
 
     func voiceInventory() -> [FilmVoiceCasting.Voice] { AppModel.availableFilmVoices() }

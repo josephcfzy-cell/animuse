@@ -88,3 +88,67 @@ for count, length in [(1, 48), (2, 72), (2, 84)]:
 assert worst < 1e-8
 print(f"PASS source/arithmetic only: {clocks} shot clocks, {peaks} peaks "
       f"(minimum {minimum:.3f}px), {samples} paired contact samples, max FK error {worst:.3g}px")
+
+
+# Direct offers share the palm solver but must not enter the throw/flight path.
+linked("Animuse/App/ProductionAgent.swift", "enum Handoff:", "case give, withdraw",
+       "self == .withdraw ? 0.38", "private func checkHandoffRequest(", "func propHolders(",
+       "let receiver=shot.receivingActor", "owners[key]=receiver", "var handoff:Handoff?",
+       "var finalHolder:", "s.end[1]-s.end[0] == 18", "try checkHandoffRequest(brief)",
+       "func validateGestures(", "if shot.handoff != nil", "clock[i].count >= 48",
+       "if shot.handoff != nil { return [at(30),at(50),at(85)] }")
+linked("Animuse/App/DirectorStage.swift", "handoff:(giver:Int,mode:DirectorBoard.Handoff)?",
+       "mode.reach(phase", "gap > 16", "gap < 1e-5", "let receiver = shot.receivingActor",
+       "handoff:(giver,handoff)", "try handoffNotes(board", "static func handoffNotes(",
+       "pivot.distance(to:expected)", "placement.inverted.apply(b)", "guard excursion >= 40",
+       "if let receiver = cue.receiver, cue.handoff == nil", "if let action = cue.handoff",
+       "time >= (first+last)/2", "grip(owner)?.point", "let transferStart", "let transferEnd",
+       "report.contacts.append(proof)")
+linked("Animuse/App/AppModel+FilmAgent.swift", "DirectorStage.handoffArmInstruction",
+       "try DirectorStage.handoffNotes(board")
+linked("Animuse/App/FilmAgentStory.swift", "let receiver = shot.finalHolder")
+linked("NativeTests/ProductionAgentTests.swift", "testDirectTransferChecksDirectionPriorOwnerAndFinalClock",
+       "testDirectTransferAndWithdrawalReopenAndRetainTheCorrectGrip", "ProjectFile.decode",
+       "FilmSeriesContinuity.knownHolders", "try FilmPerformanceAudit.preserves")
+
+# Both retake proofs must include the ownership switch even at 48 frames.
+for span in range(47, 1440):
+    start, end = (span*45+99)//100, span*58//100
+    assert start <= span//2 <= (span+1)//2 <= end and end-start+1 >= 6
+
+
+def offer_palm(side, giving, give, u):
+    begin, peak, release, end = (0, .30, .58, .90) if giving else (.18, .45, .68, 1)
+    t = max(0, min(1, (u-begin)/(peak-begin), (end-u)/(end-release)))
+    reach = t*t*(3-2*t) * (1 if giving or give else .38)
+    shoulder = complex(960-side*172.8, 609.5-side*5.5)
+    wrist = (1-reach)*200j + reach*(complex(960, 609.5)-shoulder-side*20)
+    assert 0 < abs(wrist) <= 200
+    angle = acos(abs(wrist)/200)
+    yaw = pi/2*(1-side*reach)
+    arm = rect(100, phase(wrist)+side*angle) + rect(100, phase(wrist)-side*angle)
+    return shoulder + arm + rect(20, yaw)
+
+
+samples = 0
+for length in [48, 49, 72, 120]:
+    times = sorted({(f+sub)/(length-1) for f in range(length) for sub in [0, .5]+rays
+                    if 0 <= f+sub <= length-1})
+    for giver in [0, 1]:
+        for give in [True, False]:
+            owner = giver
+            rest = [offer_palm(side, i == giver, give, 0) for i, side in enumerate([1, -1])]
+            for u in times:
+                hands = [offer_palm(side, i == giver, give, u) for i, side in enumerate([1, -1])]
+                gap = abs(hands[0]-hands[1])
+                if not give:
+                    assert gap > 64.5
+                elif .45 <= u <= .58:
+                    assert gap < 1e-6
+                if give and u >= .5 and owner == giver:
+                    assert gap < 1e-6
+                    owner = 1-giver
+                if u == 1:
+                    assert abs(hands[owner]-rest[1-giver if give else giver]) < 1e-6
+                samples += 1
+print(f"PASS direct offers: {samples} two-arm samples, both directions, transfer and withdrawal")

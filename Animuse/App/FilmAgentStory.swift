@@ -2352,7 +2352,7 @@ enum FilmSeriesContinuity {
             let place = locations[index]
             if !places.contains(place) { places.append(place) }
             guard let prop = shot.prop else { continue }
-            let receiver = shot.moves.firstIndex(of:"接住") ?? shot.carry
+            let receiver = shot.finalHolder
             let holder = receiver.flatMap { board.cast.indices.contains($0) ? board.cast[$0].name : nil }
                 ?? props[prop]?.holder
             props[prop] = .init(name:prop,location:place,holder:holder)
