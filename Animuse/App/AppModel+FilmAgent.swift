@@ -2164,9 +2164,12 @@ extension AppModel {
             for (i,role) in board.cast.enumerated() {
                 guard script.sources.indices.contains(i),case .drawing(let parts) = script.sources[i] else { continue }
                 guard let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else {
-                    if parts.contains(where:{ $0.trail != nil }) { throw DirectionFailure("无法核对柔性骨链所属的原画角色。") }
+                    if parts.contains(where:{ $0.trail != nil || DirectorPartLayout.owners[$0.joint] != nil }) {
+                        throw DirectionFailure("无法核对分层绑定或柔性骨链所属的原画角色。")
+                    }
                     continue
                 }
+                filmAgent.steps.append(contentsOf:try DirectorStage.detailNotes(parts,root:root,in:film))
                 let detailNotes = DirectorDrawing.detailNotes(parts,style:board.sharedArtDirection+" "+role.design)
                 for note in detailNotes { filmAgent.steps.append(role.name+" · 原画待核对 · "+note) }
                 let painted = parts.flatMap { $0.art.shapes }.filter { $0.gradient != nil }.count

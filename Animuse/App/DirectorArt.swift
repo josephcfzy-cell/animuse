@@ -461,6 +461,51 @@ enum DirectorCelPaint {
     }
 }
 
+/// Extra paint layers are children of a known anatomical part. Their
+/// order in pieces controls occlusion, independently of the bind order.
+/// Never accept arbitrary model text as a joint or parent identifier.
+enum DirectorPartLayout {
+    static let base = ["远腿","远臂","尾","躯干","头","近腿","近臂","衣带","饰物"]
+    static let groups:[(owner:String,details:[String])] = [
+        ("头",["后发","前发","头饰","耳饰"]),
+        ("躯干",["披风","外衣","衣领","腰封","裙摆"]),
+        ("远臂",["远袖","远袖口"]),("近臂",["近袖","近袖口"]),
+        ("远腿",["远裤腿"]),("近腿",["近裤腿"])
+    ]
+    static let names = base + groups.flatMap { $0.details }
+    static let owners = Dictionary(uniqueKeysWithValues:groups.flatMap { group in
+        group.details.map { ($0,group.owner) }
+    })
+    static let guide = groups.map { $0.owner+" → "+$0.details.joined(separator:",") }.joined(separator:" / ")
+
+    static func accepts(_ labels:[String]) -> Bool {
+        let unique = Set(labels)
+        return (4...names.count).contains(labels.count) && unique.count == labels.count &&
+            unique.isSubset(of:Set(names)) && unique.contains("头") && unique.contains("躯干") &&
+            unique.intersection(Set(base)).count >= 4 &&
+            labels.allSatisfy { label in owners[label].map { unique.contains($0) } ?? true }
+    }
+
+    static func check(_ parts:[DirectorPart]) throws {
+        guard accepts(parts.map(\.joint)) else {
+            throw DirectionFailure("原画需 4–9 个不重复的基础部件，包含头和躯干。可另加 15 个服饰或发型分层，每层须有对应的身体部件。")
+        }
+        for detail in parts {
+            guard let owner = owners[detail.joint] else { continue }
+            guard let parent = parts.first(where:{ $0.joint == owner }),
+                  detail.skinChain == nil, detail.embrace == nil, detail.eyeGroups == nil,
+                  detail.profileEye == nil,detail.hair == nil,detail.fingers == nil else {
+                throw DirectionFailure("\(detail.joint)须复用\(owner)的绑定，请将关节、眼眉和动态标记保留在对应的基础部件上。")
+            }
+            let a = detail.art.bounds, b = parent.art.bounds
+            guard !a.isEmpty, !b.isEmpty, min(a.maxX,b.maxX) > max(a.minX,b.minX),
+                  min(a.maxY,b.maxY) > max(a.minY,b.minY) else {
+                throw DirectionFailure("\(detail.joint)与\(owner)没有重叠，请把图形画在同一角色坐标系中。")
+            }
+        }
+    }
+}
+
 struct DirectorDrawing:Decodable {
     static let timedArmInstruction = "\nFor this actor's wave, include a separate 近臂 piece pivoted at the shoulder."
     static func requireArm(_ needed:Bool, in parts:[DirectorPart]) throws {
@@ -561,7 +606,8 @@ struct DirectorDrawing:Decodable {
     static let instructions = """
     Draw ONE original detailed full-body layered vector character, 3/4 profile facing the requested direction. JSON only.
     {"pieces":[{"part":"躯干","x":0,"y":-210,"paths":["223344 M -80 -340 L 70 -340 L 50 -160 L -45 -160 Z"]}]}
-    Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
+    Use 4-9 base pieces in painter order with unique names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物 including 躯干 and 头.
+    For a layered costume or hairstyle, draw its visible features as additional independently editable pieces. Up to 24 pieces total. Use only these optional names under the indicated existing base (owner → available part names): \(DirectorPartLayout.guide). Keep one flat pieces array, back to front, with each piece name used at most once. Put 后发 or 披风 behind the silhouette and foreground details over their owner. Each detail must overlap its owner. Use its own in-bounds x,y and paths, with optional cel only. It inherits its owner's motion and skin. Keep complete anatomy underneath, with all eyeGroups, hair, fingers, limb, trail and embrace markers on base pieces only. Keep fingers, palms, eyes and mouths unobstructed. Omit absent details and avoid duplicate paint. For base pieces: Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours for simple actors, up to 96 for complex layered designs, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
     Design the head as a readable silhouette with a hair mass and, where visible, a face plane and distinct eye detail. Carry one costume motif and a small accent through the outfit. Use broad shadows under overlaps and reserve thin highlights for focal details. Keep fingers and garment hems legible. Match the requested art direction and anatomy.
     For cel-shaded art only, optionally add one "cel":[pathIndex,angle,edge,depth] to a piece for its largest hair, coat or fabric fill. Example [0,120,65,20] shades path 0 towards bottom left. Index is zero-based, angle 0–359 degrees clockwise from right, shadow starts at 40–85 percent, darkens 8–32 percent. Use a consistent light direction. Omit for flat art, ink lines, eyes, skin, small accents or already shaded areas.
     \(hairInstruction)
@@ -801,6 +847,9 @@ struct DirectorDrawing:Decodable {
                 guard !points.isEmpty else { throw DirectionFailure("原画分件缺少轮廓。") }
                 let box = Rect.bounding(points:points)
                 var row = part.joint+" pivot "+point(part.pivot)+" box "+point(Vec2(box.minX,box.minY))+","+point(Vec2(box.maxX,box.maxY))
+                if let owner = DirectorPartLayout.owners[part.joint] {
+                    row += " inherits "+owner+"; preserve seam and overlap, no independent landmarks"
+                }
                 if let chain = part.skinChain {
                     row += " chain "+point(chain.hinge)+" "+point(chain.tip)
                     if let end = chain.end { row += " "+point(end) }
@@ -952,6 +1001,8 @@ struct DirectorDrawing:Decodable {
                       abs(Double(piece.x)-part.pivot.x) <= 1,abs(Double(piece.y)-part.pivot.y) <= 1,
                       !paired || piece.paths.count == part.art.shapes.count,
                       piece.paths.allSatisfy(DirectorDrawing.usableContour) else { throw bad }
+                if DirectorPartLayout.owners[part.joint] != nil,
+                   piece.hair != nil || piece.eyeGroups != nil || piece.fingers != nil { throw bad }
                 let art = DirectorPart(part.joint,part.pivot.x,part.pivot.y,piece.paths.joined(separator:"\n")).art
                 let old = part.art.bounds, box = art.bounds
                 let dx = max(3,old.width*0.12),dy = max(3,old.height*0.10)
@@ -981,6 +1032,7 @@ struct DirectorDrawing:Decodable {
             }
             let b = VectorArt(shapes:merged.flatMap { $0.art.shapes }).bounds
             guard b.height >= 250,b.width >= 80,b.maxY >= -36 else { throw DirectionFailure("局部返修后角色偏离舞台。") }
+            try DirectorPartLayout.check(merged)
             let matched = try palette.matchedPaint(merged)
             return original.indices.map { index in
                 let part = original[index]
@@ -1042,7 +1094,7 @@ struct DirectorDrawing:Decodable {
     }
 
     /// The most contours one actor is drawn with. The instruction asks for
-    /// 14-48; a model that adds seven more has drawn more, not a worse actor.
+    /// up to 96 on richly dressed actors, allowing room for extra detail.
     static let mostContours = 144
     /// How far a stated joint may lie from its own artwork and still be moved
     /// onto it. Modellers put the neck just under the chin and the shoulder
@@ -1115,6 +1167,8 @@ struct DirectorDrawing:Decodable {
     /// head, a torso, its size or most of its contours is refused and redrawn.
     func parts() throws -> [DirectorPart] {
         let bad = DirectionFailure("角色图形不完整。需要头、躯干和至少 14 条有效轮廓，请重绘或用本地素材。")
+        // Reject a duplicate even when one copy would be dropped by contour cleanup.
+        guard DirectorPartLayout.accepts(pieces.map(\.part)) else { throw bad }
         let read = pieces.map { piece -> Piece in
             let paths = piece.paths.flatMap(contoursAsWritten)
             guard paths != piece.paths else { return piece }
@@ -1135,11 +1189,15 @@ struct DirectorDrawing:Decodable {
             return paths.count == piece.paths.count ? piece
                 : Piece(part: piece.part, x: piece.x, y: piece.y, paths: paths, limb: piece.limb, embrace: piece.embrace, trail: piece.trail)
         }
-        let joints = Set(offered.map(\.part))
+        for piece in pieces where DirectorPartLayout.owners[piece.part] != nil {
+            guard piece.limb == nil, piece.trail == nil, piece.embrace == nil, piece.eyeGroups == nil,
+                  piece.hair == nil, piece.fingers == nil,offered.contains(where:{ $0.part == piece.part }) else {
+                throw DirectionFailure("新增服饰和发型层需要有效轮廓，不能另设骨链或面部标记。")
+            }
+        }
         let n = offered.reduce(0) { $0 + $1.paths.count }
-        guard (4...9).contains(offered.count), (14...Self.mostContours).contains(n), joints.count == offered.count,
-              joints.isSubset(of:["远腿","远臂","尾","躯干","头","近腿","近臂","衣带","饰物"]),
-              joints.contains("头"), joints.contains("躯干") else { throw bad }
+        guard (14...Self.mostContours).contains(n),
+              DirectorPartLayout.accepts(offered.map(\.part)) else { throw bad }
         var result: [DirectorPart] = []
         for p in offered {
             let paths = p.paths.joined(separator: "\n")
@@ -1194,7 +1252,7 @@ struct DirectorDrawing:Decodable {
             result.append(part)
         }
         // Pieces left out above may have thinned the actor below its own rule.
-        guard (4...9).contains(result.count) else { throw bad }
+        try DirectorPartLayout.check(result)
         let b = VectorArt(shapes:result.flatMap { $0.art.shapes }).bounds
         guard b.height >= 250,b.width >= 80,b.maxY >= -36 else { throw bad }
         return result
@@ -1526,7 +1584,7 @@ struct DirectorPropDrawing: Codable, Sendable {
 
 /// Same-actor guard for a visual repair pass: trusted part names, rounded numbers and verified colours only.
 struct DirectorIdentityAnchor {
-    private static let joints = ["远腿","远臂","尾","躯干","头","近腿","近臂","衣带","饰物"]
+    private static let joints = DirectorPartLayout.names
     private static let slack = 0.25
     private struct Swatch {
         let ink:String
@@ -1666,9 +1724,8 @@ struct DirectorIdentityAnchor {
     /// The rules that admit model art, read from the art itself.
     private static func checked(_ parts:[DirectorPart]) throws -> Reading {
         let bad = DirectionFailure("原画未通过模型图层校验，无法建立或比对同一演员锚点。")
-        let labels = parts.map(\.joint)
-        guard (4...9).contains(parts.count), (14...DirectorDrawing.mostContours).contains(parts.reduce(0) { $0+$1.art.shapes.count }), Set(labels).count == labels.count,
-              labels.allSatisfy({ joints.contains($0) }), labels.contains("头"), labels.contains("躯干") else { throw bad }
+        try DirectorPartLayout.check(parts)
+        guard (14...DirectorDrawing.mostContours).contains(parts.reduce(0) { $0+$1.art.shapes.count }) else { throw bad }
         var seals:[String:Seal] = [:], boxes:[Rect] = []
         for part in parts {
             let b = part.art.bounds

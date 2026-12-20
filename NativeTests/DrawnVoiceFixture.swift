@@ -2188,6 +2188,84 @@ final class DirectorIdentityAnchorTests: XCTestCase {
         XCTAssertTrue(DirectorDrawing.detailNotes(plain,style:"剪影").isEmpty)
     }
 
+    func testLayeredCostumeSurvivesSpeechAndRetouchesOnlyTheCuff() throws {
+        let decoder = JSONDecoder()
+        let data = DrawnVoiceFixture.drawing(left:false)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        var pieces = try XCTUnwrap(json["pieces"] as? [[String:Any]])
+        let arm = try XCTUnwrap(pieces.firstIndex { $0["part"] as? String == "近臂" })
+        pieces[arm]["limb"] = [-38,-225,-36,-161,-36,-132]
+        func patch(_ label:String,_ x:Int,_ y:Int) -> [String:Any] {
+            ["part":label,"x":x,"y":y,"paths":[Self.box("E8AD44",x-6,y-6,12,12)]]
+        }
+        pieces += [patch("尾",0,-180),patch("饰物",0,-250)]
+        let centers = ["头":(-25,-420),"躯干":(0,-259),"远臂":(62,-244),
+                       "近臂":(-38,-225),"远腿":(32,-97),"近腿":(-31,-97)]
+        for group in DirectorPartLayout.groups {
+            let (x,y) = try XCTUnwrap(centers[group.owner])
+            for label in group.details {
+                pieces.insert(patch(label,x,label == "近袖口" ? -185 : y),at:0)
+            }
+        }
+        json["pieces"] = pieces
+        let result = try decoder.decode(DirectorDrawing.Speaking.self,from:JSONSerialization.data(withJSONObject:json)).checked()
+        let parts = result.parts
+        XCTAssertEqual(parts.count,24)
+        let palette = try DirectorIdentityAnchor(parts:parts)
+        let repair = try DirectorDrawing.Retouch(original:parts,targets:["近袖口"],paired:false)
+        XCTAssertTrue(repair.sheet.contains("inherits 近臂"))
+        let cuff = DirectorDrawing.Piece(part:"近袖口",x:-38,y:-185,paths:[Self.box("E8AD44",-44,-191,13,12)])
+        let updated = try repair.apply([cuff],matching:palette)
+        for (before,after) in zip(parts,updated) {
+            if before.joint == "近袖口" { XCTAssertNotEqual(before.art,after.art) }
+            else { XCTAssertEqual(before.art,after.art) }
+        }
+        let note = #"{"shots":[{"shot":1,"issues":["character"],"actors":[0],"artNotes":[{"actor":0,"details":["近袖口"]}]}]}"#
+        let review = try decoder.decode(DirectorVisualReview.self,from:Data(note.utf8))
+        try review.checked(expected:[1],castCount:1,editable:DirectorVisualReview.editable([.drawing(updated)]))
+        XCTAssertThrowsError(try review.checked(expected:[1],castCount:1,editable:[0:["近臂"]]))
+        let partner = try decoder.decode(DirectorDrawing.self,from:DrawnVoiceFixture.drawing(left:true)).parts()
+        var film = try DirectorStage.compile(DrawnVoiceFixture.board,brief:"灯塔湾",seconds:12,
+            sources:[.drawing(updated),.drawing(partner)],original:Project(),includeScenery:false)
+        let root = try XCTUnwrap(film.layers.first { $0.name == "林舟" })
+        XCTAssertEqual(root.childIDs.count,24)
+        let hair = try XCTUnwrap(film.layers.first { $0.name == "林舟 · 后发" })
+        let head = try XCTUnwrap(film.layers.first { $0.name == "林舟 · 头" })
+        XCTAssertEqual(hair.boundBoneIDs,head.boundBoneIDs)
+        XCTAssertLessThan(hair.order,head.order)
+        XCTAssertFalse(head.anim.rotation.keys.isEmpty)
+        XCTAssertEqual(hair.anim.rotation.keys.map(\.value),head.anim.rotation.keys.map(\.value))
+        XCTAssertNotEqual(hair.anim.rotation.keys.first?.id,head.anim.rotation.keys.first?.id)
+        let sleeve = try XCTUnwrap(film.layers.first { $0.name == "林舟 · 近袖" })
+        XCTAssertEqual(sleeve.boundBoneIDs.count,3)
+        XCTAssertEqual(sleeve.boundBoneIDs,film.layers.first { $0.name == "林舟 · 近臂" }?.boundBoneIDs)
+        XCTAssertFalse(try XCTUnwrap(sleeve.weightOverrides).isEmpty)
+        _ = try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:result.poses,in:&film)
+        var saved = try ProjectFile.decode(JSONEncoder().encode(film))
+        let actor = try XCTUnwrap(saved.layer(root.id))
+        XCTAssertEqual(try DirectorStage.detailNotes(updated,root:actor,in:saved).count,1)
+        let i = try XCTUnwrap(saved.layers.firstIndex { $0.id == sleeve.id })
+        saved.layers[i].weightOverrides = nil
+        XCTAssertThrowsError(try DirectorStage.detailNotes(updated,root:actor,in:saved))
+    }
+
+    func testRejectsInvalidDetailBeforeInstallingAnyLayer() throws {
+        let base = actor()
+        let lost = DirectorPart("近袖口",-180,-30,Self.box("AABBCC",-190,-40,20,20))
+        var film = Project()
+        let count = film.layers.count
+        XCTAssertThrowsError(try DirectorStage.install(.drawing(base+[lost]),name:"演员",index:0,original:Project(),into:&film))
+        XCTAssertEqual(film.layers.count,count)
+        let labels = ["头","躯干","远腿","近腿"]
+        XCTAssertFalse(DirectorPartLayout.accepts(labels+["近袖口"]))
+        XCTAssertFalse(DirectorPartLayout.accepts(labels+["前发","前发"]))
+        XCTAssertFalse(DirectorPartLayout.accepts(labels+["未知部件"]))
+        XCTAssertFalse(DirectorPartLayout.accepts(["头","躯干","前发","衣领"]))
+        let bad = DirectorPart("前发",0,-456,Self.box("112233",-20,-480,40,60))
+            .withLimb(.init(hinge:Vec2(0,-446),tip:Vec2(0,-434)))
+        XCTAssertThrowsError(try DirectorPartLayout.check(base+[bad]))
+    }
+
     func testArtNotesRejectUnknownMissingOrMisroutedTargets() throws {
         func checked(_ notes:String) throws -> DirectorVisualReview {
             let json = #"{"shots":[{"shot":1,"issues":["character"],"actors":[0],"artNotes":["# + notes + "]}]}"

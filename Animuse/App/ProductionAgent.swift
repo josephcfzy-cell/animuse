@@ -2681,6 +2681,10 @@ struct DirectorVisualReview: Decodable {
     /// A closed vocabulary: no model prose or image data goes to the artist.
     enum Detail:String, Decodable, CaseIterable, Hashable, Sendable {
         case eyes, mouth, hair, torso, nearHand, farHand, nearFoot, farFoot, ribbon, tail, accessory
+        case backHair = "后发", fringe = "前发", headwear = "头饰", earrings = "耳饰"
+        case cape = "披风", coat = "外衣", collar = "衣领", sash = "腰封", skirt = "裙摆"
+        case farSleeve = "远袖", farCuff = "远袖口", nearSleeve = "近袖", nearCuff = "近袖口"
+        case farTrouser = "远裤腿", nearTrouser = "近裤腿"
 
         var joint:String {
             switch self {
@@ -2693,6 +2697,7 @@ struct DirectorVisualReview: Decodable {
             case .ribbon: return "衣带"
             case .tail: return "尾"
             case .accessory: return "饰物"
+            default: return rawValue
             }
         }
         var direction:String {
@@ -2704,6 +2709,7 @@ struct DirectorVisualReview: Decodable {
             case .nearHand,.farHand: return "Redraw the entire indicated arm. Keep wrist and palm fixed. Separate visible fingers with an opposing thumb where anatomically appropriate. Draw an open resting hand for animated grips, never bake a prop into it."
             case .nearFoot,.farFoot: return "Redraw the entire indicated leg. Clarify ankle, heel, sole and toe at the same ground contact."
             case .ribbon,.tail,.accessory: return "Correct the attachment, silhouette and internal detail of this piece."
+            default: return "Repair only this separately painted piece. Preserve overlap, its attachment to the body and the surrounding costume."
             }
         }
     }
@@ -2762,6 +2768,7 @@ struct DirectorVisualReview: Decodable {
 
     static let detailInstructions = """
     For a character issue isolated to visible features, also provide "artNotes":[{"actor":0,"details":["hair","eyes"]}]. One entry per affected actor, only for actors already in actors. Use only the eligible codes listed for that actor. near/far refer to the foreground/background limb of the drawing, not screen left/right. Hand and foot codes replace the complete corresponding arm or leg. Never guess a hidden limb or report an intentional blink, pose, foreshortening or occlusion. For wrong viewing angle, overall identity failure, an ambiguous location or a missing piece, omit that actor's note for a full redraw. No note for correct art.
+    For a separately painted hairstyle or costume detail, use its exact Chinese code from the eligible list, e.g. "近袖口" for the near cuff. Use hair and torso only for details painted directly on the head or torso.
     """
     /// Only validated codes and shot numbers reach user-facing diagnostics.
     static func summary(_ findings:[Shot]) -> String {

@@ -371,10 +371,10 @@ enum DirectorStage {
         let ids: [String:[UUID]]
     }
     private static func drawingBind(_ parts:[DirectorPart],name:String,index:Int,project p:Project) throws -> DrawingBind {
-        let labels = Set(parts.map(\.joint))
-        guard labels.count == parts.count, (4...9).contains(parts.count),
-              let torso = parts.first(where:{ $0.joint == "躯干" }), labels.contains("头"),
-              p.bones.count <= 8192-parts.count-parts.reduce(0,{ count,part in
+        try DirectorPartLayout.check(parts)
+        let anatomy = parts.filter { DirectorPartLayout.owners[$0.joint] == nil }
+        guard let torso = anatomy.first(where:{ $0.joint == "躯干" }),
+              p.bones.count <= 8192-anatomy.count-anatomy.reduce(0,{ count,part in
                   count+(part.skinChain.map { $0.end == nil ? 1 : 2 } ?? 0)
               }),
               parts.allSatisfy({ !$0.art.isEmpty && !$0.art.bounds.isEmpty && $0.art.bounds.contains($0.pivot) &&
@@ -403,7 +403,7 @@ enum DirectorStage {
                         length:max(1,torso.art.bounds.height*0.4),
                         tags:[tag,"director:drawn-root","director:actor:\(index)"])
         var bones = [root], ids = ["躯干":[root.id]]
-        for part in parts where part.joint != "躯干" {
+        for part in anatomy where part.joint != "躯干" {
             let b = part.art.bounds
             if let limb = part.skinChain {
                 let strip = part.trail != nil
@@ -450,6 +450,81 @@ enum DirectorStage {
             bones.append(bone); ids[part.joint] = [bone.id]
         }
         return DrawingBind(bones:bones,ids:ids)
+    }
+
+    // Bones are shared live. Bake local gestures separately so paint can
+    // sit anywhere in the stack and subsequent edits have independent keys.
+    private static var detailChannels:[WritableKeyPath<LayerAnimation,Track>] {
+        [\.x,\.y,\.rotation,\.scaleX,\.scaleY,\.opacity]
+    }
+    static func syncDetails(_ rig:Rig,in p:inout Project) throws {
+        for (joint,index) in rig.joints {
+            guard let owner = DirectorPartLayout.owners[joint] else { continue }
+            guard let parent = rig.joints[owner],p.layers.indices.contains(index),
+                  p.layers.indices.contains(parent),p.layers[index].tags.contains("director:detail-of:"+owner)
+            else { throw DirectionFailure("缺少\(joint)对应的\(owner)动作层。") }
+            let source = p.layers[parent].anim
+            var result = LayerAnimation()
+            for channel in detailChannels {
+                var track = source[keyPath:channel]
+                for i in track.keys.indices { track.keys[i].id = UUID() }
+                result[keyPath:channel] = track
+            }
+            p.layers[index].anim = result
+        }
+    }
+
+    static func detailNotes(_ parts:[DirectorPart],root:Layer,in p:Project) throws -> [String] {
+        let details = parts.filter { DirectorPartLayout.owners[$0.joint] != nil }
+        guard !details.isEmpty else { return [] }
+        let children = root.childIDs.compactMap { p.layer($0) }.filter { $0.parentID == root.id }
+        func child(_ label:String) -> Layer? {
+            let matches = children.filter { $0.name == root.name+" · "+label }
+            return matches.count == 1 ? matches.first : nil
+        }
+        for detail in details {
+            let bad = DirectionFailure("\(root.name)的\(detail.joint)未通过分层绑定或动作复检。")
+            guard root.tags.contains("director:drawn-rig"),let owner = DirectorPartLayout.owners[detail.joint],
+                  let driver = parts.first(where:{ $0.joint == owner }),
+                  let layer = child(detail.joint),layer.kind == .vector,layer.art == detail.art,
+                  layer.tags.contains("director:detail-of:"+owner) else { throw bad }
+            // Speech moves local head channels to the face group but leaves
+            // skinning on the original painted head.
+            let face = owner == "头" ? child("面部") : nil
+            let head = face.flatMap { $0.childIDs.first }.flatMap { p.layer($0) }
+            guard let source = head ?? child(owner),source.name == root.name+" · "+owner,
+                  source.parentID == (face?.id ?? root.id),layer.pivot == driver.pivot,
+                  source.pivot == driver.pivot,layer.bindingMode == source.bindingMode,
+                  !layer.boundBoneIDs.isEmpty,layer.boundBoneIDs == source.boundBoneIDs,
+                  layer.boundBoneIDs.allSatisfy({ id in
+                      guard let bone = p.bone(id),bone.tags.contains("director:drawn-rig") else { return false }
+                      return bone.tags.contains(owner == "躯干" ? "director:drawn-root" : "director:part:"+owner)
+                  })
+            else { throw bad }
+            let motion = face?.anim ?? source.anim
+            for channel in detailChannels {
+                let expected = motion[keyPath:channel]
+                var actual = layer.anim[keyPath:channel]
+                guard actual.keys.count == expected.keys.count else { throw bad }
+                for i in actual.keys.indices { actual.keys[i].id = expected.keys[i].id }
+                guard actual == expected else { throw bad }
+            }
+            if let limb = driver.skinChain {
+                let grid = layer.meshSpec()
+                let points = MeshBuilder.grid(bounds:grid.bounds,columns:grid.columns,rows:grid.rows).positions
+                guard layer.bindingMode == .smooth,let weights = layer.weightOverrides,
+                      weights.count == points.count else { throw bad }
+                for (i,point) in points.enumerated() {
+                    let values = limb.weights(at:point,from:driver.pivot)
+                    guard let row = weights[i],row.count == values.count,
+                          layer.boundBoneIDs.count == values.count else { throw bad }
+                    for (id,value) in zip(layer.boundBoneIDs,values) {
+                        guard let weight = row[id],abs(weight-value)<1e-9 else { throw bad }
+                    }
+                }
+            } else if layer.bindingMode != .rigid || layer.boundBoneIDs.count != 1 { throw bad }
+        }
+        return [root.name+" · 分层绑定和动作已复检 · "+details.map(\.joint).joined(separator:"、")]
     }
 
     /// A drawing hint alone is not a receipt. Read back the exact actor,
@@ -1014,12 +1089,12 @@ enum DirectorStage {
 
     /// Only freshly installed director limbs have this exact palette.
     /// Record sparse local deltas on the existing editable Smart Shape track.
-    static func bindHingeCorrection(_ limb:DirectorPart.Limb,to layer:inout Layer) {
+    static func bindHingeCorrection(_ limb:DirectorPart.Limb,to layer:inout Layer,sourceBounds:Rect? = nil) {
         let ids=layer.boundBoneIDs
         guard (2...3).contains(ids.count),layer.bindingMode == .smooth,
               layer.smartShapes == nil,layer.pointAnimation == nil,
               let art=layer.art,let weights=layer.weightOverrides,
-              limb.valid(from:layer.pivot,in:layer.bounds) else { return }
+              limb.valid(from:layer.pivot,in:sourceBounds ?? layer.bounds) else { return }
         let radius=min(42,min(limb.hinge.distance(to:layer.pivot),limb.hinge.distance(to:limb.tip))*0.48)
         guard radius>=6 else { return }
         let grid=layer.meshSpec()
@@ -1081,25 +1156,29 @@ enum DirectorStage {
             var group = Layer(name:name,kind:.group,order:order,pivot:.zero,bounds:bounds,tags:["animuse:branch-transform",LinkedScene.stackTag])
             if bind != nil { group.tags.append("director:drawn-rig") }
             p.layers.append(group)
+            let byName = Dictionary(uniqueKeysWithValues:parts.map { ($0.joint,$0) })
             var joints:[String:Int] = [:]
             for part in parts {
+                let owner = DirectorPartLayout.owners[part.joint]
+                let driver = owner.flatMap { byName[$0] } ?? part
                 var layer = vector(name+" · "+part.joint,part.art.shapes,order+1+joints.count)
                 layer.parentID = group.id
-                layer.pivot = part.pivot
-                if let ids = bind?.ids[part.joint] {
+                layer.pivot = driver.pivot
+                if let owner { layer.tags.append("director:detail-of:"+owner) }
+                if let ids = bind?.ids[driver.joint] {
                     layer.boundBoneIDs = ids
                     layer.bindingMode = ids.count > 1 ? .smooth : .rigid
-                    if ids.count > 1,let limb = part.skinChain {
+                    if ids.count > 1,let limb = driver.skinChain {
                         // Native brush/grid indices, the same weights used
                         // by vector pose, export and the renderer.
                         let grid = layer.meshSpec()
                         let points = MeshBuilder.grid(bounds:grid.bounds,columns:grid.columns,rows:grid.rows).positions
                         layer.weightOverrides = Dictionary(uniqueKeysWithValues:points.enumerated().map { i,point in
-                            let weights = limb.weights(at:point,from:part.pivot)
+                            let weights = limb.weights(at:point,from:driver.pivot)
                             return (i,Dictionary(uniqueKeysWithValues:zip(ids,weights)))
                         })
-                        if part.trail == nil,["近臂","远臂","近腿","远腿"].contains(part.joint) {
-                            bindHingeCorrection(limb,to:&layer)
+                        if driver.trail == nil,["近臂","远臂","近腿","远腿"].contains(driver.joint) {
+                            bindHingeCorrection(limb,to:&layer,sourceBounds:driver.art.bounds)
                         }
                     }
                 }
@@ -5230,6 +5309,9 @@ enum DirectorStage {
             }
             p.layers[rigs[walk.actor].base].tags.append("director:continuous-drawn-walk:\(walk.shots.lowerBound+1):\(walk.shots.upperBound+1)")
         }
+        for (actor,rig) in rigs.enumerated() {
+            if case .drawing = sources[actor] { try syncDetails(rig,in:&p) }
+        }
         var handSeams = [Int:Set<Int>]()
         for walk in walks {
             for shot in walk.shots.dropLast() { handSeams[cuts[shot].upperBound-1,default:[]].insert(walk.actor) }
@@ -5347,6 +5429,7 @@ enum DirectorStage {
         p.layers.append(contentsOf:light.layers)
         for (actor,rig) in rigs.enumerated() {
             guard case .drawing(let parts) = sources[actor] else { continue }
+            _ = try detailNotes(parts,root:p.layers[rig.base],in:p)
             let visible = cuts.enumerated().map { i,cut -> Range<Int> in
                 let shot = board.shots[i]
                 guard shot.actorView?.actor == actor else { return cut }
@@ -6272,6 +6355,7 @@ enum DirectorStage {
                     }
                     let prop = carried.first
                     if turning {
+                        try syncDetails(rig,in:&p)
                         let span = DirectorBoard.actorTurnSpan(cut)
                         let primaryRig = rigs[actor]
                         let certified = run != nil || primaryLayer.tags.contains("director:drawn-foot-lock:\(shot+1):shutter")
@@ -6289,6 +6373,7 @@ enum DirectorStage {
                                 guard try matchTurnFeet(from:primaryRig,to:rig,cut:cut,shutter:shutter,
                                                         stationaryFloor:stationary ? 869+Double(actor)*11 : nil,in:&planted)
                                 else { continue }
+                                try syncDetails(rig,in:&planted)
                                 let times: [Double]? = shutter ? try turnExposureSamples(span,in:planted).map(\.time) +
                                     [clock.seconds(span.upperBound)] : nil
                                 do {
@@ -6331,6 +6416,8 @@ enum DirectorStage {
                     let start = board.shots[i].turnIntoView == true ? DirectorBoard.actorTurnSpan(cut).upperBound : cut.lowerBound
                     return start..<cut.upperBound
                 }
+                try syncDetails(rig,in:&p)
+                _ = try detailNotes(drawing,root:p.layers[rig.base],in:p)
                 try applyHair(drawing,rig:rig,cuts:holds.filter { !$0.isEmpty },in:&p)
                 if view.angle == .front {
                     try applyEyes(drawing,rig:rig,actor:actor,board:board,cuts:holds,in:&p)

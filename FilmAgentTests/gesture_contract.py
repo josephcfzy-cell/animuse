@@ -364,3 +364,58 @@ for n in range(24, 1441):
             assert all(isclose(a, -b, abs_tol=1e-12) for a,b in zip(shake,reversed(shake)))
         windows += 1
 print(f"PASS walking signal and reply arithmetic: {windows} timing combinations")
+
+# Keep the costume model, visual reviewer and actual armature in agreement.
+art_source = (repo_root / "Animuse/App/DirectorArt.swift").read_text(encoding="utf-8")
+layout = art_source.split("enum DirectorPartLayout {", 1)[1].split("static let names", 1)[0]
+base_labels = re.findall(r'"([^"]+)"', layout.split("static let groups", 1)[0])
+pairs = [(name, owner) for owner, names in re.findall(r'\("([^"]+)",\[(.*?)\]\)', layout)
+         for name in re.findall(r'"([^"]+)"', names)]
+owners = dict(pairs)
+assert len(owners) == len(pairs) == 15 and len(set(base_labels) | set(owners)) == 24
+assert all(owner in base_labels for owner in owners.values())
+assert owners["近袖口"] == "近臂" and owners["远裤腿"] == "远腿" and owners["前发"] == "头"
+reviewer = (repo_root / "Animuse/App/ProductionAgent.swift").read_text(encoding="utf-8")
+codes = reviewer.split("enum Detail:String,", 1)[1].split("var joint:String", 1)[0]
+assert set(re.findall(r'= "([^"]+)"', codes)) == set(owners)
+wired("Animuse/App/DirectorArt.swift", "try DirectorPartLayout.check(merged)",
+      "DirectorPartLayout.accepts(pieces.map", "DirectorPartLayout.check(result)",
+      "joints = DirectorPartLayout.names", "DirectorPartLayout.check(parts)")
+wired("Animuse/App/DirectorStage.swift", "try DirectorPartLayout.check(parts)",
+      "let anatomy = parts.filter", "for part in anatomy", "func syncDetails(",
+      "track.keys[i].id = UUID()", "func detailNotes(", "actual == expected",
+      "layer.pivot = driver.pivot", "bind?.ids[driver.joint]",
+      "limb.weights(at:point,from:driver.pivot)", "try lockDrawnWalk(rigs[walk.actor]",
+      "try syncDetails(rig,in:&p)", "try detailNotes(parts", "try syncDetails(rig,in:&planted)",
+      "try angleBridge(", "try detailNotes(drawing")
+wired("Animuse/App/AppModel+FilmAgent.swift", "try DirectorStage.detailNotes(", "guard createDocument(film")
+
+# Two hinges, both facing directions and both rigid end regions. A cuff
+# uses its own grid but must sample the same weights as the arm at any seam.
+def costume_gate(x, center, radius):
+    f = min(1, max(0, .5 + (x-center)/(2*radius)))
+    return f*f*(3-2*f)
+
+
+def costume_weights(x, direction, segments):
+    along = (x - 35*direction)*direction
+    arm = costume_gate(along, 64, 16)
+    hand = costume_gate(along, 128, 8) if segments == 3 else 0
+    return 1-arm, arm*(1-hand), arm*hand
+
+
+samples = 0
+for segments in (2, 3):
+    for step in range(641):
+        x = 35 + step/4
+        row = costume_weights(x, 1, segments)
+        assert row == costume_weights(-x, -1, segments)
+        assert isclose(sum(row), 1) and min(row) >= 0
+        if step <= 192:
+            assert row == (1, 0, 0)
+        if 320 <= step <= 480:
+            assert row == (0, 1, 0)
+        if step >= 544:
+            assert row == ((0, 0, 1) if segments == 3 else (0, 1, 0))
+        samples += 1
+print(f"PASS wardrobe source contract: {len(owners)} detail codes, {samples} mirrored weight pairs")
