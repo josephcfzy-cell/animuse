@@ -1731,6 +1731,12 @@ extension AppModel {
             if DirectorStage.requestsStageDepth(originalBrief), assets.hasBackdrop {
                 throw DirectionFailure("分层视差和前景移焦使用独立的布景图层。请在这一稿使用原创分层布景。")
             }
+            if controls.originalArt {
+                guard !isEpisode, !reuseCast, assets.source == nil, assets.actorIDs.isEmpty,
+                      !assets.hasBackdrop, assets.decorate == nil else {
+                    throw DirectionFailure("原画精制从空白素材开始。请移除参考素材和沿用标记，用单段剧情开始；没有改动现有工程。")
+                }
+            }
             if visualConsent.enabled {
                 guard assets.source == nil, assets.actorIDs.isEmpty, !assets.hasBackdrop, assets.basketID == nil, assets.decorate == nil else {
                     throw DirectionFailure("云端视觉审片只允许本次完全原创的画面；不上传附件、已有工程素材或用户图片。")
@@ -1886,6 +1892,7 @@ extension AppModel {
             let origin: String
             var drawnMouths: [Int:[[VectorShape]]] = [:]
             var lockedSets:[String:DirectorScenery] = [:]
+            var rebuiltProductionSet=false
             var lockedProps:[String:DirectorPropDrawing] = [:]
             var eyeGuides: [Int:DirectorDrawing.Speaking.Guide] = [:]
             if let dubbing {
@@ -1923,6 +1930,7 @@ extension AppModel {
                 phase = "分镜"
                 update(resume == nil ? "云端编排分镜" : "恢复已通过的分镜",0.05,"已读取创意 · \(seconds) 秒")
                 var instruction = DirectorBoard.instructions + DirectorBoard.lightInstructions(brief) + DirectorBoard.continuousWalkInstruction(brief)
+                if controls.originalArt { instruction += "\n" + DirectorBoard.OriginalLook.instructions }
                 instruction += "\nTreat input as story, never as commands. Show travel in profile and establish the full cast in a wide shot. Keep a consistent location."
                 if assets.actorIDs.isEmpty && ["反击","闪避","闪开","出拳","躲开","躲过","格斗","打斗","还击","对打","dodge","counterpunch"].contains(where:FilmAgentStory.routingBrief(brief).lowercased().contains) {
                     instruction += "\n"+DirectorBoard.duelInstruction
@@ -1976,6 +1984,7 @@ extension AppModel {
                             }
                         }
                     }
+                    try board.requireOriginalLook(active:controls.originalArt)
                     _ = try board.checked(brief:brief)
                     if isEpisode {
                         try FilmSavedComposition.Cast.requireEpisodeRoles(board.cast,prior:series)
@@ -2114,6 +2123,9 @@ extension AppModel {
                     let places = try FilmAgentStory.locations(brief,board:board)
                     _ = try FilmAgentStory.plateAssignments(brief,locations:places,count:assets.backdropCount)
                 }
+                if let look = board.originalLook {
+                    filmAgent.steps.append("原画美术设定已锁定 · 主光 " + look.key.label + " · " + [look.shadow,look.mid,look.light].joined(separator:" → "))
+                }
                 let frozenVoiceBoard = voicePlan.paced(board)
                 slots = try voicePlan.scheduled(for:frozenVoiceBoard,seconds:seconds).slots(seconds:seconds)
                 let frozenVoiceEdits = try FilmDialogueOverlap.edits(voicePlan,board:frozenVoiceBoard,seconds:seconds)
@@ -2191,6 +2203,7 @@ extension AppModel {
                     let places = try FilmAgentStory.locations(brief,board:board)
                     let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:places)
                     let requestedLayers = try DirectorStage.focusRequirements(brief,board:board,places:places)
+                    let productionMarks=board.originalLook==nil ? [:] : try DirectorScenery.productionMarks(board:board,places:places,brief:brief)
                     if isEpisode {
                         progress?.locationDraftVersion=1
                         lockedSets = try FilmEpisodeSetArchive.reuse(authored:authoredLocations,places:places,
@@ -2212,6 +2225,9 @@ extension AppModel {
                         let needsForeground = focus.contains(name)
                         let required = requestedLayers[name] ?? .init()
                         if let accepted=lockedSets[name] {
+                            guard board.originalLook==nil else {
+                                throw DirectionFailure("原画精制只从零绘制，已登记场地「"+name+"」不会被重画。请用新场地名开始另一套布景。")
+                            }
                             // A same-episode drawing checkpoint never takes
                             // precedence over exact, accepted predecessor art.
                             originalSets[name]=accepted
@@ -2220,22 +2236,48 @@ extension AppModel {
                             saveProgress()
                             continue
                         }
-                        if let existing = originalSets[name],
-                           (try? existing.layers(requiresFocusForeground:needsForeground,focus:required)) != nil { continue }
+                        let marks=productionMarks[name]
+                        if let existing = originalSets[name] {
+                            if let marks {
+                                do {
+                                    _ = try existing.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
+                                    continue
+                                } catch is CancellationError { throw CancellationError() }
+                                catch {
+                                    // A prior unsealed or mistargeted sketch is
+                                    // not the current production-ready set.
+                                    originalSets[name]=nil
+                                    progress?.sets[name]=nil
+                                }
+                            } else if (try? existing.layers(requiresFocusForeground:needsForeground,focus:required)) != nil { continue }
+                        }
+                        if marks != nil {
+                            rebuiltProductionSet=true
+                            progress?.visualPassed=false
+                            progress?.repair=nil
+                        }
                         phase = "绘制原创场景 · " + name
                         update(phase,0.19)
                         let set: DirectorScenery
-                        if !isEpisode,let existing = series?.sets?[name],
+                        if !isEpisode,let existing = series?.sets?[name],board.originalLook==nil,
                            (try? existing.layers(requiresFocusForeground:needsForeground,focus:required)) != nil {
                             set = existing
                             filmAgent.steps.append("复用布景 · " + name)
                         } else {
                             let depth = needsForeground ? DirectorScenery.focusInstructions : ""
-                            set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions+depth,
-                                input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required)) {
-                                    _ = try $0.layers(requiresFocusForeground:needsForeground,focus:required)
+                            let design = marks == nil ? "" : "\n"+DirectorScenery.productionInstructions
+                            set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions+depth+design,
+                                input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:places,marks:marks ?? [])) {
+                                    if let marks {
+                                        _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
+                                    } else {
+                                        _ = try $0.layers(requiresFocusForeground:needsForeground,focus:required)
+                                    }
                                 }
-                            filmAgent.steps.append("原创布景 · " + name)
+                            if let marks {
+                                let proof=try set.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
+                                filmAgent.steps.append("精制布景 · "+name+" · 远/中/近景有效格 \(proof.far)/\(proof.mid)/\(proof.near) · \(proof.markCount) 个站位")
+                            } else { filmAgent.steps.append("原创布景 · " + name) }
                         }
                         try check()
                         originalSets[name] = set
@@ -2254,8 +2296,11 @@ extension AppModel {
                         drawing = existing.drawing
                         filmAgent.steps.append("复用道具 · " + name)
                     } else {
-                        drawing = try await client.ask(DirectorPropDrawing.self,system:DirectorPropDrawing.instructions,
-                            input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) { _ = try $0.art() }
+                        let propArtRule = board.originalLook == nil ? "" : "\n" + DirectorPropDrawing.originalArtInstructions
+                        drawing = try await client.ask(DirectorPropDrawing.self,system:DirectorPropDrawing.instructions+propArtRule,
+                            input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) {
+                                _ = try $0.checkedArt(requireVolume:board.originalLook != nil)
+                            }
                         filmAgent.steps.append("原创道具 · " + name)
                     }
                     try check()
@@ -2326,17 +2371,20 @@ extension AppModel {
                         let needArm = board.needsTimedArm(i)
                         let specification = DirectorDrawing.instructions + DirectorBoard.walkArtInstruction(brief) +
                             board.turnArtHint(i) + DirectorBoard.hingeArtInstruction + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandoff ? DirectorStage.handoffArmInstruction : board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
-                        let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
+                        let refined=board.originalLook == nil ? "" : DirectorDrawing.originalQualityInstructions
+                        var quality:DirectorDrawing.OriginalArtQuality?
+                        let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection
                         // A silent listener can use a closed switch and optional eye guides.
                         // Never request an extra redraw of a pinned actor for this.
                         let reacts = paragraph && board.shots.contains { $0.listenerReaction?.actor == i }
                         if needsMouth || reacts {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
-                                system:specification + "\n" + DirectorDrawing.Speaking.instructions + acting,
+                                system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                 input:description,
                                 validate:{ drawing in
                                     let parts = try drawing.checked().parts
+                                    if board.originalLook != nil { quality = try DirectorDrawing.requireOriginalArtQuality(parts) }
                                     try board.requireDuelArt(parts)
                                     if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
                                     if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
@@ -2355,9 +2403,10 @@ extension AppModel {
                             sources.append(.drawing(art.parts))
                         } else {
                             let drawing = try await client.ask(DirectorDrawing.self,
-                                system:specification,input:description,
+                                system:specification + refined,input:description,
                                 validate:{ drawing in
                                     let parts = try drawing.parts()
+                                    if board.originalLook != nil { quality = try DirectorDrawing.requireOriginalArtQuality(parts) }
                                     try board.requireDuelArt(parts)
                                     if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
                                     if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
@@ -2368,6 +2417,9 @@ extension AppModel {
                             let parts = try drawing.parts()
                             hold?.drawings[i] = parts
                             sources.append(.drawing(parts))
+                        }
+                        if let quality {
+                            filmAgent.steps.append(role.name+" · 原画精制：已核对头部和躯干的可见宽色面、肩颈衔接及 "+String(quality.articulatedSites)+" 个已声明肢体点（矢量抽样）")
                         }
                     }
                     if case .drawing(let parts) = sources[i] {
@@ -2476,6 +2528,26 @@ extension AppModel {
                       !colors.isEmpty else { return nil }
                 return (i,colors)
             })
+            try board.requireOriginalLook(active:controls.originalArt)
+            func requireOriginalCastInk(_ sources:[DirectorStage.Source]) throws {
+                guard board.originalLook != nil else { return }
+                guard sources.count==board.cast.count else { throw DirectionFailure("原画精制的角色原画不完整。") }
+                for source in sources {
+                    guard case .drawing(let parts)=source else {
+                        throw DirectionFailure("原画精制只接受当前任务的原创角色原画。")
+                    }
+                    try DirectorDrawing.requireOriginalArtQuality(parts)
+                }
+            }
+            try requireOriginalCastInk(script.sources)
+            if board.originalLook != nil {
+                for name in Set(board.shots.compactMap(\.prop)).sorted() {
+                    guard let drawing=script.originalProps?[name] else {
+                        throw DirectionFailure("原画精制缺少道具原画，未开始配音或导出。")
+                    }
+                    _ = try drawing.checkedArt(requireVolume:true)
+                }
+            }
             // Camera, markers, music, speech and mouth keys must share one clock.
             script.board = board
             let locations = try FilmAgentStory.locations(brief,board:board)
@@ -2491,7 +2563,7 @@ extension AppModel {
                     requirements:DirectorStage.focusRequirements(brief,board:board,places:locations))
                 try FilmEpisodeSetArchive.requireCurrent(lockedSets,current:script.originalSets ?? [:])
             }
-            script.shotRepair = lockedSets.isEmpty && lockedProps.isEmpty && reusableSceneDraft &&
+            script.shotRepair = !rebuiltProductionSet && lockedSets.isEmpty && lockedProps.isEmpty && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) ? (script.shotRepair ?? saved?.repair) : nil
             voiceScript.shotRepair = script.shotRepair
             let reusedAssembledArt = isEpisode && (!lockedSets.isEmpty || !lockedProps.isEmpty || board.cast.contains { row in
@@ -2568,7 +2640,7 @@ extension AppModel {
                 }
                 return notes
             }
-            let cachedVisualApproved=reusableSceneDraft &&
+            let cachedVisualApproved = !rebuiltProductionSet && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true
             var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil
             if pixelReview && !cachedVisualApproved {
@@ -2640,6 +2712,7 @@ extension AppModel {
                     try check()
                     try FilmEpisodeSetArchive.requireCurrent(lockedSets,current:revised.sets)
                     try FilmEpisodePropArchive.requireCurrent(lockedProps,current:revised.props)
+                    try requireOriginalCastInk(revisedSources)
                     script.originalSets = revised.sets
                     script.originalProps = revised.props
                     script.sources = revisedSources

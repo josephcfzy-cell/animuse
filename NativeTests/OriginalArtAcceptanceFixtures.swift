@@ -1,0 +1,261 @@
+import Foundation
+import XCTest
+@testable import Animuse
+
+/// Hand-authored, test-only input in the actual production JSON schemas.
+/// Not stock app art, an AI-generation receipt, or an iPhone render.
+enum OriginalArtAcceptanceFixture {
+    static let character = #"""
+    {
+      "pieces": [
+        {"part":"远腿","x":-24,"y":-166,"limb":[-39,-98,-44,-26,-25,0],"paths":[
+          "172334 M -53 -183 Q -30 -190 -9 -176 L -16 -91 L -25 -32 L -10 -13 L -14 0 L -67 0 L -73 -16 L -65 -31 L -56 -101 Z",
+          "253951 M -48 -179 L -26 -176 L -36 -97 L -45 -39 L -58 -36 L -49 -101 Z",
+          "293442 M -66 -31 L -28 -29 L -18 -15 L -13 -8 L -70 -9 Z",
+          "586570 M -69 -8 L -13 -8 L -14 0 L -67 0 Z"
+        ]},
+        {"part":"远臂","x":-39,"y":-330,"limb":[-66,-250,-59,-185,-66,-165],"paths":[
+          "213145 M -53 -342 Q -28 -339 -20 -321 L -43 -248 L -42 -190 L -51 -170 L -80 -169 L -79 -190 L -92 -245 Z",
+          "334861 M -63 -319 L -51 -326 L -53 -249 L -50 -203 L -66 -208 L -74 -254 Z",
+          "977D65 M -74 -190 L -51 -187 L -50 -169 Q -57 -155 -69 -157 L -79 -170 Z",
+          "AD9A7C M -76 -171 L -59 -168 L -62 -162 L -74 -163 Z"
+        ]},
+        {"part":"躯干","x":0,"y":-258,"cel":[0,77,64,23],"paths":[
+          "324A66 M -67 -331 Q -48 -358 -15 -355 L 24 -357 Q 59 -347 66 -323 L 82 -160 Q 23 -133 -66 -160 L -79 -224 Z",
+          "1B2B42 M -66 -333 Q -51 -338 -40 -347 L -31 -267 L -25 -170 L -66 -160 L -79 -224 Z",
+          "46617B M -27 -344 L -2 -354 L 24 -355 L 42 -318 L 28 -252 L 57 -171 L 20 -158 L -11 -173 L -24 -267 Z",
+          "A97A52 M 12 -341 L 28 -336 L 37 -313 L 28 -289 L 19 -302 L 13 -319 Z",
+          "6388A0 M -57 -321 L -53 -314 L -53 -264 L -48 -223 L -54 -221 L -61 -264 Z",
+          "263D58 M 4 -224 L 47 -222 L 52 -210 L 38 -198 L 4 -199 Z",
+          "A9895B M 11 -222 L 47 -220 L 49 -215 L 12 -215 Z"
+        ]},
+        {"part":"头","x":4,"y":-343,"paths":[
+          "D2A77E M -45 -423 C -19 -454 26 -450 50 -432 L 65 -407 L 79 -392 L 65 -387 L 70 -374 Q 46 -341 19 -345 L 17 -330 L -21 -331 L -27 -357 L -43 -375 Z",
+          "A87963 M -48 -422 L -25 -431 Q -21 -405 -15 -389 L 0 -370 L 18 -346 L 17 -330 L -21 -331 L -27 -357 L -43 -375 Z",
+          "E9BA8E M 11 -413 Q 30 -434 48 -427 L 61 -411 L 70 -395 L 60 -395 L 48 -379 L 32 -372 L 23 -386 Z",
+          "EECC9A M 60 -406 L 75 -392 L 65 -390 L 60 -394 Z",
+          "492E38 M 31 -409 Q 43 -416 56 -408 L 54 -405 L 32 -404 Z",
+          "F9DFBD M 35 -400 Q 44 -406 55 -400 L 52 -394 L 36 -394 Z",
+          "1A273B M 46 -402 L 52 -401 L 51 -394 L 45 -394 Z",
+          "6C4446 M 48 -373 Q 56 -377 63 -375 L 61 -372 L 48 -370 Z",
+          "273B53 M -48 -403 L -54 -428 Q -40 -454 -12 -462 Q 31 -465 55 -435 L 64 -419 L 32 -424 L 10 -416 L -5 -392 L -22 -382 L -38 -386 Z",
+          "455E78 M -48 -429 Q -29 -452 -9 -452 Q 25 -452 48 -431 L 19 -436 L -8 -432 L -28 -411 Z",
+          "708FA3 M -44 -430 Q -27 -450 -10 -451 L -13 -445 Q -33 -435 -40 -421 Z"
+        ]},
+        {"part":"近腿","x":21,"y":-164,"limb":[32,-99,27,-26,45,0],"paths":[
+          "23324A M 2 -181 Q 29 -180 57 -166 L 63 -111 L 54 -54 L 51 -28 L 68 -14 L 66 0 L 11 0 L 4 -17 L 10 -32 L 10 -96 Z",
+          "394E66 M 13 -173 L 45 -168 L 46 -111 L 41 -56 L 34 -33 L 21 -41 L 25 -99 Z",
+          "596A7C M 40 -110 L 46 -109 L 40 -70 L 35 -69 Z",
+          "232A38 M 11 -32 L 52 -29 L 59 -16 L 68 -8 L 8 -8 L 4 -17 Z",
+          "8A684C M 8 -8 L 68 -8 L 66 0 L 11 0 Z"
+        ]},
+        {"part":"近臂","x":36,"y":-323,"limb":[60,-247,53,-179,62,-152],"paths":[
+          "3E5670 M 24 -342 Q 53 -347 67 -325 L 83 -247 L 76 -182 L 70 -165 L 43 -164 L 32 -182 L 38 -245 Z",
+          "293E5B M 31 -330 L 43 -329 L 52 -250 L 48 -190 L 37 -188 L 38 -244 Z",
+          "7191A4 M 61 -321 L 68 -324 L 80 -247 L 72 -188 L 66 -191 L 73 -248 Z",
+          "BA8B69 M 42 -184 L 71 -181 L 77 -159 Q 70 -144 61 -142 L 45 -150 L 40 -169 Z",
+          "E5AE7D M 59 -174 L 70 -172 L 73 -159 L 61 -148 L 54 -150 Z"
+        ]},
+        {"part":"衣领","x":9,"y":-324,"paths":[
+          "AD704B M -21 -348 L 28 -346 L 40 -330 L 19 -313 L -18 -323 Z",
+          "E0A773 M 4 -346 L 27 -346 L 37 -334 L 29 -332 L 13 -337 Z",
+          "674333 M -20 -340 L -7 -337 L 4 -322 L -18 -323 Z"
+        ]},
+        {"part":"近袖口","x":56,"y":-192,"paths":[
+          "60483B M 37 -203 L 75 -198 L 72 -181 L 40 -184 Z",
+          "CC9E66 M 39 -202 L 74 -197 L 73 -193 L 39 -197 Z"
+        ]},
+        {"part":"耳饰","x":-9,"y":-370,"paths":[
+          "AB8055 M -14 -377 L -4 -377 L -3 -367 L -11 -363 L -15 -369 Z",
+          "F1C181 M -10 -376 L -6 -376 L -5 -372 L -9 -372 Z"
+        ]}
+      ]
+    }
+    """#
+
+    static let scenery = #"""
+    {
+      "background":"172639",
+      "landmark":"远站砖墙与拱窗",
+      "pieces":[
+        {"name":"远天冷雾", "depth":"far", "paths":[
+          "182537 M 0 0 L 1920 0 L 1920 790 L 0 790 Z",
+          "344960 M 0 516 Q 220 330 472 448 Q 660 382 892 538 Q 1200 438 1477 566 L 1920 540 L 1920 815 L 0 815 Z",
+          "55657B M 0 597 Q 310 514 625 592 Q 920 520 1190 605 Q 1500 542 1920 612 L 1920 815 L 0 815 Z",
+          "BBC6C7 M 1523 178 Q 1572 135 1618 178 Q 1582 220 1530 205 Z",
+          "96A2AB M 1180 254 Q 1400 210 1633 250 Q 1475 266 1220 275 Z"
+        ],"lights":[{"path":0,"to":"608298","angle":90},{"path":1,"to":"475B70","angle":90}]},
+        {"name":"远站砖墙与拱窗", "depth":"mid", "paths":[
+          "1B2738 M 258 438 L 258 788 L 1660 788 L 1660 486 L 1490 433 L 1490 310 L 1242 310 L 1232 421 L 868 418 L 752 356 L 614 360 L 530 416 Z",
+          "2B4054 M 304 463 L 304 779 L 1610 779 L 1610 504 L 1468 464 L 1454 345 L 1274 345 L 1258 451 L 850 450 L 736 402 L 635 400 L 528 452 Z",
+          "3D5367 M 298 537 L 1620 537 L 1620 558 L 298 558 Z",
+          "EFAC62 M 670 556 L 670 636 L 750 636 L 750 556 Q 710 502 670 556 Z",
+          "8D5A40 M 682 562 L 682 625 L 737 625 L 737 562 Q 708 528 682 562 Z",
+          "EFC38A M 1340 555 L 1340 638 L 1399 638 L 1399 555 Q 1374 518 1340 555 Z",
+          "9A654B M 1350 559 L 1350 627 L 1389 627 L 1389 559 Q 1373 532 1350 559 Z"
+        ],"lights":[{"path":1,"to":"171F2E","angle":90},{"path":3,"to":"B86946","angle":90}]},
+        {"name":"雨棚主梁和灯柱", "depth":"mid", "paths":[
+          "111C2B M 0 113 L 844 188 L 1720 258 L 1920 306 L 1920 360 L 1160 314 L 616 271 L 0 212 Z",
+          "344A60 M 0 188 L 793 229 L 1740 309 L 1920 342 L 1920 360 L 1160 314 L 616 271 L 0 213 Z",
+          "1F2C3E M 494 246 L 523 252 L 528 892 L 493 893 Z",
+          "415368 M 512 262 L 523 265 L 528 892 L 512 892 Z",
+          "1D2A3B M 1481 336 L 1505 338 L 1508 846 L 1480 846 Z",
+          "D89154 M 1160 311 L 1164 393 L 1153 391 L 1153 311 Z",
+          "624933 M 1131 392 Q 1159 381 1189 391 L 1198 416 L 1119 416 Z",
+          "FFDA90 M 1130 411 L 1191 411 L 1183 428 L 1138 428 Z",
+          "875C43 M 344 259 L 519 299 L 515 309 L 335 267 Z"
+        ],"lights":[{"path":1,"to":"1F3147","angle":0},{"path":7,"to":"F1A056","angle":90}]},
+        {"name":"湿地倒影和暖光", "depth":"near", "paths":[
+          "738196 M 0 791 L 1920 764 L 1920 1080 L 0 1080 Z",
+          "2D4259 M 0 849 Q 432 828 697 842 Q 1034 801 1413 818 L 1920 836 L 1920 973 L 0 1020 Z",
+          "6B5E59 M 882 808 Q 1094 786 1277 809 L 1539 1013 L 664 1001 Z",
+          "8E7867 M 990 853 Q 1088 836 1242 852 L 1386 963 L 854 948 Z",
+          "C7A17E M 1061 889 Q 1174 879 1287 901 L 1300 914 L 1051 909 Z",
+          "DDB58D M 941 947 L 1340 956 L 1349 965 L 936 961 Z",
+          "9BAAB6 M 306 897 L 701 872 L 698 881 L 302 910 Z",
+          "617F97 M 556 988 L 704 967 L 770 972 L 549 1005 Z",
+          "D1A980 M 1193 997 L 1469 1006 L 1481 1019 L 1188 1010 Z"
+        ],"lights":[{"path":0,"to":"132334","angle":90},{"path":2,"to":"364451","angle":114},{"path":3,"to":"435064","angle":91}]},
+        {"name":"左侧窗格开孔", "depth":"near", "foreground":true,"opacity":83,"paths":[
+          "142032 M 0 71 L 302 54 L 318 1040 L 0 1080 Z",
+          "53677B M 279 57 L 302 54 L 318 1040 L 292 1041 Z",
+          "2F4158 M 0 683 L 313 663 L 313 696 L 0 720 Z",
+          "8493A0 M 0 718 L 306 691 L 307 698 L 0 727 Z"
+        ],"cutouts":["000000 M 27 191 L 261 178 L 266 629 L 34 652 Z"]}
+      ]
+    }
+    """#
+}
+
+final class OriginalArtAcceptanceTests:XCTestCase {
+    private static let place="雨站"
+
+    private func fields(_ source:String) throws -> [String:Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with:Data(source.utf8)) as? [String:Any])
+    }
+
+    private func decode<T:Decodable>(_ type:T.Type,_ input:[String:Any]) throws -> T {
+        try JSONDecoder().decode(type,from:JSONSerialization.data(withJSONObject:input,options:.sortedKeys))
+    }
+
+    private func recolor(_ paths:[String],to color:String = "546475") -> [String] {
+        paths.map { color+String($0.dropFirst(6)) }
+    }
+
+    func testOriginalCharacterPreservesRealEditablePartsAndRejectsFlatOrUnpaintedBind() throws {
+        let drawings=try fields(OriginalArtAcceptanceFixture.character)
+        let pieces=try XCTUnwrap(drawings["pieces"] as? [[String:Any]])
+        let source=try decode(DirectorDrawing.self,drawings).parts()
+        let proof=try DirectorDrawing.requireOriginalArtQuality(source)
+        XCTAssertGreaterThanOrEqual(proof.headSamples,96)
+        XCTAssertGreaterThanOrEqual(proof.bodySamples,96)
+        XCTAssertEqual(proof.articulatedSites,16,"Both hands and feet retain four supported joints each")
+        try DirectorStage.requireHandshakeArm(true,in:source)
+        let actor=DirectorBoard.Role(name:"检票员",design:"冷蓝雨衣，暖铜袖扣和立体侧脸")
+        var board = DirectorBoard(title:"檐下检票员",setting:Self.place,cast:[actor],shots:[
+            .init(beat:"检票员在檐下等车",lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"检票员挥手",lens:"全景",moves:["挥手"],end:[34],weight:1),
+            .init(beat:"检票员放下手",lens:"全景",moves:["静候"],end:[34],weight:1)
+        ])
+        board.lockedShotFrames=[48,48,48]
+        let compiled=try DirectorStage.compile(board,brief:"剧情成片：6秒，【雨站】检票员在檐下等车。检票员挥手。检票员放下手。",
+                            seconds:6,sources:[.drawing(source)],original:Project(),includeScenery:false)
+        let saved=try ProjectFile.decode(JSONEncoder().encode(compiled))
+        let arm=try XCTUnwrap(saved.layers.first { $0.name==actor.name+" · 近臂" })
+        let sleeve=try XCTUnwrap(saved.layers.first { $0.name==actor.name+" · 近袖口" })
+        let body=try XCTUnwrap(saved.layers.first { $0.name==actor.name+" · 躯干" })
+        XCTAssertEqual(arm.boundBoneIDs.count,3)
+        XCTAssertEqual(sleeve.boundBoneIDs,arm.boundBoneIDs);XCTAssertNotEqual(sleeve.id,arm.id)
+        let range=try XCTUnwrap(body.art?.shapes.first?.gradient)
+        XCTAssertEqual(range.stops?.count,4,"The cel shadows are stored on the editable native shape")
+        let base=Pose.unprojected(project:saved,time:saved.frameClock.seconds(0))
+        let gesture=Pose.unprojected(project:saved,time:saved.frameClock.seconds(72))
+        let atRest=try XCTUnwrap(VectorPointPose(layer:sleeve,pose:base))
+        let waving=try XCTUnwrap(VectorPointPose(layer:sleeve,pose:gesture))
+        XCTAssertEqual(atRest.local,waving.local,"Drawing remains the same; bones move the sleeve")
+        XCTAssertNotEqual(atRest.canvas,waving.canvas)
+
+        var flat=drawings
+        flat["pieces"]=try pieces.map { original -> [String:Any] in
+            var row=original
+            row["paths"]=recolor(try XCTUnwrap(row["paths"] as? [String]));row["cel"]=nil
+            return row
+        }
+        let stillLayered=try decode(DirectorDrawing.self,flat).parts()
+        XCTAssertEqual(stillLayered.map(\.joint),source.map(\.joint))
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalArtQuality(stillLayered),"A valid contour count and layers do not provide real lighting")
+        var dots=try XCTUnwrap(flat["pieces"] as? [[String:Any]])
+        let headDot=try XCTUnwrap(dots.firstIndex { $0["part"] as? String == "头" })
+        let bodyDot=try XCTUnwrap(dots.firstIndex { $0["part"] as? String == "躯干" })
+        for (i,path) in [(headDot,"14191D M 29 -388 L 31 -388 L 31 -386 L 29 -386 Z"),
+                         (bodyDot,"17212C M 17 -237 L 19 -237 L 19 -235 L 17 -235 Z")] {
+            dots[i]["paths"]=try XCTUnwrap(dots[i]["paths"] as? [String])+[path]
+        }
+        let decorativeContrast=try decode(DirectorDrawing.self,["pieces":dots]).parts()
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalArtQuality(decorativeContrast),
+                             "A few true high-contrast pixels are not a connected lighting plane")
+        let gap=try XCTUnwrap(pieces.firstIndex { $0["part"] as? String == "近臂" })
+        var punched=pieces
+        punched[gap]["paths"]=[
+            "3E5670 M 24 -342 L 67 -342 L 69 -289 L 24 -289 Z",
+            "BA8B69 M 30 -198 L 82 -198 L 79 -151 L 61 -142 L 34 -153 Z"
+        ]
+        // Same legal bounds/metadata: there is genuinely no fill around the
+        // supplied elbow even though the shape's box contains it.
+        let broken=try decode(DirectorDrawing.self,["pieces":punched]).parts()
+        try DirectorStage.requireHandshakeArm(true,in:broken)
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalArtQuality(broken))
+        let composite=try pieces.flatMap { try XCTUnwrap($0["paths"] as? [String]) }
+        XCTAssertThrowsError(try decode(DirectorDrawing.self,["pieces":[["part":"躯干","x":0,"y":-258,"paths":composite]]]).parts(),
+                             "A composed card, even with attractive contours, is not an editable character rig")
+    }
+
+    func testOriginalSceneryInstallsMeasuredPlanesAndRejectsFlatOrOccludedDepth() throws {
+        let payload=try fields(OriginalArtAcceptanceFixture.scenery)
+        let art=try decode(DirectorScenery.self,payload)
+        let marks=[34,53,71]
+        let proof=try art.productionEvidence(marks:marks)
+        XCTAssertGreaterThan(proof.far,0);XCTAssertGreaterThan(proof.mid,0);XCTAssertGreaterThan(proof.near,0)
+        XCTAssertGreaterThan(proof.landmark,0);XCTAssertEqual(proof.markCount,marks.count)
+        var plane=Project(name:"雨站原画结构验收")
+        plane.canvasWidth=1920;plane.canvasHeight=1080;plane.duration=6;plane.fps=24
+        try DirectorStage.stageLocations([Self.place,Self.place,Self.place],cuts:[0..<48,48..<96,96..<144],
+            in:&plane,originalSets:[Self.place:art],productionMarks:[Self.place:marks])
+        let reopened=try ProjectFile.decode(JSONEncoder().encode(plane))
+        let rendered=reopened.renderOrder
+        let ridge=try XCTUnwrap(rendered.first { $0.tags.contains("film-design-depth:far") })
+        let landmark=try XCTUnwrap(rendered.first { $0.tags.contains("film-design-landmark") })
+        let frame=try XCTUnwrap(rendered.first { $0.tags.contains("film-original-foreground") })
+        XCTAssertLessThan(ridge.order,landmark.order);XCTAssertLessThan(landmark.order,frame.order)
+        XCTAssertTrue(landmark.tags.contains("film-design-depth:mid"));XCTAssertTrue(frame.tags.contains("film-design-depth:near"))
+        XCTAssertNotNil(ridge.art?.shapes.first?.gradient)
+        XCTAssertTrue(landmark.art?.shapes.contains { $0.gradient != nil } ?? false)
+        XCTAssertEqual(frame.maskStencils.count,1)
+        let cutout=try XCTUnwrap(frame.maskStencils.first)
+        XCTAssertEqual(cutout.operation,.subtract)
+        XCTAssertNotNil(reopened.layer(cutout.source)?.art)
+
+        let pieces=try XCTUnwrap(payload["pieces"] as? [[String:Any]])
+        var flat=payload
+        flat["pieces"]=try pieces.map { item -> [String:Any] in
+            var row=item
+            row["paths"]=recolor(try XCTUnwrap(row["paths"] as? [String]));row["lights"]=nil
+            return row
+        }
+        let flatArt=try decode(DirectorScenery.self,flat)
+        XCTAssertNoThrow(try flatArt.layers(),"Older jobs still use generic native path checks")
+        XCTAssertThrowsError(try flatArt.productionEvidence(marks:marks))
+        var hidden=payload,hiddenPieces=pieces
+        let cover:[String:Any] = ["name":"误覆远景的实色挡板","depth":"mid","paths":[
+            "6C625A M -5 -5 L 1925 -5 L 1925 1085 L -5 1085 Z"
+        ]]
+        hiddenPieces.insert(cover,at:1)
+        hidden["pieces"]=hiddenPieces
+        let hiddenArt=try decode(DirectorScenery.self,hidden)
+        XCTAssertNoThrow(try hiddenArt.layers())
+        XCTAssertThrowsError(try hiddenArt.productionEvidence(marks:marks),"Named far plane is not visible if covered later")
+        let flattened=try pieces.flatMap { try XCTUnwrap($0["paths"] as? [String]) }
+        let one=try decode(DirectorScenery.self,["background":"172639","pieces":[["name":"合成静帧","paths":flattened]]])
+        XCTAssertThrowsError(try one.layers(),"A single merged scene is not an editable multi-plane set")
+    }
+}

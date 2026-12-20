@@ -538,6 +538,12 @@ struct ChatView: View {
             Button {
                 prepareMenuAction()
                 let text = ChatStoryAction.movie(vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines))
+                vm.chatDraft = FilmAgentStory.addingProductionControl(FilmAgentStory.originalArtMarker,to:text)
+            } label: { Label("原画精制 · 从零绘制",systemImage:"paintpalette") }
+            .disabled(!canSubmit || !attachments.isEmpty || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            Button {
+                prepareMenuAction()
+                let text = ChatStoryAction.movie(vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines))
                 vm.chatDraft = FilmAgentStory.addingProductionControl(FilmAgentStory.reuseCastMarker,to:text)
             } label: { Label("沿用本任务角色",systemImage:"person.2") }
             .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)

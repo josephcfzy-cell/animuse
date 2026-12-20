@@ -1307,7 +1307,60 @@ struct DirectorBoard: Codable, Equatable {
     var lockedShotFrames: [Int]? = nil
     // Stable object ID -> story-specific appearance. Old boards may omit it.
     var propDesigns: [String:String]? = nil
+    /// One bounded, editable production design for fresh original assets.
+    /// These are visual data only, not renderer commands or review authority.
+    struct OriginalLook: Codable, Equatable {
+        enum Key: String, Codable {
+            case upperLeft, upperRight, overhead, diffuse
+            var label:String {
+                switch self {
+                case .upperLeft: return "左上"
+                case .upperRight: return "右上"
+                case .overhead: return "顶光"
+                case .diffuse: return "柔散光"
+                }
+            }
+        }
+        var key:Key
+        var shadow,mid,light,accent,air:String
+        var motif:String
+
+        private static func swatch(_ value:String) -> [Int]? {
+            let bytes=Array(value.utf8.prefix(8))
+            guard bytes.count==7,bytes[0]==35,
+                  bytes.dropFirst().allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
+                  let rgb=Int(value.dropFirst(),radix:16) else { return nil }
+            return [rgb>>16,(rgb>>8)&255,rgb&255]
+        }
+
+        func checked() throws {
+            let palette=[shadow,mid,light,accent,air].compactMap(Self.swatch)
+            guard palette.count==5,Set(palette).count==5,
+                  motif == motif.trimmingCharacters(in:.whitespacesAndNewlines),
+                  (4...100).contains(motif.count),motif.utf8.count<=360,
+                  motif.rangeOfCharacter(from:.controlCharacters)==nil else {
+                throw DirectionFailure("originalLook 需要五个互不重复的 #RRGGBB 色样和 4–100 字的故事专属形状母题。")
+            }
+            // Integer comparison for identical decisions on every device.
+            func value(_ c:[Int]) -> Int { 2126*c[0]+7152*c[1]+722*c[2] }
+            let tones=palette.prefix(3).map(value)
+            let separation=zip(palette[3],palette[4]).reduce(0) { $0+abs($1.0-$1.1) }
+            guard tones[1]-tones[0]>=357_000,tones[2]-tones[1]>=357_000,
+                  tones[2]-tones[0]>=1_020_000,separation>=90 else {
+                throw DirectionFailure("originalLook 的影色、中间色、亮色应逐级拉开，主体点色和远景空气色不能混在一起。")
+            }
+        }
+
+        var data:String {
+            "Original art look (asset data only): key=\(key.rawValue), shadow=\(shadow), mid=\(mid), light=\(light), accent=\(accent), air=\(air). Story-specific shape motif: \(motif). Use as shared tonal and material references, not a global recolor or identical costumes. In character-local neutral poses, respect the key; in wide sets carry the same light source, and use air color to recede distant shapes."
+        }
+
+        static let instructions = """
+        This is the original artwork production path. In the same storyboard JSON, provide top-level originalLook: { "key":"upperLeft", "shadow":"#RRGGBB", "mid":"#RRGGBB", "light":"#RRGGBB", "accent":"#RRGGBB", "air":"#RRGGBB", "motif":"4–100 characters tied to this exact story" }. The example swatches are placeholders: choose five different real opaque hex colors. Key must be upperLeft, upperRight, overhead or diffuse. Use a clear read from shadow to midtone to light; the light-to-shadow luma span must be at least 40% of an 8-bit scale and each intermediate gap at least 14%. Accent is for a limited foreground or actor focal region, air for distant forms; make those two colors clearly different. Motif is a concrete original silhouette/material echo across the character and sets, not a rating, genre label, template or text to draw. Retain any user-specified colors. Keep the originalLook object unchanged in storyboard revisions, before commissioning any assets.
+        """
+    }
     var artDirection: String? = nil
+    var originalLook: OriginalLook? = nil
     /// Optional on previous storyboard responses. Only episodic requests use it.
     struct PlotThread: Codable, Equatable {
         let id: String
@@ -1445,6 +1498,19 @@ struct DirectorBoard: Codable, Equatable {
     The actor can hold one prop. Use the same prop ID and holder as the preceding shot for a continuous turn. Request a three-segment near arm with a palm endpoint for both angles. A turn to the back can continue the actor's dialogue as their face turns away.
     """
     var sharedArtDirection: String { artDirection ?? "Coherent original 2D animated-film artwork; consistent proportions, color palette and lighting across all assets." }
+    var sharedAssetDirection: String {
+        guard let originalLook else { return sharedArtDirection }
+        return sharedArtDirection + "\n" + originalLook.data
+    }
+    func requireOriginalLook(active:Bool) throws {
+        if active {
+            guard let originalLook else { throw DirectionFailure("原画精制的分镜必须提供 originalLook，之后才绘制素材。") }
+            try originalLook.checked()
+        } else if originalLook != nil {
+            throw DirectionFailure("本轮未选择原画精制，请省略 originalLook。")
+        }
+    }
+
 
     static let lenses = ["全景","推进","双人","主角","对手","中间角色","拉远"]
 
@@ -1742,6 +1808,7 @@ struct DirectorBoard: Codable, Equatable {
             }
         }
         if let artDirection, !valid(artDirection,360) { throw DirectionFailure("统一美术指导需要 1–360 字。") }
+        try originalLook?.checked()
         let props = Set(shots.compactMap(\.prop))
         guard props.count <= 8, propDesigns.map({ designs in Set(designs.keys).isSubset(of:props) && designs.values.allSatisfy { valid($0,180) } }) ?? true else {
             throw DirectionFailure("最多八个不同原创道具；设计名称须对应分镜，描述最多180字。")
@@ -2324,7 +2391,7 @@ extension DirectorBoard.OriginalPerformance {
 // missing art direction is refused by name; neither is a decoding failure whose
 // reason the model never gets to see.
 extension DirectorBoard {
-    private enum Keys: String, CodingKey { case title, setting, cast, shots, lockedShotFrames, propDesigns, artDirection, plotThreads }
+    private enum Keys: String, CodingKey { case title, setting, cast, shots, lockedShotFrames, propDesigns, artDirection, originalLook, plotThreads }
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: Keys.self)
         title = (try? box.decode(String.self, forKey: .title)) ?? ""
@@ -2334,6 +2401,7 @@ extension DirectorBoard {
         lockedShotFrames = try? box.decode([Int].self, forKey: .lockedShotFrames)
         propDesigns = try? box.decode([String:String].self, forKey: .propDesigns)
         artDirection = try? box.decode(String.self, forKey: .artDirection)
+        originalLook = try box.decodeIfPresent(OriginalLook.self, forKey: .originalLook)
         plotThreads = try? box.decode([PlotThread].self, forKey: .plotThreads)
     }
 
@@ -2714,6 +2782,9 @@ You are a continuity editor, NOT the original director. Compare the user's exact
     }
 
     func checkRevision(_ revised: DirectorBoard, of original: DirectorBoard) throws {
+        guard revised.originalLook == original.originalLook else {
+            throw DirectionFailure("返修必须保留已定稿的原画光向、色阶与形状母题。")
+        }
         guard localizedOnly else { return }
         let targets = Set((shotIssues ?? []).map(\.shot))
         guard revised.shots.count == original.shots.count,
@@ -3580,20 +3651,31 @@ extension DirectorService {
         var revisedSets = sets, revisedProps = props
         let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:locations)
         let requestedLayers = try DirectorStage.focusRequirements(brief,board:board,places:locations)
+        let marksBySet=board.originalLook==nil || setNames.isEmpty ? [:] :
+            try DirectorScenery.productionMarks(board:board,places:locations,brief:brief)
         for name in setNames.sorted() {
             let correction = "\nVisual review rejected this set's appearance or lighting. Redraw this same named location, preserve the story, actor floor and continuity, and improve visual clarity and design. Do not alter cast or props."
             let needsForeground = focus.contains(name)
             let required = requestedLayers[name] ?? .init()
             let depth = needsForeground ? DirectorScenery.focusInstructions : ""
-            let revised = try await ask(DirectorScenery.self,system:DirectorScenery.instructions+correction+depth,
-                                         input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required)) {
-                _ = try $0.layers(requiresFocusForeground:needsForeground,focus:required)
+            let marks=marksBySet[name]
+            let design=marks == nil ? "" : "\n"+DirectorScenery.productionInstructions
+            let revised = try await ask(DirectorScenery.self,system:DirectorScenery.instructions+correction+depth+design,
+                input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:locations,marks:marks ?? [])) {
+                if let marks {
+                    _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
+                } else {
+                    _ = try $0.layers(requiresFocusForeground:needsForeground,focus:required)
+                }
             }
             revisedSets[name] = revised
         }
         for name in propNames.sorted() {
-            let revised = try await ask(DirectorPropDrawing.self,system:DirectorPropDrawing.instructions+"\nVisual review rejected the prop. Redraw the same object faithfully, improving silhouette and detail; preserve the contact convention.",
-                                         input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) { _ = try $0.art() }
+            let artRule=board.originalLook == nil ? "" : "\n" + DirectorPropDrawing.originalArtInstructions
+            let revised = try await ask(DirectorPropDrawing.self,system:DirectorPropDrawing.instructions+artRule+"\nVisual review rejected the prop. Redraw the same object faithfully, improving silhouette and detail; preserve the contact convention.",
+                                         input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) {
+                                             _ = try $0.checkedArt(requireVolume:board.originalLook != nil)
+                                         }
             revisedProps[name] = revised
         }
         if let redrawActor {
@@ -3631,7 +3713,7 @@ extension DirectorService {
         if view.angle == .front,let line = original.first(where:{ $0.joint == "头" })?.eyeLine {
             eyeLine = " Match the master eye centre at \(Int((100*line.y).rounded()))% from the top of the head, eye height \(Int((100*line.height).rounded()))% of head height."
         }
-        var input = [role.name+" · "+(design ?? role.design),board.sharedArtDirection,
+        var input = [role.name+" · "+(design ?? role.design),board.sharedAssetDirection,
                      anchor.prompt,master.modelSheet].joined(separator:"\n")
         if !wardrobe.isEmpty {
             input += "\nCurrent material fact (supersedes old color prose only). Copy this exact uniform opaque fill on each named cloth layer: "+DirectorWardrobe.paletteFact(wardrobe)
@@ -3732,7 +3814,7 @@ extension DirectorService {
             if retainedGuide?.pupilInk != nil { specification += " Preserve pupilInk with safe pupil travel." }
         }
         var description = [role.name+" · "+(design ?? role.design)+(i == 0 ? " facing right" : " facing left"),
-                           "Shared art direction: "+board.sharedArtDirection,anchor.prompt,master.modelSheet].joined(separator:"\n")
+                           "Shared art direction: "+board.sharedAssetDirection,anchor.prompt,master.modelSheet].joined(separator:"\n")
             + (patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
         if !wardrobe.isEmpty {
             description += "\nDo not alter the app-approved costume. Current pigment takes precedence over historical color prose: "+DirectorWardrobe.paletteFact(wardrobe)

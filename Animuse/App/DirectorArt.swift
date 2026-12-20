@@ -1548,6 +1548,229 @@ struct DirectorDrawing:Decodable {
         return points.count == 3 ? limb(2) : nil
     }
 
+    /// Strict, fresh original art only. No asset lookup and no art rating:
+    /// these are reproducible findings on the decoded painted cutout.
+    struct OriginalArtQuality {
+        let headSamples:Int
+        let bodySamples:Int
+        let articulatedSites:Int
+    }
+
+    static let originalQualityInstructions = """
+
+    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
+    """
+
+    private struct Pigment:Hashable {
+        let r:Int,g:Int,b:Int
+
+        init?(_ hex:String) {
+            guard let rgb=DirectorCelPaint.rgb(hex) else { return nil }
+            r=rgb[0];g=rgb[1];b=rgb[2]
+        }
+
+        func distinguishesPlane(_ other:Self) -> Bool {
+            let dr=r-other.r,dg=g-other.g,db=b-other.b
+            // Approximate relative sRGB lightness, not a photometric
+            // or aesthetic grade. Avoid counting unrelated vivid colour dots.
+            return abs(21*dr+72*dg+7*db)>=1_300 &&
+                max(dr,dg,db)-min(dr,dg,db)<=70
+        }
+    }
+
+    private enum TonalField {
+        case solid(Pigment)
+        case cel(light:Pigment,shadow:Pigment,start:Vec2,axis:Vec2,edge:Double)
+
+        init?(_ shape:VectorShape) {
+            guard shape.opacity>=0.995,shape.paintStyle==nil,shape.styleLinks==nil,
+                  shape.pointColors==nil,shape.liquidMode == .normal,
+                  let paint=Pigment(shape.fillHex) else { return nil }
+            guard let g=shape.gradient else { self = .solid(paint);return }
+            guard !g.isRadial,let a=g.start,let b=g.end,let stops=g.stops,stops.count==4,
+                  [a.x,a.y,b.x,b.y].allSatisfy(\.isFinite),a.distance(to:b)>0.01,
+                  stops[0].offset==0,stops[3].offset==1,
+                  stops[0].hex==stops[1].hex,stops[2].hex==stops[3].hex,
+                  stops[0].offset<stops[1].offset,stops[1].offset<stops[2].offset,stops[2].offset<stops[3].offset,
+                  stops[2].offset-stops[1].offset<=0.017,
+                  let light=Pigment(stops[0].hex),let shade=Pigment(stops[3].hex),light==paint else { return nil }
+            self = .cel(light:light,shadow:shade,start:a,axis:b-a,edge:(stops[1].offset+stops[2].offset)*0.5)
+        }
+
+        func at(_ p:Vec2,in box:Rect) -> Pigment {
+            switch self {
+            case .solid(let rgb): return rgb
+            case .cel(let light,let shadow,let start,let axis,let edge):
+                // The renderer works in shape bounding-box units. On the
+                // narrow authored transition use the closest of the real
+                // stops instead of inventing a third sampled material.
+                let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
+                return (q-start).dot(axis)/axis.dot(axis)<edge ? light : shadow
+            }
+        }
+    }
+
+    private struct ArtProbe {
+        let layer:String
+        let owner:String
+        let ring:[Vec2]
+        let bounds:Rect
+        let field:TonalField?
+
+        func contains(_ p:Vec2,includeEdge:Bool = true) -> Bool {
+            guard bounds.contains(p),var a=ring.last else { return false }
+            // One closed provider contour, evaluated by nonzero winding.
+            // Registration witnesses need interior paint, not mere contact
+            // between two contour boundaries on the same line.
+            var winding=0
+            for b in ring {
+                let dx=b.x-a.x,dy=b.y-a.y
+                let side=dx*(p.y-a.y)-dy*(p.x-a.x)
+                if (abs(dx)>1e-9 || abs(dy)>1e-9) && abs(side)<=1e-7 &&
+                    (p.x-a.x)*(p.x-b.x)+(p.y-a.y)*(p.y-b.y)<=1e-7 { return includeEdge }
+                if a.y<=p.y && b.y>p.y && side>0 { winding += 1 }
+                if b.y<=p.y && a.y>p.y && side<0 { winding -= 1 }
+                a=b
+            }
+            return winding != 0
+        }
+    }
+
+    private struct PlanePair:Hashable {
+        let a:Int,b:Int
+        init(_ x:Int,_ y:Int) { a=min(x,y);b=max(x,y) }
+    }
+
+    private static func torsoOrHeadProof(_ part:DirectorPart,painter:[ArtProbe]) throws -> Int {
+        let side=24,box=part.art.bounds
+        guard !box.isEmpty else { throw DirectionFailure("原画的\(part.joint)没有可核对的体积。") }
+        var grid=[Pigment?]()
+        for y in 0..<side {
+            try Task.checkCancellation()
+            for x in 0..<side {
+                let p=Vec2(box.minX+box.width*(Double(x)+0.5)/Double(side),
+                           box.minY+box.height*(Double(y)+0.5)/Double(side))
+                // Unsupported visible paint still occludes the underlying
+                // swatch. Do not award volume to a fully hidden shadow.
+                if let front=painter.last(where:{ $0.contains(p) }),front.owner==part.joint,let material=front.field {
+                    grid.append(material.at(p,in:front.bounds))
+                } else { grid.append(nil) }
+            }
+        }
+        let seen=grid.compactMap { $0 }.count
+        func adjacent(_ i:Int) -> [Int] {
+            var out=[Int]()
+            if i%side>0 { out.append(i-1) }
+            if i%side<side-1 { out.append(i+1) }
+            if i>=side { out.append(i-side) }
+            if i+side<grid.count { out.append(i+side) }
+            return out
+        }
+        // Deliberately no use of shape count, sketch scores or bounding
+        // box overlap. Find actual connected silhouette + painted regions.
+        func regions(sameTone:Bool) -> (slots:[Int],counts:[Int],colours:[Pigment]) {
+            var ids=Array(repeating:-1,count:grid.count),sizes=[Int](),colors=[Pigment]()
+            for i in grid.indices {
+                guard ids[i]<0,let shade=grid[i] else { continue }
+                let id=sizes.count
+                var queue=[i],j=0
+                ids[i]=id
+                while j<queue.count {
+                    for n in adjacent(queue[j]) where ids[n]<0 {
+                        guard let tone=grid[n],!sameTone || tone==shade else { continue }
+                        ids[n]=id;queue.append(n)
+                    }
+                    j += 1
+                }
+                sizes.append(queue.count)
+                colors.append(shade)
+            }
+            return (ids,sizes,colors)
+        }
+        let maxSilhouette=regions(sameTone:false).counts.max() ?? 0
+        guard seen>=96,maxSilhouette*100 >= seen*72 else {
+            throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。请用连贯大形保留清晰的头部／衣服轮廓，不要以散点、碎边代替。")
+        }
+        let painted=regions(sameTone:true), minimum=max(14,(seen*8+99)/100)
+        var borders=[PlanePair:Int]()
+        for i in grid.indices {
+            let a=painted.slots[i]
+            guard a>=0,painted.counts[a]>=minimum else { continue }
+            for j in adjacent(i) where j>i {
+                let b=painted.slots[j]
+                if b>=0,a != b,painted.counts[b]>=minimum,painted.colours[a].distinguishesPlane(painted.colours[b]) {
+                    borders[.init(a,b),default:0] += 1
+                }
+            }
+        }
+        guard borders.values.contains(where:{ $0>=4 }) else {
+            throw DirectionFailure("原画精制 · \(part.joint)缺少相接的宽亮暗面。请画较大、色相连贯的主色面与阴影面，或把双色值放在实际可见的大填色上；不要靠同色重复、小亮点或被遮住的色块。")
+        }
+        return seen
+    }
+
+    /// Read the native vector stack at the neutral primary view only. Cubics
+    /// are flattened by the existing local vector sampler; this diagnostic
+    /// does not grade a raster render, camera or any unobserved silhouette.
+    @discardableResult
+    static func requireOriginalArtQuality(_ parts:[DirectorPart]) throws -> OriginalArtQuality {
+        try DirectorPartLayout.check(parts)
+        guard let head=parts.first(where:{ $0.joint=="头" }),let body=parts.first(where:{ $0.joint=="躯干" }),
+              parts.reduce(0,{ $0+$1.art.shapes.count })<=Self.mostContours else {
+            throw DirectionFailure("原画精制需要完整的分层角色头部和躯干，不能以局部素材代替。")
+        }
+        var painter=[ArtProbe](),segments=0
+        for part in DirectorPartLayout.dressed(parts,rear:false) {
+            try Task.checkCancellation()
+            for shape in part.art.shapes {
+                guard shape.opacity>=0.01,
+                      shape.gradient != nil || shape.paintStyle != nil || HexColor.parse(shape.fillHex).a>=0.01 else { continue }
+                let ring=LiveCloth.polygon(shape),b=Rect.bounding(points:ring)
+                guard ring.count>=3,!b.isEmpty,ring.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { continue }
+                segments += ring.count
+                guard segments<=36_000 else { throw DirectionFailure("角色轮廓过密，超出精制原画测量上限。请保留大色面，减少碎细节。") }
+                painter.append(.init(layer:part.joint,owner:DirectorPartLayout.owners[part.joint] ?? part.joint,
+                                     ring:ring,bounds:b,field:TonalField(shape)))
+            }
+        }
+        let h=try torsoOrHeadProof(head,painter:painter),b=try torsoOrHeadProof(body,painter:painter)
+        func anchored(_ labels:Set<String>,near site:Vec2,radius:Double,also:String? = nil) -> Bool {
+            func painted(_ label:String,at p:Vec2) -> Bool {
+                painter.contains { $0.layer==label && $0.field != nil && $0.contains(p,includeEdge:false) }
+            }
+            var hits=0
+            for y in -2...2 {
+                for x in -2...2 {
+                    let p=site+Vec2(Double(x)*radius/2,Double(y)*radius/2)
+                    guard labels.contains(where:{ painted($0,at:p) }),
+                          also.map({ painted($0,at:p) }) ?? true else { continue }
+                    hits += 1
+                    if hits>=3 { return true }
+                }
+            }
+            return false
+        }
+        guard anchored(["头"],near:head.pivot,radius:12,also:"躯干") else {
+            throw DirectionFailure("原画精制 · 颈部在轴点附近没有与躯干相叠的连续原画。请补画头下和肩颈的真实交接，不要靠配饰遮住缺口。")
+        }
+        var sites=0
+        for part in parts where ["近臂","远臂","近腿","远腿"].contains(part.joint) {
+            guard let chain=part.limb else { continue } // No invented anatomical chain.
+            try Task.checkCancellation()
+            let art=[part.pivot,chain.hinge,chain.tip]+(chain.end.map { [$0] } ?? [])
+            // The actual limb, not its optional sleeve, must support the
+            // registered pivots; hidden suggestions cannot count as paint.
+            let paintedBetween = zip(art,art.dropFirst()).allSatisfy { a,b in
+                [0.25,0.5,0.75].allSatisfy { anchored([part.joint],near:a.lerp(b,$0),radius:5) }
+            }
+            guard art.allSatisfy({ anchored([part.joint],near:$0,radius:8) }),paintedBetween else {
+                throw DirectionFailure("原画精制 · \(part.joint)已标记的肢体轴点落在可编辑底稿的空白处。请画完整肢体及关节叠盖，不能用袖口或配饰替代骨节。")
+            }
+            sites += art.count
+        }
+        return .init(headSamples:h,bodySamples:b,articulatedSites:sites)
+    }
+
     /// Advisory on the final attempt. Do not force facial features onto a
     /// silhouette or interpret optional face anatomy from the palette.
     static func detailNotes(_ parts:[DirectorPart],style:String) -> [String] {
@@ -1678,6 +1901,7 @@ struct DirectorDrawing:Decodable {
 /// No lookup by stock theme name and no substitution on invalid output.
 struct DirectorScenery: Codable, Sendable {
     struct Piece: Codable, Sendable {
+        enum Depth: String, Codable, Hashable, Sendable { case far, mid, near }
         struct Light: Codable, Sendable {
             let path: Int
             let to: String
@@ -1689,7 +1913,8 @@ struct DirectorScenery: Codable, Sendable {
         var lights: [Light]? = nil
         var cutouts: [String]? = nil
         var opacity: Int? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity }
+        var depth:Depth? = nil
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -1709,7 +1934,8 @@ struct DirectorScenery: Codable, Sendable {
     }
     let background: String
     let pieces: [Piece]
-    private enum CodingKeys: String, CodingKey { case background, pieces }
+    var landmark:String? = nil
+    private enum CodingKeys: String, CodingKey { case background, pieces, landmark }
 
     static let instructions = """
     Draw one ORIGINAL production background for the supplied story and location. Return strict JSON only.
@@ -1728,9 +1954,27 @@ struct DirectorScenery: Codable, Sendable {
         }
     }
 
-    static func input(name:String,brief:String,board:DirectorBoard,focus:FocusLayers = .init()) -> String {
-        let beats = board.shots.map(\.beat).joined(separator:" / ")
-        return "Location: \(name)\nShared art direction: \(board.sharedArtDirection)\nStory data: \(brief)\nShots: "+beats+focus.directions
+    static func input(name:String,brief:String,board:DirectorBoard,focus:FocusLayers = .init(),
+                      places:[String]? = nil,marks:[Int] = []) -> String {
+        let local = places.flatMap { values in
+            values.count==board.shots.count ? board.shots.indices.filter({ values[$0]==name }) : nil
+        } ?? Array(board.shots.indices)
+        var lighting=DirectorBoard.LightCue.neutral
+        var beats=[String]()
+        for (i,shot) in board.shots.enumerated() {
+            let previous=lighting
+            lighting=shot.lightCue ?? previous
+            if local.contains(i) {
+                let light=previous == lighting ? lighting.rawValue : previous.rawValue+" → "+lighting.rawValue
+                beats.append("镜 \(i+1): \(shot.beat) · light \(light)")
+            }
+        }
+        let floor=marks.isEmpty ? "" : "\nActor foot marks on this set (% stage width; floor y≈880): "+marks.map { String($0) }.joined(separator:", ")
+        let original=FilmAgentStory.storyBody(FilmAgentStory.routingBrief(brief)).map { FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats($0)) } ?? []
+        let aligned=original.count==board.shots.count ? local.compactMap { original[$0] } : []
+        let context=board.originalLook != nil && !aligned.isEmpty ? aligned.joined(separator:" / ") : brief
+        return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\nStory data: \(context)\nShots staging here: "+
+            beats.joined(separator:" / ")+floor+focus.directions
     }
 
     static let focusInstructions = "\nThis location is used for rack focus. Include at least one separate foreground:true layer visibly inside the canvas, narrow along an edge or low along the bottom."
@@ -1809,6 +2053,7 @@ struct DirectorScenery: Codable, Sendable {
             }
             names.insert(name)
             var settled = Piece(name: name, paths: paths, foreground: piece.foreground, lights: lightsKept.isEmpty ? nil : lightsKept)
+            settled.depth = piece.depth
             if settled.foreground == true {
                 let bounds = DirectorPart(name, 0, 0, paths.joined(separator: "\n")).art.bounds
                 let allowed = placed < 2 && (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900)
@@ -1838,7 +2083,7 @@ struct DirectorScenery: Codable, Sendable {
         if cutoutsDropped > 0 { report.append("开孔 \(cutoutsDropped) 条") }
         if opacityDropped > 0 { report.append("不透明度 \(opacityDropped) 层") }
         if !foreground.isEmpty { report.append("前景 \(foreground.map { "第 \($0) 层" }.joined(separator: "、"))") }
-        return (DirectorScenery(background: ink, pieces: kept), report.joined(separator: "、"))
+        return (DirectorScenery(background: ink, pieces: kept,landmark:landmark), report.joined(separator: "、"))
     }
 
     private static func insideOpening(_ path:String,in bounds:Rect) -> Bool {
@@ -1902,6 +2147,8 @@ struct DirectorScenery: Codable, Sendable {
             }
             var layer = DirectorStage.vector(piece.name,shapes,foreground ? 400+index : -899+index)
             layer.tags.append("film-original-set")
+            if let depth=piece.depth { layer.tags.append("film-design-depth:"+depth.rawValue) }
+            if piece.name==landmark { layer.tags.append("film-design-landmark") }
             if let opacity = piece.opacity {
                 guard (10...100).contains(opacity) else { throw invalid("\(which)的 opacity 须是 10–100 的整数百分比") }
                 if opacity < 100 {
@@ -1938,6 +2185,201 @@ struct DirectorScenery: Codable, Sendable {
     }
 }
 
+
+extension DirectorScenery {
+    /// Source-only native staging diagnostics, not a rendered pixel/
+    /// semantics or art-quality score. No attachments or reference images.
+    struct ProductionEvidence: Equatable {
+        let far:Int
+        let mid:Int
+        let near:Int
+        let landmark:Int
+        let markCount:Int
+    }
+
+    static let productionInstructions = """
+    For original art refinement, design ONE distinct establishing composition for this location's cited beats, not a generic background. Add top-level "landmark", the exact title of one visually dominant mid piece, an identifiable story-specific place feature. Put "depth":"far", "mid" or "near" on EVERY piece. Arrange the three depths far to near; render distinct overlapping readable silhouette, material detail and smaller distant values, with all three still visible after compositing. The landmark must have several visible differently painted facets, not a flat screen-filling field. Build a believable surface behind the listed actor foot marks around y=870–890; preserve open silhouette space above them. Only a near piece may have foreground:true; keep any such piece clear of the actor's mark corridor and use real openings if needed. A near piece below the action may remain behind the actors. Follow the shot light cues and shared visual design, carrying these into native contour gradients and shadow/highlight planes. Do not manufacture text or repeated clones to satisfy layer counts.
+    """
+
+    /// Each original set receives only the shots referring to it. Start,
+    /// midpoint and end probe authored blocking instead of assuming centre.
+    static func productionMarks(board:DirectorBoard,places:[String],brief:String) throws -> [String:[Int]] {
+        let staging=try FilmSceneContinuity.plan(board,brief:brief,places:places)
+        var values=[String:Set<Int>]()
+        for i in places.indices {
+            for (a,b) in zip(staging[i].start,staging[i].end) {
+                values[places[i],default:[]].formUnion([a,(a+b)/2,b])
+            }
+        }
+        return values.mapValues { $0.sorted() }
+    }
+
+    func productionEvidence(marks:[Int],requiresFocusForeground:Bool = false,
+                            focus:FocusLayers = .init()) throws -> ProductionEvidence {
+        let native=try layers(requiresFocusForeground:requiresFocusForeground,focus:focus)
+        return try measureProduction(native,marks:marks)
+    }
+
+    private struct ProductionContour {
+        let bounds:Rect
+        let lines:[[Vec2]]
+        let base:HexColor.RGBA
+        let end:HexColor.RGBA?
+        let direction:Vec2
+
+        init(_ shape:VectorShape) {
+            bounds=VectorArt.computeBounds([shape])
+            lines=HTMExport.flatten(shape.commands)
+            base=HexColor.parse(shape.gradient?.fromHex ?? shape.fillHex)
+            end=shape.gradient.map { HexColor.parse($0.toHex) }
+            let a=(shape.gradient?.angleDeg ?? 0)*Angle.deg2rad
+            direction=Vec2(cos(a),sin(a))
+        }
+
+        var points:Int { lines.reduce(0) { $0+$1.count } }
+
+        func contains(_ p:Vec2) -> Bool {
+            guard p.x>=bounds.minX,p.x<=bounds.maxX,p.y>=bounds.minY,p.y<=bounds.maxY else { return false }
+            var winding=0
+            for line in lines {
+                for (a,b) in zip(line,line.dropFirst()) {
+                    if a.y<=p.y,b.y>p.y,(b.x-a.x)*(p.y-a.y)-(p.x-a.x)*(b.y-a.y)>0 { winding += 1 }
+                    if b.y<=p.y,a.y>p.y,(b.x-a.x)*(p.y-a.y)-(p.x-a.x)*(b.y-a.y)<0 { winding -= 1 }
+                }
+            }
+            return winding != 0
+        }
+
+        func color(_ p:Vec2) -> HexColor.RGBA {
+            guard let end else { return base }
+            // Conservative coarse paint sampling; clip and geometry are native.
+            // This deliberately does not claim a Metal gradient/pixel match.
+            let u=(p.x-bounds.minX)/max(1,bounds.width)-0.5
+            let v=(p.y-bounds.minY)/max(1,bounds.height)-0.5
+            let t=min(1,max(0,0.5+(u*direction.x+v*direction.y)/max(1,abs(direction.x)+abs(direction.y))))
+            return .init(r:base.r+(end.r-base.r)*t,g:base.g+(end.g-base.g)*t,b:base.b+(end.b-base.b)*t,a:1)
+        }
+    }
+
+    private struct ProductionPiece {
+        let name:String
+        let depth:Piece.Depth
+        let foreground:Bool
+        let opacity:Double
+        let ink:[ProductionContour]
+        let holes:[ProductionContour]
+
+        func hit(_ p:Vec2) -> Int? {
+            guard !holes.contains(where:{ $0.contains(p) }) else { return nil }
+            return ink.indices.reversed().first { ink[$0].contains(p) }
+        }
+    }
+
+    /// Takes the actual vectors returned by layers(), including its hidden
+    /// subtractive masks and layer opacity. Measure their visible contribution
+    /// after painting, so labels, control-point bounds and hidden copies
+    /// alone cannot qualify a scene.
+    func measureProduction(_ native:[Layer],marks:[Int]) throws -> ProductionEvidence {
+        func fail(_ why:String) -> DirectionFailure {
+            DirectionFailure("精制原画未通过本机景层核验（"+why+"），不以默认布景替代。")
+        }
+        guard !marks.isEmpty,marks.count<=77,marks.allSatisfy({ (12...88).contains($0) }),
+              let landmark,!landmark.isEmpty,landmark.count<=48,
+              pieces.allSatisfy({ $0.depth != nil && ($0.foreground != true || $0.depth == .near) }),
+              pieces.filter({ $0.name==landmark && $0.depth == .mid }).count==1 else {
+            throw fail("需要逐层明确 far/mid/near、一件确切的中景 landmark 与有效演员站位")
+        }
+        let levels:[Piece.Depth]=[.far,.mid,.near]
+        let sorted=pieces.compactMap { row in row.depth.flatMap { levels.firstIndex(of:$0) } }
+        guard sorted==sorted.sorted(),Set(sorted).count==3 else { throw fail("原画按远景、中景、近景顺序排列，并保留三种景层") }
+
+        let cutouts=Dictionary(uniqueKeysWithValues:native.filter { $0.tags.contains("film-set-cutout") }.map { ($0.id,$0) })
+        var plates=[ProductionPiece]()
+        var budget=24_000
+        for layer in native.sorted(by:{ $0.order<$1.order }) where layer.tags.contains("film-original-set") {
+            try Task.checkCancellation()
+            guard let raw=pieces.first(where:{ $0.name==layer.name }),let depth=raw.depth, let art=layer.art else {
+                throw fail("景层名称、可编辑图层或景深标记缺失")
+            }
+            let shapes=art.shapes.map(ProductionContour.init)
+            let holes=layer.maskStencils.compactMap({ cutouts[$0.source]?.art }).flatMap { $0.shapes.map(ProductionContour.init) }
+            budget -= (shapes+holes).reduce(0) { $0+$1.points }
+            guard budget>=0 else { throw fail("绘制曲线过密，超过手机校核预算；尽量合并同色细碎路径") }
+            plates.append(.init(name:layer.name,depth:depth,foreground:raw.foreground==true,
+                opacity:layer.anim.opacity.value(at:0),ink:shapes,holes:holes))
+        }
+        guard plates.count==pieces.count else { throw fail("缺少原生图层") }
+
+        let base=HexColor.parse(background)
+        func delta(_ a:HexColor.RGBA,_ b:HexColor.RGBA) -> Double {
+            max(abs(a.r-b.r),max(abs(a.g-b.g),abs(a.b-b.b)))
+        }
+        typealias Hit = (plate:Int,contour:Int,weight:Double,delta:Double)
+        func evaluate(_ point:Vec2) -> [Hit] {
+            var hits=[Hit]()
+            var color=base
+            for (i,plate) in plates.enumerated() {
+                guard let shape=plate.hit(point) else { continue }
+                let ink=plate.ink[shape].color(point),alpha=plate.opacity
+                let q=1-alpha,contrast=delta(color,ink)
+                if alpha>=1 { hits.removeAll(keepingCapacity:true) }
+                else {
+                    for j in hits.indices { hits[j].weight *= q; hits[j].delta *= q }
+                }
+                hits.append((i,shape,alpha,contrast*alpha))
+                color = .init(r:color.r*q+ink.r*alpha,g:color.g*q+ink.g*alpha,b:color.b*q+ink.b*alpha,a:1)
+            }
+            return hits
+        }
+        func readable(_ hit:Hit) -> Bool { hit.weight>=0.20 && hit.delta>=0.045 }
+
+        var coverage=[Piece.Depth:Int]()
+        var iconSamples=0,shadedSamples=0
+        var iconContours=Set<Int>()
+        var iconSwatches=Set<HexColor.RGBA>()
+        for row in 0..<18 {
+            try Task.checkCancellation()
+            for col in 0..<24 {
+                let p=Vec2(40+Double(col)*80,30+Double(row)*60)
+                let seen=evaluate(p).filter(readable)
+                for depth in Set(seen.map({ plates[$0.plate].depth })) { coverage[depth,default:0] += 1 }
+                if let icon=seen.first(where:{ plates[$0.plate].name==landmark }) {
+                    iconSamples += 1
+                    iconContours.insert(icon.contour)
+                    iconSwatches.insert(plates[icon.plate].ink[icon.contour].base)
+                }
+                if seen.contains(where:{ hit in
+                    let ink=plates[hit.plate].ink[hit.contour]
+                    return ink.end.map { delta(ink.base,$0)>=0.08 } ?? false
+                }) { shadedSamples += 1 }
+            }
+        }
+        let far=coverage[.far,default:0],mid=coverage[.mid,default:0],near=coverage[.near,default:0]
+        guard far>=24,mid>=24,near>=8 else {
+            throw fail("实际可见远/中/近景格数 \(far)/\(mid)/\(near)；调整遮挡、透明度或明暗区别")
+        }
+        guard (12...180).contains(iconSamples),iconContours.count>=3,iconSwatches.count>=2,shadedSamples>=12 else {
+            throw fail("中景标志在画面中须占 12–180 个格并露出至少三块、两种明暗原色的画面形体，同时保留可见渐变")
+        }
+        for x in Set(marks).sorted() {
+            try Task.checkCancellation()
+            let mark=Double(x)*19.2
+            let ground=[846.0,876.0,906.0].contains { y in
+                evaluate(Vec2(mark,y)).contains { readable($0) && !plates[$0.plate].foreground && plates[$0.plate].depth != .far }
+            }
+            guard ground else { throw fail("人物站位 \(x)% 下缺少可见承托面，请把地面延伸至 y≈880") }
+            for dx in [-42.0,0.0,42.0] {
+                for y in [310.0,430.0,550.0,670.0,790.0] {
+                    guard !evaluate(Vec2(mark+dx,y)).contains(where:{ plates[$0.plate].foreground && $0.weight>=0.28 }) else {
+                        throw fail("实际近景在人物 \(x)% 站位遮住表演区域；移到边缘、低处或开出真实透明孔")
+                    }
+                }
+            }
+        }
+        return .init(far:far,mid:mid,near:near,landmark:iconSamples,markCount:Set(marks).count)
+    }
+}
+
 // A model that wrapped every layer in a list of its own, wrote each contour as
 // an object, or left a field out, has still drawn the same scene. The scene's
 // cleanup judges what was drawn. On 2026-12-19 two of eight scene answers in a
@@ -1946,6 +2388,7 @@ extension DirectorScenery {
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         background = try box.decode(String.self, forKey: .background)
+        landmark = try? box.decode(String.self,forKey:.landmark)
         if let flat = try? box.decode([Piece].self, forKey: .pieces) { pieces = flat }
         else { pieces = try box.decode([[Piece]].self, forKey: .pieces).flatMap { $0 } }
     }
@@ -1961,6 +2404,7 @@ extension DirectorScenery.Piece {
         lights = try? box.decode([Light].self, forKey: .lights)
         cutouts = (try? box.decode([Contour].self,forKey:.cutouts))?.map { $0.string ?? "" }
         opacity = try? box.decode(Int.self,forKey:.opacity)
+        depth = try? box.decode(Depth.self,forKey:.depth)
     }
 }
 
@@ -1976,7 +2420,66 @@ struct DirectorPropDrawing: Codable, Sendable {
     """
     static func input(name:String,brief:String,board:DirectorBoard) -> String {
         let beats = board.shots.filter { $0.prop == name }.map(\.beat).joined(separator:" / ")
-        return "Object: \(name)\nDesign: \(board.propDesigns?[name] ?? name)\nShared art direction: \(board.sharedArtDirection)\nStory data: \(brief)\nRelevant shots: \(beats)"
+        return "Object: \(name)\nDesign: \(board.propDesigns?[name] ?? name)\nShared art direction: \(board.sharedAssetDirection)\nStory data: \(brief)\nRelevant shots: \(beats)"
+    }
+    static let originalArtInstructions = """
+    For this original art subject, paint the same physical prop as a solid readable silhouette. Give it broad visible light and shadow surfaces shaped for this material (e.g. a bevel and side plane for metal, broad overlapped tones for fabric). Use the supplied original look as tonal reference. Both sides must remain visible in the final painted stack, not only exist as hidden or tiny accent paths. Leave the grip and contact faces smooth; do not add unrelated objects, floor, annotations or a backdrop.
+    """
+
+    /// Measure the finished painted stack, not the number of submitted paths
+    /// or the count of declared colors. This is a coverage check, not an art rating.
+    func checkedArt(requireVolume:Bool) throws -> VectorArt {
+        let drawing=try art()
+        guard requireVolume else { return drawing }
+        let box=drawing.bounds
+        // Preserve the native paint order. Flatten once per opaque shape,
+        // scan each row for nonzero winding, and overwrite covered cells.
+        let grid=24
+        var pixels=[Int](repeating:-1,count:grid*grid)
+        for shape in drawing.shapes {
+            try Task.checkCancellation()
+            guard let rgb=DirectorCelPaint.rgb(shape.fillHex),shape.opacity==1 else { continue }
+            let ring=LiveCloth.polygon(shape)
+            guard ring.count>=3,let last=ring.last else { continue }
+            let tone=(2126*rgb[0]+7152*rgb[1]+722*rgb[2])/10_000
+            for y in 0..<grid {
+                let row=box.minY+(Double(y)+0.5)*box.height/Double(grid)
+                var prior=last
+                var hits=[(x:Double,delta:Int)]()
+                for next in ring {
+                    if (prior.y>row) != (next.y>row) {
+                        let t=(row-prior.y)/(next.y-prior.y)
+                        hits.append((prior.x+t*(next.x-prior.x),next.y>prior.y ? 1 : -1))
+                    }
+                    prior=next
+                }
+                hits.sort { $0.x < $1.x }
+                var i=0, winding=0
+                for x in 0..<grid {
+                    let column=box.minX+(Double(x)+0.5)*box.width/Double(grid)
+                    while i<hits.count,hits[i].x<=column { winding+=hits[i].delta;i+=1 }
+                    if winding != 0 { pixels[y*grid+x]=tone }
+                }
+            }
+        }
+        var frequencies=[Int](repeating:0,count:256)
+        for tone in pixels where tone>=0 { frequencies[tone]+=1 }
+        let total=frequencies.reduce(0,+),minimum=max(10,(total+9)/10)
+        guard total>=64 else { throw DirectionFailure("道具可见的主体面积过小，请先画完整轮廓。") }
+        var low=0, high=255, n=0
+        for tone in 0...255 {
+            n+=frequencies[tone]
+            if n>=minimum { low=tone;break }
+        }
+        n=0
+        for tone in stride(from:255,through:0,by:-1) {
+            n+=frequencies[tone]
+            if n>=minimum { high=tone;break }
+        }
+        guard high-low>=38 else {
+            throw DirectionFailure("道具的亮面和暗面未在最终画稿中清楚露出；请把两块真实色面画在同一物体上，不要靠极小装饰或被盖住的色块。")
+        }
+        return drawing
     }
     func art() throws -> VectorArt {
         let bad = DirectionFailure("原创道具未通过轮廓和尺寸检查，未使用预设替代。")

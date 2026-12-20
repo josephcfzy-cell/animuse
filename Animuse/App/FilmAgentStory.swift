@@ -1526,22 +1526,27 @@ enum FilmAgentStory {
     private static let novelEntry = #"^(?:小说成片|(?:请|帮我)?(?:根据|把|将)(?:以下|下面|这段|一段)的?小说(?:直接|一键)?(?:直出|生成|改编成|改编为|拍成)(?:影视级|电影级)?(?:精品)?(?:动画短片|动画视频|视频|动画|短片|电影))[ \t]*[：:\r\n]"#
     static let reuseCastMarker = "【沿用本任务角色】"
     static let lockedAdaptationMarker = "【锁定原文分镜】"
+    static let originalArtMarker = "【原画精制】"
 
-    static func productionControls(_ raw:String) -> (story:String,reuseCast:Bool,lockAdaptation:Bool) {
+    static func productionControls(_ raw:String) -> (story:String,reuseCast:Bool,lockAdaptation:Bool,originalArt:Bool) {
         var lines = raw.components(separatedBy:"\n")
-        var cast = false, locked = false
-        while let last = lines.last?.trimmingCharacters(in:.whitespaces) {
+        var cast = false, locked = false, originalArt = false
+        while let last = lines.last?.trimmingCharacters(in:.whitespacesAndNewlines) {
             if last == reuseCastMarker { cast = true }
             else if last == lockedAdaptationMarker { locked = true }
+            else if last == originalArtMarker { originalArt = true }
             else { break }
             lines.removeLast()
         }
-        return (lines.joined(separator:"\n"),cast,locked)
+        return (lines.joined(separator:"\n"),cast,locked,originalArt)
     }
 
     static func addingProductionControl(_ marker:String,to raw:String) -> String {
         let consent = DirectorVisualConsent.split(raw)
-        guard !consent.story.components(separatedBy:"\n").contains(marker) else { return raw }
+        let controls=productionControls(consent.story)
+        if (marker == reuseCastMarker && controls.reuseCast) ||
+            (marker == lockedAdaptationMarker && controls.lockAdaptation) ||
+            (marker == originalArtMarker && controls.originalArt) { return raw }
         let body = consent.story + "\n" + marker
         return consent.enabled ? body + "\n" + DirectorVisualConsent.marker : body
     }

@@ -27,7 +27,8 @@ enum DirectorStage {
         let art = VectorArt(shapes:shapes)
         return Layer(name:name,kind:.vector,order:order,art:art,pivot:art.bounds.center,bounds:art.bounds,bindingMode:.rigid)
     }
-    static func stageLocations(_ locations:[String],cuts:[Range<Int>],cinematic:Bool = false,in p:inout Project, originalSets:[String:DirectorScenery]? = nil) throws {
+    static func stageLocations(_ locations:[String],cuts:[Range<Int>],cinematic:Bool = false,in p:inout Project,
+                               originalSets:[String:DirectorScenery]? = nil,productionMarks:[String:[Int]]? = nil) throws {
         guard locations.count == cuts.count, !locations.isEmpty,
               let originalSets, Set(originalSets.keys) == Set(locations) else {
             throw DirectionFailure("原创布景未全部完成，已停止制作。")
@@ -41,6 +42,9 @@ enum DirectorStage {
             scene.canvasWidth = p.canvasWidth; scene.canvasHeight = p.canvasHeight
             guard let drawing = originalSets[name] else { throw DirectionFailure("原创布景缺失。") }
             scene.layers = try drawing.layers()
+            if let productionMarks {
+                _ = try drawing.measureProduction(scene.layers,marks:productionMarks[name] ?? [])
+            }
             // The canvas background cannot switch at cuts. Store the sky in
             // each set so gradients also follow the exposure gates.
             if let gradient = scene.backgroundGradient {
@@ -255,11 +259,25 @@ enum DirectorStage {
                 throw DirectionFailure("前景移焦需要该镜有独立前景原画。请用原创分层布景。")
             }
             let distant = members.filter { draft.layers[$0].order < 400 }
+            var layersAtDepth=[DirectorScenery.Piece.Depth:Int]()
             for (i,k) in distant.enumerated() {
-                draft.layers[k].planeDistance = 16-Double(i)*0.35
+                let tag=draft.layers[k].tags.first(where:{ $0.hasPrefix("film-design-depth:") })
+                guard let tag,let depth=DirectorScenery.Piece.Depth(rawValue:String(tag.dropFirst("film-design-depth:".count))) else {
+                    draft.layers[k].planeDistance = 16-Double(i)*0.35
+                    continue
+                }
+                let offset=Double(layersAtDepth[depth,default:0])*0.045
+                layersAtDepth[depth,default:0] += 1
+                switch depth {
+                case .far: draft.layers[k].planeDistance = 17-offset
+                case .mid: draft.layers[k].planeDistance = 14-offset
+                case .near: draft.layers[k].planeDistance = 11.5-offset
+                }
             }
             if distantPlaces.contains(place) {
-                guard let distantArt = distant.first(where:{ slot in
+                let authoredFar=distant.filter { draft.layers[$0].tags.contains("film-design-depth:far") }
+                let eligible=authoredFar.isEmpty ? distant : authoredFar
+                guard let distantArt = eligible.first(where:{ slot in
                     let layer = draft.layers[slot], b = layer.bounds
                     return layer.tags.contains("film-original-set") && layer.isRenderable && layer.visible &&
                         b.minX < p.canvasWidth && b.maxX > 0 && b.minY < p.canvasHeight && b.maxY > 0
@@ -4811,8 +4829,9 @@ enum DirectorStage {
             }
         }
         if includeScenery {
+            let stageMarks:[String:[Int]]?=board.originalLook==nil ? nil : try DirectorScenery.productionMarks(board:board,places:locations,brief:brief)
             try stageLocations(locations,cuts:board.cuts(seconds),
-                               cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets)
+                               cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets,productionMarks:stageMarks)
         }
         if let originalProps {
             guard Set(originalProps.keys) == Set(board.shots.compactMap(\.prop)) else {
