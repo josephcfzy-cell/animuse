@@ -3322,7 +3322,7 @@ extension DirectorService {
                     let repaired = try patch.apply(drawing.pieces,matching:master)
                     let face = try drawing.checkedFace(parts:repaired,offset:0)
                     try DirectorDrawing.Speaking.preserveGuide(retainedGuide,in:repaired,replacement:face.guide)
-                    return (repaired,face.poses,face.guide)
+                    return (face.parts,face.poses,face.guide)
                 }
                 let art = try drawing.checked()
                 let matched = try master.matchedPaint(art.parts)

@@ -407,7 +407,8 @@ ordered(art,"func distinctPortrait(", "normalized(_ art:", "Set(profile).subtrac
 ordered(art,"func matchedPaint(", "matches.count == 1", "DirectorCelPaint.match(",
         "static func fittingSpeech(", "mouths.count == 4", "AffineTransform.translation(head.pivot)",
         "AffineTransform.translation(-face.pivot)", "face.art.transformed(by:transform)",
-        "VectorArt(shapes:paths).transformed(by:transform)", "head.withArt(replacement) : $0")
+        "VectorArt(shapes:paths).transformed(by:transform)", "head.withArt(replacement).withHair(",
+        "face.hair?.map { $0.transformed(transform) }", 'original.map { $0.joint == "头" ? fitted : $0 }')
 ordered(service,"func drawActorAngle(", "master.modelSheet", "master.matchedPaint(",
         "anchor.validateAngle(", "checkOtherView(", "master.validateAngle(",
         "func redrawOriginalActor(", "master.modelSheet", "try anchor.validate(parts)",
@@ -495,3 +496,64 @@ for flip in (-1,1):
         assert covered(pos(75,-405),bent) and covered(pos(85,-357),full)
         assert not covered(pos(85,-357),bent)
 print("PASS source + reference: localized art review,",cases,"repair sequences and 322 rig coverage probes")
+
+# Hair relies on explicit grouped contours. Geometry cleanup, retouch and
+# resizing must preserve a verified mapping or drop the hint altogether.
+ordered(art,"struct HairLock:", "first <= art.shapes.count-count", "func withHair(",
+        "used.isDisjoint(with:slots)", "lock.slots(in:art)", "hair?.map { $0.transformed(.scale(-1,1)) }",
+        "func locks(offset:", "let face = guide(", "locks.filter", "return (protected,poses,face)",
+        "painted.withHair(piece.locks())", "hair:paths.count == piece.paths.count ? piece.hair : nil",
+        "piece.paths.filter(Self.usableContour)", "withHair(p.locks(offset:offset))")
+ordered(stage,"func bendHair(", "distance > 0", "let theta = along/radius", "func bakeHair(",
+        "head.pointAnimation == nil", "240_000/points.count", "for cut in cuts where !cut.isEmpty",
+        "var swing =", "let velocity =", "let acceleration =", "for i in indices[k]",
+        "hold:end == 0", "track.validate(for:art)", "head.pointAnimation = track",
+        "try applyHair(parts,rig:rig,cuts:visible", "try installActorAngles(",
+        "try applyHair(drawing,rig:rig,cuts:holds")
+ordered(story,"func performDrawing(", "tags.contains(DirectorStage.hairTag)", "let remaining = VectorArt(",
+        "try hair.validate(for:ink)", "elementsEqual(base.dropFirst(keep))", "key.positions.prefix(keep)",
+        "try trimmed.validate(for:remaining)", "p.layers[h].pointAnimation = trimmed", "p.layers[h].art = remaining")
+assert "return (face.parts,face.poses,face.guide)" in service
+
+# Independent circular-arc construction in the local tangent/normal frame.
+# Reflection reverses curvature and normal but not root attachment or length.
+from cmath import exp as rotate
+def curve(length,angle,s,w):
+    pinned = length*.15
+    if s <= pinned or not angle: return complex(s,w)
+    r = (length-pinned)/angle
+    d = min(s,length)-pinned
+    return pinned+1j*r+complex(max(0,s-length),w-r)*rotate(1j*d/r)
+trials = 0
+for length in (22,41,96,140,250):
+    for n in range(-34,35):
+        angle = n/100
+        for i in range(-4,29):
+            s = length*i/20
+            a = curve(length,angle,s,0)
+            b = curve(length,angle,s,.2*length)
+            assert abs(abs(b-a)-.2*length) < 1e-9
+            assert abs(b.conjugate()-curve(length,-angle,s,-.2*length)) < 1e-9
+            if i <= 3: assert abs(a-s) < 1e-9
+            if 3 < i < 20:
+                delta = 0.0001*length
+                assert abs(abs(curve(length,angle,s+delta,0)-a)/delta-1) < 1e-7
+            trials += 1
+# Spring response, a direction reversal, and a stationary hold. The
+# actual frame interval is integrated even on skipped storage frames.
+for rate in (24,30,60,120):
+    for flex in range(1,101):
+        omega = 26-13*flex/100
+        substeps = (120+rate-1)//rate
+        dt = 1/(rate*substeps)
+        swing = velocity = 0.
+        for frame in range(rate*3):
+            goal = (.32 if frame<rate//2 else -.32 if frame<rate else 0)
+            for _ in range(substeps):
+                velocity += dt*(omega**2*(goal-swing)-1.25*omega*velocity)
+                swing += velocity*dt
+            assert abs(swing) < .4
+            if frame == rate//2-1: assert swing > .29
+            if frame == rate-1: assert swing < -.28
+        assert abs(swing) < 1e-6
+print("PASS source + reference: hair contour groups,",trials,"arc probes and 400 spring responses")

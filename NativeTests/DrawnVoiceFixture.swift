@@ -704,6 +704,94 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertTrue(audit[1].contacts.contains { $0.prop == propAtCut.id && $0.palm.layer == rearArm.id })
     }
 
+    func testHairFollowsStagedMotionButLeavesFacialAnimationIndependent() throws {
+        let json = DrawnVoiceFixture.drawing(left:false)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with:json) as? [String:Any])
+        var pieces = try XCTUnwrap(payload["pieces"] as? [[String:Any]])
+        let i = try XCTUnwrap(pieces.firstIndex { $0["part"] as? String == "头" })
+        let hair = [0,1,-70,-457,-72,-355,90]
+        let eye = [12,1,31,-414,90,-414,70]
+        pieces[i]["hair"] = [hair,eye]
+        payload["pieces"] = pieces
+        let decoder = JSONDecoder()
+        let drawing = try decoder.decode(DirectorDrawing.Speaking.self,from:JSONSerialization.data(withJSONObject:payload)).checked()
+        let head = try XCTUnwrap(drawing.parts.first { $0.joint == "头" })
+        let lock = try XCTUnwrap(head.hair?.first)
+        XCTAssertEqual(head.hair?.count,1)
+        XCTAssertEqual(lock.root,Vec2(-70,-457))
+        XCTAssertEqual(head.lookingLeft().hair?.first?.tip,Vec2(72,-355))
+        XCTAssertEqual(head.lookingLeft().lookingLeft().hair,head.hair)
+        XCTAssertEqual(try decoder.decode(DirectorPart.self,from:JSONEncoder().encode(head)).hair,head.hair)
+        XCTAssertNil(head.withHair([lock,lock]).hair)
+        let reflected = try XCTUnwrap(head.lookingLeft().hair?.first)
+        let bent = DirectorStage.bendHair(lock.tip,lock:lock,angle:0.27)
+        let mirror = DirectorStage.bendHair(reflected.tip,lock:reflected,angle:-0.27)
+        XCTAssertEqual(mirror.x,-bent.x,accuracy:1e-8)
+        XCTAssertEqual(mirror.y,bent.y,accuracy:1e-8)
+        XCTAssertEqual(DirectorStage.bendHair(lock.root,lock:lock,angle:0.27),lock.root)
+        let partner = try decoder.decode(DirectorDrawing.self,from:DrawnVoiceFixture.drawing(left:true)).parts()
+        let board = Self.board,cuts = board.cuts(12)
+        var p = try DirectorStage.compile(board,brief:"灯塔湾",seconds:12,
+            sources:[.drawing(drawing.parts),.drawing(partner)],original:Project(),includeScenery:false)
+        let layer = try XCTUnwrap(p.layers.first { $0.tags.contains(DirectorStage.hairTag) })
+        let keys = try XCTUnwrap(layer.pointAnimation)
+        let slots = PointEditing.points(in:head.art)
+        let rest = slots.map(\.position)
+        XCTAssertTrue(keys.keys.contains { $0.positions != rest })
+        for key in keys.keys {
+            for j in slots.indices where slots[j].ref.shape != 0 {
+                XCTAssertEqual(key.positions[j],rest[j])
+            }
+        }
+        for cut in cuts {
+            XCTAssertEqual(keys.key(at:p.frameClock.seconds(cut.lowerBound))?.positions,rest)
+            let end = try XCTUnwrap(keys.key(at:p.frameClock.seconds(cut.upperBound-1)))
+            XCTAssertTrue(end.hold)
+            XCTAssertEqual(end.positions,rest)
+        }
+        let target = try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:drawing.poses,in:&p)
+        _ = try FilmAgentStory.performDrawing(target,for:0,name:"林舟",guide:drawing.guide,cuts:cuts,
+                                               slots:[],roles:[:],shots:board.shots,in:&p)
+        let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+        let split = try XCTUnwrap(saved.layer(layer.id))
+        let track = try XCTUnwrap(split.pointAnimation)
+        let ink = try XCTUnwrap(split.art)
+        try track.validate(for:ink)
+        XCTAssertEqual(track.keys.map(\.id),keys.keys.map(\.id))
+        XCTAssertEqual(track.keys.map(\.time),keys.keys.map(\.time))
+        XCTAssertEqual(ink.shapes.count,head.art.shapes.count-5)
+        XCTAssertEqual(split.boundBoneIDs,layer.boundBoneIDs)
+        XCTAssertTrue(saved.layers.contains { $0.tags.contains("film-eyes") })
+    }
+
+    func testHairHintValidationAndStationaryHead() throws {
+        let decoder = JSONDecoder()
+        let data = DrawnVoiceFixture.drawing(left:false)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        var pieces = try XCTUnwrap(payload["pieces"] as? [[String:Any]])
+        let i = try XCTUnwrap(pieces.firstIndex { $0["part"] as? String == "头" })
+        func read(_ hint:[[Int]]) throws -> DirectorPart {
+            pieces[i]["hair"] = hint
+            payload["pieces"] = pieces
+            let parts = try decoder.decode(DirectorDrawing.self,from:JSONSerialization.data(withJSONObject:payload)).parts()
+            return try XCTUnwrap(parts.first { $0.joint == "头" })
+        }
+        let hint = [0,1,-70,-457,-72,-355,90]
+        for invalid in [[0],[Int.max,1,-70,-457,-72,-355,50],[0,1,-70,-457,-70,-457,40],
+                        [0,1,-70,-457,-72,-355,101],[0,30,-70,-457,-72,-355,60]] {
+            XCTAssertNil(try read([invalid]).hair)
+        }
+        let part = try read([hint])
+        let body = Layer(name:"角色",kind:.group)
+        var layer = DirectorStage.vector("头",part.art.shapes,1)
+        try DirectorStage.bakeHair(part,body:body,head:&layer,cuts:[0..<36],clock:Project().frameClock)
+        XCTAssertNil(layer.pointAnimation)
+        var paths = try XCTUnwrap(pieces[i]["paths"] as? [String])
+        paths.insert("invalid",at:0)
+        pieces[i]["paths"] = paths
+        XCTAssertNil(try read([hint]).hair)
+    }
+
     func testSpeakingArtKeepsMouthAndFaceRegistrationDuringCleanup() throws {
         let data = DrawnVoiceFixture.drawing(left:false)
         let decoder = JSONDecoder()
@@ -717,6 +805,7 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             pieces[i]["paths"] = paths.map { DirectorDrawing.moved($0,by:-10) }
         }
         var headPaths = try XCTUnwrap(pieces[head]["paths"] as? [String])
+        pieces[head]["hair"] = [[0,1,-70,-467,-72,-365,80]]
         let crown = try XCTUnwrap(headPaths.firstIndex(where: { $0.contains("-530") }))
         headPaths[crown] = String(headPaths[crown].dropLast(2))
         pieces[head]["paths"] = headPaths
@@ -725,6 +814,7 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         json["mouths"] = mouths.map { $0.map { DirectorDrawing.moved($0,by:-10) } }
         let fixed = try decoder.decode(DirectorDrawing.Speaking.self,from:JSONSerialization.data(withJSONObject:json)).checked()
         XCTAssertEqual(fixed.poses,original.poses)
+        XCTAssertEqual(fixed.parts.first { $0.joint == "头" }?.hair?.first?.root,Vec2(-70,-457))
         XCTAssertEqual(fixed.parts.first(where:{ $0.joint == "头" })?.pivot,
                        original.parts.first(where:{ $0.joint == "头" })?.pivot)
         XCTAssertNotNil(fixed.guide)

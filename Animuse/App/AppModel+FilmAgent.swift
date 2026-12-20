@@ -2177,6 +2177,11 @@ extension AppModel {
                 if !hingeLayers.isEmpty {
                     filmAgent.steps.append("\(role.name) · \(hingeLayers.count) 处肘膝已绑定可编辑的角度纠形")
                 }
+                if let locks = parts.first(where:{ $0.joint == "头" })?.hair,
+                   let head = root.childIDs.compactMap({ film.layer($0) }).first(where:{ $0.tags.contains(DirectorStage.hairTag) }),
+                   let track = head.pointAnimation {
+                    filmAgent.steps.append("\(role.name) · \(locks.count) 束头发跟随头身动作 · \(track.keys.count) 个可编辑节点关键帧")
+                }
                 for note in try DirectorStage.trailNotes(parts,root:root,index:i,in:film) {
                     filmAgent.steps.append(note)
                 }

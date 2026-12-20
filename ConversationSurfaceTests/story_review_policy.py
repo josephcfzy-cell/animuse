@@ -215,10 +215,12 @@ assert "static let jointTolerance = 48.0" in art and "static let mostContours = 
 ordered(art, "static func stageOffset(_ contours:[String]) -> Int", "high-low <= 520", "return max(0,-520-low)-max(0,high)",
         "static func moved(_ path:String, by dy:Int) -> String")
 assert "func contoursAsWritten(_ value: String) -> [String]" in art
-ordered(drawing, "let paths = piece.paths.flatMap(contoursAsWritten)", "let standing = Self.onStage(read, by: Self.stageOffset(read.flatMap(\\.paths)))",
+ordered(drawing, "let paths = piece.paths.flatMap(contoursAsWritten)",
+        "let offset = Self.stageOffset(read.flatMap(\\.paths))", "let standing = Self.onStage(read, by:offset)",
         "let paths = piece.paths.filter(Self.usableContour)", "(14...Self.mostContours).contains(n)",
         "Self.attached(Vec2(Double(p.x), Double(p.y)), to: bounds, tolerance: Self.jointTolerance)",
-        "Self.optionalPieces.contains(p.part)", "Self.chain(coordinates, from: part.pivot, in: bounds)")
+        "Self.optionalPieces.contains(p.part)", "withHair(p.locks(offset:offset))",
+        "Self.chain(coordinates, from: part.pivot, in: bounds)")
 assert "throw badChain" not in drawing and "肘膝、腕踝" not in drawing, "a limb the model got wrong is rigid, not a refusal"
 chain = between(art, "private static func chain(_ coordinates: [Int]", "\n    }\n")
 ordered(chain, "tolerance: chainTolerance", "if let whole = limb(points.count) { return whole }", "return points.count == 3 ? limb(2) : nil")

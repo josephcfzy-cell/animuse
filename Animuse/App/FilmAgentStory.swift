@@ -1690,7 +1690,8 @@ enum FilmAgentStory {
         guard let owner = p.layerIndex(target), let parent = p.layers[owner].parentID,
               let face = p.layerIndex(parent), p.layers[face].childIDs.count == 2,
               p.layers[face].childIDs.last == target, let headID = p.layers[face].childIDs.first,
-              let h = p.layerIndex(headID), let ink = p.layers[h].art, p.layers[h].pointAnimation == nil,
+              let h = p.layerIndex(headID), let ink = p.layers[h].art,
+              p.layers[h].pointAnimation == nil || p.layers[h].tags.contains(DirectorStage.hairTag),
               p.layers[owner].kind == .switchLayer, p.layers[owner].childIDs.count == 4 else { throw invalid }
         var cues = Array(repeating:"",count:cuts.count)
         for i in slots.indices where roles[i] == actor {
@@ -1761,7 +1762,24 @@ enum FilmAgentStory {
                                   listeners:listeners,project:p)
                 pupilKeys = eye.pointAnimation?.keys.count ?? 0
             }
-            p.layers[h].art = VectorArt(shapes:Array(ink.shapes.dropLast(top.count)))
+            let remaining = VectorArt(shapes:Array(ink.shapes.dropLast(top.count)))
+            if let hair = p.layers[h].pointAnimation {
+                // Only an untouched, static suffix may become the eye and
+                // brow layers. Preserve every keyed hair coordinate and time.
+                try hair.validate(for:ink)
+                let base = PointEditing.points(in:ink).map(\.position)
+                let keep = PointEditing.points(in:remaining).count
+                var trimmed = VectorPointAnimation(art:remaining)
+                for var key in hair.keys {
+                    try Task.checkCancellation()
+                    guard key.positions.dropFirst(keep).elementsEqual(base.dropFirst(keep)) else { throw invalid }
+                    key.positions = Array(key.positions.prefix(keep))
+                    trimmed.keys.append(key)
+                }
+                try trimmed.validate(for:remaining)
+                p.layers[h].pointAnimation = trimmed
+            }
+            p.layers[h].art = remaining
             p.layers[face].childIDs = [headID,eye.id,brow.id,target]
             p.layers[owner].order = p.layers[h].order+3
             p.layers += [eye,brow]

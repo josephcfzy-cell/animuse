@@ -507,6 +507,122 @@ enum DirectorStage {
         return notes
     }
 
+    static let hairTag = "director:hair-motion"
+
+    /// A constant-curvature strand in local head space. The first 15% stays
+    /// sewn to the scalp. Equal arc length and a common normal move both
+    /// sides of the lock and its highlight without changing the drawing order.
+    static func bendHair(_ point:Vec2,lock:DirectorPart.HairLock,angle:Double) -> Vec2 {
+        let axis = lock.tip-lock.root,length = axis.length
+        guard length > 0,angle.isFinite,abs(angle) > 1e-7 else { return point }
+        let u = axis.normalized,v = Vec2(-u.y,u.x)
+        let distance = (point-lock.root).dot(u)-0.15*length
+        guard distance > 0 else { return point }
+        let radius = 0.85*length/min(0.34,max(-0.34,angle))
+        let along = min(0.85*length,distance)
+        let theta = along/radius
+        let width = (point-lock.root).dot(v)
+        let c = cos(theta),s = sin(theta)
+        let x = (radius-width)*s + (distance-along)*c
+        let y = width+(radius-width)*(1-c)+(distance-along)*s
+        return lock.root+u*(0.15*length+x)+v*y
+    }
+
+    /// Evaluate the two authored layers, excluding camera motion. Project
+    /// velocity onto the reflected lock normal in the same coordinate system.
+    private static func hairPosition(_ point:Vec2,head:Layer,body:Layer,time:Double) -> Vec2 {
+        func place(_ p:Vec2,_ layer:Layer) -> Vec2 {
+            let a = layer.anim,q = p-layer.pivot
+            let scaled = Vec2(q.x*a.scaleX.value(at:time),q.y*a.scaleY.value(at:time))
+            let shift = Vec2(a.x.value(at:time),a.y.value(at:time))
+            return layer.pivot+shift+scaled.rotated(by:a.rotation.value(at:time)*Angle.deg2rad)
+        }
+        return place(place(point,head),body)
+    }
+
+    /// Bake once after staging. Only explicit lock slots move. A cut or an
+    /// angle bridge starts and ends at rest, including the outgoing shutter.
+    static func bakeHair(_ part:DirectorPart,body:Layer,head:inout Layer,
+                         cuts:[Range<Int>],clock:FrameClock) throws {
+        guard part.joint == "头",let locks = part.hair,!locks.isEmpty,
+              part.withHair(locks).hair == locks,let art = head.art,art == part.art,
+              head.pointAnimation == nil,head.smartShapes == nil,clock.rate > 0 else { return }
+        let points = PointEditing.points(in:art)
+        guard (1...4096).contains(points.count) else { return }
+        let frames = cuts.reduce(0) { $0+$1.count }
+        let budget = 240_000/points.count,room = budget-2*cuts.count
+        guard frames > 0,room > 0 else { return }
+        let step = max(1,(frames+room-1)/room)
+        guard step <= 4 else { return }
+        let base = points.map(\.position)
+        var indices = [[Int]]()
+        for lock in locks {
+            guard let slots = lock.slots(in:art) else { return }
+            indices.append(points.indices.filter { slots.contains(points[$0].ref.shape) })
+        }
+        var track = VectorPointAnimation(art:art)
+        var moved = false
+        var box = head.bounds
+        let dt = clock.seconds(1)
+        for cut in cuts where !cut.isEmpty {
+            var last = [Vec2?](repeating:nil,count:locks.count)
+            var swing = Array(repeating:0.0,count:locks.count),speed = swing
+            for frame in cut {
+                try Task.checkCancellation()
+                let time = clock.seconds(frame)
+                let local = frame-cut.lowerBound,end = cut.upperBound-1-frame
+                let emit = local%step == 0 || end == 0
+                let fade = min(1,Double(min(local,end))/3)
+                var positions = base
+                for (k,lock) in locks.enumerated() {
+                    let axis = lock.tip-lock.root,unit = axis.normalized
+                    let mid = lock.root+axis*0.68
+                    let current = hairPosition(mid,head:head,body:body,time:time)
+                    let normal = hairPosition(mid+Vec2(-unit.y,unit.x),head:head,body:body,time:time)-current
+                    let velocity = (current-(last[k] ?? current)).dot(normal)/(dt*max(0.01,normal.dot(normal)))
+                    last[k] = current
+                    let flex = Double(lock.flex)/100
+                    let target = min(0.32,max(-0.32,-velocity*flex*0.0013))
+                    // Damped angular spring. Substeps keep the integrator
+                    // stable independently of the keyframe density.
+                    let omega = 26-13*flex
+                    let steps = max(1,Int(ceil(dt*120)))
+                    let h = dt/Double(steps)
+                    for _ in 0..<steps {
+                        let acceleration = omega*omega*(target-swing[k])-1.25*omega*speed[k]
+                        speed[k] += acceleration*h
+                        swing[k] += speed[k]*h
+                    }
+                    guard emit,fade > 0 else { continue }
+                    let cap = min(0.34,22/axis.length)
+                    let angle = min(cap,max(-cap,swing[k]))*fade
+                    for i in indices[k] {
+                        let q = bendHair(base[i],lock:lock,angle:angle)
+                        positions[i] = q
+                        if (q-base[i]).length > 0.05 { moved = true }
+                    }
+                }
+                if emit {
+                    guard let ink = art.replacingPositions(positions) else { return }
+                    box = box.union(ink.bounds)
+                    track.keys.append(VectorPointKey(time:time,positions:positions,easing:.linear,hold:end == 0))
+                }
+            }
+        }
+        guard moved,track.keys.count <= budget else { return }
+        try track.validate(for:art)
+        head.pointAnimation = track
+        head.bounds = box
+        head.tags += [hairTag,"director:locks:\(locks.count)"]
+    }
+
+    private static func applyHair(_ parts:[DirectorPart],rig:Rig,cuts:[Range<Int>],in p:inout Project) throws {
+        guard let index = rig.joints["头"],let part = parts.first(where:{ $0.joint == "头" }),
+              part.hair != nil else { return }
+        let body = p.layers[rig.base],clock = p.frameClock
+        try bakeHair(part,body:body,head:&p.layers[index],cuts:cuts,clock:clock)
+    }
+
     /// The original drawing's face overlays can share its exact head bind.
     /// Do not infer bindings for stock or imported rigs.
     static func inheritDrawnHeadBinding(_ head:Layer,into overlay:inout Layer,in p:Project) {
@@ -4737,6 +4853,16 @@ enum DirectorStage {
         }
         let light = try lightProgram(board,seconds:seconds)
         p.layers.append(contentsOf:light.layers)
+        for (actor,rig) in rigs.enumerated() {
+            guard case .drawing(let parts) = sources[actor] else { continue }
+            let visible = cuts.enumerated().compactMap { i,cut -> Range<Int>? in
+                let shot = board.shots[i]
+                guard shot.actorView?.actor == actor else { return cut }
+                guard shot.turnIntoView == true else { return nil }
+                return cut.lowerBound..<DirectorBoard.actorTurnSpan(cut).lowerBound
+            }
+            try applyHair(parts,rig:rig,cuts:visible,in:&p)
+        }
         try verifyOriginalTravelSeams(board,cuts:cuts,blocking:blocking,locations:locations,rigs:rigs,in:&p)
         try auditOriginalActorShots(board,cuts:cuts,rigs:rigs,sources:sources,in:&p)
         try ProjectFile.validate(p)
@@ -5708,6 +5834,12 @@ enum DirectorStage {
                         try followAngleGrip(prop,target:rig,cut:cut,in:&p)
                     }
                 }
+                let holds = cuts.enumerated().compactMap { i,cut -> Range<Int>? in
+                    guard board.shots[i].actorView == view else { return nil }
+                    let start = board.shots[i].turnIntoView == true ? DirectorBoard.actorTurnSpan(cut).upperBound : cut.lowerBound
+                    return start..<cut.upperBound
+                }
+                try applyHair(drawing,rig:rig,cuts:holds,in:&p)
                 p.layers[root].anim.opacity = visible
                 p.layers[root].holdOpacityShutter = true
                 let id = p.layers[root].id

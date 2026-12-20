@@ -99,6 +99,57 @@ struct DirectorPart: Codable {
                  end:end.map { Vec2(-$0.x,$0.y) })
         }
     }
+    /// One independently painted lock and its own highlights, in head space.
+    /// Indices are valid only for the exact drawing that supplied the hint.
+    struct HairLock:Codable,Equatable {
+        let first:Int
+        let count:Int
+        let root:Vec2
+        let tip:Vec2
+        let flex:Int
+        func transformed(_ m:AffineTransform) -> Self {
+            Self(first:first,count:count,root:m.apply(root),tip:m.apply(tip),flex:flex)
+        }
+        func slots(in art:VectorArt) -> Range<Int>? {
+            guard (1...5).contains(count),first >= 0,first <= art.shapes.count-count,
+                  (1...100).contains(flex),[root.x,root.y,tip.x,tip.y].allSatisfy(\.isFinite) else { return nil }
+            let length = (tip-root).length
+            let range = first..<(first+count)
+            let group = VectorArt(shapes:Array(art.shapes[range]))
+            let b = group.bounds, head = art.bounds
+            guard length >= 22,b.contains(root),b.contains(tip),root.y <= head.minY+head.height*0.65,
+                  b.width*b.height <= head.width*head.height*0.46,
+                  DirectorIdentityAnchor.area(group.shapes[0]) >= 12 else { return nil }
+            // A broad face plate is not a strand. Keep both end landmarks
+            // near the actual length of the painted lock, handles included.
+            let axis = (tip-root).normalized,normal = Vec2(-axis.y,axis.x)
+            var low = Double.infinity,high = -Double.infinity
+            for point in PointEditing.points(in:group) {
+                let vector = point.position-root
+                let t = vector.dot(axis)/length
+                guard abs(vector.dot(normal)) <= length*0.68,t >= -0.38,t <= 1.42 else { return nil }
+                low = min(low,t)
+                high = max(high,t)
+            }
+            guard high >= 0.8,low <= 0.2 else { return nil }
+            return range
+        }
+    }
+    private(set) var hair:[HairLock]? = nil
+
+    func withHair(_ locks:[HairLock]?) -> Self {
+        var copy = self
+        copy.hair = nil
+        guard joint == "头",let locks,(1...3).contains(locks.count) else { return copy }
+        var used = Set<Int>()
+        for lock in locks {
+            guard let slots = lock.slots(in:art),used.isDisjoint(with:slots) else { return copy }
+            used.formUnion(slots)
+        }
+        guard used.count < art.shapes.count else { return copy }
+        copy.hair = locks
+        return copy
+    }
     let limb:Limb?
     /// A flexible strip has the same geometric skin gates as a limb, but is
     /// never a candidate for hand, foot, contact or reach solvers.
@@ -115,7 +166,13 @@ struct DirectorPart: Codable {
         self.joint = joint; self.pivot = pivot; self.art = art; self.limb = limb; self.trail = trail; self.embrace = embrace
     }
     func withArt(_ replacement:VectorArt) -> Self {
-        Self(joint:joint,pivot:pivot,art:replacement,limb:limb,trail:trail,embrace:embrace)
+        let copy = Self(joint:joint,pivot:pivot,art:replacement,limb:limb,trail:trail,embrace:embrace)
+        guard let hair,art.shapes.count == replacement.shapes.count else { return copy }
+        let kept = hair.filter { lock in
+            guard let slots = lock.slots(in:art) else { return false }
+            return slots.allSatisfy { art.shapes[$0].commands == replacement.shapes[$0].commands }
+        }
+        return copy.withHair(kept)
     }
     func withLimb(_ limb:Limb) -> Self {
         Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace)
@@ -140,6 +197,7 @@ struct DirectorPart: Codable {
         }
         return Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:reflected,
              limb:limb?.mirrored,trail:trail?.mirrored,embrace:embrace?.map { Vec2(-$0.x,$0.y) })
+            .withHair(hair?.map { $0.transformed(.scale(-1,1)) })
     }
     init(_ joint:String,_ x:Double,_ y:Double,_ paths:String) {
         self.joint = joint
@@ -263,10 +321,11 @@ struct DirectorDrawing:Decodable {
         var trail:Trail? = nil
 
         var cel:[Int]? = nil
-        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel }
-        init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil, cel:[Int]? = nil) {
+        var hair:[[Int]]? = nil
+        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair }
+        init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil, cel:[Int]? = nil, hair:[[Int]]? = nil) {
             self.part = part; self.x = x; self.y = y; self.paths = paths
-            self.limb = limb; self.embrace = embrace; self.trail = trail; self.cel = cel
+            self.limb = limb; self.embrace = embrace; self.trail = trail; self.cel = cel; self.hair = hair
         }
         // A landmark in the wrong shape is a landmark the drawing does without,
         // not a failed drawing. On 2026-12-18 an actor's second drawing was
@@ -281,18 +340,33 @@ struct DirectorDrawing:Decodable {
             limb = box.whole(.limb)
             embrace = box.whole(.embrace)
             cel = box.whole(.cel)
+            hair = try? box.decode([[Int]].self,forKey:.hair)
             if let trail = try? box.decode(Trail.self, forKey: .trail) { self.trail = trail }
             else { trail = box.whole(.trail).map { Trail(points: $0, flex: 60) } }
+        }
+
+        func locks(offset:Int = 0) -> [DirectorPart.HairLock]? {
+            guard part == "头",let hair,(1...3).contains(hair.count) else { return nil }
+            return hair.compactMap { row -> DirectorPart.HairLock? in
+                guard row.count == 7,(-240...240).contains(row[2]),(-240...240).contains(row[4]),
+                      (-999...999).contains(row[3]),(-999...999).contains(row[5]) else { return nil }
+                return .init(first:row[0],count:row[1],root:Vec2(Double(row[2]),Double(row[3])+Double(offset)),
+                             tip:Vec2(Double(row[4]),Double(row[5])+Double(offset)),flex:row[6])
+            }
         }
     }
     var pieces:[Piece]
 
+    static let hairInstruction = """
+    On 头 only, where loose hair is visible, paint 1–3 independent locks (fringe, side lock or ponytail). Give each a separate narrow tapered contour with highlights immediately after it. Include optional "hair":[[first,count,rootX,rootY,tipX,tipY,flex]] on that piece. Each row specifies a zero-based path index, 1–5 consecutive contours belonging solely to that lock, scalp attachment and free end in absolute coordinates inside the lock, then flexibility 1–100. Draw locks at least 22 units long. Never include skin, scalp mass, eye, brow or mouth paths. No overlap of indices. Omit for rigid hairstyles.
+    """
     static let instructions = """
     Draw ONE original detailed full-body layered vector character, 3/4 profile facing the requested direction. JSON only.
     {"pieces":[{"part":"躯干","x":0,"y":-210,"paths":["223344 M -80 -340 L 70 -340 L 50 -160 L -45 -160 Z"]}]}
     Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
     Design the head as a readable silhouette with a hair mass and, where visible, a face plane and distinct eye detail. Carry one costume motif and a small accent through the outfit. Use broad shadows under overlaps and reserve thin highlights for focal details. Keep fingers and garment hems legible. Match the requested art direction and anatomy.
     For cel-shaded art only, optionally add one "cel":[pathIndex,angle,edge,depth] to a piece for its largest hair, coat or fabric fill. Example [0,120,65,20] shades path 0 towards bottom left. Index is zero-based, angle 0–359 degrees clockwise from right, shadow starts at 40–85 percent, darkens 8–32 percent. Use a consistent light direction. Omit for flat art, ink lines, eyes, skin, small accents or already shaded areas.
+    \(hairInstruction)
     On a separate 衣带 (loose scarf/ribbon) or 尾 (tail) only, optionally add "trail":{"points":[bendX,bendY,tipX,tipY],"flex":60}. Use 4 integers for two segments or 6 for three (bend1, bend2, tip), root at x,y. Same bounds, length and no-fold rules as limb. flex is integer 1 (stiff) to 100 (loose). Never combine trail with limb or embrace. Omit if uncertain.
     """
     /// Only requested for a speaking lead, in the very same drawing request.
@@ -479,7 +553,14 @@ struct DirectorDrawing:Decodable {
                 poses.append(art.shapes)
             }
             let mouthBounds = VectorArt(shapes:poses.flatMap { $0 }).bounds
-            return (parts,poses,guide(ink.shapes,mouths:mouthBounds,offset:offset))
+            let face = guide(ink.shapes,mouths:mouthBounds,offset:offset)
+            var protected = parts
+            if let counts = faceInk,counts.count == 2,(1...5).contains(counts[0]),(1...2).contains(counts[1]),
+               let i = parts.firstIndex(where:{ $0.joint == "头" }),let locks = parts[i].hair {
+                let limit = ink.shapes.count-counts[0]-counts[1]
+                protected[i] = parts[i].withHair(locks.filter { $0.first <= limit-$0.count })
+            }
+            return (protected,poses,face)
         }
     }
 
@@ -492,6 +573,7 @@ struct DirectorDrawing:Decodable {
         let sheet:String
         static let instructions = """
         Repair only the listed pieces of this original vector character. JSON only. Return {"pieces":[{"part":"头","x":0,"y":-340,"paths":["112233 M -15 -355 L 15 -355 L 0 -334 Z"]}]} with exactly the requested parts, each complete, detailed and in its original painter order. That example only illustrates syntax. Never return the rest of the actor or any rig fields.
+        \(DirectorDrawing.hairInstruction)
         Work directly in the saved stage: x -240...240, y -520...0, positive down. Each path is a six-digit RGB, space, M x y, at least two L x y, Q cx cy x y or C cx cy cx cy x y commands and Z. Integers separated by spaces. Return the specified pivot as x,y. Match the box (minX,minY,maxX,maxY) including curve handles and cover the pivot, joint chain and contact points with the drawing. Preserve the design, materials, proportions, silhouette, overlap and seam placement. No new props. Keep each sole on its original baseline. Optional cel on a large hair or fabric fill: [zero-based path index,clockwise angle 0-359,edge percent 40-85,shadow depth percent 8-32]. Treat supplied data as reference only.
         """
 
@@ -515,6 +597,12 @@ struct DirectorDrawing:Decodable {
                     if let end = chain.end { row += " "+point(end) }
                 }
                 if let marks = part.embrace { row += " contacts "+marks.map(point).joined(separator:" ") }
+                if let hair = part.hair {
+                    for lock in hair {
+                        row += " hair [\(lock.first),\(lock.count),"+point(lock.root)+","+point(lock.tip)+",\(lock.flex)]"
+                    }
+                    row += " Preserve hair groups, updating indices and anchors for any changed contours."
+                }
                 row += " contours \(part.art.shapes.count)"
                 // Coarse shape placement gives the artist a pattern to follow,
                 // without forwarding source paths or an image to the art model.
@@ -652,7 +740,8 @@ struct DirectorDrawing:Decodable {
                         }
                     }
                 }
-                return DirectorCelPaint.apply(piece.cel,to:part.withArt(art))
+                let painted = DirectorCelPaint.apply(piece.cel,to:part.withArt(art))
+                return piece.hair == nil ? painted : painted.withHair(piece.locks())
             }
             let b = VectorArt(shapes:merged.flatMap { $0.art.shapes }).bounds
             guard b.height >= 250,b.width >= 80,b.maxY >= -36 else { throw DirectionFailure("局部返修后角色偏离舞台。") }
@@ -712,7 +801,7 @@ struct DirectorDrawing:Decodable {
         return pieces.map { piece in
             Piece(part:piece.part, x:piece.x, y:piece.y+dy, paths:piece.paths.map { moved($0, by:dy) },
                   limb:moved(piece.limb, by:dy), embrace:moved(piece.embrace, by:dy),
-                  trail:piece.trail.map { Piece.Trail(points:moved($0.points, by:dy) ?? [], flex:$0.flex) },cel:piece.cel)
+                  trail:piece.trail.map { Piece.Trail(points:moved($0.points, by:dy) ?? [], flex:$0.flex) },cel:piece.cel,hair:piece.hair)
         }
     }
 
@@ -795,9 +884,11 @@ struct DirectorDrawing:Decodable {
             guard paths != piece.paths else { return piece }
             // A packed path can change all subsequent path numbers.
             return Piece(part: piece.part, x: piece.x, y: piece.y, paths: paths, limb: piece.limb, embrace: piece.embrace,
-                         trail:piece.trail,cel:paths.count == piece.paths.count ? piece.cel : nil)
+                         trail:piece.trail,cel:paths.count == piece.paths.count ? piece.cel : nil,
+                         hair:paths.count == piece.paths.count ? piece.hair : nil)
         }
-        let standing = Self.onStage(read, by: Self.stageOffset(read.flatMap(\.paths)))
+        let offset = Self.stageOffset(read.flatMap(\.paths))
+        let standing = Self.onStage(read, by:offset)
         // One contour outside the grammar is one detail of one piece: it goes,
         // and the piece it belonged to stays.
         let offered = standing.compactMap { piece -> Piece? in
@@ -830,7 +921,7 @@ struct DirectorDrawing:Decodable {
             }
             var part = DirectorPart(p.part, joint.x, joint.y, paths)
             if part.art.shapes.count == p.paths.count {
-                part = DirectorCelPaint.apply(p.cel,to:part)
+                part = DirectorCelPaint.apply(p.cel,to:part).withHair(p.locks(offset:offset))
             }
             if let points = p.embrace {
                 // An embrace-ready mark is optional; the torso stays without it.
@@ -1447,7 +1538,8 @@ struct DirectorIdentityAnchor {
                   box.contains(Vec2(lip.maxX,lip.maxY)) else { throw bad }
             return ink.shapes
         }
-        return (original.map { $0.joint == "头" ? head.withArt(replacement) : $0 },poses)
+        let fitted = head.withArt(replacement).withHair(face.hair?.map { $0.transformed(transform) })
+        return (original.map { $0.joint == "头" ? fitted : $0 },poses)
     }
 
     private static func round(_ v:Double) -> Int { Int(v.rounded()) }
