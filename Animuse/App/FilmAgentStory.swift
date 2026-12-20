@@ -1589,11 +1589,45 @@ enum FilmAgentStory {
     }
 
     /// Only external delivery marks (not spoken text) direct these keys.
+    struct Listening {
+        let localX:Double
+        let window:DirectorBoard.Shot.ListenerReaction.Window?
+        let expression:String?
+        let gain:Double
+    }
+
+    /// Pick a partner on the retimed picture clock. A reflected profile
+    /// needs the opposite local translation for the same screen direction.
+    static func listening(_ actor:Int,shot:DirectorBoard.Shot?,cut:Range<Int>,
+                          slots:[VoicePlan.Slot],roles:[Int:Int],mirrored:Bool,gain:Double = 1) -> Listening? {
+        let cue = shot?.listenerReaction
+        let explicit = cue?.actor == actor
+        var target = explicit ? cue?.toward : nil
+        var best = 0
+        for i in slots.indices {
+            guard let role = roles[i], slots[i].frames.overlaps(cut) else { continue }
+            if role == actor { return nil }
+            let overlap = slots[i].frames.clamped(to:cut).count
+            if !explicit && overlap > best { best = overlap; target = role }
+        }
+        guard let target, target != actor else { return nil }
+        let right:Bool
+        if let positions = shot?.end {
+            guard positions.indices.contains(actor),positions.indices.contains(target),
+                  positions[target] != positions[actor] else { return nil }
+            right = positions[target] > positions[actor]
+        } else { right = target > actor }
+        let window = explicit ? shot?.reactionWindow(cut) : nil
+        if explicit && window == nil { return nil }
+        return Listening(localX:right != mirrored ? 1 : -1,window:window,
+                         expression:explicit ? cue?.eyeExpression : nil,gain:explicit ? min(1.1,max(0.7,gain)) : 1)
+    }
+
     /// Keep the pupil in the same layer as the white: later eyelid keys,
     /// a head turn and bone edits must transform both in exactly the same way.
     private static func keyDrawnPupil(_ eye:inout Layer, count:Int, facing:Double,
                                       cuts:[Range<Int>], cues:[String], moods:[DrawnMood],
-                                      attending:Set<Int>, project:Project) throws {
+                                      listeners:[Listening?], project:Project) throws {
         guard let art = eye.art, let travel = DirectorDrawing.Speaking.PupilTravel(art:art,count:count) else { return }
         let points = PointEditing.points(in:art)
         var track = VectorPointAnimation(art:art)
@@ -1610,7 +1644,7 @@ enum FilmAgentStory {
                 case .surprised: direction = Vec2(0.65*facing,-0.68)
                 case .angry: direction = Vec2(facing,0)
                 case .happy: direction = Vec2(0.42*facing,-0.32)
-                case .neutral: direction = attending.contains(k) ? Vec2(0.73*facing,0) : .zero
+                case .neutral: direction = Vec2(0.73*(listeners[k]?.localX ?? 0),0)
                 }
             }
             let start = cut.lowerBound, last = cut.upperBound-1
@@ -1623,9 +1657,19 @@ enum FilmAgentStory {
             }
             pose(start,.zero)
             guard direction != .zero, cut.count >= 7 else { continue }
-            let delta = direction*travel.radius
-            pose(start+2,delta)
-            pose(last-3,delta)
+            if let listener = listeners[k],let window = listener.window {
+                // Eyes settle just before the head. Keep both cut boundaries
+                // at rest, even for a response spanning exactly 0...100%.
+                let delta = direction*(travel.radius*window.degrees/12*listener.gain)
+                if window.start > start { pose(window.start,.zero) }
+                pose(min(window.start+2,window.peak-1),delta)
+                pose(window.release,delta)
+                if window.end < last { pose(window.end,.zero) }
+            } else {
+                let delta = direction*travel.radius
+                pose(start+2,delta)
+                pose(last-3,delta)
+            }
             pose(last,.zero)
             moved = true
         }
@@ -1639,7 +1683,8 @@ enum FilmAgentStory {
     /// branch, even with identical names, tags or colours, has its own rig.
     static func performDrawing(_ target:UUID, for actor:Int, name:String,
                                guide:DirectorDrawing.Speaking.Guide?, cuts:[Range<Int>],
-                               slots:[VoicePlan.Slot], roles:[Int:Int], in p:inout Project) throws -> Int {
+                               slots:[VoicePlan.Slot], roles:[Int:Int], shots:[DirectorBoard.Shot] = [],
+                               repair:DirectorShotRepair? = nil,in p:inout Project) throws -> Int {
         var pupilKeys = 0
         let invalid = DirectionFailure("原画面部结构已改变，未覆盖已有角色绑定。")
         guard let owner = p.layerIndex(target), let parent = p.layers[owner].parentID,
@@ -1678,19 +1723,31 @@ enum FilmAgentStory {
             eye.parentID = parent; brow.parentID = parent
             DirectorStage.inheritDrawnHeadBinding(p.layers[h],into:&eye,in:p)
             DirectorStage.inheritDrawnHeadBinding(p.layers[h],into:&brow,in:p)
+            let root = p.layers[face].parentID.flatMap { p.layer($0) }
+            var listeners = [Listening?]()
             for (k,cut) in cuts.enumerated() {
                 try Task.checkCancellation()
                 let first = cut.lowerBound, last = cut.upperBound-1
                 let beat = first + cut.count*2/5
-                let blink = cues[k].contains("眨眼") || (moods[k] == .neutral && (k+actor*2)%3 == 1)
-                let mark = moods[k].eyes
+                let scaleX = root?.anim.scaleX.value(at:p.frameClock.seconds(beat)) ?? 1
+                let listener = listening(actor,shot:shots.indices.contains(k) ? shots[k] : nil,cut:cut,
+                                         slots:slots,roles:roles,mirrored:scaleX < 0,
+                                         gain:repair?.listenerGain(k,actor:actor) ?? 1)
+                listeners.append(listener)
+                let response = listener?.window
+                let blink = cues[k].contains("眨眼") || (response == nil && moods[k] == .neutral && (k+actor*2)%3 == 1)
+                let expression = listener?.expression
+                let mark = (expression.map(DrawnMood.init) ?? moods[k]).eyes
                 let lift = min((b.minY-head.minY)*0.5,max(-gap*0.2,mark.lift*e.height))
                 let angle = facing*min(turn,max(-turn,mark.angle))
                 var samples = Set([first,first+3,beat,last-3,last])
+                if let response {
+                    samples = [first,response.start,response.peak,response.release,response.end,last]
+                }
                 if blink { samples.formUnion([beat-2,beat+1,beat+3]) }
                 for f in samples.sorted() where cut.contains(f) {
                     let time = p.frameClock.seconds(f)
-                    let amount = min(1,Double(f-first)/3,Double(last-f)/3)
+                    let amount = response.map { min(1,$0.tilt(f)/12*(listener?.gain ?? 1)) } ?? min(1,Double(f-first)/3,Double(last-f)/3)
                     let shut = blink && (beat...beat+1).contains(f)
                     let scale = shut ? 0.08 : 1+(min(mark.height,maxHeight)-1)*amount
                     let ease:Easing = f == last ? .segmentStep : .easeInOut
@@ -1700,12 +1757,8 @@ enum FilmAgentStory {
                 }
             }
             if let count = guide.pupilInk {
-                var attending = Set<Int>()
-                for i in slots.indices where roles[i] != nil && roles[i] != actor {
-                    for k in cuts.indices where slots[i].frames.overlaps(cuts[k]) { attending.insert(k) }
-                }
                 try keyDrawnPupil(&eye,count:count,facing:facing,cuts:cuts,cues:cues,moods:moods,
-                                  attending:attending,project:p)
+                                  listeners:listeners,project:p)
                 pupilKeys = eye.pointAnimation?.keys.count ?? 0
             }
             p.layers[h].art = VectorArt(shapes:Array(ink.shapes.dropLast(top.count)))

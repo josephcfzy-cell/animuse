@@ -1777,9 +1777,12 @@ extension AppModel {
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
                         let specification = DirectorDrawing.instructions + DirectorBoard.walkArtInstruction(brief) +
-                            (board.needsTurnFeet(i) ? DirectorBoard.turningFootArtInstruction : "") + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandoff ? DirectorStage.handoffArmInstruction : board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
+                            board.turnArtHint(i) + DirectorBoard.hingeArtInstruction + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandoff ? DirectorStage.handoffArmInstruction : board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
-                        if needsMouth {
+                        // A silent listener can use a closed switch and optional eye guides.
+                        // Never request an extra redraw of a pinned actor for this.
+                        let reacts = paragraph && board.shots.contains { $0.listenerReaction?.actor == i }
+                        if needsMouth || reacts {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + "\n" + DirectorDrawing.Speaking.instructions + acting,
@@ -1938,6 +1941,33 @@ extension AppModel {
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
                                                 hasBackdrop:assets.hasBackdrop)
             try check()
+            // Use one face pass for the review copy, repair copy and delivery.
+            // A silent listener's closed switch never enters the voice schedule.
+            func stageFaces(_ prepared:[Int:UUID],in project:inout Project) throws -> [String] {
+                guard paragraph else { return [] }
+                var notes = [String]()
+                let cuts = board.cuts(seconds)
+                for index in drawnMouths.keys.sorted() {
+                    guard script.sources.indices.contains(index), case .drawing = script.sources[index],
+                          board.cast.indices.contains(index), let mouths = drawnMouths[index] else { continue }
+                    let name = board.cast[index].name
+                    let target:UUID
+                    if let ready = prepared[index] { target = ready }
+                    else {
+                        target = try FilmAgentStory.prepareSpeaker(name,drawnMouths:mouths,actorIndex:index,in:&project)
+                    }
+                    let pupilKeys = try FilmAgentStory.performDrawing(target,for:index,name:name,
+                        guide:eyeGuides[index],cuts:cuts,slots:pictureSlots,roles:roles,shots:board.shots,
+                        repair:script.shotRepair,in:&project)
+                    if pupilKeys > 0 {
+                        notes.append("\(name) · 瞳孔视线 · \(pupilKeys) 个节点关键帧，独立于眨眼")
+                    }
+                }
+                if !drawnMouths.isEmpty {
+                    notes.append("原画口型 \(drawnMouths.count) 位 · 可编辑眼眉 \(eyeGuides.count) 位")
+                }
+                return notes
+            }
             var visualSamples: Int? = visualConsent.enabled && saved?.visualPassed == true ? count : nil
             if visualConsent.enabled && saved?.visualPassed != true {
                 guard let originalSets = script.originalSets, let originalProps = script.originalProps,
@@ -1953,9 +1983,12 @@ extension AppModel {
                 phase = "视觉审片"
                 update("云端视觉审片",0.39,"每镜最多取三张本次原创画面，同场景可对照上次出现的末帧，不发送用户素材")
                 func inspect(_ candidate:Project,repair:DirectorShotRepair? = nil) async throws -> [DirectorVisualReview.Shot] {
-                    try await reviewer.inspectVisual(brief:brief,board:board,render:{ frames in
+                    var posed = candidate
+                    _ = try stageFaces([:],in:&posed)
+                    let reviewCopy = posed
+                    return try await reviewer.inspectVisual(brief:brief,board:board,render:{ frames in
                         try await waitForRender()
-                        let images = try await worker.reviewFrames(candidate,frames:frames)
+                        let images = try await worker.reviewFrames(reviewCopy,frames:frames)
                         try check()
                         return images
                     },seconds:seconds,shotRepair:repair,overlapEvidence:{ shot in
@@ -2042,7 +2075,12 @@ extension AppModel {
                     saveProgress()
                 }
             }
-            filmAgent.steps.append(contentsOf:DirectorStage.walkingTurnNotes(board,seconds:seconds,in:film))
+            for result in DirectorStage.turnChecks(board,seconds:seconds,in:film) {
+                filmAgent.steps.append(result.note)
+                if let warning = result.warning, motionWarnings[result.shot]?.contains(warning) != true {
+                    motionWarnings[result.shot,default:[]].append(warning)
+                }
+            }
             filmAgent.steps.append(contentsOf:try DirectorStage.originalPerformanceNotes(board,in:film))
             let prefix = "director:shared-lift-proof:"
             for layer in film.layers where layer.tags.contains("director:shared-lift") {
@@ -2079,6 +2117,12 @@ extension AppModel {
                 guard let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else {
                     if parts.contains(where:{ $0.trail != nil }) { throw DirectionFailure("无法核对柔性骨链所属的原画角色。") }
                     continue
+                }
+                let hingeLayers = root.childIDs.compactMap { film.layer($0) }.filter {
+                    $0.tags.contains("director:hinge-correction") && $0.hasSmartShapes
+                }
+                if !hingeLayers.isEmpty {
+                    filmAgent.steps.append("\(role.name) · \(hingeLayers.count) 处肘膝已绑定可编辑的角度纠形")
                 }
                 for note in try DirectorStage.trailNotes(parts,root:root,index:i,in:film) {
                     filmAgent.steps.append(note)
@@ -2238,21 +2282,10 @@ extension AppModel {
                 }
             }
             if paragraph {
-                do {
-                    let cuts = board.cuts(seconds)
-                    for index in drawnMouths.keys.sorted() {
-                        guard script.sources.indices.contains(index), case .drawing = script.sources[index],
-                              let target = timedSpeakers[index] else { continue }
-                        let pupilKeys = try FilmAgentStory.performDrawing(target,for:index,name:board.cast[index].name,
-                            guide:eyeGuides[index],cuts:cuts,slots:pictureSlots,roles:roles,in:&film)
-                        if pupilKeys > 0 {
-                            filmAgent.steps.append("\(board.cast[index].name) · 瞳孔视线 · \(pupilKeys) 个节点关键帧，独立于眨眼")
-                        }
-                    }
-                    if !drawnMouths.isEmpty {
-                        filmAgent.steps.append("原画口型 \(drawnMouths.count) 位 · 可编辑眼眉 \(eyeGuides.count) 位")
-                    }
-                }
+                var prepared = timedSpeakers
+                if let speaker { prepared[0] = speaker }
+                let faceNotes = try stageFaces(prepared,in:&film)
+                filmAgent.steps.append(contentsOf:faceNotes)
                 if film.layers.contains(where:{ $0.tags.contains("film-mouth-expression") }) {
                     filmAgent.steps.append("表情已按镜头写入口型画稿 · 与对白开合分轨")
                 }
@@ -2289,7 +2322,7 @@ extension AppModel {
             try ProjectFile.validate(film)
             let lightNotes = try DirectorStage.lightNotes(board,brief:brief,seconds:seconds,in:film)
             filmAgent.steps.append(contentsOf:lightNotes)
-            let gestureNotes = try DirectorStage.gestureNotes(board,seconds:seconds,in:film)
+            let gestureNotes = try DirectorStage.gestureNotes(board,seconds:seconds,repair:script.shotRepair,in:film)
             filmAgent.steps.append(contentsOf:gestureNotes)
             let cameraNotes = try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film)
             filmAgent.steps.append(contentsOf:cameraNotes)
@@ -2682,7 +2715,7 @@ extension AppModel {
             guard try DirectorStage.lightNotes(board,brief:brief,seconds:seconds,in:film) == lightNotes else {
                 throw DirectionFailure("声音制作后光色接力已变化，未保存。")
             }
-            guard try DirectorStage.gestureNotes(board,seconds:seconds,in:film) == gestureNotes else {
+            guard try DirectorStage.gestureNotes(board,seconds:seconds,repair:script.shotRepair,in:film) == gestureNotes else {
                 throw DirectionFailure("声音制作后表演时段已变化，未保存。")
             }
             guard try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film) == cameraNotes else {

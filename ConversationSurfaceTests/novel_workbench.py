@@ -273,4 +273,49 @@ assert "run.deliveries.filter { $0.requiresAttention }" in run
 assert "delivery.reviewPending" in chat and "localRecheck:progress.plan.id" in chat
 assert "storyButtons(inMenu:true)" in chat and "storyButtons(inMenu:false)" in chat
 assert "含重试最多 8 次请求" not in chat
+# The hinge model must agree with blending two rotated unit vectors.
+# Check the authored stops, including both directions and exact rest.
+from math import sin, cos, radians, sqrt
+ordered(stage, "static func hingeGain(", "1-4*weight*(1-weight)*sine*sine",
+        "min(0.14", "static func bindHingeCorrection(", "MeshBuilder.triangle(",
+        "terminal<1e-6", "2.5/sample.radial.length", "SmartShapeTrack(driver:ids[1]",
+        "draft.validateSmartShapes", "layer=draft", "layer.weightOverrides = Dictionary",
+        "bindHingeCorrection(limb,to:&layer)")
+for w in range(101):
+    weight = w/100
+    for angle in range(-120,121):
+        a = radians(angle)
+        blended = abs((1-weight)+weight*complex(cos(a),sin(a)))
+        scale = sqrt(max(.25,1-4*weight*(1-weight)*sin(a/2)**2))
+        assert abs(scale-blended)<1e-12
+        gain = min(.14,max(0,1/scale-1))
+        assert blended <= blended*(1+gain) <= 1+1e-12
+        if angle == 0 or w in (0,100):
+            assert gain < 1e-12
+
+# One clock and a single cast binding for both review rounds and delivery.
+ordered(movie, "func stageFaces(", "FilmAgentStory.performDrawing(", "shots:board.shots",
+        "repair:script.shotRepair", "func inspect(", "stageFaces([:],in:&posed)",
+        "worker.reviewFrames(reviewCopy", "try await inspect(film)", "try await inspect(film,repair:",
+        "DirectorStage.turnChecks(", "motionWarnings[result.shot", "try stageFaces(prepared,in:&film)")
+ordered(service, "func listenerGain(", "actor == cue.actor, cue.timing == nil, gain.isAmplitude",
+        "blocking[i].start == blocking[i].end")
+ordered(stage, "guard !times.isEmpty,(p.layers.count+p.bones.count)", "if let floor = stationaryFloor",
+        "toe.distance(to:anchor)", "p = draft", "let stationary = !walking", "var planted = p",
+        "stationaryFloor:stationary", "if bridge != nil { p = planted; break }", "static func turnChecks(")
+ordered(story, "static func listening(", "if role == actor { return nil }", "right != mirrored",
+        "window.start+2,window.peak-1", "pose(window.release,delta)", "pose(last,.zero)",
+        "try track.validate(for:art)", "listeners.append(listener)", "response.start,response.peak")
+# Exhaust every legal short response window. Peaks and releases must never
+# duplicate a pupil key, including at a 0% start and 100% finish.
+for last in range(23,40):
+    for start in range(last-7):
+        for peak in range(start+3,last-4):
+            for release in range(peak+2,last-2):
+                for end in range(release+3,last+1):
+                    arrival = min(start+2,peak-1)
+                    keys = [0]+([start] if start else [])+[arrival,release]+([end] if end<last else [])+[last]
+                    assert sorted(set(keys)) == keys and start < arrival < peak
+                    assert .73*1.1 < 1
+print("PASS source + math: 24341 hinge samples, reaction clocks, review and turn fallback wiring")
 print("PASS source + index reference: local continuity protections, binding fallback, episode review and recovery")

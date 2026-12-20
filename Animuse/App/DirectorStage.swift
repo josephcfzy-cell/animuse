@@ -517,6 +517,64 @@ enum DirectorStage {
         overlay.bindingMode = .rigid
     }
 
+    // Linear skinning contracts a vector at an elbow or knee by
+    // |(1-w) + w exp(i angle)|. Counter only the loss near the hinge.
+    // The rest mesh and all bone lengths remain untouched.
+    static func hingeGain(weight:Double,degrees:Double) -> Double {
+        guard weight.isFinite,degrees.isFinite,weight>0,weight<1 else { return 0 }
+        let half=min(abs(degrees),120)*Angle.deg2rad*0.5
+        let sine=sin(half)
+        let scale=sqrt(max(0.25,1-4*weight*(1-weight)*sine*sine))
+        return min(0.14,max(0,1/scale-1))
+    }
+
+    /// Only freshly installed director limbs have this exact palette.
+    /// Record sparse local deltas on the existing editable Smart Shape track.
+    static func bindHingeCorrection(_ limb:DirectorPart.Limb,to layer:inout Layer) {
+        let ids=layer.boundBoneIDs
+        guard (2...3).contains(ids.count),layer.bindingMode == .smooth,
+              layer.smartShapes == nil,layer.pointAnimation == nil,
+              let art=layer.art,let weights=layer.weightOverrides,
+              limb.valid(from:layer.pivot,in:layer.bounds) else { return }
+        let radius=min(42,min(limb.hinge.distance(to:layer.pivot),limb.hinge.distance(to:limb.tip))*0.48)
+        guard radius>=6 else { return }
+        let grid=layer.meshSpec()
+        let points=PointEditing.points(in:art)
+        guard (1...4096).contains(points.count) else { return }
+        var samples=[(index:Int,radial:Vec2,blend:Double,falloff:Double)]()
+        for (index,point) in points.enumerated() {
+            let radial=point.position-limb.hinge
+            let distance=radial.length
+            guard distance>0.001,distance<radius else { continue }
+            var lower=0.0,terminal=0.0,upper=0.0
+            for (slot,factor) in MeshBuilder.triangle(at:point.position,bounds:grid.bounds,columns:grid.columns,rows:grid.rows) where factor>0 {
+                guard let row=weights[slot] else { return }
+                upper += factor*(row[ids[0]] ?? 0)
+                lower += factor*(row[ids[1]] ?? 0)
+                if ids.count==3 { terminal += factor*(row[ids[2]] ?? 0) }
+            }
+            // Do not touch a wrist, a palm or the sole of a planted foot.
+            guard terminal<1e-6,abs(upper+lower-1)<1e-5,min(upper,lower)>0.015 else { continue }
+            let u=min(1,(radius-distance)/(radius*0.45))
+            samples.append((index,radial,lower,u*u*(3-2*u)))
+        }
+        guard !samples.isEmpty,samples.count<=512 else { return }
+        let stops:[SmartShapeStop]=[-120.0,-90,-60,-30,30,60,90,120].map { angle in
+            let offsets=samples.map { sample -> Vec2 in
+                let gain=hingeGain(weight:sample.blend,degrees:angle)
+                return sample.radial*(sample.falloff*min(gain,2.5/sample.radial.length))
+            }
+            return SmartShapeStop(angle:angle,indices:samples.map { $0.index },deltas:offsets,strength:1,easing:.linear)
+        }
+        var draft=layer
+        draft.smartShapes=[SmartShapeTrack(driver:ids[1],topology:art.pointTopology,stops:stops)]
+        guard (try? draft.validateSmartShapes(bones:Set(ids))) != nil,
+              draft.smartOffsets(in:art,rotations:[ids[1]:0]).isEmpty,
+              draft.smartOffsets(in:art,rotations:[ids[1]:90]).values.contains(where:{ $0.length>0.05 }) else { return }
+        draft.tags.append("director:hinge-correction")
+        layer=draft
+    }
+
     static func install(_ source:Source, name:String, index:Int, original:Project, into p:inout Project,
                         reusingShadow:Int? = nil) throws -> Rig {
         // Preflight before even adding the shadow: malformed cutouts must
@@ -556,6 +614,9 @@ enum DirectorStage {
                             let weights = limb.weights(at:point,from:part.pivot)
                             return (i,Dictionary(uniqueKeysWithValues:zip(ids,weights)))
                         })
+                        if part.trail == nil,["近臂","远臂","近腿","远腿"].contains(part.joint) {
+                            bindHingeCorrection(limb,to:&layer)
+                        }
                     }
                 }
                 joints[part.joint] = p.layers.count
@@ -916,14 +977,14 @@ enum DirectorStage {
         return matrix.apply(pose.boneTail(foot))
     }
 
-    /// Solve both target legs to already verified world-space toes in the
-    /// source drawing. One vertical pelvis adjustment must reach both feet.
+    /// Walking already has a support proof. For an in-place turn require
+    /// both source toes to stay on the stage floor for the entire shot.
     static func matchTurnFeet(from source:Rig,to target:Rig,cut:Range<Int>,shutter:Bool = false,
-                              in p:inout Project) throws -> Bool {
+                              stationaryFloor:Double? = nil,in p:inout Project) throws -> Bool {
         guard source.base != target.base,cut.count <= 360,cut.count >= 3 else { return false }
         let clock = p.frameClock
         let times = try drawnWalkSampleTimes(cut,in:p,shutter:shutter)
-        guard (p.layers.count+p.bones.count)*times.count <= 480_000 else { return false }
+        guard !times.isEmpty,(p.layers.count+p.bones.count)*times.count <= 480_000 else { return false }
         let start = Pose(project:p,time:clock.seconds(cut.lowerBound))
         let root = p.layers[target.base]
         guard root.parentID == nil,let initial = start.layerTransform[root.id] else { return false }
@@ -971,6 +1032,10 @@ enum DirectorStage {
                       abs(layer.anim.rotation.value(at:time)) < 1e-7,
                       abs(layer.anim.scaleX.value(at:time)-1) < 1e-7,
                       abs(layer.anim.scaleY.value(at:time)-1) < 1e-7 else { return false }
+                if let floor = stationaryFloor {
+                    guard let anchor = turnToe(source,joint:leg.joint,pose:start),
+                          abs(anchor.y-floor) <= 12, toe.distance(to:anchor) < 1e-4 else { return false }
+                }
                 let ankle = inverse.apply(toe)-leg.toeFromAnkle
                 let a = p.bones[leg.chain[0]], b = p.bones[leg.chain[1]]
                 guard let interval = drawnReachInterval(hip:leg.hip,ankle:ankle,upper:a.length,lower:b.length)
@@ -2677,7 +2742,7 @@ enum DirectorStage {
         guard meaningful else { throw bad }
     }
 
-    static func gestureNotes(_ board:DirectorBoard,seconds:Int,in p:Project) throws -> [String] {
+    static func gestureNotes(_ board:DirectorBoard,seconds:Int,repair:DirectorShotRepair? = nil,in p:Project) throws -> [String] {
         guard board.shots.contains(where:{ $0.gestureTiming != nil || $0.listenerReaction != nil }) else { return [] }
         try board.validateClock(seconds)
         let cuts = board.cuts(seconds)
@@ -2709,6 +2774,7 @@ enum DirectorStage {
                       board.cast.indices.contains(cue.toward), shot.end.indices.contains(cue.actor),
                       shot.end.indices.contains(cue.toward), cue.actor != cue.toward else { throw fail }
                 let (root,part) = try channels(cue.actor,"头",fail)
+                let responseGain = repair?.listenerGain(i,actor:cue.actor) ?? 1
                 let track = part.anim.rotation
                 let keys = track.keys.filter { $0.time >= Double(cut.lowerBound)/24 && $0.time < Double(cut.upperBound)/24 }
                 guard !track.isMuted, !track.isDiscrete, track.modifier == nil, keys.count == cut.count else { throw fail }
@@ -2719,13 +2785,16 @@ enum DirectorStage {
                     let scale = root.anim.scaleX.value(at:t)
                     let direction = scale < 0 ? -toward : toward
                     let u = Double(f-cut.lowerBound)/Double(cut.count-1)
-                    let expected = -3*side*sin(Double.pi*u)+direction*window.tilt(f)
+                    let expected = -3*side*sin(Double.pi*u)+direction*window.tilt(f)*responseGain
                     let hold = i < cuts.count-1 && f == cut.upperBound-1
                     // Idle motion is linearly sampled at >=24 intervals, so
                     // allow the interpolation error of its 3-degree sine.
                     guard scale.isFinite, abs(scale) > 0.0001, key.time == t,
                           key.easing == (hold ? .segmentStep : .linear), key.motion == nil,
                           key.curveWindow == nil, abs(key.value-expected) < 0.04 else { throw fail }
+                }
+                if responseGain != 1 {
+                    notes.append("镜 \(i+1) · 听者反应幅度返修至 \(Int((responseGain*100).rounded()))% · 已逐帧核对")
                 }
                 let pair = board.cast[cue.actor].name+" → "+board.cast[cue.toward].name
                 notes.append("镜 \(i+1) · \(pair) · 听者反应 F\(window.start)→F\(window.end) · 保持 F\(window.peak)–F\(window.release)")
@@ -4054,7 +4123,7 @@ enum DirectorStage {
                             travel = Double(blocking[run.upperBound-1].end[i]-blocking[run.lowerBound].start[i])*19.2
                         } else { travel = Double(end[i]-from[i])*19.2 }
                         let authored=shot.originalPerformance?.contains(where:{$0.actor==i}) == true
-                        let gain=authored ? 1 : (shotRepair?.gestures[k]?[i]?.factor(moderated:shotRepair?.moderated==true) ?? 1)
+                        let gain=(authored || shot.listenerReaction?.actor == i) ? 1 : (shotRepair?.gestures[k]?[i]?.factor(moderated:shotRepair?.moderated==true) ?? 1)
                         if gain != 1 {
                             let joint=shot.moves[i]=="挥手" ? "近臂" : "头"
                             guard passage[i]==nil,matched[k]?.actor != i,rigs[i].joints[joint] != nil else {
@@ -4153,12 +4222,13 @@ enum DirectorStage {
                 let base = p.layers[head].anim.rotation
                 let toward = from[target] > from[actor] ? 1.0 : -1.0
                 let rootScale = p.layers[rigs[actor].base].anim.scaleX
+                let responseGain = shotRepair?.listenerGain(k,actor:actor) ?? 1
                 for f in cut {
                     try Task.checkCancellation()
                     let time = p.frameClock.seconds(f)
                     // A profile can still be reflected after the previous walk.
                     let sign = rootScale.value(at:time) < 0 ? -toward : toward
-                    let lean = sign*window.tilt(f)
+                    let lean = sign*window.tilt(f)*responseGain
                     p.layers[head].anim.rotation.setKey(time:time,value:base.value(at:time)+lean,easing:.linear)
                 }
             }
@@ -4433,6 +4503,9 @@ enum DirectorStage {
             }
             for (shot,actors) in shotRepair.gestures {
                 for (actor,gain) in actors {
+                    // A listener has a partner-dependent envelope. gestureNotes
+                    // reads every key against it after staging, including cuts.
+                    if board.shots[shot].listenerReaction?.actor == actor { continue }
                     if board.shots[shot].originalPerformance?.contains(where:{$0.actor==actor}) == true {
                         guard p.layers[rigs[actor].base].tags.contains("director:visual-original-performance-repair:\(shot+1):\(gain.rawValue)") else { throw DirectionFailure("原创动作返修未通过曲线回读。") }
                         continue
@@ -4496,7 +4569,7 @@ enum DirectorStage {
         try ProjectFile.validate(p)
         _ = try lightNotes(board,brief:brief,seconds:seconds,in:p)
         _ = try timedLensNotes(board,brief:brief,seconds:seconds,in:p)
-        _ = try gestureNotes(board,seconds:seconds,in:p)
+        _ = try gestureNotes(board,seconds:seconds,repair:shotRepair,in:p)
         _ = try handshakeNotes(board,seconds:seconds,in:p)
         _ = try throwNotes(board,seconds:seconds,in:p)
         _ = try handoffNotes(board,seconds:seconds,in:p)
@@ -5411,11 +5484,15 @@ enum DirectorStage {
                         let turnAngle = view.angle == .front ? 45.0 : 110.0
                         let backEnd = view.angle == .back ? cut.upperBound : nil
                         var bridge: [Layer]?
-                        if walking && contact {
-                            let attempts = run != nil ? [true] : (certified ? [true,false] : [false])
+                        let stationary = !walking && turnLegNames.allSatisfy {
+                            primaryRig.drawnLimbs[$0]?.count == 3 && rig.drawnLimbs[$0]?.count == 3
+                        }
+                        if (walking && contact) || stationary {
+                            let attempts = run != nil ? [true] : ((certified || stationary) ? [true,false] : [false])
                             for shutter in attempts {
                                 var planted = p
-                                guard try matchTurnFeet(from:primaryRig,to:rig,cut:cut,shutter:shutter,in:&planted)
+                                guard try matchTurnFeet(from:primaryRig,to:rig,cut:cut,shutter:shutter,
+                                                        stationaryFloor:stationary ? 869+Double(actor)*11 : nil,in:&planted)
                                 else { continue }
                                 let times: [Double]? = shutter ? try turnExposureSamples(span,in:planted).map(\.time) +
                                     [clock.seconds(span.upperBound)] : nil
@@ -5423,6 +5500,9 @@ enum DirectorStage {
                                     bridge = try angleBridge(from:primaryRig,to:rig,span:span,angle:turnAngle,
                                                              carrying:prop != nil,backEnd:backEnd,followMotion:true,
                                                              ground:true,motionTimes:times,in:&planted)
+                                } catch is DirectionFailure where stationary {
+                                    // Discard the isolated draft and try a lighter clock.
+                                    try Task.checkCancellation()
                                 } catch is PerspectiveTurnError {
                                     // The added registration contour or denser
                                     // clock can exceed the solver's budget.
@@ -5463,21 +5543,36 @@ enum DirectorStage {
         return output
     }
 
-    static func walkingTurnNotes(_ board:DirectorBoard,seconds:Int,in p:Project) -> [String] {
+    struct TurnCheck {
+        let shot:Int
+        let note:String
+        let warning:String?
+    }
+
+    static func turnChecks(_ board:DirectorBoard,seconds:Int,in p:Project) -> [TurnCheck] {
         let cuts = board.cuts(seconds)
         return board.shots.enumerated().compactMap { index,shot in
             guard shot.turnIntoView == true,let view = shot.actorView,
-                  shot.moves.indices.contains(view.actor),shot.moves[view.actor] == "前行" else { return nil }
+                  shot.moves.indices.contains(view.actor),cuts.indices.contains(index) else { return nil }
+            let action = shot.moves[view.actor] == "前行" ? "走动转身" : "原地转身"
             let start = p.frameClock.seconds(DirectorBoard.actorTurnSpan(cuts[index]).lowerBound)
             let bridge = p.layers.first { layer in
                 layer.anim.opacity.keys.first?.time == start &&
                     (layer.tags.contains("director:turn-grounded") || layer.tags.contains("director:turn-grounded-shutter"))
             }
+            let message:String
+            let warning:String?
             if bridge?.tags.contains("director:turn-grounded-shutter") == true {
-                return "镜 \(index+1) · 走动转身核对了曝光采样点的双视角脚尖落点"
+                message = action+"核对了曝光采样点的双视角脚尖落点"
+                warning = nil
+            } else if bridge != nil {
+                message = action+"逐帧核对了两个视角的脚尖落点"
+                warning = action+"仅通过整帧核对，请复核快门曝光期间的脚底。"
+            } else {
+                message = action+"使用普通转身过渡，未核实脚尖落点"
+                warning = action+"未核实脚尖落点，请检查滑步或悬空。"
             }
-            if bridge != nil { return "镜 \(index+1) · 走动转身逐帧核对了两个视角的脚尖落点" }
-            return "镜 \(index+1) · 使用普通转身过渡，这个镜头未通过脚尖落点核对"
+            return TurnCheck(shot:index,note:"镜 \(index+1) · "+message,warning:warning)
         }
     }
 

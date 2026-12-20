@@ -428,6 +428,15 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
                 return part
             }
         }
+        let fallback = try XCTUnwrap(DirectorStage.turnChecks(board,seconds:9,in:p).first)
+        XCTAssertEqual(fallback.shot,1)
+        XCTAssertNotNil(fallback.warning)
+        let planted = try DirectorStage.compile(board,brief:"连续转身，正面镜头",seconds:9,
+            sources:[.drawing(withShoes(original))],original:Project(),includeScenery:false,
+            actorAngles:[view:withShoes(front)])
+        let proof = try XCTUnwrap(DirectorStage.turnChecks(board,seconds:9,in:planted).first)
+        XCTAssertNil(proof.warning)
+        XCTAssertTrue(proof.note.contains("原地转身"))
         let brief = "剧情成片：林舟向右侧身走。行走接切，林舟向右边走边转身，正面全景。林舟停步。"
         var joined = walkingBoard
         joined.shots[0].moves = ["前行"]
@@ -494,6 +503,10 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         let original = rig("侧面",scale:1,y:860,in:&p)
         let alternate = rig("正面",scale:0.9,y:854,in:&p)
         let unchanged = p
+        XCTAssertFalse(try DirectorStage.matchTurnFeet(from:original,to:alternate,cut:0..<48,
+                                                      stationaryFloor:869,in:&p))
+        XCTAssertEqual(p.layers,unchanged.layers)
+        XCTAssertEqual(p.bones,unchanged.bones)
         XCTAssertTrue(try DirectorStage.matchTurnFeet(from:original,to:alternate,cut:0..<48,in:&p))
         XCTAssertEqual(p.layers[original.base],unchanged.layers[original.base])
         XCTAssertEqual(p.layers[alternate.base].anim.x,unchanged.layers[alternate.base].anim.x)
@@ -1095,6 +1108,25 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertEqual(aligned(try head(edit,"阿洛").anim,with:other,
                                tracks:[\.x,\.y,\.rotation,\.scaleX,\.scaleY,\.opacity,\.switchIndex]),other)
         XCTAssertEqual(aligned(edit.camera,with:base.camera,tracks:[\.zoom,\.x,\.y]),base.camera)
+        let finding = DirectorVisualReview.Shot(shot:2,issues:[.action],gestures:[.init(actor:0,gain:.softer)])
+        let repair = try DirectorShotRepair.plan([finding],board:board,brief:"灯塔湾")
+        var repaired = try DirectorStage.compile(board,brief:"灯塔湾",seconds:12,sources:sources,
+            original:input,includeScenery:false,shotRepair:repair)
+        let revised = try head(repaired,"林舟")
+        XCTAssertEqual(revised.anim.rotation.value(at:t)-a.anim.rotation.value(at:t),8.4,accuracy:0.15)
+        XCTAssertThrowsError(try DirectorStage.gestureNotes(board,seconds:12,in:repaired))
+        let drawing = try decode.decode(DirectorDrawing.Speaking.self,from:DrawnVoiceFixture.drawing(left:false)).checked()
+        let target = try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:drawing.poses,in:&repaired)
+        board.shots[1].listenerReaction?.expression = "开心"
+        _ = try FilmAgentStory.performDrawing(target,for:0,name:"林舟",guide:drawing.guide,cuts:board.cuts(12),
+            slots:[],roles:[:],shots:board.shots,repair:repair,in:&repaired)
+        let eyes = try XCTUnwrap(repaired.layers.first { $0.name == "林舟 · 眼神" })
+        XCTAssertEqual(eyes.anim.scaleY.value(at:t),1-0.48*0.7,accuracy:0.001)
+        XCTAssertNoThrow(try DirectorStage.gestureNotes(board,seconds:12,repair:repair,in:repaired))
+        XCTAssertThrowsError(try DirectorShotRepair(gestures:[1:[1:.stronger]]).validate(board:board,brief:"灯塔湾"))
+        XCTAssertThrowsError(try DirectorShotRepair(gestures:[1:[0:.earlier]]).validate(board:board,brief:"灯塔湾"))
+        board.shots[1].listenerReaction?.timing = .init(start:5,peak:40,release:70,end:95)
+        XCTAssertThrowsError(try DirectorShotRepair.plan([finding],board:board,brief:"灯塔湾"))
         board.shots[1].listenerReaction = .init(actor:0,toward:0)
         XCTAssertThrowsError(try board.checked(brief:"灯塔湾"))
     }

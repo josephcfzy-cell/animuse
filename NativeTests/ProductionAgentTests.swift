@@ -2,6 +2,58 @@ import XCTest
 @testable import Animuse
 
 final class ProductionAgentTests:XCTestCase {
+    func testSmartHingeUsesOnlyBlendedAnchorsAndKeepsNeutralArtwork() throws {
+        let limb = DirectorPart.Limb(hinge:Vec2(0,50),tip:Vec2(0,100))
+        let shape = VectorShape(fillHex:"#336699",commands:[
+            .move(Vec2(-10,0)),.line(Vec2(10,0)),.line(Vec2(10,50)),
+            .line(Vec2(10,100)),.line(Vec2(-10,100)),.line(Vec2(-10,50)),.close])
+        var layer = DirectorStage.vector("近臂",[shape],1)
+        let ids = [UUID(),UUID()]
+        layer.pivot = .zero
+        layer.boundBoneIDs = ids
+        layer.bindingMode = .smooth
+        let grid = layer.meshSpec()
+        let vertices = MeshBuilder.grid(bounds:grid.bounds,columns:grid.columns,rows:grid.rows).positions
+        layer.weightOverrides = Dictionary(uniqueKeysWithValues:vertices.enumerated().map { i,v in
+            (i,Dictionary(uniqueKeysWithValues:zip(ids,limb.weights(at:v,from:.zero))))
+        })
+        let art = try XCTUnwrap(layer.art)
+        DirectorStage.bindHingeCorrection(limb,to:&layer)
+        let track = try XCTUnwrap(layer.smartShapes?.first)
+        XCTAssertEqual(track.driver,ids[1])
+        XCTAssertEqual(track.stops.count,8)
+        XCTAssertTrue(track.stops.allSatisfy { $0.indices == [2,5] })
+        try layer.validateSmartShapes(bones:Set(ids))
+        XCTAssertTrue(layer.smartOffsets(in:art,rotations:[ids[1]:0]).isEmpty)
+        let bend = layer.smartOffsets(in:art,rotations:[ids[1]:90])
+        XCTAssertEqual(bend,layer.smartOffsets(in:art,rotations:[ids[1]:-90]))
+        XCTAssertEqual(bend.count,2)
+        XCTAssertTrue(bend.values.allSatisfy { $0.length > 0 && $0.length <= 1.401 })
+        let installed = layer
+        DirectorStage.bindHingeCorrection(limb,to:&layer)
+        XCTAssertEqual(layer,installed)
+        XCTAssertEqual(DirectorStage.hingeGain(weight:0.5,degrees:60),0.14,accuracy:1e-8)
+        XCTAssertEqual(DirectorStage.hingeGain(weight:1,degrees:90),0)
+    }
+
+    func testListenerUsesPicturePartnerReflectionAndExplicitCue() throws {
+        var shot = DirectorBoard.Shot(beat:"回头看",lens:"全景",moves:["静候","静候","静候"],end:[20,50,80],weight:1)
+        let slots:[FilmAgentStory.VoicePlan.Slot] = [
+            .init(frames:0..<30,actor:"甲",text:"来"),.init(frames:30..<72,actor:"丙",text:"好")]
+        func gaze(_ mirrored:Bool = false) -> FilmAgentStory.Listening? {
+            FilmAgentStory.listening(1,shot:shot,cut:24..<72,slots:slots,roles:[0:0,1:2],mirrored:mirrored)
+        }
+        XCTAssertEqual(gaze()?.localX,1)
+        XCTAssertEqual(gaze(true)?.localX,-1)
+        shot.listenerReaction = .init(actor:1,toward:0,expression:"担心")
+        XCTAssertEqual(gaze()?.localX,-1)
+        XCTAssertEqual(gaze()?.expression,"担心")
+        XCTAssertNotNil(gaze()?.window)
+        shot.listenerReaction?.expression = "未知"
+        XCTAssertNil(gaze()?.expression)
+        XCTAssertNil(FilmAgentStory.listening(1,shot:shot,cut:24..<72,slots:slots,roles:[0:0,1:1],mirrored:false))
+    }
+
     func testSeriesDeliveryKeepsOldJobsAndNamesTheJoinedMovie() throws {
         let single = try FilmEpisodePlan("林舟回家。")
         let old = FilmSeriesProgress(plan:single)
