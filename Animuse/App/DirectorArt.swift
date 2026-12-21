@@ -976,7 +976,8 @@ struct DirectorDrawing:Decodable {
         private let faceInk: [Int]?
         private let pupilInk: Int?
         private let expressionInk:[String:String]?
-        private enum CodingKeys: String, CodingKey { case pieces, mouths, faceInk, pupilInk, expressionInk }
+        private let jawInk:[Int]?
+        private enum CodingKeys: String, CodingKey { case pieces, mouths, faceInk, pupilInk, expressionInk, jawInk }
         init(from decoder: Decoder) throws {
             let box = try decoder.container(keyedBy:CodingKeys.self)
             pieces = try box.decode([Piece].self,forKey:.pieces)
@@ -986,6 +987,7 @@ struct DirectorDrawing:Decodable {
             faceInk = try? box.decode([Int].self,forKey:.faceInk)
             pupilInk = try? box.decode(Int.self,forKey:.pupilInk)
             expressionInk = try? box.decode([String:String].self,forKey:.expressionInk)
+            jawInk = try? box.decode([Int].self,forKey:.jawInk)
         }
         static let instructions = """
         Leave the mouth out of the head artwork. Add a second top-level JSON field named "mouths".
@@ -1014,6 +1016,13 @@ struct DirectorDrawing:Decodable {
         Use this actor's own palette. These are separate expression drawings. Never bake them
         into the resting head or mouths. Leave room for motion, keep them entirely on the face,
         clear of every eye, mouth and each other. Omit any mark without sufficient room.
+        For an exposed profile chin, add optional top-level "jawInk": an array of 1–4 distinct
+        zero-based path indices in 头. Mark all broad face fills forming the chin silhouette,
+        including its outer ink. Each must extend from the eye through the lips, with a curved
+        bottom anchor or handle below the mouth. Keep the neck, hair and facial marks separate.
+        Omit jawInk for a covered chin or if the contour indices are uncertain.
+        You may add a separate "strain" contour to expressionInk: one taut angular alternative
+        to the cheek fold for an outburst or suppressed sob. Keep it in the same cheek area.
         """
 
         // Store only plain paint and the short command stream. No provider
@@ -1047,7 +1056,9 @@ struct DirectorDrawing:Decodable {
             var pupilInk: Int? = nil
             var accents:[String:Accent]? = nil
 
-            static let channels=["cheek","nostril","chin","tear"]
+            var jawInk:[Int]? = nil
+
+            static let channels=["cheek","nostril","chin","tear","strain"]
             var validAccents:Bool {
                 guard let accents else { return true }
                 return accents.count<=Self.channels.count &&
@@ -1153,6 +1164,19 @@ struct DirectorDrawing:Decodable {
                   brow.maxY <= eye.minY, eye.maxY < mouths.minY else { return nil }
             let pupil = pupilInk.flatMap { (1...3).contains($0) && $0 < counts[0] ? $0 : nil }
             var guide=Guide(eyes:counts[0],brows:counts[1],pupilInk:pupil)
+            // A repaired or split contour can shift every subsequent
+            // index. Drop this optional binding unless numbering survived.
+            if let jawInk,(1...4).contains(jawInk.count),Set(jawInk).count==jawInk.count,
+               source.paths.count==shapes.count,
+               source.paths.allSatisfy({ contoursAsWritten($0).count==1 &&
+                   DirectorDrawing.usableContour(DirectorDrawing.moved(contourAsWritten($0),by:offset)) }),
+               jawInk.allSatisfy({ $0>=0 && $0<shapes.count-counts[0]-counts[1] }) {
+                let locks=source.locks(offset:offset) ?? []
+                if locks.allSatisfy({ lock in
+                    lock.first>=0 && (1...5).contains(lock.count) && lock.first<=shapes.count-lock.count &&
+                    Set(jawInk).isDisjoint(with:lock.first..<(lock.first+lock.count))
+                }) { guide.jawInk=jawInk.sorted() }
+            }
             if let expressionInk {
                 var accents=[String:Accent]()
                 for key in Guide.channels {
@@ -1781,6 +1805,29 @@ struct DirectorDrawing:Decodable {
             }
             return winding != 0
         }
+    }
+
+    // Validate the indexed face planes on the assembled, possibly
+    // mirrored artwork. A small nose, eyelash, tuft or detached patch
+    // cannot qualify simply by lying in the lower half of the head.
+    static func jawSupport(_ ids:[Int],art:VectorArt,eye:Rect,lip:Rect) -> Bool {
+        guard (1...4).contains(ids.count),Set(ids).count==ids.count,ids.allSatisfy(art.shapes.indices.contains)
+        else { return false }
+        for i in ids {
+            let shape=art.shapes[i]
+            let ring=LiveCloth.polygon(shape)
+            let bounds=Rect.bounding(points:ring)
+            guard ring.count>=3,shape.opacity>=0.99,HexColor.parse(shape.fillHex).a>=0.99,
+                  shape.liquidHollow != true,bounds.width>=lip.width,bounds.height>=eye.height*2,
+                  bounds.maxY>lip.center.y+lip.height*0.30 else { return false }
+            let plane=ArtProbe(slot:i,layer:"头",owner:"头",ring:ring,bounds:bounds,field:nil)
+            guard plane.contains(eye.center,includeEdge:false),
+                  [-0.18,0,0.18].allSatisfy({ dx in
+                      plane.contains(lip.center+Vec2(dx*lip.width,0),includeEdge:false) &&
+                      plane.contains(lip.center+Vec2(dx*lip.width,0.23*lip.height),includeEdge:false)
+                  }) else { return false }
+        }
+        return true
     }
 
     /// Require the entire swept box of a small expression drawing to sit

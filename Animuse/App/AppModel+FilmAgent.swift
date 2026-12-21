@@ -2771,6 +2771,9 @@ extension AppModel {
                         let mouth=owner.childIDs.contains { project.layer($0)?.tags.contains("film-face-phrase")==true }
                         var channels=[eyeGuides[index] != nil ? "眉眼" : "",mouth ? "嘴角" : ""].filter { !$0.isEmpty }
                         if let face=project.layer(owner.parentID) {
+                            if project.layer(face.childIDs.first)?.tags.contains("film-jaw-mesh")==true {
+                                channels.append("下颌轮廓")
+                            }
                             for child in face.childIDs {
                                 if let layer=project.layer(child),layer.tags.contains(where:{ $0.hasPrefix("film-accent-") }) {
                                     channels.append(layer.name.replacingOccurrences(of:"表情 · ",with:""))
@@ -2792,7 +2795,7 @@ extension AppModel {
             }
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
-                (board.originalLook == nil || saved?.faceReviewVersion == 5)
+                (board.originalLook == nil || saved?.faceReviewVersion == 6)
             var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil
             if pixelReview && !cachedVisualApproved {
                 guard let originalSets = script.originalSets, let originalProps = script.originalProps,
@@ -2916,7 +2919,7 @@ extension AppModel {
                     progress?.props = script.originalProps ?? [:]
                     progress?.repair = script.shotRepair
                     progress?.visualPassed = true
-                    progress?.faceReviewVersion = 5
+                    progress?.faceReviewVersion = 6
                     for (i,source) in script.sources.enumerated() {
                         if case .drawing(let parts) = source {
                             let previous = progress?.actors[i]
@@ -3653,9 +3656,11 @@ extension AppModel {
                             if generated,paragraph,board.originalLook != nil,edits[i] == nil,protectedShot == nil,
                                let k=proofCuts.firstIndex(where:{ $0.lowerBound==startFrame }),
                                levels.count<=proofCuts[k].count,board.shots.indices.contains(k),
-                               FilmAgentStory.FacePhrase(actor:index,shot:board.shots[k],cut:proofCuts[k],cue:slot.acting) != nil {
-                                FilmAgentStory.followSpeech(levels,target:target,startFrame:startFrame,in:&film)
-                                if voice.motion.source != .energy,let active=voice.motion.active {
+                               proofCuts[k].count>=12,FilmAgentStory.FacePhrase.eligible(actor:index,shot:board.shots[k]) {
+                                let phrase=FilmAgentStory.FacePhrase(actor:index,shot:board.shots[k],cut:proofCuts[k],cue:slot.acting)
+                                FilmAgentStory.followSpeech(levels,target:target,startFrame:startFrame,guide:eyeGuides[index],
+                                                            withAccent:phrase != nil,in:&film)
+                                if phrase != nil,voice.motion.source != .energy,let active=voice.motion.active {
                                     FilmAgentStory.shapeSpeechTransitions(levels,target:target,startFrame:startFrame,active:active,in:&film)
                                 }
                             }

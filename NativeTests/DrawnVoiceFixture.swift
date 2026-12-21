@@ -923,13 +923,14 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         }
     }
 
-    func testEmotionalInkFollowsSpeechAndKeepsTheHeadRegistered() throws {
+    private func emotionalDrawing() throws -> [String:Any] {
         var json=try XCTUnwrap(JSONSerialization.jsonObject(with:DrawnVoiceFixture.drawing(left:false,guide:[2,1])) as? [String:Any])
         var pieces=try XCTUnwrap(json["pieces"] as? [[String:Any]])
         let index=try XCTUnwrap(pieces.firstIndex { $0["part"] as? String=="头" })
         var paths=try XCTUnwrap(pieces[index]["paths"] as? [String])
         paths.removeLast(5)
-        paths+=["EDA26E M 0 -468 L 108 -468 L 108 -325 L 0 -325 Z",
+        json["jawInk"]=[paths.count]
+        paths+=["EDA26E M 0 -468 L 108 -468 L 108 -325 Q 66 -319 0 -325 Z",
                 "FFF5DF M 37 -439 L 81 -439 L 81 -417 L 37 -417 Z",
                 "15283B M 51 -434 L 63 -434 L 63 -422 L 51 -422 Z",
                 "372031 M 33 -456 L 85 -456 L 85 -452 L 33 -452 Z"]
@@ -942,6 +943,11 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             "chin":"AA624B M 56 -335 Q 65 -332 76 -335 Q 65 -329 56 -335 Z",
             "tear":"FFFFED M 44 -409 Q 50 -406 55 -409 Q 50 -404 44 -409 Z",
             "unrelated":"FFFFED M 0 -409 L 5 -404 L 0 -398 Z"]
+        return json
+    }
+
+    func testEmotionalInkFollowsSpeechAndKeepsTheHeadRegistered() throws {
+        let json=try emotionalDrawing()
         let actor=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:JSONSerialization.data(withJSONObject:json)).checked()
         let raw=try XCTUnwrap(actor.guide)
         let guide=try JSONDecoder().decode(DirectorDrawing.Speaking.Guide.self,from:JSONEncoder().encode(raw))
@@ -978,6 +984,7 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         let face=try XCTUnwrap(saved.layer(owner.parentID))
         let head=try XCTUnwrap(saved.layer(face.childIDs.first))
         XCTAssertEqual(face.childIDs.last,mouth)
+        XCTAssertFalse(saved.layers.contains { $0.tags.contains("film-accent-drop") })
         for kind in ["cheek","nostril","chin","tear"] {
             let layer=try XCTUnwrap(saved.layers.first { $0.tags.contains("film-accent-"+kind) })
             XCTAssertEqual(layer.parentID,face.id)
@@ -1003,6 +1010,119 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertTrue(partial.layers.contains { $0.tags.contains("film-accent-chin") })
         let (legacy,_)=try staged(guide,refined:false)
         XCTAssertFalse(legacy.layers.contains { $0.tags.contains("film-accent-chin") })
+    }
+
+    func testJawMeshFollowsNeutralSpeechAndPreservesHairKeys() throws {
+        var json=try emotionalDrawing()
+        func decode() throws -> DirectorDrawing.Speaking {
+            try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:JSONSerialization.data(withJSONObject:json))
+        }
+        let actor=try decode().checked()
+        let guide=try XCTUnwrap(actor.guide)
+        let slot=try XCTUnwrap(guide.jawInk?.first)
+        let cuts=Self.board.cuts(12),cut=cuts[1]
+        let line=FilmAgentStory.VoicePlan.Slot(frames:cut,actor:"林舟",text:"你回来了",acting:"")
+        var p=Project()
+        p.fps=24
+        p.duration=12
+        let rig=try DirectorStage.install(.drawing(actor.parts),name:"林舟",index:0,original:Project(),into:&p)
+        let h=try XCTUnwrap(rig.joints["头"])
+        let full=try XCTUnwrap(p.layers[h].art)
+        let rest=PointEditing.points(in:full).map(\.position)
+        let clock=p.frameClock
+        var hair=VectorPointAnimation(art:full)
+        let tap=cut.lowerBound+6
+        for f in [cut.lowerBound,tap,cut.upperBound-1] {
+            var positions=rest
+            if f==tap { positions[0]=positions[0]+Vec2(2,0) }
+            hair.keys.append(.init(time:clock.seconds(f),positions:positions,easing:.linear,hold:f==cut.upperBound-1))
+        }
+        p.layers[h].pointAnimation=hair
+        p.layers[h].tags.append(DirectorStage.hairTag)
+        let mouth=try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:actor.poses,in:&p)
+        _=try FilmAgentStory.performDrawing(mouth,for:0,name:"林舟",guide:guide,cuts:cuts,
+            slots:[line],roles:[0:0],shots:Self.board.shots,refined:true,in:&p)
+        let ink=try XCTUnwrap(p.layers[h].art)
+        let refs=PointEditing.points(in:ink)
+        XCTAssertTrue(p.layers[h].tags.contains("film-jaw-mesh"))
+        XCTAssertFalse(p.layers.contains { $0.tags.contains("film-accent-chin") })
+        let levels=[0,1,3,2,0]
+        try FilmAgentStory.applySpeech(levels,target:mouth,startFrame:tap-2,to:&p)
+        let control=try XCTUnwrap(p.layer(mouth)).anim.switchIndex
+        FilmAgentStory.followSpeech(levels,target:mouth,startFrame:tap-2,guide:guide,withAccent:false,in:&p)
+        let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+        let head=try XCTUnwrap(saved.layer(p.layers[h].id))
+        let track=try XCTUnwrap(head.pointAnimation)
+        try track.validate(for:ink)
+        XCTAssertEqual(try XCTUnwrap(saved.layer(mouth)).anim.switchIndex,control)
+        XCTAssertEqual(head.art,ink)
+        XCTAssertEqual(head.boundBoneIDs,p.layers[h].boundBoneIDs)
+        let moved=try XCTUnwrap(track.positions(at:clock.seconds(tap)))
+        XCTAssertTrue(refs.indices.contains { refs[$0].ref.shape==slot && moved[$0].y>rest[$0].y+1 })
+        for f in cut {
+            let time=clock.seconds(f)
+            let pose=try XCTUnwrap(track.positions(at:time)),baseline=try XCTUnwrap(hair.positions(at:time))
+            for i in refs.indices {
+                XCTAssertEqual(pose[i].x,baseline[i].x,accuracy:1e-7)
+                if refs[i].ref.shape != slot || abs(f-tap)>=2 || rest[i].y < -380 {
+                    XCTAssertEqual(pose[i].y,baseline[i].y,accuracy:1e-7)
+                }
+            }
+        }
+        for bad in [[slot,slot],[-1],[Int.max],[slot+1]] {
+            json["jawInk"]=bad
+            XCTAssertNil(try decode().checked().guide?.jawInk)
+        }
+        XCTAssertFalse(DirectorDrawing.jawSupport([0],art:ink,eye:Rect(minX:36,minY:-440,maxX:82,maxY:-416),
+                                                  lip:Rect(minX:43,minY:-388,maxX:90,maxY:-339)))
+    }
+
+    func testFallingTearAndStrainStayOnTheAuthoredShot() throws {
+        var json=try emotionalDrawing()
+        var accents=try XCTUnwrap(json["expressionInk"] as? [String:String])
+        accents["strain"]="773922 M 16 -374 L 22 -381 L 31 -380 L 22 -378 Z"
+        json["expressionInk"]=accents
+        let actor=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:JSONSerialization.data(withJSONObject:json)).checked()
+        var board=Self.board
+        board.shots[1].faceBeat = .init(actor:0,mood:"担心",peak:32,blink:true,detail:"落泪")
+        board.shots[3].faceBeat = .init(actor:0,mood:"生气",peak:32,detail:"爆发")
+        let cuts=board.cuts(12)
+        var p=Project()
+        p.fps=24
+        p.duration=12
+        _=try DirectorStage.install(.drawing(actor.parts),name:"林舟",index:0,original:Project(),into:&p)
+        let mouth=try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:actor.poses,in:&p)
+        _=try FilmAgentStory.performDrawing(mouth,for:0,name:"林舟",guide:actor.guide,cuts:cuts,slots:[],
+            roles:[:],shots:board.shots,refined:true,in:&p)
+        let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+        func mark(_ tag:String) throws -> Layer {
+            try XCTUnwrap(saved.layers.first { $0.tags.contains("film-accent-"+tag) })
+        }
+        let drop=try mark("drop"),tear=try mark("tear"),strain=try mark("strain"),cheek=try mark("cheek")
+        XCTAssertEqual(drop.boundBoneIDs,tear.boundBoneIDs)
+        let cry=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:board.shots[1],cut:cuts[1],cue:""))
+        let blink=try XCTUnwrap(cry.blinkFrame)
+        let angry=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:board.shots[3],cut:cuts[3],cue:""))
+        let clock=saved.frameClock
+        XCTAssertGreaterThan(strain.anim.opacity.value(at:clock.seconds(angry.peak)),0.5)
+        var travel=[Double]()
+        let end=try XCTUnwrap(cuts.last).upperBound
+        for frame in 0..<end {
+            for phase in [0.0,0.5] {
+                let time=clock.seconds(frame)+clock.seconds(1)*phase
+                if drop.anim.opacity.value(at:time)>0 {
+                    XCTAssertTrue(cuts[1].contains(frame) && frame>blink)
+                    travel.append(drop.anim.y.value(at:time))
+                }
+                if strain.anim.opacity.value(at:time)>0 {
+                    XCTAssertTrue(cuts[3].contains(frame))
+                    XCTAssertEqual(cheek.anim.opacity.value(at:time),0,accuracy:1e-8)
+                }
+            }
+        }
+        XCTAssertGreaterThan(travel.count,8)
+        XCTAssertEqual(travel,travel.sorted())
+        XCTAssertGreaterThan(try XCTUnwrap(travel.last),5)
     }
 
     func testStrongExpressionsRespectExplicitDeliveryAndBlink() throws {

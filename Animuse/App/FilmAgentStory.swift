@@ -2063,13 +2063,18 @@ enum FilmAgentStory {
         let blinkFrame:Int?
         let emphasis:String?
 
-        init?(actor:Int,shot:DirectorBoard.Shot,cut:Range<Int>,cue:String,frontDrawing:Bool=false) {
+        static func eligible(actor:Int,shot:DirectorBoard.Shot,frontDrawing:Bool=false) -> Bool {
             guard shot.handoff==nil,shot.duel==nil,shot.listenerReaction==nil,
                   shot.actorView==nil || (frontDrawing && shot.permitsFaceView && shot.actorView?.actor==actor),
                   shot.turnIntoView != true,shot.prop==nil,shot.handshakeBeat==nil,
                   !shot.moves.contains(where:DirectorBoard.contactMoves.contains),
                   shot.moves.indices.contains(actor),
-                  ["静候","表情","点头","摇头"].contains(shot.moves[actor]) else { return nil }
+                  ["静候","表情","点头","摇头"].contains(shot.moves[actor]) else { return false }
+            return true
+        }
+
+        init?(actor:Int,shot:DirectorBoard.Shot,cut:Range<Int>,cue:String,frontDrawing:Bool=false) {
+            guard Self.eligible(actor:actor,shot:shot,frontDrawing:frontDrawing) else { return nil }
             let beat:DirectorBoard.Shot.FaceBeat? = shot.faceBeat.flatMap { $0.actor==actor && $0.valid ? $0 : nil }
             let directed=DrawnMood(cue)
             guard beat != nil || directed != .neutral ||
@@ -2240,6 +2245,9 @@ enum FilmAgentStory {
         case "cheek":
             let lift=min(1,a.cheek*u+b.cheek*v+0.42*held+0.30*outburst)
             return .init(opacity:0.65*lift,x:-0.36*facing*lift,y:-lift)
+        case "strain":
+            guard phrase.emphasis=="强忍" || phrase.emphasis=="爆发",effort>=0.54 else { return .init() }
+            return .init(opacity:0.78*effort,x:-0.30*facing*effort,y:-0.84*effort)
         case "nostril":
             let flare=min(1,a.flare*u+b.flare*v+0.28*held+0.30*outburst)
             return .init(opacity:0.78*flare,y:-0.3*flare,width:1+0.18*flare)
@@ -2247,7 +2255,7 @@ enum FilmAgentStory {
             let y=a.chin*u+b.chin*v-0.25*held+0.45*outburst
             return .init(opacity:0.46*(u+v),y:y)
         case "tear":
-            guard phrase.emphasis=="含泪" else { return .init() }
+            guard phrase.emphasis=="含泪" || phrase.emphasis=="落泪" else { return .init() }
             let open=1-phrase.sample(frame,facing:facing).lids.closure
             return .init(opacity:0.88*u*u*open,y:0.45*u)
         default: return .init()
@@ -2258,7 +2266,72 @@ enum FilmAgentStory {
         min(3,box.width*0.13,box.height*0.42)
     }
 
-    // All four drawings are supplemental. Keep the source head, hair and
+    /// A drop separates from the painted wet rim after the blink. Test
+    /// the whole swept interval between linear keys, including subframes.
+    private static func fallingTear(rim:Layer,eye:Rect,lip:Rect,blocked:[Rect],base:VectorArt,
+                                    phrases:[Int:FacePhrase],facing:Double,order:Int,clock:FrameClock) throws -> Layer? {
+        let beats=phrases.values.filter { $0.emphasis=="落泪" && $0.cut.count>=24 && !$0.cue.contains("闭眼") }
+        guard !beats.isEmpty,let color=rim.art?.shapes.first?.fillHex else { return nil }
+        let r=min(2.2,eye.height*0.06,rim.bounds.width*0.15)
+        guard r>=0.75 else { return nil }
+        let origin=rim.bounds.center+Vec2(-facing*rim.bounds.width*0.18,0.35*travel(rim.bounds))
+        func point(_ x:Double,_ y:Double) -> Vec2 { origin+Vec2(x*r,y*r) }
+        let drop=VectorShape(fillHex:color,commands:[
+            .move(point(0,-1.6)),
+            .cubic(c1:point(0.20,-0.8),c2:point(1.25,0.05),to:point(0.94,0.92)),
+            .cubic(c1:point(0.68,1.76),c2:point(-0.68,1.76),to:point(-0.94,0.92)),
+            .cubic(c1:point(-1.25,0.05),c2:point(-0.20,-0.8),to:point(0,-1.6)),.close],opacity:0.72)
+        let glint=VectorShape(fillHex:"#FFFFFF",commands:Shapes.ellipse(center:point(-0.28*facing,0.45),rx:r*0.24,ry:r*0.39))
+        var layer=DirectorStage.vector("表情 · 泪滴",[drop,glint],order)
+        layer.pivot=origin
+        layer.tags=["film-accent-drop"]
+        func path(_ frames:Int) throws -> [Vec2]? {
+            for length in [0.94,0.70,0.48,0.34] {
+                for drift in [0.13,0.32,0.0] {
+                    try Task.checkCancellation()
+                    var points=[Vec2]()
+                    for j in 0...frames {
+                        let t=Double(j)/Double(frames)
+                        let q=Vec2(-facing*drift*eye.width*t,length*eye.height*t*t)
+                        let a=origin+(points.last ?? .zero),b=origin+q
+                        let span=Rect(minX:min(a.x,b.x)-1.4*r,minY:min(a.y,b.y)-1.9*r,
+                                      maxX:max(a.x,b.x)+1.4*r,maxY:max(a.y,b.y)+1.9*r)
+                        guard span.maxY<lip.center.y,blocked.allSatisfy({ b in
+                            span.maxX<b.minX || span.minX>b.maxX || span.maxY<b.minY || span.minY>b.maxY
+                        }),DirectorDrawing.supportsExpression(span,eye:eye,lip:lip,base:base) else { break }
+                        points.append(q)
+                    }
+                    if points.count==frames+1 { return points }
+                }
+            }
+            return nil
+        }
+        // Geometry is fixed for this head. Reuse failed searches as well.
+        var paths=[Int:[Vec2]]()
+        var emitted=false
+        for beat in beats.sorted(by:{ $0.cut.lowerBound<$1.cut.lowerBound }) {
+            let start=beat.blinkFrame.map { $0+1 } ?? beat.peak
+            let frames=min(18,beat.cut.upperBound-2-start)
+            guard frames>=8 else { continue }
+            if paths[frames]==nil { paths[frames]=try path(frames) ?? [] }
+            guard let positions=paths[frames],!positions.isEmpty else { continue }
+            for j in positions.indices {
+                let time=clock.seconds(start+j)
+                let alpha=min(1,Double(j)/3,Double(frames-j)/4)
+                let grow=min(1,Double(j)/4)
+                let ease:Easing=j==frames ? .segmentStep : .linear
+                layer.anim.opacity.setKey(time:time,value:alpha,easing:ease)
+                layer.anim.scaleX.setKey(time:time,value:0.52+0.40*grow,easing:ease)
+                layer.anim.scaleY.setKey(time:time,value:0.42+0.58*grow,easing:ease)
+                layer.anim.x.setKey(time:time,value:positions[j].x,easing:ease)
+                layer.anim.y.setKey(time:time,value:positions[j].y,easing:ease)
+            }
+            emitted=true
+        }
+        return emitted ? layer : nil
+    }
+
+    // Supplemental drawings share the head bind. Keep the source head, hair and
     // pupil indices intact. Reject marks independently on the final art.
     private static func installAccents(_ guide:DirectorDrawing.Speaking.Guide,owner:Int,face:Int,head:Int,
                                        eye:Rect,lip:Rect,cuts:[Range<Int>],phrases:[Int:FacePhrase],
@@ -2268,7 +2341,8 @@ enum FilmAgentStory {
         let mouth=p.layers[owner].bounds,parent=p.layers[face].id
         var occupied=[eye,mouth]
         var overlays=[Layer]()
-        for (kind,label) in [("cheek","脸颊"),("nostril","鼻翼"),("chin","下巴"),("tear","泪光")] {
+        var cheekBox:Rect?
+        for (kind,label) in [("cheek","脸颊"),("nostril","鼻翼"),("chin","下巴"),("strain","紧绷颊纹"),("tear","泪光")] {
             guard let drawing=ink[kind] else { continue }
             var layer=DirectorStage.vector("表情 · "+label,[drawing.shape],p.layers[head].order+1+overlays.count)
             let box=layer.bounds,delta=travel(box),c=box.center
@@ -2282,18 +2356,19 @@ enum FilmAgentStory {
             guard box.width<=eye.width*0.94,box.height<=eye.height*0.54,
                   sweep.minY>eye.center.y,abs(c.x-lip.center.x)<=eye.width*1.55,
                   occupied.allSatisfy({ other in
-                      sweep.minX>other.maxX || sweep.maxX<other.minX ||
+                      if kind=="strain",other==cheekBox { return true }
+                      return sweep.minX>other.maxX || sweep.maxX<other.minX ||
                       sweep.minY>other.maxY || sweep.maxY<other.minY
                   }) else { continue }
             switch kind {
-            case "cheek":
+            case "cheek","strain":
                 guard (c.x-lip.center.x)*facing < -lip.width*0.24,c.y<lip.maxY else { continue }
             case "nostril":
                 guard (c.x-lip.center.x)*facing>0,c.y<lip.center.y,box.width<eye.width*0.50 else { continue }
             case "chin":
                 guard sweep.minY>mouth.maxY,abs(c.x-lip.center.x)<lip.width*0.48 else { continue }
             case "tear":
-                guard phrases.values.contains(where:{ $0.emphasis=="含泪" }),
+                guard phrases.values.contains(where:{ $0.emphasis=="含泪" || $0.emphasis=="落泪" }),
                       sweep.minY>eye.maxY,box.minX>=eye.minX,box.maxX<=eye.maxX,
                       c.y-eye.maxY<eye.height*0.35,box.height<eye.height*0.26 else { continue }
             default: continue
@@ -2311,16 +2386,30 @@ enum FilmAgentStory {
                     let pose=phrase.map { accentPose(kind,phrase:$0,frame:frame,facing:facing) } ?? AccentPose()
                     let time=p.frameClock.seconds(frame)
                     let ease:Easing=frame==cut.upperBound-1 ? .segmentStep : .linear
-                    layer.anim.opacity.setKey(time:time,value:pose.opacity,easing:ease)
+                    layer.anim.opacity.setKey(time:time,value:pose.opacity,easing:kind=="strain" ? .segmentStep : ease)
+                    if kind=="strain",pose.opacity>0,let i=overlays.firstIndex(where:{ $0.tags.contains("film-accent-cheek") }) {
+                        // A single exposure owns the crease at every subframe.
+                        let previous=p.frameClock.seconds(frame-1)
+                        let old=overlays[i].anim.opacity.value(at:previous)
+                        overlays[i].anim.opacity.setKey(time:previous,value:old,easing:.segmentStep)
+                        overlays[i].anim.opacity.setKey(time:time,value:0,easing:.segmentStep)
+                    }
                     layer.anim.y.setKey(time:time,value:pose.y*delta,easing:ease)
-                    if kind=="cheek" { layer.anim.x.setKey(time:time,value:pose.x*delta,easing:ease) }
+                    if kind=="cheek" || kind=="strain" { layer.anim.x.setKey(time:time,value:pose.x*delta,easing:ease) }
                     if kind=="nostril" { layer.anim.scaleX.setKey(time:time,value:pose.width,easing:ease) }
                     if pose.opacity>0 { visible=true }
                 }
             }
             if visible {
-                occupied.append(sweep)
+                if kind=="cheek" { cheekBox=sweep }
                 overlays.append(layer)
+                if kind=="tear",var drop=try fallingTear(rim:layer,eye:eye,lip:lip,blocked:occupied,base:base,
+                    phrases:phrases,facing:facing,order:layer.order+1,clock:p.frameClock) {
+                    drop.parentID=parent
+                    DirectorStage.inheritDrawnHeadBinding(p.layers[head],into:&drop,in:p)
+                    overlays.append(drop)
+                }
+                occupied.append(sweep)
             }
         }
         guard !overlays.isEmpty else { return }
@@ -2332,14 +2421,113 @@ enum FilmAgentStory {
         p.layers+=overlays
     }
 
+    /// Sample a local triangular cage BEFORE rigid head skinning. Only
+    /// marked jaw paths acquire offsets, so nearby hair and detached face
+    /// layers never inherit a second transform when the actor nods.
+    private struct JawMesh {
+        struct Site {
+            let index:Int
+            let rest:Double
+            let drop:Double
+        }
+        let sites:[Site]
+        let extent:Rect
+
+        init?(art:VectorArt,ids:[Int],pivot:Vec2,lip:Rect,eye:Rect) {
+            guard DirectorDrawing.jawSupport(ids,art:art,eye:eye,lip:lip) else { return nil }
+            let points=PointEditing.points(in:art)
+            let members=points.indices.filter { ids.contains(points[$0].ref.shape) }
+            let center=lip.center
+            let radius=min(1.25*lip.width,abs(center.x-pivot.x)*0.97)
+            guard (1...4096).contains(points.count),radius>=lip.width*0.45,
+                  let bottom=members.map({ points[$0].position.y }).max(),
+                  bottom>center.y+8 else { return nil }
+            let box=Rect(minX:center.x-radius,minY:center.y,maxX:center.x+radius,maxY:bottom)
+            guard let mesh=try? WarpCage(bounds:box,columns:6,rows:3) else { return nil }
+            let limit=min(5.5,lip.height*0.14,box.height*0.15,radius*0.14)
+            let controls=mesh.rest.map { point -> Vec2 in
+                let x=(point.x-center.x)/radius
+                let y=(point.y-box.minY)/box.height
+                let side=max(0,1-x*x)
+                return point+Vec2(0,limit*side*side*y*y*(3-2*y))
+            }
+            guard (try? mesh.validatePose(controls,from:mesh.rest)) != nil else { return nil }
+            var samples=[Site](),expanded=points.map(\.position)
+            for j in members {
+                let point=points[j].position
+                guard box.contains(point),point.y>box.minY else { continue }
+                var drop=0.0
+                for (i,w) in MeshBuilder.triangle(at:point,bounds:box,columns:mesh.columns,rows:mesh.rows) {
+                    drop+=w*(controls[i].y-mesh.rest[i].y)
+                }
+                guard drop>0.001 else { continue }
+                samples.append(Site(index:j,rest:point.y,drop:drop))
+                expanded[j]=point+Vec2(0,drop)
+            }
+            // Skip a missing or flat chin rather than moving only one of
+            // several registered outline/fill planes.
+            guard ids.allSatisfy({ slot in
+                samples.contains { points[$0.index].ref.shape==slot && $0.drop>=0.25 }
+            }),let open=art.replacingPositions(expanded) else { return nil }
+            sites=samples
+            extent=open.bounds
+        }
+
+        func apply(_ amount:Double,to key:inout VectorPointKey) {
+            for site in sites {
+                let old=key.positions[site.index]
+                key.positions[site.index]=Vec2(old.x,max(old.y,site.rest+site.drop*amount))
+            }
+        }
+    }
+
+    private static func bakeJaw(_ guide:DirectorDrawing.Speaking.Guide,head:Int,eye:Rect,lip:Rect,
+                                cuts:[Range<Int>],phrases:[Int:FacePhrase],spoken:Set<Int>,in p:inout Project) throws {
+        let layer=p.layers[head]
+        guard !phrases.isEmpty || !spoken.isEmpty,let ids=guide.jawInk,let art=layer.art,!art.hasPointLabels,
+              layer.bindingMode == .rigid,!layer.hasCurvers,layer.smartShapes==nil,
+              let mesh=JawMesh(art:art,ids:ids,pivot:layer.pivot,lip:lip,eye:eye) else { return }
+        let rest=PointEditing.points(in:art).map(\.position)
+        let hair=layer.pointAnimation
+        if let hair {
+            guard layer.tags.contains(DirectorStage.hairTag),
+                  hair.keys.allSatisfy({ key in
+                      key.easing == .linear && mesh.sites.allSatisfy { key.positions[$0.index]==rest[$0.index] }
+                  }) else { return }
+        }
+        var keys=Dictionary(uniqueKeysWithValues:(hair?.keys ?? []).map { ($0.time,$0) })
+        let budget=360_000/rest.count
+        let clock=p.frameClock
+        for (k,cut) in cuts.enumerated() {
+            guard spoken.contains(k) || phrases[k] != nil else { continue }
+            for frame in cut {
+                try Task.checkCancellation()
+                let time=clock.seconds(frame)
+                var key=keys[time] ?? VectorPointKey(time:time,positions:hair?.positions(at:time) ?? rest,
+                                                      easing:.linear,hold:frame==cut.upperBound-1)
+                if let phrase=phrases[k] {
+                    let (a,b)=phrase.weights(frame)
+                    let open=max(0,phrase.first.lowerFace.chin)*a+max(0,phrase.last.lowerFace.chin)*b
+                    let effort=phrase.emphasis=="爆发" ? phrase.emphasisWeight(frame)*0.62 : 0
+                    mesh.apply(max(open,effort),to:&key)
+                }
+                keys[time]=key
+                guard keys.count<=budget else { return }
+            }
+        }
+        var track=VectorPointAnimation(art:art)
+        track.keys=keys.values.sorted { $0.time<$1.time }
+        try track.validate(for:art)
+        p.layers[head].pointAnimation=track
+        p.layers[head].bounds=layer.bounds.union(mesh.extent)
+        p.layers[head].tags.append("film-jaw-mesh")
+    }
+
     /// Use the actual on-screen exposure. An isolated loud vowel moves
     /// the chin over several frames. Closed lips remain closed throughout.
-    static func followSpeech(_ levels:[Int],target:UUID,startFrame:Int,in p:inout Project) {
-        guard levels.count>=3,let mouth=p.layer(target),let face=p.layer(mouth.parentID),
-              let id=face.childIDs.first(where:{ p.layer($0)?.tags.contains("film-accent-chin")==true }),
-              let i=p.layerIndex(id),p.layers[i].parentID==face.id else { return }
-        var chin=p.layers[i]
-        let base=chin.anim,delta=travel(chin.bounds)
+    static func followSpeech(_ levels:[Int],target:UUID,startFrame:Int,
+                             guide:DirectorDrawing.Speaking.Guide?=nil,withAccent:Bool=true,in p:inout Project) {
+        guard levels.count>=3,let mouth=p.layer(target),let face=p.layer(mouth.parentID) else { return }
         func jaw(_ f:Int) -> Double {
             guard levels.indices.contains(f) else { return 0 }
             switch levels[f] {
@@ -2349,10 +2537,32 @@ enum FilmAgentStory {
             default: return 0
             }
         }
+        let clock=p.frameClock
+        var motion=[Double:Double]()
         for f in 1..<(levels.count-1) {
             let open=0.25*jaw(f-1)+0.60*jaw(f)+0.15*jaw(f+1)
-            guard open>0 else { continue }
-            let time=p.frameClock.seconds(startFrame+f)
+            if open>0 { motion[clock.seconds(startFrame+f)]=open }
+        }
+        guard !motion.isEmpty else { return }
+        if let ids=guide?.jawInk,let id=face.childIDs.first,let head=p.layerIndex(id),
+           p.layers[head].tags.contains("film-jaw-mesh"),let art=p.layers[head].art,
+           let eye=face.childIDs.compactMap({ p.layer($0) }).first(where:{ $0.tags.contains("film-eyes") }),
+           let mesh=JawMesh(art:art,ids:ids,pivot:p.layers[head].pivot,lip:mouth.bounds,eye:eye.bounds),
+           var track=p.layers[head].pointAnimation {
+            // Only overlay the authored picture keys. Do not resample hair,
+            // adjust the switch or leave a residual pose on a cut boundary.
+            for index in track.keys.indices {
+                if let open=motion[track.keys[index].time],!track.keys[index].hold {
+                    mesh.apply(open,to:&track.keys[index])
+                }
+            }
+            if (try? track.validate(for:art)) != nil { p.layers[head].pointAnimation=track }
+        }
+        guard withAccent,let id=face.childIDs.first(where:{ p.layer($0)?.tags.contains("film-accent-chin")==true }),
+              let i=p.layerIndex(id),p.layers[i].parentID==face.id else { return }
+        var chin=p.layers[i]
+        let base=chin.anim,delta=travel(chin.bounds)
+        for (time,open) in motion.sorted(by:{ $0.key<$1.key }) {
             let old=base.y.value(at:time)
             let drop=old+(delta-old)*0.72*open
             chin.anim.y.setKey(time:time,value:drop,easing:.linear)
@@ -2482,6 +2692,7 @@ enum FilmAgentStory {
               p.layers[h].pointAnimation == nil || p.layers[h].tags.contains(DirectorStage.hairTag),
               p.layers[owner].kind == .switchLayer, p.layers[owner].childIDs.count == 4 else { throw invalid }
         var cues = Array(repeating:"",count:cuts.count)
+        var spoken=Set<Int>()
         for i in slots.indices where roles[i] == actor {
             let slot = slots[i]
             if let k = cuts.firstIndex(where:{ $0.contains(slot.frames.lowerBound) }),
@@ -2497,6 +2708,9 @@ enum FilmAgentStory {
             }
             guard let k = cuts.firstIndex(where:{ $0.lowerBound == slot.frames.lowerBound }) else { throw invalid }
             cues[k] = slot.acting
+            if refined,shots.indices.contains(k),cuts[k].count>=12,FacePhrase.eligible(actor:actor,shot:shots[k]) {
+                spoken.insert(k)
+            }
         }
         var phrases=[Int:FacePhrase]()
         if refined {
@@ -2650,10 +2864,12 @@ enum FilmAgentStory {
         if !phrases.isEmpty {
             p.layers[owner].tags.append("director:face-phrases:\(phrases.count)")
         }
-        guard moods.contains(where:{ $0 != .neutral }) || phrases.values.contains(where:{ $0.first != .neutral })
-        else { return pupilKeys }
-        try keyMouth(owner,cuts:cuts,moods:moods,phrases:phrases,space:space,facing:facing,in:&p)
+        if moods.contains(where:{ $0 != .neutral }) || phrases.values.contains(where:{ $0.first != .neutral }) {
+            try keyMouth(owner,cuts:cuts,moods:moods,phrases:phrases,space:space,facing:facing,in:&p)
+        }
         if refined,let guide,let eyeEnvelope {
+            let bank=p.layers[owner].bounds
+            try bakeJaw(guide,head:h,eye:eyeEnvelope,lip:bank,cuts:cuts,phrases:phrases,spoken:spoken,in:&p)
             try installAccents(guide,owner:owner,face:face,head:h,eye:eyeEnvelope,lip:lip,
                                cuts:cuts,phrases:phrases,facing:facing,in:&p)
         }
@@ -3891,6 +4107,15 @@ enum FilmEpisodeCastStore {
                 guard actor.mouths != nil,guide.validAccents,(1...5).contains(guide.eyes),(1...2).contains(guide.brows),
                       (guide.pupilInk.map({ (1...3).contains($0) && $0<guide.eyes }) ?? true)
                 else { throw DirectionFailure(mismatch) }
+                if let ids=guide.jawInk {
+                    let baseCount=head.art.shapes.count-guide.eyes-guide.brows
+                    guard (1...4).contains(ids.count),Set(ids).count==ids.count,
+                          ids.allSatisfy({ $0>=0 && $0<baseCount }) else { throw DirectionFailure(mismatch) }
+                    for lock in head.hair ?? [] {
+                        guard let slots=lock.slots(in:head.art),Set(ids).isDisjoint(with:slots)
+                        else { throw DirectionFailure(mismatch) }
+                    }
+                }
                 if let accents=guide.accents {
                     budget -= accents.values.reduce(0) { $0+$1.commands.count }
                     guard budget>=0 else { throw DirectionFailure(mismatch) }

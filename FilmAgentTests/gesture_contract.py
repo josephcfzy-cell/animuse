@@ -1474,8 +1474,8 @@ wired("Animuse/App/FilmAgentStory.swift",'open.tags.contains("film-face-phrase")
 wired("Animuse/App/DirectorStage.swift","dy*pose.gazeY*scale",
       "FilmAgentStory.FacePhrase(", "gazeY:pose.gaze.y")
 wired("Animuse/App/AppModel+FilmAgent.swift","func stageFaces(",
-      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 5",
-      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 5",
+      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 6",
+      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 6",
       "try stageFaces(prepared,in:&film)")
 clock_count=0
 for duration in range(12,1441):
@@ -1716,7 +1716,7 @@ wired("Animuse/App/FilmAgentStory.swift","emphasis=opening == planned ? beat?.de
 wired("Animuse/App/AppModel+FilmAgent.swift","guide:guide?.transformed(by:mirror)",
       "DirectorDrawing.Speaking.expressionInstructions","FilmAgentStory.performDrawing",
       "FilmAgentStory.applySpeech(levels,target:target","FilmAgentStory.followSpeech(")
-wired("Animuse/App/ProductionAgent.swift",'mood=="担心" && ["含泪","强忍"].contains(detail)',
+wired("Animuse/App/ProductionAgent.swift",'mood=="担心" && ["含泪","落泪","强忍"].contains(detail)',
       'mood=="生气" && detail=="爆发"',"faceBeat.detail","DirectorDrawing.Speaking.expressionInstructions",
       "poses:fitted.mouths,transform:fitted.transform")
 
