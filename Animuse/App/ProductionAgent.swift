@@ -1072,6 +1072,9 @@ struct DirectorBoard: Codable, Equatable {
             text += "\nRunning needs a side-view biped, two independent arms hanging clear of the floor and two full legs. Give BOTH legs limb:[kneeX,kneeY,ankleX,ankleY,toeX,0] with a slight natural knee bend, the ankle above the sole and the visible toe at y=0. Give both arms elbow, wrist and hand marks. Draw the neutral standing pose."
         }
         if shots.contains(where:{ $0.forwardCatch }) {
+            if shots.contains(where:{ $0.catchPerformance?.knees == true }) {
+                text += "\nFor a two-knee landing draw BOTH legs with matching thigh and shin lengths, hip and ankle levels and knee thickness. Each knee needs a filled rounded contour with actual vertices around the hinge, plus a distinct ankle and short foot. Leave the knees visible. No long skirt."
+            }
             text += "\nFor a forward stumble or dive and push back to standing draw a right-facing biped, no tail. Always author facing right even for leftward travel. The stage mirrors the complete rig once. Keep the near shoulder slightly behind the far shoulder, both close to torso centre. Draw separate hanging arms with explicit elbow, wrist and filled palm ends. Wrists slightly below hip height. Both knees bend to the right and both soles and marked toes touch y=0."
         }
         if shots.contains(where:{ $0.moves.indices.contains(actor) && $0.moves[actor]=="扑跃" }) {
@@ -1138,6 +1141,17 @@ struct DirectorBoard: Codable, Equatable {
                 }
             }
             if runs || (jumps && biped) || seated || forward {
+                if shots.contains(where:{ $0.catchPerformance?.knees==true }) {
+                    for joint in ["近腿","远腿"] {
+                        guard let leg=parts.first(where:{ $0.joint==joint }),let limb=leg.limb,
+                              DirectorDrawing.Retouch.paintCoverage(leg.art,tolerance:0.1)(limb.hinge),
+                              PointEditing.points(in:leg.art).contains(where:{
+                                  $0.position.distance(to:limb.hinge)<0.4*limb.hinge.distance(to:limb.tip)
+                              }) else {
+                            throw DirectionFailure("双膝着地需要填实的膝部和靠近膝关节的轮廓控制点，请修正"+joint+"原画。")
+                        }
+                    }
+                }
                 for name in ["近腿","远腿"] {
                     guard let leg=parts.first(where:{ $0.joint==name }),let limb=leg.limb,
                           let toe=limb.end,abs(toe.y)<=1,abs(leg.art.bounds.maxY)<=2,
@@ -1219,6 +1233,8 @@ struct DirectorBoard: Codable, Equatable {
         enum Rise: String, Codable { case normal, quick, slow, retry }
         var rise:Rise = .normal
         var pause:Int? = nil
+        // Optional for saved boards from before knee support was available.
+        var knees:Bool? = nil
 
         var label:String {
             switch rise {
@@ -1230,17 +1246,27 @@ struct DirectorBoard: Codable, Equatable {
         }
 
         static func read(_ clause:String) -> Self? {
-            let retry=clause.range(of:#"(?:试撑|撑起一半|撑到一半|撑了一下|刚撑起).{0,6}(?:落回|回落|沉下|落下|趴回|塌下)"#,options:.regularExpression) != nil
-            let quick=["立刻","立即","迅速","马上","飞快","猛地"].contains(where:clause.contains)
-            let slow=["缓缓","慢慢","缓慢","艰难","吃力","费力"].contains(where:clause.contains)
+            let knees=clause.range(of:#"(?:双膝|两膝|两个膝盖)(?:随后|接着|随之|同时|缓缓|慢慢|也){0,2}(?:着地|触地|落地|跪地|跪在地(?:上|面)|跪下)"#,options:.regularExpression)
+            // Read speed only after the knee contact. A slow descent can
+            // precede a fast push. Do not reorder an earlier timed pause.
+            var recovery=clause
+            if let knees {
+                let lead=clause[..<knees.lowerBound]
+                guard !lead.contains("秒"),!lead.contains("膝") else { return nil }
+                recovery=String(clause[knees.upperBound...])
+            }
+            if recovery.range(of:#"(?:单膝|左膝|右膝|膝.{0,6}(?:落地|着地|跪|触地))"#,options:.regularExpression) != nil { return nil }
+            let retry=recovery.range(of:#"(?:试撑|撑起一半|撑到一半|撑了一下|刚撑起).{0,6}(?:落回|回落|沉下|落下|趴回|塌下)"#,options:.regularExpression) != nil
+            let quick=["立刻","立即","迅速","马上","飞快","猛地"].contains(where:recovery.contains)
+            let slow=["缓缓","慢慢","缓慢","艰难","吃力","费力"].contains(where:recovery.contains)
             guard !(quick && slow) else { return nil }
             let mode:Rise = retry ? .retry : (slow ? .slow : (quick ? .quick : .normal))
             var pause:Int?
             let duration=#"(?:停顿|停留|保持|停住|停|撑住|撑)(?:了)?([零一二三四五六七八九十两半0-9.]+秒半?)"#
-            if let range=clause.range(of:duration,options:.regularExpression) {
-                let phrase=String(clause[range])
+            if let range=recovery.range(of:duration,options:.regularExpression) {
+                let phrase=String(recovery[range])
                 guard let number=phrase.range(of:#"[零一二三四五六七八九十两半0-9.]+秒半?"#,options:.regularExpression),
-                      clause.range(of:duration,options:.regularExpression,range:range.upperBound..<clause.endIndex)==nil else { return nil }
+                      recovery.range(of:duration,options:.regularExpression,range:range.upperBound..<recovery.endIndex)==nil else { return nil }
                 switch phrase[number] {
                 case "半秒","0.5秒": pause=12
                 case "一秒","1秒": pause=24
@@ -1248,10 +1274,10 @@ struct DirectorBoard: Codable, Equatable {
                 case "两秒","二秒","2秒": pause=48
                 default: return nil
                 }
-            } else if ["停顿片刻","停了片刻","停顿一下","停了一下","稍停","停顿一拍"].contains(where:clause.contains) {
+            } else if ["停顿片刻","停了片刻","停顿一下","停了一下","稍停","停顿一拍"].contains(where:recovery.contains) {
                 pause=12
             }
-            return Self(rise:mode,pause:pause)
+            return Self(rise:mode,pause:pause,knees:knees != nil ? true : nil)
         }
     }
 
@@ -2203,7 +2229,8 @@ struct DirectorBoard: Codable, Equatable {
             guard let hit=line.range(of:verb,options:.regularExpression),
                   let plant=line.range(of:verb+brace,options:.regularExpression),plant.lowerBound==hit.lowerBound,
                   let finish=line.range(of:rise,options:[.regularExpression,.anchored],range:plant.upperBound..<line.endIndex) else { continue }
-            guard let timing=CatchPerformance.read(String(line[finish])) else { return nil }
+            guard line[plant].range(of:#"膝.{0,6}(?:着地|触地|落地|跪)"#,options:.regularExpression)==nil,
+                  let timing=CatchPerformance.read(String(line[finish])) else { return nil }
             var sign=1
             if dive {
                 // A single shot cannot safely resolve multiple launches.
@@ -2338,7 +2365,7 @@ struct DirectorBoard: Codable, Equatable {
                       !matchedShots.contains(i),!recalledShots.contains(i),
                       let source=forwardCatchSource(i,brief:brief),
                       Self.catchEvidence(source,dive:s.airborneCatch)?.timing == (s.catchPerformance ?? CatchPerformance()) else {
-                    throw DirectionFailure("\(shot) 前扑动作需要同句明确前扑、双手撑地再起身的单人全景。仅明示飞扑或跃起时使用腾空前扑。停顿可写半秒、一秒、一秒半或两秒，不可叠加持物、转身或接切。")
+                    throw DirectionFailure("\(shot) 前扑动作需要同句明确前扑、双手撑地再起身的单人全景。仅明示飞扑或跃起时使用腾空前扑。停顿可写半秒、一秒、一秒半或两秒。双膝着地须在双手撑地之后，不支持单膝、持物、转身或接切。")
                 }
             }
             if s.moves.contains("受击") {
@@ -2625,6 +2652,7 @@ struct DirectorBoard: Codable, Equatable {
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only. Include top-level artDirection (1–360 characters) describing a single story-specific art direction: visual genre, line and shape language, color palette, material, proportions and key light. All character, scene and prop artists will receive this same direction. Do not rely on generic quality adjectives.
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
     For an original biped running in one wide shot, choose 奔跑 (accelerate then ease to rest), 奔跑急停 (run then stop sharply), or 助跑起跳 (one uninterrupted run, jump and landing). Prefer 2–3 seconds and move the actor's end 12–28 percentage points along the stage. Do not use for walking or in-place actions. Use 全景 or 双人, no held props, contact, view changes or overlapping cues. Every other actor stands still at its previous mark or executes the same run. Use a separate shot for a subsequent turn.
+    When BOTH knees explicitly land after the palms (双膝着地), keep the whole action in one shot. Allow another 10 frames for lowering and lifting the knees. No one-knee stance, knee-first fall or prone pose.
     Preserve explicit timing in the original palm-to-rise clause. Omit catchPerformance, which is derived locally. Reserve 4–5 seconds for a slow rise or a failed press before a successful second push. With an explicit pause, add the pause to the action duration (up to 6 seconds total).
     Use moves:["前扑撑起"] only when the same sentence explicitly describes a solo actor falling forward, catching the fall with BOTH hands on the ground and standing back up. One right-facing original biped in 全景, unchanged end with open room ahead, 3–4 seconds. No props, other actions, imported art, laying flat or rolls.
     Use moves:["腾空前扑"] for a solo original biped ONLY when the same sentence explicitly requests an airborne dive (飞扑, 腾空前扑 or 跃起向前扑), both palms breaking the fall on the ground and a rise to standing, in this order. Use 全景, 3–4 seconds. For 向左飞扑 or 纵身向左扑去, decrease end by 5–10 points (34 to 26, for example), keeping both marks in 20–80. For a rightward or unspecified dive increase end by 5–10 points within 20–68. A camera pan does not specify actor direction. Do not add props, contact with another actor, a roll or any other action.
@@ -3749,6 +3777,9 @@ extension DirectorVisualReview {
             return Array(frames.sorted().prefix(3))
         }
         if let catchClock=shot.catchClock(cut) {
+            if let hold=catchClock.kneeHold {
+                return [catchClock.contact,hold.lowerBound,hold.upperBound]
+            }
             if let attempt=catchClock.attempt {
                 return [attempt,attempt+6,catchClock.release-1]
             }
@@ -4060,6 +4091,9 @@ extension DirectorService {
                 }
                 if let performance=clock.performance {
                     shotData += " / \(performance.label). Low support lasts \(clock.pauseFrames) frames before the first push. Final press begins F\(clock.push), standing F\(clock.stand)."
+                    if let knees=clock.kneeHold {
+                        shotData += " Both knees settle at F\(knees.lowerBound) after the palms. Keep knees and palms fixed through F\(knees.upperBound). The torso stays above the ground."
+                    }
                     if let attempt=clock.attempt {
                         shotData += " The partial press at F\(attempt) and sinking back at F\(attempt+6) are intentional. Both palms must stay planted until the final press."
                     }

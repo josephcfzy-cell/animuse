@@ -1161,6 +1161,115 @@ def recovery_rhythm_check():
 
 recovery_rhythm_check()
 
+wired("Animuse/App/ProductionAgent.swift", "Each knee needs a filled rounded contour",
+      "PointEditing.points(in:leg.art)", "var knees:Bool?", "let knees=clause.range(",
+      "knees:knees != nil ? true : nil", "guard line[plant].range(",
+      "if let hold=catchClock.kneeHold", "Both knees settle at F")
+wired("Animuse/App/DirectorStage.swift", "var kneeHold:", "func kneeLoad(", "kneel ? 6 : 0",
+      "kneel ? 4 : 0", "shift += (0.52-shift)*load", "drop += (kneeDrop-drop)*load",
+      "static func kneeContact(", "paint(knee)", "func poseLegs(", "for step in 0...40",
+      "guard poseLegs(time", "kneeContact(ink.canvas", "kneeDrop=fraction",
+      "forward.sample(t*24,kneeDrop:kneeDrop)", "guard poseLegs(t,", "try plantRecoveryHand(",
+      "joint.distance(to:fixed.joint)<1e-4", "anchor:fixed.patch", "guard kneeSamples>=kneeHold.count",
+      "director:knee-support:", "p=candidate")
+wired("Animuse/App/AppModel+FilmAgent.swift", "director:knee-support:", "双膝轮廓与支点复核")
+
+
+def knee_support_check():
+    """Analytic leg/arm checks independent of the Swift mesh evaluator."""
+    import cmath
+    from math import acos, hypot, radians, degrees
+
+    source = (repo_root / "Animuse/App/ProductionAgent.swift").read_text()
+    knees = re.search(r'let knees=clause.range\(of:#"(.*?)"#',source)[1]
+    for clause in ("双膝着地","两膝随后落地","两个膝盖同时触地","双膝缓缓跪下"):
+        assert re.search(knees,clause)
+    for clause in ("单膝跪地","双膝没有落地","膝盖疼","两膝微屈"):
+        assert not re.search(knees,clause)
+
+    def ease(t):
+        u = max(0,min(1,t))
+        return u*u*(3-2*u)
+
+    def knee(hip):
+        delta = -20j-hip
+        length = hypot(10,50)
+        assert abs(delta)<2*length
+        return hip+cmath.rect(length,cmath.phase(delta)-acos(abs(delta)/(2*length)))
+
+    # The optical contact search is bounded and requires one depth at
+    # which BOTH contours meet the floor. Same foot height alone fails.
+    def fit(radii):
+        for step in range(41):
+            depth = 51+.5*step
+            y = knee(52+1j*(depth-120)).imag
+            if all(-1.5 <= y+radius <= 2 for radius in radii):
+                return depth
+        return None
+
+    assert fit((5,14)) is None
+    clocks = samples = 0
+    for dive in (False,True):
+        for press, recovery, retry in [(6,15,0),(7,18,0),(11,24,0),(11,24,12)]:
+            for wait in (2,4,8,12,24,36,48):
+                minimum = max(52,23+wait+retry+press+recovery)+12*dive+10
+                assert minimum <= 144
+                for frames in range(minimum,145):
+                    start = 8*dive+(frames-minimum)//3
+                    down = start+27
+                    push = down+wait+retry
+                    release = push+4+press
+                    assert start+17 < start+20 < down < push < push+4 < release-1
+                    assert release+recovery < frames and push-retry-down == wait
+                    clocks += 1
+
+    for radius in ((8,8),(9,10),(12,11)):
+        depth = fit(radius)
+        assert 51 < depth < 66
+        for sign in (-1,1):
+            for wait in (2,12,24,48):
+                push = 27+wait+12
+                release = push+15
+                anchor = None
+                elbows = {}
+                for tick in range(17*8,release*8):
+                    t = tick/8
+                    load = ease((t-21)/6)-ease((t-push)/4)
+                    trial = ease((t-push+12)/5)-ease((t-push+7)/6)
+                    cushion = ease((t-16)/5)-ease((t-push-4)/10)-.58*trial
+                    falling = ease((t-2)/16)
+                    tilt = radians(69*falling+8*cushion-2*load)
+                    hip = (1-load)*(44*falling+8*cushion+1j*(38*falling+12*cushion-120))+load*(52+1j*(depth-120))
+                    joint = knee(hip)
+                    assert abs(abs(joint+20j)-hypot(10,50)) < 1e-7
+                    positions = [650+sign*(x+joint.real)+1j*joint.imag for x in (-25,25)]
+                    if 27 <= t <= push:
+                        anchor = anchor or positions
+                        assert all(abs(a-b)<1e-7 for a,b in zip(positions,anchor))
+                        assert abs(positions[1]-positions[0])>6
+                    if t in (17,release-1):
+                        assert joint.imag < -max(radius)-4
+                    elbows[t] = []
+                    for x,at,reach in [(-25,17,77.9),(25,16,11.4)]:
+                        fall, bend = ease((at-2)/16), ease((at-16)/5)
+                        shoulder = hip+(x-170j)*cmath.rect(1,tilt)
+                        wrist = (44*fall+8*bend+reach-7j+
+                                 ((x-170j)*cmath.rect(1,radians(69*fall+8*bend))).real)
+                        delta = wrist-shoulder
+                        alpha = acos(abs(delta)/190)
+                        assert degrees(2*alpha)<150
+                        elbows[t].append(degrees(2*alpha))
+                        point = shoulder+sum(cmath.rect(95,cmath.phase(delta)+a) for a in (alpha,-alpha))
+                        assert abs(point-wrist)<1e-7
+                    samples += 1
+                for arm in (0,1):
+                    assert elbows[push-1][arm] > elbows[push-7][arm]+2
+                    assert elbows[push-7][arm] > elbows[release-1][arm]+1
+    print(f"PASS knee support: {clocks} cuts, {samples} subframe poses")
+
+
+knee_support_check()
+
 # An aerial dive needs independent targets for the travelling hip and
 # trailing feet; both hands accept the load before the toes come down.
 wired("Animuse/App/ProductionAgent.swift", "let forward=shots.contains { $0.forwardCatch }",
@@ -1169,8 +1278,9 @@ wired("Animuse/App/ProductionAgent.swift", "let forward=shots.contains { $0.forw
       "feet are deliberately off the ground")
 wired("Animuse/App/DirectorStage.swift", "var takeoff:Int", "var feetDown:Int", "func progress(_ frame:",
       "func lift(_ frame:", "func tuck(_ frame:", "guard clock.accepts(travel)",
-      "func displacement(", "let height=airborneHeight(t)", "abs(drop-desired)>0.01",
-      "let shortening=drop+swing.y", "try plantRecoveryHand(rig,hold", "let target=leg.goal+Vec2(offset,-height)-Vec2(mirror*swing.x,swing.y)",
+      "func displacement(", "func poseLegs(", "let shortening=drop+swing.y",
+      "let height=airborneHeight(t)", "abs(drop-desired)>0.01", "guard poseLegs(t,shift:shift,drop:drop,in:&candidate)",
+      "try plantRecoveryHand(rig,hold", "let target=leg.goal+Vec2(offset,-height)-Vec2(mirror*swing.x,swing.y)",
       "catchClock?.progress(Double(frame))", "try stageForwardCatch(", "director:dive:")
 wired("Animuse/App/FilmSceneContinuity.swift", "shot.airborneCatch")
 wired("Animuse/App/AppModel+FilmAgent.swift", "director:dive:", "双脚落稳")
@@ -1284,7 +1394,7 @@ def dive_verb_check():
           "before+phrase+after")
     rules = source.split("struct CatchPerformance:",1)[1].split("struct Shot:",1)[0]
     duration = re.search(r'let duration=#"(.*?)"#', rules)[1]
-    retry = re.search(r'let retry=clause.range\(of:#"(.*?)"#',rules)[1]
+    retry = re.search(r'let retry=recovery.range\(of:#"(.*?)"#',rules)[1]
     for pause in ("半秒","一秒","一秒半","两秒","0.5秒","1.5秒"):
         action = "林舟向左飞扑，双手撑地，停了"+pause+"，撑到一半又落下，然后缓缓站起来，随后离开"
         plant = re.search(pattern+raw["brace"],action)

@@ -3145,6 +3145,13 @@ extension AppModel {
                 if i==0 {
                     for (k,shot) in board.shots.enumerated() {
                         guard let timing=shot.catchPerformance,let clock=shot.catchClock(proofCuts[k]) else { continue }
+                        if let hold=clock.kneeHold {
+                            let prefix="director:knee-support:\(hold.lowerBound):\(hold.upperBound):"
+                            if let tag=root.tags.first(where:{ $0.hasPrefix(prefix) }),
+                               let count=Int(tag.dropFirst(prefix.count)),count>=hold.count {
+                                filmAgent.steps.append("镜 \(k+1) · \(role.name) · F\(hold.lowerBound) 双膝落地，F\(hold.upperBound) 开始抬膝 · 双膝轮廓与支点复核 \(count) 次")
+                            }
+                        }
                         let retry=clock.attempt.map { "F\($0) 试撑，F\($0+6) 回落，" } ?? ""
                         filmAgent.steps.append("镜 \(k+1) · \(role.name) · \(timing.label) · 低位支撑 \(clock.pauseFrames) 帧，\(retry)F\(clock.push) 推地，F\(clock.stand) 站稳")
                     }

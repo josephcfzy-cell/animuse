@@ -2068,6 +2068,65 @@ extension ProductionAgentTests {
         XCTAssertFalse(DirectorBoard.forwardCatchRequested("林舟向左飞扑，双手撑地，停了三秒，缓缓站起身。",dive:true))
     }
 
+    func testTwoKneeSupportUsesExplicitOrderAndClock() throws {
+        typealias Catch=DirectorStage.ForwardCatch
+        let action="林舟向左飞扑，双手撑地，随后双膝着地，停了一秒，然后缓缓站起来"
+        XCTAssertEqual(FilmAgentStory.storyBeats(action+"，最后挥手。"),[action,"最后挥手"])
+        let base=DirectorBoard(title:"落膝",setting:"站台",cast:[.init(name:"林舟",design:"蓝衣青年")],shots:[
+            .init(beat:"站好",lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"飞扑落膝",lens:"全景",moves:["腾空前扑"],end:[26],weight:4),
+            .init(beat:"站稳",lens:"全景",moves:["静候"],end:[26],weight:1)])
+        let brief="剧情成片："+action+"。"
+        let board=base.withCatchTiming(brief:brief)
+        let shot=board.shots[1]
+        XCTAssertEqual(shot.catchPerformance,DirectorBoard.CatchPerformance(rise:.slow,pause:24,knees:true))
+        let quick=base.withCatchTiming(brief:"林舟向左飞扑，双手撑地，双膝缓缓着地，立即站起来。")
+        XCTAssertEqual(quick.shots[1].catchPerformance?.rise,.quick)
+        try board.validateGestures(brief:brief,seconds:8)
+        XCTAssertThrowsError(try board.validateGestures(brief:brief,seconds:6))
+        let restored=try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(board))
+        XCTAssertEqual(restored.shots[1],shot)
+        for bad in ["双膝先着地，双掌撑地","双手撑地，单膝跪地","双掌撑地，双膝没有着地"] {
+            XCTAssertFalse(DirectorBoard.forwardCatchRequested("向左飞扑，"+bad+"，起身。",dive:true))
+        }
+        for dive in [true,false] {
+            for mode in [DirectorBoard.CatchPerformance.Rise.normal,.slow,.quick,.retry] {
+                let timing=DirectorBoard.CatchPerformance(rise:mode,pause:48,knees:true)
+                let minimum=Catch.minimumFrames(dive:dive,performance:timing)
+                XCTAssertNil(Catch(0..<(minimum-1),dive:dive,performance:timing))
+                for count in minimum...144 {
+                    let clock=try XCTUnwrap(Catch(31..<(31+count),dive:dive,performance:timing))
+                    let hold=try XCTUnwrap(clock.kneeHold)
+                    XCTAssertEqual(clock.pauseFrames,48)
+                    XCTAssertGreaterThan(hold.lowerBound,clock.feetDown)
+                    XCTAssertLessThan(hold.upperBound+4,clock.release-1)
+                    XCTAssertLessThan(clock.stand,clock.cut.upperBound)
+                    XCTAssertEqual(clock.kneeLoad(Double(clock.contact)),0)
+                    XCTAssertEqual(clock.kneeLoad(Double(clock.release)),0)
+                    for f in hold {
+                        let s=clock.sample(Double(f),kneeDrop:0.61)
+                        XCTAssertEqual(s.shift,0.52,accuracy:1e-8)
+                        XCTAssertEqual(s.drop,0.61,accuracy:1e-8)
+                    }
+                }
+            }
+        }
+        let cut=board.cuts(8)[1]
+        let clock=try XCTUnwrap(shot.catchClock(cut))
+        let hold=try XCTUnwrap(clock.kneeHold)
+        XCTAssertEqual(DirectorVisualReview.interactionFrames(shot,cut:cut),[clock.contact,hold.lowerBound,hold.upperBound])
+    }
+
+    func testKneeContactRequiresInkIndependentOfFoot() throws {
+        let sole=DirectorPart("近腿",0,-120,"123456 M -9 -20 L 9 -20 L 9 0 L -9 0 Z")
+        let knee=DirectorPart("近腿",0,-120,"123456 M 40 -18 L 60 -18 L 60 0 L 40 0 Z")
+        let center=Vec2(50,-10),ankle=Vec2(0,-20)
+        XCTAssertNil(DirectorStage.kneeContact(sole.art,knee:center,ankle:ankle,floor:0,height:100))
+        XCTAssertNil(DirectorStage.kneeContact(sole.art,knee:Vec2(0,-10),ankle:ankle,floor:0,height:100))
+        let anchor=try XCTUnwrap(DirectorStage.kneeContact(knee.art,knee:center,ankle:ankle,floor:0,height:100))
+        XCTAssertNil(DirectorStage.kneeContact(knee.art,knee:center,ankle:ankle,floor:0,height:100,anchor:anchor+Vec2(20,0)))
+    }
+
     func testForwardCatchGroundAndElbowReadback() throws {
         try checkForwardCatch(travel:0)
         try checkForwardCatch(travel:96)
@@ -2077,6 +2136,8 @@ extension ProductionAgentTests {
         try checkForwardCatch(travel:-144,performance:.init(rise:.retry,pause:24))
         try checkForwardCatch(travel:0,performance:.init(rise:.slow,pause:12))
         try checkForwardCatch(travel:144,performance:.init(rise:.quick))
+        try checkForwardCatch(travel:0,performance:.init(rise:.slow,pause:12,knees:true))
+        try checkForwardCatch(travel:-144,performance:.init(rise:.retry,pause:24,knees:true))
     }
 
     private func checkForwardCatch(travel:Double,performance:DirectorBoard.CatchPerformance? = nil) throws {
@@ -2084,6 +2145,12 @@ extension ProductionAgentTests {
         let clock=try XCTUnwrap(DirectorStage.ForwardCatch(cut,dive:travel != 0,performance:performance))
         for valid in [false,true] {
             let parts=trialBiped(knee:10,toeY:0).map { part -> DirectorPart in
+                if clock.kneeHold != nil,part.joint.hasSuffix("腿") {
+                    let x=part.pivot.x
+                    let outline="223344 M \(x-10) -120 L \(x+10) -120 L \(x+19) -82 L \(x+22) -70 L \(x+19) -60 L \(x+6) -20 L \(x+6) 0 L \(x-6) 0 L \(x-6) -20 L \(x-2) -70 Z"
+                    let leg=DirectorPart(part.joint,x,-120,outline)
+                    return leg.withLimb(.init(hinge:Vec2(x+10,-70),tip:Vec2(x,-20),end:Vec2(x,0)))
+                }
                 if part.joint=="远腿" {
                     let x=part.pivot.x
                     return part.withLimb(.init(hinge:Vec2(x+10,-70),tip:Vec2(x,-20),end:Vec2(x,0)))
@@ -2147,6 +2214,11 @@ extension ProductionAgentTests {
                     XCTAssertGreaterThan(flex(f),flex(clock.release-1)+1)
                 }
             }
+            var knees=[String:Vec2]()
+            if let hold=clock.kneeHold {
+                let tag="director:knee-support:\(hold.lowerBound):\(hold.upperBound):"
+                XCTAssertTrue(saved.layers[rig.base].tags.contains(where:{ $0.hasPrefix(tag) }))
+            }
             let times=try DirectorStage.drawnWalkSampleTimes(cut,in:saved,shutter:true)
             for t in times {
                 let pose=Pose.unprojected(project:saved,time:t)
@@ -2160,6 +2232,16 @@ extension ProductionAgentTests {
                     let reference=name.hasSuffix("腿") ? stance : start
                     let a=try XCTUnwrap(reference.layerTransform[layer.id]).apply(reference.boneTail(tip))
                     let b=try XCTUnwrap(pose.layerTransform[layer.id]).apply(pose.boneTail(tip))
+                    if name.hasSuffix("腿"),let hold=clock.kneeHold,
+                       t>=fc.seconds(hold.lowerBound),t<=fc.seconds(hold.upperBound) {
+                        let shin=saved.bones[try XCTUnwrap(rig.drawnLimbs[name]?[1])]
+                        let m=try XCTUnwrap(pose.layerTransform[layer.id])
+                        let joint=m.apply(pose.boneHead(shin))
+                        let ink=try XCTUnwrap(VectorPointPose(layer:layer,pose:pose))
+                        XCTAssertNotNil(DirectorStage.kneeContact(ink.canvas,knee:joint,ankle:m.apply(pose.boneTail(shin)),floor:floor,height:100))
+                        if let first=knees[name] { XCTAssertLessThan(first.distance(to:joint),1e-4) }
+                        else { knees[name]=joint }
+                    }
                     if name.hasSuffix("腿"),clock.dive {
                         if t<=fc.seconds(clock.takeoff) { XCTAssertLessThan(a.distance(to:b),1e-4) }
                         if t>=fc.seconds(clock.feetDown) { XCTAssertLessThan((a+Vec2(travel,0)).distance(to:b),1e-4) }
