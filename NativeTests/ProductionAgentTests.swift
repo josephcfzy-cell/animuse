@@ -1927,6 +1927,98 @@ extension ProductionAgentTests {
         }
     }
 
+    func testForwardCatchNeedsOrderedEvidenceAndFullShot() throws {
+        let line="林舟失足向前扑倒，双手撑住地面，屈肘缓冲后重新站起。"
+        XCTAssertTrue(DirectorBoard.forwardCatchRequested(line))
+        for other in ["“"+line+"”","林舟差点向前扑倒，双手撑地起身","林舟向前扑倒，单手撑地起身",
+                      "双手撑地起身再向前扑倒","林舟向前扑倒，双手撑地。后来他起身。"] {
+            XCTAssertFalse(DirectorBoard.forwardCatchRequested(other))
+        }
+        typealias Catch=DirectorStage.ForwardCatch
+        XCTAssertNil(Catch(0..<51))
+        XCTAssertNil(Catch(0..<121))
+        let shot=DirectorBoard.Shot(beat:"失足撑地",lens:"全景",moves:["前扑撑起"],end:[34],weight:3)
+        for n in 52...120 {
+            let cut=17..<(17+n)
+            let clock=try XCTUnwrap(Catch(cut))
+            XCTAssertTrue(clock.hold(near:false).contains(clock.absorbed))
+            XCTAssertTrue(clock.hold(near:true).contains(clock.absorbed))
+            XCTAssertEqual(clock.sample(Double(cut.lowerBound)).lean,0)
+            XCTAssertEqual(clock.sample(Double(cut.upperBound-1)).drop,0,accuracy:1e-8)
+            XCTAssertEqual(DirectorVisualReview.interactionFrames(shot,cut:cut),[clock.contact,clock.absorbed,clock.release])
+            XCTAssertFalse(DirectorVisualReview.cutReferenceEligible(shot))
+            for near in [false,true] {
+                XCTAssertGreaterThan(DirectorStage.handPose(shot,actor:0,near:near,cut:cut,frame:clock.absorbed,holding:false).pressure,0.5)
+            }
+        }
+    }
+
+    func testForwardCatchGroundAndElbowReadback() throws {
+        let cut=12..<84
+        let clock=try XCTUnwrap(DirectorStage.ForwardCatch(cut))
+        for valid in [false,true] {
+            let parts=trialBiped(knee:10,toeY:0).map { part -> DirectorPart in
+                if part.joint=="远腿" {
+                    let x=part.pivot.x
+                    return part.withLimb(.init(hinge:Vec2(x+10,-70),tip:Vec2(x,-20),end:Vec2(x,0)))
+                }
+                if part.joint=="远臂" {
+                    let arm=DirectorPart("远臂",25,-290,
+                        "EEBB88 M 18 -290 L 32 -290 L 32 -195 L 32 -100 L 32 -75 L 18 -75 L 18 -100 L 18 -195 Z")
+                    return arm.withLimb(.init(hinge:Vec2(25,-195),tip:Vec2(25,-100),end:Vec2(25,-75)))
+                }
+                guard part.joint=="近臂",valid else { return part }
+                let arm=DirectorPart("近臂",-25,-290,
+                    "EEBB88 M -32 -290 L -18 -290 L -18 -195 L -18 -100 L -18 -75 L -32 -75 L -32 -100 L -32 -195 Z")
+                return arm.withLimb(.init(hinge:Vec2(-25,-195),tip:Vec2(-25,-100),end:Vec2(-25,-75)))
+            }
+            var film=Project()
+            film.fps=24
+            film.duration=4
+            let rig=try DirectorStage.install(.drawing(parts),name:"甲",index:0,original:Project(),into:&film)
+            let fc=film.frameClock
+            for f in cut {
+                DirectorStage.act(rig,"静候",0,34,Double(f-cut.lowerBound)/71,fc.seconds(f),&film)
+            }
+            let original=film.layers[rig.base].anim
+            let count=try DirectorStage.stageForwardCatch(rig,clock:clock,in:&film)
+            if !valid {
+                XCTAssertNil(count)
+                XCTAssertEqual(original.x,film.layers[rig.base].anim.x)
+                XCTAssertEqual(original.y,film.layers[rig.base].anim.y)
+                continue
+            }
+            XCTAssertGreaterThan(try XCTUnwrap(count),cut.count)
+            let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+            let start=Pose.unprojected(project:saved,time:fc.seconds(clock.contact))
+            let stance=Pose.unprojected(project:saved,time:fc.seconds(cut.lowerBound))
+            let floor=original.y.value(at:fc.seconds(cut.lowerBound))
+            for name in ["近臂","远臂"] {
+                let chain=try XCTUnwrap(rig.drawnLimbs[name])
+                let elbow=saved.bones[chain[1]]
+                func flex(_ frame:Int) -> Double {
+                    abs(elbow.restAngle+elbow.anim.rotation.value(at:fc.seconds(frame)))
+                }
+                XCTAssertGreaterThan(flex(clock.absorbed),max(flex(clock.contact),flex(clock.release-1))+4)
+            }
+            let times=try DirectorStage.drawnWalkSampleTimes(cut,in:saved,shutter:true)
+            for t in times where t>=fc.seconds(clock.contact) && t<=fc.seconds(clock.release-1) {
+                let pose=Pose.unprojected(project:saved,time:t)
+                for name in ["近臂","远臂","近腿","远腿"] {
+                    let layer=saved.layers[try XCTUnwrap(rig.joints[name])]
+                    let tip=saved.bones[try XCTUnwrap(rig.drawnLimbs[name]?.last)]
+                    let reference=name.hasSuffix("腿") ? stance : start
+                    let a=try XCTUnwrap(reference.layerTransform[layer.id]).apply(reference.boneTail(tip))
+                    let b=try XCTUnwrap(pose.layerTransform[layer.id]).apply(pose.boneTail(tip))
+                    XCTAssertLessThan(a.distance(to:b),1e-4)
+                }
+                let head=saved.layers[try XCTUnwrap(rig.joints["头"])]
+                let ink=try XCTUnwrap(VectorPointPose(layer:head,pose:pose))
+                XCTAssertLessThan(ink.canvas.bounds.maxY,floor-5)
+            }
+        }
+    }
+
     func testSprintWorldAnchorsAirtimeAndBraking() throws {
         typealias Clock=DirectorStage.SprintClock
         let cut=24..<73

@@ -800,7 +800,7 @@ wired("Animuse/App/ProductionAgent.swift", "var fallAndRise:Bool?", "struct Reco
       "Self.seatedRecovery(direction ?? visual", "[lead.peak,recovery.seated,recovery.push]")
 wired("Animuse/App/DirectorStage.swift", "struct DuelStance", "func compression",
       "let recovery=duel?.recovery", "maximum=floorY-ink.canvas.bounds.maxY",
-      "let depthAtSeat=seatedDepth ?? maximum", "allowSeated:true", "candidate.layers[rig.base].anim.x.setKey",
+      "let depthAtSeat=seatedDepth ?? maximum", "allowSeated:recovery != nil", "candidate.layers[rig.base].anim.x.setKey",
       "abs(ink.canvas.bounds.maxY-floorY)<=3", "distance(to:target)", "p=candidate",
       "func poseDuel", "let ready = beat.guardWeight", "let cover =", "let brace =",
       "func stageHit", "strikeContact(", "lockDrawnCrouch(rigs[victim]", "strikeContact(",
@@ -865,7 +865,7 @@ wired("Animuse/App/DirectorStage.swift", "spread:0.38*open,pressure:0.55*load",
       "struct PlantSample", "let softness=reach*", "IK.solve(root:shoulder", "func plantRecoveryHand",
       "target.y += floorY-ink.bounds.maxY", "tip.distance(to:target)", "wrist.distance(to:target-direction",
       "palmTouchesFloor(art", "director:palm-plant:", "p=draft", "func lockDrawnCrouch",
-      "try plantRecoveryHand(rig,recovery", "for leg in legs", "distance(to:target)", "p=candidate")
+      "try plantRecoveryHand(rig,hold", "for leg in legs", "distance(to:target)", "p=candidate")
 
 
 def planted_recovery_check():
@@ -933,8 +933,8 @@ wired("Animuse/App/ProductionAgent.swift", "var bothHands:Bool?", "bothHands != 
 wired("Animuse/App/DirectorStage.swift", "let hold=hit.recovery?.hold(near:near)",
       "struct FloorAnchor", "func compatible(", "DirectorStage.armSegmentDistance",
       "partner.tip.x-wristX", "partner.compatible(with:pose", "director:dual-plant:",
-      "Set(near).isDisjoint(with:far)", "plantRecoveryHand(rig,recovery,near:false",
-      "plantRecoveryHand(rig,recovery,near:true,partner:farAnchor", "p=candidate")
+      "Set(near).isDisjoint(with:far)", "plantRecoveryHand(rig,other,near:false",
+      "plantRecoveryHand(rig,hold,near:true,partner:farAnchor", "p=candidate")
 
 
 def paired_plant_check():
@@ -999,6 +999,74 @@ def paired_plant_check():
 
 
 paired_plant_check()
+
+wired("Animuse/App/ProductionAgent.swift", "func forwardCatchRequested(", "Self.forwardCatchRequested(",
+      'moves:["前扑撑起"]', "DirectorStage.ForwardCatch(cut)==nil", 'if shot.moves==["前扑撑起"]',
+      "staging[i].start==staging[i].end", "catchClock.contact,catchClock.absorbed,catchClock.release")
+wired("Animuse/App/DirectorStage.swift", "struct ForwardCatch", "func stageForwardCatch(",
+      "lockDrawnCrouch(rig,cut:clock.cut", "flex(clock.absorbed)>max(", "let rearOffsets=forward",
+      "shift=phase.shift*legHeight", "desired=phase.drop*legHeight", "let facing=forward==nil ? side : -side",
+      "ink.canvas.bounds.maxY<=floorY-6", "try stageForwardCatch(", "director:forward-catch:")
+wired("Animuse/App/AppModel+FilmAgent.swift", "director:forward-catch:", "双掌接地")
+
+
+def forward_catch_check():
+    import cmath
+    from math import acos, radians, degrees
+
+    def ease(t):
+        u = max(0, min(1, t))
+        return u*u*(3-2*u)
+
+    samples = 0
+    for length in range(52, 121):
+        start = (length-52)//3
+        push = 25+min(14, start)
+        stop = push+7
+        assert start+stop+18 < length
+
+        def pose(t):
+            fall = ease((t-2)/16)-ease((t-stop)/18)
+            bend = ease((t-16)/5)-ease((t-push)/6)
+            hip = 44*fall+8*bend+1j*(-120+38*fall+12*bend)
+            tilt = radians(69*fall+8*bend)
+            return hip, cmath.exp(1j*tilt)
+
+        assert pose(0) == pose(stop+18)
+        for tick in range((length-start-1)*8+1):
+            t = tick/8
+            hip, rot = pose(t)
+            assert (hip+50*rot).imag <= -6
+            assert abs(hip+20j) < 2*abs(10+50j)
+        for scale in (.8, 1.0, 1.25):
+            elbows = {}
+            for tick in range(17*8, (stop-1)*8+1):
+                t = tick/8
+                hip, rot = pose(t)
+                wrists = []
+                angles = []
+                for x, contact, distance in [(-25, 17, .41), (25, 16, .06)]:
+                    at, axis = pose(contact)
+                    shoulder = scale*(hip+(x-170j)*rot)
+                    wrist = scale*((at+(x-170j)*axis).real+190*distance-7j)
+                    gap = abs(wrist-shoulder)
+                    assert gap < 190*scale
+                    angle = acos(gap/(190*scale))
+                    heading = cmath.phase(wrist-shoulder)
+                    elbow = shoulder+95*scale*cmath.exp(1j*(heading+angle))
+                    read = elbow+95*scale*cmath.exp(1j*(heading-angle))
+                    assert abs(read-wrist)<1e-7 and elbow.imag < -6
+                    wrists.append(read)
+                    angles.append(degrees(2*angle))
+                assert (wrists[0]-wrists[1]).real-scale*25 >= 8
+                elbows[t] = angles
+                samples += 1
+            for i in range(2):
+                assert elbows[21][i] > max(elbows[17][i], elbows[stop-1][i])+4
+    print(f"PASS forward catch, bend and press with fixed wrists: {samples} samples")
+
+
+forward_catch_check()
 
 # The new inter-island model is a source/numeric check, never invoke Swift here.
 import runpy
