@@ -83,6 +83,8 @@ EXTRA = PRODUCTION + (
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalArmGapBetweenQuarterPointsFailsWithOrWithoutSleeve",
     "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testFrontFaceBeatRequiresSameStationaryView",
     "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testPairedEyesShareTravelAndBlinkWithDifferentApertures",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testEmotionalInkFollowsSpeechAndKeepsTheHeadRegistered",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testStrongExpressionsRespectExplicitDeliveryAndBlink",
     "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testFaceAccentFollowsGazeAndProtectsDirectedEyes",
     "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testCurvedLipCornersAndSpeechBoundariesSurviveReopen",
     "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testFaceBeatFixationSurvivesMirrorsAndRetimedBlinks",

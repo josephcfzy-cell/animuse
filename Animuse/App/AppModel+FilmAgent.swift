@@ -458,7 +458,7 @@ private struct FilmSavedComposition: Codable {
         func reflected() -> Self {
             let mirror = AffineTransform.scale(-1,1)
             return .init(role:role,parts:parts.map { $0.lookingLeft() },
-                         mouths:mouths?.map { VectorArt(shapes:$0).transformed(by:mirror).shapes },guide:guide,
+                         mouths:mouths?.map { VectorArt(shapes:$0).transformed(by:mirror).shapes },guide:guide?.transformed(by:mirror),
                          facingRight:facingRight.map { !$0 },identity:identity,angles:angles,
                          modelParts:modelParts?.map { $0.lookingLeft() },wardrobe:wardrobe)
         }
@@ -2394,7 +2394,10 @@ extension AppModel {
                             $0.listenerReaction?.actor == i || ($0.faceBeat?.actor == i && $0.actorView == nil)
                         }
                         if needsMouth || reacts {
-                            let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
+                            var acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
+                            if paragraph,board.originalLook != nil {
+                                acting += "\n" + DirectorDrawing.Speaking.expressionInstructions
+                            }
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                 input:description,groundFeet:groundFeet,
@@ -2766,7 +2769,14 @@ extension AppModel {
                     if let owner=project.layer(target),let tag=owner.tags.first(where:{ $0.hasPrefix(prefix) }),
                        let count=Int(tag.dropFirst(prefix.count)) {
                         let mouth=owner.childIDs.contains { project.layer($0)?.tags.contains("film-face-phrase")==true }
-                        let channels=[eyeGuides[index] != nil ? "眉眼" : "",mouth ? "嘴角" : ""].filter { !$0.isEmpty }
+                        var channels=[eyeGuides[index] != nil ? "眉眼" : "",mouth ? "嘴角" : ""].filter { !$0.isEmpty }
+                        if let face=project.layer(owner.parentID) {
+                            for child in face.childIDs {
+                                if let layer=project.layer(child),layer.tags.contains(where:{ $0.hasPrefix("film-accent-") }) {
+                                    channels.append(layer.name.replacingOccurrences(of:"表情 · ",with:""))
+                                }
+                            }
+                        }
                         if !channels.isEmpty {
                             notes.append("\(name) · \(count) 镜分段表演 · \(channels.joined(separator:"、"))，对白开合独立")
                         }
@@ -2782,7 +2792,7 @@ extension AppModel {
             }
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
-                (board.originalLook == nil || saved?.faceReviewVersion == 4)
+                (board.originalLook == nil || saved?.faceReviewVersion == 5)
             var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil
             if pixelReview && !cachedVisualApproved {
                 guard let originalSets = script.originalSets, let originalProps = script.originalProps,
@@ -2906,7 +2916,7 @@ extension AppModel {
                     progress?.props = script.originalProps ?? [:]
                     progress?.repair = script.shotRepair
                     progress?.visualPassed = true
-                    progress?.faceReviewVersion = 4
+                    progress?.faceReviewVersion = 5
                     for (i,source) in script.sources.enumerated() {
                         if case .drawing(let parts) = source {
                             let previous = progress?.actors[i]
@@ -3641,11 +3651,13 @@ extension AppModel {
                             levels = try FilmAgentStory.exposures(levels,target:target,generated:generated,in:&film)
                             try FilmAgentStory.applySpeech(levels,target:target,startFrame:startFrame,active:voice.motion.active,to:&film)
                             if generated,paragraph,board.originalLook != nil,edits[i] == nil,protectedShot == nil,
-                               voice.motion.source != .energy,let active=voice.motion.active,
                                let k=proofCuts.firstIndex(where:{ $0.lowerBound==startFrame }),
                                levels.count<=proofCuts[k].count,board.shots.indices.contains(k),
                                FilmAgentStory.FacePhrase(actor:index,shot:board.shots[k],cut:proofCuts[k],cue:slot.acting) != nil {
-                                FilmAgentStory.shapeSpeechTransitions(levels,target:target,startFrame:startFrame,active:active,in:&film)
+                                FilmAgentStory.followSpeech(levels,target:target,startFrame:startFrame,in:&film)
+                                if voice.motion.source != .energy,let active=voice.motion.active {
+                                    FilmAgentStory.shapeSpeechTransitions(levels,target:target,startFrame:startFrame,active:active,in:&film)
+                                }
                             }
                             performance.append(.init(target:target,frame:startFrame,levels:levels,active:voice.motion.active))
                             if let witness=voicedWitness,handoffVoiceFrames[witness.shot]?[witness.role] == nil {

@@ -923,6 +923,111 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         }
     }
 
+    func testEmotionalInkFollowsSpeechAndKeepsTheHeadRegistered() throws {
+        var json=try XCTUnwrap(JSONSerialization.jsonObject(with:DrawnVoiceFixture.drawing(left:false,guide:[2,1])) as? [String:Any])
+        var pieces=try XCTUnwrap(json["pieces"] as? [[String:Any]])
+        let index=try XCTUnwrap(pieces.firstIndex { $0["part"] as? String=="头" })
+        var paths=try XCTUnwrap(pieces[index]["paths"] as? [String])
+        paths.removeLast(5)
+        paths+=["EDA26E M 0 -468 L 108 -468 L 108 -325 L 0 -325 Z",
+                "FFF5DF M 37 -439 L 81 -439 L 81 -417 L 37 -417 Z",
+                "15283B M 51 -434 L 63 -434 L 63 -422 L 51 -422 Z",
+                "372031 M 33 -456 L 85 -456 L 85 -452 L 33 -452 Z"]
+        pieces[index]["paths"]=paths
+        json["pieces"]=pieces
+        json["pupilInk"]=1
+        json["expressionInk"]=[
+            "cheek":"BB7056 M 16 -373 Q 21 -381 32 -381 Q 21 -377 16 -373 Z",
+            "nostril":"763D30 M 90 -400 Q 96 -404 100 -400 Q 94 -401 90 -400 Z",
+            "chin":"AA624B M 56 -335 Q 65 -332 76 -335 Q 65 -329 56 -335 Z",
+            "tear":"FFFFED M 44 -409 Q 50 -406 55 -409 Q 50 -404 44 -409 Z",
+            "unrelated":"FFFFED M 0 -409 L 5 -404 L 0 -398 Z"]
+        let actor=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:JSONSerialization.data(withJSONObject:json)).checked()
+        let raw=try XCTUnwrap(actor.guide)
+        let guide=try JSONDecoder().decode(DirectorDrawing.Speaking.Guide.self,from:JSONEncoder().encode(raw))
+        XCTAssertEqual(guide.accents?.count,4)
+        XCTAssertTrue(guide.validAccents)
+        let mirrored=guide.transformed(by:.scale(-1,1))
+        let reflected=try XCTUnwrap(mirrored.accents?["chin"])
+        XCTAssertEqual(VectorArt(shapes:[reflected.shape]).bounds.center.x,-66,accuracy:1e-6)
+        var board=Self.board
+        board.shots[1].faceBeat = .init(actor:0,mood:"担心",settle:"开心",peak:32,blink:true,detail:"含泪")
+        let cuts=board.cuts(12),cut=cuts[1]
+        let phrase=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:board.shots[1],cut:cut,cue:""))
+        func staged(_ hint:DirectorDrawing.Speaking.Guide,refined:Bool) throws -> (Project,UUID) {
+            var p=Project()
+            p.fps=24
+            p.duration=12
+            _=try DirectorStage.install(.drawing(actor.parts),name:"林舟",index:0,original:Project(),into:&p)
+            let mouth=try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:actor.poses,in:&p)
+            _=try FilmAgentStory.performDrawing(mouth,for:0,name:"林舟",guide:hint,cuts:cuts,slots:[],
+                roles:[:],shots:board.shots,refined:refined,in:&p)
+            return (p,mouth)
+        }
+        var (p,mouth)=try staged(guide,refined:true)
+        let clock=p.frameClock
+        let tap=cut.lowerBound+5
+        let levels=[0,1,3,2,0]
+        try FilmAgentStory.applySpeech(levels,target:mouth,startFrame:tap-2,to:&p)
+        let before=try XCTUnwrap(p.layers.first { $0.tags.contains("film-accent-chin") })
+        let switchTrack=try XCTUnwrap(p.layer(mouth)).anim.switchIndex
+        FilmAgentStory.followSpeech(levels,target:mouth,startFrame:tap-2,in:&p)
+        let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+        let owner=try XCTUnwrap(saved.layer(mouth))
+        XCTAssertEqual(owner.anim.switchIndex,switchTrack)
+        let face=try XCTUnwrap(saved.layer(owner.parentID))
+        let head=try XCTUnwrap(saved.layer(face.childIDs.first))
+        XCTAssertEqual(face.childIDs.last,mouth)
+        for kind in ["cheek","nostril","chin","tear"] {
+            let layer=try XCTUnwrap(saved.layers.first { $0.tags.contains("film-accent-"+kind) })
+            XCTAssertEqual(layer.parentID,face.id)
+            XCTAssertEqual(layer.boundBoneIDs,head.boundBoneIDs)
+            XCTAssertGreaterThan(layer.anim.opacity.value(at:clock.seconds(phrase.peak)),0)
+            for boundary in [cut.lowerBound-1,cut.lowerBound,cut.upperBound-1,cut.upperBound] {
+                XCTAssertEqual(layer.anim.opacity.value(at:clock.seconds(boundary)),0,accuracy:1e-7)
+            }
+            if kind=="tear" {
+                let blink=try XCTUnwrap(phrase.blinkFrame)
+                XCTAssertEqual(layer.anim.opacity.value(at:clock.seconds(blink)),0,accuracy:1e-7)
+                XCTAssertEqual(layer.anim.opacity.value(at:clock.seconds(phrase.settle)),0,accuracy:1e-7)
+            }
+            if kind=="chin" {
+                XCTAssertGreaterThan(layer.anim.y.value(at:clock.seconds(tap)),before.anim.y.value(at:clock.seconds(tap)))
+                XCTAssertEqual(layer.anim.y.value(at:clock.seconds(tap+2)),before.anim.y.value(at:clock.seconds(tap+2)))
+            }
+        }
+        var broken=guide
+        broken.accents?["cheek"]=guide.accents?["chin"]
+        let (partial,_)=try staged(broken,refined:true)
+        XCTAssertFalse(partial.layers.contains { $0.tags.contains("film-accent-cheek") })
+        XCTAssertTrue(partial.layers.contains { $0.tags.contains("film-accent-chin") })
+        let (legacy,_)=try staged(guide,refined:false)
+        XCTAssertFalse(legacy.layers.contains { $0.tags.contains("film-accent-chin") })
+    }
+
+    func testStrongExpressionsRespectExplicitDeliveryAndBlink() throws {
+        var shot=Self.board.shots[1]
+        let cut=31..<127
+        for (mood,detail) in [("担心","含泪"),("担心","强忍"),("生气","爆发")] {
+            shot.faceBeat = .init(actor:0,mood:mood,settle:"平静",peak:32,blink:true,detail:detail)
+            let phrase=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:shot,cut:cut,cue:""))
+            XCTAssertEqual(phrase.emphasis,detail)
+            XCTAssertEqual(phrase.emphasisWeight(phrase.peak),1)
+            XCTAssertEqual(phrase.emphasisWeight(phrase.settle),0)
+            let blink=try XCTUnwrap(phrase.blinkFrame)
+            XCTAssertEqual(phrase.sample(blink,facing:1).height,0.08,accuracy:1e-9)
+            let override=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:shot,cut:cut,cue:"开心"))
+            XCTAssertNil(override.emphasis)
+            shot.faceBeat?.detail=nil
+            let plain=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:shot,cut:cut,cue:""))
+            XCTAssertLessThan(phrase.sample(phrase.peak,facing:1).height,plain.sample(plain.peak,facing:1).height)
+        }
+        shot.faceBeat = .init(actor:0,mood:"开心",detail:"爆发")
+        XCTAssertFalse(try XCTUnwrap(shot.faceBeat).valid)
+        let old=try JSONDecoder().decode(DirectorDrawing.Speaking.Guide.self,from:Data(#"{"eyes":2,"brows":1}"#.utf8))
+        XCTAssertNil(old.accents)
+    }
+
     func testFaceAccentFollowsGazeAndProtectsDirectedEyes() throws {
         var shot=Self.board.shots[1]
         shot.faceBeat = .init(actor:0,mood:"生气",settle:"开心",peak:32)

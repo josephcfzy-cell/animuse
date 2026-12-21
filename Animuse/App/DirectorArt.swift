@@ -973,7 +973,8 @@ struct DirectorDrawing:Decodable {
         let mouths: [[String]]
         private let faceInk: [Int]?
         private let pupilInk: Int?
-        private enum CodingKeys: String, CodingKey { case pieces, mouths, faceInk, pupilInk }
+        private let expressionInk:[String:String]?
+        private enum CodingKeys: String, CodingKey { case pieces, mouths, faceInk, pupilInk, expressionInk }
         init(from decoder: Decoder) throws {
             let box = try decoder.container(keyedBy:CodingKeys.self)
             pieces = try box.decode([Piece].self,forKey:.pieces)
@@ -982,6 +983,7 @@ struct DirectorDrawing:Decodable {
             // request or invalidate otherwise usable legacy artwork.
             faceInk = try? box.decode([Int].self,forKey:.faceInk)
             pupilInk = try? box.decode(Int.self,forKey:.pupilInk)
+            expressionInk = try? box.decode([String:String].self,forKey:.expressionInk)
         }
         static let instructions = """
         Leave the mouth out of the head artwork. Add a second top-level JSON field named "mouths".
@@ -1001,10 +1003,64 @@ struct DirectorDrawing:Decodable {
         inside the immediately preceding convex eye white. Omit pupilInk if unsure.
         """
 
+        static let expressionInstructions = """
+        For a visible acting profile with faceInk, also draw optional top-level "expressionInk".
+        Each key holds ONE small closed path string in the same absolute coordinates. Draw "cheek"
+        as a tapered curved cheek fold behind the mouth corner, "nostril" as a tiny nose wing
+        shadow between eye and lip near the nose tip, "chin" as a short curved shadow below
+        the widest mouth, and "tear" as a thin pale wet highlight just below the lower lid.
+        Use this actor's own palette. These are separate expression drawings. Never bake them
+        into the resting head or mouths. Leave room for motion, keep them entirely on the face,
+        clear of every eye, mouth and each other. Omit any mark without sufficient room.
+        """
+
+        // Store only plain paint and the short command stream. No provider
+        // metadata, animation, skeletal references or extra scene layers.
+        struct Accent:Codable {
+            let fill:String
+            let commands:[PathCommand]
+
+            init(_ shape:VectorShape) {
+                fill=shape.fillHex
+                commands=shape.commands
+            }
+
+            var shape:VectorShape { VectorShape(fillHex:fill,commands:commands) }
+
+            var valid:Bool {
+                guard DirectorCelPaint.rgb(fill) != nil,(4...32).contains(commands.count),
+                      case .move(_)? = commands.first,commands.last == .close,
+                      commands.dropFirst().dropLast().allSatisfy({ command in
+                          switch command { case .line,.quad,.cubic: return true; default: return false }
+                      }) else { return false }
+                let points=PointEditing.points(in:VectorArt(shapes:[shape]))
+                return points.allSatisfy { abs($0.position.x)<=1024 && abs($0.position.y)<=1024 } &&
+                    DirectorIdentityAnchor.area(shape)>=0.75
+            }
+        }
+
         struct Guide: Codable {
             let eyes: Int
             let brows: Int
             var pupilInk: Int? = nil
+            var accents:[String:Accent]? = nil
+
+            static let channels=["cheek","nostril","chin","tear"]
+            var validAccents:Bool {
+                guard let accents else { return true }
+                return accents.count<=Self.channels.count &&
+                    accents.allSatisfy { Self.channels.contains($0.key) && $0.value.valid }
+            }
+
+            func transformed(by matrix:AffineTransform) -> Self {
+                var copy=self
+                copy.accents=accents?.compactMapValues { ink in
+                    let commands=VectorArt.transformed(ink.commands,by:matrix)
+                    let fitted=Accent(VectorShape(fillHex:ink.fill,commands:commands))
+                    return fitted.valid ? fitted : nil
+                }
+                return copy
+            }
         }
 
         /// An inscribed polygon, NOT a bounding-box clip. Split each Bezier
@@ -1094,7 +1150,20 @@ struct DirectorDrawing:Decodable {
                   abs(brow.center.x-eye.center.x) <= max(eye.width,brow.width)*0.6,
                   brow.maxY <= eye.minY, eye.maxY < mouths.minY else { return nil }
             let pupil = pupilInk.flatMap { (1...3).contains($0) && $0 < counts[0] ? $0 : nil }
-            return Guide(eyes:counts[0],brows:counts[1],pupilInk:pupil)
+            var guide=Guide(eyes:counts[0],brows:counts[1],pupilInk:pupil)
+            if let expressionInk {
+                var accents=[String:Accent]()
+                for key in Guide.channels {
+                    guard let path=expressionInk[key],DirectorDrawing.spelled(path) else { continue }
+                    let shifted=DirectorDrawing.moved(path,by:offset)
+                    guard DirectorDrawing.usableContour(shifted),
+                          let shape=DirectorPart("",0,0,shifted).art.shapes.first else { continue }
+                    let mark=Accent(shape)
+                    if mark.valid { accents[key]=mark }
+                }
+                if !accents.isEmpty { guide.accents=accents }
+            }
+            return guide
         }
 
         static func preserveGuide(_ original:Guide?,in parts:[DirectorPart],replacement:Guide?) throws {
@@ -1111,10 +1180,10 @@ struct DirectorDrawing:Decodable {
 
         // Stage padding is measured in world units. After neck alignment
         // recheck the clearances before splitting out moving eyes and brows.
-        func fittedGuide(parts:[DirectorPart],poses:[[VectorShape]]) -> Guide? {
+        func fittedGuide(parts:[DirectorPart],poses:[[VectorShape]],transform:AffineTransform) -> Guide? {
             guard let ink = parts.first(where:{ $0.joint == "头" })?.art else { return nil }
             let offset = DirectorDrawing.stageOffset(pieces.flatMap(\.paths).flatMap(contoursAsWritten))
-            return guide(ink.shapes,mouths:VectorArt(shapes:poses.flatMap { $0 }).bounds,offset:offset)
+            return guide(ink.shapes,mouths:VectorArt(shapes:poses.flatMap { $0 }).bounds,offset:offset)?.transformed(by:transform)
         }
 
         func checked() throws -> (parts:[DirectorPart],poses:[[VectorShape]],guide:Guide?) {
@@ -1710,6 +1779,45 @@ struct DirectorDrawing:Decodable {
             }
             return winding != 0
         }
+    }
+
+    /// Require the entire swept box of a small expression drawing to sit
+    /// on a broad painted face plane. Reject a concavity crossing the box
+    /// even if all four corners happen to land on paint.
+    static func supportsExpression(_ box:Rect,eye:Rect,lip:Rect,base:VectorArt) -> Bool {
+        guard !box.isEmpty,!base.bounds.isEmpty else { return false }
+        // Walk top-down. A fringe or a smaller foreground feature in
+        // the swept box must not be covered by a new mark on deeper skin.
+        for i in base.shapes.indices.reversed() {
+            let shape=base.shapes[i]
+            guard shape.opacity>0.01,HexColor.parse(shape.fillHex).a>0.01 else { continue }
+            let ring=LiveCloth.polygon(shape)
+            let bounds=Rect.bounding(points:ring)
+            guard ring.count>=3,bounds.maxX>=box.minX,bounds.minX<=box.maxX,
+                  bounds.maxY>=box.minY,bounds.minY<=box.maxY,var a=ring.last else { continue }
+            for b in ring {
+                // Segment against the two slabs of the swept rectangle.
+                var lo=0.0,hi=1.0
+                for (start,end,low,high) in [(a.x,b.x,box.minX,box.maxX),(a.y,b.y,box.minY,box.maxY)] {
+                    let d=end-start
+                    if abs(d)<1e-10 {
+                        if start<low || start>high { hi = -1; break }
+                    } else {
+                        let x=(low-start)/d,y=(high-start)/d
+                        lo=max(lo,min(x,y))
+                        hi=min(hi,max(x,y))
+                    }
+                }
+                if lo<=hi { return false }
+                a=b
+            }
+            let plane=ArtProbe(slot:i,layer:"头",owner:"头",ring:ring,bounds:bounds,field:nil)
+            guard plane.contains(box.center,includeEdge:false) else { continue }
+            return shape.opacity>=0.99 && HexColor.parse(shape.fillHex).a>=0.99 && shape.liquidHollow != true &&
+                bounds.width>=base.bounds.width*0.28 && bounds.height>=base.bounds.height*0.32 &&
+                plane.contains(eye.center,includeEdge:false) && plane.contains(lip.center,includeEdge:false)
+        }
+        return false
     }
 
     private struct PlanePair:Hashable {
@@ -4388,7 +4496,7 @@ struct DirectorIdentityAnchor {
     /// or replacing authored limb chains. The new head and four cels share
     /// a single uniform transform around the two neck anchors.
     static func fittingSpeech(_ candidate:[DirectorPart],mouths:[[VectorShape]],onto original:[DirectorPart]) throws
-        -> (parts:[DirectorPart],mouths:[[VectorShape]]) {
+        -> (parts:[DirectorPart],mouths:[[VectorShape]],transform:AffineTransform) {
         let bad = DirectionFailure("补绘口型需要保留原角色的头部比例与颈部轴点，请将四组口型放在同一张脸上。")
         guard let head = original.first(where:{ $0.joint == "头" }),
               let face = candidate.first(where:{ $0.joint == "头" }),
@@ -4410,7 +4518,7 @@ struct DirectorIdentityAnchor {
             return ink.shapes
         }
         let fitted = head.withArt(replacement).withHair(face.hair?.map { $0.transformed(transform) }).withProfileEye(face.profileEye)
-        return (original.map { $0.joint == "头" ? fitted : $0 },poses)
+        return (original.map { $0.joint == "头" ? fitted : $0 },poses,transform)
     }
 
     private static func round(_ v:Double) -> Int { Int(v.rounded()) }

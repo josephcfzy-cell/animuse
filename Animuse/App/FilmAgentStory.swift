@@ -2004,6 +2004,18 @@ enum FilmAgentStory {
             }
         }
 
+        // Cheek lift, nostril flare and the signed movement of the
+        // shadow under the lip, in fractions of each accent's travel.
+        var lowerFace:(cheek:Double,flare:Double,chin:Double) {
+            switch self {
+            case .neutral: return (0,0,0)
+            case .happy: return (1,0.22,-0.20)
+            case .worried: return (0.18,0.28,-0.30)
+            case .angry: return (0.38,0.80,-0.16)
+            case .surprised: return (0.10,0.46,0.44)
+            }
+        }
+
         var eyes:(height:Double,lift:Double,angle:Double) {
             switch self {
             case .neutral: return (1,0,0)
@@ -2049,6 +2061,7 @@ enum FilmAgentStory {
         let cue:String
         let gazeSide:Double?
         let blinkFrame:Int?
+        let emphasis:String?
 
         init?(actor:Int,shot:DirectorBoard.Shot,cut:Range<Int>,cue:String,frontDrawing:Bool=false) {
             guard shot.handoff==nil,shot.duel==nil,shot.listenerReaction==nil,
@@ -2079,6 +2092,7 @@ enum FilmAgentStory {
             let planned=DrawnMood(beat?.mood ?? "")
             let opening=directed == .neutral ? planned : directed
             first=opening
+            emphasis=opening == planned ? beat?.detail : nil
             // Never let a different generated mood replace an explicit
             // delivery direction half-way through a line.
             last=directed != .neutral && directed != planned ? directed :
@@ -2147,6 +2161,16 @@ enum FilmAgentStory {
             }
         }
 
+        // A single accent on the opening emotion. Fully release before
+        // the second acting beat. Never add a periodic tremor to a hold.
+        func emphasisWeight(_ frame:Int) -> Double {
+            guard emphasis != nil else { return 0 }
+            let start=max(cut.lowerBound,peak-5)
+            let end=min(settle,hold+4)
+            let v=max(0,min(1,Double(frame-start)/Double(peak-start),Double(end-frame)/Double(end-peak)))
+            return v*v*(3-2*v)
+        }
+
         func sample(_ frame:Int,facing:Double,mirrored:Bool=false) -> FaceSample {
             let a=first.eyes,b=last.eyes
             let (eye,other)=weights(frame)
@@ -2169,7 +2193,9 @@ enum FilmAgentStory {
             // The upper lid follows vertical gaze. Apply closures last so
             // even a raised glance cannot prise open a closed eye.
             let detail=accent(frame)
-            let base=1+(a.height-1)*eye+(b.height-1)*other
+            let stress=emphasisWeight(frame)
+            let squeeze:Double = emphasis=="强忍" ? 0.18 : (emphasis=="爆发" ? 0.11 : 0.035)
+            let base=1+(a.height-1)*eye+(b.height-1)*other-squeeze*stress
             var height=min(1.35,max(0.08,base-0.10*gaze.y+detail.lid))
             let opens=cue.contains("睁眼"),closes=cue.contains("闭眼")
             let shut:Double
@@ -2183,8 +2209,9 @@ enum FilmAgentStory {
             let (hit,release,_)=timing(lead:1)
             let ease=min(1,max(0,Double(frame-hit)/4),max(0,Double(release-frame)/4))
             let tension=1-0.12*ease
-            let rise=(a.lift*brow+b.lift*next)*tension-0.055*gaze.y+detail.rise
-            let angle=(a.angle*brow+b.angle*next)*tension+detail.angle
+            let strain=emphasis=="爆发" ? -stress : stress
+            let rise=(a.lift*brow+b.lift*next)*tension-0.055*gaze.y+detail.rise+0.055*strain
+            let angle=(a.angle*brow+b.angle*next)*tension+detail.angle-3.5*strain
             let initial=first.eyelids,settled=last.eyelids
             let direction=gazeSide.map { mirrored ? -$0 : $0 } ?? facing
             let bias=initial.bias*eye+settled.bias*other
@@ -2194,6 +2221,144 @@ enum FilmAgentStory {
             let lids=LidMotion(bias:bias,closure:shut,opening:opening,rise:liftDelta,angle:tiltDelta)
             return FaceSample(height:max(0.08,height),lift:rise,tilt:angle,gaze:gaze,lids:lids)
         }
+    }
+
+    private struct AccentPose {
+        var opacity=0.0
+        var x=0.0
+        var y=0.0
+        var width=1.0
+    }
+
+    private static func accentPose(_ kind:String,phrase:FacePhrase,frame:Int,facing:Double) -> AccentPose {
+        let a=phrase.first.lowerFace,b=phrase.last.lowerFace
+        let (u,v)=phrase.weights(frame)
+        let effort=phrase.emphasisWeight(frame)
+        let held=phrase.emphasis=="强忍" ? effort : 0
+        let outburst=phrase.emphasis=="爆发" ? effort : 0
+        switch kind {
+        case "cheek":
+            let lift=min(1,a.cheek*u+b.cheek*v+0.42*held+0.30*outburst)
+            return .init(opacity:0.65*lift,x:-0.36*facing*lift,y:-lift)
+        case "nostril":
+            let flare=min(1,a.flare*u+b.flare*v+0.28*held+0.30*outburst)
+            return .init(opacity:0.78*flare,y:-0.3*flare,width:1+0.18*flare)
+        case "chin":
+            let y=a.chin*u+b.chin*v-0.25*held+0.45*outburst
+            return .init(opacity:0.46*(u+v),y:y)
+        case "tear":
+            guard phrase.emphasis=="含泪" else { return .init() }
+            let open=1-phrase.sample(frame,facing:facing).lids.closure
+            return .init(opacity:0.88*u*u*open,y:0.45*u)
+        default: return .init()
+        }
+    }
+
+    private static func travel(_ box:Rect) -> Double {
+        min(3,box.width*0.13,box.height*0.42)
+    }
+
+    // All four drawings are supplemental. Keep the source head, hair and
+    // pupil indices intact. Reject marks independently on the final art.
+    private static func installAccents(_ guide:DirectorDrawing.Speaking.Guide,owner:Int,face:Int,head:Int,
+                                       eye:Rect,lip:Rect,cuts:[Range<Int>],phrases:[Int:FacePhrase],
+                                       facing:Double,in p:inout Project) throws {
+        guard let ink=guide.accents,guide.validAccents,let base=p.layers[head].art,
+              !phrases.isEmpty else { return }
+        let mouth=p.layers[owner].bounds,parent=p.layers[face].id
+        var occupied=[eye,mouth]
+        var overlays=[Layer]()
+        for (kind,label) in [("cheek","脸颊"),("nostril","鼻翼"),("chin","下巴"),("tear","泪光")] {
+            guard let drawing=ink[kind] else { continue }
+            var layer=DirectorStage.vector("表情 · "+label,[drawing.shape],p.layers[head].order+1+overlays.count)
+            let box=layer.bounds,delta=travel(box),c=box.center
+            let sweep:Rect
+            switch kind {
+            case "tear": sweep=Rect(minX:box.minX,minY:box.minY,maxX:box.maxX,maxY:box.maxY+0.45*delta)
+            case "chin": sweep=Rect(minX:box.minX,minY:box.minY-0.55*delta,maxX:box.maxX,maxY:box.maxY+delta)
+            case "nostril": sweep=box.insetBy(-0.09*box.width,-0.3*delta)
+            default: sweep=box.insetBy(-0.36*delta,-delta)
+            }
+            guard box.width<=eye.width*0.94,box.height<=eye.height*0.54,
+                  sweep.minY>eye.center.y,abs(c.x-lip.center.x)<=eye.width*1.55,
+                  occupied.allSatisfy({ other in
+                      sweep.minX>other.maxX || sweep.maxX<other.minX ||
+                      sweep.minY>other.maxY || sweep.maxY<other.minY
+                  }) else { continue }
+            switch kind {
+            case "cheek":
+                guard (c.x-lip.center.x)*facing < -lip.width*0.24,c.y<lip.maxY else { continue }
+            case "nostril":
+                guard (c.x-lip.center.x)*facing>0,c.y<lip.center.y,box.width<eye.width*0.50 else { continue }
+            case "chin":
+                guard sweep.minY>mouth.maxY,abs(c.x-lip.center.x)<lip.width*0.48 else { continue }
+            case "tear":
+                guard phrases.values.contains(where:{ $0.emphasis=="含泪" }),
+                      sweep.minY>eye.maxY,box.minX>=eye.minX,box.maxX<=eye.maxX,
+                      c.y-eye.maxY<eye.height*0.35,box.height<eye.height*0.26 else { continue }
+            default: continue
+            }
+            guard DirectorDrawing.supportsExpression(sweep,eye:eye,lip:lip,base:base) else { continue }
+            layer.parentID=parent
+            layer.tags=["film-accent-"+kind]
+            DirectorStage.inheritDrawnHeadBinding(p.layers[head],into:&layer,in:p)
+            var visible=false
+            for (k,cut) in cuts.enumerated() where !cut.isEmpty {
+                try Task.checkCancellation()
+                let phrase=phrases[k]
+                let frames=phrase == nil ? [cut.lowerBound,cut.upperBound-1] : Array(cut)
+                for frame in frames {
+                    let pose=phrase.map { accentPose(kind,phrase:$0,frame:frame,facing:facing) } ?? AccentPose()
+                    let time=p.frameClock.seconds(frame)
+                    let ease:Easing=frame==cut.upperBound-1 ? .segmentStep : .linear
+                    layer.anim.opacity.setKey(time:time,value:pose.opacity,easing:ease)
+                    layer.anim.y.setKey(time:time,value:pose.y*delta,easing:ease)
+                    if kind=="cheek" { layer.anim.x.setKey(time:time,value:pose.x*delta,easing:ease) }
+                    if kind=="nostril" { layer.anim.scaleX.setKey(time:time,value:pose.width,easing:ease) }
+                    if pose.opacity>0 { visible=true }
+                }
+            }
+            if visible {
+                occupied.append(sweep)
+                overlays.append(layer)
+            }
+        }
+        guard !overlays.isEmpty else { return }
+        let upperLayers=Array(p.layers[face].childIDs.dropFirst())
+        for id in upperLayers {
+            if let i=p.layerIndex(id) { p.layers[i].order+=overlays.count }
+        }
+        p.layers[face].childIDs.insert(contentsOf:overlays.map(\.id),at:1)
+        p.layers+=overlays
+    }
+
+    /// Use the actual on-screen exposure. An isolated loud vowel moves
+    /// the chin over several frames. Closed lips remain closed throughout.
+    static func followSpeech(_ levels:[Int],target:UUID,startFrame:Int,in p:inout Project) {
+        guard levels.count>=3,let mouth=p.layer(target),let face=p.layer(mouth.parentID),
+              let id=face.childIDs.first(where:{ p.layer($0)?.tags.contains("film-accent-chin")==true }),
+              let i=p.layerIndex(id),p.layers[i].parentID==face.id else { return }
+        var chin=p.layers[i]
+        let base=chin.anim,delta=travel(chin.bounds)
+        func jaw(_ f:Int) -> Double {
+            guard levels.indices.contains(f) else { return 0 }
+            switch levels[f] {
+            case 1: return 0.24
+            case 2,4: return 0.57
+            case 3: return 1
+            default: return 0
+            }
+        }
+        for f in 1..<(levels.count-1) {
+            let open=0.25*jaw(f-1)+0.60*jaw(f)+0.15*jaw(f+1)
+            guard open>0 else { continue }
+            let time=p.frameClock.seconds(startFrame+f)
+            let old=base.y.value(at:time)
+            let drop=old+(delta-old)*0.72*open
+            chin.anim.y.setKey(time:time,value:drop,easing:.linear)
+            chin.anim.opacity.setKey(time:time,value:max(base.opacity.value(at:time),0.52*open),easing:.linear)
+        }
+        p.layers[i]=chin
     }
 
     /// Only external delivery marks (not spoken text) direct these keys.
@@ -2345,6 +2510,7 @@ enum FilmAgentStory {
               head.contains(Vec2(lip.maxX,lip.maxY)) else { throw invalid }
         let facing:Double = actor == 0 ? 1 : -1
         var space = head
+        var eyeEnvelope:Rect?
         if let guide {
             guard ink.shapes.count > guide.eyes+guide.brows else { throw invalid }
             let top = ink.shapes.suffix(guide.eyes+guide.brows)
@@ -2361,6 +2527,7 @@ enum FilmAgentStory {
             let lower = (e.maxY+lip.minY)/2
             let maxHeight = 1+2*min(gap*0.3,lower-e.maxY)/e.height
             space.minY = lower
+            eyeEnvelope=e.insetBy(0,-(maxHeight-1)*e.height/2)
             eye.tags.append("film-eyes"); brow.tags.append("film-brow")
             eye.parentID = parent; brow.parentID = parent
             DirectorStage.inheritDrawnHeadBinding(p.layers[h],into:&eye,in:p)
@@ -2486,6 +2653,10 @@ enum FilmAgentStory {
         guard moods.contains(where:{ $0 != .neutral }) || phrases.values.contains(where:{ $0.first != .neutral })
         else { return pupilKeys }
         try keyMouth(owner,cuts:cuts,moods:moods,phrases:phrases,space:space,facing:facing,in:&p)
+        if refined,let guide,let eyeEnvelope {
+            try installAccents(guide,owner:owner,face:face,head:h,eye:eyeEnvelope,lip:lip,
+                               cuts:cuts,phrases:phrases,facing:facing,in:&p)
+        }
         return pupilKeys
     }
 
@@ -3717,9 +3888,13 @@ enum FilmEpisodeCastStore {
                 }
             }
             if let guide = actor.guide {
-                guard actor.mouths != nil,(1...5).contains(guide.eyes),(1...2).contains(guide.brows),
+                guard actor.mouths != nil,guide.validAccents,(1...5).contains(guide.eyes),(1...2).contains(guide.brows),
                       (guide.pupilInk.map({ (1...3).contains($0) && $0<guide.eyes }) ?? true)
                 else { throw DirectionFailure(mismatch) }
+                if let accents=guide.accents {
+                    budget -= accents.values.reduce(0) { $0+$1.commands.count }
+                    guard budget>=0 else { throw DirectionFailure(mismatch) }
+                }
             }
             for (angle,parts) in actor.angles ?? [:] {
                 try charge(parts)

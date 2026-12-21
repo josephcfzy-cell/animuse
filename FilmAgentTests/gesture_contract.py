@@ -1474,8 +1474,8 @@ wired("Animuse/App/FilmAgentStory.swift",'open.tags.contains("film-face-phrase")
 wired("Animuse/App/DirectorStage.swift","dy*pose.gazeY*scale",
       "FilmAgentStory.FacePhrase(", "gazeY:pose.gaze.y")
 wired("Animuse/App/AppModel+FilmAgent.swift","func stageFaces(",
-      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 4",
-      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 4",
+      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 5",
+      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 5",
       "try stageFaces(prepared,in:&film)")
 clock_count=0
 for duration in range(12,1441):
@@ -1582,9 +1582,9 @@ wired("Animuse/App/FilmAgentStory.swift","struct MouthPose","bend*u*u*(0.86-0.14
       "pulse(frame-onset-1)","let aim=freeGaze","base-0.10*gaze.y+detail.lid",
       "else if let blinkFrame","tension-0.055*gaze.y+detail.rise")
 wired("Animuse/App/AppModel+FilmAgent.swift","FilmAgentStory.applySpeech(levels,target:target",
-      "edits[i] == nil,protectedShot == nil","voice.motion.source != .energy",
-      "levels.count<=proofCuts[k].count","FilmAgentStory.FacePhrase(actor:index",
-      "FilmAgentStory.shapeSpeechTransitions(","performance.append(")
+      "edits[i] == nil,protectedShot == nil","levels.count<=proofCuts[k].count",
+      "FilmAgentStory.FacePhrase(actor:index","FilmAgentStory.followSpeech(",
+      "voice.motion.source != .energy","FilmAgentStory.shapeSpeechTransitions(","performance.append(")
 wired("Animuse/App/FilmAgentStory.swift","static func shapeSpeechTransitions",
       "for level in 1...3","f>0 && f+1<levels.count","before==4 || after==4",
       "before==0 && after==0","changes[f-1]==nil","changes[f+1]==nil",
@@ -1697,3 +1697,60 @@ for (base,bias,split),direction,limit in product(
             lid_checks+=1
         assert abs(scales[0]-scales[1])<=2*abs(split)*(1-shut)+1e-9
 print(f"PASS paired eyes: {paired_checks} gaze positions, {lid_checks} lid bounds")
+
+# Only approved profile art enters the overlay pass, after mouth bounds
+# include all emotional drawings. Timed speech follows actual switch keys.
+wired("Animuse/App/DirectorArt.swift","private let expressionInk:","struct Accent:Codable",
+      "DirectorIdentityAnchor.area(shape)>=0.75","static let channels=","var validAccents",
+      "VectorArt.transformed(ink.commands,by:matrix)","for key in Guide.channels",
+      "DirectorDrawing.spelled(path)","DirectorDrawing.usableContour(shifted)",
+      "func supportsExpression","base.shapes.indices.reversed()","if lo<=hi { return false }",
+      "plane.contains(eye.center,includeEdge:false)","plane.contains(lip.center,includeEdge:false)")
+wired("Animuse/App/FilmAgentStory.swift","emphasis=opening == planned ? beat?.detail : nil",
+      "func emphasisWeight(","let stress=emphasisWeight(frame)","height=height*(1-shut)+0.08*shut",
+      "func accentPose(","guard phrase.emphasis==","phrase.sample(frame,facing:facing).lids.closure",
+      "func installAccents(","guide.validAccents","occupied.allSatisfy","DirectorDrawing.supportsExpression",
+      "DirectorStage.inheritDrawnHeadBinding","layer.anim.opacity.setKey","occupied.append(sweep)",
+      "func followSpeech(","0.25*jaw(f-1)+0.60*jaw(f)+0.15*jaw(f+1)",
+      "try keyMouth(owner","try installAccents(guide","actor.mouths != nil,guide.validAccents")
+wired("Animuse/App/AppModel+FilmAgent.swift","guide:guide?.transformed(by:mirror)",
+      "DirectorDrawing.Speaking.expressionInstructions","FilmAgentStory.performDrawing",
+      "FilmAgentStory.applySpeech(levels,target:target","FilmAgentStory.followSpeech(")
+wired("Animuse/App/ProductionAgent.swift",'mood=="担心" && ["含泪","强忍"].contains(detail)',
+      'mood=="生气" && detail=="爆发"',"faceBeat.detail","DirectorDrawing.Speaking.expressionInstructions",
+      "poses:fitted.mouths,transform:fitted.transform")
+
+# Envelope boundaries at every accepted retiming. Peak stress cannot be
+# applied to the review exit and cannot lift a closed eyelid.
+beats_checked=0
+for n,pct in product(range(12,1441),range(20,51)):
+    peak,hold,settle=(((n-1)*v+50)//100 for v in (pct,pct+10,78))
+    a,b=max(0,peak-5),min(settle,hold+4)
+    assert 0<=a<peak<b<=settle<n-1
+    for f,want in ((0,0),(peak,1),(settle,0),(n-1,0)):
+        t=max(0,min(1,(f-a)/(peak-a),(b-f)/(b-peak)))
+        assert t*t*(3-2*t)==want
+    beats_checked+=1
+
+# Check opacity, travel margins and a smoothed speech overlay for every
+# three-exposure neighbourhood, both facing directions and rare accents.
+envelope_count=0
+levels=(0,.24,.57,1,.57)
+for mood,following,sign in product(((1,.22,-.2,0,0),(.18,.28,-.3,1,0),
+        (.38,.8,-.16,0,1),(.10,.46,.44,0,0)),(-.3,0,.44),(-1,1)):
+    for step in range(21):
+        u=step/20
+        for first,second in [(u,0),(1-u,.88*u)]:
+            lift=min(1,mood[0]*first+second+.42*mood[3]+.30*mood[4])
+            flare=min(1,mood[1]*first+.8*second+.28*mood[3]+.30*mood[4])
+            chin=mood[2]*first+following*second-.25*mood[3]+.45*mood[4]
+            assert abs(-.36*sign*lift)<=.36 and 0<=lift<=1
+            assert 1<=1+.18*flare<=1.18 and -.30<=-.30*flare<=0
+            for prev,now,nxt in product(levels,repeat=3):
+                openness=.25*prev+.60*now+.15*nxt
+                y=chin+(1-chin)*.72*openness
+                assert -.55-1e-9<=chin<=y<=1
+                assert 0<=max(.46*(first+second),.52*openness)<=1
+                if prev==now==nxt==0: assert y==chin
+                envelope_count+=1
+print(f"PASS profile acting: {beats_checked} beats, {envelope_count} combined speech and expression samples")
