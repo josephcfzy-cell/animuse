@@ -4893,18 +4893,28 @@ enum AnimationAgent {
                     "has_key":key != nil,"key_rgba":key ?? ""]
         }
 
+        // A canonical ID returned by the inspector is 36 characters,
+        // which also matches the generic credential pattern. Allow it
+        // only as a reference to the resolved object, never as a label.
+        private func inspectionTarget(_ target:String, matches id:UUID) -> Bool {
+            if UUID(uuidString:target) == id {
+                return !keys.contains { !$0.isEmpty && target.contains($0) }
+            }
+            return AnimationAgent.safeLabel(target,keys:keys) != nil
+        }
+
         private mutating func read_inspect_geometry(_ call:StudioToolCall) -> Object {
             let a = call.arguments
             guard Set(a.keys) == Set(["target","shape","page","time"]),let p = page(a),
                   let timeArg = a["time"],let timeData = try? JSONSerialization.data(withJSONObject:[timeArg]),
                   let times = try? JSONDecoder().decode([Double].self,from:timeData),
                   let time = times.first,time.isFinite,time >= 0,time <= draft.duration,
-                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let target = a["target"] as? String,
                   let shapeArg = a["shape"],let encoded = try? JSONSerialization.data(withJSONObject:[shapeArg]),
                   let indices = try? JSONDecoder().decode([Int].self,from:encoded),
                   let index = indices.first,(-2...16383).contains(index),
                   let layer = StudioActions.exactLayer(target,in:draft),
-                  AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                  inspectionTarget(target,matches:layer.id), AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
                   layer.kind == .vector, let art = layer.vectorArt(at:time,samplingPaint:false)
             else { return error("Specify a unique visible-to-agent vector layer, valid shape index and absolute clip time.") }
             if call.name == "inspect_ink" {
@@ -5283,9 +5293,9 @@ enum AnimationAgent {
         private mutating func read_inspect_ik(_ call:StudioToolCall) -> Object {
             let a = call.arguments
             guard Set(a.keys) == Set(["target","time","page"]),let p = page(a),
-                  let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                  let target = a["target"] as? String,
                   let bone = StudioActions.exactBone(target,in:draft),
-                  AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                  inspectionTarget(target,matches:bone.id), AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
                   let t = a["time"], let data = try? JSONSerialization.data(withJSONObject:[t]),
                   let times = try? JSONDecoder().decode([Double].self,from:data),
                   let time = times.first,time.isFinite,(0...draft.duration).contains(time),

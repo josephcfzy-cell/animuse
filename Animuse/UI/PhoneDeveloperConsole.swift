@@ -39,6 +39,17 @@ struct PhoneDeveloperConsole: View {
             else if tab == 1 { configuration }
             else { crashReports }
         }
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            if tab == 1 && !status.isEmpty {
+                Text(status)
+                    .font(.callout)
+                    .foregroundStyle(failed ? Color.orange : Color.primary)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                    .padding()
+                    .background(.regularMaterial)
+                    .accessibilityIdentifier("developer.config.status")
+            }
+        }
         .scrollContentBackground(.hidden)
         .background(Theme.workspaceBackdrop.ignoresSafeArea())
         .navigationTitle("开发调试")
@@ -133,10 +144,6 @@ struct PhoneDeveloperConsole: View {
                 saved = Data()
                 setStatus("已清除配置；当前编辑参数保留，下次打开工作区不再覆盖正常设置。")
             }.disabled(saved.isEmpty)
-            if !status.isEmpty {
-                Text(status).font(.caption).foregroundStyle(failed ? Color.orange : Color.secondary)
-                    .accessibilityIdentifier("developer.config.status")
-            }
         }
         Section("支持的参数") {
             Text("颜色、画笔宽度、洋葱皮、骨骼显示、AI 快捷建议和云端模型名称。不会更改云端地址、API Key 或项目内容。")

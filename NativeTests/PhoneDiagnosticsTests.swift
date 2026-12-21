@@ -69,6 +69,9 @@ final class PhoneDiagnosticsTests: XCTestCase {
         pieces[2] = .init(part:"近臂",x:0,y:-420,paths:["556677 M 100 -290 L 130 -290 L 130 -95 L 100 -95 Z"])
         pieces[3].limb = [25,-70,20,-20,90,-5]
         XCTAssertEqual(DirectorDrawing.repairBindingHints(&pieces,groundFeet:true),0)
+        pieces[3] = .init(part:"近腿",x:20,y:-120,
+            paths:["334455 M 10 -120 L 45 -120 L 45 -1 L 10 -1 Z"],limb:[25,-70,20,-20])
+        XCTAssertEqual(DirectorDrawing.repairBindingHints(&pieces,groundFeet:true),0)
         XCTAssertEqual(DirectorDrawing.moved("",by:5),"")
     }
 

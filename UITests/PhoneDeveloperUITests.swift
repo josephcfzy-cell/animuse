@@ -38,7 +38,10 @@ final class PhoneDeveloperUITests: XCTestCase {
         for _ in 0..<5 { if apply.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(apply.isHittable)
         apply.tap()
-        XCTAssertTrue(app.staticTexts["配置已应用，无需重新安装。"].waitForExistence(timeout: 10))
+        let result = app.staticTexts["developer.config.status"]
+        let applied = NSPredicate(format:"label == %@", "配置已应用，无需重新安装。")
+        let confirmation = XCTNSPredicateExpectation(predicate:applied,object:result)
+        XCTAssertEqual(XCTWaiter.wait(for:[confirmation],timeout:10),.completed)
         let clear = app.buttons["清除保存配置"]
         if clear.isHittable { clear.tap() }
         let attachment = XCTAttachment(screenshot: app.screenshot())

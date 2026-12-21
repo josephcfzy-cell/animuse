@@ -3494,7 +3494,9 @@ struct DirectorDrawing:Decodable {
             }
             // Complete a missing or slightly misplaced toe only when a
             // valid knee and ankle already exist and the sole is painted.
-            if leg,abs(b.maxY)<0.01,let marks=piece.limb,[4,6].contains(marks.count),
+            // VectorArt.bounds includes a render margin. Verify ground
+            // contact on the actual contour, not the padded rectangle.
+            if leg,let marks=piece.limb,[4,6].contains(marks.count),
                marks.allSatisfy({ (-999...999).contains($0) }),
                let aligned=moved(marks,by:dy),let joint=attached(pivot,to:b,tolerance:jointTolerance),
                let pair=Self.chain(Array(aligned.prefix(4)),from:joint,in:b),
@@ -3502,7 +3504,7 @@ struct DirectorDrawing:Decodable {
                 if aligned.count==6 && (aligned[5]==0 || abs(aligned[5])>12) { continue }
                 let x=aligned.count==6 ? aligned[4] : Int(pair.tip.x.rounded())
                 let toe=Vec2(Double(x),0)
-                guard inside(toe+Vec2(0,-0.75)),inside(toe+Vec2(0,-2)),
+                guard inside(toe),inside(toe+Vec2(0,-0.75)),inside(toe+Vec2(0,-2)),
                       DirectorPart.Limb(hinge:pair.hinge,tip:pair.tip,end:toe).valid(from:joint,in:b) else { continue }
                 pieces[i].limb=Array(marks.prefix(4))+[x,-dy]
                 changed.insert(i)
