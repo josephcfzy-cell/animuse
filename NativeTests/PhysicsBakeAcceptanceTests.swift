@@ -69,7 +69,7 @@ final class PhysicsBakeAcceptanceTests: XCTestCase {
         let literal = try XCTUnwrap(StudioPhrases.plan(request)?.actions.first)
         XCTAssertEqual(literal.text,"keyed-box:0:0:0 circle:1:0:0")
         XCTAssertTrue(StudioDynamics.rigid.requiresExactRequest(literal))
-        let gap = request.replacingOccurrences(of:"动方:","动方 :")
+        let gap = request.replacingOccurrences(of:"动方:",with:"动方 :")
         XCTAssertTrue(StudioDynamics.claimsKeyedObstacle(gap))
         XCTAssertTrue(StudioPhrases.plan(gap)?.actions.isEmpty ?? true)
         let result = try await review(request,preset:"rigid_bake",project:p)

@@ -2374,6 +2374,12 @@ extension AppModel {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
+                        let groundFeet = board.needsPerformanceSupport(i) || trial.pairedWalk || board.shots.contains { shot in
+                            guard shot.moves.indices.contains(i) else { return false }
+                            let move=shot.moves[i]
+                            return shot.forwardCatch || DirectorBoard.isSprint(move) || move=="扑跃" ||
+                                (move=="受击" && shot.duel?.fallAndRise==true)
+                        }
                         let specification = DirectorDrawing.instructions + DirectorBoard.walkArtInstruction(brief) +
                             board.turnArtHint(i) + DirectorBoard.hingeArtInstruction + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandoff ? DirectorStage.handoffArmInstruction : board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         var refined=board.originalLook == nil ? "" : DirectorDrawing.originalQualityInstructions
@@ -2391,7 +2397,7 @@ extension AppModel {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
-                                input:description,
+                                input:description,groundFeet:groundFeet,
                                 validate:{ drawing in
                                     let parts = try drawing.checked().parts
                                     if board.originalLook != nil {
@@ -2416,7 +2422,7 @@ extension AppModel {
                             sources.append(.drawing(art.parts))
                         } else {
                             let drawing = try await client.ask(DirectorDrawing.self,
-                                system:specification + refined,input:description,
+                                system:specification + refined,input:description,groundFeet:groundFeet,
                                 validate:{ drawing in
                                     let parts = try drawing.parts()
                                     if board.originalLook != nil {
@@ -2735,8 +2741,9 @@ extension AppModel {
             let count = board.shots.count
             update("编排动作与镜头",0.38)
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
-                                                hasBackdrop:assets.hasBackdrop)
+                                                hasBackdrop:assets.hasBackdrop,trace:trace)
             try check()
+            trace.step("动作编排完成 · 进入面部与镜头检查")
             // Use one face pass for the review copy, repair copy and delivery.
             // A silent listener's closed switch never enters the voice schedule.
             func stageFaces(_ prepared:[Int:UUID],in project:inout Project) throws -> [String] {
@@ -2869,7 +2876,7 @@ extension AppModel {
                     voiceScript.actorAngles = revisedAngles
                     voiceScript.shotRepair = shotRepair
                     do {
-                        film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false)
+                        film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false,trace:trace)
                     } catch let failure as DirectionFailure {
                         // One local retry, always from the source rig. Reuse
                         // the reviewed artwork and the original cloud budget.
@@ -2878,7 +2885,7 @@ extension AppModel {
                         shotRepair=retry
                         script.shotRepair=retry
                         voiceScript.shotRepair=retry
-                        film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false)
+                        film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false,trace:trace)
                     }
                     try check()
                     if shotRepair.moderated==true {
@@ -4590,7 +4597,71 @@ private actor FilmEpisodeWorker {
 }
 #endif
 
+#if !ANIMUSE_FILM_HOST
+/// Debug builds of the synchronous scene compiler carry large stack frames.
+/// Run the original Swift job on a thread sized for the entire nested solve.
+/// Keeping the original job preserves Task.checkCancellation in the IK loops.
+private final class FilmStageExecutor: SerialExecutor, @unchecked Sendable {
+    private let lock=NSLock()
+    private var queue=[UnownedJob]()
+    private var active=false
+
+    func enqueue(_ job:UnownedJob) {
+        lock.lock()
+        queue.append(job)
+        if active { lock.unlock(); return }
+        active=true
+        lock.unlock()
+        let thread=Thread { [self] in
+            while let next=dequeue() {
+                autoreleasepool { next.runSynchronously(on:asUnownedSerialExecutor()) }
+            }
+        }
+        thread.name="Animuse.FilmStage"
+        thread.qualityOfService = .userInitiated
+        thread.stackSize=8*1024*1024
+        thread.start()
+    }
+
+    private func dequeue() -> UnownedJob? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !queue.isEmpty else { active=false; return nil }
+        return queue.removeFirst()
+    }
+}
+#endif
+
+actor FilmStageCompiler {
+    #if !ANIMUSE_FILM_HOST
+    private nonisolated let executor=FilmStageExecutor()
+    nonisolated var unownedExecutor:UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
+    #endif
+
+    func compile(_ script:FilmAgentStory.Script, brief:String, seconds:Int, source:Project,
+                 hasBackdrop:Bool,trace:ProductionTrace? = nil) throws -> Project {
+        try Task.checkCancellation()
+        return try DirectorStage.compile(script.board,brief:brief,seconds:seconds,sources:script.sources,
+                                         original:source,includeScenery:!hasBackdrop,originalSets:script.originalSets,
+                                         originalProps:script.originalProps,shotRepair:script.shotRepair,actorAngles:script.actorAngles,
+                                         checkpoint:{ stage in
+            guard let trace else { return }
+            trace.step("动作编排 · "+stage)
+            #if !ANIMUSE_FILM_HOST
+            DiagLog.shared.flush()
+            #endif
+        })
+    }
+}
+
 private actor FilmAgentWorker {
+    private let stageCompiler=FilmStageCompiler()
+    func compile(_ script:FilmAgentStory.Script, brief:String, seconds:Int, source:Project,
+                 hasBackdrop:Bool,trace:ProductionTrace? = nil) async throws -> Project {
+        try await stageCompiler.compile(script,brief:brief,seconds:seconds,source:source,
+                                        hasBackdrop:hasBackdrop,trace:trace)
+    }
+
     private let media = FilmAgentMedia()
 
     func finishMaterials(_ parts:[DirectorPart],look:DirectorBoard.OriginalLook,
@@ -4714,13 +4785,6 @@ private actor FilmAgentWorker {
 
     func voiceInventory() -> [FilmVoiceCasting.Voice] { AppModel.availableFilmVoices() }
 
-    func compile(_ script:FilmAgentStory.Script, brief:String, seconds:Int, source:Project,
-                 hasBackdrop:Bool) throws -> Project {
-        try Task.checkCancellation()
-        return try DirectorStage.compile(script.board,brief:brief,seconds:seconds,sources:script.sources,
-                                         original:source,includeScenery:!hasBackdrop,originalSets:script.originalSets,
-                                         originalProps:script.originalProps,shotRepair:script.shotRepair,actorAngles:script.actorAngles)
-    }
 
     private func previewStage(_ board:DirectorBoard,brief:String,seconds:Int,scenery:Bool,originalSets:[String:DirectorScenery]) throws -> Project {
         // The stock scaffold went with the templates. Open the preview on the

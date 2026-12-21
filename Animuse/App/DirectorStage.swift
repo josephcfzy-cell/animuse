@@ -6150,7 +6150,9 @@ enum DirectorStage {
     }
 
     static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil, shotRepair:DirectorShotRepair? = nil,
-                        actorAngles:[DirectorBoard.ActorView:[DirectorPart]] = [:]) throws -> Project {
+                        actorAngles:[DirectorBoard.ActorView:[DirectorPart]] = [:],
+                        checkpoint:((String)->Void)? = nil) throws -> Project {
+        checkpoint?("校验分镜与动作时钟")
         _ = try board.checked(brief:brief)
         try board.validateClock(seconds)
         guard (6...60).contains(seconds),board.shots.count <= seconds*2,sources.count == board.cast.count else { throw DirectionFailure("请确认片长和所有角色素材。") }
@@ -6219,6 +6221,7 @@ enum DirectorStage {
             }
         }
         if includeScenery {
+            checkpoint?("布置场景")
             let stageMarks:[String:[Int]]?=board.originalLook==nil ? nil : try DirectorScenery.productionMarks(board:board,places:locations,brief:brief)
             try stageLocations(locations,cuts:board.cuts(seconds),
                                cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets,productionMarks:stageMarks)
@@ -6236,6 +6239,7 @@ enum DirectorStage {
             // Only historical fixture callers omit the original art contract.
             return PropFactory.art(name,colorHex:color)
         }
+        checkpoint?("安装角色骨架")
         var rigs:[Rig] = []
         for i in sources.indices {
             try Task.checkCancellation()
@@ -6312,6 +6316,7 @@ enum DirectorStage {
         var pairFacing:Double?
         for (k,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
+            checkpoint?("镜 \(k+1)/\(board.shots.count) · \(cuts[k].count) 帧")
             let cut = cuts[k], move = blocking[k], from = move.start, end = move.end
             let passage = walked[k] ?? [:]
             let exchange = walkExchanges.first { $0.incoming == k || $0.incoming == k+1 }
@@ -6890,6 +6895,7 @@ enum DirectorStage {
         for (actor,rig) in rigs.enumerated() {
             if case .drawing = sources[actor] { try syncDetails(rig,in:&p) }
         }
+        checkpoint?("合并手部与服饰轨迹")
         var handSeams = [Int:Set<Int>]()
         for walk in walks {
             for shot in walk.shots.dropLast() { handSeams[cuts[shot].upperBound-1,default:[]].insert(walk.actor) }
@@ -7038,6 +7044,7 @@ enum DirectorStage {
         _ = try handoffNotes(board,seconds:seconds,in:p)
         try bakeHandoffCarry(board,brief:brief,seconds:seconds,in:&p)
         _ = try drapeNotes(in:p)
+        checkpoint?("复核镜头与角色取景")
         try checkFraming(board,cuts:cuts,rigs:rigs,alternates:alternates,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         _ = try pairedWalkNotes(board,brief:brief,seconds:seconds,in:p)

@@ -3077,6 +3077,7 @@ struct DirectorService {
     /// spent the first of two attempts a drawing that then broke a real rule on
     /// the second had no chance left (2026-12-19, a leg with two packed contours).
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
+                         groundFeet:Bool = false,
                          amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int]))? = nil,
                          validate:@MainActor (T)throws -> Void,
                          allButLastAttempt: (@MainActor (T)throws -> Void)? = nil) async throws -> T {
@@ -3107,7 +3108,9 @@ struct DirectorService {
             // three minutes on a scene and more than five on an actor, past
             // every wait the route allows, while 快速 and 标准 answered in 20-45
             // seconds. So a drawing never thinks harder than 快速.
-            if artwork, let level = generation.reasoning, level != .fast, attempt == 1 {
+            // Each correction constructs a fresh request from generation.
+            // Keep the drawing budget on every pass, including a cut-off retry.
+            if artwork, let level = generation.reasoning, level != .fast {
                 request.generation.reasoning = .fast
                 trace.step("\(stage) · 思考档位 \(level.title) → 快速 · 绘画不做长推理")
             }
@@ -3149,6 +3152,19 @@ struct DirectorService {
                 }
                 var value = try JSONDecoder().decode(T.self,from:Data(raw[a...b].utf8))
                 var corrected: [Int] = [], omitted: [Int] = [], repaired: [String] = []
+                // Only normalize fresh provider data. Saved drawings, manual
+                // edits and imported bindings must retain their exact marks.
+                if drawing {
+                    var repairs=0
+                    if var actor=value as? DirectorDrawing {
+                        repairs=DirectorDrawing.repairBindingHints(&actor.pieces,groundFeet:groundFeet)
+                        if let adjusted=actor as? T { value=adjusted }
+                    } else if var actor=value as? DirectorDrawing.Speaking {
+                        repairs=DirectorDrawing.repairBindingHints(&actor.pieces,groundFeet:groundFeet)
+                        if let adjusted=actor as? T { value=adjusted }
+                    }
+                    if repairs>0 { trace.step("角色原画 · 本机修正 \(repairs) 个部件的绑定标记，继续校验") }
+                }
                 if let scenery = value as? DirectorScenery {
                     // Details the model got wrong are dropped or demoted here, so
                     // the scene is judged on what a film needs, not on each detail.
@@ -3196,6 +3212,12 @@ struct DirectorService {
                 trace.step("校验失败 · "+reason,failed:true)
                 if attempt == attempts { throw DirectionFailure(reason) }
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason
+                if drawing {
+                    hint += "\nUse the same absolute coordinates for all paths and marks. Put arm pivots on shoulder paint inside the arm bounds. Additional clothing and hair layers inherit binding from the owner. Give them no limb, trail, embrace, hair, eyeGroups or fingers fields."
+                    if groundFeet {
+                        hint += "\nFor BOTH 近腿 and 远腿 include limb:[kneeX,kneeY,ankleX,ankleY,toeX,0]. Keep the ankle within the foot, at least 8 units above the painted sole. Draw both soles at y=0."
+                    }
+                }
             }
         }
         throw DirectionFailure("模型未能生成有效数据。")

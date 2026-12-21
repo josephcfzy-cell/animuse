@@ -857,11 +857,11 @@ struct DirectorDrawing:Decodable {
 
     struct Piece:Decodable {
         let part:String
-        let x:Int
-        let y:Int
+        var x:Int
+        var y:Int
         let paths:[String]
         // Optional elbow/knee, wrist/ankle, and palm/toe endpoint in absolute art coordinates.
-        let limb:[Int]?
+        var limb:[Int]?
         var embrace:[Int]? = nil
         struct Trail:Decodable {
             let points:[Int]
@@ -969,7 +969,7 @@ struct DirectorDrawing:Decodable {
     /// Only requested for a speaking lead, in the very same drawing request.
     /// A planner may supply vector artwork, never the line/voice or permission.
     struct Speaking: Decodable {
-        let pieces: [Piece]
+        var pieces: [Piece]
         let mouths: [[String]]
         private let faceInk: [Int]?
         private let pupilInk: Int?
@@ -1489,22 +1489,34 @@ struct DirectorDrawing:Decodable {
     static func moved(_ path:String, by dy:Int) -> String {
         guard dy != 0 else { return path }
         var words = path.split(separator:" ").map(String.init)
+        guard words.count>1 else { return path }
         var second = false
         for i in 1..<words.count {
             guard let value = Int(words[i]) else { continue }
-            if second { words[i] = String(value+dy) }
+            if second {
+                let (next,overflow)=value.addingReportingOverflow(dy)
+                guard !overflow else { return path }
+                words[i]=String(next)
+            }
             second.toggle()
         }
         return words.joined(separator:" ")
     }
     /// A joint or chain list (x,y pairs) moved down by the same distance.
     private static func moved(_ values:[Int]?, by dy:Int) -> [Int]? {
-        values.map { $0.enumerated().map { i, v in i%2 == 1 ? v+dy : v } }
+        guard var values else { return nil }
+        for i in stride(from:1,to:values.count,by:2) {
+            let (next,overflow)=values[i].addingReportingOverflow(dy)
+            guard !overflow else { return nil }
+            values[i]=next
+        }
+        return values
     }
     private static func onStage(_ pieces:[Piece], by dy:Int) -> [Piece] {
         guard dy != 0 else { return pieces }
         return pieces.map { piece in
-            Piece(part:piece.part, x:piece.x, y:piece.y+dy, paths:piece.paths.map { moved($0, by:dy) },
+            let (next,overflow)=piece.y.addingReportingOverflow(dy)
+            return Piece(part:piece.part, x:piece.x, y:overflow ? piece.y : next, paths:piece.paths.map { moved($0, by:dy) },
                   limb:moved(piece.limb, by:dy), embrace:moved(piece.embrace, by:dy),
                   trail:piece.trail.map { Piece.Trail(points:moved($0.points, by:dy) ?? [], flex:$0.flex) },cel:piece.cel,hair:piece.hair,fingers:piece.fingers,eyeGroups:piece.eyeGroups)
         }
@@ -3304,6 +3316,91 @@ struct DirectorDrawing:Decodable {
             notes.append("头部与躯干之间有空隙，请核对颈部衔接")
         }
         return notes
+    }
+
+    /// Normalize only new cloud answers, before the normal geometry,
+    /// original-art and performance checks. Never move the actual paths.
+    static func repairBindingHints(_ pieces:inout [Piece],groundFeet:Bool) -> Int {
+        guard DirectorPartLayout.accepts(pieces.map(\.part)),
+              pieces.reduce(0,{ $0+$1.paths.count })<=mostContours else { return 0 }
+        let dy=stageOffset(pieces.flatMap(\.paths).flatMap(contoursAsWritten))
+        func paint(_ piece:Piece) -> VectorArt? {
+            let paths=piece.paths.flatMap(contoursAsWritten).filter(spelled)
+                .map { moved($0,by:dy) }.filter(usableContour)
+            guard !paths.isEmpty else { return nil }
+            let art=DirectorPart(piece.part,0,0,paths.joined(separator:"\n")).art
+            return art.bounds.isEmpty ? nil : art
+        }
+        var changed=Set<Int>()
+        // A sleeve or a fringe is driven by its owner. Discard stray
+        // controls only, retaining all contours, cel and underpaint.
+        for i in pieces.indices where DirectorPartLayout.owners[pieces[i].part] != nil {
+            let piece=pieces[i]
+            guard piece.limb != nil || piece.trail != nil || piece.embrace != nil ||
+                  piece.hair != nil || piece.declaresEyeGroups || piece.eyeGroups != nil ||
+                  piece.fingers != nil || piece.declaresFingers else { continue }
+            var clean=Piece(part:piece.part,x:piece.x,y:piece.y,paths:piece.paths,cel:piece.cel)
+            clean.underpaint=piece.underpaint
+            pieces[i]=clean
+            changed.insert(i)
+        }
+        let torso=pieces.first(where:{ $0.part=="躯干" }).flatMap(paint)
+        for i in pieces.indices {
+            let piece=pieces[i]
+            let arm=piece.part=="近臂" || piece.part=="远臂"
+            let leg=piece.part=="近腿" || piece.part=="远腿"
+            guard arm || (leg && groundFeet),let art=paint(piece) else { continue }
+            let b=art.bounds
+            let pivot=Vec2(Double(piece.x),Double(piece.y)+Double(dy))
+            let inside=Retouch.paintCoverage(art,tolerance:0.1)
+            if arm,attached(pivot,to:b,tolerance:jointTolerance)==nil,let torso {
+                // Look for actual overlap in the upper arm and upper
+                // trunk. A detached arm still requires a fresh drawing.
+                let body=torso.bounds
+                let torsoPaint=Retouch.paintCoverage(torso,tolerance:0.1)
+                let bottom=min(b.minY+b.height*0.28,body.minY+body.height*0.45)
+                let top=max(b.minY,body.minY)
+                let left=max(b.minX,body.minX),right=min(b.maxX,body.maxX)
+                guard right-left>=3,bottom-top>=3 else { continue }
+                let target=Vec2((left+right)/2,(top+bottom)/2)
+                var best:Vec2?
+                for j in 1...7 {
+                    for k in 1...7 {
+                        let point=Vec2((left+(right-left)*Double(j)/8).rounded(),
+                                       (top+(bottom-top)*Double(k)/8).rounded())
+                        guard inside(point),torsoPaint(point) else { continue }
+                        if let marks=piece.limb {
+                            guard marks.allSatisfy({ (-999...999).contains($0) }),
+                                  let aligned=moved(marks,by:dy),
+                                  let link=chain(aligned,from:point,in:b),link.hinge.y>point.y else { continue }
+                        }
+                        if let prior=best,prior.distance(to:target)<=point.distance(to:target) { continue }
+                        best=point
+                    }
+                }
+                if let best {
+                    pieces[i].x=Int(best.x)
+                    pieces[i].y=Int(best.y)-dy
+                    changed.insert(i)
+                }
+            }
+            // Complete a missing or slightly misplaced toe only when a
+            // valid knee and ankle already exist and the sole is painted.
+            if leg,abs(b.maxY)<0.01,let marks=piece.limb,[4,6].contains(marks.count),
+               marks.allSatisfy({ (-999...999).contains($0) }),
+               let aligned=moved(marks,by:dy),let joint=attached(pivot,to:b,tolerance:jointTolerance),
+               let pair=Self.chain(Array(aligned.prefix(4)),from:joint,in:b),
+               pair.tip.y <= -8,pair.tip.y>joint.y,inside(pair.tip),inside(pair.hinge) {
+                if aligned.count==6 && (aligned[5]==0 || abs(aligned[5])>12) { continue }
+                let x=aligned.count==6 ? aligned[4] : Int(pair.tip.x.rounded())
+                let toe=Vec2(Double(x),0)
+                guard inside(toe+Vec2(0,-0.75)),inside(toe+Vec2(0,-2)),
+                      DirectorPart.Limb(hinge:pair.hinge,tip:pair.tip,end:toe).valid(from:joint,in:b) else { continue }
+                pieces[i].limb=Array(marks.prefix(4))+[x,-dy]
+                changed.insert(i)
+            }
+        }
+        return changed.count
     }
 
     /// The actor as its usable pieces. What the model got wrong on a detail is

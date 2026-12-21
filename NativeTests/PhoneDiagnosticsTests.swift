@@ -4,6 +4,41 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testDrawingRepairsPreservePaintAndRequireActualContact() {
+        var pieces:[DirectorDrawing.Piece] = [
+            .init(part:"头",x:0,y:-310,paths:["FFCCAA M -40 -360 L 40 -360 L 40 -300 L -40 -300 Z"]),
+            .init(part:"躯干",x:0,y:-210,paths:["223344 M -60 -300 L 60 -300 L 50 -120 L -50 -120 Z"]),
+            .init(part:"近臂",x:-180,y:-480,paths:["556677 M 40 -290 L 70 -290 L 70 -95 L 40 -95 Z"],limb:[55,-200,55,-110]),
+            .init(part:"近腿",x:20,y:-120,paths:["334455 M 10 -120 L 45 -120 L 45 0 L 10 0 Z"],limb:[25,-70,20,-20]),
+            .init(part:"近袖",x:55,y:-250,paths:["112233 M 40 -275 L 70 -275 L 70 -185 L 40 -185 Z"],limb:[55,-230,55,-190])
+        ]
+        let paint = pieces.map(\.paths)
+        XCTAssertEqual(DirectorDrawing.repairBindingHints(&pieces,groundFeet:true),3)
+        XCTAssertEqual(pieces.map(\.paths),paint)
+        XCTAssertTrue((40...60).contains(pieces[2].x))
+        XCTAssertTrue((-290 ... -230).contains(pieces[2].y))
+        XCTAssertEqual(pieces[3].limb,[25,-70,20,-20,20,0])
+        XCTAssertNil(pieces[4].limb)
+        XCTAssertEqual(DirectorDrawing.repairBindingHints(&pieces,groundFeet:true),0)
+        pieces[2] = .init(part:"近臂",x:0,y:-420,paths:["556677 M 100 -290 L 130 -290 L 130 -95 L 100 -95 Z"])
+        pieces[3].limb = [25,-70,20,-20,90,-5]
+        XCTAssertEqual(DirectorDrawing.repairBindingHints(&pieces,groundFeet:true),0)
+        XCTAssertEqual(DirectorDrawing.moved("",by:5),"")
+    }
+
+    func testResumeDrawingThroughStageCompiler() async throws {
+        let board = DirectorBoard(title:"站台等候",setting:"站台",cast:[.init(name:"林舟",design:"蓝衣青年")],shots:[
+            .init(beat:"林舟等候",lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"林舟点头",lens:"主角",moves:["点头"],end:[34],weight:1),
+            .init(beat:"林舟站定",lens:"全景",moves:["静候"],end:[34],weight:1)
+        ])
+        let script = FilmAgentStory.Script(board:board,sources:[.drawing(DirectorFixture.drawing)])
+        let p = try await FilmStageCompiler().compile(script,brief:"林舟点头。",seconds:6,
+            source:Project(),hasBackdrop:true,trace:ProductionTrace())
+        XCTAssertFalse(p.layers.isEmpty)
+        XCTAssertEqual(p.duration,6)
+    }
+
     func testCustomCageAndAgentReadback() throws {
         var p = Project(name:"Custom cage")
         p.duration = 2

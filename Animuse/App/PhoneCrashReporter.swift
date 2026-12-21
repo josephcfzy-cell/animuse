@@ -41,7 +41,10 @@ final class PhoneCrashReporter: NSObject, MXMetricManagerSubscriber {
         for payload in payloads where payload.crashDiagnostics?.isEmpty == false || payload.hangDiagnostics?.isEmpty == false {
             do {
                 try journal.recordDiagnostic(payload.jsonRepresentation())
-                DiagLog.note("诊断", "已保存 Apple MetricKit 崩溃/卡顿报告")
+                let crashes = payload.crashDiagnostics ?? []
+                let hangs = payload.hangDiagnostics ?? []
+                let signal = crashes.first?.signal.map { " · 首个信号 \($0.intValue)" } ?? ""
+                DiagLog.note("诊断", "已保存 Apple MetricKit 崩溃/卡顿报告 · 崩溃 \(crashes.count) · 卡顿 \(hangs.count)" + signal)
             } catch {
                 DiagLog.error("诊断", "MetricKit 报告未能保存（过大或存储失败）")
             }

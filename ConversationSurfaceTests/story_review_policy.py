@@ -144,7 +144,8 @@ ordered(routes, '"现有角色"', 'let talkedAbout', '(?:动画|视频|短片|�
 # with glm-5.4 on open.bigmodel.cn (2026-12-19), a scene took 21 s at low effort and
 # 173 s at high, an actor 46 s at low and more than 330 s at high.
 ordered(asked, "let attempts = type == DirectorBoard.self || drawing ? 3 : 2",
-        'if artwork, let level = generation.reasoning, level != .fast, attempt == 1',
+        'for attempt in 1...attempts', 'var request = CloudWire.ChatInput', 'request.generation = generation',
+        'if artwork, let level = generation.reasoning, level != .fast {',
         "request.generation.reasoning = .fast",
         "if type == DirectorBoard.self, attempt == attempts, let level = generation.reasoning, level == .fast || level == .standard",
         "request.generation.reasoning = nil", "FilmCloudPlanner.text(request, budget: pondered ? .artwork : budget")
