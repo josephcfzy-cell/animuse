@@ -3115,6 +3115,7 @@ struct DirectorService {
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+hint,user:input)
             request.generation = generation
+            request.drawingJSON = drawing
             // A drawing is judged by its validation, not by how long it was
             // pondered. With glm-5.4 on 2026-12-19 the 深入 and 最强 levels spent
             // three minutes on a scene and more than five on an actor, past
@@ -3162,17 +3163,33 @@ struct DirectorService {
                 guard let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
                     throw DirectionFailure("模型未返回完整 JSON。")
                 }
-                var value = try JSONDecoder().decode(T.self,from:Data(raw[a...b].utf8))
+                let document=Data(raw[a...b].utf8)
+                var value:T
+                do {
+                    value = try JSONDecoder().decode(T.self,from:document)
+                } catch DecodingError.dataCorrupted(let context) where drawing && context.codingPath.isEmpty {
+                    guard let repaired=DirectorDrawing.correctedJSON(document) else {
+                        throw DecodingError.dataCorrupted(context)
+                    }
+                    value = try JSONDecoder().decode(T.self,from:repaired)
+                    trace.step("角色原画 · 已在本机修复 JSON 格式，继续校验")
+                }
                 var corrected: [Int] = [], omitted: [Int] = [], repaired: [String] = []
                 // Only normalize fresh provider data. Saved drawings, manual
                 // edits and imported bindings must retain their exact marks.
                 if drawing {
                     var repairs=0
+                    func prepare(_ pieces:inout [DirectorDrawing.Piece]) {
+                        repairs=DirectorDrawing.repairBindingHints(&pieces,groundFeet:groundFeet)
+                        if let amount=DirectorDrawing.alignSkirt(&pieces) {
+                            trace.step("角色原画 · 裙腰向上对齐 \(amount) 单位，已复核腰部接缝")
+                        }
+                    }
                     if var actor=value as? DirectorDrawing {
-                        repairs=DirectorDrawing.repairBindingHints(&actor.pieces,groundFeet:groundFeet)
+                        prepare(&actor.pieces)
                         if let adjusted=actor as? T { value=adjusted }
                     } else if var actor=value as? DirectorDrawing.Speaking {
-                        repairs=DirectorDrawing.repairBindingHints(&actor.pieces,groundFeet:groundFeet)
+                        prepare(&actor.pieces)
                         if let adjusted=actor as? T { value=adjusted }
                     }
                     if repairs>0 { trace.step("角色原画 · 本机修正 \(repairs) 个部件的绑定标记，继续校验") }
@@ -3225,6 +3242,9 @@ struct DirectorService {
                 if attempt == attempts { throw DirectionFailure(reason) }
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason
                 if drawing {
+                    if error is DecodingError {
+                        hint += "\nOutput ONE JSON object only. Use double quotes, commas between paths and between pieces, and no literal newlines in path strings. No markdown, commentary or extra objects."
+                    }
                     hint += "\nUse the same absolute coordinates for all paths and marks. Put arm pivots on shoulder paint inside the arm bounds. Additional clothing and hair layers inherit binding from the owner. Give them no limb, trail, embrace, hair, eyeGroups or fingers fields."
                     if groundFeet {
                         hint += "\nFor BOTH 近腿 and 远腿 include limb:[kneeX,kneeY,ankleX,ankleY,toeX,0]. Keep the ankle within the foot, at least 8 units above the painted sole. Draw both soles at y=0."

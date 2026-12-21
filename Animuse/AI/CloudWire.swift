@@ -107,6 +107,8 @@ public enum CloudWire {
         public var user: String
         public var feedback: [String]
         public var generation = Generation()
+        // Only the film director opts in, never ordinary chat or tool calls.
+        var drawingJSON = false
         // Explicit, bounded generated-preview PNGs only. Empty keeps legacy text wire.
         public var reviewPNGs: [Data] = []
 
@@ -297,6 +299,10 @@ public enum CloudWire {
                     ["role": "user", "content": userContent],
                 ],
             ]
+            if input.drawingJSON, input.model.lowercased() == "glm-5.4",
+               let host = url.host?.lowercased(), ["open.bigmodel.cn","api.z.ai"].contains(host) {
+                body["response_format"] = ["type":"json_object"]
+            }
             try? applyGeneration(input.generation, provider: wire, baseURL: input.baseURL,
                                  model: input.model, to: &body)
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)

@@ -6,6 +6,20 @@ import SwiftUI
 /// Return the wire effort as a marker in a synthetic answer. No live
 /// provider, static state, or credentials are involved in this test.
 private final class DrawingEffortProtocol: URLProtocol, @unchecked Sendable {
+    // Deliberately broken separators and a literal line break. The
+    // waistband starts ten units below the torso in this same response.
+    static let wardrobe = """
+    {"pieces":[
+    {"part":"头","x":0,"y":-310,"paths":["FFCCAA M -40 -360 L 40 -360 L 40 -300 L -40 -300 Z"
+    "221100 M -24 -340 L -12 -340 L -12 -330 L -24 -330 Z","221100 M 12 -340 L 24 -340 L 24 -330 L 12 -330 Z"]}
+    {"part":"躯干","x":0,"y":-210,"paths":["223344 M -60 -300 L 60 -300
+    L 50 -120 L -50 -120 Z","334455 M -30 -280 L 30 -280 L 30 -220 L -30 -220 Z","445566 M -40 -200 L 40 -200 L 35 -150 L -35 -150 Z"]},
+    {"part":"近腿","x":25,"y":-120,"paths":["334455 M 10 -120 L 45 -120 L 45 0 L 10 0 Z"]},
+    {"part":"远腿","x":-25,"y":-120,"paths":["223344 M -45 -120 L -10 -120 L -10 0 L -45 0 Z"]},
+    {"part":"近臂","x":60,"y":-290,"paths":["556677 M 60 -290 L 100 -150 L 80 -150 L 50 -290 Z","556677 M 80 -150 L 100 -150 L 96 -130 L 76 -130 Z"]},
+    {"part":"远臂","x":-60,"y":-290,"paths":["445566 M -60 -290 L -100 -150 L -80 -150 L -50 -290 Z","445566 M -80 -150 L -100 -150 L -96 -130 L -76 -130 Z"]},
+    {"part":"裙摆"，"x":0,"y":-105,"paths":["BB2244 M -40 -110 L 40 -110 L 65 -35 L -65 -35 Z","EE4466 M -10 -100 L 10 -100 L 20 -40 L -20 -40 Z"]}]}
+    """
     override class func canInit(with request:URLRequest) -> Bool { true }
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -20,10 +34,15 @@ private final class DrawingEffortProtocol: URLProtocol, @unchecked Sendable {
                 defer { stream.close() }
                 object = try JSONSerialization.jsonObject(with:stream,options:[])
             } else { throw URLError(.badServerResponse) }
-            let level=(object as? [String:Any])?["reasoning_effort"] as? String ?? "missing"
+            guard let body=object as? [String:Any],
+                  let format=body["response_format"] as? [String:String],format["type"]=="json_object"
+            else { throw URLError(.badServerResponse) }
+            let level=body["reasoning_effort"] as? String ?? "missing"
             let mark:[String:Any]=["part":level,"x":0,"y":0,"paths":[] as [String]]
             let drawing=try JSONSerialization.data(withJSONObject:["pieces":[mark]])
-            let message=["role":"assistant","content":String(decoding:drawing,as:UTF8.self)]
+            let messages=body["messages"] as? [[String:Any]]
+            let wardrobe=messages?.last?["content"] as? String == "seam-test"
+            let message=["role":"assistant","content":wardrobe ? Self.wardrobe : String(decoding:drawing,as:UTF8.self)]
             let data=try JSONSerialization.data(withJSONObject:["choices":[["message":message]]])
             guard let response=HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:["Content-Type":"application/json"]) else {
                 throw URLError(.badServerResponse)
@@ -48,6 +67,49 @@ final class PhoneDiagnosticsTests: XCTestCase {
         })
         XCTAssertEqual(efforts,["low","low","low"])
         XCTAssertEqual(service.generation.reasoning,.maximum)
+    }
+
+    @MainActor
+    func testDrawingRecoversJSONAndSkirtInOneRequest() async throws {
+        var calls=0
+        let service=DirectorService(provider:.openAI,url:"https://open.bigmodel.cn/api/coding/paas/v4",
+            key:"local-fixture",model:"glm-5.4",trace:ProductionTrace(),
+            generation:.init(reasoning:.maximum),authorize:{ calls+=1 },protocolClass:DrawingEffortProtocol.self)
+        let actor=try await service.ask(DirectorDrawing.self,system:"JSON",input:"seam-test",validate:{
+            _ = try $0.parts()
+        })
+        XCTAssertEqual(calls,1)
+        let parts=try actor.parts()
+        XCTAssertEqual(parts.count,7)
+        let skirt=try XCTUnwrap(parts.first { $0.joint=="裙摆" })
+        let torso=try XCTUnwrap(parts.first { $0.joint=="躯干" })
+        XCTAssertLessThan(skirt.art.bounds.minY,torso.art.bounds.maxY-7)
+        XCTAssertEqual(skirt.art.shapes.count,2)
+        XCTAssertEqual(skirt.pivot.y-skirt.art.bounds.minY,6,accuracy:1)
+        var pieces=actor.pieces
+        XCTAssertNil(DirectorDrawing.alignSkirt(&pieces))
+    }
+
+    func testDrawingRejectsAmbiguousDataAndDetachedCostume() throws {
+        let raw=DrawingEffortProtocol.wardrobe
+        XCTAssertNil(DirectorDrawing.correctedJSON(Data(raw.dropLast().utf8)))
+        XCTAssertNil(DirectorDrawing.correctedJSON(Data((raw+raw).utf8)))
+        let fixed=try XCTUnwrap(DirectorDrawing.correctedJSON(Data(raw.utf8)))
+        var actor=try JSONDecoder().decode(DirectorDrawing.self,from:fixed)
+        XCTAssertThrowsError(try actor.parts())
+        let last=actor.pieces.count-1
+        actor.pieces[last] = .init(part:"裙摆",x:0,y:-50,paths:["998877 M -40 -60 L 40 -60 L 65 -15 L -65 -15 Z"])
+        XCTAssertNil(DirectorDrawing.alignSkirt(&actor.pieces))
+        actor.pieces[last] = .init(part:"裙摆",x:170,y:-95,paths:["998877 M 130 -110 L 200 -110 L 200 -15 L 130 -15 Z"])
+        XCTAssertNil(DirectorDrawing.alignSkirt(&actor.pieces))
+        var input=CloudWire.ChatInput(provider:.openAI,baseURL:"https://open.bigmodel.cn/api/coding/paas/v4",
+            apiKey:"local-fixture",model:"glm-5.4",system:"test",user:"test")
+        for i in 0...1 {
+            if i==1 { input.drawingJSON=true; input.baseURL="https://other.invalid/v1" }
+            let body=try XCTUnwrap(CloudWire.chatRequest(input).httpBody)
+            let fields=try XCTUnwrap(JSONSerialization.jsonObject(with:body) as? [String:Any])
+            XCTAssertNil(fields["response_format"])
+        }
     }
 
     func testDrawingRepairsPreservePaintAndRequireActualContact() {

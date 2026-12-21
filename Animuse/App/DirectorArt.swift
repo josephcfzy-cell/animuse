@@ -957,6 +957,8 @@ struct DirectorDrawing:Decodable {
     For a layered costume or hairstyle, draw its visible features as additional independently editable pieces. Up to 24 pieces total. Use only these optional names under the indicated existing base (owner → available part names): \(DirectorPartLayout.guide). Keep one flat pieces array, back to front, with each piece name used at most once. Put 后发 or 披风 behind the silhouette and foreground details over their owner. Each detail must overlap its owner. Use its own in-bounds x,y and paths, with optional cel only. It inherits its owner's motion and skin. Keep complete anatomy underneath, with all eyeGroups, hair, fingers, limb, trail and embrace markers on base pieces only. Keep fingers, palms, eyes and mouths unobstructed. Omit absent details and avoid duplicate paint.
     For a torso, leg or arm interrupted by a separate foreground garment, optionally supply "underpaint" on the body piece as 1-4 extra closed path strings. Reconstruct the missing surface entirely behind that garment, overlapping the existing material. Use colours already present on that body piece. These paths are not part of the indexed paths array. Omit if already complete.
     Paint the complete silhouette under every removable garment. Keep underlying limb colours continuous on either side of a cuff, hem or belt. Draw front and rear hair separately and keep the collar, belt and cuff registered to the same anatomical locations in every view.
+    For 裙摆, place the centre of the waistband inside the lower 躯干 fill. Overlap actual torso paint by 8–16 units. If the torso ends at y=-160, the skirt must start at y=-172 or similar, NOT at y=-150. A 腰封 alone cannot bridge a gap. Keep the skirt's own pivot inside the waistband.
+    Use ASCII JSON punctuation. Write each path on a single line in one quoted string. Separate paths and pieces with commas.
     When a cape, skirt or long back hair is part of this design, give it its own 披风, 裙摆 or 后发 piece respectively. The top band is attached and the lower section will swing. Draw hanging fabric or hair at rest with a clear hem, keep fasteners near the top and paint complete anatomy underneath. Do not bake wind, motion trails or loose head hair markers into these pieces.
     For base pieces: Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours for simple actors, up to 96 for complex layered designs, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
     Design the head as a readable silhouette with a hair mass and, where visible, a face plane and distinct eye detail. Carry one costume motif and a small accent through the outfit. Use broad shadows under overlaps and reserve thin highlights for focal details. Keep fingers and garment hems legible. Match the requested art direction and anatomy.
@@ -3424,6 +3426,117 @@ struct DirectorDrawing:Decodable {
             notes.append("头部与躯干之间有空隙，请核对颈部衔接")
         }
         return notes
+    }
+
+    /// A second pass for malformed drawing JSON only. Keep quoted text,
+    /// escapes and numeric tokens intact. Never close a truncated drawing,
+    /// splice separate answers, or invent missing coordinates.
+    static func correctedJSON(_ document:Data) -> Data? {
+        guard document.count <= 512*1024,let text=String(data:document,encoding:.utf8) else { return nil }
+        var output=String.UnicodeScalarView()
+        var stack=[Unicode.Scalar]()
+        var previous:Unicode.Scalar?
+        var quoted=false,escaped=false,changes=0
+        for scalar in text.unicodeScalars {
+            guard changes<=64 else { return nil }
+            if quoted {
+                if escaped { escaped=false }
+                else if scalar=="\\" { escaped=true }
+                else if scalar=="\"" { quoted=false; previous="\"" }
+                else if scalar=="\r" || scalar=="\n" || scalar=="\t" {
+                    output.append(" ")
+                    changes+=1
+                    continue
+                }
+                output.append(scalar)
+                continue
+            }
+            if scalar==" " || scalar=="\r" || scalar=="\n" || scalar=="\t" {
+                output.append(scalar)
+                continue
+            }
+            var token=scalar
+            if token=="，" { token=","; changes+=1 }
+            if token=="：" { token=":"; changes+=1 }
+            if stack.isEmpty && previous != nil { return nil }
+            if let prior=previous {
+                let joinedItems = stack.last=="[" &&
+                    ((prior=="}" && token=="{") || (prior=="]" && token=="[") ||
+                     (prior=="\"" && token=="\""))
+                let joinedFields = stack.last=="{" && token=="\"" &&
+                    (prior=="]" || prior=="}" || prior=="\"" || (48...57).contains(prior.value))
+                if joinedItems || joinedFields { output.append(","); changes+=1 }
+            }
+            switch token {
+            case "\"": quoted=true
+            case "{","[":
+                guard stack.count<32 else { return nil }
+                stack.append(token)
+            case "}": guard stack.popLast()=="{" else { return nil }
+            case "]": guard stack.popLast()=="[" else { return nil }
+            default: break
+            }
+            previous=token
+            output.append(token)
+        }
+        guard !quoted,stack.isEmpty,(1...64).contains(changes) else { return nil }
+        let data=Data(String(output).utf8)
+        guard let root=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+              root["pieces"] is [[String:Any]] else { return nil }
+        return data
+    }
+
+    /// A nearby detached skirt can slide up to the waist as a single layer.
+    /// Only fresh answers are eligible. Keep all paths, colours and indices.
+    /// Far-away garments and gaps without a real painted seam still fail.
+    static func alignSkirt(_ pieces:inout [Piece]) -> Int? {
+        guard DirectorPartLayout.accepts(pieces.map(\.part)),
+              let index=pieces.firstIndex(where:{ $0.part=="裙摆" }),
+              let body=pieces.first(where:{ $0.part=="躯干" }),
+              pieces.reduce(0,{ $0+$1.paths.count })<=mostContours else { return nil }
+        let skirt=pieces[index]
+        guard skirt.underpaint == nil,(-999...999).contains(skirt.y) else { return nil }
+        let dy=stageOffset(pieces.flatMap(\.paths).flatMap(contoursAsWritten))
+        func ink(_ part:Piece) -> VectorArt? {
+            let paths=part.paths.flatMap(contoursAsWritten).map { moved($0,by:dy) }
+            guard !paths.isEmpty,paths.count<=mostContours,paths.allSatisfy(usableContour) else { return nil }
+            return DirectorPart(part.part,0,0,paths.joined(separator:"\n")).art
+        }
+        guard let torso=ink(body),let cloth=ink(skirt) else { return nil }
+        let a=torso.bounds,b=cloth.bounds
+        let gap=b.minY-a.maxY
+        let left=max(a.minX,b.minX),right=min(a.maxX,b.maxX)
+        guard gap>=0,gap<=min(36,a.height*0.25),right-left>=12,
+              left<a.center.x+0.2*a.width,right>a.center.x-0.2*a.width else { return nil }
+        let onBody=Retouch.paintCoverage(torso,tolerance:0.1)
+        let onCloth=Retouch.paintCoverage(cloth,tolerance:0.1)
+        // Require a continuous run of samples on two different rows of
+        // actual fill, not an intersection of padded render bounds.
+        for extra in [12,16,20] {
+            let lift=Int(ceil(gap))+extra
+            guard lift<=48,b.minY-Double(lift)>=(-521) else { continue }
+            var run=0
+            for column in 1...15 {
+                let x=left+(right-left)*Double(column)/16
+                let lower=Vec2(x,a.maxY-4)
+                let upper=Vec2(x,a.maxY-8)
+                let offset=Vec2(0,Double(lift))
+                guard onBody(upper),onBody(lower),onCloth(upper+offset),onCloth(lower+offset) else {
+                    run=0
+                    continue
+                }
+                run+=1
+                if run<4 { continue }
+                let paths=skirt.paths.map { moved($0,by:-lift) }
+                guard paths.flatMap(contoursAsWritten).allSatisfy({ usableContour(moved($0,by:dy)) }) else { return nil }
+                var aligned=pieces
+                aligned[index]=Piece(part:skirt.part,x:skirt.x,y:skirt.y-lift,paths:paths,cel:skirt.cel)
+                guard stageOffset(aligned.flatMap(\.paths).flatMap(contoursAsWritten))==dy else { return nil }
+                pieces=aligned
+                return lift
+            }
+        }
+        return nil
     }
 
     /// Normalize only new cloud answers, before the normal geometry,
