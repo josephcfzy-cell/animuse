@@ -967,6 +967,7 @@ enum DirectorStage {
         var tilt = 0.0
         var gaze = 0.0
         var gazeY = 0.0
+        var lids=FilmAgentStory.LidMotion()
     }
 
     /// A dodge reads the wind-up before the arm reaches full extension.
@@ -996,7 +997,7 @@ enum DirectorStage {
     }
 
     static func eyePose(_ shot:DirectorBoard.Shot,actor:Int,index:Int,cut:Range<Int>,
-                        frame:Int,mirrored:Bool,gain:Double) -> EyePose {
+                        frame:Int,mirrored:Bool,gain:Double,refined:Bool=false) -> EyePose {
         guard cut.count >= 7,cut.contains(frame),shot.moves.indices.contains(actor),
               frame != cut.lowerBound,frame != cut.upperBound-1 else { return .init() }
         if let duel = duelEyes(shot.duelBeats(cut),actor:actor,frame:frame,mirrored:mirrored) { return duel }
@@ -1023,7 +1024,8 @@ enum DirectorStage {
         let centre = cut.count*(actor%2 == 0 ? 2 : 3)/5
         let d = elapsed-centre
         let shut = max(0,min(1,Double(d+2)/2,Double(4-d)/3))
-        return EyePose(height:1-0.92*shut,lift:-0.05*shut)
+        return EyePose(height:1-0.92*shut,lift:-0.05*shut,
+                       lids:.init(closure:refined ? shut : 0))
     }
 
     /// Preserve painter order and combine disjoint hair and face deltas on
@@ -1043,32 +1045,54 @@ enum DirectorStage {
             try hair.validate(for:art)
         }
         var edits = [(slot:Int,pose:(EyePose)->Vec2)]()
+        // Classify by geometry, independent of path order, off-centre
+        // faces and asymmetric hair silhouettes. Profiles stay unsplit.
+        typealias Travel=DirectorDrawing.Speaking.PupilTravel
+        var sockets=[(group:DirectorPart.EyeGroup,range:Range<Int>,eye:Rect,brow:Rect,travel:Travel?)]()
+        var share=Vec2(1,1)
         for group in groups {
             guard let range = group.range(in:art),let (eye,brow) = group.boxes(in:art) else { return }
             let ink = VectorArt(shapes:Array(art.shapes[range].prefix(group.eye)))
             let travel = DirectorDrawing.Speaking.PupilTravel(art:ink,count:group.pupil)
+            if groups.count==2,board.originalLook != nil {
+                // Both pupils move by the same fraction of their own eye.
+                // A missing safe radius on either side holds both at rest.
+                let radius=travel?.radius ?? 0
+                share=Vec2(min(share.x,radius/eye.width),min(share.y,radius/eye.height))
+            }
+            sockets.append((group,range,eye,brow,travel))
+        }
+        let centres=sockets.map { $0.eye.center.x }.sorted()
+        for (group,range,eye,brow,travel) in sockets {
             let gap = eye.minY-brow.maxY
             let rise = min(gap*0.3,art.bounds.maxY-eye.maxY)
             let limit = 1+2*max(0,rise)/eye.height
-            let side = (eye.center.x > art.bounds.center.x ? 1.0 : -1.0)*(groups.count == 2 ? -1 : 1)
+            let paired:Double = centres.count==2 ? (eye.center.x==centres[0] ? -1 : 1) : 0
+            let originalSide = (eye.center.x > art.bounds.center.x ? 1.0 : -1.0)*(groups.count==2 ? -1 : 1)
+            let side = board.originalLook != nil && paired != 0 ? -paired : originalSide
             let up = max(0,brow.minY-art.bounds.minY)
             for j in points.indices where range.contains(points[j].ref.shape) {
                 let local = points[j].ref.shape-group.first,point = rest[j]
                 if local < group.eye {
                     let radius = travel.map { local >= $0.firstShape ? $0.radius : 0 } ?? 0
+                    let dx=min(radius,share.x*eye.width),dy=min(radius,share.y*eye.height)
                     edits.append((j,{ pose in
-                        let scale = max(0.08,min(limit,pose.height))
+                        let scale = max(0.08,min(limit,pose.height+paired*pose.lids.opening))
+                        let shift=pose.lids.offset(scale:scale,height:eye.height)
                         // Compress vertical pupil travel with the socket.
                         // The pre-blink displacement stays in the safe disc.
-                        return Vec2(point.x+radius*pose.gaze,point.y+(point.y-eye.center.y)*(scale-1)+radius*pose.gazeY*scale)
+                        let y=point.y+(point.y-eye.center.y)*(scale-1)+shift
+                        return Vec2(point.x+dx*pose.gaze,y+dy*pose.gazeY*scale)
                     }))
                 } else {
                     edits.append((j,{ pose in
                         // Shear only in y. Its clearance is independent of
                         // gaze and leaves at least 30% of the brow gap open.
-                        let shift = max(-up*0.6,min(gap*0.24,-pose.lift*eye.height))
+                        let lift=pose.lift+paired*pose.lids.rise
+                        let tilt=pose.tilt+paired*pose.lids.angle
+                        let shift = max(-up*0.6,min(gap*0.24,-lift*eye.height))
                         let cap = min(up*0.35,gap*0.16)
-                        let shear = (point.x-brow.center.x)*side*tan(pose.tilt*Angle.deg2rad)
+                        let shear = (point.x-brow.center.x)*side*tan(tilt*Angle.deg2rad)
                         return point+Vec2(0,shift+max(-cap,min(cap,shear)))
                     }))
                 }
@@ -1084,16 +1108,17 @@ enum DirectorStage {
             try Task.checkCancellation()
             let gain = repair?.listenerGain(i,actor:actor) ?? 1
             let phrase=board.originalLook == nil ? nil :
-                FilmAgentStory.FacePhrase(actor:actor,shot:board.shots[i],cut:cut,cue:"")
+                FilmAgentStory.FacePhrase(actor:actor,shot:board.shots[i],cut:cut,cue:"",
+                                          frontDrawing:board.shots[i].actorView?.angle == .front)
             let poses = cut.map { frame -> EyePose in
                 if let phrase {
                     let reflected=body.anim.scaleX.value(at:clock.seconds(frame))<0
                     let pose=phrase.sample(frame,facing:actor==0 ? 1 : -1,mirrored:reflected)
                     return EyePose(height:pose.height,lift:pose.lift,tilt:pose.tilt,
-                                   gaze:pose.gaze.x,gazeY:pose.gaze.y)
+                                   gaze:pose.gaze.x,gazeY:pose.gaze.y,lids:pose.lids)
                 }
                 return eyePose(board.shots[i],actor:actor,index:i,cut:cut,frame:frame,
-                        mirrored:body.anim.scaleX.value(at:clock.seconds(frame)) < 0,gain:gain)
+                        mirrored:body.anim.scaleX.value(at:clock.seconds(frame)) < 0,gain:gain,refined:board.originalLook != nil)
             }
             for j in poses.indices {
                 let time = clock.seconds(cut.lowerBound+j)

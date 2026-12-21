@@ -1992,6 +1992,18 @@ enum FilmAgentStory {
             }
         }
 
+        // Positive bias means the upper lid takes more of the closure.
+        // Remaining values are signed half-differences for a pair of eyes.
+        var eyelids:(bias:Double,opening:Double,rise:Double,angle:Double) {
+            switch self {
+            case .neutral: return (0,0,0,0)
+            case .happy: return (-0.12,-0.035,0.035,-1.8)
+            case .worried: return (0.08,0.038,0.060,-2.6)
+            case .angry: return (0.14,-0.040,-0.045,2.2)
+            case .surprised: return (0,0.025,0.050,1.5)
+            }
+        }
+
         var eyes:(height:Double,lift:Double,angle:Double) {
             switch self {
             case .neutral: return (1,0,0)
@@ -2001,6 +2013,30 @@ enum FilmAgentStory {
             case .surprised: return (1.25,0.4,0)
             }
         }
+    }
+
+    struct LidMotion:Equatable {
+        var bias=0.0
+        var closure=0.0
+        var opening=0.0
+        var rise=0.0
+        var angle=0.0
+
+        // Move the closure line within the original socket. Translating
+        // iris, white and glint together keeps their inset unchanged.
+        func offset(scale:Double,height:Double) -> Double {
+            // Blend the two edge positions, so a smiling lower lid does
+            // not dip and bounce when a blink passes through the smile.
+            let compression=max(0,1-scale)
+            let blink=min(compression,0.92*closure)
+            return ((compression-blink)*bias+blink*0.15)*height
+        }
+    }
+
+    struct FaceSample {
+        let height,lift,tilt:Double
+        let gaze:Vec2
+        let lids:LidMotion
     }
 
     /// A shared, cut-local acting clock. Only the validated storyboard
@@ -2014,9 +2050,10 @@ enum FilmAgentStory {
         let gazeSide:Double?
         let blinkFrame:Int?
 
-        init?(actor:Int,shot:DirectorBoard.Shot,cut:Range<Int>,cue:String) {
+        init?(actor:Int,shot:DirectorBoard.Shot,cut:Range<Int>,cue:String,frontDrawing:Bool=false) {
             guard shot.handoff==nil,shot.duel==nil,shot.listenerReaction==nil,
-                  shot.actorView==nil,shot.turnIntoView != true,shot.prop==nil,shot.handshakeBeat==nil,
+                  shot.actorView==nil || (frontDrawing && shot.permitsFaceView && shot.actorView?.actor==actor),
+                  shot.turnIntoView != true,shot.prop==nil,shot.handshakeBeat==nil,
                   !shot.moves.contains(where:DirectorBoard.contactMoves.contains),
                   shot.moves.indices.contains(actor),
                   ["静候","表情","点头","摇头"].contains(shot.moves[actor]) else { return nil }
@@ -2110,7 +2147,7 @@ enum FilmAgentStory {
             }
         }
 
-        func sample(_ frame:Int,facing:Double,mirrored:Bool=false) -> (height:Double,lift:Double,tilt:Double,gaze:Vec2) {
+        func sample(_ frame:Int,facing:Double,mirrored:Bool=false) -> FaceSample {
             let a=first.eyes,b=last.eyes
             let (eye,other)=weights(frame)
             let (brow,next)=weights(frame,lead:1)
@@ -2135,20 +2172,27 @@ enum FilmAgentStory {
             let base=1+(a.height-1)*eye+(b.height-1)*other
             var height=min(1.35,max(0.08,base-0.10*gaze.y+detail.lid))
             let opens=cue.contains("睁眼"),closes=cue.contains("闭眼")
+            let shut:Double
             if closes || opens {
-                let shut=opens && closes ? eye : (closes ? (frame<peak ? eye : 1) : (frame<peak ? 1-eye : 0))
-                height=height+(0.08-height)*shut
+                shut=opens && closes ? eye : (closes ? (frame<peak ? eye : 1) : (frame<peak ? 1-eye : 0))
             } else if let blinkFrame {
                 let d=frame-blinkFrame
-                let shut=max(0,min(1,Double(d+2)/2,Double(3-d)/3))
-                height=height+(0.08-height)*shut
-            }
+                shut=max(0,min(1,Double(d+2)/2,Double(3-d)/3))
+            } else { shut=0 }
+            height=height*(1-shut)+0.08*shut
             let (hit,release,_)=timing(lead:1)
             let ease=min(1,max(0,Double(frame-hit)/4),max(0,Double(release-frame)/4))
             let tension=1-0.12*ease
             let rise=(a.lift*brow+b.lift*next)*tension-0.055*gaze.y+detail.rise
             let angle=(a.angle*brow+b.angle*next)*tension+detail.angle
-            return (max(0.08,height),rise,angle,gaze)
+            let initial=first.eyelids,settled=last.eyelids
+            let direction=gazeSide.map { mirrored ? -$0 : $0 } ?? facing
+            let bias=initial.bias*eye+settled.bias*other
+            let opening=(initial.opening*eye+settled.opening*other)*(1-shut)*direction
+            let liftDelta=(initial.rise*brow+settled.rise*next)*tension*direction
+            let tiltDelta=(initial.angle*brow+settled.angle*next)*tension*direction
+            let lids=LidMotion(bias:bias,closure:shut,opening:opening,rise:liftDelta,angle:tiltDelta)
+            return FaceSample(height:max(0.08,height),lift:rise,tilt:angle,gaze:gaze,lids:lids)
         }
     }
 
@@ -2327,6 +2371,13 @@ enum FilmAgentStory {
             for (k,cut) in cuts.enumerated() {
                 try Task.checkCancellation()
                 let first = cut.lowerBound, last = cut.upperBound-1
+                if refined,phrases[k]==nil {
+                    // Fence the animated lid offset on both sides of any
+                    // unrelated shot, including protected handoffs.
+                    for f in [first,last] {
+                        eye.anim.y.setKey(time:p.frameClock.seconds(f),value:0,easing:.segmentStep)
+                    }
+                }
                 if shots.indices.contains(k),shots[k].hasTurnHandoff {
                     // Neutral registration only. The new speech slot must
                     // not create an observer gaze, blink or brow gesture.
@@ -2368,7 +2419,9 @@ enum FilmAgentStory {
                         let stamp=p.frameClock.seconds(frame)
                         let ease:Easing=frame==last ? .segmentStep : .linear
                         let rise=min((b.minY-head.minY)*0.5,max(-gap*0.2,pose.lift*e.height))
-                        eye.anim.scaleY.setKey(time:stamp,value:min(maxHeight,pose.height),easing:ease)
+                        let scale=min(maxHeight,pose.height)
+                        eye.anim.scaleY.setKey(time:stamp,value:scale,easing:ease)
+                        eye.anim.y.setKey(time:stamp,value:pose.lids.offset(scale:scale,height:e.height),easing:ease)
                         brow.anim.y.setKey(time:stamp,value:-rise,easing:ease)
                         brow.anim.rotation.setKey(time:stamp,value:facing*min(turn,max(-turn,pose.tilt)),easing:ease)
                     }
@@ -2392,6 +2445,10 @@ enum FilmAgentStory {
                     let scale = shut ? 0.08 : 1+(min(mark.height,maxHeight)-1)*amount
                     let ease:Easing = f == last ? .segmentStep : .easeInOut
                     eye.anim.scaleY.setKey(time:time,value:scale,easing:ease)
+                    if refined,blink {
+                        let lids=LidMotion(closure:shut ? 1 : 0)
+                        eye.anim.y.setKey(time:time,value:lids.offset(scale:scale,height:e.height),easing:ease)
+                    }
                     brow.anim.y.setKey(time:time,value:-lift*amount,easing:ease)
                     brow.anim.rotation.setKey(time:time,value:angle*amount,easing:ease)
                 }

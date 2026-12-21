@@ -1648,6 +1648,13 @@ struct DirectorBoard: Codable, Equatable {
                 return (at(peak),at(peak+10),at(78))
             }
         }
+        // An explicitly requested front hold has its own eye groups.
+        // A turn, a rear drawing or another actor's view cannot use them.
+        var permitsFaceView:Bool {
+            guard let view=actorView else { return true }
+            return view.angle == .front && view.actor==faceBeat?.actor &&
+                turnIntoView != true && moves.allSatisfy { ["静候","表情"].contains($0) }
+        }
         var faceBeat:FaceBeat? = nil
         var listenerReaction: ListenerReaction? = nil
         // On the incoming walk shot only. Names, action and response
@@ -1735,7 +1742,7 @@ struct DirectorBoard: Codable, Equatable {
 
         static let instructions = """
         This is the original artwork production path. In the same storyboard JSON, provide top-level originalLook: { "key":"upperLeft", "shadow":"#RRGGBB", "mid":"#RRGGBB", "light":"#RRGGBB", "accent":"#RRGGBB", "air":"#RRGGBB", "motif":"4–100 characters tied to this exact story" }. The example swatches are placeholders: choose five different real opaque hex colors. Key must be upperLeft, upperRight, overhead or diffuse. Use a clear read from shadow to midtone to light; the light-to-shadow luma span must be at least 40% of an 8-bit scale and each intermediate gap at least 14%. Accent is for a limited foreground or actor focal region, air for distant forms; make those two colors clearly different. Motif is a concrete original silhouette/material echo across the character and sets, not a rating, genre label, template or text to draw. Retain any user-specified colors. Keep the originalLook object unchanged in storyboard revisions, before commissioning any assets.
-        For an important emotional change in a quiet shot, optionally add shot "faceBeat":{"actor":0,"mood":"惊讶","settle":"开心","peak":32}. Choose one visible actor in focus, with move 表情, 静候, 点头 or 摇头. Use only when supported by the story. mood must be 惊讶, 担心, 开心 or 生气. Optional settle is a DIFFERENT one of those or 平静. Required peak is an integer percentage 20–50 of the shot. When the character looks at a specific partner, optionally set "toward" to that OTHER actor's zero-based index. The partner must be at a different end position and stationary (静候, 表情, 点头 or 摇头). For a deliberate single blink after the peak, optionally set "blink":true on a shot of at least 24 frames. Omit both when unsupported. Allow at least 12 frames. Omit on listenerReaction, prop, handoff, duel, angle changes and other interactions. Do not put dialogue or voice settings here.
+        For an important emotional change in a quiet shot, optionally add shot "faceBeat":{"actor":0,"mood":"惊讶","settle":"开心","peak":32}. Choose one visible actor in focus, with move 表情, 静候, 点头 or 摇头. Use only when supported by the story. mood must be 惊讶, 担心, 开心 or 生气. Optional settle is a DIFFERENT one of those or 平静. Required peak is an integer percentage 20–50 of the shot. When the character looks at a specific partner, optionally set "toward" to that OTHER actor's zero-based index. The partner must be at a different end position and stationary (静候, 表情, 点头 or 摇头). For a deliberate single blink after the peak, optionally set "blink":true on a shot of at least 24 frames. Omit both when unsupported. Allow at least 12 frames. Omit on listenerReaction, prop, handoff, duel, turns, rear views and other interactions. An explicitly requested static front view can carry a faceBeat for the same silent actor. Never add a view just to get a facial beat. Do not put dialogue or voice settings here.
         """
     }
     var artDirection: String? = nil
@@ -1886,7 +1893,7 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     static let actorAngleInstruction = """
-    For an explicitly requested front or back view use "actorView":{"actor":0,"angle":"front"} (or "back") in a 全景 or 双人 shot. This commissions a separate drawing of the same actor. At most three distinct actor/angle pairs per film. Omit extra acting cues, action matches and location recalls. A quiet angle cut uses 静候 or 表情 for everyone with no change of position.
+    For an explicitly requested front or back view use "actorView":{"actor":0,"angle":"front"} (or "back") in a 全景 or 双人 shot. This commissions a separate drawing of the same actor. At most three distinct actor/angle pairs per film. Omit extra acting cues except a compatible front faceBeat on the original artwork path. Omit action matches and location recalls. A quiet angle cut uses 静候 or 表情 for everyone with no change of position.
     For 连续转身 or an explicit walking turn such as 边走边转身, set turnIntoView:true, allow at least two seconds and start at the previous normal view's exit positions in the same location. Everyone in the preceding shot uses 静候 or 表情 unless this is the last shot of an explicit 行走接切 run, or the turning actor alone just finished 奔跑, 奔跑急停 or 助跑起跳 with everyone else in 静候. After a run turn in place with the same end marks. For 行走接切 with 边走边转身, use 前行 in both shots with the same walking direction, one original actor, and turnIntoView only in the final shot. For a walking turn only the turning actor uses 前行 and must have a different end coordinate. Other actors stay still. For a stationary turn use 静候 or 表情 and keep all positions unchanged.
     The actor can hold one prop. Use the same prop ID and holder as the preceding shot for a continuous turn. Request a three-segment near arm with a palm endpoint for both angles. A turn to the back can continue the actor's dialogue as their face turns away.
     """
@@ -2337,10 +2344,10 @@ struct DirectorBoard: Codable, Equatable {
                 guard originalLook != nil,face.valid,cast.indices.contains(face.actor),
                       s.moves.indices.contains(face.actor),["表情","静候","点头","摇头"].contains(s.moves[face.actor]),
                       Self.focusIndex(s.lens,count:cast.count).map({ $0==face.actor }) ?? true,
-                      s.listenerReaction==nil,s.duel==nil,s.handoff==nil,s.actorView==nil,
+                      s.listenerReaction==nil,s.duel==nil,s.handoff==nil,s.permitsFaceView,
                       s.prop==nil,s.turnIntoView != true,s.handshakeBeat==nil,
                       !s.moves.contains(where:Self.contactMoves.contains) else {
-                    throw DirectionFailure("\(shot) 的 faceBeat 仅用于原画精制的可见静止演员。请用正确的 actor、情绪和 20–50 的 peak，避开互动、转身和听者反应。")
+                    throw DirectionFailure("\(shot) 的 faceBeat 仅用于原画精制的可见静止演员。请用正确的 actor、情绪和 20–50 的 peak，避开互动、转身和听者反应。指定视角时仅支持同一演员静止的正面镜头。")
                 }
             }
             try s.checkedCue(number:i+1)
@@ -4160,6 +4167,9 @@ extension DirectorService {
             if let face=shot.faceBeat,face.valid,
                let marks=DirectorBoard.Shot.FaceBeat.landmarks(cuts[i],peak:face.peak) {
                 shotData += " / Actor \(face.actor) has a facial beat at F\(marks.peak), settling at F\(marks.settle). Check visible eye and brow continuity only when readable. Do not infer dialogue or lip sync."
+                if shot.actorView?.angle == .front,shot.permitsFaceView {
+                    shotData += " / Check both visible eyes track together and brows stay above the lids. Slight differences in brow height and lid opening are intentional. Report obvious crossed gaze, broken eyelid contours or a detached iris."
+                }
                 if let partner=face.toward,face.gazeSide(in:shot) != nil {
                     shotData += " / Actor \(face.actor) looks toward actor \(partner) if movable pupils are visible. An explicit up/down acting cue takes priority."
                 }
@@ -4419,6 +4429,9 @@ extension DirectorService {
         var eyeLine = ""
         if view.angle == .front,let line = original.first(where:{ $0.joint == "头" })?.eyeLine {
             eyeLine = " Match the master eye centre at \(Int((100*line.y).rounded()))% from the top of the head, eye height \(Int((100*line.height).rounded()))% of head height."
+        }
+        if strict,view.angle == .front,board.shots.contains(where:{ $0.actorView==view && $0.faceBeat?.actor==view.actor }) {
+            eyeLine += " This view carries a facial performance. Leave both brows relaxed and separate. For two visible eyes use two disjoint eyeGroups with matching clearances. Keep each iris and its glint together inside its own convex white. Keep the resting gaze parallel."
         }
         var input = [role.name+" · "+(design ?? role.design),board.sharedAssetDirection,
                      anchor.prompt,master.modelSheet].joined(separator:"\n")

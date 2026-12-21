@@ -1471,11 +1471,11 @@ wired("Animuse/App/FilmAgentStory.swift",'open.tags.contains("film-face-phrase")
       "weights(frame,lead:1)", "weights(frame,lead:2)", "let gaze=phrase.sample(",
       "cues[k] = slot.acting", "if refined", "phrase.sample(frame,facing:facing)",
       "try keyMouth(owner,cuts:cuts")
-wired("Animuse/App/DirectorStage.swift","radius*pose.gazeY*scale",
+wired("Animuse/App/DirectorStage.swift","dy*pose.gazeY*scale",
       "FilmAgentStory.FacePhrase(", "gazeY:pose.gaze.y")
 wired("Animuse/App/AppModel+FilmAgent.swift","func stageFaces(",
-      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 3",
-      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 3",
+      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 4",
+      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 4",
       "try stageFaces(prepared,in:&film)")
 clock_count=0
 for duration in range(12,1441):
@@ -1643,3 +1643,57 @@ for line in product(range(5),repeat=6):
             assert 0<=min(guards)<min(changes)<=max(changes)<max(guards)<len(line)
             assert all(line[i] not in (0,4) for i in changes)
 print(f"PASS face details: {accents} accent windows, {corners} lip samples, {5**6} vowel sequences")
+
+# Two-eye registration, independent of paint order and stage reflection.
+wired("Animuse/App/ProductionAgent.swift","var permitsFaceView:Bool","view.angle == .front",
+      "view.actor==faceBeat?.actor","turnIntoView != true","s.permitsFaceView",
+      "shot.permitsFaceView","both visible eyes track together","two disjoint eyeGroups")
+wired("Animuse/App/FilmAgentStory.swift","struct LidMotion","let blink=min(compression,0.92*closure)",
+      "frontDrawing:Bool=false","frontDrawing && shot.permitsFaceView","height=height*(1-shut)+0.08*shut",
+      "let opening=(initial.opening*eye+settled.opening*other)*(1-shut)*direction",
+      "if refined,phrases[k]==nil","eye.anim.y.setKey","pose.lids.offset(scale:scale,height:e.height)")
+wired("Animuse/App/DirectorStage.swift","if groups.count==2,board.originalLook != nil",
+      "radius=travel?.radius ?? 0","min(share.x,radius/eye.width)","min(share.y,radius/eye.height)",
+      "sockets.map { $0.eye.center.x }.sorted()","paired:Double","pose.height+paired*pose.lids.opening",
+      "pose.lids.offset","dx*pose.gaze","dy*pose.gazeY*scale","pose.lift+paired*pose.lids.rise",
+      "pose.tilt+paired*pose.lids.angle","frontDrawing:board.shots[i].actorView?.angle == .front",
+      "lids:pose.lids","refined:board.originalLook != nil")
+
+paired_checks=lid_checks=0
+for a,b in product([(40,30,5),(48,18,1),(31,27,0),(16,12,3)],repeat=2):
+    horizontal=min(w[2]/w[0] for w in [a,b])
+    vertical=min(w[2]/w[1] for w in [a,b])
+    for step,mirror in product(range(97),(-1,1)):
+        theta=2*pi*step/96
+        offsets=[]
+        for w,h,r in (a,b):
+            x=mirror*cos(theta)*min(r,horizontal*w)
+            y=sin(theta)*min(r,vertical*h)
+            assert x*x+y*y<=r*r+1e-10
+            if not a[2] or not b[2]: assert x==0 and y==0
+            offsets.append((x/w,y/h))
+        assert all(abs(x-y)<1e-10 for x,y in zip(*offsets))
+        paired_checks+=1
+
+for (base,bias,split),direction,limit in product(
+        [(.52,-.12,-.035),(.79,.08,.038),(.66,.14,-.04),(1.25,0,.025),(1,0,0)],
+        (-1,1),(1,1.1,1.35)):
+    for j in range(101):
+        shut=j/100
+        scales=[]
+        for side in (-1,1):
+            scale=min(limit,max(.08,(base+side*direction*split)*(1-shut)+.08*shut))
+            scales.append(scale)
+            lost=max(0,1-scale)
+            blink=min(lost,.92*shut)
+            delta=(lost-blink)*bias+.15*blink
+            top,bottom=delta-scale/2,delta+scale/2
+            assert -limit/2-1e-9<=top<bottom<=limit/2+1e-9
+            assert isclose(bottom-top,scale)
+            if shut==1:
+                assert isclose(scale,.08) and isclose(delta,.138)
+                assert top+.5>.5-bottom
+            if shut==0 and bias<0: assert top+.5<.5-bottom
+            lid_checks+=1
+        assert abs(scales[0]-scales[1])<=2*abs(split)*(1-shut)+1e-9
+print(f"PASS paired eyes: {paired_checks} gaze positions, {lid_checks} lid bounds")

@@ -2391,7 +2391,7 @@ extension AppModel {
                         // A silent listener can use a closed switch and optional eye guides.
                         // Never request an extra redraw of a pinned actor for this.
                         let reacts = paragraph && board.shots.contains {
-                            $0.listenerReaction?.actor == i || $0.faceBeat?.actor == i
+                            $0.listenerReaction?.actor == i || ($0.faceBeat?.actor == i && $0.actorView == nil)
                         }
                         if needsMouth || reacts {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
@@ -2782,7 +2782,7 @@ extension AppModel {
             }
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
-                (board.originalLook == nil || saved?.faceReviewVersion == 3)
+                (board.originalLook == nil || saved?.faceReviewVersion == 4)
             var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil
             if pixelReview && !cachedVisualApproved {
                 guard let originalSets = script.originalSets, let originalProps = script.originalProps,
@@ -2906,7 +2906,7 @@ extension AppModel {
                     progress?.props = script.originalProps ?? [:]
                     progress?.repair = script.shotRepair
                     progress?.visualPassed = true
-                    progress?.faceReviewVersion = 3
+                    progress?.faceReviewVersion = 4
                     for (i,source) in script.sources.enumerated() {
                         if case .drawing(let parts) = source {
                             let previous = progress?.actors[i]
@@ -2997,17 +2997,26 @@ extension AppModel {
                 for view in [root]+fronts {
                     if let head = view.childIDs.compactMap({ film.layer($0) }).first(where:{ $0.tags.contains(DirectorStage.eyeTag) }),
                        let track = head.pointAnimation {
-                        if board.originalLook != nil,view.id==root.id {
-                            let marks=board.shots.filter { $0.faceBeat?.actor==i }.count
-                            if marks>0 { filmAgent.steps.append("\(role.name) · \(marks) 镜眉眼表演 · 视线先行，眉眼随后") }
+                        if board.originalLook != nil {
+                            let marks=board.shots.filter {
+                                $0.faceBeat?.actor==i && ($0.actorView == nil) == (view.id==root.id)
+                            }.count
+                            let detail=head.tags.contains("director:eyes:2") ? "双眼分别控制，视线同步" : "视线先行，眉眼随后"
+                            if marks>0 { filmAgent.steps.append("\(view.name) · \(marks) 镜眉眼表演 · \(detail)") }
                         }
                         filmAgent.steps.append("\(view.name) · 眼眉动画已合入头部 · \(track.keys.count) 个可编辑节点关键帧")
                     }
                 }
-                if board.originalLook != nil,board.shots.contains(where:{ $0.faceBeat?.actor==i }),
+                if board.originalLook != nil,board.shots.contains(where:{ $0.faceBeat?.actor==i && $0.actorView==nil }),
                    !root.childIDs.compactMap({ film.layer($0) }).contains(where:{ $0.tags.contains(DirectorStage.eyeTag) }),
                    !(paragraph && drawnMouths[i] != nil && eyeGuides[i] != nil) {
                     filmAgent.steps.append(role.name+" · 未取得可用眼眉动画，保留原画眼部")
+                }
+                if board.originalLook != nil,board.shots.contains(where:{ $0.faceBeat?.actor==i && $0.actorView?.angle == .front }),
+                   !fronts.contains(where:{ front in
+                       front.childIDs.contains { film.layer($0)?.tags.contains(DirectorStage.eyeTag)==true }
+                   }) {
+                    filmAgent.steps.append(role.name+" · 正面未取得可用眼眉动画，保留原画眼部")
                 }
                 let hands = root.childIDs.compactMap { film.layer($0) }.filter {
                     $0.tags.contains(DirectorStage.fingerTag) && $0.hasPointRig && $0.pointAnimation != nil
