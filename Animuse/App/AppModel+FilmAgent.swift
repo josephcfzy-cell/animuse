@@ -3127,6 +3127,12 @@ extension AppModel {
                         filmAgent.steps.append("镜 \(shot) · 双人握手 · 双侧手掌 IK 接触及默认快门采样复检通过")
                     }
                 }
+                let divePrefix="director:dive:"
+                for tag in root.tags where tag.hasPrefix(divePrefix) {
+                    let fields=tag.dropFirst(divePrefix.count).split(separator:":")
+                    guard fields.count==6 else { continue }
+                    filmAgent.steps.append("镜 \(fields[0]) · \(role.name) · 腾空前扑 · F\(fields[1]) 蹬离，F\(fields[2]) 双掌接地，F\(fields[3]) 双脚落稳，F\(fields[4]) 收手 · \(fields[5]) 个姿势采样")
+                }
                 let catchPrefix="director:forward-catch:"
                 for tag in root.tags where tag.hasPrefix(catchPrefix) {
                     let fields=tag.dropFirst(catchPrefix.count).split(separator:":")

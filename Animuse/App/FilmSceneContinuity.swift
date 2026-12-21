@@ -94,7 +94,7 @@ enum FilmSceneContinuity {
                 changed = true
             }
             let start = current
-            let move = current.indices.filter { DirectorBoard.isWalk(shot.moves[$0]) || shot.moves[$0] == "扑跃" }
+            let move = current.indices.filter { DirectorBoard.isWalk(shot.moves[$0]) || shot.moves[$0] == "扑跃" || shot.airborneCatch }
             var delta = zip(old,shot.end).map { $1-$0 }
             if last != nil {
                 let clauses = beat.components(separatedBy:CharacterSet(charactersIn:"，,、"))

@@ -688,7 +688,7 @@ enum DirectorStage {
             let touch = ramp(min(u,1-u)/0.35)
             return .init(curl:0.23*touch,spread:0.38*touch,pressure:0.42*touch)
         }
-        if move=="前扑撑起",let clock=ForwardCatch(cut) {
+        if let clock=shot.catchClock(cut) {
             let hold=clock.hold(near:near)
             let open=ramp(Double(frame-hold.lowerBound+7)/6)*ramp(Double(hold.upperBound+7-frame)/6)
             let press=ramp(Double(frame-hold.lowerBound+2)/2)*ramp(Double(hold.upperBound+2-frame)/2)
@@ -2110,7 +2110,7 @@ enum DirectorStage {
         }
     }
 
-    /// In-place forward stumble, broken by both palms. All landmarks
+    /// Forward stumble or airborne dive, broken by both palms. All landmarks
     /// follow the final 24 fps cut. A longer take holds the low pose.
     struct ForwardCatch {
         let cut:Range<Int>
@@ -2119,32 +2119,91 @@ enum DirectorStage {
         var contact:Int { start+17 }
         var absorbed:Int { start+21 }
         var release:Int { push+7 }
-        init?(_ cut:Range<Int>) {
-            guard cut.lowerBound>=0,(52...120).contains(cut.count) else { return nil }
+        let dive:Bool
+        var takeoff:Int { start+4 }
+        var apex:Int { takeoff+5 }
+        var feetDown:Int { contact+3 }
+
+        init?(_ cut:Range<Int>,dive:Bool = false) {
+            let minimum=dive ? 64 : 52
+            guard cut.lowerBound>=0,(minimum...120).contains(cut.count) else { return nil }
             self.cut=cut
-            start=cut.lowerBound+(cut.count-52)/3
-            push=start+25+min(14,(cut.count-52)/3)
+            self.dive=dive
+            let extra=(cut.count-minimum)/3
+            start=cut.lowerBound+(dive ? 8 : 0)+extra
+            push=start+25+min(14,extra)
+        }
+        func accepts(_ travel:Double) -> Bool {
+            dive ? (96.0...192.0).contains(travel) : travel==0
+        }
+
+        // Integrate a two-frame acceleration and braking ramp. The
+        // horizontal approach ends as the second palm takes the load.
+        func progress(_ frame:Double) -> Double {
+            guard dive else { return 0 }
+            let t=max(0,min(13,frame-Double(takeoff)))
+            if t<2 { return t*t/44 }
+            if t<=11 { return (t-1)/11 }
+            return 1-(13-t)*(13-t)/44
+        }
+
+        /// Relative to hip-to-ankle height. The final two frames blend
+        /// the ballistic descent into the grounded forearm compression.
+        func lift(_ frame:Double) -> Double {
+            let t=frame-Double(takeoff)
+            guard dive,t>0,t<12 else { return 0 }
+            if t<=10 {
+                let u=t/12
+                return 1.68*u*(1-u)
+            }
+            let s=(t-10)/2
+            return (7.0/30)*(1-s)*(1-s)*(1+1.2*s)
+        }
+
+        /// Feet trail the pelvis in flight. Keep them clear of the
+        /// ground until the hands have accepted the forward momentum.
+        func tuck(_ frame:Double,near:Bool) -> Vec2 {
+            guard dive else { return .zero }
+            let land=feetDown-(near ? 1 : 0)
+            func ease(_ a:Int,_ b:Int) -> Double {
+                let u=max(0,min(1,(frame-Double(a))/Double(b-a)))
+                return u*u*(3-2*u)
+            }
+            let amount=ease(takeoff,takeoff+8)*(1-ease(contact-1,land))
+            return Vec2(near ? 0.12 : 0.17,near ? 0.17 : 0.21)*amount
         }
         func hold(near:Bool) -> ClosedRange<Int> {
             let lag=near ? 0 : 1
             return (contact-lag)...(release-lag)
         }
         func sample(_ frame:Double) -> (lean:Double,drop:Double,shift:Double,reach:Double) {
-            func ease(_ a:Int,_ b:Int) -> Double {
-                let u=max(0,min(1,(frame-Double(a))/Double(b-a)))
+            func ease(_ a:Int,_ b:Int,at value:Double? = nil) -> Double {
+                let u=max(0,min(1,((value ?? frame)-Double(a))/Double(b-a)))
                 return u*u*(3-2*u)
             }
             let falling=ease(start+2,start+18)-ease(release,release+18)
             let cushion=ease(contact-1,absorbed)-ease(push,release-1)
-            return (69*falling+8*cushion,0.38*falling+0.12*cushion,
-                    0.44*falling+0.08*cushion,ease(start+3,start+13)-ease(release+1,release+14))
+            var drop=0.38*falling+0.12*cushion
+            var shift=0.44*falling+0.08*cushion
+            if dive {
+                let t=frame-Double(takeoff)
+                if t<0 {
+                    let drive=max(0,min(1,(t+4)/4))
+                    drop=0.22*ease(takeoff-10,takeoff-4)*(1-drive*drive)
+                } else if t<12 {
+                    // Together with lift(), this is the hip trajectory.
+                    drop=0.38*ease(start+2,start+18,at:Double(contact-1))*t/12
+                }
+                shift=0.44*(ease(takeoff,start+18)-ease(release,release+18))+0.08*cushion
+            }
+            return (69*falling+8*cushion,drop,shift,ease(start+3,start+13)-ease(release+1,release+14))
         }
     }
 
     /// Rotate the torso about the hip midpoint. The shoulder follows that
     /// arc but the reaching arm stays in stage orientation until contact.
-    static func stageForwardCatch(_ rig:Rig,clock:ForwardCatch,in p:inout Project) throws -> Int? {
-        guard let a=rig.joints["近腿"],let b=rig.joints["远腿"],
+    static func stageForwardCatch(_ rig:Rig,clock:ForwardCatch,travel:Double = 0,in p:inout Project) throws -> Int? {
+        guard clock.accepts(travel),let a=rig.joints["近腿"],let b=rig.joints["远腿"],
               rig.joints["尾"]==nil,rig.drawnLimbs["近臂"]?.count==3,
               rig.drawnLimbs["远臂"]?.count==3 else { return nil }
         let pivot=(p.layers[a].pivot+p.layers[b].pivot)*0.5
@@ -2175,7 +2234,7 @@ enum DirectorStage {
                 draft.layers[index].anim=anim
             }
         }
-        guard let n=try lockDrawnCrouch(rig,cut:clock.cut,in:&draft,forward:clock) else { return nil }
+        guard let n=try lockDrawnCrouch(rig,cut:clock.cut,in:&draft,travel:travel,forward:clock) else { return nil }
         // The forearms must actually fold on impact and open on push-off.
         for name in ["近臂","远臂"] {
             guard let chain=rig.drawnLimbs[name] else { return nil }
@@ -2411,7 +2470,7 @@ enum DirectorStage {
                   ["躯干","近臂","远臂","头"].allSatisfy({ rig.joints[$0] != nil }) else { return nil }
         }
         if let forward {
-            guard forward.cut==cut,!leap,travel==0,duel==nil else { return nil }
+            guard forward.cut==cut,!leap,forward.accepts(travel),duel==nil else { return nil }
         }
         let flight=leap ? LeapEnvelope(Double(cut.count-1)/24) : nil
         if leap {
@@ -2429,7 +2488,7 @@ enum DirectorStage {
         guard base.parentID==nil,base.pivot == .zero,abs(abs(sx)-1)<1e-7,
               abs(base.anim.scaleY.value(at:first)-1)<1e-7,
               abs(base.anim.rotation.value(at:first))<1e-7,
-              leap || travel==0, abs(base.anim.x.value(at:last)-x-travel)<1e-7,
+              leap || forward?.dive==true || travel==0, abs(base.anim.x.value(at:last)-x-travel)<1e-7,
               abs(base.anim.y.value(at:last)-y)<1e-5 else { return nil }
         let rest=Pose(project:p,time:first)
         struct Leg {
@@ -2476,12 +2535,21 @@ enum DirectorStage {
             intervals.append(span)
         }
         guard let depth=coupledSupportDrop(intervals,desired:limit,limit:limit),depth>=6 else { return nil }
-        func fold(_ leg:Leg,_ time:Double) -> Double {
-            flight?.tuck(time,near:leg.layer==ni,depth:depth) ?? 0
+        let legHeight=legs.map { $0.ankle.y-$0.hip.y }.min() ?? 0
+        let diving=forward?.dive==true
+        func tuck(_ leg:Leg,_ t:Double) -> Vec2 {
+            if let forward { return forward.tuck(t*24,near:leg.layer==ni)*legHeight }
+            return Vec2(0,flight?.tuck(t-first,near:leg.layer==ni,depth:depth) ?? 0)
+        }
+        func displacement(_ t:Double) -> Double {
+            travel*(forward?.progress(t*24) ?? flight?.progress(t-first) ?? 0)
+        }
+        func airborneHeight(_ t:Double) -> Double {
+            if let forward { return forward.lift(t*24)*legHeight }
+            return flight?.sample(t-first).height ?? 0
         }
         let recovery=duel?.recovery
         let side:Double=(forward != nil || duel?.actor==0) ? 1 : -1
-        let legHeight=legs.map { $0.ankle.y-$0.hip.y }.min() ?? 0
         let floorY=legs.map { $0.goal.y }.min() ?? y
         if recovery != nil || forward != nil {
             guard sx==1,legHeight>=40,legs.allSatisfy({ leg in
@@ -2495,8 +2563,8 @@ enum DirectorStage {
             try Task.checkCancellation()
             let u=(t-first)/(last-first),endpoint=t==first || t==last
             let phase=flight?.sample(t-first,depth:depth)
-            let offset=travel*(flight?.progress(t-first) ?? 0)
-            let height=phase?.height ?? 0
+            let offset=displacement(t)
+            let height=airborneHeight(t)
             let compression=duel?.compression(t*24) ?? phase?.compression
             var desired=compression.map { depth*$0 } ?? (limit*pow(sin(.pi*u),2))
             var shift=0.0,maximum=limit
@@ -2524,10 +2592,11 @@ enum DirectorStage {
                     shift = -side*legHeight*0.68*amount
                 }
             }
-            if abs(shift)>1e-8 {
+            if abs(shift)>1e-8 || diving {
                 reachable=[]
                 for leg in legs {
-                    guard let span=drawnReachInterval(hip:leg.hip,ankle:leg.ankle-Vec2(shift,0),
+                    let swing=tuck(leg,t)
+                    guard let span=drawnReachInterval(hip:leg.hip,ankle:leg.ankle-Vec2(shift,0)-swing,
                               upper:p.bones[leg.indices[0]].length,lower:p.bones[leg.indices[1]].length,
                               allowSeated:recovery != nil) else { return nil }
                     reachable.append(span)
@@ -2537,10 +2606,17 @@ enum DirectorStage {
             if endpoint || desired<1e-8 { drop=0 }
             else if let solved=coupledSupportDrop(reachable,desired:desired,limit:maximum) { drop=solved }
             else { return nil }
+            // Never move the pelvis unexpectedly in the air to hide
+            // a binding that cannot reach the authored foot targets.
+            if diving,abs(drop-desired)>0.01 { return nil }
             peak=max(peak,drop); apex=max(apex,height)
             candidate.layers[rig.base].anim.x.setKey(time:t,value:x+offset+shift,easing:.linear)
             if recovery != nil || forward != nil {
-                candidate.layers[rig.shadow].anim.x.setKey(time:t,value:x+shift*0.5,easing:.linear)
+                candidate.layers[rig.shadow].anim.x.setKey(time:t,value:x+offset+shift*0.5,easing:.linear)
+                if diving {
+                    candidate.layers[rig.shadow].anim.scaleX.setKey(time:t,value:1-0.46*height/legHeight,easing:.linear)
+                    candidate.layers[rig.shadow].anim.opacity.setKey(time:t,value:1-0.85*height/legHeight,easing:.linear)
+                }
             }
             candidate.layers[rig.base].anim.y.setKey(time:t,value:y+drop-height,easing:.linear)
             if leap {
@@ -2553,8 +2629,9 @@ enum DirectorStage {
             candidate.layers[rig.base].anim.scaleY.setKey(time:t,value:1,easing:.linear)
             for leg in legs {
                 let a=p.bones[leg.indices[0]],b=p.bones[leg.indices[1]],foot=p.bones[leg.indices[2]]
-                let shortening=drop+fold(leg,t-first)
-                let goal=leg.ankle-Vec2(shift,0)
+                let swing=tuck(leg,t)
+                let shortening=drop+swing.y
+                let goal=leg.ankle-Vec2(shift+swing.x,0)
                 let bend=(duel != nil || forward != nil) && abs(b.restAngle)<1e-6 ? -side*sx : leg.bend
                 let sol=IK.solve(root:leg.hip,l1:a.length,l2:b.length,target:goal-Vec2(0,shortening),bend:bend)
                 let angles=shortening<1e-8 ? [0.0,0,0] : [sol.a*Angle.rad2deg-a.restAngle,
@@ -2567,7 +2644,7 @@ enum DirectorStage {
                 candidate.layers[leg.layer].anim.y.setKey(time:t,value:0,easing:.linear)
             }
         }
-        guard peak>=6,!leap || apex>=12 else { return nil }
+        guard peak>=6,!(leap || diving) || apex>=12 else { return nil }
         if let hold=forward?.hold(near:true) ?? recovery?.hold(near:true) {
             let facing=forward==nil ? side : -side
             var farAnchor:FloorAnchor?
@@ -2583,8 +2660,17 @@ enum DirectorStage {
         }
         for t in times {
             try Task.checkCancellation()
-            let height=flight?.sample(t-first).height ?? 0
-            let offset=travel*(flight?.progress(t-first) ?? 0)
+            let height=airborneHeight(t)
+            let offset=displacement(t)
+            if let forward,diving {
+                let phase=forward.sample(t*24)
+                let root=candidate.layers[rig.base].anim
+                let shadow=candidate.layers[rig.shadow].anim
+                guard abs(root.x.value(at:t)-x-offset-phase.shift*legHeight)<1e-4,
+                      abs(root.y.value(at:t)-y-phase.drop*legHeight+height)<=0.011,
+                      abs(shadow.x.value(at:t)-x-offset-phase.shift*legHeight*0.5)<1e-4,
+                      abs(shadow.y.value(at:t)-shadow.y.value(at:first))<1e-4 else { return nil }
+            }
             if leap {
                 let shadow=candidate.layers[rig.shadow].anim
                 guard abs(shadow.x.value(at:t)-x-offset)<1e-4,
@@ -2617,15 +2703,18 @@ enum DirectorStage {
             }
             for leg in legs {
                 let foot=candidate.bones[leg.indices[2]],layer=candidate.layers[leg.layer]
-                let target=leg.goal+Vec2(offset,-height-fold(leg,t-first))
+                let swing=tuck(leg,t)
+                let target=leg.goal+Vec2(offset,-height)-swing
                 guard let m=pose.layerTransform[layer.id],let transform=pose.boneWorld[foot.id],
                       !pose.inactiveBoneIDs.contains(foot.id),
                       abs(Angle.difference(transform.rotation,leg.yaw))<1e-6,
                       m.apply(pose.boneTail(foot)).distance(to:target)<1e-4 else { return nil }
                 if leap || duel != nil || forward != nil {
+                    let clearance=height+(diving ? swing.y : 0)
                     guard let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty,
-                          ink.canvas.bounds.maxY.isFinite,ink.canvas.bounds.maxY<=leg.floor-height+8,
-                          height>1e-6 || ink.canvas.bounds.maxY>=leg.floor-8 else { return nil }
+                          ink.canvas.bounds.maxY.isFinite,ink.canvas.bounds.maxY<=leg.floor-clearance+8,
+                          clearance>1e-6 || ink.canvas.bounds.maxY>=leg.floor-8 else { return nil }
+                    if diving,ink.canvas.bounds.maxY>floorY+3 { return nil }
                 }
             }
         }
@@ -6055,7 +6144,7 @@ enum DirectorStage {
                 // Keep the established facing on holds and evasions; a stock
                 // profile should turn only before purposeful travel.
                 let action = shot.moves[i]
-                guard DirectorBoard.isWalk(action) || action == "扑跃" || rigs[i].reference != nil else { continue }
+                guard DirectorBoard.isWalk(action) || action == "扑跃" || shot.airborneCatch || rigs[i].reference != nil else { continue }
                 if handoffRetreatMark(board,shot:k,actor:i,beats:retreatBeats,clips:cuts,
                     places:locations,staging:blocking,walks:walks) != nil {
                     // Explicit backstep: keep the exact outgoing profile.
@@ -6161,7 +6250,8 @@ enum DirectorStage {
             })
             let leapClock = jumpers.isEmpty ? nil : LeapEnvelope(Double(cut.count-1)/24)
             let sprintClocks=shot.moves.map { SprintClock(action:$0,cut:cut) }
-            let steps = exactProfile || leapClock != nil || sprintClocks.contains(where:{ $0 != nil }) ? cut.count-1 : min(cut.count-1,isTravel || gestures ? 96 : 24)
+            let catchClock=shot.catchClock(cut)
+            let steps = exactProfile || catchClock != nil || leapClock != nil || sprintClocks.contains(where:{ $0 != nil }) ? cut.count-1 : min(cut.count-1,isTravel || gestures ? 96 : 24)
             for j in 0...steps {
                 let frame = cut.lowerBound + (cut.count-1)*j/steps
                 let t = Double(frame)/24
@@ -6184,7 +6274,7 @@ enum DirectorStage {
                     let jumpClock = jumpers.contains(i) && leapClock?.accepts(travel:distance)==true ? leapClock : nil
                     let localTime=Double(frame-cut.lowerBound)/24
                     let sprint=sprintClocks[i]
-                    let progress = sprint?.progress(localTime) ?? jumpClock?.progress(localTime) ?? eased
+                    let progress = catchClock?.progress(Double(frame)) ?? sprint?.progress(localTime) ?? jumpClock?.progress(localTime) ?? eased
                     let x = Double(from[i])+Double(end[i]-from[i])*progress
                     positions.append(x)
                     if matched[k]?.actor == i || actingSlots.contains(i) { continue }
@@ -6234,7 +6324,7 @@ enum DirectorStage {
                         // Start the authored solve from neutral anatomy, not
                         // from the procedural walk cycle. Camera still uses
                         // the established blocking; framing is checked later.
-                        let baseAction = shot.duel != nil || shot.moves[i]=="前扑撑起" ? "静候" : (authored ? "表情" : shot.moves[i])
+                        let baseAction = shot.duel != nil || shot.forwardCatch ? "静候" : (authored ? "表情" : shot.moves[i])
                         act(rigs[i],baseAction,i,x,actionPhase,t,&p,travel:authored ? 0 : travel,
                             screenFacing:pairFacing ?? directions[i],gestureGain:gain,
                             exchangeSide:rigs[i].reference == nil ? DirectorBoard.exchangeSide(shot,actor:i) : nil,
@@ -6379,14 +6469,18 @@ enum DirectorStage {
                 try stageDuel(rigs,shot:k,beats:shot.duelBeats(cut),repair:shotRepair,in:&p)
                 try followDuel(rigs,cut:cut,in:&p)
             }
-            if shot.moves==["前扑撑起"] {
-                guard rigs.count==1,case .drawing = sources[0],from==end,possessions.isEmpty,
-                      passage.isEmpty,move.recalled==nil,matched[k]==nil,let clock=ForwardCatch(cut),
-                      let count=try stageForwardCatch(rigs[0],clock:clock,in:&p) else {
-                    throw DirectionFailure("镜 \(k+1) 前扑撑起未通过双脚锁定、双掌支撑、屈肘和头身离地检查。请保留完整双臂、双腿和前方空间。")
+            if shot.forwardCatch {
+                guard rigs.count==1,case .drawing = sources[0],possessions.isEmpty,
+                      passage.isEmpty,move.recalled==nil,matched[k]==nil,let clock=catchClock,
+                      let count=try stageForwardCatch(rigs[0],clock:clock,travel:Double(end[0]-from[0])*19.2,in:&p) else {
+                    throw DirectionFailure("镜 \(k+1) 前扑动作未通过脚部轨迹、双掌支撑、屈肘和头身离地检查。请保留完整双臂、双腿和前方空间。")
                 }
                 try followDuel(rigs,cut:cut,in:&p)
-                p.layers[rigs[0].base].tags.append("director:forward-catch:\(k+1):\(clock.contact):\(clock.absorbed):\(clock.release):\(count)")
+                if clock.dive {
+                    p.layers[rigs[0].base].tags.append("director:dive:\(k+1):\(clock.takeoff):\(clock.contact):\(clock.feetDown):\(clock.release):\(count)")
+                } else {
+                    p.layers[rigs[0].base].tags.append("director:forward-catch:\(k+1):\(clock.contact):\(clock.absorbed):\(clock.release):\(count)")
+                }
             }
             for i in rigs.indices where shot.moves[i] == "蓄力" && from[i] == end[i] && passage[i] == nil && matched[k]?.actor != i {
                 guard case .drawing = sources[i] else { continue }

@@ -629,8 +629,8 @@ print(f"PASS source and derivative bounds: {tested} joint and 10201 body curves"
 wired("Animuse/App/DirectorStage.swift", "struct LeapEnvelope",
       "func progress(_ time:", "func cushion(", "func tuck(", "func swing(",
       "static func lockDrawnCrouch", "flight.events", "abs(base.anim.x.value(at:last)-x-travel)",
-      "let shortening=drop+fold(", "leg.ankle-Vec2(shift,0)", "goal-Vec2(0,shortening)",
-      "shadow.x.value(at:t)-x-offset", "let target=leg.goal+Vec2(offset,-height-fold(",
+      "let shortening=drop+swing.y", "leg.ankle-Vec2(shift+swing.x,0)", "goal-Vec2(0,shortening)",
+      "shadow.x.value(at:t)-x-offset", "let target=leg.goal+Vec2(offset,-height)-swing",
       "distance(to:target)", "p=candidate", "let swingPose =", "let jumpers =",
       "let leapClock =", "jumpClock?.progress(", "jumpClock:jumpClock",
       "try lockDrawnCrouch(rigs[i],cut:cut,in:&p,leap:true,travel:distance)",
@@ -1001,8 +1001,8 @@ def paired_plant_check():
 paired_plant_check()
 
 wired("Animuse/App/ProductionAgent.swift", "func forwardCatchRequested(", "Self.forwardCatchRequested(",
-      'moves:["前扑撑起"]', "DirectorStage.ForwardCatch(cut)==nil", 'if shot.moves==["前扑撑起"]',
-      "staging[i].start==staging[i].end", "catchClock.contact,catchClock.absorbed,catchClock.release")
+      'moves:["前扑撑起"]', "shot.catchClock(cut)==nil", "if shot.forwardCatch {",
+      "plan.accepts(Double(y-x)*19.2)", "catchClock.contact,catchClock.absorbed,catchClock.release")
 wired("Animuse/App/DirectorStage.swift", "struct ForwardCatch", "func stageForwardCatch(",
       "lockDrawnCrouch(rig,cut:clock.cut", "flex(clock.absorbed)>max(", "let rearOffsets=forward",
       "shift=phase.shift*legHeight", "desired=phase.drop*legHeight", "let facing=forward==nil ? side : -side",
@@ -1067,6 +1067,92 @@ def forward_catch_check():
 
 
 forward_catch_check()
+
+# An aerial dive needs independent targets for the travelling hip and
+# trailing feet; both hands accept the load before the toes come down.
+wired("Animuse/App/ProductionAgent.swift", "let forward=shots.contains { $0.forwardCatch }",
+      "var airborneCatch:", "let launch=", "dive == (line.range",
+      'moves:["腾空前扑"]', "plan.accepts(Double(y-x)*19.2)", "catchClock.apex,catchClock.contact",
+      "feet are deliberately off the ground")
+wired("Animuse/App/DirectorStage.swift", "var takeoff:Int", "var feetDown:Int", "func progress(_ frame:",
+      "func lift(_ frame:", "func tuck(_ frame:", "guard clock.accepts(travel)",
+      "func displacement(", "let height=airborneHeight(t)", "abs(drop-desired)>0.01",
+      "let shortening=drop+swing.y", "try plantRecoveryHand(rig,hold", "let target=leg.goal+Vec2(offset,-height)-swing",
+      "catchClock?.progress(Double(frame))", "try stageForwardCatch(", "director:dive:")
+wired("Animuse/App/FilmSceneContinuity.swift", "shot.airborneCatch")
+wired("Animuse/App/AppModel+FilmAgent.swift", "director:dive:", "双脚落稳")
+
+
+def dive_check():
+    import cmath
+    from math import acos
+
+    def smooth(t):
+        u = max(0, min(t, 1))
+        return u*u*(3-2*u)
+
+    def progress(t):
+        t = min(13, max(0, t))
+        return (t*t/4 if t < 2 else t-1 if t <= 11 else 11-(13-t)**2/4)/11
+
+    def height(t):
+        if not 0 < t < 12:
+            return 0
+        if t <= 10:
+            return 1.68*t/12*(1-t/12)
+        s = (t-10)/2
+        return 7/30*(1-s)**2*(1+1.2*s)
+
+    for f, seams in [(progress, [0, 2, 11, 13]), (height, [10, 12])]:
+        for t in seams:
+            assert abs(f(t+.0001)-2*f(t)+f(t-.0001)) < 1e-8
+    for length in range(64, 121):
+        extra = (length-64)//3
+        launch = 8+extra+4
+        release = launch+28+min(14, extra)
+        assert launch-10 > 0 and release+18 < length
+
+    checks = 0
+    for travel in range(5, 11):
+        for h in (75, 100, 130, 160):
+            for near in (False, True):
+                last_x = 0
+                for tick in range(-80, 193):
+                    t = tick/8
+                    advance = 19.2*travel*progress(t)
+                    if t < 0:
+                        drop = .22*smooth((t+10)/6)*(1-max(0, (t+4)/4)**2)
+                    elif t < 12:
+                        drop = .38*smooth(14/16)*t/12
+                    else:
+                        drop = .38*smooth((t+2)/16)+.12*smooth((t-12)/5)
+                    shift = .44*smooth(t/14)+.08*smooth((t-12)/5)
+                    hip = advance+h*complex(shift, drop-height(t)-1.2)
+                    land = 15 if near else 16
+                    tuck = smooth(t/8)*(1-smooth((t-12)/(land-12)))
+                    trail = (.12 if near else .17)*tuck
+                    fold = (.17 if near else .21)*tuck
+                    ankle = advance-h*complex(trail, height(t)+fold+.2)
+                    link = abs(.5+.1j)*h
+                    a = cmath.phase(ankle-hip)-acos(abs(ankle-hip)/(2*link))
+                    knee = hip+cmath.rect(link, a)
+                    foot = knee+cmath.rect(link, cmath.phase(ankle-knee))+.2j*h
+                    assert abs(foot-(ankle+.2j*h)) < 1e-7
+                    assert foot.real >= last_x-1e-7 and foot.imag <= 1e-7
+                    last_x = foot.real
+                    if t <= 0:
+                        assert abs(foot) < 1e-7
+                    elif t >= land:
+                        assert abs(foot-19.2*travel) < 1e-7
+                    else:
+                        assert foot.imag < 0
+                    if 5 <= t <= 13:
+                        assert foot.imag < -8
+                    checks += 1
+    print(f"PASS airborne dive, takeoff and staggered landings: {checks} foot samples")
+
+
+dive_check()
 
 # The new inter-island model is a source/numeric check, never invoke Swift here.
 import runpy

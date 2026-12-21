@@ -1953,9 +1953,45 @@ extension ProductionAgentTests {
         }
     }
 
+    func testDiveRequiresExplicitFlightAndKeepsContactOrder() throws {
+        let line="林舟纵身向前扑去，双手先撑住地面，再重新站起。"
+        XCTAssertTrue(DirectorBoard.forwardCatchRequested(line,dive:true))
+        XCTAssertFalse(DirectorBoard.forwardCatchRequested(line))
+        for other in ["林舟向前扑倒，双手撑地再起身。","林舟飞扑，单手撑地起身。","“"+line+"”",
+                      "林舟差点腾空前扑，双手撑地起身。","林舟飞扑，双手撑地。后来他起身。"] {
+            XCTAssertFalse(DirectorBoard.forwardCatchRequested(other,dive:true))
+        }
+        let shot=DirectorBoard.Shot(beat:"飞扑撑地",lens:"全景",moves:["腾空前扑"],end:[42],weight:3)
+        XCTAssertNil(shot.catchClock(0..<63))
+        XCTAssertNil(shot.catchClock(0..<121))
+        for length in 64...120 {
+            let cut=27..<(27+length)
+            let clock=try XCTUnwrap(shot.catchClock(cut))
+            XCTAssertTrue(clock.accepts(96) && clock.accepts(192))
+            XCTAssertFalse(clock.accepts(0) || clock.accepts(193) || clock.accepts(-96))
+            XCTAssertEqual(clock.progress(Double(clock.takeoff)),0)
+            XCTAssertEqual(clock.progress(Double(clock.contact)),1)
+            XCTAssertGreaterThan(clock.lift(Double(clock.apex)),0.3)
+            XCTAssertEqual(clock.lift(Double(clock.contact-1)),0)
+            XCTAssertGreaterThan(clock.tuck(Double(clock.contact),near:true).y,0)
+            XCTAssertEqual(clock.tuck(Double(clock.feetDown-1),near:true),.zero)
+            XCTAssertGreaterThan(clock.tuck(Double(clock.feetDown-1),near:false).y,0)
+            XCTAssertEqual(clock.tuck(Double(clock.feetDown),near:false),.zero)
+            XCTAssertLessThan(clock.feetDown,clock.absorbed)
+            XCTAssertEqual(DirectorVisualReview.interactionFrames(shot,cut:cut),[clock.apex,clock.contact,clock.absorbed])
+            XCTAssertFalse(DirectorVisualReview.cutReferenceEligible(shot))
+        }
+    }
+
     func testForwardCatchGroundAndElbowReadback() throws {
+        try checkForwardCatch(travel:0)
+        try checkForwardCatch(travel:96)
+        try checkForwardCatch(travel:192)
+    }
+
+    private func checkForwardCatch(travel:Double) throws {
         let cut=12..<84
-        let clock=try XCTUnwrap(DirectorStage.ForwardCatch(cut))
+        let clock=try XCTUnwrap(DirectorStage.ForwardCatch(cut,dive:travel>0))
         for valid in [false,true] {
             let parts=trialBiped(knee:10,toeY:0).map { part -> DirectorPart in
                 if part.joint=="远腿" {
@@ -1978,10 +2014,15 @@ extension ProductionAgentTests {
             let rig=try DirectorStage.install(.drawing(parts),name:"甲",index:0,original:Project(),into:&film)
             let fc=film.frameClock
             for f in cut {
-                DirectorStage.act(rig,"静候",0,34,Double(f-cut.lowerBound)/71,fc.seconds(f),&film)
+                let x=34+travel*clock.progress(Double(f))/19.2
+                DirectorStage.act(rig,"静候",0,x,Double(f-cut.lowerBound)/71,fc.seconds(f),&film)
             }
             let original=film.layers[rig.base].anim
-            let count=try DirectorStage.stageForwardCatch(rig,clock:clock,in:&film)
+            if clock.dive {
+                XCTAssertNil(try DirectorStage.stageForwardCatch(rig,clock:clock,travel:0,in:&film))
+                XCTAssertEqual(original.x,film.layers[rig.base].anim.x)
+            }
+            let count=try DirectorStage.stageForwardCatch(rig,clock:clock,travel:travel,in:&film)
             if !valid {
                 XCTAssertNil(count)
                 XCTAssertEqual(original.x,film.layers[rig.base].anim.x)
@@ -2002,15 +2043,26 @@ extension ProductionAgentTests {
                 XCTAssertGreaterThan(flex(clock.absorbed),max(flex(clock.contact),flex(clock.release-1))+4)
             }
             let times=try DirectorStage.drawnWalkSampleTimes(cut,in:saved,shutter:true)
-            for t in times where t>=fc.seconds(clock.contact) && t<=fc.seconds(clock.release-1) {
+            for t in times {
                 let pose=Pose.unprojected(project:saved,time:t)
                 for name in ["近臂","远臂","近腿","远腿"] {
+                    if name.hasSuffix("臂") {
+                        let hold=clock.hold(near:name=="近臂")
+                        if t<fc.seconds(hold.lowerBound) || t>fc.seconds(hold.upperBound) { continue }
+                    }
                     let layer=saved.layers[try XCTUnwrap(rig.joints[name])]
                     let tip=saved.bones[try XCTUnwrap(rig.drawnLimbs[name]?.last)]
                     let reference=name.hasSuffix("腿") ? stance : start
                     let a=try XCTUnwrap(reference.layerTransform[layer.id]).apply(reference.boneTail(tip))
                     let b=try XCTUnwrap(pose.layerTransform[layer.id]).apply(pose.boneTail(tip))
-                    XCTAssertLessThan(a.distance(to:b),1e-4)
+                    if name.hasSuffix("腿"),clock.dive {
+                        if t<=fc.seconds(clock.takeoff) { XCTAssertLessThan(a.distance(to:b),1e-4) }
+                        if t>=fc.seconds(clock.feetDown) { XCTAssertLessThan((a+Vec2(travel,0)).distance(to:b),1e-4) }
+                        if t>=fc.seconds(clock.apex),t<=fc.seconds(clock.contact) {
+                            XCTAssertLessThan(b.y,floor-8)
+                        }
+                        XCTAssertLessThanOrEqual(b.y,floor+1e-4)
+                    } else { XCTAssertLessThan(a.distance(to:b),1e-4) }
                 }
                 let head=saved.layers[try XCTUnwrap(rig.joints["头"])]
                 let ink=try XCTUnwrap(VectorPointPose(layer:head,pose:pose))
