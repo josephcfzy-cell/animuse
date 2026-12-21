@@ -3660,8 +3660,12 @@ extension AppModel {
                                 let phrase=FilmAgentStory.FacePhrase(actor:index,shot:board.shots[k],cut:proofCuts[k],cue:slot.acting)
                                 FilmAgentStory.followSpeech(levels,target:target,startFrame:startFrame,guide:eyeGuides[index],
                                                             withAccent:phrase != nil,in:&film)
-                                if phrase != nil,voice.motion.source != .energy,let active=voice.motion.active {
+                                if voice.motion.source != .energy,let active=voice.motion.active {
                                     FilmAgentStory.shapeSpeechTransitions(levels,target:target,startFrame:startFrame,active:active,in:&film)
+                                }
+                                if FilmAgentStory.accentSpeech(levels,rms:voice.rms,target:target,cut:proofCuts[k],
+                                                               phrase:phrase,in:&film) {
+                                    filmAgent.steps.append(role + " · 配音重音联动眉眼")
                                 }
                             }
                             performance.append(.init(target:target,frame:startFrame,levels:levels,active:voice.motion.active))
@@ -5148,6 +5152,8 @@ private enum FilmAgentAudio {
         let url: URL
         let track: AudioTrack
         let motion: FilmSpeechTiming.Motion
+        // Per-picture dry voice only. Never persist this in the project or use the final music mix.
+        let rms: [Double]
     }
 
     struct FoleyMix {
@@ -5227,8 +5233,8 @@ private enum FilmAgentAudio {
         }
         let levels = AudioEnvelope.levels(envelope.rms(smoothing:true))
         guard levels.contains(where:{ $0 > 0 }) else { throw DirectionFailure("配音音量过低，未写入空白音轨。") }
-        let motion = FilmSpeechTiming.motion(text:line,take:latest.take,
-                                             raw:envelope.rms(smoothing:false),energy:levels)
+        let rms = envelope.rms(smoothing:false)
+        let motion = FilmSpeechTiming.motion(text:line,take:latest.take,raw:rms,energy:levels)
         if compact, let tail = samples.lastIndex(where:{ abs($0) >= 0.5/32767 }) {
             // Remove only PCM16 silence, leaving first-frame alignment and
             // every audible sample intact. Real timeline clips can be moved
@@ -5250,7 +5256,7 @@ private enum FilmAgentAudio {
         }
         let name = remote.map { "小米 MiMo · " + $0.voice + " · " + role } ?? "本机" + role
         let span = Double(samples.count)/rate
-        return .init(url:url,track:AudioTrack(fileName:url.lastPathComponent,displayName:name,duration:span),motion:motion)
+        return .init(url:url,track:AudioTrack(fileName:url.lastPathComponent,displayName:name,duration:span),motion:motion,rms:rms)
     }
 }
 

@@ -1754,3 +1754,76 @@ for mood,following,sign in product(((1,.22,-.2,0,0),(.18,.28,-.3,1,0),
                 if prev==now==nxt==0: assert y==chin
                 envelope_count+=1
 print(f"PASS profile acting: {beats_checked} beats, {envelope_count} combined speech and expression samples")
+
+# Dry voice, not the music bed. Untimed takes may accent the brow but may
+# not invent rounded vowels or rewrite a closure on the mouth switch.
+wired("Animuse/App/AppModel+FilmAgent.swift", "if generated,paragraph,board.originalLook != nil",
+      "edits[i] == nil,protectedShot == nil", "FilmAgentStory.FacePhrase.eligible",
+      "if voice.motion.source != .energy", "FilmAgentStory.shapeSpeechTransitions(",
+      "FilmAgentStory.accentSpeech(levels,rms:voice.rms", "performance.append(",
+      "let rms = envelope.rms(smoothing:false)", "raw:rms,energy:levels", "motion:motion,rms:rms")
+wired("Animuse/App/FilmAgentStory.swift", "static func shapeSpeechTransitions",
+      'owner.tags.contains("film-drawn-dialogue")', "static func speechPeak(",
+      "levels.count==rms.count", "min(rms[f-1],rms[f+1])>=0.32*center",
+      "contrast>=0.22", "static func accentSpeech(", 'mouth.tags.contains("film-drawn-dialogue")',
+      "phrase.mouthFrames.contains", "abs(center-blink)<=7", "abs(scale-1)<1e-8",
+      "attack:3,release:5", "attack:2,release:4", "p.layers[browIndex].anim.y=lift",
+      "p.layers[eyeIndex].anim.scaleY=lid", 'if !spoken.isEmpty { p.layers[owner].tags.append("film-drawn-dialogue") }')
+
+def accent_pulse(d, attack, release):
+    t = max(0, 1 - abs(d) / (attack if d < 0 else release))
+    return t*t*(3-2*t)
+
+# Check motion bounds on subframes for every possible signed distance to
+# the selected peak. End frames are exactly the original authored values.
+speech_samples = 0
+for gain, aperture, clearance in product((.319,.55,.92,1),(.50,.67,1,1.35),(.015,.04,.095,.25)):
+    lift = [gain*min(.095,clearance)*accent_pulse(d+1,3,5) for d in range(-4,5)]
+    squeeze = [gain*.058*accent_pulse(d,2,4) for d in range(-4,5)]
+    assert lift.index(max(lift))==3 and squeeze.index(max(squeeze))==4
+    assert lift[0]==lift[-1]==squeeze[0]==squeeze[-1]==0
+    for j, t in product(range(8),(0,.25,.5,.75,1)):
+        raise_by = lift[j]*(1-t)+lift[j+1]*t
+        scale = aperture*(1-squeeze[j]*(1-t)-squeeze[j+1]*t)
+        assert 0<=raise_by<=clearance+1e-9 and .47<=scale<=aperture+1e-9
+        speech_samples+=1
+for n in range(12,1441):
+    for f in (5,n-6):
+        assert 0<f-4 and f+4<n-1
+print(f"PASS dry voice eye accents: {speech_samples} interpolated lid and brow samples")
+
+wired("Animuse/App/FilmAgentStory.swift", "private static func fallingTear(",
+      '$0.emphasis=="落泪" && $0.cut.count>=24', "span.maxY<lip.center.y", "guard frames>=8",
+      'kind=="strain",pose.opacity>0', "private struct JawMesh", "WarpCage(bounds:box,columns:6,rows:3)",
+      "mesh.validatePose(controls,from:mesh.rest)", "MeshBuilder.triangle", "func bakeJaw(",
+      "360_000/rest.count", "positions:hair?.positions", "try track.validate(for:art)",
+      'tags.append("film-jaw-mesh")', "func followSpeech(", "mesh.apply(open,to:&track.keys[index])",
+      "try bakeJaw(guide", "if let ids=guide.jawInk", "Set(ids).isDisjoint(with:slots)")
+# A unit-height cage at maximum drop bounds all lesser amplitudes.
+# Check both triangles in each cell, including reflected profile poses.
+triangles = 0
+for step,sign in product(range(101),(-1,1)):
+    grid = {}
+    for row,col in product(range(4),range(7)):
+        x,y=(col-3)/3,row/3
+        dy=.15*(step/100)*(1-x*x)**2*y*y*(3-2*y)
+        if row==0 or col in (0,6): assert dy==0
+        grid[row,col]=(sign*x,y+dy)
+    for i,j in product(range(3),range(6)):
+        a,b,c,d=grid[i,j],grid[i,j+1],grid[i+1,j],grid[i+1,j+1]
+        for u,v,w in ((a,b,c),(b,d,c)):
+            assert sign*((v[0]-u[0])*(w[1]-u[1])-(v[1]-u[1])*(w[0]-u[0]))>0
+            triangles+=1
+tear_windows = 0
+for n,percent in product(range(24,1441),range(20,51)):
+    peak,hold,settle=[((n-1)*v+50)//100 for v in (percent,percent+10,78)]
+    blink=min(hold+2,settle-3)
+    for start in (peak,hold+1,blink+1 if blink>=peak+2 else peak):
+        frames=min(18,n-2-start)
+        if frames<8: continue
+        assert 0<start<start+frames<n-1
+        tear_windows+=1
+for frames in range(8,19):
+    alpha=[min(1,j/3,(frames-j)/4) for j in range(frames+1)]
+    assert alpha[0]==alpha[-1]==0 and max(alpha)==1 and min(alpha)==0
+print(f"PASS jaw cage: {triangles} triangle orientations, {tear_windows} fenced tear windows")

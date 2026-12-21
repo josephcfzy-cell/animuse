@@ -1012,6 +1012,69 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         XCTAssertFalse(legacy.layers.contains { $0.tags.contains("film-accent-chin") })
     }
 
+    func testSpeechPeakRejectsNoiseClosuresAndFlatDelivery() throws {
+        let levels=Array(repeating:2,count:24)
+        var rms=Array(repeating:0.04,count:24)
+        XCTAssertNil(FilmAgentStory.speechPeak(levels,rms:rms))
+        rms[9]=0.5
+        XCTAssertNil(FilmAgentStory.speechPeak(levels,rms:rms))
+        rms[8]=0.27
+        rms[10]=0.32
+        let peak=try XCTUnwrap(FilmAgentStory.speechPeak(levels,rms:rms))
+        XCTAssertEqual(peak.frame,9)
+        XCTAssertGreaterThan(peak.gain,0.5)
+        XCTAssertLessThanOrEqual(peak.gain,1)
+        XCTAssertNil(FilmAgentStory.speechPeak(Array(repeating:0,count:24),rms:rms))
+        XCTAssertNil(FilmAgentStory.speechPeak(levels,rms:Array(rms.dropLast())))
+        rms[3] = .nan
+        XCTAssertNil(FilmAgentStory.speechPeak(levels,rms:rms))
+    }
+
+    func testNeutralVoiceAccentsEyesAndEasesLipsAfterReopen() throws {
+        let json=try emotionalDrawing()
+        let actor=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:JSONSerialization.data(withJSONObject:json)).checked()
+        let cuts=Self.board.cuts(12),cut=cuts[3],start=cut.lowerBound
+        let line=FilmAgentStory.VoicePlan.Slot(frames:cut,actor:"林舟",text:"我就在这里",acting:"")
+        var p=Project()
+        p.fps=24
+        p.duration=12
+        _=try DirectorStage.install(.drawing(actor.parts),name:"林舟",index:0,original:Project(),into:&p)
+        let mouth=try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:actor.poses,in:&p)
+        _=try FilmAgentStory.performDrawing(mouth,for:0,name:"林舟",guide:actor.guide,cuts:cuts,
+            slots:[line],roles:[0:0],shots:Self.board.shots,refined:true,in:&p)
+        let levels=try FilmAgentStory.exposures([0,2,2,4,2,3,3,0,2,2,3,2,2,2,1,1,0,0,0,0],
+                                                target:mouth,generated:true,in:&p)
+        var rms=Array(repeating:0.04,count:levels.count)
+        rms[9]=0.31
+        rms[10]=0.48
+        rms[11]=0.30
+        try FilmAgentStory.applySpeech(levels,target:mouth,startFrame:start,active:0..<16,to:&p)
+        let owner=try XCTUnwrap(p.layer(mouth))
+        let eye=try XCTUnwrap(p.layers.first { $0.tags.contains("film-eyes") })
+        let brow=try XCTUnwrap(p.layers.first { $0.tags.contains("film-brow") })
+        let closed=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:Self.board.shots[3],cut:cut,cue:"闭眼"))
+        XCTAssertFalse(FilmAgentStory.accentSpeech(levels,rms:rms,target:mouth,cut:cut,phrase:closed,in:&p))
+        XCTAssertEqual(try XCTUnwrap(p.layer(eye.id)).anim.scaleY,eye.anim.scaleY)
+        FilmAgentStory.shapeSpeechTransitions(levels,target:mouth,startFrame:start,active:0..<16,in:&p)
+        XCTAssertTrue(FilmAgentStory.accentSpeech(levels,rms:rms,target:mouth,cut:cut,phrase:nil,in:&p))
+        let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+        let lid=try XCTUnwrap(saved.layer(eye.id)),lift=try XCTUnwrap(saved.layer(brow.id))
+        let open=try XCTUnwrap(saved.layer(owner.childIDs[2]))
+        let wide=try XCTUnwrap(saved.layer(owner.childIDs[3]))
+        func time(_ offset:Int) -> Double { saved.frameClock.seconds(start+offset) }
+        XCTAssertEqual(try XCTUnwrap(saved.layer(mouth)).anim.switchIndex,owner.anim.switchIndex)
+        XCTAssertEqual(lid.pointAnimation,eye.pointAnimation)
+        XCTAssertEqual(lift.anim.rotation,brow.anim.rotation)
+        XCTAssertLessThan(lift.anim.y.value(at:time(9)),lift.anim.y.value(at:time(10)))
+        XCTAssertLessThan(lid.anim.scaleY.value(at:time(10)),lid.anim.scaleY.value(at:time(9)))
+        XCTAssertEqual(open.anim.scaleX.value(at:time(2)),0.82,accuracy:1e-8)
+        XCTAssertEqual(wide.anim.scaleY.value(at:time(6)),0.84,accuracy:1e-8)
+        for f in -1...cut.count where !(7...13).contains(f) {
+            XCTAssertEqual(lid.anim.scaleY.value(at:time(f)),eye.anim.scaleY.value(at:time(f)),accuracy:1e-8)
+            XCTAssertEqual(lift.anim.y.value(at:time(f)),brow.anim.y.value(at:time(f)),accuracy:1e-8)
+        }
+    }
+
     func testJawMeshFollowsNeutralSpeechAndPreservesHairKeys() throws {
         var json=try emotionalDrawing()
         func decode() throws -> DirectorDrawing.Speaking {

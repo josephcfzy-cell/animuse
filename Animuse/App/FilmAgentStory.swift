@@ -804,7 +804,8 @@ enum FilmAgentStory {
         guard active.count>=3,active.lowerBound>=0,active.upperBound<=levels.count,
               let owner=p.layer(target),owner.kind == .switchLayer,
               !owner.tags.contains(frontAngleMouth),(4...5).contains(owner.childIDs.count),
-              owner.childIDs.allSatisfy({ p.layer($0)?.tags.contains("film-face-phrase")==true })
+              owner.tags.contains("film-drawn-dialogue") ||
+                owner.childIDs.allSatisfy({ p.layer($0)?.tags.contains("film-face-phrase")==true })
         else { return }
         let clock=p.frameClock
         for level in 1...3 {
@@ -840,6 +841,85 @@ enum FilmAgentStory {
             write(height,to:&cel.anim.scaleY)
             p.layers[i]=cel
         }
+    }
+
+    /// Choose one sustained, locally prominent vowel. A switch click, a
+    /// closed hum and a uniformly loud line are not acting directions.
+    static func speechPeak(_ levels:[Int],rms:[Double]) -> (frame:Int,gain:Double)? {
+        guard levels.count==rms.count,(12...1440).contains(levels.count),
+              rms.allSatisfy({ $0.isFinite && $0>=0 && $0<=1 }),
+              let top=rms.max(),top>0.004 else { return nil }
+        var best:(frame:Int,gain:Double)?
+        var bestScore=0.0
+        for f in 5..<(levels.count-5) {
+            let center=rms[f]
+            guard (2...4).contains(levels[f]),levels[f-1]>0,levels[f+1]>0,
+                  center>=0.55*top,center>rms[f-1],center>=rms[f+1],
+                  min(rms[f-1],rms[f+1])>=0.32*center else { continue }
+            let body=(rms[f-1]+2*center+rms[f+1])/4
+            let before=(rms[f-5]+rms[f-4]+rms[f-3])/3
+            let after=(rms[f+3]+rms[f+4]+rms[f+5])/3
+            let contrast=(body-max(before,after))/top
+            guard contrast>=0.22 else { continue }
+            let score=contrast*body/top
+            if score>bestScore {
+                bestScore=score
+                best=(f,min(1,contrast*1.45))
+            }
+        }
+        return best
+    }
+
+    /// The brow anticipates the audible peak by one frame. The lid
+    /// compresses briefly, then relaxes. Keep the existing pupil path,
+    /// blink, authored emotion landmarks and both cut boundaries intact.
+    static func accentSpeech(_ levels:[Int],rms:[Double],target:UUID,cut:Range<Int>,
+                             phrase:FacePhrase?,in p:inout Project) -> Bool {
+        guard cut.lowerBound>=0,levels.count<=cut.count,
+              let peak=speechPeak(levels,rms:rms),let mouth=p.layer(target),
+              mouth.tags.contains("film-drawn-dialogue"),!mouth.tags.contains(frontAngleMouth),
+              let face=p.layer(mouth.parentID),let head=p.layer(face.childIDs.first)?.art,
+              let eyeID=face.childIDs.first(where:{ p.layer($0)?.tags.contains("film-eyes")==true }),
+              let browID=face.childIDs.first(where:{ p.layer($0)?.tags.contains("film-brow")==true }),
+              let eyeIndex=p.layerIndex(eyeID),let browIndex=p.layerIndex(browID) else { return false }
+        let center=cut.lowerBound+peak.frame
+        let window=(center-4)...(center+4)
+        if let phrase {
+            guard phrase.cut==cut,phrase.emphasis==nil,
+                  !phrase.cue.contains("闭眼"),!phrase.cue.contains("睁眼"),
+                  !phrase.mouthFrames.contains(where:{ window.contains($0) }) else { return false }
+            if let blink=phrase.blinkFrame,abs(center-blink)<=7 { return false }
+        }
+        let eye=p.layers[eyeIndex],brow=p.layers[browIndex]
+        let height=eye.bounds.height
+        let ceiling=(brow.bounds.minY-head.bounds.minY)*0.5
+        guard height>0,ceiling>0,eye.parentID==face.id,brow.parentID==face.id else { return false }
+        let clock=p.frameClock
+        var lid=eye.anim.scaleY,lift=brow.anim.y
+        func pulse(_ d:Int,attack:Int,release:Int) -> Double {
+            let t=max(0,1-Double(abs(d))/Double(d<0 ? attack : release))
+            return t*t*(3-2*t)
+        }
+        // Read the unmodified curves even while inserting adjacent keys.
+        // Sparse neutral blink segments must stay entirely untouched.
+        var room=height*0.095
+        for frame in window {
+            let t=clock.seconds(frame)
+            let scale=eye.anim.scaleY.value(at:t)
+            guard scale>=0.50,phrase != nil || abs(scale-1)<1e-8 else { return false }
+            room=min(room,ceiling+brow.anim.y.value(at:t))
+        }
+        guard room>=0.015*height else { return false }
+        for frame in window {
+            let t=clock.seconds(frame)
+            let rise=pulse(frame-center+1,attack:3,release:5)*peak.gain
+            let close=pulse(frame-center,attack:2,release:4)*peak.gain
+            lift.setKey(time:t,value:brow.anim.y.value(at:t)-room*rise,easing:.linear)
+            lid.setKey(time:t,value:eye.anim.scaleY.value(at:t)*(1-0.058*close),easing:.linear)
+        }
+        p.layers[browIndex].anim.y=lift
+        p.layers[eyeIndex].anim.scaleY=lid
+        return true
     }
 
     struct Phonation {
@@ -2861,6 +2941,9 @@ enum FilmAgentStory {
             p.layers[owner].order = p.layers[h].order+3
             p.layers += [eye,brow]
         }
+        // Neutral takes have no expression point keys. Mark only original
+        // mouth banks staged for eligible dialogue, never imported switches.
+        if !spoken.isEmpty { p.layers[owner].tags.append("film-drawn-dialogue") }
         if !phrases.isEmpty {
             p.layers[owner].tags.append("director:face-phrases:\(phrases.count)")
         }
