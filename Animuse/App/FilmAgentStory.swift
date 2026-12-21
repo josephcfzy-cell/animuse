@@ -1593,9 +1593,21 @@ enum FilmAgentStory {
     }
 
     static func storyBeats(_ text:String) -> [String] {
-        text.replacingOccurrences(of:#"[，,]\s*(?=然后|接着|随后|最后|紧接着)"#,with:"。",options:.regularExpression)
-            .replacingOccurrences(of:#"(?<=[走跑步手])(?=然后|接着|随后|紧接着)"#,with:"。",options:.regularExpression)
-            .components(separatedBy:CharacterSet(charactersIn:"。！？!?；;\r\n"))
+        func splitConnectors(_ passage:String) -> String {
+            passage.replacingOccurrences(of:#"[，,]\s*(?=然后|接着|随后|最后|紧接着)"#,with:"。",options:.regularExpression)
+                .replacingOccurrences(of:#"(?<=[走跑步手])(?=然后|接着|随后|紧接着)"#,with:"。",options:.regularExpression)
+        }
+        return text.components(separatedBy:CharacterSet(charactersIn:"。！？!?；;\r\n"))
+            .flatMap { sentence -> [String] in
+                // A connector inside a continuous brace must not create
+                // another shot before the character has stood up.
+                if let phrase=DirectorBoard.catchPhrase(sentence),let span=sentence.range(of:phrase) {
+                    let before=splitConnectors(String(sentence[..<span.lowerBound]))
+                    let after=splitConnectors(String(sentence[span.upperBound...]))
+                    return (before+phrase+after).components(separatedBy:"。")
+                }
+                return splitConnectors(sentence).components(separatedBy:"。")
+            }
             .map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }

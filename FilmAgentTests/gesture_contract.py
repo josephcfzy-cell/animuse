@@ -1000,7 +1000,7 @@ def paired_plant_check():
 
 paired_plant_check()
 
-wired("Animuse/App/ProductionAgent.swift", "func forwardCatchRequested(", "Self.forwardCatchRequested(",
+wired("Animuse/App/ProductionAgent.swift", "func forwardCatchRequested(", "Self.catchEvidence(source,dive:s.airborneCatch)",
       'moves:["前扑撑起"]', "shot.catchClock(cut)==nil", "if shot.forwardCatch {",
       "plan.accepts(Double(y-x)*19.2)", "catchClock.contact,catchClock.absorbed,catchClock.release")
 wired("Animuse/App/DirectorStage.swift", "struct ForwardCatch", "func stageForwardCatch(",
@@ -1067,6 +1067,99 @@ def forward_catch_check():
 
 
 forward_catch_check()
+
+wired("Animuse/App/ProductionAgent.swift", "struct CatchPerformance:", "func read(_ clause:",
+      "var catchPerformance:", "performance:catchPerformance", "func withCatchTiming(",
+      "CatchPerformance.read(String(line[finish]))", "Self.catchEvidence(source,dive:s.airborneCatch)?.timing",
+      "ForwardCatch.minimumFrames(", "amended = board.withCatchTiming(brief:brief)",
+      "return [attempt,attempt+6,catchClock.release-1]", "partial press at")
+wired("Animuse/App/DirectorStage.swift", "func minimumFrames(", "span.pause+span.attempt",
+      "func compression(", "ease(attempt-5,attempt)-ease(attempt,attempt+6)",
+      "let recovery=ease(release,stand)", "let cushion=compression(frame)",
+      "clock.headTurn(Double(frame)", "min(flex(attempt-5),flex(attempt+6))>flex(attempt)+2")
+wired("Animuse/App/AppModel+FilmAgent.swift", "saved.board.withCatchTiming", "resume.board.withCatchTiming",
+      "shot.catchClock(proofCuts[k])", "低位支撑")
+
+
+def recovery_rhythm_check():
+    """Check clocks and reconstruct two fixed wrists through the second press."""
+    import cmath
+    from math import acos, radians, degrees
+
+    def ease(t):
+        u = max(0, min(1, t))
+        return u*u*(3-2*u)
+
+    clocks = samples = 0
+    for dive in (False, True):
+        for mode, wait, press, rise in [("normal",4,7,18), ("quick",2,6,15),
+                                        ("slow",8,11,24), ("retry",8,11,24)]:
+            retry = 12 if mode == "retry" else 0
+            for pause in (None, 12, 24, 36, 48):
+                hold = pause or wait
+                minimum = max(52, 23+hold+retry+press+rise)+12*dive
+                maximum = 120 if mode == "normal" and not pause else 144
+                assert minimum <= maximum
+                for frames in range(minimum, maximum+1):
+                    spare = (frames-minimum)//3
+                    contact = 8*dive+spare+17
+                    low = contact+4
+                    push = low+hold+retry+(0 if pause or mode == "quick" else min(14,spare))
+                    release = push+press
+                    assert contact < low < push < release and release+rise < frames
+                    if pause or mode == "quick":
+                        assert push-low-retry == hold
+                    if retry:
+                        assert low < push-12 < push-7 < push-1 < release-1
+                    clocks += 1
+
+    # Canonical body in stage pixels, hip height 120. Both arms are
+    # 95+95, with shoulder offsets on opposite sides of the chest.
+    for pause in (8,12,24,36,48):
+        push = 21+pause+12
+        release = push+11
+
+        def body(t):
+            falling = ease((t-2)/16)-ease((t-release)/24)
+            early = ease((t-push+12)/5)-ease((t-push+7)/6)
+            load = ease((t-16)/5)-ease((t-push)/10)-.58*early
+            hip = 44*falling+8*load+1j*(-120+38*falling+12*load)
+            return hip, cmath.rect(1, radians(69*falling+8*load))
+
+        for x, start, reach in [(-25,17,.41), (25,16,.06)]:
+            def shoulder(t):
+                hip, axis = body(t)
+                return hip+(x-170j)*axis
+
+            wrist = shoulder(start).real+190*reach-7j
+            elbows = {}
+            for tick in range(8*start,8*(release-(17-start))+1):
+                t = tick/8
+                delta = wrist-shoulder(t)
+                assert 0 < abs(delta) < 190
+                alpha = acos(abs(delta)/190)
+                elbow = shoulder(t)+cmath.rect(95,cmath.phase(delta)+alpha)
+                actual = elbow+cmath.rect(95,cmath.phase(delta)-alpha)
+                assert abs(actual-wrist) < 1e-7 and elbow.imag < -6
+                elbows[t] = degrees(2*alpha)
+                samples += 1
+            assert min(elbows[push-12],elbows[push-1]) > elbows[push-7]+2
+            assert elbows[push-7] > elbows[release-1]+1
+            # Once the arm is free of IK it must clear the floor while
+            # the torso is still rising. Test the painted edge, not only
+            # the point at the wrist.
+            for tick in range(8*(release+10),8*(release+24)+1):
+                t = tick/8
+                w = 1-ease((t-release-1)/21)
+                a,b,c = [radians(90-angle*w) for angle in (38,58,66)]
+                wrist_free = shoulder(t)+cmath.rect(95,a)+cmath.rect(95,b)
+                tip = wrist_free+cmath.rect(25,c)
+                assert max(wrist_free.imag+7*abs(cos(b)),tip.imag+7*abs(cos(c))) <= 2
+                samples += 1
+    print(f"PASS recovery timing: {clocks} cut plans, {samples} retry and release samples")
+
+
+recovery_rhythm_check()
 
 # An aerial dive needs independent targets for the travelling hip and
 # trailing feet; both hands accept the load before the toes come down.
@@ -1160,7 +1253,7 @@ def dive_check():
 dive_check()
 
 wired("Animuse/App/ProductionAgent.swift", "func forwardCatchSource(", "let side=", "let launch=",
-      "signs.insert(", "Self.forwardCatchRequested(source,dive:true,direction:y<x ? -1 : 1)")
+      'sign=line[hit].contains("左")', "Self.forwardCatchRequested(source,dive:true,direction:y<x ? -1 : 1)")
 wired("Animuse/App/DirectorStage.swift", "DirectorBoard.isSprint(move) || shot.airborneCatch",
       "contains(abs(travel))", "parity*Angle.difference(s.a,rotation)", "parity*elbow", "parity*flex",
       "abs(m.a*m.d-m.b*m.c-parity)", "let mirror:Double = diving && travel<0", "guard sx==mirror",
@@ -1183,10 +1276,23 @@ def dive_verb_check():
                          ("纵身向前扑去",1), ("跃起向前扑",1)]:
         match = re.search(pattern,action)
         assert match and (-1 if "左" in match[0] else 1) == sign, action
-        assert re.search(pattern+raw["brace"],action+"，双手先撑住地面，再重新站起。")
+        assert re.search(pattern+raw["brace"]+raw["rise"],action+"，双手先撑住地面，再重新站起。")
     for ordinary in ("向左扑倒", "向前扑倒", "向左看", "镜头向左横移"):
         assert not re.search(pattern,ordinary)
     print("PASS dive launch patterns: 14 direction and non-flight cases")
+    wired("Animuse/App/FilmAgentStory.swift", "func storyBeats(", "DirectorBoard.catchPhrase(sentence)",
+          "before+phrase+after")
+    rules = source.split("struct CatchPerformance:",1)[1].split("struct Shot:",1)[0]
+    duration = re.search(r'let duration=#"(.*?)"#', rules)[1]
+    retry = re.search(r'let retry=clause.range\(of:#"(.*?)"#',rules)[1]
+    for pause in ("半秒","一秒","一秒半","两秒","0.5秒","1.5秒"):
+        action = "林舟向左飞扑，双手撑地，停了"+pause+"，撑到一半又落下，然后缓缓站起来，随后离开"
+        plant = re.search(pattern+raw["brace"],action)
+        finish = re.match(raw["rise"],action[plant.end():])
+        clause = finish[0]
+        assert re.search(duration,clause)[1] == pause and re.search(retry,clause)
+        assert "然后" in clause and "随后" not in clause
+    print("PASS palm-to-rise pause and retry patterns: 6 clauses")
 
 
 dive_verb_check()

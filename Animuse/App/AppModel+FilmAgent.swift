@@ -2068,12 +2068,12 @@ extension AppModel {
                 }
                 let board: DirectorBoard
                 if let saved {
-                    board = saved.board
+                    board = saved.board.withCatchTiming(brief:brief)
                     try validate(board)
                     try validateContinuity(board)
                     update("恢复已审分镜",0.07,"从本机恢复分镜和已经生成的资产")
                 } else if let resume {
-                    board = resume.board
+                    board = resume.board.withCatchTiming(brief:brief)
                     try validate(board)
                     try validateContinuity(board)
                     trace.step("对话续画 · 复用分镜 + \(resume.drawings.count) 位原画 · 待绘 \(resume.remaining) 位")
@@ -3141,6 +3141,13 @@ extension AppModel {
                     let fields=tag.dropFirst(catchPrefix.count).split(separator:":")
                     guard fields.count==5 else { continue }
                     filmAgent.steps.append("镜 \(fields[0]) · \(role.name) · 前扑撑起 · F\(fields[1]) 双掌接地，F\(fields[2]) 屈肘缓冲，F\(fields[3]) 推地收手 · \(fields[4]) 个姿势采样")
+                }
+                if i==0 {
+                    for (k,shot) in board.shots.enumerated() {
+                        guard let timing=shot.catchPerformance,let clock=shot.catchClock(proofCuts[k]) else { continue }
+                        let retry=clock.attempt.map { "F\($0) 试撑，F\($0+6) 回落，" } ?? ""
+                        filmAgent.steps.append("镜 \(k+1) · \(role.name) · \(timing.label) · 低位支撑 \(clock.pauseFrames) 帧，\(retry)F\(clock.push) 推地，F\(clock.stand) 站稳")
+                    }
                 }
                 let sprintPrefix="director:sprint:"
                 for tag in root.tags where tag.hasPrefix(sprintPrefix) {

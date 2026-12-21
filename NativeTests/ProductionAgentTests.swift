@@ -2014,17 +2014,74 @@ extension ProductionAgentTests {
         try board.validateGestures(brief:"林舟向右飞扑"+landing,seconds:6)
     }
 
+    func testCatchRhythmComesFromStoryAndSurvivesPacing() throws {
+        typealias Timing=DirectorBoard.CatchPerformance
+        let board=DirectorBoard(title:"试撑",setting:"站台",cast:[.init(name:"林舟",design:"蓝衣青年")],shots:[
+            .init(beat:"站好",lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"飞扑后立即起身",lens:"全景",moves:["腾空前扑"],end:[26],weight:4),
+            .init(beat:"站稳",lens:"全景",moves:["静候"],end:[26],weight:1)])
+        let source="林舟向左飞扑，双手撑地，停了一秒，撑到一半又落下，终于缓缓站起来。"
+        let connected="林舟向左飞扑，双手撑地，停了一秒，然后慢慢站起来"
+        XCTAssertEqual(FilmAgentStory.storyBeats(connected+"，随后向前走。"),[connected,"随后向前走"])
+        XCTAssertEqual(FilmAgentStory.storyBeats("林舟向左飞扑，双手撑地。然后慢慢站起来。").count,2)
+        XCTAssertEqual(FilmAgentStory.storyBeats("林舟站在门边，然后向左走，最后挥手。").count,3)
+        let aligned=board.withCatchTiming(brief:"剧情成片："+connected+"。")
+        XCTAssertEqual(aligned.shots[1].catchPerformance,Timing(rise:.slow,pause:24))
+        let marked=board.withCatchTiming(brief:source)
+        XCTAssertEqual(marked.shots[1].catchPerformance,Timing(rise:.retry,pause:24))
+        XCTAssertEqual(marked,marked.withCatchTiming(brief:source))
+        let saved=try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(marked))
+        XCTAssertEqual(saved.shots[1].catchPerformance,marked.shots[1].catchPerformance)
+        try saved.validateGestures(brief:source,seconds:8)
+        XCTAssertThrowsError(try saved.validateGestures(brief:source,seconds:6))
+        XCTAssertThrowsError(try saved.checked(brief:"林舟向左飞扑，双手撑地，立即站起来。"))
+        let cut=saved.cuts(8)[1]
+        let shot=saved.shots[1]
+        let clock=try XCTUnwrap(shot.catchClock(cut))
+        let attempt=try XCTUnwrap(clock.attempt)
+        XCTAssertEqual(attempt-5-clock.absorbed,24)
+        XCTAssertEqual(DirectorVisualReview.interactionFrames(shot,cut:cut),[attempt,attempt+6,clock.release-1])
+        for near in [false,true] {
+            XCTAssertTrue(clock.hold(near:near).contains(attempt+6))
+            let light=DirectorStage.handPose(shot,actor:0,near:near,cut:cut,frame:attempt,holding:false)
+            let heavy=DirectorStage.handPose(shot,actor:0,near:near,cut:cut,frame:attempt+6,holding:false)
+            XCTAssertGreaterThan(heavy.pressure,light.pressure)
+        }
+        for (word,pause) in [("半秒",12),("一秒",24),("一秒半",36),("两秒",48)] {
+            let brief="林舟向左飞扑，双掌撑地，停顿"+word+"，慢慢起身。"
+            let row=board.withCatchTiming(brief:brief).shots[1]
+            XCTAssertEqual(row.catchPerformance,Timing(rise:.slow,pause:pause))
+            let minFrames=DirectorStage.ForwardCatch.minimumFrames(dive:true,performance:row.catchPerformance)
+            XCTAssertNil(row.catchClock(0..<(minFrames-1)))
+            for frames in minFrames...144 {
+                let c=try XCTUnwrap(row.catchClock(17..<(17+frames)))
+                XCTAssertEqual(c.pauseFrames,pause)
+                XCTAssertLessThan(c.stand,c.cut.upperBound)
+                XCTAssertEqual(c.sample(Double(c.stand)).lean,0,accuracy:1e-7)
+            }
+        }
+        let quick=board.withCatchTiming(brief:"林舟缓缓向左飞扑，双手撑地，立刻起身。")
+        XCTAssertEqual(quick.shots[1].catchPerformance,Timing(rise:.quick))
+        XCTAssertEqual(quick.shots[1].catchClock(0..<120)?.pauseFrames,2)
+        let ordinary=marked.withCatchTiming(brief:"林舟向左飞扑，双手撑地，起身后停了一秒。")
+        XCTAssertNil(ordinary.shots[1].catchPerformance)
+        XCTAssertFalse(DirectorBoard.forwardCatchRequested("林舟向左飞扑，双手撑地，停了三秒，缓缓站起身。",dive:true))
+    }
+
     func testForwardCatchGroundAndElbowReadback() throws {
         try checkForwardCatch(travel:0)
         try checkForwardCatch(travel:96)
         try checkForwardCatch(travel:192)
         try checkForwardCatch(travel:-96)
         try checkForwardCatch(travel:-192)
+        try checkForwardCatch(travel:-144,performance:.init(rise:.retry,pause:24))
+        try checkForwardCatch(travel:0,performance:.init(rise:.slow,pause:12))
+        try checkForwardCatch(travel:144,performance:.init(rise:.quick))
     }
 
-    private func checkForwardCatch(travel:Double) throws {
-        let cut=12..<84
-        let clock=try XCTUnwrap(DirectorStage.ForwardCatch(cut,dive:travel != 0))
+    private func checkForwardCatch(travel:Double,performance:DirectorBoard.CatchPerformance? = nil) throws {
+        let cut=12..<(performance==nil ? 84 : 132)
+        let clock=try XCTUnwrap(DirectorStage.ForwardCatch(cut,dive:travel != 0,performance:performance))
         for valid in [false,true] {
             let parts=trialBiped(knee:10,toeY:0).map { part -> DirectorPart in
                 if part.joint=="远腿" {
@@ -2043,7 +2100,7 @@ extension ProductionAgentTests {
             }
             var film=Project()
             film.fps=24
-            film.duration=4
+            film.duration=6
             let rig=try DirectorStage.install(.drawing(parts),name:"甲",index:0,original:Project(),into:&film)
             film.canvasWidth=1920
             film.canvasHeight=1080
@@ -2051,7 +2108,7 @@ extension ProductionAgentTests {
             let sign:Double=travel<0 ? -1 : 1
             for f in cut {
                 let x=34+travel*clock.progress(Double(f))/19.2
-                DirectorStage.act(rig,"静候",0,x,Double(f-cut.lowerBound)/71,fc.seconds(f),&film,
+                DirectorStage.act(rig,"静候",0,x,Double(f-cut.lowerBound)/Double(cut.count-1),fc.seconds(f),&film,
                                   sprintFacing:clock.dive ? sign : nil)
             }
             let original=film.layers[rig.base].anim
@@ -2085,6 +2142,10 @@ extension ProductionAgentTests {
                     abs(elbow.restAngle+elbow.anim.rotation.value(at:fc.seconds(frame)))
                 }
                 XCTAssertGreaterThan(flex(clock.absorbed),max(flex(clock.contact),flex(clock.release-1))+4)
+                if let f=clock.attempt {
+                    XCTAssertGreaterThan(min(flex(f-5),flex(f+6)),flex(f)+2)
+                    XCTAssertGreaterThan(flex(f),flex(clock.release-1)+1)
+                }
             }
             let times=try DirectorStage.drawnWalkSampleTimes(cut,in:saved,shutter:true)
             for t in times {

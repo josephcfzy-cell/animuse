@@ -1213,6 +1213,48 @@ struct DirectorBoard: Codable, Equatable {
         let angle: ActorAngle
     }
 
+    /// Derived locally from the matched palm-to-rise clause. The provider
+    /// cannot insert a pause, or specify absolute frames on the delivery clock.
+    struct CatchPerformance: Codable, Equatable {
+        enum Rise: String, Codable { case normal, quick, slow, retry }
+        var rise:Rise = .normal
+        var pause:Int? = nil
+
+        var label:String {
+            switch rise {
+            case .normal: return "推地起身"
+            case .quick: return "迅速起身"
+            case .slow: return "缓慢起身"
+            case .retry: return "试撑回落后再次发力"
+            }
+        }
+
+        static func read(_ clause:String) -> Self? {
+            let retry=clause.range(of:#"(?:试撑|撑起一半|撑到一半|撑了一下|刚撑起).{0,6}(?:落回|回落|沉下|落下|趴回|塌下)"#,options:.regularExpression) != nil
+            let quick=["立刻","立即","迅速","马上","飞快","猛地"].contains(where:clause.contains)
+            let slow=["缓缓","慢慢","缓慢","艰难","吃力","费力"].contains(where:clause.contains)
+            guard !(quick && slow) else { return nil }
+            let mode:Rise = retry ? .retry : (slow ? .slow : (quick ? .quick : .normal))
+            var pause:Int?
+            let duration=#"(?:停顿|停留|保持|停住|停|撑住|撑)(?:了)?([零一二三四五六七八九十两半0-9.]+秒半?)"#
+            if let range=clause.range(of:duration,options:.regularExpression) {
+                let phrase=String(clause[range])
+                guard let number=phrase.range(of:#"[零一二三四五六七八九十两半0-9.]+秒半?"#,options:.regularExpression),
+                      clause.range(of:duration,options:.regularExpression,range:range.upperBound..<clause.endIndex)==nil else { return nil }
+                switch phrase[number] {
+                case "半秒","0.5秒": pause=12
+                case "一秒","1秒": pause=24
+                case "一秒半","1秒半","1.5秒": pause=36
+                case "两秒","二秒","2秒": pause=48
+                default: return nil
+                }
+            } else if ["停顿片刻","停了片刻","停顿一下","停了一下","稍停","停顿一拍"].contains(where:clause.contains) {
+                pause=12
+            }
+            return Self(rise:mode,pause:pause)
+        }
+    }
+
     struct Shot: Codable, Equatable {
         var beat:String
         var lens:String
@@ -1399,11 +1441,12 @@ struct DirectorBoard: Codable, Equatable {
             }
         }
         var duel:Duel? = nil
+        var catchPerformance:CatchPerformance? = nil
         var airborneCatch:Bool { moves==["腾空前扑"] }
         var forwardCatch:Bool { airborneCatch || moves==["前扑撑起"] }
         func catchClock(_ cut:Range<Int>) -> DirectorStage.ForwardCatch? {
             guard forwardCatch else { return nil }
-            return DirectorStage.ForwardCatch(cut,dive:airborneCatch)
+            return DirectorStage.ForwardCatch(cut,dive:airborneCatch,performance:catchPerformance)
         }
 
         func duelBeats(_ cut:Range<Int>) -> [Duel.Beat] {
@@ -2117,7 +2160,31 @@ struct DirectorBoard: Codable, Equatable {
         return shots.filter({ $0.forwardCatch }).count==1 ? raw : nil
     }
 
+    func withCatchTiming(brief:String) -> Self {
+        var board=self
+        for (i,shot) in shots.enumerated() {
+            board.shots[i].catchPerformance=nil
+            guard shot.forwardCatch,let source=forwardCatchSource(i,brief:brief),
+                  let timing=Self.catchEvidence(source,dive:shot.airborneCatch)?.timing,
+                  timing != CatchPerformance() else { continue }
+            board.shots[i].catchPerformance=timing
+        }
+        return board
+    }
+
     static func forwardCatchRequested(_ text:String,dive:Bool = false,direction:Int? = nil) -> Bool {
+        guard let evidence=catchEvidence(text,dive:dive) else { return false }
+        return direction==nil || evidence.sign==direction
+    }
+
+    /// Only a confirmed launch through standing belongs to one continuous
+    /// shot. Never hide a later action or merge across sentence boundaries.
+    static func catchPhrase(_ sentence:String) -> String? {
+        guard sentence.contains("地"),sentence.contains("扑") || sentence.contains("摔") || sentence.contains("倒") else { return nil }
+        return catchEvidence(sentence,dive:true)?.phrase ?? catchEvidence(sentence,dive:false)?.phrase
+    }
+
+    private static func catchEvidence(_ text:String,dive:Bool) -> (sign:Int,timing:CatchPerformance,phrase:String)? {
         let raw=text.replacingOccurrences(of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'"#,with:" ",options:.regularExpression)
         // Bind left/right to the launch verb. A glance or camera pan in
         // another clause must not redirect the actor.
@@ -2125,25 +2192,30 @@ struct DirectorBoard: Codable, Equatable {
         let jump=#"(?:腾空|纵身|跃起|跳起|飞身)"#
         let launch="(?:\(side)\(jump)?飞扑|\(jump)\(side)扑|\(side)\(jump)(?:向前|前|一)?扑|飞扑\(side)|\(jump)(?:向|往|朝)?前扑|(?:向前|往前|朝前)?飞扑|纵身一扑)"
         let grounded=#"(?:向前扑|往前扑|前扑|向前摔|往前倒|向前倒)"#
-        var signs=Set<Int>()
+        var found:(sign:Int,timing:CatchPerformance,phrase:String)?
         for line in raw.components(separatedBy:CharacterSet(charactersIn:"。；;！？!?\n")) {
             guard !["没","未","不","别","险些","差点","假装","如果","试图","想要","趴着","翻滚","扑在","扑向怀中"].contains(where:line.contains) else { continue }
             guard dive == (line.range(of:launch,options:.regularExpression) != nil) else { continue }
             if !dive,["往左","向左","朝左"].contains(where:line.contains) { continue }
-            let brace=#".{0,18}(?:双手|双掌|两只手|两手)(?:先后|先|向前|用力|及时|迅速|同时){0,2}(?:(?:支?撑|按)(?:住|着|在)?|触及?|落在?)(?:地面|地上|地板|地(?!图|方|球)).{0,24}(?:起身|站(?:了)?起来|站起身|重新站起|爬(?:了)?起来|站稳)"#
+            let brace=#".{0,18}?(?:双手|双掌|两只手|两手)(?:先后|先|向前|用力|及时|迅速|同时){0,2}(?:(?:支?撑|按)(?:住|着|在)?|触及?|落在?)(?:地面|地上|地板|地(?!图|方|球))"#
+            let rise=#".{0,44}?(?:起身|站(?:了)?起来|站起身|重新站起|爬(?:了)?起来|站稳)"#
             let verb=dive ? launch : grounded
             guard let hit=line.range(of:verb,options:.regularExpression),
-                  line.range(of:verb+brace,options:.regularExpression)?.lowerBound==hit.lowerBound else { continue }
+                  let plant=line.range(of:verb+brace,options:.regularExpression),plant.lowerBound==hit.lowerBound,
+                  let finish=line.range(of:rise,options:[.regularExpression,.anchored],range:plant.upperBound..<line.endIndex) else { continue }
+            guard let timing=CatchPerformance.read(String(line[finish])) else { return nil }
+            var sign=1
             if dive {
                 // A single shot cannot safely resolve multiple launches.
                 let tail=hit.upperBound..<line.endIndex
                 guard line.range(of:launch,options:.regularExpression,range:tail)==nil,
-                      line.range(of:side,options:[.regularExpression,.anchored],range:tail)==nil else { return false }
-                let action=line[hit]
-                signs.insert(action.contains("左") ? -1 : 1)
-            } else { return true }
+                      line.range(of:side,options:[.regularExpression,.anchored],range:tail)==nil else { return nil }
+                sign=line[hit].contains("左") ? -1 : 1
+            }
+            if let found,found.sign != sign || found.timing != timing { return nil }
+            found=(sign,timing,String(line[hit.lowerBound..<finish.upperBound]))
         }
-        return signs.count==1 && (direction==nil || signs.first==direction)
+        return found
     }
 
     static func seatedRecovery(_ text:String,attacker:String? = nil,handPlant:Bool = false,bothHands:Bool = false) -> Bool {
@@ -2258,14 +2330,15 @@ struct DirectorBoard: Codable, Equatable {
                     throw DirectionFailure("\(shot) 的奔跑、奔跑急停或助跑起跳需要全身全景或双人镜头，其他角色须静候或做同种跑动，不可同时持物、接触、换角度或叠加表演。")
                 }
             }
+            if !s.forwardCatch,s.catchPerformance != nil { throw DirectionFailure("前扑节奏只适用于前扑动作。") }
             if s.moves.contains("前扑撑起") || s.moves.contains("腾空前扑") {
                 guard s.forwardCatch,s.lens=="全景",s.actorView==nil,s.turnIntoView != true,
                       s.prop==nil,s.carry==nil,holders[i].isEmpty,s.gestureTiming==nil,s.originalPerformance==nil,
                       s.duel==nil,s.handoff==nil,s.listenerReaction==nil,s.faceBeat==nil,
                       !matchedShots.contains(i),!recalledShots.contains(i),
                       let source=forwardCatchSource(i,brief:brief),
-                      Self.forwardCatchRequested(source,dive:s.airborneCatch) else {
-                    throw DirectionFailure("\(shot) 前扑动作需要同句明确前扑、双手撑地再起身的单人全景。仅原文明示飞扑或跃起前扑时使用腾空前扑，不可叠加持物、转身或接切。")
+                      Self.catchEvidence(source,dive:s.airborneCatch)?.timing == (s.catchPerformance ?? CatchPerformance()) else {
+                    throw DirectionFailure("\(shot) 前扑动作需要同句明确前扑、双手撑地再起身的单人全景。仅明示飞扑或跃起时使用腾空前扑。停顿可写半秒、一秒、一秒半或两秒，不可叠加持物、转身或接切。")
                 }
             }
             if s.moves.contains("受击") {
@@ -2552,6 +2625,7 @@ struct DirectorBoard: Codable, Equatable {
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only. Include top-level artDirection (1–360 characters) describing a single story-specific art direction: visual genre, line and shape language, color palette, material, proportions and key light. All character, scene and prop artists will receive this same direction. Do not rely on generic quality adjectives.
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
     For an original biped running in one wide shot, choose 奔跑 (accelerate then ease to rest), 奔跑急停 (run then stop sharply), or 助跑起跳 (one uninterrupted run, jump and landing). Prefer 2–3 seconds and move the actor's end 12–28 percentage points along the stage. Do not use for walking or in-place actions. Use 全景 or 双人, no held props, contact, view changes or overlapping cues. Every other actor stands still at its previous mark or executes the same run. Use a separate shot for a subsequent turn.
+    Preserve explicit timing in the original palm-to-rise clause. Omit catchPerformance, which is derived locally. Reserve 4–5 seconds for a slow rise or a failed press before a successful second push. With an explicit pause, add the pause to the action duration (up to 6 seconds total).
     Use moves:["前扑撑起"] only when the same sentence explicitly describes a solo actor falling forward, catching the fall with BOTH hands on the ground and standing back up. One right-facing original biped in 全景, unchanged end with open room ahead, 3–4 seconds. No props, other actions, imported art, laying flat or rolls.
     Use moves:["腾空前扑"] for a solo original biped ONLY when the same sentence explicitly requests an airborne dive (飞扑, 腾空前扑 or 跃起向前扑), both palms breaking the fall on the ground and a rise to standing, in this order. Use 全景, 3–4 seconds. For 向左飞扑 or 纵身向左扑去, decrease end by 5–10 points (34 to 26, for example), keeping both marks in 20–80. For a rightward or unspecified dive increase end by 5–10 points within 20–68. A camera pan does not specify actor direction. Do not add props, contact with another actor, a roll or any other action.
     For a clear two-footed jump use 扑跃 with a full-body wide shot, ideally 1.5–3 seconds. Keep end unchanged for a vertical jump or give a modest signed displacement via end for a travelling jump (usually 4–15 stage percentage points). Keep room above the head and ahead of the landing. Do not combine the jumper with held props, contact or originalPerformance. Leave takeoff, tuck and landing to the engine.
@@ -2648,6 +2722,10 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("faceBeat 需要至少 12 帧及 20–50 的峰值百分比，请调整镜头时长或删除表情安排。")
             }
             if shot.forwardCatch,shot.catchClock(cut)==nil {
+                if let plan=shot.catchPerformance {
+                    let needed=DirectorStage.ForwardCatch.minimumFrames(dive:shot.airborneCatch,performance:plan)
+                    throw DirectionFailure("镜头中的\(plan.label)需 \(needed)–144 帧，当前为 \(cut.count) 帧。请按原文停顿时长调整镜头权重。")
+                }
                 throw DirectionFailure("前扑撑起需要 52–120 帧，腾空前扑需要 64–120 帧，请给起跳、接地、屈肘和重新站稳留出完整时间。")
             }
             if shot.duel != nil && shot.duelBeats(cut).isEmpty {
@@ -3298,7 +3376,7 @@ extension DirectorService {
                        validate:@escaping @MainActor (DirectorBoard)throws -> Void) async throws -> DirectorBoard {
         let clock: @MainActor (DirectorBoard) -> [Range<Int>] = cuts ?? { $0.cuts(12) }
         let amend: @MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int]) = { board in
-            var amended = board
+            var amended = board.withCatchTiming(brief:brief)
             amended.nameFirstLocation()
             let omitted = amended.omitUnusablePerformances(brief: brief, cuts: clock(board))
             return (amended, omitted)
@@ -3671,6 +3749,12 @@ extension DirectorVisualReview {
             return Array(frames.sorted().prefix(3))
         }
         if let catchClock=shot.catchClock(cut) {
+            if let attempt=catchClock.attempt {
+                return [attempt,attempt+6,catchClock.release-1]
+            }
+            if catchClock.performance != nil {
+                return [catchClock.contact,catchClock.absorbed,(catchClock.release+catchClock.stand)/2]
+            }
             if catchClock.dive { return [catchClock.apex,catchClock.contact,catchClock.absorbed] }
             return [catchClock.contact,catchClock.absorbed,catchClock.release]
         }
@@ -3973,6 +4057,12 @@ extension DirectorService {
                     let previous=i==0 ? 34 : board.shots[i-1].end[0]
                     shotData += shot.end[0]<previous ? " / Dive to screen left." : " / Dive to screen right."
                     shotData += " / Airborne at F\(clock.apex). Both feet are deliberately off the ground until AFTER palm contact. Both are down by F\(clock.feetDown)."
+                }
+                if let performance=clock.performance {
+                    shotData += " / \(performance.label). Low support lasts \(clock.pauseFrames) frames before the first push. Final press begins F\(clock.push), standing F\(clock.stand)."
+                    if let attempt=clock.attempt {
+                        shotData += " The partial press at F\(attempt) and sinking back at F\(attempt+6) are intentional. Both palms must stay planted until the final press."
+                    }
                 }
                 shotData += " / Both hands catch a forward stumble at F\(clock.contact), elbows bend by F\(clock.absorbed) and push off at F\(clock.release). Check face clearance, wrist placement and foot support according to the stated phases on shown frames."
             }

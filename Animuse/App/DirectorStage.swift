@@ -692,7 +692,8 @@ enum DirectorStage {
             let hold=clock.hold(near:near)
             let open=ramp(Double(frame-hold.lowerBound+7)/6)*ramp(Double(hold.upperBound+7-frame)/6)
             let press=ramp(Double(frame-hold.lowerBound+2)/2)*ramp(Double(hold.upperBound+2-frame)/2)
-            return .init(spread:0.45*open,pressure:0.6*press)
+            let pressure=clock.performance==nil ? 0.6 : 0.46+0.3*clock.compression(Double(frame))
+            return .init(spread:0.45*open,pressure:pressure*press)
         }
         let beats = shot.duelBeats(cut)
         if !beats.isEmpty {
@@ -2118,20 +2119,72 @@ enum DirectorStage {
         let push:Int
         var contact:Int { start+17 }
         var absorbed:Int { start+21 }
-        var release:Int { push+7 }
+        let release:Int
+        let stand:Int
+        let performance:DirectorBoard.CatchPerformance?
+        var attempt:Int? { performance?.rise == .retry ? push-7 : nil }
+        var pauseFrames:Int { push-absorbed-(attempt==nil ? 0 : 12) }
         let dive:Bool
         var takeoff:Int { start+4 }
         var apex:Int { takeoff+5 }
         var feetDown:Int { contact+3 }
 
-        init?(_ cut:Range<Int>,dive:Bool = false) {
-            let minimum=dive ? 64 : 52
-            guard cut.lowerBound>=0,(minimum...120).contains(cut.count) else { return nil }
+        private static func spans(_ performance:DirectorBoard.CatchPerformance?)
+            -> (pause:Int,attempt:Int,press:Int,rise:Int) {
+            let mode=performance?.rise ?? .normal
+            let slow=mode == .slow || mode == .retry
+            let wait=performance?.pause ?? (mode == .quick ? 2 : (slow ? 8 : 4))
+            return (min(48,max(2,wait)),mode == .retry ? 12 : 0,
+                    slow ? 11 : (mode == .quick ? 6 : 7),slow ? 24 : (mode == .quick ? 15 : 18))
+        }
+        static func minimumFrames(dive:Bool,performance:DirectorBoard.CatchPerformance?) -> Int {
+            let span=spans(performance)
+            let total=21+span.pause+span.attempt+span.press+span.rise+2
+            return max(52,total)+(dive ? 12 : 0)
+        }
+        init?(_ cut:Range<Int>,dive:Bool = false,performance:DirectorBoard.CatchPerformance? = nil) {
+            if let pause=performance?.pause,![12,24,36,48].contains(pause) { return nil }
+            let minimum=Self.minimumFrames(dive:dive,performance:performance)
+            let maximum=performance==nil ? 120 : 144
+            guard cut.lowerBound>=0,(minimum...maximum).contains(cut.count) else { return nil }
             self.cut=cut
             self.dive=dive
+            self.performance=performance
             let extra=(cut.count-minimum)/3
+            let span=Self.spans(performance)
+            // Never stretch an explicit pause or an immediate recovery to
+            // fill a longer cut. Spend spare frames on the neutral poses.
+            let linger=performance?.pause==nil && performance?.rise != .quick ? min(14,extra) : 0
             start=cut.lowerBound+(dive ? 8 : 0)+extra
-            push=start+25+min(14,extra)
+            push=start+21+span.pause+linger+span.attempt
+            release=push+span.press
+            stand=release+span.rise
+        }
+
+        /// A premature press extends the elbows partway. No hand releases
+        /// on this attempt. Ease back to the same load before pressing again.
+        func compression(_ frame:Double) -> Double {
+            func ease(_ a:Int,_ b:Int) -> Double {
+                let u=max(0,min(1,(frame-Double(a))/Double(b-a)))
+                return u*u*(3-2*u)
+            }
+            let load=ease(contact-1,absorbed)-ease(push,release-1)
+            if let attempt {
+                return load-0.58*(ease(attempt-5,attempt)-ease(attempt,attempt+6))
+            }
+            return load
+        }
+
+        func headTurn(_ frame:Double,lean:Double) -> Double {
+            guard performance != nil else { return 0.62*lean }
+            func ease(_ a:Int,_ b:Int) -> Double {
+                let u=max(0,min(1,(frame-Double(a))/Double(b-a)))
+                return u*u*(3-2*u)
+            }
+            // Look up before the torso commits, relax at standing.
+            let lead=ease(push-2,release)-ease(release,stand)
+            let breath=Double(pauseFrames)>=12 ? ease(absorbed,absorbed+pauseFrames/2)-ease(absorbed+pauseFrames/2,absorbed+pauseFrames) : 0
+            return 0.62*lean-7*lead-3*breath
         }
         func accepts(_ travel:Double) -> Bool {
             dive ? (96.0...192.0).contains(abs(travel)) : travel==0
@@ -2181,8 +2234,9 @@ enum DirectorStage {
                 let u=max(0,min(1,((value ?? frame)-Double(a))/Double(b-a)))
                 return u*u*(3-2*u)
             }
-            let falling=ease(start+2,start+18)-ease(release,release+18)
-            let cushion=ease(contact-1,absorbed)-ease(push,release-1)
+            let recovery=ease(release,stand)
+            let falling=ease(start+2,start+18)-recovery
+            let cushion=compression(frame)
             var drop=0.38*falling+0.12*cushion
             var shift=0.44*falling+0.08*cushion
             if dive {
@@ -2194,9 +2248,12 @@ enum DirectorStage {
                     // Together with lift(), this is the hip trajectory.
                     drop=0.38*ease(start+2,start+18,at:Double(contact-1))*t/12
                 }
-                shift=0.44*(ease(takeoff,start+18)-ease(release,release+18))+0.08*cushion
+                shift=0.44*(ease(takeoff,start+18)-recovery)+0.08*cushion
             }
-            return (69*falling+8*cushion,drop,shift,ease(start+3,start+13)-ease(release+1,release+14))
+            // Returning the arms early on a slow rise drives the palms
+            // through the floor. Keep reach until the torso clears them.
+            let retract=stand-release==18 ? release+14 : stand-2
+            return (69*falling+8*cushion,drop,shift,ease(start+3,start+13)-ease(release+1,retract))
         }
     }
 
@@ -2228,7 +2285,7 @@ enum DirectorStage {
                         draft.bones[chain[j]].anim.rotation.setKey(time:time,value:amount*phase.reach,easing:.linear)
                     }
                 } else if rig.drawnTrails[part]==nil {
-                    let turn=part=="头" ? 0.62*phase.lean : phase.lean
+                    let turn=part=="头" ? clock.headTurn(Double(frame),lean:phase.lean) : phase.lean
                     anim.rotation.setKey(time:time,value:turn,easing:.linear)
                 }
                 draft.layers[index].anim=anim
@@ -2243,6 +2300,10 @@ enum DirectorStage {
                 abs(forearm.restAngle+forearm.anim.rotation.value(at:p.frameClock.seconds(f)))
             }
             guard flex(clock.absorbed)>max(flex(clock.contact),flex(clock.release-1))+4 else { return nil }
+            if let attempt=clock.attempt {
+                guard min(flex(attempt-5),flex(attempt+6))>flex(attempt)+2,
+                      flex(attempt)>flex(clock.release-1)+1 else { return nil }
+            }
         }
         p=draft
         return n
