@@ -1072,7 +1072,7 @@ struct DirectorBoard: Codable, Equatable {
             text += "\nRunning needs a side-view biped, two independent arms hanging clear of the floor and two full legs. Give BOTH legs limb:[kneeX,kneeY,ankleX,ankleY,toeX,0] with a slight natural knee bend, the ankle above the sole and the visible toe at y=0. Give both arms elbow, wrist and hand marks. Draw the neutral standing pose."
         }
         if shots.contains(where:{ $0.forwardCatch }) {
-            text += "\nFor a forward stumble or dive and push back to standing draw a right-facing biped, no tail. Keep the near shoulder slightly behind the far shoulder, both close to torso centre. Draw separate hanging arms with explicit elbow, wrist and filled palm ends. Wrists slightly below hip height. Both knees bend to the right and both soles and marked toes touch y=0."
+            text += "\nFor a forward stumble or dive and push back to standing draw a right-facing biped, no tail. Always author facing right even for leftward travel. The stage mirrors the complete rig once. Keep the near shoulder slightly behind the far shoulder, both close to torso centre. Draw separate hanging arms with explicit elbow, wrist and filled palm ends. Wrists slightly below hip height. Both knees bend to the right and both soles and marked toes touch y=0."
         }
         if shots.contains(where:{ $0.moves.indices.contains(actor) && $0.moves[actor]=="扑跃" }) {
             text += "\nFor a jumping biped, supply separate near and far legs with limb:[kneeX,kneeY,ankleX,ankleY,toeX,0]. Place both soles at y=0 with visible foot length, ankles above toes and knees slightly bent. Give both non-supporting arms explicit elbow, wrist and palm landmarks for the launch swing. Keep the drawing in neutral stance."
@@ -2108,16 +2108,42 @@ struct DirectorBoard: Codable, Equatable {
             return clause.range(of:#"拳.{0,10}(?:击中|打中|命中|砸中|打在|击在|落在|砸在|击打到).{0,12}(?:胸|腹|肚子|躯干)"#,options:.regularExpression) != nil
         }
     }
-    static func forwardCatchRequested(_ text:String,dive:Bool = false) -> Bool {
-        let raw=text.replacingOccurrences(of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'"#,with:" ",options:.regularExpression)
-        return raw.components(separatedBy:CharacterSet(charactersIn:"。；;！？!?\n")).contains { line in
-            guard !["没","未","不","别","险些","差点","假装","如果","试图","想要","往左","向左","朝左","趴着","翻滚","扑在","扑向怀中"].contains(where:line.contains) else { return false }
-            let launch=#"(?:(?:腾空|纵身|跃起|跳起)(?:向|往|朝)?前扑|(?:向前|往前|朝前)?飞扑|纵身一扑)"#
-            let grounded=#"(?:向前扑|往前扑|前扑|向前摔|往前倒|向前倒)"#
-            guard dive == (line.range(of:launch,options:.regularExpression) != nil) else { return false }
-            let brace=#".{0,18}(?:双手|双掌|两只手|两手)(?:先后|先|向前|用力|及时|迅速|同时){0,2}(?:(?:支?撑|按)(?:住|着|在)?|触及?|落在?)(?:地面|地上|地板|地(?!图|方|球)).{0,24}(?:起身|站(?:了)?起来|站起身|重新站起|爬(?:了)?起来|站稳)"#
-            return line.range(of:(dive ? launch : grounded)+brace,options:.regularExpression) != nil
+    private func forwardCatchSource(_ i:Int,brief:String) -> String? {
+        let raw=FilmAgentStory.routingBrief(brief)
+        if let body=FilmAgentStory.storyBody(raw) {
+            let beats=FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats(body))
+            if beats.count==shots.count { return beats[i] }
         }
+        return shots.filter({ $0.forwardCatch }).count==1 ? raw : nil
+    }
+
+    static func forwardCatchRequested(_ text:String,dive:Bool = false,direction:Int? = nil) -> Bool {
+        let raw=text.replacingOccurrences(of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'"#,with:" ",options:.regularExpression)
+        // Bind left/right to the launch verb. A glance or camera pan in
+        // another clause must not redirect the actor.
+        let side=#"(?:向|往|朝)[左右](?:前方|前|方|边)?"#
+        let jump=#"(?:腾空|纵身|跃起|跳起|飞身)"#
+        let launch="(?:\(side)\(jump)?飞扑|\(jump)\(side)扑|\(side)\(jump)(?:向前|前|一)?扑|飞扑\(side)|\(jump)(?:向|往|朝)?前扑|(?:向前|往前|朝前)?飞扑|纵身一扑)"
+        let grounded=#"(?:向前扑|往前扑|前扑|向前摔|往前倒|向前倒)"#
+        var signs=Set<Int>()
+        for line in raw.components(separatedBy:CharacterSet(charactersIn:"。；;！？!?\n")) {
+            guard !["没","未","不","别","险些","差点","假装","如果","试图","想要","趴着","翻滚","扑在","扑向怀中"].contains(where:line.contains) else { continue }
+            guard dive == (line.range(of:launch,options:.regularExpression) != nil) else { continue }
+            if !dive,["往左","向左","朝左"].contains(where:line.contains) { continue }
+            let brace=#".{0,18}(?:双手|双掌|两只手|两手)(?:先后|先|向前|用力|及时|迅速|同时){0,2}(?:(?:支?撑|按)(?:住|着|在)?|触及?|落在?)(?:地面|地上|地板|地(?!图|方|球)).{0,24}(?:起身|站(?:了)?起来|站起身|重新站起|爬(?:了)?起来|站稳)"#
+            let verb=dive ? launch : grounded
+            guard let hit=line.range(of:verb,options:.regularExpression),
+                  line.range(of:verb+brace,options:.regularExpression)?.lowerBound==hit.lowerBound else { continue }
+            if dive {
+                // A single shot cannot safely resolve multiple launches.
+                let tail=hit.upperBound..<line.endIndex
+                guard line.range(of:launch,options:.regularExpression,range:tail)==nil,
+                      line.range(of:side,options:[.regularExpression,.anchored],range:tail)==nil else { return false }
+                let action=line[hit]
+                signs.insert(action.contains("左") ? -1 : 1)
+            } else { return true }
+        }
+        return signs.count==1 && (direction==nil || signs.first==direction)
     }
 
     static func seatedRecovery(_ text:String,attacker:String? = nil,handPlant:Bool = false,bothHands:Bool = false) -> Bool {
@@ -2233,17 +2259,12 @@ struct DirectorBoard: Codable, Equatable {
                 }
             }
             if s.moves.contains("前扑撑起") || s.moves.contains("腾空前扑") {
-                let raw=FilmAgentStory.routingBrief(brief)
-                let aligned=FilmAgentStory.storyBody(raw).map { FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats($0)) }
-                let source:String?
-                if let aligned,aligned.count==shots.count { source=aligned[i] ?? "" }
-                else { source=nil }
                 guard s.forwardCatch,s.lens=="全景",s.actorView==nil,s.turnIntoView != true,
                       s.prop==nil,s.carry==nil,holders[i].isEmpty,s.gestureTiming==nil,s.originalPerformance==nil,
                       s.duel==nil,s.handoff==nil,s.listenerReaction==nil,s.faceBeat==nil,
                       !matchedShots.contains(i),!recalledShots.contains(i),
-                      source != nil || shots.filter({ $0.forwardCatch }).count==1,
-                      Self.forwardCatchRequested(source ?? raw,dive:s.airborneCatch) else {
+                      let source=forwardCatchSource(i,brief:brief),
+                      Self.forwardCatchRequested(source,dive:s.airborneCatch) else {
                     throw DirectionFailure("\(shot) 前扑动作需要同句明确前扑、双手撑地再起身的单人全景。仅原文明示飞扑或跃起前扑时使用腾空前扑，不可叠加持物、转身或接切。")
                 }
             }
@@ -2532,7 +2553,7 @@ struct DirectorBoard: Codable, Equatable {
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
     For an original biped running in one wide shot, choose 奔跑 (accelerate then ease to rest), 奔跑急停 (run then stop sharply), or 助跑起跳 (one uninterrupted run, jump and landing). Prefer 2–3 seconds and move the actor's end 12–28 percentage points along the stage. Do not use for walking or in-place actions. Use 全景 or 双人, no held props, contact, view changes or overlapping cues. Every other actor stands still at its previous mark or executes the same run. Use a separate shot for a subsequent turn.
     Use moves:["前扑撑起"] only when the same sentence explicitly describes a solo actor falling forward, catching the fall with BOTH hands on the ground and standing back up. One right-facing original biped in 全景, unchanged end with open room ahead, 3–4 seconds. No props, other actions, imported art, laying flat or rolls.
-    Use moves:["腾空前扑"] for a solo right-facing original biped ONLY when the same sentence explicitly requests an airborne dive (飞扑, 腾空前扑 or 跃起向前扑), both palms breaking the fall on the ground and a rise to standing, in this order. Use 全景, 3–4 seconds. Advance end by 5–10 percentage points, maximum end 68. Do not add props, contact with another actor, a roll or any other action.
+    Use moves:["腾空前扑"] for a solo original biped ONLY when the same sentence explicitly requests an airborne dive (飞扑, 腾空前扑 or 跃起向前扑), both palms breaking the fall on the ground and a rise to standing, in this order. Use 全景, 3–4 seconds. For 向左飞扑 or 纵身向左扑去, decrease end by 5–10 points (34 to 26, for example), keeping both marks in 20–80. For a rightward or unspecified dive increase end by 5–10 points within 20–68. A camera pan does not specify actor direction. Do not add props, contact with another actor, a roll or any other action.
     For a clear two-footed jump use 扑跃 with a full-body wide shot, ideally 1.5–3 seconds. Keep end unchanged for a vertical jump or give a modest signed displacement via end for a travelling jump (usually 4–15 stage percentage points). Keep room above the head and ahead of the landing. Do not combine the jumper with held props, contact or originalPerformance. Leave takeoff, tuck and landing to the engine.
     Direct acting from the character's intention. In originalPerformance.curves use optional "phrasing" per joint. Choose "fluid" for linked movement (shoulder leads, elbow follows, wrist trails within each interval), "accented" for a single emphatic three-key stroke with room for a small counter-move and settling, "precise" for literal linear timing. Omission gives smooth interpolation without added poses. Preserve specified angles and times. For subtle acting use a look or head turn before a weight shift, then the arm, with distinct peak times and a readable pause (repeat the angle). For complex beats author preparation and recovery explicitly. Avoid moving every joint in unison. Do not add secondary movement to locked cues.
     For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. Omit originalPerformance in the shot with a prop, carry or contact. Other shots may retain originalPerformance, including walking before a pickup or after a decorative reveal. Omit travelling originalPerformance while the actor still holds an item from an earlier shot, even if carry is omitted. For 动作接切 omit originalPerformance on the matched pair only. For 切回【 or 接回原场 omit it on the returning shot only. Preserve independent acting in other shots, especially hesitation and reactions. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] with body or native travel. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Prefer native steps: use "originalPerformance":[{"actor":0,"travel":2}] for a 2% rightward walk. Omit body and steps together. Optional head or arm curves can play over the walk. For hesitation add "stride":{"start":8,"plant":38,"resume":62,"end":94} with integer shot percentages: first foot lands at plant, both feet stay down until resume, second foot lands at end. Allow 2–10 seconds, at least 1.25 seconds per moving step for larger travel. No stride with manual body or steps. If the story specifies individual foot goals, supply BOTH body and steps instead. In manual mode both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Both modes describe a short planted step-together walk. Reserve action matches and runs for separate shots. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
@@ -2720,11 +2741,17 @@ struct DirectorBoard: Codable, Equatable {
         let clock = cuts(seconds)
         for (i,shot) in shots.enumerated() {
             if shot.forwardCatch {
-                guard imported.isEmpty,staging[i].recalled==nil,
-                      let x=staging[i].start.first,let y=staging[i].end.first,
-                      (20...68).contains(x),(20...68).contains(y),
+                let x=staging[i].start[0],y=staging[i].end[0]
+                let marks=20...(y<x ? 80 : 68)
+                guard imported.isEmpty,staging[i].recalled==nil,marks.contains(x),marks.contains(y),
                       let plan=shot.catchClock(clock[i]),plan.accepts(Double(y-x)*19.2) else {
-                    throw DirectionFailure("镜 \(i+1) 前扑需要一位原创人物，起止站位在 20–68。前扑撑起保持站位，腾空前扑向右移动 5–10 个站位单位。")
+                    throw DirectionFailure("镜 \(i+1) 前扑需要一位原创人物。前扑撑起保持站位，腾空前扑移动 5–10 个单位。向左时起止站位在 20–80，其余在 20–68。")
+                }
+                if shot.airborneCatch {
+                    guard let source=forwardCatchSource(i,brief:brief),
+                          Self.forwardCatchRequested(source,dive:true,direction:y<x ? -1 : 1) else {
+                        throw DirectionFailure("镜 \(i+1) 腾空前扑方向与原文不符。向左飞扑时减小 end，向右或未指定方向时增大 end。")
+                    }
                 }
             }
             if shot.moves.contains(where:Self.isSprint) {
@@ -3943,6 +3970,8 @@ extension DirectorService {
             }
             if let clock=shot.catchClock(cuts[i]) {
                 if clock.dive {
+                    let previous=i==0 ? 34 : board.shots[i-1].end[0]
+                    shotData += shot.end[0]<previous ? " / Dive to screen left." : " / Dive to screen right."
                     shotData += " / Airborne at F\(clock.apex). Both feet are deliberately off the ground until AFTER palm contact. Both are down by F\(clock.feetDown)."
                 }
                 shotData += " / Both hands catch a forward stumble at F\(clock.contact), elbows bend by F\(clock.absorbed) and push off at F\(clock.release). Check face clearance, wrist placement and foot support according to the stated phases on shown frames."

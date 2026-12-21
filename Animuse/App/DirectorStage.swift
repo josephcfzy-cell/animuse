@@ -1442,7 +1442,7 @@ enum DirectorStage {
         guard staging.count==board.shots.count,places.count==staging.count else { return [:] }
         var result=[Int:[Int:Double]]()
         for (i,shot) in board.shots.enumerated() {
-            for (actor,move) in shot.moves.enumerated() where DirectorBoard.isSprint(move) {
+            for (actor,move) in shot.moves.enumerated() where DirectorBoard.isSprint(move) || shot.airborneCatch {
                 let direction=staging[i].end[actor]>staging[i].start[actor] ? 1.0 : -1.0
                 result[i,default:[:]][actor]=direction
                 for delta in [-1,1] {
@@ -2134,7 +2134,7 @@ enum DirectorStage {
             push=start+25+min(14,extra)
         }
         func accepts(_ travel:Double) -> Bool {
-            dive ? (96.0...192.0).contains(travel) : travel==0
+            dive ? (96.0...192.0).contains(abs(travel)) : travel==0
         }
 
         // Integrate a two-frame acceleration and braking ramp. The
@@ -2256,6 +2256,7 @@ enum DirectorStage {
         let wrist:Vec2
         let yaw:Double
         let rotation:Double
+        let parity:Double
         let amount:Double
         var held:Bool { amount==1 }
 
@@ -2291,8 +2292,10 @@ enum DirectorStage {
             let elbow=Angle.difference(s.b,s.a)
             let flex=Angle.difference(palmYaw,s.b)
             guard abs(elbow)<150*Angle.deg2rad, !held || abs(flex)<90*Angle.deg2rad else { return nil }
-            return [(s.a-rotation)*Angle.rad2deg-a.restAngle,
-                    elbow*Angle.rad2deg-b.restAngle,flex*Angle.rad2deg-hand.restAngle]
+            // A reflected parent reverses every angular difference. Bind
+            // angles are already local, so subtract them after conversion.
+            return [parity*Angle.difference(s.a,rotation)*Angle.rad2deg-a.restAngle,
+                    parity*elbow*Angle.rad2deg-b.restAngle,parity*flex*Angle.rad2deg-hand.restAngle]
         }
     }
 
@@ -2337,17 +2340,19 @@ enum DirectorStage {
               arm.allSatisfy({ !$0.isIKTarget && $0.ikTargetID==nil && $0.length>=8 }) else { return nil }
         let first=p.frameClock.seconds(hold.lowerBound),last=p.frameClock.seconds(hold.upperBound)
         let start=p.frameClock.seconds(hold.lowerBound-10),end=p.frameClock.seconds(hold.upperBound+10)
+        let parity:Double = forward ? -side : 1
         var samples=[PlantSample]()
         for t in times where t>=start && t<=end {
             try Task.checkCancellation()
             let pose=Pose.unprojected(project:p,time:t)
             guard pose.isVisible(layer),let m=pose.layerTransform[layer.id],
-                  abs(m.a*m.d-m.b*m.c-1)<1e-6,abs(m.scaleX-1)<1e-6,abs(m.scaleY-1)<1e-6 else { return nil }
+                  abs(m.a*m.d-m.b*m.c-parity)<1e-6,abs(m.a*m.c+m.b*m.d)<1e-6,
+                  abs(m.scaleX-1)<1e-6,abs(m.scaleY-1)<1e-6 else { return nil }
             let wrist=m.apply(pose.boneHead(hand)),tip=m.apply(pose.boneTail(hand))
             let u=min(1,(t-start)/(first-start),(end-t)/(end-last))
             let amount=(first...last).contains(t) ? 1.0 : min(Double(1).nextDown,u*u*(3-2*u))
             samples.append(.init(time:t,shoulder:m.apply(pose.boneHead(upper)),wrist:wrist,
-                                 yaw:(tip-wrist).angle,rotation:m.rotation,amount:amount))
+                                 yaw:(tip-wrist).angle,rotation:m.rotation,parity:parity,amount:amount))
         }
         guard let plant=samples.first(where:\.held),plant.time==first,
               samples.last(where:\.held)?.time==last,
@@ -2444,7 +2449,7 @@ enum DirectorStage {
         for j in 2...10 {
             let q=wrist.lerp(tip,Double(j)/10)
             let point=Vec2(q.x,floorY-1.5)
-            if paint(point),paint(point+Vec2(0,-1)),paint(point+Vec2(0.8,0)) { return true }
+            if paint(point),paint(point+Vec2(0,-1)),paint(point+Vec2(tip.x<wrist.x ? -0.8 : 0.8,0)) { return true }
         }
         return false
     }
@@ -2537,6 +2542,9 @@ enum DirectorStage {
         guard let depth=coupledSupportDrop(intervals,desired:limit,limit:limit),depth>=6 else { return nil }
         let legHeight=legs.map { $0.ankle.y-$0.hip.y }.min() ?? 0
         let diving=forward?.dive==true
+        // Drawings and leg IK stay right-facing. Mirror only local offsets
+        // crossing into stage coordinates. Travel itself is already signed.
+        let mirror:Double = diving && travel<0 ? -1 : 1
         func tuck(_ leg:Leg,_ t:Double) -> Vec2 {
             if let forward { return forward.tuck(t*24,near:leg.layer==ni)*legHeight }
             return Vec2(0,flight?.tuck(t-first,near:leg.layer==ni,depth:depth) ?? 0)
@@ -2552,7 +2560,7 @@ enum DirectorStage {
         let side:Double=(forward != nil || duel?.actor==0) ? 1 : -1
         let floorY=legs.map { $0.goal.y }.min() ?? y
         if recovery != nil || forward != nil {
-            guard sx==1,legHeight>=40,legs.allSatisfy({ leg in
+            guard sx==mirror,legHeight>=40,legs.allSatisfy({ leg in
                 abs(p.bones[leg.indices[1]].restAngle)<1e-6 || leg.bend == -side
             }) else { return nil }
         }
@@ -2610,9 +2618,9 @@ enum DirectorStage {
             // a binding that cannot reach the authored foot targets.
             if diving,abs(drop-desired)>0.01 { return nil }
             peak=max(peak,drop); apex=max(apex,height)
-            candidate.layers[rig.base].anim.x.setKey(time:t,value:x+offset+shift,easing:.linear)
+            candidate.layers[rig.base].anim.x.setKey(time:t,value:x+offset+shift*mirror,easing:.linear)
             if recovery != nil || forward != nil {
-                candidate.layers[rig.shadow].anim.x.setKey(time:t,value:x+offset+shift*0.5,easing:.linear)
+                candidate.layers[rig.shadow].anim.x.setKey(time:t,value:x+offset+shift*mirror*0.5,easing:.linear)
                 if diving {
                     candidate.layers[rig.shadow].anim.scaleX.setKey(time:t,value:1-0.46*height/legHeight,easing:.linear)
                     candidate.layers[rig.shadow].anim.opacity.setKey(time:t,value:1-0.85*height/legHeight,easing:.linear)
@@ -2632,7 +2640,7 @@ enum DirectorStage {
                 let swing=tuck(leg,t)
                 let shortening=drop+swing.y
                 let goal=leg.ankle-Vec2(shift+swing.x,0)
-                let bend=(duel != nil || forward != nil) && abs(b.restAngle)<1e-6 ? -side*sx : leg.bend
+                let bend=(duel != nil || forward != nil) && abs(b.restAngle)<1e-6 ? -side*(forward == nil ? sx : 1) : leg.bend
                 let sol=IK.solve(root:leg.hip,l1:a.length,l2:b.length,target:goal-Vec2(0,shortening),bend:bend)
                 let angles=shortening<1e-8 ? [0.0,0,0] : [sol.a*Angle.rad2deg-a.restAngle,
                     (sol.b-sol.a)*Angle.rad2deg-b.restAngle,(leg.yaw-sol.b)*Angle.rad2deg-foot.restAngle]
@@ -2646,7 +2654,7 @@ enum DirectorStage {
         }
         guard peak>=6,!(leap || diving) || apex>=12 else { return nil }
         if let hold=forward?.hold(near:true) ?? recovery?.hold(near:true) {
-            let facing=forward==nil ? side : -side
+            let facing=forward==nil ? side : -side*mirror
             var farAnchor:FloorAnchor?
             if let other=forward?.hold(near:false) ?? recovery?.hold(near:false) {
                 guard let far=rig.drawnLimbs["远臂"],let near=rig.drawnLimbs["近臂"],
@@ -2666,9 +2674,10 @@ enum DirectorStage {
                 let phase=forward.sample(t*24)
                 let root=candidate.layers[rig.base].anim
                 let shadow=candidate.layers[rig.shadow].anim
-                guard abs(root.x.value(at:t)-x-offset-phase.shift*legHeight)<1e-4,
+                guard abs(root.scaleX.value(at:t)-mirror)<1e-6,
+                      abs(root.x.value(at:t)-x-offset-phase.shift*legHeight*mirror)<1e-4,
                       abs(root.y.value(at:t)-y-phase.drop*legHeight+height)<=0.011,
-                      abs(shadow.x.value(at:t)-x-offset-phase.shift*legHeight*0.5)<1e-4,
+                      abs(shadow.x.value(at:t)-x-offset-phase.shift*legHeight*mirror*0.5)<1e-4,
                       abs(shadow.y.value(at:t)-shadow.y.value(at:first))<1e-4 else { return nil }
             }
             if leap {
@@ -2688,11 +2697,15 @@ enum DirectorStage {
                     guard abs(base.x.value(at:t)-x)<1e-5,abs(base.y.value(at:t)-y)<1e-5 else { return nil }
                 }
             }
+            func inFrame(_ bounds:Rect) -> Bool {
+                !diving || ensembleFits(bounds,centre:pose.camera.center,zoom:pose.camera.zoom,
+                                        width:candidate.canvasWidth,height:candidate.canvasHeight,safeFraction:0.97)
+            }
             if recovery != nil || forward != nil {
                 for part in ["躯干","头","近臂","远臂"] {
                     guard let index=rig.joints[part],
                           let ink=VectorPointPose(layer:candidate.layers[index],pose:pose),
-                          !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY<=floorY+3 else { return nil }
+                          !ink.canvas.bounds.isEmpty,inFrame(ink.canvas.bounds),ink.canvas.bounds.maxY<=floorY+3 else { return nil }
                     if forward != nil,part=="头" || part=="躯干" {
                         guard ink.canvas.bounds.maxY<=floorY-6 else { return nil }
                     }
@@ -2704,7 +2717,7 @@ enum DirectorStage {
             for leg in legs {
                 let foot=candidate.bones[leg.indices[2]],layer=candidate.layers[leg.layer]
                 let swing=tuck(leg,t)
-                let target=leg.goal+Vec2(offset,-height)-swing
+                let target=leg.goal+Vec2(offset,-height)-Vec2(mirror*swing.x,swing.y)
                 guard let m=pose.layerTransform[layer.id],let transform=pose.boneWorld[foot.id],
                       !pose.inactiveBoneIDs.contains(foot.id),
                       abs(Angle.difference(transform.rotation,leg.yaw))<1e-6,
@@ -2712,7 +2725,7 @@ enum DirectorStage {
                 if leap || duel != nil || forward != nil {
                     let clearance=height+(diving ? swing.y : 0)
                     guard let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty,
-                          ink.canvas.bounds.maxY.isFinite,ink.canvas.bounds.maxY<=leg.floor-clearance+8,
+                          inFrame(ink.canvas.bounds),ink.canvas.bounds.maxY.isFinite,ink.canvas.bounds.maxY<=leg.floor-clearance+8,
                           clearance>1e-6 || ink.canvas.bounds.maxY>=leg.floor-8 else { return nil }
                     if diving,ink.canvas.bounds.maxY>floorY+3 { return nil }
                 }
@@ -4469,8 +4482,8 @@ enum DirectorStage {
 
     /// Neutral gesture gain. `gestureGain:` must be spelled out below: without it
     /// the call resolves to this wrapper itself and recurses until the stack ends.
-    static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0, screenFacing:Double? = nil) {
-        act(rig,action,actor,x,u,t,&p,travel:travel,screenFacing:screenFacing,gestureGain:1)
+    static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0, screenFacing:Double? = nil, sprintFacing:Double? = nil) {
+        act(rig,action,actor,x,u,t,&p,travel:travel,screenFacing:screenFacing,gestureGain:1,sprintFacing:sprintFacing)
     }
 
     private static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project,
@@ -6342,7 +6355,7 @@ enum DirectorStage {
                         throw DirectionFailure("特写角色与演员数量不一致。")
                     }
                     z = 1.83+0.18*eased
-                    cx = positions[who]*19.2 + (shot.lens == "中间角色" ? 0 : 90*(directions[who] ?? (who == 0 ? 1 : -1)))
+                    cx = positions[who]*19.2 + (shot.lens == "中间角色" ? 0 : 90*(runningDirections[k]?[who] ?? directions[who] ?? (who == 0 ? 1 : -1)))
                     cy = shot.lens == "中间角色" || who == 0 ? 505 : 625
                     if paragraph, rigs[who].reference == nil {
                         // Leave headroom for the ears. At the edge of the set
@@ -6367,6 +6380,15 @@ enum DirectorStage {
                 if paragraph {
                     if shot.beat.contains("固定机位") {
                         z = 1; cx = 960; cy = 540
+                    } else if shot.beat.contains("横移"),let clock=catchClock,clock.dive {
+                        // Reserve exactly one flight of overscan. The default
+                        // pan follows takeoff and stops at palm contact.
+                        let delta=Double(end[0]-from[0])*19.2
+                        let pan=shot.beat.contains("向左横移") ? -abs(delta) :
+                            (shot.beat.contains("向右横移") ? abs(delta) : delta)
+                        z=960/(960-abs(delta)*0.5)
+                        cx=960+pan*(clock.progress(Double(frame))-0.5)
+                        cy=540
                     } else if shot.beat.contains("横移") {
                         // Travel only within the overscan that leaves all
                         // actors in frame. Fix the travel range for the shot.
@@ -6473,11 +6495,11 @@ enum DirectorStage {
                 guard rigs.count==1,case .drawing = sources[0],possessions.isEmpty,
                       passage.isEmpty,move.recalled==nil,matched[k]==nil,let clock=catchClock,
                       let count=try stageForwardCatch(rigs[0],clock:clock,travel:Double(end[0]-from[0])*19.2,in:&p) else {
-                    throw DirectionFailure("镜 \(k+1) 前扑动作未通过脚部轨迹、双掌支撑、屈肘和头身离地检查。请保留完整双臂、双腿和前方空间。")
+                    throw DirectionFailure("镜 \(k+1) 前扑动作未通过脚部轨迹、双掌支撑、屈肘、头身离地和取景检查。请保留完整双臂、双腿和前方空间。")
                 }
                 try followDuel(rigs,cut:cut,in:&p)
                 if clock.dive {
-                    p.layers[rigs[0].base].tags.append("director:dive:\(k+1):\(clock.takeoff):\(clock.contact):\(clock.feetDown):\(clock.release):\(count)")
+                    p.layers[rigs[0].base].tags.append("director:dive:\(k+1):\(clock.takeoff):\(clock.contact):\(clock.feetDown):\(clock.release):\(count):\(end[0]-from[0])")
                 } else {
                     p.layers[rigs[0].base].tags.append("director:forward-catch:\(k+1):\(clock.contact):\(clock.absorbed):\(clock.release):\(count)")
                 }

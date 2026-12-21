@@ -1968,7 +1968,8 @@ extension ProductionAgentTests {
             let cut=27..<(27+length)
             let clock=try XCTUnwrap(shot.catchClock(cut))
             XCTAssertTrue(clock.accepts(96) && clock.accepts(192))
-            XCTAssertFalse(clock.accepts(0) || clock.accepts(193) || clock.accepts(-96))
+            XCTAssertTrue(clock.accepts(-96) && clock.accepts(-192))
+            XCTAssertFalse(clock.accepts(0) || clock.accepts(193) || clock.accepts(-95) || clock.accepts(-193))
             XCTAssertEqual(clock.progress(Double(clock.takeoff)),0)
             XCTAssertEqual(clock.progress(Double(clock.contact)),1)
             XCTAssertGreaterThan(clock.lift(Double(clock.apex)),0.3)
@@ -1983,15 +1984,47 @@ extension ProductionAgentTests {
         }
     }
 
+    func testDiveDirectionFollowsLaunchAndActualBlocking() throws {
+        let landing="，双手撑地后重新站起。"
+        for verb in ["向左飞扑","纵身向左扑去","朝左前方飞扑","往左腾空扑去","飞扑向左","向左腾空前扑","向左纵身一扑"] {
+            let line="林舟"+verb+landing
+            XCTAssertTrue(DirectorBoard.forwardCatchRequested(line,dive:true,direction:-1))
+            XCTAssertFalse(DirectorBoard.forwardCatchRequested(line,dive:true,direction:1))
+        }
+        for verb in ["向右飞扑","向左看，接着向前飞扑","镜头向左横移，林舟飞扑"] {
+            XCTAssertTrue(DirectorBoard.forwardCatchRequested(verb+landing,dive:true,direction:1))
+            XCTAssertFalse(DirectorBoard.forwardCatchRequested(verb+landing,dive:true,direction:-1))
+        }
+        for verb in ["差点向左飞扑","向左扑倒","向左飞扑又向右飞扑","向左飞扑向右","“向左飞扑”"] {
+            XCTAssertFalse(DirectorBoard.forwardCatchRequested(verb+landing,dive:true))
+        }
+        let line="林舟向左飞扑"+landing
+        var board=DirectorBoard(title:"前扑",setting:"站台",cast:[.init(name:"林舟",design:"蓝衣青年")],shots:[
+            .init(beat:"林舟站好",lens:"全景",moves:["静候"],end:[34],weight:1),
+            .init(beat:"林舟向左飞扑撑地起身",lens:"全景",moves:["腾空前扑"],end:[26],weight:3),
+            .init(beat:"林舟站稳",lens:"全景",moves:["静候"],end:[26],weight:1)])
+        try board.validateGestures(brief:line,seconds:6)
+        let places=Array(repeating:"站台",count:3)
+        let marks=try FilmSceneContinuity.plan(board,brief:line,places:places)
+        let facing=DirectorStage.sprintFacings(board,staging:marks,places:places)
+        for i in 0...2 { XCTAssertEqual(facing[i]?[0],-1) }
+        board.shots[1].end=[42]
+        board.shots[2].end=[42]
+        XCTAssertThrowsError(try board.validateGestures(brief:line,seconds:6))
+        try board.validateGestures(brief:"林舟向右飞扑"+landing,seconds:6)
+    }
+
     func testForwardCatchGroundAndElbowReadback() throws {
         try checkForwardCatch(travel:0)
         try checkForwardCatch(travel:96)
         try checkForwardCatch(travel:192)
+        try checkForwardCatch(travel:-96)
+        try checkForwardCatch(travel:-192)
     }
 
     private func checkForwardCatch(travel:Double) throws {
         let cut=12..<84
-        let clock=try XCTUnwrap(DirectorStage.ForwardCatch(cut,dive:travel>0))
+        let clock=try XCTUnwrap(DirectorStage.ForwardCatch(cut,dive:travel != 0))
         for valid in [false,true] {
             let parts=trialBiped(knee:10,toeY:0).map { part -> DirectorPart in
                 if part.joint=="远腿" {
@@ -2012,10 +2045,14 @@ extension ProductionAgentTests {
             film.fps=24
             film.duration=4
             let rig=try DirectorStage.install(.drawing(parts),name:"甲",index:0,original:Project(),into:&film)
+            film.canvasWidth=1920
+            film.canvasHeight=1080
             let fc=film.frameClock
+            let sign:Double=travel<0 ? -1 : 1
             for f in cut {
                 let x=34+travel*clock.progress(Double(f))/19.2
-                DirectorStage.act(rig,"静候",0,x,Double(f-cut.lowerBound)/71,fc.seconds(f),&film)
+                DirectorStage.act(rig,"静候",0,x,Double(f-cut.lowerBound)/71,fc.seconds(f),&film,
+                                  sprintFacing:clock.dive ? sign : nil)
             }
             let original=film.layers[rig.base].anim
             if clock.dive {
@@ -2034,6 +2071,13 @@ extension ProductionAgentTests {
             let start=Pose.unprojected(project:saved,time:fc.seconds(clock.contact))
             let stance=Pose.unprojected(project:saved,time:fc.seconds(cut.lowerBound))
             let floor=original.y.value(at:fc.seconds(cut.lowerBound))
+            let contact=fc.seconds(clock.contact)
+            let root=saved.layers[rig.base].anim
+            let shadow=saved.layers[rig.shadow].anim
+            let mark=34*19.2+travel
+            XCTAssertEqual(root.scaleX.value(at:contact),sign,accuracy:1e-6)
+            XCTAssertGreaterThan((root.x.value(at:contact)-mark)*sign,0)
+            XCTAssertEqual(shadow.x.value(at:contact),(mark+root.x.value(at:contact))/2,accuracy:1e-5)
             for name in ["近臂","远臂"] {
                 let chain=try XCTUnwrap(rig.drawnLimbs[name])
                 let elbow=saved.bones[chain[1]]
