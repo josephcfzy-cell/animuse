@@ -416,6 +416,79 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         XCTAssertThrowsError(try DirectorDrawing.requireOriginalViewIdentity(changed,against:primary,angle:.front))
     }
 
+    func testRetakeProtectsPaintedEyeSpacingIrisSidesAndCostumeOrder() throws {
+        let groups=[[5,2,1,1],[8,2,1,1]]
+        var paths=frontHead
+        paths[9]="873935"+String(paths[9].dropFirst(6))
+        let original=try turnArt(head:paths,eyes:groups)
+        let head=try XCTUnwrap(original.firstIndex { $0.joint=="头" })
+        let measurements=try DirectorDrawing.originalViewModelSheet(original)
+        XCTAssertTrue(measurements.contains("Visible eye centres"))
+        XCTAssertTrue(measurements.contains("近臂 two long bones"))
+        XCTAssertTrue(measurements.contains("近袖口 visible trim"))
+        let reversed=try turnArt(head:paths,eyes:Array(groups.reversed()))
+        XCTAssertNoThrow(try DirectorDrawing.requireOriginalRetake(reversed,against:original))
+        paths[6]="873935"+String(paths[6].dropFirst(6))
+        paths[9]="1A273B"+String(paths[9].dropFirst(6))
+        let swapped=try turnArt(head:paths,eyes:groups)
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalRetake(swapped,against:original)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("虹膜"))
+        }
+        func shifted(_ dx:Double) throws -> [DirectorPart] {
+            var parts=original,art=original[head].art
+            for i in 5...10 {
+                let eye=VectorArt(shapes:[art.shapes[i]])
+                art.shapes[i]=eye.transformed(by:.translation(Vec2(i<8 ? dx : -dx,0))).shapes[0]
+            }
+            parts[head]=parts[head].withArt(art).withEyes(original[head].eyeGroups)
+            XCTAssertEqual(parts[head].eyeGroups?.count,2)
+            return parts
+        }
+        let close=try shifted(9),touchup=try shifted(1)
+        XCTAssertNoThrow(try DirectorDrawing.requireOriginalRetake(touchup,against:original))
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalRetake(close,against:original)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("眼距"))
+        }
+        let cuff=try XCTUnwrap(original.firstIndex { $0.joint=="近袖口" })
+        func striped(_ upper:String,_ lower:String) -> [DirectorPart] {
+            var parts=original
+            parts[cuff]=DirectorPart("近袖口",56,-192,"""
+            \(upper) M 37 -205 L 75 -205 L 75 -195 L 37 -195 Z
+            \(lower) M 37 -195 L 75 -195 L 75 -185 L 37 -185 Z
+            """)
+            return parts
+        }
+        let approved=striped("60483B","CC9E66")
+        XCTAssertNoThrow(try DirectorDrawing.requireOriginalRetake(striped("64473D","CE9F67"),against:approved))
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalRetake(striped("CC9E66","60483B"),against:approved)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("近袖口"))
+        }
+    }
+
+    func testOriginalHingeSplitSurvivesSmallCorrectionsAndRejectsDrift() throws {
+        let primary=try turnArt()
+        let front=try turnArt(head:frontHead,eyes:[[5,2,1,0],[8,2,1,0]])
+        let arm=try XCTUnwrap(front.firstIndex { $0.joint=="近臂" })
+        let original=try XCTUnwrap(front[arm].limb)
+        func changing(_ hinge:Vec2) -> [DirectorPart] {
+            var result=front
+            result[arm]=front[arm].withLimb(.init(hinge:hinge,tip:original.tip,end:original.end))
+            return result
+        }
+        let good=changing(original.hinge+Vec2(1,-2))
+        XCTAssertNoThrow(try DirectorDrawing.requireOriginalViewIdentity(good,against:primary,angle:.front))
+        let bad=changing(front[arm].pivot+Vec2(12,41))
+        let chain=try XCTUnwrap(bad[arm].limb)
+        XCTAssertTrue(chain.valid(from:bad[arm].pivot,in:bad[arm].art.bounds))
+        XCTAssertLessThan(abs(original.hinge.y-chain.hinge.y),40)
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalViewIdentity(bad,against:primary,angle:.front)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("肘"))
+        }
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalRetake(bad,against:front))
+        let lost=try turnArt(head:frontHead,eyes:[[5,2,1,0],[8,2,1,0]],omitNearArmChain:true)
+        XCTAssertThrowsError(try DirectorDrawing.requireOriginalRetake(lost,against:front))
+    }
+
     func testDirectionalFinishKeepsTheDrawingAndDoesNotStackOnResume() throws {
         let parts=try decode(DirectorDrawing.self,fields(OriginalArtAcceptanceFixture.character)).parts()
         var look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",

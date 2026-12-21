@@ -789,7 +789,16 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
             paths[4]="EDA26E M -2 -110 L 2 -110 L -4 -89 L -8 -89 Z"
         })
         let wrongOrder=try hand(fingerDrawing { rows,_ in rows.swapAt(1,2) })
-        for arm in [gap,crossed,wrongOrder] {
+        let detached=try hand(fingerDrawing { _,paths in
+            // The wrist and the five roots are individually painted, but
+            // the palm stops six units short of the wrist support.
+            paths[1]="EDA26E M -15 -120 L 15 -120 L 15 -104 L -15 -104 Z"
+        })
+        let webbed=try hand(fingerDrawing { _,paths in
+            // Centre lines still have valid spacing and endpoints.
+            paths.append("EDA26E M -10 -109 L 15 -109 L 15 -88 L -10 -88 Z")
+        })
+        for arm in [gap,crossed,wrongOrder,detached,webbed] {
             XCTAssertEqual(arm.fingers?.count,5,"The original endpoint and binding checks alone still pass")
             XCTAssertThrowsError(try DirectorDrawing.requireOpenHand(arm))
             XCTAssertThrowsError(try DirectorDrawing.requireOpenHand(arm.lookingLeft()))

@@ -341,3 +341,78 @@ for sign in (1,-1):
             return .5+((p[0]+39*sign)/6*dx+(p[1]+270.5)/37*dy)/hypot(dx,dy)
         assert depth(root)>.698 and depth(tip)<.682
 print("PASS strand and fold reference: visible, fully hidden and locally occluded shine, four fold orientations")
+
+# Keep the reference tied to the actual repair path, even for actors
+# without a second angle. Test geometry separately from source wiring.
+ordered(service, "func redrawOriginalActor(", "description += try DirectorDrawing.originalViewModelSheet(parts)",
+        "func validateParts(", "requireOriginalArtQuality(parts)",
+        "requireOriginalRetake(parts,against:priorDrawing,addingSpeech:addingSpeech)",
+        "try repaired.validateAngle(")
+ordered(drawing, "func requireOpenHand(", "try connectedPalm(", "guard separated else")
+ordered(drawing, "func requireOriginalRetake(", "try checkBones(", "try checkEyes(",
+        "try checkCostume(", "func requireOriginalViewIdentity(", "try checkBones(",
+        "try checkCostume(", "try checkEyes(")
+for name in ("testRetakeProtectsPaintedEyeSpacingIrisSidesAndCostumeOrder",
+             "testOriginalHingeSplitSurvivesSmallCorrectionsAndRejectsDrift"):
+    assert "func "+name+"() throws" in art and name in section(runner,"EXTRA = PRODUCTION","\ndef ")
+
+pieces=json.loads(re.search(r'static let character = #"""(.*?)"""#',art,re.S).group(1))["pieces"]
+arm=next(piece for piece in pieces if piece["part"]=="近臂")
+shoulder=arm["x"],arm["y"]
+elbow,wrist=arm["limb"][:2],arm["limb"][2:4]
+def split_at(joint,scale):
+    def length(a,b):
+        return hypot(scale*(a[0]-b[0]),abs(scale)*(a[1]-b[1]))
+    upper,lower=length(shoulder,joint),length(joint,wrist)
+    return upper/(upper+lower)
+
+head_width=bounds(r for _,r in front_inks)[2]
+for scale in (-1.8,-1,0.75,1,2):
+    reference=split_at(elbow,1)
+    for joint,ok in (((elbow[0]+1,elbow[1]-2),True),((shoulder[0]+12,shoulder[1]+41),False)):
+        assert abs(joint[1]-elbow[1])<40
+        for limit in (.10,.16):
+            assert (abs(split_at(joint,scale)-reference)<=limit)==ok
+    for shift,ok in ((1,True),(9,False)):
+        def eye_gap(dx):
+            xs=sorted(scale*(x+offset) for (x,_),offset in zip(front_eyes,(dx,-dx)))
+            return (xs[1]-xs[0])/(abs(scale)*head_width)
+        assert (abs(eye_gap(shift)-eye_gap(0))<=.075)==ok
+
+# Same pigment counts can describe opposite trim designs.
+def trim(rows):
+    paths=[contour(f"{ink} M 37 {y} L 75 {y} L 75 {y+10} L 37 {y+10} Z")
+           for y,ink in zip((-205,-195),rows)]
+    return [visible(paths,x+.5,y+.5) for y in range(-205,-185) for x in range(37,75)]
+stripe=trim(("60483B","CC9E66"))
+flipped=trim(("CC9E66","60483B"))
+assert Counter(stripe)==Counter(flipped)
+def separation(samples):
+    def level(ink):
+        return sum(i//38+.5 for i,p in enumerate(samples) if p==ink)/samples.count(ink)/20
+    return level("60483B")-level("CC9E66")
+assert separation(stripe)<-.24 and separation(flipped)>.24
+
+# Independent unit-grid flood fill, with the digits excluded from palm
+# support. Every landmark is painted even in the disconnected example.
+for sign in (1,-1):
+    bases=[sign*x for x in (-12,-6,0,6,12)]
+    for top,ok in ((-135,True),(-120,False)):
+        paint={(x,y) for x in range(-15,16) for y in range(-140,-103) if y<=-126 or y>=top}
+        sites={(0,-130),(0,-108)} | {(x,-108) for x in bases}
+        assert sites<=paint
+        reached={(0,-130)}
+        todo=list(reached)
+        while todo:
+            x,y=todo.pop()
+            for p in ((x-1,y),(x+1,y),(x,y-1),(x,y+1)):
+                if p in paint and p not in reached:
+                    reached.add(p)
+                    todo.append(p)
+        assert (sites<=reached)==ok
+    for web in (False,True):
+        for a,b in zip(bases[1:],bases[2:]):
+            gap=[(a+b)/2+d for d in (-.5,0,.5)]
+            assert all(min(abs(x-base) for base in bases)>2 and
+                       not (web and -10<=x*sign<=15) for x in gap)==(not web)
+print("PASS retake reference: five signed scales, eye spacing, elbow split, reversed trim and mirrored palm defects")

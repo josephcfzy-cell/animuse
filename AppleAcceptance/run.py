@@ -83,6 +83,8 @@ EXTRA = PRODUCTION + (
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testDirectionalFinishKeepsTheDrawingAndDoesNotStackOnResume",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testPropValueContrastMustBelongToAdjoiningPlanesOnTheSubject",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalViewsKeepPaintedIdentityThroughNativeAngleSwitchAndReopen",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testRetakeProtectsPaintedEyeSpacingIrisSidesAndCostumeOrder",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalHingeSplitSurvivesSmallCorrectionsAndRejectsDrift",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalCrossViewRejectsCoveredEyesWrongActorAndHiddenPalette",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalCharacterPreservesRealEditablePartsAndRejectsFlatOrUnpaintedBind",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalSceneryInstallsMeasuredPlanesAndRejectsFlatOrOccludedDepth",

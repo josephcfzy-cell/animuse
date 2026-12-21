@@ -4228,7 +4228,7 @@ extension DirectorService {
             parts.map { "\($0.joint)=\($0.art.shapes.count)" }.joined(separator:", ") : ""
         var specification = (patch == nil ? full+pairing : DirectorDrawing.Retouch.instructions)+"\n"+scope.directions
         if board.originalLook != nil {
-            specification += "\nIn this original-art repair keep the same visible material bands, original cervical and limb registration, and existing readable facial ink. Keep the approved front/rear designs registered to this primary view. Apply only the requested revision."
+            specification += "\nIn this original-art repair keep the same visible material bands, original cervical and limb registration, and existing readable facial ink. Keep the approved front/rear designs registered to this primary view. On this same view preserve eye spacing, left/right iris assignments, elbow and knee proportions, and the vertical order of visible trim colours. Apply only the requested revision."
         }
         let fingerArms = DirectorPart.fingerArms(parts)
         if patch == nil && !fingerArms.isEmpty {
@@ -4243,6 +4243,9 @@ extension DirectorService {
             + (patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
         if !wardrobe.isEmpty {
             description += "\nDo not alter the app-approved costume. Current pigment takes precedence over historical color prose: "+DirectorWardrobe.paletteFact(wardrobe)
+        }
+        if board.originalLook != nil {
+            description += try DirectorDrawing.originalViewModelSheet(parts)
         }
         let priorDrawing = parts
         if !speaking,patch == nil,parts.contains(where:{ $0.eyeGroups != nil }) {
@@ -4260,6 +4263,7 @@ extension DirectorService {
             if modelParts != nil { try master.validate(parts) }
             if board.originalLook != nil {
                 try DirectorDrawing.requireOriginalArtQuality(parts)
+                try DirectorDrawing.requireOriginalRetake(parts,against:priorDrawing,addingSpeech:addingSpeech)
                 let repaired=try DirectorIdentityAnchor(parts:parts)
                 for angle in DirectorBoard.ActorAngle.allCases {
                     guard let retained=existingAngles[angle] else { continue }

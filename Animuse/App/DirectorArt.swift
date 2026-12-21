@@ -1562,7 +1562,7 @@ struct DirectorDrawing:Decodable {
 
     static let originalQualityInstructions = """
 
-    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Use a flowing line of action, distinct shoulder and hip angles and naturally tapering limbs. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Shape a few narrow, darker fabric planes following tension from waist, elbow or shoulder, with a long edge tapering back into the same material. Keep open hand digits separate and uncrossed in thumb-to-little order, with continuous paint along each finger axis. Do not mark a clenched hand as five open fingers. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. Where eyes are visible, use a curved upper lid with a clear arch, an individually drawn iris inset from the eye white, and a separate expressive tapered brow. Leave a clean gap between brow and lid. In close shots, give the iris room to move with its own solid contour, distinct from a hand-painted glint. If the hairstyle allows, separate a few long tapered locks drawn from root to tip and mark them with the existing hair schema. Keep one continuous base colour along each intended moving strand. Mark only visible eyes; preserve their scale, spacing and iris pigment in the front view. Use the prescribed eyeGroups or faceInk schema, never both on the same head. Leave eyes unmarked for deliberate silhouettes and hidden faces. A directional local finish may add one restrained extra plane to exposed detail fills without cel. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
+    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Use a flowing line of action, distinct shoulder and hip angles and naturally tapering limbs. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Shape a few narrow, darker fabric planes following tension from waist, elbow or shoulder, with a long edge tapering back into the same material. For an open hand draw a single connected palm under the fingers from wrist through every knuckle, with visible gaps between adjacent extended fingertips. Never use tiny disconnected islands under the finger roots. Keep open hand digits separate and uncrossed in thumb-to-little order, with continuous paint along each finger axis. Do not mark a clenched hand as five open fingers. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. Where eyes are visible, use a curved upper lid with a clear arch, an individually drawn iris inset from the eye white, and a separate expressive tapered brow. Leave a clean gap between brow and lid. In close shots, give the iris room to move with its own solid contour, distinct from a hand-painted glint. If the hairstyle allows, separate a few long tapered locks drawn from root to tip and mark them with the existing hair schema. Keep one continuous base colour along each intended moving strand. Mark only visible eyes; preserve their scale, spacing and iris pigment in the front view. Use the prescribed eyeGroups or faceInk schema, never both on the same head. Leave eyes unmarked for deliberate silhouettes and hidden faces. A directional local finish may add one restrained extra plane to exposed detail fills without cel. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
     """
 
     private struct Pigment:Hashable {
@@ -1774,12 +1774,89 @@ struct DirectorDrawing:Decodable {
         }
     }
 
+    /// A dot under each landmark is insufficient. Walk one connected
+    /// region of non-digit paint from the wrist to the palm and knuckles.
+    /// Rasterize only a bounded local patch; four-neighbour adjacency
+    /// excludes islands touching at a single corner.
+    private static func connectedPalm(_ part:DirectorPart,digits:[DirectorPart.Finger],paint:[ArtProbe]) throws -> Bool {
+        guard let wrist=part.limb?.tip,let palm=part.limb?.end else { return false }
+        var used=Set<Int>()
+        for d in digits {
+            guard let slots=d.slots(in:part.art) else { return false }
+            used.formUnion(slots)
+        }
+        let sites=[wrist,palm]+digits.map(\.base)
+        let box=Rect.bounding(points:sites)
+        let span=max(box.width,box.height)
+        guard span.isFinite,span>0,span<=1024 else { return false }
+        let step=max(0.75,span/96)
+        let width=Int(ceil(box.width/step))+18,height=Int(ceil(box.height/step))+18
+        let origin=Vec2(box.minX,box.minY)-Vec2(8.5,8.5)*step
+        var cells=Array(repeating:false,count:width*height)
+        for plane in paint where !used.contains(plane.slot) && plane.field != nil {
+            try Task.checkCancellation()
+            let ring=plane.ring,bounds=plane.bounds
+            guard let tail=ring.last else { continue }
+            for row in 0..<height {
+                let y=origin.y+Double(row)*step
+                guard y>=bounds.minY,y<bounds.maxY else { continue }
+                var edges=[(Double,Int)](),a=tail
+                for b in ring {
+                    if (a.y<=y && y<b.y) || (b.y<=y && y<a.y) {
+                        let x=a.x+(y-a.y)*(b.x-a.x)/(b.y-a.y)
+                        edges.append((x,b.y>a.y ? 1 : -1))
+                    }
+                    a=b
+                }
+                edges.sort { $0.0<$1.0 }
+                var winding=0,cursor=0
+                for col in 0..<width {
+                    let x=origin.x+Double(col)*step
+                    while cursor<edges.count,edges[cursor].0<=x {
+                        winding+=edges[cursor].1
+                        cursor+=1
+                    }
+                    if winding != 0 { cells[row*width+col]=true }
+                }
+            }
+        }
+        let anchors=sites.map { p -> Set<Int> in
+            let x=Int(((p.x-origin.x)/step).rounded()),y=Int(((p.y-origin.y)/step).rounded())
+            var hits=Set<Int>()
+            for row in (y-1)...(y+1) {
+                for col in (x-1)...(x+1) where cells[row*width+col] { hits.insert(row*width+col) }
+            }
+            return hits
+        }
+        for seed in anchors[0] where cells[seed] {
+            var queue=[seed],j=0
+            cells[seed]=false
+            while j<queue.count {
+                if j.isMultiple(of:256) { try Task.checkCancellation() }
+                let index=queue[j]
+                j+=1
+                for n in [index-width,index+width,index-1,index+1] where cells.indices.contains(n) &&
+                    cells[n] && abs(n%width-index%width)<=1 {
+                    cells[n]=false
+                    queue.append(n)
+                }
+            }
+            let component=Set(queue)
+            if anchors.allSatisfy({ !$0.isDisjoint(with:component) }) { return true }
+        }
+        return false
+    }
+
     /// The five rows describe an open rest pose, not the final clenched
     /// pose. Verify actual finger bodies independently of nail highlights.
     static func requireOpenHand(_ part:DirectorPart) throws {
         guard let digits=part.fingers else { return }
         let bad=DirectionFailure("原画精制 · \(part.joint)张开的手指须各自从掌面连到指尖，四指按顺序展开，拇指和小指不能异常拉长。请重绘交叉、重叠或断开的手指。")
         guard digits.count==5,part.withFingers(digits).fingers==digits else { throw bad }
+        let paint=try artPainter([part],angle:nil)
+        guard try connectedPalm(part,digits:digits,paint:paint) else {
+            throw DirectionFailure("原画精制 · \(part.joint)腕点、掌心与五个指根没有连成同一片掌面。请在手指下补齐连续掌面，不能用孤立色点托住指根。")
+        }
         let across=digits[4].base-digits[1].base
         guard across.length>=4 else { throw bad }
         let row=across.normalized
@@ -1795,6 +1872,25 @@ struct DirectorDrawing:Decodable {
             let shape=part.art.shapes[digit.first],ring=LiveCloth.polygon(shape)
             return ArtProbe(slot:digit.first,layer:part.joint,owner:part.joint,ring:ring,
                             bounds:Rect.bounding(points:ring),field:TonalField(shape))
+        }
+        // Non-crossing centre lines can still describe a mitten. Require
+        // a visible interval of negative space near each adjacent pair.
+        for i in 1..<4 {
+            let a=digits[i],b=digits[i+1]
+            let separated=[0.70,0.82,0.92].contains { t in
+                let p=a.base.lerp(a.tip,t),q=b.base.lerp(b.tip,t)
+                var clear=0
+                for j in 1..<16 {
+                    let mark=p.lerp(q,Double(j)/16)
+                    if paint.contains(where:{ $0.contains(mark) }) { clear=0 }
+                    else { clear+=1 }
+                    if clear>=2 { return true }
+                }
+                return false
+            }
+            guard separated else {
+                throw DirectionFailure("原画精制 · \(part.joint)相邻手指的外轮廓连成一片。请在张开手的指尖之间保留空隙，握拳或并指请省略 fingers。")
+            }
         }
         for (i,digit) in digits.enumerated() {
             try Task.checkCancellation()
@@ -2509,7 +2605,7 @@ struct DirectorDrawing:Decodable {
 
     static let originalViewInstructions = """
 
-    ORIGINAL ANGLE REGISTRATION. Use the accepted primary model sheet and actual visible material bands below. Draw a distinct native front or rear view of the SAME individual; not a mirror, crop, translation or flat recolour. Preserve the recurring upper hair/hat material and the upper and lower torso material families at approximately the same body heights. Match these actual broad visible bands, not colour chips hidden under later contours. Keep the normal neck and shoulder registration; edit the foreshortening rather than moving body landmarks vertically. If front, carry forward the measured eye line and real editable eye paint below the brow. Match the supplied visible iris colours on the moving iris fills, retaining different colours for differently coloured eyes. Keep any glint separate. If rear, paint the back of the head and omit every eyeGroups/face marker; front facial skin, cheek plane and front-only adornments need not be visible. A rear plate still has to have its OWN readable connected hair/hat and body shadow planes. Keep only the same named costume and existing joint anatomy; do not introduce a replacement character, new garment, or background.
+    ORIGINAL ANGLE REGISTRATION. Use the accepted primary model sheet and actual visible material bands below. Draw a distinct native front or rear view of the SAME individual; not a mirror, crop, translation or flat recolour. Preserve the recurring upper hair/hat material and the upper and lower torso material families at approximately the same body heights. Match these actual broad visible bands, not colour chips hidden under later contours. Keep the normal neck and shoulder registration. Use the measured two-segment proportions for long bones and preserve the vertical ordering of clearly visible costume trim. Adapt the horizontal projection of joints for foreshortening. If front, carry forward the measured eye line and real editable eye paint below the brow. Match the supplied visible iris colours on the moving iris fills, retaining different colours for differently coloured eyes. Keep any glint separate. If rear, paint the back of the head and omit every eyeGroups/face marker; front facial skin, cheek plane and front-only adornments need not be visible. A rear plate still has to have its OWN readable connected hair/hat and body shadow planes. Keep only the same named costume and existing joint anatomy; do not introduce a replacement character, new garment, or background.
     """
 
     private struct ViewBand {
@@ -2521,6 +2617,39 @@ struct DirectorDrawing:Decodable {
             return palette.filter { $0.value>=minimum }.sorted { a,b in
                 a.value==b.value ? a.key.hex<b.key.hex : a.value>b.value
             }.map(\.key)
+        }
+
+        var heights=[Pigment:Double]()
+        func centre(_ colour:Pigment) -> Double {
+            (heights[colour] ?? 0)/Double(max(1,palette[colour] ?? 0))
+        }
+        var orderedColours:[Pigment] {
+            certain.sorted { a,b in
+                let x=centre(a),y=centre(b)
+                return x==y ? a.hex<b.hex : x<y
+            }
+        }
+
+        // Two distinct and well separated visible trim colours must not
+        // swap places. Ignore ambiguous pigment matches and small details.
+        func keepsOrder(in next:Self) -> Bool {
+            guard count>=64,next.count>=64 else { return true }
+            let old=certain,new=next.certain
+            func mate(_ c:Pigment) -> Pigment? {
+                let candidates=new.filter { $0.distance(c)<=36 }
+                guard candidates.count==1,let one=candidates.first,
+                      old.filter({ $0.distance(one)<=36 }).count==1 else { return nil }
+                return one
+            }
+            for (i,a) in old.enumerated() {
+                guard let x=mate(a) else { continue }
+                for b in old.prefix(i) {
+                    guard let y=mate(b) else { continue }
+                    let before=centre(a)-centre(b),after=next.centre(x)-next.centre(y)
+                    if abs(before)>=0.24,abs(after)>=0.24,before*after<0 { return false }
+                }
+            }
+            return true
         }
 
         func matches(_ proposal:Self,sourcePercent:Int = 45,viewPercent:Int = 55) -> Bool {
@@ -2549,6 +2678,7 @@ struct DirectorDrawing:Decodable {
                       let pigment=front.field?.at(point,in:front.bounds) else { continue }
                 samples.palette[pigment,default:0] += 1
                 samples.y += point.y
+                samples.heights[pigment,default:0] += s
             }
         }
         return samples
@@ -2564,6 +2694,53 @@ struct DirectorDrawing:Decodable {
         ]
     }
 
+    /// Only neutral rigs with clearly extended long bones can serve as
+    /// a reliable proportion reference. The artist sets the ratios.
+    private struct BoneMeasure {
+        let length:Double
+        let split:Double
+        let upright:Bool
+        init?(_ part:DirectorPart,height:Double,minimumSpan:Double=40) {
+            guard let limb=part.limb,height.isFinite,height>0 else { return nil }
+            let a=limb.hinge-part.pivot,b=limb.tip-limb.hinge
+            let span=a.length+b.length
+            guard span.isFinite,span>=minimumSpan,a.length>=8,b.length>=8 else { return nil }
+            split=a.length/span
+            length=span/height
+            upright=abs(a.y)>=0.70*a.length && abs(b.y)>=0.70*b.length && a.y*b.y>0
+        }
+    }
+
+    private static let longLimbs=["近臂","远臂","近腿","远腿"]
+    private static let costumeStrips=["衣领","腰封","近袖口","远袖口"]
+
+    private static func checkBones(_ original:[DirectorPart],_ revised:[DirectorPart],sameView:Bool) throws {
+        let left=VectorArt(shapes:original.flatMap { $0.art.shapes }).bounds.height
+        let right=VectorArt(shapes:revised.flatMap { $0.art.shapes }).bounds.height
+        for label in longLimbs {
+            guard let old=original.first(where:{ $0.joint==label }),let new=revised.first(where:{ $0.joint==label }),
+                  let a=BoneMeasure(old,height:left) else { continue }
+            if sameView,let chain=old.limb {
+                guard let next=new.limb,chain.end==nil || next.end != nil else {
+                    throw DirectionFailure("原画精制 · 返修后\(label)丢失原有骨链或末端标记，请保留原有绑定。")
+                }
+            }
+            // Allow a small retouch to move just below the reference cutoff.
+            guard let b=BoneMeasure(new,height:right,minimumSpan:sameView ? 16 : 40) else {
+                if sameView { throw DirectionFailure("原画精制 · 返修后\(label)的长骨过短，无法与主稿核对。") }
+                continue
+            }
+            // Width can legitimately change in the front/back projection.
+            guard sameView || (a.upright && b.upright) else { continue }
+            let ratio=b.length/a.length
+            guard abs(a.split-b.split)<=(sameView ? 0.10 : 0.16),
+                  (sameView ? 0.78...1.28 : 0.68...1.47).contains(ratio) else {
+                let joint=label.hasSuffix("臂") ? "肘" : "膝"
+                throw DirectionFailure("原画精制 · \(label)的\(joint)关节分段或相对长度偏离主稿。请把\(joint)点放在两段骨长之和的约 \(Int((a.split*100).rounded()))% 处，保留原角色比例。")
+            }
+        }
+    }
+
     /// Send verified material bands as existing model-sheet facts only.
     /// No original SVG, assets, production text or private device paths.
     static func originalViewModelSheet(_ original:[DirectorPart]) throws -> String {
@@ -2577,6 +2754,24 @@ struct DirectorDrawing:Decodable {
             guard band.count>=32,!band.certain.isEmpty else { return nil }
             return label+": "+band.certain.prefix(4).map(\.hex).joined(separator:", ")
         }
+        let height=VectorArt(shapes:original.flatMap { $0.art.shapes }).bounds.height
+        for label in longLimbs {
+            guard let part=original.first(where:{ $0.joint==label }),let bone=BoneMeasure(part,height:height),
+                  bone.length.isFinite,bone.length<10 else { continue }
+            let span=Int((bone.length*100).rounded()),split=Int((bone.split*100).rounded())
+            lines.append("\(label) two long bones: \(span)% of full height, hinge at \(split)% along chain, excluding palm/toe")
+        }
+        for label in costumeStrips {
+            guard let item=original.first(where:{ $0.joint==label }) else { continue }
+            let band=try viewBand(item,painter:painter,rows:0...1,columns:0...1)
+            guard band.count>=24,!band.certain.isEmpty else { continue }
+            lines.append("\(label) visible trim, top to bottom: "+band.orderedColours.prefix(3).map(\.hex).joined(separator:", "))
+        }
+        let centres=eyeCentres(head,painter)
+        if !centres.isEmpty,centres.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) {
+            let points=centres.map { "\(Int(($0.x*100).rounded()))%,\(Int(($0.y*100).rounded()))%" }
+            lines.append("Visible eye centres x,y from head top left: "+points.joined(separator:" / ")+". Adapt x for a new angle.")
+        }
         let irises=visibleIrisSwatches(head,painter:painter)
         if !irises.isEmpty { lines.append("visible iris fills: "+irises.map(\.hex).joined(separator:", ")) }
         return lines.isEmpty ? "" : "\nMeasured visible materials in the approved primary drawing: "+lines.joined(separator:" / ")
@@ -2587,8 +2782,13 @@ struct DirectorDrawing:Decodable {
     /// sitting on another moving shape.
     private static func visibleEyePaint(_ contour:Range<Int>,in box:Rect,painter:[ArtProbe],
                                         matching pigment:Pigment? = nil) -> Int {
-        guard !box.isEmpty else { return 0 }
-        var seen=0
+        visibleEyePoints(contour,in:box,painter:painter,matching:pigment).count
+    }
+
+    private static func visibleEyePoints(_ contour:Range<Int>,in box:Rect,painter:[ArtProbe],
+                                         matching pigment:Pigment? = nil) -> [Vec2] {
+        guard !box.isEmpty else { return [] }
+        var seen=[Vec2]()
         for y in 0..<6 {
             for x in 0..<6 {
                 let p=Vec2(box.minX+box.width*(Double(x)+0.5)/6,box.minY+box.height*(Double(y)+0.5)/6)
@@ -2599,7 +2799,7 @@ struct DirectorDrawing:Decodable {
                           ($0.layer != "头" || !contour.contains($0.slot)) && $0.contains(p,includeEdge:false)
                       }),below.owner=="头",let substrate=below.field?.at(p,in:below.bounds),
                       pigment==nil || active==pigment,active.distance(substrate)>=14 else { continue }
-                seen += 1
+                seen.append(p)
             }
         }
         return seen
@@ -2610,7 +2810,8 @@ struct DirectorDrawing:Decodable {
     private static func visibleIrisSwatches(_ head:DirectorPart,painter:[ArtProbe]) -> [Pigment] {
         guard let groups=head.eyeGroups ?? head.profileEye.map({ [$0] }),
               head.withEyes(groups).eyeGroups==groups else { return [] }
-        return groups.compactMap { group -> Pigment? in
+        return groups.sorted { ($0.boxes(in:head.art)?.eye.center.x ?? 0) <
+                               ($1.boxes(in:head.art)?.eye.center.x ?? 0) }.compactMap { group -> Pigment? in
             guard group.pupil>0,group.range(in:head.art) != nil else { return nil }
             let i=group.first+group.eye-group.pupil
             guard let iris=painter.first(where:{ $0.layer==head.joint && $0.slot==i }) else { return nil }
@@ -2646,6 +2847,91 @@ struct DirectorDrawing:Decodable {
             }
             return count+1
         }
+    }
+
+    // Centroids are measured on the visible, contrasting paint of each
+    // registered eye. A large hidden contour cannot artificially widen
+    // the face. Keep a common head-relative scale across sizes.
+    private static func eyeCentres(_ head:DirectorPart,_ painter:[ArtProbe]) -> [Vec2] {
+        let box=head.art.bounds
+        guard !box.isEmpty,let groups=head.eyeGroups ?? head.profileEye.map({ [$0] }),
+              head.withEyes(groups).eyeGroups==groups else { return [] }
+        return groups.compactMap { group -> Vec2? in
+            guard let eye=group.boxes(in:head.art)?.eye else { return nil }
+            let points=visibleEyePoints(group.first..<(group.first+group.eye),in:eye,painter:painter)
+            guard points.count>=3 else { return nil }
+            let c=points.reduce(Vec2.zero,+)/Double(points.count)
+            return Vec2((c.x-box.minX)/box.width,(c.y-box.minY)/box.height)
+        }.sorted { $0.x<$1.x }
+    }
+
+    private static func checkEyes(_ old:DirectorPart,_ new:DirectorPart,model:[ArtProbe],current:[ArtProbe],
+                                  sameView:Bool,addingSpeech:Bool=false) throws {
+        let a=eyeCentres(old,model),b=eyeCentres(new,current)
+        guard !a.isEmpty else { return }
+        let bad=DirectionFailure("原画精制 · 眼睛位置或眼距偏离主稿。请按原角色可见眼睛的中心位置重绘，保持双眼间距和眼线高度。")
+        guard !b.isEmpty else { throw bad }
+        if sameView && !addingSpeech {
+            guard a.count==b.count,zip(a,b).allSatisfy({ abs($0.x-$1.x)<=0.12 && abs($0.y-$1.y)<=0.085 }) else { throw bad }
+        }
+        let yA=a.reduce(0.0) { $0+$1.y }/Double(a.count)
+        let yB=b.reduce(0.0) { $0+$1.y }/Double(b.count)
+        guard abs(yA-yB)<=0.11 else { throw bad }
+        if a.count==2,b.count==2 {
+            let gap=a[1].x-a[0].x,next=b[1].x-b[0].x
+            guard abs(gap-next)<=(sameView ? 0.075 : 0.14) else { throw bad }
+        }
+        guard sameView else { return }
+        let iris=visibleIrisSwatches(old,painter:model),repaired=visibleIrisSwatches(new,painter:current)
+        guard !iris.isEmpty else { return }
+        // On the SAME plate a mirrored pair changes a heterochromatic
+        // character. A conversion to a speaking profile may show one eye.
+        let matches=addingSpeech && iris.count != repaired.count ?
+            !repaired.isEmpty && matchesIrises(iris,repaired) :
+            iris.count==repaired.count && zip(iris,repaired).allSatisfy({ $0.distance($1)<=36 })
+        guard matches else {
+            throw DirectionFailure("原画精制 · 返修后可见虹膜的底色或左右顺序改变。请保留原有可动虹膜、左右瞳色和高光分层。")
+        }
+    }
+
+    private static func checkCostume(_ a:[String:DirectorPart],_ b:[String:DirectorPart],
+                                     model:[ArtProbe],current:[ArtProbe],key:String) throws -> Int {
+        var details=0
+        // A rear view may legitimately hide its front collar or buckle.
+        // When a separately authored strip really shows in both views,
+        // compare the pigments and height of the visible strip (not hidden art).
+        for label in costumeStrips {
+            guard let first=a[label],let second=b[label],let owner=DirectorPartLayout.owners[label],
+                  let pa=a[owner],let pb=b[owner],pa.art.bounds.height>0,pb.art.bounds.height>0 else { continue }
+            let band=try viewBand(first,painter:model,rows:0...1,columns:0...1)
+            let rest=try viewBand(second,painter:current,rows:0...1,columns:0...1)
+            guard band.count>=24,rest.count>=24 else { continue }
+            let heightA=(band.y/Double(band.count)-pa.pivot.y)/pa.art.bounds.height
+            let heightB=(rest.y/Double(rest.count)-pb.pivot.y)/pb.art.bounds.height
+            guard abs(heightA-heightB)<=0.20,band.matches(rest,sourcePercent:40,viewPercent:45),
+                  band.keepsOrder(in:rest) else {
+                throw DirectionFailure("原画精制 · \(key)可见的\(label)饰边色或佩戴高度偏离主稿。")
+            }
+            details += 1
+        }
+        return details
+    }
+
+    /// A primary retake may have no front/rear plate to compare against.
+    /// Register the replacement directly to the previously accepted cutout.
+    static func requireOriginalRetake(_ revised:[DirectorPart],against original:[DirectorPart],
+                                       addingSpeech:Bool=false) throws {
+        try DirectorPartLayout.check(original)
+        try DirectorPartLayout.check(revised)
+        let a=Dictionary(uniqueKeysWithValues:original.map { ($0.joint,$0) })
+        let b=Dictionary(uniqueKeysWithValues:revised.map { ($0.joint,$0) })
+        guard let old=a["头"],let new=b["头"],Set(a.keys)==Set(b.keys) else {
+            throw DirectionFailure("原画精制 · 返修必须保留定稿部件。")
+        }
+        try checkBones(original,revised,sameView:true)
+        let model=try artPainter(original,angle:nil),current=try artPainter(revised,angle:nil)
+        try checkEyes(old,new,model:model,current:current,sameView:true,addingSpeech:addingSpeech)
+        _=try checkCostume(a,b,model:model,current:current,key:"返修")
     }
 
     /// An opt-in supplement to native distinct-portrait, exact rig/joint and
@@ -2697,6 +2983,7 @@ struct DirectorDrawing:Decodable {
             }
         }
 
+        try checkBones(original,revised,sameView:false)
         if angle == .back,head.eyeGroups != nil || head.profileEye != nil || head.frontMouths != nil {
             throw DirectionFailure("原画精制 · 背面不能申报正面眼眉原画或口型用眼部标记。")
         }
@@ -2711,23 +2998,7 @@ struct DirectorDrawing:Decodable {
         }
         _ = try verifyOriginalArtQuality(revised,head:head,body:torso,painter:current)
 
-        var details=0
-        // A rear view may legitimately hide its front collar or buckle.
-        // When a separately authored strip really shows in both views,
-        // compare the pigments and height of the visible strip (not hidden art).
-        for label in ["衣领","腰封","近袖口","远袖口"] {
-            guard let first=a[label],let second=b[label],let owner=DirectorPartLayout.owners[label],
-                  let pa=a[owner],let pb=b[owner],pa.art.bounds.height>0,pb.art.bounds.height>0 else { continue }
-            let band=try viewBand(first,painter:model,rows:0...1,columns:0...1)
-            let rest=try viewBand(second,painter:current,rows:0...1,columns:0...1)
-            guard band.count>=24,rest.count>=24 else { continue }
-            let heightA=(band.y/Double(band.count)-pa.pivot.y)/pa.art.bounds.height
-            let heightB=(rest.y/Double(rest.count)-pb.pivot.y)/pb.art.bounds.height
-            guard abs(heightA-heightB)<=0.20,band.matches(rest,sourcePercent:40,viewPercent:45) else {
-                throw DirectionFailure("原画精制 · \(key)可见的\(label)饰边色或佩戴高度偏离主稿。")
-            }
-            details += 1
-        }
+        let details=try checkCostume(a,b,model:model,current:current,key:key)
         var eyes=0
         if angle == .front {
             eyes=visibleEyeCount(head,painter:current)
@@ -2736,6 +3007,7 @@ struct DirectorDrawing:Decodable {
                                 visibleIrisSwatches(head,painter:current)) else {
                 throw DirectionFailure("原画精制 · 正面可见虹膜的颜色偏离主稿。请沿用角色设定中的虹膜色，保留独立的瞳孔和高光。")
             }
+            try checkEyes(sourceHead,head,model:model,current:current,sameView:false)
             if let old=sourceHead.eyeLine,sourceEyes>0 {
                 guard let new=head.eyeLine,eyes>=sourceEyes,abs(old.y-new.y)<=0.11,
                       (0.55...1.8).contains(new.height/old.height) else {
