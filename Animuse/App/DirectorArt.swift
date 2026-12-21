@@ -377,6 +377,8 @@ struct DirectorPart: Codable {
             if let g = reflected.shapes[i].gradient,let stops = g.stops,!g.isRadial,
                let a = g.start,let b = g.end {
                 reflected.shapes[i].gradient = Gradient(stops:stops,start:Vec2(1-a.x,a.y),end:Vec2(1-b.x,b.y))
+            } else if joint=="头",let fill=DirectorDrawing.mirroredFaceShade(reflected.shapes[i]) {
+                reflected.shapes[i].gradient=fill
             }
         }
         var copy = Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:reflected,
@@ -1562,7 +1564,7 @@ struct DirectorDrawing:Decodable {
 
     static let originalQualityInstructions = """
 
-    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Use a flowing line of action, distinct shoulder and hip angles and naturally tapering limbs. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Shape a few narrow, darker fabric planes following tension from waist, elbow or shoulder, with a long edge tapering back into the same material. For an open hand draw a single connected palm under the fingers from wrist through every knuckle, with visible gaps between adjacent extended fingertips. Never use tiny disconnected islands under the finger roots. Keep open hand digits separate and uncrossed in thumb-to-little order, with continuous paint along each finger axis. Do not mark a clenched hand as five open fingers. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. Where eyes are visible, use a curved upper lid with a clear arch, an individually drawn iris inset from the eye white, and a separate expressive tapered brow. Leave a clean gap between brow and lid. In close shots, give the iris room to move with its own solid contour, distinct from a hand-painted glint. If the hairstyle allows, separate a few long tapered locks drawn from root to tip and mark them with the existing hair schema. Keep one continuous base colour along each intended moving strand. Mark only visible eyes; preserve their scale, spacing and iris pigment in the front view. Use the prescribed eyeGroups or faceInk schema, never both on the same head. Leave eyes unmarked for deliberate silhouettes and hidden faces. A directional local finish may add one restrained extra plane to exposed detail fills without cel. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
+    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Use a flowing line of action, distinct shoulder and hip angles and naturally tapering limbs. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Shape a few narrow, darker fabric planes following tension from waist, elbow or shoulder, with a long edge tapering back into the same material. For an open hand draw a single connected palm under the fingers from wrist through every knuckle, with visible gaps between adjacent extended fingertips. Never use tiny disconnected islands under the finger roots. Keep open hand digits separate and uncrossed in thumb-to-little order, with continuous paint along each finger axis. Do not mark a clenched hand as five open fingers. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. When drawing a visible face, start with one broad connected base beneath the eyes through the jaw towards the neck. Describe the temple, cheek and nose with a few deliberate curved planes, keeping the eye sockets clear. Keep moving fringe, eye shapes and mouth poses independent of that base. Retain any intentional face cel shading. Where eyes are visible, use a curved upper lid with a clear arch, an individually drawn iris inset from the eye white, and a separate expressive tapered brow. Leave a clean gap between brow and lid. In close shots, give the iris room to move with its own solid contour, distinct from a hand-painted glint. If the hairstyle allows, separate a few long tapered locks drawn from root to tip and mark them with the existing hair schema. Keep one continuous base colour along each intended moving strand. Mark only visible eyes; preserve their scale, spacing and iris pigment in the front view. Use the prescribed eyeGroups or faceInk schema, never both on the same head. Leave eyes unmarked for deliberate silhouettes and hidden faces. A directional local finish may add one restrained extra plane to exposed detail fills without cel. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
     """
 
     private struct Pigment:Hashable {
@@ -1590,6 +1592,7 @@ struct DirectorDrawing:Decodable {
 
     private enum TonalField {
         case solid(Pigment)
+        case cheek(base:Pigment,shade:Pigment,center:Vec2,radius:Double)
         case glint(base:Pigment,light:Pigment,center:Vec2,radius:Double)
         case band(base:Pigment,light:Pigment,start:Vec2,axis:Vec2,range:ClosedRange<Double>)
         case cel(light:Pigment,shadow:Pigment,start:Vec2,axis:Vec2,edge:Double)
@@ -1601,6 +1604,15 @@ struct DirectorDrawing:Decodable {
             guard let g=shape.gradient else { self = .solid(paint);return }
             // Only recognize the bounded native finishes below. An arbitrary
             // artist gradient must not become evidence for an iris colour.
+            if g.isRadial,let c=g.start,g.end==c,let r=g.radius,(0.42...0.75).contains(r),
+               (0.2...0.8).contains(c.x),(0.12...0.56).contains(c.y),
+               let s=g.stops,s.map(\.offset)==[0,0.88,0.896,1],
+               s[0].hex==s[1].hex,s[2].hex==s[3].hex,Pigment(s[0].hex)==paint,
+               let shade=Pigment(s[3].hex),paint.distance(shade)<=28,
+               21*(paint.r-shade.r)+72*(paint.g-shade.g)+7*(paint.b-shade.b)>=900 {
+                self = .cheek(base:paint,shade:shade,center:c,radius:r)
+                return
+            }
             if g.isRadial,let c=g.start,g.end==c,let r=g.radius,(0.08...0.16).contains(r),
                (0.25...0.75).contains(c.x),(0.25...0.45).contains(c.y),
                let s=g.stops,s.map(\.offset)==[0,0.78,0.80,1],
@@ -1632,6 +1644,9 @@ struct DirectorDrawing:Decodable {
         func at(_ p:Vec2,in box:Rect) -> Pigment {
             switch self {
             case .solid(let rgb): return rgb
+            case .cheek(let base,let shade,let center,let radius):
+                let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
+                return q.distance(to:center)<0.888*radius ? base : shade
             case .glint(let base,let light,let center,let radius):
                 // VectorRasterizer scales the complete radial space to
                 // the current path box, including the squash of a blink.
@@ -1648,6 +1663,13 @@ struct DirectorDrawing:Decodable {
                 return (q-start).dot(axis)/axis.dot(axis)<edge ? light : shadow
             }
         }
+    }
+
+    fileprivate static func mirroredFaceShade(_ shape:VectorShape) -> Gradient? {
+        guard case .cheek(_,_,let center,let radius)? = TonalField(shape),
+              let stops=shape.gradient?.stops else { return nil }
+        let point=Vec2(1-center.x,center.y)
+        return Gradient(stops:stops,start:point,end:point,radial:true,radius:radius)
     }
 
     private struct ArtProbe {
@@ -2027,6 +2049,121 @@ struct DirectorDrawing:Decodable {
             }
         }
         return painter
+    }
+
+    /// Fit one curved cel boundary on the face's existing support fill.
+    /// Coordinates are in the renderer's path box, never the hair/head box.
+    /// No skin-tone classifier, extra contour, or change to faceInk indices.
+    static func finishFaceVolume(_ parts:[DirectorPart],look:DirectorBoard.OriginalLook,
+                                 angle:DirectorBoard.ActorAngle? = nil,previous:[DirectorPart]? = nil) throws
+        -> (parts:[DirectorPart],planes:Int) {
+        try Task.checkCancellation()
+        let unchanged=(parts:parts,planes:0)
+        guard angle != .back,look.key != .diffuse,let tint=DirectorCelPaint.rgb(look.shadow),
+              let index=parts.firstIndex(where:{ $0.joint=="头" }) else { return unchanged }
+        let head=parts[index],box=head.art.bounds
+        guard previous?.contains(where:{ $0.joint=="头" && $0.art==head.art }) != true,
+              let eyes=head.eyeGroups ?? head.profileEye.map({ [$0] }),
+              head.withEyes(eyes).eyeGroups==eyes,let first=eyes.map(\.first).min() else { return unchanged }
+        try DirectorPartLayout.check(parts)
+        let painter=try artPainter(parts,angle:angle)
+        guard visibleEyeCount(head,painter:painter)==eyes.count else { return unchanged }
+        let sockets=eyes.compactMap { $0.boxes(in:head.art)?.eye }
+        guard sockets.count==eyes.count else { return unchanged }
+        let line=sockets.map(\.center).reduce(Vec2.zero,+)/Double(sockets.count)
+        guard head.pivot.y-line.y>box.height*0.20 else { return unchanged }
+        var reserved=Set<Int>()
+        for lock in head.hair ?? [] {
+            guard let slots=lock.slots(in:head.art) else { return unchanged }
+            reserved.formUnion(slots)
+        }
+        // Require one unambiguous support for both sockets and the jaw.
+        // If two large plates qualify we cannot tell which is the face.
+        let candidates=painter.filter { plane in
+            guard plane.layer=="头",plane.slot<first,!reserved.contains(plane.slot),
+                  plane.bounds.width>=box.width*0.42,plane.bounds.height>=box.height*0.51,
+                  sockets.allSatisfy({ plane.contains($0.center,includeEdge:false) }) else { return false }
+            return [0.25,0.5,0.75].allSatisfy { plane.contains(line.lerp(head.pivot,$0),includeEdge:false) }
+        }
+        guard candidates.count==1,let surface=candidates.first,case .solid(_)? = surface.field else { return unchanged }
+        let slot=surface.slot,b=surface.bounds,shape=head.art.shapes[slot]
+        guard shape.strokeHex==nil,shape.ink==nil,shape.strokeWidth==0,shape.opacity==1,
+              shape.liquidHollow != true,shape.bucketRole==nil,let rgb=DirectorCelPaint.rgb(shape.fillHex),
+              b.width>=32,b.height>=36 else { return unchanged }
+        func unit(_ p:Vec2) -> Vec2 { Vec2((p.x-b.minX)/b.width,(p.y-b.minY)/b.height) }
+        let anchor=unit(line)
+        let shift:Double=look.key == .upperLeft ? -0.105 : (look.key == .upperRight ? 0.105 : 0)
+        let center=Vec2(0.5+(anchor.x-0.5)*0.35+shift,anchor.y-0.065)
+        guard (0.2...0.8).contains(center.x),(0.12...0.56).contains(center.y) else { return unchanged }
+        var clearance=0.0
+        for eye in sockets {
+            for x in [eye.minX,eye.maxX] {
+                for y in [eye.minY,eye.maxY] {
+                    clearance=max(clearance,unit(Vec2(x,y)).distance(to:center)+0.022)
+                }
+            }
+        }
+        let shaded=(0..<3).map { i in rgb[i]+max(-28,min(10,(tint[i]-rgb[i])*14/100)) }
+        let delta=zip(rgb,shaded).map { $0.0-$0.1 }
+        guard 21*delta[0]+72*delta[1]+7*delta[2]>=900 else { return unchanged }
+
+        // Measure exposed base paint only. A tiny visible crescent behind a
+        // scarf or bangs must not dictate a broad shadow across the drawing.
+        let side=32
+        var distances=Array(repeating:-1.0,count:side*side),visible=0
+        for y in 0..<side {
+            try Task.checkCancellation()
+            for x in 0..<side {
+                let q=Vec2((Double(x)+0.5)/Double(side),(Double(y)+0.5)/Double(side))
+                let p=Vec2(b.minX+q.x*b.width,b.minY+q.y*b.height)
+                guard let face=painter.last(where:{ $0.contains(p,includeEdge:false) }),
+                      face.layer=="头",face.slot==slot else { continue }
+                distances[y*side+x]=q.distance(to:center)
+                visible+=1
+            }
+        }
+        guard visible>=96 else { return unchanged }
+        // Prefer about a quarter of the exposed base in shade. Keep the
+        // transition below the eye line with a readable continuous arc.
+        var edge:Double?,best=Int.max
+        for step in 19...32 {
+            let r=Double(step)/50
+            guard r>=clearance else { continue }
+            var dark=0,lower=0,high=0,run=0,longest=0
+            for x in 0..<side {
+                var crosses=false
+                for y in 0..<side {
+                    let i=y*side+x
+                    guard distances[i]>=r else { continue }
+                    let v=(Double(y)+0.5)/Double(side)
+                    dark+=1
+                    if v<anchor.y-0.04 { high+=1 }
+                    if v>anchor.y+0.12 { lower+=1 }
+                    if y>0,v>anchor.y,distances[i-side]>=0,distances[i-side]<r { crosses=true }
+                }
+                run=crosses ? run+1 : 0
+                longest=max(longest,run)
+            }
+            guard longest>=4,dark>=16,dark*100>=visible*10,dark*100<=visible*36,
+                  lower*4>=dark*3,high*12<=dark else { continue }
+            let score=abs(dark*4-visible)
+            if score<best { best=score;edge=r }
+        }
+        guard let edge else { return unchanged }
+        var art=head.art
+        let base=DirectorCelPaint.colour(rgb),tone=DirectorCelPaint.colour(shaded)
+        art.shapes[slot].gradient=Gradient.ramp([(0,base),(0.88,base),(0.896,tone),(1,tone)],
+                                                from:center,to:center,radius:edge/0.888)
+        let next=head.withArt(art)
+        guard next.eyeGroups==head.eyeGroups,next.profileEye==head.profileEye,
+              next.hair==head.hair,next.frontMouths==head.frontMouths else { return unchanged }
+        var result=parts
+        result[index]=next
+        let revised=try artPainter(result,angle:angle)
+        guard visibleEyeCount(next,painter:revised)==eyes.count else { return unchanged }
+        do { _=try torsoOrHeadProof(next,painter:revised) }
+        catch is DirectionFailure { return unchanged }
+        return (result,1)
     }
 
     /// Keep the source contour and every animation address. Upper edges

@@ -416,3 +416,55 @@ for sign in (1,-1):
             assert all(min(abs(x-base) for base in bases)>2 and
                        not (web and -10<=x*sign<=15) for x in gap)==(not web)
 print("PASS retake reference: five signed scales, eye spacing, elbow split, reversed trim and mirrored palm defects")
+
+# Independently rasterise the two authored faces at double the fitter's
+# resolution. Check actual colour exposure with and without an occluder.
+ordered(app,"guard portrait else","DirectorDrawing.finishFaceVolume(base.parts",
+        "DirectorDrawing.finishPortrait(volume.parts","freshLids:face.eyes","detail.bands,volume.planes")
+ordered(film,"planes += plate.planes","requireOriginalCastInk(candidate","if planes>0")
+ordered(drawing,"func finishFaceVolume(","angle != .back,look.key != .diffuse",
+        "visibleEyeCount(head,painter:painter)==eyes.count","candidates.count==1",
+        "case .solid(_)? = surface.field","distances[y*side+x]","guard r>=clearance",
+        "guard longest>=4","radius:edge/0.888","try torsoOrHeadProof(next")
+assert "testFaceVolumeFollowsKeyLightAndPreservesEyeAndJawRegistration" in runner
+
+def jaw_samples(paths,slots):
+    left,top,w,h=bounds([paths[0][1]])
+    boxes=[bounds([paths[i][1]]) for i in slots]
+    corners=[((x+a*dx-left)/w,(y+b*dy-top)/h) for x,y,dx,dy in boxes
+             for a in (0,1) for b in (0,1)]
+    u=sum(x for x,y in corners)/len(corners)
+    v=sum(y for x,y in corners)/len(corners)
+    grid=[((i+.5)/64,(j+.5)/64) for i in range(64) for j in range(64)]
+    support=[(x,y) for x,y in grid if visible(paths,left+w*x,top+h*y)==paths[0][0]]
+    return u,v,corners,support
+
+occlusion=contour("273B53 M -62 -393 L 65 -393 L 65 -325 L -62 -325 Z")
+jaw_cases=0
+for paths,slots,edges in [(front_inks,[5,8],[.58,.54,.54]),(list(map(contour,body["头"])),[5],[.46,.42,.42])]:
+    u,v,corners,support=jaw_samples(paths,slots)
+    assert len(support)>384
+    for sign,edge in zip((-1,0,1),edges):
+        cx=.5+(u-.5)*.35+sign*.105
+        cy=v-.065
+        radius=edge/.888
+        assert max(hypot(x-cx,y-cy) for x,y in corners)<radius*.88
+        for flip in (False,True):
+            # Evaluate the actual two gradient stops on either side of the arc.
+            center=1-cx if flip else cx
+            def fraction(x,y):
+                return hypot((1-x if flip else x)-center,y-cy)/radius
+            shaded={(x,y) for x,y in support if fraction(x,y)>=.896}
+            light={(x,y) for x,y in support if fraction(x,y)<=.88}
+            assert .15*len(support)<len(shaded)<.35*len(support)
+            assert len(light)>.60*len(support)
+            assert sum(y>v+.12 for _,y in shaded)>.75*len(shaded)
+            if flip:
+                assert (shaded,light)==before_mirror
+            else:
+                before_mirror=(shaded,light)
+            jaw_cases+=1
+_,eye_y,_,covered=jaw_samples(front_inks+[occlusion],[5,8])
+assert not any(y>eye_y+.12 for _,y in covered)
+assert all(visible(front_inks+[occlusion],*p)=="1A273B" for p in front_eyes)
+print(f"PASS face volume reference: {jaw_cases} view, light and reflection combinations plus covered jaw with visible eyes")

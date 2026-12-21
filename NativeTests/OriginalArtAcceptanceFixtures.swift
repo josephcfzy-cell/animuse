@@ -559,6 +559,63 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         XCTAssertThrowsError(try detached.checkedArt(requireVolume:true))
     }
 
+    func testFaceVolumeFollowsKeyLightAndPreservesEyeAndJawRegistration() throws {
+        let parts=try turnArt(head:frontHead,eyes:[[5,2,1,1],[8,2,1,1]])
+        let i=try XCTUnwrap(parts.firstIndex { $0.joint=="头" })
+        let head=parts[i],source=head.art
+        var look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
+            light:"#FFF4CE",accent:"#E2804F",air:"#688CA4",motif:"雨丝与铜扣")
+        var centers=[Double]()
+        for key in [DirectorBoard.OriginalLook.Key.upperLeft,.overhead,.upperRight] {
+            look.key=key
+            let result=try DirectorDrawing.finishFaceVolume(parts,look:look,angle:.front)
+            XCTAssertEqual(result.planes,1)
+            let restored=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(result.parts))
+            let face=restored[i],surface=face.art.shapes[0]
+            let fill=try XCTUnwrap(surface.gradient),c=try XCTUnwrap(fill.start)
+            centers.append(c.x)
+            XCTAssertTrue(fill.isRadial)
+            XCTAssertEqual(fill.end,c)
+            XCTAssertEqual(fill.fromHex,source.shapes[0].fillHex.uppercased())
+            XCTAssertNotEqual(fill.fromHex,fill.toHex)
+            XCTAssertEqual(fill.stops?.map(\.offset),[0,0.88,0.896,1])
+            XCTAssertEqual(face.art.shapes.map(\.commands),source.shapes.map(\.commands))
+            XCTAssertEqual(Array(face.art.shapes.dropFirst()),Array(source.shapes.dropFirst()))
+            XCTAssertEqual(face.eyeGroups,head.eyeGroups)
+            XCTAssertEqual(face.pivot,head.pivot)
+            let reflected=try XCTUnwrap(face.lookingLeft().art.shapes[0].gradient)
+            let mirror=try XCTUnwrap(reflected.start)
+            XCTAssertEqual(mirror.x,1-c.x,accuracy:1e-8)
+            XCTAssertEqual(mirror.y,c.y,accuracy:1e-8)
+            XCTAssertEqual(reflected.radius,fill.radius)
+            XCTAssertEqual(reflected.stops,fill.stops)
+            try DirectorDrawing.requireOriginalArtQuality(restored,angle:.front)
+            try DirectorDrawing.requireOriginalRetake(restored,against:parts)
+            let repeatPass=try DirectorDrawing.finishFaceVolume(restored,look:look)
+            XCTAssertEqual(repeatPass.planes,0)
+            XCTAssertEqual(repeatPass.parts[i].art,face.art)
+        }
+        XCTAssertLessThan(centers[0],centers[1])
+        XCTAssertLessThan(centers[1],centers[2])
+        XCTAssertEqual(try DirectorDrawing.finishFaceVolume(parts,look:look,angle:.back).planes,0)
+        XCTAssertEqual(try DirectorDrawing.finishFaceVolume(parts,look:look,previous:parts).planes,0)
+        let unmarked=try turnArt(head:frontHead)
+        XCTAssertEqual(try DirectorDrawing.finishFaceVolume(unmarked,look:look).planes,0)
+        // Leave the eyes visible while hiding the lower-face arc.
+        let scarf=DirectorPart("前发",0,-382,"273B53 M -62 -393 L 65 -393 L 65 -325 L -62 -325 Z")
+        let covered=try DirectorDrawing.finishFaceVolume(parts+[scarf],look:look)
+        XCTAssertEqual(covered.planes,0)
+        XCTAssertEqual(covered.parts[i].art,source)
+        var authored=parts,cel=source
+        cel.shapes[0].gradient=Gradient.ramp([(0,"#D2A77E"),(0.5,"#D2A77E"),(0.51,"#844532"),(1,"#844532")])
+        authored[i]=head.withArt(cel)
+        let kept=try DirectorDrawing.finishFaceVolume(authored,look:look)
+        XCTAssertEqual(kept.planes,0)
+        XCTAssertEqual(kept.parts[i].art,cel)
+        look.key = .diffuse
+        XCTAssertEqual(try DirectorDrawing.finishFaceVolume(parts,look:look).planes,0)
+    }
+
     func testCloseupHighlightsKeepIrisIdentityAndMovingLockAddresses() throws {
         let eyes=[[5,2,1,1],[8,2,1,1]]
         let strand="273B53 M -7 -450 L 7 -450 L 4 -411 L 0 -404 L -5 -414 Z"
@@ -572,7 +629,10 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         let original=parts[h]
         var look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
             light:"#FFF4CE",accent:"#E2804F",air:"#688CA4",motif:"雨丝与铜扣")
-        let portrait=try DirectorDrawing.finishPortrait(parts,look:look,angle:.front)
+        let volume=try DirectorDrawing.finishFaceVolume(parts,look:look,angle:.front)
+        XCTAssertEqual(volume.planes,1)
+        let jaw=try XCTUnwrap(volume.parts[h].art.shapes[0].gradient)
+        let portrait=try DirectorDrawing.finishPortrait(volume.parts,look:look,angle:.front)
         XCTAssertEqual(portrait.eyes,2)
         let detail=try DirectorDrawing.finishHighlights(portrait.parts,look:look,angle:.front,previous:nil,
                                                         freshLids:portrait.eyes)
@@ -619,6 +679,7 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         p.layers[headIndex]=animated
         let saved=try ProjectFile.decode(JSONEncoder().encode(p))
         let closed=try XCTUnwrap(saved.layers[headIndex].vectorArt(at:clock.seconds(19)))
+        XCTAssertEqual(closed.shapes[0].gradient,jaw)
         XCTAssertNotEqual(closed.shapes[11].commands,head.art.shapes[11].commands)
         XCTAssertEqual(closed.shapes[11].gradient,band)
         for i in [6,9] {

@@ -73,6 +73,7 @@ PRODUCTION = tuple(
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseLayerTranslationPreservesAnimatedZAndSetup",
 )
 EXTRA = PRODUCTION + (
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testFaceVolumeFollowsKeyLightAndPreservesEyeAndJawRegistration",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testCloseupHighlightsKeepIrisIdentityAndMovingLockAddresses",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testLocalLightSurvivesReflectionCutsAndReopen",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testBodyInkFollowsExposedEdgesAndLeavesContactArtUntouched",
