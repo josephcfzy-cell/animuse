@@ -1564,7 +1564,7 @@ struct DirectorDrawing:Decodable {
 
     static let originalQualityInstructions = """
 
-    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Use a flowing line of action, distinct shoulder and hip angles and naturally tapering limbs. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Shape a few narrow, darker fabric planes following tension from waist, elbow or shoulder, with a long edge tapering back into the same material. For an open hand draw a single connected palm under the fingers from wrist through every knuckle, with visible gaps between adjacent extended fingertips. Never use tiny disconnected islands under the finger roots. Keep open hand digits separate and uncrossed in thumb-to-little order, with continuous paint along each finger axis. Do not mark a clenched hand as five open fingers. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. When drawing a visible face, start with one broad connected base beneath the eyes through the jaw towards the neck. Describe the temple, cheek and nose with a few deliberate curved planes, keeping the eye sockets clear. Keep moving fringe, eye shapes and mouth poses independent of that base. Retain any intentional face cel shading. Where eyes are visible, use a curved upper lid with a clear arch, an individually drawn iris inset from the eye white, and a separate expressive tapered brow. Leave a clean gap between brow and lid. In close shots, give the iris room to move with its own solid contour, distinct from a hand-painted glint. If the hairstyle allows, separate a few long tapered locks drawn from root to tip and mark them with the existing hair schema. Keep one continuous base colour along each intended moving strand. Mark only visible eyes; preserve their scale, spacing and iris pigment in the front view. Use the prescribed eyeGroups or faceInk schema, never both on the same head. Leave eyes unmarked for deliberate silhouettes and hidden faces. A directional local finish may add one restrained extra plane to exposed detail fills without cel. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
+    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Use a flowing line of action, distinct shoulder and hip angles and naturally tapering limbs. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Shape a few narrow, darker fabric planes following tension from waist, elbow or shoulder, with a long edge tapering back into the same material. For an open hand draw a single connected palm under the fingers from wrist through every knuckle, with visible gaps between adjacent extended fingertips. Never use tiny disconnected islands under the finger roots. Keep open hand digits separate and uncrossed in thumb-to-little order, with continuous paint along each finger axis. Do not mark a clenched hand as five open fingers. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. When drawing a visible face, start with one broad connected base beneath the eyes through the jaw towards the neck. Describe the temple, cheek and nose with a few deliberate curved planes, keeping the eye sockets clear. Keep moving fringe, eye shapes and mouth poses independent of that base. Retain any intentional face cel shading. Where eyes are visible, use a curved upper lid with a clear arch, an individually drawn iris inset from the eye white, and a separate expressive tapered brow. Leave a clean gap between brow and lid. In close shots, give the iris room to move with its own solid contour, distinct from a hand-painted glint. If the hairstyle allows, separate a few long tapered locks drawn from root to tip and mark them with the existing hair schema. Keep one continuous base colour along each intended moving strand. If adding shine, draw one slimmer, lighter tapered ribbon inside its base along the hair flow, with darker accents separate. Group these contours with the same moving lock. For a curved fabric fold use linked smooth strokes from the wide tension point to one narrow tip. Mark only visible eyes; preserve their scale, spacing and iris pigment in the front view. Use the prescribed eyeGroups or faceInk schema, never both on the same head. Leave eyes unmarked for deliberate silhouettes and hidden faces. A directional local finish may add one restrained extra plane to exposed detail fills without cel. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
     """
 
     private struct Pigment:Hashable {
@@ -2364,20 +2364,49 @@ struct DirectorDrawing:Decodable {
                 glints=accents.count
             }
         }
-        // Follow the artist's strand, not the screen axes. Only plain
-        // single-contour locks qualify. Measure light on visible paint
-        // so that a mostly occluded lock cannot earn a bright stripe.
-        for lock in head.hair ?? [] where lock.count==1 {
+        // Single paths receive a band on the body. In a layered lock
+        // concentrate the shine on an existing inset ribbon, never the
+        // whole underpainting or a separate dark line.
+        for lock in head.hair ?? [] {
             try Task.checkCancellation()
-            guard let slot=lock.slots(in:art)?.first,let surface=plain(slot),
-                  let rgb=DirectorCelPaint.rgb(art.shapes[slot].fillHex) else { continue }
+            guard let slots=lock.slots(in:art),let baseSlot=slots.first,
+                  let body=plain(baseSlot),case .solid(let pigment)? = body.field else { continue }
+            let slot:Int
+            if lock.count==1 { slot=baseSlot }
+            else {
+                guard slots.allSatisfy({ plain($0) != nil }) else { continue }
+                let ribbons=slots.dropFirst().filter { i in
+                    guard let strip=plain(i),case .solid(let paint)? = strip.field else { return false }
+                    let dr=paint.r-pigment.r,dg=paint.g-pigment.g,db=paint.b-pigment.b
+                    guard 21*dr+72*dg+7*db>=1800,max(dr,dg,db)-min(dr,dg,db)<=68 else { return false }
+                    guard strip.ring.count<=512,body.ring.count<=512 else { return false }
+                    let flow=lock.tip-lock.root
+                    let along=strip.ring.map { ($0-lock.root).dot(flow)/flow.dot(flow) }
+                    guard let lo=along.min(),let hi=along.max(),hi-lo>=0.30,lo>=(-0.05),hi<=1.05,
+                          strip.ring.allSatisfy({ body.contains($0) }) else { return false }
+                    let area=DirectorIdentityAnchor.area(art.shapes[i])
+                    return area>=10 && area<=DirectorIdentityAnchor.area(art.shapes[baseSlot])*0.45
+                }
+                guard ribbons.count==1,let only=ribbons.first else { continue }
+                slot=only
+            }
+            guard let surface=plain(slot),let rgb=DirectorCelPaint.rgb(art.shapes[slot].fillHex) else { continue }
             let b=surface.bounds,flow=(lock.tip-lock.root).normalized
             let side:Double=look.key == .upperLeft ? -1 : (look.key == .upperRight ? 1 : 0)
             let axis=Vec2(flow.x*b.width,flow.y*b.height).normalized
             let start=Vec2(0.5,0.5)-axis*0.5
-            let center=0.36+0.09*side*flow.x
-            let low=center-0.065,high=center+0.065
-            var seen=0,total=0,bright=0,before=0,after=0
+            let target=0.36+0.09*side*flow.x
+            let layered=slot != baseSlot
+            // Project the same root-to-tip landmark into the highlight's
+            // own path box. An inset starting halfway down a lock must
+            // not reset the light's origin to its own upper edge.
+            let peak=lock.root.lerp(lock.tip,target)
+            let local=Vec2((peak.x-b.minX)/b.width,(peak.y-b.minY)/b.height)
+            let center=layered ? (local-start).dot(axis) : target
+            let half=layered ? 0.085 : 0.065
+            let low=center-half,high=center+half
+            guard low>0.02,high<0.98 else { continue }
+            var seen=0,total=0,bright=0,before=0,after=0,inside=0
             for y in 0..<24 {
                 try Task.checkCancellation()
                 for x in 0..<16 {
@@ -2385,6 +2414,7 @@ struct DirectorDrawing:Decodable {
                     let p=Vec2(b.minX+q.x*b.width,b.minY+q.y*b.height)
                     guard surface.contains(p,includeEdge:false) else { continue }
                     total+=1
+                    if layered,body.contains(p,includeEdge:false) { inside+=1 }
                     guard exposed(slot,p) else { continue }
                     seen+=1
                     let t=(q-start).dot(axis)
@@ -2393,8 +2423,10 @@ struct DirectorDrawing:Decodable {
                     if t>low+0.008 && t<high-0.008 { bright+=1 }
                 }
             }
-            guard seen>=48,seen*2>=total,bright>=6,bright*4<=seen,before>=8,after>=12 else { continue }
-            let lifted=(0..<3).map { c in rgb[c]+min(52,max(0,(light[c]-rgb[c])*26/100)) }
+            guard seen>=48,seen*2>=total,bright>=6,bright*4<=seen,before>=8,after>=12,
+                  !layered || inside==total else { continue }
+            let gain=layered ? 19 : 26
+            let lifted=(0..<3).map { c in rgb[c]+min(52,max(0,(light[c]-rgb[c])*gain/100)) }
             let shift=zip(lifted,rgb).map { $0.0-$0.1 }
             guard 21*shift[0]+72*shift[1]+7*shift[2]>=1400 else { continue }
             let base=DirectorCelPaint.colour(rgb),tone=DirectorCelPaint.colour(lifted)
@@ -2418,7 +2450,18 @@ struct DirectorDrawing:Decodable {
         let command:Int
         let length:Double
         let width:Double
-        let fold:Bool
+        let start:Vec2
+        let end:Vec2
+        let depths:[Double]
+        let substrate:Int?
+        let entrance:Vec2
+        let exit:Vec2
+        var fold:Bool { !depths.isEmpty }
+    }
+
+    private struct DrawingFold {
+        let edges:[DrawingEdge]
+        let length:Double
         let narrowStart:Bool
         let midpoint:Vec2
         let towardRoot:Vec2
@@ -2428,24 +2471,27 @@ struct DirectorDrawing:Decodable {
                                  key:Vec2,fabric:Bool,weight:Double) -> DrawingEdge? {
         let length=zip(path,path.dropFirst()).reduce(0.0) { $0+$1.0.distance(to:$1.1) }
         guard length>=3,length<=600 else { return nil }
-        let cloth=length>=14 && fabric
+        let cloth=fabric && length>=4
         let steps=min(15,max(3,Int(ceil(length/9))))
         var shadow=0.0,folds=0,rims=0,side=0
         let probe=max(0.48,min(1.25,weight*0.72))
-        var firstWidth=0.0,lastWidth=0.0
+        var depths=[Double](),substrate:Int?
+        var entrance=Vec2.zero,exit=Vec2.zero
         for j in 0..<steps {
             let t=(Double(j)+0.5)/Double(steps)
             var row=path
             while row.count>2 { row=zip(row,row.dropFirst()).map { $0.0.lerp($0.1,t) } }
             let p=row[0].lerp(row[1],t),tangent=row[1]-row[0]
             guard tangent.length>0.01 else { return nil }
+            if j==0 { entrance=tangent.normalized }
+            if j==steps-1 { exit=tangent.normalized }
             let normal=tangent.normalized.perpendicular
             var offset=probe
             var left=surface.contains(p+normal*offset,includeEdge:false)
             var right=surface.contains(p-normal*offset,includeEdge:false)
             // A taper can be narrower than the outer pen near its tip.
             if cloth,!left,!right {
-                offset=0.22
+                offset=length<14 ? 0.12 : 0.22
                 left=surface.contains(p+normal*offset,includeEdge:false)
                 right=surface.contains(p-normal*offset,includeEdge:false)
             }
@@ -2464,15 +2510,17 @@ struct DirectorDrawing:Decodable {
                       let a=surface.field?.at(inner,in:surface.bounds),
                       let b=back.field?.at(outer,in:back.bounds),a.distinguishesPlane(b),
                       21*(b.r-a.r)+72*(b.g-a.g)+7*(b.b-a.b)>0,
-                      !surface.contains(p-out*min(26,length*0.40)) else { return nil }
-                if j==0 || j==steps-1 {
-                    var lo=offset,hi=min(26,length*0.40)
-                    for _ in 0..<7 {
-                        let mid=(lo+hi)*0.5
-                        if surface.contains(p-out*mid) { lo=mid } else { hi=mid }
-                    }
-                    if j==0 { firstWidth=lo } else { lastWidth=lo }
+                      substrate==nil || substrate==back.slot,
+                      !surface.contains(p-out*26) else { return nil }
+                substrate=back.slot
+                // The width limit applies to the whole crease, not the
+                // individual Bézier command chosen by the artist.
+                var lo=offset,hi=26.0
+                for _ in 0..<8 {
+                    let mid=(lo+hi)*0.5
+                    if surface.contains(p-out*mid) { lo=mid } else { hi=mid }
                 }
+                depths.append(lo)
                 folds += 1
             } else {
                 // A very narrow gap is usually a joint seam or an opening
@@ -2484,17 +2532,57 @@ struct DirectorDrawing:Decodable {
         }
         guard folds==steps || rims==steps else { return nil }
         let width=folds>0 ? weight*0.52 : weight*(1+0.30*shadow/Double(steps))
-        if folds>0,min(firstWidth,lastWidth)*1.25>max(firstWidth,lastWidth) { return nil }
-        return DrawingEdge(command:command,length:length,width:width,fold:folds>0,
-                           narrowStart:firstWidth<lastWidth,midpoint:path[0].lerp(path[path.count-1],0.5),
-                           towardRoot:firstWidth<lastWidth ? path[path.count-1]-path[0] : path[0]-path[path.count-1])
+        return DrawingEdge(command:command,length:length,width:width,start:path[0],end:path[path.count-1],
+                           depths:depths,substrate:substrate,entrance:entrance,exit:exit)
+    }
+
+    /// A single pleat can cross the closing edge or be authored as several
+    /// short curves. Never jump across unverified paint or a sharp corner.
+    private static func strongestFold(_ edges:[DrawingEdge],last:Int) -> DrawingFold? {
+        let byIndex=Dictionary(uniqueKeysWithValues:edges.map { ($0.command,$0) })
+        func joins(_ a:DrawingEdge,_ b:DrawingEdge) -> Bool {
+            a.substrate==b.substrate && a.end==b.start && a.exit.dot(b.entrance)>=0.88
+        }
+        var best:DrawingFold?
+        for first in edges {
+            if let prior=byIndex[first.command==1 ? last : first.command-1],joins(prior,first) { continue }
+            var run=[first],end=first
+            while let next=byIndex[end.command==last ? 1 : end.command+1],next.command != first.command,
+                  joins(end,next) {
+                run.append(next)
+                end=next
+            }
+            let length=run.reduce(0.0) { $0+$1.length }
+            let span=end.end-first.start
+            guard length>=14,length<=600,span.length>=length*0.72 else { continue }
+            let depths=run.flatMap(\.depths)
+            guard let firstWidth=depths.first,let lastWidth=depths.last,
+                  min(firstWidth,lastWidth)*1.25<=max(firstWidth,lastWidth),
+                  depths.allSatisfy({ $0<=length*0.40 }) else { continue }
+            // Permit sampling noise, but do not connect opposing tapers.
+            let ordered=firstWidth<lastWidth ? depths : Array(depths.reversed())
+            var widest=0.0
+            guard ordered.allSatisfy({ value in
+                widest=max(widest,value)
+                return value+max(0.45,widest*0.16)>=widest
+            }) else { continue }
+            let middle=first.start.lerp(end.end,0.5)
+            if let prior=best {
+                let b=prior.midpoint
+                if length<prior.length || (length==prior.length &&
+                    (middle.y>b.y || (middle.y==b.y && middle.x>=b.x))) { continue }
+            }
+            best=DrawingFold(edges:run,length:length,narrowStart:firstWidth<lastWidth,
+                             midpoint:middle,towardRoot:firstWidth<lastWidth ? span : span * -1)
+        }
+        return best
     }
 
     private static func bodyPen(_ shape:VectorShape,surface:ArtProbe,painter:[ArtProbe],key:Vec2,
-                                fabric:Bool,weight:Double,ink:String) -> (pen:InkProfile,rims:Int,crease:DrawingEdge?)? {
+                                fabric:Bool,weight:Double,ink:String) -> (pen:InkProfile,rims:Int,crease:DrawingFold?)? {
         guard case .move(let first)? = shape.commands.first,shape.commands.last == .close,
               (4...64).contains(shape.commands.count) else { return nil }
-        var edges=[DrawingEdge](),crease:DrawingEdge?,cursor=first
+        var edges=[DrawingEdge](),folds=[DrawingEdge](),cursor=first
         for (i,command) in shape.commands.enumerated().dropFirst() {
             let path:[Vec2]
             switch command {
@@ -2509,20 +2597,14 @@ struct DirectorDrawing:Decodable {
             if surface.owner.hasSuffix("腿"),path.contains(where:{ $0.y >= -2 }) { continue }
             guard let edge=lineEdge(i,path:path,surface:surface,painter:painter,key:key,
                                     fabric:fabric,weight:weight) else { continue }
-            if edge.fold {
-                if let prior=crease {
-                    let a=edge.midpoint,b=prior.midpoint
-                    if edge.length>prior.length ||
-                        (edge.length==prior.length && (a.y<b.y || (a.y==b.y && a.x<b.x))) { crease=edge }
-                } else { crease=edge }
-            } else { edges.append(edge) }
+            if edge.fold { folds.append(edge) } else { edges.append(edge) }
         }
-        let rims=edges.count
-        if let crease { edges.append(crease) }
+        let rims=edges.count,last=shape.commands.count-1
+        let crease=strongestFold(folds,last:last)
+        if let crease { edges+=crease.edges }
         guard !edges.isEmpty else { return nil }
         let indices=Set(edges.map(\.command))
-        let last=shape.commands.count-1
-        var pen=InkProfile(),widths=[Int:Double]()
+        var pen=InkProfile(),widths=[Int:Double](),distance=0.0
         pen.hiddenEdges=(1...last).filter { !indices.contains($0) }
         for edge in edges {
             let a=edge.command-1,b=edge.command==last ? 0 : edge.command
@@ -2530,8 +2612,18 @@ struct DirectorDrawing:Decodable {
             let joinsRight=indices.contains(edge.command==last ? 1 : edge.command+1)
             // A loose fold tapers down its length. Adjacent outer edges
             // share the same width at a common anchor without a seam.
-            let start=edge.fold ? (edge.narrowStart ? 0.12 : 1.0) : (joinsLeft ? 1.0 : 0.60)
-            let end=edge.fold ? (edge.narrowStart ? 1.0 : 0.12) : (joinsRight ? 1.0 : 0.60)
+            var start=joinsLeft ? 1.0 : 0.60,end=joinsRight ? 1.0 : 0.60
+            if edge.fold,let crease {
+                func pressure(_ offset:Double) -> Double {
+                    let t=min(1,offset/crease.length)
+                    if t==0 { return crease.narrowStart ? 0.12 : 1 }
+                    if t==1 { return crease.narrowStart ? 1 : 0.12 }
+                    return 0.12+0.88*(crease.narrowStart ? t : 1-t)
+                }
+                start=pressure(distance)
+                distance+=edge.length
+                end=pressure(distance)
+            }
             widths[a]=max(widths[a] ?? 0,edge.width*start)
             widths[b]=max(widths[b] ?? 0,edge.width*end)
         }
@@ -2724,10 +2816,23 @@ struct DirectorDrawing:Decodable {
                   exposed<=target+target/2,
                   projections.filter({ $0<=edge-0.008 }).count>=projections.count/2 else { continue }
             let other=DirectorCelPaint.colour(second)
-            art.shapes[slot].gradient=Gradient(stops:[
-                .init(offset:0,hex:swatch),.init(offset:edge-0.008,hex:swatch),
-                .init(offset:edge+0.008,hex:other),.init(offset:1,hex:other)
-            ],start:start,end:start+axis)
+            // On compact ornaments let the glint stop before the lit rim.
+            // Keep a visible return to the original pigment on both sides.
+            let lower=projections[projections.count*78/100]
+            let upper=projections[projections.count*92/100]
+            let inset=glint && min(b.width,b.height)>=max(b.width,b.height)*0.45 &&
+                lower>=0.04 && upper<=0.97 && upper-lower>=0.055 && upper-lower<=0.25 &&
+                projections.filter({ $0>lower+0.008 && $0<upper-0.008 }).count>=max(6,target/2) &&
+                projections.filter({ $0>upper+0.008 }).count>=4
+            if inset {
+                art.shapes[slot].gradient=Gradient.ramp([(0,swatch),(lower-0.008,swatch),(lower+0.008,other),
+                    (upper-0.008,other),(upper+0.008,swatch),(1,swatch)],from:start,to:start+axis)
+            } else {
+                art.shapes[slot].gradient=Gradient(stops:[
+                    .init(offset:0,hex:swatch),.init(offset:edge-0.008,hex:swatch),
+                    .init(offset:edge+0.008,hex:other),.init(offset:1,hex:other)
+                ],start:start,end:start+axis)
+            }
             result[i]=part.withArt(art)
             count += 1
         }

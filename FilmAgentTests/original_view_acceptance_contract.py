@@ -191,6 +191,13 @@ for label in ("衣领","耳饰","近袖口"):
         edge = sorted(actual)[int(len(pts)*(1-fraction))]
         share = sum(p>=edge+.008 for p in actual)/len(pts)
         assert .05<=edge<=.95 and abs(share-fraction)<.07, (label,edge,share)
+        if glint:
+            lower,upper=(sorted(actual)[len(pts)*n//100] for n in (78,92))
+            core=[z for z in actual if lower+.008<z<upper-.008]
+            assert .04<=lower<upper<=.97 and .055<=upper-lower<=.25
+            assert .07<=len(core)/len(pts)<=.21
+            assert sum(z>upper+.008 for z in actual)>=4
+            assert sum(z<lower-.008 for z in actual)>len(pts)/2
         cases += 1
 print(f"PASS material reference: {cases} accessory/key pairs, occluded ornament and review order")
 
@@ -326,6 +333,81 @@ def lock_exposure(cover):
 assert lock_exposure(None)
 assert not lock_exposure([(-9,-455),(9,-455),(9,-403),(-9,-403)])
 assert not lock_exposure([(-9,-437),(9,-437),(9,-427),(-9,-427)])
+ordered(drawing,"func finishHighlights(", "let ribbons=slots.dropFirst()", "strip.ring.allSatisfy",
+        "ribbons.count==1","let peak=lock.root.lerp(lock.tip,target)", "inside==total", "bands+=1")
+ordered(drawing,"func strongestFold(","a.substrate==b.substrate", "a.exit.dot(b.entrance)",
+        "end.command==last ? 1", "depths.allSatisfy", "func bodyPen(",
+        "strongestFold(folds,last:last)", "start=pressure(distance)", "distance+=edge.length",
+        "end=pressure(distance)")
+ordered(drawing,"let inset=glint","(upper+0.008,swatch)","result[i]=part.withArt(art)")
+for test in ("testLayeredHairUsesOnlyTheExposedInsetAndKeepsMotionSlots",
+             "testSplitFoldCarriesOneTaperAcrossTheClosingCommand"):
+    assert "func "+test+"() throws" in art and test in runner
+
+# The highlight is authored on its own tapered path inside the lock.
+# Its local centre must project back to the same root-to-tip landmark.
+hair_test=section(art,"func testLayeredHairUsesOnlyTheExposedInsetAndKeepsMotionSlots()", "func testLocalLight")
+inset=contour(re.search(r'let ribbon="([^"]+)"',hair_test).group(1))[1]
+cover=contour(re.search(r'let mask=DirectorPart\([^\n]*,"([^"]+)"',hair_test).group(1))[1]
+count=0
+for sign in (-1,1):
+    for slant in (-.35,0,.24):
+        def shear(x,y):
+            return sign*(x+(y+449)*slant),y
+        ribbon=[shear(*p) for p in inset]
+        lock=[shear(*p) for p in strand]
+        mask=[shear(*p) for p in cover]
+        assert all(contains(lock,*p) for p in ribbon)
+        left,top,width,height=bounds([ribbon])
+        rx,ry=shear(0,-449)
+        tx,ty=shear(0,-405)
+        dx,dy=tx-rx,ty-ry
+        dx,dy=dx/hypot(dx,dy),dy/hypot(dx,dy)
+        length=hypot(width*dx,height*dy)
+        def axis(x,y):
+            return .5+(((x-left)/width-.5)*width*dx+((y-top)/height-.5)*height*dy)/length
+        for key in (-1,0,1):
+            target=.36+.09*key*dx
+            peak=axis(rx+target*(tx-rx),ry+target*(ty-ry))
+            full=covered=before=after=0
+            for col in range(32):
+                for row in range(48):
+                    x,y=left+width*(col+.5)/32,top+height*(row+.5)/48
+                    if not contains(ribbon,x,y):
+                        continue
+                    assert contains(lock,x,y)
+                    depth=axis(x,y)-peak
+                    physical=((x-rx)*dx+(y-ry)*dy-target*hypot(tx-rx,ty-ry))/length
+                    assert abs(depth-physical)<1e-10
+                    before+=depth<-.093
+                    after+=depth>.093
+                    if abs(depth)<.077:
+                        full+=1
+                        covered+=contains(mask,x,y)
+            assert min(full,before,after)>10 and covered/full>.90
+            count+=1
+print(f"PASS layered hair reference: {count} shear, reflection and light combinations with an occluder")
+
+# Resolve the actual split path geometrically. The left-hand taper crosses
+# the closing command in either direction. Rotate the first command too.
+fold_test=section(art,"func testSplitFoldCarriesOneTaperAcrossTheClosingCommand()", "func testOriginalArmGap")
+count=0
+for name in ("split","reverse"):
+    ring=contour(re.search('let '+name+'="([^"]+)"',fold_test).group(1))[1]
+    for offset in range(len(ring)):
+        points=ring[offset:]+ring[:offset]
+        for sign in (1,-1):
+            run=sorted([(sign*x,y) for x,y in points if x<=-39],key=lambda p:p[1])
+            distances=[hypot(y-v,x-u) for (x,y),(u,v) in zip(run,run[1:])]
+            assert max(distances)<14<sum(distances)
+            widths=[1-.88*sum(distances[:i])/sum(distances) for i in range(len(run))]
+            assert all(abs(a-b)<1e-8 for a,b in zip(widths,[1,.78,.56,.34,.12]))
+            indices=[points.index((sign*x,y)) for x,y in run]
+            assert len({(b-a)%len(points) for a,b in zip(indices,indices[1:])})==1
+            remaining=[d for d,((x,y),(u,v)) in zip(distances,zip(run,run[1:])) if v<-275 or y>-263]
+            assert len(remaining)==2 and all(d<14 for d in remaining)
+            count+=1
+print(f"PASS split fold reference: {count} winding, starting vertex and mirror variants")
 # A dark fold must point back towards its wide root, including after
 # mirroring and reversing the source command stream.
 for sign in (1,-1):

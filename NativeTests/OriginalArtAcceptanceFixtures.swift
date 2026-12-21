@@ -515,6 +515,9 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         XCTAssertEqual(collar.stops?.count,4)
         XCTAssertEqual(collar.stops?.first?.hex,"#AD704B")
         XCTAssertEqual(ear.stops?.first?.hex,"#AB8055")
+        XCTAssertEqual(ear.stops?.count,6)
+        XCTAssertEqual(ear.fromHex,ear.toHex)
+        XCTAssertNotEqual(ear.stops?[2].hex,ear.fromHex)
         let again=try DirectorDrawing.finishMaterials(finished.parts,look:look)
         XCTAssertEqual(again.count,0)
         XCTAssertEqual(again.parts.map(\.art),finished.parts.map(\.art))
@@ -712,6 +715,52 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         XCTAssertEqual(soft.parts.map(\.art),portrait.parts.map(\.art))
     }
 
+    func testLayeredHairUsesOnlyTheExposedInsetAndKeepsMotionSlots() throws {
+        let base="273B53 M -7 -450 L 7 -450 L 4 -411 L 0 -404 L -5 -414 Z"
+        let ribbon="6784A0 M -3 -445 L 1 -443 L 2 -422 L 0 -414 L -2 -424 Z"
+        let dark="14233B M 3 -442 L 5 -440 L 4 -424 L 3 -423 Z"
+        let raw=try turnArt(head:frontHead+[base,ribbon,dark],eyes:[[5,2,1,1],[8,2,1,1]])
+        let h=try XCTUnwrap(raw.firstIndex { $0.joint=="头" })
+        let lock=DirectorPart.HairLock(first:11,count:3,root:Vec2(0,-449),tip:Vec2(0,-405),flex:75)
+        var parts=raw
+        parts[h]=parts[h].withHair([lock])
+        XCTAssertEqual(parts[h].hair,[lock])
+        let look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
+            light:"#FFF4CE",accent:"#E2804F",air:"#688CA4",motif:"雨丝与铜扣")
+        func shine(_ source:[DirectorPart]) throws -> (parts:[DirectorPart],glints:Int,bands:Int) {
+            try DirectorDrawing.finishHighlights(source,look:look,angle:.front,previous:nil,freshLids:0)
+        }
+        for original in [parts,parts.map { $0.lookingLeft() }] {
+            let detail=try shine(original)
+            XCTAssertEqual(detail.bands,1)
+            let restored=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(detail.parts))
+            let head=restored[h]
+            XCTAssertEqual(head.hair,original[h].hair)
+            XCTAssertEqual(head.eyeGroups,original[h].eyeGroups)
+            XCTAssertEqual(head.art.shapes.map(\.commands),original[h].art.shapes.map(\.commands))
+            for i in head.art.shapes.indices where i != 12 {
+                XCTAssertEqual(head.art.shapes[i],original[h].art.shapes[i])
+            }
+            let fill=try XCTUnwrap(head.art.shapes[12].gradient)
+            let stops=try XCTUnwrap(fill.stops)
+            XCTAssertEqual(stops.count,6)
+            XCTAssertEqual(fill.fromHex,fill.toHex)
+            XCTAssertEqual((stops[2].offset+stops[3].offset)/2,(44*0.36-4)/31,accuracy:1e-6)
+            XCTAssertEqual(try shine(restored).bands,0)
+            try DirectorDrawing.requireOriginalArtQuality(restored,angle:.front)
+        }
+        let mask=DirectorPart("前发",0,-433,"273B53 M -6 -438 L 5 -438 L 5 -429 L -6 -429 Z")
+        XCTAssertEqual(try shine(parts+[mask]).bands,0)
+        var custom=parts,art=parts[h].art
+        art.shapes[13].gradient=Gradient.night
+        custom[h]=parts[h].withArt(art)
+        XCTAssertEqual(try shine(custom).parts[h].art,art)
+        art.shapes[13].gradient=nil
+        art.shapes[13].fillHex="#6784A0"
+        custom[h]=parts[h].withArt(art)
+        XCTAssertEqual(try shine(custom).bands,0,"Two bright ribbons are ambiguous")
+    }
+
     func testLocalLightSurvivesReflectionCutsAndReopen() throws {
         var parts=try turnArt()
         parts.append(DirectorPart("前发",0,-425,"273B53 M -32 -430 L 25 -436 L 5 -398 Z"))
@@ -838,6 +887,39 @@ final class OriginalArtAcceptanceTests:XCTestCase {
             let owner=DirectorPartLayout.owners[a.joint] ?? a.joint
             if ["近臂","远臂","躯干"].contains(owner) { XCTAssertEqual(a.art,b.art) }
         }
+    }
+
+    func testSplitFoldCarriesOneTaperAcrossTheClosingCommand() throws {
+        let parts=try turnArt()
+        let look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
+            light:"#FFF4CE",accent:"#E2804F",air:"#688CA4",motif:"雨丝与铜扣")
+        let split="485E78 M -41 -269 L -42 -279 L -43 -289 L -35 -289 L -36 -279 L -37 -269 L -38 -259 L -39 -249 L -40 -259 Z"
+        let reverse="485E78 M -41 -269 L -40 -259 L -39 -249 L -38 -259 L -37 -269 L -36 -279 L -35 -289 L -43 -289 L -42 -279 Z"
+        func fold(_ path:String,covered:Bool=false) throws -> VectorShape {
+            let coat=DirectorPart("外衣",-29,-276,"708CA8 M -54 -300 L 15 -300 L 15 -241 L -54 -241 Z\n"+path)
+            let belt=DirectorPart("腰封",-39,-270,"4E2D22 M -48 -275 L -28 -275 L -28 -263 L -48 -263 Z")
+            let layers=covered ? parts+[coat,belt] : parts+[coat]
+            let result=try DirectorDrawing.finishLinework(layers,look:look)
+            let item=try XCTUnwrap(result.parts.first { $0.joint=="外衣" })
+            try item.art.validateInk()
+            XCTAssertEqual(item.art.shapes.map(\.commands),coat.art.shapes.map(\.commands))
+            return item.art.shapes[1]
+        }
+        let a=try fold(split),b=try fold(reverse)
+        let forward=try XCTUnwrap(a.ink),back=try XCTUnwrap(b.ink)
+        XCTAssertEqual(forward.hiddenEdges,[3,4,5,6,7])
+        XCTAssertEqual(back.hiddenEdges,[3,4,5,6,7])
+        func taper(_ ink:InkProfile,_ order:[Int]) throws -> [Double] {
+            try order.map { i in try XCTUnwrap(ink.stops.first { $0.command==i }?.width) }
+        }
+        let widths=try taper(forward,[2,1,0,8,7])
+        let reversed=try taper(back,[7,8,0,1,2])
+        for (x,y) in zip(widths,reversed) { XCTAssertEqual(x,y,accuracy:1e-8) }
+        XCTAssertTrue(zip(widths,widths.dropFirst()).allSatisfy { $0>$1 })
+        XCTAssertNotNil(a.gradient)
+        XCTAssertEqual(a.gradient,b.gradient)
+        XCTAssertNil(try fold(split,covered:true).ink)
+        XCTAssertNil(try fold("485E78 M -43 -289 L -35 -289 L -35 -249 L -43 -249 Z").ink)
     }
 
     func testOriginalArmGapBetweenQuarterPointsFailsWithOrWithoutSleeve() throws {
