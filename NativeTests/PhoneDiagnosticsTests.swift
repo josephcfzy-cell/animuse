@@ -3,7 +3,53 @@ import UIKit
 import SwiftUI
 @testable import Animuse
 
+/// Return the wire effort as a marker in a synthetic answer. No live
+/// provider, static state, or credentials are involved in this test.
+private final class DrawingEffortProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request:URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let client, let url=request.url else { return }
+        do {
+            let object:Any
+            if let data=request.httpBody {
+                object = try JSONSerialization.jsonObject(with:data)
+            } else if let stream=request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                object = try JSONSerialization.jsonObject(with:stream,options:[])
+            } else { throw URLError(.badServerResponse) }
+            let level=(object as? [String:Any])?["reasoning_effort"] as? String ?? "missing"
+            let mark:[String:Any]=["part":level,"x":0,"y":0,"paths":[] as [String]]
+            let drawing=try JSONSerialization.data(withJSONObject:["pieces":[mark]])
+            let message=["role":"assistant","content":String(decoding:drawing,as:UTF8.self)]
+            let data=try JSONSerialization.data(withJSONObject:["choices":[["message":message]]])
+            guard let response=HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:["Content-Type":"application/json"]) else {
+                throw URLError(.badServerResponse)
+            }
+            client.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+            client.urlProtocol(self,didLoad:data)
+            client.urlProtocolDidFinishLoading(self)
+        } catch { client.urlProtocol(self,didFailWithError:error) }
+    }
+}
+
 final class PhoneDiagnosticsTests: XCTestCase {
+    @MainActor
+    func testGLMDrawingKeepsLowEffortOnEveryCorrection() async throws {
+        let service=DirectorService(provider:.openAI,url:"https://open.bigmodel.cn/api/coding/paas/v4",
+            key:"local-fixture",model:"glm-5.4",trace:ProductionTrace(),
+            generation:.init(reasoning:.maximum),protocolClass:DrawingEffortProtocol.self)
+        var efforts=[String]()
+        _ = try await service.ask(DirectorDrawing.self,system:"test",input:"test",validate:{ drawing in
+            efforts.append(drawing.pieces.first?.part ?? "absent")
+            if efforts.count<3 { throw DirectionFailure("测试重绘") }
+        })
+        XCTAssertEqual(efforts,["low","low","low"])
+        XCTAssertEqual(service.generation.reasoning,.maximum)
+    }
+
     func testDrawingRepairsPreservePaintAndRequireActualContact() {
         var pieces:[DirectorDrawing.Piece] = [
             .init(part:"头",x:0,y:-310,paths:["FFCCAA M -40 -360 L 40 -360 L 40 -300 L -40 -300 Z"]),
@@ -26,16 +72,25 @@ final class PhoneDiagnosticsTests: XCTestCase {
         XCTAssertEqual(DirectorDrawing.moved("",by:5),"")
     }
 
-    func testResumeDrawingThroughStageCompiler() async throws {
+    // Match the reported call chain. Unarticulated legs return before the
+    // nested Pose and DepthPlanes calculation that exhausted the worker stack.
+    func testResumeDrawingThroughCoupledCrouch() async throws {
         let board = DirectorBoard(title:"站台等候",setting:"站台",cast:[.init(name:"林舟",design:"蓝衣青年")],shots:[
             .init(beat:"林舟等候",lens:"全景",moves:["静候"],end:[34],weight:1),
-            .init(beat:"林舟点头",lens:"主角",moves:["点头"],end:[34],weight:1),
+            .init(beat:"林舟屈膝蓄力",lens:"全景",moves:["蓄力"],end:[34],weight:1),
             .init(beat:"林舟站定",lens:"全景",moves:["静候"],end:[34],weight:1)
         ])
-        let script = FilmAgentStory.Script(board:board,sources:[.drawing(DirectorFixture.drawing)])
-        let p = try await FilmStageCompiler().compile(script,brief:"林舟点头。",seconds:6,
+        let parts = DirectorFixture.drawing.filter { $0.joint != "尾" }.map { part -> DirectorPart in
+            guard part.joint.hasSuffix("腿") else { return part }
+            let x=part.pivot.x, bend:Double=part.joint=="近腿" ? 15 : -15
+            return part.withLimb(.init(hinge:Vec2(x+bend,-70),tip:Vec2(x,-20),end:Vec2(x,0)))
+        }
+        let script = FilmAgentStory.Script(board:board,sources:[.drawing(parts)])
+        let p = try await FilmStageCompiler().compile(script,brief:"林舟屈膝蓄力后站定。",seconds:6,
             source:Project(),hasBackdrop:true,trace:ProductionTrace())
-        XCTAssertFalse(p.layers.isEmpty)
+        let prefix="director:coupled-crouch:2:"
+        let tag=try XCTUnwrap(p.layers.flatMap(\.tags).first { $0.hasPrefix(prefix) })
+        XCTAssertGreaterThan(try XCTUnwrap(Int(tag.dropFirst(prefix.count))),0)
         XCTAssertEqual(p.duration,6)
     }
 

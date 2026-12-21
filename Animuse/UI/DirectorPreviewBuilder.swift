@@ -4,8 +4,12 @@ import Foundation
 /// Only bounded PNG data crosses the actor boundary. The director sheet stages,
 /// reviews and previews an original board here; nothing depends on a fixed cast.
 actor DirectorPreviewBuilder {
-    func stage(_ board:DirectorBoard,brief:String,seconds:Int,sources:[DirectorStage.Source],original:Project, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil, shotRepair:DirectorShotRepair? = nil) throws -> Project {
-        try DirectorStage.compile(board,brief:brief,seconds:seconds,sources:sources,original:original,originalSets:originalSets,originalProps:originalProps,shotRepair:shotRepair)
+    private let stageCompiler = FilmStageCompiler()
+
+    func stage(_ board:DirectorBoard,brief:String,seconds:Int,sources:[DirectorStage.Source],original:Project, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil, shotRepair:DirectorShotRepair? = nil) async throws -> Project {
+        let script = FilmAgentStory.Script(board:board,sources:sources,originalSets:originalSets,
+                                           originalProps:originalProps,shotRepair:shotRepair)
+        return try await stageCompiler.compile(script,brief:brief,seconds:seconds,source:original,hasBackdrop:false)
     }
 
     func directorPreview(_ project:Project,times:[Double]) throws -> [Data] {
