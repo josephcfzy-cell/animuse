@@ -1,12 +1,44 @@
 import Foundation
+import CoreFoundation
+
+/// v1041 official course data (Kusi) uses a UUID, not the older name.
+/// Implement only the witnessed primary slot. An explicit local width
+/// always wins. Do not guess newer/dual selectors or brush definitions.
+extension MohoReader {
+    static func styleFlag(_ value:Any?, _ expected:Bool) -> Bool {
+        guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return false }
+        return n.boolValue == expected
+    }
+
+    static func primaryWidthOwner(_ raw:Obj, localOverride:Bool = false) -> UUID? {
+        guard styleFlag(raw["has_outline"],true), let local = raw["style"] as? Obj,
+              styleFlag(local["define_line_width"],localOverride),
+              let selector = raw["inherited_style_uuid"] as? String, let id = UUID(uuidString:selector),
+              raw.allSatisfy({ key,value in
+                  !key.hasPrefix("inherited_style") || key == "inherited_style_uuid" || value as? String == ""
+              }) else { return nil }
+        return id
+    }
+
+    static func primaryWidthStyle(_ record:Obj, height:Double) -> SharedStyle? {
+        guard record["type"] as? String == "Style",
+              let uuid = record["uuid"] as? String, let id = UUID(uuidString:uuid),
+              let name = record["name"] as? String, SharedStyle.validName(name),
+              styleFlag(record["define_line_width"],true),
+              let n = record["line_width"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              (0...2).contains(n.doubleValue),
+              (0.01...512).contains(n.doubleValue*height) else { return nil }
+        return SharedStyle(mohoWidth:id,name:name,width:n.doubleValue*height)
+    }
+}
+
 
 /// The exchange stores a uniform color as a *pair* of matching paint stops
 /// so it stays editable with the same inspector and AI paint commands. A
 /// genuine non-uniform gradient never passes this check.
 extension MohoReader {
     static func uniformPaint(_ hex: String) -> Gradient {
-        Gradient(stops:[.init(offset:0,hex:hex),.init(offset:1,hex:hex)],
-                 start:Vec2(0,0.5), end:Vec2(1,0.5))
+        VectorSolidFillEdit.uniform(hex)
     }
 
     struct ColorSeries {

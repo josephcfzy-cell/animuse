@@ -1,0 +1,29 @@
+name: Story performance unified validation (no IPA)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: story-performance-unified-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ios-build:
+    uses: ./.github/workflows/story-performance-app-build.yml
+  film-agent:
+    uses: ./.github/workflows/story-performance-source.yml
+  studio-agent:
+    uses: ./.github/workflows/story-performance-agent.yml
+  moho-exchange:
+    name: Moho exchange source and round-trip tests (no IPA)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and run native Moho exchange tests
+        run: bash MohoExchangeTests/run.sh

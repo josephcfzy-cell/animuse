@@ -105,8 +105,7 @@ struct MiMoVoiceSettings: View {
 
     @ViewBuilder private var observedSettings: some View {
         settingsScreen
-        .tint(Theme.accent)
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
         .interactiveDismissDisabled(dirty || running)
         .onAppear {
             voice = vm.miMoVoice
@@ -237,7 +236,7 @@ struct MiMoVoiceSettings: View {
         editingVersion = vm.miMoConfigurationVersion
         replacement = ""
         failed = false
-        message = "已保存。可在 AI 短片的声音选项中选择小米 MiMo。"
+        message = "已保存。可在「剧情成片」开头写「用小米 MiMo 配音」。"
     }
 
     private func removeKey(version: UUID) {

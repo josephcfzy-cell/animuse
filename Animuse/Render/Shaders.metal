@@ -31,6 +31,7 @@ struct StencilUniforms {
     float4 rect;         // untransformed texture bounds
     float4 settings;     // operation, inverted, weight, posed opacity
     float4 pixelAxes;    // project-pixel X and Y steps in render-target pixels (zero = unexpanded)
+    float4 screenSample; // x: screen-space group, y: finite PNG, transparent off-plate
 };
 
 static inline float4x4 skinMatrix(constant float4x4* bones, float4 idx, float4 w) {
@@ -126,6 +127,14 @@ static inline float stencilAlpha(float2 point, constant StencilUniforms& m, text
     // back-facing rays and depths closer than PlaneHomography.near=0.01.
     float2 local = (q.w>1e-12f && q.w<=100.0f) ? q.xy/q.w : float2(-1e20f);
     float2 uv = (local - m.rect.xy) / m.rect.zw;
+    if (m.screenSample.y > 0.5f) {
+        // A bilinear footprint crossing a rotated plate border has only
+        // partial coverage. Undo clamp-to-edge's replicated texel weight
+        // independently on each axis, including the outer half texel.
+        float2 size = float2(image.get_width(),image.get_height());
+        float2 valid = saturate(min(uv,1.0f-uv) * size + 0.5f);
+        return image.sample(smp,saturate(uv)).a * valid.x * valid.y * m.settings.w;
+    }
     if (all(uv >= 0.0f) && all(uv <= 1.0f)) return image.sample(smp,uv).a * m.settings.w;
     return 0.0f;
 }
@@ -143,7 +152,7 @@ static inline float applyStencil(float accumulated, thread float& prior, float2 
             }
         }
     } else {
-        a = stencilAlpha(world,m,image,smp);
+        a = stencilAlpha(m.screenSample.x > 0.5f ? pixel : world,m,image,smp);
     }
     a = (m.settings.y > 0.5f ? 1.0f - a : a) * m.settings.z;
     float op = m.settings.x;

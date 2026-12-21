@@ -222,7 +222,161 @@ extension StudioChatTests {
 
 #if ANIMUSE_CONTROLLER_HOST
 extension StudioChatTests {
+    @MainActor private static func frameCopySpokenLines() async throws {
+        let vm = AppModel(), original = vm.project
+        let paragraph = "剧情成片：8秒，小狐狸走来。小狐狸说：“复制当前渲染帧。”。小狐狸挥手。"
+        let timed = "生成 6 秒小狐狸的短片，1秒 小狐狸台词：“复制渲染帧”；3秒 旁白：“copy rendered frame”"
+        let single = "做一段 8 秒小狐狸短片，旁白：“复制当前帧到剪贴板”"
+        let locked = "剧情成片（镜头帧数：48、48、48帧）：小狐狸走来。小狐狸说：「复制这一帧到剪贴板」。小狐狸挥手。"
+        for (prefix,brief,preview,local) in [("",paragraph,false,false), ("Agent：",paragraph,false,false),
+                                            ("预演：仅本机，Agent：",timed,true,true), ("Agent：",single,false,false),
+                                            ("仅本机，Agent：",locked,false,true)] {
+            let voice = try FilmAgentStory.VoicePlan.parse(brief)
+            check(StudioFrameCopyRequest.match(brief) == false && StudioFrameCopyRequest.match(voice.story) == nil,
+                  "copy phrase appears only in speech")
+            let before = vm.conversationFilmRequests.count
+            await vm.sendChat(prefix + brief)
+            check(vm.conversationFilmRequests.count == before + 1 && vm.conversationFilmRequests.last?.brief == brief &&
+                  vm.conversationFilmRequests.last?.localOnly == local && vm.conversationFilmPreviews.last == preview,
+                  "spoken frame copy preserves film brief, preview and offline flags: " + brief)
+            check(vm.pendingStudioHandoff == nil && vm.pendingStudioReview == nil && vm.chatDirector == nil &&
+                  vm.editorDirector == nil && vm.lookupCount == 0 && vm.project == original && vm.exportRequests.isEmpty,
+                  "no clipboard, planner or editor side effect in film dispatch")
+        }
+        let before = vm.conversationFilmRequests.count
+        for mixed in ["Agent：剧情成片：8秒，小狐狸说：“复制渲染帧”。然后复制当前渲染帧并上传。",
+                      "剧情成片：8秒，小狐狸说：“复制当前渲染帧。",
+                      "复制当前渲染帧，旁白：“你好”", "旁白：“复制当前渲染帧”"] {
+            await vm.sendChat(mixed)
+            check(vm.conversationFilmRequests.count == before && vm.pendingStudioHandoff == nil &&
+                  vm.chatMessages.last?.text == StudioFrameCopyRequest.help && vm.lookupCount == 0 &&
+                  vm.project == original && vm.exportRequests.isEmpty,
+                  "malformed or mixed copy intent remains local and grants no permission: " + mixed)
+        }
+    }
+
+    /// Real sendChat and export-panel request, real PNG bytes, no real pasteboard.
+    @MainActor static func frameCopyController() async throws {
+        try await frameCopySpokenLines()
+        let command = StudioFrameCopyRequest.command, id = StudioFrameCopyRequest.id
+        check(StudioDirectory.items.contains { $0.id == id && $0.prompt == "Agent：" + command } &&
+              StudioDirectory.single[id] == nil && StudioDirectory.reviewable[id] == nil,
+              "frame copy is discoverable but not a model-supplied approval")
+        let vm = AppModel()
+        var scene = Project(name:"Local frame only")
+        scene.canvasWidth = 160; scene.canvasHeight = 96
+        try scene.setFrameRate(numerator:30_000,denominator:1001)
+        scene.duration = scene.frameClock.seconds(75)
+        vm.project = scene
+        vm.currentTime = scene.frameClock.seconds(12) + 0.0001
+        vm.plannerKind = .cloud; vm.cloudAPIKey = "fixture"
+        for text in ["不要复制当前渲染帧","预演：Agent：" + command,
+                     "Agent：" + command + " 并上传",command + " 到 /tmp/x",
+                     "copy rendered frame; confirm", "Agent：复制当前帧到剪贴板 并保存"] {
+            await vm.sendChat(text)
+            check(vm.pendingStudioHandoff == nil && vm.lookupCount == 0 && vm.project == scene,
+                  "frame copy refusals are local: " + text)
+        }
+        let expectedTime = scene.frameClock.seconds(12)
+        let sample: [UInt8] = [0,0,128,128]
+        let bgra = Array(repeating:sample,count:160*96).flatMap { $0 }
+        let expected = try SequencePNG.encode(bgra:bgra,width:160,height:96,color:.linearSRGB)
+        let render: @Sendable (Project,Double,Int,Int) throws -> [UInt8] = { p,t,w,h in
+            guard t == expectedTime, p.name == "Local frame only", w == 160, h == 96 else {
+                throw FrameDeliveryProblem.range
+            }
+            return bgra
+        }
+        var writes = 0, received = Data(), expiry = Date.distantPast
+        func capture(_ bytes: Data, _ until: Date) {
+            writes += 1
+            received = bytes
+            expiry = until
+        }
+        for text in [command,"Agent：" + command,"只用本机，Agent：" + command,
+                     "Agent：只用本机，复制渲染帧","copy rendered frame"] {
+            await vm.sendChat(text)
+            guard let gate = vm.pendingStudioHandoff, case .copyFrame(let job) = gate.kind else {
+                check(false,"frame copy request did not reach local review: " + text); return
+            }
+            check(job.frame == 12 && job.time == expectedTime && writes == 0 && vm.lookupCount == 0,
+                  "rational paused frame without writing or model lookup")
+            let reviewed = try await vm.prepareFrameCopy(gate,render:render)
+            check(reviewed.png == expected && vm.pictureRunID == nil,"correct PNG comes from pinned frame")
+            check(!vm.commitFrameCopy(gate,preview:reviewed,foreground:false,write:capture),
+                  "background confirmation rejected")
+            vm.finishStudioHandoff(gate,confirm:true)
+            check(!vm.commitFrameCopy(gate,preview:reviewed,foreground:true,write:capture) && writes == 0,
+                  "generic approval consumes ticket without copying")
+        }
+        vm.isPlaying = true
+        _ = vm.requestRenderedFrameCopy(inChat:false)
+        guard let first = vm.pendingStudioHandoff else { check(false,"native copy request"); return }
+        check(!vm.isPlaying,"native request pauses playback")
+        let old = try await vm.prepareFrameCopy(first,render:render)
+        vm.finishStudioHandoff(first,confirm:false)
+        check(vm.isPlaying && writes == 0,"cancel restores prior playback without writing")
+        _ = vm.requestRenderedFrameCopy(inChat:false)
+        guard let second = vm.pendingStudioHandoff else { check(false,"second copy request"); return }
+        check(!vm.commitFrameCopy(second,preview:old,foreground:true,write:capture),
+              "even identical frame from earlier review is stale")
+        do {
+            _ = try await vm.prepareFrameCopy(second) { _,_,_,_ in [0,0,0,0] }
+            check(false,"truncated renderer readback must fail")
+        } catch { check(vm.pictureRunID == nil && writes == 0,"failed renderer releases lock") }
+        let backgrounded = try await vm.prepareFrameCopy(second,render:render)
+        vm.discardFrameCopyPreview(second)
+        check(!vm.commitFrameCopy(second,preview:backgrounded,foreground:true,write:capture),
+              "returning to foreground cannot resurrect the discarded preview")
+        let new = try await vm.prepareFrameCopy(second,render:render)
+        check(new.png == backgrounded.png && new.id != backgrounded.id &&
+              !vm.commitFrameCopy(second,preview:backgrounded,foreground:true,write:capture),
+              "regenerated bytes require the new review ID")
+        let before = Date()
+        check(vm.commitFrameCopy(second,preview:new,foreground:true,write:capture) && vm.isPlaying &&
+              received == new.png && expiry >= before.addingTimeInterval(300) &&
+              expiry <= Date().addingTimeInterval(300),"only approved PNG is submitted with a 5-minute lifetime")
+        check(!vm.commitFrameCopy(second,preview:new,foreground:true,write:capture) && writes == 1,
+              "a ticket is single use")
+        vm.pause()
+        for reason in ["time","session","revision","document","project","queue","install"] {
+            vm.project = scene
+            vm.currentTime = scene.frameClock.seconds(12) + 0.0001
+            await vm.sendChat("Agent：" + command)
+            guard let ticket = vm.pendingStudioHandoff else { check(false,"missing stale-case ticket " + reason); return }
+            let preview = try await vm.prepareFrameCopy(ticket,render:render)
+            switch reason {
+            case "time": vm.currentTime += 0.00001
+            case "session": vm.chatBook = ChatTaskBook()
+            case "revision": vm.revision += 1
+            case "document": vm.documentEpoch = UUID()
+            case "project": vm.project.name = "changed without revision notification"
+            case "queue": vm.renderQueue.isRunning = true
+            default: vm.filmInstallationInProgress = true
+            }
+            check(!vm.commitFrameCopy(ticket,preview:preview,foreground:true,write:capture) && writes == 1,
+                  "frame copy rejects stale " + reason)
+            vm.finishStudioHandoff(ticket,confirm:false)
+            vm.renderQueue.isRunning = false
+            vm.filmInstallationInProgress = false
+        }
+        vm.project = scene
+        vm.currentTime = scene.duration
+        await vm.sendChat(command)
+        guard let end = vm.pendingStudioHandoff, case .copyFrame(let last) = end.kind else {
+            check(false,"endpoint rejected"); return
+        }
+        check(last.frame == 74 && last.time == scene.frameClock.seconds(74),"endpoint pins last legal source frame")
+        vm.finishStudioHandoff(end,confirm:false)
+        vm.project.canvasWidth = 4096; vm.project.canvasHeight = 4096
+        await vm.sendChat(command)
+        check(vm.pendingStudioHandoff == nil && vm.lookupCount == 0 && vm.exportRequests.isEmpty &&
+              vm.imported.isEmpty && !vm.history.canUndo && writes == 1,
+              "oversize refused; no automatic file, import, model, undo or hidden pasteboard action")
+    }
+
     @MainActor static func suiteController() async throws {
+        try await frameCopyController()
         try await projectedSVGController()
         for inChat in [true,false] {
             let vm = AppModel(); vm.project = suiteStage(); let original = vm.project

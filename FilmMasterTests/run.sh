@@ -19,3 +19,6 @@ if [[ -z "${REEL_BIN:-}" ]]; then
     bash Tools/ReelRender/build.sh "$REEL_BIN"
 fi
 python3 FilmMasterTests/verify.py "$REEL_BIN" "$target"
+python3 FilmMasterTests/Recovery.py "$REEL_BIN" "$target/Master.animuse-pack" "$target/recovery-proof"
+python3 FilmMasterTests/RationalRecovery.py "$REEL_BIN" "$target/rational-recovery-proof"
+python3 FilmMasterTests/WeldedDelivery.py "$REEL_BIN" "$target/welded-fill-proof"

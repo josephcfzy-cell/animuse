@@ -18,7 +18,7 @@ extension StudioChatTests {
             leftPupil:rotate(Vec2(20+offset,0)),rightPupil:rotate(Vec2(-20+offset,0)))
     }
     static func faceTestProject() -> (Project,UUID,UUID) {
-        var p = SampleProject.character(.robot)
+        var p = MannequinFixture.project()
         p.fps = 24; p.duration = 4
         let bounds = Rect(center:Vec2(240,200),size:Vec2(160,192))
         let art = VectorArt(shapes:[

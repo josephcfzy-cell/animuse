@@ -36,6 +36,7 @@ extension StudioChatTests {
           {"preset":"shape_outline","target":"墨迹","from":1,"shape":"color","color":"#E07218BA","size":0}
         ]}
         """#),
+        ("fill","调整填色 墨迹 形状0 #DA7139E6",##"[{"preset":"shape_fill","target":"墨迹","from":0,"color":"#DA7139E6"}]"##),
         ("depth","图层左影深度设为6米；图层右影深度设为6米；图层右眼深度设为18米；图层笑眼深度设为18米；调整层序 左影 置顶",#"""
         {"actions":[
           {"preset":"plane_depth","target":"左影","value":6},{"preset":"plane_depth","target":"右影","value":6},
@@ -99,9 +100,13 @@ extension StudioChatTests {
         let payload = String(decoding:body,as:UTF8.self)
         guard ["guide_sampling","shape_outline:","gait_bake:","lip_patch:","vector_magnet:","frame_rate:","project_frame_rate="].allSatisfy(payload.contains),
               !payload.contains("SECRET_STAGED") else { return "[]" }
+        if job.id == "fill" {
+            guard payload.contains("shape_fill:"),payload.contains("Preserve stroke, shared width") else { return "[]" }
+        }
         if job.id == "inkMorph" || job.id == "inkWeld" {
             guard payload.contains("vector_morph:"), payload.contains("vector_weld:") else { return "[]" }
         }
+        if job.id.hasPrefix("inkSelected") && !payload.contains("pushSelected|restoreSelected") { return "[]" }
         if job.id.hasPrefix("branch") {
             guard ["vector_junction:","vector_release:","vector_visibility:"].allSatisfy(payload.contains) else { return "[]" }
         }
@@ -128,7 +133,8 @@ extension StudioChatTests {
         let sheets:[(String,Project,[String])] = [
             ("D03-D06",blank,["inkRig","inkMotion","inkMorph","inkWeld","inkKnot"]),
             ("D06-Junction",blank,["branchDraw","branchLink","branchMove","branchHide","branchFree","branchSolo"]),
-            ("D01-D02-D14",blank,["inkDraw","inkEdit","inkKey","inkRestore","outline"]),
+            ("D01-D02-D14",blank,["inkDraw","inkEdit","inkKey","inkRestore","outline","fill"]),
+            ("D14-Selected",blank,["inkDraw","inkSelectedPush","inkSelectedRestore"]),
             ("S02-S03",try audioFixture(),["clock","voice","retake"]),
             ("R23-walk",try gaitFixture(),["walk"]),
             ("R23-run",try gaitFixture(),["run"]),
@@ -143,6 +149,7 @@ extension StudioChatTests {
             try performanceEvidence(StudioInventory.manifest(base),"Catalog.json")
         }
         try await strictPerformance(base)
+        let squashProof = try await squashStretchRouting()
         for provider in [CloudProvider.openAI,.anthropic] {
             var actual = Set<String>()
             for (group,first,ids) in sheets {
@@ -202,12 +209,36 @@ extension StudioChatTests {
         #if ANIMUSE_CONTROLLER_HOST
         try await performanceController(sheets,byID)
         #endif
-        return proven
+        // The dedicated native-controller fixture supplies its actual commit receipt.
+        return proven.union(squashProof)
     }
 
     static func performanceCheck(_ id:String,_ p:Project,_ previous:Project,_ expected:PlanSpec,_ review:StudioReview) throws -> String {
         func read(_ text:String,_ time:Double = 0) throws -> String { try editorialInspection(text,in:p,at:time) }
         switch id {
+        case "inkSelectedPush","inkSelectedRestore":
+            guard let layer = StudioActions.exactLayer("墨迹",in:p), let zero = layer.vectorArt(at:0),
+                  let art = layer.vectorArt(at:1), let prior = previous.layer(layer.id)?.vectorArt(at:1)
+            else { check(false,"selected anchor geometry"); return "" }
+            let restoring = id == "inkSelectedRestore"
+            check(layer.pointAnimation?.keys.map(\.time) == [0,1] && layer.art == zero && review.initialTime == 1,
+                  "selected preview time and unchanged frame zero")
+            check(art.shapes[0].commands[0].endPoint == Vec2(61,112) && art.shapes[0].commands[4].endPoint == Vec2(61,112) &&
+                  art.shapes[0].commands[2].endPoint == (restoring ? Vec2(184,98) : Vec2(192,106)),
+                  "noncontiguous selection and half recovery of one knot only")
+            for (a,b) in zip(PointEditing.points(in:prior),PointEditing.points(in:art)) {
+                let owner = a.ref.command - (a.ref.role == .controlOut ? 1 : 0)
+                let allowed = a.ref.shape == 0 && (restoring ? owner == 2 : [0,2,4].contains(owner))
+                let delta = allowed ? (restoring ? Vec2(-8,-8) : Vec2(16,16)) : .zero
+                check(b.position.distance(to:a.position+delta) < 1e-8,"only selected arm moves: \(id), \(a.ref)")
+            }
+            let summary = review.summary.joined(separator:"\n")
+            let expectedRead = restoring ? "#2 锚 192,106 → 184,98" : "#2 锚 176,90 → 192,106"
+            check(summary.contains(expectedRead) && summary.contains("出柄") && summary.contains("入柄") &&
+                  summary.contains("#4 锚") == !restoring,"measured selection in review")
+            let readback = try read("检查轮廓",1)
+            check(readback.contains(restoring ? "2C 184,98" : "2C 192,106"),"reopened coordinates in Agent inspector")
+            return readback
         case "branchDraw","branchLink","branchMove","branchHide","branchFree","branchSolo":
             guard let layer = StudioActions.exactLayer("树冠",in:p), let art = layer.vectorArt(at:1),
                   art.pointTopology == ["MCC","MCC","MCC"] else { check(false,"no editable branch"); return "" }
@@ -266,11 +297,11 @@ extension StudioChatTests {
             let proof = StudioInk.readback(l,at:1)
             if id == "inkKnot" { check(proof.contains("1C 95,100"),"reopened weld is directly editable") }
             return proof
-        case "inkDraw","inkEdit","inkKey","inkRestore","outline":
+        case "inkDraw","inkEdit","inkKey","inkRestore","outline","fill":
             guard let layer = StudioActions.exactLayer("墨迹",in:p), let art = layer.art, art.shapes.count == 2 else { check(false,"missing native ink"); return "" }
             check(art.pointTopology == ["MCCCCZ","MLL"],id + " preserves path topology after edits")
             if id == "inkEdit" { check(art != previous.layers.first?.art,"controls actually changed") }
-            if id == "inkKey" || id == "inkRestore" || id == "outline" {
+            if id == "inkKey" || id == "inkRestore" || id == "outline" || id == "fill" {
                 let times:[Double] = id == "inkKey" ? [0,1] : [0,1,2]
                 check(layer.pointAnimation?.keys.map(\.time) == times,"point keys \(id)")
                 for t in times {
@@ -283,6 +314,14 @@ extension StudioChatTests {
                 check(art.shapes[0].strokeHex == "#2271AC" && art.shapes[0].strokeWidth == 2 && art.shapes[0].fillHex == "#9DDCCD","first contour stroke-only")
                 check(art.shapes[1].strokeHex == "#E07218BA" && art.shapes[1].strokeWidth == 3 && text.contains("#E07218BA"),"independent stroke width and RGBA")
                 check(layer.pointAnimation == previous.layers.first?.pointAnimation,"no topology or animation changes")
+            }
+            if id == "fill", let index = previous.layerIndex(layer.id) {
+                var onlyFill = previous
+                onlyFill.layers[index].art!.shapes[0].fillHex = "#DA7139E6"
+                check(p == onlyFill && art.shapes[0].fillHex == "#DA7139E6"
+                      && previous.layers[index].art?.shapes[0].fillHex == "#9DDCCD",
+                      "shape_fill changes only the exact closed shape, preserving stroke/pressure, paths and keys")
+                return text + "\n形状 0 纯色 #DA7139E6"
             }
             return text
         case "clock":
@@ -341,7 +380,112 @@ extension StudioChatTests {
 }
 
 extension StudioChatTests {
+
+    @MainActor static func squashStretchRouting() async throws -> Set<String> {
+        let start = total
+        var p = Project(name:"Squash controller")
+        let root = Bone(name:"Root",head:Vec2(30,60))
+        var forearm = Bone(name:"前臂",parentID:root.id,head:Vec2(42,0),restAngle:23)
+        forearm.anim.scaleX.setKey(time:0.5,value:2)
+        p.bones = [root,forearm]
+        let intent = "自动挤压拉伸 前臂 强度50%"
+        let id = "bone_squash_stretch"
+        let exact = try await builtin(intent,p)
+        let proposal = try StudioBridge.scopedPlan(#"{"actions":[{"preset":"bone_squash_stretch","target":"前臂","value":50}]}"#)
+        let checked = StudioActions.checkedModelPlan(proposal,prompt:intent)
+        check(StudioToolFinder.id("自动挤压拉伸") == id && StudioToolFinder.id(id) == id,"unique registered tool")
+        check(StudioSuite.requiredNumbers(id,mode:"") == [.value],"registered required percentage")
+        check(exact.actions.count == 1 && exact.actions == proposal.actions && checked.actions == proposal.actions,"local and strict wire share one command")
+        if case let .selected(scope) = StudioToolScope.parse("仅用工具 自动挤压拉伸：" + intent) {
+            check(scope.checked(proposal).actions == exact.actions,"selected tool and Agent edit path share same scope")
+        } else { check(false,"missing explicit tool selection") }
+
+        let m = AppModel(); m.project = p
+        try m.applyChainEdit(.squashStretch(bone:forearm.id,strength:0.5))
+        let expected = m.project
+        let viaChat = await PreparedPlan.prepareForEditor(exact,project:p,at:0)
+        let viaCloud = await PreparedPlan.prepareForEditor(checked,project:p,at:0)
+        check(viaChat.failure == nil && viaChat.effects.isEmpty && viaChat.editedProject == expected,"chat equals native control")
+        check(viaCloud.failure == nil && viaCloud.effects.isEmpty && viaCloud.editedProject == expected,"provider wire equals native control")
+        let width = Pose(project:expected,time:0.5).boneWorld[forearm.id]!.applyVector(Vec2(0,1)).length
+        check(nearly(width,sqrt(0.5)) && expected.bone(root.id)?.squashStretch == nil,"actual pose of the named bone")
+
+        var committedTools = Set<String>()
+        let vm = AppModel(); vm.project = p
+        await vm.sendChat(intent)
+        check(vm.project == p && vm.history.undoStack.isEmpty,"no mutation or undo record before preview confirmation")
+        if let review = vm.pendingStudioReview {
+            check(review.proposed == expected,"actual chat previews same native edit")
+            vm.finishStudioReview(review,apply:true)
+            if let receipt = vm.lastStudioReceipt, receipt.tools == [id],
+               receipt.matches(vm.documentEpoch,vm.revision),
+               vm.project == expected, vm.project != p, vm.history.undoStack.count == 1 {
+                committedTools.formUnion(receipt.tools)
+            }
+            check(committedTools == [id],"actual chat commits once with a revision-bound native receipt")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.history.undoStack.count == 1,"cannot replay confirmation")
+        } else { check(false,"missing chat review") }
+
+        let off = try await builtin("关闭自动挤压拉伸 前臂",expected)
+        check(PreparedPlan(off,project:expected,at:0).editedProject == p,"explicit disable restores original")
+        for raw in [
+            #"{"actions":[{"preset":"bone_squash_stretch","target":"前臂"}]}"#,
+            #"{"actions":[{"preset":"bone_squash_stretch","target":"前臂","value":"50"}]}"#,
+            #"{"actions":[{"preset":"bone_squash_stretch","target":"前臂","value":50,"script":"ignored?"}]}"#
+        ] {
+            check((try? StudioBridge.scopedPlan(raw)) == nil,"strict wire requires number, rejects extra fields")
+        }
+        for bad in ["自动挤压拉伸 前臂", "自动挤压拉伸 前臂 强度101%", "自动挤压拉伸 前臂 强度-1%",
+                    "自动挤压拉伸 前臂 强度1.5%", "自动挤压拉伸 前臂 强度50%；导出 MP4"] {
+            let rejected = try await builtin(bad,p)
+            check(rejected.actions.isEmpty && !rejected.reply.isEmpty,"malformed or mixed effect cannot fall through: " + bad)
+        }
+        var wrong = proposal; wrong.actions[0].value = 60
+        check(StudioActions.checkedModelPlan(wrong,prompt:intent).actions.isEmpty,"model cannot change percentage")
+        wrong = proposal; wrong.actions[0].target = "Root"
+        check(StudioActions.checkedModelPlan(wrong,prompt:intent).actions.isEmpty,"model cannot change bone")
+        wrong = proposal; wrong.clearFirst = true
+        check(StudioActions.checkedModelPlan(wrong,prompt:intent).actions.isEmpty,"cannot clear document")
+        check(StudioActions.checkedModelPlan(proposal,prompt:"让角色挥手").actions.isEmpty,"model cannot inject a rig setting")
+        var ambiguous = p
+        ambiguous.bones.append(Bone(name:forearm.name,parentID:root.id,head:Vec2(29,20)))
+        let rejected = PreparedPlan(exact,project:ambiguous,at:0)
+        check(rejected.failure != nil && rejected.editedProject == nil,"no best-effort match for duplicate names")
+        print("Squash/stretch native + local/scoped chat: \(total-start) assertions; committed \(committedTools.sorted())")
+        return committedTools
+    }
+
     static func strictPerformance(_ p:Project) async throws {
+        if let job = inkScripts.first(where:{ $0.id == "inkSelectedPush" }) {
+            let exact = try PlanParser.parse(job.wire)
+            for bad in ["","1,1","2,0","0,,1","0,8192","00","1,","-1","0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16"] {
+                var copy = exact.actions[0]; copy.switchTo = bad
+                check(!StudioInk.magnet.valid(copy),"invalid selected mask \(bad)")
+                let parsed = try await builtin(job.prompt.replacingOccurrences(of:"锚点0,2",with:"锚点"+bad),p)
+                check(parsed.actions.isEmpty,"invalid selected command cannot fall back to full shape")
+            }
+            for variant in 0...8 {
+                var changed = exact
+                switch variant {
+                case 0: changed.actions[0].hint = "push"; changed.actions[0].switchTo = ""
+                case 1: changed.actions[0].switchTo = "0,1,2"
+                case 2: changed.actions[0].target = "别层"
+                case 3: changed.actions[0].moveX = 1.5
+                case 4: changed.actions[0].text = "45,96 61,113"
+                case 5: changed.actions[0].value = 0.5
+                case 6: changed.actions.append(exact.actions[0])
+                case 7: changed.clearFirst = true
+                default: changed.actions[0].from = -1
+                }
+                check(StudioActions.checkedModelPlan(changed,prompt:job.prompt).actions.isEmpty,
+                      "selected magnet exact intent \(variant)")
+                if variant == 6 || variant == 7 {
+                    check(StudioActions.unsafeEffect(changed) != nil,"mixed selected magnet blocked before preparation")
+                }
+            }
+            check(StudioActions.checkedModelPlan(exact,prompt:"改一下轮廓").actions.isEmpty,"model cannot invent selected scope")
+        }
         for job in performanceScripts {
             let plan = try PlanParser.parse(job.wire)
             for action in plan.actions {
@@ -383,7 +527,7 @@ extension StudioChatTests {
                     "解除锚点联动 树冠 形状0 命令-1","锚点显隐 树冠 形状0 命令1 删除",
                     "焊接笔画 绸带 形状0 尾接头 形状4 容差8","焊接笔画 绸带 形状0 尾接头 形状1 容差-1",
                     "轮廓补间 绸带 形状0 参考 花瓣 形状0 自动 起点7 1秒","轮廓补间 绸带 形状0 参考 绸带 形状0 自动 起点0 1秒",
-                    "设定帧率 23.98","设定帧率 24/0","设定帧率 24/2","设定帧率 1000/1001","设定帧率 99",
+                    "设定帧率 23.98","设定帧率 24/0","设定帧率 24/2","设定帧率 1000/1001","设定帧率 121",
                     "口型校正 口型组 0帧起 4帧 音量 3341","口型校正 口型组 0帧起 4帧 平移 -4",
                     "口型校正 口型组 0帧起 4帧 平移 -9223372036854775808","口型校正 口型组 0帧起 4帧 闭口 2",
                     "口型校正 口型组 0帧起 4帧 映射1,2,3 音量 3333","调整轮廓 墨迹 形状0 描边#399 宽2",
@@ -392,10 +536,21 @@ extension StudioChatTests {
             let plan = try await builtin(raw,p)
             check(plan.actions.isEmpty,"malformed request blocked: \(raw)")
         }
-        for (input,wanted) in [("23.976","24000/1001"),("29.97","30000/1001"),("59.94","60000/1001"),("30","30/1")] {
+        for (input,wanted) in [("23.976","24000/1001"),("29.97","30000/1001"),("59.94","60000/1001"),("30","30/1"),("61","61/1"),("99","99/1"),("120 fps","120/1")] {
             let plan = try await builtin("设定帧率 " + input,p)
             check(plan.actions.first?.hint == wanted,"clock alias \(input)")
         }
+        let highPrompt = "设定帧率 120 fps"
+        let high = try await builtin(highPrompt,Project())
+        let wire = try PlanParser.parse(#"[{"preset":"frame_rate","target":"timeline","hint":"120/1"}]"#)
+        let approved = StudioActions.checkedModelPlan(wire,prompt:highPrompt)
+        let source = Project()
+        let a = PreparedPlan(high,project:source,at:0)
+        let b = PreparedPlan(approved,project:source,at:0)
+        check(a.failure == nil && a.editedProject?.fps == 120 && a.editedProject == b.editedProject,
+              "120 Hz chat command and validated model JSON both commit the same project edit")
+        check(a.editedProject?.duration == source.duration && a.editedProject?.layers == source.layers,
+              "sampling is not a retiming operation")
         let rate = try PlanParser.parse(performanceScripts[0].wire)
         var wrong = rate; wrong.actions[0].hint = "30000/1001"
         check(StudioActions.checkedModelPlan(wrong,prompt:performanceScripts[0].prompt).actions.isEmpty,"cannot change exact clock")

@@ -14,7 +14,6 @@
   "layer_time_map": "工具调用 {\"request\":\"分段变速 星 0,0 12,18 36,36\",\"actions\":[{\"preset\":\"layer_time_map\",\"target\":\"星\",\"text\":\"0,0 12,18 36,36\"}]}",
   "camera_path3d": "工具调用 {\"request\":\"立体运镜 camera 0,0,0,0,60,10 24,25,5,3,50,6\",\"actions\":[{\"preset\":\"camera_path3d\",\"target\":\"camera\",\"text\":\"0,0,0,0,60,10 24,25,5,3,50,6\"}]}",
   "lane_stagger": "工具调用 {\"request\":\"专用层错帧 提示 提示二,提示三 0 12 8\",\"actions\":[{\"preset\":\"lane_stagger\",\"target\":\"提示\",\"text\":\"提示二,提示三 0 12 8\"}]}",
-  "ensemble_build": "工具调用 {\"request\":\"合演模板 剧组 robot,90,205,0.26,#4795B4 cat,255,205,0.26,#D88952\",\"actions\":[{\"preset\":\"ensemble_build\",\"target\":\"剧组\",\"text\":\"robot,90,205,0.26,#4795B4 cat,255,205,0.26,#D88952\"}]}",
   "media_reuse_leaf": "工具调用 {\"request\":\"同源登记 media 1 2 3\",\"actions\":[{\"preset\":\"media_reuse_leaf\",\"target\":\"media\",\"text\":\"1 2 3\"}]}",
   "psd_source_comp": "工具调用 {\"request\":\"分稿组合 夜景 1 1,3\",\"actions\":[{\"preset\":\"psd_source_comp\",\"target\":\"夜景\",\"text\":\"1 1,3\"}]}",
   "performance_mix": "工具调用 {\"request\":\"表演混合 timeline 1,0.8 2,0.4\",\"actions\":[{\"preset\":\"performance_mix\",\"target\":\"timeline\",\"text\":\"1,0.8 2,0.4\"}]}",

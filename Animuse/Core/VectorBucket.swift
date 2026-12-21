@@ -4,14 +4,16 @@ import Foundation
 /// color fields are written to the project, never the temporary raster.
 enum VectorBucket {
     enum Mode: String, CaseIterable, Identifiable {
-        case vector, linked, bake, trace = "", visible, canvas, recolor, swatch
+        case vector, linked, bake, trace = "", visible, canvas, recolor, swatch, ring, seam
         var id: String { rawValue }
         var isRecolor: Bool { self == .recolor || self == .swatch }
-        var takesGap: Bool { !isRecolor && self != .linked && self != .bake }
+        var takesGap: Bool { !isRecolor && self != .linked && self != .ring && self != .seam && self != .bake }
         var title: String {
             switch self {
             case .vector: return "原线填色"
             case .linked: return "联动填色"
+            case .ring: return "闭环原线填色"
+            case .seam: return "微缝原线填色"
             case .bake: return "固定填色"
             case .trace: return "本层描摹"
             case .visible: return "跨层描摹"
@@ -22,10 +24,12 @@ enum VectorBucket {
         }
     }
     enum Problem: LocalizedError {
-        case input, overlay, seed, open, complexity, protected, profile, canvas, occupied, trim, linked
+        case input, overlay, seed, open, complexity, protected, profile, canvas, occupied, trim, linked, ring, seam
         var errorDescription: String? {
             switch self {
-            case .linked: return "联动填色需要同层一条无填充的凸轮廓和一条穿过它的直线，两者均为普通描边。带节点动画时不能固定填色。"
+            case .linked: return "联动填色需要同层两条普通无填充描边：用直线贯穿凸曲线或简单多边形，或用一段单调的二次、三次曲线贯穿凸多边形。分界线须有两个明确交点；有节点动画时不能固定。"
+            case .seam: return "微缝原线填色需要同层一条无填充简单折线或凸曲线轮廓，首尾间距不超过 2 局部像素。多笔须已用焊点接成一条链；不处理分叉、交叉或多个缺口。"
+            case .ring: return "闭环原线填色需要已有联动端点的凸闭环。多个闭环必须彼此分离；不处理接触、交叉、重叠、孔洞或分叉。"
             case .input: return "请检查颜色、坐标和时间；新增路径请选无形状键和布尔效果的本地矢量层。"
             case .overlay: return "没有可用的边界，或目标图层只读、隐藏、受骨骼变形控制。"
             case .seed: return "请点选远离边线的区域内部。"
@@ -154,7 +158,9 @@ enum VectorBucket {
         guard VectorPointAnimation.valid(seed), (0...16).contains(gap),
               mode == .bake ? color.isEmpty : srgb(color),
               mode.takesGap || gap == 0 else { throw Problem.input }
-        let (i,art) = try destination(layerID,time:time,in:p,changeTopology:!mode.isRecolor && mode != .linked)
+        let loop = mode == .ring || mode == .seam
+        let (i,art) = try destination(layerID,time:time,in:p,changeTopology:!mode.isRecolor && mode != .linked && !loop)
+        if loop { return try linkLoop(index:i,seed:seed,color:color,time:time,closingSeam:mode == .seam,in:&p) }
         if mode == .bake {
             guard !p.layers[i].hasPointKeys, p.layers[i].boundBoneIDs.isEmpty,
                   !p.layers[i].hasCurvers, art.hasBucketRegions else { throw Problem.linked }
@@ -224,6 +230,137 @@ enum VectorBucket {
         return count
     }
 
+    /// Certify disjoint closed components by the separating-axis test on
+    /// their control hulls. Containment, touching and intersecting control
+    /// hulls fail closed, even where rendered outlines might barely miss.
+    static func ringSelection(in art:VectorArt, seed:Vec2, closingSeam:Bool = false) throws -> Set<Int> {
+        let invalid:Problem = closingSeam ? .seam : .ring
+        guard !art.hasBucketRegions, VectorPointAnimation.valid(seed),
+              art.shapes.allSatisfy({ hasStroke($0) && !hasFill($0) && $0.strokeWidth <= 512 })
+        else { throw invalid }
+        struct Region {
+            let slots:Set<Int>
+            let curves:[BucketCurve]
+            let hull:[Vec2]
+            let strokeRadius:Double
+        }
+        func cross(_ a:Vec2,_ b:Vec2) -> Double { a.x*b.y-a.y*b.x }
+        func hull(_ points:[Vec2]) -> [Vec2] {
+            let sorted = Set(points).sorted { ($0.x,$0.y) < ($1.x,$1.y) }
+            func chain(_ points:[Vec2]) -> [Vec2] {
+                var out = [Vec2]()
+                for p in points {
+                    while out.count >= 2, cross(out[out.count-1]-out[out.count-2],p-out[out.count-1]) <= 0 {
+                        out.removeLast()
+                    }
+                    out.append(p)
+                }
+                return out
+            }
+            return Array(chain(sorted).dropLast()) + Array(chain(Array(sorted.reversed())).dropLast())
+        }
+        func separated(_ l:Region,_ r:Region) -> Bool {
+            let margin = l.strokeRadius+r.strokeRadius+1e-6
+            for polygon in [l.hull,r.hull] {
+                for i in polygon.indices {
+                    let edge = polygon[(i+1)%polygon.count]-polygon[i]
+                    guard edge.length > 1e-8 else { continue }
+                    let axis = edge.normalized.perpendicular
+                    let a = l.hull.map { $0.dot(axis) }, b = r.hull.map { $0.dot(axis) }
+                    if a.max()!+margin < b.min()! || b.max()!+margin < a.min()! { return true }
+                }
+            }
+            return false
+        }
+        var regions = [Region]()
+        do {
+            let slots = Array(art.shapes.indices)
+            let groups:[[(slot:Int,reversed:Bool)]]
+            if closingSeam {
+                groups = [try art.bucketSeam(slots).order]
+            } else {
+                groups = try art.bucketLoopComponents(slots)
+            }
+            for order in groups {
+                guard let path = try art.bucketLoopPath(order,closingSeam:closingSeam) else { throw invalid }
+                let curves = try BucketCurve.read(VectorShape(fillHex:"#000000",commands:path),shape:0)
+                let boundary = hull(curves.flatMap { [$0.a,$0.b]+$0.handles })
+                guard boundary.count >= 3 else { throw invalid }
+                let slots = Set(order.map(\.slot))
+                let radius = slots.map { art.shapes[$0].strokeWidth*0.5 }.max() ?? 0
+                let region = Region(slots:slots,curves:curves,hull:boundary,strokeRadius:radius)
+                guard regions.allSatisfy({ separated($0,region) }) else { throw invalid }
+                regions.append(region)
+            }
+        } catch { throw invalid }
+        var selected:Set<Int>?
+        var budget = 25_000
+        for region in regions {
+            var winding = 0
+            // A Bézier piece lies within the same error tube as its
+            // control hull. If the click is outside every tube, replacing
+            // each piece by its chord cannot change winding at the click.
+            let error = 0.005
+            func certify(_ curve:BucketCurve,_ depth:Int) throws {
+                budget -= 1
+                guard budget > 0 else { throw Problem.complexity }
+                if curve.handles.allSatisfy({ $0.distanceToSegment(curve.a,curve.b) <= error }) {
+                    guard seed.distanceToSegment(curve.a,curve.b) > region.strokeRadius+error else { throw Problem.seed }
+                    winding += BucketCurve.winding(seed,curve.a,curve.b)
+                } else {
+                    guard depth > 0 else { throw Problem.complexity }
+                    let pair = curve.split(0.5)
+                    try certify(pair.0,depth-1); try certify(pair.1,depth-1)
+                }
+            }
+            for curve in region.curves { try certify(curve,12) }
+            if winding != 0 {
+                guard selected == nil else { throw invalid }
+                selected = region.slots
+            }
+        }
+        guard let selected else { throw Problem.seed }
+        return selected
+    }
+
+    /// Persist only source roles and one empty paint slot. A virtual
+    /// closure is a separate explicit mode, never a fallback for a broken
+    /// welded ring. The same source/animation remapping applies to both.
+    private static func linkLoop(index i:Int,seed:Vec2,color:String,time:Double,closingSeam:Bool,in p:inout Project) throws -> Int {
+        let invalid:Problem = closingSeam ? .seam : .ring
+        var layer = p.layers[i]
+        guard var art = layer.art, !art.hasBucketRegions, let sample = layer.vectorArt(at:time,samplingPaint:false),
+              !layer.hasCurvers, layer.boundBoneIDs.isEmpty, !layer.hasPointRig,
+              layer.weightOverrides?.isEmpty != false, layer.pointAnimation?.clothLayout == nil,
+              !art.hasArtTracks, !art.hasInk, !layer.hasSmartPaint, !layer.hasPoseOffsets,
+              art.shapes.allSatisfy({ hasStroke($0) && !hasFill($0) && $0.pointColors == nil })
+        else { throw invalid }
+        let selected = try ringSelection(in:sample,seed:seed,closingSeam:closingSeam)
+        for j in selected { art.shapes[j].bucketRole = .rim }
+        var paint = VectorShape(fillHex:color,commands:[]); paint.bucketRole = closingSeam ? .seam : .positive
+        art.shapes.insert(paint,at:0)
+        do { try art.validatePointLabels() } catch { throw invalid }
+        let followers = p.layers.indices.filter { p.layers[$0].pathFollow?.guide == layer.id }
+        let locked = p.paintReadOnlyLayers
+        guard followers.allSatisfy({ j in
+            !locked.contains(p.layers[j].id) && (0..<art.shapes.count-1).contains(p.layers[j].pathFollow?.shape ?? -1)
+        }) else { throw Problem.overlay }
+        if let track = layer.pointAnimation {
+            var aligned = VectorPointAnimation(art:art)
+            aligned.keys = track.keys
+            try aligned.validate(for:art)
+            layer.pointAnimation = aligned
+        }
+        try layer.remapPaintScopes { $0+1 }
+        layer.art = art
+        guard let shown = try layer.vectorArt(at:time)?.resolvingBucketRegions(),
+              !shown.shapes[0].commands.isEmpty else { throw invalid }
+        guard try hit(shown,seed,rejectStroke:true) == 0 else { throw Problem.seed }
+        p.layers[i] = layer
+        for j in followers { p.layers[j].pathFollow?.shape += 1 }
+        return shown.shapes[0].commands.count
+    }
+
     /// Create a source-bound paint slot without inserting a single point
     /// into the authored geometry or its animation. Explicit mode only: the
     /// existing "vector" command continues to produce editable snapshots.
@@ -246,14 +383,23 @@ enum VectorBucket {
             art.shapes[1-rim].bucketRole = .divider
         }
         guard let index = art.shapes.firstIndex(where:{ $0.bucketRole == .divider }),
-              sample.shapes[index].commands.count == 2,
-              case .move(let start) = sample.shapes[index].commands[0],
-              case .line(let end) = sample.shapes[index].commands[1]
-        else { throw Problem.linked }
-        let d = end-start
-        let sign = (seed-start).dot(Vec2(-d.y,d.x))
-        let role:BucketRole = sign > 0 ? .positive : .negative
-        guard sign.isFinite, d.length > 1e-7, abs(sign) > 1e-7*d.length else { throw Problem.seed }
+              let rim = art.shapes.firstIndex(where:{ $0.bucketRole == .rim }),
+              sample.shapes.count == art.shapes.count else { throw Problem.linked }
+        let divider = sample.shapes[index].commands
+        let role:BucketRole
+        if let (start,end) = VectorArt.bucketDividerAxis(divider) {
+            let d = end-start
+            let sign = (seed-start).dot(Vec2(-d.y,d.x))
+            guard sign.isFinite, d.length > 1e-7, abs(sign) > 1e-7*d.length else { throw Problem.seed }
+            role = sign > 0 ? .positive : .negative
+        } else {
+            // The seed can be across the endpoint chord while still on the
+            // curve's positive side. Hit-test the actual clipped geometry.
+            let paths = VectorArt.bucketPaths(rim:sample.shapes[rim].commands,divider:divider)
+            guard let path = paths[.positive] else { throw Problem.linked }
+            let side = VectorArt(shapes:[VectorShape(fillHex:color,commands:path)])
+            role = try hit(side,seed,rejectStroke:false) == nil ? .negative : .positive
+        }
         guard !art.shapes.contains(where:{ $0.bucketRole == role }) else { throw Problem.occupied }
         if try hit(sample.resolvingBucketRegions(),seed,rejectStroke:true) != nil { throw Problem.occupied }
         let followers = p.layers.indices.filter { p.layers[$0].pathFollow?.guide == l.id }

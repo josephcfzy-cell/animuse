@@ -17,10 +17,14 @@ enum ReelRender {
 /// Only the encoder is substituted. The app still resolves the local requests,
 /// reads the real saved document, creates each job, computes its frame count,
 /// forwards settings, verifies completed files, and assembles dependent cuts.
-private struct ReviewedWorker: BatchRenderWorker, @unchecked Sendable {
+private struct ReviewedWorker: BatchGridChecking, @unchecked Sendable {
     let library: DocumentLibrary
     let directory: URL
     let order: [String]
+
+    func plannedSpec(id: String, settings: BatchRenderSettings) async throws -> BatchMovieSpec {
+        try BatchProjectInput(library:library,id:id,audioDirectory:directory,settings:settings).spec
+    }
 
     func render(_ request:BatchRenderRequest, to url:URL, progress:@escaping @Sendable (Double)->Void) async throws -> BatchMovieSpec {
         let expected:BatchMovieSpec
@@ -131,6 +135,9 @@ extension StudioChatTests {
         }
         let exact = "批量导出 片头、片尾 合片 有声 分段5秒"
         for bad in ["不要批量导出 片头、片尾","批量导出 片头、片尾；上传","批量导出 片头、片尾 半尺寸 原尺寸",
+                    "批量导出 片头、片尾 逐段：0静音","批量导出 片头、片尾 逐段：01半尺寸",
+                    "批量导出 片头、片尾 逐段：2半尺寸、2静音","批量导出 片头、片尾 合片 逐段：3静音",
+                    "批量导出 片头、片尾 静音 逐段：1有声","批量导出 片头、片尾 逐段：2半尺寸、",
                     "批量导出 片头、片尾 分段601秒","批量导出 片头、../片尾","批量导出 未命名、片尾",
                     "刷新第0个引用","引用工程《../片头》","刷新全部引用并导出","批量导出 片头、片尾 静音 有声",
                     "批量导出 片头、片尾 合片 合片","重排渲染队列第2段","刷新第2个引用"] {
@@ -220,6 +227,62 @@ extension StudioChatTests {
         await vm.approveStudioRun(retry); try await wait()
         check(completed().count == 3,"24 retry unfinished and dependent reel")
         vm.finishStudioHandoff(retry,confirm:false)
+        let pair = "批量导出 片头、片头 有声 逐段：1原尺寸、2半尺寸静音"
+        let keep = completed()
+        let (skip,proposal) = try await ask(pair)
+        check(proposal.review.sources.count == 1 && proposal.review.entries.count == 2 &&
+              proposal.review.entries[0].contains("原尺寸（本段）") && proposal.review.entries[0].contains("保留已有音轨") &&
+              proposal.review.entries[1].contains("半尺寸（本段）") && proposal.review.entries[1].contains("本段静音"),
+              "two explicit outputs, one saved source, exact agent readback")
+        vm.finishStudioHandoff(skip,confirm:false)
+        await vm.approveStudioRun(skip)
+        check(completed() == keep,"cancelling proxy pair preserves earlier queue")
+        let (masterProxy,_) = try await ask(pair)
+        await vm.approveStudioRun(masterProxy); try await wait()
+        let variants = completed()
+        guard variants.count == 2 else { throw BatchRenderProblem.output }
+        check(variants.map(\.spec.width) == [224,112] && variants.map(\.spec.height) == [128,64] &&
+              variants.map(\.spec.hasAudio) == [true,false] && queue.jobs[0].id != queue.jobs[1].id &&
+              queue.jobs[0].source == queue.jobs[1].source,"same document, independent full sound master and silent proxy")
+        vm.finishStudioHandoff(masterProxy,confirm:false)
+        await vm.sendChat("重新渲染第2段 逐段：1静音")
+        check(vm.pendingStudioHandoff == nil && completed() == variants,"cannot retarget retained row on redo")
+        let (resize,changes) = try await ask("整批重新渲染 逐段：2原尺寸")
+        check(changes.review.entries[1].contains("本段静音"),"size change explicitly preserves row mute")
+        await vm.approveStudioRun(resize); try await wait()
+        let resized = completed()
+        check(resized.map(\.spec.width) == [224,224] && resized.map(\.spec.hasAudio) == [true,false],"retained mute applied")
+        vm.finishStudioHandoff(resize,confirm:false)
+        let (reset,defaulted) = try await ask("重新渲染第2段 逐段：2跟随队列")
+        check(defaulted.review.entries.count == 1 && defaulted.review.entries[0].contains("保留已有音轨"),
+              "audio restoration visible on reset")
+        await vm.approveStudioRun(reset); try await wait()
+        check(completed().map(\.spec.hasAudio) == [true,true] && completed().first == resized.first,
+              "reset only selected clip; preserve unselected master")
+        vm.finishStudioHandoff(reset,confirm:false)
+        let (different,_) = try await ask("批量导出 片头、片尾 合片 有声 逐段：2静音")
+        await vm.approveStudioRun(different); try await wait()
+        let mixed = completed()
+        check(mixed.map(\.spec.hasAudio) == [true,false,true] && mixed.map(\.spec.frames) == [24,24,48],
+              "a muted occurrence keeps its entire interval in the joined film")
+        vm.finishStudioHandoff(different,confirm:false)
+        #if ANIMUSE_RUN_VIDEO
+        if let out = ProcessInfo.processInfo.environment["ANIMUSE_STUDIO_RUN_OUTPUT"] {
+            let folder = viaTools ? URL(fileURLWithPath:out).appendingPathComponent("dispatch") : URL(fileURLWithPath:out)
+            for (i,movie) in (variants + mixed).enumerated() {
+                try fm.copyItem(at:movie.url,to:folder.appendingPathComponent("row\(i).mp4"))
+            }
+        }
+        #endif
+        queue.prepareAgain()
+        let (driftOptions,driftReview) = try await ask("开始渲染队列")
+        check(queue.setItemOptions(.init(halfSize:true),for:queue.jobs[0].id),"manual row change while reviewing")
+        await vm.approveStudioRun(driftOptions)
+        if case .finished(_,true) = driftReview.state {
+            check(!queue.isRunning && queue.jobs.allSatisfy { $0.state == .pending },"stale per-row settings refused")
+        } else { check(false,"per-row settings changed without stale rejection") }
+        vm.finishStudioHandoff(driftOptions,confirm:false)
+        queue.clear()
         let remote = DocumentLibrary.draft(name:"布景")
         var sourceOne = source("布景",color:"#78BB88")
         try library.save(sourceOne,to:remote)

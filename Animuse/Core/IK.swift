@@ -27,6 +27,7 @@ public enum IK {
 /// Optional on the driven tip. Ordinary two-bone rigs keep the analytic
 /// solver. A cut chooses live world-space handles; IK/FK is a separate track.
 struct IKChain: Codable, Hashable {
+    static let targetLimit = 16
     struct Target: Codable, Hashable, Identifiable {
         var id: UUID
         var weight: Double = 1
@@ -86,7 +87,7 @@ struct IKChain: Codable, Hashable {
         }
 
         static func valid(_ targets:[Target]) -> Bool {
-            (1...8).contains(targets.count) && Set(targets.map(\.id)).count == targets.count
+            (1...IKChain.targetLimit).contains(targets.count) && Set(targets.map(\.id)).count == targets.count
                 && targets.allSatisfy { Target.range.contains($0.weight) }
         }
 
@@ -192,7 +193,7 @@ enum IKChainError: LocalizedError {
     case chooseHandle, fadeOverlap
     var errorDescription: String? {
         switch self {
-        case .invalidChain: return "请选择连续、无循环的 3–16 根骨骼，末端先选。"
+        case .invalidChain: return "请选择连续、无循环的 2–16 根骨骼，末端先选。"
         case .length: return "骨段必须有有限的长度与静止姿势，链内每个关节必须与上级有间距。"
         case .chooseHandle: return "多目标牵引时请选择一个有权重的手柄。合成目标不是可移动的骨骼。"
         case .fadeOverlap: return "目标过渡需在下一次切换之前结束，且不能超过片长。请缩短过渡。"
@@ -246,7 +247,7 @@ extension Project {
         for b in bones { guard index.updateValue(b, forKey: b.id) == nil else { throw IKChainError.invalidChain } }
         var keyCount = 0
         for tip in controlled {
-            guard let chain = tip.ikChain, (3...16).contains(chain.count), tip.ikTargetID != nil else {
+            guard let chain = tip.ikChain, (2...16).contains(chain.count), tip.ikTargetID != nil else {
                 throw IKChainError.invalidChain
             }
             var current: Bone? = tip
@@ -327,7 +328,7 @@ extension IK {
     static func configureChain(tipID: UUID, count: Int, targetID: UUID? = nil,
                                at time: Double = 0, in p: inout Project) throws -> UUID {
         try requireTime(time, in: p)
-        guard (3...16).contains(count), let i = p.boneIndex(tipID) else { throw IKChainError.invalidChain }
+        guard (2...16).contains(count), let i = p.boneIndex(tipID) else { throw IKChainError.invalidChain }
         let tip = p.bones[i]
         let joints = p.ikJoints(for: tip, length: count)
         guard joints.count == count, !joints.contains(where: \.isIKTarget) else { throw IKChainError.invalidChain }
@@ -519,7 +520,7 @@ extension IK {
         for i in joints.indices {
             let b = joints[i]
             translations += Vec2(b.anim.x.value(at: time), b.anim.y.value(at: time))
-            let sx = b.anim.scaleX.value(at: time), sy = b.anim.scaleY.value(at: time)
+            let scale = b.sampledScale(at:time), sx = scale.x, sy = scale.y
             guard sx.isFinite, sy.isFinite, abs(sx) >= 1e-8, abs(sy) >= 1e-8 else { return nil }
             let offset = i + 1 < count ? joints[i+1].head : Vec2(b.length, 0)
             let effective = Vec2(sx * offset.x, sy * offset.y)
@@ -988,24 +989,48 @@ extension IK {
     /// (including smart drivers, actions and solved joints), never the last
     /// playback frame. This makes arbitrary scrubs and off-frame edits stable.
     static func parentCut(boneID: UUID, parentID: UUID?, at time: Double, in p: inout Project) throws {
-        try requireTime(time, in: p)
-        try editable(boneID, in: p)
-        if let parentID { try editable(parentID, in: p) }
-        guard let i = p.boneIndex(boneID), !p.bones[i].isIKTarget else { throw ParentCutError.reference }
-        let rig = RigActivation(p, at: time)
-        guard !rig.inactive.contains(boneID), !rig.inactive.contains(parentID ?? boneID) else { throw ParentCutError.inactive }
-        var draft = p
-        var cuts = p.bones[i].parentCuts ?? []
-        let key = BoneParentCut(time: time, parentID: parentID)
-        if let j = cuts.firstIndex(where: { abs($0.time - time) <= 1e-8 }) {
-            // Keep the canonical event time shared by simultaneous switches.
-            cuts[j].parentID = parentID
-        } else {
-            cuts.insert(key, at: cuts.firstIndex(where: { $0.time > time }) ?? cuts.count)
+        try parentCuts([.init(boneID:boneID,parentID:parentID)],at:time,in:&p)
+    }
+
+    struct ParentChange: Hashable {
+        let boneID: UUID
+        let parentID: UUID?
+    }
+
+    /// Apply one final graph, never a sequence of temporarily cyclic graphs.
+    /// All changed bones share one canonical event and one pre-cut pose.
+    static func parentCuts(_ changes:[ParentChange],at time:Double,in p:inout Project) throws {
+        try requireTime(time,in:p)
+        guard (1...16).contains(changes.count),
+              Set(changes.map(\.boneID)).count == changes.count else { throw ParentCutError.reference }
+        let rig = RigActivation(p,at:time)
+        var canonical = Set<Double>()
+        for change in changes {
+            try editable(change.boneID,in:p)
+            if let parent = change.parentID {
+                try editable(parent,in:p)
+                guard let b = p.bone(parent), !b.isIKTarget,parent != change.boneID else { throw ParentCutError.reference }
+            }
+            guard let bone = p.bone(change.boneID), !bone.isIKTarget else { throw ParentCutError.reference }
+            guard !rig.inactive.contains(change.boneID),
+                  !rig.inactive.contains(change.parentID ?? change.boneID) else { throw ParentCutError.inactive }
+            if let key = bone.parentCuts?.first(where:{ abs($0.time-time) <= 1e-8 }) { canonical.insert(key.time) }
         }
-        draft.bones[i].parentCuts = cuts
+        // Do not collapse two distinct existing times into one implicitly.
+        guard canonical.count <= 1 else { throw ParentCutError.times }
+        let event = canonical.first ?? time
+        try requireTime(event,in:p)
+        var draft = p
+        for change in changes {
+            guard let i = draft.boneIndex(change.boneID) else { throw ParentCutError.reference }
+            var cuts = draft.bones[i].parentCuts ?? []
+            let key = BoneParentCut(time:event,parentID:change.parentID)
+            if let j = cuts.firstIndex(where:{ $0.time == event }) { cuts[j] = key }
+            else { cuts.insert(key,at:cuts.firstIndex(where:{ $0.time > event }) ?? cuts.count) }
+            draft.bones[i].parentCuts = cuts
+        }
         try draft.validateIKChains()
-        try rebindParentCuts(from: time - 1e-8, changed: boneID, in: &draft)
+        try rebindParentCuts(from:event,changed:Set(changes.map(\.boneID)),in:&draft)
         try draft.validateParentCuts()
         p = draft
     }
@@ -1018,7 +1043,7 @@ extension IK {
         var draft = p
         draft.bones[i].parentCuts = cuts.isEmpty ? nil : cuts
         try draft.validateIKChains()
-        try rebindParentCuts(from: deleted.time, changed: boneID, in: &draft)
+        try rebindParentCuts(from: deleted.time, changed: [boneID], in: &draft)
         try draft.validateParentCuts()
         p = draft
     }
@@ -1029,7 +1054,7 @@ extension IK {
         var draft = p
         draft.bones[i].ikLocked = locked ? true : nil
         try draft.validateIKChains()
-        try rebindParentCuts(from: 0, changed: boneID, in: &draft)
+        try rebindParentCuts(from: 0, changed: [boneID], in: &draft)
         try draft.validateParentCuts()
         p = draft
     }
@@ -1037,7 +1062,7 @@ extension IK {
     /// Rebind later keys in the changed subtree so inserting or removing a
     /// cut before a later hand-off cannot leave a stale inverse there. Only
     /// touches the affected dependency closure, never another linked shot.
-    private static func rebindParentCuts(from start: Double, changed id: UUID, in p: inout Project) throws {
+    private static func rebindParentCuts(from start: Double, changed ids: Set<UUID>, in p: inout Project) throws {
         guard p.bones.contains(where: { ($0.parentCuts?.last?.time ?? -1) >= start }) else { return }
         var dependent = [UUID: Set<UUID>]()
         for b in p.bones {
@@ -1052,7 +1077,7 @@ extension IK {
                 }
             }
         }
-        var affected: Set<UUID> = [id], queue = [id]
+        var affected = ids, queue = Array(ids)
         while let parent = queue.popLast() {
             for child in dependent[parent] ?? [] where affected.insert(child).inserted { queue.append(child) }
         }

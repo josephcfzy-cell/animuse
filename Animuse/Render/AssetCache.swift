@@ -76,7 +76,20 @@ enum VectorRasterizer {
             cg.strokePath()
         }
         let fill = HexColor.parse(shape.fillHex)
-        if let grad = shape.gradient, let stops = grad.stops, stops.count >= 2 {
+        if shape.pointColors != nil {
+            if let texture = PointColorSurface(shape), let image = UIImage(data:texture.png)?.cgImage {
+                cg.saveGState()
+                cg.addPath(path)
+                cg.clip()
+                cg.setAlpha(CGFloat(shape.opacity*fill.a))
+                let box = texture.box.cgRect, m = texture.toLayer
+                cg.concatenate(CGAffineTransform(a:m.a,b:m.b,c:m.c,d:m.d,tx:m.tx,ty:m.ty))
+                cg.translateBy(x:box.minX,y:box.maxY)
+                cg.scaleBy(x:1,y:-1)
+                cg.draw(image,in:CGRect(origin:.zero,size:box.size))
+                cg.restoreGState()
+            }
+        } else if let grad = shape.gradient, let stops = grad.stops, stops.count >= 2 {
             // Multi-stop / radial gradients (SVG imports). Coordinates are in the shape's bounding-box units.
             let b = path.boundingBoxOfPath
             let cs = CGColorSpaceCreateDeviceRGB()
@@ -251,7 +264,15 @@ enum VectorRasterizer {
     /// Renders a text layer. The layer bounds are a rough estimate; the real glyph size is measured here
     /// and returned so the mesh can be built to match.
     static func rasterizeText(_ spec: TextSpec, bounds: Rect, effects: LayerEffects = LayerEffects()) -> Raster? {
-        let font = UIFont.systemFont(ofSize: CGFloat(spec.fontSize), weight: spec.bold ? .bold : .regular)
+        var font = UIFont.systemFont(ofSize: CGFloat(spec.fontSize), weight: spec.bold ? .bold : .regular)
+        let family = spec.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !family.isEmpty {
+            if let named = UIFont(name: family, size: CGFloat(spec.fontSize)) { font = named }
+            else if let named = UIFont(name: family + (spec.bold ? "-Bold" : "-Regular"), size: CGFloat(spec.fontSize)) { font = named }
+        }
+        if spec.italic, let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
+            font = UIFont(descriptor: descriptor, size: CGFloat(spec.fontSize))
+        }
         var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: uiColor(spec.colorHex)]
         let para = NSMutableParagraphStyle()
         para.alignment = spec.alignment == "leading" ? .left : spec.alignment == "trailing" ? .right : .center
@@ -429,6 +450,9 @@ final class AssetCache {
     var cachedCount: Int { store.cachedCount }
     func isPending(_ id: UUID) -> Bool { store.isPending(id) }
     func asset(for id: UUID) -> RenderAsset? { store.asset(for: id) }
+    /// Keep unchanged textures, but compare their exact RenderInputs on
+    /// the next draw even during an in-progress edit with the same revision.
+    func recheckInputs() { lastRevision = -1 }
     func invalidate() {
         lastRevision = -1
         store.retainOnly([])
@@ -447,8 +471,11 @@ final class AssetCache {
             layer.isRenderable && (assetIDs?.contains(layer.id) ?? true)
         }
         store.retainOnly(Set(layers.map { $0.id }))
-        pointStore.retainOnly(Set(layers.lazy.filter { $0.samplesVectorGeometry }.map { $0.id }))
-        effectStore.retainOnly(Set(layers.lazy.filter { $0.effectSettings.animated }.map { $0.id }))
+        let switchIDs = VectorSwitchInterpolation.sampledIDs(in: project)
+        pointStore.retainOnly(Set(layers.lazy.filter {
+            $0.samplesVectorGeometry || switchIDs.contains($0.id)
+        }.map { $0.id }))
+        effectStore.retainOnly(Set(layers.lazy.filter { $0.hasDynamicEffects }.map { $0.id }))
         var fillIDs = Set<UUID>()
         for item in project.layers {
             for entry in item.maskStencils where entry.excludeStrokes == true { fillIDs.insert(entry.source) }

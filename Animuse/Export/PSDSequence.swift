@@ -6,25 +6,39 @@ import Foundation
 /// know about siblings. Only the last draw step isolates one leaf.
 enum PSDSequence {
     enum Problem: LocalizedError {
-        case dimensions, layers, pixels, budget, range, destination
+        case dimensions, layers, pixels, budget, range, destination, compositedMatte, legacyPointColors, planeTravel
         var errorDescription: String? {
             switch self {
+            case .planeTravel: return "图层纵深移动会改变前后顺序，固定层序 PSD 不支持。请改用原生视频或 PNG 序列。"
             case .dimensions: return "分层 PSD 需整数画布，最多 16777216 像素。"
             case .layers: return "请检查图层、素材、分组及名称。分层 PSD 最多 4096 条记录，组深最多 64 层。"
             case .pixels: return "分层 PSD 读取像素失败，没有保留不完整文件。"
             case .budget: return "分层数据超过单帧 96 MiB 或 ZIP32 限制。请缩小画布、减少帧数或改用 8 位。"
             case .range: return "请用从 0 开始的工程帧号，包含首尾。序列最多 65535 帧。"
             case .destination: return "PSD 导出位置不可用，或目标文件已存在。"
+            case .compositedMatte: return "分层 PSD 尚不能保持跨组的合成蒙版依赖。请选择 PNG 序列或透明视频，不会生成不完整的 PSD。"
+            case .legacyPointColors: return "这个点色填充使用节点帧或骨骼。请用「当前帧」或「范围」分层 PSD 以保留真实姿势，不会用原稿姿势替代。"
             }
         }
     }
     typealias Reader = (Project, Double, UUID?) throws -> [UInt8]
     private static let budget = 96 * 1024 * 1024
 
+    static func requireIndependentPlates(_ project: Project) throws {
+        guard !project.layers.contains(where:{ $0.planeTravel != nil }) else { throw Problem.planeTravel }
+        guard try CompositeMaskGraph.plan(project).order.isEmpty else { throw Problem.compositedMatte }
+    }
+
+    static func requireLegacyPointColors(_ p:Project) throws {
+        guard !p.layers.contains(where:{ $0.art?.hasPointColors == true && ($0.hasPointKeys || !$0.boundBoneIDs.isEmpty) })
+        else { throw Problem.legacyPointColors }
+    }
+
     /// Pixel planes have predictable linear storage. Reject a range whose
     /// merged previews alone cannot fit before rendering or touching disk.
     static func validate(_ p: Project, range: Range<Int>, archive: Bool, depth: Int) throws {
-        guard (1...60).contains(p.fps), let count = p.frameClock.count(seconds: p.duration),
+        try requireIndependentPlates(p)
+        guard FrameClock.editingRates.contains(p.fps), let count = p.frameClock.count(seconds: p.duration),
               !range.isEmpty, range.lowerBound >= 0, range.upperBound <= min(count, Int(Int32.max)),
               archive ? range.count <= 65535 : range.count == 1 else { throw Problem.range }
         guard let w = Int(exactly: p.canvasWidth), let h = Int(exactly: p.canvasHeight),
@@ -217,11 +231,14 @@ extension ExportOptions {
         var options = ExportOptions()
         options.format = .psd; options.fps = p.fps; options.includeAudio = false
         options.psd16 = deep; options.psdTime = playhead
-        guard (1...60).contains(p.fps), let count = p.frameClock.count(seconds:p.duration),
+        guard FrameClock.editingRates.contains(p.fps), let count = p.frameClock.count(seconds:p.duration),
               count <= Int(Int32.max) else { throw PSDSequence.Problem.range }
         let range: Range<Int>
         switch scope {
-        case "": return options
+        case "":
+            try PSDSequence.requireIndependentPlates(p)
+            try PSDSequence.requireLegacyPointColors(p)
+            return options
         case "current":
             guard playhead.isFinite, playhead >= 0, playhead <= p.duration else { throw PSDSequence.Problem.range }
             let frame = min(count-1,Int(floor(playhead*p.frameRate+1e-7)))

@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// Boundary between Moho's frame-zero setup / height-normalized, Y-up
 /// coordinates and the editable Animuse timeline (seconds, pixels, Y-down).
@@ -11,6 +12,10 @@ final class MohoReader {
     var unit: Double { project.canvasHeight / 2 }
     var first = 1, last = 1
     var styles = [String: Obj]()
+    var widthStyles = [UUID: SharedStyle]()
+    // A locally overridden outline still points to its source style. Keep
+    // that entry selectable even when the last linked user was detached.
+    var overriddenWidths = Set<UUID>()
     var importedPaint = [String: PaintStyle]()
     var seen = Set<UUID>()
     var pathRequests = [UUID: Set<Int>]()
@@ -23,7 +28,7 @@ final class MohoReader {
     var activeDials = Set<MohoActionID>()
     // Filled only by the original-preserving writer's private decode.
     var pointSources: [UUID:[[Int]]]?
-    var pointsLeft = 10_000, edgesLeft = 30_000, samplesLeft = 1_000_000, keysLeft = 80_000
+    var pointsLeft = 10_000, edgesLeft = 30_000, samplesLeft = 1_000_000, keysLeft = MohoPreflight.documentReadKeyBudget
     var pointGeometry: [UUID:[GeometrySlot]]?
 
     func label(_ obj: Obj, _ fallback: String) -> String {
@@ -65,8 +70,7 @@ final class MohoReader {
               let fps = data["fps"] as? Double, let start = data["start_frame"] as? Int,
               let end = data["end_frame"] as? Int, let layers = doc["layers"] as? [Obj] else { throw Problem.malformed }
         guard (1...8192).contains(w), (1...8192).contains(h), (1...120).contains(fps),
-              (0...1_000_000).contains(start), (start...1_000_000).contains(end),
-              end - start < 120 * Int(fps.rounded()) else { throw Problem.limit }
+              (0...1_000_000).contains(start), (start...1_000_000).contains(end) else { throw Problem.limit }
         first = start; last = end
         project.name = label(["name": name], "Moho")
         project.canvasWidth = Double(w); project.canvasHeight = Double(h)
@@ -80,19 +84,34 @@ final class MohoReader {
             if fps != Double(project.fps) { notes.insert("帧率已取整为 \(project.fps) fps，保留帧号。") }
         }
         project.duration = seconds(end+1)
+        guard MohoPreflight.exchangeFrames(project) == end-start+1 else { throw Problem.limit }
         if version > 1045 { notes.insert("比已测样本更新的版本；只读取可识别字段。") }
         if let color = data["back_color"] as? Obj {
             project.backgroundHex = try Self.color(color, divisor: 255)
             project.transparentBackground = HexColor.parse(project.backgroundHex).a == 0
         }
-        for style in doc["styles"] as? [Obj] ?? [] {
+        let styleRows = doc["styles"] as? [Obj] ?? []
+        let uuids = styleRows.compactMap { ($0["uuid"] as? String).flatMap(UUID.init(uuidString:)) }
+        let names = styleRows.compactMap { ($0["name"] as? String)?.lowercased() }
+        let idCounts = Dictionary(grouping:uuids,by:{ $0 }).mapValues(\.count)
+        let nameCounts = Dictionary(grouping:names,by:{ $0 }).mapValues(\.count)
+        for style in styleRows {
             if let key = style["name"] as? String, !key.isEmpty { styles[key] = style }
             if let id = style["uuid"] as? String { styles[id] = style }
+            if let width = Self.primaryWidthStyle(style,height:project.canvasHeight),
+               idCounts[width.id] == 1, nameCounts[width.name.lowercased()] == 1, widthStyles.count < 256 {
+                widthStyles[width.id] = width
+            }
         }
         if let channels = doc["animated_values"] as? Obj { try camera(channels) }
         try collectGuides(layers, depth: 0)
         for layer in layers { _ = try append(layer, parent: nil, rig: [], depth: 0) }
         try restorePathLinks()
+        let linkedWidths = overriddenWidths.union(project.layers.flatMap { ($0.art?.shapes ?? []).compactMap { $0.styleLinks?.width } })
+        if !linkedWidths.isEmpty {
+            project.styleLibrary = widthStyles.values.filter { linkedWidths.contains($0.id) }.sorted { $0.name < $1.name }
+            notes.insert("UUID 描边宽度保留为共享样式，支持单独覆写线宽与恢复继承。")
+        }
         guard !project.bones.isEmpty || project.layers.contains(where: { $0.art?.isEmpty == false }) else {
             throw Problem.empty
         }
@@ -208,7 +227,48 @@ final class MohoReader {
         }
     }
 
-    private func animation(_ obj: Obj) throws -> LayerAnimation {
+    /// Moho has two different values: the layer's saved eye and its
+    /// held native Bool channel. Neither should alter the opacity curve.
+    struct VisibilityTape {
+        let frames:[Int]
+        let values:[Bool]
+
+        init?(_ value:Any?) {
+            guard let channel = value as? Obj, channel["type"] as? String == "Bool",
+                  Set(channel.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+                  MohoReader.styleFlag(channel["ref"],false), MohoReader.styleFlag(channel["mute"],false),
+                  let when = channel["when"] as? [NSNumber], let val = channel["val"] as? [NSNumber],
+                  let modes = channel["interp"] as? [Obj], (1...16384).contains(when.count),
+                  when.count == val.count, val.count == modes.count,
+                  when.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && $0 as? Int != nil }),
+                  val.allSatisfy({ CFGetTypeID($0) == CFBooleanGetTypeID() }),
+                  modes.allSatisfy({ k in
+                      let mode = k["im"] as? NSNumber
+                      return mode.map { CFGetTypeID($0) != CFBooleanGetTypeID() && [1,2].contains($0 as? Int ?? -1) } == true &&
+                          Set(k.keys).isSubset(of:["im","v1","v2","in","h","s","t"])
+                  })
+            else { return nil }
+            frames = when.map(\.intValue)
+            values = val.map(\.boolValue)
+            guard frames.first == 0, (frames.last ?? -1) <= 1_000_000,
+                  zip(frames,frames.dropFirst()).allSatisfy({ $0 < $1 }) else { return nil }
+        }
+
+        func visible(_ start:Int,_ end:Int,clock:FrameClock) -> TimelineBlock? {
+            var gates = [TimelineBlock.Gate]()
+            var preceding = true
+            for (frame,value) in zip(frames,values) {
+                if frame < start { preceding = value; continue }
+                guard frame <= end else { break }
+                if gates.isEmpty && frame > start && !preceding { gates.append(.init(time:0,shown:false)) }
+                gates.append(.init(time:clock.seconds(frame-start),shown:value))
+            }
+            if gates.isEmpty && !preceding { gates.append(.init(time:0,shown:false)) }
+            return TimelineBlock(gates:gates).optional
+        }
+    }
+
+    private func animation(_ obj: Obj, independentVisibility:Bool) throws -> LayerAnimation {
         let xf = obj["transforms"] as? Obj ?? [:], effects = obj["layer_effects"] as? Obj ?? [:]
         let x = try Series(xf["translation"], "x"), y = try Series(xf["translation"], "y")
         let scaleX = try Series(xf["scale"], "x", fallback: 1, limit: 20)
@@ -223,7 +283,12 @@ final class MohoReader {
         a.scaleX = try track([scaleX, flipX], neutral: 1) { scaleX.at($0) * (flipX.at($0) == 0 ? 1 : -1) }
         a.scaleY = try track([scaleY, flipY], neutral: 1) { scaleY.at($0) * (flipY.at($0) == 0 ? 1 : -1) }
         a.rotation = try track([angle]) { -angle.at($0) * Angle.rad2deg }
-        a.opacity = try track([alpha, visible], neutral: 1) { max(0, min(1, alpha.at($0))) * visible.at($0) }
+        a.opacity = try track(independentVisibility ? [alpha] : [alpha,visible], neutral:1) {
+            max(0,min(1,alpha.at($0))) * (independentVisibility ? 1 : visible.at($0))
+        }
+        if !independentVisibility && visible.values.contains(0) {
+            notes.insert("未核实的显隐通道只作原有透明度近似，不作为可回写的显隐键。")
+        }
         if (obj["blend_mode"] as? Int ?? 0) != 0 || (obj["masking"] as? Int ?? 0) != 0 ||
             (obj["timing_offset"] as? Int ?? 0) != 0 ||
             (try? Series(xf["translation"], "z").values.contains(where: { $0 != 0 })) == true ||
@@ -260,9 +325,25 @@ final class MohoReader {
         let pivot = obj["origin"] as? Obj ?? [:]
         let origin = Vec2(pivot["x"] as? Double ?? 0, pivot["y"] as? Double ?? 0)
         guard origin.length <= 120 else { throw Problem.malformed }
+        let curve = (obj["layer_effects"] as? Obj)?["visibility"]
+        // Named actions have their own clock. Validate only the main tape
+        // here; layerActions checks the actions separately. Do not change
+        // the stricter VisibilityTape gate used for source-file overlays.
+        let candidate:VisibilityTape?
+        if var base = curve as? Obj, base.removeValue(forKey:"actions") != nil {
+            candidate = VisibilityTape(base)
+        } else { candidate = VisibilityTape(curve) }
+        let visibility = candidate.flatMap {
+            $0.frames.count <= 1 || Self.styleFlag(obj["animated_layer_effects"],true) ? $0 : nil
+        }
         var l = Layer(id: id, name: label(obj, "图层 \(project.layers.count + 1)"), kind: kind,
                       parentID: parent, order: project.layers.count, visible: obj["visible"] as? Bool ?? true,
-                      pivot: point(origin), anim: try animation(obj))
+                      pivot: point(origin), anim: try animation(obj,independentVisibility:visibility != nil))
+        l.timelineBlock = visibility?.visible(first,last,clock:project.frameClock)
+        if let block = l.timelineBlock {
+            keysLeft -= block.gates.count
+            guard keysLeft >= 0 else { throw Problem.limit }
+        }
         readProduction(obj, into: &l)
         if let rawGuide = obj["follow_layer_uuid"] as? String, !rawGuide.isEmpty {
             if let guide = UUID(uuidString: rawGuide), let curve = obj["follow_curve"] as? Int, curve >= 0 {

@@ -73,6 +73,10 @@ struct CurveStudioCanvas: View {
                     }
                     ctx.stroke(path(series.line, scale), with: .color(ink),
                                lineWidth: series.lane.row == active ? 2.5 : 1.5)
+                    if !series.evaluated.isEmpty {
+                        ctx.stroke(path(series.evaluated,scale),with:.color(ink.opacity(0.9)),
+                                   style:StrokeStyle(lineWidth:2,dash:[2,5]))
+                    }
                 }
                 if plot.window.contains(time), plot.span > 0 {
                     let x = (time - plot.window.lowerBound) / plot.span

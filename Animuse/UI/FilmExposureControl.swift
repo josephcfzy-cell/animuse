@@ -125,8 +125,11 @@ private struct FilmExposureSheet: View {
                 do { try await Task.sleep(nanoseconds: 260_000_000) } catch { return }
                 guard !Task.isCancelled else { return }
                 var shot = vm.project
-                do { try FilmExposure.setHeld(held, in: &shot) } catch { failed = true; return }
-                shot.camera.exposure = effective
+                do {
+                    try FilmExposure.setHeld(held, in: &shot)
+                    if let effective { try effective.apply(to:&shot) }
+                    else { shot.camera.exposure = nil }
+                } catch { failed = true; return }
                 let bytes = await painter.frame(shot, at: vm.currentTime)
                 guard !Task.isCancelled else { return }
                 image = bytes.flatMap { UIImage(data: $0) }

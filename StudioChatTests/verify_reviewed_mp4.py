@@ -55,6 +55,38 @@ def verify(folder):
     assert visuals[0] == visuals[1], "redo changed deterministic frames"
     print("PASS: 9 decoded views across initial, selective redo and muted 50% replay; "
           "all 288 frame visits and hard-cut pixels exact; the first clip is intentionally reused on redo.")
+    # Same saved take at two scales, then a different two-shot reel whose
+    # second source has a real 660 Hz track but was explicitly muted.
+    for row, (version, source, audible) in enumerate([(0, 0, True), (2, 0, False), (0, 0, True),
+                                                       (0, 1, False), (0, 2, True)]):
+        url = str(folder / f"row{row}.mp4")
+        streams = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json", url))["streams"]
+        picture, = [s for s in streams if s["codec_type"] == "video"]
+        sound = [s for s in streams if s["codec_type"] == "audio"]
+        width, height = (112, 64) if row == 1 else (224, 128)
+        assert (picture["width"], picture["height"], picture["avg_frame_rate"],
+                int(picture["nb_frames"])) == (width, height, "24/1", 48 if row == 4 else 24)
+        pixels = run("ffmpeg", "-v", "error", "-i", url, "-map", "0:v:0", "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+        decoded["row", row, "rgb"] = hashlib.sha256(pixels).digest()
+        assert decoded["row", row, "rgb"] == decoded[version, source, "rgb"], f"wrong row picture {row}"
+        assert len(sound) == int(audible), f"wrong track count for row {row}"
+        if not audible:
+            continue
+        assert (int(sound[0]["sample_rate"]), sound[0]["channels"]) == (48000, 2)
+        pcm = array.array("h")
+        pcm.frombytes(run("ffmpeg", "-v", "error", "-i", url, "-map", "0:a:0", "-f", "s16le", "-"))
+        decoded["row", row, "pcm"] = hashlib.sha256(pcm).digest()
+        if sys.byteorder == "big":
+            pcm.byteswap()
+        assert len(pcm) >= (96000 if row == 4 else 48000) * 2
+        for channel in (0, 1):
+            voice = pcm[4800 + channel:91200:2]
+            assert max(map(abs, voice)) > 2000
+            if row == 4:
+                # Leave 50 ms at both edges for AAC ringing.
+                quiet = pcm[100800 + channel:187200:2]
+                assert max(map(abs, quiet)) <= 8, "retained sound in muted cut"
+    print("PASS: 5 per-row exports, 144 decoded frames, unchanged cuts and both muted channels checked.")
     return decoded
 
 
@@ -65,5 +97,5 @@ if __name__ == "__main__":
     direct = verify(folder)
     if len(sys.argv) == 3:
         proposed = verify(folder / "dispatch")
-        assert len(direct) == 15 and direct == proposed, "local vs. tool-proposed RGB or PCM differs"
-        print("PASS: 576 decoded frame visits, 9 local/tool RGB pairs and 6 stereo PCM pairs identical.")
+        assert len(direct) == 23 and direct == proposed, "local vs. tool-proposed RGB or PCM differs"
+        print("PASS: 864 decoded frame visits, 14 local/tool RGB pairs and 9 stereo PCM pairs identical.")

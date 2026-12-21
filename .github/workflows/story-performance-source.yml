@@ -1,0 +1,29 @@
+name: Story performance source checks
+
+# Development batches are compiled explicitly, not on every source push.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: story-performance-source-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  film-agent:
+    name: Film Agent Swift source and regression tests (no IPA)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          swiftc --version
+          bash -n FilmAgentTests/run.sh
+      - name: Compile and run source regression suite
+        run: bash FilmAgentTests/run.sh

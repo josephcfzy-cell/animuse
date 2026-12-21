@@ -88,10 +88,10 @@ enum StudioDirector: String, CaseIterable {
         case .laneText: return "target note lane, text replacement single line (1..1024 chars), explicit 改写注释 required."
         case .laneDetach: return "target exact lane, only on explicit 解除专用层. Removes controller settings or note, preserves underlying source."
         case .review: return "target timeline, from zero-based integer frame, text single line 1..512 UTF8 bytes. Local marker only, no submission, message, approval or credentials."
-        case .pin: return "target unique NEW pin (1–40 chars), switchTo local vector or static PNG, x,y rest coordinates ±100000, size radius 8..2048 must cover a point or grid. Max 8 overlay pins on PNG or skinned art, 3 on classic unbound vector skin. Use pin_field to start an overlay field on unbound art. Preserve painted and offset skin."
+        case .pin: return "Exact local vector/static PNG. No shape: legacy create, target NEW pin, switchTo layer, x,y rest pixels, size radius. Explicit shape: target layer, switchTo NEW pin for create or existing pin name/UUID on that layer. create x,y rest + value radius; optional hint overlay. move x,y absolute world at relative start seconds. radius value only. center x,y rest + value radius, keeps displacement keys. Static except move. Unique names 1–40 chars, coordinates ±100000, radius 8..2048 covering art. Up to 16 overlay pins or 3 classic. No deletion."
         case .movePin: return "target existing pin, x,y absolute position ±100000, timed strictly before clip end. Write initial and destination keys for motion."
         case .chain: return "target new chain prefix (1–40 chars), text='20,20 40,25 65,40' 2–17 world points, segment lengths 3..4096, coordinates ±100000. Creates one bone per segment, not a binding or IK constraint."
-        case .brush: return "target layer, hint new (unique name) or append (local vector/active cel). Timed. shape freehand|blob|chisel|chalk|bristle|leaf|star|stamp|eraser (freehand creates an editable pressure centreline, 2+ samples, no angle/spacing/texture), text='x,y x,y' or all x,y,pressure triples (world px, 1–512 pts, pressure 0..1). size width 1..256, color #RRGGBB except eraser. Optional scaleX spacing 0.25..4, rotate ±360°, to integer seed 0..1e6. stamp only switchTo=64 digits 0..3 alpha mask. Eraser: append only; require user's exact layer/width/path."
+        case .brush: return "target layer, hint new (unique name) or append (local vector/active cel). Timed. shape freehand|blob|chisel|chalk|bristle|leaf|star|stamp|eraser (freehand creates an editable pressure centreline, 2+ samples, no angle/spacing/texture; on triples only, optional value integer 1..100 for pressure opacity %, add side=constant to keep width fixed), text='x,y x,y' or all x,y,pressure triples (world px, 1–512 pts, pressure 0..1). size width 1..256, color #RRGGBB except eraser. Optional scaleX spacing 0.25..4, rotate ±360°, to integer seed 0..1e6. stamp only switchTo=64 digits 0..3 alpha mask. Eraser: append only; require user's exact layer/width/path."
         case .bend: return "target local vector/image; from index 0..4 (count appends), shape bend|compress, x,y bind start, moveX,moveY bind end. Optional hint='0,0 40,10 70,0' curved rest XY, 3–16 pairs matching controls and bind ends. Omit on subsequent keys. text='0,0,1 40,30,1.4 70,0,1' 2–16 layer-local x,y,width triples, width 0.05..8. Timed. Optional size falloff px (0=all), switchTo comma-separated exact bones or - per control, ease, hold 0/1. Keep bind axis, count, radius and mode unchanged on later keys."
         case .curverDial: return "target layer with existing curve, from=zero-based curve index, switchTo=exact driver bone, rotate=signed stop angle ±0.01..180 degrees. shape set: text='0,0,1 0,-20,1.4 0,0,1' dx,dy,width-factor triples, one per control; ease. shape remove: explicit 删除曲线拨杆 only. Preserves timeline and all other stops."
         case .curverAxis: return "Only exact request, target existing curve layer, from=0..4, start=seconds from review origin (0..600). shape set, text=3..16 triples x,y,tangentFactor (0.05..2) ordered along bind axis with unchanged endpoints. Independent source axis, does not set control or width keys. ease linear|easeIn|easeOut|easeInOut; hold 0|1. shape tangent: to=one-based point, value=0.05..2. Keep sampled XY and other gains at this time. shape remove: explicit time required in request, exact key, no text. All linked layers."
@@ -100,8 +100,8 @@ enum StudioDirector: String, CaseIterable {
         case .patch: return "target unique new patch name, switchTo opaque vector source, text bone, x,y offset in bone rest coordinates ±4096, size radius 1..2048. Exactly one: hint=source (live fill/animated gradient, no outline, omit color), or color #RRGGBB (manual, omit hint). Optional shape=exact foreground layer to insert patch just above it."
         case .adjust: return "target existing patch, x,y offset, size radius, hint=source (omit color) or manual color #RRGGBB (omit hint). Optionally switchTo=new source, text=new bone, shape=exact foreground to move above; omit to keep them."
         case .remove: return "target exact patch name. Only on explicit request; does not remove original shape."
-        case .shutter: return "target camera, rotate shutter angle 0..360, from integer samples 2..16, value grain 0..1, to integer seed 0..2147483647, x centre phase -0.5..0.5. Optional hint triangle or sine for explicit 三角 or 正弦 temporal response. Optional y signed readout -1..1 frames (positive scans down, default 0 global) only with nonzero angle. Both angle and grain 0 disables. Alternative shape layer, target exact local layer, value 0 hold local tracks at output frame or 1 follow shutter; no other args. Exact request for readout, layer, profile or disable. Settings not an export."
-        case .stereo: return "target camera, from baseline mm 0..400, to convergence m 2..100, shape pair|sideBySide|topBottom|anaglyph|rows|columns|checker, hint normal|swap. Settings only, enables depth. Project-camera mesh tracks use real geometry in stereo views. To deliver send 打开立体输出 separately."
+        case .shutter: return "target camera, rotate shutter angle 0..360, from integer samples 2..16, value grain 0..1, to integer seed 0..2147483647, x centre phase -0.5..0.5. Optional hint triangle or sine for explicit 三角 or 正弦 temporal response. Optional y signed readout -1..1 frames (positive scans down, default 0 global) only with nonzero angle. Both angle and grain 0 disables. Alternative shape layer, target exact local layer, value 0 hold local tracks at output frame or 1 follow shutter; no other args. Exact request for readout, layer, profile or disable. Legacy Gaussian projected group mattes are resolved anew at every shutter sample, independently in each configured stereo eye, then integrated before packing RGB and alpha. Preview in shutter or stereo output, not SVG/HTML or the live canvas. A finite pupil with projected group mattes can use the joint shutter/pupil raster path. Photographic Gaussian remains unavailable for projected group mattes. Settings not an export."
+        case .stereo: return "target camera, from baseline mm 0..400, to convergence m 2..100, shape pair|sideBySide|topBottom|anaglyph|rows|columns|checker, hint normal|swap. Settings only, enables depth. Flat-sheet composed masks use independent eye projections. For legacy Gaussian use multiplane shape aperture (0..36): clip to each eye’s sharp group alpha, then blur the receiving plane. Native shutter_set is integrated independently inside each eye before output packing. No photographic defocus, text in matte sources, scoped particles, expanded masks or true meshes in those shots. Otherwise project-camera mesh tracks use real stereo geometry. To deliver send 打开立体输出 separately."
         case .mono: return "target camera, only on explicit request to disable stereo."
         case .detach: return "target one-based slot as digit string from 检查媒体关联. Require explicit 解除媒体关联 N; keeps embedded asset. Relinking requires separate 打开媒体管理, no names/paths."
         }
@@ -133,7 +133,8 @@ enum StudioDirector: String, CaseIterable {
     }
 
     func timed(_ mode: String) -> Bool {
-        self == .bindOffset || self == .movePin || self == .brush || self == .bend || self == .curverAxis || (self == .unbend && mode == "key")
+        self == .bindOffset || self == .movePin || (self == .pin && mode == "move") ||
+            self == .brush || self == .bend || self == .curverAxis || (self == .unbend && mode == "key")
     }
 
     private struct Samples {
@@ -237,6 +238,22 @@ enum StudioDirector: String, CaseIterable {
             guard a.target == "timeline", StudioSuite.integer(a.from,0...20_735_999),
                   (try? ReviewDraftNote.clean(a.text)) == a.text else { return false }
             c.from = a.from; c.text = a.text
+        case .pin where !a.shape.isEmpty:
+            guard StudioSuite.numberOverrides[rawValue]?[a.shape] != nil,
+                  StudioSuite.validName(a.switchTo) else { return false }
+            c.shape = a.shape; c.switchTo = a.switchTo
+            if a.shape != "radius" {
+                guard abs(a.x) <= 100_000, abs(a.y) <= 100_000 else { return false }
+                c.x = a.x; c.y = a.y
+            }
+            if a.shape != "move" {
+                guard (8...2048).contains(a.value) else { return false }
+                c.value = a.value
+            }
+            if a.shape == "create" {
+                guard a.switchTo.count <= 40, a.hint.isEmpty || a.hint == "overlay" else { return false }
+                c.hint = a.hint
+            }
         case .pin, .movePin:
             guard abs(a.x) <= 100000, abs(a.y) <= 100000 else { return false }
             if self == .pin {
@@ -260,7 +277,11 @@ enum StudioDirector: String, CaseIterable {
             }
             if tip == .freehand {
                 guard let path = Samples(a.text,curve:false), path.points.count >= 2,
-                      a.scaleX == 1, a.rotate == 0, a.to == 0 else { return false }
+                      a.scaleX == 1, a.rotate == 0, a.to == 0,
+                      StudioSuite.integer(a.value,0...100),
+                      a.value == 0 || path.scalars.count == path.points.count,
+                      a.side.isEmpty || (a.value > 0 && a.side == "constant") else { return false }
+                c.value = a.value; c.side = a.side
             }
             if tip != .eraser {
                 guard StudioSuite.color(a.color) else { return false }
@@ -463,7 +484,23 @@ enum StudioDirector: String, CaseIterable {
                 _ = try ReviewDraftNote.add(to:&draft,frame:Int(a.from),text:a.text)
             case .pin, .movePin, .chain:
                 let edit: LocalRigTools.Edit
-                if self == .pin {
+                if self == .pin, !a.shape.isEmpty {
+                    // Explicit shapes address the owner first. Never infer that a
+                    // malformed legacy request meant the opposite addressing.
+                    guard let layer = existing else { return (t,"no unique layer") }
+                    if a.shape == "create" {
+                        edit = .pin(layer:layer.id,name:a.switchTo,center:Vec2(a.x,a.y),radius:a.value)
+                    } else {
+                        guard let pin = StudioActions.exactBone(a.switchTo,in:p),
+                              layer.boundBoneIDs.contains(pin.id) else { return (t,"bad pin owner") }
+                        switch a.shape {
+                        case "move": edit = .movePin(id:pin.id,time:t,position:Vec2(a.x,a.y))
+                        case "radius": edit = .resizePin(layer:layer.id,id:pin.id,radius:a.value)
+                        case "center": edit = .recenterPin(layer:layer.id,id:pin.id,center:Vec2(a.x,a.y),radius:a.value)
+                        default: return (t,"bad local_pin")
+                        }
+                    }
+                } else if self == .pin {
                     guard let art = StudioActions.exactLayer(a.switchTo,in:p) else { return (t,"no unique layer") }
                     edit = .pin(layer:art.id,name:a.target,center:Vec2(a.x,a.y),radius:a.size)
                 } else if self == .movePin {
@@ -473,8 +510,9 @@ enum StudioDirector: String, CaseIterable {
                     guard let sample = Samples(a.text,curve:false) else { return (t,"bad local_chain") }
                     edit = .chain(name:a.target,points:sample.points)
                 }
-                let ids = try LocalRigTools.apply(edit,in:&draft)
-                if self != .movePin {
+                let ids = try LocalRigTools.apply(edit,in:&draft,overlay:a.hint == "overlay")
+                if self == .pin, !a.shape.isEmpty { try ProjectFile.validate(draft) }
+                if self == .chain || (self == .pin && (a.shape.isEmpty || a.shape == "create")) {
                     let names = Set(p.bones.map { TargetResolver.normalize($0.name) })
                     guard !ids.isEmpty, ids.allSatisfy({ id in
                         guard let b = draft.bone(id) else { return false }
@@ -488,10 +526,16 @@ enum StudioDirector: String, CaseIterable {
                 let id = try VectorBrush.apply(layerID:a.hint == "new" ? nil : existing?.id, tip:tip,
                     points:samples.points, pressure:samples.scalars, width:a.size, color:tip == .eraser ? "#252937" : a.color,
                     spacing:a.scaleX, angle:a.rotate, seed:Int(a.to), texture:tip == .stamp ? a.switchTo : nil,
-                    time:t, in:&draft)
+                    pressureOpacity:Int(a.value),fixedWidth:a.side == "constant",time:t, in:&draft)
                 guard let i = draft.layerIndex(id) else { return (t,"bad vector_brush") }
                 if a.hint == "new" { draft.layers[i].name = a.target }
-                result = String(draft.layers[i].art?.shapes.count ?? 0)
+                let shapes = draft.layers[i].art?.shapes ?? []
+                result = String(shapes.count)
+                if a.value > 0 {
+                    guard let response = shapes.last?.ink?.pressureSummary,
+                          response.strength == Int(a.value) else { return (t,"bad vector_brush") }
+                    result = "形状 \(shapes.count-1) · " + response.detail
+                }
             case .curverAxis:
                 guard let layer = existing, let easing = Easing(rawValue:a.ease) else { return (t,"bad curver_axis") }
                 if a.shape == "tangent" {
@@ -587,7 +631,12 @@ enum StudioDirector: String, CaseIterable {
                 guard let slot = Int(a.target) else { return (t,"bad media_detach") }
                 try PortableMedia.detach(in:&draft,slot:slot)
             }
-        } catch { return (t,"bad " + rawValue) }
+        } catch {
+            if [.stereo,.shutter].contains(self), error is CompositeMaskGraph.Problem {
+                return (t,"bad " + rawValue + ": " + error.localizedDescription)
+            }
+            return (t,"bad " + rawValue)
+        }
         if [.curverLink,.curverDial,.unbend,.bend,.curverAxis].contains(self), let layer = existing {
             let stage = self == .curverLink && a.shape == "share" ? draft : p
             if let curves = stage.layer(layer.id)?.curvers, curves.indices.contains(Int(a.from)),
@@ -634,6 +683,14 @@ enum StudioDirector: String, CaseIterable {
         case .laneText: return "替换注释全文为：\n" + a.text
         case .laneDetach: return result == "note" ? "删除该注释和控制层" : "解除专用层控制，保留底层素材"
         case .review: return "第 \(index) 帧 · 仅添加工程标记，不会发送、审批或发布\n" + a.text
+        case .pin where !a.shape.isEmpty:
+            let pin = "图层 \(a.target) · 针骨 \(a.switchTo)"
+            switch a.shape {
+            case "move": return "\(pin) · 世界坐标 (\(a.x),\(a.y))"
+            case "radius": return "\(pin) · 调整半径为 \(a.value) px"
+            case "center": return "\(pin) · 重设中心 (\(a.x),\(a.y)) · 半径 \(a.value) px · 保留位移键，轨迹随中心平移"
+            default: return "\(pin) · 新建\(a.hint == "overlay" ? "叠加" : "")针骨 (\(a.x),\(a.y)) · 半径 \(a.value) px"
+            }
         case .pin: return "图层 \(a.switchTo) · 静止坐标 (\(a.x),\(a.y)) · 半径 \(a.size) px · 保留底层蒙皮与原稿"
         case .movePin: return "绝对位置 (\(a.x),\(a.y)) · 写入横纵两个关键帧"
         case .chain: return "生成 \(result) 节可编辑骨链，尚未绑稿或接入 IK\n" + a.text
@@ -641,7 +698,8 @@ enum StudioDirector: String, CaseIterable {
             let label = a.hint == "new" ? "新图层" : "已有画稿"
             let tip = a.shape == "eraser" ? "擦除" : a.shape + " " + a.color
             let count = Samples(a.text,curve:false)?.points.count ?? 0
-            return "\(label) · \(tip) · 宽 \(a.size) px · \(count) 个世界坐标点 · 结果 \(result) 个形状\n" + String(a.text.prefix(240)) + (a.text.count > 240 ? "…" : "")
+            let output = a.value > 0 ? (a.side == "constant" ? "等宽 · " : "变宽 · ") + result : "\(result) 个形状"
+            return "\(label) · \(tip) · 宽 \(a.size) px · \(count) 个世界坐标点 · 结果 \(output)\n" + String(a.text.prefix(240)) + (a.text.count > 240 ? "…" : "")
         case .curverAxis:
             let affected = result == "ok" ? "" : result
             if a.shape == "remove" { return "删除曲线 \(index) 的原轴帧。最后一帧移除后恢复原始绑定" + affected }
@@ -685,5 +743,33 @@ enum StudioDirector: String, CaseIterable {
         case .mono: return "只清除立体输出设置，不删除深度和相机键"
         case .detach: return "解除槽位 \(a.target) 的外部关联；保留已嵌入的素材，不读写文件"
         }
+    }
+}
+
+extension ActionSpec {
+    /// Shared argument decoder for native validation and Agent receipts.
+    /// A nil shape is the newly appended path. Never infer old pressure
+    /// or original pigment from a legacy width or current RGB.
+    var pressureInkRequest: (shape:Int?,percent:Int?,drift:InkStop.Drift?,swatch:InkStop.Swatch?)? {
+        if preset == "vector_brush", shape == "freehand",
+           let percent = Int(exactly:value), (1...100).contains(percent) { return (nil,percent,nil,nil) }
+        guard preset == "ink_profile" else { return nil }
+        let fields = text.components(separatedBy:" ")
+        guard let first = fields.first, let slot = Int(first), (0...16383).contains(slot) else { return nil }
+        if fields.count == 3, fields[1] == "压感透明",
+           let percent = Int(fields[2]), (0...100).contains(percent) { return (slot,percent,nil,nil) }
+        if fields.count == 4, fields[1] == "压感变色" {
+            let choice:InkStop.Swatch
+            switch fields[2] {
+            case "主色": choice = .primary(fields[3])
+            case "满压色": choice = .full(fields[3])
+            default: return nil
+            }
+            return choice.valid ? (slot,nil,nil,choice) : nil
+        }
+        guard fields.count == 5, fields[1] == "压感变色", let h = Int(fields[2]),
+              let s = Int(fields[3]), let v = Int(fields[4]) else { return nil }
+        let drift = InkStop.Drift(hue:h,saturation:s,value:v)
+        return drift.valid ? (slot,nil,drift,nil) : nil
     }
 }

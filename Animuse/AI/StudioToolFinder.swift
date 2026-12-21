@@ -90,7 +90,8 @@ enum StudioToolFinder {
             let gate = StudioRegistry.byID[e.id]?.prerequisite(in:project)
             // A nil coarse gate never claims that any supplied target is ready.
             let message = gate.map { "前置条件未满足（\($0)）" } ?? "具体目标与参数由预演验证"
-            return "- " + e.title + " · " + e.id + " · " + message
+            let restriction = StudioToolScope.excludedAgentEdits.contains(e.id) ? " · " + StudioToolScope.separateRequestNote : ""
+            return "- " + e.title + " · " + e.id + " · " + message + restriction
         }
         var lines = ["可预演工具 · \(items.count) 项 · 第 \(q.page)/\(pages) 页"] + result
         if q.page < pages { lines.append("下一页：查找AI工具 \(q.keyword) 第\(q.page+1)页") }

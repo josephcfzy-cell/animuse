@@ -19,7 +19,9 @@ struct CLIProblem: LocalizedError {
       --mute       ignore project audio; loose .animuse with audio requires this option
       --clips      only render separate clips, without a final reel
       --master     render the saved master edit of ONE input with cuts and J/L audio;
-                   --half and --mute allowed, not --clips/--resume/--segment-seconds
+                   --half and --mute allowed, not --clips/--segment-seconds
+      --recover-cuts  use a private verified picture cache for a master draft;
+                   resume with --master --resume and the same input/options
       --segment-seconds N  override project checkpoint interval (1…600; 0 disables)
       --resume     explicitly restore from DIRECTORY after interruption or failure
     Standard: 2…31 matching shots plus a reel, or 1…32 clips with --clips. Reuse
@@ -60,7 +62,7 @@ struct CLIProblem: LocalizedError {
                     throw CLIProblem("Use --segment-seconds 1…600, or 0 to disable.")
                 }
                 interval = seconds
-            case "--half", "--mute", "--clips", "--resume", "--master": break
+            case "--half", "--mute", "--clips", "--resume", "--master", "--recover-cuts": break
             default: throw CLIProblem("Unknown option \(arg)")
             }
         }
@@ -68,8 +70,10 @@ struct CLIProblem: LocalizedError {
         let master = seen.contains("--master")
         guard let folder else { throw CLIProblem(help) }
         if master {
-            guard reel, !resume, interval == nil, inputs.count == 1 else { throw CLIProblem(help) }
-        } else if !((reel ? 2 : 1)...(reel ? 31 : 32)).contains(inputs.count) { throw CLIProblem(help) }
+            guard reel, interval == nil, inputs.count == 1 else { throw CLIProblem(help) }
+        } else if seen.contains("--recover-cuts") || !((reel ? 2 : 1)...(reel ? 31 : 32)).contains(inputs.count) {
+            throw CLIProblem(help)
+        }
         let settings = BatchRenderSettings(includeAudio: !seen.contains("--mute"), halfSize: seen.contains("--half"), segmentSeconds: interval)
         let ffmpeg = try executable("ffmpeg"), ffprobe = try executable("ffprobe")
         var ids = [String](), sources = [String:URL]()
@@ -90,7 +94,8 @@ struct CLIProblem: LocalizedError {
         defer { _ = close(lock) }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw CLIProblem("This queue is already running.") }
         if master {
-            try await worker.renderMaster(id:ids[0], settings:settings, directory:folder)
+            try await worker.renderMaster(id:ids[0],settings:settings,directory:folder,
+                                          recovery:resume || seen.contains("--recover-cuts"),resume:resume)
             return
         }
         let checkpoint = folder.appendingPathComponent("queue.json")

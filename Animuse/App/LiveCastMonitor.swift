@@ -98,7 +98,6 @@ final class LiveCastMonitor: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var draft: LiveCast.Draft?
     @Published private(set) var packet: LiveCast.Packet?
-    @Published private(set) var standalone = false
     @Published private(set) var armed: [Int] = []
     @Published private(set) var image: UIImage?
     @Published private(set) var renderFailure = false
@@ -153,7 +152,7 @@ final class LiveCastMonitor: ObservableObject {
     }
 
     func open(retake index: Int? = nil) {
-        guard !standalone, index == nil ? phase == .idle : phase == .review else { return }
+        guard index == nil ? phase == .idle : phase == .review else { return }
         do {
             if let index {
                 guard let draft, draft.routes.indices.contains(index) else { throw LiveCast.Issue.retake }
@@ -248,17 +247,6 @@ final class LiveCastMonitor: ObservableObject {
         }
     }
 
-    func example() {
-        guard phase == .idle else { return }
-        do {
-            let take = try LiveCast.example()
-            packet = try LiveCast.packet(take)
-            count = take.routes.count
-            message = ""; standalone = true; painter = PerformancePainter()
-            review(take, label: "内置示例 · 合成动作")
-        } catch { message = error.localizedDescription }
-    }
-
     private func process(label: String, work: @escaping @Sendable () throws -> LiveCast.Draft) {
         let token = UUID()
         request = token; phase = .processing; message = ""
@@ -308,20 +296,34 @@ final class LiveCastMonitor: ObservableObject {
         task = Task { [weak self] in
             let worker = Task.detached(priority: .userInitiated) { try Self.readFile(url) }
             do {
-                let (packet, take) = try await withTaskCancellationHandler {
+                let packet = try await withTaskCancellationHandler {
                     try await worker.value
                 } onCancel: { worker.cancel() }
                 guard let self, token == self.request, !Task.isCancelled else { return }
                 self.packet = packet; self.count = packet.lanes.count
-                self.standalone = true; self.painter = PerformancePainter()
-                self.review(take, label: "独立播放 · 内置演员")
+                // No bundled avatars: a received performance plays on the actors of
+                // the open document. Bind the default routes when it has enough heads.
+                let heads = LiveCast.heads(in: self.base)
+                if heads.count >= packet.lanes.count {
+                    for (i, head) in heads.prefix(packet.lanes.count).enumerated() {
+                        self.routes[i] = LiveCast.suggested(self.base, head: head)
+                    }
+                    let p = self.base, t = self.start, n = self.name
+                    let routes = Array(self.routes.prefix(packet.lanes.count))
+                    self.process(label: "合演包 · 默认绑定回放") {
+                        try LiveCast.replay(packet, in: p, routes: routes, start: t, name: n)
+                    }
+                } else {
+                    self.phase = .idle
+                    self.message = "合演包已载入，含 \(packet.lanes.count) 路表演。当前工程只有 \(heads.count) 位带头部骨骼的演员；准备好 \(packet.lanes.count) 位后点「重新绑定」。"
+                }
             } catch {
                 if let self, token == self.request { self.cancel(error.localizedDescription) }
             }
         }
     }
 
-    nonisolated private static func readFile(_ url: URL) throws -> (LiveCast.Packet, LiveCast.Draft) {
+    nonisolated private static func readFile(_ url: URL) throws -> LiveCast.Packet {
         let secured = url.startAccessingSecurityScopedResource()
         defer { if secured { url.stopAccessingSecurityScopedResource() } }
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
@@ -338,7 +340,7 @@ final class LiveCastMonitor: ObservableObject {
         }
         let packet = try LiveCast.decode(data)
         try Task.checkCancellation()
-        return (packet, try LiveCast.player(packet))
+        return packet
     }
 
     func rebind() {
@@ -350,7 +352,7 @@ final class LiveCastMonitor: ObservableObject {
     }
 
     func apply(_ vm: AppModel) -> Bool {
-        guard !standalone, let epoch, let draft, phase == .review else { return false }
+        guard let epoch, let draft, phase == .review else { return false }
         do {
             try vm.commitCast(draft, epoch: epoch, revision: revision)
             self.epoch = nil; close()
@@ -376,8 +378,6 @@ final class LiveCastMonitor: ObservableObject {
         devices.forgetAssignments()
         draft = nil
         if !keepingPacket { packet = nil }
-        if standalone { painter = PerformancePainter() }
-        standalone = false
         cancel()
     }
 

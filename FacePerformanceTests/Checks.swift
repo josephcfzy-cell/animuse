@@ -16,8 +16,7 @@ try FileManager.default.createDirectory(at: output, withIntermediateDirectories:
 var p = Project(name: "面捕 · 合成校准演示")
 p.fps = 24; p.duration = 3; p.canvasWidth = 640; p.canvasHeight = 360
 p.transparentBackground = false; p.backgroundHex = "#111A32"
-CharacterFactory.insert(.init(preset: .robot, bodyHex: "#BCD0F0", bellyHex: "#303B58",
-                              accentHex: "#FFBF3F", eyeHex: "#6FFBFF", position: Vec2(320,402)), into: &p)
+MannequinFixture.insert(into: &p, position: Vec2(320,402))
 let originalRoute = FP.Route.suggested(p)
 let head = p.bone(originalRoute.head)!
 let eyes = p.layer(originalRoute.eyes)!
@@ -218,7 +217,7 @@ let adapted = FP.Route.suggested(reordered)
 try adapted.validate(in:reordered)
 check(adapted.eyeClosed == 0 && adapted.mouthClosed == 5 && adapted.mouthSmile == 1)
 var duplicate = p
-CharacterFactory.insert(.init(preset: .cat), into: &duplicate)
+MannequinFixture.insert(into: &duplicate)
 check(!FP.Route.suggested(duplicate).hasControl)
 reject { _ = try FP.demo(in:&duplicate,start:0,name:"歧义") }
 var demo = p
@@ -227,4 +226,4 @@ check(keys > 100 && demo.duration == 4 && demo.actionList.last?.name == "面捕�
 let beforeDuplicate = demo
 reject { _ = try FP.demo(in:&demo,start:0,name:"面捕校准") }
 check(demo == beforeDuplicate && p == projectAtStart)
-print("PASS Performance: \(checks) checks, factory rig, 73 poses, 6 editable tracks, Smart Bone, named action edges, history and pack. Synthetic signals only; no physical sensor tested.")
+print("PASS Performance: \(checks) checks, neutral rig, 73 poses, 6 editable tracks, Smart Bone, named action edges, history and pack. Synthetic signals only; no physical sensor tested.")

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct StudioHandoffPresenter: ViewModifier {
@@ -112,6 +113,16 @@ private struct StudioHandoffSheet: View {
                             .padding()
                     }
                     .navigationTitle("本机检查")
+                case .proResMovie(let o, let count):
+                    VStack(alignment:.leading,spacing:16) {
+                        Text("ProRes 4444 MOV · Alpha · \(vm.project.frameClock.display) fps · \(count) 帧")
+                        Text(o.includeProResAudio ? "带工程当前已发布的音轨 · 48 kHz 双声道 PCM。" : "静音。不读取音轨。")
+                        Text("确认后只写入本机，不上传或自动分享。").font(.caption)
+                        Button("确认导出 ProRes") { vm.finishStudioHandoff(handoff,confirm:true) }
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("studioProRes.confirm")
+                            .disabled(!valid || vm.renderQueue.isRunning || vm.exportTask != nil)
+                    }.padding().navigationTitle("确认透明电影")
                 case .web(let o, let count):
                     VStack(alignment:.leading,spacing:16) {
                         Text("按工程帧率 \(vm.project.frameClock.display) fps 导出 \(count) 个有效画格，不抽帧。")
@@ -123,24 +134,30 @@ private struct StudioHandoffSheet: View {
                             .disabled(!valid || vm.renderQueue.isRunning || vm.exportTask != nil)
                     }.padding().navigationTitle("确认逐帧网页")
                 case .sequence(let o, let passes):
-                    sequence(o, passes: passes).navigationTitle(o.format.isAnimated ? "确认动图导出" :
+                    sequence(o, passes: passes).navigationTitle(o.format == .mp4 ? "确认 MP4 导出" : o.format.isAnimated ? "确认动图导出" :
                         (o.format == .psd ? "确认分层 PSD" : (o.singlePNG ? "确认单帧 PNG" : "确认序列导出")))
+                case .copyFrame(let job):
+                    RenderedFrameCopySheet(handoff:handoff, job:job).id(handoff.id)
                 case .frames(let request):
-                    VStack(alignment: .leading, spacing: 18) {
+                    if let recipe = StudioStereoRecipe.decode(request) {
+                        stereoReview(recipe)
+                    } else {
+                      VStack(alignment: .leading, spacing: 18) {
                         Text(request.explanation)
                         if !valid { Text("工程已更改，请取消后重新发送。").foregroundStyle(.red) }
                         Button("打开输出设置") { if valid { opened = true } }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("studioTool.open.frames")
                             .disabled(!valid || vm.renderQueue.isRunning || vm.exportTask != nil)
-                    }
-                    .padding()
-                    .navigationTitle("确认图像范围")
-                    .sheet(isPresented: $opened, onDismiss: {
-                        vm.finishStudioHandoff(handoff, confirm: false)
-                    }) {
-                        FrameDeliverySheet(request: request, source: handoff)
-                            .environmentObject(vm)
+                      }
+                      .padding()
+                      .navigationTitle("确认图像范围")
+                      .sheet(isPresented: $opened, onDismiss: {
+                          vm.finishStudioHandoff(handoff, confirm: false)
+                      }) {
+                          FrameDeliverySheet(request: request, source: handoff)
+                              .environmentObject(vm)
+                      }
                     }
                 case .tool(let tool):
                     VStack(alignment: .leading, spacing: 18) {
@@ -149,7 +166,7 @@ private struct StudioHandoffSheet: View {
                         else if tool.focus == .bone, let name = vm.selectedBone?.name { Text("骨骼 · " + name) }
                         else if tool.focus != .none, let name = vm.selectedLayer?.name { Text("图层 · " + name) }
                         if !valid { Text("工程已更改，请取消后重新发送。").foregroundStyle(.red) }
-                        Button((tool == .fbx || tool == .fbxArt ? "确认生成" : "打开") + tool.title) { if valid { opened = true } }
+                        Button((tool == .fbx || tool == .fbxArt || tool == .glbActions || tool == .glbRigActions || tool == .glbMorphs || tool == .glbMorphActions ? "确认生成" : "打开") + tool.title) { if valid { opened = true } }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("studioTool.open." + tool.rawValue)
                             .disabled(!valid || unmet(tool) != nil)
@@ -201,13 +218,37 @@ private struct StudioHandoffSheet: View {
         }
     }
 
+    @ViewBuilder private func stereoReview(_ recipe:StudioStereoRecipe) -> some View {
+        if valid, let (job,plan) = try? recipe.production(in:vm.project) {
+            VStack(alignment:.leading,spacing:16) {
+                Text("立体 TIFF · ZIP · \(job.settings.layout.title)").font(.title2)
+                Text("\(job.standard.title) · \(plan.numerator)/\(plan.denominator) fps · \(plan.width) × \(plan.height)")
+                Text("第 \(recipe.first) 到 \(recipe.last) 帧（含末帧） · \(plan.images) 张")
+                    .accessibilityIdentifier("studioStereo.range")
+                Text(job.transparent ? "透明底 · 直通 Alpha" : "保留工程背景 · 直通 Alpha")
+                Text(job.channels ? "合成图及 R/G/B/A 分通道" : "合成图，不另拆通道")
+                Text("眼距 \(job.settings.baselineMM) mm · 会聚 \(job.settings.convergenceM) m · " +
+                     (job.settings.swapEyes ? "左右眼已交换" : "左右眼顺序不变"))
+                Text("无声。确认后才在本机生成 ZIP；不修改工程或自动分享。").font(.caption)
+                Button("确认导出立体 TIFF") { vm.finishStudioHandoff(handoff,confirm:true) }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("studioStereo.confirm")
+                    .disabled(vm.renderQueue.isRunning || vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress)
+            }.padding().navigationTitle("确认立体通道包")
+        } else {
+            Text("工程或立体摄影机已变化，请取消后重新发送。").padding()
+        }
+    }
+
     private var cursor:Int {
         let end = max(0,(vm.project.frameClock.count(seconds:vm.project.duration) ?? 1)-1)
         return min(end,max(0,Int(exactly:floor(vm.currentTime*vm.project.frameRate+1e-7)) ?? 0))
     }
     private func unmet(_ tool:StudioTool) -> String? {
-        if tool == .fbx && vm.project.bones.isEmpty { return "请先添加骨骼，或改用贴图动画。" }
-        if (tool == .fbx || tool == .fbxArt) && (vm.renderQueue.isRunning || vm.exportTask != nil) { return "请先等待当前导出完成。" }
+        if (tool == .glbMorphs || tool == .glbMorphActions) && !vm.project.layers.contains(where: GLBExport.hasMorphSource) { return "请先设置矢量逐点动画、智能修形或三角笼变形。" }
+        if (tool == .glbActions || tool == .glbRigActions || tool == .glbMorphActions) && vm.project.actionList.isEmpty { return "请先保存本地动作，或单独发送「打开 GLB 交付」。" }
+        if (tool == .fbx || tool == .glbRigActions) && vm.project.bones.isEmpty { return "请先添加骨骼，或改用贴图动画。" }
+        if (tool == .fbx || tool == .fbxArt || tool == .glbActions || tool == .glbRigActions || tool == .glbMorphs || tool == .glbMorphActions) && (vm.renderQueue.isRunning || vm.exportTask != nil) { return "请先等待当前导出完成。" }
         switch tool.focus {
         case .vector:
             guard let l = vm.selectedLayer, l.kind == .vector, l.art?.isEmpty == false else { return "请先选择有画稿的矢量层。" }
@@ -263,15 +304,19 @@ private struct StudioHandoffSheet: View {
         case .cels: CelExposureSheet()
         case .trace: TraceGuideSheet()
         case .glb: NavigationStack { GLBExportSheet() }
+        case .glbActions,.glbRigActions:
+            NavigationStack { GLBExportSheet(artwork:tool == .glbActions, includeActions:true, prepareOnOpen:true) }
+        case .glbMorphs,.glbMorphActions:
+            NavigationStack { GLBExportSheet(includeActions:tool == .glbMorphActions, includeMorphs:true, prepareOnOpen:true) }
         case .fbx,.fbxArt:
             NavigationStack { GLBExportSheet(fbx:true, artwork:tool == .fbxArt, prepareOnOpen:true) }
-        case .film: ShortFilmSheet()
         case .mesh: MeshStageSheet()
         case .meshPack: MeshPackageSheet()
         case .cast: LiveCastSheet()
         case .face: FacePerformanceSheet()
         case .styles: StyleBookSheet()
         case .moho: MohoExchangeSheet()
+        case .mohoAction: NavigationStack { ImportPortableAction(moho: true) }
         case .luaBounce: NavigationStack { LuaWorkbench(template: .bounce) }
         case .luaShake: NavigationStack { LuaWorkbench(template: .shake) }
         case .luaOrbit: NavigationStack { LuaWorkbench(template: .orbit) }
@@ -280,7 +325,14 @@ private struct StudioHandoffSheet: View {
 
     private func sequence(_ o: ExportOptions, passes: Int) -> some View {
         Form {
-            if o.format.isAnimated {
+            if o.format == .mp4 {
+                Section("全片 · 高质量 H.264") {
+                    LabeledContent("画幅",value:"工程原尺寸")
+                    LabeledContent("帧率",value:o.clock(for:vm.project).label + " fps")
+                    LabeledContent("帧数",value:String(o.frameCount(in:vm.project)))
+                    LabeledContent("音频",value:o.includeAudio ? "工程音轨" : "无声")
+                }
+            } else if o.format.isAnimated {
                 Section("动图") {
                     LabeledContent("格式", value:o.format.title)
                     LabeledContent("画幅", value:"原尺寸 · 全片 · 循环播放")
@@ -346,5 +398,110 @@ private struct StudioHandoffSheet: View {
                     .disabled(!valid || (o.requiresEXRBackplate && plateURL == nil) || vm.renderQueue.isRunning || vm.exportTask != nil)
             }
         }
+    }
+}
+
+/// This is the only production renderer for the clipboard review. Read the
+/// final camera composition, not the view hierarchy, selection or overlays.
+extension AppModel {
+    func renderFrameCopyPreview(_ handoff: StudioHandoff) async throws -> RenderedFrameCopy.Preview {
+        try await prepareFrameCopy(handoff) { project, time, width, height in
+            try autoreleasepool {
+                guard let renderer = Renderer.make(), renderer.setupError == nil else { throw ExportError.noRenderer }
+                renderer.prepare(project:project,streamingShotAssets:true)
+                try Task.checkCancellation()
+                guard let pixels = renderer.renderBGRA(project:project,time:time,width:width,height:height)
+                else { throw ExportError.renderFailed }
+                return pixels
+            }
+        }
+    }
+}
+
+/// Kept separate for hosted iOS tests: intercept the exact item and options
+/// without reading from or changing a developer's system pasteboard.
+@MainActor
+enum FrameCopyPasteboard {
+    static func write(_ png: Data, until expiry: Date,
+                      submit: ([[String:Any]], [UIPasteboard.OptionsKey:Any]) -> Void) {
+        submit([[UTType.png.identifier:png]],[.localOnly:true,.expirationDate:expiry])
+    }
+}
+
+private struct RenderedFrameCopySheet: View {
+    @EnvironmentObject private var vm: AppModel
+    @Environment(\.scenePhase) private var phase
+    let handoff: StudioHandoff
+    let job: RenderedFrameCopy
+    @State private var run: UUID? = UUID()
+    @State private var ready: RenderedFrameCopy.Preview?
+    @State private var image: UIImage?
+    @State private var notice: String?
+
+    private var current: Bool { vm.frameCopyCurrent(handoff) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:16) {
+                Text("第 \(job.frame) 帧 · \(job.width) × \(job.height)")
+                    .font(.headline).monospacedDigit()
+                Text("从第 0 帧算起，按工程原尺寸渲染当前画面，保留工程背景或透明度。不含编辑标记和声音。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if !current {
+                    Text("工程、会话、播放头或任务状态已改变，请取消后重试。").foregroundStyle(.red)
+                } else if let image, let ready, phase == .active {
+                    Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:360)
+                        .accessibilityLabel("将复制的画面")
+                        .accessibilityIdentifier("copyFrame.preview")
+                    Text("确认后会替换系统剪贴板。本机其他 App 可以粘贴这张图，5 分钟后过期。不会同步到其他设备、保存到相册或发给模型。")
+                        .font(.footnote)
+                    Button("确认复制 PNG") { copy(ready) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("copyFrame.confirm")
+                        .disabled(vm.chatBusy || vm.isPlanning || vm.pictureRunID != nil)
+                } else if run != nil {
+                    ProgressView("正在本机渲染…")
+                } else {
+                    Button("重新渲染预览") { notice = nil; run = UUID() }
+                        .accessibilityIdentifier("copyFrame.retry")
+                        .disabled(phase != .active)
+                }
+                if let notice { Text(verbatim:notice).font(.footnote).foregroundStyle(.red) }
+            }.padding().frame(maxWidth:.infinity,alignment:.leading)
+        }
+        .navigationTitle("复制当前渲染帧")
+        .onChange(of:phase) { _, next in
+            if next != .active {
+                vm.discardFrameCopyPreview(handoff)
+                run = nil; ready = nil; image = nil
+            }
+        }
+        .task(id:run) {
+            guard let token = run else { return }
+            defer { if run == token { run = nil } }
+            guard phase == .active, current else { return }
+            do {
+                let result = try await vm.renderFrameCopyPreview(handoff)
+                guard !Task.isCancelled, token == run, current, phase == .active else { return }
+                guard let decoded = UIImage(data:result.png), decoded.cgImage?.width == job.width,
+                      decoded.cgImage?.height == job.height else { throw FrameDeliveryProblem.pixels }
+                image = decoded
+                ready = result
+            } catch {
+                guard !Task.isCancelled, token == run else { return }
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func copy(_ preview: RenderedFrameCopy.Preview) {
+        guard phase == .active, current, ready?.id == preview.id else { return }
+        let copied = vm.commitFrameCopy(handoff,preview:preview,
+                                         foreground:UIApplication.shared.applicationState == .active) { png, expiry in
+            FrameCopyPasteboard.write(png,until:expiry) { items, options in
+                UIPasteboard.general.setItems(items,options:options)
+            }
+        }
+        if !copied { notice = "当前预览已失效，没有修改剪贴板。请取消后重试。" }
     }
 }

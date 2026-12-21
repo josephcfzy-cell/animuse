@@ -2,6 +2,40 @@ import XCTest
 @testable import Animuse
 
 final class GroundedGaitAcceptanceTests: XCTestCase {
+    func testAgentCannotSubstituteLeadOrCadence() throws {
+        var p = Project(name:"步态节奏")
+        p.fps = 24; p.duration = 2
+        let root = Bone(name:"Walker",head:Vec2(100,100))
+        let a = Bone(name:"NearThigh",parentID:root.id,length:40,restAngle:90)
+        let b = Bone(name:"FarThigh",parentID:root.id,length:40,restAngle:90)
+        let l = Bone(name:"NearShin",parentID:a.id,head:Vec2(40,0),length:37)
+        let r = Bone(name:"FarShin",parentID:b.id,head:Vec2(40,0),length:37)
+        p.bones = [root,a,b,l,r]
+        let goal = "落地步态 Walker 小腿 NearShin,FarShin 脚 -,- 臂 -,- 0到48帧 4步 距离160 踝高169 抬脚12 起伏2 重叠0.1 摆臂0 先远脚 缓起缓停"
+        let literal = try XCTUnwrap(StudioPhrases.plan(goal)?.actions.first)
+        XCTAssertEqual(literal.hint,"farLeadEase")
+        var stage = AnimationAgent.Stage(project:p,goal:goal,at:0)
+        _ = stage.read(try StudioToolCall(id:"scene",name:"inspect_project",arguments:["kind":"scene","page":1]))
+        let desc = stage.read(try StudioToolCall(id:"d1",name:"describe_tool",arguments:["id":"gait_bake","page":1]))
+        let pages = try XCTUnwrap(desc["pages"] as? Int)
+        if pages > 1 {
+            for page in 2...pages {
+                _ = stage.read(try StudioToolCall(id:"d"+String(page),name:"describe_tool",arguments:["id":"gait_bake","page":page]))
+            }
+        }
+        func edit(_ hint:String) throws -> StudioToolCall {
+            var fields:[String:Any] = ["preset":"gait_bake","target":"Walker","switchTo":"NearShin,FarShin,-,-,-,-",
+                "from":0,"to":48,"value":4,"x":160,"y":169,"size":12,"moveY":2,"moveX":0.1,"rotate":0]
+            if !hint.isEmpty { fields["hint"] = hint }
+            let raw = String(decoding:try JSONSerialization.data(withJSONObject:fields),as:UTF8.self)
+            return try StudioToolCall(id:"edit",name:"apply_edit",arguments:["action_json":raw])
+        }
+        XCTAssertNil(stage.prepare(try edit("")))
+        XCTAssertNil(stage.prepare(try edit("easeTravel")))
+        XCTAssertNil(stage.prepare(try edit("farLead")))
+        XCTAssertEqual(stage.prepare(try edit("farLeadEase"))?.actions,[literal])
+    }
+
     /// Require the real renderer, not just FK numbers. At mid-step the
     /// planted sole must cover its fixed world mark and the other must lift.
     func testWorldSpaceFootfallsSurviveRoundTripAndMetal() throws {
@@ -26,6 +60,17 @@ final class GroundedGaitAcceptanceTests: XCTestCase {
                                            distance: 160, ankleY: 169, steps: 4, lift: 12, bounce: 2)
         XCTAssertEqual(result.airborne, 0)
         XCTAssertEqual(result.doubleSupport, 5)
+        // Pure phase checks complement the existing rendered walk fixture.
+        var spec = GroundedGaitSpec(root:root.id,nearShin:shins[0],farShin:shins[1],
+            first:0,last:48,distance:160,ankleY:169,steps:4,lift:12)
+        XCTAssertEqual(spec.minimumFramesPerStep,4)
+        spec.farLeads = true; spec.easedTravel = true
+        XCTAssertFalse(spec.leads(near:true)); XCTAssertTrue(spec.leads(near:false))
+        XCTAssertEqual(spec.minimumFramesPerStep,6)
+        XCTAssertEqual(spec.phase(at:0),0)
+        XCTAssertEqual(spec.phase(at:12),0.625,accuracy:1e-12)
+        XCTAssertEqual(spec.phase(at:24),2,accuracy:1e-12)
+        XCTAssertEqual(spec.phase(at:48),4)
         p = try ProjectFile.decode(JSONEncoder().encode(p))
         let renderer = try XCTUnwrap(Renderer.make())
         renderer.prepare(project: p)

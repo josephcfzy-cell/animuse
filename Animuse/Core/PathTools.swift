@@ -652,20 +652,261 @@ extension VectorArt {
 
 // MARK: - D15 / linked paint between a contour and a finite divider
 
+extension VectorArt {
+    /// One explicitly welded cycle, not a nearest-point search or a
+    /// temporary face assembled from split paths. Persist the participating
+    /// source roles and reuse their existing two-way junction identities.
+    func bucketLoopOrder() throws -> [(slot:Int,reversed:Bool)] {
+        let sources = shapes.indices.filter { shapes[$0].bucketRole == .rim }
+        let order = try bucketLoopComponents(sources)
+        guard order.count == 1, let ring = order.first else { throw VectorPointError.topology }
+        return ring
+    }
+
+    /// Entire connected components, by explicit two-way junction identity.
+    /// No geometric nearest-neighbor or angle-dependent traversal.
+    func bucketLoopComponents(_ sources:[Int]) throws -> [[(slot:Int,reversed:Bool)]] {
+        guard (2...128).contains(sources.count), Set(sources).count == sources.count,
+              sources.allSatisfy(shapes.indices.contains) else { throw VectorPointError.topology }
+        struct End {
+            let slot:Int
+            let tail:Bool
+        }
+        var ends = [Int:[End]](), pairs = [Int:(Int,Int)](), segments = 0
+        for i in sources {
+            let shape = shapes[i], commands = shape.commands
+            guard commands.count >= 2, case .move? = commands.first,
+                  commands.dropFirst().allSatisfy({
+                      switch $0 { case .line,.quad,.cubic: return true; default: return false }
+                  }), let junctions = shape.pointJunctions, junctions.count == 2,
+                  let a = junctions[0], let b = junctions[commands.count-1], a != b,
+                  shape.pointRig == nil, shape.ink == nil
+            else { throw VectorPointError.topology }
+            ends[a,default:[]].append(.init(slot:i,tail:false))
+            ends[b,default:[]].append(.init(slot:i,tail:true))
+            pairs[i] = (a,b); segments += commands.count-1
+        }
+        guard (3...512).contains(segments), ends.values.allSatisfy({ $0.count == 2 }) else { throw VectorPointError.topology }
+        // An unrelated branch sharing a boundary junction is unqualified.
+        let sourceSet = Set(sources)
+        guard shapes.indices.filter({ !sourceSet.contains($0) }).allSatisfy({ i in
+            (shapes[i].pointJunctions ?? [:]).values.allSatisfy { ends[$0] == nil }
+        }) else { throw VectorPointError.topology }
+        var loops = [[(slot:Int,reversed:Bool)]](), seen = Set<Int>()
+        for first in sources where !seen.contains(first) {
+            var order = [(slot:Int,reversed:Bool)]()
+            var i = first, reverse = false, curves = 0
+            while seen.insert(i).inserted {
+                guard let pair = pairs[i], let next = ends[reverse ? pair.0 : pair.1]?.first(where:{ $0.slot != i })
+                else { throw VectorPointError.topology }
+                order.append((i,reverse)); curves += shapes[i].commands.count-1; i = next.slot; reverse = next.tail
+            }
+            guard i == first, !reverse, (2...32).contains(order.count), (3...128).contains(curves)
+            else { throw VectorPointError.topology }
+            loops.append(order)
+            guard loops.count <= 12 else { throw VectorPointError.topology }
+        }
+        return loops
+    }
+
+    /// The seam is deliberately not a junction. Only two *unlabelled*
+    /// terminals of a single explicit chain may be joined, and only in
+    /// the display copy. No nearest-neighbour search at edit or play time.
+    static let bucketSeamLimit = 2.0
+    struct BucketSeam {
+        let order:[(slot:Int,reversed:Bool)]
+        let first:PointRef
+        let last:PointRef
+        let gap:Double
+    }
+
+    func bucketSeam(_ sources:[Int]) throws -> BucketSeam {
+        let chosen = Set(sources)
+        guard (1...32).contains(sources.count), chosen.count == sources.count,
+              sources.allSatisfy(shapes.indices.contains) else { throw VectorPointError.topology }
+        var joins = [Int:[PointRef]](), free = [PointRef](), segments = 0
+        for i in sources {
+            let shape = shapes[i], path = shape.commands
+            let ids = shape.pointJunctions ?? [:]
+            guard (2...129).contains(path.count), case .move? = path.first,
+                  path.dropFirst().allSatisfy({
+                      switch $0 { case .line,.quad,.cubic: return true; default: return false }
+                  }), ids.keys.allSatisfy({ $0 == 0 || $0 == path.count-1 }),
+                  ids.values.allSatisfy({ (1...4096).contains($0) }), Set(ids.values).count == ids.count,
+                  shape.pointRig == nil, shape.ink == nil else { throw VectorPointError.topology }
+            segments += path.count-1
+            for command in [0,path.count-1] {
+                let ref = PointRef(shape:i,command:command,role:.anchor)
+                if let id = ids[command] { joins[id,default:[]].append(ref) }
+                else { free.append(ref) }
+            }
+        }
+        guard free.count == 2, (3...128).contains(segments),
+              joins.values.allSatisfy({ $0.count == 2 }),
+              shapes.indices.filter({ !chosen.contains($0) }).allSatisfy({ i in
+                  (shapes[i].pointJunctions ?? [:]).values.allSatisfy { joins[$0] == nil }
+              }) else { throw VectorPointError.topology }
+        var entry = free[0], seen = Set<Int>(), order = [(slot:Int,reversed:Bool)]()
+        while seen.insert(entry.shape).inserted {
+            let i = entry.shape, reverse = entry.command != 0
+            order.append((i,reverse))
+            let exit = PointRef(shape:i,command:reverse ? 0 : shapes[i].commands.count-1,role:.anchor)
+            guard exit != free[1] else {
+                // A detached cycle alongside a valid open chain is ambiguous.
+                guard seen == chosen, let a = shapes[free[0].shape].commands[free[0].command].endPoint,
+                      let b = shapes[i].commands[exit.command].endPoint,
+                      VectorPointAnimation.valid(a), VectorPointAnimation.valid(b)
+                else { throw VectorPointError.topology }
+                return BucketSeam(order:order,first:free[0],last:exit,gap:a.distance(to:b))
+            }
+            guard let id = shapes[i].pointJunctions?[exit.command],
+                  let next = joins[id]?.first(where:{ $0.shape != i }) else { throw VectorPointError.topology }
+            entry = next
+        }
+        throw VectorPointError.topology
+    }
+
+    /// For a convex anchor polygon, each curve occupies its own exterior
+    /// half-plane and stays strictly inside all other edge half-planes
+    /// except at shared corners. The Bézier convex-hull property plus
+    /// monotone chord controls certifies disjoint sections without chords.
+    func bucketLoopPath() throws -> [PathCommand]? { try bucketLoopPath(try bucketLoopOrder()) }
+
+    func bucketLoopPath(_ order:[(slot:Int,reversed:Bool)], closingSeam:Bool = false) throws -> [PathCommand]? {
+        // The persisted path evaluator is also used by the offline master
+        // renderer. It needs exact authored segments, not the interactive
+        // bucket splitter/arrangement or any planar-graph dependencies.
+        struct Edge {
+            let a:Vec2, b:Vec2, handles:[Vec2]
+            var reversed:Self { .init(a:b,b:a,handles:Array(handles.reversed())) }
+            var output:PathCommand {
+                switch handles.count {
+                case 1: return .quad(control:handles[0],to:b)
+                case 2: return .cubic(c1:handles[0],c2:handles[1],to:b)
+                default: return .line(b)
+                }
+            }
+        }
+        var edges = [Edge]()
+        for (i,reverse) in order {
+            let shape = shapes[i], commands = shape.commands
+            guard shape.strokeWidth.isFinite, case .move(let start)? = commands.first,
+                  VectorPointAnimation.valid(start) else { throw VectorPointError.topology }
+            var prior = start, span = [Edge]()
+            for command in commands.dropFirst() {
+                let end:Vec2, controls:[Vec2]
+                switch command {
+                case .line(let p): end = p; controls = []
+                case .quad(let h,let p): end = p; controls = [h]
+                case .cubic(let h,let k,let p): end = p; controls = [h,k]
+                default: throw VectorPointError.topology
+                }
+                guard VectorPointAnimation.valid(end), controls.allSatisfy(VectorPointAnimation.valid)
+                else { throw VectorPointError.topology }
+                guard prior != end || controls.contains(where:{ $0 != prior }) else { return nil }
+                span.append(.init(a:prior,b:end,handles:controls)); prior = end
+            }
+            edges += reverse ? span.reversed().map(\.reversed) : span
+        }
+        guard let first = edges.first, let last = edges.last, edges.count >= 3 else { return nil }
+        // Preserve every sampled line/handle. The final close command, not
+        // a new source point or a new visible stroke, bridges the free ends.
+        let authored = edges
+        func cross(_ a:Vec2,_ b:Vec2) -> Double { a.x*b.y-a.y*b.x }
+        if closingSeam {
+            guard first.a.distance(to:last.b) <= Self.bucketSeamLimit else { return nil }
+            if last.b != first.a { edges.append(Edge(a:last.b,b:first.a,handles:[])) }
+            if edges.allSatisfy({ $0.handles.isEmpty }) {
+                // A straight chain may be concave. Test every non-adjacent
+                // pair including the temporary chord, not just the ink.
+                guard edges.allSatisfy({ $0.a.distance(to:$0.b) > 1e-5 }),
+                      zip(edges,Array(edges.dropFirst())+[first]).allSatisfy({ $0.0.b == $0.1.a }),
+                      BucketSlice.simplePolygon(edges.map(\.a)) else { return nil }
+                return [.move(first.a)] + authored.map(\.output) + [.close]
+            }
+            // A seam often continues a straight edge (e.g. the final two
+            // pixels of a rectangle). Merge only exact forward-collinear
+            // lines for the convexity proof. Never flatten a curve, round a
+            // corner, reconnect a broken junction, or erase a reversal.
+            func merges(_ l:Edge,_ r:Edge) -> Bool {
+                let d = l.b-l.a, e = r.b-r.a
+                return l.handles.isEmpty && r.handles.isEmpty && l.b == r.a &&
+                    cross(d,e) == 0 && d.dot(e) > 0
+            }
+            var proof = [Edge]()
+            for edge in edges {
+                guard edge.a.distance(to:edge.b) > 1e-5 else { return nil }
+                if let prior = proof.last, merges(prior,edge) {
+                    proof[proof.count-1] = Edge(a:prior.a,b:edge.b,handles:[])
+                } else { proof.append(edge) }
+            }
+            if proof.count >= 2, let end = proof.last, merges(end,proof[0]) {
+                proof[0] = Edge(a:end.a,b:proof[0].b,handles:[])
+                proof.removeLast()
+            }
+            edges = proof
+        }
+        guard edges.count >= 3, zip(edges,Array(edges.dropFirst())+[edges[0]]).allSatisfy({ $0.0.b == $0.1.a })
+        else { return nil }
+        let turn = cross(edges[0].b-edges[0].a,edges[1].b-edges[1].a)
+        guard abs(turn) > 1e-7 else { return nil }
+        let sign = turn > 0 ? 1.0 : -1.0
+        let vertices = edges.map(\.a)
+        let epsilon = 1e-7
+        for (i,edge) in edges.enumerated() {
+            let d = edge.b-edge.a, length = d.length
+            guard length > 1e-5 else { return nil }
+            let axis = d/length
+            func side(_ p:Vec2) -> Double { sign*cross(axis,p-edge.a) }
+            guard vertices.indices.allSatisfy({ $0 == i || $0 == (i+1)%edges.count || side(vertices[$0]) > epsilon })
+            else { return nil }
+            for j in edges.indices where j != i {
+                guard edges[j].handles.allSatisfy({ side($0) > epsilon }) else { return nil }
+            }
+            var previous = 0.0
+            for h in edge.handles {
+                let u = (h-edge.a).dot(axis)
+                guard u > previous+epsilon, u < length-epsilon, side(h) <= 0 else { return nil }
+                previous = u
+            }
+        }
+        return [.move(first.a)] + authored.map(\.output) + [.close]
+    }
+}
+
+
 /// Source labels, not command offsets. The generated side has no authored
 /// points: moving its original paths is the only way to change its geometry.
 enum BucketRole: String, Codable, Hashable {
-    case rim, divider, positive, negative
-    var isPaint: Bool { self == .positive || self == .negative }
+    case rim, divider, positive, negative, seam
+    var isPaint: Bool { self == .positive || self == .negative || self == .seam }
 }
 
 extension VectorArt {
     var hasBucketRegions: Bool { shapes.contains { $0.bucketRole != nil } }
+    var hasBucketSeam: Bool { shapes.contains { $0.bucketRole == .seam } }
+    var hasBucketLoop: Bool {
+        !hasBucketSeam && !shapes.contains(where:{ $0.bucketRole == .divider }) &&
+            shapes.filter { $0.bucketRole == .rim }.count >= 2
+    }
 
     /// Positions are deliberately not part of the graph invariant. A moving
     /// line can leave the contour and come back. Never retarget another line.
     func validateBucketRegions() throws {
         guard !hasLiquidShapes, shapes.count <= 2048 else { throw VectorPointError.topology }
+        if hasBucketSeam || hasBucketLoop {
+            let role:BucketRole = hasBucketSeam ? .seam : .positive
+            let paint = shapes.filter { $0.bucketRole == role }
+            guard paint.count == 1, let slot = paint.first, slot.commands.isEmpty,
+                  slot.pointRig == nil, slot.ink == nil, slot.pointJunctions == nil, slot.hiddenAnchors == nil,
+                  slot.strokeHex == nil, slot.strokeWidth == 0,
+                  shapes.allSatisfy({ $0.bucketRole == nil || $0.bucketRole == role || $0.bucketRole == .rim })
+            else { throw VectorPointError.topology }
+            if role == .seam {
+                _ = try bucketSeam(shapes.indices.filter { shapes[$0].bucketRole == .rim })
+            } else { _ = try bucketLoopOrder() }
+            return
+        }
         var seen = Set<BucketRole>()
         for s in shapes {
             guard let role = s.bucketRole else { continue }
@@ -679,7 +920,13 @@ extension VectorArt {
             }
             guard case .move? = path.first else { throw VectorPointError.topology }
             if role == .divider {
-                guard path.count == 2, case .line = path[1] else { throw VectorPointError.topology }
+                guard (2...130).contains(path.count), path.dropFirst().allSatisfy({
+                    switch $0 {
+                    case .line: return true
+                    case .quad, .cubic: return path.count == 2
+                    default: return false
+                    }
+                }) else { throw VectorPointError.topology }
             } else {
                 guard (4...130).contains(path.count), path.last == .close else { throw VectorPointError.topology }
                 for c in path.dropFirst().dropLast() {
@@ -694,17 +941,55 @@ extension VectorArt {
         else { throw VectorPointError.topology }
     }
 
+    /// A segmented straight divider is still one directed finite line.
+    /// Animated folds, reversals or zero-length segments hide the live fill,
+    /// rather than silently replacing the authored line with its chord.
+    static func bucketDividerAxis(_ path:[PathCommand]) -> (Vec2,Vec2)? {
+        guard (2...130).contains(path.count),case .move(let a)? = path.first,
+              case .line(let b)? = path.last,
+              VectorPointAnimation.valid(a),VectorPointAnimation.valid(b) else { return nil }
+        let delta = b-a, length = delta.length
+        guard length > 1e-7 else { return nil }
+        let axis = delta/length, normal = Vec2(-axis.y,axis.x)
+        var previous = 0.0
+        for command in path.dropFirst() {
+            guard case .line(let q) = command,VectorPointAnimation.valid(q) else { return nil }
+            let along = (q-a).dot(axis)
+            guard abs((q-a).dot(normal)) <= 1e-7,along-previous > 1e-7,
+                  along <= length+1e-7 else { return nil }
+            previous = along
+        }
+        return (a,b)
+    }
+
+    static func bucketPaths(rim: [PathCommand], divider: [PathCommand]) -> [BucketRole:[PathCommand]] {
+        if let (a,b) = bucketDividerAxis(divider) {
+            return BucketSlice.solve(rim,from:a,to:b)
+        }
+        return BucketSlice.solveCurve(rim,divider:divider)
+    }
+
     /// Called *after* sampling point animation/rigging. An open, tangent or
     /// ambiguous region is empty for this pose, never frozen or flood-filled.
     /// Strip the tags in the display copy to avoid applying the operator twice.
     func resolvingBucketRegions() throws -> VectorArt {
         guard hasBucketRegions else { return self }
         try validateBucketRegions()
+        if hasBucketSeam || hasBucketLoop, let slot = shapes.firstIndex(where:{ $0.bucketRole?.isPaint == true }) {
+            var result = self
+            if hasBucketSeam {
+                let seam = try bucketSeam(shapes.indices.filter { shapes[$0].bucketRole == .rim })
+                result.shapes[slot].commands = try bucketLoopPath(seam.order,closingSeam:true) ?? []
+            } else {
+                result.shapes[slot].commands = try bucketLoopPath() ?? []
+            }
+            for i in result.shapes.indices { result.shapes[i].bucketRole = nil }
+            return result
+        }
         guard let rim = shapes.first(where: { $0.bucketRole == .rim }),
-              let divider = shapes.first(where: { $0.bucketRole == .divider }),
-              case .move(let a) = divider.commands[0], case .line(let b) = divider.commands[1]
+              let divider = shapes.first(where: { $0.bucketRole == .divider })
         else { throw VectorPointError.topology }
-        let paths = BucketSlice.solve(rim.commands, from:a, to:b)
+        let paths = Self.bucketPaths(rim:rim.commands,divider:divider.commands)
         var result = self
         for i in shapes.indices {
             guard let role = shapes[i].bucketRole else { continue }
@@ -715,9 +1000,9 @@ extension VectorArt {
     }
 }
 
-/// Conservative domain: one simple convex Bézier control polygon and a
-/// single directed straight line crossing its perimeter twice. Split only
-/// for display, in parameter space, so cubic handles survive every frame.
+/// Straight divider through a convex Bézier rim or a simple polygon;
+/// alternatively a single monotone Bézier through a convex polygon.
+/// Split only for display, in parameter space, so cubic handles survive every frame.
 private enum BucketSlice {
     private struct Piece {
         var start: Vec2
@@ -765,6 +1050,122 @@ private enum BucketSlice {
         return abs(abs(turn) - 2 * Double.pi) < 1e-6
     }
 
+    /// Nonconvex straight-sided rims may be supported without assuming that
+    /// a nonconvex Bezier control polygon certifies a simple curved boundary.
+    /// Reject non-adjacent touching/overlapping edges and adjacent reversals.
+    static func simplePolygon(_ vertices:[Vec2]) -> Bool {
+        let n = vertices.count, epsilon = 1e-7
+        guard (3...130).contains(n) else { return false }
+        func cross(_ a:Vec2,_ b:Vec2) -> Double { a.x*b.y-a.y*b.x }
+        var area = 0.0
+        for i in vertices.indices {
+            let a = vertices[i], b = vertices[(i+1)%n], c = vertices[(i+2)%n]
+            let ab = b-a, bc = c-b
+            guard ab.length > epsilon else { return false }
+            if abs(cross(ab,bc)) <= epsilon*max(ab.length,bc.length), ab.dot(bc) <= 0 {
+                return false
+            }
+            area += cross(a-vertices[0],b-vertices[0])
+        }
+        guard area.isFinite,abs(area) > epsilon else { return false }
+        for i in vertices.indices {
+            let a = vertices[i], b = vertices[(i+1)%n], d = b-a
+            for j in (i+1)..<n {
+                if j == i+1 || (i == 0 && j == n-1) { continue }
+                let c = vertices[j], e = vertices[(j+1)%n], v = e-c
+                if a.distanceToSegment(c,e) <= epsilon || b.distanceToSegment(c,e) <= epsilon ||
+                    c.distanceToSegment(a,b) <= epsilon || e.distanceToSegment(a,b) <= epsilon { return false }
+                let ca = cross(d,c-a), ea = cross(d,e-a)
+                let ac = cross(v,a-c), bc = cross(v,b-c)
+                if (ca > 0) != (ea > 0), (ac > 0) != (bc > 0) { return false }
+            }
+        }
+        return true
+    }
+
+    /// Clip the authored Bézier against each inward half-plane. Require one
+    /// unambiguous entry and exit; do not substitute the endpoint chord for a
+    /// bent stroke, including on a frame where its control points double back.
+    static func solveCurve(_ path:[PathCommand], divider:[PathCommand]) -> [BucketRole:[PathCommand]] {
+        let eps = 1e-7
+        guard divider.count == 2, case .move(let a) = divider[0],
+              case .move(let first)? = path.first, path.last == .close,
+              (4...130).contains(path.count) else { return [:] }
+        let curve = Piece(start:a,command:divider[1])
+        guard !curve.controls.isEmpty else { return [:] }
+        let controls = [a]+curve.controls+[curve.end]
+        let axis = (curve.end-a).normalized
+        guard controls.allSatisfy(VectorPointAnimation.valid),
+              zip(controls,controls.dropFirst()).allSatisfy({ ($1-$0).dot(axis) > eps })
+        else { return [:] }
+        var vertices = [first]
+        for c in path.dropFirst().dropLast() {
+            guard case .line(let p) = c else { return [:] }
+            vertices.append(p)
+        }
+        if vertices.last == first { vertices.removeLast() }
+        guard vertices.allSatisfy(VectorPointAnimation.valid), convex(vertices) else { return [:] }
+        let n = vertices.count
+        var area = 0.0
+        for i in vertices.indices {
+            area += (vertices[i]-first).perpendicular.dot(vertices[(i+1)%n]-first)
+        }
+        guard abs(area) > eps else { return [:] }
+        let winding = area > 0 ? 1.0 : -1.0
+        var entry = (t:0.0,edge:-1), exit = (t:1.0,edge:-1)
+        var normals = [Vec2]()
+        for i in vertices.indices {
+            let start = vertices[i], edge = vertices[(i+1)%n]-start
+            guard edge.length > eps else { return [:] }
+            let normal = edge.normalized.perpendicular * winding
+            normals.append(normal)
+            func distance(_ p:Vec2) -> Double { (p-start).dot(normal) }
+            let d = controls.map(distance)
+            if d.allSatisfy({ $0 >= 0 }), d.contains(where:{ $0 > eps }) { continue }
+            // Exactly one Bernstein sign change certifies a single crossing.
+            // Multiple crossings of a supporting line are out of scope even
+            // if they would happen on the extension of a short polygon edge.
+            let signs = d.filter { $0 != 0 }.map { $0 > 0 }
+            guard abs(d[0]) > eps, abs(d[d.count-1]) > eps,
+                  zip(signs,signs.dropFirst()).filter({ $0 != $1 }).count == 1 else { return [:] }
+            var lo = 0.0, hi = 1.0
+            for _ in 0..<48 {
+                let mid = (lo+hi)/2
+                if (distance(curve.split(mid).0.end) < 0) == (d[0] < 0) { lo = mid } else { hi = mid }
+            }
+            let t = (lo+hi)/2
+            if d[0] < 0 {
+                if t > entry.t { entry = (t,i) }
+            } else if t < exit.t { exit = (t,i) }
+        }
+        guard entry.edge >= 0, exit.edge >= 0, entry.edge != exit.edge, entry.t < exit.t else { return [:] }
+        let middle = curve.split(exit.t).0.split(entry.t/exit.t).1
+        // Avoid corners, slivers and coincident planes. This also checks the
+        // roots on their finite edges instead of on infinite extensions.
+        for (p,index) in [(middle.start,entry.edge),(middle.end,exit.edge)] {
+            for i in vertices.indices {
+                let distance = (p-vertices[i]).dot(normals[i])
+                if i == index ? abs(distance) > eps : distance <= eps { return [:] }
+            }
+        }
+        let reverse:PathCommand
+        switch middle.command {
+        case .quad(let c,_): reverse = .quad(control:c,to:middle.start)
+        case .cubic(let c1,let c2,_): reverse = .cubic(c1:c2,c2:c1,to:middle.start)
+        default: return [:]
+        }
+        func loop(_ start:Vec2,_ divider:PathCommand,from:Int,to:Int) -> [PathCommand] {
+            var commands = [PathCommand.move(start),divider], i = from
+            while i != to { i = (i+1)%n; commands.append(.line(vertices[i])) }
+            commands.append(.close)
+            return commands
+        }
+        // The forward curve's left side is positive, independent of winding.
+        let forward = loop(middle.start,middle.command,from:exit.edge,to:entry.edge)
+        let backward = loop(middle.end,reverse,from:entry.edge,to:exit.edge)
+        return area > 0 ? [.positive:forward,.negative:backward] : [.positive:backward,.negative:forward]
+    }
+
     static func solve(_ path:[PathCommand], from a:Vec2, to b:Vec2) -> [BucketRole:[PathCommand]] {
         let delta = b-a, length = delta.length, epsilon = 1e-7
         guard VectorPointAnimation.valid(a), VectorPointAnimation.valid(b), length > epsilon,
@@ -781,7 +1182,8 @@ private enum BucketSlice {
             previous = segment.end
         }
         if let last = hull.last, last.distance(to:origin) <= epsilon { hull.removeLast() }
-        guard convex(hull) else { return [:] }
+        let straight = segments.allSatisfy { $0.controls.isEmpty }
+        guard convex(hull) || (straight && simplePolygon(hull)) else { return [:] }
 
         var runs = [(piece:Piece, positive:Bool)]()
         // Subdivide only where the control distances straddle zero. A curve
@@ -830,5 +1232,282 @@ private enum BucketSlice {
             result[runs[start].positive ? .positive : .negative] = commands
         }
         return result
+    }
+}
+
+// MARK: - Switch-layer vector interpolation
+
+/// A switch track always chooses one direct child. Opt-in interpolation only
+/// replaces that child's sampled drawing between two compatible key values.
+enum VectorSwitchInterpolation {
+    static let maxChildren = 64
+    private static let maxShapes = 128
+    private static let maxCommands = 4096
+
+    enum Problem: LocalizedError {
+        case owner, artwork, unchanged
+
+        var errorDescription: String? {
+            switch self {
+            case .owner: return "请选择本地普通切换组，不能使用序列、三维缓存或带换画时钟的组。"
+            case .artwork: return "需要 2–64 份拓扑一致的矢量画稿。请选择按相同顺序排列的子层和路径；不支持将绑定、曲线变形、蒙版、特效或动态画笔插入这类补间。"
+            case .unchanged: return "切换组的补间设置没有变化。"
+            }
+        }
+    }
+
+    struct Pair {
+        let from: UUID
+        let to: UUID
+        let phase: Double
+    }
+
+    static func ordinary(_ layer: Layer) -> Bool {
+        layer.kind == .switchLayer && layer.mediaSamples == nil &&
+        layer.meshStage == nil && layer.stageLane == nil
+    }
+
+    static func available(_ layer: Layer, in project: Project) -> Bool {
+        guard ordinary(layer), (2...maxChildren).contains(layer.childIDs.count),
+              !layer.tags.contains(where: { $0.hasPrefix("animuse:linked:") }),
+              !project.linkedSceneList.contains(where: {
+                  $0.groupID == layer.id || $0.layers.values.contains(layer.id)
+              }) else { return false }
+        return true
+    }
+
+    static func compatibleChildren(_ layer: Layer, _ children: [Layer]) -> Bool {
+        guard ordinary(layer), (2...maxChildren).contains(children.count),
+              children.map(\.id) == layer.childIDs, Set(layer.childIDs).count == children.count,
+              children.allSatisfy({ $0.parentID == layer.id }),
+              let first = children.first.flatMap({ drawing($0, at: 0) }) else { return false }
+        return children.dropFirst().allSatisfy { child in
+            guard let art = drawing(child, at: 0) else { return false }
+            return compatible(first, art)
+        }
+    }
+
+    static func set(_ id: UUID, enabled: Bool, in project: inout Project) throws {
+        guard let i = project.layerIndex(id), ordinary(project.layers[i]) else { throw Problem.owner }
+        let group = project.layers[i]
+        guard !project.linkedSceneList.contains(where: { $0.groupID == id || $0.layers.values.contains(id) })
+        else { throw Problem.owner }
+        guard (group.switchChildInterpolation == true) != enabled else { throw Problem.unchanged }
+        if enabled {
+            guard available(group, in: project),
+                  compatibleChildren(group, group.childIDs.compactMap { project.layer($0) })
+            else { throw Problem.artwork }
+        }
+        project.layers[i].switchChildInterpolation = enabled ? true : nil
+    }
+
+    static func sampledIDs(in project: Project) -> Set<UUID> {
+        Set(project.layers.lazy.filter { $0.switchChildInterpolation == true && ordinary($0) }
+            .flatMap(\.childIDs))
+    }
+
+    static func pair(_ layer: Layer, track: Track, time: Double, chosen: UUID) -> Pair? {
+        guard layer.switchChildInterpolation == true, ordinary(layer),
+              (2...maxChildren).contains(layer.childIDs.count), track.isDiscrete,
+              !track.isMuted, track.modifier == nil, !track.keys.isEmpty, time.isFinite, time > 0,
+              let last = track.keys.last, time < last.time else { return nil }
+        // The implicit setup choice is at time zero. Find the adjacent authored
+        // keys, not any previous sampled frame (export may seek in any order).
+        var lo = 0, hi = track.keys.count
+        while lo < hi {
+            let mid = lo + (hi-lo)/2
+            if track.keys[mid].time <= time { lo = mid+1 } else { hi = mid }
+        }
+        guard lo < track.keys.count else { return nil }
+        let left = lo > 0 ? track.keys[lo-1] : nil
+        let right = track.keys[lo]
+        let start = left?.time ?? 0
+        guard start < time, time < right.time, right.time - start > 1e-9,
+              let a = Int(exactly: left?.value ?? track.defaultValue), layer.childIDs.indices.contains(a),
+              let b = Int(exactly: right.value), layer.childIDs.indices.contains(b),
+              a != b, layer.childIDs[a] == chosen else { return nil }
+        let u = (time - start) / (right.time - start)
+        guard u > 0, u < 1 else { return nil }
+        return Pair(from:chosen, to:layer.childIDs[b], phase:u)
+    }
+
+    private static func drawing(_ layer: Layer, at time: Double) -> VectorArt? {
+        guard layer.kind == .vector, layer.visible, layer.childIDs.isEmpty,
+              layer.stageLane == nil, layer.timelineBlock == nil, layer.pathFollow == nil,
+              layer.planeTravel == nil, layer.planeDistance == nil, layer.jointPatch == nil,
+              layer.boundBoneIDs.isEmpty, !layer.hasPointRig, !layer.hasPoseOffsets,
+              !layer.hasCurvers, !layer.hasVisualEffects, !layer.hasSmartShapes,
+              !layer.hasSmartPaint, !layer.hasPaintKeys, layer.hasDynamicEffects == false,
+              layer.maskLayerID == nil, layer.memberMask == nil, (layer.blendMode ?? .normal) == .normal,
+              layer.pointAnimation?.clothLayout == nil,
+              let art = layer.vectorArt(at: time, samplingPaint: false),
+              (1...maxShapes).contains(art.shapes.count), !art.hasBucketRegions, !art.hasLiquidShapes,
+              !art.hasArtTracks, !art.hasInk else { return nil }
+        var remaining = maxCommands
+        for shape in art.shapes {
+            guard shape.gradient == nil, shape.paintStyle == nil, shape.styleLinks == nil,
+                  !shape.commands.isEmpty else { return nil }
+            remaining -= shape.commands.count
+            guard remaining >= 0 else { return nil }
+        }
+        return art
+    }
+
+    private static func compatible(_ a: VectorArt, _ b: VectorArt) -> Bool {
+        guard a.shapes.count == b.shapes.count else { return false }
+        for (left,right) in zip(a.shapes,b.shapes) {
+            guard left.commands.count == right.commands.count else { return false }
+            for (x,y) in zip(left.commands,right.commands) {
+                switch (x,y) {
+                case (.move, .move), (.line, .line), (.quad, .quad), (.cubic, .cubic), (.close, .close): break
+                default: return false
+                }
+            }
+        }
+        return true
+    }
+
+    static func drawing(from: Layer, to: Layer, relativeA: AffineTransform,
+                        relativeB: AffineTransform, at time: Double, phase: Double) -> VectorArt? {
+        guard phase.isFinite, phase > 0, phase < 1, from.id != to.id,
+              from.parentID != nil, from.parentID == to.parentID,
+              let a = drawing(from, at: time), let b = drawing(to, at: time),
+              compatible(a,b), abs(relativeA.a*relativeA.d - relativeA.b*relativeA.c) > 1e-8
+              else { return nil }
+        // Convert the target into the outgoing child's local space. Shared
+        // parent transforms, camera motion and projection stay outside the
+        // morph so they are composed once, even for hidden parents/rewinds.
+        let target = relativeA.inverted * relativeB
+        let end = b.transformed(by:target)
+        let first = PointEditing.points(in:a).map(\.position)
+        let last = PointEditing.points(in:end).map(\.position)
+        guard first.count == last.count else { return nil }
+        let points = zip(first,last).map { $0.lerp($1,phase) }
+        guard points.allSatisfy(VectorPointAnimation.valid) else { return nil }
+        // Fill/stroke stay on the source choice until the authored switch.
+        return a.replacingPositions(points)
+    }
+}
+
+// MARK: - Live particle banks
+
+extension CurveParticles {
+    /// Evaluate the guide after its animated non-uniform scale, before the
+    /// bank/ancestor transform. Arc-length spacing belongs to the local bank.
+    static func path(_ guide: Layer, time t: Double) -> GuidePath? {
+        guard guide.kind == .vector, let art = guide.vectorArt(at:t,samplingPaint:false),
+              art.shapes.count == 1, let stroke = art.shapes.first,
+              stroke.gradient == nil, stroke.paintStyle == nil,
+              (stroke.fillHex.isEmpty || stroke.fillHex == "none" ||
+               (stroke.fillHex.count == 9 && stroke.fillHex.hasSuffix("00"))),
+              (2...2048).contains(stroke.commands.count) else { return nil }
+        let a = guide.anim
+        let centre = guide.pivot + Vec2(a.x.value(at:t),a.y.value(at:t))
+        let m = AffineTransform.translation(centre)
+              * AffineTransform.rotation(radians:a.rotation.value(at:t)*Angle.deg2rad)
+              * AffineTransform.scale(a.scaleX.value(at:t),a.scaleY.value(at:t))
+              * AffineTransform.translation(-guide.pivot)
+        return GuidePath(commands:VectorArt.transformed(stroke.commands,by:m))
+    }
+
+    private static func independent(_ ids:Set<UUID>, in p:Project) -> Bool {
+        !p.linkedSceneList.contains { link in
+            ids.contains(link.groupID) || link.layers.values.contains(where:ids.contains)
+        } && !p.layers.contains { layer in
+            ids.contains(layer.id) && layer.tags.contains { $0.hasPrefix("animuse:linked:") }
+        }
+    }
+
+    static func simple(_ l:Layer) -> Bool {
+        guard l.kind == .vector, let art = l.art, !art.isEmpty, l.parentID == nil,
+              l.boundBoneIDs.isEmpty, l.pathFollow == nil, !l.hasPointRig, !l.hasCurvers,
+              !l.hasSmartShapes, l.smartChannels == nil, l.warpCage == nil, l.jointPatch == nil,
+              l.maskStencils.isEmpty, l.effects == nil, !l.hasPaintKeys, !art.hasArtTracks,
+              !art.hasLiquidShapes, !art.hasBucketRegions, !art.hasInk, l.planeTravel == nil, l.planeDistance == nil,
+              l.stageLane == nil, l.timelineBlock == nil, (l.blendMode ?? .normal) == .normal,
+              l.pointAnimation?.clothLayout == nil else { return false }
+        return art.shapes.allSatisfy { $0.styleLinks == nil }
+    }
+
+    private static func copyTracks(_ input:LayerAnimation) -> LayerAnimation {
+        var output = input
+        for path in [\LayerAnimation.x,\.y,\.rotation,\.scaleX,\.scaleY,\.opacity,\.switchIndex] {
+            for j in output[keyPath:path].keys.indices { output[keyPath:path].keys[j].id = UUID() }
+        }
+        return output
+    }
+
+    /// The originals are read only. The new hidden guide has real point keys
+    /// and the sprites have real layer tracks: editing these inside the new
+    /// group updates every copy without regenerating or deleting source art.
+    @discardableResult
+    static func create(guide:UUID, artwork:[UUID], recipe:Recipe, in p:inout Project) throws -> String {
+        let ids = Set(artwork + [guide])
+        guard ids.count == artwork.count+1, independent(ids,in:p) else { throw Issue.artwork }
+        guard let rail = p.layer(guide), simple(rail), path(rail,time:0) != nil else { throw Issue.guide }
+        let sources = p.sortedLayers.filter { ids.contains($0.id) && $0.id != guide }
+        guard (1...8).contains(sources.count), sources.count == artwork.count,
+              sources.allSatisfy({ simple($0) && !$0.hasPointKeys }),
+              !p.smartBoneList.contains(where:{ controller in
+                  controller.enabled && controller.targets.contains { ids.contains($0.targetID) }
+              }) else { throw Issue.artwork }
+        guard p.layers.count + artwork.count + 2 <= 4096, abs(Double(p.maxOrder)) < 1e9,
+              sources.allSatisfy({ ($0.art?.shapes.count ?? 0) <= 256 && ($0.art?.shapes.reduce(0) { $0 + $1.commands.count } ?? 0) <= 4096 }) else {
+            throw Issue.budget
+        }
+        let partitions = try recipe.partitions(sources.count)
+        let occupied = Set(p.layers.map { $0.name.lowercased() })
+        let prefix = String(rail.name.prefix(32)) + "·粒子"
+        var suffix = 1, title = prefix
+        while occupied.contains(title.lowercased()) ||
+                (0...sources.count).contains(where:{ occupied.contains((title+"·"+String($0)).lowercased()) }) {
+            suffix += 1; title = prefix + String(suffix)
+        }
+        var group = Layer(name:title,kind:.group,order:p.maxOrder+10,tags:[groupTag])
+        var guideCopy = Layer(name:title+"·0",kind:.vector,parentID:group.id,order:0,visible:false,
+                              art:rail.art,pivot:rail.pivot,bounds:rail.bounds,tags:[guideTag],anim:copyTracks(rail.anim))
+        if var points = rail.pointAnimation {
+            points.keys = points.keys.map { k in
+                var copy = VectorPointKey(time:k.time,positions:k.positions,easing:k.easing,hold:k.hold)
+                copy.curveWindow = k.curveWindow
+                return copy
+            }
+            guideCopy.pointAnimation = points
+        }
+        var children = [guideCopy]
+        for (i,source) in sources.enumerated() {
+            var ps = ParticleSettings()
+            ps.seed = recipe.seed; ps.count = partitions[i].count; ps.kind = "curve"
+            ps.areaW = p.canvasWidth; ps.areaH = p.canvasHeight
+            ps.drift = .zero; ps.twinkle = false; ps.sizeMin = 1; ps.sizeMax = 1
+            ps.curve = CurveParticles(recipe:recipe,slots:partitions[i])
+            children.append(Layer(name:title+"·"+String(i+1),kind:.particle,parentID:group.id,order:i+1,
+                                  art:source.art,pivot:source.pivot,bounds:source.bounds,bindingMode:.rigid,
+                                  tags:["particles","curve"],anim:copyTracks(source.anim),particle:ps))
+        }
+        group.childIDs = children.map(\.id)
+        p.layers.append(group)
+        p.layers.append(contentsOf:children)
+        return title
+    }
+
+    static func update(group id:UUID, recipe:Recipe, in p:inout Project) throws {
+        guard let group = p.layer(id), group.kind == .group, group.tags.contains(groupTag) else { throw Issue.group }
+        let children = p.sortedLayers.filter { $0.parentID == id }
+        let assets = children.filter { $0.kind == .particle && $0.particle?.curve != nil }
+        let guides = children.filter { $0.kind == .vector && $0.tags.contains(guideTag) }
+        guard guides.count == 1, children.count == assets.count+1,
+              Set(children.map(\.id)) == Set(group.childIDs),
+              independent(Set(group.childIDs + [id]),in:p) else { throw Issue.group }
+        let partitions = try recipe.partitions(assets.count)
+        var edits = [(Int,ParticleSettings)]()
+        for (i,child) in assets.enumerated() {
+            guard let slot = p.layerIndex(child.id), var ps = child.particle else { throw Issue.group }
+            ps.curve = CurveParticles(recipe:recipe,slots:partitions[i])
+            ps.count = partitions[i].count; ps.seed = recipe.seed
+            if child.particle != ps { edits.append((slot,ps)) }
+        }
+        guard !edits.isEmpty else { throw Issue.recipe }
+        for (slot,ps) in edits { p.layers[slot].particle = ps }
     }
 }

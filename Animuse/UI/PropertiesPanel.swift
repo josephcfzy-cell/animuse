@@ -75,6 +75,25 @@ struct PropertiesPanel: View {
                     miniSlider("最大", value: Binding(get: { c.maxDeg }, set: { v in vm.setConstraintMax(bone: b, value: v) }), range: ClosedRange(uncheckedBounds: (-180, 180)), suffix: "°")
                 }
             }
+            if !b.isIKTarget && !vm.project.linkedSceneList.contains(where:{ $0.bones.values.contains(b.id) }) {
+                Toggle("自动挤压拉伸",isOn:Binding(get:{ b.squashStretch != nil },set:{ on in
+                    setSquashStretch(b.id,strength:on ? 1 : nil)
+                }))
+                .font(.caption)
+                .accessibilityIdentifier("bone.squashStretch.toggle")
+                if let strength = b.squashStretch {
+                    let choices = Set([0.25, 0.5, 0.75, 1, strength]).sorted()
+                    Picker("宽度补偿",selection:Binding(get:{ strength },set:{ setSquashStretch(b.id,strength:$0) })) {
+                        ForEach(choices,id:\.self) { amount in
+                            Text(amount.formatted(.percent.precision(.fractionLength(0...1)))).tag(amount)
+                        }
+                    }
+                    .pickerStyle(.menu).font(.caption)
+                    .accessibilityIdentifier("bone.squashStretch.strength")
+                    Text("缩放 X 改长短，Y 宽度自动补偿。可继续修 Y；不会拉长 IK 链。")
+                        .font(.caption2).foregroundStyle(Theme.secondary)
+                }
+            }
             Divider2()
             Picker("关键帧轨道", selection: $boneProp) {
                 ForEach(BoneProperty.allCases) { Text($0.title).tag($0) }
@@ -88,6 +107,11 @@ struct PropertiesPanel: View {
                 vm.setKeyEasing(boneProp, bone: b.id, keyID: id, easing: e)
             }
         }
+    }
+
+    private func setSquashStretch(_ bone: UUID, strength: Double?) {
+        do { try vm.applyChainEdit(.squashStretch(bone:bone,strength:strength)) }
+        catch { vm.showToast(error.localizedDescription,error:true) }
     }
 
     // MARK: Layer
@@ -108,6 +132,9 @@ struct PropertiesPanel: View {
                 WarpCageButton(layer:l).id("warpCage-" + l.id.uuidString)
             }
             if l.kind == .vector, l.art?.isEmpty == false {
+                if CurveParticles.simple(l), CurveParticles.path(l,time:0) != nil {
+                    ParticleBankLauncher(guide:l.id).id(l.id)
+                }
                 PaintStyleButton(layer: l).id("paint-" + l.id.uuidString)
                 InkStrokeControls(layer: l).id("ink-" + l.id.uuidString)
                 LiquidShapeControls(layer: l).id("liquid-" + l.id.uuidString)
@@ -133,6 +160,14 @@ struct PropertiesPanel: View {
                     Slider(value: Binding(get: { spec.strokeWidth }, set: { vm.setTextStyle(strokeWidth: $0) }), in: 0...0.2)
                     Text(String(format: "%.2f", spec.strokeWidth)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary).frame(width: 36)
                     Toggle("粗", isOn: Binding(get: { spec.bold }, set: { vm.setTextStyle(bold: $0) })).toggleStyle(.button).tint(spec.bold ? Theme.accent : Theme.secondary)
+                    Toggle("斜", isOn: Binding(get: { spec.italic }, set: { vm.setTextStyle(italic: $0) })).toggleStyle(.button).tint(spec.italic ? Theme.accent : Theme.secondary)
+                        .accessibilityIdentifier("text.italic")
+                }
+                HStack(spacing: 10) {
+                    Label2(text: "字体")
+                    TextField("系统字体或字体族名", text: Binding(get: { spec.fontFamily }, set: { vm.setTextStyle(fontFamily: $0) }))
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("text.fontFamily")
                 }
                 HStack(spacing: 10) {
                     Label2(text: "文本框宽")
@@ -145,11 +180,23 @@ struct PropertiesPanel: View {
             }
             if l.kind == .particle, let ps = l.particle {
                 Divider2()
-                HStack {
-                    Label2(text: "粒子数量")
-                    Stepper("\(ps.count)", value: Binding(get: { ps.count }, set: { vm.setParticleCount($0) }), in: 1...160)
-                    Spacer()
-                    Label2(text: "速度 \(Int(ps.drift.y))/s")
+                if let bank = l.parentID, let curve = ps.curve {
+                    ParticleTimingControls(group:bank,initial:curve.recipe)
+                        .id(l.id)
+                } else {
+                    HStack {
+                        Label2(text: "粒子数量")
+                        Stepper("\(ps.count)", value: Binding(get: { ps.count }, set: { vm.setParticleCount($0) }), in: 1...160)
+                        Spacer()
+                        Label2(text: "速度 \(Int(ps.drift.y))/s")
+                    }
+                }
+                if CompositeMaskGraph.eligibleParticle(l), vm.project.camera.multiplane?.enabled != true {
+                    HStack {
+                        Label2(text:"组合成蒙版")
+                        Spacer()
+                        MaskStackMenu(layer:l).id(l.id)
+                    }
                 }
             }
             if l.isRenderable && l.kind != .particle {
@@ -226,6 +273,15 @@ struct PropertiesPanel: View {
                 }
                 .pickerStyle(.segmented)
                 .disabled(l.anim.switchIndex.isMuted)
+                if l.switchChildInterpolation == true || VectorSwitchInterpolation.available(l,in:vm.project) {
+                    Toggle("子画稿轮廓补间", isOn: Binding(
+                        get: { l.switchChildInterpolation == true },
+                        set: { vm.setSwitchChildInterpolation(l.id,enabled:$0) }
+                    ))
+                    .accessibilityIdentifier("layer.switch.vectorInterpolation")
+                    Text("相邻兼容矢量画稿的轮廓在切换键之间平滑变形；不兼容画稿仍保持到下一键。")
+                        .font(.caption).foregroundStyle(Theme.secondary)
+                }
                 if l.anim.switchIndex.isMuted {
                     Button("正在显示默认画稿 · 恢复换画通道") { vm.setTimelineMute(false,row:.switchLayer(l.id)) }
                         .accessibilityIdentifier("layer.switch.unmute")
@@ -397,5 +453,71 @@ private struct LayerEffectTweaks:View {
             scalar("垂直偏移",\.shadowOffset.y,-128...128)
         }
         if e.blur > 0 { scalar("模糊半径",\.blur,0.1...64) }
+    }
+}
+
+/// The copy count belongs to the entire bank, never to one sprite alone.
+/// Commit all controls through one validation/undo step.
+private struct ParticleTimingControls: View {
+    @EnvironmentObject var vm: AppModel
+    let group:UUID
+    let initial:CurveParticles.Recipe
+    @State private var recipe:CurveParticles.Recipe
+
+    init(group:UUID,initial:CurveParticles.Recipe) {
+        self.group = group
+        self.initial = initial
+        _recipe = State(initialValue:initial)
+    }
+
+    var body:some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("曲线粒子 · 整组设置").font(.caption.bold())
+            Stepper("总数 \(recipe.total)",value:$recipe.total,in:1...160)
+            Stepper("每 \(recipe.interval) 帧更新",value:$recipe.interval,in:1...Int(Int32.max))
+            Stepper("逐粒错开 \(recipe.shift) 帧",value:$recipe.shift,in:-432000...432000)
+            Toggle("沿曲线转向",isOn:$recipe.tangent)
+            Toggle("按图层顺序",isOn:$recipe.ordered)
+            if !recipe.ordered { Stepper("随机种子 \(recipe.seed)",value:$recipe.seed,in:0...Int(Int32.max)) }
+            Button("应用到整组") { vm.setCurveRecipe(group,recipe:recipe) }
+                .disabled(initial == recipe)
+            Text("可编辑组内的引导线副本和素材变换键。正错帧延后，负错帧提前。")
+                .font(.caption2).foregroundStyle(Theme.secondary)
+        }
+        .font(.caption)
+        .onChange(of:initial) { _, value in recipe = value }
+    }
+}
+
+/// Only advertised for a usable guide. Keep the choices collapsed in the
+/// normal drawing inspector, and revalidate current IDs at commit time.
+private struct ParticleBankLauncher: View {
+    @EnvironmentObject var vm: AppModel
+    let guide:UUID
+    @State private var selection = Set<UUID>()
+    @State private var recipe = CurveParticles.Recipe(total:12,ordered:true,shift:0,interval:1,tangent:true)
+
+    var body:some View {
+        DisclosureGroup("沿曲线发射粒子") {
+            VStack(alignment:.leading,spacing:8) {
+                Text("选取 1–8 个独立矢量层。将复制引导线和素材，不改变原图层。").foregroundStyle(Theme.secondary)
+                Menu("选择素材（已选 \(selection.count)）") {
+                    ForEach(vm.project.sortedLayers.filter { $0.id != guide && CurveParticles.simple($0) && !$0.hasPointKeys }) { item in
+                        Button {
+                            if selection.contains(item.id) { selection.remove(item.id) }
+                            else if selection.count < 8 { selection.insert(item.id) }
+                        } label: {
+                            Label(item.name,systemImage:selection.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                        }
+                    }
+                    Button("清空选择") { selection.removeAll() }
+                }
+                Stepper("粒子数 \(recipe.total)",value:$recipe.total,in:1...160)
+                Toggle("沿曲线转向",isOn:$recipe.tangent)
+                Toggle("按图层顺序",isOn:$recipe.ordered)
+                Button("建立粒子组") { vm.createCurveBank(guide:guide,artwork:Array(selection),recipe:recipe) }
+                    .disabled(selection.isEmpty || selection.count > recipe.total)
+            }
+        }.font(.caption)
     }
 }

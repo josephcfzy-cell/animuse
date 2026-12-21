@@ -24,7 +24,7 @@ enum ExportFormat: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .mp4: return "H.264，可带原音频，可直接分享"
-        case .proRes: return ".mov 带透明通道，给剪辑软件用"
+        case .proRes: return ".mov · Alpha · 可选 48 kHz 双声道 PCM，给剪辑软件用"
         case .gif: return "动图，256 色 + 透明，社交平台通用（默认 50% 尺寸、15 fps）"
         case .apng: return "无损动图，保留半透明，文件大小随画面而变"
         case .webp: return "内置无损 WebP，保留半透明；复杂画面可能较大"
@@ -112,6 +112,9 @@ struct ExportOptions: Hashable {
         clock(for:project).count(seconds:project.duration) ?? 1
     }
     var includeAudio = true
+    /// Keep existing ProRes calls silent unless the user explicitly opts in.
+    /// Don't couple this to the default-on MP4 and HTML setting.
+    var includeProResAudio = false
     var htmlEverySourceFrame = false
     var highQualityMP4 = false
     /// Queue edits use a whole final frame, even for a fractional input duration.
@@ -192,7 +195,7 @@ struct ExportOptions: Hashable {
         } else if exrBackplateURL != nil {
             throw ExportError.setupFailed("未启用浮点底片，请重新选择。")
         }
-        guard format.isSequence, (1...60).contains(fps), [0.5, 0.75, 1.0].contains(scale) else {
+        guard format.isSequence, FrameClock.editingRates.contains(fps), [0.5, 0.75, 1.0].contains(scale) else {
             throw ExportError.setupFailed("图像序列的格式、帧率或缩放无效。")
         }
         if singlePNG, format != .pngSequence || splitLayerComps || sequenceFrames?.count != 1 {
@@ -253,19 +256,22 @@ final class Exporter {
         let w = project.canvasWidth * options.scale, h = project.canvasHeight * options.scale
         guard w > 0, h > 0, w <= 16384, h <= 16384, w * h <= 67_108_864,
               project.duration.isFinite, project.duration > 0,
-              (1...60).contains(options.fps), project.duration * Double(options.fps) < Double(Int32.max) else {
+              FrameClock.editingRates.contains(options.fps), project.duration * Double(options.fps) < Double(Int32.max) else {
             throw ExportError.setupFailed("画布尺寸、时长或帧率超出支持范围")
         }
-        if project.camera.exposure?.active == true && options.format != .psd && options.format != .html &&
-            Int(w) * Int(h) > FilmExposure.pixelLimit {
-            throw FilmExposure.Problem.budget
-        }
         let video = options.format == .mp4 || options.format == .proRes
-        return video ? (max(16, Int(w) & ~1), max(16, Int(h) & ~1)) : (max(1, Int(w)), max(1, Int(h)))
+        let width = video ? max(16,Int(w) & ~1) : max(1,Int(w))
+        let height = video ? max(16,Int(h) & ~1) : max(1,Int(h))
+        if options.format != .psd && options.format != .html {
+            try FilmExposure.checkRenderSurface(in:project,width:width,height:height)
+        }
+        return (width,height)
     }
 
     /// Layered PSD of the current pose (no Metal needed – vector/text/images are rasterised with CoreGraphics).
     func exportPSD(project: Project, depth: Int = 8, time: Double = 0, progress: @escaping @Sendable (Double) -> Void) throws -> Output {
+        try PSDSequence.requireIndependentPlates(project)
+        try PSDSequence.requireLegacyPointColors(project)
         let url = Self.outputURL("psd")
         var layers: [PSDWriter.Layer] = []
         let renderables = project.sortedLayers
@@ -402,6 +408,12 @@ final class Exporter {
                 videoSpan: Range<Int>? = nil,
                 progress: @escaping @Sendable (Double) -> Void) async throws -> Output {
         try Task.checkCancellation()
+        if options.requiresEXRBackplate || options.exrBackplateURL != nil {
+            let matte = try CompositeMaskGraph.plan(project)
+            guard !matte.usesProjectedMattes else {
+                throw ExportError.setupFailed("多平面组合成蒙版暂不支持浮点 HDR 底片合成。")
+            }
+        }
         if let span = videoSpan {
             guard options.format == .mp4, !options.includeAudio, options.completeLastFrame,
                   !span.isEmpty, span.lowerBound >= 0,
@@ -470,6 +482,19 @@ final class Exporter {
         renderer.prepare(project: p, streamingShotAssets: true)
 
         guard options.format == .mp4 || proRes else { throw ExportError.unsupportedFormat("请选择视频格式") }
+        var audioScratch: URL?
+        defer { if let audioScratch { try? FileManager.default.removeItem(at:audioScratch) } }
+        var sound: (url: URL, plan: ProResSoundtrack)?
+        if proRes, options.includeProResAudio {
+            let track = try ProResSoundtrack.source(in:project)
+            guard let source = ProjectStore.audioURL(fileName:track.fileName) else { throw ProResSoundtrack.Problem.missing }
+            let plan = try ProResSoundtrack(clock:clock,frames:frames,duration:project.duration)
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Animuse-ProResSound-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false)
+            audioScratch = directory
+            let staged = try ProResAudioMovie.stage(source:source,plan:plan,in:directory)
+            sound = (staged,plan)
+        }
         let audioURL: URL?
         if options.includeAudio, !proRes, let audio = project.audio {
             guard let source = ProjectStore.audioURL(fileName: audio.fileName) else { throw ExportError.noAudioFile }
@@ -495,7 +520,12 @@ final class Exporter {
         }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
-        if clock.denominator != 1 {
+        if proRes {
+            // Preserve odd integer rates (e.g. 37 fps) as well as NTSC rates
+            // before copying these compressed pictures into the voiced MOV.
+            writer.movieTimeScale = CMTimeScale(clock.numerator)
+            input.mediaTimeScale = CMTimeScale(clock.numerator)
+        } else if clock.denominator != 1 {
             // AVFoundation otherwise often picks 600 ticks/sec, which cannot
             // represent every NTSC frame, notably 1001/24000.
             writer.movieTimeScale = 240_000
@@ -514,6 +544,9 @@ final class Exporter {
         writer.startSession(atSourceTime: .zero)
         for f in 0..<frames {
             try Task.checkCancellation()
+            // Avoid submitting Metal commands from an unsigned build while
+            // iOS has backgrounded the app. Resume the same frame in front.
+            try await GenerationBackgroundLease.waitForForegroundGPU()
             let waitStart = ProcessInfo.processInfo.systemUptime
             while !input.isReadyForMoreMediaData {
                 guard writer.status == .writing else {
@@ -549,11 +582,11 @@ final class Exporter {
             guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(f * clock.denominator), timescale: CMTimeScale(clock.numerator))) else {
                 throw ExportError.setupFailed(writer.error?.localizedDescription ?? "append frame \(f)")
             }
-            progress(Double(f + 1) / Double(frames))
+            progress((sound == nil ? 1 : 0.9)*Double(f + 1) / Double(frames))
         }
         // Frame-aligned projects (including AI short films) have an exact editorial out point.
         // Retain the encoder's existing behavior for arbitrary imported fractional durations.
-        if options.completeLastFrame || clock.denominator != 1 || abs(project.duration * clock.rate - Double(frames)) < 1e-6 {
+        if proRes || options.completeLastFrame || clock.denominator != 1 || abs(project.duration * clock.rate - Double(frames)) < 1e-6 {
             writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frames * clock.denominator), timescale: CMTimeScale(clock.numerator)))
         }
         input.markAsFinished()
@@ -563,6 +596,13 @@ final class Exporter {
         guard writer.status == .completed else { throw ExportError.setupFailed(writer.error?.localizedDescription ?? "finishWriting") }
 
         try Task.checkCancellation()
+        if let sound {
+            let movie = Self.outputURL("mov",stem:options.outputStem("Animuse-ProRes"),directory:workingDirectory)
+            try await ProResAudioMovie.mux(video:url,sound:sound.url,clock:clock,frames:frames,
+                                         samples:sound.plan.count,to:movie) { progress(0.9 + 0.09 * $0) }
+            progress(1)
+            return Output(url:movie,frameCount:frames)
+        }
         if let audioURL {
             let muxed = Self.outputURL("mp4", stem: options.outputStem("Animuse-audio"), directory: workingDirectory)
             var keepMuxed = false

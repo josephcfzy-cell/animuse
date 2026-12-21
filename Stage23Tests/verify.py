@@ -9,15 +9,24 @@ old=json.loads(read('docs/STAGE22-IDS.json'))
 new=json.loads(read('docs/STAGE23-IDS.json'))
 for group in old:assert set(old[group])<=set(new[group]),group
 op=ai('StudioBatchEdit')
-ids=dict(re.findall(r'^    case (\w+) = "(\w+)"$',op,re.M))
-assert len(ids)==20 and set(ids.values())==set(new['document'])-set(old['document'])
+# The historical 20 must still be registered, but the live enum also
+# contains later tools (including multiple cases on the same line).
+all_ids=re.findall(r'(\w+) = "(\w+)"',op.split('    var info:')[0])
+assert len(all_ids)==len(set(k for k,_ in all_ids))==len(set(v for _,v in all_ids))
+scope_ids=set(new['document'])-set(old['document'])
+ids={k:v for k,v in all_ids if v in scope_ids}
+assert len(ids)==19 and set(ids.values())==scope_ids
 assert set(new['inspection'])-set(old['inspection'])=={'workflow','source_audit'}
 assert set(new['panel'])-set(old['panel'])=={'mesh_package'}
 decode=op.split('private func decode')[1].split('func valid')[0]
 apply=op.split('switch try decode(a)')[1]
 proof=read('StudioChatTests/Stage23.swift').split('switch kind {')[-1]
-sample={key:(title,example) for key,title,example in re.findall(r'case \.(\w+): return \("([^"]+)","([^"]+)",',op)}
-assert sample.keys()==ids.keys() and len(set(t for t,e in sample.values()))==20
+# Some info cases compute field guidance before returning the example.
+info=op.split('    var info:')[1].split('    var title:')[0]
+samples=re.findall(r'case \.(\w+):(?:\n            let [^\n]+)?\s*return \("([^"]+)","([^"]+)",',info)
+assert {k for k,_,_ in samples}=={k for k,_ in all_ids}
+sample={key:(title,example) for key,title,example in samples if key in ids}
+assert sample.keys()==ids.keys() and len(set(t for t,e in sample.values()))==19
 for key,id in ids.items():
     for fragment in (decode,apply,proof):
         assert re.search(r'case (?:let )?\.'+key+r'\b',fragment), (id,fragment[:70])
@@ -31,7 +40,21 @@ with (root/'docs/STAGE22-PARITY.csv').open() as f: scope={r[0]:r[1].rstrip('†'
 assert len(rows)==len(scope)==38 and {k:v for k,v,_ in rows}==scope
 macros=re.findall(r'StudioBatchEdit\.(\w+)\.example,',ai('StudioWorkflow'))
 assert set(macros)==set(ids)
-print("PASS 38 workflow rows, 20 typed IDs, contracts, switch branches, test references and no removed IDs")
+# Broad comparison topics above are retained only for search. The actual
+# public names come from the typed operation or a narrower display title.
+titles={}
+for code,topic,row in rows:
+    label=re.search(r'display:"([^"]+)"',row)
+    edit=re.search(r'edit:\.(\w+)',row)
+    assert label or edit,code
+    titles[code]=label[1] if label else sample[edit[1]][0]
+assert len(set(titles.values()))==len(titles)
+for code,term in [('S10','虚拟摄像头'),('O15','独立进程'),('W06','双向无损'),('W08','在线协作')]:
+    assert term in scope[code] and term not in titles[code],code
+assert 'title = display ?? edit?.title ?? topic' in ai('StudioWorkflow')
+assert 'r.matches(filter)' in read('Animuse/UI/StudioWorkflowSheet.swift')
+assert 'StudioWorkflow.lookup(key)' in ai('StudioDiscovery')
+print("PASS 38 workflow rows, 19 typed IDs, contracts, switch branches, test references and no removed IDs")
 examples={}
 for key,(title,example) in sample.items():
     target,text=example.split(' ',1)

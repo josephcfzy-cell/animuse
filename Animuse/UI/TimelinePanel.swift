@@ -14,6 +14,7 @@ struct TimelinePanel: View {
     @State private var graph: TimelineGraphDraft?
     @State private var ripple = false
     @State private var production = false
+    @State private var previewCacheSettings = false
     private struct HoldPrompt {
         let id: UUID
         let name: String
@@ -24,6 +25,7 @@ struct TimelinePanel: View {
     @State private var holdPrompt: HoldPrompt?
     @State private var sequence = false
     @State private var columns = false
+    @State private var mergedIndex:[TimelineEditing.MergedColumn] = []
     @State private var curves: CurveSession?
     @State private var curveGroup: String?
     @GestureState private var drag: DragPreview? = nil
@@ -86,7 +88,14 @@ struct TimelinePanel: View {
                             ForEach(stage) { layer in
                                 StageLaneStrip(layer: layer, labelWidth: labelW, pointsPerSecond: pps)
                             }
-                            ForEach(lanes) { row in
+                            if vm.mergedTimeline && !lanes.isEmpty {
+                                HStack(spacing:0) {
+                                    Text("合并 · \(lanes.count) 轨").font(.caption).frame(width:labelW)
+                                    mergedTrack(lanes,pps:Double(pps)).frame(height:32).padding(.trailing,8)
+                                }
+                                Divider2()
+                            }
+                            ForEach(vm.mergedTimeline ? [] : lanes) { row in
                                 HStack(spacing: 0) {
                                     label(row).frame(width: labelW).frame(height: 32)
                                     track(row, pps: Double(pps)).frame(height: 32).padding(.trailing, 8)
@@ -126,6 +135,7 @@ struct TimelinePanel: View {
         } message: { request in
             Text("将「\(request.name)」所在角色的 \(request.range.label) 设为该区间首帧姿势，包含区间内的帧间键。下一帧恢复原动作，可撤销。")
         }
+        .onChange(of:vm.mergedTimeline) { _,_ in clearSelection() }
         .onChange(of: filter) { _, _ in clearSelection() }
         .onChange(of: vm.selection) { _, _ in
             if curveGroup == nil && filter == .focused { clearSelection() }
@@ -142,6 +152,9 @@ struct TimelinePanel: View {
             CurveStudioSheet(session: session, time: vm.currentTime, commit: installCurves)
         }
         .onDisappear { clearSelection() }
+        .sheet(isPresented: $previewCacheSettings) {
+            PreviewFrameSettings().environmentObject(vm)
+        }
         .sheet(isPresented: $production) {
             ProductionTimelineSheet(project:vm.project,time:vm.currentTime)
                 .environmentObject(vm)
@@ -182,6 +195,8 @@ struct TimelinePanel: View {
             } label: {
                 Label("检索全部轨道…",systemImage:"magnifyingglass")
             }.accessibilityIdentifier("timeline.finder")
+            Toggle("合并显示筛选内通道",isOn:$vm.mergedTimeline)
+                .accessibilityIdentifier("timeline.merge")
             Section("轨道筛选") {
                 ForEach(TimelineEditing.Filter.allCases, id: \.self) { item in
                     Button {
@@ -355,6 +370,8 @@ struct TimelinePanel: View {
         let area = vm.project.previewRange
         let frame = cursor
         return Menu {
+            Button("预览帧缓存…") { previewCacheSettings = true }
+                .accessibilityIdentifier("timeline.previewCache")
             Section("预览：\(area?.label ?? "全片") · 含首尾") {
                 Button("入点设为第 \(frame) 帧") {
                     vm.setTimelinePreview(.init(first:frame,last:max(frame,area?.last ?? lastFrame)),loop:vm.project.loop)
@@ -374,10 +391,24 @@ struct TimelinePanel: View {
                 .font(.caption.monospacedDigit()).foregroundStyle(area == nil ? Theme.secondary : Theme.accent)
         }.accessibilityIdentifier("timeline.range")
     }
+    private func rateChoice(_ clock: FrameClock) -> some View {
+        let name = clock.denominator == 1 ? clock.display : clock.display + " · " + clock.label
+        return Button {
+            vm.setTimelineClock(clock)
+        } label: {
+            if clock == vm.project.frameClock { Label(name,systemImage:"checkmark") }
+            else { Text(name) }
+        }
+        .accessibilityIdentifier("timeline.rate.\(clock.numerator).\(clock.denominator)")
+    }
+
     private var playbackTools: some View {
         Group {
             workArea
             Button { vm.pause(); vm.scrub(to: 0) } label: { Image(systemName: "backward.end") }.accessibilityLabel("回到起点")
+            Button { vm.toggleZeroFrame() } label: { Image(systemName: "0.circle") }
+                .accessibilityLabel("切换零帧").accessibilityIdentifier("timeline.toggleZero")
+                .help("在零帧和刚才的位置之间切换")
             Button { vm.stepFrames(-1) } label: { Image(systemName: "backward.frame") }.accessibilityLabel("上一帧")
             Button { vm.stepFrames(1) } label: { Image(systemName: "forward.frame") }.accessibilityLabel("下一帧")
             Toggle(isOn:Binding(get:{ vm.project.loop },set:{ vm.setTimelinePreview(vm.project.previewRange,loop:$0) })) {
@@ -393,21 +424,25 @@ struct TimelinePanel: View {
                     in: 0.5...max(120,vm.project.duration), step: 0.5)
                 .font(.caption)
             Button { vm.addMarkerAtPlayhead() } label: { Image(systemName: "flag") }
-                .foregroundStyle(vm.project.markersList.contains { abs($0.time - vm.currentTime) < 1.0 / 30 } ? Theme.accent : Theme.text)
+                .foregroundStyle(vm.project.markersList.contains { abs($0.time - vm.currentTime) <= 1e-8 } ? Theme.accent : Theme.text)
             if vm.selectedMarker != nil {
                 Button(role: .destructive) { vm.deleteSelectedMarker() } label: { Image(systemName: "flag.slash") }
             }
             Menu {
                 Section("帧率 · 不拉伸关键帧与声音") {
                     ForEach(FrameClock.presets.sorted { $0.rate < $1.rate }, id:\.self) { clock in
-                        let name = clock.denominator == 1 ? clock.display : clock.display + " · " + clock.label
-                        Button {
-                            vm.setTimelineClock(clock)
-                        } label: {
-                            if clock == vm.project.frameClock { Label(name,systemImage:"checkmark") }
-                            else { Text(name) }
+                        rateChoice(clock)
+                    }
+                    Menu("其他整数帧率") {
+                        ForEach(Array(stride(from:1, through:FrameClock.editingRates.upperBound, by:20)), id:\.self) { start in
+                            let end = min(start + 19, FrameClock.editingRates.upperBound)
+                            Menu("\(start)–\(end) fps") {
+                                ForEach(start...end, id:\.self) { n in
+                                    let clock = FrameClock(nominal:n)
+                                    if !FrameClock.presets.contains(clock) { rateChoice(clock) }
+                                }
+                            }
                         }
-                        .accessibilityIdentifier("timeline.rate.\(clock.numerator).\(clock.denominator)")
                     }
                 }
             } label: {
@@ -497,7 +532,7 @@ struct TimelinePanel: View {
                     }
                     Button("完成") { showCurve = false }
                 }
-                .padding().preferredColorScheme(.dark).presentationDetents([.height(420)])
+                .padding().animuseAppearance().presentationDetents([.height(420)])
             }
     }
 
@@ -642,6 +677,62 @@ struct TimelinePanel: View {
         case .turquoise: return Color(red: 0.25, green: 0.88, blue: 0.82)
         case .yellow: return Color(red: 1, green: 0.90, blue: 0.25)
         }
+    }
+
+    private func mergedTrack(_ lanes:[Row], pps:Double) -> some View {
+        let items = mergedIndex
+        func update() {
+            mergedIndex = TimelineEditing.mergedColumns(in:vm.project,rows:lanes)
+        }
+        func nearest(_ x:CGFloat) -> TimelineEditing.MergedColumn? {
+            let time = Double(x)/pps
+            guard let column = items.min(by:{ abs($0.time-time) < abs($1.time-time) }),
+                  abs(column.time-time)*pps <= 9 else { return nil }
+            return column
+        }
+        return Canvas { context,size in
+            context.fill(Path(CGRect(x:0,y:3,width:size.width,height:size.height-6)),with:.color(Theme.card))
+            for column in items {
+                let selected = !column.keys.isDisjoint(with:vm.selectedKeys)
+                var time = column.time
+                if let drag, column.keys.contains(drag.ref) || (selected && (adding || vm.selectedKeys.contains(drag.ref))) {
+                    time += drag.delta
+                }
+                let height:CGFloat = column.keys.count > 1 ? 16 : 9
+                let rect = CGRect(x:CGFloat(time*pps)-4,y:(size.height-height)/2,width:8,height:height)
+                context.fill(Path(roundedRect:rect,cornerRadius:2),with:.color(selected ? Theme.accent : Theme.text))
+            }
+            context.fill(Path(CGRect(x:CGFloat(vm.currentTime*pps),y:0,width:1,height:size.height)),with:.color(Theme.playhead))
+        }
+        .contentShape(Rectangle())
+        .onAppear { update() }
+        .onChange(of:vm.revision) { _,_ in update() }
+        .onChange(of:vm.documentEpoch) { _,_ in update() }
+        .onChange(of:lanes) { _,_ in update() }
+        .accessibilityLabel("合并通道，共\(items.count)列，长标记代表多个键")
+        .accessibilityIdentifier("timeline.merged")
+        .gesture(DragGesture(minimumDistance:0)
+            .updating($drag) { value,state,_ in
+                guard abs(value.translation.width) >= 3, let ref = nearest(value.startLocation.x)?.keys.first else { return }
+                state = DragPreview(ref:ref,delta:snapDelta(value.translation.width,pps:pps))
+            }
+            .onEnded { value in
+                vm.pause()
+                guard let column = nearest(value.startLocation.x) else {
+                    if !adding { clearSelection() }
+                    vm.scrub(to:Double(value.location.x)/pps)
+                    return
+                }
+                let moving = abs(value.translation.width) >= 3
+                if adding && !moving && column.keys.isSubset(of:vm.selectedKeys) {
+                    vm.selectedKeys.subtract(column.keys)
+                } else if adding || (moving && column.keys.isSubset(of:vm.selectedKeys)) {
+                    vm.selectedKeys.formUnion(column.keys)
+                } else { vm.selectedKeys = column.keys }
+                primary = vm.selectedKeys.first
+                vm.scrub(to:column.time)
+                if moving { vm.moveTimelineKeys(by:snapDelta(value.translation.width,pps:pps)) }
+            })
     }
 
     private func track(_ row: Row, pps: Double) -> some View {
@@ -878,5 +969,52 @@ private struct TimelineFinderPanel: View {
                 jump(row,number:row.nearest(t))
             }
         }.frame(height:20)
+    }
+}
+
+/// Keep the transport uncluttered. The selected count is a ceiling, not a
+/// promise that the GPU can keep that many full-resolution frames.
+private struct PreviewFrameSettings: View {
+    @EnvironmentObject var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var proposed = 100
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(vm.renderer?.previewFrames.report(onion:vm.onionSkin) ?? "没有可用的 Metal 画布。")
+                        .font(.callout.monospacedDigit())
+                        .accessibilityIdentifier("timeline.previewCache.status")
+                    if let frames = vm.renderer?.previewFrames {
+                        Stepper("上限 \(proposed) 帧", value:$proposed, in:1...300)
+                            .accessibilityIdentifier("timeline.previewCache.step")
+                        Picker("常用帧数", selection:$proposed) {
+                            ForEach(Array(Set([12, 24, 48, 100, 300, proposed])).sorted(), id:\.self) { count in
+                                Text("\(count)").tag(count)
+                            }
+                        }
+                        Button(frames.limit == 0 ? "开启缓存" : "应用新上限并清空") {
+                            vm.applyPreviewCache(.limit(proposed))
+                        }.disabled(proposed == frames.limit)
+                            .accessibilityIdentifier("timeline.previewCache.apply")
+                        Button("清空已存帧") { vm.applyPreviewCache(.clear) }
+                            .disabled(frames.limit == 0)
+                            .accessibilityIdentifier("timeline.previewCache.clear")
+                        Button("关闭并清空") { vm.applyPreviewCache(.limit(0)) }
+                            .disabled(frames.limit == 0)
+                            .accessibilityIdentifier("timeline.previewCache.off")
+                    }
+                } header: { Text("本窗口 · 仅播放时使用") } footer: {
+                    Text("开启后，播放画面按工程帧率取样。声音、暂停定位与导出不变。越大的画面可保留的帧数越少；画面或视图变化会重新缓存，内存紧张时自动关闭。")
+                }
+            }
+            .navigationTitle("预览帧缓存")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .onAppear {
+            if let limit = vm.renderer?.previewFrames.limit, limit > 0 { proposed = limit }
+        }
     }
 }

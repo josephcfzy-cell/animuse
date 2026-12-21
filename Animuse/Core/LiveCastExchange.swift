@@ -198,43 +198,4 @@ extension LiveCast {
         return Draft(base: p, project: project, routes: routes, clips: clips, start: first,
                      frames: frames, keyCount: clips.reduce(0) { $0 + countKeys($1) })
     }
-
-    /// Private player, no access to the open project. Works on an empty device.
-    /// Deliberately uses stock avatars instead of bundling the user's art,
-    /// project, identifiers or external dependencies into a shared file.
-    static func player(_ packet: Packet) throws -> Draft {
-        try packet.check()
-        var stage = Project(name: "Animuse · 合演")
-        stage.fps = packet.fps
-        stage.duration = Double(packet.frames) / Double(packet.fps)
-        stage.canvasWidth = 320 * Double(packet.lanes.count); stage.canvasHeight = 360
-        stage.transparentBackground = false; stage.backgroundHex = "#111A32"
-        let choices: [CharacterSpec.Preset] = [.robot, .cat, .blob, .robot]
-        let accents = ["#FFBF3F", "#FF7867", "#F08DCD", "#72FFDA"]
-        var routes = [Route]()
-        for i in packet.lanes.indices {
-            let build = CharacterFactory.make(.init(preset: choices[i], accentHex: accents[i],
-                                                    position: Vec2(160 + Double(i) * 320, 402)))
-            stage.bones += build.bones; stage.layers += build.layers
-            guard let head = build.bones.first(where: { $0.tags.contains("head") }) else { throw Issue.slot }
-            var route = suggested(stage, head: head.id)
-            route.dial = build.bones.first(where: { $0.name == "arm_l_upper" })?.id
-            routes.append(route)
-        }
-        return try replay(packet, in: stage, routes: routes, start: 0, name: "合演")
-    }
-}
-
-extension LiveCast {
-    /// A permissions-free stage, including for an empty or one-character file.
-    static func example() throws -> Draft {
-        var p = Project(name: "内置合演示例")
-        p.fps = 24; p.duration = 2
-        p.canvasWidth = 640; p.canvasHeight = 360
-        p.transparentBackground = false; p.backgroundHex = "#111A32"
-        CharacterFactory.insert(.init(preset: .robot, position: Vec2(160,402)), into: &p)
-        CharacterFactory.insert(.init(preset: .cat, position: Vec2(480,402)), into: &p)
-        let routes = heads(in: p).map { suggested(p, head: $0) }
-        return try rehearsal(in: p, routes: routes, start: 0, name: "示例")
-    }
 }

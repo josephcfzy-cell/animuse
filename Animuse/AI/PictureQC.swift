@@ -4,11 +4,17 @@ import Foundation
 /// drawing name or planned keyframe can produce a measurement. A sample is
 /// never silently skipped or replaced by a previous successful frame.
 enum PictureQC {
+    // One minute at 24 fps, matching the existing maximum film-agent
+    // picture-frame budget. Only three nearby images and a hold anchor
+    // are retained; never split the analysis at an arbitrary batch boundary.
+    static let maximumFrames = 1440
+    static let maximumFrameAddress = 863999
+
     enum Problem: LocalizedError {
         case range, clock, pixels(Int), renderer, busy, stale
         var errorDescription: String? {
             switch self {
-            case .range: return "请指定工程内连续 1–360 帧，首帧为 0。切点是新镜头的第一帧，须在首帧之后。"
+            case .range: return "请指定工程内连续 1–\(PictureQC.maximumFrames) 帧，从 0 编号。切点是新镜头的第一帧，须在首帧之后。"
             case .clock: return "工程的画幅或帧率不适合审片。"
             case .pixels(let frame): return "第 \(frame) 帧未能完整渲染。未生成报告。"
             case .renderer: return "离屏渲染器不可用，未生成报告。"
@@ -68,6 +74,9 @@ enum PictureQC {
         let window: Window
         let findings: [Finding]
         let peakChange: Int
+        var countsByKind: [Kind:Int] {
+            Dictionary(grouping:findings,by:\.kind).mapValues { $0.count }
+        }
         var summary: String {
             "F\(window.first)–\(window.last) · 已检查 \(window.length) 帧 · \(window.width)×\(window.height) · 峰值变化 \(peakChange)‰ · \(findings.count) 处待复核"
         }
@@ -84,9 +93,20 @@ enum PictureQC {
             }
         }
 
+        func filteredFindings(_ kind:Kind?) -> [Finding] {
+            guard let kind else { return findings }
+            return findings.filter { $0.kind == kind }
+        }
+
         var readback: String {
             let rows = findings.prefix(24).map(\.label)
-            return ([summary] + rows + [findings.count > 24 ? "仅列出前 24 处。可分段复查。" : "这些是画面信号，不是错误判定。"]).joined(separator:"\n")
+            let counts = countsByKind
+            let categories = Kind.allCases.compactMap { kind -> String? in
+                guard let count = counts[kind],count > 0 else { return nil }
+                return "\(kind.label) \(count) 处"
+            }
+            let totals = categories.isEmpty ? [] : ["全部候选分类：" + categories.joined(separator:" · ")]
+            return ([summary] + totals + rows + [findings.count > 24 ? "仅列出前 24 处。可在本机按类别复查全部候选。" : "这些是画面信号，不是错误判定。"]).joined(separator:"\n")
         }
     }
 
@@ -117,6 +137,28 @@ enum PictureQC {
         return Delta(mean:Double(sum)/(pixels*255),changed:Double(changed)/pixels)
     }
 
+    /// Count the SAME pixels changing strongly both ways and returning
+    /// close to their original values. A small transient may be invisible
+    /// to a whole-frame mean; the area floor avoids isolated noise.
+    /// Deliberate blinks may qualify: this is a candidate for review.
+    private static func localizedFlash(_ before: [UInt8], _ middle: [UInt8], _ after: [UInt8]) -> Bool {
+        let minimum = max(1, (before.count / 4 + 199) / 200)
+        var returned = 0
+        for i in stride(from: 0, to: before.count, by: 4) {
+            var enter = 0, leave = 0, residual = 0
+            for c in i..<(i+4) {
+                enter = max(enter, abs(Int(before[c]) - Int(middle[c])))
+                leave = max(leave, abs(Int(middle[c]) - Int(after[c])))
+                residual = max(residual, abs(Int(before[c]) - Int(after[c])))
+            }
+            if enter >= 64 && leave >= 64 && residual <= 12 {
+                returned += 1
+                if returned >= minimum { return true }
+            }
+        }
+        return false
+    }
+
     private static func solid(_ p: [UInt8]) -> (Kind, Int)? {
         var clear = 0, black = 0, white = 0
         var i = 0
@@ -136,14 +178,17 @@ enum PictureQC {
     }
 
     static func measure(_ w: Window, render: (Int) throws -> [UInt8]?) throws -> Report {
-        guard (0...863999).contains(w.first), (w.first...863999).contains(w.last),
-              w.length <= 360, w.cuts.allSatisfy({ $0 > w.first && $0 <= w.last }) else { throw Problem.range }
+        guard (0...maximumFrameAddress).contains(w.first),
+              (w.first...maximumFrameAddress).contains(w.last),
+              w.length <= maximumFrames, w.cuts.allSatisfy({ $0 > w.first && $0 <= w.last }) else { throw Problem.range }
         guard (1...256).contains(w.width), (1...256).contains(w.height), (1...240).contains(w.rate) else { throw Problem.clock }
         let hold = max(3,Int(ceil(w.rate * 0.5)))
         var previous: [UInt8]?, before: [UInt8]?, anchor: [UInt8]?
         var previousSolid: Kind?, start = w.first, maxStill = 0
         var spans: [Finding] = [], events: [Finding] = []
         var jumps: [Int:Int] = [:], peak = 0
+        var priorDelta: Delta?
+        var lastLocalizedFlash: Int?
         func closeHold(_ end: Int) {
             if anchor != nil && end - start + 1 >= hold {
                 events.append(Finding(kind:.still,first:start,last:end,value:maxStill))
@@ -175,7 +220,15 @@ enum PictureQC {
                         jumps[index-1] = nil
                         events.append(Finding(kind:.flash,first:index-1,last:index-1,value:min(prior,d.units)))
                     } else { jumps[index] = d.units }
+                } else if let before, let prior = priorDelta, !prior.large,
+                          prior.changed >= 0.005, d.changed >= 0.005,
+                          lastLocalizedFlash != index-2,
+                          localizedFlash(before,previous,image) {
+                    events.append(Finding(kind:.flash,first:index-1,last:index-1,value:min(prior.units,d.units)))
+                    lastLocalizedFlash = index-1
                 }
+                // A three-frame candidate must not straddle a declared cut.
+                priorDelta = cut ? nil : d
                 if cut || flat != nil || previousSolid != nil || !d.still { closeHold(index-1) }
                 else if let first = anchor {
                     // No accidental 'still' across a slow, cumulative fade.

@@ -19,7 +19,7 @@ final class MohoWriter {
     var unit: Double { p.canvasHeight / 2 }
     var center: Vec2 { Vec2(p.canvasWidth / 2, unit) }
     var end = 1
-    var pointsLeft = 8000, samplesLeft = 65_000, workLeft = 8_000_000
+    var pointsLeft = 8000, samplesLeft = MohoPreflight.documentSampleBudget, workLeft = MohoPreflight.documentWorkBudget
     var groups = [UUID?: [Layer]]()
     var written = Set<UUID>()
     var boneIndices = [UUID: Int]()
@@ -29,9 +29,9 @@ final class MohoWriter {
 
     func build() throws -> Obj {
         guard (1...8192).contains(p.canvasWidth), (1...8192).contains(p.canvasHeight),
-              p.fps <= 120, p.duration <= 120, p.layers.count <= 1024, p.bones.count <= 512,
+              p.fps <= 120, let pictures = MohoPreflight.exchangeFrames(p), p.layers.count <= 1024, p.bones.count <= 512,
               p.markersList.count <= 4095 else { throw Problem.limit }
-        end = max(1, Int(ceil(p.duration * p.frameRate - 1e-8)))
+        end = pictures
         if p.audio != nil || p.audioArrangement != nil || !p.assets.isEmpty {
             notes.insert("不嵌入音频、图像或其他外部素材。")
         }
@@ -48,9 +48,12 @@ final class MohoWriter {
         if p.layers.contains(where: { $0.art?.hasStackKeys == true }) { nativeFeatures.append("形状排序动画") }
         if p.layers.contains(where: { $0.art?.hasRadiusKeys == true }) { nativeFeatures.append("液态半径动画") }
         if p.bones.contains(where: { $0.fkFollow != nil }) { nativeFeatures.append("FK 跟随与延迟") }
+        if p.bones.contains(where: { $0.squashStretch != nil }) { nativeFeatures.append("骨骼自动挤压拉伸的宽度补偿") }
         if p.layers.contains(where: { $0.rigidBindOffset != nil }) { nativeFeatures.append("刚性绑定姿态偏移") }
         if p.layers.contains(where: { $0.smoothBindOffsets != nil }) { nativeFeatures.append("多骨保姿绑定") }
-        if p.layers.contains(where: { $0.timelineBlock != nil }) { nativeFeatures.append("序列器图层入点与显隐切点") }
+        if p.layers.contains(where: { $0.timelineBlock != nil && !MohoPreflight.supportsVisibility($0,in:p) }) {
+            nativeFeatures.append("非整帧、超出范围或不支持层的序列器图层入点与显隐切点")
+        }
         if p.layers.contains(where: { $0.stageLane != nil }) { nativeFeatures.append("专用控制层及播放设置") }
         if p.layers.contains(where: { $0.curvers?.isEmpty == false || $0.warpCage != nil }) { nativeFeatures.append("曲线变形与网格钉位") }
         if p.layers.contains(where: { $0.jointPatch != nil }) { nativeFeatures.append("关节补片及其蒙版") }
@@ -80,6 +83,7 @@ final class MohoWriter {
             notes.insert("使用纯色背景、平面镜头；不带多平面、深度与镜头特效。")
         }
         if !p.linkedSceneList.isEmpty { notes.insert("工程引用按当前展开图层导出，不保留外部链接。") }
+        if !p.localLayerReferences.isEmpty { notes.insert("本工程实时图层引用按各图层当前内容导出，不保留来源关系和通道同步。") }
         boneIndices = Dictionary(uniqueKeysWithValues: p.bones.enumerated().map { ($1.id, $0) })
         groups = Dictionary(grouping: p.layers, by: \.parentID)
         var layers = try children(nil, depth: 0)
@@ -153,7 +157,11 @@ final class MohoWriter {
                 frames.formUnion(1...end)
                 notes.insert("非线性变换与修饰器按帧采样。")
             }
-            for key in track.keys { frames.insert(try frame(key.time)) }
+            for key in track.keys {
+                guard key.time.isFinite, (0...1_000_000).contains(key.time) else { throw Problem.malformed }
+                MohoPreflight.keyPictures(key.time, clock: p.frameClock, last: end,
+                                          held: track.isDiscrete, into: &frames)
+            }
         }
         let sorted = frames.sorted()
         samplesLeft -= sorted.count
@@ -198,11 +206,21 @@ final class MohoWriter {
         let transforms: Obj = ["translation": translation, "scale": scale, "rotation_x": val(0), "rotation_y": val(0),
                                "rotation_z": angle, "flip_h": fixed("Bool", false), "flip_v": fixed("Bool", false),
                                "shear": fixed("Vec3", xyz(.zero)), "following": val(0), "physics_nudge": fixed("Vec2", xy(.zero))]
-        let effects: Obj = ["visibility": fixed("Bool", true), "blur": val(0), "alpha": opacity,
+        var visibility = fixed("Bool",true)
+        var hasVisibility = false
+        if let block = layer.timelineBlock,
+           MohoPreflight.supportsVisibility(layer,in:p),
+           let plan = MohoPreflight.visibilityPlan(block,clock:p.frameClock,pictures:end) {
+            samplesLeft -= plan.frames.count
+            guard samplesLeft >= 0 else { throw Problem.limit }
+            visibility = channel("Bool",plan.frames,plan.values.map { $0 as Any })
+            hasVisibility = true
+        }
+        let effects: Obj = ["visibility": visibility, "blur": val(0), "alpha": opacity,
                             "ambient_occlusion": val(0), "threshold": val(0), "noise": val(0), "pixelation": val(0)]
         let rigid = layer.bindingMode == .rigid ? layer.boundBoneIDs.first.flatMap { boneIndices[$0] } : nil
         var result: Obj = ["name": String(layer.name.prefix(128)), "uuid": layer.id.uuidString.lowercased(),
-                "label_col": 0, "quality_flags": 4092, "animated_layer_effects": !a.opacity.isEmpty,
+                "label_col": 0, "quality_flags": 4092, "animated_layer_effects": !a.opacity.isEmpty || hasVisibility,
                 "origin": absolute(layer.pivot), "parent_bone": rigid ?? -1, "visible": layer.visible,
                 "scale_compensation": true, "scale_normalization": 1.0, "masking": 0,
                 "blend_mode": 0, "timing_offset": 0, "follow_curve": -1, "transforms": transforms,

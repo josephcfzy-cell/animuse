@@ -21,7 +21,7 @@ awk '/^    func mutate\(label:/ {on=1} on {print} on && /^    }/ {exit}' Animuse
 echo '}' >> "$work/main.swift"
 cat MouthCorrectionTests/Checks.swift >> "$work/main.swift"
 swift="${SWIFTC:-swiftc}"
-"$swift" -frontend -parse -target arm64-apple-ios17.0 Animuse/{UI/{ExportPanel,MouthCorrectionSheet},Audio/LipSync,App/AppModel+{Documents,IO,Speech,FilmWorkflow,MouthCorrection}}.swift
+"$swift" -frontend -parse -target arm64-apple-ios17.0 Animuse/{UI/{ExportPanel,MouthCorrectionSheet},Audio/LipSync,App/AppModel+{Documents,IO,Speech,MouthCorrection}}.swift
 "$swift" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" \
     Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,FilmExposureRenderer,MouthCorrection,MouthTrack,Visemes}.swift \
     Animuse/App/AppModel+MouthCorrection.swift Animuse/Audio/{AudioEnvelope,VoiceSamples}.swift \

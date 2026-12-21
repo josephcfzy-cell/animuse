@@ -402,3 +402,215 @@ extension StudioWork {
         return true
     }
 }
+
+
+/// Capture one existing preset from the current document's raw eye flags,
+/// exactly like LayerCompsSheet. It never applies the preset or changes a
+/// layer's visible state, opacity, animation, or pending restore snapshot.
+struct StudioLayerCompUpdate: StudioOperation {
+    static let id = "comp_update"
+    static let example = "更新图层组合 《夜景》 用当前显隐"
+    static let help = "请单独指定已有组合，例如「" + example + "」。只更新记录，不切换画面。"
+    let rawValue = Self.id
+    let title = "更新图层组合"
+    let spec = "Only on the exact standalone 更新图层组合 《NAME》 用当前显隐. target exact existing preset name; no other fields. Snapshot current authored eyes into this one preset, including new layers, dropping missing ones. Never apply it or alter the scene. Use inspect_layer_comp_update before and after; local approval required."
+    let requiredNumbers: [ActionSpec.CodingKeys] = []
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    func prerequisite(in p:Project) -> String? {
+        p.layerCompList.isEmpty || p.layers.isEmpty ? "needs_layer_comp_and_layers" : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        guard a.preset == rawValue, StudioSuite.validName(a.target),
+              LayerComp.cleanName(a.target) == a.target else { return false }
+        var canonical = ActionSpec()
+        canonical.preset = rawValue; canonical.target = a.target
+        return canonical == a
+    }
+
+    static func claims(_ text:String) -> Bool { text.hasPrefix("更新图层组合") }
+    static func command(_ text:String) -> ActionSpec? {
+        let s = text.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。.!！")))
+        guard let m = StudioPhrases.match(#"更新图层组合\s*《([^《》;；\n]{1,80})》\s*用当前显隐"#,s) else { return nil }
+        var result = ActionSpec()
+        result.preset = id; result.target = m[1]
+        return Self().valid(result) ? result : nil
+    }
+
+    struct Row {
+        let comp:LayerComp
+        let live:[UUID:Bool]
+        var added:Int { live.keys.filter { comp.visibility[$0] == nil }.count }
+        var missing:Int { comp.visibility.keys.filter { live[$0] == nil }.count }
+        var changed:Int {
+            live.filter { entry in
+                comp.visibility[entry.key].map { $0 != entry.value } == true
+            }.count
+        }
+        var matches:Bool { comp.visibility == live }
+        init?(_ a:ActionSpec,in p:Project) {
+            guard StudioLayerCompUpdate().valid(a), !p.layers.isEmpty, p.layers.count <= LayerComp.maxLayers else { return nil }
+            let found = p.layerCompList.filter { $0.name == a.target }
+            guard found.count == 1, let comp = found.first,
+                  p.layerCompList.filter({ $0.id == comp.id }).count == 1 else { return nil }
+            var live = [UUID:Bool](minimumCapacity:p.layers.count)
+            for layer in p.layers {
+                guard live.updateValue(layer.visible,forKey:layer.id) == nil else { return nil }
+            }
+            self.comp = comp; self.live = live
+        }
+    }
+
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+    func apply(_ a:ActionSpec,at t:Double,in p:inout Project) -> (end:Double,status:String) {
+        let refusal = "bad comp_update"
+        guard t.isFinite, (0...min(3600,p.duration)).contains(t), let row = Row(a,in:p) else {
+            return (t,refusal)
+        }
+        guard !row.matches else { return (t,"bad unchanged edit") }
+        var draft = p
+        do {
+            try draft.updateLayerComp(id:row.comp.id)
+            try ProjectFile.validate(draft)
+        } catch { return (t,refusal + ": " + error.localizedDescription) }
+        p = draft
+        return (t,"只更新图层组合记录 · 显隐变化 \(row.changed) · 新增 \(row.added) 层 · 移除 \(row.missing) 条失效记录 · 不切换画面")
+    }
+
+    static func verifies(_ a:ActionSpec,before:Project,after:Project) -> Bool {
+        guard let row = Row(a,in:before), !row.matches,
+              let result = Row(a,in:after), result.comp.id == row.comp.id, result.live == row.live, result.matches else { return false }
+        // Verify the whole project rather than trusting a matching count or
+        // opening the new preset. Applying it would change live scene state.
+        var expected = before
+        guard (try? expected.updateLayerComp(id:row.comp.id)) != nil else { return false }
+        return expected == after
+    }
+}
+
+/// Edit one existing angle group, never a newly inferred group. The native
+/// editor may intentionally delete cuts when removing a member; this route
+/// must prove it can preserve every cut and the default before proposing it.
+struct StudioRigGroupEdit: StudioOperation {
+    static let id = "rig_group_edit"
+    static let example = "编辑骨架组 《主角》 加入 《背面》"
+    static let help = "单独发送「" + example + "」，也可将“加入”换成“移出”或“改名”。移出前请先核对默认角度与所有切点。"
+    let rawValue = Self.id
+    let title = "编辑骨架组"
+    let spec = "Exact standalone 编辑骨架组 《GROUP》 加入|移出|改名 《NAME》. target original local group name; shape add|remove|rename respectively; switchTo exact existing local bone name (rename: new group name). No new roots, no cuts or default changes. Never remove a referenced member. Use inspect_rig_group_edit before and after. Local approval required."
+    let requiredNumbers: [ActionSpec.CodingKeys] = []
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    func prerequisite(in p:Project) -> String? {
+        let owned = Set(p.linkedSceneList.flatMap { $0.rigs.values })
+        let source = Set(p.liveRigReferences.flatMap { $0.rigs.keys })
+        return p.rigSetList.contains { !owned.contains($0.id) && !source.contains($0.id) } ? nil : "needs_local_rig_set"
+    }
+
+    static func claims(_ text:String) -> Bool {
+        text.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("编辑骨架组")
+    }
+    static func command(_ text:String) -> ActionSpec? {
+        let s = text.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard s.utf8.count <= 1024, s.rangeOfCharacter(from:.newlines) == nil,
+              let m = StudioPhrases.match(#"编辑骨架组\s*《([^《》;；]{1,80})》\s*(加入|移出|改名)\s*《([^《》;；]{1,80})》[。.!！]?"#,s) else { return nil }
+        var a = ActionSpec()
+        a.preset = id; a.target = m[1]; a.switchTo = m[3]
+        a.shape = m[2] == "加入" ? "add" : (m[2] == "移出" ? "remove" : "rename")
+        return Self().valid(a) ? a : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        guard a.preset == rawValue, ["add","remove","rename"].contains(a.shape),
+              a.target.count <= 48, a.switchTo.count <= (a.shape == "rename" ? 48 : 80),
+              [a.target,a.switchTo].allSatisfy({ label in
+                  StudioSuite.validName(label) && label.utf8.count <= 384 &&
+                  label.rangeOfCharacter(from:CharacterSet(charactersIn:"《》").union(.newlines)) == nil &&
+                  !label.unicodeScalars.contains(where:{ $0.properties.isBidiControl })
+              }) else { return false }
+        var c = ActionSpec()
+        c.preset = rawValue; c.target = a.target; c.shape = a.shape; c.switchTo = a.switchTo
+        return c == a
+    }
+
+    struct Row {
+        let index:Int
+        let group:RigSet
+        let member:UUID?
+        let changed:RigSet
+        init?(_ a:ActionSpec,in p:Project) {
+            guard StudioRigGroupEdit().valid(a) else { return nil }
+            let groups = p.rigSetList
+            let hits = groups.indices.filter { groups[$0].name.caseInsensitiveCompare(a.target) == .orderedSame }
+            guard hits.count == 1, let index = hits.first, groups[index].name == a.target else { return nil }
+            let old = groups[index]
+            var next = old
+            var selected:UUID?
+            if a.shape == "rename" {
+                guard old.name != a.switchTo,
+                      !groups.contains(where:{ $0.id != old.id && $0.name.caseInsensitiveCompare(a.switchTo) == .orderedSame })
+                else { return nil }
+                next.name = a.switchTo
+            } else {
+                // Do not fall back to aliases, selection, first match, or #N.
+                let matches = p.bones.filter { $0.name.caseInsensitiveCompare(a.switchTo) == .orderedSame }
+                guard matches.count == 1, let bone = matches.first, bone.name == a.switchTo,
+                      !bone.isIKTarget, !bone.tags.contains("turn:bridge") else { return nil }
+                selected = bone.id
+                if a.shape == "add" {
+                    guard old.rootIDs.count < 16, !old.rootIDs.contains(bone.id) else { return nil }
+                    next.rootIDs.append(bone.id)
+                } else {
+                    guard old.rootIDs.count > 2, let i = old.rootIDs.firstIndex(of:bone.id),
+                          old.initialRootID != bone.id, !old.switches.contains(where:{ $0.rootID == bone.id }) else { return nil }
+                    next.rootIDs.remove(at:i)
+                }
+            }
+            // A branch edit must not control or implicitly refresh a file
+            // reference, live source or private replica through a descendant.
+            if !p.linkedSceneList.isEmpty {
+                guard let tree = try? RigPartition(p) else { return nil }
+                let roots = Set(old.rootIDs + next.rootIDs)
+                var protected = Set<UUID>()
+                for link in p.linkedSceneList {
+                    guard !link.rigs.values.contains(old.id), !(link.isLiveRig && link.rigs[old.id] != nil) else { return nil }
+                    protected.formUnion(link.bones.values)
+                    if link.isLiveRig { protected.formUnion(link.bones.keys) }
+                }
+                guard !protected.contains(where:{ id in roots.contains(where:{ tree.contains(id,under:$0) }) }) else { return nil }
+            }
+            // Independent expected value: mutate only the requested field.
+            // validateRigSets checks nested ownership, IK, parent cuts, facing
+            // tags, distinct IDs, and cuts beyond a temporarily shorter reel.
+            var expected = p
+            expected.rigSets?[index] = next
+            guard (try? expected.validateRigSets()) != nil else { return nil }
+            self.index = index; group = old; member = selected; changed = next
+        }
+
+        func matches(_ result:Project,from source:Project) -> Bool {
+            var expected = source
+            expected.rigSets?[index] = changed
+            return expected == result
+        }
+    }
+
+    static func verifies(_ a:ActionSpec,before:Project,after:Project) -> Bool {
+        Row(a,in:before)?.matches(after,from:before) == true
+    }
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+    func apply(_ a:ActionSpec,at t:Double,in p:inout Project) -> (end:Double,status:String) {
+        let refusal = "bad rig_group_edit"
+        guard t.isFinite, (0...min(3600,p.duration)).contains(t), let row = Row(a,in:p) else { return (t,refusal) }
+        var draft = p
+        do {
+            try draft.editRigSet(id:row.group.id,name:row.changed.name,roots:row.changed.rootIDs,initial:row.group.initialRootID)
+            guard row.matches(draft,from:p) else { return (t,refusal) }
+            try ProjectFile.validate(draft)
+        } catch { return (t,refusal) }
+        let verb = a.shape == "rename" ? "改名为" : (a.shape == "add" ? "加入" : "移出")
+        let effect = a.shape == "rename" ? "不改变画面" :
+            (a.shape == "add" ? "新成员随组切换，当前未被选中" : "不删除骨骼或画稿，移出后不再受本组显隐控制")
+        p = draft
+        return (t,"《\(a.target)》\(verb)《\(a.switchTo)》 · 成员 \(row.group.rootIDs.count)→\(row.changed.rootIDs.count) · 保留默认角度及 \(row.group.switches.count) 个切点 · \(effect)")
+    }
+}

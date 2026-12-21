@@ -40,6 +40,8 @@ extension StudioChatTests {
         let path = request.url?.path ?? ""
         if path.contains("/director-axis/") { return #"[{"preset":"curver_axis","target":"叠色","from":0,"start":1,"shape":"set","text":"0,0,1 50,-12,1.6 100,0,1","ease":"linear"}]"# }
         if path.contains("/director-share/") { return #"[{"preset":"curver_link","target":"叠色","from":0,"shape":"share","switchTo":"线稿"}]"# }
+        if path.contains("/director-rig-group/") { return #"[{"preset":"rig_group_edit","target":"主角","shape":"add","switchTo":"背面"}]"# }
+        if path.contains("/director-comp-update/") { return #"[{"preset":"comp_update","target":"验收夜景"}]"# }
         if path.contains("/director-create/") { return createShot }
         if path.contains("/director-remove/") { return removeShot }
         if path.contains("/director-follow/") {
@@ -67,7 +69,170 @@ extension StudioChatTests {
         return #"[{"preset":"studio_tool","shape":"media"}]"#
     }
 
+    static func pinContracts() throws -> Project {
+        var base = Project(name:"Pin center")
+        base.duration = 2
+        let bounds = Rect(minX:20,minY:20,maxX:180,maxY:180)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(bounds))])
+        base.layers = [Layer(name:"Art",kind:.vector,art:art,bounds:bounds)]
+        let id = "local_pin"
+        let metadata = try JSONSerialization.jsonObject(with:Data(StudioToolScope.detail(id,in:base).utf8)) as? [String:Any]
+        let overrides = metadata?["requiredNumbersByShape"] as? [String:[String]]
+        check(StudioSuite.edits.filter { $0 == id }.count == 1 &&
+              StudioSuite.instructions.components(separatedBy:"- local_pin:").count == 2,
+              "one pin registration and one discoverable contract")
+        check(metadata?["requiredNumbers"] as? [String] == ["x","y","size"] &&
+              overrides == ["create":["x","y","value"],"center":["x","y","value"],"move":["x","y"],"radius":["value"]],
+              "pin metadata distinguishes legacy and owner-first wire fields")
+        let legacy = #"{"preset":"local_pin","target":"Pin","switchTo":"Art","x":20,"y":20,"size":120}"#
+        let create = #"{"preset":"local_pin","target":"Art","shape":"create","switchTo":"Pin","x":20,"y":20,"value":120,"hint":"overlay"}"#
+        let move = #"{"preset":"local_pin","target":"Art","shape":"move","switchTo":"Pin","x":40,"y":50,"start":1}"#
+        let resize = #"{"preset":"local_pin","target":"Art","shape":"radius","switchTo":"Pin","value":90}"#
+        let center = #"{"preset":"local_pin","target":"Art","shape":"center","switchTo":"Pin","x":180,"y":20,"value":100}"#
+        func run(_ actions:[String], in project:Project) throws -> PreparedPlan {
+            let plan = try PlanParser.parse("[" + actions.joined(separator:",") + "]")
+            return PreparedPlan(plan,project:project,at:0)
+        }
+        // Exercise the Agent's own contract read, strict action decoder,
+        // receipt checks and final inspection without a network provider.
+        var agent = AnimationAgent.Stage(project:base,goal:"在 Art 上创建并移动 Pin，调整半径与中心",at:0)
+        let inspect = try StudioToolCall(id:"scene",name:"inspect_project",arguments:["kind":"scene","page":1])
+        let describe = try StudioToolCall(id:"pin",name:"describe_tool",arguments:["id":id,"page":1])
+        _ = agent.read(inspect)
+        let description = agent.read(describe)
+        _ = try StudioToolSession.Exchange(call:describe,output:description)
+        check(description["required_numbers_by_shape"] as? [String:[String]] == overrides &&
+              agent.discovered.contains(id), "Agent sees complete pin schema in its transport budget")
+        for (index,action) in [create,move,resize,center].enumerated() {
+            let call = try StudioToolCall(id:"edit\(index)",name:"apply_edit",arguments:["action_json":action])
+            guard let plan = agent.prepare(call) else { check(false,"pin Agent decode \(index)"); break }
+            let step = PreparedPlan(plan,project:agent.draft,at:0)
+            check(agent.receive(step,requested:plan)["ok"] as? Bool == true, "pin Agent receipt \(index)")
+        }
+        check(agent.sealed() == nil && agent.original == base, "Agent cannot commit without its closing check")
+        _ = agent.read(inspect)
+        _ = agent.read(try StudioToolCall(id:"done",name:"finish_task",arguments:["outcome":"complete","note":"done"]))
+        let output = agent.sealed()
+        check(output?.report.items.count == 4 && output?.editedProject?.bones.first?.head == Vec2(180,20) &&
+              output?.editedProject?.bones.first?.localPinRadius == 100, "pin Agent seals verified native edits")
+        let old = try run([legacy],in:base).editedProject
+        check(old?.bones.contains { $0.name == "Pin" && $0.localPinRadius == 120 } == true &&
+              old?.layers.first?.pinOverlayCount == nil, "legacy pin still creates classic weighted art")
+        let tx = try run([create,move,resize],in:base)
+        guard let positioned = tx.editedProject, let pin = positioned.bones.first(where:{ $0.name == "Pin" }) else {
+            check(false,"pin creation and timed move: " + (tx.failure ?? "missing pin")); return base
+        }
+        check(positioned.layers[0].overlayPins == [pin.id] && pin.localPinRadius == 90 &&
+              Pose(project:positioned,time:1).boneHead(pin) == Vec2(40,50), "overlay owner + world move + radius")
+        let byID = center.replacingOccurrences(of:"\"Pin\"",with:"\"" + pin.id.uuidString + "\"")
+        let centerPlan = try run([byID],in:positioned)
+        let review = StudioReview(centerPlan,original:positioned,epoch:UUID(),revision:0,
+                                  request:"重设针骨中心",at:0,inChat:true,wasPlaying:false)
+        check(review?.summary.first?.hasPrefix("重设针骨中心") == true &&
+              review?.summary.first?.contains("保留位移键") == true, "review identifies recentering, not creation")
+        guard let shifted = centerPlan.editedProject, let result = shifted.bone(pin.id) else {
+            check(false,"owner-first center by UUID"); return positioned
+        }
+        check(result.head == Vec2(180,20) && result.anim == pin.anim && result.localPinRadius == 100 &&
+              Pose(project:shifted,time:1).boneHead(result) == Vec2(200,50), "center keeps displacement keys and shifts trajectory")
+        check(try ProjectFile.decode(JSONEncoder().encode(shifted)) == shifted, "pin center reopens")
+        var other = positioned
+        other.layers.append(Layer(name:"Other",kind:.vector,art:art,bounds:bounds))
+        for bad in [move,resize,center] {
+            let crossOwner = bad.replacingOccurrences(of:"\"Art\"",with:"\"Other\"")
+            let rejected = try run([resize.replacingOccurrences(of:":90",with:":100"),crossOwner],in:other)
+            check(rejected.editedProject == nil && rejected.failure != nil && rejected.effects.isEmpty, "wrong owner rolls back pin edit")
+        }
+        for invalid in [legacy.replacingOccurrences(of:"\"size\"",with:"\"value\""),
+                        create.replacingOccurrences(of:"\"value\"",with:"\"size\""),
+                        center.replacingOccurrences(of:",\"x\":180",with:""),
+                        resize.replacingOccurrences(of:",\"value\":90",with:""),
+                        move.replacingOccurrences(of:",\"y\":50",with:"")] {
+            check((try? JSONDecoder().decode(ActionSpec.self,from:Data(invalid.utf8))) == nil, "reject missing required pin fields")
+        }
+        for bad in [center.replacingOccurrences(of:":180",with:":-9999"),
+                    center.replacingOccurrences(of:":100",with:":100,\"start\":1"),
+                    center.replacingOccurrences(of:":100",with:":100,\"size\":90"),
+                    center.replacingOccurrences(of:":100",with:":100,\"hint\":\"remove\"")] {
+            check((try? run([bad],in:positioned).editedProject) == nil, "reject invalid/reversed pin edit")
+        }
+        var full = positioned
+        for i in 1..<512 { full.bones.append(Bone(name:"Aux\(i)",head:Vec2(20,20),length:10)) }
+        let updated = try run([center],in:full).editedProject
+        check(updated?.bone(pin.id)?.head == Vec2(180,20) && updated?.bones.count == 512,
+              "capacity must not prevent editing a pin already on the layer")
+        let extra = create.replacingOccurrences(of:"\"Pin\"",with:"\"New\"")
+        check(try run([extra],in:full).editedProject == nil, "capacity still prevents a new pin")
+        return positioned
+    }
+
+    static func angleGroupFixture() throws -> Project {
+        var p = Project(name:"Private-angle-fixture")
+        p.duration = 720; p.fps = 24; p.canvasWidth = 320; p.canvasHeight = 180
+        let names = ["正面","侧面","候补","背面","眼睛开","眼睛闭"]
+        for (i,name) in names.enumerated() {
+            let parent:UUID? = i >= 4 ? p.bones[0].id : nil
+            var bone = Bone(name:name,parentID:parent,head:Vec2(100,72),length:26)
+            bone.anim.rotation.setKey(time:0,value:Double(i))
+            bone.anim.rotation.setKey(time:1,value:Double(i+18))
+            p.bones.append(bone)
+            let nodes = [Vec2(100,72),Vec2(120,72),Vec2(112,94)]
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#55AB14",commands:Shapes.polygon(nodes))])
+            var layer = Layer(name:"Private-drawing-\(i)",kind:.vector,order:i,art:art,pivot:art.bounds.center,bounds:art.bounds)
+            layer.boundBoneIDs = [bone.id]; layer.bindingMode = .rigid
+            p.layers.append(layer)
+        }
+        let roots = p.bones.map(\.id)
+        let main = try p.addRigSet(name:"主角",roots:Array(roots[0...2]))
+        let nested = try p.addRigSet(name:"表情",roots:Array(roots[4...5]))
+        try p.switchRig(id:main,rootID:roots[1],at:1)
+        try p.switchRig(id:main,rootID:roots[0],at:60)
+        try p.switchRig(id:main,rootID:roots[1],at:710)
+        try p.switchRig(id:nested,rootID:roots[5],at:0.5)
+        p.markers = [Marker(time:2,name:"Private-angle-note")]
+        try ProjectFile.validate(p)
+        return p
+    }
+
+    static func directorAngleEdit(_ endpoint:CloudPlanner,wire:String) async throws -> Set<String> {
+        let source = try angleGroupFixture(), original = source.rigSetList[0]
+        var driven = source
+        var rotation = BoneAnimation()
+        rotation.rotation.setKey(time:0,value:45)
+        let clip = ActionClip(name:"表演",duration:1,bones:[source.bones[0].id:rotation],layers:[:])
+        try driven.storeAction(clip)
+        try driven.linkAction(clipID:clip.id,name:"动作",start:0.5,duration:1)
+        let copyPlan = try PlanParser.parse(#"[{"preset":"rig_duplicate","target":"正面","switchTo":"新造型","text":"主角"}]"#)
+        let blocked = PreparedPlan(copyPlan,project:driven,at:0.5)
+        check(blocked.failure?.contains("动作引用") == true && blocked.editedProject == nil && blocked.effects.isEmpty,
+              "AI cannot create a replacement angle losing the live Action at its cut")
+        let prompt = StudioRigGroupEdit.example
+        let model = try await endpoint.plan(prompt:prompt,context:PlannerContext(project:source))
+        let local = try await builtin(prompt,source)
+        let prepared = await PreparedPlan.prepareForEditor(model,project:source,at:0)
+        let epoch = UUID()
+        var history = History()
+        guard let action = StudioRigGroupEdit.command(prompt), model.actions == [action], local.actions == [action],
+              let review = StudioReview(prepared,original:source,epoch:epoch,revision:1,request:prompt,at:0,inChat:true,wasPlaying:false),
+              let accepted = review.accept(current:source,time:0,epoch:epoch,revision:1,history:&history),
+              let receipt = StudioReceipt(review,result:accepted,revision:2) else {
+            check(false,wire+" missing angle-group review: "+(prepared.failure ?? model.reply)); return []
+        }
+        var expected = source
+        expected.rigSets?[0].rootIDs.append(source.bones[3].id)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(accepted))
+        let verified = receipt.tools == [StudioRigGroupEdit.id] && prepared.effects.isEmpty &&
+            accepted == expected && reopened == expected && accepted.rigSetList[0].switches == original.switches &&
+            history.undo(current:accepted,time:0)?.0 == source && !history.canUndo
+        check(verified,wire+" one reviewed existing angle addition, including original switches, nested set, reopen and undo")
+        return verified ? Set(receipt.tools) : []
+    }
+
     static func director(session: URLSession) async throws {
+        let positioned = try pinContracts()
+        let shifted = try await edited("重设针骨中心 Pin 源 Art 位置180,20 半径100", positioned)
+        check(shifted.bones.first?.head == Vec2(180,20) && shifted.bones.first?.anim == positioned.bones.first?.anim,
+              "Chinese pin-center command preserves motion")
         let blank = SampleProject.blank()
         let base = suiteStage()
         var proven = Set<String>()
@@ -185,6 +350,31 @@ extension StudioChatTests {
                 check(unlinked.audio?.fileName == "DO_NOT_SHARE.wav" && unlinked.audio?.externalMedia == nil && history.undo(current:unlinked,time:0)?.0 == sound, "\(wire) reversible detach, no file I/O")
                 proven.formUnion(media.actions.map(\.preset))
             } else { check(false,"\(wire) missing detach review \(media.reply) \(mediaTx.failure ?? "")") }
+            proven.formUnion(try await directorAngleEdit(model("rig-group"),wire:"\(wire)"))
+            // Capture a real preset, then deliberately change one eye after
+            // saving it. Only a reviewed native replacement can prove this ID.
+            var compSource = base
+            let compID = try compSource.addLayerComp(name:"验收夜景")
+            let compLayerID = compSource.layers[0].id
+            compSource.layers[0].visible.toggle()
+            let compCommand = "更新图层组合 《验收夜景》 用当前显隐"
+            let compPlan = try await model("comp-update").plan(prompt:compCommand,context:PlannerContext(project:compSource))
+            let compDraft = await PreparedPlan.prepareForEditor(compPlan,project:compSource,at:0)
+            var compHistory = History()
+            if let compReview = StudioReview(compDraft,original:compSource,epoch:epoch,revision:14,request:compCommand,at:0,inChat:true,wasPlaying:false),
+               let revised = compReview.accept(current:compSource,time:0,epoch:epoch,revision:14,history:&compHistory),
+               let stored = revised.layerCompList.first(where:{ $0.id == compID }),
+               let receipt = StudioReceipt(compReview,result:revised,revision:15),
+               receipt.tools == [StudioLayerCompUpdate.id] {
+                let reopened = try ProjectFile.decode(JSONEncoder().encode(revised))
+                let rendered = try reopened.layerCompSnapshot(id:compID)
+                let verified = stored.visibility[compLayerID] == compSource.layer(compLayerID)?.visible &&
+                    stored.visibility[compLayerID] != compSource.layerCompList[0].visibility[compLayerID] &&
+                    compDraft.effects.isEmpty && reopened == revised && rendered.layers == compSource.layers &&
+                    revised.layers == compSource.layers && compHistory.undo(current:revised,time:0)?.0 == compSource
+                check(verified,"\(wire) comp_update commits and reads back exact saved eyes with one undo")
+                if verified { proven.formUnion(receipt.tools) }
+            } else { check(false,"\(wire) comp_update not committed \(compPlan.reply) \(compDraft.report.items.map(\.status))") }
             let foreign = try await model("detach").plan(prompt:"解除媒体关联 11",context:mediaContext)
             check(foreign.actions.isEmpty, "\(wire) model cannot substitute source slot")
             let fakeTool = try await model("fake").plan(prompt:"挥手",context:mediaContext)

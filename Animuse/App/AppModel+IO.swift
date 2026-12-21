@@ -183,6 +183,10 @@ extension AppModel {
             return
         }
         guard exportTask == nil else { return }
+        if options.format == .proRes, options.includeProResAudio {
+            do { _ = try ProResSoundtrack.source(in:project) }
+            catch { showToast(error.localizedDescription,error:true); return }
+        }
         if options.format.isSequence {
             do { try options.validateSequence(readyToRender: true) }
             catch { showToast(error.localizedDescription, error: true); return }

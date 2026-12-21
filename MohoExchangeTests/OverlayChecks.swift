@@ -177,6 +177,7 @@ private func sourceStructureChecks() throws {
 
 func overlayChecks() throws {
     try sourceStructureChecks()
+    try nativePackageResources()
     try overlayOrderEndChecks()
     try fractionalOverlayChecks()
     try pointDeformationChecks()
@@ -266,6 +267,7 @@ func overlayChecks() throws {
 }
 
 func overlayPublic(_ root: URL, names: [String]) throws {
+    if names.contains("virus.moho") { try sparsePositionChecks(root) }
     for name in names {
         let url = root.appendingPathComponent(name)
         var p = try MohoExchange.load(url).project
@@ -394,7 +396,11 @@ private func overlayOrderEndChecks() throws {
     rejectProject { swapSlots(&$0,0,5) } // spans a group
     rejectProject { swapSlots(&$0,3,4); $0.layers[4].parentID = nil }
     rejectProject { $0.duration = 3.5 }
-    rejectProject { $0.duration = 120.0+1/24.0 }
+    var longTail = base
+    try longTail.extendProduction(frames:600*24)
+    let extended = try MohoOverlay.preview(longTail,original:original)
+    near(extended.output.preview.project.duration,600)
+    rejectProject { $0.duration = 600.0+1/24.0 }
     rejectProject { $0.duration = 4.0001 }
     rejectProject { swapSlots(&$0,3,4); $0.layers[3].pivot = .zero }
     let alternate = work.appendingPathComponent("Dependency.mohoproj")
@@ -645,4 +651,239 @@ func pointDeformationChecks() throws {
     try f.layers[2].keyPoint(alias.ref,to:origin+Vec2(5,7),at:1)
     do { _ = try MohoOverlay.preview(f,original:foreign); check(false,"erased foreign position component") }
     catch MohoOverlay.Failure.dependency {}
+}
+
+// Pinned public v1040 projects, not the freshly generated clean writer.
+// Both have an authored F24 and start at F1. The bone also has a cycle at F48.
+private func sparsePositionChecks(_ root:URL) throws {
+    try singletonPositionGuardChecks(root)
+    for name in ["hand puppet.moho","virus.moho"] {
+        let url = root.appendingPathComponent(name), isBone = name == "virus.moho"
+        let base = try MohoExchange.load(url).project
+        let time = base.frameClock.seconds(23)
+        let slot = isBone ? base.bones.firstIndex(where:{ $0.name == "prawa reka" })!
+                          : base.layers.firstIndex(where:{ $0.name == "kości" })!
+        func trackPair(_ p:Project) -> (Track,Track) {
+            if isBone { return (p.bones[slot].anim.x,p.bones[slot].anim.y) }
+            return (p.layers[slot].anim.x,p.layers[slot].anim.y)
+        }
+        let (x,y) = trackPair(base)
+        let index = x.keys.firstIndex(where:{ $0.time == time })!
+        let count = isBone ? 144 : 168
+        var draft = base
+        if isBone {
+            let change = PoseKeys.Change(base.bones[slot].id,.x,116.39844)
+            let report = try PoseKeys.write([change],at:time,in:&draft)
+            check(report.replaced == 1 && report.inserted == 0)
+        } else {
+            draft.layers[slot].anim.x.keys[index].value += 18
+        }
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(draft))
+        let patch = try MohoOverlay.preview(reopened,original:url)
+        let copy = patch.output.preview.project
+        check(patch.receipt.changedValues == 1 && patch.receipt.sampledFrames == count)
+        check(patch.receipt.originalJSONBytes-patch.receipt.preservedJSONBytes == 9)
+        check(patch.receipt.changes.first?.contains("原轴位置") == true)
+        let out = work.appendingPathComponent("SparseXY-"+name)
+        try patch.output.bytes.write(to:out)
+        let (xx,yy) = trackPair(copy)
+        check(xx.keys.map(\.time) == x.keys.map(\.time) && yy.keys.map(\.time) == y.keys.map(\.time))
+        for frame in 0..<count {
+            let t = base.frameClock.seconds(frame)
+            near(xx.value(at:t),trackPair(draft).0.value(at:t))
+            near(yy.value(at:t),y.value(at:t))
+        }
+        var inverse = try MohoExchange.load(out).project
+        if isBone { inverse.bones[slot].anim.x.keys[index].value = x.keys[index].value }
+        else { inverse.layers[slot].anim.x.keys[index].value = x.keys[index].value }
+        let recovered = try MohoOverlay.preview(inverse,original:out)
+        let originalBytes = try MohoExchange.prepared(Data(contentsOf:url)).0
+        let recoveredBytes = try MohoExchange.prepared(recovered.output.bytes).0
+        check(originalBytes == recoveredBytes)
+        if isBone {
+            var altered = draft
+            altered.bones[slot].anim.y.keys[index].value -= 9
+            let dual = try MohoOverlay.preview(altered,original:url)
+            check(dual.receipt.changedValues == 2)
+            near(trackPair(dual.output.preview.project).1.keys[index].value,y.keys[index].value-9)
+            altered = draft
+            altered.bones[slot].anim.x.keys[x.keys.count-1].value += 1
+            rejected { _ = try MohoOverlay.preview(altered,original:url) }
+            altered = draft
+            altered.bones[slot].anim.x.keys.remove(at:index)
+            rejected { _ = try MohoOverlay.preview(altered,original:url) }
+            altered = draft
+            altered.bones[slot].anim.y.keys[index].easing = .easeOut
+            rejected { _ = try MohoOverlay.preview(altered,original:url) }
+        }
+    }
+}
+
+private func singletonPositionGuardChecks(_ root:URL) throws {
+    let source = root.appendingPathComponent("hand puppet.moho")
+    let base = try MohoExchange.prepared(Data(contentsOf:source)).1
+    func fixture(_ y:Double, foreign:Bool) throws -> URL {
+        var raw = base
+        var layers = raw["layers"] as! [[String:Any]]
+        var pose = layers[0]["transforms"] as! [String:Any]
+        var pos = pose["translation"] as! [String:Any]
+        var values = pos["val"] as! [[String:Any]]
+        var shapes = Array((pos["interp"] as! [[String:Any]]).prefix(2))
+        values = Array(values.prefix(2))
+        values[1]["x"] = 0.25; values[1]["y"] = y
+        if foreign { shapes[1]["im"] = 2; shapes[1]["foreign_curve_data"] = true }
+        pos["when"] = [0,1]; pos["val"] = values; pos["interp"] = shapes
+        pose["translation"] = pos; layers[0]["transforms"] = pose; raw["layers"] = layers
+        let bytes = try MohoExchange.archive(JSONSerialization.data(withJSONObject:raw))
+        let url = work.appendingPathComponent("singleton-pos-\(y)-\(foreign).moho")
+        try bytes.write(to:url)
+        return url
+    }
+    for y in [0.0,0.125] {
+        let url = try fixture(y,foreign:false)
+        var p = try MohoExchange.load(url).project
+        let i = p.layers.firstIndex(where:{ $0.name == "kości" })!
+        let oldY = p.layers[i].anim.y
+        check(p.layers[i].anim.x.keys.count == 1 && p.layers[i].anim.x.keys[0].time == 0)
+        p.layers[i].anim.x.keys[0].value = 0
+        let output = try MohoOverlay.preview(p,original:url)
+        let accepted = output.output.preview.project
+        check(output.receipt.changedValues == 1 && accepted.layers[i].anim.x.isEmpty)
+        check(accepted.layers[i].anim.y.keys.map(\.value) == oldY.keys.map(\.value))
+        let reopened = try MohoExchange.prepared(output.output.bytes).1
+        let layers = reopened["layers"] as! [[String:Any]]
+        let position = (layers[0]["transforms"] as! [String:Any])["translation"] as! [String:Any]
+        check(position["when"] as? [Int] == [0,1])
+    }
+    let foreign = try fixture(0,foreign:true)
+    var draft = try MohoExchange.load(foreign).project
+    let i = draft.layers.firstIndex(where:{ $0.name == "kości" })!
+    draft.layers[i].anim.x.setKey(time:draft.frameClock.seconds(24),value:3)
+    rejected { _ = try MohoOverlay.preview(draft,original:foreign) }
+}
+
+
+private func nativePackageResources() throws {
+    let fixture = work.appendingPathComponent("Helio.moho")
+    let data = try Data(contentsOf:fixture)
+    let (raw,_,_) = try MohoExchange.prepared(data)
+    let resource = Data([0,32,64,128,255])
+    let original = work.appendingPathComponent("HelioResources.moho")
+    let zip = try ZipWriter(url:original)
+    try zip.add(name:MohoExchange.member,data:raw)
+    try zip.add(name:"Assets/nested/image.png",data:resource)
+    try zip.add(name:"preview.jpg",data:Data([1,2,3]))
+    try zip.finish()
+
+    let base = try MohoExchange.load(original).project
+    let unchanged = try MohoOverlay.preview(base,original:original)
+    let originalBytes = try Data(contentsOf:original)
+    check(unchanged.output.bytes == originalBytes)
+    var edited = base
+    edited.layers[2].visible = !edited.layers[2].visible
+    let readback = try MohoOverlay.preview(edited,original:original)
+    let members = try ZipReader.read(readback.output.bytes)
+    check(members.first(where:{ $0.name == "Assets/nested/image.png" })?.data == resource)
+    check(!members.contains(where:{ $0.name == "preview.jpg" }))
+    check(readback.output.preview.project.layers[2].visible == edited.layers[2].visible)
+    try readback.output.bytes.write(to:work.appendingPathComponent("HelioResourcesEdited.moho"))
+
+    for name in ["../image.png","Assets/behaviour.lua","Assets\\bad.png"] {
+        let url = work.appendingPathComponent("moho-resource-invalid-"+UUID().uuidString+".moho")
+        let zip = try ZipWriter(url:url)
+        try zip.add(name:MohoExchange.member,data:raw)
+        try zip.add(name:name,data:resource)
+        try zip.finish()
+        let opened = try MohoExchange.load(url)
+        rejected { _ = try MohoOverlay.preview(opened.project,original:url) }
+    }
+}
+
+
+/// Optional real-source entry-point fixtures, prepared by switch_rename_proof.py.
+/// No fixture is checked in and no desktop application needs to open it.
+func sourceSwitchDrawingRenameChecks(_ root:URL) throws {
+    func locate(_ p:Project,group:String,child:String) throws -> (Int,Layer) {
+        let matches=p.layers.filter { $0.kind == .switchLayer && $0.name==group }
+        guard matches.count==1,let parent=matches.first,
+              let id=parent.childIDs.first(where:{ p.layer($0)?.name==child }),let i=p.layerIndex(id)
+        else { throw MohoOverlay.Failure.structure }
+        return (i,parent)
+    }
+    func edited(_ file:String,_ group:String,_ old:String,_ name:String,_ leaves:Int) throws -> MohoOverlay.Preview {
+        let url=root.appendingPathComponent(file)
+        let bytes=try Data(contentsOf:url)
+        let base=try MohoExchange.load(url).project
+        let (i,parent)=try locate(base,group:group,child:old)
+        let originalPass=try MohoOverlay.preview(base,original:url)
+        check(originalPass.output.bytes==bytes && originalPass.receipt.changedValues==0)
+        var draft=base
+        draft.layers[i].name=name
+        let result=try MohoOverlay.preview(draft,original:url)
+        check(result.receipt.changedValues==leaves && result.receipt.changes.count==1)
+        check(result.receipt.originalJSONBytes-result.receipt.preservedJSONBytes>0)
+        let returned=result.output.preview.project
+        let child=base.layers[i].id
+        guard let current=returned.layer(parent.id),let renamed=returned.layer(child) else { throw MohoOverlay.Failure.verification }
+        check(renamed.name==name && renamed.art==base.layers[i].art && renamed.parentID==parent.id)
+        check(current.childIDs==parent.childIDs)
+        check(current.anim.switchIndex.keys.map(\.time)==parent.anim.switchIndex.keys.map(\.time) &&
+              current.anim.switchIndex.keys.map(\.value)==parent.anim.switchIndex.keys.map(\.value))
+        let frames=base.frameClock.count(seconds:base.duration)!
+        for f in 0..<frames {
+            for ray in [0.0,0.5] {
+                let t=base.frameClock.seconds(f)+ray/base.frameRate
+                check(parent.anim.switchIndex.value(at:t)==current.anim.switchIndex.value(at:t))
+            }
+        }
+        let remains=try Data(contentsOf:url)
+        check(remains==bytes)
+        let patched=work.appendingPathComponent("SwitchChild-"+file)
+        try result.output.bytes.write(to:patched)
+        let reopened=try MohoExchange.load(patched).project
+        let second=try MohoOverlay.preview(reopened,original:patched)
+        check(second.receipt.changedValues==0 && second.output.bytes==result.output.bytes)
+        return result
+    }
+    func reject(_ file:String,_ group:String,_ name:String,_ proposed:String="Open_Night",
+                and other:((inout Project,Layer) -> Void)?=nil) throws {
+        let url=root.appendingPathComponent(file)
+        let before=try Data(contentsOf:url)
+        var p=try MohoExchange.load(url).project
+        let (i,parent)=try locate(p,group:group,child:name)
+        p.layers[i].name=proposed
+        other?(&p,parent)
+        do {
+            _ = try MohoOverlay.preview(p,original:url)
+            check(false,"unsafe Switch rename unexpectedly wrote a copy")
+        } catch { check(true) }
+        let remains=try Data(contentsOf:url)
+        check(remains==before)
+    }
+
+    let ayman=try edited("ayman.moho","mouth","close","Quiet_Close",2)
+    let aymanReference=try Data(contentsOf:root.appendingPathComponent("AymanRenameReference.moho"))
+    let nativeAyman=try MohoExchange.prepared(ayman.output.bytes).0
+    let oracleAyman=try MohoExchange.prepared(aymanReference).0
+    check(nativeAyman==oracleAyman)
+    let eyes=try edited("CircleEyesExcerpt.moho","Eyes_Switch","open","Open_Night",5)
+    let reference=try Data(contentsOf:root.appendingPathComponent("CircleEyesReference.moho"))
+    let nativeEyes=try MohoExchange.prepared(eyes.output.bytes).0
+    let oracleEyes=try MohoExchange.prepared(reference).0
+    check(nativeEyes==oracleEyes)
+    let members=try ZipReader.read(eyes.output.bytes)
+    check(members.map(\.name)==[MohoExchange.member,"UnmodifiedNote.txt"])
+    check(members.last?.data==Data("Opaque preserved resource\n".utf8))
+    let comment=Data("Animuse fixture - preserved comment".utf8)
+    check(eyes.output.bytes.suffix(comment.count)==comment)
+
+    try reject("ep02_sc01_open_loop_hook.moho","Mouth_Switch","closed_neutral")
+    try reject("CircleEyesUnknownConsumer.moho","Eyes_Switch","open")
+    try reject("CircleEyesExternal.moho","Eyes_Switch","open")
+    try reject("CircleEyesExcerpt.moho","Eyes_Switch","open","open_smile")
+    try reject("CircleEyesExcerpt.moho","Eyes_Switch","open",and:{ p,parent in
+        let pi=p.layerIndex(parent.id)!
+        p.layers[pi].anim.switchIndex.setKey(time:p.frameClock.seconds(7),value:1,easing:.linear)
+    })
+    print("PASS Switch child rename: original Ayman plus exact source Eyes_Switch excerpt, native roundtrip/reopen, unchanged ZIP resource, five negative cases")
 }

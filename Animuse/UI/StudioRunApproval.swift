@@ -93,6 +93,9 @@ private struct StudioRunProgress: View {
         if let warning = queue.checkpointWarning {
             Text(verbatim:warning).foregroundStyle(.orange)
         }
+        if queue.checkingGrid {
+            ProgressView("合片预检：正在核对各段尺寸、帧率与声音…")
+        }
         ForEach(indices,id:\.self) { i in
             if queue.jobs.indices.contains(i) {
                 let row = queue.jobs[i]

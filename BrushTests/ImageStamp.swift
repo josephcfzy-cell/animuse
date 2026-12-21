@@ -46,6 +46,14 @@ do {
     maximum.imageStamp = dense
     let all = (0..<48).map { VectorBrush.Preset(id:UUID(),folder:"版画",name:String($0),recipe:maximum) }
     check(VectorBrush.Preset.load(try JSONEncoder().encode(all)) == all)
+    let high = try Stamp(solid,channel:.color,edge:64)
+    check(high.columns == 64 && high.rows == 32 && high.valid)
+    let fine = try VectorBrush.footprint(tip:.stamp,points:[.zero],width:180,color:"#AABBCC",imageStamp:high)
+    check(fine == block,"64-grid solid preserves merged vector coverage")
+    var fineRecipe = nib
+    fineRecipe.imageStamp = high
+    let finePreset = VectorBrush.Preset(id:UUID(),folder:"高清",name:"64格",recipe:fineRecipe)
+    check(VectorBrush.Preset.load(try JSONEncoder().encode([finePreset])) == [finePreset])
     reject { _ = try Stamp(surface,channel:.alpha,edge:128) }
     reject { _ = try Stamp(.init(width:Int.max,height:Int.max,rgba:Data()),channel:.dark,edge:32) }
     reject { _ = try Stamp(.init(width:3,height:1,rgba:pixels),channel:.color,edge:8) }

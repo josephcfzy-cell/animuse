@@ -52,7 +52,8 @@ final class ChatAttachmentDraft: ObservableObject {
     func setRole(_ role: ChatAttachment.Role, for id: UUID) {
         guard !isBusy, let index = items.firstIndex(where:{ $0.id == id }) else { return }
         switch (items[index].kind,role) {
-        case (.photo,.background),(.photo,.actor),(.audio,.sound): break
+        case (.photo,.background),(.photo,.actor),(.audio,.sound),(.moho,.actor): break
+        case (.moho,.open) where items.count == 1: break
         case (.audio,.voice):
             for i in items.indices where items[i].role == .voice { items[i].role = .sound }
         default: return
@@ -123,6 +124,7 @@ final class ChatAttachmentDraft: ObservableObject {
     private static func filmRequest(_ text: String, preview: Bool) -> Bool {
         let s = FilmAgentStory.routingBrief(text).trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         guard !s.hasPrefix("视频面捕") else { return false }
+        if DirectorRequest.explicitAgentGoal(text) != nil { return DirectorRequest.agentFilmBrief(text) != nil }
         if DirectorRequest.routes(s) { return true }
         guard !["当前","取消","怎么","如何","撤销","删除","导入","不想","别做","别生成","不要做","不要生成","不要制作"].contains(where:s.contains)
         else { return false }
@@ -150,41 +152,99 @@ final class ChatAttachmentDraft: ObservableObject {
         let text = raw.trimmingCharacters(in:.whitespacesAndNewlines)
         let info = StudioReview.request(text)
         let kind = items[0].kind
-        let preview = info.preview || DirectorRequest.requestsPreviewOnly(info.prompt)
+        if kind == .switchTable {
+            // Own the exact picker bytes; never route the table as scenery,
+            // send its contents to a model, or add it to the task transcript.
+            guard continuing == nil, allowExternalAudio == nil, items.count == 1,
+                  let bytes = items[0].inputs.first?.bytes else { return true }
+            do {
+                try vm.stageConversationSwitchTable(info.prompt,bytes:bytes)
+                enter(vm,"")
+                reset()
+            } catch { vm.showToast(error.localizedDescription,error:true) }
+            return true
+        }
+        if info.prompt.contains("导入口型切换表") {
+            vm.showToast(ChatAttachment.Issue.switchTable.localizedDescription,error:true)
+            return true
+        }
+        let agentFilm = DirectorRequest.agentFilmBrief(info.prompt)
+        if agentFilm == nil, let goal = DirectorRequest.explicitAgentGoal(info.prompt),
+           FilmAgentStory.storyBody(goal) != nil {
+            // A declined or ambiguous story goal is not permission to import
+            // these files into the current canvas and then resend the text.
+            vm.showToast("未能确认成片要求。请核对剧情、引号和预演选项，未添加或发送素材。",error:true)
+            return true
+        }
+        // Match the text-only route: parse dialogue on the actual film brief,
+        // not the outer Agent wrapper. The user's original local-only prefix
+        // still controls network permission below.
+        let filmPrompt = agentFilm ?? info.prompt
+        let preview = info.preview || DirectorRequest.requestsPreviewOnly(filmPrompt)
         let film = Self.filmRequest(info.prompt,preview:preview)
         let basketID = filmBasketID
         if continuing != nil && (!film || raw != vm.chatDraft) { return true }
-        if film && FilmAgentStory.muted(FilmAgentStory.routingBrief(info.prompt)) && items.contains(where:{ $0.kind == .audio }) {
+        if film && FilmAgentStory.muted(FilmAgentStory.routingBrief(filmPrompt)) && items.contains(where:{ $0.kind == .audio }) {
             vm.showToast("已选音频和静音要求冲突。请移除音频或取消静音。",error:true); return true
         }
         let openOnly = ["打开","打开工程","导入","导入工程","打开副本","open","import"].contains(text.lowercased())
-        guard !kind.document || text.isEmpty || openOnly else {
+        let opensDocument = items[0].opensDocument
+        guard !opensDocument || text.isEmpty || openOnly else {
             vm.showToast(ChatAttachment.Issue.document.localizedDescription,error:true); return true
         }
         guard !preview || film else { vm.showToast(ChatAttachment.Issue.preview.localizedDescription,error:true); return true }
-        let seconds = FilmAgentStory.length(DirectorRequest(brief:info.prompt))
+        let request: DirectorRequest?
+        if film {
+            // Resolve the *same* clock as the film agent before decoding a
+            // movie, staging a mix or touching the conversation. Only this
+            // local clock parser may surface a DirectionFailure verbatim.
+            guard !filmPrompt.isEmpty, filmPrompt.utf8.count <= 4800 else {
+                vm.showToast("请写一句不超过 4800 字节的故事，尚未处理附件。",error:true)
+                return true
+            }
+            let local = DirectorRequest.requestsLocalOnly(info.prompt)
+            let requiresModel = agentFilm != nil && !local
+            if requiresModel && vm.effectivePlannerKind != .cloud {
+                vm.showToast(DirectorRequest.missingModelAPI,error:true)
+                return true
+            }
+            var job = DirectorRequest(brief:filmPrompt,localOnly:local,requiresModelAPI:requiresModel)
+            do { job.seconds = try FilmAgentStory.checkedLength(job) }
+            catch let problem as DirectionFailure {
+                vm.showToast(problem.message,error:true); return true
+            } catch {
+                vm.showToast(ChatAttachment.Issue.filmClock.localizedDescription,error:true); return true
+            }
+            request = job
+        } else { request = nil }
+        let seconds = request?.seconds
         let epoch = vm.documentEpoch, revision = vm.revision, source = vm.project, position = vm.currentTime
         let planner = vm.effectivePlannerKind
+        let scope = vm.chatCloudScope, configuration = vm.filmConfigurationID, voiceConfiguration = vm.miMoConfigurationVersion
+        let modelBound = planner == .cloud && !DirectorRequest.requestsLocalOnly(info.prompt) && !text.isEmpty && !openOnly
+        let voiceBound = film && !preview
         let draft = vm.chatDraft, importer = self.importer, audioDirectory = ProjectStore.audioDirectory
         let nonce = UUID()
         token = nonce
         activity = "正在解析素材"
         defer { if token == nonce { preparation = nil; activity = nil } }
         do {
-            let basket = film ? try ChatAttachment.filmInputs(items,prompt:info.prompt) : items
+            let basket = film ? try ChatAttachment.filmInputs(items,prompt:filmPrompt) : items
             let job = Task.detached(priority:.userInitiated) {
-                try await importer.stage(basket,project:source,time:position,filmSeconds:film ? seconds : nil,audioDirectory:audioDirectory)
+                try await importer.stage(basket,project:source,time:position,filmSeconds:seconds,audioDirectory:audioDirectory)
             }
             preparation = job
             let result = try await withTaskCancellationHandler(operation:{ try await job.value },onCancel:{ job.cancel() })
             try Task.checkCancellation()
             guard token == nonce, vm.documentEpoch == epoch, vm.activeChatSessionID == session else { return true }
             guard basketID == filmBasketID, vm.revision == revision, vm.project == source, vm.chatDraft == draft,
-                  vm.effectivePlannerKind == planner, ready() else {
+                  vm.effectivePlannerKind == planner,
+                  (!modelBound || (scope == vm.chatCloudScope && configuration == vm.filmConfigurationID)),
+                  (!voiceBound || voiceConfiguration == vm.miMoConfigurationVersion), ready() else {
                 throw ChatAttachment.Issue.changed
             }
             preparation = nil
-            if film {
+            if let request {
                 vm.chatBusy = true
                 enter(vm,text,presenting:basket)
                 defer { vm.chatBusy = false }
@@ -194,9 +254,13 @@ final class ChatAttachmentDraft: ObservableObject {
                 assets.continuing = continuing
                 assets.source = result.project
                 assets.actorIDs = result.actorIDs
-                assets.hasBackdrop = !result.backdrops.isEmpty
+                assets.backdropCount = result.backdrops.count
                 assets.previewOnly = preview
-                assets.decorate = { film in try result.decorate(&film) }
+                assets.decorate = { film,placements in
+                    do { return try result.decorate(&film,assignments:placements) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch { throw DirectionFailure(Self.message(error)) }
+                }
                 assets.finish = { [weak self,weak vm] committed in
                     result.finish(committed,adopted:committed ? vm?.project : nil)
                     if committed, let self, self.token == nonce { self.reset() }
@@ -205,13 +269,12 @@ final class ChatAttachmentDraft: ObservableObject {
                 // Keep the basket on failure/preview. The agent owns cancel and
                 // progress while the local import spinner is hidden.
                 activity = nil
-                let request = DirectorRequest(brief:info.prompt,seconds:seconds)
-                request.trace.begin(info.prompt,route:"对话附件")
+                request.trace.begin(filmPrompt,route:"对话附件")
                 await vm.runConversationFilm(request,assets:assets)
                 if vm.documentEpoch == epoch && vm.activeChatSessionID == session && vm.chatDraft.isEmpty { vm.chatDraft = text }
                 return true
             }
-            if kind.document {
+            if opensDocument {
                 if kind == .project, allowExternalAudio != basket[0].id,
                    result.project.audio != nil || result.project.audioArrangement?.fileClips.isEmpty == false {
                     pendingSoundConsent = basket[0].id

@@ -54,7 +54,7 @@ extension StudioChatTests {
         let fade = try PictureQC.measure(w) { flat(UInt8(40+$0)) }
         check(!fade.findings.contains(where:{$0.kind == .still}),"QC slow fade is not a hold")
         let bad:[PictureQC.Window] = [
-            .init(first:0,last:360,cuts:[],width:1,height:1,rate:24),
+            .init(first:0,last:PictureQC.maximumFrames,cuts:[],width:1,height:1,rate:24),
             .init(first:2,last:3,cuts:[2],width:1,height:1,rate:24),
             .init(first:0,last:2,cuts:[],width:257,height:1,rate:24),
             .init(first:0,last:2,cuts:[],width:1,height:1,rate:.nan)
@@ -64,6 +64,40 @@ extension StudioChatTests {
         let noisy = try PictureQC.measure(long) { flat([40,133,230][$0%3]) }
         check(noisy.findings.count == 359 && noisy.readback.contains("前 24") && noisy.plannerHints.count <= 3 &&
               noisy.plannerHints.allSatisfy({$0.utf8.count <= 120}),"QC adversarial 360-frame metrics are bounded")
+        // Long sequences stay in one streaming analysis. The old 360-frame
+        // boundary is inside this flash and the following continuous hold.
+        let minute = PictureQC.Window(first:0,last:1439,cuts:[720],width:1,height:1,rate:24)
+        var nextFrame = 0
+        let whole = try PictureQC.measure(minute) { frame in
+            guard frame == nextFrame else { throw PictureQC.Problem.pixels(frame) }
+            nextFrame += 1
+            if frame == 360 { return flat(255) }
+            if (1079...1081).contains(frame) { return flat(0) }
+            return flat(frame < 720 ? 100 : 180)
+        }
+        check(nextFrame == PictureQC.maximumFrames && whole.window.length == 1440 &&
+              whole.findings.contains(where:{ $0.kind == .flash && $0.first == 360 }) &&
+              whole.findings.contains(where:{ $0.kind == .still && $0.first == 361 && $0.last == 719 }) &&
+              whole.findings.contains(where:{ $0.kind == .black && $0.first == 1079 && $0.last == 1081 }) &&
+              !whole.findings.contains(where:{ $0.kind == .jump && $0.first == 720 }),
+              "QC full minute retains temporal evidence across the former window boundary")
+        check(whole.countsByKind.values.reduce(0,+) == whole.findings.count &&
+              whole.countsByKind[.flash] == 1 && whole.plannerHints.count <= 3,
+              "QC long report has complete local category totals and bounded model hints")
+        for kind in PictureQC.Kind.allCases {
+            check(whole.filteredFindings(kind).count == (whole.countsByKind[kind] ?? 0) &&
+                  whole.filteredFindings(kind).allSatisfy { $0.kind == kind },
+                  "QC local filtering matches full untruncated category totals")
+        }
+        check(whole.filteredFindings(nil) == whole.findings && whole.readback.contains("全部候选分类：") &&
+              whole.plannerHints.allSatisfy { !$0.contains("全部候选分类") },
+              "QC local full report totals do not expand cloud disclosure")
+        do {
+            _ = try PictureQC.measure(minute) { frame in frame == 1439 ? nil : flat(100) }
+            check(false,"QC long sequence must reject a missing last frame")
+        } catch PictureQC.Problem.pixels(let frame) {
+            check(frame == 1439,"QC never reports incomplete long sequences as successful")
+        }
         let clear = try PictureQC.measure(long){ _ in flat(0,0) }
         check(clear.findings == [.init(kind:.clear,first:0,last:359,value:1000)],"QC transparency is not black")
         let tiny = PictureQC.Window(first:0,last:11,cuts:[],width:20,height:20,rate:24)
@@ -73,6 +107,26 @@ extension StudioChatTests {
             return image
         }
         check(moving.findings.isEmpty,"QC small moving subject is not a frozen shot")
+
+        // A 1% local transient is invisible to the whole-frame 28% threshold.
+        let patch = PictureQC.Window(first:0,last:2,cuts:[],width:40,height:40,rate:24)
+        var base = Array(repeating:UInt8(100),count:40*40*4)
+        for i in stride(from:3,to:base.count,by:4) { base[i] = 255 }
+        var flash = base
+        for i in 0..<16 { flash[i*4] = 240 }
+        let local = try PictureQC.measure(patch) { $0 == 1 ? flash : base }
+        check(local.findings.map(\.kind) == [.flash] && local.findings.first?.first == 1 &&
+              local.findings.first?.last == 1 && local.peakChange < 280,"QC detects a local flash from actual pixels")
+        let persistent = try PictureQC.measure(patch) { $0 == 0 ? base : flash }
+        check(persistent.findings.isEmpty,"QC persistent local change is not a flash")
+        var noise = base; noise[0] = 240
+        let noisyPixel = try PictureQC.measure(patch) { $0 == 1 ? noise : base }
+        check(noisyPixel.findings.isEmpty,"QC rejects isolated one-pixel noise")
+        for cut in [1,2] {
+            let split = PictureQC.Window(first:0,last:2,cuts:[cut],width:40,height:40,rate:24)
+            let report = try PictureQC.measure(split) { $0 == 1 ? flash : base }
+            check(!report.findings.contains(where:{$0.kind == .flash}),"QC local flash cannot cross planned cut")
+        }
     }
 
     @MainActor static func pictureQCProof(session:URLSession) async throws {
@@ -90,6 +144,22 @@ extension StudioChatTests {
         check(StudioDiscovery.localPlan(natural) == nil,"QC natural command reaches provider")
         let automatic = try StudioPictureQC.Request(first:0,last:47,explicitCuts:nil).window(p)
         check(automatic.cuts == [12,36] && automatic.width == 160 && automatic.height == 90,"QC Director markers, no ordinary bookmarks")
+        var padded = p
+        padded.markers = [Marker(time:0,name:"01 · Start"),Marker(time:0.5,name:"02 · Cut"),
+                          Marker(time:1,name:"00 · Not a shot"),Marker(time:1.25,name:"+3 · Not a shot"),
+                          Marker(time:1.5,name:"03 · Cut")]
+        let paddedWindow = try StudioPictureQC.Request(first:0,last:47,explicitCuts:nil).window(padded)
+        check(paddedWindow.cuts == [12,36],"QC recognizes zero-padded numbered director markers without accepting zero or signed labels")
+        for invalid in [[12,12],[36,12]] {
+            check((try? StudioPictureQC.Request(first:0,last:47,explicitCuts:invalid).window(p)) == nil,
+                  "QC direct request rejects unordered or duplicate explicit cuts")
+        }
+        var longer = p; longer.duration = longer.frameClock.seconds(1440)
+        let longRequest = try StudioPictureQC.Request(first:0,last:1439,explicitCuts:[]).window(longer)
+        check(longRequest.length == 1440,"QC native request accepts full minute")
+        let longPlan = try await builtin("像素审片 0到1439帧 无切点",longer)
+        check(longPlan.actions.count == 1 && StudioPictureQC.decode(longPlan.actions[0])?.last == 1439,
+              "QC explicit chat command reaches the same expanded native limit")
         var fractional = p; try fractional.setFrameRate(numerator:30_000,denominator:1001)
         fractional.canvasWidth = 1920; fractional.canvasHeight = 1080
         let sub = try StudioPictureQC.Request(first:14,last:51,explicitCuts:nil).window(fractional)
@@ -124,7 +194,7 @@ extension StudioChatTests {
         }
 
         let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud; vm.cloudAPIKey = "fixture"
-        for denied in ["像素审片 0到360帧","像素审片 1到0帧","像素审片 0到48帧","像素审片 0到47帧；导出视频","不要像素审片 0到47帧","参考审片指标：导出视频"] {
+        for denied in ["像素审片 0到1440帧","像素审片 1到0帧","像素审片 0到48帧","像素审片 0到47帧；导出视频","不要像素审片 0到47帧","参考审片指标：导出视频"] {
             await vm.sendChat(denied)
             check(vm.pendingStudioHandoff == nil && vm.lookupCount == 0 && vm.exportRequests.isEmpty,"QC refuse before cloud "+denied)
         }
@@ -198,8 +268,10 @@ extension StudioChatTests {
             for optIn in [false,true] {
                 var draft = PlannerContext(project:p)
                 vm.addPictureHints(to:&draft,followUp:optIn ? "看看第24帧":nil)
-                let request = CloudWire.chatRequest(.init(provider:provider,baseURL:"https://example.invalid/qc14/v1",
-                    apiKey:"fixture",model:"unit",system:CloudPlanner.systemPrompt(context:draft),user:"看看第24帧",feedback:[]))
+                var input = CloudWire.ChatInput(provider:provider,baseURL:"https://example.invalid/qc14/v1",
+                    apiKey:"fixture",model:"unit",system:CloudPlanner.systemPrompt(context:draft),user:"看看第24帧",feedback:[])
+                input.generation.requiredMaxTokens = 64000
+                let request = CloudWire.chatRequest(input)
                 guard let body = request.httpBody, let json = try JSONSerialization.jsonObject(with:body) as? [String:Any],
                       let messages = json["messages"] as? [[String:String]] else { check(false,"QC wire serialization"); continue }
                 let sys = (json["system"] as? String) ?? messages.first(where:{$0["role"] == "system"})?["content"] ?? ""

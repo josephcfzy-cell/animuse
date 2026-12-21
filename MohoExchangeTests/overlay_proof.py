@@ -47,6 +47,9 @@ def source_counts(work):
 
 
 def verify(work):
+    if os.getenv("MOHO_FIXTURES"):
+        from sparse_position_proof import verify as sparse_positions
+        sparse_positions(Path(os.environ["MOHO_FIXTURES"]), work)
     source_counts(work)
     order_end(work)
     fractional_clocks(work)

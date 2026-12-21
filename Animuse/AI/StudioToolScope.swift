@@ -29,8 +29,32 @@ struct StudioToolScope: Equatable {
                 table[id] = line
             }
         }
+        // Keep new native professional tools discoverable even on a
+        // host whose legacy setup catalog has not listed them yet.
+        if let brush = lines.first(where: { $0.hasPrefix("- brush_stroke:") || $0.hasPrefix("    - brush_stroke:") }) {
+            table["brush_stroke"] = brush
+        }
+        if let path = lines.first(where: { $0.hasPrefix("- liquid_path:") || $0.hasPrefix("    - liquid_path:") }) {
+            table["liquid_path"] = path
+        }
+        if let cage = lines.first(where:{ $0.hasPrefix("- cage_topology:") || $0.hasPrefix("    - cage_topology:") }) {
+            table["cage_topology"] = cage
+        }
+        // Leave the legacy broad ink prompt intact. The private Agent
+        // needs a standalone bounded contract for this exact segment.
+        table["ink_edge"] = "- ink_edge: from=shape, to=segment command, hint hide|show. Target one exact vector layer; zero-based source shape/command (not a move). Keep fill, pressure and all other segments. Example: 显示线段 nose 0:3. Before and after, inspect_ink at current clip time, page=floor(command/6)+1, and compare the chosen hidden_edge. Writing a Moho file still requires explicit original-file selection and review."
         return table
     }()
+
+    // A selected-tool contract is not an apply_edit grant. Keep discovery
+    // and execution on the same boundary without removing the user's own
+    // explicit, intent-checked command and review routes.
+    static let excludedAgentEdits:Set<String> = ["remove","media_detach"]
+    static let separateRequestNote = "通用 Agent 不能直接调用。请另发「仅用工具」指令，核对预演后再应用。"
+
+    static func allowsAgentEdit(_ id:String) -> Bool {
+        contracts[id] != nil && !ActionApplier.appPresets.contains(id) && !excludedAgentEdits.contains(id)
+    }
 
     static func validID(_ id: String) -> Bool {
         (1...64).contains(id.utf8.count) && id.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 95 }
@@ -90,7 +114,6 @@ struct StudioToolScope: Equatable {
            raw.actions.contains(where:{ $0.preset == "remove" && ($0.target.isEmpty || !body.contains($0.target)) }) ||
            (raw.actions.contains(where:{ $0.preset == "remove" }) &&
              !["删除","删掉","移除","remove","delete"].contains(where:body.lowercased().contains)) ||
-           (raw.actions.contains(where:{ $0.preset == "template" }) && !["模板","template"].contains(where:body.lowercased().contains)) ||
            ["不要","禁止","无需","do not","don't"].contains(where:body.lowercased().contains) {
             return Self.reply(Self.refused)
         }
@@ -120,8 +143,12 @@ struct StudioToolScope: Equatable {
             "scope": "ordered_document_edits_only", "requiresReview": true,
             "example": "仅用工具 " + id + "：说明编辑目标和参数"
         ]
-        if id == StudioDirector.shutter.rawValue {
-            fields["requiredNumbersByShape"] = ["layer": StudioSuite.requiredNumbers(id,mode:"layer").map(\.rawValue)]
+        if excludedAgentEdits.contains(id) {
+            fields["agentApplyEdit"] = false
+            fields["agentRestriction"] = separateRequestNote
+        }
+        if let overrides = StudioSuite.requiredNumbersByShape(id) {
+            fields["requiredNumbersByShape"] = overrides
         }
         return StudioInventory.json(fields)
     }

@@ -19,7 +19,9 @@ public enum PhysicsBaker {
             // The project is unchanged until this bone is written back. Reuse the
             // same evaluated pose for its target angles, root and collisions.
             var framePose = Pose(project: project, time: 0)
-            let k = d.stiffness * stiffnessScale, c = d.damping
+            // Weight scales inertia: a heavier bone responds slower to spring, wind and gravity.
+            let mass = d.weight.isFinite ? max(0.05, min(20, d.weight)) : 1
+            let k = d.stiffness * stiffnessScale / mass, c = d.damping / mass
             // Deterministic per-bone wind phase (String.hashValue is randomly seeded per process).
             let phase = Double(bone.name.unicodeScalars.reduce(0) { ($0 + Int($1.value)) % 360 }) * Angle.deg2rad
             var theta = framePose.boneWorldAngle(bone), omega = 0.0
@@ -112,7 +114,12 @@ public enum PhysicsBaker {
                     for _ in 0..<sub {
                         let diff = Angle.difference(targetAngle, theta)
                         var acc = k * diff - c * omega
-                        if d.wind > 0 { acc += d.wind * 60 * sin(time * 2.1 + phase) + d.wind * 25 * sin(time * 5.3 + phase * 1.7) }
+                        // Wind and gravity are forces divided by the same weight-scaled
+                        // mass as stiffness and damping, so a heavier bone responds slower.
+                        if d.wind > 0 { acc += (d.wind * 60 * sin(time * 2.1 + phase) + d.wind * 25 * sin(time * 5.3 + phase * 1.7)) / mass }
+                        // Gravity torque: the tip falls toward +y (down). The bone direction is
+                        // (cos θ, sin θ), so the lever arm of a downward pull is cos θ.
+                        if d.gravity != 0 { acc += d.gravity * cos(theta) / mass }
                         omega += acc * h
                         omega = max(-40, min(40, omega))
                         theta += omega * h
@@ -180,11 +187,11 @@ public enum PhysicsBaker {
 
     /// Enables spring dynamics on every bone matching any of the tags (e.g. ["tail"], ["hair"]).
     @discardableResult
-    public static func enable(on project: inout Project, tags: [String], stiffness: Double = 140, damping: Double = 11, wind: Double = 0, floorY: Double? = nil, collide: Bool = false) -> Int {
+    public static func enable(on project: inout Project, tags: [String], stiffness: Double = 140, damping: Double = 11, wind: Double = 0, floorY: Double? = nil, collide: Bool = false, gravity: Double = 0, weight: Double = 1) -> Int {
         var n = 0
         for i in project.bones.indices where project.bones[i].tags.contains(where: { tags.contains($0) }) {
             let coupling: Double = project.bones[i].tags.contains("cloth") ? 1 : 0
-            project.bones[i].dynamics = BoneDynamics(stiffness: stiffness, damping: damping, wind: wind, floorY: floorY, collide: collide, radius: project.bones[i].dynamics?.radius ?? 12, clothCoupling: coupling)
+            project.bones[i].dynamics = BoneDynamics(stiffness: stiffness, damping: damping, wind: wind, floorY: floorY, collide: collide, radius: project.bones[i].dynamics?.radius ?? 12, clothCoupling: coupling, gravity: gravity, weight: weight)
             n += 1
         }
         return n
@@ -238,8 +245,8 @@ public enum ClothRigger {
 
 /// Parametric props and particle sprites, centred on the origin with radius ≈ 50.
 public enum PropFactory {
-    public static let names = ["star", "heart", "arrow", "bubble", "cloud", "bolt", "sparkle", "dot", "ring", "drop", "snowflake", "flower", "moon", "note", "leaf", "petal"]
-    public static let labels: [String: String] = ["star": "星星", "heart": "爱心", "arrow": "箭头", "bubble": "对话气泡", "cloud": "云朵", "bolt": "闪电", "sparkle": "闪光", "dot": "圆点", "ring": "圆环", "drop": "雨滴", "snowflake": "雪花", "flower": "小花", "moon": "月亮", "note": "音符", "leaf": "叶", "petal": "花瓣"]
+    public static let names = ["star", "heart", "arrow", "bubble", "cloud", "bolt", "sparkle", "dot", "ring", "drop", "snowflake", "flower", "moon", "note", "leaf", "petal", "crate"]
+    public static let labels: [String: String] = ["star": "星星", "heart": "爱心", "arrow": "箭头", "bubble": "对话气泡", "cloud": "云朵", "bolt": "闪电", "sparkle": "闪光", "dot": "圆点", "ring": "圆环", "drop": "雨滴", "snowflake": "雪花", "flower": "小花", "moon": "月亮", "note": "音符", "leaf": "叶", "petal": "花瓣", "crate": "箱子"]
 
     public static func normalized(_ name: String) -> String {
         let n = name.lowercased()
@@ -293,6 +300,13 @@ public enum PropFactory {
             add(Shapes.roundedRect(Rect(minX: -46, minY: 4, maxX: 46, maxY: 30), radius: 13), "#FFFFFF", gradient: Gradient(fromHex: "#FFFFFF", toHex: "#DCE9FF"))
         case "bolt":
             add(Shapes.polygon([Vec2(10, -50), Vec2(-24, 4), Vec2(-2, 4), Vec2(-12, 50), Vec2(26, -10), Vec2(4, -10)]), "#FFD60A")
+        case "crate":
+            // Symmetric side-centre grip marks on the outer rectangle.
+            add(Shapes.rect(Rect(minX:-50,minY:-32,maxX:50,maxY:32)), "#A97448",stroke: "#604225",width: 3,gradient: nil)
+            add(Shapes.rect(Rect(minX:-44,minY:-26,maxX:44,maxY:26)), "#C99A63",stroke: "#80532F",width: 2,gradient: nil)
+            for x in [-32.0,32.0] {
+                add(Shapes.rect(Rect(minX:x-4,minY:-26,maxX:x+4,maxY:26)), "#865C37",stroke: nil,width: 0,gradient: nil)
+            }
         case "dot":
             add(Shapes.circle(center: .zero, r: 22), colorHex)
         case "ring":

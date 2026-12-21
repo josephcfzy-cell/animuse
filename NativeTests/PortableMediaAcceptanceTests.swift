@@ -12,7 +12,7 @@ final class PortableMediaAcceptanceTests: XCTestCase {
         let sound = dir.appendingPathComponent("renamed.wav")
         try AcceptanceFixture.writeCues(sound)
         let pngURL = dir.appendingPathComponent("renamed.png")
-        let pixels = Array(repeating: [UInt8(255),0,0,255], count: 64*64).flatMap { $0 }
+        let pixels: [UInt8] = Array(repeating: [UInt8(255), UInt8(0), UInt8(0), UInt8(255)], count: 64*64).flatMap { $0 }
         let png = try SequencePNG.encodeStraight(pixels, width: 64, height: 64, color: .linearSRGB)
         try png.write(to: pngURL)
         var p = Project(name: "Media")
@@ -54,7 +54,7 @@ final class PortableMediaAcceptanceTests: XCTestCase {
         let green = other.appendingPathComponent(pngURL.lastPathComponent)
         let alternate = other.appendingPathComponent(sound.lastPathComponent)
         try fm.copyItem(at:sound,to:alternate)
-        let nextPixels = Array(repeating:[UInt8(0),255,0,255],count:64*64).flatMap { $0 }
+        let nextPixels: [UInt8] = Array(repeating: [UInt8(0), UInt8(255), UInt8(0), UInt8(255)], count: 64*64).flatMap { $0 }
         try SequencePNG.encodeStraight(nextPixels,width:64,height:64,color:.linearSRGB).write(to:green)
         let refresh = try PortableMediaFiles.portable([green,alternate],in:mapped,register:false)
         XCTAssertTrue(refresh.isChange)

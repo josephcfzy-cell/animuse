@@ -6,11 +6,14 @@ enum StudioTool: String, CaseIterable {
     case desk
     case meshPack = "mesh_package"
     case pointGroup, palette, order, bucket, editPoints, pointRig, outline, localRig, rigidBind, pathFollow, patch, fkFollow, pinRadius, gait, celTable, tracks, sequenceLayers, columns, ripple, lanes, geometry
-    case tracker, mixer, rigs, chain, actions, comps, cloth, rigid, spring, subjects, mouth, dials, poses, cels, trace, glb, fbx, fbxArt = "fbx_art", film
+    case tracker, mixer, rigs, chain, actions, comps, cloth, rigid, spring, subjects, mouth, dials, poses, cels, trace, glb, fbx, fbxArt = "fbx_art"
+    case glbActions = "glb_actions", glbRigActions = "glb_rig_actions"
+    case glbMorphs = "glb_morphs", glbMorphActions = "glb_morph_actions"
     case styles
     case master = "film_master"
     case batch, review = "review_desk"
     case media, stereo, face, moho, luaBounce, luaShake, luaOrbit, frames, mesh, cast
+    case mohoAction = "moho_action"
 
     var title: String {
         switch self {
@@ -51,9 +54,12 @@ enum StudioTool: String, CaseIterable {
         case .cels: return "曝光表"
         case .trace: return "移位描摹"
         case .glb: return "GLB 交付"
+        case .glbActions: return "GLB 动作库"
+        case .glbRigActions: return "GLB 骨架动作库"
+        case .glbMorphs: return "GLB 形状键"
+        case .glbMorphActions: return "GLB 形状键动作库"
         case .fbx: return "FBX 骨架"
         case .fbxArt: return "FBX 贴图动画"
-        case .film: return "AI 短片"
         case .styles: return "共享样式库"
         case .desk: return "工作区与快捷键"
         case .master: return "母时间轴"
@@ -67,6 +73,7 @@ enum StudioTool: String, CaseIterable {
         case .cast: return "多人表演"
         case .face: return "实时面捕"
         case .moho: return "Moho 工程交换"
+        case .mohoAction: return "从 Moho 工程提取动作"
         case .luaBounce: return "Lua 脚本工作台 · 弹跳"
         case .luaShake: return "Lua 脚本工作台 · 摇摆"
         case .luaOrbit: return "Lua 脚本工作台 · 环绕"
@@ -84,8 +91,14 @@ enum StudioTool: String, CaseIterable {
     var explanation: String {
         switch self {
         case .pointGroup, .palette, .order, .bucket, .editPoints, .pointRig, .outline, .localRig, .rigidBind, .pathFollow, .patch, .fkFollow, .pinRadius, .gait, .celTable, .tracks, .sequenceLayers, .columns, .ripple, .lanes, .geometry,
-             .tracker, .mixer, .rigs, .chain, .actions, .comps, .cloth, .rigid, .spring, .subjects, .mouth, .dials, .poses, .cels, .trace, .glb, .film:
+             .tracker, .mixer, .rigs, .chain, .actions, .comps, .cloth, .rigid, .spring, .subjects, .mouth, .dials, .poses, .cels, .trace, .glb:
             return "进入「" + title + "」后可以选择目标并调整参数。打开面板不会改动工程、启动采集或输出文件。"
+        case .glbActions, .glbRigActions:
+            let detail = self == .glbActions ? "还含图层名和完整贴图，包括遮挡区域及只在动作里出现的画稿。" : "不含贴图，仅图层键的动作不适用。"
+            return "确认后在本机生成 GLB，分开保留主时间线与全部本地动作（含未使用的动作和名称），保留骨骼名。" + detail + "保存位置由你选择。"
+        case .glbMorphs, .glbMorphActions:
+            let detail = self == .glbMorphActions ? "同时附带全部本地动作，包括未使用的动作及名称。" : "仅输出主时间线。"
+            return "确认后在本机生成 GLB，包含图层与骨骼名称、完整贴图及适用的形状键（闭合纯色轮廓的逐点动画、智能修形或三角笼贴图；同层多个形状须不透明）。" + detail + "保存位置由你选择。"
         case .fbx: return "确认后在本机生成骨骼和指示网格的 FBX，保留骨骼名，不含原图。保存位置由你选择。"
         case .fbxArt: return "确认后在本机生成 FBX，含图层名、骨骼名和完整贴图（包括遮挡区域）。有遮罩或逐点动画时会简化。保存位置由你选择。"
         case .styles: return "只打开样式库。手动选择样式文件并核对影响范围后才能更新，未自动读取、保存或分享。"
@@ -101,6 +114,7 @@ enum StudioTool: String, CaseIterable {
         case .cast: return "仅打开多人表演面板。请手动选择演员、绑定与输入；不自动录制、启用设备或导入动作。"
         case .face: return "进入后手动选择输入和绑定。不会自动启用摄像头、麦克风或记录动作。"
         case .moho: return "仅打开交换面板。手动选择文件或准备导出，先看兼容性说明。只支持部分可编辑内容，不会自动读写工程。"
+        case .mohoAction: return "只打开本机选择面板。请手选 .moho 或 .mohoproj 和一个普通动作，核对接收目标并确认。不会替换工程、读取外部素材或把源文件发送给模型。不支持独立 .mohoaction / .asaction。"
         case .luaBounce, .luaShake, .luaOrbit:
             let goal = self == .luaShake ? "首根可编辑骨骼的旋转" :
                 self == .luaOrbit ? "首个可编辑顶层图层的横纵位移" : "首个可编辑顶层图层的纵向位移"
@@ -126,6 +140,11 @@ enum StudioTool: String, CaseIterable {
         "打开立体输出":.stereo, "打开立体导出":.stereo, "打开双眼输出":.stereo, "openstereodelivery":.stereo,
         "打开媒体管理":.media, "重连外部媒体":.media, "重新关联媒体":.media, "openportablemedia":.media,
         "打开单帧与图像序列":.frames, "打开图像序列导出":.frames, "openframedelivery":.frames,
+        "打开glb":.glb, "导出glb":.glb, "打开glb交付":.glb,
+        "导出glb动作库":.glbActions, "导出glb贴图动作库":.glbActions, "exportglbactions":.glbActions,
+        "导出glb骨架动作库":.glbRigActions, "exportglbrigactions":.glbRigActions,
+        "导出glb矢量形状键":.glbMorphs, "导出glb形状键":.glbMorphs, "导出glb网格变形":.glbMorphs, "exportglbmorphs":.glbMorphs,
+        "导出glb矢量形状键动作库":.glbMorphActions, "导出glb形状键动作库":.glbMorphActions, "导出glb变形动作库":.glbMorphActions, "exportglbmorphactions":.glbMorphActions,
         "打开fbx":.fbx, "导出fbx":.fbx, "打开fbx骨架":.fbx, "导出fbx骨架":.fbx, "导出fbx骨骼动画":.fbx, "exportfbx":.fbx,
         "打开fbx贴图动画":.fbxArt, "导出fbx贴图动画":.fbxArt, "导出带贴图的fbx":.fbxArt, "exporttexturedfbx":.fbxArt,
         "打开obj动画包":.meshPack,"导出obj动画包":.meshPack,
@@ -133,10 +152,22 @@ enum StudioTool: String, CaseIterable {
         "打开多人面捕":.cast, "打开多人表演":.cast, "openlivecast":.cast,
         "打开视频面捕":.face, "打开实时面捕":.face, "打开面捕":.face, "打开面部捕捉":.face, "openfacecapture":.face,
         "打开moho工程交换":.moho, "打开moho交换":.moho, "打开moho导入":.moho, "打开moho导出":.moho, "openmohoexchange":.moho,
+        "从moho工程提取动作":.mohoAction, "提取moho工程动作":.mohoAction,
+        "打开moho动作提取":.mohoAction, "extractmohoprojectaction":.mohoAction,
         "打开lua脚本工作台":.luaBounce, "打开lua工作台":.luaBounce, "打开lua弹跳":.luaBounce,
         "打开lua摇摆":.luaShake, "打开lua环绕":.luaOrbit,
         "openluaworkbench":.luaBounce, "openluabounce":.luaBounce, "openluashake":.luaShake, "openluaorbit":.luaOrbit
     ]
+    // These requests belong to the local file picker even when malformed.
+    // A plain question about Moho compatibility is not a file request.
+    static func reservesMohoFile(_ text:String) -> Bool {
+        let s = text.lowercased().filter { !$0.isWhitespace }
+        return s.contains(".asaction") || s.contains(".moho") || s.contains("moho_action") ||
+            (s.contains("moho") && (s.contains("提取") || s.contains("extract") ||
+             (s.contains("动作") && ["导入","导出","载入","读取"].contains(where:s.contains))))
+    }
+    static let mohoFileHelp = "请单独发送「打开 Moho 工程交换」或「从 Moho 工程提取动作」，再手动选择 .moho 或 .mohoproj。不读写独立 .mohoaction / .asaction，也不接收路径。"
+
     static func localPlan(_ prompt: String) -> PlanSpec? {
         if prompt.hasPrefix("打开面板") {
             let key = String(prompt.dropFirst(4)).trimmingCharacters(in:.whitespaces)
@@ -145,11 +176,20 @@ enum StudioTool: String, CaseIterable {
             var plan = PlanSpec(); plan.actions = [item.action]; return plan
         }
         if let web = StudioWeb.localPlan(prompt) { return web }
+        if let movie = StudioProRes.localPlan(prompt) { return movie }
         let raw = prompt.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！!"))).lowercased()
         let s = raw.filter { !$0.isWhitespace }
         var plan = PlanSpec()
         if let tool = names[s] {
             plan.actions = [tool.action]
+            return plan
+        }
+        if reservesMohoFile(s) {
+            plan.reply = mohoFileHelp
+            return plan
+        }
+        if s.contains("glb") {
+            plan.reply = "请单独发送「打开 GLB 交付」「导出 GLB 动作库」「导出 GLB 骨架动作库」或「导出 GLB 形状键」，再确认包含的内容。未读取或写入文件。"
             return plan
         }
         if s.contains("fbx") {

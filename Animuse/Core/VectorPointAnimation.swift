@@ -203,6 +203,48 @@ extension Layer {
         pointAnimation = track
     }
 
+    /// Apply a same-topology drawing correction to the bind artwork and to
+    /// every stored pose, retaining timing, seam, point bindings and paint.
+    mutating func correctAllPointPoses(_ ref:PointRef,to target:Vec2,at time:Double) throws {
+        guard let base = art,let original = pointAnimation,!original.keys.isEmpty,
+              let current = vectorArt(at:time,samplingPaint:false) else { throw VectorPointError.layer }
+        try original.validate(for:base)
+        var sample = self
+        try sample.keyPoint(ref,to:target,at:time)
+        guard let edited = sample.vectorArt(at:time,samplingPaint:false),
+              edited.pointTopology == current.pointTopology else { throw VectorPointError.topology }
+        let old = PointEditing.points(in:current).map(\.position)
+        let new = PointEditing.points(in:edited).map(\.position)
+        let delta = zip(old,new).map { $0.1-$0.0 }
+        func shifted(_ positions:[Vec2]) throws -> [Vec2] {
+            guard positions.count == delta.count else { throw VectorPointError.topology }
+            let result = zip(positions,delta).map { $0.0+$0.1 }
+            guard result.allSatisfy(VectorPointAnimation.valid) else { throw VectorPointError.point }
+            return result
+        }
+        guard let drawing = base.replacingPositions(try shifted(PointEditing.points(in:base).map(\.position))) else {
+            throw VectorPointError.topology
+        }
+        var track = original
+        for i in track.keys.indices {
+            try Task.checkCancellation()
+            track.keys[i].positions = try shifted(track.keys[i].positions)
+        }
+        try track.validate(for:drawing)
+        if drawing.hasLiquidShapes {
+            // Reject an invalid operand at any stored extreme, not after a
+            // user has left the tool or exported the clip.
+            for key in track.keys {
+                try Task.checkCancellation()
+                guard let pose = drawing.replacingPositions(key.positions) else { throw VectorPointError.topology }
+                _ = try pose.resolvingLiquidShapes(at:key.time)
+            }
+        }
+        art = drawing
+        pointAnimation = track
+        // Keep the original mesh, cage, weights and pivot registration.
+    }
+
     public mutating func capturePointKey(at time: Double, easing: Easing = .easeInOut) throws {
         guard let sample = vectorArt(at: time) else { throw VectorPointError.layer }
         try keyVectorArt(sample, at: time, easing: easing)
@@ -255,7 +297,10 @@ struct VectorPointPose {
     fileprivate let field: CurverField
 
     init?(layer: Layer, pose: Pose) {
-        guard layer.kind == .vector, let base = layer.art, let authored = layer.vectorArt(at: pose.time) else { return nil }
+        let tween = pose.switchDrawings[layer.id]
+        guard layer.kind == .vector, let base = layer.art,
+              let keyed = tween ?? layer.vectorArt(at: pose.time) else { return nil }
+        let authored = tween == nil ? LiveCloth.evaluate(layer:layer,authored:keyed,pose:pose) : keyed
         let offsets = layer.smartOffsets(in: authored, rotations: pose.dialRotations)
         let nib = SmartPaint(layer,pose.dialRotations).widths(authored)
         corrective = offsets
@@ -290,17 +335,7 @@ struct VectorPointPose {
             let u = (point.x - grid.bounds.minX) / max(0.000001, grid.bounds.width)
             let v = (point.y - grid.bounds.minY) / max(0.000001, grid.bounds.height)
             guard u.isFinite, v.isFinite else { return .identity }
-            let x = min(1, max(0, u)) * Double(grid.columns)
-            let y = min(1, max(0, v)) * Double(grid.rows)
-            let col = min(grid.columns - 1, Int(x)), row = min(grid.rows - 1, Int(y))
-            let a = x - Double(col), b = y - Double(row)
-            let stride = grid.columns + 1, first = row * stride + col
-            let triangle: [(Int, Double)]
-            if a + b <= 1 {
-                triangle = [(first, 1-a-b), (first+1, a), (first+stride, b)]
-            } else {
-                triangle = [(first+1, 1-b), (first+stride, 1-a), (first+stride+1, a+b-1)]
-            }
+            let triangle = MeshBuilder.triangle(at:point,bounds:grid.bounds,columns:grid.columns,rows:grid.rows)
             var values = Array(repeating: 0.0, count: 6)
             for (index, factor) in triangle where factor > 0 {
                 let vertex = mesh.vertices[index]
@@ -443,6 +478,70 @@ extension Layer {
         else { throw LiquidShapeError.parameter }
         try appendLiquidSource(VectorShape(fillHex: fillHex, commands: PathBuilder.polygonPath(points, closed: true)),
                                operation: operation, rounding: rounding)
+    }
+
+    /// Strict native compound path grammar. Every command is explicit,
+    /// absolute and consumes exactly its own coordinate pairs. Unlike an
+    /// SVG document, this grammar has no resources, styles or partial parse.
+    static func liquidPathCommands(_ text:String, allowOpen:Bool = false) -> [PathCommand]? {
+        guard text.utf8.count <= 4096 else { return nil }
+        let tokens = text.split(whereSeparator: { $0.isWhitespace })
+        guard (2...256).contains(tokens.count) else { return nil }
+        var result = [PathCommand](), open = false, segments = 0, controls = 0
+        for token in tokens {
+            guard let op = token.first else { return nil }
+            let values = token.dropFirst().split(separator:",",omittingEmptySubsequences:false)
+            if op == "Z" {
+                guard token.count == 1, open, controls >= 2 else { return nil }
+                result.append(.close); open = false; continue
+            }
+            let arity:Int
+            switch op {
+            case "M","L": arity = 2
+            case "Q": arity = 4
+            case "C": arity = 6
+            default: return nil
+            }
+            guard values.count == arity else { return nil }
+            let nums = values.compactMap { Double($0) }
+            guard nums.count == arity else { return nil }
+            let points = stride(from:0,to:arity,by:2).map { Vec2(nums[$0],nums[$0+1]) }
+            guard points.allSatisfy(VectorPointAnimation.valid) else { return nil }
+            if op == "M" {
+                guard !open || (allowOpen && segments > 0) else { return nil }
+                result.append(.move(points[0])); open = true; segments = 0; controls = 0
+            } else {
+                guard open else { return nil }
+                switch op {
+                case "L": result.append(.line(points[0]))
+                case "Q": result.append(.quad(control:points[0],to:points[1]))
+                case "C": result.append(.cubic(c1:points[0],c2:points[1],to:points[2]))
+                default: return nil
+                }
+                segments += 1; controls += points.count
+            }
+        }
+        guard !open || (allowOpen && segments > 0) else { return nil }
+        return result
+    }
+
+    /// Create an editable operand, including oppositely wound holes and
+    /// multiple contours. Open paths are allowed only as retained-ink clips.
+    mutating func appendLiquidPath(_ text:String, fill:String, stroke:String? = nil,
+                                   width:Double = 0, operation:LiquidOperation, rounding:Double = 0) throws {
+        func color(_ s:String) -> Bool {
+            [7,9].contains(s.utf8.count) && s.hasPrefix("#") && s.utf8.dropFirst().allSatisfy {
+                (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+            }
+        }
+        guard operation != .normal,color(fill),
+              stroke.map(color) ?? true,
+              stroke == nil ? width == 0 : (0.0001...512).contains(width),
+              stroke == nil || operation == .clipInk else { throw LiquidShapeError.parameter }
+        let open = operation == .clipInk && stroke != nil && HexColor.parse(fill).a == 0
+        guard let commands = Self.liquidPathCommands(text,allowOpen:open) else { throw LiquidShapeError.closed }
+        try appendLiquidSource(VectorShape(fillHex:fill,strokeHex:stroke,strokeWidth:width,commands:commands),
+                               operation:operation,rounding:rounding)
     }
 
     mutating func appendLiquidSource(_ source: VectorShape, operation: LiquidOperation, rounding: Double = 0) throws {
@@ -1154,6 +1253,123 @@ public struct InkStop: Codable, Hashable {
     public var width: Double
     public var hex: String
     public var time: Double?
+
+    /// Only opted-in pressure strokes record the input at retained base
+    /// anchors. The ordinary RGBA remains authoritative for all readers.
+    /// Neither a width nor a colour is sufficient to infer missing pressure.
+    struct Pressure: Codable, Hashable {
+        let force: Double
+        var strength: Int
+        var pigment: Pigment? = nil
+        var valid: Bool {
+            (0...1).contains(force) && (0...100).contains(strength) && pigment?.valid != false
+        }
+        var alpha: Int {
+            guard valid else { return 0 }
+            return Int(((100 - Double(strength) + Double(strength) * force) * 255 / 100).rounded())
+        }
+
+        func applying(to color: String) -> String {
+            String(color.prefix(7)) + (alpha == 255 ? "" : String(format:"%02X",alpha))
+        }
+    }
+    /// Signed change at full pressure. Hue wraps in degrees; saturation
+    /// and value add percentage points in encoded RGB space, not linear light.
+    struct Drift: Codable, Hashable {
+        var hue = 0
+        var saturation = 0
+        var value = 0
+        var valid: Bool {
+            (-180...180).contains(hue) && (-100...100).contains(saturation) && (-100...100).contains(value)
+        }
+        var label: String { "H \(hue)° · S \(saturation) · V \(value)" }
+    }
+
+    /// Keep a source swatch distinct from the quantised result. No source
+    /// is invented for legacy marks, interpolated points or manual colours.
+    struct Pigment: Codable, Hashable {
+        let source: String
+        var drift = Drift()
+        var valid: Bool {
+            drift.valid && source.utf8.count == 7 && source.first == "#" && source.utf8.dropFirst().allSatisfy {
+                (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+            }
+        }
+
+        func rgb(force: Double) -> String {
+            guard valid, (0...1).contains(force), force > 0, drift != Drift() else { return source }
+            let c = HexColor.parse(source)
+            let peak = max(c.r,c.g,c.b)
+            let span = peak - min(c.r,c.g,c.b)
+            // One turn is six sectors. Achromatic input starts at hue zero.
+            var h = 0.0
+            if span > 0 {
+                if peak == c.r { h = (c.g - c.b) / span }
+                else if peak == c.g { h = 2 + (c.b - c.r) / span }
+                else { h = 4 + (c.r - c.g) / span }
+            }
+            h += force * Double(drift.hue) / 60
+            h -= 6 * floor(h / 6)
+            let initial = peak > 0 ? span / peak : 0
+            let s = min(1, max(0, initial + force * Double(drift.saturation) / 100))
+            let v = min(1, max(0, peak + force * Double(drift.value) / 100))
+            func channel(_ shift: Double) -> Double {
+                let k = (h + shift).truncatingRemainder(dividingBy:6)
+                let component = v * (1 - s * max(0, min(1, k, 4-k)))
+                // Round exact half bytes up even at a sector boundary.
+                return floor(component * 255 + 0.5 + 1e-10) / 255
+            }
+            return HexColor.rgb(channel(5),channel(3),channel(1))
+        }
+    }
+    /// A target swatch is an input to *relative* HSV editing, not an
+    /// absolute colour to interpolate with. No new stored fields: old
+    /// readers still see the same source, drift and materialised RGBA.
+    enum Swatch: Equatable {
+        case primary(String), full(String)
+        var rgb: String {
+            switch self { case .primary(let v), .full(let v): return v }
+        }
+        var valid: Bool { Pigment(source:rgb).valid }
+
+        /// Reuse Pigment's achromatic convention. For greyscale targets
+        /// hue has no meaning; black also need not desaturate halfway.
+        static func relative(from source:String, to target:String) -> Drift? {
+            guard Pigment(source:source).valid, Pigment(source:target).valid else { return nil }
+            func hsv(_ hex:String) -> (h:Double,s:Double,v:Double) {
+                let c = HexColor.parse(hex)
+                let peak = max(c.r,c.g,c.b)
+                let span = peak - min(c.r,c.g,c.b)
+                guard span > 0 else { return (0,0,peak) }
+                var sector:Double
+                if peak == c.r { sector = (c.g - c.b) / span }
+                else if peak == c.g { sector = 2 + (c.b - c.r) / span }
+                else { sector = 4 + (c.r - c.g) / span }
+                return (sector * 60,span / peak,peak)
+            }
+            let a = hsv(source), b = hsv(target)
+            var h = b.s == 0 ? 0 : b.h-a.h
+            if h > 180 { h -= 360 }
+            if h < -180 { h += 360 }
+            let s = b.v == 0 ? 0 : (b.s-a.s)*100
+            return Drift(hue:Int(h.rounded()),saturation:Int(s.rounded()),value:Int(((b.v-a.v)*100).rounded()))
+        }
+    }
+    var pressure: Pressure? = nil
+
+    /// Never repaint an explicitly authored alpha or a timeline key, even
+    /// if another editing route copied the provenance along with its value.
+    var adjustablePressure: Pressure? {
+        guard time == nil, let input = pressure, input.valid,
+              HexColor.parse(hex).a == Double(input.alpha)/255 else { return nil }
+        return input
+    }
+
+    var adjustablePigment: Pigment? {
+        guard let input = adjustablePressure, let pigment = input.pigment,
+              pigment.rgb(force:input.force).uppercased() == String(hex.prefix(7)).uppercased() else { return nil }
+        return pigment
+    }
 }
 
 /// Path order is independent of authored geometry. In particular a pressure
@@ -1273,6 +1489,57 @@ public struct InkProfile: Codable, Hashable {
                      colorNoise: a.colorNoise + (b.colorNoise-a.colorNoise)*u)
     }
 
+    struct PressureSummary {
+        let strength: Int
+        let count: Int
+        let minimum: Int
+        let maximum: Int
+        var detail: String {
+            "压感透明 \(strength)% · \(count) 个基准点 · α \(minimum)–\(maximum)/255"
+        }
+    }
+
+    var pressureSummary: PressureSummary? {
+        let inputs = stops.compactMap(\.adjustablePressure)
+        guard let first = inputs.first, inputs.allSatisfy({ $0.strength == first.strength }) else { return nil }
+        let bytes = inputs.map(\.alpha)
+        return PressureSummary(strength:first.strength,count:inputs.count,
+                               minimum:bytes.min() ?? 0,maximum:bytes.max() ?? 0)
+    }
+
+    struct DriftSummary: Equatable {
+        let drift: InkStop.Drift
+        let count, shifted: Int
+        let command: Int
+        let originalRGB, baseRGBA: String
+        /// Hypothetical full force may not occur in the stored samples.
+        var fullRGB: String { InkStop.Pigment(source:originalRGB,drift:drift).rgb(force:1) }
+        var detail: String {
+            "压感变色 \(drift.label) · \(count) 点中 \(shifted) 点偏离原色 · 点 \(command) \(originalRGB) → \(baseRGBA)"
+        }
+    }
+
+    /// Report a real source command, favouring the strongest affected point,
+    /// including when it is outside the first page of an Agent inspection.
+    var driftSummary: DriftSummary? {
+        var count = 0, shifted = 0
+        var sample: (InkStop,InkStop.Pigment)?
+        for stop in stops {
+            guard let pigment = stop.adjustablePigment, let force = stop.pressure?.force else { continue }
+            if let sample, sample.1.drift != pigment.drift { return nil }
+            let changed = pigment.source.uppercased() != String(stop.hex.prefix(7)).uppercased()
+            count += 1
+            if sample == nil || (changed && shifted == 0) ||
+                ((changed || shifted == 0) && force > (sample?.0.pressure?.force ?? -1)) {
+                sample = (stop,pigment)
+            }
+            if changed { shifted += 1 }
+        }
+        guard let (point,pigment) = sample else { return nil }
+        return DriftSummary(drift:pigment.drift,count:count,shifted:shifted,command:point.command,
+                            originalRGB:pigment.source,baseRGBA:point.hex)
+    }
+
     /// A static stop also sets the pressure/colour before the first key. Where
     /// the artist hasn't drawn a stop, inherit the source pen, not its neighbours.
     public func stop(_ command: Int, on source: VectorShape, at t: Double?) -> InkStop {
@@ -1336,7 +1603,7 @@ public struct InkProfile: Codable, Hashable {
         for s in stops {
             guard cmds.indices.contains(s.command), cmds[s.command].endPoint != nil else { throw InkError.path }
             let hex = s.hex.utf8
-            guard (0...512).contains(s.width), s.hex.hasPrefix("#"), [7,9].contains(hex.count),
+            guard s.pressure?.valid != false, (0...512).contains(s.width), s.hex.hasPrefix("#"), [7,9].contains(hex.count),
                   hex.dropFirst().allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
             else { throw InkError.parameter }
             if let t = s.time, !(0..<1_000_000).contains(t) { throw InkError.parameter }
@@ -1376,12 +1643,109 @@ extension Layer {
 
     public mutating func setInkStop(shape: Int, command: Int, width: Double, hex: String, time: Double? = nil) throws {
         try changeInk(shape) { p in
+            // A width or RGB edit keeps the pressure link. Authoring a
+            // different alpha takes this single point out of the response.
+            let previous = p.stops.first { $0.command == command && InkProfile.same($0.time, time) }
+            let input = previous?.adjustablePressure
+            var keep = input.flatMap { HexColor.parse(hex).a == Double($0.alpha)/255 ? $0 : nil }
+            if let previous, previous.hex.prefix(7).uppercased() != hex.prefix(7).uppercased() {
+                keep?.pigment = nil // protect a hand-picked RGB, retain pressure opacity
+            }
             p.stops.removeAll { $0.command == command && InkProfile.same($0.time, time) }
-            p.stops.append(InkStop(command: command, width: width, hex: hex.uppercased(), time: time))
+            p.stops.append(InkStop(command: command, width: width, hex: hex.uppercased(), time: time, pressure:keep))
             p.stops.sort { a, b in
                 if a.command != b.command { return a.command < b.command }
                 return (a.time ?? -1) < (b.time ?? -1)
             }
+        }
+    }
+
+    /// Re-evaluate from original samples, never from a quantised previous
+    /// alpha. Zero disables modulation without discarding the input samples.
+    mutating func setPressureOpacity(shape: Int, strength: Int) throws {
+        guard (0...100).contains(strength) else { throw InkError.parameter }
+        try changeInk(shape) { p in
+            guard let before = p.pressureSummary else { throw InkError.missing }
+            for i in p.stops.indices {
+                guard var input = p.stops[i].adjustablePressure else { continue }
+                input.strength = strength
+                p.stops[i].hex = input.applying(to:p.stops[i].hex)
+                p.stops[i].pressure = input
+            }
+            guard let after = p.pressureSummary, after.count == before.count,
+                  after.maximum > 0 || after.count < p.stops.count else { throw InkError.parameter }
+        }
+    }
+
+    /// Absolute, not cumulative. Never touch the alpha spelling (including
+    /// an explicit FF), manually coloured points or timed stops.
+    mutating func setPressureDrift(shape: Int, drift: InkStop.Drift) throws {
+        guard drift.valid else { throw InkError.parameter }
+        try changeInk(shape) { p in
+            guard let before = p.driftSummary else { throw InkError.missing }
+            for i in p.stops.indices {
+                let stop = p.stops[i]
+                guard var pigment = stop.adjustablePigment, let force = stop.pressure?.force else { continue }
+                pigment.drift = drift
+                p.stops[i].hex = pigment.rgb(force:force) + String(stop.hex.dropFirst(7))
+                p.stops[i].pressure?.pigment = pigment
+            }
+            guard let after = p.driftSummary, after.drift == drift, after.count == before.count
+            else { throw InkError.parameter }
+        }
+    }
+
+    private enum SwatchError: LocalizedError {
+        case unsupported, incomplete, unchanged
+        var errorDescription: String? {
+            switch self {
+            case .unsupported: return "请选择主色来源一致的压感线。共享描边、共享笔刷和已另改基础色的线条不能在这里换色。"
+            case .incomplete: return "有路径点缺少基准笔锋，修改主色会把它一起染色。请先补齐，再换主色。"
+            case .unchanged: return "主色或整数 HSV 偏移没有变化，保留原稿。"
+            }
+        }
+    }
+
+    /// Preserve manual and timed stops; never detach a shared stroke or
+    /// recolour holes in an incomplete pressure drawing via its fallback.
+    mutating func setPressureSwatch(shape: Int, choice: InkStop.Swatch) throws {
+        guard choice.valid, kind == .vector, var value = art, value.shapes.indices.contains(shape) else {
+            throw InkError.parameter
+        }
+        let original = value.shapes[shape]
+        guard original.styleLinks?.stroke == nil, original.styleLinks?.brush == nil,
+              let pen = original.strokeHex, original.strokeWidth > 0,
+              var ink = original.ink, let before = ink.driftSummary,
+              before.originalRGB.uppercased() == pen.uppercased(),
+              ink.stops.allSatisfy({ $0.adjustablePigment.map { $0.source.uppercased() == pen.uppercased() } ?? true })
+        else { throw SwatchError.unsupported }
+        let next = choice.rgb.uppercased()
+        switch choice {
+        case .full:
+            guard let drift = InkStop.Swatch.relative(from:pen,to:next), drift != before.drift
+            else { throw SwatchError.unchanged }
+            try setPressureDrift(shape:shape,drift:drift)
+        case .primary:
+            let explicit = Set(ink.stops.filter { $0.time == nil }.map(\.command))
+            guard next != pen.uppercased() else { throw SwatchError.unchanged }
+            guard original.commands.indices.allSatisfy({
+                original.commands[$0].endPoint == nil || explicit.contains($0)
+            }) else { throw SwatchError.incomplete }
+            let pigment = InkStop.Pigment(source:next,drift:before.drift)
+            for i in ink.stops.indices {
+                let stop = ink.stops[i]
+                guard stop.adjustablePigment != nil, let force = stop.pressure?.force else { continue }
+                ink.stops[i].pressure?.pigment = pigment
+                ink.stops[i].hex = pigment.rgb(force:force) + String(stop.hex.dropFirst(7))
+            }
+            guard let after = ink.driftSummary, after.count == before.count, after.drift == before.drift,
+                  after.originalRGB == next else { throw InkError.parameter }
+            value.shapes[shape].strokeHex = next
+            value.shapes[shape].ink = ink
+            guard value.shapes[shape].styleLinks == original.styleLinks else { throw InkError.parameter }
+            try value.validateInk()
+            if value.hasLiquidShapes { _ = try value.resolvingLiquidShapes() }
+            art = value
         }
     }
 
@@ -1821,7 +2185,7 @@ enum CurverError: LocalizedError {
         case .controls: return "需 2 至 16 个控制点，宽度为 0.05 至 8 倍；绑定轴及控制线不可退化为一点。"
         case .topology: return "已绑定的控制点数量不能变更，请新建曲线。"
         case .time: return "时间超出片长、关键帧重复或未找到该帧。"
-        case .index: return "曲线序号错误，每层最多 5 条。"
+        case .index: return "曲线序号错误，每层最多 \(CurverTrack.capacity) 条。"
         case .owned: return "请先解除工程引用、独立三维投影或移除关节补片，再编辑曲线。"
         case .image: return "图片需要有效素材，且不能同时作为其他层的蒙版。"
         case .binding: return "控制点绑定了不存在的骨骼。"
@@ -1884,7 +2248,8 @@ struct CurverAxisKey: Codable, Hashable {
 }
 
 struct CurverTrack: Codable, Hashable {
-    static let capacity = 5
+    /// Each layer may carry up to 16 bendable curves (raised from 5).
+    static let capacity = 16
     var start: Vec2
     var end: Vec2
     var compress: Bool
@@ -2482,7 +2847,16 @@ extension VectorPointPose {
     }
 
     func renderedSlots(layer: Layer, pose: Pose) throws -> VectorArt.DrawingSlots {
-        var slots = try posed.drawingSlots(at:pose.time,rest:layer.art,projectRate:pose.project.frameRate) { point in
+        var surface=posed
+        if layer.hasPointKeys,!layer.hasCurvers,!layer.hasSmartPaint,
+           pose.switchDrawings[layer.id]==nil,let rest=layer.art,
+           rest.shapes.count==posed.shapes.count,rest.shapes.contains(where:{ $0.motionShade != nil }),
+           let stage=LiveCloth.stage(layer,pose) {
+            // Use the final, collision-limited points. Sample before ink
+            // expands the shape list and leave the source and keys intact.
+            surface=posed.shadingMotion(from:rest,stage:stage)
+        }
+        var slots = try surface.drawingSlots(at:pose.time,rest:layer.art,projectRate:pose.project.frameRate) { point in
             world.apply(field.isIdentity ? point : field.apply(point))
         }
         if layer.hasCurvers { slots.art = try field.art(slots.art) }
@@ -2490,6 +2864,132 @@ extension VectorPointPose {
             slots.art = SmartPaint(layer,pose.dialRotations).grade(slots.art, pens:slots.inkSlots.union(slots.liquidPenSlots), sources:slots.paintSources)
         }
         return slots
+    }
+}
+
+extension VectorArt {
+    /// Each exposure depends only on its own geometry. No previous-frame
+    /// state to leak across a cut, a reverse seek, or an alternate view.
+    func shadingMotion(from rest:VectorArt,stage:AffineTransform) -> VectorArt {
+        guard shapes.count==rest.shapes.count else { return self }
+        var result=self,budget=1024
+        for i in shapes.indices {
+            let source=rest.shapes[i],current=shapes[i]
+            guard let material=source.motionShade,current.motionShade==material,
+                  source.gradient==current.gradient,current.paintStyle==nil,current.styleLinks==nil,
+                  current.pointColors==nil,current.liquidMode == .normal,current.bucketRole==nil,
+                  source.commands.count==current.commands.count,(4...128).contains(source.commands.count),
+                  budget>=source.commands.count else { continue }
+            budget-=source.commands.count
+            if let ramp=material.sample(rest:source,posed:current,stage:stage) {
+                result.shapes[i].gradient=ramp
+            }
+        }
+        return result
+    }
+}
+
+extension MotionShade {
+    /// Least-squares affine transport of a gradient through matching
+    /// contour samples. A gradient is a covector, so a shear acts by
+    /// the inverse transpose, not by the point transform.
+    private struct Fit {
+        let origin:Vec2
+        let current:Vec2
+        let x:Vec2
+        let y:Vec2
+        let det:Double
+
+        init?(_ a:[Vec2],_ b:[Vec2]) {
+            guard a.count==b.count,a.count>=3 else { return nil }
+            let p=a.reduce(Vec2.zero,+)/Double(a.count)
+            let q=b.reduce(Vec2.zero,+)/Double(b.count)
+            var xx=0.0,xy=0.0,yy=0.0,u=Vec2.zero,v=Vec2.zero
+            for (s,t) in zip(a,b) {
+                let r=s-p,d=t-q
+                xx+=r.x*r.x
+                xy+=r.x*r.y
+                yy+=r.y*r.y
+                u+=d*r.x
+                v+=d*r.y
+            }
+            let area=xx*yy-xy*xy
+            guard area.isFinite,area>1e-6*(xx+yy)*(xx+yy) else { return nil }
+            let dx=(u*yy-v*xy)/area,dy=(v*xx-u*xy)/area
+            let determinant=dx.x*dy.y-dy.x*dx.y
+            guard (0.35...2.8).contains(determinant),
+                  (0.4...2.5).contains(dx.length),(0.4...2.5).contains(dy.length) else { return nil }
+            origin=p
+            current=q
+            x=dx
+            y=dy
+            det=determinant
+        }
+
+        func vector(_ v:Vec2) -> Vec2 { x*v.x+y*v.y }
+
+        func normal(_ n:Vec2) -> Vec2 {
+            Vec2(y.y*n.x-x.y*n.y,x.x*n.y-y.x*n.x)/det
+        }
+    }
+
+    fileprivate func sample(rest:VectorShape,posed:VectorShape,stage:AffineTransform) -> Gradient? {
+        guard (-1...1).contains(side),let gradient=rest.gradient,!gradient.isRadial,
+              let start=gradient.start,let end=gradient.end,var stops=gradient.stops,
+              stops.count==(kind == .strand ? 6 : 4),
+              stops.first?.offset==0,stops.last?.offset==1,
+              (try? PaintStyle.check(gradient)) != nil else { return nil }
+        let a=LiveCloth.polygon(rest),b=LiveCloth.polygon(posed)
+        let original=Rect.bounding(points:a),box=Rect.bounding(points:b)
+        let sx=stage.applyVector(.unitX),sy=stage.applyVector(.unitY)
+        guard min(original.width,original.height,box.width,box.height)>0.5,
+              abs(sx.x*sy.y-sx.y*sy.x)>1e-7,let fit=Fit(a,b) else { return nil }
+        let axis=end-start
+        guard abs(axis.length-1)<1e-5 else { return nil }
+        let normal=Vec2(axis.x/original.width,axis.y/original.height)
+        let transported=fit.normal(normal)
+        let scaled=Vec2(transported.x*box.width,transported.y*box.height)
+        guard scaled.length.isFinite,scaled.length>0.1 else { return nil }
+        let p=fit.origin
+        let local=Vec2((p.x-original.minX)/original.width,(p.y-original.minY)/original.height)
+        let center=(local-start).dot(axis)+(box.center-fit.current).dot(transported)
+        let ray=Vec2(Double(side)*0.65,side==0 ? 1 : 0.76).normalized
+        let along=normal.normalized
+        let moved=fit.vector(along)
+        let world=stage.applyVector(moved)
+        guard world.length.isFinite,world.length>1e-6 else { return nil }
+        let turn=(world.normalized-along).dot(ray)
+        var direction=scaled.normalized
+        let shift:Double
+        switch kind {
+        case .strand:
+            // Slide the narrow band along a swinging lock.
+            shift=max(-0.065,min(0.065,-0.16*turn))
+        case .crease:
+            // In compression expose more of the dark root.
+            shift=max(-0.055,min(0.055,0.22*(moved.length-1)-0.035*turn))
+        case .cloth,.backHair:
+            // Bias broad planes toward the stage light while preserving
+            // the fabric's own motion. Hair uses the lit side of the ramp.
+            let key=Vec2(sx.dot(ray)*box.width,sy.dot(ray)*box.height).normalized
+            let sign:Double=kind == .cloth ? 1 : -1
+            direction=(direction*0.70+key*(sign*0.30)).normalized
+            shift=max(-0.045,min(0.045,-0.08*turn))
+        }
+        // Translate all interior stops together. Keep the authored
+        // colour pairs, transition width, hard edges and end swatches.
+        let middle=(stops[1].offset+stops[stops.count-2].offset)*0.5
+        let delta=0.5+(middle-center)/scaled.length-middle+shift
+        let low=max(-0.12,0.004-stops[1].offset)
+        let high=min(0.12,0.996-stops[stops.count-2].offset)
+        guard delta.isFinite,low<=high,direction.length>0.99 else { return nil }
+        let slide=max(low,min(high,delta))
+        if abs(slide)<1e-7,direction.distance(to:axis)<1e-7 { return nil }
+        for i in 1..<(stops.count-1) { stops[i].offset+=slide }
+        let half=direction*0.5
+        let result=Gradient(stops:stops,start:Vec2(0.5,0.5)-half,end:Vec2(0.5,0.5)+half)
+        guard (try? PaintStyle.check(result)) != nil else { return nil }
+        return result
     }
 }
 
@@ -2693,6 +3193,7 @@ struct CurverImageGrid {
 
 extension Layer {
     func posedDrawingBounds(_ pose: Pose) -> Rect {
+        if let interpolated = pose.switchDrawings[id] { return interpolated.bounds }
         if hasCurvers || deformsBitmap || (kind == .image && hasPoseOffsets) {
             if kind == .image || kind == .text, let mesh = try? CurverImageGrid(layer:self, pose:pose) {
                 return Rect.bounding(points:mesh.vertices)
@@ -2763,6 +3264,37 @@ struct WarpCage: Codable, Hashable {
         triangles = grid.indices.map(Int.init)
         bones = Array(repeating:nil,count:rest.count)
         keys = [.init(time:0,controls:rest,easing:.easeInOut,hold:false)]
+    }
+
+    /// Explicit custom interior topology, anchored by the four existing
+    /// rectangular perimeter corners in row-major order. Input vertices
+    /// are normalized (0,1) coordinates; no files or arbitrary SVG parsing.
+    static func custom(bounds:Rect,text:String) throws -> WarpCage {
+        guard text.utf8.count <= 32_768 else { throw WarpCageError.complex }
+        let parts = text.split(separator:"|",omittingEmptySubsequences:false)
+        guard parts.count == 2 else { throw WarpCageError.topology }
+        let vertices = parts[0].split(whereSeparator:{ $0.isWhitespace })
+        let faces = parts[1].split(whereSeparator:{ $0.isWhitespace })
+        guard (1...508).contains(vertices.count), (1...1024).contains(faces.count) else { throw WarpCageError.complex }
+        var mesh = try WarpCage(bounds:bounds,columns:1,rows:1)
+        for token in vertices {
+            let pair = token.split(separator:",",omittingEmptySubsequences:false)
+            guard pair.count == 2,let u = Double(pair[0]),let v = Double(pair[1]),
+                  u.isFinite,v.isFinite,u > 0,u < 1,v > 0,v < 1 else { throw WarpCageError.vertex }
+            mesh.rest.append(Vec2(bounds.minX+u*bounds.width,bounds.minY+v*bounds.height))
+            mesh.bones.append(nil)
+        }
+        mesh.triangles = []
+        for token in faces {
+            let triple = token.split(separator:",",omittingEmptySubsequences:false)
+            guard triple.count == 3 else { throw WarpCageError.topology }
+            let ids = triple.compactMap { Int($0) }
+            guard ids.count == 3,Set(ids).count == 3,ids.allSatisfy(mesh.rest.indices.contains) else { throw WarpCageError.topology }
+            mesh.triangles += ids
+        }
+        mesh.keys = [.init(time:0,controls:mesh.rest,easing:.easeInOut,hold:false)]
+        try mesh.validate(boneIDs:[])
+        return mesh
     }
 
     private static func valid(_ b:Rect, _ c:Int, _ r:Int) -> Bool {
@@ -3210,5 +3742,429 @@ private extension VectorShape {
     var plainLiquidStroke: Bool {
         gradient == nil && paintStyle == nil && liquidHollow != true &&
         HexColor.parse(fillHex).a == 0 && strokeHex != nil && strokeWidth > 0
+    }
+}
+
+
+/// Evaluated world-space drawable bounds for 2D framing, not a rendered-pixel test.
+enum EvaluatedFraming {
+    // Geometry shared by editor framing and film production. Use the evaluated
+    // drawing, including point animation, Smart Bone corrections and skin,
+    // not merely the authored layer rectangle. Raster grids use the same
+    // local mesh vertices as still export. This is not a pixel/occlusion test.
+    static func bounds(_ id:UUID,pose:Pose) -> Rect? {
+        guard let layer = pose.layerAt(id),let world = pose.layerTransform[id],
+              world.array.allSatisfy(\.isFinite),pose.depthPlanes == nil else { return nil }
+        let box:Rect
+        if layer.kind == .vector {
+            guard let art = layer.art,!art.isEmpty,
+                  art.shapes.count <= 512,
+                  art.shapes.reduce(0,{ $0+$1.commands.count }) <= 8192,
+                  let sample = VectorPointPose(layer:layer,pose:pose),
+                  let drawing = try? sample.renderedArt(layer:layer,pose:pose),
+                  !drawing.isEmpty,drawing.shapes.reduce(0,{ $0+$1.commands.count }) <= 32768 else { return nil }
+            box = drawing.transformed(by:world).bounds
+        } else if (layer.kind == .image && layer.samplesTextureMesh) ||
+                    (layer.kind == .text && layer.pathFollow?.bend == true) {
+            guard let grid = try? CurverImageGrid(layer:layer,pose:pose),
+                  (1...65536).contains(grid.vertices.count) else { return nil }
+            let points = grid.vertices.map { world.apply($0) }
+            guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+            box = Rect.bounding(points:points)
+        } else if layer.kind == .image || layer.kind == .text {
+            let b = layer.bounds
+            guard !b.isEmpty,layer.boundBoneIDs.count <= 1 else { return nil }
+            let matrix = layer.boundBoneIDs.first.map { world * pose.skinMatrix(forBone:$0) * (layer.rigidBindOffset ?? .identity) } ?? world
+            let points = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)].map { matrix.apply($0) }
+            guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+            box = Rect.bounding(points:points)
+        } else { return nil } // No reliable particle coverage without rendering.
+        guard !box.isEmpty,box.width > 0,box.height > 0,
+              [box.minX,box.minY,box.maxX,box.maxY].allSatisfy({ $0.isFinite && abs($0)<1e8 }) else { return nil }
+        return box
+    }
+
+    // Resolve matte-only members once per project before frame scans.
+    static func members(in p:Project) throws -> [UUID:Layer] {
+        var result = [UUID:Layer]()
+        for layer in try MemberMask.resolve(p.sortedLayers) {
+            guard result.updateValue(layer,forKey:layer.id) == nil else {
+                throw Problem.duplicateLayer
+            }
+        }
+        return result
+    }
+    enum Problem: Error { case duplicateLayer }
+}
+
+/// Secondary movement for the director's bound wardrobe. Playback, scrubbing
+/// and offline rendering evaluate the same bounded interval without retaining
+/// mutable simulation state or evaluating a recursive project pose.
+enum LiveCloth {
+    static let enabled = "director:live-cloth"
+    static let paused = "director:cloth-baked"
+    static let anatomy = "director:body:"
+    static let floorTag = "director:cloth-floor:"
+    static let role = "director:cloth-part:"
+    static let historyWindow = 0.35 // seconds of transform history for the live ripple
+
+    struct Capsule {
+        let a:Vec2
+        let b:Vec2
+        let radius:Double
+
+        // Keep the swept displacement outside a supporting half-plane.
+        // Already-overlapping paint may belong on opposite depth planes.
+        func fraction(_ p:Vec2,_ delta:Vec2) -> Double {
+            let line = b-a
+            let u = min(1,max(0,(p-a).dot(line)/max(1e-9,line.dot(line))))
+            let normal = p-(a+line*u)
+            let distance = normal.length
+            let toward = -delta.dot(normal)
+            guard distance >= radius,toward > 1e-9 else { return 1 }
+            return min(1,(distance-radius)*distance/toward)
+        }
+
+        // Both endpoints can miss a narrow wrist crossed by a long hem.
+        // Separate the whole edge from the axis, then bound both swept ends
+        // against the same supporting plane.
+        func edge(_ p:Vec2,_ q:Vec2,_ nextP:Vec2,_ nextQ:Vec2) -> Double {
+            if min(p.x,q.x,nextP.x,nextQ.x) > max(a.x,b.x)+radius ||
+               max(p.x,q.x,nextP.x,nextQ.x) < min(a.x,b.x)-radius ||
+               min(p.y,q.y,nextP.y,nextQ.y) > max(a.y,b.y)+radius ||
+               max(p.y,q.y,nextP.y,nextQ.y) < min(a.y,b.y)-radius { return 1 }
+            func nearest(_ x:Vec2,_ y:Vec2,_ z:Vec2) -> Vec2 {
+                let d = z-y
+                return y+d*min(1,max(0,(x-y).dot(d)/max(1e-10,d.dot(d))))
+            }
+            var n = p-nearest(p,a,b)
+            func consider(_ v:Vec2) {
+                if v.dot(v) < n.dot(n) { n = v }
+            }
+            consider(q-nearest(q,a,b))
+            consider(nearest(a,p,q)-a)
+            consider(nearest(b,p,q)-b)
+            guard n.length > 1e-7 else { return 1 }
+            let unit = n.normalized
+            let plane = max(a.dot(unit),b.dot(unit))+radius
+            let d0 = p.dot(unit)-plane,d1 = q.dot(unit)-plane
+            guard min(d0,d1) >= -1e-7 else { return 1 }
+            let s0 = (p-nextP).dot(unit),s1 = (q-nextQ).dot(unit)
+            return min(1,s0 > 1e-8 ? max(0,d0)/s0 : 1,s1 > 1e-8 ? max(0,d1)/s1 : 1)
+        }
+    }
+
+    static func polygon(_ shape:VectorShape) -> [Vec2] {
+        var result = [Vec2]()
+        for cmd in shape.commands {
+            switch cmd {
+            case .move(let p):
+                guard result.isEmpty else { return [] }
+                result.append(p)
+            case .line(let p): result.append(p)
+            case .quad(let a,let b):
+                guard let p = result.last else { return [] }
+                for i in 1...6 {
+                    let t = Double(i)/6
+                    result.append(p.lerp(a,t).lerp(a.lerp(b,t),t))
+                }
+            case .cubic(let a,let b,let c):
+                guard let p = result.last else { return [] }
+                for i in 1...8 {
+                    let t = Double(i)/8
+                    let mid = a.lerp(b,t)
+                    result.append(p.lerp(a,t).lerp(mid,t).lerp(mid.lerp(b.lerp(c,t),t),t))
+                }
+            case .close: break
+            }
+        }
+        if result.first == result.last && !result.isEmpty { result.removeLast() }
+        return result
+    }
+
+    // A pair of non-neighbouring boundary segments cannot close a gap
+    // faster than its largest endpoint-relative speed. Common translation
+    // cancels. Leave a small clearance even between opposing thin folds.
+    static func selfLimit(_ ring:[Vec2],_ next:[Vec2]) -> Double {
+        let n = ring.count
+        guard n == next.count,n >= 4 else { return 1 }
+        guard n <= 192 else { return 0 }
+        let v = zip(ring,next).map { $0.1-$0.0 }
+        var gain = 1.0
+        for i in 0..<(n-2) {
+            let j = i+1
+            for k in (i+2)..<n {
+                let l = (k+1)%n
+                if l == i { continue }
+                let speed = max((v[i]-v[k]).length,(v[i]-v[l]).length,
+                                (v[j]-v[k]).length,(v[j]-v[l]).length)
+                guard speed > 1e-7 else { continue }
+                let margin = speed*gain+1.5
+                if max(ring[i].x,ring[j].x)+margin < min(ring[k].x,ring[l].x) ||
+                   max(ring[k].x,ring[l].x)+margin < min(ring[i].x,ring[j].x) ||
+                   max(ring[i].y,ring[j].y)+margin < min(ring[k].y,ring[l].y) ||
+                   max(ring[k].y,ring[l].y)+margin < min(ring[i].y,ring[j].y) { continue }
+                let d = min(ring[i].distanceToSegment(ring[k],ring[l]),ring[j].distanceToSegment(ring[k],ring[l]),
+                            ring[k].distanceToSegment(ring[i],ring[j]),ring[l].distanceToSegment(ring[i],ring[j]))
+                if d > 1e-6 { gain = min(gain,(d-min(1.5,0.25*d))/speed) }
+            }
+        }
+        return gain
+    }
+
+    // Two closed paint islands can be disjoint even when their bounding boxes
+    // overlap (e.g. diagonal pleats, or a tab in the opening of a U-shaped hem).
+    // A nil result means already touching/overlapping authored paint, not a
+    // simulated collision. Never separate a deliberate highlight from its fill.
+    private static func interLobeLimit(_ a:[Vec2],_ va:[Vec2],_ b:[Vec2],_ vb:[Vec2],
+                                       budget:inout Int) -> Double? {
+        func contains(_ q:Vec2,in ring:[Vec2]) -> Bool {
+            var inside = false
+            var p = ring[ring.count-1]
+            for r in ring {
+                if (p.y > q.y) != (r.y > q.y),
+                   q.x < p.x+(r.x-p.x)*(q.y-p.y)/(r.y-p.y) { inside.toggle() }
+                p = r
+            }
+            return inside
+        }
+        budget -= a.count+b.count
+        guard budget >= 0 else { return 0 }
+        if contains(a[0],in:b) || contains(b[0],in:a) { return nil }
+        var limit = 1.0
+        for i in a.indices {
+            let j = (i+1)%a.count, da = a[j]-a[i]
+            for k in b.indices {
+                budget -= 1
+                guard budget >= 0 else { return 0 }
+                let l = (k+1)%b.count, db = b[l]-b[k]
+                // On a fixed separating axis all four endpoint differences
+                // are affine in the shared interpolation fraction. Bounding
+                // those differences holds over the WHOLE interval, even if
+                // the edge crosses its neighbour and exits before frame end.
+                // Because any one axis is sufficient, use the largest valid
+                // allowance. Parallel collinear segments also need a tangent.
+                var separated = false, best = 0.0
+                func axis(_ direction:Vec2) {
+                    let length = direction.length
+                    guard length > 1e-10 else { return }
+                    let d = direction/length
+                    let p = (a[i]-b[k]).dot(d), qa = da.dot(d), qb = db.dot(d)
+                    let low = p+min(0,qa)-max(0,qb), high = p+max(0,qa)-min(0,qb)
+                    let sign:Double
+                    let gap:Double
+                    if low > 1e-8 { sign = 1; gap = low }
+                    else if high < -1e-8 { sign = -1; gap = -high }
+                    else { return }
+                    separated = true
+                    let margin = min(1.5,gap*0.25)
+                    var cap = 1.0
+                    func bound(_ initial:Double,_ relative:Vec2) {
+                        let closing = -sign*relative.dot(d)
+                        if closing > 0 { cap = min(cap,(sign*initial-margin)/closing) }
+                    }
+                    bound(p,va[i]-vb[k]); bound(p-qb,va[i]-vb[l])
+                    bound(p+qa,va[j]-vb[k]); bound(p+qa-qb,va[j]-vb[l])
+                    best = max(best,cap)
+                }
+                axis(.unitX)
+                if best < limit || !separated { axis(.unitY) }
+                if best < limit || !separated { axis(da.perpendicular) }
+                if best < limit || !separated { axis(db.perpendicular) }
+                if best < limit || !separated { axis(da) }
+                if best < limit || !separated { axis(db) }
+                // With no separating axis these segments start in contact.
+                // Keep walking AFTER a candidate reduction; a later edge can
+                // reveal an intentional overlap of the two source shapes.
+                guard separated else { return nil }
+                limit = min(limit,best)
+            }
+        }
+        return limit
+    }
+
+    static func surfaceLimit(_ base:VectorArt,_ proposed:VectorArt,
+                             matrix:AffineTransform,obstacles:[Capsule]) -> Double {
+        guard base.shapes.count == proposed.shapes.count else { return 0 }
+        var gain = 1.0, budget = 48_000
+        // Separate initially disjoint lobes of a garment as well. Nested
+        // highlights and trim are deliberately painted over the base.
+        var lobes = [(bounds:Rect,velocity:Rect,ring:[Vec2],deltas:[Vec2])]()
+        var interLobeBudget = 48_000
+        func barrier(_ gap:Double,_ closing:Double) -> Double {
+            guard gap > 1e-6 else { return 0 }
+            return closing > 1e-8 ? min(1,(gap-min(1.5,gap*0.25))/closing) : 1
+        }
+        for (a,b) in zip(base.shapes,proposed.shapes) {
+            let ring = polygon(a)
+            guard ring.count <= 192 else { return 0 }
+            budget -= ring.count*ring.count
+            guard budget >= 0 else { return 0 }
+            let next = polygon(b)
+            guard next.count == ring.count,ring.count >= 3 else { return 0 }
+            gain = min(gain,selfLimit(ring,next))
+            let box = Rect.bounding(points:ring)
+            let deltas = zip(ring,next).map { $0.1-$0.0 }
+            let v = Rect.bounding(points:deltas)
+            for (other,speed,prior,velocities) in lobes {
+                interLobeBudget -= 1
+                guard interLobeBudget >= 0 else { return 0 }
+                let x = max(barrier(box.minX-other.maxX,speed.maxX-v.minX),
+                            barrier(other.minX-box.maxX,v.maxX-speed.minX))
+                let y = max(barrier(box.minY-other.maxY,speed.maxY-v.minY),
+                            barrier(other.minY-box.maxY,v.maxY-speed.minY))
+                if x > 0 || y > 0 { gain = min(gain,max(x,y)); continue }
+                // Equal translational velocity cannot change relative contact.
+                if speed.width == 0,speed.height == 0,v.minX == speed.minX,
+                   v.maxX == speed.maxX,v.minY == speed.minY,v.maxY == speed.maxY { continue }
+                if let cap = interLobeLimit(ring,deltas,prior,velocities,budget:&interLobeBudget) {
+                    if cap <= 0 { return 0 }
+                    gain = min(gain,cap)
+                }
+            }
+            lobes.append((box,v,ring,deltas))
+            let from = ring.map { matrix.apply($0) }
+            let to = next.map { matrix.apply($0) }
+            for i in from.indices {
+                let j = (i+1)%from.count
+                for body in obstacles {
+                    gain = min(gain,body.edge(from[i],from[j],to[i],to[j]))
+                    if gain <= 1e-8 { return 0 }
+                }
+            }
+        }
+        return gain
+    }
+
+    static func stage(_ layer:Layer,_ pose:Pose) -> AffineTransform? {
+        guard let m = pose.layerTransform[layer.id] else { return nil }
+        return (pose.depthPlanes?[layer.id]?.projection.inverted ?? .identity)*m
+    }
+
+    static func colliders(_ layers:[Layer],pose:Pose) -> [Capsule] {
+        var out = [Capsule]()
+        for layer in layers {
+            guard let tag = layer.tags.first(where:{ $0.hasPrefix(anatomy) }),
+                  let world = stage(layer,pose),let id = layer.boundBoneIDs.first,
+                  !pose.inactiveBoneIDs.contains(id),pose.isVisible(layer) else { continue }
+            let label = String(tag.dropFirst(anatomy.count))
+            let box = layer.art?.bounds ?? layer.bounds
+            let scaled = min(world.scaleX,world.scaleY)
+            if label == "头" || label == "躯干" {
+                let m = world*pose.skinMatrix(forBone:id)
+                let r = min(box.width*0.35,box.height*(label == "头" ? 0.39 : 0.24))
+                out.append(.init(a:m.apply(Vec2(box.center.x,box.minY+r)),
+                                 b:m.apply(Vec2(box.center.x,box.maxY-r)),radius:r*min(m.scaleX,m.scaleY)))
+            } else if ["近腿","远腿","近臂","远臂","尾"].contains(label) {
+                let width = min(36,min(box.width,box.height)*0.28)
+                var tip:Vec2?
+                if layer.boundBoneIDs.count > 1 {
+                    for boneID in layer.boundBoneIDs.prefix(3) {
+                        guard let bone = pose.project.bone(boneID),pose.boneWorld[boneID] != nil else { continue }
+                        let a = world.apply(pose.boneHead(bone)),b = world.apply(pose.boneTail(bone))
+                        let r = min(width*scaled,0.32*a.distance(to:b))
+                        out.append(.init(a:a,b:b,radius:max(1,r)))
+                        tip = b
+                    }
+                } else {
+                    let m = world*pose.skinMatrix(forBone:id)
+                    let end = (PointEditing.points(in:layer.art ?? VectorArt(shapes:[])).map(\.position)
+                        .max { $0.distance(to:layer.pivot) < $1.distance(to:layer.pivot) }) ?? box.center
+                    let b = m.apply(end)
+                    out.append(.init(a:m.apply(layer.pivot),b:b,radius:width*scaled))
+                    tip = b
+                }
+                if let tip,label != "尾" {
+                    out.append(.init(a:tip,b:tip,radius:max(2,width*scaled*0.86)))
+                }
+            }
+        }
+        return out
+    }
+
+    // The long, low-frequency swing lives in the editable point keys.
+    // Integrate a shorter, faster ripple against the current root motion.
+    // At a hold boundary no force is carried into a different shot.
+    static func ripple(time:Double,keys:[VectorPointKey],rate:Double,
+                       position:(Double)->Vec2,axis:Vec2) -> Double {
+        guard rate > 0,rate <= 240,time.isFinite,!keys.isEmpty else { return 0 }
+        var lo = 0,hi = keys.count
+        while lo < hi {
+            let mid = (lo+hi)/2
+            if keys[mid].time <= time { lo = mid+1 } else { hi = mid }
+        }
+        guard lo > 0,lo < keys.count,!keys[lo-1].hold else { return 0 }
+        var start = lo-1
+        while start > 0,lo-start <= 10,!keys[start-1].hold { start -= 1 }
+        let span = min(historyWindow,time-keys[start].time)
+        guard span > 1e-6 else { return 0 }
+        var end = lo
+        while end < keys.count-1,end < lo+3,!keys[end].hold { end += 1 }
+        let fade = min(1,(keys[end].time-time)*rate/3,span*rate/3)
+        let steps = max(1,Int(ceil(span*rate)))
+        let h = span/Double(steps)
+        let sub = max(1,Int(ceil(h*120)))
+        let dt = h/Double(sub)
+        var prior = position(time-span)
+        var x = 0.0,v = 0.0
+        for i in 1...steps {
+            let p = position(time-span+h*Double(i))
+            let speed = (p-prior).dot(axis)/(h*max(0.0001,axis.dot(axis)))
+            prior = p
+            let target = max(-7,min(7,-speed*0.016))
+            for _ in 0..<sub {
+                v += ((target-x)*900-v*38)*dt
+                x += v*dt
+            }
+        }
+        return min(9,max(-9,x))*fade
+    }
+
+    static func evaluate(layer:Layer,authored:VectorArt,pose:Pose) -> VectorArt {
+        guard layer.tags.contains(enabled),!layer.tags.contains(paused),
+              layer.bindingMode == .rigid,layer.boundBoneIDs.count == 1,
+              let id = layer.boundBoneIDs.first,let base = layer.art,let track = layer.pointAnimation,
+              let parent = layer.parentID,let root = pose.layerAt(parent),
+              root.tags.contains("director:drawn-rig"),pose.isVisible(layer),
+              let world = stage(layer,pose),pose.boneWorld[id] != nil,
+              let floorText = layer.tags.first(where:{ $0.hasPrefix(floorTag) }),
+              let ground = Double(floorText.dropFirst(floorTag.count)),ground.isFinite else { return authored }
+        let m = world*pose.skinMatrix(forBone:id)
+        guard layer.bindInverse(slot:0) == nil,!layer.hasPointRig,!layer.hasCurvers,
+              !layer.hasSmartShapes,layer.pinOverlayCount == nil else { return authored }
+        let rest = PointEditing.points(in:base).map(\.position)
+        let baked = PointEditing.points(in:authored).map(\.position)
+        guard rest.count == baked.count,(3...4096).contains(rest.count) else { return authored }
+        let box = Rect.bounding(points:rest)
+        let seam = box.minY+box.height*(layer.tags.contains(role+"后发") ? 0.42 : 0.18)
+        let span = box.maxY-seam
+        guard span > 1 else { return authored }
+        let probe = Vec2(box.center.x,seam+0.7*span)
+        func place(_ p:Vec2,_ l:Layer,_ t:Double) -> Vec2 {
+            let a = l.anim,q = p-l.pivot
+            let local = Vec2(q.x*a.scaleX.value(at:t),q.y*a.scaleY.value(at:t))
+            let angle = a.rotation.value(at:t)*Angle.deg2rad
+            return l.pivot+Vec2(a.x.value(at:t),a.y.value(at:t))+local.rotated(by:angle)
+        }
+        let wave = ripple(time:pose.time,keys:track.keys,rate:pose.project.frameClock.rate,
+                          position:{ t in place(place(probe,layer,t),root,t) },axis:m.applyVector(.unitX))
+        if abs(wave) < 1e-9 && baked == rest { return authored }
+        let obstacles = colliders(pose.project.layers,pose:pose)
+        var candidate = baked,gain = 1.0
+        for i in rest.indices where rest[i].y > seam {
+            let u = min(1,(rest[i].y-seam)/span)
+            let dx = min(0.10*span,9)*wave/9*u*u
+            candidate[i] += Vec2(dx,-0.5*dx*dx/(span*u))
+            let p = m.apply(rest[i]),delta = m.applyVector(candidate[i]-rest[i])
+            if delta.y > 1e-9 { gain = min(gain,max(0,(ground-p.y)/delta.y)) }
+            for obstacle in obstacles { gain = min(gain,obstacle.fraction(p,delta)) }
+        }
+        guard let attempt = authored.replacingPositions(candidate) else { return authored }
+        gain = min(gain,surfaceLimit(base,attempt,matrix:m,obstacles:obstacles))
+        var result = baked
+        for i in rest.indices where rest[i].y > seam {
+            result[i] = rest[i].lerp(candidate[i],gain)
+        }
+        return authored.replacingPositions(result) ?? authored
     }
 }

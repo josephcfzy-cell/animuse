@@ -14,7 +14,7 @@ final class MohoOverlay {
         var errorDescription: String? {
             switch self {
             case .mismatch: return "与导入时的原件指纹不符。请重新选择当时使用的同一文件。"
-            case .members: return "压缩包有其他资源文件，不能在保留模式下安全重建。"
+            case .members: return "压缩包含不安全、重复或无法保留的成员名称，未写回。"
             case .script: return "原工程含脚本字段，不能通过原件回写携带。未执行脚本。"
             case .syntax: return "工程结构不完整或缺少原生通道，无法准确定位修改。"
             case .collision: return "存在重复字段或重叠改动，已停止写回。"
@@ -23,7 +23,7 @@ final class MohoOverlay {
             case .structure: return "源图层、骨架、画布或时间范围已改变，无法逐项对应。"
             case .dependency: return "所改轨道有偏时、翻转、引用、静音、活动深度、物理模拟或其他依赖，不能安全回写。"
             case .budget: return "改动超过写回上限。请减少同时修改的轨道或帧数。"
-            case .time: return "请保留原帧率并使用整帧键。支持整数帧率和 23.976、29.97、59.94。片尾可延长至 120 秒，不能缩短、变速或改第 0 帧。"
+            case .time: return "请保留原帧率并使用整帧键。支持整数帧率和 23.976、29.97、59.94。片尾可延长至 \(MohoPreflight.exchangeSeconds) 秒，不能缩短、变速或改第 0 帧。"
             case .order: return "只可重排同一父级内连续的普通矢量层。请检查切换层、遮罩、排序动画、外部引用或物理依赖。"
             case .tail: return "原件含片尾以外的键、固定回放范围、外部素材、物理或其他时间依赖，不能安全延长。请在桌面端核对。"
             case .geometry: return "当前节点动画不能按原路径回写。请保留首个可见帧、原拓扑和共享锚点，并核对共用控制柄或退化曲线。"
@@ -55,6 +55,8 @@ final class MohoOverlay {
     private var changes = [String]()
     private var sampledFrames = 0
     private var sourceLayers = [UUID:(Obj,Path,Bool)]()
+    private var sourceWidthOnlyStyles = Set<UUID>()
+    private var sourceWidthNoFillStyles = Set<UUID>()
     private var sourceBones = [(Obj,Path,Bool)]()
     private var skeletons = [UUID:Range<Int>]()
     private var pointSources = [UUID:[[Int]]]()
@@ -68,8 +70,7 @@ final class MohoOverlay {
         guard let settings = doc["project_data"] as? Obj, let a = Self.integer(settings["start_frame"]),
               let b = Self.integer(settings["end_frame"]), (1...1_000_000).contains(a), a <= b,
               Self.matchesClock(settings["fps"],project.frameClock),
-              project.duration > 0, project.duration <= 120 else { throw Failure.time }
-        guard let count = project.frameClock.count(seconds:project.duration),
+              let count = MohoPreflight.exchangeFrames(project),
               count >= b-a+1, a+count-1 <= 1_000_000, project.frameClock.seconds(count) == project.duration
         else { throw Failure.time }
         p = project; start = a; sourceEnd = b; end = a+count-1
@@ -78,6 +79,8 @@ final class MohoOverlay {
     }
 
     static func preview(_ project: Project, original url: URL) throws -> Preview {
+        try MohoExchange.requireRepresentableMatte(project)
+        try MohoPreflight.checkFullTurns(project)
         try MohoPreflight.checkLiveBuckets(project)
         let bytes = try MohoExchange.readSource(url)
         guard let stamp = project.mohoOrigin, stamp.bytes == bytes.count,
@@ -93,7 +96,7 @@ final class MohoOverlay {
         plan.pointGeometry = reader.pointGeometry ?? [:]
         try plan.prepare(base, doc)
         let result = try plan.splice.finish()
-        let archive = try MohoExchange.archive(result)
+        let archive = try MohoExchange.replacingProject(in:bytes,before:json,after:result)
         var decoded = try MohoExchange.decode(archive, name: project.name)
         // Recount the freshly reselected original and the actual patched
         // bytes. Never trust a saved project inventory to authorize a splice.
@@ -120,7 +123,7 @@ final class MohoOverlay {
                         sampledFrames: plan.sampledFrames)
         // Clean-writer omissions do not describe this path. Unknown source
         // content remains in the original representation, NOT the preview.
-        decoded.notes.insert("保留模式：只改列明的主轨、属性或层序，原动作和其他字段不重建。修改的连续轨按整帧取样，不保留原插值；缩略图不复制。预览仍仅显示本地可解读的部分。", at: 0)
+        decoded.notes.insert("保留模式：只改列明的主轨、属性或层序，原动作和其他字段不重建。需采样的连续轨不保留原插值；独立实色键按定位写入；原生资源保留。发生编辑时移除过期缩略图。预览显示本地可解读的部分。", at: 0)
         decoded.notes.append("原件与回写副本已核对结构计数：" + MohoPreflight.SourceReview.counts(sourceCounts)
             + "。计数一致不等于全部通道均可编辑。")
         return Preview(output: .init(bytes: archive, preview: decoded), receipt: r)
@@ -341,18 +344,379 @@ final class MohoOverlay {
         }
     }
 
+    /// Use the same editor operation for the expected local result, then
+    /// change one existing scalar in the original shared entry. Refuse if
+    /// a dependent source drawing was skipped, has ambiguous inheritance,
+    /// or a pressure stop can't be predicted by the imported scale.
+    private func inheritedLineWidths(_ before:inout Project, _ after:Project, _ doc:Obj) throws {
+        let prior = before.sharedStyles, target = after.sharedStyles
+        guard prior.map(\.id) == target.map(\.id),
+              let styleRows = doc["styles"] as? [Obj], let rows = doc["layers"] as? [Obj] else { throw Failure.unsupported }
+        var remaining = 40_000
+        let renamed = zip(prior,target).filter { $0.name != $1.name }
+        if !renamed.isEmpty {
+            let names = Set(renamed.flatMap { [$0.name.lowercased(),$1.name.lowercased()] })
+            try checkWidthNames(doc,names:names,depth:0)
+        }
+        let finalCounts = StyleBook.counts(in:after)
+        for (old,new) in zip(prior,target) where old != new {
+            guard old.mohoLineWidth == true, new.mohoLineWidth == true,
+                  old.values.channels == [.width], new.values.channels == [.width],
+                  let width = new.values.width, let oldWidth = old.values.width else { throw Failure.unsupported }
+            let matches = styleRows.indices.filter { index in
+                (styleRows[index]["uuid"] as? String).flatMap(UUID.init(uuidString:)) == old.id
+            }
+            guard let slot = matches.first, matches.count == 1,
+                  abs(width/p.canvasHeight) <= 2,
+                  MohoReader.primaryWidthStyle(styleRows[slot],height:p.canvasHeight) == old
+            else { throw Failure.structure }
+            if old.name != new.name {
+                try renameWidth(old,new,slot:slot,styles:styleRows)
+            }
+            if width == oldWidth { continue }
+            var uses = [UUID:[Int]]()
+            func scan(_ rows:[Obj], depth:Int) throws {
+                guard depth <= 32 else { throw Failure.budget }
+                for row in rows {
+                    if let shapes = (row["mesh"] as? Obj)?["shapes"] as? [Obj] {
+                        remaining -= shapes.count
+                        guard remaining >= 0 else { throw Failure.budget }
+                        for (j,shape) in shapes.enumerated() {
+                            let referring = shape.contains { key,value in
+                                guard key.hasPrefix("inherited_style"), let token = value as? String else { return false }
+                                return token == old.name || UUID(uuidString:token) == old.id
+                            }
+                            guard referring else { continue }
+                            if MohoReader.styleFlag(shape["has_outline"],false) ||
+                                MohoReader.styleFlag((shape["style"] as? Obj)?["define_line_width"],true) { continue }
+                            guard row["type"] as? String == "MeshLayer",
+                                  MohoReader.primaryWidthOwner(shape) == old.id,
+                                  let id = (row["uuid"] as? String).flatMap(UUID.init(uuidString:)),
+                                  let (source,_,driven) = sourceLayers[id], !driven, Self.independent(source),
+                                  let art = before.layer(id)?.art, art.shapes.count == shapes.count,
+                                  art.shapes[j].styleLinks?.width == old.id else { throw Failure.dependency }
+                            uses[id,default:[]].append(j)
+                        }
+                    }
+                    if let children = row["layers"] as? [Obj] { try scan(children,depth:depth+1) }
+                }
+            }
+            try scan(rows,depth:0)
+            let count = uses.values.reduce(0) { $0 + $1.count }
+            guard count == (StyleBook.counts(in:before)[old.id] ?? 0) else { throw Failure.dependency }
+            let update = try StyleBook.apply(.update(old.id,StyleValues(width:width)),in:&before)
+            guard update.changed == count else { throw Failure.dependency }
+            try splice.replace(["styles",String(slot),"line_width"],width/p.canvasHeight)
+            changes.append("共享样式 · 静态线宽 · \(finalCounts[old.id] ?? 0) 个继承轮廓")
+            let expected = after
+            checks.append { read in
+                guard let ref = read.sharedStyles.first(where:{ $0.id == old.id }),
+                      ref.name == new.name, ref.mohoLineWidth == true,
+                      let actual = ref.values.width, abs(actual-width) <= 1e-7 else { throw Failure.verification }
+                for (layer,indices) in uses {
+                    guard let l = read.layer(layer), let a = l.art?.shapes,
+                          let b = expected.layer(layer)?.art?.shapes, a.count == b.count else { throw Failure.verification }
+                    for j in indices {
+                        guard a[j].styleLinks?.width == b[j].styleLinks?.width, abs(a[j].strokeWidth-b[j].strokeWidth) <= 1e-7,
+                              a[j].strokeHex == b[j].strokeHex else { throw Failure.verification }
+                        let got = a[j].ink?.stops ?? [], want = b[j].ink?.stops ?? []
+                        guard got.count == want.count, zip(got,want).allSatisfy({
+                            abs($0.width-$1.width) <= 1e-7 && $0.command == $1.command &&
+                            $0.time == $1.time && $0.hex == $1.hex
+                        }) else { throw Failure.verification }
+                    }
+                }
+            }
+        }
+        before.styleLibrary = after.styleLibrary
+    }
+
+    /// Scan once across all proposed names, including names in opaque
+    /// descendants which the editable importer did not materialize.
+    private func checkWidthNames(_ node:Any, names:Set<String>, depth:Int) throws {
+        guard depth <= 72 else { throw Failure.budget }
+        if let row = node as? Obj {
+            for (k,v) in row {
+                if k.hasPrefix("inherited_style") {
+                    guard let token = v as? String, !names.contains(token.lowercased())
+                    else { throw Failure.dependency }
+                } else { try checkWidthNames(v,names:names,depth:depth+1) }
+            }
+        } else if let list = node as? [Any] {
+            for v in list { try checkWidthNames(v,names:names,depth:depth+1) }
+        }
+    }
+
+    /// Renaming is safe only for an unambiguous UUID table. A legacy
+    /// name lookup anywhere in the source (including non-imported layers)
+    /// could otherwise lose its old target or silently acquire a new one.
+    private func renameWidth(_ old:SharedStyle, _ new:SharedStyle, slot:Int, styles:[Obj]) throws {
+        let names = Set([old.name.lowercased(),new.name.lowercased()])
+        guard UUID(uuidString:old.name) == nil, UUID(uuidString:new.name) == nil,
+              styles.indices.allSatisfy({ i in
+                  i == slot || (styles[i]["name"] as? String).map { !names.contains($0.lowercased()) } == true
+              }) else { throw Failure.collision }
+        try splice.replace(["styles",String(slot),"name"],new.name)
+        changes.append("共享样式 · 按原 UUID 改名 · \(old.name) → \(new.name)")
+        checks.append { read in
+            guard let ref = read.sharedStyles.first(where:{ $0.id == old.id }), ref.name == new.name,
+                  ref.mohoLineWidth == true else { throw Failure.verification }
+        }
+    }
+
+    /// A per-shape override is NOT a rebind: leave inherited_style_uuid
+    /// intact. A first override sets the local flag; restoration clears it
+    /// without deleting the dormant width. A second numeric edit of a local
+    /// pressure curve replaces only its existing width. This follows shared
+    /// updates so independent edit order doesn't change the proof.
+    private func localLineWidths(_ before:inout Project, _ after:Project) throws {
+        let owners = Set(before.sharedStyles.filter { $0.mohoLineWidth == true }.map(\.id))
+        guard !owners.isEmpty else { return }
+        for i in before.layers.indices {
+            guard var art = before.layers[i].art, let target = after.layers[i].art,
+                  art.shapes.count == target.shapes.count else { continue }
+            let linkChanges = art.shapes.indices.filter { art.shapes[$0].styleLinks?.width != target.shapes[$0].styleLinks?.width }
+            let possibleLocal = art.shapes.indices.filter {
+                let current = art.shapes[$0], next = target.shapes[$0]
+                return current.styleLinks?.width == nil && next.styleLinks?.width == nil &&
+                       current.strokeWidth != next.strokeWidth && current.ink?.stops.isEmpty == false
+            }
+            guard !linkChanges.isEmpty || !possibleLocal.isEmpty else { continue }
+            guard let (row,path,driven) = sourceLayers[before.layers[i].id], row["type"] as? String == "MeshLayer",
+                  let mesh = row["mesh"] as? Obj, let shapes = mesh["shapes"] as? [Obj],
+                  shapes.count == art.shapes.count else {
+                if !linkChanges.isEmpty { throw Failure.dependency }
+                continue
+            }
+            // Native projects do not guess an owner for an absolute/local
+            // pen. Only the corresponding original source record can grant
+            // a local-to-local rewrite, and only for the witnessed UUID slot.
+            var localOwners = [Int:UUID]()
+            for j in possibleLocal {
+                if let owner = MohoReader.primaryWidthOwner(shapes[j],localOverride:true), owners.contains(owner) {
+                    localOwners[j] = owner
+                }
+            }
+            let slots = (linkChanges + localOwners.keys).sorted()
+            guard !slots.isEmpty else { continue }
+            guard !driven, Self.independent(row) else { throw Failure.dependency }
+            var resized = false
+            for j in slots {
+                var prior = art.shapes[j]
+                let next = target.shapes[j], from = prior.styleLinks?.width, to = next.styleLinks?.width
+                let ownerOfRepeat = localOwners[j]
+                let repeated = ownerOfRepeat != nil
+                let restoring = from == nil && to != nil
+                guard let owner = from ?? to ?? ownerOfRepeat, owners.contains(owner), from == nil || to == nil,
+                      MohoReader.primaryWidthOwner(shapes[j],localOverride:restoring || repeated) == owner,
+                      let style = shapes[j]["style"] as? Obj, let raw = style["line_width"] as? NSNumber,
+                      CFGetTypeID(raw) != CFBooleanGetTypeID(), (0...2).contains(raw.doubleValue),
+                      prior.strokeWidth > 0, (0.01...512).contains(next.strokeWidth),
+                      (0...2).contains(next.strokeWidth / p.canvasHeight) else { throw Failure.dependency }
+                if repeated {
+                    guard abs(raw.doubleValue * p.canvasHeight - prior.strokeWidth) <= 1e-7,
+                          prior.ink?.stops.contains(where:{ $0.width >= 512 }) == false else { throw Failure.dependency }
+                }
+                let key = path + ["mesh","shapes",String(j),"style"]
+                if !repeated {
+                    try splice.replace(key+["define_line_width"],!restoring)
+                }
+                if !restoring && raw.doubleValue * p.canvasHeight != next.strokeWidth {
+                    try splice.replace(key+["line_width"],next.strokeWidth/p.canvasHeight)
+                }
+                // Only relative knot widths can change. The original pressure
+                // and reveal channels are never patched or regenerated.
+                if let expected = next.ink, var ink = prior.ink {
+                    guard ink.stops.count == expected.stops.count else { throw Failure.unsupported }
+                    for k in ink.stops.indices {
+                        let value = expected.stops[k].width
+                        guard abs(ink.stops[k].width * next.strokeWidth / prior.strokeWidth - value) <= 1e-7
+                        else { throw Failure.dependency }
+                        ink.stops[k].width = value
+                    }
+                    prior.ink = ink
+                }
+                if prior.strokeWidth != next.strokeWidth { resized = true; prior.strokeWidth = next.strokeWidth }
+                var links = prior.styleLinks ?? StyleLinks()
+                links.width = to
+                prior.styleLinks = links.empty ? nil : links
+                art.shapes[j] = prior
+                let label = repeated ? "更新本地线宽并保留压力比例" : restoring ? "恢复继承线宽" : "单独覆写线宽"
+                changes.append("图层 \(i+1) · 形状 \(j+1) · \(label)")
+                checks.append { read in
+                    guard let shapes = read.layers[i].art?.shapes, shapes.indices.contains(j),
+                          shapes[j].styleLinks?.width == to,
+                          abs(shapes[j].strokeWidth-next.strokeWidth) <= 1e-7,
+                          shapes[j].strokeHex == next.strokeHex,
+                          read.sharedStyles.contains(where:{ $0.id == owner }) else { throw Failure.verification }
+                    let actual = shapes[j].ink?.stops ?? [], expected = next.ink?.stops ?? []
+                    guard actual.count == expected.count, zip(actual,expected).allSatisfy({
+                        abs($0.width-$1.width) <= 1e-7 && $0.command == $1.command &&
+                        $0.time == $1.time && $0.hex == $1.hex
+                    }) else { throw Failure.verification }
+                }
+            }
+            if resized {
+                art.bounds = VectorArt.computeBounds(art.shapes)
+                before.layers[i].bounds = art.bounds
+            }
+            before.layers[i].art = art
+        }
+    }
+
+    /// Original Switch cels are addressed by sibling-local strings. An
+    /// ordinary layer rename would orphan these native names, while rebuilding
+    /// a tape from its local index track would drop setup and dormant entries.
+    private func renameDirectSwitchDrawing(_ before:inout Project,_ after:Project,_ doc:Obj) throws {
+        let edits = before.layers.indices.filter { i in
+            let l=before.layers[i]
+            return before.layer(l.parentID)?.kind == .switchLayer && !l.name.utf8.elementsEqual(after.layers[i].name.utf8)
+        }
+        guard !edits.isEmpty else { return }
+        guard edits.count==1,let i=edits.first,end==sourceEnd else { throw Failure.dependency }
+        let old=before.layers[i],new=after.layers[i]
+        var onlyName=old
+        onlyName.name=new.name
+        guard old.name != new.name,onlyName==new,old.kind == .vector,old.childIDs.isEmpty,
+              !after.layers.indices.contains(where:{ $0 != i && [old.name,new.name].contains(after.layers[$0].name) }),
+              let parent=old.parentID,let original=before.layer(parent),original==after.layer(parent),
+              original.kind == .switchLayer,original.switchChildInterpolation != true,
+              let (child,childPath,childDriven)=sourceLayers[old.id],!childDriven,Self.independent(child),
+              child["type"] as? String == "MeshLayer",child["layers"]==nil,
+              let (raw,path,driven)=sourceLayers[parent],!driven,Self.independent(raw),Self.staticOrder(raw),
+              raw["type"] as? String == "SwitchLayer",Self.off(raw["switch_interpolation"]),Self.off(raw["frame_by_frame"]),
+              let rows=raw["layers"] as? [Obj],(2...1024).contains(rows.count) else { throw Failure.dependency }
+        // Catalog entries alone (e.g. inherited Smart Bone names in Ayman)
+        // have no cel-selection values. Refuse actual String action tapes and
+        // unknown catalog topology, but preserve unrelated action metadata.
+        for catalog in [raw["actions"],child["actions"]] {
+            if let catalog {
+                guard let items=catalog as? [Obj],items.count<=256,items.allSatisfy({
+                    Set($0.keys)==["name","pose"] && ($0["name"] as? String)?.isEmpty==false && Self.integer($0["pose"])==0
+                }) else { throw Failure.dependency }
+            }
+        }
+        let ids=rows.compactMap { ($0["uuid"] as? String).flatMap(UUID.init(uuidString:)) }
+        let names=rows.compactMap { $0["name"] as? String }
+        let beforeNames=original.childIDs.compactMap { before.layer($0)?.name }
+        guard ids.count==rows.count,names.count==rows.count,beforeNames.count==rows.count,ids==original.childIDs,
+              zip(names,beforeNames).allSatisfy({ $0.0.utf8.elementsEqual($0.1.utf8) }),
+              let slot=ids.firstIndex(of:old.id),childPath==path+["layers",String(slot)],
+              !before.actionList.contains(where:{ $0.layers[parent]?.switchIndex.keys.isEmpty == false }),
+              !original.anim.switchIndex.isMuted,original.anim.switchIndex.modifier==nil else { throw Failure.dependency }
+        var renamed=names
+        renamed[slot]=new.name
+        let originalIndex=try MohoSwitch.index(names)
+        _ = try MohoSwitch.index(renamed)
+
+        guard let tape=raw["switch_keys"] as? Obj,Set(tape.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+              tape["type"] as? String=="String",Self.off(tape["ref"]),Self.off(tape["mute"]),
+              let times=tape["when"] as? [Any],let frames=tape["when"] as? [Int],frames.first==0,
+              let values=tape["val"] as? [String],let curves=tape["interp"] as? [Obj],
+              (1...MohoSwitch.maxKeys).contains(frames.count),times.count==frames.count,
+              frames.count==values.count,frames.count==curves.count,
+              times.allSatisfy({ Self.integer($0) != nil }),frames.allSatisfy({ (0...2_000_000).contains($0) }),
+              zip(frames,frames.dropFirst()).allSatisfy({ $0.0 < $0.1 }),
+              curves.allSatisfy({ c in
+                  Set(c.keys)==Set(interp.keys) && [0,1,9].contains(Self.integer(c["im"]) ?? -1) &&
+                  Self.integer(c["in"])==1 && Self.integer(c["h"])==0 && Self.integer(c["t"])==0 &&
+                  Self.off(c["s"]) && Self.smartValue(c["v1"],limit:2_000_000) != nil &&
+                  Self.smartValue(c["v2"],limit:2_000_000) != nil
+              }) else { throw Failure.dependency }
+        for (f,name) in zip(frames,values) {
+            if f==0 && name.isEmpty { continue }
+            guard let j=originalIndex[name],names[j].utf8.elementsEqual(name.utf8) else { throw Failure.dependency }
+        }
+        let valuePath=path+["switch_keys","val"], namePath=childPath+["name"]
+        try isolatedSwitchName(doc,old:old.name,new:new.name,id:old.id,name:namePath,values:valuePath)
+
+        var count=0
+        for j in values.indices where values[j].utf8.elementsEqual(old.name.utf8) {
+            try splice.replace(valuePath+[String(j)],new.name)
+            count += 1
+        }
+        try splice.replace(namePath,new.name)
+        try reserve(frameCount)
+        let clock=p.frameClock,pictures=frameCount
+        let expected=Self.clean(original.anim.switchIndex)
+        let target=new.name,childID=new.id
+        checks.append { copy in
+            guard let group=copy.layer(parent),group.childIDs==ids,
+                  Self.clean(group.anim.switchIndex)==expected,
+                  let drawing=copy.layer(childID),drawing.parentID==parent,drawing.name.utf8.elementsEqual(target.utf8)
+            else { throw Failure.verification }
+            try Self.verify([expected],against:[group.anim.switchIndex],count:pictures,clock:clock)
+        }
+        before.layers[i].name=target
+        changes.append("切换子画稿 · 仅更换名称与 \(count) 个原始名称引用；保留子层 UUID、设置帧、原时刻和插值")
+    }
+
+    /// Refuse ambiguous exact-name references anywhere, including unreadable
+    /// layer kinds, and recognized active layer references to this UUID.
+    /// Never resolve paths. The identified name and already-validated value
+    /// tape are the only name occurrences permitted by this subset.
+    private func isolatedSwitchName(_ doc:Obj,old:String,new:String,id:UUID,name:[String],values:[String]) throws {
+        let watched=Set([old,new])
+        var budget=450_000
+        var path=[String]()
+        func walk(_ value:Any) throws {
+            budget -= 1
+            guard budget>=0,path.count<=MohoExchange.maxJSONDepth else { throw Failure.budget }
+            if path==name || path==values { return }
+            if let text=value as? String {
+                guard !watched.contains(text),
+                      path.last != "layer_ref_uuid" || UUID(uuidString:text) != id else { throw Failure.dependency }
+            } else if let row=value as? Obj {
+                for (k,v) in row {
+                    guard !watched.contains(k) else { throw Failure.dependency }
+                    path.append(k)
+                    try walk(v)
+                    path.removeLast()
+                }
+            } else if let list=value as? [Any] {
+                for (j,v) in list.enumerated() {
+                    path.append(String(j))
+                    try walk(v)
+                    path.removeLast()
+                }
+            }
+        }
+        try walk(doc)
+    }
+
     private func prepare(_ base: Project, _ doc: Obj) throws {
         guard base.canvasWidth == p.canvasWidth, base.canvasHeight == p.canvasHeight,
               base.frameClock == p.frameClock, base.layers.map(\.id) == p.layers.map(\.id),
               base.bones.count == p.bones.count, let rows = doc["layers"] as? [Obj] else { throw Failure.structure }
         try collect(rows, path: ["layers"])
+        if let styles = doc["styles"] as? [Obj] {
+            let keyed = styles.compactMap { row -> (UUID,Obj)? in
+                guard let id = (row["uuid"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+                return (id,row)
+            }
+            for (id,records) in Dictionary(grouping:keyed,by:{ $0.0 }) where records.count == 1 {
+                let row = records[0].1
+                if MohoReader.primaryWidthStyle(row,height:p.canvasHeight)?.id == id {
+                    if MohoReader.styleFlag(row["define_line_col"],false) { sourceWidthOnlyStyles.insert(id) }
+                    if MohoReader.styleFlag(row["define_fill_color"],false),
+                       Set(row.keys).isSubset(of:Self.plainNativeStyleFields) {
+                        sourceWidthNoFillStyles.insert(id)
+                    }
+                }
+            }
+        }
         guard sourceBones.count == p.bones.count else { throw Failure.structure }
         var before = try canonical(base)
         let after = try canonical(p)
+        try renameDirectSwitchDrawing(&before,after,doc)
         if end != sourceEnd {
             try extend(doc)
             before.duration = after.duration
         }
+        if before.sharedStyles != after.sharedStyles {
+            try inheritedLineWidths(&before,after,doc)
+        }
+        try localLineWidths(&before,after)
         if before.layers.map(\.order) != after.layers.map(\.order) {
             try reorder(&before, after, doc, rows)
         }
@@ -386,6 +750,7 @@ final class MohoOverlay {
         for i in before.bones.indices where before.bones[i] != after.bones[i] {
             try bone(i, old: &before.bones[i], new: after.bones[i])
         }
+        if before.actions != after.actions { try ordinarySourceActions(&before,after) }
         if before.camera != after.camera { try camera(&before.camera, after.camera, doc["animated_values"] as? Obj ?? [:]) }
         if before.markers != after.markers {
             try markers(after.markersList, doc["animated_values"] as? Obj ?? [:])
@@ -427,8 +792,10 @@ final class MohoOverlay {
     }
 
     private func sample(_ tracks: [Track], into channel: Any?, kind: String, path: Path, label: String,
-                        read: @escaping (Project) -> [Track], value: (Double) throws -> Any) throws {
+                        linearSubframes:Bool = false, read: @escaping (Project) -> [Track],
+                        value: (Double) throws -> Any) throws {
         try reserve(frameCount)
+        var subframes = false
         for track in tracks {
             guard track.modifier == nil, track.muted != true, !track.isDiscrete, track.keys.count <= 16_384,
                   track.defaultValue.isFinite else { throw Failure.invalidTrack }
@@ -436,17 +803,159 @@ final class MohoOverlay {
             for key in track.keys {
                 let slot = key.time * p.frameRate
                 guard key.value.isFinite, key.editorialLabel == nil else { throw Failure.invalidTrack }
-                guard slot.isFinite, slot >= 0, slot.rounded() < Double(frameCount), abs(slot.rounded()-slot) <= 1e-6,
-                      slot > last else { throw Failure.time }
+                guard slot.isFinite, slot >= 0, slot <= Double(frameCount-1)+1e-6, slot > last else { throw Failure.time }
+                if abs(slot.rounded()-slot) > 1e-6 {
+                    guard linearSubframes, track.keys.allSatisfy({ $0.easing == .linear && $0.motion == nil && $0.curveWindow == nil })
+                    else { throw Failure.time }
+                    subframes = true
+                }
                 last = slot
             }
         }
-        let values = try (0..<frameCount).map { try value(p.frameClock.seconds($0)) }
-        try replace(channel,kind:kind,path:path,frames:Array(start...end),values:values)
-        changes.append("\(label) · \(frameCount) 帧")
+        let samples:[Int]
+        if subframes {
+            guard tracks.allSatisfy({ $0.keys.allSatisfy { $0.easing == .linear && $0.motion == nil && $0.curveWindow == nil } })
+            else { throw Failure.time }
+            var pictures: Set<Int> = [1,frameCount]
+            for key in tracks.flatMap(\.keys) {
+                MohoPreflight.keyPictures(key.time,clock:p.frameClock,last:frameCount,held:false,into:&pictures)
+            }
+            samples = pictures.sorted().map { $0-1 }
+        } else {
+            samples = Array(0..<frameCount)
+        }
+        let values = try samples.map { try value(p.frameClock.seconds($0)) }
+        try replace(channel,kind:kind,path:path,frames:samples.map { start+$0 },values:values)
+        changes.append("\(label) · \(samples.count) 键 / \(frameCount) 帧")
         let count = frameCount, clock = p.frameClock
         checks.append { copy in
             try Self.verify(tracks, against: read(copy), count: count, clock: clock)
+        }
+    }
+
+    private enum VectorChannel {
+        case layerPosition, bonePosition, layerScale, cameraPosition
+
+        var kind: String { self == .bonePosition ? "Vec2" : "Vec3" }
+        var title: String { self == .layerScale ? "缩放" : "位置" }
+
+        func factor(axis: Int, unit: Double) -> Double {
+            self == .layerScale ? 1 : (axis == 0 ? unit : -unit)
+        }
+    }
+
+    /// A native vector shares one clock between axes. Edit existing values
+    /// on that clock and preserve F0, unused axes and terminal cycles.
+    private func vectorChannel(_ before:[Track], _ after:[Track], channel:Any?, path:Path,
+                               mode:VectorChannel, label:String, allowSampling:Bool = true, flips:[MohoReader.Series] = [],
+                               read:@escaping (Project) -> [Track],
+                               sampleValue:(Double) -> Any) throws {
+        let kind = mode.kind
+        guard let raw = channel as? Obj, raw["type"] as? String == kind,
+              Self.off(raw["ref"]), Self.off(raw["mute"]),
+              let times = raw["when"] as? [Any], let frames = raw["when"] as? [Int],
+              times.allSatisfy({ Self.integer($0) != nil }),
+              let values = raw["val"] as? [Obj], let curves = raw["interp"] as? [Obj],
+              !frames.isEmpty, frames.count == values.count, values.count == curves.count,
+              zip(frames,frames.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Failure.dependency }
+        guard before.count == 2, after.count == 2,
+              Set(raw.keys).isSubset(of:["type","when","val","interp","ref","mute","actions"]) else {
+            throw Failure.dependency
+        }
+        let cycle = curves.contains { Self.integer($0["im"]) == 5 }
+        let axes:Set<String> = mode == .bonePosition ? ["x","y"] : ["x","y","z"]
+        // Validate the source before either path. Resampling an unrecognized
+        // authored interpolation would discard native data despite a good
+        // local readback (the importer approximates that curve linearly).
+        for (j,c) in curves.enumerated() {
+            let sentinel = cycle && j == curves.count-1
+            guard Set(c.keys) == Set(interp.keys), Self.integer(c["im"]) == (sentinel ? 5 : 1),
+                  Self.integer(c["in"]) == 1, Self.integer(c["h"]) == 0, Self.integer(c["t"]) == 0, Self.off(c["s"]),
+                  let v1 = Self.smartValue(c["v1"],limit:2_000_000), let v2 = Self.smartValue(c["v2"],limit:2_000_000),
+                  sentinel || (v1 == 0.1 && v2 == 0.5),
+                  Set(values[j].keys) == axes,
+                  values[j].values.allSatisfy({ Self.smartValue($0,limit:120) != nil }) else { throw Failure.dependency }
+        }
+        let visible = frames.indices.filter { (start...end).contains(frames[$0]) }
+        let clock = p.frameClock, count = frameCount
+        // A held flip imports extra linear keys at the event and its
+        // preceding picture, independently on each axis. Only native Vec
+        // slots can be written. Reimport below checks every derived key too.
+        guard flips.isEmpty || (mode == .layerScale && flips.count == 2) else { throw Failure.dependency }
+        let grid = (0..<2).map { axis -> [Int] in
+            var pictures = Set(visible.map { frames[$0] })
+            if !flips.isEmpty { flips[axis].addFrames(&pictures,start,end) }
+            return pictures.sorted()
+        }
+        func sameGrid(_ axis:Int) -> Bool {
+            let prior = before[axis], target = after[axis], pictures = grid[axis]
+            guard !prior.isMuted, !prior.isDiscrete, prior.modifier == nil else { return false }
+            // A singleton neutral axis imports as an empty track.
+            if pictures.count == 1,prior.isEmpty,target.isEmpty { return prior == target }
+            guard prior.keys.count == pictures.count,target.keys.count == pictures.count else { return false }
+            var copy = target
+            for (index,frame) in pictures.enumerated() {
+                let key = prior.keys[index]
+                guard key.time == clock.seconds(frame-start),key.easing == .linear,
+                      key.curveWindow == nil else { return false }
+                copy.keys[index].value = key.value
+            }
+            return copy == prior
+        }
+        guard frames.first == 0, let first = visible.first, frames[first] == start,
+              sameGrid(0),sameGrid(1) else {
+            // Only certified ordinary linear tracks may take the explicit
+            // whole-track writer when the editor changed the time grid.
+            guard !cycle,allowSampling else { throw Failure.unsupported }
+            try sample(after,into:channel,kind:kind,path:path,label:label+mode.title+" XY",
+                       linearSubframes:mode != .layerScale,read:read,value:sampleValue)
+            return
+        }
+        try reserve(count)
+        var writes = 0
+        for (axis,name) in ["x","y"].enumerated() {
+            let baseFactor = mode.factor(axis:axis,unit:unit)
+            let keyIndices = Dictionary(uniqueKeysWithValues:grid[axis].enumerated().map { ($0.element,$0.offset) })
+            guard let setup = Self.smartValue(values[0][name],limit:120) else { throw Failure.dependency }
+            let origin: Double
+            switch mode {
+            case .bonePosition: origin = setup
+            case .cameraPosition: origin = -(axis == 0 ? p.canvasWidth/2 : unit)/baseFactor
+            case .layerPosition,.layerScale: origin = 0
+            }
+            for slot in visible {
+                guard let index = keyIndices[frames[slot]] else { throw Failure.dependency }
+                let flipped = !flips.isEmpty && flips[axis].at(frames[slot]) != 0
+                let factor = flipped ? -baseFactor : baseFactor
+                let a = before[axis], b = after[axis]
+                let previous = a.isEmpty ? a.defaultValue : a.keys[index].value
+                let target = b.isEmpty ? b.defaultValue : b.keys[index].value
+                guard let original = Self.smartValue(values[slot][name],limit:120),
+                      abs((original-origin)*factor-previous) <= 1e-8 else { throw Failure.dependency }
+                if previous == target { continue }
+                guard slot > 0, !cycle || slot < curves.count-1 else { throw Failure.unsupported }
+                let value = ((origin+target/factor)*1e12).rounded()/1e12
+                guard value.isFinite, abs(value) <= 120, value != original,
+                      abs((value-origin)*factor-target) <= 1e-8 else { throw Failure.invalidTrack }
+                try splice.replace(path+["val",String(slot),name],value)
+                writes += 1
+            }
+        }
+        guard writes > 0 else { throw Failure.unsupported }
+        changes.append(label+"原轴"+mode.title+" · 修改 \(writes) 个分量，保留设置帧、原时刻和插值" + (cycle ? "，保留原循环（本机不模拟）" : ""))
+        checks.append { copy in
+            let returned = read(copy)
+            for (a,b) in zip(after,returned) {
+                // Native retains the single key at the original frame. A
+                // neutralized axis is intentionally collapsed by import.
+                if visible.count == 1, b.isEmpty, a.keys.count == 1,
+                   a.keys[0].time == 0, a.defaultValue == b.defaultValue,
+                   abs(a.keys[0].value-b.defaultValue) < 1e-9 { continue }
+                guard a.keys.map(\.time) == b.keys.map(\.time),
+                      zip(a.keys,b.keys).allSatisfy({ x,y in x.easing == y.easing && abs(x.value-y.value) <= 1e-8 })
+                else { throw Failure.verification }
+            }
+            try Self.verify(after,against:returned,count:count,clock:clock)
         }
     }
 
@@ -456,10 +965,95 @@ final class MohoOverlay {
         return z
     }
 
+    private func nativeFlip(_ raw:Any?) throws -> MohoReader.Series {
+        if let raw {
+            guard let channel = raw as? Obj,channel["type"] as? String == "Bool",
+                  Self.off(channel["ref"]),Self.off(channel["mute"]),
+                  let times = channel["when"] as? [Any],times.allSatisfy({ Self.integer($0) != nil }),
+                  let values = channel["val"] as? [NSNumber],
+                  values.allSatisfy({ CFGetTypeID($0) == CFBooleanGetTypeID() }),
+                  Self.integer(times.first) == 0,times.count == values.count,
+                  let first = values.first?.boolValue else { throw Failure.dependency }
+            if values.contains(where:{ $0.boolValue != first }) {
+                // Same strict Bool tape grammar as held layer visibility.
+                guard MohoReader.VisibilityTape(raw) != nil else { throw Failure.dependency }
+            } else if first && channel["actions"] != nil { throw Failure.dependency }
+        }
+        return try MohoReader.Series(raw,step:true)
+    }
+
     private func safeChannel(_ obj: Any?, _ expected: Bool) -> Bool {
         guard let obj else { return true }
         guard let raw = obj as? Obj, let vals = raw["val"] as? [Bool] else { return false }
         return !vals.isEmpty && vals.allSatisfy { $0 == expected }
+    }
+
+    /// Activating native effects must not also enable an unrelated
+    /// dormant blur, opacity ramp, noise, action branch, or unknown effect.
+    private func canActivateVisibility(_ effects:Obj) -> Bool {
+        let neutral:[String:Double] = ["alpha":1,"blur":0,"ambient_occlusion":0,
+                                      "threshold":0,"noise":0,"pixelation":0]
+        return effects.allSatisfy { name,raw in
+            if name == "visibility" { return true }
+            guard let expected = neutral[name], let track = raw as? Obj, track["type"] as? String == "Val",
+                  Self.staticPenChannel(track), let values = track["val"] as? [NSNumber], values.count == 1,
+                  CFGetTypeID(values[0]) != CFBooleanGetTypeID() else { return false }
+            return values[0].doubleValue == expected
+        }
+    }
+
+    private func layerVisibility(_ i:Int,old:Layer,new:Layer,raw:Obj,effects:Obj,path:Path) throws {
+        guard old.kind == .vector, raw["type"] as? String == "MeshLayer", Self.independent(raw),
+              Self.integer(raw["masking"]) == 0, Self.integer(raw["blend_mode"]) == 0,
+              new.timelineBlock?.start ?? 0 == 0,
+              let tape = MohoReader.VisibilityTape(effects["visibility"]),
+              tape.frames.dropFirst().allSatisfy({ (start...sourceEnd).contains($0) }),
+              MohoReader.styleFlag(raw["animated_layer_effects"],true) ||
+                  (MohoReader.styleFlag(raw["animated_layer_effects"],false) &&
+                   tape.frames.count == 1 && canActivateVisibility(effects))
+        else { throw Failure.dependency }
+        let clock = p.frameClock, count = frameCount
+        let requested = new.timelineBlock ?? TimelineBlock()
+        guard requested.valid, requested.gates.count <= 2048 else { throw Failure.budget }
+        var frames = [Int](), values = [Bool]()
+        for gate in requested.gates {
+            let n = gate.time * clock.rate
+            guard n.isFinite, n >= 0, n.rounded() < Double(count), abs(n.rounded()-n) < 1e-6
+            else { throw Failure.time }
+            frames.append(start + Int(n.rounded()))
+            values.append(gate.shown)
+        }
+        // A hidden native setup is left untouched. If the native editor
+        // removed its opening hidden gate, playback needs a show at start.
+        if tape.values[0] == false, frames.first != start {
+            frames.insert(start,at:0)
+            values.insert(true,at:0)
+        }
+        guard zip(frames,frames.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Failure.time }
+        let target = path+["layer_effects","visibility"]
+        if tape.frames.dropFirst().elementsEqual(frames) {
+            for (j,value) in values.enumerated() where value != tape.values[j+1] {
+                try splice.replace(target+["val",String(j+1)],value)
+            }
+        } else {
+            try splice.replaceArrayTail(target+["when"],frames.map { $0 as Any })
+            try splice.replaceArrayTail(target+["val"],values.map { $0 as Any })
+            try splice.replaceArrayTail(target+["interp"],Array(repeating:interp as Any,count:frames.count))
+        }
+        try reserve(count)
+        let priorOpacity = new.anim.opacity, eye = new.visible
+        checks.append { copy in
+            let row = copy.layers[i], returned = row.timelineBlock ?? TimelineBlock()
+            guard row.visible == eye else { throw Failure.verification }
+            for f in 0..<count {
+                let t = clock.seconds(f), subframe = t + 0.5/clock.rate
+                guard returned.shown(at:t) == requested.shown(at:t),
+                      returned.shown(at:subframe) == requested.shown(at:subframe),
+                      abs(row.anim.opacity.value(at:t)-priorOpacity.value(at:t)) <= 1e-6
+                else { throw Failure.verification }
+            }
+        }
+        changes.append("图层 \(i+1) · 原生显隐切点 \(frames.count) 键")
     }
 
     private func layer(_ i: Int, old: inout Layer, new: Layer) throws {
@@ -494,29 +1088,53 @@ final class MohoOverlay {
             old.production = new.production
         }
         if a.x != b.x || a.y != b.y {
-            let z = try fixedZ(xf["translation"])
-            try sample([b.x,b.y],into:xf["translation"],kind:"Vec3",path:path+["transforms","translation"],
-                       label:prefix+"位置 XY",read:{ [$0.layers[i].anim.x,$0.layers[i].anim.y] }) { t in
-                ["x":b.x.value(at:t)/scale,"y":-b.y.value(at:t)/scale,"z":z]
+            // A sparse XY splice never owns the Z component. Whole-track
+            // sampling is safe only if the source depth stays constant.
+            let z = try? fixedZ(xf["translation"])
+            try vectorChannel([a.x,a.y],[b.x,b.y],channel:xf["translation"],path:path+["transforms","translation"],
+                              mode:.layerPosition,label:prefix,allowSampling:z != nil,
+                              read:{ [$0.layers[i].anim.x,$0.layers[i].anim.y] }) { t in
+                ["x":b.x.value(at:t)/scale,"y":-b.y.value(at:t)/scale,"z":z ?? 0]
             }
         }
         if a.scaleX != b.scaleX || a.scaleY != b.scaleY {
-            guard safeChannel(xf["flip_h"],false),safeChannel(xf["flip_v"],false) else { throw Failure.dependency }
-            let z = try fixedZ(xf["scale"])
-            try sample([b.scaleX,b.scaleY],into:xf["scale"],kind:"Vec3",path:path+["transforms","scale"],
-                       label:prefix+"缩放 XY",read:{ [$0.layers[i].anim.scaleX,$0.layers[i].anim.scaleY] }) { t in
-                ["x":b.scaleX.value(at:t),"y":b.scaleY.value(at:t),"z":z]
+            let flips = try [nativeFlip(xf["flip_h"]),nativeFlip(xf["flip_v"])]
+            let fixed = flips.allSatisfy { Set($0.values).count == 1 }
+            let polarity = Vec2(flips[0].at(start) == 0 ? 1 : -1,flips[1].at(start) == 0 ? 1 : -1)
+            let z = try? fixedZ(xf["scale"])
+            try vectorChannel([a.scaleX,a.scaleY],[b.scaleX,b.scaleY],channel:xf["scale"],path:path+["transforms","scale"],
+                              mode:.layerScale,label:prefix,allowSampling:z != nil && fixed,flips:flips,
+                              read:{ [$0.layers[i].anim.scaleX,$0.layers[i].anim.scaleY] }) { t in
+                ["x":b.scaleX.value(at:t)*polarity.x,"y":b.scaleY.value(at:t)*polarity.y,"z":z ?? 1]
             }
         }
         if a.rotation != b.rotation {
-            try sample([b.rotation],into:xf["rotation_z"],kind:"Val",path:path+["transforms","rotation_z"],
-                       label:prefix+"平面旋转",read:{ [$0.layers[i].anim.rotation] }) { -b.rotation.value(at:$0)*Angle.deg2rad }
+            let target = path+["transforms","rotation_z"]
+            if try !sparseScalar(a.rotation,b.rotation,nativePerUnit:{ _ in -Angle.deg2rad },channel:xf["rotation_z"],path:target,
+                                   label:prefix+"平面旋转",read:{ $0.layers[i].anim.rotation },allowSampling:true) {
+                try sample([b.rotation],into:xf["rotation_z"],kind:"Val",path:target,
+                           label:prefix+"平面旋转",read:{ [$0.layers[i].anim.rotation] }) { -b.rotation.value(at:$0)*Angle.deg2rad }
+            }
+        }
+        let visibilityChanged = old.timelineBlock != new.timelineBlock
+        if visibilityChanged {
+            try layerVisibility(i,old:old,new:new,raw:raw,effects:fx,path:path)
+            old.timelineBlock = new.timelineBlock
+        }
+        if (visibilityChanged || a.opacity != b.opacity) && raw["animated_layer_effects"] as? Bool != true {
+            try splice.replace(path+["animated_layer_effects"],true)
         }
         if a.opacity != b.opacity {
-            guard safeChannel(fx["visibility"],true) else { throw Failure.dependency }
-            if raw["animated_layer_effects"] as? Bool != true { try splice.replace(path+["animated_layer_effects"],true) }
-            try sample([b.opacity],into:fx["alpha"],kind:"Val",path:path+["layer_effects","alpha"],
-                       label:prefix+"透明度",read:{ [$0.layers[i].anim.opacity] }) { b.opacity.value(at:$0) }
+            guard safeChannel(fx["visibility"],true) ||
+                  MohoReader.VisibilityTape(fx["visibility"]) != nil && MohoReader.styleFlag(raw["animated_layer_effects"],true)
+            else { throw Failure.dependency }
+            let target = path+["layer_effects","alpha"]
+            if try !sparseScalar(a.opacity,b.opacity,nativePerUnit:{ _ in 1 },range:0...1,
+                                 channel:fx["alpha"],path:target,label:prefix+"透明度",
+                                 read:{ $0.layers[i].anim.opacity },allowSampling:true) {
+                try sample([b.opacity],into:fx["alpha"],kind:"Val",path:target,
+                           label:prefix+"透明度",read:{ [$0.layers[i].anim.opacity] }) { b.opacity.value(at:$0) }
+            }
         }
         if a.switchIndex != b.switchIndex {
             guard new.kind == .switchLayer, (raw["switch_data"] as? String ?? "").isEmpty,
@@ -780,16 +1398,75 @@ final class MohoOverlay {
               var art = old.art, let target = new.art, art.shapes.count == shapes.count,
               art.shapes.count == target.shapes.count else { throw Failure.unsupported }
         var changedWidth = false
+        // Check the actual source, not just the absence of a sampled ink
+        // profile (which may also mean that the importer hit a limit).
+        lazy var plainPens = Self.hasPlainPenPoints(mesh)
+        var edgeOwners:[SourceInkEdge:Int]?
         for j in shapes.indices where art.shapes[j] != target.shapes[j] {
             var before = art.shapes[j]
             let after = target.shapes[j]
             guard let style = shapes[j]["style"] as? Obj else { throw Failure.unsupported }
             let changedFill = before.fillHex != after.fillHex || before.gradient != after.gradient || before.paintStyle != after.paintStyle
+            if (before.ink?.hiddenEdges ?? []) != (after.ink?.hiddenEdges ?? []) {
+                if edgeOwners == nil { edgeOwners = try Self.sourceInkEdgeOwners(shapes) }
+                try strokeEdgeVisibility(i,j,layer:old.id,sourceLayer:raw,prior:&before,next:after,
+                                         mesh:mesh,shape:shapes[j],style:style,path:path,owners:edgeOwners!)
+            }
+            if (before.ink?.keys ?? []) != (after.ink?.keys ?? []) {
+                try strokeExposure(i,j,layer:old.id,sourceLayer:raw,prior:&before,next:after,
+                                   mesh:mesh,shapes:shapes,path:path)
+            }
             if before.strokeHex != after.strokeHex || before.strokeWidth != after.strokeWidth {
-                try outline(i, j, prior: before, next: after, raw: shapes[j], style: style, path: path)
-                changedWidth = changedWidth || before.strokeWidth != after.strokeWidth
-                before.strokeHex = after.strokeHex
-                before.strokeWidth = after.strokeWidth
+                let native = shapes[j]
+                let rawOwner = MohoReader.primaryWidthOwner(native) ??
+                    MohoReader.primaryWidthOwner(native,localOverride:true)
+                if let owner = rawOwner, sourceWidthOnlyStyles.contains(owner),
+                   before.styleLinks?.width == after.styleLinks?.width,
+                   before.strokeWidth == after.strokeWidth, before.strokeHex != after.strokeHex {
+                    let detached = before.styleLinks?.width == nil
+                    if detached {
+                        // Local-width processing already proved the width
+                        // split; do not normalize another source attribute.
+                        guard Self.independent(raw), Self.plainPressurePoints(mesh,pointSources[old.id],index:j,
+                              shape:before), native["type"] as? String == "Shape",
+                              Set(native.keys).isSubset(of:Self.plainNativeShapeFields),
+                              Self.integer(native["combo_mode"]) == 0,
+                              style["type"] as? String == "Style",
+                              Set(style.keys).isSubset(of:Self.plainNativeStyleFields),
+                              style["brush_name"] as? String == "",
+                              style["name"] as? String == "" else { throw Failure.dependency }
+                    }
+                    try outlineColorWithMohoWidth(i,j,owner:owner,prior:&before,next:after,
+                                                  raw:native,style:style,path:path)
+                } else {
+                    // Modern unstyled drawings (e.g. Cans) carry both local
+                    // values with *neither* override checkbox selected.
+                    if shapes[j]["combo_mode"] != nil, before.strokeHex != nil,
+                       shapes[j].allSatisfy({ !$0.key.hasPrefix("inherited_style") || $0.value as? String == "" }) {
+                        guard plainPens else { throw Failure.dependency }
+                        try plainOutline(i,j,prior:before,next:after,raw:shapes[j],style:style,path:path)
+                    } else {
+                        try outline(i, j, prior: before, next: after, raw: shapes[j], style: style, path: path)
+                    }
+                    changedWidth = changedWidth || before.strokeWidth != after.strokeWidth
+                    before.strokeHex = after.strokeHex
+                    before.strokeWidth = after.strokeWidth
+                }
+            }
+            if changedFill, !((after.paintStyle?.keys ?? []).isEmpty),
+               VectorSolidFillEdit.keyEligible(before), VectorSolidFillEdit.keyEligible(after),
+               shapes[j]["combo_mode"] != nil {
+                try localFillAnimation(i,j,layer:raw,prior:&before,next:after,raw:shapes[j],style:style,path:path)
+                guard before == after else { throw Failure.unsupported }
+                art.shapes[j] = after
+                continue
+            }
+            if changedFill, VectorSolidFillEdit.eligible(before), VectorSolidFillEdit.eligible(after),
+               shapes[j]["combo_mode"] != nil || MohoReader.styleFlag(style["define_fill_color"],false) {
+                try localStaticFill(i,j,prior:&before,next:after,raw:shapes[j],style:style,path:path)
+                guard before == after else { throw Failure.unsupported }
+                art.shapes[j] = after
+                continue
             }
             if changedFill {
                 guard shapes[j]["has_fill"] as? Bool == true,
@@ -857,6 +1534,536 @@ final class MohoOverlay {
         old.art = art
     }
 
+    private struct SourceInkEdge:Hashable {
+        let curve:Int
+        let node:Int
+    }
+
+    private struct SourceInkPair:Hashable {
+        let lo:Int
+        let hi:Int
+        init(_ a:Int,_ b:Int) { lo = min(a,b); hi = max(a,b) }
+    }
+
+    private static func sourceInkEdges(_ shape:Obj) throws -> [SourceInkEdge] {
+        guard let edge = shape["edges"] as? Obj, Set(edge.keys) == ["curve","segment","flag"],
+              let curves = edge["curve"] as? [Any], let segments = edge["segment"] as? [Any],
+              let flags = edge["flag"] as? [Any], curves.count <= 65_536,
+              curves.count == segments.count, flags.count == curves.count,
+              flags.allSatisfy({ Self.integer($0).map { (0...1).contains($0) } == true })
+        else { throw Failure.dependency }
+        return try zip(curves,segments).map { c,n in
+            guard let curve = Self.integer(c), let node = Self.integer(n), curve >= 0, node >= 0 else { throw Failure.dependency }
+            return SourceInkEdge(curve:curve,node:node)
+        }
+    }
+
+    private static func sourceInkEdgeOwners(_ shapes:[Obj]) throws -> [SourceInkEdge:Int] {
+        var result = [SourceInkEdge:Int](), slots = 0
+        for shape in shapes {
+            let edges = try sourceInkEdges(shape)
+            slots += edges.count
+            guard slots <= 65_536 else { throw Failure.budget }
+            for key in edges { result[key,default:0] += 1 }
+        }
+        return result
+    }
+
+    /// Imported path commands use the incoming/destination convention.
+    /// Match its two raw anchor indices even if the path traverses an edge
+    /// backward. A cubic that returns home already covers its closing edge;
+    /// its zero-length .close marker must never alias another Moho slot.
+    private func strokeEdgeVisibility(_ i:Int,_ j:Int,layer:UUID,sourceLayer:Obj,prior:inout VectorShape,
+                                      next:VectorShape,mesh:Obj,shape:Obj,style:Obj,path:Path,
+                                      owners:[SourceInkEdge:Int]) throws {
+        let existing = prior.ink ?? InkProfile(), desired = next.ink ?? InkProfile()
+        let old = Set(existing.hiddenEdges), new = Set(desired.hiddenEdges), changed = old.symmetricDifference(new)
+        let selectors = shape.filter { $0.key.hasPrefix("inherited_style") && ($0.value as? String) != "" }
+        if !selectors.isEmpty {
+            guard let owner = MohoReader.primaryWidthOwner(shape) ?? MohoReader.primaryWidthOwner(shape,localOverride:true),
+                  sourceWidthOnlyStyles.contains(owner) else { throw Failure.dependency }
+        }
+        guard Self.independent(sourceLayer), prior.strokeWidth > 0, prior.strokeHex != nil,
+              prior.liquidMode == .normal, next.liquidMode == .normal,
+              prior.commands == next.commands, (1...128).contains(changed.count),
+              shape["type"] as? String == "Shape", Set(shape.keys).isSubset(of:Self.plainNativeShapeFields),
+              Self.integer(shape["combo_mode"]) == 0, MohoReader.styleFlag(shape["has_outline"],true),
+              style["type"] as? String == "Style", Set(style.keys).isSubset(of:Self.plainNativeStyleFields),
+              style["brush_name"] as? String == "",
+              let refs = pointSources[layer].flatMap({ $0.indices.contains(j) ? $0[j] : nil }),
+              refs.count == prior.commands.count, refs.count <= 2048,
+              let curves = mesh["curves"] as? [Obj] else { throw Failure.dependency }
+        var map = [SourceInkPair:[SourceInkEdge]](), sourceBits = [SourceInkEdge:Bool]()
+        // Only attributable ordinary curve nodes. A reference to another
+        // curve's profile changes the meaning of the local stroke.
+        for edge in try Self.sourceInkEdges(shape) {
+            guard curves.indices.contains(edge.curve) else { throw Failure.dependency }
+            let curve = curves[edge.curve]
+            guard curve["type"] as? String == "Curve", curve["profile_layer_uuid"] as? String == "",
+                  Self.integer(curve["profile_curve_id"]) == -1,
+                  let nodes = curve["points"] as? [Obj], (2...2048).contains(nodes.count),
+                  Self.integer(curve["num_points"]) == nodes.count, nodes.indices.contains(edge.node),
+                  MohoReader.styleFlag(curve["closed"],false) || MohoReader.styleFlag(curve["closed"],true)
+            else { throw Failure.dependency }
+            let successor = edge.node+1
+            guard nodes.indices.contains(successor) || MohoReader.styleFlag(curve["closed"],true),
+                  let from = Self.integer(nodes[edge.node]["point"]),
+                  let to = Self.integer(nodes[successor % nodes.count]["point"]),
+                  let on = nodes[edge.node]["segments_on"] as? Bool,
+                  MohoReader.styleFlag(nodes[edge.node]["segments_on"],on)
+            else { throw Failure.dependency }
+            map[SourceInkPair(from,to),default:[]].append(edge)
+            sourceBits[edge] = on
+        }
+        var written = Set<SourceInkEdge>()
+        for command in changed.sorted() {
+            guard command > 0, refs.indices.contains(command), refs[command-1] != refs[command],
+                  let list = map[SourceInkPair(refs[command-1],refs[command])], list.count == 1,
+                  let edge = list.first, owners[edge] == 1, written.insert(edge).inserted,
+                  sourceBits[edge] == !old.contains(command) else { throw Failure.sharedPoint }
+            if case .move = prior.commands[command] { throw Failure.dependency }
+            try splice.replace(path+["mesh","curves",String(edge.curve),"points",String(edge.node),"segments_on"],!new.contains(command))
+        }
+        var rest = existing
+        rest.hiddenEdges = desired.hiddenEdges
+        prior.ink = rest == InkProfile() ? nil : rest
+        changes.append("图层 \(i+1) · 形状 \(j+1) · 描边显隐 \(changed.count) 段，保留填色")
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j),
+                  shapes[j].ink?.hiddenEdges ?? [] == desired.hiddenEdges else { throw Failure.verification }
+        }
+    }
+
+    /// Moho stores the endpoints per *curve*, not per painted shape.
+    /// Only map one whole, forward, open path with sole painted ownership.
+    private func strokeExposure(_ i:Int,_ j:Int,layer:UUID,sourceLayer:Obj,prior:inout VectorShape,
+                                next:VectorShape,mesh:Obj,shapes:[Obj],path:Path) throws {
+        let shape = shapes[j], old = prior.ink ?? InkProfile()
+        guard let wanted = next.ink, !wanted.keys.isEmpty, wanted.keys.count <= 512 else { throw Failure.invalidTrack }
+        var rest = wanted
+        rest.keys = old.keys
+        guard rest == old, !old.hasNoise, prior.opacity == 1,
+              prior.strokeWidth > 0, prior.strokeHex != nil, old.hiddenEdges.isEmpty,
+              prior.commands == next.commands, next.liquidMode == .normal,
+              MohoReader.styleFlag(shape["has_outline"],true), MohoReader.styleFlag(shape["has_fill"],false),
+              Self.integer(shape["combo_mode"]) == 0, Self.independent(sourceLayer),
+              let style = shape["style"] as? Obj, style["brush_name"] as? String == "",
+              let edges = shape["edges"] as? Obj, let ids = edges["curve"] as? [Int], let c = ids.first,
+              !ids.isEmpty, ids.allSatisfy({ $0 == c }), let segments = edges["segment"] as? [Int],
+              let curves = mesh["curves"] as? [Obj], curves.indices.contains(c),
+              let flags = edges["flag"] as? [Int], flags.count == ids.count, flags.allSatisfy({ $0 == 1 }),
+              let refs = (pointSources[layer]).flatMap({ $0.indices.contains(j) ? $0[j] : nil }),
+              !p.layers.contains(where:{ $0.pathFollow?.guide == layer && $0.pathFollow?.shape == j })
+        else { throw Failure.dependency }
+        let curve = curves[c]
+        guard let nodes = curve["points"] as? [Obj], (2...2048).contains(nodes.count),
+              Self.integer(curve["num_points"]) == nodes.count, curve["type"] as? String == "Curve",
+              MohoReader.styleFlag(curve["closed"],false),
+              Set(curve.keys).isSubset(of:["type","num_points","closed","profile_layer_uuid","profile_curve_id","profile_repeat",
+                                           "points","start_percent","end_percent"]),
+              curve["profile_layer_uuid"] as? String == "", Self.integer(curve["profile_curve_id"]) == -1,
+              segments == Array(0..<nodes.count-1), ids.count == segments.count,
+              nodes.allSatisfy({ MohoReader.styleFlag($0["segments_on"],true) }),
+              refs == nodes.compactMap({ Self.integer($0["point"]) }), refs.count == nodes.count,
+              shapes.enumerated().allSatisfy({ row in
+                  if row.offset == j { return true }
+                  guard let e = row.element["edges"] as? Obj, let indices = e["curve"] as? [Int] else { return false }
+                  return !indices.contains(c)
+              }) else { throw Failure.dependency }
+
+        let clock = p.frameClock, count = frameCount
+        var frames = [Int]()
+        for key in wanted.keys {
+            let f = key.time * clock.rate
+            guard f.isFinite, f >= 0, f.rounded() < Double(count), abs(f.rounded()-f) < 1e-6,
+                  key.route == .serial, key.spacing == 0, key.widthScale == 1 else { throw Failure.time }
+            frames.append(start+Int(f.rounded()))
+        }
+        guard frames.first == start, zip(frames,frames.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Failure.time }
+        try reserve(count)
+        let root = path+["mesh","curves",String(c)]
+        func write(_ name:String, _ kp:KeyPath<InkKey,Double>) throws -> Bool {
+            guard let ch = curve[name] as? Obj, ch["type"] as? String == "Val",
+                  Set(ch.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+                  MohoReader.styleFlag(ch["ref"],false), MohoReader.styleFlag(ch["mute"],false),
+                  let frameValues = ch["when"] as? [Any],
+                  frameValues.first.flatMap({ Self.integer($0) }) == 0,
+                  frameValues.allSatisfy({ Self.integer($0) != nil }),
+                  let values = ch["val"] as? [NSNumber], values.count == frameValues.count,
+                  let modes = ch["interp"] as? [Obj], modes.count == values.count,
+                  values.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && $0.doubleValue.isFinite })
+            else { throw Failure.dependency }
+            let original = frameValues.compactMap { Self.integer($0) }
+            guard original.count <= 2048, zip(original,original.dropFirst()).allSatisfy({ $0 < $1 }),
+                  original.dropFirst().allSatisfy({ (start...sourceEnd).contains($0) }),
+                  original.count == 1 || original[1] == start,
+                  modes.allSatisfy({ Self.integer($0["im"]) == 1 && Set($0.keys).isSubset(of:Set(interp.keys)) }),
+                  values.dropFirst().allSatisfy({ (0...1).contains($0.doubleValue) })
+            else { throw Failure.dependency }
+            guard (0..<count).contains(where:{ f in
+                abs(old.sample(at:clock.seconds(f))[keyPath:kp]-wanted.sample(at:clock.seconds(f))[keyPath:kp]) > 1e-9
+            }) else { return false }
+            let path = root+[name], target = wanted.keys.map { $0[keyPath:kp] }
+            if original.dropFirst().elementsEqual(frames) {
+                for (k,v) in target.enumerated() where v != values[k+1].doubleValue {
+                    try splice.replace(path+["val",String(k+1)],v)
+                }
+            } else {
+                try splice.replaceArrayTail(path+["when"],frames.map { $0 as Any })
+                try splice.replaceArrayTail(path+["val"],target.map { $0 as Any })
+                try splice.replaceArrayTail(path+["interp"],Array(repeating:interp as Any,count:frames.count))
+            }
+            return true
+        }
+        let head = try write("start_percent",\.start)
+        let tail = try write("end_percent",\.end)
+        guard head || tail else { throw Failure.unsupported }
+        prior.ink = wanted
+        let authored = wanted
+        let affected = head && tail ? "起点／终点" : head ? "起点" : "终点"
+        changes.append("图层 \(i+1) · 曲线 \(c+1) · 描边显露" + affected)
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j),
+                  var read = shapes[j].ink else { throw Failure.verification }
+            for f in 0..<count {
+                let t = clock.seconds(f), a = read.sample(at:t), b = authored.sample(at:t)
+                guard abs(a.start-b.start) <= 1e-8 && abs(a.end-b.end) <= 1e-8 &&
+                      a.widthScale == b.widthScale && a.route == b.route else { throw Failure.verification }
+            }
+            read.keys = authored.keys
+            guard read == authored else { throw Failure.verification }
+        }
+    }
+
+    private static let plainNativeStyleFields:Set<String> = [
+        "type","name","uuid","define_fill_color","fill_color","define_line_width","line_width","define_line_col","line_color",
+        "line_caps","brush_name","brush_align","brush_jitter","brush_spacing","brush_angle_drift","brush_randomize",
+        "brush_merged_alpha","brush_tint","brush_rand_order","brush_size_amp","brush_size_scale","brush_random_interval"
+    ]
+    private static let plainNativeShapeFields:Set<String> = [
+        "type","name","id","selected","has_fill","has_outline","fill_allowed","combo_mode","combo_blend_anim","effect_scale",
+        "effect_rotation","effect_offset","3d_thickness","edges","style","inherited_style_uuid","inherited_style_name",
+        "inherited_style2_name"
+    ]
+
+    private static func hasPlainPenPoints(_ mesh:Obj) -> Bool {
+        guard let points = mesh["points"] as? [Obj], !points.isEmpty else { return false }
+        return points.allSatisfy { point in
+            guard MohoReader.styleFlag(point["colored"],false),
+                  let width = point["width"] as? Obj, width["type"] as? String == "Val",
+                  staticPenChannel(width), let values = width["val"] as? [NSNumber],
+                  values.count == 1, CFGetTypeID(values[0]) != CFBooleanGetTypeID() else { return false }
+            return values[0].doubleValue == 1
+        }
+    }
+
+    /// Pair existing source anchors with the exact command indices used
+    /// by the importer. Refuse hidden animation, coloured points or lost
+    /// pressure stops rather than treating a lossy import as uniform ink.
+    private static func plainPressurePoints(_ mesh:Obj,_ refs:[[Int]]?,index:Int,shape:VectorShape) -> Bool {
+        guard let refs, refs.indices.contains(index), let points = mesh["points"] as? [Obj],
+              refs[index].count == shape.commands.count, shape.strokeWidth > 0 else { return false }
+        var ratios = [Int:Double]()
+        for n in Set(refs[index]) {
+            guard points.indices.contains(n), MohoReader.styleFlag(points[n]["colored"],false),
+                  let width = points[n]["width"] as? Obj, width["type"] as? String == "Val",
+                  staticPenChannel(width), let values = width["val"] as? [NSNumber], values.count == 1,
+                  CFGetTypeID(values[0]) != CFBooleanGetTypeID(),
+                  (0...512/shape.strokeWidth).contains(values[0].doubleValue)
+            else { return false }
+            ratios[n] = values[0].doubleValue
+        }
+        let stops = shape.ink?.stops ?? []
+        let recorded = Set(stops.map(\.command))
+        guard stops.count == recorded.count, stops.allSatisfy({ stop in
+            guard stop.time == nil, refs[index].indices.contains(stop.command),
+                  let ratio = ratios[refs[index][stop.command]], abs(ratio-1) > 1e-9 else { return false }
+            return abs(stop.width-ratio*shape.strokeWidth) <= 1e-7 && stop.width < 512
+        }) else { return false }
+        // Import maps only visible contour anchors; a closing cubic can
+        // repeat the opening anchor before close without a duplicate pen.
+        var first:Int?
+        for k in shape.commands.indices {
+            let command = shape.commands[k], slot = refs[index][k]
+            if case .close = command { first = nil; continue }
+            if case .move = command { first = slot }
+            else if slot == first, k + 1 < shape.commands.count, shape.commands[k+1] == .close { continue }
+            guard let ratio = ratios[slot], recorded.contains(k) == (abs(ratio-1) > 1e-9) else { return false }
+        }
+        return true
+    }
+
+    private static func staticPenChannel(_ channel:Obj) -> Bool {
+        guard Set(channel.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+              MohoReader.styleFlag(channel["ref"],false), MohoReader.styleFlag(channel["mute"],false),
+              let frames = channel["when"] as? [Any], frames.count == 1,
+              integer(frames[0]) == 0, (channel["interp"] as? [Obj])?.count == 1 else { return false }
+        return true
+    }
+
+    /// Unlinked native pen: promote only the requested attribute(s), and
+    /// never normalize a channel merely because its source decimal has
+    /// more precision than the imported byte. Both flags may already be on.
+    private func plainOutline(_ i:Int,_ j:Int,prior:VectorShape,next:VectorShape,
+                              raw:Obj,style:Obj,path:Path) throws {
+        guard raw["type"] as? String == "Shape", Set(raw.keys).isSubset(of:Self.plainNativeShapeFields),
+              Self.integer(raw["combo_mode"]) == 0, MohoReader.styleFlag(raw["has_outline"],true),
+              style["type"] as? String == "Style", Set(style.keys).isSubset(of:Self.plainNativeStyleFields),
+              style["brush_name"] as? String == "", style["name"] as? String == "",
+              ["define_line_width","define_line_col"].allSatisfy({
+                  MohoReader.styleFlag(style[$0],true) || MohoReader.styleFlag(style[$0],false)
+              }), prior.styleLinks == nil, next.styleLinks == nil, prior.opacity == 1, next.opacity == 1,
+              prior.ink == nil, next.ink == nil,
+              let width = style["line_width"] as? NSNumber, CFGetTypeID(width) != CFBooleanGetTypeID(),
+              prior.strokeWidth > 0, width.doubleValue * p.canvasHeight == prior.strokeWidth,
+              (0.01...512).contains(next.strokeWidth), next.strokeWidth <= 2 * p.canvasHeight,
+              let from = prior.strokeHex.flatMap(VectorOutlineEdit.rgba),
+              let to = next.strokeHex.flatMap(VectorOutlineEdit.rgba),
+              let channel = style["line_color"] as? Obj, channel["type"] as? String == "Color",
+              Self.staticPenChannel(channel), let values = channel["val"] as? [Obj], values.count == 1,
+              Set(values[0].keys) == ["r","g","b","a"], values[0].values.allSatisfy({ value in
+                  guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return false }
+                  return (0...1).contains(n.doubleValue)
+              }), VectorOutlineEdit.rgba(try MohoReader.color(values[0])) == from,
+              from != to || prior.strokeWidth != next.strokeWidth else { throw Failure.dependency }
+        let key = path+["mesh","shapes",String(j),"style"]
+        if from != to {
+            if MohoReader.styleFlag(style["define_line_col"],false) { try splice.replace(key+["define_line_col"],true) }
+            for (name,a,b) in [("r",from.r,to.r),("g",from.g,to.g),("b",from.b,to.b),("a",from.a,to.a)]
+                where a != b {
+                try splice.replace(key+["line_color","val","0",name],b)
+            }
+        }
+        if prior.strokeWidth != next.strokeWidth {
+            if MohoReader.styleFlag(style["define_line_width"],false) { try splice.replace(key+["define_line_width"],true) }
+            try splice.replace(key+["line_width"],next.strokeWidth/p.canvasHeight)
+        }
+        let label = from == to ? "线宽" : prior.strokeWidth == next.strokeWidth ? "描边色" : "描边色和线宽"
+        changes.append("图层 \(i+1) · 形状 \(j+1) · 独立静态" + label)
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j),
+                  shapes[j].styleLinks == nil, shapes[j].ink == nil,
+                  shapes[j].strokeHex.flatMap(VectorOutlineEdit.rgba) == to,
+                  abs(shapes[j].strokeWidth-next.strokeWidth) <= 1e-7 else { throw Failure.verification }
+        }
+    }
+
+    /// Edit the actual mainline Color channel. The setup slot and any
+    /// untouched visible keys keep their original precision/byte spelling.
+    private func localFillAnimation(_ i:Int,_ j:Int,layer:Obj,prior:inout VectorShape,next:VectorShape,
+                                    raw:Obj,style:Obj,path:Path) throws {
+        let selectors = raw.filter { $0.key.hasPrefix("inherited_style") && ($0.value as? String) != "" }
+        if !selectors.isEmpty {
+            guard let owner = MohoReader.primaryWidthOwner(raw) ?? MohoReader.primaryWidthOwner(raw,localOverride:true),
+                  sourceWidthNoFillStyles.contains(owner), prior.styleLinks?.width == next.styleLinks?.width,
+                  prior.styleLinks?.width == nil || prior.styleLinks?.width == owner else { throw Failure.dependency }
+        }
+        guard end == sourceEnd, Self.independent(layer),
+              raw["type"] as? String == "Shape", Set(raw.keys).isSubset(of:Self.plainNativeShapeFields),
+              Self.integer(raw["combo_mode"]) == 0, MohoReader.styleFlag(raw["has_fill"],true),
+              MohoReader.styleFlag(raw["fill_allowed"],true),
+              style["type"] as? String == "Style", Set(style.keys).isSubset(of:Self.plainNativeStyleFields),
+              style["name"] as? String == "",
+              MohoReader.styleFlag(style["define_fill_color"],true) || MohoReader.styleFlag(style["define_fill_color"],false),
+              let channel = style["fill_color"] as? Obj, channel["type"] as? String == "Color",
+              Set(channel.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+              MohoReader.styleFlag(channel["ref"],false), MohoReader.styleFlag(channel["mute"],false),
+              let times = channel["when"] as? [Int], let values = channel["val"] as? [Obj],
+              let timing = channel["interp"] as? [Obj], !times.isEmpty, times.count <= 513,
+              times.count == values.count, times.count == timing.count,
+              times.first == 0, zip(times,times.dropFirst()).allSatisfy({ $0 < $1 }),
+              times.dropFirst().allSatisfy({ (start...end).contains($0) }),
+              times.count == 1 || times.dropFirst().first == start,
+              // The dormant frame-zero setup from Kusi/Cans carries
+              // different interpolation defaults; the visible first key
+              // below isolates those defaults from the authored interval.
+              Set(timing[0].keys) == Set(interp.keys), Self.integer(timing[0]["in"]) == 0,
+              [1,3].contains(Self.integer(timing[0]["im"]) ?? -1),
+              Self.integer(timing[0]["h"]) == 0, Self.integer(timing[0]["t"]) == 0,
+              MohoReader.styleFlag(timing[0]["s"],false),
+              timing.dropFirst().allSatisfy({ NSDictionary(dictionary:$0) == NSDictionary(dictionary:interp) }),
+              values.allSatisfy({ item in
+                  Set(item.keys) == ["r","g","b","a"] && item.values.allSatisfy({
+                      guard let n = $0 as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return false }
+                      return (0...1).contains(n.doubleValue)
+                  })
+              }), let desired = next.paintStyle, !desired.keys.isEmpty, desired.keys.count <= 512,
+              next.fillHex == prior.fillHex, try MohoReader.color(values[0]) == prior.fillHex
+        else { throw Failure.dependency }
+        let old = prior.paintStyle?.keys ?? []
+        guard old.count == times.count-1, old.isEmpty || old.first?.time == 0,
+              old.isEmpty || MohoReader.styleFlag(style["define_fill_color"],true) else { throw Failure.dependency }
+        let clock = p.frameClock
+        for (index,key) in old.enumerated() {
+            guard key.time == clock.seconds(times[index+1]-start),
+                  key.gradient.fromHex == (try MohoReader.color(values[index+1])) else { throw Failure.dependency }
+        }
+        let rows = try desired.keys.map { key -> (Int,String) in
+            let frame = (key.time * clock.rate).rounded()
+            guard let slot = Int(exactly:frame), slot >= 0, slot < frameCount,
+                  clock.seconds(slot) == key.time else { throw Failure.time }
+            return (start+slot,key.gradient.fromHex)
+        }
+        let targets = Dictionary(uniqueKeysWithValues:rows)
+        guard Set(times.dropFirst()).isSubset(of:targets.keys), rows.first?.0 == start,
+              rows.first?.1 == prior.fillHex else { throw Failure.dependency }
+        let stylePath = path+["mesh","shapes",String(j),"style"]
+        let key = stylePath+["fill_color"]
+        if MohoReader.styleFlag(style["define_fill_color"],false) {
+            try splice.replace(stylePath+["define_fill_color"],true)
+        }
+        var inserts = [Int:[(Int,Obj)]](), cursor = 0
+        for (frame,hex) in rows {
+            while cursor+1 < times.count, times[cursor+1] <= frame { cursor += 1 }
+            let color = HexColor.parse(hex)
+            if times[cursor] == frame {
+                let source = HexColor.parse(try MohoReader.color(values[cursor]))
+                for (name,before,after) in [("r",source.r,color.r),("g",source.g,color.g),
+                                            ("b",source.b,color.b),("a",source.a,color.a)] where before != after {
+                    try splice.replace(key+["val",String(cursor),name],after)
+                }
+            } else {
+                let item:Obj = frame == start ? values[0] : ["r":color.r,"g":color.g,"b":color.b,"a":color.a]
+                inserts[cursor,default:[]].append((frame,item))
+            }
+        }
+        if !inserts.isEmpty {
+            try splice.insertArray(key+["when"],after:inserts.mapValues { $0.map { $0.0 } })
+            try splice.insertArray(key+["val"],after:inserts.mapValues { $0.map { $0.1 } })
+            try splice.insertArray(key+["interp"],after:inserts.mapValues { $0.map { _ in interp } })
+        }
+        prior.gradient = next.gradient; prior.paintStyle = next.paintStyle
+        let frames = frameCount, base = next.fillHex
+        try reserve(frames)
+        changes.append("图层 \(i+1) · 形状 \(j+1) · 连续纯色 RGBA · \(rows.count) 键，保留设置色")
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j),
+                  let read = shapes[j].paintStyle, read == desired, shapes[j].fillHex == base,
+                  shapes[j].gradient == desired.base else { throw Failure.verification }
+            for frame in 0..<frames {
+                let t = clock.seconds(frame)
+                guard read.sample(at:t) == desired.sample(at:t) else { throw Failure.verification }
+            }
+        }
+    }
+
+    /// The official flat-color Shape stores its local swatch even when the
+    /// override box is off. Only a proven unowned fill can promote that swatch;
+    /// never guess whether a second style, fill effect or live color owns it.
+    private func localStaticFill(_ i:Int,_ j:Int,prior:inout VectorShape,next:VectorShape,
+                                 raw:Obj,style:Obj,path:Path) throws {
+        let selectors = raw.filter { $0.key.hasPrefix("inherited_style") && ($0.value as? String) != "" }
+        if !selectors.isEmpty {
+            guard let owner = MohoReader.primaryWidthOwner(raw) ?? MohoReader.primaryWidthOwner(raw,localOverride:true),
+                  sourceWidthNoFillStyles.contains(owner), prior.styleLinks?.width == next.styleLinks?.width,
+                  prior.styleLinks?.width == nil || prior.styleLinks?.width == owner else { throw Failure.dependency }
+        }
+        guard raw["type"] as? String == "Shape", Set(raw.keys).isSubset(of:Self.plainNativeShapeFields),
+              Self.integer(raw["combo_mode"]) == 0, MohoReader.styleFlag(raw["has_fill"],true),
+              MohoReader.styleFlag(raw["fill_allowed"],true),
+              style["type"] as? String == "Style", Set(style.keys).isSubset(of:Self.plainNativeStyleFields),
+              MohoReader.styleFlag(style["define_fill_color"],true) || MohoReader.styleFlag(style["define_fill_color"],false),
+              prior.opacity == 1, next.opacity == 1, prior.styleLinks?.fill == nil, next.styleLinks?.fill == nil,
+              let old = VectorSolidFillEdit.color(prior.fillHex), let target = VectorSolidFillEdit.color(next.fillHex),
+              old != target, let channel = style["fill_color"] as? Obj, channel["type"] as? String == "Color",
+              Set(channel.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+              MohoReader.styleFlag(channel["ref"],false), MohoReader.styleFlag(channel["mute"],false),
+              channel["when"] as? [Int] == [0], let values = channel["val"] as? [Obj], values.count == 1,
+              Set(values[0].keys) == ["r","g","b","a"],
+              values[0].values.allSatisfy({ value in
+                  guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return false }
+                  return (0...1).contains(n.doubleValue)
+              }),
+              VectorSolidFillEdit.color(try MohoReader.color(values[0])) == old else { throw Failure.dependency }
+        let key = path+["mesh","shapes",String(j),"style"]
+        if MohoReader.styleFlag(style["define_fill_color"],false) { try splice.replace(key+["define_fill_color"],true) }
+        // An unchanged channel may have any old decimal spelling that maps
+        // to the same 8-bit color. Do not "normalize" the original's bytes.
+        for (name,before,after) in [("r",old.r,target.r),("g",old.g,target.g),("b",old.b,target.b),("a",old.a,target.a)]
+            where before != after {
+            try splice.replace(key+["fill_color","val","0",name],after)
+        }
+        prior.fillHex = next.fillHex
+        let desired = prior
+        changes.append("图层 \(i+1) · 形状 \(j+1) · 本地静态填色，保留描边")
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j) else { throw Failure.verification }
+            var read = shapes[j]
+            guard VectorSolidFillEdit.color(read.fillHex) == target, read.styleLinks == desired.styleLinks,
+                  abs(read.strokeWidth-desired.strokeWidth) <= 1e-7 else { throw Failure.verification }
+            read.fillHex = desired.fillHex
+            // Changing a named width in the same reviewed transaction can
+            // regroup insignificant relative pressure multiplications.
+            if let want = desired.ink, var got = read.ink {
+                guard want.stops.count == got.stops.count else { throw Failure.verification }
+                for k in got.stops.indices {
+                    guard abs(got.stops[k].width-want.stops[k].width) <= 1e-7 else { throw Failure.verification }
+                    got.stops[k].width = want.stops[k].width
+                }
+                read.ink = got
+            }
+            let links = read.styleLinks
+            read.strokeWidth = desired.strokeWidth
+            read.styleLinks = links
+            guard read == desired else { throw Failure.verification }
+        }
+    }
+
+    /// A color swatch is independent of the selected primary Moho width
+    /// style. Validate both existing channels; never guess a color owner or
+    /// emit authored per-node colors as if they belonged to the swatch.
+    private func outlineColorWithMohoWidth(_ i:Int,_ j:Int,owner:UUID,prior:inout VectorShape,
+                                            next:VectorShape,raw:Obj,style:Obj,path:Path) throws {
+        let inherited = prior.styleLinks?.width
+        guard inherited == nil || inherited == owner, inherited == next.styleLinks?.width,
+              MohoReader.primaryWidthOwner(raw) == owner || MohoReader.primaryWidthOwner(raw,localOverride:true) == owner,
+              prior.strokeWidth > 0, prior.opacity == 1, next.opacity == 1,
+              let oldColor = prior.strokeHex, let base = VectorOutlineEdit.rgba(oldColor),
+              let color = next.strokeHex, let rgba = VectorOutlineEdit.rgba(color), base != rgba,
+              MohoReader.styleFlag(style["define_line_col"],true) || MohoReader.styleFlag(style["define_line_col"],false),
+              let channel = style["line_color"] as? Obj, channel["type"] as? String == "Color",
+              Self.staticPenChannel(channel), let values = channel["val"] as? [Obj], values.count == 1,
+              Set(values[0].keys) == ["r","g","b","a"], values[0].values.allSatisfy({ value in
+                  guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return false }
+                  return (0...1).contains(n.doubleValue)
+              }),
+              VectorOutlineEdit.rgba(try MohoReader.color(values[0])) == base,
+              (prior.ink?.stops ?? []).allSatisfy({ VectorOutlineEdit.rgba($0.hex) == base })
+        else { throw Failure.dependency }
+        let ink = VectorOutlineEdit.recoloredPressure(prior.ink,from:oldColor,to:color)
+        guard ink == next.ink else { throw Failure.dependency }
+        let key = path+["mesh","shapes",String(j),"style"]
+        if MohoReader.styleFlag(style["define_line_col"],false) {
+            try splice.replace(key+["define_line_col"],true)
+        }
+        for (component,a,b) in [("r",base.r,rgba.r),("g",base.g,rgba.g),("b",base.b,rgba.b),("a",base.a,rgba.a)]
+            where a != b {
+            try splice.replace(key+["line_color","val","0",component],b)
+        }
+        prior.ink = ink
+        prior.strokeHex = color
+        let label = inherited == nil ? "本地描边色，保留压力" : "本地描边色，继承线宽不变"
+        changes.append("图层 \(i+1) · 形状 \(j+1) · " + label)
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j),
+                  let actual = shapes[j].strokeHex, VectorOutlineEdit.rgba(actual) == rgba,
+                  shapes[j].styleLinks?.width == inherited, abs(shapes[j].strokeWidth-next.strokeWidth) <= 1e-7
+            else { throw Failure.verification }
+            // A parallel edit of the shared width may change the order of
+            // normalized-scalar multiplication by a rounding unit only.
+            var actualInk = shapes[j].ink
+            if var actual = actualInk, let ink {
+                guard actual.stops.count == ink.stops.count else { throw Failure.verification }
+                for k in actual.stops.indices {
+                    guard abs(actual.stops[k].width-ink.stops[k].width) <= 1e-7 else { throw Failure.verification }
+                    actual.stops[k].width = ink.stops[k].width
+                }
+                actualInk = actual
+            }
+            guard actualInk == ink else { throw Failure.verification }
+        }
+    }
+
     private func outline(_ i: Int, _ j: Int, prior: VectorShape, next: VectorShape,
                          raw: Obj, style: Obj, path: Path) throws {
         guard let color = next.strokeHex, let rgba = VectorOutlineEdit.rgba(color),
@@ -888,19 +2095,256 @@ final class MohoOverlay {
         }
     }
 
+    private func smartActionPair(_ channel:Obj,name:String,kind:String) throws -> (Int,Obj,[Int],[Any])? {
+        guard channel["type"] as? String == kind, MohoReader.styleFlag(channel["ref"],false),
+              MohoReader.styleFlag(channel["mute"],false),
+              let actions = channel["actions"] as? [Obj], actions.count <= 256 else { throw Failure.dependency }
+        let found = actions.enumerated().filter { $0.element["name"] as? String == name }
+        guard !found.isEmpty else { return nil }
+        guard found.count == 1, let action = found.first, Set(action.element.keys) == ["name","pose"],
+              let pose = action.element["pose"] as? Obj, pose["type"] as? String == kind,
+              Set(pose.keys) == ["type","ref","mute","when","val","interp"],
+              MohoReader.styleFlag(pose["ref"],false), MohoReader.styleFlag(pose["mute"],false),
+              let frames = pose["when"] as? [Any], frames.count == 2, Self.integer(frames[0]) == 0,
+              let last = Self.integer(frames[1]), last > 0,
+              last <= MohoPreflight.maximumActionLastFrame(p.frameClock),
+              let values = pose["val"] as? [Any], values.count == 2,
+              let shape = pose["interp"] as? [Obj], shape.count == 2,
+              shape.allSatisfy({ k in
+                  Set(k.keys) == Set(interp.keys) && Self.integer(k["im"]) == 1 && Self.integer(k["in"]) == 1 &&
+                  Self.integer(k["h"]) == 0 && Self.integer(k["t"]) == 0 && MohoReader.styleFlag(k["s"],false) &&
+                  Self.smartValue(k["v1"],limit:2) == 0.1 && Self.smartValue(k["v2"],limit:2) == 0.5
+              }) else { throw Failure.dependency }
+        return (action.offset,pose,[0,last],values)
+    }
+
+    private static func smartValue(_ x:Any?,limit:Double) -> Double? {
+        guard let n = x as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              n.doubleValue.isFinite, abs(n.doubleValue) <= limit else { return nil }
+        return n.doubleValue
+    }
+
+    /// The importer models a Smart Bone's own relative position row as an
+    /// ordinary editable action clip, not a live position dial. Write only
+    /// a linear existing endpoint in that exact source row. The native
+    /// driver, action setup, companion component and mainline stay intact.
+    private func ordinarySourceActions(_ base:inout Project,_ desired:Project) throws {
+        guard let before = base.actions, let after = desired.actions,
+              before.count == after.count else { throw Failure.dependency }
+        for (old,new) in zip(before,after) where old != new {
+            guard old.name == new.name, old.name.utf8.count <= 64, old.duration == new.duration,
+                  old.layers.isEmpty, new.layers.isEmpty, old.bones.count == 1, new.bones.count == 1,
+                  let (id,previous) = old.bones.first, let requested = new.bones[id],
+                  let index = p.bones.firstIndex(where:{ $0.id == id }), index < sourceBones.count else { throw Failure.dependency }
+            var mask = requested
+            mask.x = previous.x; mask.y = previous.y
+            guard mask == previous else { throw Failure.unsupported }
+            let (bone,path,driven) = sourceBones[index], rest = p.bones[index]
+            guard !driven, let title = bone["name"] as? String, title == rest.name, old.name == title,
+                  sourceBones.filter({ $0.0["name"] as? String == title }).count == 1,
+                  let position = bone["anim_pos"] as? Obj, let angle = bone["anim_angle"] as? Obj,
+                  let (slot,_,frames,pos) = try smartActionPair(position,name:title,kind:"Vec2"),
+                  let (_,dial,df,angles) = try smartActionPair(angle,name:title,kind:"Val"), df == frames,
+                  angles.allSatisfy({ Self.smartValue($0,limit:10_000) != nil }),
+                  let setup = pos[0] as? Obj, let last = pos[1] as? Obj,
+                  Set(setup.keys) == ["x","y"], Set(last.keys) == ["x","y"],
+                  [setup,last].allSatisfy({ $0.values.allSatisfy({ Self.smartValue($0,limit:120) != nil }) })
+            else { throw Failure.dependency }
+            let rotation = try MohoReader.Series(dial,limit:10_000)
+            let deltaAngle = MohoReader.Dial(driver:id,rotation:rotation).angle(df[1])
+            guard (0.01...180).contains(abs(deltaAngle)) else { throw Failure.dependency }
+            let rootOffset = rest.parentID == nil ? Vec2(p.canvasWidth/2,unit) : .zero
+            let baseHead = rest.head-rootOffset
+            let firstVisible = 1, endTime = p.frameClock.seconds(frames[1]-firstVisible)
+            guard frames[1] > firstVisible, old.duration == endTime else { throw Failure.dependency }
+            for (axis,from,to,scale,head) in [("x",previous.x,requested.x,unit,baseHead.x),
+                                              ("y",previous.y,requested.y,-unit,baseHead.y)] where from != to {
+                guard from.keys.count == 2, to.keys.count == 2, from.keys[0].time == 0,
+                      from.keys[1].time == endTime, from.keys.allSatisfy({ $0.easing == .linear }),
+                      !from.isDiscrete, !from.isMuted, from.modifier == nil,
+                      let origin = Self.smartValue(setup[axis],limit:120),
+                      let endpoint = Self.smartValue(last[axis],limit:120),
+                      abs(from.defaultValue - (origin*scale-head)) <= 1e-8,
+                      abs(from.keys[1].value - (endpoint*scale-head)) <= 1e-8,
+                      abs(from.keys[0].value - ((origin+(endpoint-origin)/Double(frames[1]))*scale-head)) <= 1e-8
+                else { throw Failure.dependency }
+                var normal = to; normal.keys[0].value = from.keys[0].value; normal.keys[1].value = from.keys[1].value
+                guard normal == from else { throw Failure.unsupported }
+                let value = (((to.keys[1].value+head)/scale)*1e12).rounded()/1e12
+                guard value.isFinite, abs(value) <= 120, value != endpoint,
+                      abs(to.keys[0].value-((origin+(value-origin)/Double(frames[1]))*scale-head)) <= 1e-8
+                else { throw Failure.invalidTrack }
+                try splice.replace(path+["anim_pos","actions",String(slot),"pose","val","1",axis],value)
+                try reserve(2)
+                changes.append("动作「\(title)」 · 骨骼 \(index+1) · 源内末键 \(axis.uppercased())，设置帧及主轨不变")
+                checks.append { copy in
+                    guard let action = copy.actionList.first(where:{ $0.name == title }),
+                          let row = action.bones[copy.bones[index].id],
+                          action.duration == endTime else { throw Failure.verification }
+                    // No extra source key: the draft already resampled
+                    // the visible first frame from the immutable setup.
+                    try Self.verify([to],against:[axis == "x" ? row.x : row.y],
+                                    count:frames[1],clock:copy.frameClock)
+                }
+            }
+        }
+        base.actions = desired.actions
+    }
+
+    /// Retouch existing signed XY stops of an existing relative Smart
+    /// Bone only. A source action stores a position, not a delta; convert
+    /// through its own unchanged frame-zero setup. The other coordinate,
+    /// complementary angular branch, driver and action clock stay raw.
+    private func smartBonePosition(_ i:Int,old:inout Bone,new:Bone,raw:Obj,path:Path) throws {
+        guard let prior = old.smartChannels, let requested = new.smartChannels,
+              prior.count == requested.count, let position = raw["anim_pos"] as? Obj,
+              raw["name"] as? String == old.name else { throw Failure.dependency }
+        let owner = Array(path.dropLast())
+        for (before,after) in zip(prior,requested) where before != after {
+            guard before.driver == after.driver, before.property == after.property,
+                  before.scope == nil, after.scope == nil, before.stops.count == after.stops.count,
+                  before.property == .boneX || before.property == .boneY,
+                  let d = p.bones.firstIndex(where:{ $0.id == before.driver }), d != i else { throw Failure.dependency }
+            let (driver,dpath,driven) = sourceBones[d], driverName = p.bones[d].name
+            guard !driven, Array(dpath.dropLast()) == owner, driver["name"] as? String == driverName,
+                  sourceBones.filter({ Array($0.1.dropLast()) == owner && $0.0["name"] as? String == driverName }).count == 1,
+                  let rotation = driver["anim_angle"] as? Obj else { throw Failure.dependency }
+            let siblingName = driverName+" 2"
+            let hasSibling = sourceBones.contains { Array($0.1.dropLast()) == owner && $0.0["name"] as? String == siblingName }
+            let titles = hasSibling ? [driverName] : [driverName,siblingName]
+            let axis = before.property == .boneX ? "x" : "y", factor = before.property == .boneX ? unit : -unit
+            var visited = Set<Int>()
+            for (was,want) in zip(before.stops,after.stops) where was != want {
+                guard was.angle == want.angle, was.easing == .linear, want.easing == .linear,
+                      was.incoming == nil, want.incoming == nil, abs(want.delta) > 1e-10 else { throw Failure.dependency }
+                var matches = [(Int,Double)]()
+                for title in titles {
+                    guard let (_,dial,df,dv) = try smartActionPair(rotation,name:title,kind:"Val"),
+                          dv.allSatisfy({ Self.smartValue($0,limit:10_000) != nil }),
+                          let (slot,_,pf,pv) = try smartActionPair(position,name:title,kind:"Vec2"),
+                          pf == df else { continue }
+                    let r = try MohoReader.Series(dial,limit:10_000)
+                    let source = MohoReader.Dial(driver:before.driver,rotation:r).angle(df[1])
+                    guard abs(source-want.angle) <= 1e-8 else { continue }
+                    guard let setup = pv[0] as? Obj, let end = pv[1] as? Obj,
+                          Set(setup.keys) == ["x","y"], Set(end.keys) == ["x","y"],
+                          [setup,end].allSatisfy({ $0.values.allSatisfy({ Self.smartValue($0,limit:120) != nil }) }),
+                          let zero = Self.smartValue(setup[axis],limit:120), let oldAt = Self.smartValue(end[axis],limit:120),
+                          abs(factor*(oldAt-zero)-was.delta) <= 1e-8
+                    else { throw Failure.dependency }
+                    // Stable across divide/multiply and inverse edits,
+                    // while below the editor's sub-pixel readback tolerance.
+                    let next = ((zero+want.delta/factor)*1e12).rounded()/1e12
+                    guard next.isFinite, abs(next) <= 120, next != oldAt else { throw Failure.invalidTrack }
+                    matches.append((slot,next))
+                }
+                guard matches.count == 1, let m = matches.first, visited.insert(m.0).inserted else { throw Failure.dependency }
+                try splice.replace(path+["anim_pos","actions",String(m.0),"pose","val","1",axis],m.1)
+                changes.append("骨骼 \(i+1) · 拨杆 \(axis.uppercased()) · \(want.angle)°，保留源动作")
+            }
+            let property = before.property, desired = after.stops
+            checks.append { copy in
+                guard let read = copy.bones[i].smartChannels?.first(where:{ $0.driver == copy.bones[d].id && $0.property == property && $0.scope == nil }),
+                      read.stops.count == desired.count,
+                      zip(read.stops,desired).allSatisfy({ a,b in
+                          a.angle == b.angle && a.easing == b.easing && a.incoming == b.incoming && abs(a.delta-b.delta) <= 1e-8
+                      }) else { throw Failure.verification }
+            }
+        }
+        old.smartChannels = new.smartChannels
+    }
+
+    private func linearNativeKey(_ curve:Obj) -> Bool {
+        Set(curve.keys) == Set(interp.keys) && Self.integer(curve["im"]) == 1 &&
+            Self.integer(curve["in"]) == 1 && Self.integer(curve["h"]) == 0 &&
+            Self.integer(curve["t"]) == 0 && Self.off(curve["s"]) &&
+            Self.smartValue(curve["v1"],limit:2) == 0.1 && Self.smartValue(curve["v2"],limit:2) == 0.5
+    }
+
+    /// Retouch existing native values while keeping the source clock, setup,
+    /// interpolation, cycle sentinel and companion actions in the package.
+    private func sparseScalar(_ before:Track,_ next:Track,nativePerUnit:(Int)->Double,offset:Double = 0,
+                              range:ClosedRange<Double> = -10_000...10_000,channel raw:Any?,path:Path,
+                              label:String,read:@escaping (Project)->Track,allowSampling:Bool = false) throws -> Bool {
+        guard let channel = raw as? Obj, channel["type"] as? String == "Val",
+              Set(channel.keys).isSubset(of:["type","ref","mute","when","val","interp","actions"]),
+              Self.off(channel["ref"]), Self.off(channel["mute"]),
+              let frames = channel["when"] as? [Int], let values = channel["val"] as? [Any],
+              let curves = channel["interp"] as? [Obj], frames.count == values.count, values.count == curves.count,
+              !frames.isEmpty, frames[0] == 0, zip(frames,frames.dropFirst()).allSatisfy({ $0 < $1 }),
+              values.allSatisfy({ raw in
+                  Self.smartValue(raw,limit:10_000).map(range.contains) == true
+              }) else {
+            if allowSampling { return false }
+            throw Failure.dependency
+        }
+        let entirelyLinear = curves.allSatisfy(linearNativeKey)
+        let tail = curves.last!
+        let knownCycle = curves.dropLast().allSatisfy(linearNativeKey) && Set(tail.keys) == Set(interp.keys) &&
+            Self.integer(tail["im"]) == 5 && Self.integer(tail["in"]) == 1 &&
+            Self.integer(tail["h"]) == 0 && Self.integer(tail["t"]) == 0 && Self.off(tail["s"]) &&
+            Self.smartValue(tail["v1"],limit:2_000_000) != nil && Self.smartValue(tail["v2"],limit:2_000_000) != nil
+        guard entirelyLinear || knownCycle else {
+            if allowSampling,channel["actions"] == nil,!curves.contains(where:{ Self.integer($0["im"]) == 5 }) { return false }
+            throw Failure.dependency
+        }
+        let clock = p.frameClock
+        let visible = frames.indices.filter { (start...end).contains(frames[$0]) }
+        var unchanged = next
+        for j in unchanged.keys.indices where before.keys.indices.contains(j) { unchanged.keys[j].value = before.keys[j].value }
+        guard unchanged == before, before.modifier == nil, !before.isMuted, !before.isDiscrete,
+              visible.count == next.keys.count, visible.first.map({ frames[$0] }) == start,
+              zip(visible,before.keys).allSatisfy({ j,k in
+                  k.time == clock.seconds(frames[j]-start) && k.easing == .linear && k.curveWindow == nil &&
+                  abs(k.value - Self.smartValue(values[j],limit:10_000)! / nativePerUnit(frames[j]) + offset) <= 1e-8
+              }) else {
+            guard entirelyLinear else { throw Failure.unsupported }
+            return false
+        }
+        var writes = [(Int,Double)]()
+        for (j,pair) in zip(visible,zip(before.keys,next.keys)) where pair.0.value != pair.1.value {
+            let revised = pair.1
+            // Never edit a cycle sentinel or the hidden native setup frame.
+            guard j > 0, linearNativeKey(curves[j]) else { throw Failure.unsupported }
+            let scale = nativePerUnit(frames[j])
+            let native = (revised.value+offset)*scale
+            let value = (native*1e10).rounded()/1e10
+            guard range.contains(value),
+                  abs(value/scale-offset-revised.value) <= 1e-8 else { throw Failure.invalidTrack }
+            writes.append((j,value))
+        }
+        guard !writes.isEmpty else { throw Failure.unsupported }
+        for (j,value) in writes { try splice.replace(path+["val",String(j)],value) }
+        changes.append(label+" · 原生标量 \(writes.count) 键：保留设置帧、插值、循环和源动作")
+        let count = frameCount
+        checks.append { copy in
+            let track = read(copy)
+            guard track.keys.map(\.time) == next.keys.map(\.time),
+                  zip(track.keys,next.keys).allSatisfy({ a,b in a.easing == b.easing && abs(a.value-b.value) <= 1e-8 })
+            else { throw Failure.verification }
+            try Self.verify([next],against:[track],count:count,clock:clock)
+        }
+        return true
+    }
+
     private func bone(_ i: Int, old: inout Bone, new: Bone) throws {
         let (raw,path,driven) = sourceBones[i]
         guard !driven else { throw Failure.dependency }
+        if old.smartChannels != new.smartChannels {
+            try smartBonePosition(i,old:&old,new:new,raw:raw,path:path)
+        }
         let prefix = "骨骼 \(i+1) · ", a = old.anim, b = new.anim
         let scale = unit
         if a.x != b.x || a.y != b.y {
             let head = old.head - (old.parentID == nil ? Vec2(p.canvasWidth/2,scale) : .zero)
-            try sample([b.x,b.y],into:raw["anim_pos"],kind:"Vec2",path:path+["anim_pos"],
-                       label:prefix+"位置 XY",read:{ [$0.bones[i].anim.x,$0.bones[i].anim.y] }) { t in
+            try vectorChannel([a.x,a.y],[b.x,b.y],channel:raw["anim_pos"],path:path+["anim_pos"],
+                              mode:.bonePosition,label:prefix,read:{ [$0.bones[i].anim.x,$0.bones[i].anim.y] }) { t in
                 ["x":(head.x + b.x.value(at:t))/scale,"y":-(head.y + b.y.value(at:t))/scale]
             }
         }
-        if a.rotation != b.rotation {
+        if a.rotation != b.rotation, try !sparseScalar(a.rotation,b.rotation,nativePerUnit:{ _ in -Angle.deg2rad },offset:old.restAngle,
+                    channel:raw["anim_angle"],path:path+["anim_angle"],label:prefix+"旋转",
+                    read:{ $0.bones[i].anim.rotation }) {
             let rest = old.restAngle
             try sample([b.rotation],into:raw["anim_angle"],kind:"Val",path:path+["anim_angle"],
                        label:prefix+"旋转",read:{ [$0.bones[i].anim.rotation] }) {
@@ -908,8 +2352,13 @@ final class MohoOverlay {
             }
         }
         if a.scaleX != b.scaleX {
-            try sample([b.scaleX],into:raw["anim_scale"],kind:"Val",path:path+["anim_scale"],
-                       label:prefix+"骨长倍率",read:{ [$0.bones[i].anim.scaleX] }) { b.scaleX.value(at:$0) }
+            let target = path+["anim_scale"]
+            if try !sparseScalar(a.scaleX,b.scaleX,nativePerUnit:{ _ in 1 },range:0.01...20,
+                                 channel:raw["anim_scale"],path:target,label:prefix+"骨长倍率",
+                                 read:{ $0.bones[i].anim.scaleX },allowSampling:true) {
+                try sample([b.scaleX],into:raw["anim_scale"],kind:"Val",path:target,
+                           label:prefix+"骨长倍率",read:{ [$0.bones[i].anim.scaleX] }) { b.scaleX.value(at:$0) }
+            }
         }
         guard a.scaleY == b.scaleY else { throw Failure.unsupported }
         old.anim = b
@@ -918,19 +2367,39 @@ final class MohoOverlay {
     private func camera(_ a: inout CameraAnimation, _ b: CameraAnimation, _ raw: Obj) throws {
         let base = ["animated_values"], s = unit, c = Vec2(p.canvasWidth/2,unit)
         if a.x != b.x || a.y != b.y || a.useTrackCenter != b.useTrackCenter {
-            let z = try fixedZ(raw["camera_track"])
+            let z = try? fixedZ(raw["camera_track"])
             guard b.useTrackCenter || (b.x.isEmpty && b.y.isEmpty) else { throw Failure.dependency }
-            try sample([b.x,b.y],into:raw["camera_track"],kind:"Vec3",path:base+["camera_track"],
-                       label:"摄影机 · 位置 XY",read:{ [$0.camera.x,$0.camera.y] }) { t in
-                ["x":(b.x.value(at:t)-c.x)/s,"y":-(b.y.value(at:t)-c.y)/s,"z":z]
+            try vectorChannel([a.x,a.y],[b.x,b.y],channel:raw["camera_track"],path:base+["camera_track"],
+                              mode:.cameraPosition,label:"摄影机 · ",allowSampling:z != nil,
+                              read:{ [$0.camera.x,$0.camera.y] }) { t in
+                ["x":(b.x.value(at:t)-c.x)/s,"y":-(b.y.value(at:t)-c.y)/s,"z":z ?? 0]
             }
             a.x = b.x; a.y = b.y; a.useTrackCenter = b.useTrackCenter
         }
         if a.zoom != b.zoom {
-            let z = try fixedZ(raw["camera_track"])
-            guard z > 0.01 else { throw Failure.dependency }
-            try sample([b.zoom],into:raw["camera_zoom"],kind:"Val",path:base+["camera_zoom"],
-                       label:"摄影机 · 缩放",read:{ [$0.camera.zoom] }) { 2*b.zoom.value(at:$0)*z/3.732051 }
+            let target = base+["camera_zoom"], channel = raw["camera_zoom"]
+            if let z = try? fixedZ(raw["camera_track"]),z > 0.01 {
+                let units = 2*z/3.732051
+                if try !sparseScalar(a.zoom,b.zoom,nativePerUnit:{ _ in units },
+                                     channel:channel,path:target,label:"摄影机 · 缩放",
+                                     read:{ $0.camera.zoom },allowSampling:true) {
+                    try sample([b.zoom],into:channel,kind:"Val",path:target,
+                               label:"摄影机 · 缩放",read:{ [$0.camera.zoom] }) { b.zoom.value(at:$0)*units }
+                }
+            } else {
+                // Dynamic Z stays native. Only write values at existing zoom
+                // slots whose local replay uses the original, linear Z tape.
+                guard let position = raw["camera_track"] as? Obj,position["type"] as? String == "Vec3",
+                      Self.off(position["ref"]),Self.off(position["mute"]),
+                      let times = position["when"] as? [Int], let curves = position["interp"] as? [Obj],
+                      times.count == curves.count, times.first == 0,curves.allSatisfy(linearNativeKey)
+                else { throw Failure.dependency }
+                let depth = try MohoReader.Series(position,"z")
+                guard depth.frames == times,depth.values.allSatisfy({ $0 > 0.01 }),
+                      try sparseScalar(a.zoom,b.zoom,nativePerUnit:{ 2*depth.at($0)/3.732051 },
+                                       channel:channel,path:target,label:"摄影机 · 缩放",
+                                       read:{ $0.camera.zoom }) else { throw Failure.unsupported }
+            }
             a.zoom = b.zoom
         }
     }

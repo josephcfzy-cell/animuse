@@ -460,3 +460,106 @@ try IK.parentCut(boneID: skeleton[2047].id, parentID: skeleton[17].id, at: 0, in
 close(Pose(project: deep, time: 0).boneHead(skeleton[4095]), Vec2(30+40*4095,50))
 reject { try IK.parentCut(boneID: skeleton[17].id, parentID: skeleton[4095].id, at: 0, in: &deep) }
 print("PASS RigGraph \(checks) including nested switched IK, 120 Hz mirrored spring and 4096-deep import")
+
+do {
+    let start = checks
+    let engine = AppModel()
+    var p = Project(name:"Elbow squash")
+    p.fps = 120
+    p.duration = 2
+    let root = Bone(name:"Rig root",head:Vec2(50,80),restAngle:21)
+    var elbow = Bone(name:"Forearm",parentID:root.id,head:Vec2(50,7),length:60,restAngle:26)
+    let fingers = Bone(name:"Fingers",parentID:elbow.id,head:Vec2(60,8),length:15)
+    let other = Bone(name:"Other",parentID:root.id,head:Vec2(0,-80),length:20)
+    key(&elbow.anim.scaleX,[(0,1),(0.5,2),(1,0.5),(2,1)])
+    key(&elbow.anim.scaleY,[(0,1),(1,1.5),(2,0.6)])
+    p.bones = [other,fingers,elbow,root]  // authored order independent of hierarchy
+    engine.project = p
+    _ = try ProjectFile.decode(JSONEncoder().encode(p))
+    check(!String(decoding:try JSONEncoder().encode(p),as:UTF8.self).contains("squashStretch"),"legacy optional field absent")
+    let original = engine.project
+    try engine.applyChainEdit(.squashStretch(bone:elbow.id,strength:1))
+    let full = engine.project
+    check(engine.revisions == 1 && engine.paused && engine.selected == elbow.id,"native editor transaction")
+    check(full.bone(elbow.id)?.squashStretch == 1,"non-root bone owns constraint")
+    check(full.bones.filter { $0.id != elbow.id } == original.bones.filter { $0.id != elbow.id } &&
+          full.bone(elbow.id)?.anim == elbow.anim,"unrelated bones and original keys untouched")
+    check(engine.history.undo(current:full,time:0)?.0 == original,"undo precise")
+    check(engine.history.redo(current:original,time:0)?.0 == full,"redo precise")
+    let archive = URL(fileURLWithPath:CommandLine.arguments[1]).appendingPathComponent("Squash-Arbitrary-Bone.animuse-pack")
+    try ProjectPack.save(full,audioURL:nil,to:archive)
+    let reopened = try ProjectPack.load(Data(contentsOf:archive)).0
+    check(reopened == full,"native pack preserves intensity")
+    let bind = Pose(project:original,time:0)
+    for frame in 0...240 {
+        let t = full.frameClock.seconds(frame)
+        let old = Pose(project:original,time:t), posed = Pose(project:reopened,time:t)
+        let oldMatrix = old.boneWorld[elbow.id]!, matrix = posed.boneWorld[elbow.id]!
+        let sx = elbow.anim.scaleX.value(at:t), sy = elbow.anim.scaleY.value(at:t)
+        let x = matrix.applyVector(Vec2(1,0)), y = matrix.applyVector(Vec2(0,1))
+        check(abs(x.length-sx) < 1e-8 && abs(y.length-sy/sx) < 1e-8,"exact local longitudinal/transverse scale")
+        check(abs(abs(matrix.a*matrix.d-matrix.b*matrix.c)-sy) < 1e-8,"preserves local area at full strength")
+        close(posed.boneTail(elbow),old.boneTail(elbow))
+        close(posed.boneHead(fingers),matrix.apply(fingers.head))
+        close(posed.skinMatrix(forBone:elbow.id).apply(bind.boneRest[elbow.id]!.apply(Vec2(14,9))),matrix.apply(Vec2(14,9)))
+        close(posed.boneTail(other),old.boneTail(other))
+        same(matrix,oldMatrix * .scale(1,1/sx))
+    }
+
+    try engine.applyChainEdit(.squashStretch(bone:elbow.id,strength:0.5))
+    let half = Pose(project:engine.project,time:0.5).boneWorld[elbow.id]!
+    check(abs(half.applyVector(Vec2(0,1)).length-elbow.anim.scaleY.value(at:0.5)/sqrt(2)) < 1e-8,"half strength")
+    let beforeError = engine.project
+    for invalid in [-1,1.001,Double.infinity,Double.nan] {
+        reject { try engine.applyChainEdit(.squashStretch(bone:elbow.id,strength:invalid)) }
+        check(engine.project == beforeError,"invalid settings are atomic")
+    }
+    reject { try engine.applyChainEdit(.squashStretch(bone:UUID(),strength:1)) }
+    try engine.applyChainEdit(.squashStretch(bone:elbow.id,strength:0))
+    check(engine.project == original,"disable restores old poses, no new animation")
+    let safe = BoneSquashStretch.width(Vec2(0,2),strength:1)
+    check(safe == Vec2(0,64),"zero is bounded")
+    check(BoneSquashStretch.width(Vec2(-2,-3),strength:1) == Vec2(-2,-1.5),"mirrored signs")
+    check(BoneSquashStretch.width(Vec2(1e6,1),strength:1) == Vec2(1e6,1/32),"only width compensation is bounded")
+    var broken = full
+    broken.bones[broken.boneIndex(elbow.id)!].squashStretch = -1
+    reject { _ = try ProjectFile.decode(JSONEncoder().encode(broken)) }
+    broken = full
+    broken.bones[broken.boneIndex(elbow.id)!].isIKTarget = true
+    reject { _ = try ProjectFile.decode(JSONEncoder().encode(broken)) }
+
+    // Rotation and scale evaluated by a reusable action, not by the
+    // original mainline keys. The target still uses its own compensation.
+    var fromAction = full
+    fromAction.bones[fromAction.boneIndex(elbow.id)!].anim = BoneAnimation()
+    var scaleRecord = BoneAnimation()
+    key(&scaleRecord.scaleX,[(0,1),(0.5,2),(1,1)])
+    let action = ActionClip(name:"Reach",duration:1,bones:[elbow.id:scaleRecord],layers:[:])
+    try fromAction.storeAction(action)
+    try fromAction.linkAction(clipID:action.id,name:action.name,start:0,duration:1)
+    let actionScale = Pose(project:fromAction,time:0.5).boneWorld[elbow.id]!
+    check(abs(actionScale.applyVector(Vec2(1,0)).length-2) < 1e-8 &&
+          abs(actionScale.applyVector(Vec2(0,1)).length-0.5) < 1e-8,"action output drives compensation")
+
+    // The IK solver must model the same affine bases as rendered Pose.
+    // Independent target taken from non-collinear FK ground truth.
+    var looking = full
+    key(&looking.bones[looking.boneIndex(elbow.id)!].anim.rotation,[(0,11)])
+    key(&looking.bones[looking.boneIndex(fingers.id)!].anim.rotation,[(0,-37)])
+    let goal = Pose(project:looking,time:0.5).boneTail(fingers)
+    check(Pose(project:full,time:0.5).boneTail(fingers).distance(to:goal) > 1,"nontrivial IK solve")
+    var solved = full
+    try IK.configureChain(tipID:fingers.id,count:2,in:&solved)
+    try IK.keyChain(tipID:fingers.id,at:0.5,position:goal,influence:1,in:&solved)
+    let ik = Pose(project:solved,time:0.5)
+    close(ik.boneTail(fingers),goal,0.01)
+    check(abs(ik.boneWorld[elbow.id]!.applyVector(Vec2(0,1)).length-elbow.anim.scaleY.value(at:0.5)/2) < 1e-8,"IK uses compensated Y")
+    if let handle = solved.bone(fingers.id)?.ikTargetID {
+        reject { try solved.setBoneSquashStretch(handle,strength:1) }
+        var legacy = full
+        legacy.bones.append(Bone(id:handle,name:"Legacy handle",head:goal,length:10,isIKTarget:true))
+        legacy.bones[legacy.boneIndex(fingers.id)!].ikTargetID = handle
+        close(Pose(project:legacy,time:0.5).boneTail(fingers),goal,0.01)
+    } else { check(false,"expected handle") }
+    print("PASS bone-local squash/stretch, undo, pack, 241 evaluated frames, action and two IK paths: \(checks-start) assertions")
+}

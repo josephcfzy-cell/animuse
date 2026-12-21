@@ -110,6 +110,14 @@ extension Project {
             try edit(&channels)
             let result = channels.isEmpty ? nil : channels
             try SmartChannelTrack.validate(result, bones: ids, bone: target)
+            if property == .boneRotation {
+                let old = Set((bones[i].smartChannels ?? []).filter { $0.property == .boneRotation }.map(\.driver))
+                let next = Set((result ?? []).filter { $0.property == .boneRotation }.map(\.driver))
+                for driver in next.subtracting(old) {
+                    guard !SmartChannelTrack.closesRotationCycle(bones,driver:driver,target:target)
+                    else { throw SmartDialError.dependencyCycle }
+                }
+            }
             bones[i].smartChannels = result
         } else {
             guard let target else { throw SmartDialError.channel }
@@ -130,7 +138,7 @@ extension Project {
             guard let l = layer(target), property.canRecord(on:l,scope:scope) else { throw SmartDialError.paintAddress }
         }
         if let problem = property.optic?.issue(camera.multiplane) { throw problem }
-        if property.isPaint && scope == nil {
+        if (property.isPaint || property.isEffect) && scope == nil {
             guard let layer = layer(target), property.canRecord(on:layer) else { throw SmartDialError.channel }
         }
         if property == .boneRotation, let target,
@@ -138,14 +146,24 @@ extension Project {
            bones.contains(where: { $0.parentID == target && $0.ikTargetID != nil && $0.ikChain == nil }) {
             throw SmartDialError.invalidKey
         }
+        let keepImportedAngle = mohoOrigin != nil && (property == .boneX || property == .boneY)
         try editSmartChannels(target: target, property: property) { tracks in
             let i = tracks.firstIndex(where: { $0.driver == driver && $0.property == property && $0.scope == scope }) ?? tracks.count
             if i == tracks.count { tracks.append(SmartChannelTrack(driver: driver, property: property, stops: [], scope: scope)) }
+            if property == .layerVisibility {
+                guard easing == .linear, property.accepts(delta,layer:nil) else { throw SmartDialError.channel }
+                try tracks[i].stops.putStop(.displayGate(angle:angle,shown:delta == 1))
+                return
+            }
             var replacement = SmartChannelStop(angle:angle, delta:delta, easing:easing)
             // Changing a value must not silently replace an action's held cut
             // with an interpolated index, or discard an unchanged custom curve.
-            if let old = tracks[i].stops.first(where: { abs($0.angle - angle) <= 1e-7 }),
-               old.easing == easing || old.incoming?.hold == true { replacement.incoming = old.incoming }
+            if let old = tracks[i].stops.first(where: { abs($0.angle - angle) <= 1e-7 }) {
+                if old.easing == easing || old.incoming?.hold == true { replacement.incoming = old.incoming }
+                // A displayed/typed decimal can identify the imported
+                // signed stop without rewriting its exact angle.
+                if keepImportedAngle { replacement.angle = old.angle }
+            }
             try tracks[i].stops.putStop(replacement)
         }
     }
@@ -160,13 +178,31 @@ extension Project {
         }
     }
 
+    /// Toggle only the requested scalar track, retaining all stops and keys.
+    /// editSmartChannels validates the copy before publication, including
+    /// subsequent edits/removals that might otherwise break the seam.
+    mutating func setSmartFullTurn(target: UUID, driver: UUID, property: SmartProperty, enabled: Bool) throws {
+        try checkSmartDriver(driver)
+        guard property.supportsFullTurn else { throw SmartDialError.fullTurn }
+        try editSmartChannels(target:target,property:property) { tracks in
+            guard let i = tracks.firstIndex(where: { $0.driver == driver && $0.property == property && $0.scope == nil })
+            else { throw SmartDialError.missing }
+            tracks[i].fullTurn = enabled
+        }
+    }
+
+    func hasSmartFullTurn(_ driver: UUID) -> Bool {
+        layers.contains { $0.smartChannels?.contains(where: { $0.driver == driver && $0.fullTurn }) == true }
+    }
+
     /// Exact-time upsert: the editor's ordinary 1/60s hit slop would clobber
     /// adjacent keys in 120-fps materials. Verify the actual IK/FK result on
     /// a draft instead of reporting a key that an existing solver overrides.
     mutating func keySmartDriver(driver: UUID, angle: Double, time: Double, easing: Easing = .linear) throws {
         try checkSmartDriver(driver)
         guard time.isFinite, time >= 0, time <= duration else { throw SmartDialError.time }
-        guard abs(angle) <= 180, let i = boneIndex(driver) else { throw SmartDialError.angle }
+        guard angle.isFinite, abs(angle) <= 180 || (abs(angle) <= 3600 && hasSmartFullTurn(driver)),
+              let i = boneIndex(driver) else { throw SmartDialError.angle }
         var draft = self
         var track = bones[i].anim.rotation
         guard !track.isMuted else { throw SmartDialError.invalidKey }
@@ -277,7 +313,7 @@ extension Project {
     /// a later change to the action cannot overwrite hand-edited dial stops.
     @discardableResult
     mutating func recordSmartAction(_ id:UUID, on destination:SmartActionTake.Driver,
-                                    angle:Double) throws -> SmartActionTake {
+                                    angle:Double, replayDriverID:UUID? = nil) throws -> SmartActionTake {
         typealias Issue = SmartActionTake.Issue
         guard (0.01...180).contains(abs(angle)) else { throw SmartDialError.angle }
         let matches = actionList.filter { $0.id == id }
@@ -297,13 +333,16 @@ extension Project {
             let index = bones.filter { $0.tags.contains("smart-dial") }.count
             let x = canvasWidth * (0.1 + Double(index % 5) * 0.2)
             let y = canvasHeight * (0.86 - Double(index / 5 % 6) * 0.12)
-            var control = Bone(name:name, head:Vec2(x,y),
+            let controlID = replayDriverID ?? UUID()
+            guard bone(controlID) == nil else { throw Issue.duplicate }
+            var control = Bone(id:controlID, name:name, head:Vec2(x,y),
                                length:max(1,min(86,min(canvasWidth,canvasHeight) * 0.10)),
                                restAngle:-90, colorHex:"#0CB4A1", tags:["smart-dial"])
             control.controlLabel = name
             draft.bones.append(control)
             driver = control.id
         case .existing(let id):
+            guard replayDriverID == nil else { throw Issue.blocked }
             try checkSmartDriver(id)
             guard let b = bone(id), !b.isIKTarget, b.ikTargetID == nil, !chainOwnsRotation(id),
                   !bones.contains(where: { $0.parentID == id && $0.ikTargetID != nil && $0.ikChain == nil }),

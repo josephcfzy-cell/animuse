@@ -7,6 +7,7 @@ enum LocalRigTools {
         case pin(layer: UUID, name: String, center: Vec2, radius: Double)
         case movePin(id: UUID, time: Double, position: Vec2)
         case resizePin(layer: UUID, id: UUID, radius: Double)
+        case recenterPin(layer: UUID, id: UUID, center: Vec2, radius: Double)
         case removePin(layer: UUID, id: UUID)
         case chain(name: String, points: [Vec2])
     }
@@ -20,7 +21,7 @@ enum LocalRigTools {
             case .source: return "请选择本机矢量层或静态 PNG，不能使用逐点绑定、变形网格、补片、特效或受保护图层。"
             case .resolution: return "针骨半径过小，无法覆盖矢量控制点或位图网格。"
             case .duration: return "选择片长范围内的一帧和本机针骨。"
-            case .limit: return "叠加针场最多 8 个针骨，旧式矢量蒙皮最多 3 个、每条链需要 2–17 个点，工程不得超过 512 根骨骼。"
+            case .limit: return "叠加针场最多 16 个针骨，旧式矢量蒙皮最多 3 个、每条链需要 2–17 个点，工程不得超过 512 根骨骼。"
             }
         }
     }
@@ -73,6 +74,34 @@ enum LocalRigTools {
             if !layer.tags.contains("local-rig:weighted") { project.layers[i].tags.append("local-rig:weighted") }
             project.layers[i].weightOverrides = overrides
             return existing.anchor == nil ? [pin.id,anchor.id] : [pin.id]
+        case let .recenterPin(layerID,id,center,r):
+            guard valid(center),(8...2048).contains(r) else { throw Problem.point }
+            let i = try pinLayer(layerID,in:project)
+            let layer = project.layers[i]
+            guard let j = project.boneIndex(id),layer.boundBoneIDs.contains(id),
+                  project.bones[j].tags.contains(pinTag),
+                  project.bones[j].parentID == nil,project.bones[j].parentCuts == nil,
+                  !project.bones.contains(where:{ $0.parentID == id || $0.switchedParentIDs.contains(id) || $0.ikHandles.contains(id) }),
+                  !project.layers.contains(where:{ $0.id != layerID && $0.boundBoneIDs.contains(id) }),
+                  !project.linkedSceneList.contains(where:{ $0.bones.values.contains(id) })
+            else { throw Problem.source }
+            if layer.pinOverlayCount != nil {
+                try checkOverlay(layer,in:project)
+                guard layer.overlayPins.contains(id) else { throw Problem.source }
+            } else {
+                let group = try pinGroup(layer,in:project)
+                guard group.pins.contains(where:{ $0.id == id }) else { throw Problem.source }
+            }
+            try checkInfluence(center:center,radius:r,layer:layer)
+            // Move the rest-space center, not a pose key. The authored
+            // displacement tracks remain unchanged; absolute pin positions
+            // shift with the new center. Rebuild legacy weights atomically.
+            var draft = project
+            draft.bones[j].head = center
+            _ = try apply(.resizePin(layer:layerID,id:id,radius:r),in:&draft)
+            try ProjectFile.validate(draft)
+            project = draft
+            return [id]
         case let .resizePin(layerID,id,r):
             guard (8...2048).contains(r) else { throw Problem.point }
             let i = try pinLayer(layerID,in:project)
@@ -175,7 +204,7 @@ enum LocalRigTools {
         else { throw Problem.source }
         let l = p.layers[i]
         guard !l.tags.contains(where:{ $0.hasPrefix("animuse:linked:") }), !l.hasPointRig,
-              l.jointPatch == nil, !l.effectSettings.isActive, !l.hasCurvers else { throw Problem.source }
+              l.jointPatch == nil, !l.hasVisualEffects, !l.hasCurvers else { throw Problem.source }
         if l.kind == .image {
             guard l.isStaticRigBitmap(in:p), !p.layers.contains(where:{ $0.maskStencils.contains(where:{ $0.source == id }) })
             else { throw Problem.source }

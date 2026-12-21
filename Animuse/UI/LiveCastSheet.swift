@@ -60,7 +60,7 @@ struct LiveCastSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { m.close(); dismiss() }.accessibilityIdentifier("cast.close")
                 }
-                if m.phase == .review && !m.standalone {
+                if m.phase == .review {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("写入全部轨道") {
                             if m.apply(vm) { onCommit?(); dismiss() }
@@ -134,9 +134,9 @@ struct LiveCastSheet: View {
             } footer: {
                 Text("启动前请取得所有参与者同意。仅在本机采集所选输入，不保存或上传原图、录音或面部网格；模拟不用设备。")
             }
-            Section("独立播放器 · 无需绑定") {
-                Button("试播双人示例") { m.example() }.accessibilityIdentifier("cast.example")
+            Section("合演包") {
                 Button("打开合演包…") { selecting = true }.accessibilityIdentifier("cast.openFile")
+                Text("收到的表演在当前工程的演员上回放。工程里至少要有与包内轨数相同的带头部骨骼的角色。").font(.footnote)
             }
         }
         ForEach(0..<m.count, id: \.self) { i in
@@ -204,21 +204,14 @@ struct LiveCastSheet: View {
                     Toggle("轨 \(i+1) · \(LiveCast.countKeys(draft.clips[i])) 键",
                            isOn: Binding(get: { !m.muted.contains(i) }, set: { _ in m.mute(i) }))
                         .accessibilityIdentifier("cast.audition.\(i)")
-                    if !m.standalone {
-                        Button("补录 · " + draft.routes[i].source.title) { m.open(retake:i) }
-                            .buttonStyle(.bordered).accessibilityIdentifier("cast.retake.\(i)")
-                    }
+                    Button("补录 · " + draft.routes[i].source.title) { m.open(retake:i) }
+                        .buttonStyle(.bordered).accessibilityIdentifier("cast.retake.\(i)")
                 }
             }
         } header: { Text(m.origin) } footer: {
-            Text(m.standalone ? "仅在内置演员上播放，不会写入当前工程。拨杆动作映射到左上臂。" :
-                    "开关只影响试听。补录只启动该轨的输入，完整录一遍，其余轨保留。写入后可在动作库编辑各轨关键帧，全部写入可一步撤销。")
+            Text("开关只影响试听。补录只启动该轨的输入，完整录一遍，其余轨保留。写入后可在动作库编辑各轨关键帧，全部写入可一步撤销。")
         }
         Section {
-            if m.standalone {
-                Button("绑定到当前角色…") { m.reset(keepingPacket:true) }
-                    .accessibilityIdentifier("cast.toProject")
-            }
             Button("导出合演包…") {
                 do {
                     document = try LiveCastDocument(draft)
@@ -226,7 +219,7 @@ struct LiveCastSheet: View {
                 } catch { m.message = error.localizedDescription }
             }
             .accessibilityIdentifier("cast.export")
-            Button(m.standalone ? "退出独立播放" : "放弃并重试", role: .destructive) { m.reset() }
+            Button("放弃并重试", role: .destructive) { m.reset() }
                 .accessibilityIdentifier("cast.discard")
         } footer: {
             Text("合演包含全部角色的表演曲线，即使已关闭试听。分享前请取得同意。不含原画、工程名称、相机帧或录音。")

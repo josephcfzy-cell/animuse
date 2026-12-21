@@ -29,7 +29,7 @@ private final class RecoveryFixture: URLProtocol {
               let input = messages.first?["content"], payload["model"] as? String == "glm-5.4" else {
             fatalError("Unexpected recovery request")
         }
-        for secret in ["secret-project","secret-actor","token-test-only",MiMoOfflineProtocol.testKey,MiMoOfflineProtocol.phrase] {
+        for secret in ["secret-project","secret-actor","token-test-only",MiMoOfflineProtocol.testKey,MiMoOfflineProtocol.phrase,"林间有一束光。"] {
             precondition(!String(decoding:data,as:UTF8.self).contains(secret), "recovery leaked a private field")
         }
         let phase = !system.contains("pieces") ? "board" : input.hasPrefix("小狐") ? "fox" : "otter"
@@ -153,6 +153,51 @@ extension FilmAgentTests {
             check(vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil,"verified reopened film: \(vm.notes)")
         }
 
+        // A temporary loss of an assigned voice must stop *before* any
+        // more drawing requests. Newly preferred voices cannot silently
+        // recast the saved board on a later explicit resume.
+        let dialogue = brief + "，0秒 小狐台词：“听见了”；3秒 海獭台词：“听见了”"
+        let held = configured(), original = held.project
+        let a = HostVoiceInventory.a, b = HostVoiceInventory.b
+        let new = FilmVoiceCasting.Voice(id:"later",name:"丙",language:.mandarin,quality:3)
+        HTTP.script([.ok,.ok,.timeout,.ok])
+        await HostVoiceInventory.available.withValue([b,a]) { await run(held,dialogue) }
+        let firstVoice = try expect(held)
+        await HostVoiceInventory.available.withValue([b,new]) {
+            await held.continueConversationFilm(firstVoice,protocolClass:HTTP.self)
+        }
+        check(held.filmAgent.failure?.contains("恢复原音色") == true && HTTP.calls == ["board","fox","otter"] &&
+              held.commits == 0 && original == held.project,"no paid artwork retry without the original local voice")
+        let restored = try expect(held)
+        await HostVoiceInventory.available.withValue([a,new,b]) {
+            await held.continueConversationFilm(restored,protocolClass:HTTP.self)
+        }
+        let takes = held.filmAgent.steps.filter { $0.contains("本机语音 · 普通话") }
+        check(held.commits == 1 && HTTP.calls == ["board","fox","otter","otter"] &&
+              takes.count == 2 && takes[0].hasSuffix(" · 甲") && takes[1].hasSuffix(" · 乙") &&
+              MiMoOfflineProtocol.calls == 1, "restore takes in their original voices, no new Xiaomi request: \(held.notes)")
+        let dubbed = configured()
+        let words = "林间有一束光。"
+        let batch = brief + "，用小米 MiMo 配音，0秒 小狐台词：“"+words+"”；2秒 海獭台词：“"+words+"”；4秒 小狐台词：“"+words+"”"
+        HTTP.script([.ok,.ok,.timeout,.ok])
+        MiMoOfflineProtocol.script([.init(text:words,voice:"茉莉"),.init(text:words,voice:"冰糖")])
+        await run(dubbed,batch)
+        let dubbingHold = try expect(dubbed)
+        check(MiMoOfflineProtocol.calls == 0 && dubbed.filmAgent.voiceReview == nil,
+              "an interrupted visual job never leaks its unapproved paid dialogue")
+        let continuing = Task { await dubbed.continueConversationFilm(dubbingHold,protocolClass:HTTP.self) }
+        for _ in 0..<800 where dubbed.filmAgent.voiceReview == nil {
+            try await Task.sleep(nanoseconds:10_000_000)
+        }
+        guard let approval = dubbed.filmAgent.voiceReview else { throw DirectionFailure("No batch approval after recovery \(dubbed.notes)") }
+        check(approval.lines.map(\.text) == [words,words,words] && approval.lines.map(\.voice) == ["茉莉","冰糖","茉莉"] &&
+              approval.maximumRequests == 2 && MiMoOfflineProtocol.calls == 0 && dubbed.commits == 0,
+              "restored drawing keeps the exact jobs but binds fresh one-use batch approval")
+        dubbed.answerFilmVoice(approval.id,approved:true)
+        await continuing.value
+        check(HTTP.calls == ["board","fox","otter","otter"] && MiMoOfflineProtocol.calls == 2 &&
+              dubbed.project.audioArrangement?.fileClips.count == 3 && dubbed.commits == 1,
+              "only the missing drawing and approved unique speech reach the respective mocked providers")
         // Stale settings, a swapped document, revision, direct uncommitted
         // project edit and draft edit→revert must never reissue a request.
         for scenario in 0..<10 {

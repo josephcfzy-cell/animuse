@@ -181,8 +181,26 @@ func boundaryTests() throws {
     for url in bad { rejected { _ = try MohoExchange.load(url) } }
     rejected { _ = try MohoExchange.encode(Project()) }
     var p = try paperFlight()
-    p.duration = 121
-    rejected { _ = try MohoExchange.encode(p) }
+    for seconds in [119,120,121,600] {
+        p.duration = Double(seconds)
+        let written = try MohoExchange.encode(p)
+        let reopened = try MohoExchange.decode(written.bytes,name:"long").project
+        near(reopened.duration,p.duration)
+        check(!MohoPreflight.inspect(reopened).findings.contains { $0.code == "documentLimits" })
+    }
+    for rate in [24000,30000,60000] {
+        try p.setFrameRate(numerator:rate,denominator:1001)
+        p.duration = 600
+        let frames = Int(ceil(600 * Double(rate) / 1001))
+        let first = try MohoExchange.encode(p).preview.project
+        near(first.duration,p.frameClock.seconds(frames))
+        let second = try MohoExchange.encode(first).preview.project
+        near(second.duration,first.duration)
+        p.duration = p.frameClock.seconds(frames+1)
+        check(MohoPreflight.inspect(p).findings.contains { $0.code == "documentLimits" })
+        rejected { _ = try MohoExchange.encode(p) }
+    }
+    print("PASS W06 sparse long-document exchange, 119/120/121/600 s and 3 fractional boundaries")
     print("PASS deflated ZIP + raw JSON + nonzero Data slice + ignored scripts/links + \(bad.count+2) rejection paths")
 }
 
@@ -223,6 +241,21 @@ func nativeLossWarning() throws {
     var p = try paperFlight()
     let baseline = try MohoExchange.encode(p)
     check(!baseline.preview.notes.contains(where: { $0.contains("可编辑设置") }))
+    var referenced = p
+    let original = referenced.layers[0].id
+    let instance = try referenced.makeLayerReference(to:original)
+    let i = referenced.layerIndex(instance)!
+    referenced.layers[i].anim.x = track([(0,35),(24,68)])
+    referenced.layers[0].anim.y = track([(0,2),(24,20)])
+    let exported = try MohoExchange.encode(referenced)
+    check(exported.preview.notes.contains { $0.contains("实时图层引用") })
+    check(exported.preview.project.localLayerReferences.isEmpty)
+    check(exported.preview.project.layers.count == p.layers.count + 1)
+    guard let replica = exported.preview.project.layer(instance) else { fatalError("missing independent reference") }
+    near(replica.anim.x.value(at:1),68)
+    near(replica.anim.y.value(at:1),20)
+    check(referenced.localLayerReferences[instance]?.source == original)
+    print("PASS local reference exported as an independent Moho layer with loss notice and both axes intact")
     var risk = p
     var order = Track(defaultValue:0, isDiscrete:true)
     try order.putArtKey(time:0.5,value:2,ease:.linear)
@@ -267,8 +300,130 @@ func nativeLossWarning() throws {
     print("PASS six unsupported settings disclosed; local .moho readback excludes them; not desktop acceptance")
 }
 
+func newCopyVisibilityChecks() throws {
+    for (rate,denominator) in [(24,1),(24_000,1001),(30_000,1001)] {
+        // Static geometry isolates the visibility clock from unrelated
+        // point/transform resampling at the three different frame rates.
+        var p = Project(name:"Held exposure exchange")
+        p.canvasWidth = 640; p.canvasHeight = 360
+        try p.setFrameRate(numerator:rate,denominator:denominator)
+        let clock = p.frameClock
+        p.duration = clock.seconds(96)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#C34F31",
+            commands:Shapes.rect(Rect(minX:100,minY:80,maxX:200,maxY:160)))])
+        let plate = Layer(name:"Plate",kind:.vector,order:0,art:art,bounds:art.bounds)
+        let backdrop = Layer(name:"Backdrop",kind:.vector,order:1,art:art,bounds:art.bounds)
+        var container = Layer(name:"Exposure group",kind:.group,order:2)
+        let drawing = Layer(name:"Actor",kind:.vector,parentID:container.id,order:3,art:art,bounds:art.bounds)
+        let alternate = Layer(name:"Hidden actor",kind:.vector,parentID:container.id,order:4,art:art,bounds:art.bounds)
+        container.childIDs = [drawing.id,alternate.id]
+        p.layers = [plate,backdrop,container,drawing,alternate]
+        let group = container.id, leaf = drawing.id, hidden = alternate.id
+        p.layers[2].timelineBlock = TimelineBlock(start:clock.seconds(8),gates:[
+            .init(time:clock.seconds(4),shown:false),
+            .init(time:clock.seconds(12),shown:true),
+            .init(time:clock.seconds(24),shown:false),
+            .init(time:clock.seconds(36),shown:true)
+        ])
+        p.layers[3].timelineBlock = TimelineBlock(gates:[
+            .init(time:0,shown:false),.init(time:clock.seconds(16),shown:true),
+            .init(time:clock.seconds(48),shown:false),.init(time:clock.seconds(60),shown:true)
+        ])
+        p.layers[3].anim.opacity = Track(keys:[
+            Keyframe(time:0,value:0.25,easing:.linear),
+            Keyframe(time:clock.seconds(95),value:0.75,easing:.linear)
+        ])
+        p.layers[4].visible = false
+        p.layers[4].timelineBlock = TimelineBlock(gates:[.init(time:clock.seconds(30),shown:false)])
+        let saved = p
+        let output = try MohoExchange.encode(p)
+        let q = try MohoExchange.decode(output.bytes,name:"Visibility")
+        let raw = try MohoExchange.prepared(output.bytes).1
+        let top = raw["layers"] as? [MohoExchange.Object] ?? []
+        let children = top.first(where:{ $0["uuid"] as? String == group.uuidString.lowercased() })?["layers"] as? [MohoExchange.Object] ?? []
+        let row = children.first(where:{ $0["uuid"] as? String == leaf.uuidString.lowercased() })
+        let fx = row?["layer_effects"] as? MohoExchange.Object
+        let tape = MohoReader.VisibilityTape(fx?["visibility"])
+        check(tape?.frames == [0,17,49,61] && tape?.values == [false,true,false,true],
+              "New copy has sparse independent native Bool exposure keys")
+        check(row?["animated_layer_effects"] as? Bool == true)
+        check(output.preview.receipt?.counts["visibilityLayers"] == 3 &&
+              output.preview.receipt?.findings.contains(where:{ $0.code == "visibility" }) == false)
+        for id in [group,leaf,hidden] {
+            guard let before = p.layer(id),let after = q.project.layer(id) else { fatalError("missing visibility layer") }
+            check(before.visible == after.visible)
+            for frame in 0..<96 {
+                for fraction in [0.0,0.25,0.5,0.75] {
+                    let time = clock.seconds(frame)+fraction/clock.rate
+                    check((before.timelineBlock?.shown(at:time) ?? true) == (after.timelineBlock?.shown(at:time) ?? true),
+                          "New copy retains exposure at whole and subframes")
+                    near(before.anim.opacity.value(at:time),after.anim.opacity.value(at:time))
+                }
+            }
+        }
+        check(saved == p,"Clean copy never mutates the native document")
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(q.project))
+        check(reopened == q.project,"Imported native visibility tracks survive document reopening")
+        var unsupported = p
+        unsupported.layers[3].timelineBlock = TimelineBlock(gates:[.init(time:clock.seconds(2)+0.5/clock.rate,shown:false)])
+        let preflight = MohoPreflight.inspect(unsupported)
+        check(preflight.counts["visibilityLayers"] == 2 &&
+              preflight.findings.contains(where:{ $0.code == "visibility" && $0.level == .omitted && $0.count == 1 }))
+        var empty = unsupported
+        empty.layers[4].art = VectorArt(shapes:[])
+        let emptyReview = MohoPreflight.inspect(empty)
+        check(emptyReview.counts["visibilityLayers"] == 1 &&
+              emptyReview.findings.contains(where:{ $0.code == "visibility" && $0.count == 2 }),
+              "An omitted empty vector cannot be counted as exported visibility")
+        let downgraded = try MohoExchange.encode(unsupported)
+        check(downgraded.preview.notes.contains(where:{ $0.contains("非整帧") }) &&
+              downgraded.preview.project.layer(leaf)?.timelineBlock == nil,
+              "Unsupported subframe gate is explicitly disclosed, never rounded")
+    }
+    print("PASS clean-copy visibility: three frame clocks, sparse Bool keys, saved eye, independent alpha and unsupported gate warning; local readback only")
+}
+
+func composedMatteRefusal() throws {
+    let original = try MohoExchange.encode(paperFlight()).bytes
+    let url = work.appendingPathComponent("ComposedMatteSource.moho")
+    try original.write(to:url)
+    let p = try MohoExchange.load(url).project
+    guard let group = p.layers.first(where:{ $0.kind == .group }),
+          let target = p.layers.first(where:{ $0.isRenderable && $0.parentID == nil }) else {
+        fatalError("missing Moho baseline fixture")
+    }
+    let retained = try MohoOverlay.preview(p,original:url).output.bytes
+    check(!retained.isEmpty)
+    var direct = p
+    try GroupCompositeEdit.apply(target:group.id,isolate:true,blend:.normal,opacity:nil,at:0,in:&direct)
+    try MaskStackEdit.apply(.set(target:target.id,entries:[.init(source:group.id,composited:true)]),in:&direct)
+    var membership = p
+    try GroupCompositeEdit.apply(target:group.id,isolate:true,blend:.normal,opacity:nil,at:0,in:&membership)
+    let host = try GroupCompositeEdit.create(name:"合成来源父组",members:[target.id,group.id],in:&membership)
+    try GroupCompositeEdit.routeMask(target:host,policy:.init(seed:.hide,rules:[
+        .init(child:group.id,role:.compositeAddHidden)
+    ]),in:&membership)
+    for draft in [direct,membership] {
+        for overlay in [false,true] {
+            do {
+                if overlay { _ = try MohoOverlay.preview(draft,original:url) }
+                else { _ = try MohoExchange.encode(draft) }
+                check(false,"unsupported composited matte silently disappeared from Moho export")
+            } catch MohoExchange.Problem.compositeMatte {
+                check(true,"strict composited matte refusal")
+            }
+        }
+    }
+    let untouched = try Data(contentsOf:url)
+    check(untouched == original,"writeback refusal leaves original bytes intact")
+    print("PASS both composited matte modes explicitly refused by both Moho deliverers; original unchanged")
+}
+
+try composedMatteRefusal()
 try actionChecks()
+try longOrdinaryActionChecks()
 try nativeLossWarning()
+try newCopyVisibilityChecks()
 try boundaryTests()
 try sample()
 try rigCheck()
@@ -281,13 +436,19 @@ try railChecks()
 try overlayChecks()
 try physicsExchangeChecks()
 try pointRigChecks()
+try sharedLineWidthLegacyChecks()
 if let path = ProcessInfo.processInfo.environment["MOHO_COURSE_FIXTURES"] {
     try officialCourseChecks(URL(fileURLWithPath:path))
     try pointRigCourseChecks(URL(fileURLWithPath:path))
+    try sharedCourseWidthChecks(URL(fileURLWithPath:path))
 }
 if let path = ProcessInfo.processInfo.environment["MOHO_FIXTURES"] {
     try overlayPublic(URL(fileURLWithPath:path),names:["ball.moho","rocket.moho","skeleton.moho","hand puppet.moho","virus.moho","Check-Line.mohoproj","SlickObjectTransition.mohoproj"])
 }
 if let path = ProcessInfo.processInfo.environment["MOHO_SWITCH_FIXTURES"] {
     try overlayPublic(URL(fileURLWithPath:path),names:["ayman.moho","ep01_scene1_redwater.moho","ep02_sc01_open_loop_hook.moho"])
+}
+
+if let path = ProcessInfo.processInfo.environment["MOHO_SWITCH_RENAME_FIXTURES"] {
+    try sourceSwitchDrawingRenameChecks(URL(fileURLWithPath:path))
 }

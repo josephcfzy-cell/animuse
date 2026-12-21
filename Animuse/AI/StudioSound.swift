@@ -32,7 +32,7 @@ enum StudioSound: String, CaseIterable, StudioOperation {
     var spec: String {
         switch self {
         case .stretch:
-            return "Exact 混音片段N 保调伸缩到第K帧 (shape fit, to K absolute exclusive project frame 1..28800), or 混音片段N 恢复原速 (shape reset, to 0). target existing clip slot string 1..24. Unpaired clips only; source 0.08..60s, result >=0.08s and 0.5..2x length. Offline pitch compensation; no file or print."
+            return "Exact 混音片段N 保调伸缩到第K帧 (shape fit, to K absolute exclusive project frame 1..28800), or 混音片段N 恢复原速 (shape reset, to 0). target existing clip slot string 1..\(AudioArrangement.maximumClips). Unpaired clips only; source 0.08..60s, result >=0.08s and 0.5..2x length. Offline pitch compensation; no file or print."
         case .bus:
             return "Exact 新建混音总线N「name」/混音总线N 改名「name」/删除混音总线N. target bus1..bus8 fixed slot, shape create|rename (text unique name 1..32 chars) or remove (no text, reroutes members direct). No print."
         case .route:
@@ -98,7 +98,7 @@ enum StudioSound: String, CaseIterable, StudioOperation {
             if !(p.duration > 0 && p.duration <= 120) { return "needs_short_mix" }
             if self != .mixKey && !mix.clips.contains(where: { $0.automation != nil }) &&
                 !mix.busList.contains(where: { $0.automation != nil }) { return "needs_mix_key" }
-            return nil // An edit is legal even with all 24 slots occupied.
+            return nil // An edit is legal even with all slots occupied.
         }
         if mix.clips.count >= Mix.maximumClips { return "mixer_full" }
         return p.duration > 0 && p.duration <= 120 ? nil : "needs_short_mix"
@@ -306,7 +306,7 @@ enum StudioSound: String, CaseIterable, StudioOperation {
             out.append("工程增益键 \(b.automation?.gain.count ?? 0) · 声像键 \(b.automation?.pan.count ?? 0)")
         }
         if mix.soloing { out.append("独奏中：直出和未独奏总线不发声，静音优先。") }
-        for (i,c) in mix.clips.prefix(24).enumerated() {
+        for (i,c) in mix.clips.prefix(Mix.maximumClips).enumerated() {
             let type = c.score.map { "\($0.kind.title) \($0.bpm) BPM 根音 \($0.root) 避让 \($0.duck)" } ?? "文件声源"
             out.append("\(i+1). \(type) · \(c.start)s 起 · \(c.length)s · 增益 \(c.gain) · 声像 \(c.pan)" + (c.muted ? " · 静音" : ""))
             if let n = c.stretchedSamples {
@@ -359,7 +359,7 @@ enum StudioSound: String, CaseIterable, StudioOperation {
     static func hints(_ p:Project) -> [String] {
         let mix = p.audioArrangement ?? Mix()
         let source = p.audio == nil ? "none" : mix.containsCurrentMaster(p.audio) ? "represented" : "unstaged"
-        var hints = ["mix_master=\(source), clips=\(mix.clips.count)/24, pending_lines=\(p.voiceCues?.count ?? 0), level_mapping=\(p.microphoneDial != nil), pad_mapping=\(p.controllerDial != nil)"]
+        var hints = ["mix_master=\(source), clips=\(mix.clips.count)/\(Mix.maximumClips), pending_lines=\(p.voiceCues?.count ?? 0), level_mapping=\(p.microphoneDial != nil), pad_mapping=\(p.controllerDial != nil)"]
         let stretches = mix.clips.enumerated().compactMap { i,c in
             c.stretchedSamples.map { "\(i+1):\(c.sourceFrames)>\($0)" }
         }
@@ -504,7 +504,7 @@ extension StudioSound {
             lane(.gain) + " " + lane(.pan)
     }
 
-    /// Keep the relevant slot visible even for a 24-clip editor. Never
+    /// Keep the relevant slot visible even for a full mixer. Never
     /// include the source name, external reference, filename or voice text.
     static func namedMixHint(_ prompt:String,in p:Project) -> String? {
         if let mix = p.audioArrangement,

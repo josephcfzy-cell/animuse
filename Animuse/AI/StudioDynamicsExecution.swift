@@ -14,12 +14,80 @@ extension StudioDynamics {
             return (t,"bad studio arguments")
         }
         let bad = "bad " + rawValue
-        guard prerequisite(in:p) == nil else { return (t,bad) }
+        // The source/receiver finder is deliberately coarse. Once the caller
+        // names its mask endpoints, run the native edit and return its reason.
+        guard self == .mask || prerequisite(in:p) == nil else { return (t,bad) }
         var draft = p, status = "ok"
         func layer(_ name: String) -> UUID? { StudioActions.exactLayer(name,in:p)?.id }
         func bone(_ name: String) -> UUID? { StudioActions.exactBone(name,in:p)?.id }
         do {
             switch self {
+            case .transition:
+                guard let root = bone(a.target) else { return (t,bad) }
+                if a.shape == "rotationGroup" {
+                    let rest = a.switchTo.components(separatedBy:",")
+                    let ids = rest.compactMap(bone)
+                    guard ids.count == rest.count else { return (t,bad) }
+                    status = try CurveStudio.repairRotationTransition([root]+ids,first:Int(a.from),last:Int(a.to),cut:Int(a.value),
+                        maxStep:a.x,maxDelta:a.y,maxShift:a.size,in:&draft)
+                } else if a.shape == "plantedRoot" {
+                    guard let left = bone(a.text),let right = bone(a.switchTo) else { return (t,bad) }
+                    status = try CurveStudio.repairTransition(root:root,first:Int(a.from),last:Int(a.to),cut:Int(a.value),
+                        maxCrossing:a.x,maxVelocityDelta:a.y,maxShift:a.size,feet:[left,right],contactTolerance:a.moveX,in:&draft)
+                } else {
+                    status = try CurveStudio.repairTransition(root:root,first:Int(a.from),last:Int(a.to),cut:Int(a.value),
+                        maxCrossing:a.x,maxVelocityDelta:a.y,maxShift:a.size,in:&draft)
+                }
+            case .support:
+                guard let center = bone(a.target),let left = bone(a.text),let right = bone(a.switchTo) else { return (t,bad) }
+                let schedule = CurveStudio.SupportSchedule(left:Int(a.from)...Int(a.to),right:Int(a.x)...Int(a.y))
+                if a.shape == "contactSupport" {
+                    status = try CurveStudio.repairSupportContacts(center:center,left:left,right:right,schedule:schedule,
+                        floorY:a.floorY,tolerance:a.value,halfWidth:a.size,maxShift:a.moveX,maxFootShift:a.moveY,in:&draft)
+                } else {
+                    status = try CurveStudio.repairSupport(center:center,left:left,right:right,schedule:schedule,
+                        floorY:a.floorY,tolerance:a.value,halfWidth:a.size,maxShift:a.moveX,in:&draft)
+                }
+            case .handoff:
+                guard let prop = bone(a.target),let giver = bone(a.text),let receiver = bone(a.switchTo) else { return (t,bad) }
+                status = try CurveStudio.handoff(prop:prop,giver:giver,receiver:receiver,frame:Int(a.from),tolerance:a.value,in:&draft)
+            case .plant:
+                guard let id = bone(a.target) else { return (t,bad) }
+                let boneReference = ["boneContact","mutualContact","gaitDrift"].contains(a.shape)
+                let reference = a.switchTo.isEmpty || boneReference ? nil : layer(a.switchTo)
+                guard a.switchTo.isEmpty || boneReference || reference != nil else { return (t,bad) }
+                if a.shape == "gaitDrift" {
+                    guard let second = bone(a.switchTo) else { return (t,bad) }
+                    status = try CurveStudio.repairGaitDrift(left:id,right:second,first:Int(a.from),last:Int(a.to),
+                        floorY:a.floorY,floorTolerance:a.size,maxSpeed:a.x,minRun:Int(a.hold),
+                        driftTolerance:a.value,maxShift:a.moveX,in:&draft)
+                } else if a.shape == "mutualContact" {
+                    guard let second = bone(a.switchTo) else { return (t,bad) }
+                    status = try CurveStudio.repairMutualContact(id,second,first:Int(a.from),last:Int(a.to),
+                        tolerance:a.value,maxShift:a.x,in:&draft)
+                } else if a.shape == "boneContact" {
+                    guard let source = bone(a.switchTo) else { return (t,bad) }
+                    status = try CurveStudio.repairPlant(tipID:id,referenceBoneID:source,
+                        first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft).summary
+                } else if a.shape == "gripGroup" {
+                    let names = a.text.components(separatedBy:",")
+                    let others = names.compactMap { bone($0) }
+                    guard let reference,others.count == names.count,
+                          let offsets = StudioDynamics.gripOffsets(a.hint,count:names.count+1) else { return (t,bad) }
+                    status = try CurveStudio.repairPlantGroup([id]+others,reference:reference,offsets:offsets,
+                        first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft)
+                } else if a.shape == "plantGroup" {
+                    let names = a.text.components(separatedBy:",")
+                    let others = names.compactMap { bone($0) }
+                    guard others.count == names.count else { return (t,bad) }
+                    status = try CurveStudio.repairPlantGroup([id]+others,first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft)
+                } else if a.shape == "dualGrip" {
+                    guard let reference,let second = bone(a.text) else { return (t,bad) }
+                    status = try CurveStudio.repairDualGrip(id,second,reference:reference,firstOffset:Vec2(a.x,a.y),
+                        secondOffset:Vec2(a.moveX,a.moveY),first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft)
+                } else {
+                    status = try CurveStudio.repairPlant(tipID:id,referenceID:reference,first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft).summary
+                }
             case .cloth:
                 guard let settings = args.clothSettings, let id = layer(a.target) else { return (t,bad) }
                 let circle = a.switchTo.isEmpty ? nil : layer(a.switchTo)
@@ -30,16 +98,20 @@ extension StudioDynamics {
                 guard let source = bone(a.switchTo), let follower = bone(a.target), let mode = args.springMode
                 else { return (t,bad) }
                 let settings = SpringFollow.Settings(source:source,follower:follower,mode:mode,first:Int(a.from),last:Int(a.to),
-                    delay:Int(a.rotate),gain:a.intensity,mass:a.value,stiffness:a.stiffness,damping:a.moveY,wind:a.x,gravity:a.y)
+                    delay:Int(a.rotate),gain:a.intensity,mass:a.value,stiffness:a.stiffness,damping:a.moveY,wind:a.x,gravity:a.y,
+                    gusts:args.springGusts)
                 do { status = try SpringFollow.bake(settings,in:&draft) }
                 catch { return (t,bad + ": " + error.localizedDescription) }
             case .rigid:
                 var settings = RigidStage.Settings(first:Int(a.from),last:Int(a.to),wind:a.x,gravity:a.y,
                                                    restitution:a.value,friction:a.moveX)
                 settings.rolling = a.hint == "roll"
+                settings.boundary = args.rigidBoundary
+                settings.link = args.rigidLink
                 for (name,body) in zip(args.names,args.colliders) {
                     guard let id = layer(name) else { return (t,bad) }
-                    settings.bodies.append(.init(id:id,proxy:body.proxy,mass:body.mass,velocity:body.velocity))
+                    settings.bodies.append(.init(id:id,proxy:body.proxy,mass:body.mass,velocity:body.velocity,
+                                                 spin:body.spin,followsKeys:body.followsKeys))
                 }
                 do { status = try RigidStage.bake(settings,in:&draft).summary }
                 catch { return (t,bad + ": " + error.localizedDescription) }
@@ -66,6 +138,20 @@ extension StudioDynamics {
                 } else if self == .dropProgress {
                     try draft.removePathProgress(target:id,time:a.from)
                 } else { try draft.clearPathFollow(target:id) }
+            case .mask where Self.isMaskRevision(a):
+                let target = try Self.reviseMask(a,in:&draft)
+                guard let row = draft.layer(target) else { return (t,bad) }
+                if a.shape == "plate" {
+                    guard let reflection = MaskStackEdit.PupilPlateRegistration.Reflection(rawValue:a.hint)
+                    else { return (t,bad) }
+                    status = "「\(a.switchTo)」固定旋转 \(Int(a.rotate))° · \(reflection.label)；不修改蒙版栈及原始图像"
+                } else if a.shape == "plate_offset" {
+                    status = "「\(a.switchTo)」沿画布 X \(a.moveX)、Y \(a.moveY) 像素偏移；保留旋转、镜像、关键帧及图像"
+                } else if a.shape == "strength" {
+                    status = "「\(a.switchTo)」强度 \(a.opacity)；其余 \(row.maskStencils.count-1) 项、顺序和来源不变"
+                } else {
+                    status = "「\(a.switchTo)」移动到「\(a.text)」\(a.shape == "after" ? "之后" : "之前")；保留全部 \(row.maskStencils.count) 项和设置"
+                }
             case .mask,.unmask:
                 guard let id = layer(a.target), let art = draft.layer(id) else { return (t,bad) }
                 if self == .unmask {
@@ -76,7 +162,8 @@ extension StudioDynamics {
                     for item in args.mattes {
                         guard let source = layer(item.name) else { return (t,bad) }
                         entries.append(.init(source:source,operation:item.operation,inverted:item.inverted,opacity:item.opacity,
-                                             excludeStrokes:item.excludeStrokes ? true : nil,expandPixel:item.expandPixel ? true : nil))
+                                             excludeStrokes:item.excludeStrokes ? true : nil,expandPixel:item.expandPixel ? true : nil,
+                                             composited:item.composited ? true : nil))
                     }
                     guard entries != art.maskStencils else { return (t,"bad unchanged edit") }
                     try MaskStackEdit.apply(.set(target:id,entries:entries),in:&draft)
@@ -84,6 +171,8 @@ extension StudioDynamics {
                     let fill = args.mattes.filter(\.excludeStrokes).map(\.name)
                     if !fill.isEmpty { status += "；只采样填充、排除描边：" + fill.joined(separator:"、") }
                     else if art.maskStencils.contains(where:{ $0.excludeStrokes == true }) { status += "；全部计入描边" }
+                    let composite = args.mattes.filter(\.composited).map(\.name)
+                    if !composite.isEmpty { status += "；采样完整组合成 Alpha：" + composite.joined(separator:"、") }
                     let grown = args.mattes.filter(\.expandPixel).map(\.name)
                     if !grown.isEmpty { status += "；外扩一像素：" + grown.joined(separator:"、") }
                     else if art.maskStencils.contains(where:{ $0.expandPixel == true }) { status += "；取消外扩" }
@@ -116,8 +205,16 @@ extension StudioDynamics {
             case .curves: status = try CurveStudio.group(a.target,channels:args.names,in:&draft)
             case .removeGroup: status = try CurveStudio.remove(a.target,in:&draft)
             case .transform:
-                status = try CurveStudio.transform(a.target,from:a.from,to:a.to,shift:a.x,stretch:a.y,
-                                                   gain:a.moveX,offset:a.moveY,in:&draft)
+                if a.shape == "snapFrames" {
+                    status = try CurveStudio.apply(.snapFrames,a.target,from:a.from,to:a.to,in:&draft)
+                } else if a.shape == "removeRedundant" {
+                    status = try CurveStudio.removeRedundantGroup(a.target,from:a.from,to:a.to,in:&draft)
+                } else if a.shape == "smoothValues" {
+                    status = try CurveStudio.smoothGroup(a.target,from:a.from,to:a.to,strength:a.moveX,in:&draft)
+                } else {
+                    status = try CurveStudio.transform(a.target,from:a.from,to:a.to,shift:a.x,stretch:a.y,
+                                                       gain:a.moveX,offset:a.moveY,in:&draft)
+                }
             case .handles:
                 status = try CurveStudio.handles(a.target,from:a.from,to:a.to,cp1:Vec2(a.x,a.y),
                                                  cp2:Vec2(a.moveX,a.moveY),in:&draft)
@@ -162,7 +259,13 @@ extension StudioDynamics {
                 else { try TraceTintEdit.apply(.reset(side:side),in:&draft) }
                 status = side.title
             }
-        } catch { return (t,bad) }
+        } catch {
+            if (self == .mask || self == .unmask),
+               error is MaskStackEdit.Problem || error is CompositeMaskGraph.Problem || error is MemberMask.Problem {
+                return (t,bad + ": " + error.localizedDescription)
+            }
+            return (t,bad)
+        }
         guard draft != p else { return (t,"bad unchanged edit") }
         p = draft
         return (t,status)

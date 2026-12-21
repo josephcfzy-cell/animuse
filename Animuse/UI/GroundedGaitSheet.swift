@@ -20,6 +20,11 @@ struct GroundedGaitSheet: View {
     @State private var bounce = 2.0
     @State private var overlap = 0.1
     @State private var swing = 20.0
+    @State private var farLeads = false
+    @State private var easedTravel = false
+    @State private var autoReach = false
+    @State private var repairContact = false
+    @State private var balanceAssist = false
     @State private var review: GroundedGaitReview?
     @State private var job: Task<Void, Never>?
     @State private var problem = ""
@@ -42,12 +47,13 @@ struct GroundedGaitSheet: View {
     }
 
     private var spec: GroundedGaitSpec? {
-        guard let root, let near, let far, near != far, last <= limit, last - first >= 4 * steps,
+        guard let root, let near, let far, near != far, last <= limit, last - first >= (easedTravel ? 6 : 4) * steps,
               distance > 0, lift > 0, bounce >= 0 else { return nil }
         return GroundedGaitSpec(root: root, nearShin: near, farShin: far, nearFoot: nearFoot, farFoot: farFoot,
                                 first: first, last: last, distance: left ? -distance : distance, ankleY: ankleY,
                                 steps: steps, lift: lift, bounce: bounce, overlap: overlap, nearArm: nearArm,
-                                farArm: farArm, swing: nearArm == nil && farArm == nil ? 0 : swing)
+                                farArm: farArm, swing: nearArm == nil && farArm == nil ? 0 : swing,
+                                farLeads:farLeads,easedTravel:easedTravel,autoReach:autoReach,repairContact:repairContact,balanceAssist:balanceAssist)
     }
 
     var body: some View {
@@ -71,7 +77,7 @@ struct GroundedGaitSheet: View {
                             .accessibilityIdentifier("gait.review")
                     }
                 } footer: {
-                    Text("每步至少 4 帧。只在所选骨骼的空白通道区间生成普通关键帧。没有后续键时保留离场姿势。")
+                    Text("匀速每步至少 4 帧；缓起缓停至少 6 帧。只在所选骨骼的空白通道区间生成普通关键帧。没有后续键时保留离场姿势。")
                 }
             }
             if !problem.isEmpty { Text(problem).foregroundStyle(Theme.red) }
@@ -143,8 +149,36 @@ struct GroundedGaitSheet: View {
 
     private var style: some View {
         Section {
+            Picker("起步前支撑脚",selection:$farLeads) {
+                Text("近脚").tag(false)
+                Text("远脚").tag(true)
+            }.pickerStyle(.segmented).accessibilityIdentifier("gait.lead")
+            Picker("步态节奏",selection:$easedTravel) {
+                Text("匀速").tag(false)
+                Text("缓起缓停").tag(true)
+            }.pickerStyle(.segmented).accessibilityIdentifier("gait.pacing")
+            Text("节奏统一作用于根骨位移、落脚、摆臂和起伏，保持落脚点不滑移。")
+                .font(.caption2).foregroundStyle(.secondary)
             number("抬脚 · px", $lift)
             number("身体起伏 · px", $bounce)
+            Toggle("平衡辅助 · 有限横向补偿",isOn:$balanceAssist)
+                .accessibilityIdentifier("gait.balanceAssist")
+            if balanceAssist {
+                Text("支撑期小幅修正根骨 X，保持首尾、脚印和腾空帧；两类累计越界距离均不恶化且至少一项改善才采用。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Toggle("修复滑步 · 支撑半帧",isOn:$repairContact)
+                .accessibilityIdentifier("gait.repairContact")
+            if repairContact {
+                Text("仅为同一脚印的相邻支撑帧插入必要旋转键；复查不合格则拒绝写入，不改变走位与摆臂。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Toggle("自动调胯 · 双腿可达域",isOn:$autoReach)
+                .accessibilityIdentifier("gait.autoReach")
+            if autoReach {
+                Text("保持世界脚印与水平节奏，只在两腿共同可达范围内微调根骨高度；最多短腿总长的 25%。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             LabeledContent("两脚交接", value: overlap.formatted(.percent.precision(.fractionLength(0))))
             Slider(value: $overlap, in: -0.35...0.35, step: 0.05)
         } header: {
@@ -169,6 +203,24 @@ struct GroundedGaitSheet: View {
             LabeledContent("已验证", value: "\(r.frames) 帧 · \(r.keys) 个新键")
             LabeledContent("双支撑 / 腾空", value: "\(r.doubleSupport) / \(r.airborne) 帧")
             LabeledContent("最大踝点误差", value: String(format: "%.5f px", r.maxError))
+            LabeledContent("支撑帧间中点抽检",value:"\(r.midpointChecks) 脚次 · 缺失 \(r.midpointMissing)")
+            if r.midpointChecks > 0 {
+                LabeledContent("最大踝/趾漂移",value:String(format:"%.4f px",r.maxMidpointDrift))
+                if let f = r.worstMidpointAfterFrame {
+                    LabeledContent("最大漂移位置",value:"F\(f)+0.5")
+                }
+                LabeledContent("最大脚骨角误差",value:String(format:"%.4f°",r.maxMidpointFootAngle))
+            }
+            if let before = r.driftBeforeRepair {
+                LabeledContent("修复滑步",value:"\(r.repairedMidpoints) 脚次 · \(r.repairKeys) 个半帧键")
+                LabeledContent("修复前 → 后",value:String(format:"%.4f → %.4f px",before,r.maxMidpointDrift))
+            }
+            if draft.spec.autoReach {
+                LabeledContent("自动调胯",value:String(format:"%d 帧 · %.3f px",r.adjustedFrames,r.maxRootAdjustment))
+            }
+            LabeledContent("起步支撑 / 节奏",value:(draft.spec.farLeads ? "远脚" : "近脚")+" / "+(draft.spec.easedTravel ? "缓起缓停" : "匀速"))
+            let elapsed = draft.result.frameClock.seconds(draft.spec.last)-draft.result.frameClock.seconds(draft.spec.first)
+            LabeledContent("平均步频 / 步距",value:String(format:"%.1f 步/秒 · %.1f px",Double(draft.spec.steps)/elapsed,abs(draft.spec.distance)/Double(draft.spec.steps)))
             Button("确认写入") {
                 do {
                     guard let spec else { throw GroundedGaitError.stale }
@@ -178,7 +230,27 @@ struct GroundedGaitSheet: View {
             }.accessibilityIdentifier("gait.commit")
             Button("返回修改", role: .cancel) { review = nil }
         } footer: {
-            Text("已核对骨骼坐标。自绘鞋底、蒙版、图层动画与摄影机仍需在画布复查。")
+            Text("已核对整数帧骨骼坐标，并抽检同一脚印相邻帧的中点；不是连续零滑步证明。自绘鞋底、蒙版、图层动画与摄影机仍需在画布复查。")
+        }
+        Section {
+            let b = r.balance
+            if let assist = r.balanceAssistSummary {
+                Text(assist).font(.caption).foregroundStyle(.secondary)
+            }
+            LabeledContent("参与骨段 / 重心缺失帧",value:"\(b.segmentCount) / \(b.missingCenters)")
+            LabeledContent("支撑帧",value:"\(b.supportedFrames)")
+            LabeledContent("静态越界 / 有效帧",value:"\(b.staticOutside) / \(b.staticChecks)")
+            if let m = b.worstStatic {
+                LabeledContent("静态最小余量",value:String(format:"%+.3f px",m.value)+" @F\(m.frame)")
+            }
+            LabeledContent("外推越界 / 有效帧",value:"\(b.dynamicOutside) / \(b.dynamicChecks)")
+            if let m = b.worstDynamic {
+                LabeledContent("外推最小余量",value:String(format:"%+.3f px",m.value)+" @F\(m.frame)")
+            }
+        } header: {
+            Text("侧面重心代理 · 支撑评估")
+        } footer: {
+            Text("等线密度骨段，支撑区取着地踝至趾的水平范围；缺少脚骨时取踝点。外推参考重力 600 px/s²，负余量仅提示越界，不判定跌倒、不改变动画，也不是人体动力学验收。")
         }
         Section("着地帧 · 世界脚印") {
             ForEach(r.contacts.indices, id: \.self) { i in

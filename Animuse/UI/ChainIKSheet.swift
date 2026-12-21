@@ -21,7 +21,7 @@ struct ChainIKSheet: View {
 
     private var tips: [Bone] {
         vm.project.orderedBones.filter { tip in
-            !tip.isIKTarget && vm.project.ikJoints(for: tip, length: 3).count == 3
+            !tip.isIKTarget && vm.project.ikJoints(for: tip, length: 2).count == 2
         }
     }
     private var tip: Bone? { vm.project.bone(selected) }
@@ -35,7 +35,7 @@ struct ChainIKSheet: View {
             }
             .accessibilityIdentifier("chainIK.tip")
             if let tip {
-                Stepper("向上包含 \(count) 段", value: $count, in: 3...maxCount(tip))
+                Stepper("向上包含 \(count) 段", value: $count, in: 2...maxCount(tip))
                 let chain = vm.project.ikJoints(for: tip, length: count)
                 Text(chain.reversed().map(\.name).joined(separator: " → "))
                     .font(.footnote).foregroundStyle(.secondary)
@@ -92,7 +92,7 @@ struct ChainIKSheet: View {
         NavigationStack {
             Form {
                 if tips.isEmpty {
-                    Text("在骨骼面板选择一根根骨骼，连续添加至少两根子骨骼，再选择末端。")
+                    Text("在骨骼面板选择一根根骨骼，添加至少一根子骨骼，再选择末端。")
                         .foregroundStyle(.secondary)
                 } else {
                     chainConfiguration
@@ -138,17 +138,17 @@ struct ChainIKSheet: View {
     }
 
     private func maxCount(_ bone: Bone) -> Int {
-        (3...16).reversed().first { vm.project.ikJoints(for: bone, length: $0).count == $0 } ?? 3
+        (2...16).reversed().first { vm.project.ikJoints(for: bone, length: $0).count == $0 } ?? 2
     }
 
     private func load() {
         guard let tip else { return }
-        count = tip.ikChain?.count ?? 3
+        count = tip.ikChain?.count ?? min(3,maxCount(tip))
         influence = tip.ikChain?.influence.value(at: vm.currentTime) ?? 1
         let active = tip.ikTargets(at:vm.currentTime)
         if !active.contains(where:{ $0.id == editingHandle }) { editingHandle = active.first?.id }
         let event = tip.ikChain?.cuts.first { abs($0.time-vm.currentTime) <= 1e-8 }
-        mixTargets = event?.targets ?? (active.count <= 8 ? active : Array(active.prefix(1)))
+        mixTargets = event?.targets ?? active
         // The editor accepts relative numbers. For an interpolated list the
         // tiny fading tails may be below the allowed authored minimum.
         if event == nil, let maxWeight = mixTargets.map(\.weight).max(), maxWeight > 0 {
@@ -322,10 +322,19 @@ struct ChainIKSheet: View {
         }
         return Section {
             DisclosureGroup("设置实时牵引与目标过渡") {
+                if mixTargets.count > IKChain.targetLimit {
+                    Text("过渡中的两组手柄共 \(mixTargets.count) 个。请到过渡结束帧再编辑，单组最多 \(IKChain.targetLimit) 个。")
+                        .foregroundStyle(.orange)
+                }
+                let sum = mixTargets.reduce(0.0) { $0+$1.weight }
                 ForEach(mixTargets) { row in
                     HStack {
                         Text(vm.project.bone(row.id)?.name ?? "缺失")
                         Spacer()
+                        if sum.isFinite && sum > 0 && row.weight > 0 {
+                            Text((row.weight/sum).formatted(.percent.precision(.fractionLength(1))))
+                                .font(.caption.monospacedDigit())
+                        }
                         TextField("相对权重",value:weight(row.id),format:.number.precision(.fractionLength(0...3)))
                             .textFieldStyle(.roundedBorder).keyboardType(.decimalPad).frame(maxWidth:88)
                             .accessibilityLabel((vm.project.bone(row.id)?.name ?? "手柄") + "的相对权重")
@@ -335,7 +344,7 @@ struct ChainIKSheet: View {
                         .buttonStyle(.borderless)
                     }
                 }
-                if mixTargets.count < 8 && !choices.isEmpty {
+                if mixTargets.count < IKChain.targetLimit && !choices.isEmpty {
                     Menu("加入已有独立手柄") {
                         ForEach(choices) { h in Button(h.name) { mixTargets.append(.init(id:h.id)) } }
                     }.accessibilityIdentifier("chainIK.addLiveTarget")

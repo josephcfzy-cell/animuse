@@ -552,12 +552,17 @@ public enum MotionLibrary {
 
 
         case "kick":
-            guard let thigh = findBone(project, target: req.targetBone.flatMap { project.bone($0)?.name }, tags: ["leg", "thigh"], side: sideText.isEmpty ? "right" : sideText),
-                  let shin = project.children(of: thigh.id).first else { return 0 }
+            guard let thigh = findBone(project, target: req.targetBone.flatMap { project.bone($0)?.name }, tags: ["leg", "thigh"], side: sideText.isEmpty ? "right" : sideText) else { return 0 }
             let end = t0 + req.duration
             let m = mirror(thigh)
+            // A drawn character gets one bone per leg, so the whole leg swings
+            // from the hip. Requiring a shin here made kick impossible on every
+            // character the app draws itself.
             setBone(&project, thigh.id) { a in set(&a.rotation, [KF(t0, a.rotation.value(at: t0)), KF(t0 + 0.2, 10 * k * m, .easeOut), KF(t0 + 0.4, -70 * k * m, .easeOutBack), KF(t0 + 0.7, -70 * k * m), KF(end, 0)]) }
-            setBone(&project, shin.id) { a in set(&a.rotation, [KF(t0, a.rotation.value(at: t0)), KF(t0 + 0.2, 60 * k * m, .easeOut), KF(t0 + 0.4, 5 * k * m, .easeOutBack), KF(t0 + 0.7, 5 * k * m), KF(end, 0)]) }
+            // A rig that carries a shin bends it as well.
+            if let shin = project.children(of: thigh.id).first {
+                setBone(&project, shin.id) { a in set(&a.rotation, [KF(t0, a.rotation.value(at: t0)), KF(t0 + 0.2, 60 * k * m, .easeOut), KF(t0 + 0.4, 5 * k * m, .easeOutBack), KF(t0 + 0.7, 5 * k * m), KF(end, 0)]) }
+            }
             return end
 
 

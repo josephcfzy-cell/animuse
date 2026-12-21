@@ -33,8 +33,10 @@ def foot(leg, frame):
     theta = math.radians(keyed(layer, "rotation", frame))
     dx = (box["maxX"] + box["minX"]) / 2 - pivot["x"]
     dy = box["maxY"] - pivot["y"]
-    x = keyed(body, "x", frame) + pivot["x"] + dx * math.cos(theta) - dy * math.sin(theta)
-    y = keyed(body, "y", frame) + keyed(layer, "y", frame) + pivot["y"] + dx * math.sin(theta) + dy * math.cos(theta)
+    sole_x = pivot["x"] + dx * math.cos(theta) - dy * math.sin(theta)
+    sole_y = keyed(layer, "y", frame) + pivot["y"] + dx * math.sin(theta) + dy * math.cos(theta)
+    x = keyed(body, "x", frame) + keyed(body, "scaleX", frame) * sole_x
+    y = keyed(body, "y", frame) + keyed(body, "scaleY", frame) * sole_y
     return x, y
 
 
@@ -47,11 +49,13 @@ for shot in (0, 2):
         support = int(feet[0][1] < feet[1][1])
         gap.append(abs(feet[support][1] - 869))
         lift.append(869 - min(p[1] for p in feet))
-        if previous and previous[0] == support:
-            travel.append(abs(feet[support][0] - previous[1]))
-        previous = support, feet[support][0]
+        if previous:
+            # A frame where both touch belongs to both adjacent stances.
+            for (x0, y0), (x1, y1) in zip(previous, feet):
+                if abs(y0 - 869) < 1e-6 and abs(y1 - 869) < 1e-6:
+                    travel.append(abs(x1 - x0))
+        previous = feet
 
-drift = sum(travel) / len(travel)
-assert len(gap) == 112 and max(gap) < 0.05 and drift < 2 and max(lift) > 12
-print(f"Foot markers: {len(gap)} walking frames, max vertical error {max(gap):.3f}px, "
-      f"same-foot drift {drift:.3f}px/frame, max swing {max(lift):.2f}px")
+assert len(gap) == 112 and max(gap) < 1e-6 and len(travel) > 72 and max(travel) < 1e-6 and max(lift) > 12
+print(f"Foot markers: {len(gap)} walking frames, max vertical error {max(gap):.3g}px, "
+      f"max drift across {len(travel)} planted pairs {max(travel):.3g}px, max swing {max(lift):.2f}px")

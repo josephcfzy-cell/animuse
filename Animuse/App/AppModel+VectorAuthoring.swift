@@ -20,3 +20,40 @@ extension AppModel {
         return count
     }
 }
+
+struct PointColorReview {
+    let layer:UUID
+    let shape:Int
+    let time:Double
+    let epoch:UUID
+    let revision:Int
+    let before:VectorShape
+    let after:VectorShape
+    let output:Project
+    let changed:Int
+}
+
+extension AppModel {
+    func previewPointColors(layer:UUID, shape:Int, vertices:[Int], pigment:PointColors.Swatch?,
+                            epoch:UUID, revision:Int) throws -> PointColorReview {
+        guard documentEpoch == epoch, self.revision == revision,
+              let before = project.layer(layer)?.vectorArt(at:currentTime,samplingPaint:false),
+              before.shapes.indices.contains(shape) else { throw VectorAuthoring.Problem.stale }
+        var draft = project
+        let edited = try PointColors.apply(layer:layer,shape:shape,vertices:vertices,paint:pigment,in:&draft)
+        guard edited > 0 else { throw PointColors.Problem.vertex }
+        try draft.refreshRigReferences(previous:project)
+        try ProjectFile.validate(draft)
+        guard let after = draft.layer(layer)?.vectorArt(at:currentTime,samplingPaint:false),
+              after.shapes.indices.contains(shape) else { throw PointColors.Problem.shape }
+        return PointColorReview(layer:layer,shape:shape,time:currentTime,epoch:epoch,revision:revision,
+                                before:before.shapes[shape],after:after.shapes[shape],output:draft,changed:edited)
+    }
+
+    func commitPointColors(_ proposal:PointColorReview) throws {
+        guard documentEpoch == proposal.epoch, revision == proposal.revision, currentTime == proposal.time
+        else { throw VectorAuthoring.Problem.stale }
+        pause()
+        mutate(label:"点色填充 · \(proposal.changed) 节点",coalesce:0) { $0 = proposal.output }
+    }
+}

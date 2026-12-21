@@ -36,6 +36,13 @@ func rejectSpring(_ p: Project,_ settings: SpringFollow.Settings,_ label: String
 }
 
 do {
+    var driven = springBase
+    driven.bones[1].anim.x.setKey(time:0,value:0)
+    driven.bones[1].anim.x.keys[0].motion = .noise(amplitude:5,frequency:2,seed:4)
+    try ProjectFile.validate(driven)
+    rejectSpring(driven,dynamic,"preserve the follower's authored terminal motion")
+}
+do {
     for delay in [-4,0,5] {
         for mode in SpringFollow.Mode.allCases {
             var s = dynamic, p = springBase
@@ -81,6 +88,60 @@ do {
         try SpringFollow.bake(s,in:&q)
         check(q.bones[1].anim.x.keys.allSatisfy { $0.value.isFinite },"damping branches")
     }
+}
+do {
+    // A rectangular wind pulse has the difference of two step responses.
+    // Use the closed form at each timestamp, independently of the substeps.
+    for (num,den) in [(24,1),(24_000,1001),(30_000,1001)] {
+        var p = springBase
+        try p.setFrameRate(numerator:num,denominator:den)
+        p.bones[0].anim = BoneAnimation()
+        var s = dynamic
+        s.mode = .position; s.first = 4; s.last = 46; s.delay = -7
+        s.mass = 4; s.stiffness = 100; s.damping = 1; s.wind = -40; s.gravity = 140
+        s.gusts = [.init(start:8,stop:14,extra:360),.init(start:14,stop:15,extra:-180),
+                   .init(start:32,stop:46,extra:40)]
+        let proposal = try PhysicsProposal.spring(s,in:p,epoch:UUID(),revision:0)
+        check(proposal.preview == 14 && proposal.summary.contains("32 帧起，46 帧停"),"review stop + last gust")
+        check(proposal.original == p && proposal.proposed.bones[0] == p.bones[0],"gust preview is non-mutating")
+        let edited = proposal.proposed.bones[1].anim
+        check(edited.x.keys.count == 43 && edited.y.keys.count == 43,"gust writes requested window")
+        func step(_ frame:Int) -> Double {
+            if frame <= 0 { return 0 }
+            let t = Double(frame)*Double(den)/Double(num)
+            return (1-(1+5*t)*exp(-5*t))/25
+        }
+        for f in 4...46 {
+            let t = Double(f)*Double(den)/Double(num)
+            let x = -40*step(f-4) + 360*(step(f-8)-step(f-14)) -
+                    180*(step(f-14)-step(f-15)) + 40*(step(f-32)-step(f-46))
+            check(close(edited.x.value(at:t),x,1e-7),"wind pulse analytic superposition")
+            check(close(edited.y.value(at:t),140*step(f-4),1e-7),"wind never drives vertical channel")
+        }
+    }
+
+    var s = dynamic
+    s.first = 4; s.last = 24; s.wind = 100
+    let gust = SpringFollow.Gust(start:6,stop:15,extra:350)
+    for invalid in [
+        [SpringFollow.Gust(start:3,stop:6,extra:1)],
+        [.init(start:5,stop:5,extra:1)], [.init(start:10,stop:9,extra:1)],
+        [.init(start:10,stop:25,extra:1)], [gust,.init(start:14,stop:18,extra:1)],
+        [gust,.init(start:4,stop:5,extra:1)], [.init(start:4,stop:6,extra:4000)],
+        [.init(start:6,stop:9,extra:0)], [.init(start:6,stop:9,extra:.nan)],
+        [.init(start:4,stop:6,extra:-4100)]
+    ] {
+        s.gusts = invalid
+        rejectSpring(springBase,s,"invalid pulse schedule")
+    }
+    s.gusts = (4..<12).map { .init(start:$0,stop:$0+1,extra:12) }
+    check(s.valid,"eight adjacent single-frame gusts allowed")
+    s.gusts.append(.init(start:12,stop:13,extra:12))
+    rejectSpring(springBase,s,"too many gusts")
+    s.gusts = [gust]; s.wind = 0; s.gravity = 0; s.mode = .rotation
+    rejectSpring(springBase,s,"wind requires translation")
+    s.mode = .position; s.stiffness = 0; s.damping = 1
+    rejectSpring(springBase,s,"no gust in exact delay mode")
 }
 do {
     var s = dynamic, p = springBase

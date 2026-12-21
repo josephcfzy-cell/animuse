@@ -27,13 +27,13 @@ extension AppModel {
         }
         // Existing unreadable documents must not be overwritten by a stale global snapshot.
         let legacy = documents.isEmpty ? ProjectStore.loadAutosave() : nil
-        let p = legacy ?? SampleProject.make()
+        let p = legacy ?? SampleProject.blank()
         let handle = DocumentLibrary.draft(name: p.name)
         do {
             try library.save(p, to: handle)
             activateDocument(p, handle: handle)
             if wanted != nil || !documents.isEmpty {
-                let fallback = legacy == nil ? "已打开独立演示工程" : "已从旧自动保存恢复副本"
+                let fallback = legacy == nil ? "已打开独立空白工程" : "已从旧自动保存恢复副本"
                 showToast("原工程暂时打不开，原文件未改动。\(fallback)。", error: true)
             }
         } catch {
@@ -117,15 +117,27 @@ extension AppModel {
         }
     }
 
+    /// A series publication has already been persisted and acknowledged by
+    /// its manifest. Only activate that validated local handle; save or sync
+    /// from the ordinary editor path later, never duplicate during adoption.
+    @discardableResult
+    func activatePublishedDocument(_ publication:DocumentLibrary.PublishedDocument,
+                                   carryingChat:Bool = false) -> Bool {
+        if docID == publication.handle.id { return true }
+        guard canLeaveDocument(),ProjectStore.library.matchesCurrent(publication.handle) else { return false }
+        let conversation = carryingChat ? chatBook.active : nil
+        activateDocument(publication.project,handle:publication.handle,carryingChat:conversation)
+        return true
+    }
+
     @discardableResult
     func newDocument(_ kind: String) -> Bool {
         let p: Project
         switch kind {
-        case "robot": p = SampleProject.character(.robot)
-        case "cat": p = SampleProject.character(.cat)
-        case "blank": p = SampleProject.blank()
-        case "blob": p = SampleProject.character(.blob)
-        default: p = SampleProject.make()
+        case "blank", "": p = SampleProject.blank()
+        default:
+            showToast("没有可套用的工程模板。请使用空白工程，再导入素材或让 AI 绘制原创角色与场景。", error: true)
+            return false
         }
         guard createDocument(p) else { return false }
         DiagLog.note("工程", "新建 \(kind)")
@@ -182,7 +194,7 @@ extension AppModel {
             }
             let created = replacement == nil
             let next = replacement ?? {
-                let demo = SampleProject.make()
+                let demo = SampleProject.blank()
                 return (demo, DocumentLibrary.draft(name: demo.name))
             }()
             if created { try library.save(next.0, to: next.1) }
@@ -420,7 +432,7 @@ extension AppModel {
         }
     }
 
-    // MARK: - Cloth & templates
+    // MARK: - Cloth
 
     func clothRigSelected(columns: Int = 3, rows: Int = 3, tear: Double = 0) {
         guard case .layer(let id) = selection, let l = project.layer(id), l.isRenderable, l.kind != .particle else { showToast("先选中一个矢量或图像图层", error: true); return }
@@ -431,14 +443,6 @@ extension AppModel {
             _ = PhysicsBaker.bake(project: &p, fps: p.fps)
         }
         showToast("已生成 \(columns)×\(rows) 布料骨骼并烘焙" + (tear > 0 ? "（可撕裂）" : ""))
-    }
-
-    @discardableResult
-    func newDocumentFromTemplate(_ id: String) -> Bool {
-        var p = Project()
-        guard SceneTemplates.instantiate(id, into: &p), createDocument(p) else { return false }
-        showToast("已从模板新建 \(p.name)")
-        return true
     }
 
     // MARK: - Physics / lipsync options

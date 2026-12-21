@@ -3,6 +3,8 @@ import Foundation
 /// Local typed operations shared by the parameter form, canonical phrases,
 /// reviewed JSON and model contracts. No nested commands or evaluated scripts.
 enum StudioBatchEdit: String, CaseIterable, StudioOperation {
+    case rail = "curve_particles", railEdit = "curve_particles_edit"
+    case switchMorph = "switch_interpolate"
     case bend = "bend_subdivide"
     case ink = "ink_profile"
     case stamp = "stamp_image"
@@ -19,20 +21,24 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     case orbit = "camera_path3d"
     case notes = "review_range"
     case stagger = "lane_stagger"
-    case ensemble = "ensemble_build"
     case balance = "performance_mix"
     case reuse = "media_reuse_leaf"
     case plates = "psd_source_comp"
 
     var info:(title:String,example:String,fields:String) {
         switch self {
+        case .switchMorph: return ("子画稿补间","口型 开启","target 必须是确切的本地普通切换组；text 为开启或关闭（on/off）。只修改同拓扑矢量子层的轮廓补间模式，不新增或改写任何切换键。关闭即旧版逐帧保持；不支持把位图、形变网格、蒙版或特效素材混入补间。")
+        case .rail: return ("曲线粒子","轨迹 花,叶 12 顺序 2 3 随向","target 是独立无填充单曲线。素材名列表(1–8个独立矢量层) 总数(素材数–160) 顺序或随机 每粒错帧±432000 更新间隔正整数帧 随向或固定 [种子0–2147483647 [速度X,速度Y,加速度X,加速度Y,角速度,寿命帧]]。速度、加速度单位为像素/秒与像素/秒²，限±8192；角速度±3600度/秒；寿命0–432000，0不循环。新建独立组，按图层顺序而非名称输入顺序。保留原图，隐藏组内引导副本；编辑副本节点或素材变换键可实时更新。")
+        case .railEdit: return ("粒子节拍","轨迹·粒子 12 随机 -2 5 固定 42 0,40,0,100,30,24","target 为已有曲线粒子组。总数(素材数–160) 顺序或随机 每粒错帧±432000 间隔正整数帧 随向或固定 [种子 [速度X,速度Y,加速度X,加速度Y,角速度,寿命帧]]。整组替换，未给运动参数即归零，默认种子7，保留组内图稿和动画。")
         case .bend: return ("细分弯曲","星 0 横 35 8","形状编号 横或纵 角度±300 每条直线分段数2–32。仅独立基准稿，含闭合边。")
-        case .ink: return ("沿线笔压","星 0 1,8,3 #1565C0 #EF476F","形状编号 宽度序列(2–32值，0–512) 起色 终色。按贝塞尔弧长写基准笔触，保留基准路径及关键帧。或：形状编号 布点[@帧号] 2–32个位置,笔宽,#RRGGBB[AA]，位置从0递增到1，每条子路径按弧长补点，闭合首尾同色同宽。例：沿线笔压 星 0 布点@12 0,2,#1554AA 0.4,18,#FF5500 1,2,#1554AA")
-        case .stamp: return ("图像印章","星 纹理 alpha 24 #3564AA 60,80 130,80","嵌入PNG层 模式 长边[,角度,间距] 色值 1–32个路径点x,y[,压力]。模式alpha/dark旧8×8；加8/16/32后缀保比例、256级。color8/16/32原色模式须写原色而非色值。长边1–256，角度±360，间距0.25–4，压力0–1全填或不填。例：图像印章 星 纹理 color32 96,15,1.5 原色 60,80,1")
-        case .paint: return ("多区上色","星 recolor 0 70,70,#2196F3 135,85,#FFE045","模式recolor或vector或visible或linked 补缝0–16 2–16个局部x,y,#RRGGBB。重着色和联动时补缝为0。linked须为同一凸轮廓与贯穿直线的两侧各取一个点。")
+        case .ink: return ("沿线笔压","星 0 1,8,3 #1565C0 #EF476F","形状编号 宽度序列(2–32值，0–512) 起色 终色。按贝塞尔弧长写基准笔触，保留基准路径及关键帧。或：形状编号 布点[@帧号] 2–32个位置,笔宽,#RRGGBB[AA]，位置从0递增到1，每条子路径按弧长补点，闭合首尾同色同宽。例：沿线笔压 星 0 布点@12 0,2,#1554AA 0.4,18,#FF5500 1,2,#1554AA。另可明确指定「沿线笔压 星 0 压感透明 60」，形状编号从0起，强度整数0–100，仅重调留有笔压的基准点，不改笔宽或笔锋帧。或明确指定「沿线笔压 星 0 压感变色 45 -20 10」，整数 H(-180…180°) S V(各-100…100百分点)，满压偏移，0 0 0 恢复原色。仅限 inspect_ink 第1页 pressure_drift_count>0 的原色点，写后按回执核对，不动透明度。也可用「0 压感变色 主色 #FF8800」保留原偏移换主色，或「0 压感变色 满压色 #FF8800」按目标反算整数 HSV，回读 pressure_full_rgb 为实际近似满压色。")
+        case .stamp:
+            let edges = VectorBrush.ImageStamp.edges.map(String.init).joined(separator:"/")
+            return ("图像印章","星 纹理 alpha 24 #3564AA 60,80 130,80","嵌入PNG层 模式 长边[,角度,间距] 色值 1–32个路径点x,y[,压力]。模式alpha/dark旧8×8；加 \(edges) 后缀保比例、256级，如 alpha64。color 加相同后缀须写原色而非色值。长边1–256，角度±360，间距0.25–4，压力0–1全填或不填。例：图像印章 星 纹理 color32 96,15,1.5 原色 60,80,1")
+        case .paint: return ("多区上色","星 recolor 0 70,70,#2196F3 135,85,#FFE045","模式recolor或vector或visible或linked 补缝0–16 2–16个局部x,y,#RRGGBB。重着色和联动时补缝为0。linked在同一贯穿线两侧各取一点：直线贯穿凸曲线或简单多边形，或单段单调贝塞尔贯穿凸多边形。")
         case .seam: return ("融合包络","星 1 0,2 12,14 24,3","形状编号 2–32组帧号,融合半径1–128。仅已配置的液态运算，按帧递增。")
         case .alphaRig: return ("轮廓建骨","纹理 布偶 96","角色名前缀 透明度门限1–254。从未绑定的独立PNG估算双足骨架，保留透明留白的位置与比例。")
-        case .pins: return ("叠加针场","星 布 120 60,65 140,65 60,105 140,105","针名前缀 半径8–2048 1–8个静止坐标x,y。按序命名，保留原蒙皮。")
+        case .pins: return ("叠加针场","星 布 120 60,65 140,65 60,105 140,105","针名前缀 半径8–2048 1–16个静止坐标x,y。按序命名，保留原蒙皮。")
         case .blend: return ("双源牵引","手尖 左标 右标 0 24 0 1","来源骨A 来源骨B 首帧 末帧 起始B权重 终止B权重。按原姿态的世界骨头位置混合，写长链目标，最多121帧。")
         case .parent: return ("换父序列","道具 4,左手 16,右手 30,-","2–16组帧号,父骨名。减号表示切回根，每次保持世界姿势。")
         case .cage: return ("网格多钉","星 2 2 12 3,2,1 4,5,-1 5,2,1","列数 行数 帧号 2–32组顶点编号,横偏移,纵偏移。同帧写多点。")
@@ -41,7 +47,6 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case .ramp: return ("分段变速","星 0,0 12,18 36,36","3–16组源帧,目标帧。首末不动，分段映射六条变换与透明度轨的键时间。")
         case .orbit: return ("立体运镜","camera 0,0,0,0,60,10 24,25,5,3,50,6","2–16组帧号,水平环绕,垂直环绕,滚转,视角,焦距米。启用三维镜头并按屈光度逐帧移焦，跨度≤600帧。")
         case .stagger: return ("专用层错帧","提示 提示二,提示三 0 12 8","其余层名列表 首帧 每层帧数 错开帧数。支持注记、骨架、无配对声轨的视频和三维层，范围末端不含。")
-        case .ensemble: return ("合演模板","剧组 robot,90,205,0.26,#4795B4 cat,255,205,0.26,#D88952","2–4个角色，每个写预设(blob或cat或robot),根X,根Y,缩放,主体色。添加独立骨架和本机合成排练。")
         case .reuse: return ("同源登记","media 1 2 3","按检查来源冲突中的媒体编号，第一项为已登记来源，后接 1–32 个未登记同内容副本。只补跨机名称标识，不替换素材或传递文件权限。")
         case .plates: return ("分稿组合","夜景 1 1,3","目标为新组合名。参数依次为 PSD 批次与源层编号列表，从 1 起。仅隔离该批次，保留其他层的显隐。")
         case .balance: return ("表演混合","timeline 1,0.8 2,0.4","2–16组动作实例序号,强度0–1。序号从1开始，保留原静音状态与源动作。")
@@ -54,7 +59,8 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     var requiredNumbers:[ActionSpec.CodingKeys] { [] }
     func missing(in p:Project) -> String? {
         guard let id = prerequisite(in:p) else { return nil }
-        return ["needs_leaf_pair":"先登记同内容的一个副本，其他副本需要保留相同内容指纹且无名称登记。","needs_plates":"请先导入有独立来源记录的分层 PSD。",
+        return ["needs_vector_switch":"需要本地普通切换组和直接矢量子画稿。","needs_particle_pair":"需要独立曲线和普通矢量素材。","needs_particle_bank":"请先建立曲线粒子组。",
+                "needs_leaf_pair":"先登记同内容的一个副本，其他副本需要保留相同内容指纹且无名称登记。","needs_plates":"请先导入有独立来源记录的分层 PSD。",
                 "needs_ik_chain":"请先为末端骨设置长链 IK。","needs_bones":"至少需要两根骨骼。",
                 "needs_driver_and_art":"缺少驱动骨或可写效果的画稿。","needs_source_and_targets":"需要一个源和至少两个目标层。",
                 "needs_transform_keys":"请先写入图层变换键。","needs_image_and_vector":"需要嵌入 PNG 和矢量目标层。",
@@ -63,7 +69,10 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
                 "needs_performances":"至少需要两个本机动作实例。","needs_longer_shot":"请延长镜头后再排练。"][id] ?? id
     }
     func timed(_ mode:String) -> Bool { false }
-    func requiresExactRequest(_ a:ActionSpec) -> Bool { [.bend,.parent,.ramp,.seam,.paint,.reuse,.plates].contains(self) }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool {
+        [.switchMorph,.bend,.parent,.ramp,.seam,.paint,.reuse,.plates].contains(self)
+        || (self == .ink && (a.text.contains("压感透明") || a.text.contains("压感变色")))
+    }
     static func command(_ prompt:String) -> ActionSpec? {
         let parts = prompt.split(separator:" ",maxSplits:2).map(String.init)
         guard parts.count == 3, let op = allCases.first(where:{ $0.title == parts[0] }) else { return nil }
@@ -73,9 +82,12 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     }
     func prerequisite(in p:Project) -> String? {
         switch self {
+        case .switchMorph:
+            return p.layers.contains { $0.switchChildInterpolation == true || VectorSwitchInterpolation.available($0,in:p) } ? nil : "needs_vector_switch"
+        case .rail: return p.layers.lazy.filter { $0.kind == .vector && $0.parentID == nil }.prefix(2).count == 2 ? nil : "needs_particle_pair"
+        case .railEdit: return p.layers.contains { $0.kind == .group && $0.tags.contains(CurveParticles.groupTag) } ? nil : "needs_particle_bank"
         case .reuse: return StudioSourceAudit.pairs(in:p).isEmpty ? "needs_leaf_pair" : nil
         case .plates: return p.layers.contains(where:StudioSourceAudit.selectable) ? nil : "needs_plates"
-        case .ensemble: return p.duration >= 0.25 ? nil : "needs_longer_shot"
         case .orbit,.notes: return nil
         case .stagger: return p.layers.filter { $0.stageLane?.span != nil }.count >= 2 ? nil : "needs_timed_lanes"
         case .balance: return p.actionInstanceList.count >= 2 ? nil : "needs_performances"
@@ -112,8 +124,13 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     }
 
     private enum Operation {
+        case switchMorph(Bool)
+        case rail([String],CurveParticles.Recipe)
         case bend(Int,Bool,Double,Int)
         case ink(Int,[Double],[String])
+        case pressureOpacity(Int,Int)
+        case pressureDrift(Int,InkStop.Drift)
+        case pressureSwatch(Int,InkStop.Swatch)
         case profile(Int,Int?,[ContourTools.Knot])
         case stamp(StampInput)
         case paint(VectorBucket.Mode,Double,[(Vec2,String)])
@@ -129,7 +146,6 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case orbit([(Int,[Double])])
         case notes(Int,Int,Int,String)
         case stagger([String],Int,Int,Int)
-        case ensemble([CharacterSpec])
         case reuse([Int])
         case plates(Int,[Int])
         case balance([(Int,Double)])
@@ -173,12 +189,45 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             return (f,l)
         }
         switch self {
+        case .switchMorph:
+            try need(w.count == 1 && ["开启","关闭","on","off"].contains(w[0]))
+            return .switchMorph(w[0] == "开启" || w[0] == "on")
+        case .rail,.railEdit:
+            let skip = self == .rail ? 1 : 0
+            try need(w.count == skip+5 || w.count == skip+6 || w.count == skip+7)
+            var names = [String]()
+            if skip > 0 {
+                names = w[0].components(separatedBy:",")
+                try need((1...8).contains(names.count) && Set(names).count == names.count &&
+                         names.allSatisfy { StudioSuite.validName($0) && $0 != a.target })
+            }
+            let args = Array(w.dropFirst(skip))
+            try need(["顺序","随机","ordered","random"].contains(args[1]) &&
+                     ["随向","固定","tangent","fixed"].contains(args[4]))
+            var recipe = CurveParticles.Recipe(total:try int(args[0],max(1,names.count)...160),
+                ordered:["顺序","ordered"].contains(args[1]),shift:try int(args[2],-432_000...432_000),
+                interval:try int(args[3],1...Int(Int32.max)),tangent:["随向","tangent"].contains(args[4]))
+            if args.count > 5 { recipe.seed = try int(args[5],0...Int(Int32.max)) }
+            if args.count > 6 {
+                let v = try csv(args[6],6)
+                recipe.velocity = try Vec2(num(v[0]),num(v[1]))
+                recipe.gravity = try Vec2(num(v[2]),num(v[3]))
+                recipe.spin = try num(v[4])
+                recipe.lifetime = try int(v[5],0...432_000)
+            }
+            try need(recipe.valid)
+            return .rail(names,recipe)
         case .bend:
             try need(w.count == 4 && ["横","纵"].contains(w[1]))
             let angle = try num(w[2],-300...300)
             try need(abs(angle) >= 0.001)
             return try .bend(int(w[0],0...16383),w[1] == "纵",angle,int(w[3],2...32))
         case .ink:
+            if let request = a.pressureInkRequest, let slot = request.shape {
+                if let percent = request.percent { return .pressureOpacity(slot,percent) }
+                if let drift = request.drift { return .pressureDrift(slot,drift) }
+                if let choice = request.swatch { return .pressureSwatch(slot,choice) }
+            }
             if (4...34).contains(w.count), w[1] == "布点" || w[1].hasPrefix("布点@") {
                 let frame:Int? = w[1] == "布点" ? nil : try int(String(w[1].dropFirst(3)))
                 let knots:[ContourTools.Knot] = try w.dropFirst(2).map {
@@ -239,7 +288,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             try need(w.count == 2 && StudioSuite.validName(w[0]) && w[0].count <= 22)
             return try .alphaRig(w[0],int(w[1],1...254))
         case .pins:
-            try need((3...10).contains(w.count) && StudioSuite.validName(w[0]) && w[0].count <= 36)
+            try need((3...(Layer.maxOverlayPins+2)).contains(w.count) && StudioSuite.validName(w[0]) && w[0].count <= 36)
             let pts = try w.dropFirst(2).map(point)
             try need(Set(pts).count == pts.count)
             return try .pins(w[0],num(w[1],8...2048),pts)
@@ -304,15 +353,6 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             let names = [a.target] + w[0].components(separatedBy:",")
             try need((2...16).contains(names.count) && names.allSatisfy(StudioSuite.validName) && Set(names).count == names.count)
             return try .stagger(names,int(w[1]),int(w[2],1...20_736_000),int(w[3]))
-        case .ensemble:
-            try need((2...4).contains(w.count) && a.target.count <= 24)
-            let actors:[CharacterSpec] = try w.enumerated().map { index,word in
-                let row = try csv(word,5)
-                guard let preset = CharacterSpec.Preset(rawValue:row[0]) else { throw Problem.format }
-                return try CharacterSpec(preset:preset,name:a.target+String(index+1),bodyHex:color(row[4]),
-                                         scale:num(row[3],0.1...4),position:Vec2(num(row[1]),num(row[2])))
-            }
-            return .ensemble(actors)
         case .balance:
             try need(a.target == "timeline" && (2...16).contains(w.count))
             let pairs:[(Int,Double)] = try w.map {
@@ -343,6 +383,15 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         guard let op = try? decode(a) else { return nil }
         let frame:Int
         switch op {
+        case .switchMorph:
+            guard let target = StudioActions.exactLayer(a.target,in:p) else { return nil }
+            let track = target.anim.switchIndex
+            var time = 0.0, value = track.defaultValue
+            for key in track.keys.prefix(128) {
+                if key.value != value && key.time > time && key.time <= p.duration { return (time + key.time) / 2 }
+                time = key.time; value = key.value
+            }
+            return nil
         case .profile(_,let value,_):
             guard let value else { return nil }
             frame = value
@@ -383,6 +432,24 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             guard t.isFinite, t >= 0, t <= src.duration, prerequisite(in:src) == nil else { throw Problem.missing }
             let report:String
             switch try decode(a) {
+            case .switchMorph(let enabled):
+                let target = try layer(a.target)
+                try VectorSwitchInterpolation.set(target.id,enabled:enabled,in:&draft)
+                report = enabled ? "已启用兼容矢量子画稿的轮廓补间；原子层和切换键未改变" :
+                    "已恢复逐帧保持；原子层和切换键未改变"
+            case let .rail(names,recipe):
+                let target = try layer(a.target)
+                let title:String
+                if self == .rail {
+                    let ids = try names.map { try layer($0).id }
+                    title = try CurveParticles.create(guide:target.id,artwork:ids,recipe:recipe,in:&draft)
+                } else {
+                    try CurveParticles.update(group:target.id,recipe:recipe,in:&draft)
+                    title = target.name
+                }
+                let order = recipe.ordered ? "按图层顺序" : "随机种子 \(recipe.seed)"
+                let note = self == .rail ? "。独立复制引导与素材轨，原图层显隐不变" : ""
+                report = "\(title) · \(recipe.total) 个粒子 · \(order) · 每粒错开 \(recipe.shift) 帧 · 每 \(recipe.interval) 帧更新" + note
             case let .bend(index,vertical,angle,n):
                 let added = try PointGroupEdit.bendLines(layer(a.target).id,shape:index,vertical:vertical,
                                                         degrees:angle,divisions:n,in:&draft)
@@ -390,6 +457,33 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             case let .ink(index,widths,colors):
                 let n = try ContourTools.pressure(layer(a.target).id,shape:index,widths:widths,colors:colors,in:&draft)
                 report = "写入 \(n) 个宽度和颜色节点"
+            case let .pressureOpacity(index,percent):
+                let target = try layer(a.target)
+                guard let i = draft.layerIndex(target.id), let art = target.art,
+                      art.shapes.indices.contains(index),
+                      let before = art.shapes[index].ink?.pressureSummary else { throw InkError.missing }
+                try draft.layers[i].setPressureOpacity(shape:index,strength:percent)
+                guard let after = draft.layers[i].art?.shapes[index].ink?.pressureSummary,
+                      after.strength == percent, after.count == before.count else { throw Problem.conflict }
+                report = "形状 \(index) · 原 \(before.detail) → \(after.detail) · 保留笔宽、手调透明度和笔锋帧"
+            case let .pressureDrift(index,drift):
+                let target = try layer(a.target)
+                guard let i = draft.layerIndex(target.id), let art = target.art,
+                      art.shapes.indices.contains(index),
+                      let before = art.shapes[index].ink?.driftSummary else { throw InkError.missing }
+                try draft.layers[i].setPressureDrift(shape:index,drift:drift)
+                guard let after = draft.layers[i].art?.shapes[index].ink?.driftSummary,
+                      after.drift == drift, after.count == before.count else { throw Problem.conflict }
+                report = "形状 \(index) · 原 \(before.detail) → \(after.detail) · 不改透明度、手调点、笔宽和笔锋帧"
+            case let .pressureSwatch(index,choice):
+                let target = try layer(a.target)
+                guard let i = draft.layerIndex(target.id), let art = target.art,
+                      art.shapes.indices.contains(index),
+                      let before = art.shapes[index].ink?.driftSummary else { throw InkError.missing }
+                try draft.layers[i].setPressureSwatch(shape:index,choice:choice)
+                guard let after = draft.layers[i].art?.shapes[index].ink?.driftSummary,
+                      after.count == before.count else { throw Problem.conflict }
+                report = "形状 \(index) · 主色 \(before.originalRGB) → \(after.originalRGB) · 满压近似色 \(before.fullRGB) → \(after.fullRGB) · \(after.detail) · 不改透明度、手调点、笔宽和笔锋帧"
             case let .profile(index,frame,knots):
                 let result = try ContourTools.pressureKnots(layer(a.target).id,shape:index,knots:knots,
                                                              time:frame.map(time),in:&draft)
@@ -598,27 +692,6 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
                     try StageLanes.apply(.range(layer:art.id,start:begin,end:min(src.duration,clock.seconds(end))),in:&draft)
                 }
                 report = "\(names.count) 条专用层 · 每层 \(length) 帧 · 起点间隔 \(stride) 帧"
-            case let .ensemble(actors):
-                var heads = [UUID]()
-                for actor in actors {
-                    guard (0...src.canvasWidth).contains(actor.position.x), (0...src.canvasHeight).contains(actor.position.y),
-                          !draft.bones.contains(where:{ $0.name.hasPrefix(actor.name + "_") }) else { throw Problem.conflict }
-                    let first = draft.bones.count, lower = draft.layers.count
-                    let order = draft.maxOrder
-                    guard abs(Double(order)) < 1_000_000 else { throw Problem.conflict }
-                    CharacterFactory.insert(actor,into:&draft)
-                    for i in first..<draft.bones.count {
-                        if draft.bones[i].tags.contains("head") || draft.bones[i].name == "head" { heads.append(draft.bones[i].id) }
-                        draft.bones[i].name = actor.name + "_" + draft.bones[i].name
-                    }
-                    for i in lower..<draft.layers.count {
-                        draft.layers[i].order += order+100
-                        draft.layers[i].tags.append("ensemble:" + actor.name)
-                    }
-                }
-                guard heads.count == actors.count, draft.bones.count <= 512 else { throw Problem.bound }
-                let total = try LiveCast.demo(in:&draft,start:t,name:a.target,heads:heads)
-                report = "\(actors.count) 个角色 · \(total) 个排练键，不采集传感器输入"
             case .balance(let pairs):
                 var instances = src.actionInstanceList
                 var rows = [String]()

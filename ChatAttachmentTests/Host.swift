@@ -25,7 +25,9 @@ enum PlannerKind { case builtin, cloud }
     var waveform: Int?, audioRequestID = UUID(), speakerChanges = 0
     var selection: Selection = .none, selectedKeys = Set<TimelineKey>(), selectedPoint: Int?
     var history = History(), note = "", briefs = [String](), films = [Project]()
+    var chatCloudScope = UUID(), filmConfigurationID = UUID(), miMoConfigurationVersion = UUID()
     var failSave = false
+    var lastFilmWasLocal = false
     func pause() {}
     func fitView() {}
     func attachAudioPlayer() { speakerChanges += 1 }
@@ -38,6 +40,12 @@ enum PlannerKind { case builtin, cloud }
         project = p; documentEpoch = UUID(); revision += 1
         return true
     }
+    var tableRequests: [(String,Data)] = []
+    enum TableBoundary: LocalizedError { case badCommand }
+    func stageConversationSwitchTable(_ raw: String, bytes: Data) throws {
+        guard raw.hasPrefix("Agent：导入口型切换表 ") else { throw TableBoundary.badCommand }
+        tableRequests.append((raw,bytes)); pendingStudioReview = 1
+    }
     func sendChat(_ text: String) async { briefs.append(text) }
     // No fake export or cloud call. Run the actual offline script, native
     // layer/camera builder and submitted attachment compositor in this host.
@@ -45,14 +53,22 @@ enum PlannerKind { case builtin, cloud }
         var committed = false
         defer { assets.finish?(committed) }
         briefs.append(request.brief)
+        lastFilmWasLocal = request.localOnly
         do {
-            let story = try FilmAgentStory.local(request.brief,actorIDs:assets.actorIDs,hasBackdrop:assets.hasBackdrop)
-            let seconds = FilmAgentStory.length(request)
+            let plan = try FilmAgentStory.VoicePlan.parse(request.brief)
+            let seconds = try FilmAgentStory.checkedLength(request)
+            var story = try FilmAgentStory.local(plan.story,actorIDs:assets.actorIDs,hasBackdrop:assets.hasBackdrop)
+            if let timing = try FilmAgentStory.ShotTiming.parse(request.brief) {
+                story.board = try timing.apply(story.board)
+            }
+            story.board = plan.paced(story.board)
+            let places = try FilmAgentStory.locations(plan.story,board:story.board)
+            let assignments = try FilmAgentStory.plateAssignments(plan.story,locations:places,count:assets.backdropCount)
             var movie = try story.scenic
-                ? FilmAgentStory.scenic(story.board,seconds:seconds,hasBackdrop:assets.hasBackdrop)
-                : DirectorStage.compile(story.board,brief:request.brief,seconds:seconds,sources:story.sources,
+                ? FilmAgentStory.scenic(story.board,seconds:seconds,hasBackdrop:assets.hasBackdrop,brief:plan.story)
+                : DirectorStage.compile(story.board,brief:plan.story,seconds:seconds,sources:story.sources,
                                         original:assets.source ?? project,includeScenery:!assets.hasBackdrop)
-            try assets.decorate?(&movie)
+            if let notes = try assets.decorate?(&movie,assignments), !notes.isEmpty { note = notes.joined(separator:" ") }
             films.append(movie)
             if !assets.previewOnly { committed = createDocument(movie) }
         } catch { note = error.localizedDescription }
@@ -67,19 +83,47 @@ extension ChatAttachmentImporter {
         let w = file[16..<20].reduce(0) { $0*256+Int($1) }, h = file[20..<24].reduce(0) { $0*256+Int($1) }
         return Frame(name:name,pngBase64:file.base64EncodedString(),width:Double(w),height:Double(h))
     }
-    static let apple = Self(still:{ data,name,_ in try png(data,name) },movie:{ url,clock,step,limit in
+    /// Read the actual video time base, not a six-digit decimal or the
+    /// container duration (which can include an audio-only tail).
+    private static func videoDuration(_ url:URL) throws -> Double {
+        struct Probe:Decodable {
+            struct Stream:Decodable { let duration_ts:Int64; let time_base:String }
+            let streams:[Stream]
+        }
+        let run = Process(), pipe = Pipe()
+        run.executableURL = URL(fileURLWithPath:"/usr/bin/env")
+        run.arguments = ["ffprobe","-v","error","-protocol_whitelist","file","-select_streams","v:0",
+                         "-show_entries","stream=duration_ts,time_base","-of","json",url.path]
+        run.standardOutput = pipe
+        try run.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        run.waitUntilExit()
+        guard run.terminationStatus == 0,
+              let entry = try JSONDecoder().decode(Probe.self,from:data).streams.first else { throw Issue.decode }
+        let parts = entry.time_base.split(separator:"/")
+        guard parts.count == 2, let n = Double(parts[0]), let d = Double(parts[1]), n > 0, d > 0
+        else { throw Issue.decode }
+        return Double(entry.duration_ts) * n / d
+    }
+
+    static let apple = Self(still:{ data,name,_ in try png(data,name) },movie:{ url,request in
+        let duration = try videoDuration(url)
+        let plan = try request.sampling(duration:duration)
+        let clock = request.clock, step = plan.hold, limit = plan.limit
+        try Task.checkCancellation()
         let target = ProjectStore.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:target,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:target) }
         let run = Process()
         run.executableURL = URL(fileURLWithPath:"/usr/bin/env")
-        run.arguments = ["ffmpeg","-nostdin","-v","error","-threads","1","-i",url.path,
-                         "-vf","fps=\(clock.rate/Double(step))","-frames:v",String(limit),"-threads","1",target.appendingPathComponent("%03d.png").path]
+        run.arguments = ["ffmpeg","-nostdin","-v","error","-threads","1","-protocol_whitelist","file","-i",url.path,
+                         "-vf","fps=\(clock.numerator)/\(clock.denominator * step):round=up",
+                         "-frames:v",String(limit),"-threads","1",target.appendingPathComponent("%03d.png").path]
         try run.run(); run.waitUntilExit()
         guard run.terminationStatus == 0 else { throw Issue.decode }
         let frames = try FileManager.default.contentsOfDirectory(at:target,includingPropertiesForKeys:nil)
             .sorted { $0.path < $1.path }.map { try png(Data(contentsOf:$0),"视频") }
-        return (frames,false)
+        return (frames,duration,duration * clock.rate > Double(limit * step) + 1e-8)
     },artwork:{ _,_,_,_,_ in throw Issue.unsupported }, audioLength:{ file in
         guard let samples = VoiceSamples.readWAV(file,sampleRate:48000,channels:2) else { throw Issue.audio }
         return Double(samples.count)/96000

@@ -4,6 +4,25 @@ func liveTargets26(output:URL) throws {
     let oldChecks = checks
     let base = try LiveTargetFixture.make()
     let tip = base.bones[3], handles = Array(base.bones.dropFirst(4))
+    var large = base
+    let controls = (0..<32).map { i in
+        Bone(name:"牵引\(i)",head:Vec2(185+Double(i),110+Double(i)),length:16,isIKTarget:true)
+    }
+    large.bones.append(contentsOf:controls)
+    let weights = controls.map { IKChain.Target(id:$0.id) }
+    try IK.retargetChain(tipID:tip.id,at:0,targets:Array(weights.prefix(16)),fade:nil,in:&large)
+    try IK.retargetChain(tipID:tip.id,at:1,targets:Array(weights.suffix(16)),fade:.init(duration:0.5,curve:.smooth),in:&large)
+    let reloaded = try ProjectFile.decode(JSONEncoder().encode(large))
+    for (time,expected) in [(1.5,16),(1.25,32),(1.0,16)] {
+        let active = reloaded.bones[3].ikTargets(at:time)
+        check(active.count == expected && abs(active.reduce(0.0) { $0+$1.weight }-1) < 1e-10,"no truncated targets")
+        let offset = time == 1 ? 7.5 : time == 1.5 ? 23.5 : 15.5
+        let pose = Pose(project:reloaded,time:time)
+        check(pose.boneTail(reloaded.bones[3]).distance(to:Vec2(185+offset,110+offset)) < 0.25,"weighted endpoint")
+    }
+    reject { try IK.retargetChain(tipID:tip.id,at:0,targets:Array(weights.prefix(17)),fade:nil,in:&large) }
+    check(large == reloaded,"oversized assignment leaves original intact")
+    print("PASS R04: 16+16 moving target transition, weight sum, end effector, reload and rejected 17th")
     let assignments = LiveTargetFixture.moves(base)
     let vm = AppModel(); vm.project = base
     vm.scrub(to:0.25)

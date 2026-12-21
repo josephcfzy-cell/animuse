@@ -12,7 +12,13 @@ extension BatchRenderQueue {
 
 /// Runs off the main actor, one saved document at a time. Never opens an
 /// editor, starts playback or rewrites a project in the document library.
-struct NativeBatchRenderer: BatchRenderWorker {
+struct NativeBatchRenderer: BatchGridChecking {
+    func plannedSpec(id: String, settings: BatchRenderSettings) async throws -> BatchMovieSpec {
+        try Task.checkCancellation()
+        return try BatchProjectInput(library: ProjectStore.library, id:id,
+                                     audioDirectory:ProjectStore.audioDirectory, settings:settings).spec
+    }
+
     func render(_ request: BatchRenderRequest, to url: URL,
                 progress: @escaping @Sendable (Double) -> Void) async throws -> BatchMovieSpec {
         try await render(request, to:url, cache:nil, progress:progress)

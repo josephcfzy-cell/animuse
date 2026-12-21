@@ -1,12 +1,146 @@
 import XCTest
 import Combine
 import CoreGraphics
+import ImageIO
 @preconcurrency import AVFoundation
 @testable import Animuse
 
 /// Exercise the actual iOS decoders and GPU. No provider, subscription or
 /// prepopulated project is required. PhotosPicker itself needs a UI pass.
 final class ChatAttachmentAcceptanceTests: XCTestCase {
+    func testMohoAttachmentCanStageAnEditableFilmActor() async throws {
+        var source = Project(name:"Moho 角色")
+        let root = Bone(name:"躯干",head:Vec2(400,300),length:80)
+        source.bones = [root]
+        var layer = DirectorStage.vector("角色",[
+            .init(fillHex:"446688",commands:Shapes.ellipse(center:Vec2(400,350),rx:70,ry:120))
+        ],0)
+        layer.boundBoneIDs = [root.id]
+        source.layers = [layer]
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let file = folder.appendingPathComponent("actor.moho")
+        let bytes = try MohoExchange.encode(source).bytes
+        try bytes.write(to:file)
+        var item = try XCTUnwrap(ChatAttachment.read([file],sequence:false,remaining:MediaIdentity.byteLimit,available:6).first)
+        XCTAssertTrue(item.opensDocument)
+        item.role = .actor
+        item.roleWasChosen = true
+        let stage = try await ChatAttachmentImporter.apple.stage([item],project:Project(),time:0,
+                                                                  filmSeconds:8,audioDirectory:folder)
+        let id = try XCTUnwrap(stage.actorIDs.first)
+        let members = Set(stage.project.descendants(ofLayer:id)+[id])
+        XCTAssertTrue(stage.project.layers.contains { members.contains($0.id) && $0.art != nil && !$0.boundBoneIDs.isEmpty })
+        XCTAssertEqual(try Data(contentsOf:file),bytes)
+        XCTAssertNil(stage.project.audio)
+    }
+
+    /// A real local Agent preview across both former cutoffs. Holding the
+    /// *last* preview for each status avoids counting a stale previous image
+    /// published during the transition to a new shot.
+    @MainActor
+    func testLongStoryPreviewMaintainsSelectedSetsInShotOrder() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud,"Use an isolated test project without iCloud.")
+        vm.plannerKind = .builtin
+        let original = vm.project, id = vm.docID
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:base,withIntermediateDirectories:false)
+        defer { try? fm.removeItem(at:base) }
+        var files = [URL]()
+        let colours:[[UInt8]] = [[255,0,220,255],[0,255,40,255]]
+        for (i,colour) in colours.enumerated() {
+            let pixels = Array(Array(repeating:colour,count:160*90).joined())
+            let file = base.appendingPathComponent("set-\(i).png")
+            try SequencePNG.encodeStraight(pixels,width:160,height:90,color:.linearSRGB).write(to:file)
+            files.append(file)
+        }
+        let draft = ChatAttachmentDraft()
+        draft.files(files,sequence:false,epoch:vm.documentEpoch,vm:vm)
+        for _ in 0..<1000 where draft.isBusy { try await Task.sleep(nanoseconds:10_000_000) }
+        XCTAssertEqual(draft.items.map(\.role),[.background,.background])
+        let basket = draft.filmBasketID
+        var previews = [Int:Data]()
+        let observation = vm.$filmAgent.sink { state in
+            guard state.isRunning, state.status.hasPrefix("预演 "), let image = state.preview,
+                  let shot = Int(state.status.dropFirst("预演 ".count).prefix(while:{ $0.isNumber })) else { return }
+            previews[shot] = image
+        }
+        defer { observation.cancel(); vm.pause() }
+        let command = "预演：仅本机，Agent：剧情成片：31秒，" +
+            (0..<13).map { $0.isMultiple(of:2) ? "【灯塔湾】空镜推进。" : "【森林】空镜横移。" }.joined()
+        vm.chatDraft = command
+        let handled = await draft.submit(command,to:vm)
+        XCTAssertTrue(handled)
+        XCTAssertNil(vm.filmAgent.failure)
+        XCTAssertNil(vm.filmAgent.outputURL)
+        XCTAssertEqual(vm.docID,id)
+        XCTAssertEqual(vm.project,original)
+        XCTAssertEqual(draft.filmBasketID,basket)
+        XCTAssertEqual(previews.keys.sorted(),Array(1...13))
+        for shot in 1...13 {
+            let bytes = try XCTUnwrap(previews[shot])
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData,nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source,0,nil))
+            let ctx = try XCTUnwrap(CGContext(data:nil,width:8,height:8,bitsPerComponent:8,bytesPerRow:32,
+                                              space:CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.draw(image,in:CGRect(x:0,y:0,width:8,height:8))
+            let px = try XCTUnwrap(ctx.data?.assumingMemoryBound(to:UInt8.self))
+            let i = (4*8+4)*4
+            if shot.isMultiple(of:2) {
+                XCTAssertTrue(px[i] < 90 && px[i+1] > 160,"Expected the second attachment in shot \(shot)")
+            } else {
+                XCTAssertTrue(px[i] > 160 && px[i+1] < 90,"Expected the first attachment in shot \(shot)")
+            }
+        }
+    }
+
+    /// Real local export -> picker snapshot -> AVFoundation decode. A
+    /// one-second moving reference in a minute must not become two stills.
+    @MainActor
+    func testShortMovieUsesSourceCadenceInLongFilm() async throws {
+        let fs = FileManager.default
+        let folder = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try fs.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? fs.removeItem(at:folder) }
+        var input = AcceptanceFixture.scene()
+        input.duration = 1
+        input.layers[0].anim.x.keys[1].time = 1
+        var options = ExportOptions()
+        options.fps = 24; options.includeAudio = false
+        let local = try await Exporter().export(project:input,options:options,workingDirectory:folder) { _ in }
+        let items = try ChatAttachment.read([local.url],sequence:false,remaining:MediaIdentity.byteLimit,available:6)
+        try fs.removeItem(at:local.url)
+        let stage = try await ChatAttachmentImporter.apple.stage(items,project:Project(),time:0,
+                                                                 filmSeconds:60,audioDirectory:folder)
+        let plate = try XCTUnwrap(stage.backdrops.first)
+        XCTAssertEqual(plate.hold,1)
+        XCTAssertEqual(plate.loopTicks,24)
+        XCTAssertEqual(plate.frames.count,24)
+        XCTAssertEqual(Set(plate.frames.map(\.pngBase64)).count,24)
+        XCTAssertTrue(stage.notes.contains { $0.contains("不含原声") && $0.contains("最多 90 张") })
+        XCTAssertFalse(stage.notes.contains { $0.contains(local.url.lastPathComponent) || $0.contains(folder.path) })
+        var film = stage.project
+        for t in [0,20,40] { film.addMarker(time:Double(t),name:"镜头 \(t)") }
+        let notes = try stage.decorate(&film)
+        XCTAssertTrue(notes.contains { $0.contains("每 24 帧循环") })
+        let copy = try ProjectFile.decode(JSONEncoder().encode(film))
+        XCTAssertEqual(copy,film)
+        XCTAssertEqual(copy.duration,60)
+        XCTAssertNil(copy.audio)
+        let layer = try XCTUnwrap(copy.layers.first { $0.mediaSamples != nil })
+        XCTAssertEqual(layer.mediaSamples?.hold,1)
+        XCTAssertEqual(layer.externalMedia,items.first?.inputs.first?.stamp)
+        guard layer.childIDs.count == 24 else { return XCTFail("Expected one 24-picture cache") }
+        for tick in [0,1,22,23,24,25,958,959,960,1439] {
+            let pose = Pose(project:copy,time:copy.frameClock.seconds(tick))
+            XCTAssertEqual(pose.activeSwitchChild(layer)?.id,layer.childIDs[tick % 24])
+        }
+    }
+
     @MainActor
     func testDraftOwnsPickedMediaBeforeRemovalAndUndo() async throws {
         let fs = FileManager.default
@@ -148,6 +282,51 @@ final class ChatAttachmentAcceptanceTests: XCTestCase {
         vm.openDocument(id:beforeID)
         XCTAssertEqual(vm.project,before)
         if vm.docID == beforeID, savedID != beforeID { vm.deleteDocument(id:savedID) }
+    }
+
+    /// Picker owns the original bytes before Send. DAT is an exact private
+    /// timeline edit, never a film input, inference or source-file path.
+    @MainActor
+    func testDryVoiceSwitchTableFromComposer() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud,"Use an isolated test project without iCloud.")
+        var p = Project(name:"Dry voice switch")
+        p.duration = 1; p.canvasWidth = 96; p.canvasHeight = 96
+        try p.setFrameRate(numerator:30_000,denominator:1001)
+        var mouth = Layer(name:"口型",kind:.switchLayer,tags:["mouth"])
+        let draws = ["rest","O"].enumerated().map { i,name in
+            let shape = VectorShape(fillHex:i == 0 ? "#14141A" : "#073AFE",
+                                    commands:Shapes.circle(center:Vec2(48,48),r:5+8*Double(i)))
+            let art = VectorArt(shapes:[shape])
+            return Layer(name:name,kind:.vector,parentID:mouth.id,order:i,art:art,bounds:art.bounds)
+        }
+        mouth.childIDs = draws.map(\.id); p.layers = [mouth]+draws
+        let dry = AudioArrangement.Clip(source:.init(fileName:"no-speech-read.wav",displayName:"演员干声",duration:1))
+        var mix = AudioArrangement(); mix.clips = [dry]; p.audioArrangement = mix
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("private-\(UUID().uuidString).dat")
+        defer { try? FileManager.default.removeItem(at:file) }
+        try Data("MohoSwitch1\n1 rest\n2 O\n5 O\n8 rest\n".utf8).write(to:file)
+        vm.project = p; vm.scrub(to:0)
+        let draft = ChatAttachmentDraft()
+        draft.files([file],sequence:false,epoch:vm.documentEpoch,vm:vm)
+        for _ in 0..<1000 where draft.isBusy { try await Task.sleep(nanoseconds:10_000_000) }
+        XCTAssertEqual(draft.items.first?.kind,.switchTable)
+        XCTAssertEqual(vm.project,p)
+        try FileManager.default.removeItem(at:file)
+        let consumed = await draft.submit(
+            "Agent：导入口型切换表 口型｜片段 \(dry.id.uuidString)｜源帧率 30000/1001｜到干声末",to:vm)
+        XCTAssertTrue(consumed); XCTAssertTrue(draft.isEmpty); XCTAssertEqual(vm.project,p)
+        let review = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertTrue(review.summary.joined().contains("[1,4)"))
+        XCTAssertFalse(vm.chatMessages.contains { $0.text.contains("MohoSwitch1") || $0.text.contains(file.lastPathComponent) })
+        vm.finishStudioReview(review,apply:true)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let track = try XCTUnwrap(reopened.layer(mouth.id)?.anim.switchIndex)
+        XCTAssertEqual((0..<9).map { track.value(at:p.frameClock.seconds($0)) },[0,1,1,1,1,1,1,0,0])
+        XCTAssertTrue(track.keys.contains { $0.time == p.frameClock.seconds(4) && $0.value == 1 })
+        XCTAssertEqual(reopened.audioArrangement,mix)
+        vm.undo()
+        XCTAssertEqual(vm.project,p)
     }
 
 }

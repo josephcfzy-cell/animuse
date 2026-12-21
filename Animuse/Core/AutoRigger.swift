@@ -116,9 +116,12 @@ extension Project {
     public var sortedMarkers: [Marker] { markersList.sorted { $0.time < $1.time } }
 
     public mutating func addMarker(time: Double, name: String, colorHex: String = "#FF9F0A") {
+        guard time.isFinite else { return }
+        let t = max(0, time)
         var list = markersList
-        list.removeAll { abs($0.time - time) < 1.0 / 30.0 }
-        list.append(Marker(time: max(0, time), name: name.isEmpty ? String(format: "%.1fs", time) : name, colorHex: colorHex))
+        // A fixed 1/30 s hit radius swallowed up to three neighbouring cues.
+        list.removeAll { abs($0.time - t) <= 1e-8 }
+        list.append(Marker(time:t, name: name.isEmpty ? String(format: "%.1fs", t) : name, colorHex: colorHex))
         markers = list
     }
 

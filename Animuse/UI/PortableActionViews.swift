@@ -45,11 +45,17 @@ struct ExportPortableAction: View {
 }
 
 struct ImportPortableAction: View {
-    // The in-document route never requests file access. Both routes preview
-    // and install the exact same typed action packet.
+    // The in-document route never requests file access. All three routes
+    // preview and install the same bounded, typed, motion-only packet.
     let localSourceID: UUID?
-    init(localSourceID:UUID? = nil) { self.localSourceID = localSourceID }
+    let moho: Bool
+    init(localSourceID: UUID? = nil) { self.localSourceID = localSourceID; moho = false }
+    init(moho: Bool) { localSourceID = nil; self.moho = moho }
     @EnvironmentObject private var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var shelf: MohoActionShelf?
+    @State private var selectedClip: UUID?
+    @State private var acceptsApproximation = false
     @State private var showing = false
     @State private var scaleTranslation = true
     @State private var bytes: Data?
@@ -58,6 +64,8 @@ struct ImportPortableAction: View {
     @State private var slots: [PortableAction.Slot] = []
     @State private var drawingGroups: [PortableAction.DrawingGroup] = []
     @State private var previewDocID: String?
+    @State private var previewEpoch: UUID?
+    @State private var previewRevision: Int?
     @State private var reading: Task<Void, Never>?
     @State private var request = UUID()
     @State private var name = ""
@@ -70,6 +78,8 @@ struct ImportPortableAction: View {
                     Text("源动作 · " + (vm.project.actionList.first { $0.id == localSourceID }?.name ?? "不可用"))
                     Button("重新读取源动作") { readLocal(localSourceID) }
                         .accessibilityIdentifier("actionpack.reload")
+                } else if moho {
+                    mohoSource
                 } else {
                     Button("选择动作包…") { showing = true }
                         .accessibilityIdentifier("actionpack.select")
@@ -114,28 +124,95 @@ struct ImportPortableAction: View {
                     ForEach(Array(draft.targets.enumerated()), id: \.offset) { item in
                         Text(item.element).font(.footnote)
                     }
+                    if moho {
+                        Toggle("接受线性近似，仅添加独立动作副本", isOn: $acceptsApproximation)
+                            .accessibilityIdentifier("actionpack.acceptLinear")
+                    }
                     Button("加入当前动作库") { install(draft) }
+                        .disabled(moho && !acceptsApproximation)
                         .accessibilityIdentifier("actionpack.install")
                 }
             }
             if !message.isEmpty { Text(message).font(.footnote).accessibilityIdentifier("actionpack.status") }
         }
-        .navigationTitle(localSourceID == nil ? "导入动作包" : "重定向动作")
+        .navigationTitle(moho ? "提取 Moho 动作" : (localSourceID == nil ? "导入动作包" : "重定向动作"))
+        .toolbar {
+            if moho { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
         .onAppear {
             if let localSourceID, bytes == nil, message.isEmpty { readLocal(localSourceID) }
         }
-        .fileImporter(isPresented: $showing, allowedContentTypes: [.json]) { result in
+        .fileImporter(isPresented: $showing, allowedContentTypes: moho ? [.data] : [.json]) { result in
             switch result {
             case let .success(url): readSelection(url)
             case let .failure(error): message = error.localizedDescription
             }
         }
-        .onChange(of: vm.docID) { _, _ in
-            cancelRead()
-            bytes = nil; draft = nil; name = ""; message = ""
-            mappings = PortableAction.Mapping(); slots = []; drawingGroups = []
-        }
+        .onChange(of: vm.docID) { _, _ in clearSource() }
+        .onChange(of: vm.documentEpoch) { _, _ in clearSource() }
         .onDisappear { if reading != nil { cancelRead() } }
+    }
+
+    @ViewBuilder private var mohoSource: some View {
+        Button("选择 Moho 工程…") {
+            clearSource()
+            showing = true
+        }.disabled(reading != nil).accessibilityIdentifier("actionpack.selectMoho")
+        Text("仅在本机读取 .moho 或 .mohoproj。不会替换工程、载入素材或关联外部文件；不支持独立 .mohoaction / .asaction。")
+            .font(.footnote)
+        if reading != nil { ProgressView("正在检查源动作…") }
+        if let shelf {
+            Picker("普通动作", selection: Binding<UUID?>(get: { selectedClip }, set: { id in
+                selectedClip = id
+                select(id, from: shelf)
+            })) {
+                Text("请选择一个动作").tag(nil as UUID?)
+                ForEach(shelf.entries) { entry in
+                    Text(verbatim: entry.name).tag(Optional(entry.id))
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("actionpack.sourceMoho")
+            if let entry = shelf.entries.first(where: { $0.id == selectedClip }) {
+                Text("\(entry.bones) 根骨骼 · \(entry.layers) 个图层 · \(String(format: "%.2f", entry.duration)) 秒")
+            }
+            Text("仅提取骨骼、平面变换、透明度与按名称换图。连续键之间按线性近似，不带智能拨杆、主线引用或外部联动。")
+                .font(.footnote)
+            if shelf.skipped > 0 {
+                Text("已排除 \(shelf.skipped) 个含不兼容通道、智能拨杆或名称冲突的源动作名。")
+                    .font(.footnote).foregroundStyle(.orange)
+            }
+            if !shelf.notes.isEmpty {
+                DisclosureGroup("整个源工程的读取提示") {
+                    ForEach(shelf.notes, id: \.self) { note in Text(verbatim: note).font(.footnote) }
+                }
+            }
+        }
+    }
+
+    private func clearPreview() {
+        bytes = nil; draft = nil; name = ""; message = ""
+        mappings = PortableAction.Mapping(); slots = []; drawingGroups = []
+        acceptsApproximation = false
+        previewDocID = nil; previewEpoch = nil; previewRevision = nil
+    }
+
+    private func clearSource() {
+        cancelRead()
+        shelf = nil; selectedClip = nil
+        clearPreview()
+    }
+
+    private func select(_ id: UUID?, from source: MohoActionShelf) {
+        clearPreview()
+        guard let id else { return }
+        do {
+            guard shelf?.entries.contains(where: { $0.id == id }) == true else { throw MohoActionShelf.Problem.stale }
+            let chosen = try source.pick(id)
+            let data = try PortableAction.export(chosen.clip, from: chosen.project)
+            bytes = data
+            prepare(data, resetName: true)
+        } catch { message = error.localizedDescription }
     }
 
     private func drawingSection(_ group:PortableAction.DrawingGroup) -> some View {
@@ -170,8 +247,7 @@ struct ImportPortableAction: View {
     }
 
     private func readLocal(_ id:UUID) {
-        mappings = PortableAction.Mapping(); slots = []; drawingGroups = []
-        bytes = nil; draft = nil; name = ""; message = ""
+        clearPreview()
         do {
             guard let source = vm.project.actionList.first(where:{ $0.id == id }) else {
                 throw ActionInstanceError.missing
@@ -189,13 +265,19 @@ struct ImportPortableAction: View {
         reading = nil
     }
 
+    private enum Selection {
+        case moho(MohoActionShelf)
+        case packet(Data)
+    }
+
     private func readSelection(_ url: URL) {
-        cancelRead()
-        let token = request, target = vm.docID
-        bytes = nil; draft = nil; message = ""; name = ""
-        mappings = PortableAction.Mapping(); slots = []; drawingGroups = []
+        clearSource()
+        let token = request, target = vm.docID, epoch = vm.documentEpoch, isMoho = moho
         reading = Task { @MainActor in
-            let worker = Task.detached(priority: .userInitiated) { try Self.fileBytes(url) }
+            let worker = Task.detached(priority: .userInitiated) { () throws -> Selection in
+                if isMoho { return .moho(try MohoActionShelf.load(url)) }
+                return .packet(try Self.fileBytes(url))
+            }
             defer { if request == token { reading = nil } }
             do {
                 let data = try await withTaskCancellationHandler {
@@ -203,11 +285,15 @@ struct ImportPortableAction: View {
                 } onCancel: {
                     worker.cancel()
                 }
-                guard request == token, !Task.isCancelled, target == vm.docID else { return }
-                bytes = data
-                prepare(data, resetName: true)
+                guard request == token, !Task.isCancelled, target == vm.docID, epoch == vm.documentEpoch else { return }
+                switch data {
+                case .moho(let library): shelf = library
+                case .packet(let packet):
+                    bytes = packet
+                    prepare(packet, resetName: true)
+                }
             } catch {
-                guard request == token, !Task.isCancelled, target == vm.docID else { return }
+                guard request == token, !Task.isCancelled, target == vm.docID, epoch == vm.documentEpoch else { return }
                 message = error.localizedDescription
             }
         }
@@ -249,11 +335,14 @@ struct ImportPortableAction: View {
 
     private func prepare(_ data: Data, resetName: Bool) {
         draft = nil
+        acceptsApproximation = false
         do {
             if resetName { slots = try PortableAction.slots(data,in:vm.project) }
             drawingGroups = PortableAction.drawingGroups(slots,mapping:mappings,in:vm.project)
             let staged = try PortableAction.prepare(data, in:vm.project, scaleTranslations:scaleTranslation, mapping:mappings)
             previewDocID = vm.docID
+            previewEpoch = vm.documentEpoch
+            previewRevision = vm.revision
             draft = staged
             if resetName || name.isEmpty { name = staged.action.name }
             message = ""
@@ -262,10 +351,11 @@ struct ImportPortableAction: View {
 
     private func install(_ stage: PortableAction.Draft) {
         do {
-            guard vm.docID == previewDocID else { throw PortableAction.Problem.stale }
+            guard vm.docID == previewDocID, vm.documentEpoch == previewEpoch, vm.revision == previewRevision,
+                  draft?.action.id == stage.action.id,
+                  !moho || (acceptsApproximation && selectedClip != nil) else { throw PortableAction.Problem.stale }
             try vm.installPortableAction(stage, name: name)
-            bytes = nil
-            draft = nil; mappings = PortableAction.Mapping(); slots = []; drawingGroups = []
+            clearSource()
             message = "已加入动作库。可应用动作引用、复制关键帧或让 AI 按名称添加引用。"
         } catch { message = error.localizedDescription }
     }

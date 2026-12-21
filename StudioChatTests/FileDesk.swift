@@ -220,7 +220,7 @@ extension StudioChatTests {
         try fm.createDirectory(at:drive,withIntermediateDirectories:false)
         vm.fileDeskHost.storage = store
         vm.plannerKind = .cloud; vm.cloudAPIKey = "fixture"
-        var scene = SampleProject.character(.robot)
+        var scene = MannequinFixture.project()
         try scene.setFrameRate(numerator:24000,denominator:1001)
         let first = AudioTrack(fileName:"主音.wav",displayName:"配音",duration:0.1)
         let second = AudioTrack(fileName:"现场.wav",displayName:"环境",duration:0.1)

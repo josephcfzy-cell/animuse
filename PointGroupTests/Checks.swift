@@ -72,6 +72,78 @@ check(try ProjectFile.decode(JSONEncoder().encode(vm.project)) == vm.project)
 check(try vm.editPointGroup(layerID: layer.id, shape: 0, anchors:[],
     op:.affine(scale:Vec2(1,1),rotation:0,shear:.zero,offset:.zero),time:1,keyed:true) == 0)
 check(vm.project == saved)
+// Cross-shape affine must use a single pivot; separate per-shape
+// rotations would leave the distance between their centers unchanged.
+var multi = project
+let groupOp = PointGroupEdit.Operation.affine(scale:Vec2(2,2),rotation:0,shear:.zero,offset:.zero,pivot:Vec2(0,0))
+check(try PointGroupEdit.apply(layerID:layer.id,shape:-1,anchors:[0,1],operation:groupOp,time:1,keyed:true,in:&multi) > 0)
+let groupArt = multi.layer(layer.id)!.vectorArt(at:1)!
+equal(pos(groupArt,0,0),pos(art,0,0)*2)
+equal(pos(groupArt,1,1,.controlOut),pos(art,1,1,.controlOut)*2)
+check(groupArt.shapes[2] == witness)
+check(multi.layer(layer.id)!.art == art)
+let groupSaved = multi
+reject { _ = try PointGroupEdit.apply(layerID:layer.id,shape:-1,anchors:[0,0],operation:groupOp,time:1,keyed:true,in:&multi) }
+reject { _ = try PointGroupEdit.apply(layerID:layer.id,shape:-1,anchors:[999],operation:groupOp,time:1,keyed:true,in:&multi) }
+check(multi == groupSaved)
+check(try ProjectFile.decode(JSONEncoder().encode(multi)) == multi)
+// A single non-affine homography across two separated outlines. The third
+// shape is untouched, while original curves and historical keys are refined.
+var perspectiveGroup = project
+let groupCorners = [Vec2(30,30),Vec2(400,50),Vec2(350,200),Vec2(60,180)]
+let groupPerspective = PointGroupEdit.Operation.perspective(corners:groupCorners)
+let layerID = layer.id
+check(try PointGroupEdit.apply(layerID:layerID,shape:-1,anchors:[0,1],operation:groupPerspective,time:1,keyed:true,in:&perspectiveGroup) > 0)
+let groupLayer = perspectiveGroup.layer(layerID)!
+let projectedGroup = groupLayer.vectorArt(at:1)!
+check(projectedGroup.shapes[2] == witness)
+check(projectedGroup.shapes[1].commands.count > outline.commands.count)
+check(groupLayer.pointAnimation?.keys.count == 2)
+check(groupLayer.pointAnimation?.keys.allSatisfy { $0.positions.count == PointEditing.points(in:groupLayer.art!).count } == true)
+let groupBefore = groupLayer.vectorArt(at:0)!
+equal(pos(groupBefore,0,0),pos(art,0,0))
+check(groupBefore.shapes[2] == witness)
+let perspectiveSaved = perspectiveGroup
+reject { _ = try PointGroupEdit.apply(layerID:layerID,shape:-1,anchors:[0,1],operation:.perspective(corners:[groupCorners[0],groupCorners[2],groupCorners[1],groupCorners[3]]),time:1,keyed:true,in:&perspectiveGroup) }
+check(perspectiveGroup == perspectiveSaved)
+check(try ProjectFile.decode(JSONEncoder().encode(perspectiveGroup)) == perspectiveGroup)
+// Partial cross-shape selection: a corner and a cubic seam, with its
+// duplicate closing point and outgoing handle. Other nodes stay fixed.
+var mixedAnchors = project
+let partialIDs = [PointGroupEdit.anchorCode(shape:0,command:1)!,PointGroupEdit.anchorCode(shape:1,command:0)!]
+let partialMove = PointGroupEdit.Operation.affine(scale:Vec2(1,1),rotation:0,shear:.zero,offset:Vec2(12,-8))
+check(try PointGroupEdit.apply(layerID:layer.id,shape:-2,anchors:partialIDs,operation:partialMove,time:1,keyed:true,in:&mixedAnchors) > 0)
+let mixedArt = mixedAnchors.layer(layer.id)!.vectorArt(at:1)!
+equal(pos(mixedArt,0,1),pos(art,0,1)+Vec2(12,-8))
+equal(pos(mixedArt,0,0),pos(art,0,0))
+equal(pos(mixedArt,1,0),pos(art,1,0)+Vec2(12,-8))
+equal(pos(mixedArt,1,4),pos(mixedArt,1,0))
+equal(pos(mixedArt,1,1,.controlOut),pos(art,1,1,.controlOut)+Vec2(12,-8))
+equal(pos(mixedArt,1,1,.controlIn),pos(art,1,1,.controlIn))
+check(mixedArt.shapes[2] == witness)
+let mixedSaved = mixedAnchors
+reject { _ = try PointGroupEdit.apply(layerID:layer.id,shape:-2,anchors:[Int.max],operation:partialMove,time:1,keyed:true,in:&mixedAnchors) }
+check(mixedAnchors == mixedSaved)
+check(try ProjectFile.decode(JSONEncoder().encode(mixedAnchors)) == mixedAnchors)
+// Explicitly welded anchors in different source shapes must stay exact.
+// Selecting only one member also transforms the other member and its handles.
+var welded = project
+var a = VectorShape(fillHex:"#00000000",strokeHex:"#FFFFFF",strokeWidth:2,commands:[.move(Vec2(80,80)),.line(Vec2(120,80))])
+var b = VectorShape(fillHex:"#00000000",strokeHex:"#FFFFFF",strokeWidth:2,commands:[.move(Vec2(80,80)),.cubic(c1:Vec2(80,100),c2:Vec2(90,120),to:Vec2(110,140))])
+a.pointJunctions = [0:1]; b.pointJunctions = [0:1]
+let weldedArt = VectorArt(shapes:[a,b])
+welded.layers[0].art = weldedArt
+welded.layers[0].bounds = weldedArt.bounds
+try ProjectFile.validate(welded)
+let oneWeld = PointGroupEdit.anchorCode(shape:0,command:0)!
+check(try PointGroupEdit.apply(layerID:layer.id,shape:-2,anchors:[oneWeld],operation:partialMove,time:1,keyed:true,in:&welded) == 2)
+let weldedSample = welded.layers[0].vectorArt(at:1)!
+equal(pos(weldedSample,0,0),Vec2(92,72))
+equal(pos(weldedSample,1,0),Vec2(92,72))
+equal(pos(weldedSample,1,1,.controlOut),Vec2(92,92))
+equal(pos(weldedSample,1,1,.controlIn),Vec2(90,120))
+equal(pos(weldedSample,0,1),Vec2(120,80))
+check(try ProjectFile.decode(JSONEncoder().encode(welded)) == welded)
 let out = URL(fileURLWithPath: CommandLine.arguments[1],isDirectory:true)
 try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
 let pack = out.appendingPathComponent("Point-Group.animuse-pack")

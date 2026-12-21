@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import UIKit
 import MetalKit
+import QuartzCore
 import AVFoundation
 import UniformTypeIdentifiers
 
@@ -93,21 +94,56 @@ enum PlannerKind: String, CaseIterable, Identifiable {
 
 @MainActor
 final class AppModel: ObservableObject {
+    private var synchronizingLiveRigs = false
     @Published var project: Project {
         didSet {
             // Also invalidate edits made before an undo transaction increments revision.
+            poseCache = nil
+            renderer?.projectDidChange()
             if filmAgent.hasDrawingHold { filmConfigurationID = UUID() }
+            if filmDubbingHold != nil { filmDubbingHold = nil }
+            guard !synchronizingLiveRigs else { return }
+            let linkedRigs = !project.liveRigReferences.isEmpty
+            let pointColorChanged = oldValue.layers != project.layers &&
+                project.layers.contains { $0.art?.hasPointColors == true }
+            let movingSheets = project.layers.contains { $0.planeTravel != nil }
+            guard linkedRigs || pointColorChanged || movingSheets else { return }
+            synchronizingLiveRigs = true
+            defer { synchronizingLiveRigs = false }
+            var resolved = project
+            do {
+                if pointColorChanged { try PointColors.validate(resolved,changedFrom:oldValue) }
+                if linkedRigs { try resolved.refreshRigReferences(previous:oldValue) }
+                if movingSheets { try PlaneTravelEdit.validate(in:resolved) }
+                if resolved != project { project = resolved }
+            } catch {
+                // Keep edits atomic in the active document. On a newly opened
+                // document, never restore another document's contents over it;
+                // the persisted materialized reference remains visible.
+                let prior = Set(oldValue.liveRigReferences.map(\.id))
+                let current = Set(project.liveRigReferences.map(\.id))
+                if !prior.isDisjoint(with:current) || pointColorChanged || movingSheets { project = oldValue }
+                showToast(error.localizedDescription,error:true)
+            }
         }
     }
     @Published var currentTime: Double = 0
     @Published var isPlaying = false
     @Published var selection: Selection = .none
     @Published var tool: Tool = .rotate
-    @Published var viewZoom: Double = 1
-    @Published var viewCenter: Vec2?
+    @Published var viewZoom: Double = 1 {
+        didSet { if viewZoom != oldValue { renderer?.previewFrames.clear() } }
+    }
+    @Published var mergedTimeline = false
+    var zeroReturn:(epoch:UUID,time:Double)?
+    @Published var viewCenter: Vec2? {
+        didSet { if viewCenter != oldValue { renderer?.previewFrames.clear() } }
+    }
     @Published var revision: Int = 0
     @Published var showBones = true
-    @Published var onionSkin = false
+    @Published var onionSkin = false {
+        didSet { if onionSkin != oldValue { renderer?.previewFrames.clear() } }
+    }
     // Brush / weight / scatter / point-editing state
     @Published var brushColor: String = "#FF9F0A"
     @Published var brushWidth: Double = 12
@@ -142,6 +178,7 @@ final class AppModel: ObservableObject {
     @Published var scatterSize: Double = 80
     @Published var scatterColor: String = "#FFD60A"
     @Published var pointMode: PointMode = .move
+    @Published var correctPointPoseLayer: UUID?
     @Published var selectedPoint: PointRef?
     var pointGrabOffset = Vec2.zero
     @Published var selectedMarker: UUID?
@@ -162,7 +199,9 @@ final class AppModel: ObservableObject {
     @Published var traceSettings = TraceSettings()
     var traceLog = StudioTrace.Log()
     // Canvas rotation (two-finger rotate)
-    @Published var viewRotation: Double = 0
+    @Published var viewRotation: Double = 0 {
+        didSet { if viewRotation != oldValue { renderer?.previewFrames.clear() } }
+    }
     // Weight heat map
     @Published var weightHeatMap = true
     // iCloud auto sync
@@ -179,7 +218,9 @@ final class AppModel: ObservableObject {
     @Published var toast: String?
     @Published var toastIsError = false
     // Chat-first UI
-    @Published var chatBook = ChatTaskBook()
+    @Published var chatBook = ChatTaskBook() {
+        didSet { if chatBook.activeID != oldValue.activeID { filmDubbingHold = nil } }
+    }
     var chatTaskStore = ChatTaskStore()
     var savedChatBook: ChatTaskBook?
     var restoringChatTask = false
@@ -197,6 +238,7 @@ final class AppModel: ObservableObject {
         didSet { if oldValue && !chatBusy { flushChatTask() } }
     }
     @Published var filmAgent = FilmAgentState()
+    @Published var filmDubbingHold: FilmDubbingHold?
     var filmAgentTask: Task<Void,Never>?
     var filmAgentExportID: UUID?
     @Published var chatDirector: DirectorRequest?
@@ -208,7 +250,10 @@ final class AppModel: ObservableObject {
             if oldValue != chatDraft { chatTaskDidChange() }
             // The continue button reserves chatBusy before it clears the field.
             // A user edit (even edit → revert) must not revive an old approval.
-            if !chatBusy && oldValue != chatDraft && filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
+            if !chatBusy && oldValue != chatDraft {
+                if filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
+                filmDubbingHold = nil
+            }
         }
     }
     @Published var suggestions: [String] = ChatPlanner.initialSuggestions
@@ -248,13 +293,25 @@ final class AppModel: ObservableObject {
     var pictureRunID: UUID?
     @Published var lastReport: ApplyReport?
     // Invalidate a pending continuation without retaining any credential or URL.
-    private(set) var filmConfigurationID = UUID()
+    private(set) var filmConfigurationID = UUID() {
+        didSet { if filmConfigurationID != oldValue { filmDubbingHold = nil } }
+    }
     @Published var plannerKind: PlannerKind = .onDevice {
         didSet { if oldValue != plannerKind { filmConfigurationID = UUID() } }
     }
     @Published var cloudProvider: CloudProvider {
         didSet { if oldValue != cloudProvider { chatCloudScope = UUID(); filmConfigurationID = UUID(); invalidateCloudModels() } }
     }
+    @Published var cloudServices: [CloudServiceProfile] = []
+    @Published var activeCloudServiceID = CloudServiceProfile.legacy
+    @Published var cloudReasoning = CloudReasoning.standard {
+        didSet { if oldValue != cloudReasoning { invalidateCloudConfiguration() } }
+    }
+    @Published var cloudModelLimits: [String:Int] = [:] {
+        didSet { if oldValue != cloudModelLimits { invalidateCloudConfiguration() } }
+    }
+    var cloudModelInfo: [String:CloudWire.ModelInfo] = [:]
+    func invalidateCloudConfiguration() { filmConfigurationID = UUID() }
     @Published var detectedModels: [String] = [] {
         didSet {
             if cloudModel.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
@@ -263,6 +320,7 @@ final class AppModel: ObservableObject {
     }
     @Published var cloudStatus = ""
     @Published var detecting = false
+    var lastCloudProbeAt: TimeInterval?
     /// Model chosen by auto-detection for the request in flight (empty = use the saved model name).
     var resolvedCloudModel = ""
     @Published var cloudBaseURL: String {
@@ -299,6 +357,7 @@ final class AppModel: ObservableObject {
         }
         UserDefaults.standard.set(voice, forKey: "speech.mimo.voice")
         Self.miMoSettingsToken = UUID()
+        filmDubbingHold = nil
         NotificationCenter.default.post(name: Self.miMoSettingsDidChange, object: nil)
         return true
     }
@@ -316,11 +375,21 @@ final class AppModel: ObservableObject {
     @Published var fileDeskSession = StudioFileDesk.Session()
     @Published var exportMessage: String?
     @Published var documentName: String
-    @Published var docID: String?
+    @Published var docID: String? {
+        didSet {
+            if docID != oldValue { unregisterDraftReferenceWindow() }
+        }
+    }
     var documentHandle: DocumentLibrary.Handle?
     // Lifetimes of asynchronous work are tied to the document that started it.
     var documentEpoch = UUID() {
         didSet {
+            // Revoke immediately, including before SwiftUI's next onChange pass.
+            if documentEpoch != oldValue {
+                renderer?.previewFrames.clear()
+                unregisterDraftReferenceWindow()
+                filmDubbingHold = nil
+            }
             // Do not present the previous film's output as this project's result.
             if !filmAgent.isRunning { filmAgent = FilmAgentState() }
         }
@@ -353,6 +422,8 @@ final class AppModel: ObservableObject {
     private var displayLink: CADisplayLink?
     private var lastTick: CFTimeInterval = 0
     var autosaveWork: DispatchWorkItem?
+    let savedReferenceWatcher = SavedReferenceWatcher()
+    let liveReferenceWindowID = UUID()
     private var toastTask: Task<Void, Never>?
 
     struct DragState {
@@ -400,16 +471,19 @@ final class AppModel: ObservableObject {
         let defaults = UserDefaults.standard
         project = Project()
         documentName = ""
-        cloudBaseURL = defaults.string(forKey: "cloud.baseURL") ?? "https://open.bigmodel.cn/api/coding/paas/v4"
-        cloudModel = defaults.string(forKey: "cloud.model") ?? "glm-5.3-flash"
-        cloudProvider = CloudProvider(rawValue: defaults.string(forKey: "cloud.provider") ?? "") ?? .auto
-        detectedModels = defaults.stringArray(forKey: "cloud.models") ?? []
-        cloudAPIKey = Keychain.load(key: "cloud.apiKey") ?? ""
-        if let value = defaults.string(forKey:"chat.cloud.scope"), let scope = UUID(uuidString:value) {
-            chatCloudScope = scope
-        } else {
-            defaults.set(chatCloudScope.uuidString,forKey:"chat.cloud.scope")
-        }
+        let profiles = CloudServiceProfile.read(defaults)
+        let active = profiles.first(where:{ $0.id == defaults.string(forKey:CloudServiceProfile.selectionKey) }) ?? profiles[0]
+        cloudServices = profiles
+        activeCloudServiceID = active.id
+        cloudBaseURL = active.address
+        cloudModel = active.model
+        cloudProvider = active.provider
+        detectedModels = active.models
+        cloudAPIKey = Keychain.load(key:active.credentialKey) ?? ""
+        cloudReasoning = active.reasoning
+        cloudModelInfo = active.modelInfo
+        cloudModelLimits = active.modelLimits
+        chatCloudScope = active.scope
         plannerKind = PlannerKind(rawValue: defaults.string(forKey: "planner.kind") ?? "") ?? .onDevice
         tool = Tool(rawValue: defaults.string(forKey: "tool") ?? "") ?? .rotate
         renderer?.viewModel = self
@@ -421,7 +495,6 @@ final class AppModel: ObservableObject {
             }
         }
         if plannerKind == .onDevice, !OnDevicePlannerSupport.available { plannerKind = .builtin }
-        if plannerKind == .cloud, cloudAPIKey.isEmpty { plannerKind = .builtin }
         bootstrapDocument()
         loadDesk(restoreLayout:true)
     }
@@ -445,12 +518,20 @@ final class AppModel: ObservableObject {
     }
 
     private var poseCache: (key: Int, time: Double, pose: Pose)?
-    /// Pose is evaluated by every panel and the overlay each frame; cache it per (revision, time).
-    var pose: Pose {
+    // Only the playing canvas and its bone overlay use frame-locked time.
+    // Editing, export, audio and the display link retain the original clock.
+    var previewFrame: PreviewFrameSample? {
+        guard isPlaying, !onionSkin, (renderer?.previewFrames.limit ?? 0) > 0 else { return nil }
+        return PreviewFrameSample(clock:project.frameClock, duration:project.duration, time:currentTime)
+    }
+    var canvasPose: Pose { pose(at:previewFrame?.time ?? currentTime) }
+    var pose: Pose { pose(at:currentTime) }
+
+    private func pose(at time: Double) -> Pose {
         let key = revision &+ project.layers.count &* 31 &+ project.bones.count &* 101
-        if let c = poseCache, c.key == key, c.time == currentTime { return c.pose }
-        let p = Pose(project: project, time: currentTime)
-        poseCache = (key, currentTime, p)
+        if let c = poseCache, c.key == key, c.time == time { return c.pose }
+        let p = Pose(project: project, time: time)
+        poseCache = (key, time, p)
         return p
     }
 
@@ -489,6 +570,12 @@ final class AppModel: ObservableObject {
         startAudioPlayback()
         let target = PlaybackDisplayTarget(model: self)
         let link = CADisplayLink(target: target, selector: #selector(PlaybackDisplayTarget.pulse(_:)))
+        // A scheduling hint, never a playback clock. Lower-refresh devices,
+        // power saving and thermal limits may deliver fewer callbacks; tick(_:)
+        // keeps using elapsed time instead of counting display refreshes.
+        if project.frameRate > 60 {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum:30, maximum:120, preferred:120)
+        }
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -535,8 +622,17 @@ final class AppModel: ObservableObject {
     // MARK: - Mutation / persistence
 
     func mutate(label: String = "编辑", coalesce: Double = 0.6, _ edit: (inout Project) -> Void) {
-        history.record(current: project, time: currentTime, label: label, coalesce: coalesce)
-        edit(&project)
+        if project.liveRigReferences.isEmpty && !project.layers.contains(where:{ $0.art?.hasPointColors == true || $0.planeTravel != nil }) {
+            history.record(current:project,time:currentTime,label:label,coalesce:coalesce)
+            edit(&project)
+        } else {
+            let before = project, time = currentTime
+            edit(&project)
+            // project.didSet reconciles or rejects the full candidate. A
+            // rejected private-child edit or source deletion is not an edit.
+            guard project != before else { return }
+            history.record(current:before,time:time,label:label,coalesce:coalesce)
+        }
         if !selectedKeys.isEmpty { selectedKeys = TimelineEditing.validSelection(selectedKeys, in: project) }
         changed()
     }
@@ -706,8 +802,11 @@ final class AppModel: ObservableObject {
         let b = Rect(minX: ox + rect.minX * scale, minY: oy + (fh - rect.maxY) * scale, maxX: ox + rect.maxX * scale, maxY: oy + (fh - rect.minY) * scale)
         mutate(label: "去背景") { p in
             guard let i = p.layerIndex(id) else { return }
-            if let ai = p.assets.firstIndex(where: { $0.id == aid }) { p.assets[ai].pngBase64 = png.base64EncodedString() }
-            PortableMedia.sourceEdited(aid, in: &p)
+            let pixels = png.base64EncodedString()
+            if !p.forkSharedImage(id,replacing:pixels) {
+                if let ai = p.assets.firstIndex(where: { $0.id == aid }) { p.assets[ai].pngBase64 = pixels }
+                PortableMedia.sourceEdited(aid, in: &p)
+            }
             p.layers[i].bounds = b
             p.layers[i].pivot = b.center
             p.layers[i].weightOverrides = nil
@@ -716,6 +815,7 @@ final class AppModel: ObservableObject {
     }
     func changed() {
         revision += 1
+        advanceDraftReferenceVersion()
         if currentTime > project.duration { currentTime = project.duration }
         renderer?.prewarm(project: project)
         scheduleAutosave()
@@ -784,6 +884,60 @@ final class AppModel: ObservableObject {
     func setKeyEasing(_ key: BoneProperty, bone: UUID, keyID: UUID, easing: Easing) {
         mutate { p in guard let i = p.boneIndex(bone) else { return }; p.bones[i].anim[key].update(id: keyID, easing: easing) }
     }
+    /// Clear the active stage as a single undoable edit. Never create/delete
+    /// a document, unlink a physical file or reset the conversation.
+    func clearCanvasInPlace() -> String {
+        guard !filmAgent.isRunning, !filmAgent.hasDrawingHold, !baking, !isRecording,
+              !portableMediaBusy, !inputActive, exportTask == nil, !renderQueue.isRunning else {
+            return "请先结束当前制作、编辑、录音或导出，再清空画布。"
+        }
+        let original = project
+        var blank = Project(name: original.name)
+        blank.canvasWidth = original.canvasWidth
+        blank.canvasHeight = original.canvasHeight
+        blank.duration = original.duration
+        blank.loop = original.loop
+        blank.fps = original.fps
+        if let denominator = original.frameRateDenominator {
+            do { try blank.setFrameRate(numerator: original.fps, denominator: denominator) }
+            catch { return "无法保留当前帧率，画布未改动。" }
+        }
+        // Independent resources and sound remain in the document; the stage,
+        // its animation, camera and background are emptied.
+        blank.assets = original.assets
+        blank.swatchBook = original.swatchBook
+        blank.styleLibrary = original.styleLibrary
+        blank.audio = original.audio
+        blank.audioArrangement = original.audioArrangement
+        blank.voiceCues = original.voiceCues
+        blank.microphoneDial = original.microphoneDial
+        blank.controllerDial = original.controllerDial
+        blank.filmMaster = original.filmMaster
+        blank.markers = original.markers
+        guard (try? ProjectFile.validate(blank)) != nil else {
+            return "无法验证清空后的工程，原画布未改动。"
+        }
+        guard blank != original else { return "画布已经是空白的。" }
+        pause()
+        history.record(current: original, time: currentTime, label: "清空画布", coalesce: 0)
+        restoreHistoryProject(blank, time: 0)
+        selection = .none
+        selectedKeys = []
+        selectedPoint = nil
+        selectedMarker = nil
+        weightBoneID = nil
+        trackBrowser = nil
+        lastPlan = PlanSpec()
+        lastReport = nil
+        lastPlanStart = 0
+        lastPlanEnd = 0
+        lastStudioReceipt = nil
+        lastPictureResult = nil
+        fitView()
+        changed()
+        return "已清空画布。当前工程、素材库和音轨保留，可撤销。"
+    }
+
     func clearAnimation() {
         mutate { p in ActionApplier.clearAnimation(&p) }
         showToast("已清空动画")

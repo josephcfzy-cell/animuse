@@ -11,7 +11,7 @@ extension StudioChatTests {
             let vm = AppModel()
             defer { vm.deskStore.defaults.removePersistentDomain(forName:vm.deskSuite) }
             vm.plannerKind = .cloud; vm.cloudAPIKey = "fixture"; vm.showAdvanced = !inChat
-            vm.project = SampleProject.character(.robot)
+            vm.project = MannequinFixture.project()
             vm.project.duration = 4; vm.project.fps = 24
             let original = vm.project
             func send(_ text:String) async { await vm.generateAnimation(text,inChat:inChat) }

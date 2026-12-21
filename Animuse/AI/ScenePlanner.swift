@@ -26,6 +26,7 @@ public enum ScenePlanner {
         ("云朵", "cloud"), ("白云", "cloud"), ("cloud", "cloud"), ("闪电", "bolt"), ("lightning", "bolt"), ("bolt", "bolt"),
         ("闪光", "sparkle"), ("sparkle", "sparkle"), ("spark", "sparkle"), ("月亮", "moon"), ("moon", "moon"),
         ("小花", "flower"), ("花朵", "flower"), ("flower", "flower"), ("音符", "note"), ("music note", "note"),
+        ("树叶", "leaf"), ("叶子", "leaf"), ("花瓣", "petal"), ("箱子", "crate"),
         ("圆环", "ring"), ("ring", "ring"), ("圆点", "dot"), ("雨滴", "drop"), ("雪花", "snowflake"), ("snowflake", "snowflake"),
     ]
     static let effects: [(String, String)] = [
@@ -65,7 +66,7 @@ public enum ScenePlanner {
         } }
         // Mentioning an existing layer's name ("把云朵设成正片叠底") references it – it must not create a second cloud.
         let knownLayers = Set(layerNames.map { $0.lowercased() })
-        for (word, shape) in props where !knownLayers.contains(word) { for r in all(word) where (nearAdd(text, r) || !["星星", "爱心", "雪花", "气泡", "rain", "花瓣", "树叶", "落叶", "叶子"].contains(word)) && !nearScatter(text, r) {
+        for (word, shape) in props where !knownLayers.contains(word) { for r in all(word) where (nearAdd(text, r) || !["星星", "爱心", "雪花", "气泡", "rain", "花瓣", "树叶", "落叶", "叶子", "箱子"].contains(word)) && !nearScatter(text, r) {
             var a = ActionSpec(); a.preset = "prop"; a.shape = shape; a.color = color ?? ""; a.duration = 1.5
             out.append(SceneMatch(range: r, spec: a, advance: 0.4))
         } }
@@ -94,13 +95,95 @@ public enum ScenePlanner {
             var a = ActionSpec(); a.preset = single ? "autorig" : "bind"; a.target = layerTarget
             out.append(SceneMatch(range: r, spec: a, advance: 0))
         } }
+        // Text styling: edit an existing text layer instead of creating another one.
+        let textNoun = ["文字", "标题", "字幕", "字样", "text", "title", "caption"].contains { text.contains($0) }
+        let createVerb = ["加个", "加一个", "加上", "添加", "新建", "创建", "写上", "加字", "写一个", "写一行", "显示", "add ", "create ", "write ", "insert ", "put "].contains { text.contains($0) }
+        let typoWord = ["斜体", "italic", "正体", "upright", "粗体", "加粗", "bold", "字体", "font", "字号", "字距", "tracking", "文本框", "换行", "wrap", "box width", "描边宽度", "描边粗细", "strokewidth", "左对齐", "右对齐", "居中", "对齐", "align", "文字颜色", "字色"].contains { text.contains($0) }
+        let strokeWord = text.contains("描边") || text.contains("stroke")
+        let editVerb = ["改为", "改成", "设为", "换成", "换为", "变成", "调为", "调成", "修改", "edit", "change ", "set ", "make "].contains { text.contains($0) }
+        func styleFirstGroup(_ pattern: String) -> String? {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+            let ns = prompt as NSString
+            guard let m = re.firstMatch(in: prompt, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > 1 else { return nil }
+            return ns.substring(with: m.range(at: 1))
+        }
+        func styleNumber(_ pattern: String) -> Double? { styleFirstGroup(pattern).flatMap(Double.init) }
+        func trackingValue() -> Double? { styleNumber("(?:字距|字间距|tracking)\\s*(?:改为|改成|设为|调到|调为|换成|为|到|to|:|=)?\\s*(-?[0-9]+(?:\\.[0-9]+)?)") }
+        func strokeWidthValue() -> Double? { styleNumber("(?:描边(?:宽度|粗细)|stroke\\s*width|strokewidth)\\s*(?:改为|改成|设为|调到|调为|换成|为|到|to|:|=)?\\s*([0-9]+(?:\\.[0-9]+)?)") }
+        func boxWidthValue() -> Double? { styleNumber("(?:文本框(?:宽度|宽)?|换行(?:宽度|宽)?|box\\s*width|wrap\\s*width)\\s*(?:改为|改成|设为|调到|调为|换成|为|到|to|:|=)?\\s*([0-9]+(?:\\.[0-9]+)?)") }
+        var textStyleFired = false
+        if !createVerb && (typoWord || (strokeWord && textNoun) || (editVerb && textNoun)) {
+            func wordMatch(_ w: String) -> Bool {
+                if w.allSatisfy({ $0.isASCII }) {
+                    return text.range(of: "\\b" + NSRegularExpression.escapedPattern(for: w) + "\\b", options: .regularExpression) != nil
+                }
+                return text.contains(w)
+            }
+            func firstGroup(_ pattern: String) -> String? {
+                guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+                let ns = prompt as NSString
+                guard let m = re.firstMatch(in: prompt, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > 1 else { return nil }
+                return ns.substring(with: m.range(at: 1))
+            }
+            var a = ActionSpec(); a.preset = "text_style"; a.target = layerTarget; a.duration = 0
+            var hints: [String] = []
+            let upright = wordMatch("upright") || text.contains("正体") || text.contains("非斜体") || text.contains("取消斜体") || text.contains("not italic")
+            if upright { hints.append("upright") }
+            else if wordMatch("italic") || text.contains("斜体") { a.italic = true }
+            let regular = wordMatch("regular") || wordMatch("normal") || text.contains("取消粗体") || text.contains("非粗体") || text.contains("细体") || text.contains("not bold")
+            if regular { hints.append("regular") }
+            else if wordMatch("bold") || text.contains("粗体") || text.contains("加粗") { hints.append("bold") }
+            if wordMatch("left") || text.contains("左对齐") { hints.append("left") }
+            else if wordMatch("right") || text.contains("右对齐") { hints.append("right") }
+            else if wordMatch("center") || text.contains("居中") { hints.append("center") }
+            if text.contains("无描边") || text.contains("取消描边") || text.contains("nostroke") || text.contains("no stroke") { hints.append("nostroke") }
+            a.hint = hints.joined(separator: " ")
+            if let q = quoted(in: prompt) { a.text = q }
+            if let c = color {
+                if strokeWord && !text.contains("文字颜色") && !text.contains("字色") { a.color2 = c }
+                else { a.color = c }
+            }
+            if let raw = firstGroup("(?:字号|font\\s*size)\\s*(?:改为|改成|设为|调到|调为|换成|为|到|to|:|=)?\\s*([0-9]+(?:\\.[0-9]+)?)"), let v = Double(raw), v > 0 {
+                a.size = v
+            }
+            if let v = trackingValue() { a.tracking = v }
+            if let v = strokeWidthValue() { a.strokeWidth = v }
+            if let v = boxWidthValue() { a.boxWidth = v }
+            else if text.contains("不换行") || text.contains("单行") || text.contains("取消换行") || wordMatch("nowrap") || text.contains("no wrap") { a.boxWidth = 0 }
+            let familyPatterns = [
+                "(?:字体|font\\s*family)\\s*(?:改为|改成|设为|换成|换为|用|使用|:|=|为|是|to)?\\s*([A-Za-z][A-Za-z0-9 _-]{0,39}|[\\p{Han}]{2,12})",
+                "(?:用|使用|换用|use)\\s*([A-Za-z][A-Za-z0-9 _-]{1,39}|[\\p{Han}]{2,12})\\s*(?:字体|font)",
+                "font\\s*[:=]\\s*([A-Za-z][A-Za-z0-9 _-]{1,39})",
+            ]
+            let familyStop: Set<String> = ["颜色", "大小", "样式", "加粗", "斜体", "描边", "字号", "居中", "字距", "粗体", "正体", "字体", "文本框", "换行", "描边宽度", "描边粗细"]
+            for pat in familyPatterns {
+                if let raw = firstGroup(pat) {
+                    let family = raw.trimmingCharacters(in: CharacterSet(charactersIn: " :：=,，。"))
+                    if !family.isEmpty && !familyStop.contains(family) { a.fontFamily = String(family.prefix(80)); break }
+                }
+            }
+            if let r = text.range(of: "斜体|italic|正体|upright|粗体|加粗|bold|字体|font|字号|字距|tracking|文本框|换行|wrap|描边|stroke|左对齐|右对齐|居中", options: .regularExpression) {
+                out.append(SceneMatch(range: r, spec: a, advance: 0))
+                textStyleFired = true
+            } else if editVerb, let r = text.range(of: "改为|改成|设为|换成|变成|修改|edit|change|set|make", options: .regularExpression) {
+                out.append(SceneMatch(range: r, spec: a, advance: 0))
+                textStyleFired = true
+            }
+        }
         // Text: 标题/文字/写上 + quoted or trailing content
-        for word in ["标题", "文字", "写上", "显示", "加字", "title", "text", "caption"] { for r in all(word) {
-            var a = ActionSpec(); a.preset = "text"; a.duration = 1
-            a.text = quoted(in: prompt) ?? trailingText(text, after: r.upperBound, stop: ["，", "。", "！", "？", ",", ".", "!", "?", "然后", "再", "并"]) ?? (word == "标题" || word == "title" ? "Animuse" : "Hello")
-            a.color = color ?? ""
-            out.append(SceneMatch(range: r, spec: a, advance: 0.3))
-        } }
+        if !textStyleFired {
+            for word in ["标题", "文字", "写上", "显示", "加字", "title", "text", "caption"] { for r in all(word) {
+                var a = ActionSpec(); a.preset = "text"; a.duration = 1
+                a.text = quoted(in: prompt) ?? trailingText(text, after: r.upperBound, stop: ["，", "。", "！", "？", ",", ".", "!", "?", "然后", "再", "并"]) ?? (word == "标题" || word == "title" ? "Animuse" : "Hello")
+                a.color = color ?? ""
+                if prompt.contains("斜体") || prompt.range(of: "italic", options: .caseInsensitive) != nil { a.italic = true }
+                if let raw = styleFirstGroup("(?:字号|font\\s*size)\\s*(?:改为|改成|设为|调到|调为|换成|为|到|to|:|=)?\\s*([0-9]+(?:\\.[0-9]+)?)"), let v = Double(raw), v > 0 { a.size = v }
+                if let v = trackingValue() { a.tracking = v }
+                if let v = strokeWidthValue() { a.strokeWidth = v }
+                if let v = boxWidthValue() { a.boxWidth = v }
+                out.append(SceneMatch(range: r, spec: a, advance: 0.3))
+            } }
+        }
         // Action clips
         for word in ["保存为动作", "存成动作", "保存动作", "save action"] { for r in all(word) {
             var a = ActionSpec(); a.preset = "save_action"; a.text = trailingText(text, after: r.upperBound, stop: ["，", "。", ",", "."]) ?? "action"; a.duration = 0
@@ -110,15 +193,8 @@ public enum ScenePlanner {
             var a = ActionSpec(); a.preset = "apply_action"; a.text = trailingText(text, after: r.upperBound, stop: ["，", "。", ",", "."]) ?? "action"; a.duration = 0
             out.append(SceneMatch(range: r, spec: a, advance: 1))
         } }
-        // Cycle
-        let cycleRegex = try! NSRegularExpression(pattern: "(循环|loop)\\s*([0-9一二两三四五六七八九十]+)?\\s*(遍|次|times|x)?")
-        for m in cycleRegex.matches(in: text, range: NSRange(location: 0, length: text.utf16.count)) {
-            let r = Range(m.range, in: text)!
-            var a = ActionSpec(); a.preset = "cycle"; a.duration = 0
-            let num = Range(m.range, in: text).flatMap { numberWord(String(text[$0])) }
-            a.repeatCount = num ?? 2
-            out.append(SceneMatch(range: r, spec: a, advance: 0))
-        }
+        // A counted repeat is a dedicated range edit, never a loose
+        // keyword match embedded in unrelated motion, labels or playback.
         // Constraints / markers / scatter / weight painting
         for word in ["角度限制", "角度约束", "限制角度", "angle limit", "constraint"] { for r in all(word) {
             var a = ActionSpec(); a.preset = "constraint"; a.target = layerTarget.isEmpty ? (text.contains("头") || text.contains("head") ? "head" : "") : ""
@@ -162,16 +238,7 @@ public enum ScenePlanner {
             a.returnToRest = true
             out.append(SceneMatch(range: r, spec: a, advance: 0))
         } }
-        let wantsTemplate = text.contains("模板") || text.contains("template")
-        for t in SceneTemplates.all() where wantsTemplate || !t.id.hasPrefix("scene_") { for r in all(t.name) {
-            var a = ActionSpec(); a.preset = "template"; a.shape = t.id
-            out.append(SceneMatch(range: r, spec: a, advance: 0))
-        } }
-        for word in ["模板", "template"] { for r in all(word) where !out.contains(where: { $0.spec.preset == "template" && $0.range.lowerBound <= r.lowerBound && $0.range.upperBound >= r.upperBound }) {
-            let tail = String(text[r.upperBound...].prefix(12))
-            var a = ActionSpec(); a.preset = "template"; a.shape = tail.replacingOccurrences(of: " ", with: "")
-            out.append(SceneMatch(range: r, spec: a, advance: 0))
-        } }
+        // Stock scene templates are no longer planned by the editor.
         // Weight / curve / retime / IK / blend / mask / cutout helpers
         for word in ["修一下权重", "权重修一下", "平滑权重", "自动权重", "autoweights", "fix weights", "smooth weights"] { for r in all(word) {
             var a = ActionSpec(); a.preset = "autoweights"; a.target = layerTarget; a.value = 2
@@ -286,6 +353,51 @@ public enum ScenePlanner {
         let w = String(text[a..<b])
         if let n = w.range(of: "[0-9]+", options: .regularExpression).flatMap({ Int(w[$0]) }), n > 0 { return n }
         return numberWord(w)
+    }
+
+    /// Local-only exact grammar. Capture the requested count and interval
+    /// before any planner is allowed to reinterpret them. No default range
+    /// or fallback for incomplete or combined cycle commands.
+    static func cyclePlan(_ prompt: String) -> PlanSpec? {
+        let s = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(.init(charactersIn:"。.!！")))
+        guard s.utf8.count <= 512 else { return nil }
+        let count = #"([0-9]{1,6}|[一二两三四五六七八九十]{1,3})"#
+        let number = #"([0-9]{1,6}(?:\.[0-9]{1,9})?)"#
+        let whole = #"(?:(?:请|帮我)\s*)?(?:(?:把|将)\s*)?(?:当前工程|当前动画|整段动画|整段|全片|整片)?\s*循环\s*"#
+        let unit = #"\s*(?:次|遍)(?:吧)?"#
+        let range = #"(?:(?:请|帮我)\s*)?循环(?:区间)?\s*"# + number + #"\s*秒?\s*(?:到|至|~|—|-)\s*"# + number + #"\s*秒\s*(?:，|,)?\s*"# + count + unit
+        func countValue(_ value: String) -> Int? {
+            if let n=Int(value) { return n }
+            if value.count == 1 { return numberWord(value) }
+            if value == "二十" { return 20 }
+            if value.count == 2, value.first == "十", let tail = value.last,
+               let n = numberWord(String(tail)), (1...9).contains(n) { return 10+n }
+            return nil
+        }
+        var a = ActionSpec()
+        a.preset = "cycle"
+        if let m = StudioPhrases.match(range,s) {
+            a.shape = "range"; a.from = Double(m[1]) ?? -1; a.to = Double(m[2]) ?? -1
+            a.repeatCount = countValue(m[3]) ?? 0
+        } else if let m = StudioPhrases.match(whole + count + unit,s) ??
+                              StudioPhrases.match(#"(?:please\s+)?loop\s+"# + count + #"\s*(?:times?|x)"#,s) {
+            a.shape = "whole"; a.repeatCount = countValue(m[1]) ?? 0
+        } else if s.hasPrefix("循环区间") || StudioPhrases.match(whole + #"[-+－＋0-9一二两三四五六七八九十].*"#,s) != nil {
+            return StudioToolScope.reply(TimelineCycle.Problem.arguments.localizedDescription + "工程没有改动。")
+        } else { return nil }
+        guard TimelineCycle.accepts(a) else {
+            return StudioToolScope.reply(TimelineCycle.Problem.arguments.localizedDescription + "工程没有改动。")
+        }
+        var plan = PlanSpec(); plan.title = "循环时间轴"; plan.actions = [a]; return plan
+    }
+
+    static func requestsCycle(_ prompt: String) -> Bool {
+        let t = prompt.lowercased()
+        let no = #"(?:不要|别|禁止|不许|不必|无需)\s*(?:把.{0,18})?\s*(?:循环|重复)|(?:do not|don't|never|no)\s+(?:loop|repeat)"#
+        guard t.range(of:no,options:.regularExpression) == nil,
+              !["循环播放","预览循环","检查循环","如何循环","怎么循环","how to repeat","how to loop"].contains(where:t.contains)
+        else { return false }
+        return ["循环","重复","loop","repeat"].contains(where:t.contains)
     }
 
     static func numberWord(_ s: String) -> Int? {

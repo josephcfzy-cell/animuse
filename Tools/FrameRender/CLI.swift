@@ -166,7 +166,7 @@ struct FrameRender {
                     throw CLIProblem("Expected frame clock \(expected), found \(p.frameClock.label).")
                 }
                 _ = try FrameDeliveryRecipe.frameCount(p)
-                try StandaloneSVG.check(p)
+                try SVGHost.checkRaster(p)
             } catch is CancellationError { throw CancellationError() }
             catch {
                 Self.report(["input":input.lastPathComponent,"ok":false,"error":error.localizedDescription])
@@ -179,6 +179,7 @@ struct FrameRender {
                 if case let .movie(first,last,scale,audio) = output {
                     do {
                         let plan = try MovieBatchPlan(project:p, first:first,last:last,scale:scale,audio:audio)
+                        try StandaloneSVG.checkRasterSize(p,width:plan.width,height:plan.height)
                         let host = try MovieHost(source:source,plan:plan)
                         let name = prefix + "-mp4-\(plan.range.lowerBound)-\(plan.range.upperBound - 1).mp4"
                         let url = folder.appendingPathComponent(name)
@@ -199,6 +200,7 @@ struct FrameRender {
                         throw CLIProblem("Bitmap output requires the librsvg/Cairo build.")
                     }
                     let plan = try request.plan(project: p, playhead: 0)
+                    try StandaloneSVG.checkRasterSize(p,width:plan.width,height:plan.height)
                     let name = prefix + "-" + format.rawValue
                         + "-\(plan.range.lowerBound)-\(plan.range.upperBound - 1)." + plan.fileExtension
                     let url = folder.appendingPathComponent(name)
@@ -217,9 +219,8 @@ struct FrameRender {
                         continue
                     }
                     let written = try request.write(project: p, playhead: 0, to: url,
-                        prepare: StandaloneSVG.check, render: { scene, time, width, height in
-                            try FilmExposureRenderer.render(project: scene, time: time, width: width,
-                                                            height: height, sample: SVGHost.pixels)
+                        prepare: SVGHost.checkRaster, render: { scene, time, width, height in
+                            try SVGHost.exposedPixels(scene,time,width,height)
                         }, progress: { _ in })
                     receipt["images"] = written
                     Self.report(receipt)

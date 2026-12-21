@@ -59,11 +59,17 @@ struct PointGroupSheet: View {
         Section {
             if art.shapes.count > 1 {
                 Picker("形状", selection: $shape) {
+                    Text("多形状统一变换").tag(-1)
+                    Text("跨形状选择锚点").tag(-2)
                     ForEach(art.shapes.indices, id: \.self) { i in Text("形状 \(i)").tag(i) }
                 }
-                .onChange(of: shape) { _, _ in chosen = []; resetPreview(); seedCorners(art) }
+                .onChange(of: shape) { _, next in
+                    chosen = []; useAll = true
+                    if next < 0 { kind = .affine; mode = .move }
+                    resetPreview(); seedCorners(art)
+                }
             }
-            Toggle("全部锚点", isOn: $useAll)
+            Toggle(shape == -1 ? "全部形状" : "全部锚点", isOn: $useAll)
                 .onChange(of: useAll) { _, _ in resetPreview(); seedCorners(art) }
             if kind == .affine {
                 Picker("拖动",selection:$mode) {
@@ -77,10 +83,11 @@ struct PointGroupSheet: View {
                 Text("在图中拖动。缩放和斜切以支点为轴；旋转沿支点画弧。").font(.caption)
             }
             if !useAll {
-                Text(chosen.isEmpty ? "点按图中的蓝色锚点选择" : "已选 \(chosen.count) 个锚点")
+                Text(chosen.isEmpty ? "点按图中节点选择" : "已选 \(chosen.count) 个" + (shape == -1 ? "形状" : "锚点"))
                 NavigationLink("按编号选择") { picker(art) }
                 Button("反选") {
-                    chosen = Set(PointGroupEdit.anchorList(art,shape:shape).map { $0.ref.command }).subtracting(chosen)
+                    let all = shape == -1 ? Array(art.shapes.indices) : PointGroupEdit.anchorList(art,shape:shape).map { selectionCode($0.ref) }
+                    chosen = Set(all).subtracting(chosen)
                     resetPreview(); seedCorners(art)
                 }
             }
@@ -95,7 +102,7 @@ struct PointGroupSheet: View {
     @ViewBuilder private func pointTransform(_ art: VectorArt) -> some View {
         Section {
             Picker("方式", selection: $kind) {
-                ForEach(Kind.allCases, id: \.self) { t in Text(t.rawValue).tag(t) }
+                ForEach(shape < 0 ? [.affine,.perspective] : Kind.allCases, id: \.self) { t in Text(t.rawValue).tag(t) }
             }
             .onChange(of: kind) { _, mode in
                 if mode == .recover { keyed = true }
@@ -133,7 +140,7 @@ struct PointGroupSheet: View {
             }
         } footer: {
             if kind == .perspective {
-                Text("整段入选的曲线按局部误差 ≤0.02 像素自适应细分；旧形状帧同步精确分割，节点编号可能改变。")
+                Text("选定形状共享同一透视四边形。整段入选的曲线按局部误差 ≤0.02 像素自适应细分；旧形状帧同步精确分割，节点编号可能改变。")
             } else if kind == .noise {
                 Text("相同种子和节点编号可复现偏移。相连手柄跟随各自的锚点。")
             } else if kind == .affine {
@@ -182,19 +189,32 @@ struct PointGroupSheet: View {
 
     private func picker(_ art: VectorArt) -> some View {
         List {
-            ForEach(PointGroupEdit.anchorList(art, shape: shape), id: \.ref.command) { pt in
-                let id = pt.ref.command
+            if shape == -1 {
+                ForEach(art.shapes.indices,id:\.self) { i in
+                    Button { toggle(i); seedCorners(art) } label: {
+                        HStack { Text("形状 \(i)"); Spacer(); if chosen.contains(i) { Image(systemName:"checkmark") } }
+                    }
+                }
+            } else {
+            ForEach(PointGroupEdit.anchorList(art, shape: shape), id: \.ref) { pt in
+                let id = selectionCode(pt.ref)
                 Button {
                     toggle(id); seedCorners(art)
                 } label: {
                     HStack {
-                        Text("节点 \(id)  ·  \(number(pt.position.x)), \(number(pt.position.y))").monospacedDigit()
+                        Text((shape == -2 ? "形状 \(pt.ref.shape) · " : "") + "节点 \(pt.ref.command)  ·  \(number(pt.position.x)), \(number(pt.position.y))").monospacedDigit()
                         Spacer()
                         if chosen.contains(id) { Image(systemName: "checkmark") }
                     }
                 }
             }
-        }.navigationTitle("选择锚点")
+            }
+        }.navigationTitle(shape == -1 ? "选择形状" : "选择锚点")
+    }
+
+    private func selectionCode(_ ref:PointRef) -> Int {
+        if shape == -2 { return PointGroupEdit.anchorCode(ref) }
+        return shape == -1 ? ref.shape : ref.command
     }
 
     private func toggle(_ id: Int) {
@@ -215,11 +235,11 @@ struct PointGroupSheet: View {
 
     private func plane(_ art: VectorArt, compare: VectorArt?) -> some View {
         let anchors = PointGroupEdit.anchorList(art, shape: shape)
-        let a = art.shapes.indices.contains(shape) ? art.shapes[shape].commands : []
-        let b = compare?.shapes.indices.contains(shape) == true ? compare?.shapes[shape].commands ?? [] : []
-        let selectedBounds = VectorArt.computeBounds(art.shapes.indices.contains(shape) ? [art.shapes[shape]] : [])
+        let a = shape < 0 ? art.shapes.flatMap(\.commands) : art.shapes.indices.contains(shape) ? art.shapes[shape].commands : []
+        let b = shape < 0 ? (compare?.shapes.flatMap(\.commands) ?? []) : compare?.shapes.indices.contains(shape) == true ? compare?.shapes[shape].commands ?? [] : []
+        let selectedBounds = shape < 0 ? art.bounds : VectorArt.computeBounds(art.shapes.indices.contains(shape) ? [art.shapes[shape]] : [])
         let outputBounds = compare.map { art in
-            VectorArt.computeBounds(art.shapes.indices.contains(shape) ? [art.shapes[shape]] : [])
+            shape < 0 ? art.bounds : VectorArt.computeBounds(art.shapes.indices.contains(shape) ? [art.shapes[shape]] : [])
         }
         let quad = kind == .perspective ? cornerValues : []
         let low = quad + [Vec2(selectedBounds.minX,selectedBounds.minY)]
@@ -255,7 +275,7 @@ struct PointGroupSheet: View {
                 for pt in anchors {
                     let point = p(pt.position)
                     let box = CGRect(x:point.x-3.5,y:point.y-3.5,width:7,height:7)
-                    let active = useAll || chosen.contains(pt.ref.command)
+                    let active = useAll || chosen.contains(selectionCode(pt.ref))
                     context.fill(Path(ellipseIn: box), with: .color(active ? Theme.accent : Theme.blue))
                 }
                 overlay(&context,quad:quad,screen:p)
@@ -284,7 +304,7 @@ struct PointGroupSheet: View {
                 }
                 let nearest = anchors.min { a,b in distance(response.location,p(a.position)) < distance(response.location,p(b.position)) }
                 if !useAll, let nearest, distance(response.location,p(nearest.position)) < 16 {
-                    toggle(nearest.ref.command); seedCorners(art)
+                    toggle(selectionCode(nearest.ref)); seedCorners(art)
                 }
             })
         }
@@ -342,7 +362,15 @@ struct PointGroupSheet: View {
                 let q = cornerValues[i]+d
                 corners[i*2] = number(q.x); corners[i*2+1] = number(q.y)
             } else if kind == .perspective || mode == .marquee {
-                chosen = Set(try PointGroupEdit.marquee(art,shape:shape,from:drag.start,to:drag.end))
+                if shape < 0 {
+                    let x = min(drag.start.x,drag.end.x)...max(drag.start.x,drag.end.x)
+                    let y = min(drag.start.y,drag.end.y)...max(drag.start.y,drag.end.y)
+                    let found = Set(PointGroupEdit.anchorList(art,shape:shape).filter { x.contains($0.position.x) && y.contains($0.position.y) }.map { selectionCode($0.ref) })
+                    guard !found.isEmpty else { throw PointGroupEdit.Problem.selection }
+                    chosen = found
+                } else {
+                    chosen = Set(try PointGroupEdit.marquee(art,shape:shape,from:drag.start,to:drag.end))
+                }
                 useAll = false; seedCorners(art)
                 return
             } else {
@@ -379,7 +407,7 @@ struct PointGroupSheet: View {
         return v
     }
     private func seedCorners(_ art: VectorArt) {
-        let list = PointGroupEdit.anchorList(art,shape:shape).filter { useAll || chosen.isEmpty || chosen.contains($0.ref.command) }
+        let list = PointGroupEdit.anchorList(art,shape:shape).filter { useAll || chosen.isEmpty || chosen.contains(selectionCode($0.ref)) }
         guard let l = list.map(\.position.x).min(), let r = list.map(\.position.x).max(),
               let t = list.map(\.position.y).min(), let b = list.map(\.position.y).max() else { return }
         corners = [l,t,r,t,r,b,l,b].map(number)

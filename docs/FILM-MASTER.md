@@ -13,7 +13,7 @@
 
 ## 让 AI 调用
 
-工作台支持检查、逐帧映射和 9 个剪辑指令；编辑先预览确认。下例以源 0 至少有 54 帧为前提，逐句使用：
+工作台支持检查、逐帧映射和多种剪辑指令；编辑先预览确认。下例以源 0 至少有 54 帧为前提，逐句使用：
 
 - `母片插镜 镜1 源0 入12 长24 场次 灯亮`
 - `母片插镜 镜2 源0 入42 长12 场次 回望`
@@ -29,6 +29,8 @@
 
 人机界面“镜1”对应协议索引 0；源编号与帧号不换算。模型不能选择本机文件、添加任意 URL、覆盖媒体或后台启动渲染。检查返回镜头槽位、入点、长度和音量；原始包、声音及文件路径不随指令发送。
 
+「检查母片恢复」显示精确的帧率分数和 48 kHz 的计划长度；Agent 的 `inspect_master_recovery(page)` 进一步列出镜头的绝对采样范围与已声明配音的 J/L 范围（不含末采样）。预期采样位置不代表缓存、音源、可听性或输出已经验证。
+
 ## 重放与核验
 
 从源码根目录运行，需要 Swift、librsvg、Cairo、FFmpeg 及 FFprobe。不要复用已有目标目录。
@@ -36,15 +38,19 @@
 ```bash
 bash Tools/ReelRender/build.sh ./animuse-reel
 ./animuse-reel --master --output ./cut-review /path/to/Master.animuse-pack
+./animuse-reel --master --recover-cuts --output ./resumable-review /path/to/Master.animuse-pack
+# 只有中断后，才在相同目录和完全相同的档案、声音、尺寸选项下继续：
+./animuse-reel --master --resume --output ./resumable-review /path/to/Master.animuse-pack
+python3 -B FilmMasterTests/RationalRecovery.py ./animuse-reel ./master-clock-qa
 REEL_BIN="$PWD/animuse-reel" MASTER_OUTPUT="$PWD/master-qa" MASTER_STRESS=1 bash FilmMasterTests/run.sh
 python3 -B FilmMasterTests/hour_master.py ./animuse-reel ./master-hour
 ```
 
-- `--master` 只接收一个完整工程，允许 `--half`、`--mute`，与 `--resume`、`--clips`、`--segment-seconds` 互斥。若源 0 使用活动声音请传工程包；单独 JSON 不追踪磁盘音频。输出在新目录，失败/取消清理临时资料，不重写源工程。
-- 主机使用应用的编辑事务、ProjectFile、ProjectPack、FilmMasterMedia 和场景求值，视频使用 Cairo 与 FFmpeg，不是 Metal。普通编辑验收覆盖源替换失败原子性、变更冲突、撤销重做、重开、剪辑和 1–60 的所有整数帧率。Python 用独立位置、滤波前样本和解码器核验 5 镜、75 帧、29 fps 的跨镜重排；拆镜前后另渲一份，逐帧逐样比较。96 MiB 上限压力检查使用合法、带空白填充的单镜工程包，非 96 MiB 重素材解码基准。
+- `--master` 只接收一个完整工程，允许 `--half`、`--mute`，与 `--clips`、`--segment-seconds` 互斥。普通导出失败/取消会清理临时资料；启用 `--recover-cuts` 时保留通过验证的独立无声镜头。同源、同选项、同编码器才可使用 `--resume`；原始 J/L 声音在最后全片重混一次，不拼接 AAC。若源 0 使用活动声音请传工程包；单独 JSON 不追踪磁盘音频。源工程和已有成片不覆盖。
+- 主机使用应用的编辑事务、ProjectFile、ProjectPack、FilmMasterMedia 和场景求值，视频使用 Cairo 与 FFmpeg，不是 Metal。普通编辑验收覆盖源替换失败原子性、变更冲突、撤销重做、重开、剪辑和 1–60 的所有整数帧率。Python 用独立位置、滤波前样本和解码器核验 5 镜、75 帧、29 fps 的跨镜重排；拆镜前后另渲一份，逐帧逐样比较。96 MiB 上限压力检查使用合法、带空白填充的单镜工程包，非 96 MiB 重素材解码基准。恢复测试故意收到 SIGTERM 并损坏一镜，独立解码 24000/1001 和 30000/1001 成片，核对逐帧时间戳、源画面偏移、无缝 J/L 台词时钟和音源。
 - 一小时压力用例使用 96×54、24 fps 的 3 个源、4 次放置，检验不同入点、复用和顺序。不是高分辨率速度或显存承诺。短片测量图案也不是影视美术样片。
 - Apple 端走 Metal 正常 `Exporter.videoSpan`、逐片校验、分组拼接、同一 48 kHz PCM 混合与系统复用。使用 `FilmMasterAcceptanceTests/testMasterEditUndoReopenAndRender` 检测原生逐帧位置、音频窗口和编辑状态；`FilmMasterUITests/testAppendSplitApplyAndUndoMaster` 检测实际按钮。Linux 的语法解析和以上软件渲染不能替代 Xcode、真机以及桌面 Moho 对照。
 
 ## 边界
 
-最多 1,024 镜，成片不超过 60 分钟；1–60 整数 fps，每个外部镜头与当前画布、帧率一致。32 个外部快照合计不超过 96 MiB，编码后至少增加约三分之一体积；CLI 整个输入仍限 320 MiB。内存和临时磁盘不足可能阻止导出。只接收应用生成的单镜存储式 ZIP，不递归读取其他媒体或压缩递归包。外部工程修改后需显式换版。整片无独立断点续渲、变速、画面转场、插件式总线或通用非线性多轨实时时间线；原单镜队列的断点恢复仍可单独使用。母时间轴和剪辑把手不是 `.moho` 格式兼容承诺。
+最多 2,048 镜，成片不超过 60 分钟；1–120 整数 fps 或 24000/1001、30000/1001、60000/1001，每个外部镜头与当前画布、帧率一致。64 个外部快照合计不超过 96 MiB，编码后至少增加约三分之一体积；CLI 整个输入仍限 320 MiB。内存和临时磁盘不足可能阻止导出。只接收应用生成的单镜存储式 ZIP，不递归读取其他媒体或压缩递归包。外部工程修改后需显式换版。整片恢复按已核验的镜头复用，不在后台自行导出；尚不等同于通用多轨实时非线性剪辑或插件式总线。母时间轴和剪辑把手不是 `.moho` 格式兼容承诺。

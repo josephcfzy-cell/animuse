@@ -30,11 +30,12 @@ enum TimelineRipple {
 
     enum Problem: LocalizedError {
         case range, linked, procedural(String), curve, media(String), covered(String), audio, stale
-        case ikFade(String)
+        case ikFade(String), liveRigTiming
         var errorDescription: String? {
             switch self {
             case .range: return "请检查起始帧、帧数和片长。至少保留一帧，单次最多增减 144000 帧。"
-            case .linked: return "包含只读工程引用，整片波纹会使其失去同步。请先解除引用。"
+            case .linked: return "包含跨工程引用，整片波纹会使其失去同步。请先解除跨工程引用。"
+            case .liveRigTiming: return "请先结束图层组合预览，或烘焙弹簧动态后再波纹编辑本工程角色引用。"
             case .procedural(let name): return "「\(name)」含实时修饰、错帧跟随或程序动画，请先烘焙或关闭。"
             case .curve: return "有无效、过密或无法无损分割的曲线。请改用相邻切点。"
             case .media(let name): return "请先把「\(name)」转为专用素材轨，避免改写源帧序列。"
@@ -55,7 +56,14 @@ enum TimelineRipple {
         let end = edit.shifted(project.duration)
         guard edit.right <= project.duration + 1e-10, end >= 1 / edit.rate - 1e-10, end <= 86_400
         else { throw Problem.range }
-        guard project.linkedSceneList.isEmpty else { throw Problem.linked }
+        guard project.fileLinkedSceneList.isEmpty else { throw Problem.linked }
+        if !project.liveRigReferences.isEmpty {
+            // Held angle/parent cuts splice only in the authored source;
+            // the copied rigs are refreshed afterwards. A spring instead
+            // depends on frame history and has no safe live splice.
+            guard project.layerCompRestore == nil, !project.bones.contains(where:{ $0.dynamics != nil })
+            else { throw Problem.liveRigTiming }
+        }
         try ProjectFile.validate(project)
         var candidate = project
         var report = Report(atFrame: atFrame, frames: frames, duration: end)
@@ -75,6 +83,9 @@ enum TimelineRipple {
             if updated != range { report.windows += 1 }
             if updated == nil { report.removed += 1 }
         }
+        // Source tracks and placements were edited once. Materialize every
+        // inherited copy from that revised source plus its private tracks.
+        try candidate.refreshRigReferences(previous:project)
         try ProjectFile.validate(candidate)
         project = candidate
         return report
@@ -167,10 +178,56 @@ enum TimelineRipple {
             if merged != chain.cuts { report.curves += 1; chain.cuts = merged }
         }
 
+        /// Absolute held events share the same project-time splice as scalar
+        /// keys. On insertion, a cut exactly at the boundary already belongs
+        /// to the held pose; keep it there. On deletion, the final source
+        /// event in the removed range becomes the state at the join, unless
+        /// the first surviving frame has its own event. Preserve its ID and
+        /// full payload (in particular a parent cut's affine compensation).
+        private func heldEvents<T:Equatable>(_ events:[T],time:WritableKeyPath<T,Double>,
+                                              report:inout Report) -> [T] {
+            var output = [T]()
+            for var event in events {
+                let t = canonical(event[keyPath:time])
+                if t >= cut {
+                    if t < right {
+                        event[keyPath:time] = cut
+                        report.removed += 1
+                    } else if delta > 0 && t == cut {
+                        event[keyPath:time] = cut
+                    } else {
+                        event[keyPath:time] = shifted(event[keyPath:time])
+                    }
+                }
+                if output.last?[keyPath:time] == event[keyPath:time] {
+                    output.removeLast()
+                }
+                output.append(event)
+            }
+            if output != events { report.curves += 1 }
+            return output
+        }
+
         func project(_ p: inout Project, report: inout Report) throws {
-            for i in p.bones.indices {
+            let copiedBones = p.liveRigReadOnlyBones, copiedLayers = p.liveRigReadOnlyLayers
+            // Private offsets share the *original* source's easing at each cut;
+            // the materialized rig layers below are always rebuilt, never spliced.
+            let pointSources = Set(p.liveRigReferences.flatMap { $0.rigPointOverrideList.map(\.source) })
+            var inherited = [UUID:VectorPointAnimation]()
+            for l in p.layers where pointSources.contains(l.id) { inherited[l.id] = l.pointAnimation }
+            if var sets = p.rigSets {
+                let copiedRigs = Set(p.liveRigReferences.flatMap { Array($0.rigs.values) })
+                for i in sets.indices where !copiedRigs.contains(sets[i].id) {
+                    sets[i].switches = heldEvents(sets[i].switches,time:\.time,report:&report)
+                }
+                p.rigSets = sets
+            }
+            for i in p.bones.indices where !copiedBones.contains(p.bones[i].id) {
                 var bone = p.bones[i]
                 if bone.fkFollow != nil { throw Problem.procedural(bone.name) }
+                if let cuts = bone.parentCuts {
+                    bone.parentCuts = heldEvents(cuts,time:\.time,report:&report)
+                }
                 if var chain = bone.ikChain {
                     try spliceIK(&chain,name:bone.name,report:&report)
                     bone.ikChain = chain
@@ -180,7 +237,7 @@ enum TimelineRipple {
                 }
                 p.bones[i] = bone
             }
-            for i in p.layers.indices {
+            for i in p.layers.indices where !copiedLayers.contains(p.layers[i].id) {
                 var layer = p.layers[i]
                 if var block = layer.timelineBlock {
                     // A cut through hidden material retains the gate in force
@@ -215,6 +272,16 @@ enum TimelineRipple {
                         }
                     }
                 }
+                if var z = layer.planeTravel {
+                    // A splice across this Z curve needs new boundary
+                    // keys. Only translate the entire move or leave it alone.
+                    guard let first = z.keys.first, let last = z.keys.last else { throw Problem.curve }
+                    if canonical(last.time) >= cut {
+                        guard canonical(first.time) >= right else { throw Problem.curve }
+                        try track(&z,name:layer.name,report:&report)
+                        layer.planeTravel = z
+                    }
+                }
                 if var f = layer.pathFollow {
                     try track(&f.progress, name: layer.name, report: &report)
                     f.progress.defaultValue = f.progress.keys.first?.value ?? 0
@@ -233,6 +300,39 @@ enum TimelineRipple {
                     if layer.stageLane != lane { report.windows += 1 }
                 }
                 p.layers[i] = layer
+            }
+            if var links = p.linkedScenes {
+                for i in links.indices where links[i].isLiveRig {
+                    let name = p.layer(links[i].groupID)?.name ?? "实时角色引用"
+                    if var rows = links[i].rigBoneChannels {
+                        for j in rows.indices {
+                            try track(&rows[j].track,name:name,report:&report)
+                        }
+                        links[i].rigBoneChannels = rows
+                    }
+                    if var rows = links[i].rigLayerChannels {
+                        for j in rows.indices {
+                            try track(&rows[j].track,name:name,report:&report)
+                        }
+                        links[i].rigLayerChannels = rows
+                    }
+                    if var rows = links[i].rigVisibilityChannels {
+                        for j in rows.indices { rows[j].keys = privateSteps(rows[j].keys,report:&report) }
+                        links[i].rigVisibilityChannels = rows
+                    }
+                    if var rows = links[i].rigDrawingChannels {
+                        for j in rows.indices { rows[j].keys = privateSteps(rows[j].keys,report:&report) }
+                        links[i].rigDrawingChannels = rows
+                    }
+                    if var rows = links[i].rigPointOverrides {
+                        for j in rows.indices {
+                            let original = inherited[rows[j].source]
+                            try privatePoints(&rows[j],source:original,report:&report)
+                        }
+                        links[i].rigPointOverrides = rows
+                    }
+                }
+                p.linkedScenes = links
             }
             try camera(&p.camera, report: &report)
             if let markers = p.markers {
@@ -501,6 +601,54 @@ private extension TimelineRipple.Splice {
         return result
     }
 
+    /// Sparse XY metadata uses the same freeze / trim seams as vector
+    /// geometry. If a seam falls inside a nonlinear source segment, retain
+    /// the adjacent original boundary too: otherwise re-interpolating across
+    /// that boundary would change an earlier or later private pose.
+    private func privatePoints(_ row:inout LinkedScene.RigPointOverride, source:VectorPointAnimation?,
+                               report:inout Report) throws {
+        guard let keys = row.keys, let first = keys.first, let last = keys.last,
+              canonical(last.time) >= cut else { return }
+        let timing = LinkedScenes.RigPointClock(source)
+        let saved = row
+        var input = keys.map { VectorPointKey(id:$0.id,time:$0.time,positions:[$0.value],easing:.linear) }
+        if let poses = source?.keys, poses.count > 1 {
+            func anchor(_ t:Double, keepingLeft:Bool) throws {
+                guard let i = poses.lastIndex(where:{ $0.time < t }), i+1 < poses.count,
+                      t < poses[i+1].time, poses[i].hold || poses[i].easing != .linear else { return }
+                let boundary = keepingLeft ? poses[i].time : poses[i+1].time
+                guard first.time < boundary, boundary < last.time,
+                      !input.contains(where:{ $0.time == boundary }) else { return }
+                let id = derived(saved.id,"anchor:\(boundary.bitPattern)",except:Set(input.map(\.id)))
+                let value = try timing.value(saved,at:boundary)
+                input.append(.init(id:id,time:boundary,positions:[value],easing:.linear))
+            }
+            if at > 0 { try anchor(delta > 0 ? cut : clock.seconds(at-1), keepingLeft:true) }
+            try anchor(right,keepingLeft:false)
+            input.sort { $0.time < $1.time }
+        }
+        let result = try curve(input,report:&report) { t, seed in
+            var k = seed
+            k.positions = [try timing.value(saved,at:t)]
+            return k
+        }
+        guard let initial = result.first?.positions.first else { throw Problem.curve }
+        row.delta = initial
+        row.keys = result.map { .init(id:$0.id,time:$0.time,value:$0.positions[0]) }
+    }
+
+    private func privateSteps<Value>(_ keys:[LinkedScene.RigStepKey<Value>],
+                                     report:inout Report) -> [LinkedScene.RigStepKey<Value>] {
+        // The temporary numeric value is a slot in this array, NOT a
+        // Switch child ordinal. The authored UUID/Bool survives unchanged.
+        let slots = keys.enumerated().map { index, key in
+            Keyframe(id:key.id,time:key.time,value:Double(index),easing:.linear)
+        }
+        return discrete(slots,report:&report).map {
+            .init(id:$0.id,time:$0.time,value:keys[Int($0.value)].value)
+        }
+    }
+
     func discrete(_ keys: [Keyframe], report: inout Report) -> [Keyframe] {
         var result: [Keyframe] = []
         var clipped: Keyframe?
@@ -665,6 +813,7 @@ private extension TimelineRipple.Splice {
                     var stop = key.stop
                     if first.time > 0 && key.time == 0 && stop.width == base.width && stop.hex == base.hex { continue }
                     stop.time = key.time
+                    stop.pressure = nil // a generated time key is never a captured base sample
                     output.append(stop)
                 }
             }

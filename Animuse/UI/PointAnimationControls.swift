@@ -9,6 +9,7 @@ struct PointAnimationControls: View {
     @State private var showGroup = false
     @State private var showPrecision = false
     @State private var showShapeStack = false
+    @State private var showPointColors = false
 
     private var current: VectorPointKey? { layer.pointAnimation?.key(at: vm.currentTime) }
 
@@ -35,6 +36,12 @@ struct PointAnimationControls: View {
             .buttonStyle(.bordered)
             .accessibilityIdentifier("pointgroup.open")
             .sheet(isPresented: $showGroup) { PointGroupSheet(layerID: layer.id).environmentObject(vm) }
+            if layer.art?.shapes.contains(where:PointColors.permits) == true {
+                Button { vm.pause(); showPointColors = true } label: {
+                    Label("点色填充…",systemImage:"paintpalette")
+                }.buttonStyle(.bordered).accessibilityIdentifier("pointColors.open")
+                    .sheet(isPresented:$showPointColors) { PointColorSheet(layerID:layer.id).environmentObject(vm) }
+            }
             if (layer.art?.shapes.count ?? 0) >= 2 {
                 Button { vm.pause(); showShapeStack = true } label: {
                     Label("重排矢量形状…",systemImage:"square.3.layers.3d")
@@ -43,6 +50,10 @@ struct PointAnimationControls: View {
             }
             if let animation = layer.pointAnimation, !animation.keys.isEmpty {
                 transport
+                Toggle("修正原画与所有形状帧",isOn:Binding(
+                    get:{ vm.correctPointPoseLayer == layer.id },
+                    set:{ vm.correctPointPoseLayer = $0 ? layer.id : nil; if $0 { edit() } }
+                ))
                 HStack {
                     Button { capture() } label: { Label("写入形状帧", systemImage: "key") }
                         .disabled(current != nil)

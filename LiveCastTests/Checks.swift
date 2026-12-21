@@ -23,11 +23,7 @@ func project(_ count: Int = 2) -> Project {
     p.fps = 24; p.duration = 3; p.canvasWidth = 320 * Double(count); p.canvasHeight = 360
     p.transparentBackground = false; p.backgroundHex = "#111A32"
     for i in 0..<count {
-        let left = i % 2 == 0
-        CharacterFactory.insert(.init(preset:.robot, bodyHex:left ? "#BCD0F0" : "#F7BBA0",
-                                      bellyHex:"#303B58", accentHex:left ? "#FFBF3F" : "#76FDAD",
-                                      eyeHex:left ? "#6FFBFF" : "#FF6BA9",
-                                      position:Vec2(160 + 320 * Double(i),402)), into:&p)
+                MannequinFixture.insert(into:&p, position:Vec2(160 + 320 * Double(i),402))
     }
     return p
 }

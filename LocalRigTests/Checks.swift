@@ -174,3 +174,64 @@ _ = try BitmapRigFixture.save(pngScene,"Before",at:r06)
 let reopenedPNG=try BitmapRigFixture.save(pngEdit,"Editor",at:r06)
 check(try BitmapRigFixture.same(pngEdit,reopenedPNG),"R06 REOPEN: exact mixed skin across all 18 samples")
 print("PASS R06 EDIT: PNG, vector, two offsets, overlapping pins, custom paint retained, active cleanup and malformed refusal")
+
+// Exercise an ordinary, untagged authored-weight vector, not LocalRigTools'
+// already-sampled special path. One anchor sees six influences from three
+// edited grid vertices; flattening first or retaining the four strongest
+// combined weights cannot match the analytic values.
+func paintedHTMLCheck() throws {
+    var draft = Project(name:"Authored HTML skin")
+    draft.canvasWidth = 96; draft.canvasHeight = 72; draft.duration = 1; draft.fps = 24
+    draft.bones = (0..<6).map { i in
+        let id = UUID(uuidString:String(format:"35000000-1200-4001-8000-%012d",i))!
+        var bone = Bone(id:id,name:"Influence \(i)",head:Vec2(20,20),length:8)
+        bone.anim.x.keys = [.init(time:0,value:0,easing:.linear),
+                            .init(time:1,value:Double(8*i),easing:.linear)]
+        return bone
+    }
+    let commands: [PathCommand] = [.move(Vec2(25,25)),
+        .cubic(c1:Vec2(30,30),c2:Vec2(35,35),to:Vec2(40,40)),
+        .line(Vec2(20,20)),.close]
+    let drawing = VectorArt(shapes:[VectorShape(fillHex:"#3B70E8",commands:commands)])
+    let ids = draft.bones.map(\.id), bounds = Rect(minX:0,minY:0,maxX:60,maxY:60)
+    var layer = Layer(id:UUID(uuidString:"35000000-1201-4001-8000-000000000000")!,
+                      name:"Painted",kind:.vector,art:drawing,bounds:bounds,boundBoneIDs:ids)
+    layer.weightOverrides = [5:[ids[0]:0.125,ids[1]:0.875],
+                             6:[ids[2]:0.25,ids[3]:0.75],
+                             9:[ids[4]:0.5,ids[5]:0.5],
+                             10:[ids[0]:1]]
+    draft.layers = [layer]
+    check(!layer.samplesVectorGeometry && layer.tags.isEmpty,"painted HTML witness uses ordinary vector binding")
+    let reopened = try ProjectFile.decode(JSONEncoder().encode(draft))
+    check(reopened == draft,"authored HTML skin data survives document reopen")
+    let opts = HTMExport.Options(fps:24,everySourceFrame:true)
+    func payload(_ p:Project) throws -> ([String:Any],String) {
+        let page = HTMExport.encode(project:p,audio:nil,options:opts)
+        let start = page.range(of:"<script type=\"application/json\" id=\"animuse-data\">")!.upperBound
+        let end = page[start...].range(of:"</script>")!.lowerBound
+        let doc = try JSONSerialization.jsonObject(with:Data(page[start..<end].utf8)) as! [String:Any]
+        let payload = (doc["layers"] as! [[String:Any]])[0]
+        return (payload,page)
+    }
+    let (data,_) = try payload(reopened)
+    let rows = data["pt"] as! [[String]], lookup = data["ptf"] as! [Int]
+    check(data["sp"] == nil && data["w"] == nil && lookup.count == 25,
+          "authored HTML geometry bypasses old distance-weight runtime")
+    let nativeAnimations = [0:"M25 25C30 30 35 35 40 40L20 20Z",
+                            12:"M34 25C44.5 30 42.25 35 40 40L23.5 20Z",
+                            24:"M43 25C59 30 49.5 35 40 40L27 20Z"]
+    for (f,exact) in nativeAnimations.sorted(by: { $0.key < $1.key }) {
+        let pose = Pose(project:reopened,time:Double(f)/24)
+        let sample = VectorPointPose(layer:layer,pose:pose)!
+        let native = HTMExport.pointPath(sample.posed.shapes[0].commands)
+        check(rows[lookup[f]] == [exact] && native == exact,
+              "authored HTML anchor and Bézier handles have six-influence native pose, frame \(f)")
+    }
+    var unpainted = reopened; unpainted.layers[0].weightOverrides = nil
+    let (plain,originalHTML) = try payload(unpainted)
+    check(plain["w"] != nil && plain["pt"] == nil,"unpainted vector retains legacy live JS binding")
+    unpainted.layers[0].weightOverrides = [:]
+    let (_,emptyHTML) = try payload(unpainted)
+    check(emptyHTML == originalHTML,"no author-painted weights retain identical HTML bytes")
+}
+try paintedHTMLCheck()

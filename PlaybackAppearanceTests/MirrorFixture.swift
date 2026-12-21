@@ -104,8 +104,8 @@ enum MirrorFixture {
         let kept = keyed.bones[3].anim.rotation.keys.first { $0.id == authored.id }
         check(kept?.editorialLabel == .green && abs((kept?.value ?? 0)-710) <= 180 && verify(prior,keyed,frame:12,mode:.secondToFirst),
               "R24 keep labeled key, rotation winding and legal equivalent angle")
-        for preset in CharacterSpec.Preset.allCases {
-            let actor = CharacterFactory.make(CharacterSpec(preset:preset,scale:0.3,position:Vec2(160,98)))
+        do {
+            let actor = MannequinFixture.build(scale:0.3,position:Vec2(160,98))
             var rig = base; rig.bones = actor.bones; rig.layers = actor.layers
             rig.bones[3].anim.rotation.setKey(time:0,value:-19)
             let before = Pose(project:rig,time:0.5)
@@ -116,7 +116,7 @@ enum MirrorFixture {
                 guard let first = rig.bone(pair.first), let second = rig.bone(pair.second) else { return false }
                 let tip = before.boneTail(first)
                 return after.boneTail(second).distance(to:Vec2(320-tip.x,tip.y)) < 1e-5
-            },"R24 factory upright \(preset) hands stay above feet; child-first pairs")
+            },"R24 upright mannequin hands stay above feet; child-first pairs")
         }
         for failure in 0..<10 {
             var p = base, pairs = [pair(base)], frame = 12

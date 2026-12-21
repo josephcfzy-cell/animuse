@@ -1,5 +1,16 @@
 import Foundation
 
+extension StudioStereoRecipe {
+    func production(in project:Project) throws -> (StereoDelivery,StereoDelivery.Plan) {
+        guard let lens = project.camera.multiplane, lens.enabled, var settings = lens.stereo,
+              let standard = StereoStandard(rawValue:standard) else { throw StereoSettings.Problem.unavailable }
+        settings.layout = layout
+        let job = StereoDelivery(settings:settings,standard:standard,first:first,last:last,
+                                 channels:channels,transparent:transparent)
+        return (job,try job.plan(project))
+    }
+}
+
 /// Separate from StudioReview: inspecting an inventory and planning an image
 /// sequence must never add an undo item or write a file on model response.
 struct StudioHandoff: Identifiable {
@@ -17,7 +28,9 @@ struct StudioHandoff: Identifiable {
         case viewport(StudioViewport.Proposal)
         case tool(StudioTool)
         case frames(StudioFrames)
+        case copyFrame(RenderedFrameCopy)
         case web(ExportOptions, Int)
+        case proResMovie(ExportOptions, Int)
         case sequence(ExportOptions, passes: Int)
         case importEXR
     }
@@ -33,6 +46,22 @@ struct StudioHandoff: Identifiable {
     }
 
     static func resolve(_ action: ActionSpec, project: Project, playhead: Double = 0) throws -> Kind {
+        if let recipe = StudioStereoRecipe.decode(action) {
+            _ = try recipe.production(in:project)
+            return .frames(recipe.review)
+        }
+        if action == StudioDirectory.reviewedMP4 {
+            if let mix = project.audioArrangement, !mix.isPublished(in:project) {
+                throw ExportError.setupFailed("混音尚未发布或已过期，请先发布混音。")
+            }
+            var options = ExportOptions()
+            options.format = .mp4
+            options.fps = project.fps
+            options.highQualityMP4 = true
+            options.includeAudio = project.audio != nil
+            _ = try Exporter.dimensions(project:project,options:options)
+            return .sequence(options,passes:1)
+        }
         if let media = StudioMedia.decode(action) {
             try media.preflight(in:project)
             return .media(media)
@@ -53,6 +82,19 @@ struct StudioHandoff: Identifiable {
             request.from = range.lowerBound; request.through = range.upperBound - 1
             return .frames(request)
         }
+        if let sound = StudioProRes.soundChoice(action) {
+            var options = ExportOptions()
+            options.format = .proRes; options.fps = project.fps
+            options.includeProResAudio = sound
+            _ = try Exporter.dimensions(project:project,options:options)
+            guard let frames = project.frameClock.count(seconds:project.duration),
+                  (1...Int(Int32.max)).contains(frames) else { throw ProResSoundtrack.Problem.duration }
+            if sound {
+                _ = try ProResSoundtrack.source(in:project)
+                _ = try ProResSoundtrack(clock:project.frameClock,frames:frames,duration:project.duration)
+            }
+            return .proResMovie(options,frames)
+        }
         if let sound = StudioWeb.soundChoice(action) {
             let count = try HTMExport.exactFrameCount(for:project)
             var options = ExportOptions()
@@ -68,8 +110,8 @@ struct StudioHandoff: Identifiable {
         }
         if StudioDiscovery.valid(action) { return .inspection(StudioDiscovery.answer(action, in: project, at: playhead)) }
         if StudioSequence.validEXRImport(action) { return .importEXR }
-        guard StudioSequence.valid(action), (1...60).contains(project.fps) else {
-            throw ExportError.setupFailed("请在导出面板选择支持的色彩及帧率（1–60 fps）。")
+        guard StudioSequence.valid(action), FrameClock.editingRates.contains(project.fps) else {
+            throw ExportError.setupFailed("请在导出面板选择支持的色彩及帧率（1–120 fps）。")
         }
         if let name = StudioSequence.animatedKind(action), let format = ExportFormat(rawValue:name) {
             var options = ExportOptions()
@@ -157,6 +199,9 @@ extension AppModel {
                 case .change(let value):
                     kind = .desk(try EditorDesk.prepare(value,in:deskStore.load(),live:currentDeskLayout))
                 }
+            } else if StudioRenderPlan.valid(action), action.shape == "cache" {
+                let audit = try StudioRenderPlan.answer(action,in:project,at:currentTime)
+                kind = .inspection(applyPreviewCache(.inspect) + "\n\n离屏图层估算（与播放缓存分开）：\n" + audit)
             } else if action == PictureQCNotes.command {
                 kind = .pictureNotes(try preparePictureNotes())
             } else if StudioDiscovery.valid(action), action.shape == "picture_result" {
@@ -170,7 +215,7 @@ extension AppModel {
             if renderQueue.isRunning || exportTask != nil {
                 switch kind {
                 case .picture, .pictureNotes: return PictureQC.Problem.busy.localizedDescription
-                case .sequence, .web, .frames, .tool(.frames), .tool(.stereo): return "已有导出任务，请等它完成后再发起导出。"
+                case .sequence, .web, .proResMovie, .frames, .tool(.frames), .tool(.stereo): return "已有导出任务，请等它完成后再发起导出。"
                 default: break
                 }
             }
@@ -189,10 +234,18 @@ extension AppModel {
             case .picture: return "请确认要检查的帧和切点。画面留在本机，尚未渲染。"
             case .pictureNotes(let draft): return "请核对 \(draft.additions.count) 个复核位置。确认前不修改时间轴。"
             case .inspection: return "已打开本机只读检查。"
-            case .frames(let request): return request.explanation
+            case .copyFrame: return StudioFrameCopyRequest.help
+            case .frames(let request):
+                if let recipe = StudioStereoRecipe.decode(request) {
+                    let (_,plan) = try recipe.production(in:project)
+                    return "请核对立体 TIFF：第 \(recipe.first) 到 \(recipe.last) 帧，共 \(plan.images) 张。确认后只写入本机。"
+                }
+                return request.explanation
             case .tool(let tool): return "请确认打开「" + tool.title + "」。" + tool.explanation
             case .web: return "请核对工程帧率、逐帧范围与声音，确认后才在本机写出网页。"
+            case .proResMovie: return "请核对 ProRes 4444 的透明通道和音频设置，确认后只写入本机。"
             case .sequence(let options, _):
+                if options.format == .mp4 { return "请核对全片 MP4 的帧率和声音，确认后才会导出。" }
                 if options.format.isAnimated {
                     return "请核对\(options.format.title) 的帧率、透明度和全片范围，确认前不会写入文件。"
                 }
@@ -273,7 +326,21 @@ extension AppModel {
         case .studioRun(let run):
             if run.didStartQueue && run.queue.isRunning { resume = false }
             if confirm { note("请在来源核对页执行；没有启动其他任务。",error:true) }
-        case .renderPlan, .picture, .inspection, .tool, .frames: break
+        case .copyFrame:
+            // A generic confirmation has neither the reviewed PNG nor the
+            // dedicated foreground user gesture. Never copy here.
+            if confirm { note("请在画面预览中确认复制，没有修改剪贴板。",error:true) }
+        case .renderPlan, .picture, .inspection, .tool: break
+        case .frames(let request):
+            guard let recipe = StudioStereoRecipe.decode(request) else { return }
+            guard confirm else { note("已取消，没有导出立体 TIFF。"); return }
+            guard selectedFile == nil, !renderQueue.isRunning, exportTask == nil, !isRecording, !filmInstallationInProgress
+            else { note("导出状态已变化，请重新发起。",error:true); return }
+            do {
+                let (job,plan) = try recipe.production(in:project)
+                _ = try startStereoDelivery(job)
+                note("正在导出 \(plan.images) 张立体 TIFF。完成后可在本机保存或分享。")
+            } catch { note(error.localizedDescription,error:true) }
         case .pictureNotes(let draft):
             guard confirm else { note("已取消，没有写入标记。"); return }
             guard selectedFile == nil else { note("复核标记不接受文件。",error:true); return }
@@ -281,6 +348,16 @@ extension AppModel {
                 try applyPictureNotes(draft)
                 note("已写入 \(draft.additions.count) 个复核标记，可一次撤销。")
             } catch { note(error.localizedDescription,error:true) }
+        case .proResMovie(let options,let count):
+            guard confirm else { note("已取消，没有导出 ProRes。"); return }
+            guard selectedFile == nil, options.format == .proRes, options.fps == project.fps,
+                  !renderQueue.isRunning, exportTask == nil,
+                  project.frameClock.count(seconds:project.duration) == count else {
+                note("导出状态或画格范围已变化，请重新发起。",error:true); return
+            }
+            startExport(options:options)
+            if exportTask != nil { note("正在导出 ProRes 4444。完成后可在本机分享。") }
+            else { note("未开始导出，请查看音轨或重试。",error:true) }
         case .web(let options, let count):
             guard confirm else { note("已取消，没有开始逐帧网页导出。"); return }
             guard selectedFile == nil, options.format == .html, options.htmlEverySourceFrame,
@@ -311,7 +388,7 @@ extension AppModel {
             }
             startExport(options: resolved)
             if exportTask != nil { note("正在导出\(options.singlePNG ? "单帧 PNG" : options.format.title)，完成后可在本机分享。") }
-            else { note("未能开始序列导出，请检查导出面板。", error: true) }
+            else { note("未能开始导出，请检查导出面板。", error: true) }
         case .importEXR:
             guard confirm, let url = selectedFile else { note("已取消导入。"); return }
             guard url.isFileURL, url.pathExtension.lowercased() == "exr" else {
@@ -405,6 +482,14 @@ extension AppModel {
             viewCenter == v.center && viewZoom == v.zoom && viewRotation == v.rotation && selectedKeys == v.keys
     }
 
+    func toggleZeroFrame() {
+        do {
+            guard case .viewport(let proposal) = try viewportProposal(.zero) else { return }
+            pause()
+            _ = applyViewport(proposal)
+        } catch { showToast(error.localizedDescription,error:true) }
+    }
+
     private func viewportProposal(_ request:StudioViewport.Request) throws -> StudioHandoff.Kind {
         let clock = project.frameClock
         guard let count = clock.count(seconds:project.duration), (1...864000).contains(count),
@@ -455,6 +540,20 @@ extension AppModel {
             guard count > 0 else { throw ExportError.setupFailed("该帧没有时间轴键，不改变当前选择。") }
             next = "暂停并选中第 \(target) 帧的 \(count) 个时间轴键"
         case .playback(let on): next = on ? "开始播放预览：\(project.previewRange?.label ?? "全片")，可能播放工程音频" : "暂停播放"
+        case .merged(let on):
+            next = on ? "合并显示当前筛选内的标量通道，保留独立关键帧" : "分别显示当前筛选内的标量通道"
+        case .zero:
+            if currentTime > 0 {
+                destination = 0
+                next = "暂存当前位置并回到零帧"
+            } else {
+                guard let saved = zeroReturn, saved.epoch == documentEpoch,
+                      saved.time > 0, saved.time <= project.duration else {
+                    throw ExportError.setupFailed("请在其他帧使用切换零帧来记住当前位置。")
+                }
+                destination = saved.time
+                next = "返回暂存位置 \(destination) 秒"
+            }
         case .fit: next = "恢复观察倍率并跟随相机"
         case .frame(let center,let zoom,let degrees): next = "观察中心 \(center.x),\(center.y) · ×\(zoom) · 旋转 \(degrees)°"
         }
@@ -471,6 +570,12 @@ extension AppModel {
             showTrackBrowser(query,page:1+(ordinal-1)/TimelineFinder.Result.pageSize,row:ordinal,event:event)
             return false
         case .closeTracks: trackBrowser = nil
+        case .merged(let on):
+            mergedTimeline = on
+        case .zero:
+            zeroReturn = proposal.from > 0 ? (documentEpoch,proposal.from) : nil
+            scrub(to:proposal.to)
+            return false
         case .seek,.step:
             scrub(to:proposal.to)
             return false
@@ -508,5 +613,121 @@ extension StudioFrames {
         let passes = split ? " · 全部组合分目录" : ""
         let view = requirePerspective ? "透视 · 现有纯色、线性或径向渐变与矢量蒙版。路径逐帧投影，渐变用分区矢量近似，保留同位置硬切色标。近裁面、精度超限、图层特效或非矢量素材会中止整组输出。\n" : ""
         return "\(view)\(format.uppercased()) · \(encoding) · \(Int(scale * 100))% · \(range)\(alpha)\(passes)，从 0 开始。仅打开设置，需手动确认生成，不会自动写入文件或分享。"
+    }
+}
+
+/// A frozen render job. No PNG is persisted in chat, history or projects;
+/// the sole outward destination is the explicitly confirmed pasteboard.
+final class RenderedFrameCopy {
+    let frame: Int
+    let width: Int
+    let height: Int
+    let time: Double
+    fileprivate let snapshot: Project
+    fileprivate let playhead: Double
+    fileprivate let session: UUID
+    @MainActor fileprivate var previewID: UUID?
+
+    fileprivate init(project: Project, playhead: Double, session: UUID) throws {
+        // Reuse the original-size raster preflight (lens, shutter, memory,
+        // rational frame clock and inclusive last frame), not a TIFF writer.
+        let plan = try FrameDeliveryRecipe(format:.tiff).plan(project:project,playhead:playhead)
+        frame = plan.range.lowerBound
+        width = plan.width
+        height = plan.height
+        time = project.frameClock.seconds(plan.range.lowerBound)
+        self.snapshot = project
+        self.playhead = playhead
+        self.session = session
+    }
+
+    struct Preview {
+        fileprivate let ticket: UUID
+        let id: UUID
+        let png: Data
+    }
+}
+
+extension AppModel {
+    var canRequestFrameCopy: Bool {
+        !renderQueue.isRunning && exportTask == nil && !isRecording && !baking &&
+        !inputActive && !filmInstallationInProgress && !filmAgent.isRunning &&
+        pictureRunID == nil && pendingStudioReview == nil && pendingStudioHandoff == nil
+    }
+
+    /// Called only by an exact local user request or the native export panel.
+    func requestRenderedFrameCopy(inChat: Bool) -> String {
+        guard canRequestFrameCopy else { return "请先结束当前编辑、录制、审片或导出。" }
+        do {
+            let job = try RenderedFrameCopy(project:project,playhead:currentTime,session:activeChatSessionID)
+            let ticket = StudioHandoff(kind:.copyFrame(job),epoch:documentEpoch,revision:revision,
+                                       inChat:inChat,wasPlaying:isPlaying)
+            pause()
+            pendingStudioHandoff = ticket
+            return "请核对第 \(job.frame) 帧（\(job.width)×\(job.height)），确认前不会修改剪贴板。"
+        } catch { return error.localizedDescription }
+    }
+
+    func frameCopyCurrent(_ ticket: StudioHandoff) -> Bool {
+        guard case .copyFrame(let job) = ticket.kind else { return false }
+        return pendingStudioHandoff?.id == ticket.id && ticket.matches(epoch:documentEpoch,revision:revision) &&
+            currentTime == job.playhead && activeChatSessionID == job.session &&
+            !isPlaying && !renderQueue.isRunning && exportTask == nil && !isRecording &&
+            !baking && !inputActive && !filmInstallationInProgress && !filmAgent.isRunning &&
+            pendingStudioReview == nil && (pictureRunID == nil || pictureRunID == ticket.id)
+    }
+
+    /// A scene transition invalidates even a previously rendered preview with
+    /// the same bytes. A late worker cannot reinstate it on its way out.
+    func discardFrameCopyPreview(_ ticket: StudioHandoff) {
+        guard pendingStudioHandoff?.id == ticket.id, case .copyFrame(let job) = ticket.kind else { return }
+        job.previewID = nil
+    }
+
+    /// Same code in the controller harness and on iOS except for the Metal
+    /// boundary. The encoding, preview and final write all use one PNG.
+    func prepareFrameCopy(_ ticket: StudioHandoff,
+                          render: @escaping @Sendable (Project, Double, Int, Int) throws -> [UInt8]) async throws -> RenderedFrameCopy.Preview {
+        try Task.checkCancellation()
+        guard case .copyFrame(let job) = ticket.kind, frameCopyCurrent(ticket),
+              project == job.snapshot else { throw PictureQC.Problem.stale }
+        guard pictureRunID == nil else { throw PictureQC.Problem.busy }
+        let previewID = UUID()
+        job.previewID = previewID
+        pictureRunID = ticket.id
+        defer { if pictureRunID == ticket.id { pictureRunID = nil } }
+        let snapshot = job.snapshot, time = job.time, width = job.width, height = job.height
+        let worker = Task.detached(priority:.userInitiated) {
+            try Task.checkCancellation()
+            try ProjectFile.validate(snapshot)
+            try Task.checkCancellation()
+            let pixels = try render(snapshot,time,width,height)
+            try Task.checkCancellation()
+            return try SequencePNG.encode(bgra:pixels,width:width,height:height,color:.linearSRGB)
+        }
+        let png = try await withTaskCancellationHandler(operation:{ try await worker.value },
+                                                        onCancel:{ worker.cancel() })
+        try Task.checkCancellation()
+        guard frameCopyCurrent(ticket), pictureRunID == ticket.id,
+              job.previewID == previewID, project == snapshot else {
+            throw PictureQC.Problem.stale
+        }
+        return RenderedFrameCopy.Preview(ticket:ticket.id,id:previewID,png:png)
+    }
+
+    /// A synchronous main-actor commit only after the user saw this ticket's
+    /// exact PNG. Never schedule a delayed clipboard write on render completion.
+    func commitFrameCopy(_ ticket: StudioHandoff, preview: RenderedFrameCopy.Preview,
+                         foreground: Bool, write: (Data, Date) -> Void) -> Bool {
+        guard foreground, ticket.id == preview.ticket, frameCopyCurrent(ticket),
+              case .copyFrame(let job) = ticket.kind, pictureRunID == nil, preview.id == job.previewID,
+              !chatBusy, !isPlanning, project == job.snapshot else { return false }
+        job.previewID = nil
+        pendingStudioHandoff = nil
+        write(preview.png, Date().addingTimeInterval(300))
+        let message = "已复制第 \(job.frame) 帧 PNG 到本机剪贴板，5 分钟后过期。"
+        if ticket.inChat { assistantNote(message) } else { showToast(message) }
+        if ticket.wasPlaying && !isPlaying { play() }
+        return true
     }
 }

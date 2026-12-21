@@ -23,7 +23,7 @@ extension StudioEditorial {
             detail = "\(slot) · 源\(old[n].source) [\(Int(a.x)),\(Int(a.x+a.value))) · 共 \(Int(a.value)) 帧"
         case .sound:
             try draft.masterSound(at:n,gain:a.value,lead:Int(a.x),tail:Int(a.y),fadeIn:Int(a.moveX),fadeOut:Int(a.moveY))
-            let source = old[n].source
+            let source = old[n].soundSource
             let audio = source == 0 ? draft.audio != nil : draft.filmMaster?.sources[source-1].hasAudio == true
             detail = "\(slot) · 增益 ×\(a.value) · 先入 \(Int(a.x)) 帧，延出 \(Int(a.y)) 帧，淡入/淡出 \(Int(a.moveX))/\(Int(a.moveY)) 帧" +
                 (audio ? "；未写音频文件" : "；当前来源无声，仅保存混音设置")
@@ -119,6 +119,8 @@ extension StudioEditorial {
         case .order:
             let planes = draft.planeDistances(), allowed = LayerMetadataEdit.localIDs(in:draft)
             let depth = draft.camera.multiplane?.enabled == true
+            guard !depth || !draft.layers.contains(where:{ $0.parentID == layer.parentID && $0.planeTravel != nil })
+            else { throw LayerMetadataEdit.Problem.target }
             let siblings = draft.sortedLayers.filter {
                 $0.parentID == layer.parentID && (!depth || planes[$0.id] == planes[layer.id])
             }
@@ -227,7 +229,8 @@ extension StudioEditorial {
                     let edits = zip(pairs,rules).map { "\($0.name):\($1.title)" }.joined(separator:"、")
                     let raw = rules.contains { $0.role.silhouettes } ? "；组轮廓仅取直接子层原始并集，忽略眼睛和组透明度" : ""
                     let post = policy.seed != .stack && !group.maskStencils.isEmpty ? "；整组还会叠加原组蒙版" : ""
-                    detail = "替换「\(group.name)」全部联动规则 · \(policy.seed.title) · \(edits)；其余和新增子层按层序接收，保留本层蒙版\(post)\(raw)"
+                    let composite = rules.contains { $0.role.composited } ? "；组合成按实际 Alpha，计入组内蒙版、效果和透明度" : ""
+                    detail = "替换「\(group.name)」全部联动规则 · \(policy.seed.title) · \(edits)；其余和新增子层按层序接收，保留本层蒙版\(post)\(raw)\(composite)"
                 } else { detail = "关闭「\(group.name)」联动；恢复原组与各子层蒙版" }
             case .maskSplit:
                 let exempt = StudioSuite.names(a.switchTo)

@@ -27,6 +27,7 @@ private final class StudioTransport: URLProtocol {
         else if url.path.contains("/continuity11/") { actions = StudioChatTests.continuityWire }
         else if url.path.contains("/t09/") { actions = StudioChatTests.segmentWire }
         else if url.path.contains("/t09motion/") { actions = StudioChatTests.motionWire20 }
+        else if url.path.contains("/t09stagger/") { actions = StudioChatTests.staggerWire }
         else if url.path.contains("/effect21/") { actions = LayerEffectFixture.wire }
         else if url.path.contains("/pressure19/") { actions = StudioChatTests.freehand19Wire }
         else if url.path.contains("/hold18/") { actions = StudioChatTests.holdFrames18Wire }
@@ -114,6 +115,8 @@ private final class StudioTransport: URLProtocol {
             actions = #"[{"preset":"export","shape":"psd","text":"range","from":2,"to":5,"hint":"psd16"}]"#
         } else if url.path.contains("/sequence/") {
             actions = #"[{"preset":"export","shape":"exr","target":"acescg","hint":"float32","text":"allComps"}]"#
+        } else if url.path.contains("/track-window/") {
+            actions = #"[{"preset":"track_motion","target":"星星","switchTo":"序列","shape":"pin","from":0.2,"to":0.24,"moveX":0.5,"moveY":0.44,"value":3,"side":"frames:1:43"}]"#
         } else if url.path.contains("/track14/") {
             actions = #"[{"preset":"track_motion","target":"星星","switchTo":"序列","shape":"pin","from":0.2,"to":0.24,"moveX":0.5,"moveY":0.44,"value":3}]"#
         } else if url.path.contains("/track/") {
@@ -138,7 +141,12 @@ enum StudioChatTests {
     static var failures: [String] = []
     static func check(_ good: Bool, _ label: String) {
         total += 1
-        if !good { failures.append(label); print("FAIL: \(label)") }
+        if !good { failures.append(label); diagnostic("FAIL: \(label)") }
+    }
+    static func diagnostic(_ message:String) {
+        // stderr is not held until normal process exit on CI. Keep the
+        // last suite and failures visible even on SIGBUS or SIGSEGV.
+        FileHandle.standardError.write(Data((message+"\n").utf8))
     }
     static func nearly(_ x: Double, _ y: Double) -> Bool { abs(x - y) < 0.00001 }
     static func builtin(_ text: String, _ p: Project) async throws -> PlanSpec {
@@ -151,8 +159,97 @@ enum StudioChatTests {
               "\(text) → \(plan.actions.map { $0.preset + ":" + $0.target }) / \(prepared.report.items.map { $0.status })")
         return prepared.editedProject ?? p
     }
+    @MainActor static func clearCanvasCommands() async {
+        let original = MannequinFixture.project()
+        for chat in [true,false] {
+            let vm = AppModel()
+            vm.project = original
+            vm.currentTime = 1
+            vm.selection = .layer(original.layers[0].id)
+            vm.weightBoneID = original.bones.first?.id
+            vm.docID = "existing"
+            let epoch = vm.documentEpoch
+            if chat { await vm.sendChat("清空画布。") }
+            else { await vm.generateAnimation("清空画布",inChat:false) }
+            check(vm.project.layers.isEmpty && vm.project.bones.isEmpty && vm.history.canUndo &&
+                  vm.docID == "existing" && vm.documentEpoch == epoch && vm.currentTime == 0 &&
+                  vm.weightBoneID == nil && vm.project.duration == original.duration &&
+                  vm.project.canvasWidth == original.canvasWidth && vm.project.assets == original.assets,
+                  "immediate clear in place (chat=\(chat))")
+            if chat {
+                check(vm.chatMessages.count == 2 && vm.chatMessages.last?.text.contains("已清空画布") == true,
+                      "clear reports success in the original conversation")
+            }
+            check(!vm.chatBusy && !vm.isPlanning && vm.lookupCount == 0 && vm.conversationFilmRequests.isEmpty,
+                  "clear uses a synchronous local edit, not a cloud request")
+            vm.undo()
+            check(vm.project == original && vm.currentTime == 1 && !vm.history.canUndo && vm.history.canRedo,
+                  "clear has one undo record")
+        }
+        for busy in ["film","hold","bake","input","queue","speech","install","export","record","chat","plan"] {
+            let vm = AppModel()
+            vm.project = original
+            switch busy {
+            case "film": vm.filmAgent.isRunning = true
+            case "hold": vm.filmAgent.hasDrawingHold = true
+            case "bake": vm.baking = true
+            case "input": vm.inputActive = true
+            case "queue": vm.renderQueue.isRunning = true
+            case "speech": vm.speechTask = Task { }
+            case "install": vm.filmInstallationInProgress = true
+            case "export": vm.exportTask = UUID()
+            case "record": vm.isRecording = true
+            case "chat": vm.chatBusy = true
+            default: vm.isPlanning = true
+            }
+            await vm.sendChat("清空画布")
+            check(vm.project == original && !vm.history.canUndo, "clear respects concurrent \(busy)")
+        }
+    }
+
     static func main() async throws {
-        var rig = SampleProject.character(.robot)
+        #if ANIMUSE_CONTROLLER_HOST
+        if ProcessInfo.processInfo.environment["ANIMUSE_VISEME_TAKE_ONLY"] == "1" {
+            try await visemeTakeChat()
+            precondition(failures.isEmpty,failures.joined(separator:"\n"))
+            return
+        }
+        diagnostic("BEGIN parityChecks")
+        parityChecks()
+        diagnostic("END parityChecks")
+        diagnostic("BEGIN visemeTakeChat")
+        try await visemeTakeChat()
+        diagnostic("END visemeTakeChat")
+        diagnostic("BEGIN tailCycle")
+        try await tailCycle()
+        diagnostic("END tailCycle")
+        diagnostic("BEGIN liveRigAtomicChat")
+        try await liveRigAtomicChat()
+        diagnostic("END liveRigAtomicChat")
+        diagnostic("BEGIN liveRigCreationChat")
+        try await liveRigCreationChat()
+        diagnostic("END liveRigCreationChat")
+        diagnostic("BEGIN liveRigBoneChat")
+        try await liveRigBoneChat()
+        diagnostic("END liveRigBoneChat")
+        diagnostic("BEGIN liveRigLayerChat")
+        try await liveRigLayerChat()
+        diagnostic("END liveRigLayerChat")
+        diagnostic("BEGIN liveRigScalarAgentChat")
+        try await liveRigScalarAgentChat()
+        diagnostic("END liveRigScalarAgentChat")
+        diagnostic("BEGIN liveRigStepsChat")
+        try await liveRigStepsChat()
+        diagnostic("END liveRigStepsChat")
+        diagnostic("BEGIN savedPerformanceChat")
+        try await savedPerformanceChat()
+        diagnostic("END savedPerformanceChat")
+        diagnostic("BEGIN liveRigPointChat")
+        try await liveRigPointChat()
+        diagnostic("END liveRigPointChat")
+        #endif
+        await clearCanvasCommands()
+        var rig = MannequinFixture.project()
         rig.fps = 24; rig.duration = 5
         let src = rig.bones.firstIndex { $0.name == "spine" }!
         let dst = rig.bones.firstIndex { $0.name == "head" }!
@@ -179,7 +276,7 @@ enum StudioChatTests {
         for provider in [CloudProvider.openAI, .anthropic] {
             let model = CloudPlanner(baseURL: "https://example.invalid/v1", apiKey: "fixture", model: "unit",
                                      provider: provider, session: session)
-            let base = SampleProject.character(.robot)
+            let base = MannequinFixture.project()
             let plan = try await model.plan(prompt: "躯干带动头部并缓慢运镜", context: PlannerContext(project: base))
             let result = PreparedPlan(plan, project: base, at: 0)
             check(result.failure == nil && result.effects.isEmpty && result.report.items.count == 4, "\(provider): complete native edit")
@@ -292,7 +389,7 @@ enum StudioChatTests {
             check(tx.failure != nil && tx.editedProject == nil && tx.effects.isEmpty, "reject and roll back: \(bad)")
         }
         var ambiguous = rig
-        CharacterFactory.insert(CharacterSpec(preset: .cat), into: &ambiguous)
+        MannequinFixture.insert(into: &ambiguous, position: Vec2(400, 0))
         let test = try await builtin("冻结骨骼 head", ambiguous)
         check(PreparedPlan(test, project: ambiguous, at: 0).failure != nil, "ambiguous multi-actor target")
         let separate = try await edited("冻结骨骼 head#2；冻结图层 eyes#2", ambiguous)
@@ -317,6 +414,11 @@ enum StudioChatTests {
         try await marquee17(session:session)
         try bucketStudioTests()
         #if ANIMUSE_CONTROLLER_HOST
+        try await bucketRing440()
+        try await bucketMulti441()
+        try await bucketSeam()
+        #endif
+        #if ANIMUSE_CONTROLLER_HOST
         try await linkedBucket28()
         #endif
         try await director(session: session)
@@ -336,6 +438,9 @@ enum StudioChatTests {
         try await studioRunCases()
         try await studioRunCases(viaTools:true)
         try await toolSession26()
+        try await animationAgent33()
+        try await stereoDeliveryAgent()
+        try await agentFilmRouting33()
         try await mediaReviewCases(session:session)
         try await deskController(session:session)
         try await psdDelivery(session:session)
@@ -924,7 +1029,7 @@ private extension StudioChatTests {
 
 extension StudioChatTests {
     static func professionalStage() -> Project {
-        var p = SampleProject.character(.robot)
+        var p = MannequinFixture.project()
         p.duration = 6; p.fps = 24
         let root = Bone(name: "尾根", head: Vec2(100,100), length: 40)
         let mid = Bone(name: "尾中", parentID: root.id, head: Vec2(40,0), length: 40)

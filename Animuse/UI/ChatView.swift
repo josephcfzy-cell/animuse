@@ -1,5 +1,32 @@
 import SwiftUI
 import AVKit
+import CoreTransferable
+import UniformTypeIdentifiers
+
+/// SwiftUI can lay out this row repeatedly; never scan large files in body.
+/// Check the native receipt when a share actually requests the file. Series
+/// artifacts are app-private. Do not grant access to the original for editing.
+private struct ReviewedSeriesArtifact: Transferable {
+    let url:URL
+    let digest:String
+    let movie:Bool
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType:.mpeg4Movie) { item in
+            let url = try await checkedURL(item)
+            return SentTransferredFile(url,allowAccessingOriginalFile:false)
+        }.exportingCondition { $0.movie }
+        FileRepresentation(exportedContentType:.data) { item in
+            let url = try await checkedURL(item)
+            return SentTransferredFile(url,allowAccessingOriginalFile:false)
+        }.exportingCondition { !$0.movie }
+    }
+    private static func checkedURL(_ item:Self) async throws -> URL {
+        try await Task.detached(priority:.utility) {
+            let cache=FileManager.default.temporaryDirectory.appendingPathComponent("Animuse-Series-Share",isDirectory:true)
+            return try FilmSeriesPackageReceipt.shareSnapshot(item.url,digest:item.digest,in:cache)
+        }.value
+    }
+}
 
 /// The conversation remains mounted when a tool is requested. There is one
 /// editing surface, one submit path, and one presenter for every review.
@@ -13,16 +40,34 @@ struct ChatView: View {
     @State private var resumeVoicePlayback: UUID?
     @State private var resumeProjectPlayback: UUID?
     @State private var packRequestEpoch: UUID?
-    @State private var showShortFilm = false
-    @State private var resumeFilmPlayback: UUID?
     @State private var showDirectory = false
     @State private var showTasks = false
+    @State private var moreMenuOpen = false
+    @State private var moreResumeEpoch: UUID?
+    @State private var showTraceGuide = false
+    @State private var showCelSheet = false
+    @State private var novelWorkbench: NovelWorkbenchDraft?
+    @State private var showFilmReview = false
+    @State private var showFilmSeries = false
+    private struct VisualSubmission: Identifiable {
+        let id=UUID()
+        let draft:String
+        let session:UUID
+        let document:UUID
+        let configuration:UUID
+    }
+    @State private var visualSubmission:VisualSubmission?
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
     @State private var receiptVisible = true
     @State private var movie: AgentMovie?
     @State private var resumeMoviePlayback: UUID?
     @State private var submitting = false
+    @State private var submissionCancelling = false
     @State private var submission: Task<Void, Never>?
     @FocusState private var inputFocused: Bool
+    @SceneStorage("animuse.chat.canvasFraction") private var canvasFraction = 0.55
+    @GestureState private var splitDrag: CGFloat = 0
 
     private var sending: Bool {
         vm.chatBusy || vm.isPlanning || vm.filmAgent.isRunning || attachments.isBusy
@@ -68,24 +113,130 @@ struct ChatView: View {
     }
 
     private var workspaceAccent: Color {
+        let scheme = appearance.colorScheme ?? colorScheme
         guard let config = try? PhoneLiveConfig.decode(phoneConfig),
-              let hex = config.accentHex else { return Theme.accent }
-        return Theme.monochromeAccent(hex)
+              let hex = config.accentHex else { return Theme.controlTint(scheme) }
+        return Theme.monochromeAccent(hex, scheme: scheme)
     }
 
     // Keep the large SwiftUI modifier chain in separately type-checked views.
     private var workspaceLayout: some View {
         GeometryReader { window in
             VStack(spacing: 0) {
-                ContentView(typing: inputFocused, locked: sending, dismissKeyboard: { inputFocused = false }) {
-                    chatActions
-                }
+                workspaceMain
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 bottomBar(height: window.size.height)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(!moreMenuOpen)
+            .accessibilityHidden(moreMenuOpen)
         }
         .tint(workspaceAccent)
         .background(Theme.workspaceBackdrop.ignoresSafeArea())
+        .overlay {
+            if moreMenuOpen {
+                GeometryReader { geometry in
+                    ZStack(alignment: .topTrailing) {
+                        Color.black.opacity(0.25)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture { closeMoreMenu() }
+                            .accessibilityHidden(true)
+                        WorkspaceMoreMenu(showTraceGuide: $showTraceGuide, showCelSheet: $showCelSheet,
+                                          close: closeMoreMenu, dismissKeyboard: { inputFocused = false },
+                                          chatActions: chatActions)
+                            .frame(width: min(350, max(1, geometry.size.width - 24)),
+                                   height: min(640, max(1, geometry.size.height - 24)))
+                            .padding(12)
+                    }
+                }
+                .tint(Theme.controlTint(appearance.colorScheme ?? colorScheme))
+            }
+        }
+    }
+
+    private func openMoreMenu() {
+        guard !moreMenuOpen, !sending else { return }
+        inputFocused = false
+        moreResumeEpoch = vm.isPlaying ? vm.documentEpoch : nil
+        vm.pause()
+        moreMenuOpen = true
+    }
+
+    private func closeMoreMenu() {
+        guard moreMenuOpen else { return }
+        moreMenuOpen = false
+        let resume = moreResumeEpoch == vm.documentEpoch
+        moreResumeEpoch = nil
+        if resume && scenePhase == .active && !vm.filmAgent.isRunning { vm.play() }
+    }
+
+    // A single persistent renderer and composer. Only the proposed sizes
+    // change; scrolling a message never moves the split or hides the stage.
+    private var workspaceMain: some View {
+        GeometryReader { space in
+            let handle: CGFloat = min(26, space.size.height)
+            let available = max(0, space.size.height - handle)
+            let base = boundedCanvasHeight(CGFloat(canvasFraction) * available, available: available)
+            let height = boundedCanvasHeight(base + splitDrag, available: available)
+            VStack(spacing: 0) {
+                ContentView(typing: inputFocused, locked: sending, dismissKeyboard: { inputFocused = false },
+                            openMore: openMoreMenu)
+                .frame(height: height)
+                .clipped()
+                splitHandle(height: handle, available: available, base: base)
+                SplitChatTranscript(block: { taskChangeBlock }, controls: taskStrip)
+                    .environmentObject(vm)
+                    .frame(height: max(0, available - height))
+                    .clipped()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    // On a small keyboard-constrained viewport, scale both minimums down
+    // instead of exceeding its bounds. The stored fraction is not changed
+    // by transient keyboard or rotation geometry.
+    private func boundedCanvasHeight(_ proposed: CGFloat, available: CGFloat) -> CGFloat {
+        let minCanvas = min(144, available * 0.40)
+        let minChat = min(112, available * 0.45)
+        return min(max(proposed, minCanvas), max(minCanvas, available - minChat))
+    }
+
+    private func splitHandle(height: CGFloat, available: CGFloat, base: CGFloat) -> some View {
+        ZStack {
+            Rectangle().fill(Theme.panel.opacity(0.8))
+            Rectangle().fill(Theme.stroke).frame(height: 1)
+            Capsule().fill(Theme.secondary).frame(width: 42, height: 5)
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(Theme.card, in: Capsule())
+        }
+        .frame(height: height)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .updating($splitDrag) { value, state, _ in
+                state = value.translation.height
+            }
+            .onEnded { value in
+                guard available > 0 else { return }
+                canvasFraction = Double(boundedCanvasHeight(base + value.translation.height, available: available) / available)
+            })
+        .onTapGesture(count: 2) { canvasFraction = 0.55 }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("画布与对话分隔条")
+        .accessibilityIdentifier("chat.split.handle")
+        .accessibilityValue("\(Int((available > 0 ? base / available : 0.55) * 100))% 画布")
+        .accessibilityHint("上下拖动调整大小，双击恢复默认比例")
+        .accessibilityAdjustableAction { direction in
+            guard available > 0 else { return }
+            switch direction {
+            case .increment:
+                canvasFraction = Double(boundedCanvasHeight(base + available * 0.10, available: available) / available)
+            case .decrement:
+                canvasFraction = Double(boundedCanvasHeight(base - available * 0.10, available: available) / available)
+            @unknown default: break
+            }
+        }
     }
 
     private var workspaceLifecycle: some View {
@@ -98,6 +249,16 @@ struct ChatView: View {
             // The optional tour is available in Settings; first launch goes directly to the canvas.
         }
         .onChange(of: vm.keyboardDismissRequest) { _, _ in inputFocused = false }
+        .onChange(of: vm.showChatLog, initial: true) { _, requested in
+            // Legacy "history" commands now enlarge the lower pane, not a sheet.
+            if requested {
+                canvasFraction = 0.36
+                vm.showChatLog = false
+            }
+        }
+        .onChange(of: vm.showsToolDrawer) { _, open in
+            if open { canvasFraction = max(canvasFraction, 0.74) }
+        }
         .onChange(of: vm.activeChatSessionID) { _, _ in
             inputFocused = false
             cancelVoice()
@@ -137,10 +298,21 @@ struct ChatView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 cancelVoice()
-                if vm.filmAgent.isRunning { vm.cancelFilmAgent(.background) }
-                else { cancelSubmission() }
+                if vm.filmAgent.isRunning {
+                    DiagLog.note("后台制作", "已切到后台，继续当前生成任务（受系统执行时间限制）")
+                } else {
+                    cancelSubmission()
+                    vm.filmDubbingHold = nil
+                }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for:AppModel.cloudServicesDidChange)) { notification in
+            if (notification.object as? AppModel) !== vm { vm.refreshCloudServices() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:AppModel.miMoSettingsDidChange)) { _ in
+            vm.filmDubbingHold = nil
+        }
+        .onChange(of: attachments.filmBasketID) { _, _ in vm.filmDubbingHold = nil }
         .onChange(of: voiceObscured) { _, obscured in if obscured { cancelVoice() } }
         .onChange(of: inputFocused) { _, focused in if focused { voice.cancel() } }
         .onChange(of: voice.isPreparing || voice.isListening) { _, busy in if !busy { resumeVoiceIfNeeded() } }
@@ -164,9 +336,6 @@ struct ChatView: View {
             }
             .modifier(StudioReviewPresenter())
             .sheet(isPresented: $vm.showChatSettings, onDismiss: settingsClosed) { ChatSettingsSheet().environmentObject(vm) }
-            .sheet(isPresented: $vm.showChatLog) {
-                ChatLogSheet(block: { taskChangeBlock }).environmentObject(vm)
-            }
             .sheet(isPresented: $vm.showChatProjects, onDismiss: projectsClosed) {
                 DocumentSheet { packRequestEpoch = vm.documentEpoch }.environmentObject(vm)
             }
@@ -176,15 +345,25 @@ struct ChatView: View {
 
     var body: some View {
         presentationHost
+            .sheet(isPresented: $showTraceGuide) { TraceGuideSheet().environmentObject(vm) }
+            .sheet(isPresented: $showCelSheet) { CelExposureSheet().environmentObject(vm) }
+            .sheet(item: $novelWorkbench) { snapshot in
+                NovelWorkbenchSheet(snapshot:snapshot).environmentObject(vm)
+            }
             .sheet(isPresented: $showTasks) {
                 ChatTaskSheet(block: { taskChangeBlock }, canDiscard: { canBrowseTasks }, create: startTask)
                     .environmentObject(vm)
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
-            .sheet(isPresented: $showShortFilm, onDismiss: shortFilmClosed) {
-                ShortFilmSheet().environmentObject(vm)
+            .sheet(isPresented:$showFilmReview) { FilmProductionReviewSheet().environmentObject(vm) }
+            .alert(item:$visualSubmission) { ticket in
+                Alert(title:Text("生成并自动审片"),
+                      message:Text("本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"),
+                      primaryButton:.default(Text("同意并生成")) { submitReviewedStory(ticket) },
+                      secondaryButton:.cancel())
             }
+            .sheet(isPresented:$showFilmSeries) { FilmSeriesWorkbench(initialText:vm.chatDraft).environmentObject(vm) }
             .sheet(isPresented: $showDirectory) {
                 StudioDirectorySheet(draft:$vm.chatDraft).environmentObject(vm)
             }
@@ -213,21 +392,6 @@ struct ChatView: View {
         vm.play()
     }
 
-    private func openShortFilm() {
-        let resume = vm.isPlaying || resumeVoicePlayback == vm.documentEpoch
-        inputFocused = false
-        cancelVoice()
-        resumeFilmPlayback = resume ? vm.documentEpoch : nil
-        vm.pause()
-        showShortFilm = true
-    }
-
-    private func shortFilmClosed() {
-        defer { resumeFilmPlayback = nil }
-        guard resumeFilmPlayback == vm.documentEpoch, scenePhase == .active, !vm.isPlaying else { return }
-        vm.play()
-    }
-
     private func playMovie(_ url: URL) {
         guard !sending, !vm.isRecording else { return }
         guard url.isFileURL, FileManager.default.fileExists(atPath: url.path) else {
@@ -252,17 +416,87 @@ struct ChatView: View {
     // MARK: Contextual commands
 
     private func prepareMenuAction() {
+        closeMoreMenu()
         inputFocused = false
         cancelVoice()
     }
 
+    /// Tapping a film action expresses delivery intent. Ordinary Send remains
+    /// available for questions and edits. A long draft opens a local outline,
+    /// never a paid multi-episode queue without a second explicit action.
+    private func submitStory(preview:Bool) {
+        guard canSubmit, !submitting else { return }
+        let raw = vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        prepareMenuAction()
+        let request = preview ? ChatStoryAction.novelPreview(raw) : ChatStoryAction.movie(raw)
+        if attachments.isEmpty && ChatStoryAction.offerSeries(raw,request:request) {
+            showFilmSeries = true
+            return
+        }
+        vm.chatDraft = request
+        sendFromComposer(request)
+    }
+
+    private func submitReviewedStory(_ ticket:VisualSubmission) {
+        guard scenePhase == .active,canSubmit,!submitting,attachments.isEmpty,
+              ticket.session==vm.activeChatSessionID,ticket.document==vm.documentEpoch,
+              ticket.draft==vm.chatDraft,ticket.configuration==vm.filmConfigurationID,
+              vm.effectivePlannerKind == .cloud else {
+            vm.showToast("草稿、附件或模型已变化，未发送。",error:true)
+            return
+        }
+        guard let request=ChatStoryAction.reviewedMovie(ticket.draft) else {
+            vm.showToast("自动审片适用于单部云端原创短片。请检查原稿长度、本机限制和预演选项。",error:true)
+            return
+        }
+        // Keep the permission line out of the editable draft on cancellation.
+        sendFromComposer(request,reviewConfiguration:ticket.configuration)
+    }
+
+    /// Both layouts use the same draft, attachment and consent checks.
+    /// Keep the menu fallback for a collapsed composer or an imported cast.
+    @ViewBuilder private func storyButtons(inMenu:Bool) -> some View {
+        let generate = Button { submitStory(preview:false) } label: {
+            Label("生成动画",systemImage:"movieclapper.fill")
+        }
+        .accessibilityIdentifier(inMenu ? "chat.storyMovie" : "chat.story.quickMovie")
+        .disabled(!canSubmit || submitting)
+        if inMenu { generate } else { generate.buttonStyle(.borderedProminent) }
+        Button { submitStory(preview:true) } label: {
+            Label("先看分镜",systemImage:"play.rectangle")
+        }
+        .accessibilityIdentifier(inMenu ? "chat.novelPreview" : "chat.story.quickPreview")
+        .accessibilityHint("预演使用配置的模型，可在同一会话继续成片。")
+        .disabled(!canSubmit || submitting)
+        if vm.effectivePlannerKind == .cloud && attachments.isEmpty &&
+            vm.chatDraft.utf8.count <= FilmAgentStory.NovelEditPlan.byteLimit {
+            Button {
+                prepareMenuAction()
+                visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,
+                    document:vm.documentEpoch,configuration:vm.filmConfigurationID)
+            } label: {
+                if inMenu {
+                    Label("生成并自动审片",systemImage:"checkmark.rectangle.stack")
+                } else {
+                    Image(systemName:"checkmark.rectangle.stack").frame(minWidth:32,minHeight:32)
+                }
+            }
+            .accessibilityIdentifier(inMenu ? "chat.story.reviewedMovie" : "chat.story.quickReview")
+            .accessibilityLabel("生成并自动审片")
+            .accessibilityHint("确认后向当前云端模型发送原创画面，可能额外计费")
+            .disabled(!canSubmit || submitting)
+        }
+    }
+
     @ViewBuilder private var chatActions: some View {
-        if !receiptVisible, vm.filmDrawingOffer(basketID:attachments.filmBasketID) != nil {
+        let dubbing = vm.filmDubbingOffer(basketID:attachments.filmBasketID)
+        if !receiptVisible, dubbing != nil || vm.filmDrawingOffer(basketID:attachments.filmBasketID) != nil {
             Button {
                 prepareMenuAction()
                 receiptVisible = true
             } label: {
-                Label("查看续画进度", systemImage:"arrow.clockwise")
+                Label(dubbing == nil ? "查看续画进度" : "查看续配进度", systemImage:"arrow.clockwise")
             }
             .accessibilityIdentifier("chat.agent.showRetry")
         }
@@ -270,26 +504,61 @@ struct ChatView: View {
             Label("设置", systemImage: "gearshape")
         }.accessibilityIdentifier("chat.gearshape")
         Button { prepareMenuAction(); vm.showChatLog = true } label: {
-            Label("对话记录", systemImage:"bubble.left.and.bubble.right")
+            Label("放大对话区", systemImage:"bubble.left.and.bubble.right")
         }.accessibilityIdentifier("chat.history")
-        StudioDirectoryButton(draft:$vm.chatDraft) {
-            prepareMenuAction()
-            showDirectory = true
-        }
-        Button { openShortFilm() } label: {
-            Label("分镜与配音", systemImage: "film")
-        }
-        .disabled(sending || vm.isRecording || vm.exportTask != nil || !attachments.isEmpty)
-        .accessibilityIdentifier("chat.shortFilm")
-        .accessibilityHint("预览分镜，确认后创建独立工程")
-        Button {
-            prepareMenuAction()
-            vm.chatDirector = DirectorRequest(brief:vm.chatDraft)
-        } label: {
-            Label("选角与预演", systemImage:"movieclapper.fill")
-        }
-        .accessibilityIdentifier("chat.director")
-        .disabled(sending || vm.isRecording || vm.exportTask != nil || !attachments.isEmpty)
+        Menu {
+            if !vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                storyButtons(inMenu:true)
+            }
+            Button {
+                prepareMenuAction()
+                novelWorkbench = NovelWorkbenchDraft(draft:vm.chatDraft,session:vm.activeChatSessionID,document:vm.documentEpoch)
+            } label: { Label("编辑小说分镜",systemImage:"rectangle.split.3x1") }
+            .accessibilityIdentifier("chat.novelWorkbench")
+            .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            Button {
+                prepareMenuAction()
+                showFilmSeries = true
+            } label: { Label("长篇自动分集",systemImage:"rectangle.stack") }
+            .disabled(!canSubmit || !attachments.isEmpty)
+            if vm.hasSavedFilmProgress {
+                Button {
+                    prepareMenuAction()
+                    Task { await vm.continueSavedFilm() }
+                } label: { Label("继续上次成片",systemImage:"arrow.clockwise") }
+                .disabled(!canSubmit || !attachments.isEmpty)
+            }
+            if vm.project.productionSource != nil {
+                Button {
+                    prepareMenuAction()
+                    showFilmReview = true
+                } label: { Label("审阅与修正镜头",systemImage:"checkmark.rectangle.stack") }
+                .disabled(sending || vm.exportTask != nil)
+            }
+            Button {
+                prepareMenuAction()
+                let text = ChatStoryAction.movie(vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines))
+                vm.chatDraft = FilmAgentStory.addingProductionControl(FilmAgentStory.originalArtMarker,to:text)
+            } label: { Label("原画精制 · 从零绘制",systemImage:"paintpalette") }
+            .disabled(!canSubmit || !attachments.isEmpty || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            Button {
+                prepareMenuAction()
+                let text = ChatStoryAction.movie(vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines))
+                vm.chatDraft = FilmAgentStory.addingProductionControl(FilmAgentStory.reuseCastMarker,to:text)
+            } label: { Label("沿用本任务角色",systemImage:"person.2") }
+            .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+        } label: { Label("成片",systemImage:"movieclapper") }
+        Menu {
+            StudioDirectoryButton(draft:$vm.chatDraft) {
+                prepareMenuAction()
+                showDirectory = true
+            }
+            Button {
+                prepareMenuAction()
+                vm.chatDirector = DirectorDraftPrivacy.manualRequest(vm.chatDraft)
+            } label: { Label("手动选角与机位",systemImage:"slider.horizontal.3") }
+            .disabled(sending || vm.isRecording || vm.exportTask != nil || !attachments.isEmpty)
+        } label: { Label("专业编辑",systemImage:"wrench.and.screwdriver") }
         Button {
             let clock = vm.project.frameClock
             guard let count = clock.count(seconds:vm.project.duration), count > 0,
@@ -346,7 +615,7 @@ struct ChatView: View {
     }
 
     private var taskStrip: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 8) {
             taskPicker(compact: false)
             Button { startTask() } label: {
                 Label("新建任务", systemImage: "square.and.pencil")
@@ -361,28 +630,45 @@ struct ChatView: View {
             .accessibilityHint(taskChangeBlock ?? "新建独立对话，保留当前工程画布")
         }
         .font(.subheadline.weight(.medium))
-        .padding(.horizontal, 8)
     }
 
     private func bottomBar(height: CGFloat) -> some View {
         let compact = height < 500 || inputFocused || vm.showsToolDrawer
         let compressed = height < 225
         return VStack(spacing: compact ? 4 : 8) {
-            if !compact && !sending { taskStrip }
             feedback(compact: compact, compressed: compressed)
             if !attachments.isEmpty || attachments.isBusy {
                 ChatAttachmentStrip(draft: attachments)
                     .disabled(vm.filmAgent.isRunning)
             }
             if !compressed, !sending, inputFocused, vm.effectivePlannerKind == .cloud {
-                Text(DirectorRequest.routes(vm.chatDraft)
-                     ? "云端将收到故事文字和角色描述，可参考本任务近期创作请求。最多 8 次请求，可能计费。"
-                     : "同一云端可参考本任务近期创作请求，不会发送完整对话记录。")
+                Text("Agent 在本机运行。外接模型可参考本任务近期创作请求；短片可能发送角色描述，多次调用可能计费。")
                     .font(.caption2).foregroundStyle(Theme.secondary).padding(.horizontal, 8)
                     .accessibilityIdentifier("chat.agent.cloudNotice")
             }
+            if !compressed, !sending, !vm.showsToolDrawer, attachments.isEmpty,
+               ChatStoryAction.isProse(vm.chatDraft) {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:8) {
+                        if vm.chatDraft.utf8.count > FilmAgentStory.NovelEditPlan.byteLimit {
+                            Button {
+                                prepareMenuAction()
+                                showFilmSeries = true
+                            } label: { Label("本机分集预览",systemImage:"rectangle.stack") }
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("chat.story.quickSeries")
+                            .disabled(!canSubmit || submitting)
+                        } else {
+                            storyButtons(inMenu:false)
+                        }
+                    }
+                    .font(.subheadline).buttonStyle(.bordered)
+                }
+            }
             if !vm.filmAgent.isRunning || !compressed {
-                composer(lineLimit: compressed ? 1 : compact ? 2 : 5, compact: compact || sending)
+                ChatModelControls()
+                    .disabled(submitting || sending)
+                composer(lineLimit: compressed ? 1 : compact ? 3 : 6, compact: false)
                     .disabled(vm.filmAgent.isRunning)
             }
         }
@@ -397,8 +683,11 @@ struct ChatView: View {
         if film.isRunning || (receiptVisible && !inputFocused && (film.outputURL != nil || film.failure != nil)) {
             let offer = vm.filmDrawingOffer(basketID:attachments.filmBasketID)
             AgentFilmCard(compact:compact, playMovie:playMovie, dismiss:{ receiptVisible = false },
-                          offer:offer, canResume:canSubmit && !submitting && !vm.portableMediaBusy && !vm.baking,
-                          resume:{ id in sendFromComposer(vm.chatDraft,continuing:id) })
+                          review:{ showFilmReview = true },
+                          offer:offer, dubbing:vm.filmDubbingOffer(basketID:attachments.filmBasketID),
+                          canResume:canSubmit && !submitting && !vm.portableMediaBusy && !vm.baking,
+                          resume:{ id in sendFromComposer(vm.chatDraft,continuing:id) },
+                          resumeDubbing:{ id in sendFromComposer(vm.chatDraft,resumingDubbing:id) })
         } else if let progress = vm.exportProgress {
             HStack(spacing: 12) {
                 Text("正在导出").font(.footnote)
@@ -407,15 +696,16 @@ struct ChatView: View {
                     .accessibilityLabel("取消导出").accessibilityIdentifier("chat.xmark.circle")
             }
             .padding(.leading, 14).animuseGlass()
-        } else if vm.chatBusy || vm.isPlanning {
+        } else if submitting || vm.chatBusy || vm.isPlanning {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(submission?.isCancelled == true ? "正在停止…" : "正在处理请求…")
+                Text(submissionCancelling ? "正在停止…" : (vm.chatBusy || vm.isPlanning ? "正在处理请求…" : "正在提交指令…"))
                     .font(.footnote).foregroundStyle(Theme.text)
-                if let submission {
+                    .accessibilityIdentifier("chat.request.status")
+                if submission != nil {
                     Button("取消", action: cancelSubmission)
                         .font(.footnote).frame(minWidth:44,minHeight:44)
-                        .disabled(submission.isCancelled)
+                        .disabled(submissionCancelling)
                         .accessibilityIdentifier("chat.request.cancel")
                 }
             }
@@ -423,21 +713,6 @@ struct ChatView: View {
             .animuseGlass()
         } else if let toast = vm.toast, !compressed {
             ToastView(text: toast, error: vm.toastIsError)
-        } else if vm.showReplyCard, let last = vm.chatMessages.last, last.role == .assistant, !compressed {
-            replyCard(last.text, lines: compact ? 1 : 4)
-        } else if !compact && vm.chatMessages.isEmpty && vm.chatDraft.isEmpty &&
-                    attachments.isEmpty && vm.previewScenario == nil && !voice.isListening {
-            Button {
-                vm.chatDraft = "做一段 6 秒的武松打虎动画短片"
-                inputFocused = true
-            } label: {
-                Label("试试：做一段 6 秒的武松打虎动画短片", systemImage: "sparkles")
-                    .font(.footnote).multilineTextAlignment(.leading)
-                    .foregroundStyle(Theme.secondary).frame(minHeight:44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("chat.example")
-            .accessibilityHint("填入示例，不会自动发送")
         }
         if let url = vm.exportResult, !film.isRunning, url != film.outputURL, !inputFocused,
            !compressed, vm.exportProgress == nil {
@@ -483,6 +758,7 @@ struct ChatView: View {
                     sendFromComposer(vm.chatDraft)
                 }
                 .id(session)
+                .disabled(submitting || sending)
             Button { toggleVoice() } label: {
                 chatIcon(voice.isListening ? "waveform" : (voice.isPreparing || voice.isFinishing ? "hourglass" : "mic.fill"))
                     .foregroundStyle(voice.isListening ? Theme.red : Theme.text)
@@ -496,7 +772,7 @@ struct ChatView: View {
             Button { sendFromComposer(vm.chatDraft) } label: {
                 Image(systemName: "arrow.up")
                     .font(.body.bold())
-                    .foregroundStyle(.black)
+                    .foregroundStyle(Theme.onAccent)
                     .frame(width: 44, height: 44)
                     .background(Theme.accent, in: Circle())
             }
@@ -510,35 +786,18 @@ struct ChatView: View {
         .animuseGlass(cornerRadius: 27)
     }
 
-    private func replyCard(_ text: String, lines: Int) -> some View {
-        Button { vm.showChatLog = true } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "sparkles").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent).padding(.top, 2)
-                Text(text).font(.footnote).foregroundStyle(Theme.text).multilineTextAlignment(.leading).lineLimit(lines)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.up").font(.caption2).foregroundStyle(Theme.secondary)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 11)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("打开完整对话记录")
-        .animuseGlass(cornerRadius: 18)
-    }
-
     // MARK: Voice
 
     private var voiceObscured: Bool {
         vm.pendingStudioReview != nil || vm.pendingStudioHandoff != nil || vm.showChatSettings ||
-        vm.showChatLog || showTasks || vm.showChatProjects || vm.showDiagLog || vm.showOnboarding ||
+        showTasks || vm.showChatProjects || vm.showDiagLog || vm.showOnboarding ||
         vm.chatDirector != nil || vm.editorDirector != nil || vm.deskOpen || vm.filmAgent.isRunning ||
-        attachments.isPresenting || showShortFilm || showDirectory || movie != nil || vm.showsToolDrawer
+        attachments.isPresenting || showDirectory || showFilmReview || showFilmSeries || movie != nil || vm.showsToolDrawer
     }
 
     private func cancelVoice() {
         resumeVoicePlayback = nil
-        voice.cancel()
+        if voice.isPreparing || voice.isListening || voice.isFinishing { voice.cancel() }
         voice.clearError()
     }
 
@@ -549,52 +808,91 @@ struct ChatView: View {
         vm.play()
     }
 
-    private func sendFromComposer(_ text: String, continuing: UUID? = nil) {
-        guard !submitting, !showTasks, !vm.showChatLog, canSubmit,
+    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil) {
+        guard !submitting, !showTasks, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
-        // A return key and a tap can arrive before the async importer enters
-        // its busy state. Reserve this exact draft now, not inside the Task.
+        closeMoreMenu()
+        let epoch = vm.documentEpoch, session = vm.activeChatSessionID, draft = vm.chatDraft
+        let revision = vm.revision, resumePlayback = vm.isPlaying
+        let media = attachments.items.map(\.id)
+        let immediate = ImmediateEditorCommand.parse(text, previous: vm.chatMessages)
+        let ticket = String(UUID().uuidString.prefix(8))
+        let started = ProcessInfo.processInfo.systemUptime
         submitting = true
+        submissionCancelling = false
+        DiagLog.note("提交", "\(ticket) 已接收 · \(text.count) 字 · 附件=\(media.count)")
+        // Freeze playback-driven redraws before keyboard/audio work. Do not
+        // stop an active film/export (canSubmit already rejects a running film).
+        if resumePlayback { vm.pause() }
         inputFocused = false
         cancelVoice()
-        if continuing == nil { receiptVisible = false }
-        let epoch = vm.documentEpoch, session = vm.activeChatSessionID, draft = vm.chatDraft
-        let media = attachments.items.map(\.id)
+        if continuing == nil && resumingDubbing == nil { receiptVisible = false }
         submission = Task { @MainActor in
             defer {
                 if Task.isCancelled, media.isEmpty, vm.documentEpoch == epoch,
                    vm.activeChatSessionID == session, vm.chatDraft.isEmpty {
-                    vm.chatDraft = draft
+                    vm.chatDraft = draft.isEmpty ? text : draft
                 }
                 submission = nil
                 submitting = false
+                submissionCancelling = false
+                if resumePlayback && immediate != .pause && immediate != .clearCanvas &&
+                    vm.documentEpoch == epoch && vm.revision == revision &&
+                    vm.activeChatSessionID == session && scenePhase == .active &&
+                    vm.pendingStudioReview == nil && vm.pendingStudioHandoff == nil &&
+                    vm.chatDirector == nil && vm.editorDirector == nil &&
+                    !vm.filmAgent.isRunning && !vm.isPlaying && !vm.isRecording {
+                    vm.play()
+                }
+                DiagLog.note("提交", "\(ticket) 结束 · \(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))ms")
             }
-            guard !Task.isCancelled, vm.documentEpoch == epoch, vm.activeChatSessionID == session,
-                  !showTasks, !vm.showChatLog, vm.chatDraft == draft, canSubmit,
-                  attachments.items.map(\.id) == media else { return }
+            // Give the progress/cancel controls a chance to appear before
+            // starting parsing or any network/attachment preparation.
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            guard vm.documentEpoch == epoch, vm.activeChatSessionID == session,
+                  !showTasks, vm.chatDraft == draft, canSubmit,
+                  attachments.items.map(\.id) == media else {
+                DiagLog.error("提交", "\(ticket) 提交前状态已变化")
+                vm.showToast("输入或工程状态已变化，指令未发送，请重试。", error: true)
+                return
+            }
+            if let reviewConfiguration {
+                guard scenePhase == .active,media.isEmpty,vm.effectivePlannerKind == .cloud,
+                      vm.filmConfigurationID==reviewConfiguration else {
+                    vm.showToast("模型设置已变化，未发送审片请求。",error:true)
+                    return
+                }
+            }
+            if let id = resumingDubbing {
+                guard scenePhase == .active, text == draft, media.isEmpty,
+                      vm.filmDubbingOffer(basketID:attachments.filmBasketID)?.id == id else { return }
+                await vm.continueFilmDubbing(id)
+                return
+            }
             if let id = continuing {
-                // Never fall through to a fresh board or a text-only run if a
-                // picker, provider, project or draft changed since the tap.
                 guard scenePhase == .active, text == draft,
                       vm.filmDrawingOffer(basketID:attachments.filmBasketID)?.id == id else { return }
                 if media.isEmpty { await vm.continueConversationFilm(id) }
                 else { _ = await attachments.submit(text,to:vm,continuing:id) }
                 return
             }
-            if await attachments.submit(text, to: vm) { return }
-            // A caption is never a standalone instruction, even if the picker
-            // was cleared by a document change or cancellation.
-            guard !Task.isCancelled, media.isEmpty, attachments.isEmpty, vm.documentEpoch == epoch,
-                  vm.activeChatSessionID == session, !showTasks, !vm.showChatLog,
-                  vm.chatDraft == draft, canSubmit else { return }
-            await vm.sendChat(text)
+            // Text-only turns do not enter the attachment importer at all.
+            if media.isEmpty {
+                DiagLog.note("提交", "\(ticket) 进入文字指令路由")
+                await vm.sendChat(text)
+                return
+            }
+            DiagLog.note("提交", "\(ticket) 进入附件处理")
+            _ = await attachments.submit(text, to: vm)
         }
     }
 
     private func cancelSubmission() {
-        // Cancellation does not release the single-flight guard until the
-        // controller/importer has actually returned and finished cleanup.
-        submission?.cancel()
+        guard let submission, !submission.isCancelled else { return }
+        submissionCancelling = true
+        DiagLog.note("提交", "用户取消当前请求")
+        submission.cancel()
     }
 
     private func toggleVoice() {
@@ -641,9 +939,12 @@ private struct AgentFilmCard: View {
     let compact: Bool
     let playMovie: (URL) -> Void
     let dismiss: () -> Void
+    let review: () -> Void
     let offer: FilmDrawingOffer?
+    let dubbing: FilmDubbingOffer?
     let canResume: Bool
     let resume: (UUID) -> Void
+    let resumeDubbing: (UUID) -> Void
 
     var body: some View {
         let film = vm.filmAgent
@@ -685,6 +986,17 @@ private struct AgentFilmCard: View {
                     }.accessibilityLabel("收起制作结果")
                 }
             }
+            if film.isRunning, let started = film.startedAt {
+                TimelineView(.periodic(from: started, by: 1)) { tick in
+                    let total = max(0, Int(tick.date.timeIntervalSince(started)))
+                    let stage = max(0, Int(tick.date.timeIntervalSince(film.stageStartedAt ?? started)))
+                    Text("总耗时 \(total / 60):\(String(format: "%02d", total % 60)) · 当前阶段 \(stage) 秒 · \(Int((film.progress ?? 0) * 100))%")
+                        .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                        .accessibilityIdentifier("chat.agent.elapsed")
+                }
+                Text("制作由本机调度；切换 App 后，系统可能暂停任务。")
+                    .font(.caption2).foregroundStyle(Theme.secondary)
+            }
             if expanded {
                 ScrollView {
                     AgentMilestones(steps:film.steps)
@@ -697,6 +1009,21 @@ private struct AgentFilmCard: View {
                 Text(failure).font(.footnote).foregroundStyle(Theme.secondary)
                     .lineLimit(expanded ? nil : compact ? 2 : 4)
                     .accessibilityIdentifier("chat.agent.failure")
+                if let dubbing {
+                    HStack(spacing:10) {
+                        Button {
+                            guard phase == .active else { return }
+                            resumeDubbing(dubbing.id)
+                        } label: {
+                            Label("继续配音",systemImage:"arrow.clockwise")
+                                .font(.subheadline.weight(.semibold)).frame(minHeight:44)
+                        }
+                        .accessibilityIdentifier("chat.agent.retryDubbing")
+                        .disabled(!canResume || phase != .active)
+                        Text("复用 \(dubbing.reused) 段本机音频\n另确认最多 \(dubbing.pending) 次请求")
+                            .font(.caption).foregroundStyle(Theme.secondary)
+                    }
+                }
                 if let offer {
                     HStack(spacing: 10) {
                         Button {
@@ -713,12 +1040,28 @@ private struct AgentFilmCard: View {
                             .font(.caption).foregroundStyle(Theme.secondary)
                     }
                 }
+            } else if !film.isRunning && vm.hasSavedFilmProgress && film.outputURL == nil {
+                Button {
+                    Task { await vm.continueSavedFilm() }
+                } label: {
+                    Label("继续成片",systemImage:"arrow.clockwise").frame(minHeight:44)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!canResume || phase != .active)
             } else if !film.isRunning, let url = film.outputURL {
                 HStack(spacing: 12) {
                     Button { playMovie(url) } label: {
                         Label("播放成片", systemImage: "play.fill").frame(minHeight:44)
                     }
                     .accessibilityIdentifier("chat.agent.play")
+                    if vm.project.productionSource != nil {
+                        let flagged = film.deliveryReport?.needsReview == true
+                        Button(action:review) {
+                            Label(flagged ? "待复核" : "修镜",systemImage:flagged ? "exclamationmark.circle" : "film")
+                                .frame(minHeight:44)
+                        }
+                        .accessibilityIdentifier("chat.agent.review")
+                    }
                     ShareLink(item:url) {
                         Label("分享",systemImage:"square.and.arrow.up").frame(minHeight:44)
                     }
@@ -734,19 +1077,432 @@ private struct AgentFilmCard: View {
         .onChange(of: film.voiceReview?.id, initial:true) { _, _ in
             voicePrompt = vm.filmAgent.voiceReview
         }
-        .alert("向小米请求一次配音？", isPresented: Binding(
-            get: { voicePrompt != nil }, set: { if !$0 { voicePrompt = nil } }
-        ), presenting: voicePrompt) { review in
-            Button("确认发送") {
-                vm.answerFilmVoice(review.id, approved: phase == .active)
-            }.accessibilityIdentifier("chat.agent.voice.confirm")
-            Button("取消制作", role: .cancel) {
-                vm.answerFilmVoice(review.id, approved: false)
-            }.accessibilityIdentifier("chat.agent.voice.cancel")
-        } message: { review in
-            let role = review.lead ? "主角台词" : "旁白"
-            Text(verbatim: "小米 MiMo · \(MiMoTTS.model) · \(review.voice)\n\(role)：“\(review.line)”\n仅发送这句台词，不含工程和附件。可能消耗小米 API 额度，发送后取消也可能计费。")
+        .sheet(item:$voicePrompt) { review in
+            FilmVoiceReviewSheet(review:review) { approved,choices in
+                vm.answerFilmVoice(review.id,approved:approved && phase == .active,choices:choices)
+            }
         }
+    }
+}
+
+/// The menu supplies a header only to unmarked prose. Explicit requests keep
+/// their clocks, routing prefixes and offline restrictions.
+enum ChatStoryAction {
+    static func isProse(_ raw:String) -> Bool {
+        // A cheap visual hint only. Never parse the full novel per keystroke.
+        let lead = raw.prefix(256)
+        return lead.hasPrefix("小说成片") || lead.hasPrefix("剧情成片") ||
+            lead.contains("。") || lead.contains("”") || lead.contains("\n") || lead.count >= 100
+    }
+
+    static func offerSeries(_ raw:String,request:String) -> Bool {
+        // Only plain prose can be split without discarding user-owned
+        // clocks, preview/Agent scopes, explicit delivery or local controls.
+        guard raw.utf8.count <= FilmEpisodePlan.inputLimit,
+              !StudioReview.request(raw).preview, !DirectorRequest.requestsLocalOnly(raw),
+              DirectorRequest.explicitAgentGoal(raw) == nil, FilmAgentStory.storyBody(raw) == nil,
+              !FilmAgentStory.ShotTiming.claims(raw), !DirectorVisualConsent.split(raw).enabled else { return false }
+        if request.utf8.count > FilmAgentStory.NovelEditPlan.byteLimit { return true }
+        // Respect quoted punctuation when the single-film parser accepts it.
+        if (try? FilmAgentStory.VoicePlan.parse(StudioReview.request(request).prompt)) != nil { return false }
+        return FilmAgentStory.storyBeats(raw).count > FilmAgentStory.storyShots.upperBound
+    }
+
+    static func reviewedMovie(_ draft:String) -> String? {
+        let raw=draft.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !raw.isEmpty,raw.utf8.count<=FilmAgentStory.NovelEditPlan.byteLimit,
+              !DirectorRequest.requestsPreviewOnly(raw),!DirectorRequest.requestsLocalOnly(raw) else { return nil }
+        let request=movie(raw)
+        let input=StudioReview.request(request)
+        let goal=DirectorRequest.explicitAgentGoal(input.prompt) ?? input.prompt
+        guard !input.preview,!DirectorRequest.requestsLocalOnly(input.prompt),
+              !DirectorRequest.requestsLocalOnly(goal),!DirectorRequest.requestsPreviewOnly(goal),
+              !offerSeries(raw,request:request) else { return nil }
+        let consent=DirectorVisualConsent.split(request)
+        guard !FilmAgentStory.productionControls(consent.story).reuseCast else { return nil }
+        return consent.story+"\n"+DirectorVisualConsent.marker
+    }
+
+    static func movie(_ raw:String) -> String { compose(raw, preview:false) }
+    static func novelPreview(_ raw:String) -> String { compose(raw, preview:true) }
+    /// The workbench opens on this text. Prose without a shot list gets the
+    /// preview novel header; a story that already carries a body or per-shot
+    /// clocks keeps its exact input, prefixes included, so every change
+    /// there is the user's and never the menu's.
+    static func novelWorkbench(_ raw:String) -> String {
+        let trimmed = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        let input = StudioReview.request(trimmed)
+        let goal = DirectorRequest.explicitAgentGoal(input.prompt) ?? input.prompt
+        let explicit = FilmAgentStory.storyBody(goal) != nil || FilmAgentStory.ShotTiming.claims(goal)
+        return explicit ? trimmed : novelPreview(trimmed)
+    }
+
+    private static func compose(_ raw:String, preview:Bool) -> String {
+        let input = StudioReview.request(raw)
+        let prefix = preview || input.preview ? "预演：" : ""
+        let agent = DirectorRequest.explicitAgentGoal(input.prompt)
+        let goal = agent ?? input.prompt
+        if FilmAgentStory.storyBody(goal) != nil || FilmAgentStory.ShotTiming.claims(goal) {
+            return prefix + input.prompt
+        }
+        let local = DirectorRequest.requestsLocalOnly(input.prompt) ? "仅本机，" : ""
+        // The delivery button must not change attribution of a post-quoted
+        // speaker or skip source-span adaptation for the same bare prose.
+        let header = "小说成片："
+        let lead = agent == nil ? "" : "Agent："
+        return prefix + local + lead + header + DirectorRequest.withoutLocalPrefix(goal)
+    }
+}
+
+private struct NovelWorkbenchDraft: Identifiable {
+    let id = UUID()
+    let draft: String
+    let session: UUID
+    let document: UUID
+    let baseline: String
+    init(draft:String, session:UUID, document:UUID) {
+        self.draft = draft
+        self.session = session
+        self.document = document
+        baseline = ChatStoryAction.novelWorkbench(draft)
+    }
+}
+
+/// A local shot list for the composer draft. Parsing, merging and splitting
+/// stay on the device inside this sheet; the draft changes only when the user
+/// says 写回草稿, and never over a draft, chat or document that moved on.
+private struct NovelWorkbenchSheet: View {
+    @EnvironmentObject var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let snapshot: NovelWorkbenchDraft
+    @State private var parsedText: String?
+    @State private var suggestionError: String?
+    @State private var beforeCuts: String?
+    @State private var text: String
+    @State private var tab = 1
+    @State private var plan: NovelEditPlan?
+    @State private var failure: String?
+    @State private var tooLong = false
+    private static let fps = Double(FilmAgentStory.frameRate)
+    private static let parseLimit = 20_000
+
+    init(snapshot:NovelWorkbenchDraft) {
+        self.snapshot = snapshot
+        _text = State(initialValue:snapshot.baseline)
+    }
+
+    /// The composer, the chat or the document moved on while this was open.
+    private var stale: Bool {
+        vm.activeChatSessionID != snapshot.session || vm.documentEpoch != snapshot.document || vm.chatDraft != snapshot.draft
+    }
+
+    private var blocked: String? {
+        if stale { return "草稿、会话或工程已变化，本次不能写回。请取消后重新打开。" }
+        if vm.chatBusy || vm.isPlanning || vm.filmAgent.isRunning || vm.filmAgent.hasDrawingHold { return "请先完成当前操作，再写回草稿。" }
+        return nil
+    }
+
+    private var canWrite: Bool {
+        scenePhase == .active && blocked == nil && !tooLong && failure == nil &&
+            plan != nil && text == parsedText && text != snapshot.draft
+    }
+
+    private func restore() {
+        beforeCuts = nil
+        text = snapshot.baseline
+    }
+
+    private func suggestCuts() {
+        do {
+            let updated = try NovelEditPlan.suggestingCuts(in:text)
+            beforeCuts = text
+            text = updated
+        } catch {
+            suggestionError = error.localizedDescription
+        }
+    }
+
+    private func editShot(_ event:Int, _ operation:DirectorNovelAdaptation.Operation) {
+        do {
+            let source = try DirectorNovelAdaptation.Source(text)
+            let edit = DirectorNovelAdaptation.Edit(event:event,operation:operation,clause:operation == .split ? 1 : nil)
+            let changed = try source.apply(.init(edits:[edit]))
+            beforeCuts = text
+            text = changed.text
+            suggestionError = nil
+        } catch {
+            suggestionError = error.localizedDescription
+        }
+    }
+
+    private func writeBack() {
+        guard canWrite else { return }
+        vm.chatDraft = FilmAgentStory.addingProductionControl(FilmAgentStory.lockedAdaptationMarker,to:text)
+        dismiss()
+    }
+
+    private static func seconds(_ frames:Int) -> String {
+        var value = String(format:"%.3f", Double(frames) / fps)
+        while value.hasSuffix("0") { value.removeLast() }
+        if value.hasSuffix(".") { value.removeLast() }
+        return value
+    }
+
+    private static func duration(_ frames:Int?, locked:Bool) -> String {
+        guard locked, let frames else { return "未锁定" }
+        return "\(frames) 帧 · \(seconds(frames)) 秒"
+    }
+
+    private static func speech(_ speaker:String?, _ dialogue:String?) -> String? {
+        switch (speaker, dialogue) {
+        case let (name?, line?): return name + "：“" + line + "”"
+        case let (name?, nil): return name + "：（无台词）"
+        case let (nil, line?): return "“" + line + "”"
+        default: return nil
+        }
+    }
+
+    private static func facts(_ plan: NovelEditPlan) -> String {
+        if plan.localOnly { return "仅本机 · 可编辑，发送后不会请求云端制作" }
+        var items = [plan.preview ? "发送后云端预演" : "发送后云端制作", "可能计费"]
+        if plan.visualReview { items.append("含云端视觉审片") }
+        if plan.cloudVoice { items.append(plan.preview ? "预演不配音" : "云端配音待确认") }
+        return items.joined(separator:" · ")
+    }
+
+    @ViewBuilder private var status: some View {
+        VStack(alignment:.leading, spacing:4) {
+            if let failure {
+                Label(failure, systemImage:"exclamationmark.triangle.fill")
+                    .font(.subheadline).foregroundStyle(.red)
+                    .fixedSize(horizontal:false,vertical:true)
+                Text(verbatim:"到「原文」修改标点或时长后会自动重新解析。")
+                    .font(.caption).foregroundStyle(Theme.secondary)
+            } else if tooLong {
+                Text(verbatim:"原文超过 \(Self.parseLimit) 字，未解析。请删减后再写回。")
+                    .font(.subheadline).foregroundStyle(.red)
+            } else if let plan {
+                HStack(alignment:.firstTextBaseline) {
+                    Text(verbatim:plan.locked ? "总时长 \(plan.seconds) 秒 · 已锁定" : "总时长约 \(plan.seconds) 秒 · 未锁定")
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                    Spacer()
+                    Text(verbatim:"\(plan.rows.count) 镜").font(.subheadline).foregroundStyle(Theme.secondary)
+                }
+                Text(verbatim:Self.facts(plan))
+                    .font(.caption).foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+            } else {
+                Text(verbatim:"正在本机解析…").font(.caption).foregroundStyle(Theme.secondary)
+            }
+        }
+        .frame(maxWidth:.infinity, alignment:.leading)
+        .padding(.horizontal,16).padding(.bottom,8)
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button("恢复打开时文字") { restore() }
+            .buttonStyle(.bordered)
+            .disabled(text == snapshot.baseline)
+            .accessibilityIdentifier("chat.novelWorkbench.restore")
+        Button("写回草稿") { writeBack() }
+            .buttonStyle(.borderedProminent)
+            .disabled(!canWrite)
+            .accessibilityIdentifier("chat.novelWorkbench.write")
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing:0) {
+                Picker("视图", selection:$tab) {
+                    Text("原文").tag(1)
+                    Text("分镜").tag(0)
+                }
+                .pickerStyle(.segmented).padding(.horizontal,16).padding(.vertical,8)
+                status
+                if tab == 0 {
+                    ScrollView {
+                        if let suggestionError {
+                            Text(suggestionError).font(.caption).foregroundStyle(Theme.secondary).padding(.horizontal,16)
+                        }
+                        LazyVStack(alignment:.leading, spacing:10) {
+                            if let plan {
+                                ForEach(plan.rows.indices, id:\.self) { index in
+                                    let row = plan.rows[index]
+                                    VStack(alignment:.leading, spacing:6) {
+                                        Text(verbatim:"镜 \(row.number)" + (row.beat.map { " · 原句 \($0)" } ?? " · 补镜"))
+                                            .font(.subheadline.weight(.semibold))
+                                        Text(verbatim:Self.duration(row.frames, locked:plan.locked))
+                                            .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                                        Text(verbatim:row.text)
+                                            .font(.body).textSelection(.enabled)
+                                            .fixedSize(horizontal:false,vertical:true)
+                                        if let speech = Self.speech(row.speaker, row.dialogue) {
+                                            Text(verbatim:speech).font(.body)
+                                        }
+                                        if let event = row.beat, !plan.locked {
+                                            HStack {
+                                                Button("在首个逗号拆镜") { editShot(event,.split) }
+                                                if plan.rows.contains(where:{ $0.beat == event+1 }) {
+                                                    Button("合并下一镜") { editShot(event,.mergeNext) }
+                                                }
+                                            }.font(.caption).buttonStyle(.bordered)
+                                        }
+                                    }
+                                    .frame(maxWidth:.infinity, alignment:.leading)
+                                    .padding(12)
+                                    .background(Theme.card,in:RoundedRectangle(cornerRadius:12))
+                                    .accessibilityIdentifier("chat.novelWorkbench.row.\(index)")
+                                }
+                            }
+                        }
+                        .padding(16)
+                    }
+                } else {
+                    VStack(alignment:.leading, spacing:6) {
+                        TextEditor(text:Binding(get:{text},set:{ value in
+                            if value != text { beforeCuts = nil }
+                            text = value
+                        }))
+                            .frame(maxWidth:.infinity, minHeight:60, maxHeight:.infinity)
+                            .accessibilityIdentifier("chat.novelWorkbench.editor")
+                        HStack {
+                            Button("按转折拆镜") { suggestCuts() }
+                                .disabled(parsedText != text || plan?.locked != false)
+                                .accessibilityIdentifier("chat.novelWorkbench.split")
+                            if let previous = beforeCuts {
+                                Button("撤销拆镜") { text = previous; beforeCuts = nil }
+                            }
+                        }.font(.subheadline)
+                        if let suggestionError {
+                            Text(verbatim:suggestionError).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text(verbatim:"句号分镜，逗号合镜。可按“忽然”“与此同时”等转折拆镜。在本机编辑，写回后仍需手动发送。")
+                            .font(.caption).foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("小说分镜工作台").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消", role:.cancel) { dismiss() } }
+            }
+            .safeAreaInset(edge:.bottom) {
+                VStack(spacing:8) {
+                    if let blocked {
+                        Text(verbatim:blocked)
+                            .font(.caption).foregroundStyle(.red)
+                            .frame(maxWidth:.infinity, alignment:.leading)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                    if typeSize.isAccessibilitySize {
+                        VStack(spacing:8) { actions }
+                    } else {
+                        HStack(spacing:12) { actions }
+                    }
+                }
+                .padding(.horizontal,16).padding(.vertical,10).background(.bar)
+            }
+            .task(id:text) {
+                // Parsed once the typing pauses, never per keystroke.
+                plan = nil; parsedText = nil; failure = nil; tooLong = false; suggestionError = nil
+                guard text.utf16.count <= Self.parseLimit else { tooLong = true; return }
+                guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+                    failure = "没有可分镜的正文。"; return
+                }
+                do { try await Task.sleep(for:.milliseconds(260)) } catch { return }
+                guard !Task.isCancelled else { return }
+                do {
+                    let parsed = try NovelEditPlan(text)
+                    guard !Task.isCancelled else { return }
+                    parsedText = text
+                    plan = parsed
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    failure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    if tab == 0 { tab = 1 }
+                }
+            }
+        }
+    }
+}
+
+/// Show the complete, exact outbound payload in a scrollable sheet. An
+/// iPhone alert can truncate long dialogue or hide later rows.
+private struct FilmVoiceReviewSheet: View {
+    let review: FilmVoiceReview
+    let answer: (Bool,[FilmVoiceReview.Cast:String]) -> Void
+    @State private var chosen: [FilmVoiceReview.Cast:String] = [:]
+
+    var body: some View {
+        let rows = review.rows(choices:chosen) ?? review.lines
+        let requests = review.requests(for:rows)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    Text(verbatim:"小米 MiMo · \(MiMoTTS.model)")
+                        .font(.headline)
+                    Text(verbatim:MiMoTTS.endpoint)
+                        .font(.caption.monospaced()).foregroundStyle(Theme.secondary)
+                    Text("只向小米发送标明待请求的台词和音色，不发送分镜、角色名、工程或附件。共 \(rows.count) 句，最多 \(requests) 次请求；发送后取消或失败仍可能计费。")
+                        .font(.subheadline)
+                    if review.canChooseRoles {
+                        ForEach(review.casts.indices,id:\.self) { index in
+                            let actor = review.casts[index]
+                            let initial = review.lines.first { $0.actor == actor }?.voice ?? ""
+                            Picker(selection:Binding(get:{ chosen[actor] ?? initial },set:{ chosen[actor] = $0 })) {
+                                ForEach(actor.presets,id:\.self) { voice in Text(verbatim:voice).tag(voice) }
+                            } label: {
+                                Text(verbatim:actor.role + " · " + actor.language.rawValue)
+                            }
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("chat.agent.voice.cast.\(index)")
+                        }
+                    }
+                    if review.isRecovery {
+                        Text("已完成的声音只从本机复用，保留上次确认的音色。不发送已完成的台词；失败未返回的请求重发可能再次计费。")
+                            .font(.caption).foregroundStyle(Theme.secondary)
+                    }
+                    ForEach(rows.indices,id:\.self) { i in
+                        let take = rows[i]
+                        VStack(alignment:.leading,spacing:6) {
+                            Text(verbatim:"\(i+1). \(take.role) · \(take.voice)")
+                                .font(.subheadline.weight(.semibold))
+                            Text(verbatim:"F\(take.frames.lowerBound)–\(take.frames.upperBound-1) · " +
+                                 (review.reuses(take) ? "本机复用，不发送" : "待请求"))
+                                .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                            Text(verbatim:take.text)
+                                .font(.body).textSelection(.enabled)
+                                .fixedSize(horizontal:false,vertical:true)
+                        }
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        .padding(12)
+                        .background(Theme.card,in:RoundedRectangle(cornerRadius:12))
+                        .accessibilityIdentifier("chat.agent.voice.line.\(i)")
+                    }
+                }.padding(16)
+            }
+            .navigationTitle("确认小米配音")
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge:.bottom) {
+                VStack(spacing:8) {
+                    Button("确认发送 · 最多 \(requests) 次") { answer(true,chosen) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("chat.agent.voice.confirm")
+                    Button("取消制作",role:.cancel) { answer(false,[:]) }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("chat.agent.voice.cancel")
+                }
+                .frame(maxWidth:.infinity)
+                .padding(12)
+                .background(.regularMaterial)
+            }
+        }
+        // Swipe dismissal or leaving this window denies the *same* review.
+        // The approval button already consumed its token if it was tapped.
+        .onDisappear { answer(false,[:]) }
     }
 }
 
@@ -797,19 +1553,35 @@ private struct AgentMoviePlayer: View {
         }
         .onChange(of: scenePhase) { _, phase in if phase != .active { player?.pause() } }
         .onDisappear { player?.pause(); player = nil }
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
     }
 }
 
 /// Settings and project history are secondary to the shared conversation.
 struct ChatSettingsSheet: View {
     @State private var miMoSettings = false
+    @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
     @EnvironmentObject var vm: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("主题", selection: $appearance) {
+                        ForEach(AnimuseAppearance.allCases) { choice in
+                            Label(choice.title, systemImage: choice.symbol).tag(choice)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("settings.appearance")
+                } header: {
+                    Text("外观")
+                } footer: {
+                    Text("跟随系统时，自动使用 iPhone 或 iPad 的当前外观。主题不会改变动画作品的颜色。")
+                }
+                .listRowBackground(Theme.card)
                 Section {
                     Picker("大脑", selection: $vm.plannerKind) {
                         if OnDevicePlannerSupport.available { Text("端侧模型（离线、免费）").tag(PlannerKind.onDevice) }
@@ -817,19 +1589,22 @@ struct ChatSettingsSheet: View {
                         Text("内置指令（离线）").tag(PlannerKind.builtin)
                     }
                     .onChange(of: vm.plannerKind) { _, _ in vm.savePlannerSettings() }
+                    Label2(text: "Agent 使用你配置的 API 模型理解要求、规划和选择工具；Animuse 在本机执行工具、更新画布并保存。离线快捷指令不经过模型。")
                     if vm.plannerKind == .onDevice && !OnDevicePlannerSupport.available {
                         Label2(text: "这台设备的系统里没有端侧模型（需要 iOS 26 以上）。")
                     }
                     if vm.plannerKind == .cloud {
+                        CloudServicesRow()
                         CloudProtocolRow()
                         CloudAddressRow()
                         CloudKeyRow()
                         CloudQuickButtonsRow()
                         CloudModelRow()
                         CloudStatusRow()
-                        Label2(text: "云端短片会向你配置的服务发送故事文字和角色描述。含重试最多 8 次请求，可能计费。")
+                        Label2(text: "短片会向你配置的服务发送故事和角色描述。分镜、绘制、返修及审片可能多次调用模型并计费。上传原创画面审片需要另行确认。")
                     }
                 } header: { Text("AI") }
+                .disabled(!vm.canChangeCloudService)
                 .listRowBackground(Theme.card)
                 Section {
                     Button { vm.pendingAfterSettings = "projects"; dismiss() } label: { Label("我的工程", systemImage: "folder") }
@@ -840,12 +1615,14 @@ struct ChatSettingsSheet: View {
                     Button { vm.pendingAfterSettings = "history"; dismiss() } label: {
                         Label("对话历史", systemImage: "bubble.left.and.bubble.right")
                     }
+                    #if DEBUG
                     NavigationLink {
                         PhoneDeveloperConsole().environmentObject(vm)
                     } label: {
                         Label("开发调试", systemImage: "hammer")
                     }
                     .accessibilityIdentifier("developer.open")
+                    #endif
                     Button { vm.pendingAfterSettings = "log"; dismiss() } label: {
                         Label("诊断日志", systemImage: "doc.text.magnifyingglass")
                     }
@@ -868,14 +1645,15 @@ struct ChatSettingsSheet: View {
                 } header: { Text("短片声音") }
                 .listRowBackground(Theme.card)
             }
+            .tint(Theme.controlTint(appearance.colorScheme ?? colorScheme))
             .scrollContentBackground(.hidden)
-            .background(Theme.workspaceBackdrop.ignoresSafeArea())
+            .background(Theme.background.ignoresSafeArea())
             .navigationTitle("设置")
             .sheet(isPresented: $miMoSettings) { MiMoVoiceSettings().environmentObject(vm) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } } }
         }
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
     }
 }
 
@@ -887,7 +1665,6 @@ private struct ChatTaskSheet: View {
     let block: () -> String?
     let canDiscard: () -> Bool
     let create: () -> Bool
-    @State private var showHistory = false
     @State private var renaming: UUID?
     @State private var name = ""
     @State private var deleting: ChatTaskSummary?
@@ -905,8 +1682,7 @@ private struct ChatTaskSheet: View {
                     }
                 }
         }
-        .preferredColorScheme(.dark)
-        .sheet(isPresented: $showHistory) { ChatLogSheet(block: block).environmentObject(vm) }
+        .animuseAppearance()
         .alert("重命名任务", isPresented: showing($renaming), presenting: renaming) { id in
             TextField("任务名称", text: $name).accessibilityIdentifier("chat.task.name")
             Button("保存") {
@@ -981,8 +1757,11 @@ private struct ChatTaskSheet: View {
                 }
                 .disabled(blocked != nil || sessions.count >= limit)
                 .accessibilityIdentifier("chat.task.create")
-                Button { showHistory = true } label: {
-                    Label("当前对话记录", systemImage: "bubble.left.and.bubble.right")
+                Button {
+                    vm.showChatLog = true
+                    dismiss()
+                } label: {
+                    Label("打开当前对话", systemImage: "bubble.left.and.bubble.right")
                 }
                 .accessibilityIdentifier("chat.task.history")
             } footer: {
@@ -997,7 +1776,7 @@ private struct ChatTaskSheet: View {
             } header: {
                 Text("本工程 · \(sessions.count) 个任务")
             } footer: {
-                Text("同一云端可参考本任务此前发给它的近期创作请求。不会把完整对话、草稿、附件或台词作为历史发送。")
+                Text("同一模型服务可参考本任务此前发给它的近期创作请求。不会把完整对话、草稿、附件或台词作为历史发送。")
             }
         }
         .accessibilityIdentifier("chat.tasks.list")
@@ -1054,7 +1833,157 @@ private struct ChatTaskSheet: View {
     }
 }
 
-/// The conversation so far.
+/// Always-visible lower conversation pane, sharing the workspace composer.
+private struct SplitChatTranscript<Controls: View>: View {
+    @EnvironmentObject private var vm: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let block: () -> String?
+    let controls: Controls
+    @State private var clearing: UUID?
+    @State private var clearFailure: String?
+    @State private var followsLatest = true
+    @State private var atBottom = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Rectangle().fill(Theme.stroke).frame(height: 1)
+            transcript
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("chat.split.transcript")
+        .background(Theme.panelBackdrop)
+        .alert("清空当前任务？", isPresented: Binding(
+            get: { clearing != nil }, set: { if !$0 { clearing = nil } }
+        ), presenting: clearing) { id in
+            Button("清空本任务", role: .destructive) {
+                guard id == vm.activeChatSessionID, block() == nil else { return }
+                clearFailure = vm.clearCurrentChatSession() ? nil : (vm.toast ?? "未能清空任务。")
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("只清空本任务的对话、草稿和上下文。画布和其他任务保持不变。")
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            controls
+            Menu {
+                Button("清空", role: .destructive) { clearing = vm.activeChatSessionID }
+                    .disabled(block() != nil || (vm.chatMessages.isEmpty && vm.chatDraft.isEmpty))
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("对话管理")
+            .accessibilityIdentifier("chat.expanded.menu")
+        }
+        .foregroundStyle(Theme.text)
+        .padding(.horizontal, 12)
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if vm.chatMessages.isEmpty {
+                        Text("开始对话，告诉我你想制作什么动画。")
+                            .font(.body).foregroundStyle(Theme.secondary)
+                            .accessibilityIdentifier("chat.history.empty")
+                    }
+                    if let clearFailure {
+                        Text(clearFailure).font(.footnote).foregroundStyle(Theme.red)
+                    }
+                    ForEach(vm.chatMessages) { message in
+                        messageRow(message)
+                    }
+                    Color.clear.frame(height: 1)
+                        .id("chat.transcript.bottom")
+                        .onAppear { atBottom = true }
+                        .onDisappear { atBottom = false }
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: 760)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("chat.transcript")
+            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in
+                followsLatest = false
+            }.onEnded { _ in
+                if atBottom { followsLatest = true }
+            })
+            .onAppear { proxy.scrollTo("chat.transcript.bottom", anchor: .bottom) }
+            .onChange(of: vm.activeChatSessionID) { _, _ in
+                followsLatest = true
+                proxy.scrollTo("chat.transcript.bottom", anchor: .bottom)
+            }
+            .onChange(of: vm.chatMessages.last?.id) { _, _ in
+                if followsLatest || vm.chatMessages.last?.role == .user {
+                    followsLatest = true
+                    scrollToLatest(proxy)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !atBottom && !vm.chatMessages.isEmpty {
+                    Button {
+                        followsLatest = true
+                        scrollToLatest(proxy)
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .animuseGlass()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.text)
+                    .accessibilityLabel("跳到最新消息")
+                    .padding(10)
+                }
+            }
+        }
+    }
+
+    private func scrollToLatest(_ proxy: ScrollViewProxy) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            proxy.scrollTo("chat.transcript.bottom", anchor: .bottom)
+        }
+    }
+
+    private func messageRow(_ message: ChatMessage) -> some View {
+        let user = message.role == .user
+        return HStack(alignment: .top, spacing: 0) {
+            if user { Spacer(minLength: 36) }
+            VStack(alignment: .leading, spacing: 6) {
+                if !user {
+                    Label("Animuse", systemImage: "sparkles")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.secondary)
+                }
+                Text(message.text)
+                    .font(.body)
+                    .foregroundStyle(user ? Theme.onAccent : Theme.text)
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, user ? 14 : 0)
+                    .padding(.vertical, user ? 10 : 2)
+                    .background {
+                        if user {
+                            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Theme.accent)
+                        }
+                    }
+            }
+            if !user { Spacer(minLength: 0) }
+        }
+        .id(message.id)
+    }
+}
+
+/// Read-only transcript retained for existing callers.
 struct ChatLogSheet: View {
     @EnvironmentObject var vm: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -1088,7 +2017,7 @@ struct ChatLogSheet: View {
                         HStack {
                             if message.role == .user { Spacer(minLength: 40) }
                             Text(message.text).font(.subheadline)
-                                .foregroundStyle(message.role == .user ? .black : Theme.text)
+                                .foregroundStyle(message.role == .user ? Theme.onAccent : Theme.text)
                                 .padding(.horizontal, 13).padding(.vertical, 9)
                                 .background(message.role == .user ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.card),
                                             in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1120,6 +2049,391 @@ struct ChatLogSheet: View {
                 Text("将重置任务名称，删除本任务的对话、草稿和上下文。画布和其他任务不受影响。")
             }
         }
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
+    }
+}
+
+
+/// A project carries its authored shot markers and source excerpts on reopen.
+private struct FilmProductionReviewSheet: View {
+    @EnvironmentObject var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var pending: Int?
+    @State private var motionShot: Int?
+    @State private var motionGoal = ""
+    @State private var motion: FilmMotionReview?
+    @State private var motionTask: Task<Void,Never>?
+    @State private var motionFailure: String?
+    @State private var deliveryReport: FilmDeliveryReport?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let source = vm.project.productionSource, source.cuts(in:vm.project) != nil {
+                    if let report = deliveryReport {
+                        Section("最近一次自动交付核验") {
+                            if let note = report.reservation {
+                                Label("剧情待确认 · "+note,systemImage:"book.closed")
+                            }
+                            if let numbers = report.reviewShots, !numbers.isEmpty {
+                                Text("请复核第 "+numbers.map(String.init).joined(separator:"、")+" 镜")
+                                    .foregroundStyle(.orange)
+                            }
+                            Text("\(report.frames) 帧 · 制作 \(Int(report.elapsed.rounded())) 秒")
+                            Text(report.audioCompared ? "已与工程混音对照" : "本次无新混音对照")
+                            if let shots = report.visualSamples {
+                                Text("云端视觉抽查 \(shots) 镜")
+                            } else {
+                                Text("未进行云端视觉审片").foregroundStyle(Theme.secondary)
+                            }
+                            if let shots = report.dialogueSamples {
+                                Text("合成口型后复审 \(shots) 镜")
+                            }
+                            if let frames = report.previewCompared {
+                                Text("预览与 MP4 同帧抽查 \(frames) 帧")
+                            }
+                            if let bytes = report.processPeakBytes {
+                                Text("App 进程峰值常驻内存 \(bytes/1_048_576) MiB")
+                            }
+                            ForEach(report.phases.indices,id:\.self) { i in
+                                let phase = report.phases[i]
+                                Text("\(phase.name) · \(phase.seconds.formatted(.number.precision(.fractionLength(1)))) 秒")
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                    ForEach(source.shots.indices,id:\.self) { i in
+                        let shot = source.shots[i]
+                        let excerpts = source.excerpts(for:shot)
+                        Section {
+                            Button {
+                                vm.scrub(to:vm.project.frameClock.seconds(shot.frames.lowerBound))
+                                dismiss()
+                            } label: {
+                                Label("查看画面",systemImage:"play.rectangle")
+                            }
+                            ForEach(excerpts.indices,id:\.self) { index in
+                                Text(excerpts[index]).textSelection(.enabled)
+                            }
+                            if let view = shot.actorView { Label(view,systemImage:"person.crop.rectangle") }
+                            if !shot.reviewLandmarks.isEmpty {
+                                ScrollView(.horizontal,showsIndicators:false) {
+                                    HStack {
+                                        Text("原始表演抽查帧").font(.caption)
+                                        ForEach(shot.reviewLandmarks,id:\.self) { frame in
+                                            Button("F\(frame)") {
+                                                vm.scrub(to:vm.project.frameClock.seconds(frame))
+                                                dismiss()
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .accessibilityLabel("查看第 \(i+1) 镜第 \(frame) 帧")
+                                        }
+                                    }
+                                }
+                            }
+                            let checks = deliveryReport?.pictureFrames(shot:i+1,cut:shot.frames,
+                                total:vm.project.frameClock.count(seconds:vm.project.duration)) ?? []
+                            if !checks.isEmpty {
+                                ScrollView(.horizontal,showsIndicators:false) {
+                                    HStack {
+                                        Text("交付异常及邻帧 · 定位当前工程").font(.caption)
+                                        ForEach(checks,id:\.self) { frame in
+                                            Button("F\(frame)") {
+                                                vm.scrub(to:vm.project.frameClock.seconds(frame))
+                                                dismiss()
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .accessibilityLabel("在当前工程查看第 \(i+1) 镜的交付核验帧 \(frame)")
+                                        }
+                                    }
+                                }
+                            }
+                            let findings = shot.findings + (deliveryReport?.perShot[i+1] ?? [])
+                            ForEach(Array(findings.enumerated()),id:\.offset) { _,finding in
+                                Label(finding,systemImage:"exclamationmark.circle")
+                            }
+                            ForEach(Array(shot.contacts?.indices ?? (0..<0)),id:\.self) { j in
+                                if let contact = shot.contacts?[j] {
+                                    Text("已记录手部接触 F\(contact.frames.lowerBound)–F\(contact.frames.upperBound-1)")
+                                        .font(.caption)
+                                }
+                            }
+                            Button("按要求返修本镜动作") {
+                                motionGoal = ""
+                                motionFailure = nil
+                                motionShot = i
+                            }
+                            .disabled(vm.chatBusy || vm.exportTask != nil)
+                            if shot.motionVersions?.isEmpty == false {
+                                Button("恢复本镜上一版返修") {
+                                    do { try vm.restoreInstalledFilmShotVersion(i) }
+                                    catch { vm.showToast(error.localizedDescription,error:true) }
+                                }
+                                .disabled(vm.chatBusy || vm.exportTask != nil)
+                            }
+                            if shot.undoneMotionVersions?.isEmpty == false {
+                                Button("重做本镜返修") {
+                                    do { try vm.restoreInstalledFilmShotVersion(i,redo:true) }
+                                    catch { vm.showToast(error.localizedDescription,error:true) }
+                                }
+                                .disabled(vm.chatBusy || vm.exportTask != nil)
+                            }
+                            if shot.nod?.strength == 1 {
+                                Button("减弱这一镜的点头动作") {
+                                    Task { await vm.repairInstalledFilmShot(i,softenNod:true) }
+                                }
+                                .disabled(vm.chatBusy || vm.exportTask != nil)
+                            }
+                            if shot.canReframe {
+                                Button("自动修正这一镜的构图") { pending = i }
+                                    .disabled(vm.chatBusy || vm.exportTask != nil)
+                            }
+                        } header: { Text("镜 \(i+1) · F\(shot.frames.lowerBound)–F\(shot.frames.upperBound-1)") }
+                    }
+                    if vm.exportTask == nil {
+                        Button("导出当前版本 MP4") {
+                            var options = ExportOptions()
+                            options.fps = vm.project.fps
+                            options.includeAudio = vm.project.audio != nil
+                            options.highQualityMP4 = true
+                            vm.startExport(options:options)
+                            dismiss()
+                        }
+                        .disabled(vm.chatBusy || vm.renderQueue.isRunning)
+                    }
+                } else {
+                    Text("镜头边界已调整。请在时间轴查看当前剪辑。")
+                }
+            }
+            .navigationTitle("镜头审阅")
+            .onAppear { deliveryReport = vm.lastFilmDeliveryReport() }
+            .sheet(isPresented:Binding(get:{ motionShot != nil },set:{ if !$0 { closeMotion() } })) {
+                NavigationStack {
+                    Form {
+                        if let motion {
+                            ForEach(motion.evidence,id:\.self) { Text($0).font(.caption) }
+                            ForEach(motion.before.indices,id:\.self) { i in
+                                HStack {
+                                    motionFrame(motion.before[i],label:"调整前")
+                                    motionFrame(motion.after[i],label:"返修预览")
+                                }
+                            }
+                            Button("应用这次返修") {
+                                do { try vm.applyFilmMotionReview(motion); closeMotion() }
+                                catch { motionFailure = error.localizedDescription }
+                            }
+                        } else {
+                            TextField("描述这一镜的动作，例如让主角抬手后收回",text:$motionGoal,axis:.vertical)
+                                .disabled(motionTask != nil)
+                            if motionTask != nil {
+                                ProgressView("正在生成并检查动作")
+                            } else if let i = motionShot {
+                                Button("生成返修预览") {
+                                    motionFailure = nil
+                                    motionTask = Task {
+                                        defer { motionTask = nil }
+                                        do {
+                                            let draft = try await vm.prepareFilmMotionReview(i,goal:motionGoal)
+                                            if !Task.isCancelled { motion = draft }
+                                        } catch {
+                                            if !Task.isCancelled { motionFailure = error.localizedDescription }
+                                        }
+                                    }
+                                }
+                                .disabled(motionGoal.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                        if let motionFailure { Text(motionFailure).foregroundStyle(.red) }
+                    }
+                    .navigationTitle("第 \((motionShot ?? 0)+1) 镜动作")
+                    .toolbar {
+                        ToolbarItem(placement:.cancellationAction) { Button("关闭") { closeMotion() } }
+                    }
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() } }
+            }
+            .confirmationDialog("调整这一镜的构图？",isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } })) {
+                if let i = pending {
+                    Button("应用构图修正") {
+                        pending = nil
+                        Task { await vm.repairInstalledFilmShot(i) }
+                    }
+                }
+                Button("取消",role:.cancel) { pending = nil }
+            }
+        }
+    }
+
+    private func closeMotion() {
+        motionTask?.cancel()
+        motionShot = nil
+        motion = nil
+    }
+
+    private func motionFrame(_ data:Data,label:String) -> some View {
+        VStack(alignment:.leading) {
+            Text(label).font(.caption)
+            if let frame = UIImage(data:data) {
+                Image(uiImage:frame).resizable().scaledToFit()
+            }
+        }
+        .frame(maxWidth:.infinity)
+    }
+}
+
+
+private struct FilmSeriesWorkbench: View {
+    @EnvironmentObject var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @State private var outline: FilmEpisodePlan?
+    @State private var progress: FilmSeriesProgress?
+    @State private var combine = true
+    @State private var job: Task<Void,Never>?
+    @State private var planning = false
+    @State private var problem: String?
+
+    init(initialText:String) { _text = State(initialValue:initialText) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if job == nil {
+                    Section("原稿") {
+                        TextEditor(text:$text)
+                            .frame(minHeight:150)
+                            .onChange(of:text) { _,_ in outline = nil }
+                        Button("按章节和剧情断点分集") { prepare() }
+                            .disabled(planning || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        if planning { ProgressView() }
+                    }
+                }
+                if let outline {
+                    Section("分集预览") {
+                        ForEach(outline.episodes.indices,id:\.self) { i in
+                            let episode = outline.episodes[i]
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(episode.title)
+                                Text("预计 \(episode.seconds) 秒 · "+String(episode.body.prefix(96)))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        if outline.episodes.count > 1 {
+                            Toggle("同时合成完整 MP4",isOn:$combine)
+                                .accessibilityIdentifier("chat.series.combine")
+                        }
+                        Text("确认后逐集调用云端模型，可能产生费用。合片在本机完成，保留分集视频和可编辑工程。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("确认并生成 \(outline.episodes.count) 集") { run(outline) }
+                            .disabled(job != nil || vm.chatBusy)
+                    }
+                }
+                if let progress {
+                    Section("制作进度") {
+                        Text("\(progress.deliveries.filter { !$0.reviewPending }.count) / \(progress.plan.episodes.count) 集已核验")
+                        if let digest=progress.combinedDigest, let movie = vm.filmSeriesMovie(progress), progress.plan.episodes.count > 1 {
+                            ShareLink(item:ReviewedSeriesArtifact(url:movie,digest:digest,movie:true),preview:SharePreview(movie.lastPathComponent)) { Label("分享完整动画",systemImage:"square.and.arrow.up") }
+                                .accessibilityIdentifier("chat.series.shareMovie")
+                        }
+                        if job != nil {
+                            if progress.combine == true && progress.deliveries.filter({ !$0.reviewPending }).count == progress.plan.episodes.count {
+                                ProgressView("核验分集并合成整片…")
+                            } else {
+                                ProgressView(value:vm.filmAgent.progress ?? 0)
+                                if !vm.filmAgent.status.isEmpty { Text(vm.filmAgent.status).font(.caption) }
+                            }
+                            Button("暂停本次制作",role:.cancel) { job?.cancel() }
+                        } else if !progress.finished {
+                            Button("从上一集或中断位置继续") { run(nil) }.disabled(vm.chatBusy)
+                        } else if progress.deliveries.contains(where:{ $0.reviewPending }) {
+                            Button("本机复检已存分集") { run(nil,localRecheck:progress.plan.id) }.disabled(vm.chatBusy)
+                        } else if progress.plan.episodes.count > 1 && vm.filmSeriesMovie(progress) == nil {
+                            Button("用现有分集合成整片") { run(nil,localJoin:progress.plan.id) }
+                                .disabled(vm.chatBusy)
+                        }
+                        ForEach(progress.deliveries,id:\.episode) { delivery in
+                            if progress.plan.episodes.indices.contains(delivery.episode) {
+                                VStack(alignment:.leading,spacing:8) {
+                                    Button(progress.plan.episodes[delivery.episode].title) {
+                                        vm.openDocument(id:delivery.document);dismiss()
+                                    }.disabled(job != nil)
+                                    if delivery.reviewPending {
+                                        Text("本集尚未核验；继续后将本机复检，必要时从已保存工程重新导出")
+                                            .font(.caption).foregroundStyle(.orange)
+                                    } else if delivery.requiresAttention {
+                                        let numbers=(delivery.reviewShots ?? []).map(String.init).joined(separator:"、")
+                                        Text(numbers.isEmpty ? "本集待复核" : "待复核 · 第 "+numbers+" 镜")
+                                            .font(.caption).foregroundStyle(.orange)
+                                        if let note = delivery.reviewNote {
+                                            Text(note).font(.caption).foregroundStyle(Theme.secondary)
+                                        }
+                                    } else {
+                                        Text("本机交付核验通过").font(.caption).foregroundStyle(Theme.secondary)
+                                    }
+                                    HStack {
+                                        if let digest=delivery.movieDigest, let video = vm.filmSeriesArtifact(delivery,in:progress,movie:true) {
+                                            ShareLink(item:ReviewedSeriesArtifact(url:video,digest:digest,movie:true),preview:SharePreview(video.lastPathComponent)) { Label("视频",systemImage:"film") }
+                                        }
+                                        if let digest=delivery.packageDigest, let pack = vm.filmSeriesArtifact(delivery,in:progress,movie:false) {
+                                            ShareLink(item:ReviewedSeriesArtifact(url:pack,digest:digest,movie:false),preview:SharePreview(pack.lastPathComponent)) { Label("工程包",systemImage:"shippingbox") }
+                                        }
+                                    }.buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                        ForEach(progress.masters.indices,id:\.self) { i in
+                            Button("打开第 \(i+1) 卷母时间轴") { vm.openDocument(id:progress.masters[i]);dismiss() }
+                                .disabled(job != nil)
+                        }
+                        if !progress.oversized.isEmpty {
+                            Text("这些集的独立工程包已交付，超出母时间轴的单源容量：\(progress.oversized.joined(separator:"、"))。")
+                                .font(.caption)
+                        }
+                    }
+                }
+                if let problem { Text(problem).foregroundStyle(.red) }
+            }
+            .navigationTitle("长篇自动分集")
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() }.disabled(job != nil) }
+            }
+            .interactiveDismissDisabled(job != nil)
+            .onAppear {
+                progress = vm.filmSeriesProgress()
+                if !text.isEmpty, outline == nil, !planning, job == nil { prepare() }
+            }
+            .onDisappear { job?.cancel() }
+        }
+    }
+
+    private func prepare() {
+        let input = text
+        planning = true
+        problem = nil
+        Task {
+            defer { planning = false }
+            let parsed = await Task.detached { Result { try FilmEpisodePlan(input) } }.value
+            guard text == input else { return }
+            switch parsed {
+            case .success(let plan): outline = plan
+            case .failure(let error): problem = error.localizedDescription
+            }
+        }
+    }
+
+    private func run(_ selected:FilmEpisodePlan?,localJoin:UUID? = nil,localRecheck:UUID? = nil) {
+        problem = nil
+        outline = nil
+        job = Task {
+            defer { job = nil }
+            do {
+                try await vm.runFilmSeries(plan:selected,combine:combine,localJoin:localJoin,localRecheck:localRecheck) { progress = $0 }
+            } catch {
+                if !(error is CancellationError) { problem = error.localizedDescription }
+                progress = vm.filmSeriesProgress()
+            }
+        }
     }
 }

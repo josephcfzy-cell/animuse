@@ -12,6 +12,9 @@ public struct MultiplaneCamera: Hashable, Codable {
     /// 0 preserves flat registration, 1 uses the full pinhole projection.
     public var perspective: Double
     public var focus: Track
+    /// Opt in to Euclidean eye-to-origin sorting. Nil is the original Z-sort
+    /// mode; legacy projects neither decode nor encode an extra preference.
+    public var trueDistanceSort: Bool?
     /// Nil preserves exact legacy flat or multiplane behavior.
     var camera3D: Camera3D?
     /// Master settings, not a permanently shifted camera. Only render snapshots select a side.
@@ -298,6 +301,180 @@ extension SmartProperty {
     }
 }
 
+/// Controls only the direct contents of an isolated stacking context.
+/// Nested isolated groups remain atomic; nil follows the project preference.
+enum ChildPlaneOrder: String, Codable, CaseIterable {
+    case authored, depth, distance
+    var title: String {
+        switch self {
+        case .authored: return "图层顺序"
+        case .depth: return "深度"
+        case .distance: return "真实距离"
+        }
+    }
+
+    static func editable(_ group: Layer, in p: Project) -> Bool {
+        group.kind == .group && group.isolatedGroup == true &&
+            !p.linkedSceneList.contains { $0.groupID == group.id || $0.layers.values.contains(group.id) }
+    }
+}
+
+/// One camera center and pixel grid for every pass. A padded sheet
+/// translates only its raster origin, never its world transform or zoom.
+enum DepthOverscan {
+    static let maximumGaussianSigma = 64.0
+    static let maximumGaussianMargin = allocation(for:Int(3 * maximumGaussianSigma))
+
+    static func allocation(for required:Int) -> Int {
+        [8,24,64,128,192,256].first(where:{ $0 >= required }) ?? required
+    }
+
+    static func offset(atlasWidth:Int,atlasHeight:Int,viewWidth:Double,viewHeight:Double) -> Vec2? {
+        guard let w = Int(exactly:viewWidth), let h = Int(exactly:viewHeight), w > 0, h > 0,
+              atlasWidth >= w, atlasHeight >= h else { return nil }
+        let dx = atlasWidth-w, dy = atlasHeight-h
+        guard dx == dy, dx % 2 == 0 else { return nil }
+        return Vec2(Double(dx/2),Double(dy/2))
+    }
+}
+
+extension CompositeMaskGraph.Plan {
+    /// The cumulative hard halo of the expanded expression, in authored
+    /// canvas pixels. Parallel branches share the maximum, while an
+    /// expanded mask of an already expanded source adds another pixel.
+    func pupilExpansion() -> (depth:Int,passes:Int) {
+        guard usesProjectedMattes,
+              layers.values.contains(where:{ $0.maskStencils.contains { $0.expandPixel == true } })
+        else { return (0,0) }
+        var needs = [UUID:Int](), passes = 0
+        func halo(_ row:Layer) -> Int {
+            var n = 0
+            for entry in row.maskStencils {
+                let grow = entry.expandPixel == true ? 1 : 0
+                // A raw vector starts a new branch. It contributes work
+                // but cannot inherit a detached group's offscreen halo.
+                let prior = entry.composited == true ? (needs[entry.source] ?? 0) : 0
+                n = max(n,prior+grow)
+                passes += grow
+            }
+            return n
+        }
+        for id in order {
+            var n = 0
+            for child in members[id] ?? [] {
+                if let row = layers[child] { n = max(n,halo(row)) }
+            }
+            needs[id] = n
+        }
+        var depth = 0
+        for row in layers.values { depth = max(depth,halo(row)) }
+        return (depth,passes)
+    }
+
+    func projectedExpansionSupport(canvasPixelScale:Double) throws -> Int {
+        let depth = pupilExpansion().depth
+        guard depth > 0 else { return 0 }
+        let px = ceil(Double(depth)*canvasPixelScale)
+        guard canvasPixelScale > 0, let n = Int(exactly:px), (1...256).contains(n)
+        else { throw SurfaceLimit() }
+        return n
+    }
+
+    /// A detached matte must share the *current* eye's registration and
+    /// scratch extent. Off-axis yaw/roll can move each eye to a different
+    /// Z, so a margin computed for the center or previous eye isn't valid.
+    func projectedMargin(depth:DepthPlanes, layout:DepthPlanes.Stack, eye:StereoSettings?,
+                         pixelScale:Double, defocus:Bool = true) throws -> Int {
+        try projectedMargin(depth:depth,layout:layout,eye:eye,pixelScale:pixelScale,
+                            canvasPixelScale:pixelScale,defocus:defocus)
+    }
+
+    func projectedMargin(depth:DepthPlanes,layout:DepthPlanes.Stack,eye:StereoSettings?,
+                         pixelScale:Double,canvasPixelScale:Double,defocus:Bool = true) throws -> Int {
+        let lens = depth.resolvedLens
+        guard usesProjectedMattes, lens.stereo == eye, pixelScale.isFinite,
+              lens.camera3D?.enabled != true || depth.frame != nil else { throw CompositeMaskGraph.Problem.depth }
+        // A finite-pupil ray has sigma zero by construction. The live
+        // editor uses the existing post-clip preview proxy (same aperture,
+        // NOT a claim of exact cross-plane pupil integration).
+        if lens.photoDefocus?.iris != nil {
+            let dilation = try projectedExpansionSupport(canvasPixelScale:canvasPixelScale)
+            let blur = defocus && depth.iris != nil
+                ? layout.sheets.map { depth.band($0,pixelScale:pixelScale) }
+                    .filter { $0.sigma > 0 }.map(\.padding).max() ?? 0
+                : 0
+            let padding = blur+dilation
+            return padding > 0 ? DepthOverscan.allocation(for:padding) : 0
+        }
+        guard lens.photoDefocus == nil, MultiplaneCamera.apertureRange.contains(lens.aperture),
+              usesGaussianMatte || lens.aperture == 0 else { throw CompositeMaskGraph.Problem.depth }
+        // Respect the pose-local aperture, not the authored base. A dial
+        // can increase or cancel the base independently on every shutter ray.
+        guard defocus && lens.aperture > 0 else { return 0 }
+        let support = layout.sheets.map { depth.band($0,pixelScale:pixelScale).padding }.max() ?? 0
+        return support > 0 ? DepthOverscan.allocation(for:support) : 0
+    }
+
+    struct SurfaceLimit: LocalizedError {
+        var temporal = false
+        var errorDescription:String? {
+            if temporal {
+                return "快门与合成蒙版表面超过预算：含扩边的边长上限 16,384，蒙版表面 192 MiB，合计单眼 384 MiB、立体 416 MiB。请降低导出尺寸或减少来源。"
+            }
+            return "合成蒙版表面超过 16,384 像素或 192 MiB。请降低导出分辨率或减少来源。"
+        }
+    }
+
+    /// Stereo delivery is serial: budget one eye's atlas set and the
+    /// scratch pair reused by its receiving sheets, not the packed image.
+    func checkSurface(width:Int,height:Int,margin:Int) throws {
+        try checkSurface(width:width,height:height,margin:margin,exposureBytes:0,stereo:false)
+    }
+
+    fileprivate func checkSurface(width:Int,height:Int,margin:Int,exposureBytes:Int,stereo:Bool) throws {
+        guard (1...16_384).contains(width), (1...16_384).contains(height),
+              (0...256).contains(margin), !order.isEmpty else { throw SurfaceLimit(temporal:exposureBytes > 0) }
+        let w = width + 2*margin, h = height + 2*margin
+        let surfaces = order.count + (particleLayers.isEmpty ? 0 : 1) + (margin > 0 ? 2 : 0)
+        let atlasLimit = 192 * 1024 * 1024
+        let combinedLimit = (stereo ? 416 : 384) * 1024 * 1024
+        guard exposureBytes >= 0, exposureBytes < combinedLimit,
+              w <= 16_384, h <= 16_384,
+              w <= min(atlasLimit,combinedLimit - exposureBytes) / 4 / h / surfaces
+        else { throw SurfaceLimit(temporal:exposureBytes > 0) }
+    }
+}
+
+extension FilmExposure {
+    /// Validate the authored project, before the integrator removes its recipe
+    /// from raw rays. Reserve both formats' transient color readback buffers
+    /// and the float4 accumulator when applicable; atlases themselves are
+    /// never retained per ray. The bounded worst-case Gaussian extent avoids
+    /// relying on a center-frame focus value at an animated cut.
+    static func checkRenderSurface(in p:Project,width:Int,height:Int) throws {
+        try checkRenderSurface(in:p,width:width,height:height,retainedEyeBytes:0)
+    }
+
+    static func checkRenderSurface(in p:Project,width:Int,height:Int,retainedEyeBytes:Int) throws {
+        guard let recipe = p.camera.exposure, recipe.active else { return }
+        try recipe.validate()
+        guard (1...16_384).contains(width), (1...16_384).contains(height),
+              width * height <= pixelLimit else { throw Problem.budget }
+        guard p.camera.multiplane?.enabled == true,
+              !CompositeMaskGraph.sources(in:p.layers).isEmpty else { return }
+        let graph = try CompositeMaskGraph.plan(p)
+        try ProjectedPupil.checkWork(in:p,width:width,height:height)
+        let dilation = try graph.projectedExpansionSupport(canvasPixelScale:Double(width)/max(1,p.canvasWidth))
+        let margin = graph.usesGaussianMatte ? DepthOverscan.maximumGaussianMargin
+                    : (dilation == 0 ? 0 : DepthOverscan.allocation(for:dilation))
+        let workingBytes = width * height * (recipe.angle > 0 ? 24 : 8)
+        guard (0...FilmExposure.pixelLimit * 8).contains(retainedEyeBytes)
+        else { throw CompositeMaskGraph.Plan.SurfaceLimit(temporal:true) }
+        try graph.checkSurface(width:width,height:height,margin:margin,
+            exposureBytes:workingBytes + retainedEyeBytes,stereo:p.camera.multiplane?.stereo != nil)
+    }
+}
+
 /// Resolved for one pose, shared by the editor, Metal export and SVG playback.
 public struct DepthPlanes {
     public struct Plane {
@@ -310,6 +487,27 @@ public struct DepthPlanes {
     }
     private let byID: [UUID: Double]
     private let planes: [Double: Plane]
+    private let originDistances: [UUID: Double]?
+    private let overrides: [UUID: ChildPlaneOrder]
+    private let moving: Set<UUID>
+    // A moving sheet may cross a static one (or another moving sheet) after
+    // frame 0. Reuse the rank stream used for non-static camera ordering.
+    var customOrder: Bool { !moving.isEmpty || resolvedLens.trueDistanceSort == true || !overrides.isEmpty }
+    var sortsPerPose: Bool { frame != nil || customOrder }
+
+    func originDistance(_ id: UUID) -> Double? { originDistances?[id] }
+
+    /// This key is only for painter order. Projection, near clipping, stereo
+    /// registration and defocus must continue to use physical plane depth.
+    func orderDistance(_ id: UUID, within group: UUID? = nil) -> Double {
+        let mode = group.flatMap { overrides[$0] } ?? (resolvedLens.trueDistanceSort == true ? .distance : .depth)
+        switch mode {
+        case .authored: return 0 // Every sibling ties, preserving authored order.
+        case .distance: if let metres = originDistances?[id] { return metres }
+            fallthrough
+        case .depth: return abs((byID[id] ?? MultiplaneCamera.reference) - (frame?.eyeZ ?? 0))
+        }
+    }
     /// Pre-integrated mesh sheets keep geometric depth for ordering and
     /// perspective, but cannot share a second blur pass with flat neighbors.
     private let integrated: Set<UUID>
@@ -320,15 +518,41 @@ public struct DepthPlanes {
     /// Pose-local lens. Mesh resampling must see the same iris as 2D sheets.
     let resolvedLens: MultiplaneCamera
 
-    init?(project: Project, center: Vec2, time: Double, smart: [SmartProperty:Double] = [:]) {
+    init?(project: Project, center: Vec2, time: Double, smart: [SmartProperty:Double] = [:],
+          worldTransforms: [UUID:AffineTransform] = [:], heldTime:Double? = nil) {
         guard var lens = project.camera.multiplane, lens.enabled else { return nil }
         for (property,delta) in smart { property.optic?.resolve(delta,at:time,into:&lens) }
         resolvedLens = lens
         let camera = lens.camera3D.flatMap { $0.enabled ? Camera3DFrame(rig: $0, center: center, width: project.canvasWidth, time: time, stereo: lens.stereo) : nil }
         frame = camera
         iris = lens.photoDefocus.flatMap { $0.valid ? $0.iris : nil }
-        let distances = project.planeDistances()
+        moving = Set(project.layers.lazy.filter { $0.planeTravel != nil }.map(\.id))
+        let distances = project.planeDistances(at:time,heldTime:heldTime)
         byID = distances
+        var modes = [UUID:ChildPlaneOrder]()
+        for layer in project.layers where layer.isolatedGroup == true {
+            modes[layer.id] = layer.childPlaneOrder
+        }
+        overrides = modes
+        if lens.trueDistanceSort == true || modes.values.contains(.distance) {
+            // Match the camera registration, not the current focal length or
+            // screen zoom. A pan, orbit or stereo eye shift really moves the
+            // eye; turning the camera in place does not.
+            let units = camera?.metresPerPixel ?? Camera3DFrame.registration(width:project.canvasWidth)
+            let eye = camera?.eyeXY ?? (center + Vec2((lens.stereo?.offsetM ?? 0) / units, 0))
+            var origins = [UUID:Double]()
+            origins.reserveCapacity(project.layers.count)
+            for layer in project.layers {
+                let origin = (worldTransforms[layer.id] ?? .identity).apply(layer.pivot)
+                let delta = (origin - eye) * units
+                let dz = (distances[layer.id] ?? MultiplaneCamera.reference) - (camera?.eyeZ ?? 0)
+                let distance = hypot(hypot(delta.x,delta.y),dz)
+                origins[layer.id] = distance.isFinite ? distance : abs(dz)
+            }
+            originDistances = origins
+        } else {
+            originDistances = nil
+        }
         var baked = Set<UUID>()
         for layer in project.layers where layer.kind == .switchLayer && layer.meshStage?.projectPupil == true {
             baked.insert(layer.id)
@@ -365,6 +589,74 @@ public struct DepthPlanes {
         planes = table
     }
 
+    /// Build sharp projective transforms for one equal-area pupil sample.
+    /// The central photo optics and stage remain authored; the ray is not
+    /// serialized, and does not use the preview's clamped blur sigma.
+    func pupil(_ tap:Vec2, time:Double, canvasWidth:Double, zoom:Double,
+               center:Vec2, worldOrigins:() -> [UUID:Vec2]) throws -> Self {
+        guard let optics = resolvedLens.photoDefocus, optics.valid, optics.iris != nil,
+              tap.x.isFinite, tap.y.isFinite, abs(tap.x) <= 1.5, abs(tap.y) <= 1.5,
+              canvasWidth > 0, zoom > 0 else { throw ProjectedPupil.Problem.ray }
+        let distance = frame?.focusOnAxis(stage:focus,stereo:resolvedLens.stereo) ?? focus
+        let f = optics.focalMM, v = distance*1_000
+        guard v > f, v.isFinite else { throw ProjectedPupil.Problem.ray }
+        // h (in stage pixels) is the signed CoC coefficient:
+        // offset = h * (1 - focusDepth / opticalDepth) * aperturePoint.
+        let h = canvasWidth*f*f / (2 * optics.fNumber(at:time) * optics.sensorMM * (v-f))
+        // Bound centre shifts and displaced camera centres independently
+        // of output resolution. Homogeneous projections are still clipped.
+        guard h.isFinite, h*max(abs(tap.x),abs(tap.y))*zoom <= canvasWidth
+        else { throw ProjectedPupil.Problem.ray }
+        var result = [Double:Plane]()
+        for (z,plane) in planes {
+            if let frame {
+                guard let ray = frame.pupilPlane(at:z,tap:tap,focusDepth:distance,power:h)
+                else { throw ProjectedPupil.Problem.ray }
+                result[z] = Plane(distance:z,magnification:1,projection:.identity,
+                                  pinhole:ray,sigma:0,pupilSign:1)
+            } else {
+                let delta = tap * (h*(1-distance/z))
+                result[z] = Plane(distance:z,magnification:plane.magnification,
+                    projection:AffineTransform.translation(delta)*plane.projection,
+                    pinhole:nil,sigma:0,pupilSign:1)
+            }
+        }
+        var orderedFromPupil:[UUID:Double]?
+        if originDistances != nil {
+            let units = frame?.metresPerPixel ?? Camera3DFrame.registration(width:canvasWidth)
+            let eye:(position:Vec2,z:Double)
+            if let frame {
+                eye = frame.pupilEye(tap:tap,focusDepth:distance,power:h)
+            } else {
+                // Same neutral registration used by the parallel stereo
+                // geometry. Off-centre focus shifts the principal point,
+                // not the physical distance from this eye to each origin.
+                let baseline = resolvedLens.stereo?.offsetM ?? 0
+                let transverse = tap*(h*distance*units/MultiplaneCamera.reference)
+                eye = (center+(Vec2(baseline,0)+transverse)/units,0)
+            }
+            orderedFromPupil = [:]
+            for (id,point) in worldOrigins() {
+                let z = byID[id] ?? MultiplaneCamera.reference
+                let delta = (point-eye.position)*units
+                let value = hypot(hypot(delta.x,delta.y),z-eye.z)
+                guard value.isFinite else { throw ProjectedPupil.Problem.ray }
+                orderedFromPupil?[id] = value
+            }
+            guard orderedFromPupil?.count == originDistances?.count else { throw ProjectedPupil.Problem.ray }
+        }
+        // Authored order never changes. Z ordering is also unchanged since
+        // all supported pupil rays stay on the positive side of all sheets.
+        return DepthPlanes(base:self,planes:result,originDistances:orderedFromPupil)
+    }
+
+    private init(base:DepthPlanes,planes:[Double:Plane],originDistances:[UUID:Double]?) {
+        byID = base.byID; self.planes = planes; self.originDistances = originDistances
+        moving = base.moving
+        overrides = base.overrides; integrated = base.integrated
+        focus = base.focus; frame = base.frame; iris = nil; resolvedLens = base.resolvedLens
+    }
+
     public subscript(id: UUID) -> Plane? {
         guard let distance = byID[id], let plane = planes[distance] else { return nil }
         guard integrated.contains(id) else { return plane }
@@ -373,7 +665,13 @@ public struct DepthPlanes {
     }
 
     private func samePass(_ lhs: UUID,_ rhs: UUID) -> Bool {
-        byID[lhs] == byID[rhs] && integrated.contains(lhs) == integrated.contains(rhs)
+        // Even coplanar siblings can exchange places during a pan. Keep
+        // their identities stable across sampled frames and random seeks.
+        // Split a travelling sheet even at a tie: the portable player caches
+        // its pass layout at frame zero. Keep static rig members together.
+        if resolvedLens.trueDistanceSort == true || !overrides.isEmpty ||
+            moving.contains(lhs) || moving.contains(rhs) { return lhs == rhs }
+        return byID[lhs] == byID[rhs] && integrated.contains(lhs) == integrated.contains(rhs)
     }
 
     struct Band {
@@ -400,6 +698,7 @@ public struct DepthPlanes {
         }
         let parts: [Part]
         let mixed: Set<Int>
+        private let owners: [UUID]
         var sheets: [Part] { parts.filter { $0.group == nil } }
 
         init(depth:DepthPlanes, order:[Layer], spans:[GroupCompositeEdit.Span]) {
@@ -440,17 +739,26 @@ public struct DepthPlanes {
                 append(pos..<range.upperBound, to:owner)
             }
             collect(order.indices, level:0, owner:nil)
+            owners = spans.map { $0.layer.id }
             self.mixed = mixed; self.parts = parts
         }
 
-        func ordered(in depth:DepthPlanes, parent:Int?) -> [Part] {
-            let local = parts.filter { $0.parent == parent }
-            guard let frame = depth.frame else { return local }
-            return local.sorted {
-                let a = abs((depth.byID[$0.id] ?? 10) - frame.eyeZ)
-                let b = abs((depth.byID[$1.id] ?? 10) - frame.eyeZ)
-                return a == b ? $0.range.lowerBound < $1.range.lowerBound : a > b
+        /// Per-part ranks can be shared by native scopes and the HTML
+        /// compositor. The player applies them only among actual siblings.
+        func ranked(_ indices: [Int], in depth: DepthPlanes) -> [Int] {
+            guard depth.sortsPerPose else { return indices }
+            func key(_ part: Part) -> Double {
+                depth.orderDistance(part.id, within:part.parent.map { owners[$0] })
             }
+            return indices.sorted {
+                let a = key(parts[$0]), b = key(parts[$1])
+                return a == b ? $0 < $1 : a > b
+            }
+        }
+
+        func ordered(in depth:DepthPlanes, parent:Int?) -> [Part] {
+            let local = parts.indices.filter { parts[$0].parent == parent }
+            return ranked(local,in:depth).map { parts[$0] }
         }
 
         func flattened(in depth:DepthPlanes, parent:Int? = nil) -> [Range<Int>] {
@@ -463,7 +771,7 @@ public struct DepthPlanes {
 
     func band(_ part:Stack.Part, pixelScale:Double) -> Band {
         let scale = pixelScale.isFinite ? abs(pixelScale) : 1
-        let sigma = part.group != nil ? 0 : min(64,scale * (self[part.id]?.sigma ?? 0))
+        let sigma = part.group != nil ? 0 : min(DepthOverscan.maximumGaussianSigma,scale * (self[part.id]?.sigma ?? 0))
         return Band(range:part.range,sigma:sigma < 0.25 ? 0 : sigma,
                     iris:iris,pupilSign:self[part.id]?.pupilSign ?? 1)
     }
@@ -474,16 +782,16 @@ public struct DepthPlanes {
         var spans = ranges(in: ordered)
         // When the orbit crosses a sheet the back-facing rays see reverse Z
         // order. Opposite half-spaces cannot overlap along any positive ray.
-        if let frame {
+        if sortsPerPose {
             spans.sort {
-                let a = abs((byID[ordered[$0.lowerBound].id] ?? 10) - frame.eyeZ)
-                let b = abs((byID[ordered[$1.lowerBound].id] ?? 10) - frame.eyeZ)
+                let a = orderDistance(ordered[$0.lowerBound].id)
+                let b = orderDistance(ordered[$1.lowerBound].id)
                 return a == b ? $0.lowerBound < $1.lowerBound : a > b
             }
         }
         return spans.compactMap { range in
             guard ordered[range].contains(where: visible) else { return nil }
-            let sigma = min(64, scale * (self[ordered[range.lowerBound].id]?.sigma ?? 0))
+            let sigma = min(DepthOverscan.maximumGaussianSigma, scale * (self[ordered[range.lowerBound].id]?.sigma ?? 0))
             return Band(range: range, sigma: sigma < 0.25 ? 0 : sigma, iris: iris,
                         pupilSign: self[ordered[range.lowerBound].id]?.pupilSign ?? 1)
         }
@@ -508,7 +816,7 @@ public struct DepthPlanes {
 extension Project {
     /// Nil inherits the closest explicitly placed ancestor. Never add the parent's
     /// distance twice. Malformed cycles and dangling parents fall back to the stage.
-    func planeDistances() -> [UUID: Double] {
+    func planeDistances(at time:Double = 0, heldTime:Double? = nil) -> [UUID: Double] {
         var index: [UUID: Int] = [:]
         for (i, layer) in layers.enumerated() where index[layer.id] == nil { index[layer.id] = i }
         var resolved: [UUID: Double] = [:]
@@ -518,7 +826,11 @@ extension Project {
             var distance = MultiplaneCamera.reference
             while let current = id, let i = index[current], seen.insert(current).inserted {
                 if let known = resolved[current] { distance = known; break }
-                if let value = layers[i].planeDistance { distance = MultiplaneCamera.distance(value); break }
+                let row = layers[i]
+                let sample = row.holdLocalShutter == true ? (heldTime ?? time) : time
+                if let value = row.planeTravel?.value(at:sample) ?? row.planeDistance {
+                    distance = MultiplaneCamera.distance(value); break
+                }
                 id = layers[i].parentID
             }
             for member in seen { resolved[member] = distance }
@@ -527,14 +839,24 @@ extension Project {
     }
 
     public func planeDistance(for id: UUID) -> Double {
-        planeDistances()[id] ?? MultiplaneCamera.reference
+        planeDistance(for:id,at:0)
+    }
+
+    public func planeDistance(for id:UUID, at time:Double) -> Double {
+        planeDistances(at:time)[id] ?? MultiplaneCamera.reference
     }
 
     /// Artist stacking order remains editable and is the exact tiebreaker inside each plane.
     /// The default path does not even allocate a depth table.
     public var renderOrder: [Layer] {
         guard let sorted = try? MemberMask.resolve(sortedLayers) else { return [] }
-        guard camera.multiplane?.enabled == true else { return GroupCompositeEdit.arranged(sorted) }
+        // Per-pose sorting starts with authored order, so ties between
+        // origins at different Z coordinates never acquire a Z tiebreaker.
+        guard let lens = camera.multiplane, lens.enabled, lens.trueDistanceSort != true,
+              !sorted.contains(where: { $0.planeTravel != nil ||
+                  ($0.isolatedGroup == true && $0.childPlaneOrder != nil) }) else {
+            return GroupCompositeEdit.arranged(sorted)
+        }
         let z = planeDistances()
         // Sort containers and leaves before expanding the hierarchy. A
         // folder competes with its own siblings at its anchor distance;
@@ -548,10 +870,178 @@ extension Project {
     }
 }
 
+/// A reversible, piecewise-linear parallel-sheet move. No new LayerProperty case:
+/// these keys are a separate channel, never part of a transform/action paste.
+/// In particular, removing the move restores inheritance, not a baked 10 m.
+enum PlaneTravelEdit {
+    static let limit = 32
+    // The complete seconds + metres + evaluated sample arrays remain
+    // inspectable together under the Agent's 2 KiB receipt limit.
+    static let keyLimit = 16
+    enum StopChange { case insert(Double), update(Double), remove }
+    enum Problem: LocalizedError {
+        case target, window, distance, existing, missing, disabled, invalid, mask
+        case anchor, occupied, unknown, capacity, unchanged, minimum
+        var errorDescription: String? {
+            switch self {
+            case .mask: return "图层纵深移动暂不与原始、组内或合成蒙版混用。请先移除纵深移动或蒙版。"
+            case .target: return "纵深移动仅支持本机独立的顶层矢量、图片或文字。请先解除绑定、引用、蒙版或专用轨。"
+            case .window: return "使用片内从 0 开始且严格递增的首尾帧号。"
+            case .distance: return "终点须为 2–100 米，不能和起点相同。"
+            case .existing: return "每层只保留一段纵深移动。请先移除原段，不会覆盖现有关键帧。"
+            case .missing: return "该层没有可移除的纵深移动。"
+            case .disabled: return "请先开启多平面，再写图层纵深。"
+            case .invalid: return "纵深移动每层 2–16 个线性距离键，最多 32 层；至少要有一段移动。"
+            case .anchor: return "首键保留原距离，只能在它之后编辑纵深键。"
+            case .occupied: return "这里已有纵深键或太接近已有键，不会自动覆盖。"
+            case .unknown: return "该帧上没有纵深键，不会改动相邻帧。"
+            case .capacity: return "每层最多 16 个纵深键。"
+            case .unchanged: return "纵深键距离未变化。"
+            case .minimum: return "请保留至少两个纵深键，或明确移除整条纵深轨。"
+            }
+        }
+    }
+
+    static func canHost(_ row:Layer, in p:Project) -> Bool {
+        guard row.parentID == nil, row.childIDs.isEmpty, row.boundBoneIDs.isEmpty,
+              row.kind == .vector || row.kind == .image || row.kind == .text,
+              row.stageLane == nil, row.mediaSamples == nil, row.sourceSample == nil,
+              row.meshStage == nil, row.externalMedia == nil, row.psdBinding == nil, row.psdArchive == nil,
+              row.jointPatch == nil, row.maskStencils.isEmpty, row.memberMask == nil,
+              row.pathFollow == nil, row.warpCage == nil, row.curvers == nil,
+              row.smartShapes == nil, row.smartChannels == nil, !row.hasPointRig,
+              row.weightOverrides == nil, row.pinOverlayCount == nil, !row.hasPoseOffsets,
+              p.localLayerReferences[row.id] == nil,
+              !p.localLayerReferences.values.contains(where:{ $0.source == row.id }),
+              !p.linkedSceneList.contains(where:{ $0.groupID == row.id || $0.layers.values.contains(row.id) })
+        else { return false }
+        return !p.layers.contains { other in
+            other.parentID == row.id || other.jointPatch?.source == row.id ||
+                other.maskStencils.contains(where:{ $0.source == row.id })
+        }
+    }
+
+    static func validate(in p:Project) throws {
+        var count = 0
+        for row in p.layers {
+            guard let track = row.planeTravel else { continue }
+            if count == 0 && p.layers.contains(where: {
+                !$0.maskStencils.isEmpty || $0.memberMask != nil || $0.jointPatch != nil
+            }) { throw Problem.mask }
+            count += 1
+            guard count <= limit, (2...keyLimit).contains(track.keys.count),
+                  Set(track.keys.map(\.id)).count == track.keys.count,
+                  zip(track.keys,track.keys.dropFirst()).allSatisfy({ pair in
+                      pair.1.time - pair.0.time > 1e-8
+                  }),
+                  !track.isDiscrete, !track.isMuted, track.modifier == nil, track.noiseClockOffset == nil,
+                  let first = track.keys.first, let last = track.keys.last,
+                  first.time >= 0, last.time < 1_000_000,
+                  first.value == (row.planeDistance ?? MultiplaneCamera.reference),
+                  first.value == track.defaultValue,
+                  track.keys.contains(where:{ abs($0.value-first.value) > 1e-7 }),
+                  track.keys.allSatisfy({ k in
+                      MultiplaneCamera.range.contains(k.value) && k.easing == .linear &&
+                          k.motion == nil && k.curveWindow == nil && k.cp1 == nil && k.cp2 == nil
+                  }) else { throw Problem.invalid }
+            guard canHost(row,in:p) else { throw Problem.target }
+        }
+    }
+
+    /// Integer frame addresses are converted once, via the rational project
+    /// clock. Temporal exposure rays interpolate *seconds*, not rounded frames.
+    @discardableResult
+    static func write(_ id:UUID, first:Int, last:Int, destination:Double, in p:inout Project) throws -> Track {
+        guard p.camera.multiplane?.enabled == true else { throw Problem.disabled }
+        guard let index = p.layerIndex(id), canHost(p.layers[index],in:p) else { throw Problem.target }
+        guard p.layers[index].planeTravel == nil else { throw Problem.existing }
+        let clock = p.frameClock
+        guard let n = clock.count(seconds:p.duration), first >= 0, first < last, last < n else { throw Problem.window }
+        let base = p.layers[index].planeDistance ?? MultiplaneCamera.reference
+        guard MultiplaneCamera.range.contains(base), MultiplaneCamera.range.contains(destination),
+              abs(base-destination) > 1e-7 else { throw Problem.distance }
+        let stops = [Keyframe(time:clock.seconds(first),value:base,easing:.linear),
+                     Keyframe(time:clock.seconds(last),value:destination,easing:.linear)]
+        let track = Track(defaultValue:base,keys:stops)
+        var draft = p
+        draft.layers[index].planeTravel = track
+        try GroupCompositeEdit.validate(draft)
+        p = draft
+        return track
+    }
+
+    /// No upsert: changing a value preserves the key's ID, and inserting
+    /// never retargets an off-grid key left by a retime or rate change.
+    @discardableResult
+    static func edit(_ id:UUID, frame:Int, change:StopChange, in p:inout Project) throws -> Track {
+        guard p.camera.multiplane?.enabled == true else { throw Problem.disabled }
+        guard let i = p.layerIndex(id), var z = p.layers[i].planeTravel,
+              let first = z.keys.first else { throw Problem.missing }
+        guard let n = p.frameClock.count(seconds:p.duration), (0..<n).contains(frame) else { throw Problem.window }
+        let t = p.frameClock.seconds(frame)
+        guard t > first.time else { throw Problem.anchor }
+        let index = z.keys.firstIndex { $0.time == t }
+        switch change {
+        case .insert(let value):
+            guard MultiplaneCamera.range.contains(value) else { throw Problem.distance }
+            guard z.keys.count < keyLimit else { throw Problem.capacity }
+            guard !z.keys.contains(where:{ abs($0.time-t) <= 1e-8 }) else { throw Problem.occupied }
+            let at = z.keys.firstIndex { $0.time > t } ?? z.keys.count
+            z.keys.insert(Keyframe(time:t,value:value,easing:.linear),at:at)
+        case .update(let value):
+            guard MultiplaneCamera.range.contains(value) else { throw Problem.distance }
+            guard let index else { throw Problem.unknown }
+            guard abs(z.keys[index].value-value) > 1e-7 else { throw Problem.unchanged }
+            z.keys[index].value = value
+        case .remove:
+            guard let index else { throw Problem.unknown }
+            guard z.keys.count > 2 else { throw Problem.minimum }
+            z.keys.remove(at:index)
+        }
+        var draft = p
+        draft.layers[i].planeTravel = z
+        try GroupCompositeEdit.validate(draft)
+        p = draft
+        return z
+    }
+
+    /// A variable-rate interval can introduce a bend within a depth
+    /// segment. Split at both boundaries *in source time* before remapping.
+    /// Keep each original key identity, including exact-boundary keys.
+    static func splitForRetime(_ z:Track, from:Double, to:Double, map:(Double)->Double) -> Track? {
+        guard let first = z.keys.first, let last = z.keys.last else { return nil }
+        var result = z
+        for t in [from,to] where first.time < t && t < last.time {
+            guard !z.keys.contains(where:{ $0.time == t }) else { continue }
+            guard result.keys.count < keyLimit, let at = result.keys.firstIndex(where:{ $0.time > t })
+            else { return nil }
+            result.keys.insert(Keyframe(time:t,value:z.value(at:t),easing:.linear),at:at)
+        }
+        var previous = -1.0
+        for k in result.keys {
+            let time = map(k.time)
+            guard time >= 0, time < 1_000_000, time-previous > 1e-8 else { return nil }
+            previous = time
+        }
+        return result
+    }
+
+    static func remove(_ id:UUID, in p:inout Project) throws {
+        guard let i = p.layerIndex(id), p.layers[i].planeTravel != nil else { throw Problem.missing }
+        guard canHost(p.layers[i],in:p) else { throw Problem.target }
+        var draft = p
+        draft.layers[i].planeTravel = nil
+        try GroupCompositeEdit.validate(draft)
+        p = draft
+    }
+}
+
 /// Property-inspector commands are also testable without SwiftUI. No key is made by
 /// a static adjustment; once the first diamond is set, later adjustments auto-key.
 enum MultiplaneEdit {
     case enable(Bool)
+    case sortByDistance(Bool)
+    case sortChildren(UUID, ChildPlaneOrder?)
     case place(UUID, Double?)
     case aperture(Double)
     case perspective(Double)
@@ -581,19 +1071,19 @@ enum MultiplaneEdit {
 
     /// Never overwrite an upcoming editorial key. Leave one frame before it,
     /// or decline the shortcut if there is no room for a move.
-    static func pullEnd(in project: Project, at time: Double, to distance: Double) -> Double? {
+    static func pullEnd(in project: Project, at time: Double, to distance: Double, layer id:UUID? = nil) -> Double? {
         guard let lens = project.camera.multiplane, lens.enabled,
               time.isFinite, time >= 0, time < project.duration,
               !lens.focus.isMuted, !lens.focus.isDiscrete, lens.focus.modifier == nil else { return nil }
         let current = MultiplaneCamera.distance(lens.focusDistance(at:time) + focusOffset(in:project,at:time))
-        guard abs(current-distance) > 1e-6 else { return nil }
         let frame = 1 / max(1,project.frameRate)
         var end = min(project.duration, time + 1)
         if let next = lens.focus.keys.first(where: { $0.time > time + 1e-7 }) {
             end = min(end, next.time - frame)
         }
-        guard end-time >= 2 * frame - 1e-7,
-              focusBase(distance,offset:focusOffset(in:project,at:end)) != nil else { return nil }
+        let target = id.map { project.planeDistance(for:$0,at:end) } ?? distance
+        guard abs(current-target) > 1e-6, end-time >= 2 * frame - 1e-7,
+              focusBase(target,offset:focusOffset(in:project,at:end)) != nil else { return nil }
         return end
     }
 
@@ -612,8 +1102,14 @@ enum MultiplaneEdit {
         switch self {
         case .enable(let on):
             lens.enabled = on
+        case .sortByDistance(let on):
+            lens.trueDistanceSort = on ? true : nil
+        case let .sortChildren(id, mode):
+            guard let index = project.layerIndex(id),
+                  ChildPlaneOrder.editable(project.layers[index], in:project) else { return }
+            project.layers[index].childPlaneOrder = mode
         case .place(let id, let value):
-            guard let i = project.layerIndex(id) else { return }
+            guard let i = project.layerIndex(id), project.layers[i].planeTravel == nil else { return }
             project.layers[i].planeDistance = value.map(MultiplaneCamera.distance)
         case .aperture(let value):
             lens.aperture = MultiplaneCamera.safeAperture(value)
@@ -633,9 +1129,10 @@ enum MultiplaneEdit {
             }
         case .pull(let id):
             guard project.layer(id) != nil else { return }
-            let d = project.planeDistance(for: id)
-            guard let end = Self.pullEnd(in: project, at: t, to: d),
-                  let target = Self.focusBase(d,offset:Self.focusOffset(in:project,at:end)) else { return }
+            let d = project.planeDistance(for:id,at:t)
+            guard let end = Self.pullEnd(in:project,at:t,to:d,layer:id),
+                  let target = Self.focusBase(project.planeDistance(for:id,at:end),
+                                              offset:Self.focusOffset(in:project,at:end)) else { return }
             let current = lens.focusDistance(at: t)
             putKey(current, time: t, track: &lens.focus)
             putKey(target, time: end, track: &lens.focus)
@@ -743,6 +1240,12 @@ enum Camera3DEdit {
         guard time.isFinite, time >= 0, time <= p.duration, time < 1_000_000 else { throw Problem.invalid }
         var lens = p.camera.multiplane ?? MultiplaneCamera(enabled: true, aperture: 0, perspective: 0)
         var rig = lens.camera3D ?? Camera3D()
+        func commit(_ value:MultiplaneCamera) throws {
+            var draft = p
+            draft.camera.multiplane = value
+            try GroupCompositeEdit.validate(draft)
+            p = draft
+        }
         switch self {
         case .enable(let on):
             if !on, lens.camera3D == nil { return }
@@ -769,12 +1272,12 @@ enum Camera3DEdit {
         case .reset:
             if lens.camera3D == nil { return }
             lens.camera3D = nil
-            p.camera.multiplane = lens
+            try commit(lens)
             return
         }
         try rig.validate()
         lens.camera3D = rig
-        p.camera.multiplane = lens
+        try commit(lens)
     }
 }
 
@@ -837,11 +1340,15 @@ struct Camera3DFrame {
     private let right, down, forward: SIMD3<Double>
     private let principalShift: Double
 
+    static func registration(width: Double) -> Double {
+        2 * MultiplaneCamera.reference * tan(Double.pi / 6) / max(1, width)
+    }
+
     init(rig: Camera3D, center: Vec2, width: Double, time: Double, stereo: StereoSettings? = nil) {
         let orbitX = rig.sample(.orbitYaw, at: time) * Angle.deg2rad
         let orbitY = rig.sample(.orbitPitch, at: time) * Angle.deg2rad
         let radius = MultiplaneCamera.reference - rig.sample(.dolly, at: time)
-        let metres = 2 * MultiplaneCamera.reference * tan(Double.pi / 6) / max(1, width)
+        let metres = Self.registration(width:width)
         self.metresPerPixel = metres
         self.center = center
         self.focalPixels = max(1, width) * 0.5 / tan(rig.sample(.fov, at: time) * Double.pi / 360)
@@ -863,6 +1370,31 @@ struct Camera3DFrame {
         self.eyeZ = MultiplaneCamera.reference - radius * cos(orbitX) * cos(orbitY) + right.z * offset
         self.principalShift = offset == 0 ? 0 : offset * focalPixels / (stereo?.convergenceM ?? 10)
     }
+    /// The focal plane is perpendicular to the optics and crosses the
+    /// centre camera's axis at the requested stage Z. Both stereo eyes
+    /// share it: moving in rolled right/down is transverse, not refocusing.
+    func focusOnAxis(stage:Double,stereo:StereoSettings?) -> Double {
+        (stage - (eyeZ - right.z*(stereo?.offsetM ?? 0))) / forward.z
+    }
+
+    func pupilEye(tap:Vec2,focusDepth:Double,power:Double) -> (position:Vec2,z:Double) {
+        let shift = tap*(power*focusDepth/focalPixels)
+        let world = right*shift.x + down*shift.y
+        return (eyeXY+Vec2(world.x,world.y)/metresPerPixel,eyeZ+world.z)
+    }
+
+    func pupilPlane(at depth:Double,tap:Vec2,focusDepth:Double,power:Double) -> PlaneHomography? {
+        let pin = plane(at:depth)
+        let eye = pupilEye(tap:tap,focusDepth:focusDepth,power:power)
+        let z = depth-eye.z
+        // This first scope covers sheets on the forward side of every
+        // sampled eye. Do not reuse centre ordering through a crossing.
+        guard z > 2*PlaneHomography.near else { return nil }
+        var x = pin.x + pin.w*(power*tap.x), y = pin.y + pin.w*(power*tap.y)
+        x.z -= power*tap.x*focusDepth; y.z -= power*tap.y*focusDepth
+        return PlaneHomography(x:x,y:y,w:pin.w,signedDistance:z,eye:eye.position)
+    }
+
     func plane(at depth: Double) -> PlaneHomography {
         let z = depth - eyeZ
         func line(_ axis: SIMD3<Double>) -> SIMD3<Double> {
@@ -903,6 +1435,10 @@ extension Pose {
                 let outside = masked.contains { item in
                     if !item.visible { return true }
                     guard item.maskLayerID != nil else { return false }
+                    // A live isolated matte does not cover its whole bound.
+                    // Use the Layers panel for such projected recipients
+                    // until alpha-aware canvas picking is available.
+                    if item.maskStencils.contains(where:{ $0.composited == true }) { return true }
                     // This is still bounds-based picking, not a GPU alpha readback.
                     let hit = MaskStencil.coverage(item.maskStencils,at:point,pixelStep:1/max(0.01,camera.zoom)) { id,sample in
                         guard let mask = layerAt(id), let q = depth[id]?.pinhole?.unproject(sample) else { return 0 }
@@ -987,6 +1523,13 @@ enum StereoEdit {
             var lens = project.camera.multiplane ?? MultiplaneCamera(aperture: 0, perspective: 0)
             lens.enabled = true
             lens.stereo = settings
+            // Legacy flat projects gain a lens here too. Validate on a copy
+            // before installing it so incompatible mattes never disappear.
+            if !CompositeMaskGraph.sources(in:project.layers).isEmpty {
+                var draft = project
+                draft.camera.multiplane = lens
+                try GroupCompositeEdit.validate(draft)
+            }
             project.camera.multiplane = lens
         case .clear:
             project.camera.multiplane?.stereo = nil
@@ -1126,4 +1669,56 @@ struct StereoProbe {
         lines.append("只校准当前镜头，不检查素材遮挡、成片像素或导出成功与否。")
         return lines.joined(separator: "\n")
     }
+}
+
+/// Offline equal-area quadrature of correlated aperture rays. Pixel caps
+/// apply per eye; each rendered matte atlas is reused, not retained per tap.
+enum ProjectedPupil {
+    enum Problem:LocalizedError {
+        case limit, ray, shutterBackend
+        var errorDescription:String? {
+            switch self {
+            case .limit: return "多平面组合蒙版的逐光圈输出超过单眼像素或取样预算，请降低导出分辨率。"
+            case .shutterBackend: return "当前输出后端没有提供原始光圈光线，不能组合快门和逐光圈蒙版。请选择支持此配方的光栅输出。"
+            case .ray: return "当前光圈取样穿过景深平面或超出镜头取样范围。请缩小光圈、降低放大倍率，或让镜头和焦点留在画稿正面。"
+            }
+        }
+    }
+
+    static func check(_ project:Project,width:Int,height:Int) throws {
+        guard CompositeMaskGraph.usesSampledPupil(project) else { return }
+        try checkWork(in:project,width:width,height:height)
+        let graph = try CompositeMaskGraph.plan(project)
+        let required = try graph.projectedExpansionSupport(canvasPixelScale:Double(width)/max(1,project.canvasWidth))
+        try graph.checkSurface(width:width,height:height,margin:required == 0 ? 0 : DepthOverscan.allocation(for:required))
+    }
+
+    static func checkWork(in project:Project,width:Int,height:Int) throws {
+        guard CompositeMaskGraph.usesSampledPupil(project) else { return }
+        guard let iris = project.camera.multiplane?.photoDefocus?.iris, iris.valid,
+              (1...16_384).contains(width), (1...16_384).contains(height), width*height <= 3_145_728
+        else { throw Problem.limit }
+        let taps = iris.footprint().taps.count
+        guard (1...44).contains(taps), width*height <= 126_000_000/taps else { throw Problem.limit }
+        var times = 1
+        if let shutter = project.camera.exposure, shutter.angle > 0 {
+            try shutter.validate()
+            times = shutter.samples
+            if height > 1, let scan = shutter.readout, scan != 0 {
+                times += 2*((times+1)/2)
+            }
+            // Count the worst product before opening a render target. At
+            // shot cuts actual time stamps may coalesce, never exceed it.
+            guard width*height <= 201_326_592/taps/times else { throw Problem.limit }
+        }
+        // A grown stencil takes nine image reads rather than one. It also
+        // needs a larger scratch atlas, accounted for separately above.
+        if project.layers.contains(where:{ row in
+            row.maskStencils.contains { $0.expandPixel == true } ||
+            row.memberMask?.rules.contains(where:{ $0.expandPixel == true }) == true
+        }) {
+            guard width*height <= 96_000_000/taps/times else { throw Problem.limit }
+        }
+    }
+
 }

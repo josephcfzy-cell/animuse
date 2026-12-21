@@ -70,8 +70,11 @@ extension StudioChatTests {
         """#)
     ]
 
+    static let gustWire = #"[{"preset":"spring_bake","target":"浮标","switchTo":"主动","shape":"position","from":0,"to":24,"rotate":2,"intensity":1,"value":1,"stiffness":100,"moveY":1,"x":0,"y":0,"text":"4:10:360 12:16:-180"}]"#
+
     static func dynamicReply(_ request:URLRequest) -> String {
         let path = request.url?.path ?? ""
+        if path.contains("/dynamic-gust/") { return gustWire }
         #if ANIMUSE_CONTROLLER_HOST
         if path.contains("/dynamic-pose19/") { return pose19Wire }
         #endif
@@ -248,12 +251,69 @@ extension StudioChatTests {
             check(!history.canUndo && p == base && required.isSubset(of:done),"\(wire) missing registered edits \(required.subtracting(done))")
             proven.formIntersection(done)
         }
+        try await gustProof(base,session:session)
         try dynamicReject(base)
         #if ANIMUSE_CONTROLLER_HOST
         try await dynamicController(base)
         try await pose19(session:session)
         #endif
         return proven
+    }
+
+    static func gustProof(_ p:Project,session:URLSession) async throws {
+        let bare = "骨骼弹性 浮标 源 主动 平移 0到24帧 错帧2 增益1 质量1 刚度100 阻尼1 风0 重力0"
+        let prompt = bare + " 阵风 4:10:360 12:16:-180"
+        let expected = try PlanParser.parse(gustWire)
+        let local = try await builtin(prompt,p)
+        guard let plain = StudioPhrases.plan(bare), let action = expected.actions.first,
+              let baseline = PreparedPlan(plain,project:p,at:0).editedProject else {
+            check(false,"missing spring baseline"); return
+        }
+        check(local.actions == expected.actions && StudioDynamics.spring.requiresExactRequest(action),"gust grammar")
+        check(StudioActions.checkedModelPlan(expected,prompt:bare).actions.isEmpty,"invented gust")
+        check(StudioActions.checkedModelPlan(plain,prompt:prompt).actions.isEmpty,"omitted gust")
+        check(StudioDynamics.previewTime(action,in:p) == p.frameClock.seconds(10),"first gust stopping frame preview")
+        for tokens in ["4:10:360","4:10:360 12:17:-180","4:10:360 12:16:180"] {
+            var altered = expected; altered.actions[0].text = tokens
+            check(StudioActions.checkedModelPlan(altered,prompt:prompt).actions.isEmpty,"edited pulse list rejected")
+        }
+        for tokens in ["4::360","4:10:1e2","4:10:inf","4:10:0","4:10:360  12:16:-180",
+                       "4:10:360 9:16:-180","4:25:360","04:10:360","4:10:360:20"] {
+            var invalid = expected; invalid.actions[0].text = tokens
+            check(!StudioDynamics.spring.valid(invalid.actions[0]),"invalid gust contract")
+            check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"reject invalid gust atomically")
+        }
+        for wire in [CloudProvider.openAI,.anthropic] {
+            let endpoint = CloudPlanner(baseURL:"https://example.invalid/dynamic-gust/v1",apiKey:"fixture",model:"fixture",provider:wire,session:session)
+            let plan = try await endpoint.plan(prompt:prompt,context:PlannerContext(project:p))
+            let safe = StudioActions.checkedModelPlan(plan,prompt:prompt)
+            check(safe.actions == expected.actions,"\(wire) keeps wind timing")
+            let tx = await PreparedPlan.prepareForEditor(safe,project:p,at:0)
+            var history = History()
+            let epoch = UUID()
+            guard let review = StudioReview(tx,original:p,epoch:epoch,revision:0,request:prompt,at:0,inChat:true,wasPlaying:false) else {
+                check(false,"no gust review"); continue
+            }
+            check(review.accept(current:p,time:0,epoch:epoch,revision:1,history:&history) == nil && !history.canUndo,"stale gust review")
+            guard let edited = review.accept(current:p,time:0,epoch:epoch,revision:0,history:&history) else { check(false,"gust commit"); continue }
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(edited))
+            check(reopened == edited && reopened.bones[3] == p.bones[3],"reopen gust, source unchanged")
+            let b = reopened.bones[4].anim
+            check(b.x.keys.count == 25 && b.y.keys.count == 25 && b.rotation == p.bones[4].anim.rotation,"editable translation only")
+            // Both bakes have the same moving FK driver. Linearity cancels
+            // that motion, leaving only this closed-form gust response.
+            func step(_ f:Int) -> Double {
+                let t = Double(max(0,f))/24
+                return (1-(1+10*t)*exp(-10*t))/100
+            }
+            for f in 0...24 {
+                let t = Double(f)/24
+                let delta = b.x.value(at:t) - baseline.bones[4].anim.x.value(at:t)
+                let wanted = 360*(step(f-4)-step(f-10)) - 180*(step(f-12)-step(f-16))
+                check(nearly(delta,wanted),"timed gust over moving driver")
+            }
+            check(history.undo(current:edited,time:0)?.0 == p && !history.canUndo,"single gust undo")
+        }
     }
 
     static func dynamicVerify(_ script:String,_ p:Project,_ before:Project) throws {
@@ -344,6 +404,52 @@ extension StudioChatTests {
             var invalid = plan; invalid.actions[0].intensity = 20.01
             check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"reject damping before generic coercion")
         }
+        let rodPrompt = "刚体碰撞 赤球,金球 0到24帧 风0 重力0 反弹0 摩擦0 圆:1:80:0 圆:3:0:0 定长杆"
+        let rodWire = #"[{"preset":"rigid_bake","target":"赤球","switchTo":"金球","shape":"rod","text":"circle:1:80:0 circle:3:0:0","from":0,"to":24,"x":0,"y":0,"value":0,"moveX":0}]"#
+        let rodPlan = try PlanParser.parse(rodWire)
+        if let parsed = StudioPhrases.plan(rodPrompt) {
+            check(parsed.actions == rodPlan.actions,"literal and model rod actions agree")
+            let safe = StudioActions.checkedModelPlan(rodPlan,prompt:rodPrompt)
+            let tx = PreparedPlan(safe,project:p,at:0)
+            for name in ["赤球","金球"] {
+                let track = tx.editedProject?.layers.first(where:{ $0.name == name })?.anim.x
+                check(track?.keys.count == 25 && nearly(track?.value(at:1) ?? 0,20),"model rod reaches actual coupled keys")
+            }
+            for mode in ["", "rope", "chain"] {
+                var forged = rodPlan; forged.actions[0].shape = mode
+                check(StudioActions.checkedModelPlan(forged,prompt:rodPrompt).actions.isEmpty,"cannot substitute or omit rod")
+            }
+            let rope = rodPrompt.replacingOccurrences(of:"定长杆",with:"滚动 边界开放舞台 限长绳")
+            if let action = StudioPhrases.plan(rope)?.actions.first {
+                check(action.shape == "rope" && action.side == "open" && action.hint == "roll","rope + boundary + spin")
+            } else { check(false,"combined rigid grammar") }
+        } else { check(false,"missing rod grammar") }
+        let slopeCommand = "刚体碰撞 赤球,挡板 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:120:0 斜:0:0:0"
+        if let parsed = StudioPhrases.plan(slopeCommand), let action = parsed.actions.first,
+           let args = StudioDynamics.Arguments(.rigid,action) {
+            check(args.colliders.last?.proxy == .orientedBox && action.text.hasSuffix("orientedBox:0:0:0"),
+                  "oriented collision proxy available in exact local/Agent grammar")
+        } else { check(false,"missing oriented collision grammar") }
+        let boxSpinCommand = "刚体碰撞 挡板 0到24帧 风0 重力0 反弹1 摩擦0 转:1:0:0:90 滚动"
+        if let parsed = StudioPhrases.plan(boxSpinCommand), let action = parsed.actions.first,
+           let args = StudioDynamics.Arguments(.rigid,action) {
+            check(args.colliders.first?.proxy == .rotatingBox && args.colliders.first?.spin == 90,
+                  "rotating rectangle signed angular parameters reach native parser")
+        } else { check(false,"missing rotating rectangle grammar") }
+        let spinCommand = "刚体碰撞 赤球 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:0:0:-180 滚动"
+        let spinWire = #"[{"preset":"rigid_bake","target":"赤球","hint":"roll","text":"circle:1:0:0:-180","from":0,"to":24,"x":0,"y":0,"value":1,"moveX":0}]"#
+        let spinPlan = try PlanParser.parse(spinWire)
+        if let parsed = StudioPhrases.plan(spinCommand) {
+            check(parsed.actions == spinPlan.actions,"signed spin local/wire grammar")
+            let tx = PreparedPlan(parsed,project:p,at:0)
+            let before = p.layers.first(where:{ $0.name == "赤球" })!
+            let after = tx.editedProject?.layer(before.id)
+            check(nearly(after?.anim.rotation.value(at:1) ?? 0,-180) &&
+                  after?.anim.rotation.keys.count == 25 && p.layer(before.id) == before,
+                  "native Agent pure-spin bake produces real rotation keys")
+            check(StudioActions.checkedModelPlan(spinPlan,prompt:spinCommand.replacingOccurrences(of:"-180",with:"180")).actions.isEmpty,
+                  "model may not substitute angular velocity")
+        } else { check(false,"missing spin grammar") }
         let live = try PlanParser.parse(dynamicScripts[0].wire)
         let exact = dynamicScripts[0].prompt
         check(StudioActions.checkedModelPlan(live,prompt:exact.replacingOccurrences(of:"0.7",with:"0.6")).actions.isEmpty,"model cannot substitute progress")
@@ -367,6 +473,9 @@ extension StudioChatTests {
             #"{"preset":"rigid_bake","target":"赤球","text":"box:0:120:0","from":0,"to":24,"x":0,"y":0,"value":1,"moveX":0}"#,
             #"{"preset":"rigid_bake","target":"赤球","text":"circle:1:0:0","from":0,"to":24.1,"x":0,"y":0,"value":1,"moveX":0}"#,
             #"{"preset":"rigid_bake","target":"赤球","text":"circle:1:Inf:0","from":0,"to":24,"x":0,"y":0,"value":1,"moveX":0}"#,
+            #"{"preset":"rigid_bake","target":"赤球","text":"circle:1:0:0:180","from":0,"to":24,"x":0,"y":0,"value":1,"moveX":0}"#,
+            #"{"preset":"rigid_bake","target":"赤球","hint":"roll","text":"box:1:0:0:180","from":0,"to":24,"x":0,"y":0,"value":1,"moveX":0}"#,
+            #"{"preset":"rigid_bake","target":"赤球","hint":"roll","text":"circle:1:0:0:3601","from":0,"to":24,"x":0,"y":0,"value":1,"moveX":0}"#,
             #"{"preset":"follow_key","target":"星","from":0,"value":101}"#,
             #"{"preset":"live_follow","target":"星","switchTo":"轨迹","value":0,"from":0,"to":2,"x":0,"y":1,"shape":"fixed","rotate":30,"moveY":4}"#,
             #"{"preset":"mask_stack","target":"夜景","switchTo":"月,云","text":"add:normal:1"}"#,

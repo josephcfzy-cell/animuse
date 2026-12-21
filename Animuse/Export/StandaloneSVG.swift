@@ -8,8 +8,11 @@ struct StandaloneSVG {
     private let camera: AffineTransform
     private let viewport: String
     private var definitions: [String] = []
+    private var compositeIDs: [UUID:String] = [:]
+    private let mattePlan: CompositeMaskGraph.Plan
     private var sequence = 0
     private var stencilBytesRemaining = 64 * 1024 * 1024
+    private var matteMargin = 0.0
 
     private var projectedCommandsRemaining = 240_000
     private var projectedFieldsRemaining = 8_192
@@ -30,32 +33,103 @@ struct StandaloneSVG {
     private let projectedRasters: [UUID:ProjectedRaster]
 
     static func check(_ p: Project) throws {
-        if p.isPerspectiveCamera { try p.camera.multiplane?.camera3D?.validate() }
+        try preflight(p,format:.svg)
+    }
+
+    /// Reference bitmap workers can use SVG as a PRIVATE sharp-ray drawing
+    /// command stream. A standalone SVG is not a finite-pupil deliverable.
+    static func checkRaster(_ p:Project) throws {
+        try preflight(p,format:.pupilRaster)
+    }
+
+    /// The private SVG/Cairo adapter implements the native nine taps only
+    /// when authored canvas pixels exactly equal reference raster pixels.
+    /// Apple samples bilinearly at fractional display/export scales.
+    static func checkRasterSize(_ p:Project,width:Int,height:Int) throws {
+        guard CompositeMaskGraph.usesSampledPupil(p) else { return }
+        try requireExpansionGrid(p,plan:CompositeMaskGraph.plan(p),size:(width,height))
+    }
+
+    private static func requireExpansionGrid(_ p:Project,plan:CompositeMaskGraph.Plan,size:(Int,Int)?) throws {
+        guard plan.pupilExpansion().depth > 0 else { return }
+        guard let (w,h) = size, Double(w) == p.canvasWidth, Double(h) == p.canvasHeight
+        else { throw ProjectedMatteOutput.Problem.expansionGrid }
+    }
+
+    private static func preflight(_ p:Project,format:ProjectedMatteOutput.Format) throws {
+        if p.isPerspectiveCamera {
+            try p.camera.multiplane?.camera3D?.validate()
+            guard !p.layers.contains(where:{ $0.art?.hasPointColors == true })
+            else { throw PointColors.Problem.perspective }
+        }
+        let mattePlan = try CompositeMaskGraph.plan(p)
+        try ProjectedMatteOutput.check(p,plan:mattePlan,format:format)
+        try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
         // Projection eligibility is evaluated on each *visible sampled* drawing.
         // Inactive switch children and unused assets must not block delivery.
         // Prevent an unchecked imported particle count from triggering an
         // excessive allocation before any SVG bytes are produced.
         var total = 0
         for l in p.layers where l.kind == .particle {
-            guard let s = l.particle, (0...65_535).contains(s.count),
-                  (s.scatterPoints?.count ?? 0) <= 65_535, s.areaW > 0, s.areaH > 0 else {
+            guard let s = l.particle, s.areaW > 0, s.areaH > 0 else {
                 throw FrameDeliveryProblem.unsupported("该粒子设置")
             }
-            total += max(s.count, s.scatterPoints?.count ?? 0)
+            let fixed = s.scatterPoints?.count ?? 0
+            let burst = mattePlan.particleLayers.contains(l.id) && fixed > 0 ? fixed : s.count
+            guard (0...65_535).contains(burst), fixed <= 65_535 else {
+                throw FrameDeliveryProblem.unsupported("该粒子设置")
+            }
+            total += max(burst,fixed)
             guard total <= 100_000 else { throw FrameDeliveryProblem.unsupported("超过十万个粒子") }
         }
     }
 
     static func encode(_ p: Project, time: Double, projectedRasters: [UUID:ProjectedRaster] = [:]) throws -> Data {
+        try documentData(p,time:time,projectedRasters:projectedRasters,rasterOverscan:false).svg
+    }
+
+    /// Some raster engines clip filter inputs to the *root* viewport even
+    /// with explicit mask/filter regions. For those consumers only, return
+    /// an overscanned root and the exact gutter to crop after rasterization.
+    /// User-facing SVG stills and sequences retain their original canvas.
+    static func documentData(_ p:Project, time:Double, projectedRasters:[UUID:ProjectedRaster],
+                             rasterOverscan:Bool) throws -> (svg:Data,margin:Int,minimumSigma:Double?) {
+        let data = try documentData(p,time:time,projectedRasters:projectedRasters,rasterOverscan:rasterOverscan,bitmapSize:nil)
+        guard let margin = Int(exactly:data.margin) else { throw FrameDeliveryProblem.pixels }
+        return (data.svg,margin,data.minimumSigma)
+    }
+
+    static func documentData(_ p:Project,time:Double,projectedRasters:[UUID:ProjectedRaster],
+                             rasterOverscan:Bool,bitmapSize:(Int,Int)?) throws -> (svg:Data,margin:Double,minimumSigma:Double?) {
+        try documentData(p,time:time,projectedRasters:projectedRasters,rasterOverscan:rasterOverscan,bitmapSize:bitmapSize,pupil:nil)
+    }
+
+    static func rasterDocument(_ p:Project,time:Double,projectedRasters:[UUID:ProjectedRaster],
+                               bitmapSize:(Int,Int),pupil:Vec2?) throws -> (svg:Data,margin:Double,minimumSigma:Double?) {
+        try documentData(p,time:time,projectedRasters:projectedRasters,rasterOverscan:true,bitmapSize:bitmapSize,pupil:pupil)
+    }
+
+    private static func documentData(_ p:Project,time:Double,projectedRasters:[UUID:ProjectedRaster],
+                                     rasterOverscan:Bool,bitmapSize:(Int,Int)?,pupil:Vec2?) throws
+        -> (svg:Data,margin:Double,minimumSigma:Double?) {
         try Task.checkCancellation()
         guard time.isFinite, time >= 0, time < p.duration else { throw FrameDeliveryProblem.range }
-        let pose = Pose(project: p, time: time)
+        // Validate source/recipient scope before Pose can allocate instances.
+        let mattePlan = try CompositeMaskGraph.plan(p)
+        if mattePlan.usesProjectedMattes && p.camera.exposure?.active == true {
+            throw ProjectedMatteOutput.Problem.temporalRaster
+        }
+        try ProjectedMatteOutput.check(p,plan:mattePlan,format:pupil == nil ? .svg : .pupilRaster)
+        try requireExpansionGrid(p,plan:mattePlan,size:bitmapSize)
+        try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
+        let pose = try pupil.map { try Pose.projectedPupil(project:p,time:time,tap:$0) } ?? Pose(project:p,time:time)
         let z = max(0.01, pose.camera.zoom)
         let camera = AffineTransform.translation(Vec2(p.canvasWidth/2, p.canvasHeight/2))
             * AffineTransform.scale(z, z) * AffineTransform.translation(-pose.camera.center)
         let size = "\(HTMExport.n(p.canvasWidth)) \(HTMExport.n(p.canvasHeight))"
-        var writer = Self(pose:pose,camera:camera,viewport:size,projectedRasters:projectedRasters)
-        return try writer.document()
+        var writer = Self(pose:pose,camera:camera,viewport:size,mattePlan:mattePlan,projectedRasters:projectedRasters)
+        let data = try writer.document(rasterOverscan:rasterOverscan,bitmapSize:bitmapSize)
+        return (data.svg,rasterOverscan ? writer.matteMargin : 0,data.minimumSigma)
     }
 
     private static func clean(_ s: String) -> String {
@@ -74,7 +148,7 @@ struct StandaloneSVG {
         return "matrix(" + parts.joined(separator: " ") + ")"
     }
 
-    private mutating func document() throws -> Data {
+    private mutating func document(rasterOverscan:Bool,bitmapSize:(Int,Int)?) throws -> (svg:Data,minimumSigma:Double?) {
         let p = pose.project
         let w = HTMExport.n(p.canvasWidth), h = HTMExport.n(p.canvasHeight)
         let frame = Int((pose.time * p.frameRate).rounded())
@@ -90,7 +164,7 @@ struct StandaloneSVG {
         }
         var order = p.renderOrder
         var spans = try GroupCompositeEdit.spans(p, order: order)
-        if let depth = pose.depthPlanes, depth.frame != nil {
+        if let depth = pose.depthPlanes, depth.sortsPerPose {
             // A dolly/orbit may cross a sheet. Keep isolated folders intact,
             // ordering their contents within their own stacking context.
             let layout = DepthPlanes.Stack(depth:depth, order:order, spans:spans)
@@ -101,26 +175,62 @@ struct StandaloneSVG {
                 spans = try GroupCompositeEdit.spans(p, order:order)
             }
         }
+        let layout = pose.depthPlanes.map { DepthPlanes.Stack(depth:$0,order:order,spans:spans) }
+        var matteScale = 1.0
+        if mattePlan.usesGaussianMatte || mattePlan.pupilExpansion().depth > 0 {
+            guard let layout, let depth = pose.depthPlanes else { throw CompositeMaskGraph.Problem.depth }
+            let width,height: Int
+            if let size = bitmapSize, rasterOverscan {
+                (width,height) = size
+                matteScale = min(Double(width)/p.canvasWidth,Double(height)/p.canvasHeight)
+                guard matteScale.isFinite, matteScale > 0 else { throw FrameDeliveryProblem.pixels }
+            } else {
+                guard let w = Int(exactly:ceil(p.canvasWidth)), let h = Int(exactly:ceil(p.canvasHeight))
+                else { throw FrameDeliveryProblem.pixels }
+                (width,height) = (w,h)
+            }
+            // Clamp sigma and select allocation in actual raster pixels,
+            // especially when SD fit enlarges a small authored scene. The
+            // mask and filter attributes themselves still use scene units.
+            let physical = try mattePlan.projectedMargin(depth:depth,layout:layout,
+                eye:p.camera.multiplane?.stereo,pixelScale:max(0.01,pose.camera.zoom*matteScale),
+                canvasPixelScale:matteScale)
+            matteMargin = Double(physical)/matteScale
+            try mattePlan.checkSurface(width:width,height:height,margin:physical)
+        }
+        for (i,id) in mattePlan.order.enumerated() { compositeIDs[id] = "matte" + String(i) }
+        for id in mattePlan.order {
+            let value = try compositeSource(id,plan:mattePlan,order:order,spans:spans)
+            guard value.utf8.count <= stencilBytesRemaining else {
+                throw FrameDeliveryProblem.unsupported("组合成蒙版超出矢量输出容量")
+            }
+            stencilBytesRemaining -= value.utf8.count
+            definitions.append(value)
+        }
         let starts = Dictionary(grouping:spans.indices, by:{ spans[$0].range.lowerBound })
         let ends = Dictionary(grouping:spans.indices, by:{ spans[$0].range.upperBound })
-        let layout = pose.depthPlanes.map { DepthPlanes.Stack(depth:$0,order:order,spans:spans) }
         let contexts = layout?.mixed ?? []
         var open = [Int:String](), close = Set<Int>()
+        var minimumSigma:Double?
         if let layout, let depth = pose.depthPlanes {
             for (index, part) in layout.sheets.enumerated() {
-                let band = depth.band(part,pixelScale:max(0.01,pose.camera.zoom))
+                let band = depth.band(part,pixelScale:max(0.01,pose.camera.zoom*matteScale))
                 guard band.sigma > 0, order[band.range].contains(where:pose.isVisible) else { continue }
+                let sigma = band.sigma/matteScale
+                if rasterOverscan && mattePlan.usesGaussianMatte {
+                    minimumSigma = min(minimumSigma ?? sigma,sigma)
+                }
                 let id = "plane\(index)"
-                let pad = band.padding
-                let bw = HTMExport.n(p.canvasWidth + Double(2*pad))
-                let bh = HTMExport.n(p.canvasHeight + Double(2*pad))
+                let pad = Double(band.padding)/matteScale
+                let bw = HTMExport.n(p.canvasWidth + 2*pad)
+                let bh = HTMExport.n(p.canvasHeight + 2*pad)
                 let effect: String
                 if let iris = band.iris {
-                    effect = HTMExport.irisPrimitives(id,iris.footprint(),sigma:band.sigma,sign:band.pupilSign)
+                    effect = HTMExport.irisPrimitives(id,iris.footprint(),sigma:sigma,sign:band.pupilSign)
                 } else {
-                    effect = "<feGaussianBlur stdDeviation=\"\(HTMExport.n(band.sigma))\"/>"
+                    effect = "<feGaussianBlur stdDeviation=\"\(HTMExport.n(sigma))\"/>"
                 }
-                definitions.append("<filter id=\"\(id)\" filterUnits=\"userSpaceOnUse\" x=\"-\(pad)\" y=\"-\(pad)\" width=\"\(bw)\" height=\"\(bh)\" color-interpolation-filters=\"sRGB\">\(effect)</filter>")
+                definitions.append("<filter id=\"\(id)\" filterUnits=\"userSpaceOnUse\" x=\"\(HTMExport.n(-pad))\" y=\"\(HTMExport.n(-pad))\" width=\"\(bw)\" height=\"\(bh)\" color-interpolation-filters=\"sRGB\">\(effect)</filter>")
                 open[band.range.lowerBound] = "<g filter=\"url(#\(id))\">"
                 close.insert(band.range.upperBound)
             }
@@ -141,14 +251,25 @@ struct StandaloneSVG {
             if close.contains(i+1) { body += "</g>" }
             if body.utf8.count > 96 * 1024 * 1024 { throw FrameDeliveryProblem.unsupported("单帧过大的图像") }
         }
+        let rootCanvas:String, viewBox:String
+        if rasterOverscan && matteMargin > 0 {
+            let width = HTMExport.n(p.canvasWidth + 2 * matteMargin)
+            let height = HTMExport.n(p.canvasHeight + 2 * matteMargin)
+            rootCanvas = "width=\"\(width)\" height=\"\(height)\""
+            let origin = HTMExport.n(-matteMargin)
+            viewBox = "\(origin) \(origin) \(width) \(height)"
+        } else {
+            rootCanvas = canvas
+            viewBox = "0 0 \(viewport)"
+        }
         let content = """
         <?xml version="1.0" encoding="UTF-8"?>
-        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" \(canvas) viewBox="0 0 \(viewport)" data-frame="\(frame)" data-fps="\(p.frameClock.label)">
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" \(rootCanvas) viewBox="\(viewBox)" data-frame="\(frame)" data-fps="\(p.frameClock.label)">
         <defs>\(definitions.joined())</defs>
         \(body)
         </svg>
         """
-        return Data(content.utf8)
+        return (Data(content.utf8),minimumSigma)
     }
 
     private mutating func vector(_ layer: Layer, id: String, white: Bool = false, excludingStrokes: Bool = false) throws -> String {
@@ -158,9 +279,10 @@ struct StandaloneSVG {
         var art = try sample.renderedArt(layer: layer, pose: pose, excludingStrokes:excludingStrokes)
         if white { art = HTMExport.stencilArt(art) }
         if let pin = pose.depthPlanes?[layer.id]?.pinhole {
+            guard !art.hasPointColors else { throw PointColors.Problem.perspective }
             let projection = SVGProjection(pin:pin, stage:pose.layerTransform[layer.id] ?? .identity,
                                            camera:camera, name:layer.name)
-            guard layer.jointPatch?.liveFill != true, !layer.effectSettings.isActive else {
+            guard layer.jointPatch?.liveFill != true, !layer.hasVisualEffects else {
                 throw FrameDeliveryProblem.unsupported("透视下的缝补或图层特效「\(layer.name)」")
             }
             var result = ""
@@ -200,23 +322,60 @@ struct StandaloneSVG {
         return HTMExport.staticArt(art, fill: nil, defs: &definitions, counter: &sequence, animatedID: id)
     }
 
-    private mutating func markup(_ layer: Layer, id: String) throws -> String {
+    /// Build canonical definitions in topological order. The group, its
+    /// nested masks and paint all render normally over transparent pixels.
+    /// Referencing a definition never copies the scene backdrop or an eye.
+    private mutating func compositeSource(_ root:UUID,plan:CompositeMaskGraph.Plan,
+                                          order:[Layer],spans:[GroupCompositeEdit.Span]) throws -> String {
+        guard let prefix = compositeIDs[root], let scope = spans.first(where:{ $0.layer.id == root }),
+              let members = plan.members[root] else { throw CompositeMaskGraph.Problem.source }
+        let included = spans.indices.filter { members.contains(spans[$0].layer.id) }
+        let begins = Dictionary(grouping:included,by:{ spans[$0].range.lowerBound })
+        let finishes = Dictionary(grouping:included,by:{ spans[$0].range.upperBound })
+        var body = "<g id=\"\(prefix)\">"
+        for i in scope.range {
+            try Task.checkCancellation()
+            for j in begins[i] ?? [] {
+                body += try markup(spans[j].layer,id:prefix+"Group"+String(j),matteRoot:root,resolved:plan.layers)
+            }
+            let row = order[i]
+            if pose.compositeMatteOpacity(row,within:root,resolvedLayers:plan.layers) > 0.001 {
+                body += try markup(row,id:prefix+"Layer"+String(i),matteRoot:root,resolved:plan.layers)
+            }
+            for _ in finishes[i+1] ?? [] { body += "</g>" }
+            guard body.utf8.count <= stencilBytesRemaining else {
+                throw FrameDeliveryProblem.unsupported("组合成蒙版超出矢量输出容量")
+            }
+        }
+        return body+"</g>"
+    }
+
+    private mutating func markup(_ layer: Layer, id: String, matteRoot:UUID? = nil,
+                                 resolved:[UUID:Layer] = [:]) throws -> String {
         let name = HTMExport.esc(Self.clean(layer.name))
-        let opacity = HTMExport.n(pose.compositeOpacity(layer))
+        let opacity = HTMExport.n(matteRoot.map {
+            pose.compositeMatteOpacity(layer,within:$0,resolvedLayers:resolved)
+        } ?? pose.compositeOpacity(layer))
         var attrs = "id=\"\(id)\" opacity=\"\(opacity)\""
         if layer.isolatedGroup == true {
-            let mode = HTMExport.cssBlend(layer.blendMode ?? .normal)
+            let mode = HTMExport.cssBlend(layer.id == matteRoot ? .normal : (layer.blendMode ?? .normal))
             attrs += " style=\"isolation:isolate;mix-blend-mode:\(mode)\""
         } else if let mode = layer.blendMode, mode != .normal { attrs += " style=\"mix-blend-mode:\(HTMExport.cssBlend(mode))\"" }
         let entries = layer.maskStencils
         if !entries.isEmpty {
             guard entries.count <= MaskStencil.limit else { throw MaskStackEdit.Problem.settings }
             let project = pose.project
-            var writer = MaskSVG(id:id + "Mask", width:project.canvasWidth, height:project.canvasHeight)
+            var writer = MaskSVG(id:id + "Mask", width:project.canvasWidth, height:project.canvasHeight, logicalMargin:matteMargin)
             for (j, entry) in entries.enumerated() {
                 let mid = entry.source
-                guard let source = pose.layerAt(mid) else { throw MaskStackEdit.Problem.source }
                 let name = id + "Stencil" + String(j)
+                if entry.composited == true {
+                    guard let alpha = compositeIDs[mid] else { throw CompositeMaskGraph.Problem.source }
+                    writer.append(entry,name:name,markup:"<use xlink:href=\"#\(alpha)\"/>",whitened:false,
+                                  attributes:"",defs:&definitions)
+                    continue
+                }
+                guard let source = pose.layerAt(mid) else { throw MaskStackEdit.Problem.source }
                 var m = camera * (pose.layerTransform[mid] ?? .identity)
                 if pose.depthPlanes?.frame != nil {
                     guard source.kind == .vector || projectedRasters[mid] != nil else {
@@ -252,12 +411,12 @@ struct StandaloneSVG {
                     art = HTMExport.textMarkup(copy)
                 default: throw MaskStackEdit.Problem.source
                 }
-                if let fx = source.effects, fx.isActive {
-                    definitions.append(HTMExport.filterDef(name + "FX", fx.sampled(at:pose.time),bounds:source.bounds))
+                if source.hasVisualEffects {
+                    definitions.append(HTMExport.filterDef(name + "FX", pose.evaluatedEffects(source),bounds:source.bounds))
                     art = "<g filter=\"url(#\(name)FX)\">\(art)</g>"
                 }
                 let transform = " transform=\"\(try matrix(m))\" opacity=\"\(HTMExport.n(pose.stencilOpacity[mid] ?? 1))\""
-                writer.append(entry,name:name,markup:art,whitened:source.kind == .vector && !source.effectSettings.isActive,
+                writer.append(entry,name:name,markup:art,whitened:source.kind == .vector && !source.hasVisualEffects,
                               attributes:transform,defs:&definitions)
             }
             definitions.append(writer.definition)
@@ -276,8 +435,8 @@ struct StandaloneSVG {
             transform = transform * pose.skinMatrix(forBone: bone) * (layer.rigidBindOffset ?? .identity)
         }
         var fx = ""
-        if let e = layer.effects, e.isActive {
-            definitions.append(HTMExport.filterDef("\(id)FX", e.sampled(at:pose.time),bounds:layer.bounds))
+        if layer.hasVisualEffects {
+            definitions.append(HTMExport.filterDef("\(id)FX", pose.evaluatedEffects(layer),bounds:layer.bounds))
             fx = " filter=\"url(#\(id)FX)\""
         }
         let inner: String
@@ -314,11 +473,19 @@ struct StandaloneSVG {
             } else { inner = HTMExport.textMarkup(clean) }
         case .particle:
             guard let particle = layer.particle else { throw FrameDeliveryProblem.unsupported("缺少设置的粒子层") }
-            let art = PropFactory.particleSprite(kind: particle.kind, colorHex: nil)
-            let size: Double = ["rain":70.0, "snow":60, "bubbles":90, "leaves":72, "petals":56][particle.kind] ?? 64
-            let k = size / max(1, max(art.bounds.width, art.bounds.height))
-            let sprite = HTMExport.staticArt(art, fill: nil, defs: &definitions, counter: &sequence, animatedID: id)
-            definitions.append("<g id=\"\(id)Sprite\" transform=\"scale(\(k))\">\(sprite)</g>")
+            if particle.curve != nil || mattePlan.particleLayers.contains(layer.id) {
+                guard let art = layer.art else { throw FrameDeliveryProblem.unsupported("缺少粒子图稿") }
+                let sprite = mattePlan.particleLayers.contains(layer.id)
+                    ? HTMExport.staticParticleStamp(art)
+                    : HTMExport.staticArt(art,fill:nil,defs:&definitions,counter:&sequence)
+                definitions.append("<g id=\"\(id)Sprite\">\(sprite)</g>")
+            } else {
+                let art = PropFactory.particleSprite(kind: particle.kind, colorHex: nil)
+                let size: Double = ["rain":70.0, "snow":60, "bubbles":90, "leaves":72, "petals":56][particle.kind] ?? 64
+                let k = size / max(1, max(art.bounds.width, art.bounds.height))
+                let sprite = HTMExport.staticArt(art, fill: nil, defs: &definitions, counter: &sequence, animatedID: id)
+                definitions.append("<g id=\"\(id)Sprite\" transform=\"scale(\(k))\">\(sprite)</g>")
+            }
             var copies = ""
             for instance in pose.particleTransforms[layer.id] ?? [] {
                 copies += "<use xlink:href=\"#\(id)Sprite\" transform=\"\(try matrix(instance.transform))\" opacity=\"\(HTMExport.n(instance.opacity))\"/>"

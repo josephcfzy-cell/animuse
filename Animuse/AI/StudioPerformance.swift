@@ -3,7 +3,7 @@ import Foundation
 /// Frame-addressed edits are evaluated on the document clock, not measured
 /// from playback. Never use a guessed actor, a recording or an asset path.
 enum StudioPerformance: String, CaseIterable, StudioOperation {
-    case rate = "frame_rate", lip = "lip_patch", gait = "gait_bake", outline = "shape_outline"
+    case rate = "frame_rate", lip = "lip_patch", gait = "gait_bake", outline = "shape_outline", shapeFill = "shape_fill"
 
     var title: String {
         switch self {
@@ -11,14 +11,16 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .lip: return "口型校正"
         case .gait: return "落地步态"
         case .outline: return "调整轮廓"
+        case .shapeFill: return "调整填色"
         }
     }
     var spec: String {
         switch self {
-        case .rate: return "Only on exact 设定帧率. Standalone, target timeline, hint exact rational e.g. 24/1 or 24000/1001, 30000/1001, 60000/1001. Integer rates 1..60. Change sampling only, preserve seconds. No master edit list."
+        case .rate: return "Only on exact 设定帧率. Standalone, target timeline, hint exact rational e.g. 24/1 or 24000/1001, 30000/1001, 60000/1001. Integer rates 1..120 (e.g. 120/1). Change sampling only, preserve seconds. No master edit list."
         case .lip: return "target exact ordinary mouth switch. from zero-based first project frame, value frame COUNT 1..6000. shape variant with text exact child or index; silence (no text); pinyin or english with text 1..256 chars; levels with text one 0..3 digit per frame; shift with text signed integer offset inside range. Optional switchTo='0,1,2,3' closed/small/open/wide child indices for mouth mapping. No file, TTS or audio analysis. Only change the requested interval."
-        case .gait: return "target profile root bone. switchTo six comma-separated exact bones: NearShin,FarShin,NearFoot,FarFoot,NearArm,FarArm (use -,- for each missing optional pair). from,to inclusive zero-based project frames. value integer steps 1..128 (4+ frames each); x signed horizontal distance px; y world ankle Y px; size lift px; moveY bounce px; moveX overlap -0.35..0.35 (negative flight); rotate arm swing 0..60 degrees (zero if absent). All required. FK profile only, never infer or redraw a side view. No conflicting keys."
-        case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero width hides stroke, no topology or fill edits."
+        case .gait: return "target profile root bone. switchTo six comma-separated exact bones: NearShin,FarShin,NearFoot,FarFoot,NearArm,FarArm (use -,- for each missing optional pair). from,to inclusive zero-based project frames. value integer steps 1..128 (4+ frames each); x signed horizontal distance px; y world ankle Y px; size lift px; moveY bounce px; moveX overlap -0.35..0.35 (negative flight); rotate arm swing 0..60 degrees (zero if absent). All required. Optional exact suffix 先远脚 and/or 缓起缓停 uses hint farLead|easeTravel|farLeadEase; default empty = near lead, uniform pace. Eased travel requires at least 6 frames per step. The entire gait shares the same phase clock. Exact optional suffixes 自动调胯 and 修复滑步 (in that order) set shape=autoReach, repairContact or autoReachRepair respectively; otherwise empty. Repair inserts rotation keys only at sustained planted half-frames, rechecks them and rejects unsolved contacts. Adjust root Y minimally inside both legs' reachable intervals, capped at 25% of shorter leg length. Never change foot marks or horizontal timing unless the explicit suffix 平衡辅助 is requested after the other suffixes. Then shape is balance, autoReachBalance, repairContactBalance or autoReachRepairBalance respectively. Balance assist may adjust root X at supported interior frames up to 10% of the shorter leg length, preserving endpoints and feet, and keeps the baseline unless both aggregate deficits do not worsen and one improves. Read-only balance receipt uses equal linear-density bone proxy and signed static/extrapolated support margins (reference gravity 600 px/s²). A negative margin is a diagnostic, not a fall or failed bake. FK profile only, never infer or redraw a side view. No conflicting keys."
+        case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero only for ordinary strokes. Moho inherited width preserves ratios. Color-only on it preserves width and existing point pressures. If asked to preserve pressure on a local pen, set hint=relative in width or both mode (0.01..512 px) or color mode (size 0). On a uniform imported Moho pen the local swatch also reaches its pressure knots. No topology/fill edits."
+        case .shapeFill: return "target exact vector layer, from zero-based shape. Existing closed local solid fill. With no shape field: set color nontransparent #RRGGBB[AA], no existing fill keys; inspect_bucket. Only exact 调整填色键: shape=key, to=zero-based project frame >=1, color #RRGGBB[AA] including zero alpha. Inspect this shape/time with inspect_solid_fill before editing and read the same authored key after. Preserve stroke, shared width, opacity, paths, setup color and other keys. No gradient, shared fill, liquid, bucket or point colors."
         }
     }
     var requiredNumbers:[ActionSpec.CodingKeys] {
@@ -26,6 +28,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .rate: return []
         case .lip: return [.from,.value]
         case .outline: return [.from,.size]
+        case .shapeFill: return [.from]
         case .gait: return [.from,.to,.value,.x,.y,.size,.moveY,.moveX,.rotate]
         }
     }
@@ -34,6 +37,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
     func requiresExactRequest(_ a:ActionSpec) -> Bool {
         self == .rate || (self == .outline && a.shape != "color" && a.size == 0)
             || (self == .lip && ["silence","shift"].contains(a.shape))
+            || (self == .shapeFill && a.shape == "key") || (self == .gait && (!a.hint.isEmpty || !a.shape.isEmpty))
     }
     func prerequisite(in p:Project) -> String? {
         switch self {
@@ -41,6 +45,9 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .lip: return p.layers.contains(where:MouthCorrection.isCandidate) ? nil : "needs_ordinary_switch"
         case .gait: return p.bones.count >= 5 ? nil : "needs_profile_rig"
         case .outline: return p.layers.contains { $0.kind == .vector } ? nil : "needs_vector_art"
+        case .shapeFill:
+            return p.layers.contains { $0.kind == .vector && $0.art?.shapes.contains(where:{ VectorSolidFillEdit.eligible($0) || VectorSolidFillEdit.keyEligible($0) }) == true }
+                ? nil : "needs_existing_solid_fill"
         }
     }
     private static func clock(_ text:String) -> FrameClock? {
@@ -64,7 +71,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
             c.hint = a.hint
         case .lip:
             guard let mode = MouthCorrection.Mode(rawValue:a.shape),
-                  StudioSuite.integer(a.from,0...215999), StudioSuite.integer(a.value,1...MouthCorrection.limit),
+                  StudioSuite.integer(a.from,0...(FrameClock.maxProductionFrames-1)), StudioSuite.integer(a.value,1...MouthCorrection.limit),
                   a.switchTo.isEmpty || (mode != .variant && Self.slots(a.switchTo) != nil) else { return false }
             switch mode {
             case .variant: guard StudioSuite.validName(a.text) else { return false }
@@ -84,20 +91,31 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
             guard names.count == 6, names.allSatisfy(StudioSuite.validName), names.joined(separator:",") == a.switchTo,
                   names[0] != "-", names[1] != "-", (names[2] == "-") == (names[3] == "-"),
                   (names[4] == "-") == (names[5] == "-"), (names[4] == "-") == (a.rotate == 0),
-                  StudioSuite.integer(a.from,0...215999), StudioSuite.integer(a.to,1...216000),
-                  StudioSuite.integer(a.value,1...128), a.to - a.from >= 4*a.value, a.to - a.from <= 2400,
+                  StudioSuite.integer(a.from,0...(FrameClock.maxProductionFrames-1)), StudioSuite.integer(a.to,1...FrameClock.maxProductionFrames),
+                  ["","farLead","easeTravel","farLeadEase"].contains(a.hint), ["","autoReach","repairContact","autoReachRepair","balance","autoReachBalance","repairContactBalance","autoReachRepairBalance"].contains(a.shape),
+                  StudioSuite.integer(a.value,1...128), a.to-a.from >= (["easeTravel","farLeadEase"].contains(a.hint) ? 6 : 4)*a.value,
+                  a.to-a.from <= 2400,
                   (0.01...100000).contains(abs(a.x)), abs(a.y) <= 100000,
                   (0.01...16384).contains(a.size), (0...16384).contains(a.moveY),
                   (-0.35...0.35).contains(a.moveX), (0...60).contains(a.rotate) else { return false }
             let unique = ([a.target] + names.filter { $0 != "-" }).map { TargetResolver.normalize($0) }
             guard Set(unique).count == unique.count else { return false }
             c.switchTo = a.switchTo; c.from = a.from; c.to = a.to; c.x = a.x; c.y = a.y
-            c.value = a.value; c.size = a.size; c.moveX = a.moveX; c.moveY = a.moveY; c.rotate = a.rotate
+            c.value = a.value; c.size = a.size; c.moveX = a.moveX; c.moveY = a.moveY; c.rotate = a.rotate; c.hint = a.hint; c.shape = a.shape
         case .outline:
             guard StudioSuite.integer(a.from,0...65535), ["both","color","width"].contains(a.shape),
                   (0...512).contains(a.size), a.shape != "color" || a.size == 0,
                   a.shape == "width" ? a.color.isEmpty : StudioSuite.color(a.color,alpha:true) else { return false }
-            c.from = a.from; c.size = a.size; c.shape = a.shape; c.color = a.color
+            guard a.hint.isEmpty || (a.hint == "relative" && (a.shape == "color" || a.size >= 0.01)) else { return false }
+            c.from = a.from; c.size = a.size; c.shape = a.shape; c.color = a.color; c.hint = a.hint
+        case .shapeFill:
+            guard StudioSuite.integer(a.from,0...65535) else { return false }
+            if a.shape == "key" {
+                guard StudioSuite.integer(a.to,1...FrameClock.maxProductionFrames),
+                      VectorOutlineEdit.rgba(a.color) != nil else { return false }
+                c.shape = a.shape; c.to = a.to
+            } else if VectorSolidFillEdit.color(a.color) == nil { return false }
+            c.from = a.from; c.color = a.color
         }
         return c == a
     }
@@ -128,17 +146,42 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
                       zip(names,ids).allSatisfy({ ($0 == "-") == ($1 == nil) }) else { return (t,bad) }
                 let report = try draft.bakeGroundedGait(root:root.id,nearShin:near,farShin:far,nearFoot:ids[2],farFoot:ids[3],
                     first:Int(a.from),last:Int(a.to),distance:a.x,ankleY:a.y,steps:Int(a.value),lift:a.size,bounce:a.moveY,
-                    overlap:a.moveX,nearArm:ids[4],farArm:ids[5],swing:a.rotate)
+                    overlap:a.moveX,nearArm:ids[4],farArm:ids[5],swing:a.rotate,
+                    farLeads:["farLead","farLeadEase"].contains(a.hint),easedTravel:["easeTravel","farLeadEase"].contains(a.hint),autoReach:["autoReach","autoReachRepair","autoReachBalance","autoReachRepairBalance"].contains(a.shape),repairContact:["repairContact","autoReachRepair","repairContactBalance","autoReachRepairBalance"].contains(a.shape),balanceAssist:["balance","autoReachBalance","repairContactBalance","autoReachRepairBalance"].contains(a.shape))
                 description = "\(Int(a.from))–\(Int(a.to)) 帧（含首尾），\(Int(a.value)) 步，水平 \(a.x) px，脚踝 Y \(a.y)" +
                     "\n抬脚 \(a.size) · 起伏 \(a.moveY) · 重叠 \(a.moveX) · 摆臂 \(a.rotate)° · 小腿/脚/臂（近、远）：\(a.switchTo)" +
-                    "\n写入 \(report.keys) 个键 · 双支撑 \(report.doubleSupport) 帧 · 腾空 \(report.airborne) 帧"
+                    "\n起步支撑 " + (["farLead","farLeadEase"].contains(a.hint) ? "远脚" : "近脚") + " · " + (["easeTravel","farLeadEase"].contains(a.hint) ? "缓起缓停" : "匀速") +
+                    "\n写入 \(report.keys) 个键 · 双支撑 \(report.doubleSupport) 帧 · 腾空 \(report.airborne) 帧" +
+                    (["autoReach","autoReachRepair","autoReachBalance","autoReachRepairBalance"].contains(a.shape) ? "\n自动调胯 \(report.adjustedFrames) 帧 · 最大 Y 修正 \(String(format:"%.3f",report.maxRootAdjustment)) px" : "") +
+                    "\n支撑帧间中点抽检 \(report.midpointChecks) 脚次 · 缺失 \(report.midpointMissing) · 最大踝/趾漂移 \(String(format:"%.4f",report.maxMidpointDrift)) px" +
+                    (report.worstMidpointAfterFrame.map { " @F\($0)+0.5" } ?? "") +
+                    " · 最大脚骨角误差 \(String(format:"%.4f",report.maxMidpointFootAngle))°" +
+                    (report.driftBeforeRepair.map { "\n修复滑步 \(report.repairedMidpoints) 脚次 · 新增 \(report.repairKeys) 个半帧键 · 漂移 \(String(format:"%.4f",$0)) → \(String(format:"%.4f",report.maxMidpointDrift)) px" } ?? "") +
+                    "\n"+report.balance.summary + (report.balanceAssistSummary.map { "\n"+$0 } ?? "")
             case .outline:
                 guard let layer = StudioActions.exactLayer(a.target,in:draft) else { return (t,bad) }
                 let width = a.shape == "color" ? nil : a.size
-                try VectorOutlineEdit.apply(layer:layer.id,shape:Int(a.from),colorHex:a.shape == "width" ? nil : a.color,
-                                            strokeWidth:width,in:&draft)
+                let index = Int(a.from)
+                let inherited = layer.art.flatMap { art in art.shapes.indices.contains(index) ? art.shapes[index] : nil }
+                let hasMohoWidth = inherited.map { VectorOutlineEdit.inheritsMohoWidth($0,in:p) } ?? false
+                let localMohoWidth = hasMohoWidth && width != nil && width != inherited?.strokeWidth
+                try VectorOutlineEdit.apply(layer:layer.id,shape:index,colorHex:a.shape == "width" ? nil : a.color,
+                                            strokeWidth:width,preservingPressureRatio:a.hint == "relative",in:&draft)
                 description = "形状 \(Int(a.from)) · 描边 \(a.color.isEmpty ? "保留" : a.color) · 宽 " +
                     (width.map { "\($0) px" } ?? "保留") + " · 不改填色或控制点"
+                    + (localMohoWidth ? " · 只覆盖此形状的共享线宽，保留压力比例"
+                       : hasMohoWidth && a.shape == "color" ? " · 继承线宽和压力宽度不变"
+                       : a.hint == "relative" && a.shape == "color" ? " · 原有压力宽度不变"
+                       : a.hint == "relative" ? " · 原有压力节点按比例缩放" : "")
+            case .shapeFill:
+                guard let layer = StudioActions.exactLayer(a.target,in:draft) else { return (t,bad) }
+                if a.shape == "key" {
+                    try VectorSolidFillEdit.applyKey(layer:layer.id,shape:Int(a.from),frame:Int(a.to),colorHex:a.color,in:&draft)
+                    description = "形状 \(Int(a.from)) · 第 \(Int(a.to)) 帧填色 \(a.color) · 连续 RGBA，保留设置色及描边"
+                } else {
+                    try VectorSolidFillEdit.apply(layer:layer.id,shape:Int(a.from),colorHex:a.color,in:&draft)
+                    description = "形状 \(Int(a.from)) · 纯色填充 \(a.color) · 只改填色，描边、线宽和控制点不变"
+                }
             }
             guard draft != p else { return (t,bad) }
             try ProjectFile.validate(draft)
@@ -154,7 +197,7 @@ extension StudioPerformance {
     图层效果键 月亮 0帧 阴影 8 #00112299 偏移3,10 线性；图层效果键 月亮 24帧 阴影 18 #112244CC 偏移-9,20 缓入缓出
     图层效果键 月亮 0帧 发光 12 #FFBB88CC 线性；图层效果键 月亮 0帧 描边 3 #F5EFEA 保持
     图层效果键 月亮 10帧 模糊 8 线性；图层效果键 月亮 20帧 发光 关闭；图层效果键 月亮 0帧 描边 删除
-    设定帧率 24000/1001（请单独发送；也支持 23.976、29.97、59.94 和整数）
+    设定帧率 24000/1001（请单独发送；也支持 23.976、29.97、59.94 和 1–120 整数，例如「设定帧率 120」）
     口型校正 口型组 0帧起 12帧 拼音 ba ma
     口型校正 口型组 12帧起 12帧 英文 hello
     口型校正 口型组 24帧起 4帧 指定 mouth_smile
@@ -162,8 +205,13 @@ extension StudioPerformance {
     口型校正 口型组 30帧起 2帧 闭口
     口型校正 口型组 0帧起 12帧 平移 2
     落地步态 Walker 小腿 NearShin,FarShin 脚 NearFoot,FarFoot 臂 NearArm,FarArm 0到48帧 4步 距离160 踝高169 抬脚12 起伏2 重叠0.1 摆臂20
+    落地步态 Walker 小腿 NearShin,FarShin 脚 NearFoot,FarFoot 臂 NearArm,FarArm 0到48帧 4步 距离160 踝高169 抬脚12 起伏2 重叠0.1 摆臂20 先远脚 缓起缓停
     没有脚或手臂时分别写「脚 -,-」「臂 -,-」，无臂时摆臂0。侧视原画需自行准备。
     调整轮廓 墨迹 形状0 描边#2271AC 宽2；调整轮廓 墨迹 形状1 描边保留 宽3
+    调整轮廓 nose 形状0 描边保留 宽3.375 保持压力比例
+    调整轮廓 nose 形状0 描边#FF000080 宽6.75 保持压力比例
+    调整填色 nose 形状0 #A56900
+    调整填色键 nose 形状0 24帧 #2271AC80（仅独立纯色填充，保留设置色；可用 00 透明度）
     """
     static func matchesVocabulary(_ s:String) -> Bool {
         s.contains("图层效果键") || s.contains("layer_fx") || allCases.contains { s.contains($0.title) || s.contains($0.rawValue) }
@@ -189,17 +237,31 @@ extension StudioPerformance {
             let frames = #"\s+"# + f + "到" + f + #"帧\s+"# + f + "步"
             let foot = #"\s+距离\s*"# + d + #"\s+踝高\s*"# + d + #"\s+抬脚\s*"# + d
             let body = #"\s+起伏\s*"# + d + #"\s+重叠\s*"# + d + #"\s+摆臂\s*"# + d + "°?"
-            guard let m = StudioPhrases.match(names + frames + foot + body,s) else { return nil }
+            let style = #"(?:\s+先(近|远)脚)?(?:\s+(匀速|缓起缓停))?(?:\s+(自动调胯))?(?:\s+(修复滑步))?(?:\s+(平衡辅助))?"#
+            guard let m = StudioPhrases.match(names + frames + foot + body + style,s) else { return nil }
             a.preset = gait.rawValue; a.target = m[1]; a.switchTo = m[2...7].joined(separator:",")
             a.from = Double(m[8]) ?? -1; a.to = Double(m[9]) ?? -1; a.value = Double(m[10]) ?? -1
             a.x = Double(m[11]) ?? .nan; a.y = Double(m[12]) ?? .nan; a.size = Double(m[13]) ?? .nan
             a.moveY = Double(m[14]) ?? .nan; a.moveX = Double(m[15]) ?? .nan; a.rotate = Double(m[16]) ?? .nan
+            if m[17] == "远" { a.hint = m[18] == "缓起缓停" ? "farLeadEase" : "farLead" }
+            else if m[18] == "缓起缓停" { a.hint = "easeTravel" }
+            if m[19] == "自动调胯" { a.shape = m[20] == "修复滑步" ? "autoReachRepair" : "autoReach" }
+            else if m[20] == "修复滑步" { a.shape = "repairContact" }
+            if m[21] == "平衡辅助" { a.shape = a.shape.isEmpty ? "balance" : a.shape+"Balance" }
+        } else if let m = StudioPhrases.match(#"调整填色键\s+"# + name + #"\s+形状\s*"# + f + #"\s+"# + f +
+                  #"帧\s+(#[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)"#,s) {
+            a.preset = shapeFill.rawValue; a.target = m[1]; a.from = Double(m[2]) ?? -1
+            a.shape = "key"; a.to = Double(m[3]) ?? -1; a.color = m[4]
+        } else if let m = StudioPhrases.match(#"调整填色\s+"# + name + #"\s+形状\s*"# + f +
+                  #"\s+(#[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)"#,s) {
+            a.preset = shapeFill.rawValue; a.target = m[1]; a.from = Double(m[2]) ?? -1; a.color = m[3]
         } else if let m = StudioPhrases.match(#"调整轮廓\s+"# + name + #"\s+形状\s*"# + f +
-                  #"\s+描边\s*(保留|#[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)\s+宽\s*(保留|[0-9]{1,3}(?:\.[0-9]{1,5})?)"#,s) {
+                  #"\s+描边\s*(保留|#[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)\s+宽\s*(保留|[0-9]{1,3}(?:\.[0-9]{1,5})?)(?:\s+(保持压力比例))?"#,s) {
             guard m[3] != "保留" || m[4] != "保留" else { return nil }
             a.preset = outline.rawValue; a.target = m[1]; a.from = Double(m[2]) ?? -1
             a.shape = m[3] == "保留" ? "width" : m[4] == "保留" ? "color" : "both"
             a.color = m[3] == "保留" ? "" : m[3]; a.size = Double(m[4]) ?? 0
+            if !m[5].isEmpty { a.hint = "relative" }
         } else { return nil }
         return Self(rawValue:a.preset)?.valid(a) == true ? a : nil
     }
@@ -307,7 +369,7 @@ enum StudioLayerEffect:String,CaseIterable,StudioOperation {
     func detail(_ a:ActionSpec,result:String) -> String { result }
     func valid(_ a:ActionSpec) -> Bool {
         guard a.preset == rawValue, StudioSuite.validName(a.target),
-              StudioSuite.integer(a.from,0...215999), let slot = LayerEffects.Slot(rawValue:a.shape) else { return false }
+              StudioSuite.integer(a.from,0...(FrameClock.maxProductionFrames-1)), let slot = LayerEffects.Slot(rawValue:a.shape) else { return false }
         var c = ActionSpec()
         c.preset = rawValue; c.target = a.target; c.shape = a.shape; c.from = a.from; c.text = a.text
         if requiresExactRequest(a) { return c == a }

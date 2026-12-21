@@ -57,12 +57,12 @@ extension AppModel {
         guard !project.linkedSceneList.contains(where: { $0.layers.values.contains(id) }) else {
             showToast(MaskStackEdit.Problem.owner.localizedDescription,error:true); return
         }
-        if project.layer(id)?.kind == .group {
+        if let kind = project.layer(id)?.kind, kind == .group || kind == .particle {
             var draft = project
             do {
                 let edit:MaskStackEdit.Edit = maskID.map { .set(target:id,entries:[MaskStencil(source:$0)]) } ?? .clear(target:id)
                 try MaskStackEdit.apply(edit,in:&draft)
-                mutate(label:"组蒙版",coalesce:0) { $0 = draft }
+                mutate(label:kind == .group ? "组蒙版" : "粒子蒙版",coalesce:0) { $0 = draft }
             } catch { showToast(error.localizedDescription,error:true) }
             return
         }
@@ -83,7 +83,7 @@ extension AppModel {
         mutate(label: "图层蒙版") { $0 = draft }
     }
 
-    func setTextStyle(tracking: Double? = nil, strokeWidth: Double? = nil, boxWidth: Double? = nil, bold: Bool? = nil, alignment: String? = nil) {
+    func setTextStyle(tracking: Double? = nil, strokeWidth: Double? = nil, boxWidth: Double? = nil, bold: Bool? = nil, alignment: String? = nil, italic: Bool? = nil, fontFamily: String? = nil) {
         guard case .layer(let id) = selection, var spec = project.layer(id)?.text else { return }
         if let t = tracking { spec.tracking = t }
         if let w = strokeWidth { spec.strokeWidth = w }
@@ -96,6 +96,8 @@ extension AppModel {
         }
         if let b = bold { spec.bold = b }
         if let a = alignment { spec.alignment = a }
+        if let i = italic { spec.italic = i }
+        if let f = fontFamily { spec.fontFamily = String(f.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)) }
         mutate(label: "文字样式") { p in
             guard let i = p.layerIndex(id) else { return }
             p.layers[i].text = spec

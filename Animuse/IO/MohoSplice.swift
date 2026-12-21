@@ -9,6 +9,8 @@ final class MohoSplice {
     private final class Node {
         var children = [String: Node]()
         var replacement: Data?
+        var tail: Data?
+        var insertions = [Int:Data]()
         var permutation: [Int]?
     }
     private let root = Node()
@@ -27,11 +29,11 @@ final class MohoSplice {
         guard !path.isEmpty, count < 40_000 else { throw Failure.budget }
         var node = root
         for key in path {
-            guard node.replacement == nil else { throw Failure.collision }
+            guard node.replacement == nil, node.tail == nil else { throw Failure.collision }
             if node.children[key] == nil { node.children[key] = Node() }
             node = node.children[key]!
         }
-        guard node.replacement == nil, node.permutation == nil else { throw Failure.collision }
+        guard node.replacement == nil, node.tail == nil, node.permutation == nil else { throw Failure.collision }
         return node
     }
 
@@ -40,18 +42,52 @@ final class MohoSplice {
     func reorder(_ path: [String], sourceIndices: [Int]) throws {
         guard (2...1024).contains(sourceIndices.count), Set(sourceIndices) == Set(sourceIndices.indices),
               sourceIndices != Array(sourceIndices.indices) else { throw Failure.structure }
-        try locate(path).permutation = sourceIndices
+        let node = try locate(path)
+        guard node.insertions.isEmpty else { throw Failure.collision }
+        node.permutation = sourceIndices
         count += 1
     }
 
     func replace(_ path: [String], _ new: Any) throws {
         let node = try locate(path)
-        guard node.children.isEmpty else { throw Failure.collision }
+        guard node.children.isEmpty, node.insertions.isEmpty else { throw Failure.collision }
         let data = try JSONSerialization.data(withJSONObject: new, options: [.fragmentsAllowed, .withoutEscapingSlashes])
         bytesReserved += data.count
         guard bytesReserved <= MohoExchange.maxJSON else { throw Failure.budget }
         node.replacement = data
         count += 1
+    }
+
+    /// Replace the edited timeline entries without re-encoding the
+    /// original setup entry (an arbitrary valid JSON scalar or object).
+    func replaceArrayTail(_ path:[String], _ entries:[Any]) throws {
+        let node = try locate(path)
+        guard node.children.isEmpty, node.insertions.isEmpty else { throw Failure.collision }
+        let encoded = try JSONSerialization.data(withJSONObject:entries,options:[.sortedKeys,.withoutEscapingSlashes])
+        var tail = entries.isEmpty ? Data() : Data([44])
+        tail.append(contentsOf:encoded.dropFirst().dropLast())
+        bytesReserved += tail.count
+        guard bytesReserved <= MohoExchange.maxJSON else { throw Failure.budget }
+        node.tail = tail
+        count += 1
+    }
+
+    /// Insert after original array positions without rewriting either neighbor
+    /// or existing scalars; original indices are stable across all patches.
+    func insertArray(_ path:[String], after:[Int:[Any]]) throws {
+        let node = try locate(path)
+        guard node.insertions.isEmpty, !after.isEmpty else { throw Failure.collision }
+        guard after.count <= 40_000-count else { throw Failure.budget }
+        for (index,entries) in after {
+            guard index >= 0, !entries.isEmpty else { throw Failure.structure }
+            let values = try JSONSerialization.data(withJSONObject:entries,options:[.sortedKeys,.withoutEscapingSlashes])
+            var data = Data([44])
+            data.append(contentsOf:values.dropFirst().dropLast())
+            bytesReserved += data.count
+            guard bytesReserved <= MohoExchange.maxJSON else { throw Failure.budget }
+            node.insertions[index] = data
+            count += 1
+        }
     }
 
     private func spaces() {
@@ -123,7 +159,8 @@ final class MohoSplice {
         spaces()
         guard depth <= 96, pos < data.count else { throw Failure.syntax }
         let start = pos
-        if node?.permutation != nil && data[pos] != 91 { throw Failure.syntax }
+        if (node?.permutation != nil || node?.tail != nil || node?.insertions.isEmpty == false) && data[pos] != 91 { throw Failure.syntax }
+        var appendedSpan:Range<Int>?
         if take(123) {
             spaces()
             var keys = Set<String>()
@@ -145,6 +182,7 @@ final class MohoSplice {
         } else if take(91) {
             spaces()
             var index = 0, spans = [Range<Int>]()
+            var firstEnd:Int?
             let order = node?.permutation
             if !take(93) {
                 while true {
@@ -159,8 +197,19 @@ final class MohoSplice {
                         try copyOriginal(to: pos)
                         spans.append(lower..<output.count)
                     }
+                    let valueEnd = pos
+                    if let insertion = node?.insertions[index] {
+                        try copyOriginal(to:valueEnd)
+                        guard output.count + insertion.count <= MohoExchange.maxJSON else { throw Failure.budget }
+                        output.append(insertion)
+                        pending -= 1
+                    }
+                    if index == 0 { firstEnd = valueEnd }
                     index += 1; spaces()
-                    if take(93) { break }
+                    if take(93) {
+                        if let firstEnd { appendedSpan = firstEnd..<valueEnd }
+                        break
+                    }
                     guard take(44) else { throw Failure.syntax }
                 }
             }
@@ -169,6 +218,14 @@ final class MohoSplice {
         else {
             while pos < data.count && data[pos] > 32 && data[pos] != 44 && data[pos] != 93 && data[pos] != 125 { pos += 1 }
             guard pos > start else { throw Failure.syntax }
+        }
+        if let tail = node?.tail {
+            guard let span = appendedSpan else { throw Failure.syntax }
+            try copyOriginal(to:span.lowerBound)
+            guard output.count + tail.count <= MohoExchange.maxJSON else { throw Failure.budget }
+            output.append(tail)
+            copiedTo = span.upperBound
+            pending -= 1
         }
         if let bytes = node?.replacement {
             try copyOriginal(to: start)

@@ -215,3 +215,280 @@ public enum ProjectPack {
         return (candidate, files)
     }
 }
+
+extension ProjectPack {
+    /// Bound decoded storage and disallow compression, duplicate or unrecognized
+    /// members *before* using the common decoder on an app-written archive.
+    static func storedMemberNames(_ data:Data, byteLimit:Int, memberLimit:Int) throws -> Set<String> {
+        guard data.startIndex == 0, (22...byteLimit).contains(data.count) else { throw ZipReader.ZipError.corrupt("stored package") }
+        let end = data.count - 22
+        guard ZipReader.u32(data,end) == 0x06054b50, ZipReader.u16(data,end+20) == 0 else { throw ZipReader.ZipError.corrupt("stored package") }
+        let n = ZipReader.u16(data,end+10)
+        var pos = ZipReader.u32(data,end+16), remaining = data.count
+        guard (1...memberLimit).contains(n) else { throw ZipReader.ZipError.corrupt("stored package") }
+        var names = Set<String>()
+        for _ in 0..<n {
+            guard pos + 46 <= end, ZipReader.u32(data,pos) == 0x02014b50,
+                  ZipReader.u16(data,pos+10) == 0 else { throw ZipReader.ZipError.corrupt("stored package") }
+            let size = ZipReader.u32(data,pos+20), len = ZipReader.u16(data,pos+28)
+            guard size == ZipReader.u32(data,pos+24), size > 0, size <= remaining,
+                  pos+46+len <= end, let name = String(data:data[(pos+46)..<(pos+46+len)],encoding:.utf8),
+                  names.insert(name).inserted, name == "project.json" || name.hasPrefix("audio/") || name.hasPrefix("mixer/")
+            else { throw ZipReader.ZipError.corrupt("stored package") }
+            remaining -= size
+            pos += 46 + len + ZipReader.u16(data,pos+30) + ZipReader.u16(data,pos+32)
+        }
+        guard pos == end else { throw ZipReader.ZipError.corrupt("stored package") }
+        return names
+    }
+}
+
+extension FilmMaster {
+    /// Embedded masters retain their original byte and member budgets.
+    static func unpack(_ data: Data, in host: Project) throws -> (Project,Data?) {
+        guard let names = try? ProjectPack.storedMemberNames(data,byteLimit:FilmMaster.byteLimit,memberLimit:32)
+        else { throw Problem.source }
+        let (p,sound,name) = try ProjectPack.load(data)
+        guard p.filmMaster == nil else { throw Problem.nesting }
+        guard p.frameClock == host.frameClock, p.canvasWidth == host.canvasWidth, p.canvasHeight == host.canvasHeight else { throw Problem.format }
+        guard name == p.audio?.fileName, (sound == nil) == (p.audio == nil),
+              names.filter({ $0.hasPrefix("audio/") }).count == (p.audio == nil ? 0 : 1) else { throw Problem.source }
+        if let mix = p.audioArrangement, !mix.clips.isEmpty, !mix.isPublished(in:p) { throw Problem.mix }
+        return (p,sound)
+    }
+
+    /// Metadata preflight for one explicitly selected, already embedded
+    /// alternate. Never turn an authored audio filename into a URL here.
+    static func soundCapacity(_ source:Int,in host:Project) throws -> Int {
+        if source == 0 { return try audibleFrames(host) }
+        guard let master = host.filmMaster, (1...master.sources.count).contains(source)
+        else { throw Problem.source }
+        let bin = master.sources[source-1]
+        guard bin.hasAudio else { throw Problem.mix }
+        let (clip, sound) = try unpack(bin.pack,in:host)
+        guard sound != nil, try sourceFrames(clip) == bin.frames else { throw Problem.mix }
+        return try audibleFrames(clip)
+    }
+
+    /// A frame preview never plays sound or opens any file outside the
+    /// selected document. Stage/render preflight use the same pack validator.
+    static func picture(project:Project, frame:Int) throws -> (project:Project,time:Double) {
+        guard let master = project.filmMaster, let row = master.index(at:frame) else { throw Problem.range }
+        let source:Project
+        if row.source == 0 {
+            var copy = project; copy.filmMaster = nil; source = copy
+        } else {
+            guard (1...master.sources.count).contains(row.source) else { throw Problem.source }
+            let bin = master.sources[row.source-1]
+            let (picture,sound) = try unpack(bin.pack,in:project)
+            guard try FilmMaster.sourceFrames(picture) == bin.frames,
+                  (sound != nil) == bin.hasAudio else { throw Problem.source }
+            source = picture
+        }
+        guard (0..<(try FilmMaster.sourceFrames(source))).contains(row.frame) else { throw Problem.range }
+        return (source,source.frameClock.seconds(row.frame))
+    }
+
+}
+
+extension Project {
+    /// Common source handles for a linked picture/sound slip. The cut's
+    /// base clock also has to fit, even when both tracks use alternates.
+    /// Validate the selected embedded sources, never filenames from the EDL.
+    func masterSlipRange(at index:Int) throws -> ClosedRange<Int> {
+        guard let m = filmMaster, m.cuts.indices.contains(index) else { throw FilmMaster.Problem.range }
+        try m.validate(in:self)
+        let c = m.cuts[index]
+        let local = try FilmMaster.sourceFrames(self)
+        func frames(_ id:Int) -> Int { id == 0 ? local : m.sources[id-1].frames }
+        var sound = min(frames(c.soundSource),c.soundTake?.limit ?? frames(c.soundSource))
+        let first = m.cuts.prefix(index).reduce(0) { $0+$1.count }
+        let picture = try FilmMaster.picture(project:self,frame:first).project
+        // Match export: an unprinted timeline is not an intentionally
+        // silent source. Reuse the verified pack if both takes are linked.
+        if c.gain > 0 || c.soundTake != nil {
+            let track:Project
+            if c.soundSource == c.pictureSource { track = picture }
+            else if c.soundSource == 0 { track = self }
+            else {
+                let bin = m.sources[c.soundSource-1]
+                let (clip, bytes) = try FilmMaster.unpack(bin.pack,in:self)
+                guard try FilmMaster.sourceFrames(clip) == bin.frames, (bytes != nil) == bin.hasAudio
+                else { throw FilmMaster.Problem.source }
+                track = clip
+            }
+            if let mix = track.audioArrangement, !mix.clips.isEmpty, !mix.isPublished(in:track) {
+                throw FilmMaster.Problem.mix
+            }
+            if c.soundTake != nil || track.audio != nil {
+                sound = min(sound,try FilmMaster.audibleFrames(track))
+            }
+        }
+        let earlier = min(1200,c.start,c.pictureStart,c.soundStart-c.lead)
+        let later = min(1200,frames(c.source)-c.start-c.count,
+                        frames(c.pictureSource)-c.pictureStart-c.count,
+                        sound-c.soundStart-c.count-c.tail)
+        // Never make a formerly padded legacy take appear to have handles.
+        guard earlier >= 0, later >= 0 else { throw FilmMaster.Problem.range }
+        return (-earlier)...later
+    }
+
+    /// Slip shifts the accessed source window, NOT either edit point. Both
+    /// alternate take offsets are relative to start; changing them as well
+    /// would silently advance an alternate a second time.
+    mutating func masterSlip(at index:Int, by frames:Int) throws {
+        guard frames != 0, (-1200...1200).contains(frames),
+              try masterSlipRange(at:index).contains(frames) else { throw FilmMaster.Problem.range }
+        try editFilmMaster { $0.cuts[index].start += frames }
+    }
+}
+
+extension Project {
+    /// A non-ripple, three-point overwrite. Timeline In/Out fixes the
+    /// duration; one source In selects perfectly linked picture and sound.
+    /// There is no public intermediate deletion or change to source media.
+    mutating func masterOverwrite(_ range:Range<Int>, source:Int, start:Int) throws {
+        guard let old = filmMaster, !range.isEmpty, range.lowerBound >= 0,
+              range.upperBound <= old.frames, (0...old.sources.count).contains(source),
+              (0..<FrameClock.maxProductionFrames).contains(start)
+        else { throw FilmMaster.Problem.range }
+        try old.validate(in:self)
+        guard let first = old.index(at:range.lowerBound) else { throw FilmMaster.Problem.range }
+        let capacity = try FilmMaster.soundCapacity(source,in:self)
+        guard start < capacity, range.count <= capacity-start else { throw FilmMaster.Problem.mix }
+        var cut = FilmMaster.Cut(source:source,start:start,count:range.count,scene:old.cuts[first.cut].scene)
+        // Explicit linked audio requires usable source samples again on
+        // export; do not reintroduce legacy silent padding after an update.
+        cut.soundTake = .init(source:source,offset:0,limit:capacity)
+        var draft = self
+        if range.count == old.frames {
+            try draft.editFilmMaster { $0.cuts = [cut] }
+        } else {
+            try draft.masterExtract(range)
+            try draft.editFilmMaster { m in
+                var cursor = 0
+                var slot = 0
+                while slot < m.cuts.count && cursor < range.lowerBound {
+                    cursor += m.cuts[slot].count
+                    slot += 1
+                }
+                guard cursor == range.lowerBound else { throw FilmMaster.Problem.range }
+                m.cuts.insert(cut,at:slot)
+            }
+        }
+        guard draft.filmMaster?.frames == old.frames else { throw FilmMaster.Problem.range }
+        guard draft != self else { throw FilmMaster.Problem.noChange }
+        self = draft
+    }
+}
+
+
+extension Project {
+    /// Ripple-insert one synchronized, already staged A/V segment at an
+    /// exact *master frame*, not just an existing cut boundary. The suffix
+    /// shifts intact; this does not overwrite or alter either real source.
+    mutating func masterInsertSpan(before anchor:Int, source:Int, range:Range<Int>) throws {
+        guard let original = filmMaster, !original.cuts.isEmpty, (0...original.frames).contains(anchor),
+              (0...original.sources.count).contains(source), !range.isEmpty,
+              range.lowerBound >= 0, range.upperBound <= FrameClock.maxProductionFrames
+        else { throw FilmMaster.Problem.range }
+        try original.validate(in:self)
+        let capacity = try FilmMaster.soundCapacity(source,in:self)
+        guard range.upperBound <= capacity else { throw FilmMaster.Problem.mix }
+
+        var left = [FilmMaster.Cut](), right = [FilmMaster.Cut]()
+        if anchor == 0 { right = original.cuts }
+        else if anchor == original.frames { left = original.cuts }
+        else {
+            var a = self, b = self
+            try a.masterExtract(anchor..<original.frames)
+            try b.masterExtract(0..<anchor)
+            guard let before = a.filmMaster, let after = b.filmMaster,
+                  before.frames == anchor, after.frames == original.frames-anchor else { throw FilmMaster.Problem.range }
+            left = before.cuts; right = after.cuts
+        }
+        guard FilmMaster.protectsSectionEdges(left,head:true,tail:false),
+              FilmMaster.protectsSectionEdges(right,head:false,tail:true) else { throw FilmMaster.Problem.audio }
+        guard let scene = right.first?.scene ?? left.last?.scene else { throw FilmMaster.Problem.range }
+        var inserted = FilmMaster.Cut(source:source,start:range.lowerBound,count:range.count,scene:scene)
+        // The common mixer verifies the decoded, locked span instead of
+        // treating a genuinely short source as legacy silence.
+        inserted.soundTake = .init(source:source,offset:0,limit:capacity)
+        try editFilmMaster { $0.cuts = left + [inserted] + right }
+    }
+}
+
+
+extension FilmMaster {
+    static let liftGapName = "黑场（静音）"
+
+    private static func gapProject(in host:Project) throws -> Project {
+        var blank = Project(name:liftGapName)
+        blank.canvasWidth = host.canvasWidth; blank.canvasHeight = host.canvasHeight
+        try blank.setFrameRate(numerator:host.frameClock.numerator,denominator:host.frameClock.denominator)
+        blank.duration = 3600
+        blank.transparentBackground = false; blank.backgroundHex = "#000000"
+        return blank
+    }
+
+    static func isLiftGap(_ source:Source,in host:Project) -> Bool {
+        guard source.name == liftGapName, !source.hasAudio, source.pack.count <= 16_512,
+              let expected = try? gapProject(in:host),
+              let (actual,sound) = try? unpack(source.pack,in:host), sound == nil,
+              let frames = try? sourceFrames(actual), frames == source.frames else { return false }
+        return actual == expected
+    }
+
+    static func liftGap(in host:Project) throws -> Source {
+        let blank = try gapProject(in:host)
+        try ProjectFile.validate(blank)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let pack = try ZipWriter.projectLeaf(encoder.encode(blank))
+        return Source(name:liftGapName,frames:try sourceFrames(blank),hasAudio:false,pack:pack)
+    }
+}
+
+extension Project {
+    /// Two independently addressed ranges, committed together. A rejected
+    /// second range must never leave the first changed. Each uses the original
+    /// master clock because lift, unlike extract, never ripples time.
+    mutating func masterLift(_ ranges:[Range<Int>]) throws {
+        guard (1...2).contains(ranges.count), ranges.allSatisfy({ !$0.isEmpty }),
+              ranges.count == 1 || ranges[0].upperBound < ranges[1].lowerBound
+        else { throw FilmMaster.Problem.range }
+        var next = self
+        for range in ranges { try next.masterLift(range) }
+        self = next
+    }
+
+    /// Lift removes content but never time. The visible/audible gap is
+    /// represented as an ordinary frozen black shot, not source 0 or an
+    /// out-of-bounds/sentinel range. Older project readers see valid EDLs.
+    mutating func masterLift(_ range:Range<Int>) throws {
+        guard let old = filmMaster, !range.isEmpty, range.lowerBound >= 0,
+              range.upperBound <= old.frames, let first = old.index(at:range.lowerBound)
+        else { throw FilmMaster.Problem.range }
+        try old.validate(in:self)
+        var draft = self
+        if range.count < old.frames { try draft.masterExtract(range) }
+        try draft.editFilmMaster { m in
+            let id: Int
+            if let existing = m.sources.firstIndex(where:{ FilmMaster.isLiftGap($0,in:self) }) { id = existing+1 }
+            else {
+                m.sources.append(try FilmMaster.liftGap(in:self))
+                id = m.sources.count
+            }
+            var blank = FilmMaster.Cut(source:id,start:0,count:range.count,scene:old.cuts[first.cut].scene)
+            blank.gain = 0
+            if range.count == old.frames { m.cuts = [blank]; return }
+            var cursor = 0, slot = 0
+            while slot < m.cuts.count && cursor < range.lowerBound { cursor += m.cuts[slot].count; slot += 1 }
+            guard cursor == range.lowerBound else { throw FilmMaster.Problem.range }
+            m.cuts.insert(blank,at:slot)
+        }
+        guard draft.filmMaster?.frames == old.frames else { throw FilmMaster.Problem.range }
+        guard draft != self else { throw FilmMaster.Problem.noChange }
+        self = draft
+    }
+}

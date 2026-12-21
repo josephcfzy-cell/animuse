@@ -43,6 +43,7 @@ private struct WarpCageSheet: View {
     @State private var status = ""
     @State private var discard = false
     @State private var remove = false
+    @State private var customTopology = "0.5,0.5 | 0,2,4 2,3,4 3,1,4 1,0,4"
     private var edited: Bool { mesh != saved }
     private var track: WarpCage? { vm.project.layer(layerID)?.warpCage }
     private var hasKey: Bool { track?.keys.contains { abs($0.time-vm.currentTime) < 1e-7 } == true }
@@ -190,6 +191,23 @@ private struct WarpCageSheet: View {
                     .disabled(edited).accessibilityIdentifier("cage.columns")
                 Stepper("行数 \(m.rows)",value:Binding(get:{m.rows},set:{ reset(m.columns,$0) }),in:1...16)
                     .disabled(edited).accessibilityIdentifier("cage.rows")
+            }
+            if track == nil {
+                DisclosureGroup("自定义三角拓扑") {
+                    Text("先输入归一化内部点，再输入竖线 | 和三角面。四角 0 左上、1 右上、2 左下、3 右下；内部点从 4 开始。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextEditor(text:$customTopology).frame(minHeight:100)
+                        .font(.caption.monospaced()).autocorrectionDisabled()
+                        .accessibilityIdentifier("cage.custom.text")
+                    Button("预览自定义拓扑") {
+                        guard let layer = vm.project.layer(layerID) else { return }
+                        do {
+                            let next = try WarpCage.custom(bounds:layer.bounds,text:customTopology)
+                            _ = try WarpCageField(next,pose:vm.pose)
+                            mesh = next; pin = 4; face = 0; edge = 0; status = ""
+                        } catch { status = error.localizedDescription }
+                    }.accessibilityIdentifier("cage.custom.preview")
+                }.disabled(edited)
             }
             Text("\(m.columns)×\(m.rows) 初始网格 · \(m.rest.count) 点 · \(m.triangles.count/3) 面").font(.caption)
             if m.isPerspectiveQuad {

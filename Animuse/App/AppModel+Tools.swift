@@ -70,6 +70,12 @@ extension AppModel {
                 do {
                     var draft = project
                     if try snap.finish(in:&draft,selected:selection.layerID,epoch:documentEpoch,revision:revision,playhead:currentTime) {
+                        if correctPointPoseLayer == snap.layer, var live = project.layer(snap.layer),live.hasPointKeys,
+                           let i = draft.layerIndex(snap.layer),let art = draft.layers[i].vectorArt(at:currentTime),
+                           let point = PointEditing.points(in:art).first(where:{ $0.ref == snap.hit.ref }) {
+                            try live.correctAllPointPoses(point.ref,to:point.position,at:currentTime)
+                            draft.layers[i] = live
+                        }
                         mutate(label:"吸附节点",coalesce:0) { $0 = draft }
                     }
                 } catch { showToast(error.localizedDescription,error:true) }
@@ -193,6 +199,18 @@ extension AppModel {
         showToast("已恢复自动权重")
     }
 
+    func transferWeights(from id:UUID,to target:UUID) {
+        var draft = project
+        do {
+            let count = try draft.transferSkinPaint(from:id,to:target)
+            draft = try draft.reconcilingLiveRigEdit(from:project)
+            mutate(label:"迁移涂刷权重",coalesce:0) { $0 = draft }
+            showToast("已迁移 \(count) 个网格顶点的权重")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
     /// Auto weight the whole layer towards the chosen bone over a vertical band (AI uses the same path).
     func paintBand(_ bone: UUID, from f0: Double, to f1: Double) {
         guard let layer = selectedLayerForWeights, layer.boundBoneIDs.contains(bone), let i = project.layerIndex(layer.id) else { return }
@@ -242,13 +260,14 @@ extension AppModel {
         let ang = rng.next() * 2 * .pi, r = sqrt(rng.next()) * scatterRadius
         ps.scatterPoints = pts + [world + Vec2(cos(ang) * r, sin(ang) * r)]
         ps.count = ps.scatterPoints?.count ?? 0
-        mutate { p in p.layers[i].particle = ps }
+        updateOrdinaryParticle(ps,layer:layer.id)
     }
 
     // MARK: - Point editing
 
     var editableArt: VectorArt? {
-        guard case .layer(let id) = selection, let l = project.layer(id), l.kind == .vector, let art = l.art else { return nil }
+        guard case .layer(let id) = selection, let l = project.layer(id), l.kind == .vector, let art = l.art,
+              pose.switchDrawings[id] == nil else { return nil }
         if usePointGuide || l.hasPointRig || l.hasPointKeys || l.hasSmartShapes || l.hasCurvers || art.hasLiquidShapes || art.hasInk || art.hasPointLabels { return VectorPointPose(layer: l, pose: pose)?.canvas }
         return art
     }
@@ -266,6 +285,10 @@ extension AppModel {
         selectedPoint = nil
         pointGrabOffset = .zero
         guard case .layer(let id) = selection, let l = project.layer(id), l.kind == .vector, let art = l.art else { return }
+        guard pose.switchDrawings[id] == nil else {
+            showToast(CanvasSnap.PointProblem.switchTween.localizedDescription,error:true)
+            return
+        }
         if usePointGuide {
             do {
                 let stage = try CanvasSnap.PointStage(l,pose:pose)
@@ -347,6 +370,9 @@ extension AppModel {
     }
 
     private func movePointEdit(to world: Vec2) {
+        if case .layer(let id) = selection, pose.switchDrawings[id] != nil {
+            selectedPoint = nil; pointSnapDrag = nil; return
+        }
         if pointSnapDrag != nil || usePointGuide {
             do { try pointSnapDrag?.move(world) }
             catch { pointSnapDrag = nil; selectedPoint = nil; showToast(error.localizedDescription,error:true) }
@@ -364,9 +390,13 @@ extension AppModel {
                 let keyed = layer.hasPointKeys
                 // Reuse the welded-seam implementation for static operands;
                 // temporary keys never enter the project or undo history.
-                try layer.keyPoint(ref, to: local, at: t, easing: easing)
-                if layer.art?.hasLiquidShapes == true { _ = try layer.vectorArt(at: t)?.resolvingLiquidShapes() }
-                if !keyed { layer.bakePointShape(at: t) }
+                if keyed && correctPointPoseLayer == layer.id {
+                    try layer.correctAllPointPoses(ref,to:local,at:t)
+                } else {
+                    try layer.keyPoint(ref, to: local, at: t, easing: easing)
+                    if layer.art?.hasLiquidShapes == true { _ = try layer.vectorArt(at: t)?.resolvingLiquidShapes() }
+                    if !keyed { layer.bakePointShape(at: t) }
+                }
                 mutate(label: "拖动节点 · " + layer.name) { p in
                     if let i = p.layerIndex(layer.id) { p.layers[i] = layer }
                 }
@@ -463,7 +493,7 @@ extension AppModel {
         let names = ["起", "预备", "冲击", "跟随", "结束"]
         let name = project.markersList.count < names.count ? names[project.markersList.count] : "标记 \(project.markersList.count + 1)"
         mutate { $0.addMarker(time: currentTime, name: name) }
-        selectedMarker = project.sortedMarkers.first { abs($0.time - currentTime) < 1.0 / 30.0 }?.id
+        selectedMarker = project.sortedMarkers.first { abs($0.time - currentTime) <= 1e-8 }?.id
         showToast("已添加标记 @\(String(format: "%.2f", currentTime))s")
     }
 

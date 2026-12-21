@@ -3,6 +3,7 @@ import Foundation
 extension StudioChatTests {
     @MainActor static func toolFinder21() async throws {
         let initial = total, previous = failures.count
+        try restrictedAgentEditDirectory()
         let all = StudioToolFinder.entries
         check(Set(all.map(\.id)) == Set(StudioToolScope.contracts.keys),"A05 finder indexed exactly executable scoped edits")
         check(!all.contains { ActionApplier.appPresets.contains($0.id) },"A05 finder excludes authority-bearing effects")
@@ -90,6 +91,54 @@ extension StudioChatTests {
         }
         #endif
         if failures.count == previous { print("PASS A05 Finder: \(total-initial) checks; local read-only search/gates, exact aliases, same typed transaction and native reopen.") }
+    }
+
+    @MainActor private static func restrictedAgentEditDirectory() throws {
+        let project = Project()
+        let restricted:Set<String> = ["remove","template","media_detach"]
+        let manifest = try JSONSerialization.jsonObject(with:Data(StudioInventory.manifest(project).utf8)) as? [String:Any]
+        check(manifest?["excludedAgentEditToolIDs"] as? [String] == restricted.sorted(),
+              "A05 manifest distinguishes generic Agent from explicit requests")
+        let blocked = StudioToolFinder.entries.filter { !StudioToolScope.allowsAgentEdit($0.id) }
+        check(Set(blocked.map(\.id)) == restricted,"A05 no wider privilege change")
+        for id in restricted.sorted() {
+            let item = StudioDirectory.items.first { $0.id == id }
+            let note = StudioToolScope.separateRequestNote
+            check(item?.separateRequest == true && item?.description.contains(note) == true &&
+                  StudioToolFinder.report(id,project:project).contains(note),"A05 separate request label " + id)
+            let detail = try JSONSerialization.jsonObject(with:Data(StudioToolScope.detail(id,in:project).utf8)) as? [String:Any]
+            check(detail?["agentApplyEdit"] as? Bool == false && detail?["requiresReview"] as? Bool == true,
+                  "A05 separate request retains review " + id)
+            if case .selected(let scope) = StudioToolScope.parse("仅用工具 " + id + "：请核对目标") {
+                check(scope.ids == [id],"A05 explicit selector survives " + id)
+            } else { check(false,"A05 lost explicit selector " + id) }
+            #if ANIMUSE_CONTROLLER_HOST
+            var stage = AnimationAgent.Stage(project:project,goal:"检查工具",at:0)
+            func call(_ name:String,_ arguments:[String:Any]) throws -> StudioToolCall {
+                try StudioToolCall(id:UUID().uuidString,name:name,arguments:arguments)
+            }
+            var route:String?
+            var page = 1, limit = 1
+            while page <= limit {
+                let result = stage.read(try call("find_capabilities",["query":id,"page":page]))
+                limit = result["page_count"] as? Int ?? 0
+                let items = result["items"] as? [[String:Any]] ?? []
+                if let row = items.first(where:{ $0["id"] as? String == id }) {
+                    route = row["route"] as? String; break
+                }
+                page += 1
+            }
+            check(route == "local_only","A05 not offered as generic edit " + id)
+            let list = stage.read(try call("find_tools",["query":id,"page":1]))
+            let expected = StudioToolFinder.matches(id).filter { !restricted.contains($0.id) }
+            let ids = (list["tools"] as? [[String:String]])?.compactMap { $0["id"] }
+            check(list["total"] as? Int == expected.count && ids == expected.prefix(8).map(\.id),
+                  "A05 excludes before pagination " + id)
+            let described = stage.read(try call("describe_tool",["id":id,"page":1]))
+            check(described["ok"] as? Bool == false && !stage.discovered.contains(id) && stage.draft == project,
+                  "A05 no generic grant by guessed ID " + id)
+            #endif
+        }
     }
 
     private static func XCToolPlan(_ text:String) throws -> ActionSpec {

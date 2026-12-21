@@ -54,7 +54,10 @@ extension StudioPhrases {
             a.preset = "ink_stop"; a.start = Double(m[1]) ?? 0; a.shape = m[2] == "基准笔触" ? "base" : "key"
             target(m,at:3); a.to = Double(m[5]) ?? .nan; a.value = Double(m[6]) ?? .nan; a.color = m[7]; return a
         }
-        let progress = time + #"(?:动态描边|描边进度)\s*"# + shape + #"\s+"# + n + #"\s*(?:到|至|,|，)\s*"# + n
+        // Native Moho drawing names often contain spaces. Keep the
+        // trailing shape number and two endpoints mandatory and anchored.
+        let exposureShape = #"([^,，、;/\\；\n]{1,80}?)\s+([0-9]{1,5})"#
+        let progress = time + #"(?:动态描边|描边进度)\s*"# + exposureShape + #"\s+"# + n + #"\s*(?:到|至|,|，)\s*"# + n
         let route = #"(?:\s+线宽\s*"# + n + #")?(?:\s+(连续正写|连续反写|分笔正写|分笔反写|分笔交替)(?:\s+错峰\s*"# + n + #")?)?"#
         if let m = match(progress + route, t) {
             a.preset = "ink_key"; a.start = Double(m[1]) ?? 0; target(m,at:2)
@@ -86,7 +89,8 @@ extension StudioPhrases {
             a.size = Double(m[3]) ?? .nan; a.x = Double(m[4]) ?? .nan; a.y = Double(m[5]) ?? .nan
             a.to = Double(m[6]) ?? .nan; a.value = Double(m[7]) ?? .nan; return a
         }
-        if let m = match(#"(隐藏|显示)线段\s*"# + anchor,t) {
+        let inkEdge = exposureShape + #"\s*[:：]\s*([0-9]{1,5})"#
+        if let m = match(#"(隐藏|显示)线段\s*"# + inkEdge,t) {
             a.preset = "ink_edge"; a.hint = m[1] == "隐藏" ? "hide" : "show"
             target(m,at:2); a.to = Double(m[4]) ?? .nan; return a
         }
@@ -110,6 +114,10 @@ extension StudioPhrases {
             a.preset = "vector_bucket"; a.target = m[2]; a.x = Double(m[3]) ?? .nan; a.y = Double(m[4]) ?? .nan
             a.shape = ["原线填色":"vector","跨层描摹":"visible","可见层填色":"visible","画面描摹":"canvas"][m[1]] ?? ""
             a.value = Double(m[5]) ?? .nan; a.color = m[6]; return a
+        }
+        if let m = match(#"(闭环原线填色|微缝原线填色)\s*"# + name + #"\s+"# + pair + #"\s+(#[A-Fa-f0-9]{6})"#,t) {
+            a.preset = "vector_bucket"; a.shape = m[1] == "微缝原线填色" ? "seam" : "ring"; a.target = m[2]
+            a.x = Double(m[3]) ?? .nan; a.y = Double(m[4]) ?? .nan; a.color = m[5]; return a
         }
         if let m = match(#"固定填色\s*"# + name + #"\s+"# + pair,t) {
             a.preset = "vector_bucket"; a.shape = "bake"; a.target = m[1]
@@ -176,8 +184,13 @@ extension StudioSuite {
     /// through the real, revision-bound native preview.
     static func refusal(_ plan: PlanSpec, prompt: String, denied: Bool) -> String? {
         let studio = plan.actions.filter { edits.contains($0.preset) }
-        guard !studio.isEmpty else { return nil }
         let s = prompt.lowercased().filter { !$0.isWhitespace }
+        if s.hasPrefix("微缝原线填色") || studio.contains(where:{ $0.preset == "vector_bucket" && $0.shape == "seam" }) {
+            guard !plan.clearFirst, plan.actions.count == 1, let action = studio.first,
+                  action.preset == "vector_bucket", action.shape == "seam", bucketRequested(action,by:prompt)
+            else { return "请单独指定微缝原线填色，例如「微缝原线填色 线稿 40,30 #825AD9」。不自动改为描摹或焊接。" }
+        }
+        guard !studio.isEmpty else { return nil }
         if denied || ["无需","不必","不要","禁止","不允许","donot","never"].contains(where:s.contains) {
             return "没有执行编辑。请单独指定需要的操作。"
         }
@@ -223,6 +236,12 @@ extension StudioSuite {
         let mode: String
         switch (a.preset,a.shape) {
         case ("vector_bucket",""): mode = #"(?:矢量填色|油漆桶|本层描摹|(?<!原线)(?<!可见层)(?<!联动)(?<!固定)填色|填充|bucket|flood\s*fill)"#
+        case ("vector_bucket","ring"), ("vector_bucket","seam"):
+            let exact = prompt.trimmingCharacters(in:.whitespacesAndNewlines)
+            let operation = a.shape == "seam" ? "微缝原线填色" : "闭环原线填色"
+            let pattern = operation + #"\s*"# + layer + #"\s+"# + n + #"\s*[,，]\s*"# + n + #"\s+(#[A-Fa-f0-9]{6})"#
+            guard valid(a),let parsed = StudioPhrases.match(pattern,exact) else { return false }
+            return Double(parsed[1]) == a.x && Double(parsed[2]) == a.y && parsed[3].uppercased() == a.color.uppercased()
         case ("vector_bucket","linked"): mode = "联动填色"
         case ("vector_bucket","bake"):
             // A freeze removes a live dependency. Require the complete local

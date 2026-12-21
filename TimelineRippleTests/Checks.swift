@@ -316,4 +316,49 @@ do {
     }
     print("PASS R04 live ripple: preserve 49 weighted poses, 49 inverse poses, 3 atomic refusals, reopen.")
 }
+// A held skeleton selection and a compensated animated parent are real
+// project-time events, not source action keys. Check each surviving pose,
+// the join's event identity, repeatability and the saved project.
+do {
+    var source = Project(name:"Parent and alternate rig splice")
+    source.duration = 3; source.fps = 24
+    var carrier = Bone(name:"Carrier",head:Vec2(100,80))
+    carrier.anim.x.keys = [.init(time:0,value:0),.init(time:3,value:72)]
+    let prop = Bone(name:"Prop",head:Vec2(30,20))
+    let front = Bone(name:"Front",head:Vec2(160,90))
+    let side = Bone(name:"Side",head:Vec2(180,90))
+    source.bones = [carrier,prop,front,side]
+    let rig = try source.addRigSet(name:"Views",roots:[front.id,side.id])
+    let clock = source.frameClock
+    try IK.parentCut(boneID:prop.id,parentID:carrier.id,at:clock.seconds(24),in:&source)
+    try IK.parentCut(boneID:prop.id,parentID:nil,at:clock.seconds(42),in:&source)
+    try source.switchRig(id:rig,rootID:side.id,at:clock.seconds(24))
+    try source.switchRig(id:rig,rootID:front.id,at:clock.seconds(42))
+    let initial = source.rigSetList[0].switches
+    for (at,amount) in [(12,8),(24,6),(30,-16),(20,-22),(20,-8)] {
+        var edited = source, repeated = source
+        try TimelineRipple.apply(atFrame:at,frames:amount,in:&edited)
+        try TimelineRipple.apply(atFrame:at,frames:amount,in:&repeated)
+        check(edited == repeated,"held event remapping is deterministic")
+        check(try ProjectFile.decode(JSONEncoder().encode(edited)) == edited,"held event roundtrip")
+        let clock = edited.frameClock
+        for frame in 0..<Int((edited.duration*24).rounded()) {
+            let original = frame < at ? frame : amount > 0 ? max(at,frame-amount) : frame-amount
+            let a = Pose(project:source,time:clock.seconds(original))
+            let b = Pose(project:edited,time:clock.seconds(frame))
+            let before = a.boneWorld[prop.id]!, after = b.boneWorld[prop.id]!
+            for probe in [Vec2.zero,Vec2(10,0),Vec2(0,10)] {
+                check(before.apply(probe).distance(to:after.apply(probe)) < 1e-6,"parent basis follows splice \(at)/\(amount)/\(frame)")
+            }
+            check(source.rigSetList[0].activeRoot(at:clock.seconds(original)) ==
+                  edited.rigSetList[0].activeRoot(at:clock.seconds(frame)),"alternate rig follows splice")
+        }
+        check(Set(edited.rigSetList[0].switches.map(\.id)).isSubset(of:Set(initial.map(\.id))),"retain cut IDs")
+        if at == 20 && amount == -22 {
+            check(edited.rigSetList[0].switches.first?.id == initial[1].id,"surviving boundary event wins")
+            check(edited.bone(prop.id)?.parentCuts?.first?.parentID == nil,"release survives deletion join")
+        }
+    }
+    print("PASS local parent and alternate-rig event ripple")
+}
 print("PASS TimelineRipple: \(checks) assertions.")

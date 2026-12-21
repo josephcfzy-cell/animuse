@@ -17,6 +17,14 @@ final class Session {
     var pointGrabOffset = Vec2.zero
     var currentTime: Double = 0
     var pointMode: PointMode = .move
+    // The sail fixture exercises free drags in the points tool. Keep the
+    // real snap types and handlers in the build even with the guide off.
+    var activeCanvasSnap: CanvasSnap.Preset = .off
+    var pointSnapAxis: CanvasSnap.Axis = .xy
+    var pointSnapDrag: CanvasSnap.PointDrag?
+    var usePointGuide: Bool { pointMode == .move && activeCanvasSnap != .off }
+    var documentEpoch = UUID()
+    var revision = 0
     var isPlaying = false
     var toast = ""
     var selectedLayer: Layer? { if case .layer(let id) = selection { return project.layer(id) }; return nil }
@@ -37,7 +45,7 @@ echo '}' >> "$work/Session.swift"
     Animuse/UI/{PointAnimationControls,CanvasOverlay,PropertiesPanel}.swift \
     Animuse/App/{AppModel,AppModel+Tools}.swift Animuse/Render/{AssetCache,Renderer}.swift
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-3}" \
-    -o "$work/tests" Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,ZipReader,ZipWriter}.swift \
+    -o "$work/tests" Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,CanvasSnap,LayerBatch,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,ZipReader,ZipWriter}.swift \
     Animuse/Render/RenderInputs.swift "$work/Session.swift" PointAnimationTests/main.swift
 "$work/tests" "$out"
 if [[ ${POINT_PIXELS:-0} == 1 ]]; then python3 -B PointAnimationTests/pixels.py "$out"; fi

@@ -57,7 +57,7 @@ struct TimelineGraphEditor: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
         .presentationDetents([.large])
     }
 

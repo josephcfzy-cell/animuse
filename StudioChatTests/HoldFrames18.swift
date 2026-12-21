@@ -143,11 +143,17 @@ extension StudioChatTests {
         var bone = Bone(name:"旋转",head:Vec2(100,40),length:60)
         bone.anim.rotation.keys = [.init(time:0,value:-20),.init(time:1,value:45)]
         p.bones = [bone]; p.layers[0].boundBoneIDs = [bone.id]
-        for (text,tool) in [("导出 FBX 骨架",StudioTool.fbx),("导出带贴图的 FBX",.fbxArt),("打开面板 FBX 贴图动画",.fbxArt)] {
+        let clip = try ActionLibrary.capture(p, name:"演出", from:0, to:1)
+        try p.storeAction(clip)
+        for (text,tool) in [("导出 GLB 骨架动作库",StudioTool.glbRigActions), ("导出 GLB 动作库",.glbActions),
+                            ("打开面板 GLB 动作库",.glbActions), ("打开 GLB 交付",.glb),
+                            ("导出 GLB 矢量形状键",.glbMorphs), ("导出 GLB 矢量形状键动作库",.glbMorphActions),
+                            ("导出 GLB 形状键",.glbMorphs), ("导出 GLB 形状键动作库",.glbMorphActions),
+                            ("导出 FBX 骨架",StudioTool.fbx),("导出带贴图的 FBX",.fbxArt),("打开面板 FBX 贴图动画",.fbxArt)] {
             let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
             await vm.sendChat(text)
             guard let pending = vm.pendingStudioHandoff, case .tool(let proposed) = pending.kind else {
-                check(false,"O12 no FBX proposal " + text); continue
+                check(false,"O12 no engine proposal " + text); continue
             }
             check(proposed == tool && vm.lookupCount == 0 && vm.exportRequests.isEmpty && vm.project == p,
                   "O12 local-only, exact output scope " + text)
@@ -155,13 +161,13 @@ extension StudioChatTests {
             check(vm.pendingStudioHandoff == nil && vm.project == p && !vm.history.canUndo,
                   "O12 decline does not write " + text)
         }
-        for text in ["不要导出 FBX","导出 FBX；挥手","导出 FBX 到 /tmp/t.fbx","导入模型.fbx"] {
+        for text in ["导出 GLB 矢量形状键并上传","不要导出 GLB 矢量形状键动作库","导出 GLB 形状键到 /tmp/t.glb","不要导出 GLB 形状键动作库","不要导出 GLB 动作库","导出 GLB；挥手","导出 GLB 到 /tmp/t.glb","导入模型.glb","不要导出 FBX","导出 FBX；挥手","导出 FBX 到 /tmp/t.fbx","导入模型.fbx"] {
             let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
             await vm.sendChat(text)
             check(vm.lookupCount == 0 && vm.pendingStudioHandoff == nil && vm.pendingStudioReview == nil &&
                   vm.project == p && vm.exportRequests.isEmpty,"O12 ambiguous request must not export " + text)
         }
-        if failures.count == failed { print("PASS O12 FBX route: \(total-initial) request, refusal and cancellation assertions; save sheet not executed.") }
+        if failures.count == failed { print("PASS O12 GLB/FBX route: \(total-initial) request, refusal and cancellation assertions; save sheet not executed.") }
     }
     @MainActor private static func cadence24(_ original:Project) async throws {
         let initial = total, failed = failures.count

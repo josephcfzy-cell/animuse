@@ -84,10 +84,13 @@ struct LayersPanel: View {
             if vm.branchClipboard != nil {
                 Menu("粘贴分支（当前窗口）") { branchPasteButtons }
             }
-            Menu("添加角色") {
-                Button("Blob") { vm.addCharacter(CharacterSpec(preset: .blob, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
-                Button("Robot") { vm.addCharacter(CharacterSpec(preset: .robot, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
-                Button("Cat") { vm.addCharacter(CharacterSpec(preset: .cat, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
+            Menu("添加角色 · 原创") {
+                Button("从图片导入，再自动绑骨…") { vm.chatImportKind = "image" }
+                    .accessibilityIdentifier("layers.importCharacter")
+                Button("让 AI 画一个原创角色…") {
+                    vm.chatDraft = "画一个原创角色（写明外形、服装和颜色）：，按头、躯干、四肢分层并自动绑骨"
+                }
+                .accessibilityIdentifier("layers.aiCharacter")
             }
             Menu("添加道具") {
                 ForEach(PropFactory.names, id: \.self) { n in
@@ -102,6 +105,8 @@ struct LayersPanel: View {
                 Button("气泡") { vm.addParticles("bubbles") }
                 Button("爱心") { vm.addParticles("hearts") }
                 Button("萤火") { vm.addParticles("fireflies") }
+                Button("落叶") { vm.addParticles("leaves") }
+                Button("花瓣") { vm.addParticles("petals") }
             }
             Button("绘制几何形状…") {
                 geometryDraft = GeometryDraft(project: vm.project, document: vm.documentEpoch, revision: vm.revision)
@@ -493,6 +498,20 @@ struct LayersPanel: View {
                 Button("编辑形状描边…", systemImage: "pencil.line") {
                     outlineDraft = .init(layer: layer, epoch: vm.documentEpoch, revision: vm.revision)
                 }.accessibilityIdentifier("outline.open")
+            }
+            if layer.tags.contains(LiveCloth.enabled) {
+                let paused = layer.tags.contains(LiveCloth.paused)
+                Button(paused ? "启用实时布料" : "仅播放布料关键帧", systemImage:"wind") {
+                    vm.pause()
+                    guard vm.project.canEditLocalLayer(layer.id) else { return }
+                    vm.mutate(label:"实时布料",coalesce:0) { p in
+                        guard let i = p.layerIndex(layer.id) else { return }
+                        p.layers[i].tags.removeAll { $0 == LiveCloth.paused }
+                        if !paused { p.layers[i].tags.append(LiveCloth.paused) }
+                    }
+                }
+                .disabled(!vm.project.canEditLocalLayer(layer.id))
+                .accessibilityIdentifier("layer.liveCloth")
             }
             Button { openProduction([layer.id]) } label: {
                 Label("制作标签、注释和颜色…", systemImage: "tag")

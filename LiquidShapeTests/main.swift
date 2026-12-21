@@ -1,5 +1,29 @@
 import Foundation
 
+// A compound closed operand is one editable shape, not a flattened image.
+do {
+    let outer = VectorShape(fillHex:"#FFCC00",commands:Shapes.rect(Rect(minX:0,minY:0,maxX:160,maxY:160)))
+    let source = VectorArt(shapes:[outer])
+    var l = Layer(name:"Compound",kind:.vector,art:source,bounds:source.bounds)
+    let path = "M10,10 L140,10 L140,140 L10,140 Z M50,50 L50,100 L100,100 L100,50 Z"
+    try l.appendLiquidPath(path,fill:"#0000FF",operation:.clip)
+    precondition(l.art?.shapes[1].commands.count == 10)
+    let result = try l.art!.resolvingLiquidShapes()
+    precondition(!result.shapes[1].commands.isEmpty)
+    let saved = l
+    for bad in ["M0,0 L10,10","M0,0 L20,20 Z","M0,0 L10,10 Z extra","Mnan,0 L20,0 L20,20 Z"] {
+        do { try l.appendLiquidPath(bad,fill:"#112233",operation:.clip); preconditionFailure("accepted malformed compound path") }
+        catch {}
+        precondition(l == saved)
+    }
+    try l.appendLiquidPath("M10,40 C40,0,100,100,150,40",fill:"#00000000",stroke:"#FF0000",width:4,operation:.clipInk)
+    precondition(l.art?.shapes.last?.commands.count == 2)
+    var project = Project(name:"Compound clip")
+    project.layers = [l]
+    try ProjectFile.validate(project)
+    let decoded = try ProjectFile.decode(JSONEncoder().encode(project))
+    precondition(decoded == project)
+}
 let out = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
 func emit(_ p: Project, _ file: String) throws {

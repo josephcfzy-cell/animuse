@@ -75,7 +75,7 @@ extension AppModel {
             goTo = start
         case let .mute(id):
             let i = try index(id)
-            next.actionInstances?[i].muted.toggle()
+            try next.setActionInstanceMuted(id:id,muted:!next.actionInstanceList[i].muted)
         case let .move(id, delta):
             let i = try index(id)
             guard (delta == 1 || delta == -1), next.actionInstanceList.indices.contains(i + delta) else {

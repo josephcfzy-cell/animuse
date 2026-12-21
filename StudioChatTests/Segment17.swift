@@ -21,6 +21,8 @@ extension StudioChatTests {
 
     @MainActor static func segment17(session:URLSession) async throws {
         try await motion20(session:session)
+        try await staggerReview(session:session)
+        try await reboundReview()
         let originalCheckCount = total, previousFailures = failures.count
         var base = Project(name:"四路节奏 · 分段校准")
         base.canvasWidth = 240; base.canvasHeight = 160; base.fps = 24; base.duration = 3
@@ -240,6 +242,254 @@ extension StudioChatTests {
         if failures.count == failed {
             print("PASS T09 AI20: \(total-initial) checks; native draft and both production controllers, two mocked model adapters, precise readback, cancel/stale/undo, saved HTML and SVG.")
         }
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    static let staggerAction = #"{"preset":"curve_ease","target":"水青","from":1,"to":1,"shape":"stagger","value":4}"#
+    static let staggerWire = "{\"actions\":[" + staggerAction + "]}"
+
+    @MainActor private static func staggerReview(session:URLSession) async throws {
+        let initial = total, failed = failures.count
+        let goal = "曲线组缓动 水青 1到1秒 阶梯错动 4级"
+        let clear = "曲线组缓动 水青 1到1秒 取消阶梯错动"
+        var base = try MotionFixture.project()
+        base.layers[0].anim.x.keys[1].easing = .easeIn
+        let local = try await builtin(goal,base)
+        let exact = try PlanParser.parse(staggerWire)
+        check(local.actions == exact.actions && local.actions.count == 1,"stagger exact local action")
+        let brief = StudioDeviceBrief.make(prompt:goal,context:PlannerContext(project:base))
+        check(brief?.instructions.contains("customNoise|stagger") == true,"stagger discoverable on device")
+        check(StudioSuite.requiredNumbersByShape("curve_ease")?["stagger"] == ["from","to","value"],
+              "stagger mandatory fields published to Agent")
+        let missing = #"{"preset":"curve_ease","target":"水青","from":1,"to":1,"shape":"stagger"}"#
+        check((try? JSONDecoder().decode(ActionSpec.self,from:Data(missing.utf8))) == nil,"stagger missing count")
+        for count in [-1.0,0,1.5,129] {
+            var bad = exact
+            bad.actions[0].value = count
+            check(PreparedPlan(bad,project:base,at:0).editedProject == nil,"stagger invalid count \(count)")
+        }
+        var substituted = exact
+        substituted.actions[0].shape = "linear"; substituted.actions[0].value = 0
+        check(StudioActions.checkedModelPlan(substituted,prompt:goal).actions.isEmpty,
+              "ordinary ease cannot erase the original curve instead of staggering")
+        for provider in [CloudProvider.openAI,.anthropic] {
+            let planner = CloudPlanner(baseURL:"https://example.invalid/t09stagger/v1",apiKey:"fixture",
+                                       model:"fixture",provider:provider,session:session)
+            let cloud = try await planner.plan(prompt:goal,context:PlannerContext(project:base))
+            check(cloud.actions == exact.actions,"stagger intercepted planner \(provider)")
+            let wrong = try await planner.plan(prompt:clear,context:PlannerContext(project:base))
+            check(wrong.actions.isEmpty,"stagger set cannot substitute for restore \(provider)")
+        }
+        var expected = base
+        _ = try CurveStudio.apply(.stagger(steps:4),"水青",from:1,to:1,in:&expected)
+        let vm = AppModel(); vm.project = base
+        await vm.sendChat("预演：" + goal)
+        guard let preview = vm.pendingStudioReview else { check(false,"stagger preview"); return }
+        check(preview.proposed == expected && vm.project == base && !vm.history.canUndo,"stagger private preview")
+        vm.finishStudioReview(preview,apply:false)
+        check(vm.project == base && vm.pendingStudioReview == nil,"stagger preview cancelled")
+        await vm.sendChat("预演：" + goal)
+        guard let stale = vm.pendingStudioReview else { check(false,"stagger stale review"); return }
+        vm.revision += 1; vm.finishStudioReview(stale,apply:true)
+        check(vm.project == base && vm.lastStudioReceipt == nil,"stagger stale review refused")
+        await vm.sendChat("预演：" + goal)
+        guard let offer = vm.pendingStudioReview else { check(false,"stagger commit review"); return }
+        vm.finishStudioReview(offer,apply:true)
+        check(vm.project == expected && vm.history.undoStack.count == 1 &&
+              vm.lastStudioReceipt?.tools == ["curve_ease"],"stagger native and chat result")
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let digest = try await builtin("检查曲线组",reopened)
+        if let query = digest.actions.first {
+            let status = StudioDiscovery.answer(query,in:reopened,at:1.375)
+            check(status.contains("阶梯错动 4 级 · easeIn"),"stagger readback retains original easing")
+        } else { check(false,"stagger readback query") }
+        let restored = try await edited(clear,reopened)
+        check(restored.layers == base.layers,"stagger clear via local chat restores all authored channels")
+        var history = vm.history
+        check(history.undo(current:vm.project,time:0)?.0 == base,"stagger undo restores group and channels")
+        check(history.redo(current:base,time:0)?.0 == expected,"stagger redo")
+        try staggerStage(base:base,goal:goal,expected:expected)
+        await curveOverlayAgentWire(base:base,goal:goal,expected:expected,actionJSON:staggerAction)
+        if failures.count == failed {
+            print("PASS T09 STAGGER Agent: \(total-initial) checks, planner fixtures, chat, inspection, cancellation, history and private Agent stage.")
+        }
+    }
+
+    @MainActor private static func staggerStage(base:Project,goal:String,expected:Project) throws {
+        func call(_ name:String,_ args:[String:Any]) throws -> StudioToolCall {
+            try .init(id:"stagger",name:name,arguments:args)
+        }
+        var stage = AnimationAgent.Stage(project:base,goal:goal,at:0)
+        let read = try call("inspect_curve_value",["channel":"layer:水青:x","time":1.375])
+        let before = stage.read(read)
+        check(before["stagger_steps"] as? Int == 0,"Agent sees original curve")
+        let contract = stage.read(try call("describe_tool",["id":"curve_ease","page":1]))
+        if let pages = contract["pages"] as? Int,pages > 1 {
+            for page in 2...pages {
+                let reply = stage.read(try call("describe_tool",["id":"curve_ease","page":page]))
+                check(reply["ok"] as? Bool == true,"Agent sees whole curve contract")
+            }
+        }
+        var rejected = stage
+        let swapped = staggerAction.replacingOccurrences(of:"\"value\":4",with:"\"value\":8")
+        let wrong = try call("apply_edit",["action_json":swapped])
+        check(rejected.prepare(wrong) == nil && rejected.draft == base,"Agent cannot swap stagger count")
+        let write = try call("apply_edit",["action_json":staggerAction])
+        guard let plan = stage.prepare(write) else { check(false,"Agent stagger preparation"); return }
+        let proposal = PreparedPlan(plan,project:stage.draft,at:0)
+        let receipt = stage.receive(proposal,requested:plan)
+        check(receipt["ok"] as? Bool == true && stage.draft == expected && !stage.checkedAfterEdit,
+              "Agent native result, still needs inspection")
+        let after = stage.read(read)
+        let target = 24.0 + 88.0/64.0  // easeIn on the plateau at 1.25, not 1.375
+        check(after["base_easing"] as? String == "easeIn" && after["segment_motion"] as? String == "stagger" &&
+              after["stagger_steps"] as? Int == 4 && after["authored"] as? Double == target &&
+              after["evaluated"] as? Double == target && after["pixel_verified"] as? Bool == false,
+              "Agent observes both the authored step and its actual layer-local evaluation")
+        let finish = try call("finish_task",["outcome":"complete","note":"已按原缓动预演四级阶梯错动"])
+        check(stage.read(finish)["ok"] as? Bool == false && stage.sealed() == nil,
+              "one scalar sample cannot prove every changed key")
+        let other = stage.read(try call("inspect_curve_stagger",["group":"琥珀"]))
+        check(other["ok"] as? Bool == false,"unrelated curve group cannot verify the edit")
+        let proof = stage.read(try call("inspect_curve_stagger",["group":"水青"]))
+        check(proof["verified"] as? Bool == true && proof["changed_keys"] as? Int == 1 &&
+              proof["base_curves_preserved"] as? Bool == true,"exact private native stagger replay")
+        check(stage.read(finish)["ok"] as? Bool == true && stage.sealed()?.editedProject == expected,
+              "Agent offers native stagger candidate for local review")
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor private static func reboundReview() async throws {
+        let start = total, failed = failures.count
+        let source = try MotionFixture.project()
+        let prefix = "曲线组缓动 水青 1到1秒 "
+        let bounce = #"{"preset":"curve_ease","target":"水青","from":1,"to":1,"shape":"customBounce","value":4,"x":0.75}"#
+        let elastic = #"{"preset":"curve_ease","target":"水青","from":1,"to":1,"shape":"customElastic","value":0.25,"hint":"reverse"}"#
+        let clear = #"{"preset":"curve_ease","target":"水青","from":1,"to":1,"shape":"clearRebound"}"#
+        let fields = StudioSuite.requiredNumbersByShape("curve_ease")
+        check(fields?["customBounce"] == ["from","to","value","x"] &&
+              fields?["customElastic"] == ["from","to","value"],"Agent lists mandatory rebound fields")
+        for raw in [bounce.replacingOccurrences(of:",\"x\":0.75",with:""),
+                    elastic.replacingOccurrences(of:",\"hint\":\"reverse\"",with:""),
+                    elastic.replacingOccurrences(of:"reverse",with:"backwards"),
+                    clear.replacingOccurrences(of:",\"from\":1",with:"")] {
+            check((try? JSONDecoder().decode(ActionSpec.self,from:Data(raw.utf8))) == nil,"reject missing or invalid rebound fields")
+        }
+        for text in ["自定义弹跳 0次 高度比0.75","自定义弹跳 3次 高度比1.2","自定义弹性 幅度0.25",
+                     "自定义弹性 幅度1.5 反向","clearRebound","自定义弹性 幅度0.25 正向 附加"] {
+            check(StudioPhrases.plan(prefix+text)?.actions.isEmpty != false,"reject incomplete rebound "+text)
+        }
+        let cases:[(String,String,SegmentMotion?)] = [
+            ("自定义弹跳 4次 高度比0.75",bounce,.bounce(count:4,height:0.75)),
+            ("自定义弹性 幅度0.25 正向",elastic.replacingOccurrences(of:"reverse",with:"forward"),.elastic(amplitude:0.25,reverse:false)),
+            ("自定义弹性 幅度0.25 反向",elastic,.elastic(amplitude:0.25,reverse:true)),
+            ("取消自定义回弹",clear,nil)]
+        var base = source
+        for (phrase,raw,effect) in cases {
+            let goal = prefix+phrase, reply = try await builtin(goal,base)
+            let wire = try PlanParser.parse("{\"actions\":["+raw+"]}")
+            check(reply.actions.count == 1 && reply.actions == wire.actions,"same exact rebound via typed action and chat")
+            let prompt = StudioDeviceBrief.make(prompt:goal,context:PlannerContext(project:base))
+            check(prompt?.instructions.contains("customBounce|customElastic|clearRebound") == true,"whole rebound contract available")
+            var other = wire; other.actions[0].target = "琥珀"
+            check(StudioActions.checkedModelPlan(other,prompt:goal).actions.isEmpty,"wrong group rejected")
+            other = wire; other.actions[0].from = 0
+            check(StudioActions.checkedModelPlan(other,prompt:goal).actions.isEmpty,"wrong interval rejected")
+            other = wire; other.actions[0].shape = "easeOutBounce"; other.actions[0].x = 0
+            other.actions[0].value = 0; other.actions[0].hint = ""
+            check(StudioActions.checkedModelPlan(other,prompt:goal).actions.isEmpty,"fixed ease cannot replace user parameters")
+            if let effect {
+                other = wire
+                if effect.mode == .customBounce { other.actions[0].x = 0.25 }
+                else { other.actions[0].hint = effect.b == 1 ? "forward" : "reverse" }
+                check(StudioActions.checkedModelPlan(other,prompt:goal).actions.isEmpty,"reject changed height or direction")
+            }
+            var expected = base
+            _ = try CurveStudio.apply(.rebound(effect),"水青",from:1,to:1,in:&expected)
+            let vm = AppModel(); vm.project = base
+            await vm.sendChat("预演："+goal)
+            guard let first = vm.pendingStudioReview else { check(false,"missing native rebound review"); return }
+            check(first.proposed == expected && vm.project == base && !vm.history.canUndo,"private rebound draft")
+            vm.finishStudioReview(first,apply:false)
+            check(vm.project == base && vm.pendingStudioReview == nil,"cancel private rebound")
+            await vm.sendChat("预演："+goal)
+            guard let stale = vm.pendingStudioReview else { check(false,"missing stale rebound"); return }
+            vm.revision += 1; vm.finishStudioReview(stale,apply:true)
+            check(vm.project == base && !vm.history.canUndo,"stale rebound rejected")
+            await vm.sendChat("预演："+goal)
+            guard let current = vm.pendingStudioReview else { check(false,"missing rebound offer"); return }
+            vm.finishStudioReview(current,apply:true)
+            let opened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            check(opened == expected && vm.history.undoStack.count == 1 && vm.exportRequests.isEmpty,"one reopened rebound edit")
+            let track = opened.layers[0].anim.x
+            check(track.keys[1].motion == effect && track.keys[1].easing == .linear,"preserve linear base beneath overlay")
+            let plan = try MohoPreflight.actionScalarPlan([track],duration:opened.duration,clock:opened.frameClock)
+            check(plan?.samplesEveryFrame == (effect != nil),"Moho action uses dense samples only while overlay is present")
+            let warning = MohoPreflight.inspect(opened).findings.first { $0.code == "customRebound" }
+            check(effect == nil ? warning == nil : (warning?.level == .approximation && warning?.count == 1),
+                  "Moho preflight reports sampled curve without native parameter claim")
+            let visible = try StandaloneSVG.encode(opened,time:1.375)
+            let original = try StandaloneSVG.encode(source,time:1.375)
+            check((visible != original) == (effect != nil),"actual sampled SVG changes and restores")
+            try reboundStage(base:base,goal:goal,expected:expected,raw:raw,effect:effect)
+            await curveOverlayAgentWire(base:base,goal:goal,expected:expected,actionJSON:raw,rebound:effect?.mode.rawValue ?? "none")
+            vm.undo(); check(vm.project == base,"single undo restores previous overlay or original")
+            base = opened
+        }
+        check(base.layers == source.layers,"clearing rebound restores every layer and key")
+        if failures.count == failed { print("PASS T09 REBOUND Agent: \(total-start) explicit edits, review, reopen, three wire adapters and receipts.") }
+    }
+
+    @MainActor private static func reboundStage(base:Project,goal:String,expected:Project,raw:String,effect:SegmentMotion?) throws {
+        func call(_ name:String,_ args:[String:Any]) throws -> StudioToolCall {
+            try .init(id:"rebound",name:name,arguments:args)
+        }
+        var stage = AnimationAgent.Stage(project:base,goal:goal,at:0)
+        let sample = try call("inspect_curve_value",["channel":"layer:水青:x","time":1.375])
+        _ = stage.read(sample)
+        let contract = stage.read(try call("describe_tool",["id":"curve_ease","page":1]))
+        if let pages = contract["pages"] as? Int, pages > 1 {
+            for i in 2...pages { _ = stage.read(try call("describe_tool",["id":"curve_ease","page":i])) }
+        }
+        let inspect = try call("inspect_curve_rebound",["group":"水青"])
+        check(stage.read(inspect)["ok"] as? Bool == false,"no premature rebound receipt")
+        var refused = stage
+        let wrong = try call("apply_edit",["action_json":raw.replacingOccurrences(of:"水青",with:"琥珀")])
+        check(refused.prepare(wrong) == nil && refused.draft == base,"Agent cannot swap rebound target")
+        let write = try call("apply_edit",["action_json":raw])
+        guard let plan = stage.prepare(write) else { check(false,"Agent rebound preparation"); return }
+        let prepared = PreparedPlan(plan,project:stage.draft,at:0)
+        let edit = stage.receive(prepared,requested:plan)
+        check(edit["verify_with_inspect_curve_rebound"] as? [String:String] == ["group":"水青"] &&
+              stage.draft == expected,"rebound receipt returns exact address")
+        let state = stage.read(sample)
+        let mode = effect?.mode.rawValue ?? "none"
+        check(state["segment_motion"] as? String == mode && state["base_easing"] as? String == "linear" &&
+              state["authored"] as? Double == expected.layers[0].anim.x.value(at:1.375),"actual segment mode and authored value")
+        let finish = try call("finish_task",["outcome":"complete","note":"回弹参数已核实"])
+        check(stage.read(finish)["ok"] as? Bool == false && stage.sealed() == nil,"single sample insufficient")
+        let other = stage.read(try call("inspect_curve_rebound",["group":"琥珀"]))
+        let wrongKind = stage.read(try call("inspect_curve_stagger",["group":"水青"]))
+        check(other["ok"] as? Bool == false && wrongKind["ok"] as? Bool == false,"different group or mode invalid")
+        let proof = stage.read(inspect)
+        check(proof["verified"] as? Bool == true && proof["base_curves_preserved"] as? Bool == true &&
+              proof["changed_keys"] as? Int == 1 && proof["segment_motion"] as? String == mode &&
+              proof["pixel_verified"] as? Bool == false,"exact authoring replay, not a pixel claim")
+        for result in [proof,state] {
+            if effect?.mode == .customBounce {
+                check(result["bounce_count"] as? Int == 4 && result["height_ratio"] as? Double == 0.75,"read exact rebound ratio")
+            } else if let effect {
+                check(result["elastic_amplitude"] as? Double == 0.25 &&
+                      result["direction"] as? String == (effect.b == 1 ? "reverse" : "forward"),"read elastic direction")
+            } else { check(result["bounce_count"] == nil && result["elastic_amplitude"] == nil,"clear removes rebound fields") }
+        }
+        check(stage.read(finish)["ok"] as? Bool == true && stage.sealed()?.editedProject == expected,"verified rebound is reviewable")
     }
 }
 #endif

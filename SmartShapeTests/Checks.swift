@@ -241,7 +241,8 @@ let offsets: [SmartProperty: Double] = [
     .boneX: -8, .boneY: 15, .boneRotation: -20, .boneScaleX: -0.5, .boneScaleY: 0.8,
     .cameraX: 14, .cameraY: -3, .cameraZoom: 0.15
 ]
-for key in SmartProperty.allCases where !key.isPaint && key.optic == nil {
+check(offsets.count == 15)
+for key in SmartProperty.allCases where !key.isPaint && !key.isEffect && key.optic == nil && key != .layerVisibility {
     let target: UUID? = key.isCamera ? nil : key.isBone ? dest.id : key == .layerSwitch ? choice : id
     try props.setSmartChannel(target:target,driver:a,property:key,angle:60,delta:offsets[key]!)
 }
@@ -288,6 +289,280 @@ check(props.layers[0].smartShapes?.map(\.driver) == [b])
 check(props.layers[0].smartChannels?.map(\.driver) == [b])
 check(props.bones.last?.smartChannels == nil && props.camera.smartChannels == nil)
 try ProjectFile.validate(props)
+
+// Opt-in periodic scalar. Reference uses a forward-only 0…360 polygon,
+// independent of the production signed-remainder and interpolation paths.
+do {
+    var base = legacy
+    for (angle,x) in [(-180.0,8.0),(-90,-12),(90,24),(180,8)] {
+        try base.setSmartChannel(target:id,driver:a,property:.layerX,angle:angle,delta:x)
+    }
+    for s in [-1.0,1.0] {
+        try base.setSmartChannel(target:id,driver:a,property:.layerY,angle:180*s,delta:9*s)
+    }
+    let original = base.layers[0].smartChannels![0]
+    check(!original.fullTurn && original.canLoop)
+    near(SmartChannelTrack.sample([original],rotations:[a:270])[.layerX]!,8)
+    let oldWire = try JSONEncoder().encode(original)
+    check(!String(decoding:oldWire,as:UTF8.self).contains("fullTurnProperty"))
+    check(try JSONDecoder().decode(SmartChannelTrack.self,from:oldWire) == original)
+    reject { try base.keySmartDriver(driver:a,angle:720,time:1) }
+    reject { try base.setSmartFullTurn(target:id,driver:a,property:.layerY,enabled:true) }
+    reject { try base.setSmartFullTurn(target:id,driver:a,property:.layerOpacity,enabled:true) }
+
+    let editor = AppModel()
+    editor.project = base
+    try editor.commitSmartDial("360",epoch:editor.documentEpoch,revision:editor.revision) { draft in
+        try draft.setSmartFullTurn(target:id,driver:a,property:.layerX,enabled:true)
+    }
+    var scene = editor.project
+    check(editor.history.undo(current:scene,time:0)?.0 == base)
+    let track = scene.layers[0].smartChannels![0]
+    check(track.fullTurn && track.stops == original.stops)
+    check(SmartChannelTrack.remap([track],{ _ in b })?.first?.fullTurn == true)
+    for angle in [-720.0,-360,0,360,720,1080] { check(track.sampleAngle(angle) == 0) }
+    for angle in [-900.0,-540,-180,180,540,900] { check(track.sampleAngle(angle) == 180) }
+    for angle in [Double.nan,.infinity,-Double.infinity] {
+        check(SmartChannelTrack.sample([track],rotations:[a:angle]).isEmpty)
+    }
+    func reference(_ angle:Double) -> Double {
+        let x = angle - floor(angle / 360) * 360
+        let lut = [0.0,24,8,-12,0]
+        let i = min(3,Int(x / 90))
+        return lut[i] + (lut[i+1] - lut[i]) * ((x-Double(i*90))/90)
+    }
+    for tick in -2880...2880 {
+        let degrees = Double(tick)/2
+        let actual = SmartChannelTrack.sample([track],rotations:[a:degrees])[.layerX] ?? 0
+        near(actual,reference(degrees))
+    }
+    for corner in [-720.0,-540,-360,-180,0,180,360,540,720] {
+        for angle in [corner.nextDown,corner.nextUp,corner-1e-8,corner+1e-8] {
+            near(SmartChannelTrack.sample([track],rotations:[a:angle])[.layerX] ?? 0,reference(corner))
+        }
+    }
+    var imported = track
+    imported.stops[1].incoming = .init(hold:false,cp1:nil,cp2:nil,window:Vec2(0.3,0.7))
+    reject { try SmartChannelTrack.validate([imported],bones:[a],layer:slat) }
+    reject { _ = try JSONEncoder().encode(imported) }
+    let unchanged = scene
+    reject { try scene.setSmartChannel(target:id,driver:a,property:.layerX,angle:180,delta:7) }
+    reject { try scene.removeSmartChannel(target:id,driver:a,property:.layerX,angle:-180) }
+    reject { try scene.setSmartChannel(target:id,driver:a,property:.layerX,angle:25,delta:2,easing:.segmentStep) }
+    reject { try scene.keySmartDriver(driver:a,angle:3600.01,time:1) }
+    check(scene == unchanged)
+    var malformed = try JSONSerialization.jsonObject(with:JSONEncoder().encode(track)) as! [String:Any]
+    check(malformed["property"] == nil && malformed["fullTurnProperty"] as? String == "layerX")
+    for field in ["property","scopedProperty","scope"] {
+        var broken = malformed; broken[field] = "layerX"
+        reject { _ = try JSONDecoder().decode(SmartChannelTrack.self,from:JSONSerialization.data(withJSONObject:broken)) }
+    }
+    malformed["fullTurnProperty"] = "boneX"
+    reject { _ = try JSONDecoder().decode(SmartChannelTrack.self,from:JSONSerialization.data(withJSONObject:malformed)) }
+
+    // Mix a named action first, then wrap this one target, not its driver.
+    var take = scene, source = BoneAnimation()
+    source.rotation.setKey(time:0,value:0,easing:.linear)
+    source.rotation.setKey(time:2,value:-1440,easing:.linear)
+    let action = ActionClip(name:"Counterspin",duration:2,bones:[a:source],layers:[:])
+    try take.storeAction(action)
+    try take.linkAction(clipID:action.id,name:"half",start:0,duration:2,weight:0.5)
+    let sample = Pose(project:take,time:0.75)
+    near(sample.dialRotations[a]!, -270)
+    near(sample.layerTransform[id]!.apply(slat.pivot),slat.pivot + Vec2(24,-9))
+
+    try scene.keySmartDriver(driver:a,angle:-720,time:0)
+    try scene.keySmartDriver(driver:a,angle:720,time:2)
+    let restored = try ProjectFile.decode(JSONEncoder().encode(scene))
+    check(restored == scene)
+    for frame in 0...48 {
+        let pose = Pose(project:restored,time:Double(frame)/24)
+        let degrees = Double(frame*30-720)
+        near(pose.dialRotations[a]!,degrees)
+        near(pose.layerTransform[id]!.apply(slat.pivot),
+             slat.pivot + Vec2(reference(degrees),max(-9,min(9,degrees/20))))
+    }
+    try scene.setSmartFullTurn(target:id,driver:a,property:.layerX,enabled:false)
+    check(scene.layers == base.layers && scene.bones == restored.bones)
+    near(Pose(project:scene,time:2).layerTransform[id]!.apply(slat.pivot),slat.pivot + Vec2(8,9))
+}
+
+// A held Bool gate is independent of opacity, even when the same angle
+// also edits alpha. Neither interpolation nor a new frame may be invented.
+do {
+    var source = legacy
+    source.layers[0].anim.opacity.setKey(time:0,value:0.65)
+    try source.setSmartChannel(target:id,driver:a,property:.layerOpacity,angle:60,delta:0.2)
+    try source.keySmartDriver(driver:a,angle:-60,time:0)
+    try source.keySmartDriver(driver:a,angle:60,time:2)
+    let editor = AppModel()
+    editor.project = source
+    try editor.commitSmartDial("held visibility",epoch:editor.documentEpoch,revision:editor.revision) { trial in
+        for (angle,state) in [(15.0,0.0),(-60,1),(-45,0),(45,1)] {
+            try trial.setSmartChannel(target:id,driver:a,property:.layerVisibility,angle:angle,delta:state)
+        }
+    }
+    let saved = editor.project
+    check(editor.history.undo(current:saved,time:0)?.0 == source)
+    check(editor.history.redo(current:source,time:0)?.0 == saved)
+    let restored = try ProjectFile.decode(JSONEncoder().encode(saved))
+    check(restored == saved && restored.layers[0].anim == source.layers[0].anim)
+    let stops = restored.layers[0].smartChannels!.last!.stops
+    check(stops.map(\.angle) == [-60,-45,15,45] && stops.allSatisfy { $0.incoming?.hold == true })
+    let tracks = restored.layers[0].smartChannels
+    func gate(_ angle:Double) -> Double? {
+        SmartChannelTrack.sample(tracks,rotations:[a:angle])[.layerVisibility]
+    }
+    check(gate(0) == nil && gate(14.99999) == nil && gate(-44.99999) == nil)
+    check(gate(15) == 0 && gate(44.99999) == 0 && gate(45) == 1 && gate(165) == 1)
+    check(gate(-45) == 0 && gate(-59.99999) == 0 && gate(-60) == 1 && gate(-170) == 1)
+    check(SmartChannelTrack.sample(tracks,rotations:[b:60])[.layerVisibility] == nil)
+    for f in 0...48 {
+        let time = Double(f)/24, pose = Pose(project:restored,time:time)
+        let hide = (1...6).contains(f) || (30...41).contains(f)
+        let alpha = 0.65 + 0.2 * max(0,time-1)
+        near(pose.effectiveOpacity(restored.layers[0]), hide ? 0 : alpha)
+        near(pose.compositeMatteOpacity(restored.layers[0]),alpha)
+        let svg = try StandaloneSVG.encode(restored,time:time)
+        check(String(decoding:svg,as:UTF8.self).uppercased().contains("FFD851") == !hide,
+              "standalone artwork respects the same held exposure at frame \(f)")
+    }
+    var hidden = saved
+    hidden.layers[0].visible = false
+    check(!Pose(project:hidden,time:2).isVisible(hidden.layers[0]))
+    hidden.layers[0].visible = true
+    hidden.layers[0].timelineBlock = TimelineBlock(gates:[.init(time:1.75,shown:false)])
+    check(!Pose(project:hidden,time:2).isVisible(hidden.layers[0]))
+    let other = drawing("Other",[rectangle],order:2)
+    let parent = Layer(name:"Choice",kind:.switchLayer,childIDs:[other.id,id])
+    hidden = saved
+    hidden.layers[0].parentID = parent.id
+    hidden.layers += [other,parent]; hidden.layers[1].parentID = parent.id
+    check(!Pose(project:hidden,time:2).isVisible(hidden.layers[0]))
+    hidden.layers[2].anim.switchIndex.setKey(time:0,value:1)
+    check(Pose(project:hidden,time:2).isVisible(hidden.layers[0]))
+    hidden.layers[2].visible = false
+    check(!Pose(project:hidden,time:2).isVisible(hidden.layers[0]))
+    reject { try hidden.setSmartChannel(target:parent.id,driver:a,property:.layerVisibility,angle:15,delta:0) }
+    var test = saved
+    for invalid in [0.5,-1.0,2.0,.nan,.infinity] {
+        reject { try test.setSmartChannel(target:id,driver:a,property:.layerVisibility,angle:15,delta:invalid) }
+    }
+    reject { try test.setSmartChannel(target:id,driver:a,property:.layerVisibility,angle:15,delta:0,easing:.easeIn) }
+    reject { try test.setSmartChannel(target:id,driver:a,property:.layerVisibility,angle:15,delta:0,scope:.init(shape:0)) }
+    reject { try test.setSmartChannel(target:id,driver:b,property:.layerVisibility,angle:22,delta:1) }
+    check(test == saved)
+    test.layers[0].smartChannels![1].stops[0].incoming = nil
+    reject { _ = try ProjectFile.decode(JSONEncoder().encode(test)) }
+    test = saved
+    test.layers[0].smartChannels![1].stops[0].delta = 0.2
+    reject { _ = try ProjectFile.decode(JSONEncoder().encode(test)) }
+    test = saved
+    try test.removeSmartChannel(target:id,driver:a,property:.layerVisibility,angle:15)
+    check(Pose(project:test,time:1.5).isVisible(test.layers[0]))
+    check(!Pose(project:test,time:0.25).isVisible(test.layers[0]))
+    try test.removeSmartChannel(target:id,driver:a,property:.layerVisibility)
+    check(test == source)
+
+    // A same-document copy owns its remapped driver and its private eye;
+    // gate releases never punch through a private hidden frame.
+    var linked = saved
+    let root = Layer(name:"Rig",kind:.group,childIDs:[id])
+    linked.layers[0].parentID = root.id
+    linked.layers[0].order = 1
+    linked.layers.insert(root,at:0)
+    let wrapper = try linked.makeRigReference(to:root.id)
+    let link = linked.liveRigReferences[0]
+    let copy = link.layers[id]!, driver = link.bones[a]!
+    check(linked.layer(copy)?.smartChannels?.last?.driver == driver && driver != a)
+    check(!Pose(project:linked,time:1.5).isVisible(linked.layer(copy)!))
+    reject { try linked.setSmartChannel(target:copy,driver:a,property:.layerVisibility,angle:15,delta:1) }
+    try linked.editRigReferenceVisibility(wrapper,sourceLayer:id,edit:.key(frame:42,visible:false))
+    let base = linked
+    try linked.removeSmartChannel(target:id,driver:a,property:.layerVisibility,angle:15)
+    linked = try linked.reconcilingLiveRigEdit(from:base)
+    check(Pose(project:linked,time:1.5).isVisible(linked.layer(copy)!))
+    check(!Pose(project:linked,time:2).isVisible(linked.layer(copy)!))
+    check(Pose(project:linked,time:2).isVisible(linked.layer(id)!))
+    check(try ProjectFile.decode(JSONEncoder().encode(linked)) == linked)
+}
+
+// An actual three-stage control chain, additive drivers, saved source
+// keys, reordered storage and legacy feedback are independent of draw order.
+do {
+    var p = stage("Cascading dials")
+    var driver = Bone(name:"Driver",head:Vec2(10,10))
+    let follower = Bone(name:"Follower",head:Vec2(30,10))
+    let tip = Bone(name:"Tip",head:Vec2(50,10))
+    var extra = Bone(name:"Extra",head:Vec2(70,10))
+    driver.anim.rotation.setKey(time:0,value:60)
+    extra.anim.rotation.setKey(time:0,value:20)
+    p.bones = [tip,follower,extra,driver]
+    p.layers = [slat]
+    try p.setSmartChannel(target:follower.id,driver:driver.id,property:.boneRotation,angle:60,delta:30)
+    try p.setSmartChannel(target:follower.id,driver:extra.id,property:.boneRotation,angle:20,delta:10)
+    try p.setSmartChannel(target:tip.id,driver:follower.id,property:.boneRotation,angle:40,delta:-50)
+    try p.setSmartChannel(target:tip.id,driver:follower.id,property:.boneX,angle:40,delta:12)
+    try p.setSmartChannel(target:id,driver:tip.id,property:.layerX,angle:-50,delta:25)
+    let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+    check(saved == p)
+    for order in [p.bones,Array(p.bones.reversed())] {
+        p.bones = order
+        let pose = Pose(project:p,time:0)
+        near(pose.dialRotations[follower.id]!,40)
+        near(pose.dialRotations[tip.id]!,-50)
+        near(pose.boneHead(tip),tip.head+Vec2(12,0))
+        near(pose.layerTransform[id]!.apply(slat.pivot),slat.pivot+Vec2(25,0))
+        check(p.bone(follower.id)!.anim.rotation.isEmpty && p.bone(tip.id)!.anim.rotation.isEmpty)
+    }
+    let before = p
+    reject { try p.setSmartChannel(target:driver.id,driver:tip.id,property:.boneRotation,angle:-50,delta:10) }
+    check(before == p,"reject feedback transaction")
+    // Existing serialized feedback uses the original one-pass snapshot.
+    p.bones[p.boneIndex(driver.id)!].smartChannels = [
+        SmartChannelTrack(driver:tip.id,property:.boneRotation,stops:[.init(angle:-50,delta:10,easing:.linear)])
+    ]
+    let legacy = Pose(project:p,time:0)
+    near(legacy.dialRotations[driver.id]!,60)
+    near(legacy.dialRotations[follower.id]!,40)
+    near(legacy.dialRotations[tip.id]!,0)
+    try p.removeSmartChannel(target:driver.id,driver:tip.id,property:.boneRotation)
+    near(Pose(project:p,time:0).dialRotations[tip.id]!,-50)
+}
+
+// Subdivide an animated, signed multi-dial drawing without baking either
+// source point keys or smart-shape stops. Compare the actual corrected locus.
+do {
+    var source = rig
+    let original = source.layers[0].art!
+    var shifted = original
+    shifted.shapes[0].commands[1] = .line(original.shapes[0].commands[1].endPoint!+Vec2(24,-12))
+    try source.layers[0].keyVectorArt(shifted,at:2,easing:.linear)
+    let prior = source
+    let bone = Bone(name:"Rigid support",head:Vec2(20,20))
+    source.bones.append(bone)
+    source.layers[0].bindingMode = .rigid
+    source.layers[0].boundBoneIDs = [bone.id]
+    let bound = source
+    _ = try VectorAuthoring.apply(layerID:id,shape:0,operation:.split(command:1,t:0.375),time:0,keyed:false,in:&source)
+    check(source.layers[0].boundBoneIDs == [bone.id])
+    check(source.layers[0].pointAnimation?.keys.map(\.id) == prior.layers[0].pointAnimation?.keys.map(\.id))
+    check(source.layers[0].smartShapes?.map(\.driver) == prior.layers[0].smartShapes?.map(\.driver))
+    for frame in 0...48 {
+        let t = Double(frame)/24
+        let a = VectorPointPose(layer:bound.layers[0],pose:Pose(project:bound,time:t))!.posed.shapes[0].commands
+        let b = VectorPointPose(layer:source.layers[0],pose:Pose(project:source,time:t))!.posed.shapes[0].commands
+        near(b[0].endPoint!,a[0].endPoint!)
+        near(b[1].endPoint!,a[0].endPoint!.lerp(a[1].endPoint!,0.375))
+        near(b[2].endPoint!,a[1].endPoint!)
+    }
+    check(try ProjectFile.decode(JSONEncoder().encode(source)) == source)
+    var unsafe = bound
+    unsafe.layers[0].bindingMode = .smooth
+    let saved = unsafe
+    reject { _ = try VectorAuthoring.apply(layerID:id,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&unsafe) }
+    check(unsafe == saved)
+}
 
 // Link/clipboard cloning must map the controls, not depend on old UUIDs.
 var clone = stage("Copy")

@@ -13,6 +13,107 @@ enum StudioPhrases {
     }
 
     static func plan(_ prompt: String) -> PlanSpec? {
+        if StudioWeightTransfer.claims(prompt) {
+            guard let action = StudioWeightTransfer.command(prompt) else { return StudioToolScope.reply(StudioWeightTransfer.help) }
+            var result = PlanSpec(); result.title = StudioWeightTransfer().title; result.actions = [action]
+            return result
+        }
+        if StudioPlaneTravel.claims(prompt) {
+            guard let a = StudioPlaneTravel.command(prompt) else { return StudioToolScope.reply(StudioPlaneTravel.help) }
+            var result = PlanSpec(); result.title = "图层纵深"; result.actions = [a]
+            return result
+        }
+        if prompt.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("选点磁笔") {
+            guard let a = StudioInk.selectedCommand(prompt) else { return StudioToolScope.reply(StudioInk.selectedHelp) }
+            var result = PlanSpec(); result.title = "选点磁笔"; result.actions = [a]
+            return result
+        }
+        if StudioWorkspace.rigEditCommands.contains(where:prompt.hasPrefix) {
+            // User-authored source/alias labels may contain words such as
+            // “刷新引用”. Do not classify those data as an external command.
+            return StudioWorkspace.literalRigPlan(prompt) ?? StudioToolScope.reply(StudioWorkspace.rigEditHelp(prompt))
+        }
+        if StudioRigGroupEdit.claims(prompt) {
+            guard let a = StudioRigGroupEdit.command(prompt) else { return StudioToolScope.reply(StudioRigGroupEdit.help) }
+            var result = PlanSpec(); result.title = StudioRigGroupEdit().title; result.actions = [a]
+            return result
+        }
+        if StudioLayerCompUpdate.claims(prompt) {
+            guard let a = StudioLayerCompUpdate.command(prompt) else { return StudioToolScope.reply(StudioLayerCompUpdate.help) }
+            var result = PlanSpec(); result.title = StudioLayerCompUpdate().title; result.actions = [a]
+            return result
+        }
+        if StudioMasterLift.claims(prompt) {
+            guard let a = StudioMasterLift.command(prompt) else { return StudioToolScope.reply(StudioMasterLift.help) }
+            var result = PlanSpec(); result.title = StudioMasterLift().title; result.actions = [a]
+            return result
+        }
+        if StudioMasterInsertSpan.claims(prompt) {
+            guard let a = StudioMasterInsertSpan.command(prompt) else { return StudioToolScope.reply(StudioMasterInsertSpan.help) }
+            var result = PlanSpec(); result.title = StudioMasterInsertSpan().title; result.actions = [a]
+            return result
+        }
+        if StudioMasterRelocate.claims(prompt) {
+            guard let a = StudioMasterRelocate.command(prompt) else { return StudioToolScope.reply(StudioMasterRelocate.help) }
+            var result = PlanSpec(); result.title = StudioMasterRelocate().title; result.actions = [a]
+            return result
+        }
+        if StudioMasterOverwrite.claims(prompt) {
+            guard let a = StudioMasterOverwrite.command(prompt) else { return StudioToolScope.reply(StudioMasterOverwrite.help) }
+            var result = PlanSpec(); result.title = StudioMasterOverwrite().title; result.actions = [a]
+            return result
+        }
+        if StudioMasterExtract.claims(prompt) {
+            guard let a = StudioMasterExtract.command(prompt) else { return StudioToolScope.reply(StudioMasterExtract.help) }
+            var result = PlanSpec(); result.title = StudioMasterExtract().title; result.actions = [a]
+            return result
+        }
+        if StudioMasterSlip.claims(prompt) {
+            guard let a = StudioMasterSlip.command(prompt) else { return StudioToolScope.reply(StudioMasterSlip.help) }
+            var result = PlanSpec(); result.title = StudioMasterSlip().title; result.actions = [a]
+            return result
+        }
+        if StudioMasterSlide.claims(prompt) {
+            guard let a = StudioMasterSlide.command(prompt) else { return StudioToolScope.reply(StudioMasterSlide.help) }
+            var result = PlanSpec(); result.title = StudioMasterSlide().title; result.actions = [a]
+            return result
+        }
+        if StudioMasterRoll.claims(prompt) {
+            guard let a = StudioMasterRoll.command(prompt) else { return StudioToolScope.reply(StudioMasterRoll.help) }
+            var result = PlanSpec(); result.title = StudioMasterRoll().title; result.actions = [a]
+            return result
+        }
+        if StudioMasterSoundTake.claims(prompt) {
+            guard let a = StudioMasterSoundTake.command(prompt) else { return StudioToolScope.reply(StudioMasterSoundTake.help) }
+            var result = PlanSpec(); result.title = StudioMasterSoundTake().title; result.actions = [a]
+            return result
+        }
+        if StudioMasterPicture.claims(prompt) {
+            guard let a = StudioMasterPicture.command(prompt) else { return StudioToolScope.reply(StudioMasterPicture.help) }
+            var result = PlanSpec(); result.title = StudioMasterPicture().title; result.actions = [a]
+            return result
+        }
+        if StudioShotFraming.claims(prompt) {
+            guard let a = StudioShotFraming.command(prompt) else { return StudioToolScope.reply(StudioShotFraming.help) }
+            var result = PlanSpec(); result.title = StudioShotFraming().title; result.actions = [a]
+            return result
+        }
+        if StudioProduction.claimsWindow(prompt) {
+            guard let a = StudioProduction.windowCommand(prompt) else {
+                return StudioToolScope.reply(StudioProduction.windowHelp)
+            }
+            var result = PlanSpec(); result.title = "区间运动跟踪"; result.actions = [a]
+            return result
+        }
+        if StudioDynamics.claimsRebound(prompt) {
+            let text = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。.!！")))
+            guard text.utf8.count <= 2048, let a = command(text), StudioDynamics.isRebound(a) else {
+                return StudioToolScope.reply(StudioDynamics.reboundHelp)
+            }
+            var result = PlanSpec(); result.title = "曲线组回弹"; result.actions = [a]
+            return result
+        }
+        if let cycle = ScenePlanner.cyclePlan(prompt) { return cycle }
         if let lookup = StudioDiscovery.localPlan(prompt) { return lookup }
         if let qc = StudioPictureQC.natural(prompt) { return qc }
         if let files = StudioFileDesk.freePlan(prompt) { return files }
@@ -38,7 +139,9 @@ enum StudioPhrases {
                 // Never let an incomplete studio command fall through to a broad motion match.
                 if advanced {
                     plan.actions = []
-                    if StudioPointRig.mentions(text) {
+                    if StudioBoneSquashStretch.mentions(text) {
+                        plan.reply = StudioBoneSquashStretch.examples
+                    } else if StudioPointRig.mentions(text) {
                         plan.reply = "请核对形状、节点和骨骼名称。\n" + StudioPointRig.examples
                     } else if ["跟踪", "追踪", "稳像"].contains(where: { text.contains($0) }) {
                         plan.reply = "请指定已导入的序列、首帧归一化坐标和图层。例如：运动跟踪 序列 0.25,0.48 到 星星。可选后缀：遮挡补间最多3张（1–8，默认丢点即停）。"
@@ -64,6 +167,37 @@ enum StudioPhrases {
         return plan
     }
 
+    /// Keep one grammar for the original command and the body of a
+    /// frame-limited edit. Never recursively parse a general plan here.
+    static func tracking(_ t:String) -> ActionSpec? {
+        if StudioProduction.multiRequest(t) { return StudioProduction.multiCommand(t) }
+        let name = #"([\p{Han}A-Za-z0-9_.·#-]{1,80}?)"#
+        var a = ActionSpec()
+        let point = #"((?:0)?\.\d{1,12})\s*[,，]\s*((?:0)?\.\d{1,12})"#
+        let anchors = point + #"(?:\s*\+\s*"# + point + #")?"#
+        let recovery = #"(?:\s+遮挡补间最多\s*([1-8])\s*张)?"#
+        if let m = match(#"(运动跟踪|运动追踪|跟踪贴附|追踪贴附)\s*"# + name + #"\s+"# + anchors + #"\s*(?:到|至)\s*"# + name + recovery, t) {
+            a.value = Double(m[8]) ?? 0
+            a.preset = "track_motion"; a.switchTo = m[2]; a.target = m[7]
+            if !m[5].isEmpty {
+                a.moveX = Double(m[5]) ?? -1; a.moveY = Double(m[6]) ?? -1
+                guard a.moveX > 0, a.moveY > 0 else { return nil }
+            }
+            a.shape = m[1].contains("贴附") ? "pin" : "follow"
+            a.from = Double(m[3]) ?? -1; a.to = Double(m[4]) ?? -1; return a
+        }
+        if let m = match(#"(?:运动稳像|跟踪稳像|追踪稳像)\s*"# + name + #"\s+"# + anchors + recovery, t) {
+            a.value = Double(m[6]) ?? 0
+            if !m[4].isEmpty {
+                a.moveX = Double(m[4]) ?? -1; a.moveY = Double(m[5]) ?? -1
+                guard a.moveX > 0, a.moveY > 0 else { return nil }
+            }
+            a.preset = "track_motion"; a.target = m[1]; a.switchTo = m[1]; a.shape = "stabilize"
+            a.from = Double(m[2]) ?? -1; a.to = Double(m[3]) ?? -1; return a
+        }
+        return nil
+    }
+
     private static func command(_ t: String) -> ActionSpec? {
         // Exact Chinese and common imported rig names. Never reinterpret a partial match
         // such as "missing_head" as "head", or a quoted file label as another command.
@@ -71,10 +205,12 @@ enum StudioPhrases {
         let n = #"([0-9]{1,6}(?:\.[0-9]{1,6})?)"#
         let time = #"(?:在?第?\s*"# + n + #"\s*秒(?:时|处|的时候)?[，,]?\s*)?"#
         let length = #"(?:[，,]?\s*(?:持续|用时|用)\s*"# + n + #"\s*秒)?"#
-        if StudioProduction.multiRequest(t) { return StudioProduction.multiCommand(t) }
+        if let action = tracking(t) { return action }
+        if StudioProduction.multiRequest(t) { return nil }
         if let action = StudioBatchEdit.command(t) { return action }
         if let action = StudioDrawing.command(t) { return action }
         if let action = StudioPointRig.command(t) { return action }
+        if let action = StudioBoneSquashStretch.command(t) { return action }
         if let action = StudioActionEdit.command(t) { return action }
         if let action = StudioContinuity.command(t) { return action }
         if let action = StudioTimeline.command(t) { return action }
@@ -98,22 +234,6 @@ enum StudioPhrases {
         if let m = match(sheet + #"(用稿|复用稿|复制到)\s*(?:第)?\s*([0-9]{1,6})\s*帧?"#, t) {
             a.preset = m[4] == "复制到" ? "copy_sheet" : "expose_drawing"
             a.target = m[1]; a.from = Double(m[2]) ?? -1; a.to = Double(m[3]) ?? -1; a.switchTo = m[5]; return a
-        }
-        let point = #"((?:0)?\.\d{1,12})\s*[,，]\s*((?:0)?\.\d{1,12})"#
-        let anchors = point + #"(?:\s*\+\s*"# + point + #")?"#
-        let recovery = #"(?:\s+遮挡补间最多\s*([1-8])\s*张)?"#
-        if let m = match(#"(运动跟踪|运动追踪|跟踪贴附|追踪贴附)\s*"# + name + #"\s+"# + anchors + #"\s*(?:到|至)\s*"# + name + recovery, t) {
-            a.value = Double(m[8]) ?? 0
-            a.preset = "track_motion"; a.switchTo = m[2]; a.target = m[7]
-            if !m[5].isEmpty { a.moveX = Double(m[5]) ?? -1; a.moveY = Double(m[6]) ?? -1 }
-            a.shape = m[1].contains("贴附") ? "pin" : "follow"
-            a.from = Double(m[3]) ?? -1; a.to = Double(m[4]) ?? -1; return a
-        }
-        if let m = match(#"(?:运动稳像|跟踪稳像|追踪稳像)\s*"# + name + #"\s+"# + anchors + recovery, t) {
-            a.value = Double(m[6]) ?? 0
-            if !m[4].isEmpty { a.moveX = Double(m[4]) ?? -1; a.moveY = Double(m[5]) ?? -1 }
-            a.preset = "track_motion"; a.target = m[1]; a.switchTo = m[1]; a.shape = "stabilize"
-            a.from = Double(m[2]) ?? -1; a.to = Double(m[3]) ?? -1; return a
         }
         let liquid = #"(?:液态形状|液体形状)\s*"# + name
         if let m = match(time + liquid + #"\s+([0-9]{1,5})\s*(?:融合半径键|半径键|圆角键)\s*"# + n + #"\s*(?:px|像素)?(?:\s*(线性|缓入|缓出|缓入缓出))?"#, t) {
@@ -245,6 +365,14 @@ enum StudioPhrases {
         }
         if let m = match(#"(?:让)?图层\s*"# + name + #"\s*继承(?:景深距离|深度)"#, t) {
             a.preset = "plane_depth"; a.target = m[1]; a.shape = "inherit"; return a
+        }
+        if let m = match(#"合成组\s*"# + name + #"\s*(按真实距离|按深度|按图层顺序|跟随工程)排序"#, t) {
+            a.preset = "multiplane"; a.target = m[1]
+            a.shape = ["按真实距离":"distance", "按深度":"depth", "按图层顺序":"authored", "跟随工程":"inherit"][m[2]] ?? ""
+            return a
+        }
+        if let m = match(#"(?:多平面|图层)?按(真实距离|深度)排序"#, t) {
+            a.preset = "multiplane"; a.shape = m[1] == "真实距离" ? "distance" : "depth"; return a
         }
         if let m = match(#"(开启|打开|关闭)多平面(?:镜头|相机)?"#, t) {
             a.preset = "multiplane"; a.shape = m[1] == "关闭" ? "off" : "on"; return a

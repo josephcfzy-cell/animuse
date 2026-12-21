@@ -6,7 +6,11 @@ enum StudioCraftReadback {
     static func optics(_ p: Project) -> [String] {
         var lines = [String]()
         if let lens = p.camera.multiplane?.photoDefocus {
-            lines.append("depth_lens \(lens.focalMM)mm f/\(lens.fNumber) sensor=\(lens.sensorMM)mm enabled=\(p.camera.multiplane?.enabled == true)")
+            let iris = lens.iris.map { " pupil=\($0.blades) blades, \($0.angle)°, \($0.squeeze) squeeze" } ?? ""
+            lines.append("depth_lens \(lens.focalMM)mm f/\(lens.fNumber) sensor=\(lens.sensorMM)mm enabled=\(p.camera.multiplane?.enabled == true)" + iris)
+            if CompositeMaskGraph.usesSampledPupil(p) {
+                lines.append("离屏光栅逐光圈重算组合成蒙版，画布使用裁切后虚化近似；本次检查没有渲染。")
+            }
         }
         for cue in (p.camera.subjectCues ?? []).prefix(24) {
             let targets = cue.targets.compactMap { p.layer($0).map { StudioDiscovery.label($0.name) } }.joined(separator:",")
@@ -23,7 +27,8 @@ enum StudioCraftReadback {
         let frames = Int(exactly:ceil(p.duration * p.frameRate - 1e-8)) ?? 0
         let cues = p.markersList.prefix(24).compactMap { Int(exactly:($0.time * p.frameRate).rounded()) }.map(String.init)
         var text = "timeline_ripple \(p.duration)s · \(p.frameClock.label) fps · \(frames) 帧 · 标记帧 [\(cues.joined(separator:","))]"
-        if !p.linkedSceneList.isEmpty { text += " · 有只读引用，不可做全片波纹" }
+        if !p.fileLinkedSceneList.isEmpty { text += " · 有跨工程引用，不可做全片波纹" }
+        else if !p.liveRigReferences.isEmpty { text += " · 本工程角色的来源和独立轨随波纹同步；不改外部工程" }
         if p.audio != nil || p.audioArrangement != nil { text += " · 涉及声音，需手动核对混音" }
         return text
     }
@@ -67,6 +72,8 @@ enum StudioCraftReadback {
             }.joined(separator:",")
             let address = track.scope.map { $0.label + " · " } ?? "整层"
             var scope = track.property.paintTitle.map { " [" + address + $0 + "]" } ?? ""
+            if track.fullTurn { scope = " [整圈 360°；270° 读取 −90°]" }
+            if track.property == .layerVisibility { scope = " [整层显隐 0=隐藏 1=跟随原显隐，不改透明度]" }
             if let optic = track.property.optic {
                 let status = optic.issue(p.camera.multiplane).map { "暂停：" + $0.localizedDescription } ?? "启用"
                 scope = " [相机" + optic.title + " " + optic.unit + " " + status + "]"

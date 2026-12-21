@@ -64,9 +64,13 @@ struct RenderInputs: Equatable {
     /// Resolve the exact pose, including point animation, before caching.
     /// A held sample reuses a texture, but the clip time itself is not a key.
     static func effectFrame(layer:Layer, pose:Pose) -> RenderInputs? {
-        guard let effects = layer.effects, effects.animated else { return nil }
+        guard layer.hasDynamicEffects else { return nil }
         var frame = layer
-        frame.effects = effects.sampled(at:pose.time)
+        frame.effects = pose.evaluatedEffects(layer)
+        // The frame now owns the evaluated effects and reserved padding.
+        // Preserve other smart controls without adding the effect reserve twice.
+        let remaining = (frame.smartChannels ?? []).filter { !$0.property.isEffect }
+        frame.smartChannels = remaining.isEmpty ? nil : remaining
         if frame.samplesVectorGeometry { return pointFrame(layer:frame,pose:pose) }
         var images:[UUID:String] = [:], lengths:[UUID:Double] = [:]
         if let id = frame.assetID { images[id] = pose.project.assets.first(where:{ $0.id == id })?.pngBase64 }
@@ -79,7 +83,7 @@ struct RenderInputs: Equatable {
     /// Frame geometry, including Bézier control points, has already been skinned.
     /// Preserve style and effects; use the new bounds so the raster is not clipped.
     static func pointFrame(layer: Layer, pose: Pose, excludingStrokes: Bool = false) -> RenderInputs? {
-        guard !excludingStrokes || (layer.kind == .vector && !layer.effectSettings.isActive && layer.jointPatch == nil),
+        guard !excludingStrokes || (layer.kind == .vector && !layer.hasVisualEffects && layer.jointPatch == nil),
               let sample = VectorPointPose(layer: layer, pose: pose),
               let composed = try? sample.renderedArt(layer: layer, pose: pose, excludingStrokes:excludingStrokes) else { return nil }
         var frame = layer
@@ -193,5 +197,163 @@ struct RasterSurface {
         guard onePixel.isFinite else { return nil }
         size = CGSize(width: max(w, onePixel), height: max(h, onePixel))
         scale = CGFloat(factor)
+    }
+}
+
+/// The live preview is frame-locked only when explicitly enabled. Keep the
+/// playhead/audio clock continuous and never round a paused sub-frame edit.
+struct PreviewFrameSample: Equatable {
+    let frame: Int
+    let time: Double
+
+    init?(clock: FrameClock, duration: Double, time: Double) {
+        guard time.isFinite, time >= 0, time < duration,
+              let count = clock.count(seconds: duration),
+              let index = Int(exactly: floor(time * clock.rate + 1e-7)) else { return nil }
+        let position = min(count - 1, max(0, index))
+        self.frame = position
+        self.time = clock.seconds(position)
+    }
+}
+
+/// Independent of the GPU asset store. The user camera is constant across
+/// frames; the animated camera and background belong to the project revision.
+/// A single viewport per window bounds memory when canvases have different sizes.
+struct PreviewFrameScope: Equatable {
+    var document: UUID
+    var revision: Int
+    var clock: FrameClock
+    var width: Int
+    var height: Int
+    var zoom: Double
+    var center: Vec2?
+    var rotation: Double
+}
+
+/// Completed BGRA surfaces, not an estimate of resident source layers.
+/// A clear retires in-flight surfaces immediately but continues charging
+/// their bytes until Metal releases its last reader/writer. Never block the
+/// main thread waiting for the GPU, even if that means skipping a capture.
+@MainActor
+final class PreviewFrameCache<Surface> {
+    struct Ticket {
+        let id: UUID
+        let surface: Surface
+    }
+    private struct Entry {
+        let frame: Int
+        let surface: Surface
+        let bytes: Int
+        var writing = true
+        var reading = 0
+        var retired = false
+        var busy: Bool { writing || reading > 0 }
+    }
+
+    private(set) var scope: PreviewFrameScope?
+    private var entries: [UUID:Entry] = [:]
+    private var order: [UUID] = [] // least recently used first; excludes retired slots
+    private(set) var limit = 0
+    private(set) var hits = 0
+    private(set) var allocatedBytes = 0
+    private var captureNote = ""
+    let byteBudget = 48 * 1024 * 1024
+    var saved: Int { order.reduce(0) { $0 + (entries[$1]?.writing == false ? 1 : 0) } }
+    var pending: Int { order.count - saved }
+
+    @discardableResult func setLimit(_ frames: Int) -> Bool {
+        guard (0...300).contains(frames) else { return false }
+        if frames != limit { clear(); limit = frames }
+        return true
+    }
+
+    private func release(_ id: UUID) {
+        guard let item = entries.removeValue(forKey: id) else { return }
+        allocatedBytes -= item.bytes
+        order.removeAll { $0 == id }
+    }
+
+    private func retire(_ id: UUID) {
+        guard entries[id]?.busy == true else { release(id); return }
+        entries[id]?.retired = true
+        order.removeAll { $0 == id }
+    }
+
+    func clear() {
+        for id in order { retire(id) }
+        scope = nil
+        captureNote = ""
+        hits = 0
+    }
+
+    func prepare(_ view: PreviewFrameScope) {
+        guard scope != view else { return }
+        clear()
+        scope = view
+    }
+
+    func beginRead(_ frame: Int) -> Ticket? {
+        guard let id = order.first(where: { entries[$0]?.frame == frame }),
+              let item = entries[id], !item.writing else { return nil }
+        entries[id]?.reading += 1
+        order.removeAll { $0 == id }
+        order.append(id)
+        return Ticket(id:id, surface:item.surface)
+    }
+
+    func endRead(_ id: UUID, success: Bool) {
+        guard let item = entries[id], item.reading > 0 else { return }
+        entries[id]?.reading -= 1
+        if !success || item.retired { retire(id) }
+        else { hits &+= 1 }
+    }
+
+    func beginWrite(_ frame: Int, requiredBytes: Int, make: () -> (Surface,Int)?) -> Ticket? {
+        guard limit > 0, scope != nil, frame >= 0, requiredBytes > 0,
+              !order.contains(where: { entries[$0]?.frame == frame }) else { return nil }
+        guard requiredBytes <= byteBudget else {
+            captureNote = "当前预览单帧超过容量，请缩小画布窗口。"
+            return nil
+        }
+        let texture: Surface, bytes: Int
+        if entries.count >= limit || allocatedBytes > byteBudget - requiredBytes {
+            // Same scope guarantees the same texture descriptor. Recycle
+            // only a fully idle surface, and issue a fresh completion ID.
+            guard let id = order.first(where: { entries[$0]?.busy == false }),
+                  let item = entries[id], entries.count <= limit else { return nil }
+            texture = item.surface
+            bytes = item.bytes
+            release(id)
+        } else {
+            guard let created = make(), created.1 > 0,
+                  created.1 <= byteBudget - allocatedBytes else {
+                captureNote = "当前无法分配缓存纹理，继续正常绘制。"
+                return nil
+            }
+            texture = created.0
+            bytes = created.1
+        }
+        let id = UUID()
+        entries[id] = Entry(frame:frame, surface:texture, bytes:bytes)
+        order.append(id)
+        allocatedBytes += bytes
+        return Ticket(id:id, surface:texture)
+    }
+
+    func endWrite(_ id: UUID, success: Bool) {
+        guard let item = entries[id], item.writing else { return }
+        if !success || item.retired {
+            if !item.retired { captureNote = "上次复制未成功，该帧没有缓存。" }
+            release(id)
+        } else {
+            entries[id]?.writing = false
+            captureNote = ""
+        }
+    }
+
+    func report(onion: Bool) -> String {
+        let state = limit == 0 ? "关闭" : "上限 \(limit) 帧" + (onion ? "，洋葱皮开启时旁路" : "")
+        let storage = String(format:"%.2f",Double(allocatedBytes) / 1_048_576)
+        return "本窗口预览帧缓存：\(state)。已存 \(saved) 帧，写入中 \(pending) 帧，成功复用 \(hits) 次。缓存纹理 \(storage) / 48 MiB（含等待释放，不是设备总显存）。" + captureNote
     }
 }

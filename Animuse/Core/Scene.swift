@@ -292,8 +292,15 @@ struct SharedStyle: Codable, Hashable, Identifiable {
     /// Bounded ancestry lets another project advance several edits at once,
     /// while refusing divergent histories. It is not a file location or ACL.
     var history: [UUID]
+    /// Source projects express their point pressure relative to this width.
+    /// An ordinary shared style still leaves locally authored pressures alone.
+    var mohoLineWidth: Bool?
     init(name: String, values: StyleValues) {
         id = UUID(); self.name = name; self.values = values; revision = UUID(); history = []
+    }
+    init(mohoWidth id:UUID, name:String, width:Double) {
+        self.id = id; self.name = name; values = StyleValues(width:width)
+        revision = id; history = []; mohoLineWidth = true
     }
     mutating func revise() {
         history = Array((history + [revision]).suffix(32))
@@ -455,7 +462,7 @@ public struct LayerEffects: Codable, Hashable {
     private var sampledPadding:Double? = nil
     public private(set) var keys:[Key]?
     public var animated:Bool { keys?.isEmpty == false }
-    public var isActive: Bool { animated || shadow || glow || outline || blur > 0 }
+    public var isActive: Bool { sampledPadding != nil || animated || shadow || glow || outline || blur > 0 }
     static let epsilon = 1e-7
     enum Failure:LocalizedError {
         case invalid, unavailable, absent
@@ -543,6 +550,54 @@ public struct LayerEffects: Codable, Hashable {
         }
         return result
     }
+    /// Reserve stable padding for every signed driver pose. Runtime values
+    /// are clamped once after summing drivers; authored effects are untouched.
+    func reservingSmartEffects(_ tracks:[SmartChannelTrack]?) -> LayerEffects {
+        let channels = (tracks ?? []).filter { $0.property.isEffect }
+        guard !channels.isEmpty else { return self }
+        var result = self
+        var peaks = [SmartProperty:Double]()
+        for track in channels {
+            let peak = track.stops.map { abs($0.delta) }.max() ?? 0
+            let factor:Double = [.effectBlur,.effectGlowRadius,.effectShadowBlur].contains(track.property) ? 2 : 1
+            // Bezier control handles may overshoot; the final evaluated
+            // radius/offset is always clamped to the documented channel range.
+            let span:Double = [.effectShadowX,.effectShadowY].contains(track.property) ? 256 :
+                (track.property == .effectOutlineWidth ? 32 : 64)
+            let overshoot = track.stops.contains { $0.easing == .bezier || $0.incoming != nil }
+            peaks[track.property,default:0] += min(span,overshoot ? span : peak) * factor
+        }
+        // Even with many additive controllers, the final clamped property
+        // cannot exceed this per-channel bound. Do not allocate huge textures.
+        var extra = 0.0
+        for (property, peak) in peaks {
+            let maximum:Double
+            switch property {
+            case .effectShadowX,.effectShadowY: maximum = 256
+            case .effectOutlineWidth: maximum = 32
+            default: maximum = 128
+            }
+            extra += min(maximum,peak)
+        }
+        result.sampledPadding = max(4,padding) + extra + 4
+        return result
+    }
+
+    func applyingSmartEffects(_ values:[SmartProperty:Double]) -> LayerEffects {
+        var result = self
+        func apply(_ key:SmartProperty,_ base:Double,_ low:Double,_ high:Double) -> Double {
+            guard let delta = values[key], delta != 0 else { return base }
+            return min(high,max(low,base+delta))
+        }
+        result.blur = apply(.effectBlur,blur,0,64)
+        result.glowRadius = apply(.effectGlowRadius,glowRadius,0.1,64)
+        result.outlineWidth = apply(.effectOutlineWidth,outlineWidth,0.1,32)
+        result.shadowBlur = apply(.effectShadowBlur,shadowBlur,0,64)
+        result.shadowOffset.x = apply(.effectShadowX,shadowOffset.x,-128,128)
+        result.shadowOffset.y = apply(.effectShadowY,shadowOffset.y,-128,128)
+        return result
+    }
+
     mutating func put(_ k:Key, remove:Bool = false) throws {
         var next = keys ?? []
         if let i = next.firstIndex(where:{ $0.slot == k.slot && abs($0.time - k.time) <= Self.epsilon }) { next.remove(at:i) }
@@ -623,9 +678,32 @@ public struct TextSpec: Codable, Hashable {
     public var strokeWidth: Double = 0.06
     /// Wrap width in points; 0 = no wrapping.
     public var boxWidth: Double = 0
-    public init(text: String, fontSize: Double = 96, colorHex: String = "#FFFFFF", bold: Bool = true, alignment: String = "center", strokeHex: String? = nil, tracking: Double = 0, strokeWidth: Double = 0.06, boxWidth: Double = 0) {
+    /// Italic slant. Rendered by the system font on device and as CSS/SVG font-style.
+    public var italic: Bool = false
+    /// A font family name (Apple PostScript or family name) or a CSS font-family list; empty = system font.
+    public var fontFamily: String = ""
+    public init(text: String, fontSize: Double = 96, colorHex: String = "#FFFFFF", bold: Bool = true, alignment: String = "center", strokeHex: String? = nil, tracking: Double = 0, strokeWidth: Double = 0.06, boxWidth: Double = 0, italic: Bool = false, fontFamily: String = "") {
         self.text = text; self.fontSize = fontSize; self.colorHex = colorHex; self.bold = bold; self.alignment = alignment; self.strokeHex = strokeHex
         self.tracking = tracking; self.strokeWidth = strokeWidth; self.boxWidth = boxWidth
+        self.italic = italic; self.fontFamily = fontFamily
+    }
+    enum CodingKeys: String, CodingKey {
+        case text, fontSize, colorHex, bold, alignment, strokeHex, tracking, strokeWidth, boxWidth, italic, fontFamily
+    }
+    /// Older projects omit italic and fontFamily; they decode as the system upright font.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decode(String.self, forKey: .text)
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 96
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#FFFFFF"
+        bold = try c.decodeIfPresent(Bool.self, forKey: .bold) ?? true
+        alignment = try c.decodeIfPresent(String.self, forKey: .alignment) ?? "center"
+        strokeHex = try c.decodeIfPresent(String.self, forKey: .strokeHex)
+        tracking = try c.decodeIfPresent(Double.self, forKey: .tracking) ?? 0
+        strokeWidth = try c.decodeIfPresent(Double.self, forKey: .strokeWidth) ?? 0.06
+        boxWidth = try c.decodeIfPresent(Double.self, forKey: .boxWidth) ?? 0
+        italic = try c.decodeIfPresent(Bool.self, forKey: .italic) ?? false
+        fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily) ?? ""
     }
 }
 
@@ -645,6 +723,7 @@ public struct ParticleSettings: Codable, Hashable {
     public var kind: String = "stars"
     /// Fixed positions painted with the scatter brush (world units); nil = procedural field.
     public var scatterPoints: [Vec2]?
+    var curve: CurveParticles?
     public init() {}
 
     public static func named(_ name: String, canvas: Vec2) -> ParticleSettings {
@@ -755,9 +834,33 @@ public struct BoneDynamics: Codable, Hashable {
     /// Cloth: if the sheet stretches more than this (world units) from its rest offset the link tears. 0 = never.
     public var tearDistance: Double = 0
     public var torn: Bool = false
-    public init(stiffness: Double = 140, damping: Double = 11, wind: Double = 0, floorY: Double? = nil, collide: Bool = false, radius: Double = 12, clothCoupling: Double = 0, selfCollide: Bool = false, tearDistance: Double = 0) {
+    /// Downward acceleration in deg/s² that turns the bone tip toward the floor (Moho's gravity dial). 0 = none.
+    public var gravity: Double = 0
+    /// Relative weight of the bone (Moho's weight dial): 1 = normal, heavier bones react slower to spring, wind and gravity.
+    public var weight: Double = 1
+    public init(stiffness: Double = 140, damping: Double = 11, wind: Double = 0, floorY: Double? = nil, collide: Bool = false, radius: Double = 12, clothCoupling: Double = 0, selfCollide: Bool = false, tearDistance: Double = 0, gravity: Double = 0, weight: Double = 1) {
         self.stiffness = stiffness; self.damping = damping; self.wind = wind; self.floorY = floorY; self.collide = collide; self.radius = radius
         self.clothCoupling = clothCoupling; self.selfCollide = selfCollide; self.tearDistance = tearDistance
+        self.gravity = gravity; self.weight = weight
+    }
+    enum CodingKeys: String, CodingKey {
+        case stiffness, damping, wind, floorY, collide, radius, clothCoupling, selfCollide, tearDistance, torn, gravity, weight
+    }
+    /// Projects saved before gravity and weight existed decode with their neutral values.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stiffness = try c.decodeIfPresent(Double.self, forKey: .stiffness) ?? 140
+        damping = try c.decodeIfPresent(Double.self, forKey: .damping) ?? 11
+        wind = try c.decodeIfPresent(Double.self, forKey: .wind) ?? 0
+        floorY = try c.decodeIfPresent(Double.self, forKey: .floorY)
+        collide = try c.decodeIfPresent(Bool.self, forKey: .collide) ?? false
+        radius = try c.decodeIfPresent(Double.self, forKey: .radius) ?? 12
+        clothCoupling = try c.decodeIfPresent(Double.self, forKey: .clothCoupling) ?? 0
+        selfCollide = try c.decodeIfPresent(Bool.self, forKey: .selfCollide) ?? false
+        tearDistance = try c.decodeIfPresent(Double.self, forKey: .tearDistance) ?? 0
+        torn = try c.decodeIfPresent(Bool.self, forKey: .torn) ?? false
+        gravity = try c.decodeIfPresent(Double.self, forKey: .gravity) ?? 0
+        weight = try c.decodeIfPresent(Double.self, forKey: .weight) ?? 1
     }
 }
 
@@ -862,10 +965,15 @@ public enum ActionLibrary {
             r.opacity = slice(a.opacity); r.switchIndex = slice(a.switchIndex)
             return r
         }
+        let readonlyBones = project.liveRigReadOnlyBones, readonlyLayers = project.liveRigReadOnlyLayers
         var bones: [UUID: BoneAnimation] = [:]
-        for b in project.bones where !b.anim.isEmpty { bones[b.id] = sliceBone(b.anim) }
+        for b in project.bones where !b.anim.isEmpty && !readonlyBones.contains(b.id) {
+            bones[b.id] = sliceBone(b.anim)
+        }
         var layers: [UUID: LayerAnimation] = [:]
-        for l in project.layers where !l.anim.isEmpty { layers[l.id] = sliceLayer(l.anim) }
+        for l in project.layers where !l.anim.isEmpty && !readonlyLayers.contains(l.id) {
+            layers[l.id] = sliceLayer(l.anim)
+        }
         return ActionClip(name: name, duration: max(0.1, f1 - f0), bones: bones, layers: layers)
     }
 
@@ -885,11 +993,12 @@ public enum ActionLibrary {
                 if !kept.isEmpty && kept.count != track.keys.count { throw ActionInstanceError.modifierConflict }
             }
         }
-        for b in project.bones {
+        let readonlyBones = project.liveRigReadOnlyBones, readonlyLayers = project.liveRigReadOnlyLayers
+        for b in project.bones where !readonlyBones.contains(b.id) {
             let a = b.anim
             try check([a.rotation, a.x, a.y, a.scaleX, a.scaleY])
         }
-        for l in project.layers {
+        for l in project.layers where !readonlyLayers.contains(l.id) {
             let a = l.anim
             try check([a.rotation, a.x, a.y, a.scaleX, a.scaleY, a.opacity, a.switchIndex])
         }
@@ -982,14 +1091,441 @@ public enum ActionLibrary {
         target = project
     }
 
-    /// Loops the whole clip [from, to] `times` extra times (Moho's "Cycle").
+    /// Repeat a tail range in one transaction. Refusal leaves all tracks,
+    /// timing, IDs and metadata in their original project.
     @discardableResult
-    public static func cycle(_ project: inout Project, from: Double, to: Double, times: Int) -> Double {
-        let f0 = min(from, to), f1 = max(from, to), len = max(0.05, f1 - f0)
-        let clip = save(project, name: "cycle", from: f0, to: f1)
-        for i in 1...max(1, times) { try? copyKeys(clip, to: &project, at: f0 + len * Double(i), cycling: true) }
-        return f0 + len * Double(max(1, times) + 1)
+    public static func cycle(_ project: inout Project, from: Double, to: Double, times: Int) throws -> Double {
+        try TimelineCycle.repeatTail(&project, from:from, to:to, times:times).end
     }
+}
+
+/// Repeat an authored, closed range into its unwritten tail. Unlike a
+/// reusable ActionClip, this edit sees every timed channel in the document;
+/// it must not silently return an incomplete copy, or move any later keys.
+enum TimelineCycle {
+    enum Problem: LocalizedError {
+        case arguments, range, empty, occupied, seam, unsupported, curve, limit
+        var errorDescription: String? {
+            switch self {
+            case .arguments:
+                return "请单独指定额外循环次数（1–20），例如「循环2次」或「循环 0到1秒 2次」。"
+            case .range:
+                return "请选工程内至少一帧的区间，且重复后总时长不超过 60 分钟。"
+            case .empty:
+                return "这段没有可重复的关键帧变化。若只想重复预览，请发「循环播放」。"
+            case .occupied:
+                return "循环区间结束后已有关键帧。为避免覆盖或改变其他动画，请选尾部区间，或先另存副本整理后续键。"
+            case .seam:
+                return "区间首尾的值不同。请先让两端回到相同的姿势、镜头或曝光；若只想重复预览，请发「循环播放」。"
+            case .unsupported:
+                return "这段含不能同步复制的驱动、音视频、动作引用或特殊轨道。请先分离这些内容，或改用「循环播放」。"
+            case .curve:
+                return "选区跨过无法无损截取的曲线，或关键帧太密。请改用明确的起止键。"
+            case .limit:
+                return "重复会超出可编辑关键帧或矢量点容量，请缩短范围或减少次数。"
+            }
+        }
+    }
+
+    struct Result {
+        let end: Double
+        let duration: Double
+        let repeats: Int
+        let channels: Int
+        let keys: Int
+        var summary: String {
+            "已额外循环 \(repeats) 次，复制 \(channels) 条轨道、增添 \(keys) 个键，片长 \(String(format:"%.3f",duration)) 秒"
+        }
+    }
+
+    static func repeatTail(_ target: inout Project, from: Double, to: Double, times: Int,
+                           extendDuration: Bool = true) throws -> Result {
+        let clock = target.frameClock
+        let end = canonical(to + (to - from) * Double(times), clock)
+        guard (1...20).contains(times), FrameClock.editingRates.contains(target.fps),
+              (0...3600).contains(from), (0...3600).contains(to),
+              (0...3600).contains(target.duration), to <= target.duration + 1e-9,
+              to - from >= clock.seconds(1) - 1e-9, (0...3600).contains(end),
+              extendDuration || end <= target.duration else { throw Problem.range }
+        // Document-wide clocks cannot be dropped from an otherwise
+        // successful multi-channel repeat. Static drawing and bind data are
+        // left alone; only actual time drivers are rejected here.
+        guard target.filmMaster == nil, target.audio == nil,
+              target.audioArrangement?.clips.isEmpty != false, target.voiceCues?.isEmpty != false,
+              target.linkedSceneList.isEmpty, target.localLayerReferences.isEmpty,
+              target.actionInstanceList.isEmpty, target.layerCompRestore == nil,
+              !target.rigSetList.contains(where: { !$0.switches.isEmpty }),
+              target.camera.subjectCues?.isEmpty != false, target.camera.exposure?.active != true
+        else { throw Problem.unsupported }
+        var draft = target
+        var edit = Copier(from: from, to: to, times: times, clock: clock)
+        do {
+            try ProjectFile.validate(target)
+            for i in draft.bones.indices {
+                var bone = draft.bones[i]
+                guard bone.fkFollow == nil, bone.parentCuts?.isEmpty != false, bone.ikChain?.cuts.isEmpty != false
+                else { throw Problem.unsupported }
+                for axis in BoneProperty.allCases { try edit.scalar(&bone.anim[axis]) }
+                if var chain = bone.ikChain {
+                    try edit.scalar(&chain.influence)
+                    bone.ikChain = chain
+                }
+                draft.bones[i] = bone
+            }
+            for i in draft.layers.indices {
+                var layer = draft.layers[i]
+                guard layer.planeTravel == nil, layer.particle == nil, layer.stageLane == nil, layer.meshStage == nil, layer.mediaSamples == nil,
+                      layer.art?.hasAnimatedInk != true
+                else { throw Problem.unsupported }
+                for axis in LayerProperty.allCases { try edit.scalar(&layer.anim[axis]) }
+                try edit.switchTrack(&layer.anim.switchIndex,interpolates:layer.switchChildInterpolation == true)
+                if var block = layer.timelineBlock {
+                    try edit.gates(&block)
+                    layer.timelineBlock = block
+                }
+                if var path = layer.pathFollow {
+                    try edit.scalar(&path.progress)
+                    layer.pathFollow = path
+                }
+                if var points = layer.pointAnimation {
+                    try edit.geometry(&points.keys)
+                    layer.pointAnimation = points
+                }
+                if var cage = layer.warpCage {
+                    try edit.geometry(&cage.keys)
+                    layer.warpCage = cage
+                }
+                if var curvers = layer.curvers {
+                    for j in curvers.indices {
+                        try edit.geometry(&curvers[j].keys)
+                        if var keys = curvers[j].axisKeys {
+                            try edit.geometry(&keys)
+                            curvers[j].axisKeys = keys
+                        }
+                    }
+                    layer.curvers = curvers
+                }
+                if var fx = layer.effects, let keys = fx.keys {
+                    var repeated = [LayerEffects.Key]()
+                    for slot in LayerEffects.Slot.allCases {
+                        var channel = keys.filter { $0.slot == slot }
+                        try edit.effects(&channel, base: fx.state(slot, at: from))
+                        repeated += channel
+                    }
+                    if Set(repeated) != Set(keys) { try fx.replaceKeys(repeated) }
+                    layer.effects = fx
+                }
+                if var art = layer.art {
+                    for j in art.shapes.indices {
+                        if var paint = art.shapes[j].paintStyle {
+                            try edit.paint(&paint)
+                            art.shapes[j].paintStyle = paint
+                        }
+                        if var values = art.shapes[j].liquidRadiusTrack {
+                            try edit.scalar(&values)
+                            art.shapes[j].liquidRadiusTrack = values
+                        }
+                        if var values = art.shapes[j].paintOrderTrack {
+                            try edit.scalar(&values)
+                            art.shapes[j].paintOrderTrack = values
+                        }
+                    }
+                    layer.art = art
+                }
+                draft.layers[i] = layer
+            }
+            try edit.scalar(&draft.camera.x)
+            try edit.scalar(&draft.camera.y)
+            try edit.scalar(&draft.camera.zoom)
+            if var lens = draft.camera.multiplane {
+                try edit.scalar(&lens.focus)
+                if var iris = lens.photoDefocus?.irisStops {
+                    try edit.scalar(&iris)
+                    lens.photoDefocus?.irisStops = iris
+                }
+                if var camera = lens.camera3D {
+                    for axis in Camera3DEdit.Channel.allCases { try edit.scalar(&camera[keyPath: axis.path]) }
+                    lens.camera3D = camera
+                }
+                draft.camera.multiplane = lens
+            }
+            guard edit.channels > 0, edit.added > 0 else { throw Problem.empty }
+            if end > draft.duration { draft.duration = end }
+            for layer in draft.layers where layer.isCelExposureTrack {
+                let track = layer.anim.switchIndex
+                guard track.isDiscrete, track.keys.count <= 4000, track.keys.first?.time == 0,
+                      track.keys.first?.value == track.defaultValue,
+                      track.keys.allSatisfy({ key in
+                          let f = key.time * draft.frameRate
+                          return abs(f - f.rounded()) <= 1e-8 &&
+                              Int(exactly:key.value).map(layer.childIDs.indices.contains) == true
+                      }) else { throw Problem.curve }
+            }
+            try ProjectFile.validate(draft)
+        } catch let problem as Problem {
+            throw problem
+        } catch let error as VectorPointError {
+            switch error { case .limit: throw Problem.limit; default: throw Problem.curve }
+        } catch { throw Problem.curve }
+
+        target = draft
+        return Result(end: end, duration: draft.duration, repeats: times, channels: edit.channels, keys: edit.added)
+    }
+
+    private static func canonical(_ t: Double, _ clock: FrameClock) -> Double {
+        guard let frame = Int(exactly: (clock.rate * t).rounded()) else { return t }
+        let candidate = clock.seconds(frame)
+        return abs(candidate - t) <= max(1e-12, 8*t.ulp) ? candidate : t
+    }
+
+    private struct Copier {
+        let from: Double
+        let to: Double
+        let times: Int
+        let clock: FrameClock
+        // Lower than file-wide geometry limits; taken before allocating arrays.
+        var capacity = 1_000_000
+        var channels = 0
+        var added = 0
+
+        private func same(_ a: Double, _ b: Double) -> Bool {
+            abs(a-b) <= max(1e-12, 8*max(a.ulp,b.ulp))
+        }
+
+        mutating func append<K, V: Equatable>(
+            _ keys: inout [K], time: (K) -> Double, value: (K) -> V, spacing: Double, weight: Int,
+            begin: (K?, K, Double) throws -> K, terminal: (K, Double) -> K,
+            copy: (K, Double) -> K, join: (K, K) -> K
+        ) throws {
+            guard let last = keys.last else { return }
+            guard time(last) < to || same(time(last),to) else { throw Problem.occupied }
+            var prior = -1.0
+            for key in keys {
+                let t = time(key)
+                guard (0..<1_000_000).contains(t), t - prior > spacing else { throw Problem.curve }
+                prior = t
+            }
+            guard let first = keys.firstIndex(where: { time($0) > from || same(time($0),from) }) else { return }
+            let initial = same(time(keys[first]),from) ? keys[first] :
+                try begin(first == 0 ? nil : keys[first-1], keys[first], from)
+            // Even many identical static keys are not a repeatable change.
+            guard keys[first...].contains(where: { value($0) != value(initial) }) else { return }
+            guard value(initial) == value(last) else { throw Problem.seam }
+            let internalStart = same(time(keys[first]),from) ? first + 1 : first
+            let endPresent = same(time(last),to)
+            let endKey = endPresent ? last : terminal(last,to)
+            let midCount = keys.count - internalStart - (endPresent ? 1 : 0)
+            let new = times * (midCount + 1) + (endPresent ? 0 : 1)
+            guard midCount >= 0, weight > 0, new <= capacity / weight,
+                  new + keys.count <= 65_536 else { throw Problem.limit }
+            // Keeping the source endpoint as a shared seam preserves its
+            // identity, sample and incoming segment. Its previous outgoing
+            // ease had no destination; give the new segment the first ease.
+            let middle = Array(keys[internalStart..<(keys.count - (endPresent ? 1 : 0))])
+            if endPresent { keys[keys.count - 1] = join(last,initial) }
+            else {
+                // Terminal hold already evaluated this same value. A new
+                // key at the held endpoint cannot change earlier samples.
+                guard time(endKey) - time(last) > spacing else { throw Problem.curve }
+                keys.append(join(endKey,initial))
+            }
+
+            for round in 1...times {
+                let shift = (to-from) * Double(round)
+                for source in middle {
+                    let next = Self.shift(time(source), by: shift, clock: clock)
+                    guard next - time(keys[keys.count-1]) > spacing else { throw Problem.curve }
+                    keys.append(copy(source,next))
+                }
+                let next = Self.shift(to, by: shift, clock: clock)
+                guard next - time(keys[keys.count-1]) > spacing else { throw Problem.curve }
+                let seam = copy(endKey,next)
+                keys.append(round < times ? join(seam,initial) : seam)
+            }
+            capacity -= new * weight
+            channels += 1; added += new
+        }
+
+        static func shift(_ t: Double, by delta: Double, clock: FrameClock) -> Double {
+            TimelineCycle.canonical(t + delta, clock)
+        }
+
+        private static func tailWindow(_ w: Vec2?, _ u: Double, _ f: (Double) -> Double) throws -> Vec2 {
+            let range = w ?? Vec2(0,1)
+            let start = range.x + (range.y - range.x) * u
+            guard (0...1).contains(range.x), (0...1).contains(range.y), start > range.x, start < range.y,
+                  abs(f(range.y) - f(start)) > 1e-9 else { throw Problem.curve }
+            return Vec2(start,range.y)
+        }
+
+        mutating func scalar(_ track: inout Track) throws {
+            guard !track.keys.isEmpty else { return }
+            guard track.modifier == nil, track.keys.allSatisfy({ $0.motion == nil }) else { throw Problem.unsupported }
+            guard track.defaultValue.isFinite, Set(track.keys.map(\.id)).count == track.keys.count,
+                  track.keys.allSatisfy({ key in
+                      key.value.isFinite && [key.cp1,key.cp2].compactMap { $0 }.allSatisfy { $0.x.isFinite && $0.y.isFinite } &&
+                      key.curveWindow.map { $0.x >= 0 && $0.y <= 1 && $0.x < $0.y &&
+                          abs(key.baseCurve($0.y)-key.baseCurve($0.x)) > 1e-9 } != false
+                  }) else { throw Problem.curve }
+            let original = track
+            func make(_ key: Keyframe, _ t: Double) -> Keyframe {
+                var result = key
+                result.id = UUID(); result.time = t
+                return result
+            }
+            try append(&track.keys, time: { $0.time }, value: { $0.value }, spacing: 1e-9, weight: 1,
+                       begin: { prior, next, t in
+                           let value = original.authoredValue(at:t)
+                           guard let prior, !original.isDiscrete else { return .init(time:t,value:value,easing:.linear) }
+                           var result = make(prior,t)
+                           result.value = value
+                           if prior.easing != .linear {
+                               let u = (t-prior.time)/(next.time-prior.time)
+                               result.curveWindow = try Self.tailWindow(prior.curveWindow,u,prior.baseCurve)
+                           }
+                           return result
+                       }, terminal: make, copy: make, join: { tail, head in
+                           var result = tail
+                           result.easing = head.easing; result.cp1 = head.cp1; result.cp2 = head.cp2
+                           result.curveWindow = head.curveWindow
+                           return result
+                       })
+        }
+
+        mutating func geometry<K: CycleGeometry>(_ keys: inout [K]) throws {
+            guard let first = keys.first else { return }
+            try append(&keys, time: { $0.time }, value: { $0.payload }, spacing: 1e-7, weight: first.weight,
+                       begin: { prior, next, t in
+                           guard let prior else { return next.retimed(t, renewing: true) }
+                           // Keyed deformer widths and shape controls can be
+                           // clamped between keys. Retain original segments
+                           // exactly rather than approximating a mid-curve cut.
+                           return try prior.starting(at:t,before:next)
+                       }, terminal: { $0.retimed($1,renewing:true) },
+                       copy: { $0.retimed($1,renewing:true) },
+                       join: { tail, head in
+                           var result = tail
+                           result.easing = head.easing; result.hold = head.hold; result.curveWindow = head.curveWindow
+                           return result
+                       })
+        }
+
+        mutating func switchTrack(_ track: inout Track, interpolates: Bool) throws {
+            if interpolates, from > 0,
+               let next = track.keys.first(where:{ $0.time > from && !same($0.time,from) }) {
+                let prior = track.keys.last(where:{ $0.time < from || same($0.time,from) })
+                if prior.map({ same($0.time,from) }) != true, (prior?.value ?? track.defaultValue) != next.value {
+                    // A discrete index is insufficient to reproduce the
+                    // already-interpolated geometry at a mid-transition cut.
+                    throw Problem.curve
+                }
+            }
+            try scalar(&track)
+        }
+
+        mutating func paint(_ paint: inout PaintStyle) throws {
+            let base = paint.base
+            try append(&paint.keys, time:{ $0.time }, value:{ $0.gradient }, spacing:1e-7,
+                       weight:base.stops?.count ?? 1,
+                       begin: { prior, next, t in
+                           let initial = prior?.gradient ?? base
+                           // An in-between color is quantized (and a linear
+                           // axis may be clamped). A sampled gradient is not
+                           // a lossless new anchor into that same segment.
+                           guard (prior == nil && t == 0) || initial == next.gradient else { throw Problem.curve }
+                           return .init(time:t,gradient:initial)
+                       }, terminal: { .init(time:$1,gradient:$0.gradient) }, copy: { .init(time:$1,gradient:$0.gradient) },
+                       join: { tail, _ in tail })
+            guard paint.keys.count <= 512 else { throw Problem.limit }
+        }
+
+        mutating func gates(_ block: inout TimelineBlock) throws {
+            guard block.start <= from || same(block.start,from) else { throw Problem.unsupported }
+            try append(&block.gates, time: { $0.time }, value: { $0.shown }, spacing: 1e-9, weight: 1,
+                       begin: { left, _, t in .init(time:t,shown:left?.shown ?? true) },
+                       terminal: { .init(time:$1,shown:$0.shown) }, copy: { .init(time:$1,shown:$0.shown) },
+                       join: { tail, _ in tail })
+            guard block.valid else { throw Problem.limit }
+        }
+
+        mutating func effects(_ keys: inout [LayerEffects.Key], base: LayerEffects.Key) throws {
+            func move(_ key: LayerEffects.Key, _ t: Double) -> LayerEffects.Key { var k = key; k.time = t; return k }
+            // Before the first keyed effect, the unkeyed effect is held.
+            // Do not introduce a ramp to the first key or re-quantize a
+            // partially sampled interpolated RGBA curve.
+            try append(&keys, time: { $0.time }, value: { FXValue($0) }, spacing: LayerEffects.epsilon, weight: 1,
+                       begin: { prior, next, t in
+                           guard prior == nil || prior?.mode == .hold else { throw Problem.curve }
+                           var k = move(prior ?? base,t); k.mode = .hold; k.arc = nil; return k
+                       }, terminal: move, copy: move, join: { tail, head in
+                           var k = tail; k.mode = head.mode; k.arc = head.arc; return k
+                       })
+        }
+    }
+
+    private struct FXValue: Equatable {
+        let enabled: Bool, radius: Double, color: String, offset: Vec2
+        init(_ k: LayerEffects.Key) { enabled=k.enabled; radius=k.radius; color=k.color; offset=k.offset }
+    }
+}
+
+private protocol CycleGeometry {
+    associatedtype Payload: Equatable
+    var time: Double { get }
+    var payload: Payload { get }
+    var weight: Int { get }
+    var easing: Easing { get set }
+    var hold: Bool { get set }
+    var curveWindow: Vec2? { get set }
+    func retimed(_ time: Double, renewing: Bool) -> Self
+    func starting(at time: Double, before next: Self) throws -> Self
+}
+
+private extension CycleGeometry {
+    func starting(at time: Double, before next: Self) throws -> Self {
+        guard hold || payload == next.payload else { throw TimelineCycle.Problem.curve }
+        return retimed(time,renewing:true)
+    }
+}
+
+extension VectorPointKey: CycleGeometry {
+    fileprivate var payload: [Vec2] { positions }
+    fileprivate var weight: Int { positions.count }
+    fileprivate func retimed(_ t: Double, renewing: Bool) -> Self {
+        var result = Self(id:renewing ? UUID() : id, time:t, positions:positions, easing:easing, hold:hold)
+        result.curveWindow = curveWindow
+        return result
+    }
+    fileprivate func starting(at t: Double, before next: Self) throws -> Self {
+        var result = retimed(t,renewing:true)
+        guard !hold else { return result }
+        let u = (t-time)/(next.time-time)
+        let w = curveWindow ?? Vec2(0,1)
+        let clipped = Vec2(w.x+(w.y-w.x)*u,w.y)
+        guard easing.valid(window:clipped) else { throw TimelineCycle.Problem.curve }
+        let factor = easing.phase(u,within:curveWindow)
+        result.positions = zip(positions,next.positions).map { $0.lerp($1,factor) }
+        result.curveWindow = easing == .linear ? nil : clipped
+        return result
+    }
+}
+
+extension WarpCageKey: CycleGeometry {
+    fileprivate var payload: [Vec2] { controls }
+    fileprivate var weight: Int { controls.count }
+    fileprivate func retimed(_ t: Double, renewing: Bool) -> Self { var k=self; k.time=t; return k }
+}
+
+private struct CurverCycleValue: Equatable { let points: [Vec2]; let widths: [Double] }
+extension CurverKey: CycleGeometry {
+    fileprivate var payload: CurverCycleValue { .init(points:controls,widths:widths) }
+    fileprivate var weight: Int { controls.count + widths.count }
+    fileprivate func retimed(_ t: Double, renewing: Bool) -> Self { var k=self; k.time=t; return k }
+}
+extension CurverAxisKey: CycleGeometry {
+    fileprivate var payload: CurverCycleValue { .init(points:points,widths:tensions) }
+    fileprivate var weight: Int { points.count + tensions.count }
+    fileprivate func retimed(_ t: Double, renewing: Bool) -> Self { var k=self; k.time=t; return k }
 }
 
 // MARK: - Live action instances
@@ -1254,6 +1790,11 @@ extension Project {
         self = draft
     }
 
+    mutating func setActionInstanceMuted(id: UUID, muted: Bool) throws {
+        guard let i = actionInstanceList.firstIndex(where: { $0.id == id }) else { throw ActionInstanceError.missing }
+        actionInstances?[i].muted = muted
+    }
+
     mutating func removeActionInstance(id: UUID) throws {
         guard let i = actionInstanceList.firstIndex(where: { $0.id == id }) else { throw ActionInstanceError.missing }
         actionInstances?.remove(at: i)
@@ -1318,11 +1859,14 @@ extension Project {
 // their destination: editing a layer or removing it cannot orphan a target.
 
 enum SmartDialError: LocalizedError {
-    case angle, driver, channel, point, topology, time, ownership, limit, missing, capture, invalidKey, paintAddress
+    case angle, driver, channel, point, topology, time, ownership, limit, missing, capture, invalidKey, paintAddress, dependencyCycle, gateDriver, fullTurn
     var errorDescription: String? {
         switch self {
         case .angle: return "修形角须在 −180°…−0.01° 或 0.01°…180°。零度是自动保留的原姿。"
         case .driver: return "请选择有效的驱动骨。骨骼不能驱动自身。"
+        case .fullTurn: return "整圈仅支持图层 X、Y、旋转。请录制增量相同的 −180° 与 +180°，至少一档非零，只用普通线性或缓动；修改接缝前先关闭整圈。"
+        case .gateDriver: return "同一层的显隐开关只能由一根骨控制。请先删除已有显隐档位，或沿用原驱动骨。"
+        case .dependencyCycle: return "智能骨骼旋转驱动形成循环。请先解除反馈路径，再建立控制关系。"
         case .paintAddress: return "请检查原稿形状和色标编号（从 0 开始）。色标只支持渐变填色的红、绿、蓝和透明增益。改变绑定的画稿结构前请先删除对应拨杆。"
         case .channel: return "不支持的目标通道、偏移越界，或该切图由画格／媒体管理。"
         case .point: return "请给出不重复的有效节点或控制柄编号和对应的局部偏移（每轴 ±16384）。"
@@ -1365,12 +1909,38 @@ struct SmartShapeTrack: Codable, Hashable {
 
 enum SmartProperty: String, Codable, Hashable, CaseIterable {
     case layerX, layerY, layerRotation, layerScaleX, layerScaleY, layerOpacity, layerSwitch
+    /// Independent display gate. 0 hides; 1 releases to the authored eye and
+    /// all other gates. This is deliberately not a second opacity channel.
+    case layerVisibility
     case boneX, boneY, boneRotation, boneScaleX, boneScaleY
     case cameraX, cameraY, cameraZoom
     case cameraYaw, cameraPitch, cameraRoll, cameraOrbitYaw, cameraOrbitPitch, cameraDolly, cameraFOV
     case cameraFocus, cameraBlur, cameraPerspective, cameraIris, cameraFocalMM, cameraSensorMM
     case fillR, fillG, fillB, fillGain, strokeR, strokeG, strokeB, strokeGain, strokeWidth
     case rampX, rampY, rampRotation, rampScale
+    case effectBlur, effectGlowRadius, effectOutlineWidth, effectShadowBlur, effectShadowX, effectShadowY
+
+    var supportsFullTurn: Bool { self == .layerX || self == .layerY || self == .layerRotation }
+
+    var effectTitle: String? {
+        switch self {
+        case .effectBlur: return "效果模糊"
+        case .effectGlowRadius: return "发光半径"
+        case .effectOutlineWidth: return "描边宽度"
+        case .effectShadowBlur: return "阴影模糊"
+        case .effectShadowX: return "阴影横移"
+        case .effectShadowY: return "阴影纵移"
+        default: return nil
+        }
+    }
+    var isEffect: Bool { effectTitle != nil }
+
+    /// Independent raster/point-art layers only: do not silently change
+    /// painted mesh indexing or use an unsupported effect as a joint patch.
+    func acceptsEffectLayer(_ layer: Layer) -> Bool {
+        [.vector,.image,.text].contains(layer.kind) && layer.boundBoneIDs.isEmpty &&
+            layer.jointPatch == nil && !layer.samplesTextureMesh
+    }
 
     var paintTitle: String? {
         switch self {
@@ -1396,6 +1966,17 @@ enum SmartProperty: String, Codable, Hashable, CaseIterable {
     /// Removed paint may be reinstalled later. Its tracks remain addressable
     /// for deletion, but a new recording requires a real authored destination.
     func canRecord(on layer: Layer, scope: SmartPaintScope? = nil) -> Bool {
+        if isEffect {
+            guard scope == nil, acceptsEffectLayer(layer) else { return false }
+            let e = layer.effects ?? LayerEffects()
+            switch self {
+            case .effectGlowRadius: return e.glow || e.keys?.contains(where: { $0.slot == .glow && $0.enabled }) == true
+            case .effectOutlineWidth: return e.outline || e.keys?.contains(where: { $0.slot == .outline && $0.enabled }) == true
+            case .effectShadowBlur, .effectShadowX, .effectShadowY:
+                return e.shadow || e.keys?.contains(where: { $0.slot == .shadow && $0.enabled }) == true
+            default: return true
+            }
+        }
         guard isPaint else { return scope == nil && accepts(0,layer:layer) }
         guard layer.kind == .vector, let art = layer.art, layer.jointPatch == nil else { return false }
         func eligible(_ s: VectorShape) -> Bool {
@@ -1422,7 +2003,19 @@ enum SmartProperty: String, Codable, Hashable, CaseIterable {
     func accepts(_ delta: Double, layer: Layer?) -> Bool {
         guard delta.isFinite else { return false }
         switch self {
+        case .effectBlur, .effectGlowRadius, .effectShadowBlur:
+            return abs(delta) <= 64 && (layer.map(acceptsEffectLayer) ?? true)
+        case .effectOutlineWidth:
+            return abs(delta) <= 32 && (layer.map(acceptsEffectLayer) ?? true)
+        case .effectShadowX, .effectShadowY:
+            return abs(delta) <= 128 && (layer.map(acceptsEffectLayer) ?? true)
         case .layerOpacity, .fillGain, .strokeGain: return abs(delta) <= 1
+        case .layerVisibility:
+            guard delta == 0 || delta == 1 else { return false }
+            guard let layer else { return true } // wire validation; owner checked at application
+            return [.vector,.image,.text].contains(layer.kind) && layer.jointPatch == nil &&
+                layer.sourceSample == nil && layer.mediaSamples == nil && layer.meshStage == nil &&
+                !layer.tags.contains("animuse:mesh-frame")
         case .fillR, .fillG, .fillB, .strokeR, .strokeG, .strokeB: return abs(delta) <= 255
         case .strokeWidth: return abs(delta) <= 512
         case .rampX, .rampY: return abs(delta) <= 4
@@ -1430,7 +2023,7 @@ enum SmartProperty: String, Codable, Hashable, CaseIterable {
         case .rampScale: return (-0.99...9).contains(delta)
         case .layerSwitch:
             guard let l = layer, l.kind == .switchLayer, l.meshStage == nil, l.mediaSamples == nil,
-                  !l.tags.contains("animuse:cel-exposures") else { return false }
+                  !l.tags.contains(Layer.celExposureTag) else { return false }
             return delta.rounded() == delta && abs(delta) < Double(l.childIDs.count)
         case .boneScaleX, .boneScaleY, .layerScaleX, .layerScaleY, .cameraZoom:
             return (-0.99...9).contains(delta)
@@ -1463,6 +2056,9 @@ extension VectorShape {
 
 extension Layer {
     var hasSmartPaint: Bool { smartChannels?.contains(where:{ $0.property.isPaint }) == true }
+    var hasSmartEffects: Bool { smartChannels?.contains(where:{ $0.property.isEffect }) == true }
+    var hasDynamicEffects: Bool { effects?.animated == true || hasSmartEffects }
+    var hasVisualEffects: Bool { effectSettings.isActive || hasSmartEffects }
 
     /// Never inherit a removed slot's controller on its former neighbour.
     /// A caller that would have to destroy a target must ask for removal first.
@@ -1617,7 +2213,18 @@ struct SmartChannelStop: Codable, Hashable, DialStop {
         return (phase(w.x + fraction * (w.y - w.x)) - lo) / span
     }
 
+    /// Native Bool stop, never a fade or a fractional switch index. Reuse
+    /// sampleDial's signed, ulp-stable held cuts for both playback and reads.
+    static func displayGate(angle: Double, shown: Bool) -> Self {
+        Self(angle:angle,delta:shown ? 1 : 0,easing:.linear,
+             incoming:.init(hold:true,cp1:nil,cp2:nil,window:nil))
+    }
+
     func validSegment(for property: SmartProperty) -> Bool {
+        if property == .layerVisibility {
+            return easing == .linear && incoming?.hold == true &&
+                incoming?.cp1 == nil && incoming?.cp2 == nil && incoming?.window == nil
+        }
         guard let s = incoming else { return true }
         if s.hold { return property == .layerSwitch && s.cp1 == nil && s.cp2 == nil && s.window == nil }
         if s.cp1 != nil || s.cp2 != nil {
@@ -1636,6 +2243,38 @@ struct SmartChannelTrack: Codable, Hashable {
     var property: SmartProperty
     var stops: [SmartChannelStop]
     var scope: SmartPaintScope? = nil
+    /// Opt-in per target, never inferred from a driver's mainline keys.
+    var fullTurn = false
+
+    /// The two half-turns can have different silhouettes. They must meet at
+    /// the same displacement, not necessarily with the same angular velocity.
+    /// Only curves with continuous, exact endpoints are admitted here.
+    var canLoop: Bool {
+        guard property.supportsFullTurn, scope == nil,
+              let start = stops.first, let end = stops.last, start.angle == -180, end.angle == 180,
+              start.delta == end.delta, stops.contains(where: { $0.delta != 0 }) else { return false }
+        return stops.allSatisfy {
+            $0.incoming == nil && [.linear, .easeIn, .easeOut, .easeInOut].contains($0.easing)
+        }
+    }
+
+    func canLoop(on layer: Layer?) -> Bool {
+        guard let layer else { return false }
+        return canLoop && [.vector, .image, .text].contains(layer.kind) && layer.jointPatch == nil &&
+            layer.sourceSample == nil && layer.mediaSamples == nil && layer.meshStage == nil &&
+            !layer.tags.contains("animuse:mesh-frame")
+    }
+
+    /// Never reduce the authored key or the driver itself. A legacy channel
+    /// on the very same bone must still hold beyond its signed last stop.
+    func sampleAngle(_ degrees: Double) -> Double {
+        guard fullTurn, degrees.isFinite else { return degrees }
+        let phase = degrees.truncatingRemainder(dividingBy: 360)
+        if phase == 0 { return 0 }
+        if phase > 180 { return phase - 360 }
+        if phase <= -180 { return phase + 360 }
+        return phase
+    }
 
     private struct Key: Hashable {
         let driver: UUID
@@ -1647,6 +2286,9 @@ struct SmartChannelTrack: Codable, Hashable {
         guard let tracks else { return }
         guard (1...128).contains(tracks.count) else { throw SmartDialError.limit }
         var used = Set<Key>()
+        // Additive channels can have several drivers. A gate has exactly
+        // one owner, so two drivers can never add into an accidental "show".
+        guard tracks.filter({ $0.property == .layerVisibility }).count <= 1 else { throw SmartDialError.gateDriver }
         for track in tracks {
             guard bones.contains(track.driver), track.driver != bone,
                   used.insert(Key(driver:track.driver, property:track.property, scope:track.scope)).inserted else { throw SmartDialError.driver }
@@ -1662,7 +2304,11 @@ struct SmartChannelTrack: Codable, Hashable {
                 guard let layer, layer.kind == .vector, layer.art != nil, layer.jointPatch == nil
                 else { throw SmartDialError.channel }
             }
+            if track.property.isEffect {
+                guard let layer, track.scope == nil, track.property.acceptsEffectLayer(layer) else { throw SmartDialError.channel }
+            }
             try track.stops.validateDial()
+            if track.fullTurn && !track.canLoop(on:layer) { throw SmartDialError.fullTurn }
             guard track.stops.allSatisfy({ track.property.accepts($0.delta, layer: layer) && $0.validSegment(for: track.property) }) else { throw SmartDialError.channel }
         }
     }
@@ -1684,13 +2330,91 @@ struct SmartChannelTrack: Codable, Hashable {
         return base < 0 ? -magnitude : magnitude
     }
 
+    /// Graph edges are rotation dependencies only. Translation, paint and
+    /// camera consumers do not feed rotation back into a control bone.
+    private static func rotationEdges(_ bones:[Bone], active:Set<UUID>) -> [UUID:Set<UUID>] {
+        var edges = [UUID:Set<UUID>]()
+        for bone in bones where active.contains(bone.id) {
+            for track in bone.smartChannels ?? [] where track.property == .boneRotation && active.contains(track.driver) {
+                edges[track.driver,default:[]].insert(bone.id)
+            }
+        }
+        return edges
+    }
+
+    /// Refuse a newly authored feedback edge; existing legacy feedback files
+    /// can still be opened and repaired by removing a track.
+    static func closesRotationCycle(_ bones:[Bone],driver:UUID,target:UUID) -> Bool {
+        if driver == target { return true }
+        let edges = rotationEdges(bones,active:Set(bones.map(\.id)))
+        var visited = Set<UUID>(), pending = [target]
+        while let node = pending.popLast() {
+            if node == driver { return true }
+            guard visited.insert(node).inserted else { continue }
+            pending.append(contentsOf:edges[node] ?? [])
+        }
+        return false
+    }
+
+    /// Sample an acyclic chain in topological order. Each target adds its
+    /// drivers to its authored angle, then applies its own angle limit before
+    /// downstream sampling. No recursive Pose, iteration or feedback.
+    /// Legacy cycles and their unresolved dependents retain one-snapshot
+    /// semantics, irrespective of stored bone order.
+    static func rotationInputs(_ bones:[Bone],raw:[UUID:Double])
+        -> (angles:[UUID:Double],deltas:[UUID:Double],unresolved:Set<UUID>) {
+        let active = Set(raw.keys)
+        var byID = [UUID:Bone](), initial = raw
+        for b in bones where active.contains(b.id) {
+            byID[b.id] = b
+            if let value = raw[b.id] { initial[b.id] = b.constraints?.clamp(value) ?? value }
+        }
+        let edges = rotationEdges(bones,active:active)
+        var indegree = [UUID:Int]()
+        for id in active { indegree[id] = 0 }
+        for destinations in edges.values {
+            for id in destinations { indegree[id,default:0] += 1 }
+        }
+        var queue = bones.filter { indegree[$0.id] == 0 }.map(\.id)
+        var angles = initial, deltas = [UUID:Double](), visited = Set<UUID>()
+        func delta(_ id:UUID,_ inputs:[UUID:Double]) -> Double {
+            let tracks = byID[id]?.smartChannels?.filter { $0.property == .boneRotation }
+            return sample(tracks,rotations:inputs)[.boneRotation] ?? 0
+        }
+        var cursor = 0
+        while cursor < queue.count {
+            let id = queue[cursor]; cursor += 1
+            guard visited.insert(id).inserted, let base = raw[id], let b = byID[id] else { continue }
+            let d = delta(id,angles)
+            deltas[id] = d
+            angles[id] = b.constraints?.clamp(base+d) ?? (base+d)
+            for destination in edges[id] ?? [] {
+                indegree[destination,default:0] -= 1
+                if indegree[destination] == 0 { queue.append(destination) }
+            }
+        }
+        let unresolved = active.subtracting(visited)
+        for id in unresolved {
+            guard let base = raw[id], let b = byID[id] else { continue }
+            let d = delta(id,initial)
+            deltas[id] = d
+            angles[id] = b.constraints?.clamp(base+d) ?? (base+d)
+        }
+        return (angles,deltas,unresolved)
+    }
+
     static func sample(_ tracks: [Self]?, rotations: [UUID: Double]) -> [SmartProperty: Double] {
         guard let tracks else { return [:] }
         var result: [SmartProperty: Double] = [:]
         for track in tracks where track.scope == nil {
             guard let angle = rotations[track.driver] else { continue }
-            track.stops.sampleDial(at: angle) { stop, weight in
-                result[track.property, default: 0] += stop.delta * weight
+            track.stops.sampleDial(at: track.sampleAngle(angle)) { stop, weight in
+                if track.property == .layerVisibility {
+                    // The absence of a hit is distinct from a held 0 (hide).
+                    result[.layerVisibility] = stop.delta
+                } else {
+                    result[track.property, default: 0] += stop.delta * weight
+                }
             }
         }
         return result
@@ -1701,13 +2425,23 @@ struct SmartChannelTrack: Codable, Hashable {
 // on scoped entries so that it refuses the file instead of recolouring an
 // entire layer. Existing whole-target entries retain the old wire format.
 extension SmartChannelTrack {
-    private enum Fields: String, CodingKey { case driver, property, stops, scopedProperty, scope }
+    private enum Fields: String, CodingKey { case driver, property, stops, scopedProperty, scope, fullTurnProperty }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy:Fields.self)
         driver = try c.decode(UUID.self,forKey:.driver)
         stops = try c.decode([SmartChannelStop].self,forKey:.stops)
-        if c.contains(.scope) || c.contains(.scopedProperty) {
+        if c.contains(.fullTurnProperty) {
+            // Like scoped paint, this deliberately fails on older readers.
+            // A lost mode flag would change every frame past 180 degrees.
+            guard !c.contains(.property), !c.contains(.scopedProperty), !c.contains(.scope)
+            else { throw SmartDialError.fullTurn }
+            property = try c.decode(SmartProperty.self,forKey:.fullTurnProperty)
+            fullTurn = true
+            try stops.validateDial()
+            guard canLoop, stops.allSatisfy({ property.accepts($0.delta,layer:nil) })
+            else { throw SmartDialError.fullTurn }
+        } else if c.contains(.scope) || c.contains(.scopedProperty) {
             guard !c.contains(.property) else { throw SmartDialError.paintAddress }
             property = try c.decode(SmartProperty.self,forKey:.scopedProperty)
             scope = try c.decode(SmartPaintScope.self,forKey:.scope)
@@ -1721,7 +2455,12 @@ extension SmartChannelTrack {
         var c = encoder.container(keyedBy:Fields.self)
         try c.encode(driver,forKey:.driver)
         try c.encode(stops,forKey:.stops)
-        if let scope {
+        if fullTurn {
+            try stops.validateDial()
+            guard canLoop, stops.allSatisfy({ property.accepts($0.delta,layer:nil) })
+            else { throw SmartDialError.fullTurn }
+            try c.encode(property,forKey:.fullTurnProperty)
+        } else if let scope {
             try c.encode(property,forKey:.scopedProperty)
             try c.encode(scope,forKey:.scope)
         } else {
@@ -1889,5 +2628,81 @@ struct SwatchBook: Hashable, Codable {
         guard (1...24).contains(palettes.count), Self.nameOK(selected),
               palettes.allSatisfy({ Self.nameOK($0.name) && Self.validColors($0.colors) }),
               Set(palettes.map(\.name)).count == palettes.count, current != nil else { throw Problem.invalid }
+    }
+}
+
+/// One editable group owns a local guide and ordinary particle children. No
+/// UUID points outside the group: cloning or pasting it keeps its own guide.
+/// The per-art slot list is stable across random seeks, reloads and exports.
+struct CurveParticles: Codable, Hashable {
+    static let guideTag = "animuse:particle-guide"
+    static let groupTag = "animuse:particle-bank"
+
+    struct Recipe: Codable, Hashable {
+        var total: Int
+        var ordered: Bool
+        var shift: Int                 // signed source-frame delay per slot
+        var interval: Int              // hold N frames at the document clock
+        var tangent: Bool
+        var seed: Int = 7
+        var velocity = Vec2.zero       // px/s, in bank coordinates
+        var gravity = Vec2.zero        // px/s²
+        var spin: Double = 0           // degrees/s
+        var lifetime: Int = 0          // zero: no recycling
+
+        var valid: Bool {
+            (1...160).contains(total) && (1...Int(Int32.max)).contains(interval) &&
+            (-432_000...432_000).contains(shift) && (0...432_000).contains(lifetime) &&
+            (0...Int(Int32.max)).contains(seed) && abs(spin) <= 3600 &&
+            [velocity.x,velocity.y,gravity.x,gravity.y].allSatisfy { abs($0) <= 8192 }
+        }
+        /// Shuffle complete or partial bags rather than choosing a fresh random
+        /// source each frame. Every selected layer gets at least one copy.
+        func partitions(_ sources: Int) throws -> [[Int]] {
+            guard valid, (1...8).contains(sources), total >= sources else { throw Issue.recipe }
+            var slots = Array(repeating:[Int](),count:sources)
+            var rng = SeededRandom(seed:seed)
+            for start in stride(from:0,to:total,by:sources) {
+                var bag = Array(0..<sources)
+                if !ordered {
+                    for i in bag.indices.dropFirst().reversed() {
+                        bag.swapAt(i,Int(rng.next() * Double(i + 1)))
+                    }
+                }
+                for i in bag.indices where start+i < total { slots[bag[i]].append(start+i) }
+            }
+            return slots
+        }
+    }
+
+    var recipe: Recipe
+    var slots: [Int]
+
+    func valid(for ps:ParticleSettings) -> Bool {
+        recipe.valid && ps.scatterPoints == nil && (1...recipe.total).contains(ps.count) &&
+        slots.count == ps.count && slots.allSatisfy { (0..<recipe.total).contains($0) } &&
+        zip(slots,slots.dropFirst()).allSatisfy { $0 < $1 }
+    }
+
+    enum Issue: LocalizedError {
+        case recipe, guide, artwork, group, budget
+        var errorDescription:String? {
+            switch self {
+            case .recipe: return "请检查粒子总数、错帧、间隔和运动参数；粒子数不能少于素材数。"
+            case .guide: return "请用单条无填充的矢量线作引导，不能是退化路径。支持曲线和路径点动画。"
+            case .artwork: return "需要 1–8 个独立的普通矢量素材。支持图层变换和透明度键，不支持蒙版、骨骼、点动画或引用。"
+            case .group: return "请选择含一条引导线和完整粒子素材的本地粒子组。"
+            case .budget: return "素材或图层过于复杂，请先精简画稿。"
+            }
+        }
+    }
+}
+
+public extension Gradient {
+    /// A gradient from (offset, hex) stops between two points; a radius makes it radial.
+    static func ramp(_ colors: [(offset: Double, hex: String)], from: Vec2 = Vec2(0.5, 0), to: Vec2 = Vec2(0.5, 1),
+                     radius: Double? = nil) -> Gradient {
+        Gradient(stops: colors.map { GradientStop(offset: $0.offset, hex: $0.hex) }, start: from, end: to,
+                 radial: radius != nil, radius: radius)
     }
 }

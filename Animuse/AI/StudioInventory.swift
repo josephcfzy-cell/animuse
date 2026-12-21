@@ -19,13 +19,14 @@ enum StudioInventory {
         let rules: [[String:Any]] = StudioRegistry.operations.map { op in
             var rule: [String:Any] = ["id":op.rawValue, "requiredNumbers":op.requiredNumbers.map(\.rawValue),
              "gate":op.prerequisite(in:project) ?? "validate_arguments_and_preview", "contract":op.spec]
-            if op.rawValue == StudioDirector.shutter.rawValue {
-                rule["requiredNumbersByShape"] = ["layer": StudioSuite.requiredNumbers(op.rawValue,mode:"layer").map(\.rawValue)]
+            if let overrides = StudioSuite.requiredNumbersByShape(op.rawValue) {
+                rule["requiredNumbersByShape"] = overrides
             }
             return rule
         }
         return json(["protocol":"animuse.studio.v1","scope":"registered_dispatch_not_device_or_provider_verification",
                      "explicitOrderedEditToolIDs":StudioToolScope.contracts.keys.sorted(),
+                     "excludedAgentEditToolIDs":StudioToolScope.excludedAgentEdits.sorted(),
                      "directory":StudioDirectory.items.map { ["id":$0.id,"group":$0.group.rawValue,"title":$0.title,"draft":$0.prompt] },
                      "unmappedDocumentIDs":StudioBridge.documentIDs.subtracting(StudioToolScope.contracts.keys).sorted(),
                      "routerHandoffs":StudioDirectory.single.keys.sorted(),
@@ -45,11 +46,57 @@ enum StudioInventory {
                      "directorContracts":rules])
     }
 
+    static func projectedMatteExposure(_ p:Project) -> [String:Any]? {
+        guard let recipe = p.camera.exposure, recipe.active,
+              p.camera.multiplane?.enabled == true,
+              let graph = try? CompositeMaskGraph.plan(p), graph.usesProjectedMattes else { return nil }
+        let scan = recipe.readout ?? 0, profile = recipe.profile?.rawValue ?? "box"
+        let mode = recipe.angle == 0 ? "grain_only" : scan == 0 ? "global_shutter" : "rolling_shutter"
+        let stereo = p.camera.multiplane?.stereo != nil
+        let pupil = CompositeMaskGraph.usesSampledPupil(p)
+        let path = pupil ? "correlated_time_and_pupil_ray_integration"
+            : (graph.usesGaussianMatte ? "sharp_projected_alpha_then_plane_gaussian_per_sample" : "sharp_projected_alpha_per_sample")
+        var result:[String:Any] = ["mode":mode,"recipe":path,
+            "sources":graph.order.count,"angle":recipe.angle,"samples":recipe.angle > 0 ? recipe.samples : 1,
+            "phase":recipe.phase,"readout_frames":scan,"transmission":profile,
+            "grain":recipe.grain,"seed":recipe.seed,"held_local_layers":FilmExposure.heldIDs(in:p).count,
+            "scope":stereo ? "configured_per_eye_raster_not_rendered" : "configured_mono_raster_not_rendered",
+            "eye_mode":stereo ? "independent_left_right" : "center"]
+        if pupil, let iris = p.camera.multiplane?.photoDefocus?.iris {
+            result["pupil_rays_per_pose"] = iris.footprint().taps.count
+        }
+        return result
+    }
+
     static func camera(_ p: Project) -> [String] {
         var result = StudioCraftReadback.optics(p)
+        if let lens = p.camera.multiplane, lens.enabled, lens.photoDefocus == nil,
+           CompositeMaskGraph.hasBlurDriver(p), !CompositeMaskGraph.sources(in:p.layers).isEmpty {
+            result.append("组合成蒙版使用智能骨虚化：逐采样求值，可回到清晰。基础值 \(lens.aperture)；用「检查智能骨」核对播放头合成值。")
+        }
+        if CompositeMaskGraph.usesSampledPupil(p),
+           p.camera.multiplane?.trueDistanceSort == true || p.layers.contains(where:{ $0.childPlaneOrder == .distance }) {
+            result.append("真实距离排序按每条入瞳光线到图层原点的距离重新计算，只在各自组内比较。画布为中心眼近似；本次未渲染。")
+        }
+        if CompositeMaskGraph.usesSampledPupil(p),
+           let growth = try? CompositeMaskGraph.plan(p).pupilExpansion(), growth.depth > 0 {
+            result.append("组合成蒙版按每条入瞳光线先取九个画布像素邻样的最大透明度，再反相、加权和组合；最长外扩链 \(growth.depth) 像素。此处是设置，不代表已渲染。")
+        }
         if let e = p.camera.exposure {
             result.append("摄影快门 \(e.angle)° · 采样 \(e.samples) · 颗粒 \(e.grain) · 种子 \(e.seed) · 相位 \(e.phase) · \(e.profile?.title ?? "均匀") · \(e.scanTitle)")
         } else { result.append("摄影快门与颗粒已关闭。") }
+        if let matte = projectedMatteExposure(p) {
+            let optics = matte["recipe"] as? String == "sharp_projected_alpha_then_plane_gaussian_per_sample"
+                ? "，再对接收平面做高斯景深" : ""
+            let sampling = matte["mode"] as? String == "grain_only" ? "单张画面重建" : "每个快门子帧重建"
+            let eyes = matte["eye_mode"] as? String == "independent_left_right"
+                ? "双眼分别计算曝光，之后才合并输出" : "单眼离屏输出"
+            if let rays = matte["pupil_rays_per_pose"] as? Int {
+                result.append(eyes + "：每个时刻按 \(rays) 条入瞳光线重算组合成蒙版，之后才统一曝光积分。已配置，不代表已渲染。")
+            } else {
+                result.append(eyes + "：\(sampling)清晰组合成蒙版后裁切\(optics)；可在快门或立体预览核对，不代表已渲染。")
+            }
+        }
         let held = p.layers.filter { $0.holdLocalShutter == true }
         if !held.isEmpty {
             let names = held.prefix(12).map { StudioDiscovery.label($0.name) }.joined(separator: "、")
@@ -58,6 +105,12 @@ enum StudioInventory {
         if let s = p.camera.multiplane?.stereo {
             let enabled = p.camera.multiplane?.enabled == true ? "" : "（当前景深层级停用）"
             result.append("立体相机\(enabled) · 基线 \(s.baselineMM) mm · 会聚 \(s.convergenceM) m · \(s.layout.title) · " + (s.swapEyes ? "交换眼序" : "正常眼序"))
+            if enabled.isEmpty, let graph = try? CompositeMaskGraph.plan(p), graph.usesProjectedMattes {
+                let optics = CompositeMaskGraph.usesSampledPupil(p)
+                    ? "各眼对每条入瞳光线分别重算蒙版和接收图层"
+                    : (graph.usesGaussianMatte ? "各眼先用清晰蒙版裁切，再按景深对接收平面做高斯模糊" : "各眼保持清晰")
+                result.append("多平面组合成蒙版随左右眼分别求值；" + optics + "。普通画布和单眼导出仍用中心视图。")
+            }
             let linked = p.layers.lazy.filter { $0.meshStage?.projectRadius != nil }.count
             if linked > 0 {
                 result.append(p.isPerspectiveCamera
@@ -191,13 +244,13 @@ extension StudioDirector {
     func prerequisite(in p: Project) -> String? {
         switch self {
         case .pin:
-            if p.bones.count >= 512 { return "bone_limit" }
-            let pins = Set(p.bones.lazy.filter { $0.tags.contains("local-rig:pin") }.map(\.id))
-            return p.layers.contains { l in
-                guard l.kind == .vector || l.kind == .image else { return false }
-                if l.boundBoneIDs.isEmpty { return p.bones.count <= (l.kind == .image ? 511 : 510) }
-                return pins.intersection(l.boundBoneIDs).count < 3
-            } ? nil : "needs_vector_or_bitmap"
+            // Existing pins remain editable at capacity. LocalRigTools enforces
+            // the exact classic/overlay creation limit against the chosen owner.
+            if p.bones.count >= 512 {
+                let pins = Set(p.bones.lazy.filter { $0.tags.contains("local-rig:pin") }.map(\.id))
+                guard p.layers.contains(where: { !pins.isDisjoint(with:$0.boundBoneIDs) }) else { return "bone_limit" }
+            }
+            return p.layers.contains { $0.kind == .vector || $0.kind == .image } ? nil : "needs_vector_or_bitmap"
         case .perspective, .initial, .discard: return p.rigSetList.isEmpty ? "needs_rig_set" : nil
         case .moveCut, .deleteCut: return p.rigSetList.contains { !$0.switches.isEmpty } ? nil : "needs_rig_cut"
         case .controls, .boneLane: return p.bones.isEmpty ? "needs_bone" : nil
@@ -246,6 +299,7 @@ struct StudioReceipt {
     let deltaLayers: Int
     let deltaBones: Int
     let deltaAssets: Int
+    private let tracking: [String:Int]?
 
     init?(_ review: StudioReview, result: Project, revision: Int) {
         let executed = review.report.items
@@ -258,6 +312,24 @@ struct StudioReceipt {
         deltaLayers = result.layers.count - review.original.layers.count
         deltaBones = result.bones.count - review.original.bones.count
         deltaAssets = result.assets.count - review.original.assets.count
+        if executed.count == 1, let action = executed.first?.action,
+           let selection = StudioProduction.trackingSelection(action) {
+            guard let layer = StudioActions.exactLayer(action.target,in:result),
+                  var data = MotionTracking.windowReadback(selection.window,targetID:layer.id,pair:action.moveX != 0,reseed:selection.reseed,
+                                                            before:review.original,after:result) else { return nil }
+            // These are reviewed matcher inputs, not inferred from baked
+            // positions. Never put coordinates or project labels in the hint.
+            if !selection.radii.isEmpty {
+                data["radiusSlots"] = selection.radii.count
+                for (index, item) in selection.radii.enumerated() {
+                    guard let item else { continue }
+                    data["requestedTemplateRadius\(index+1)"] = item.template
+                    data["requestedSearchRadius\(index+1)"] = item.search
+                }
+            }
+            if let reset = selection.reseed { data["reseedFrame"] = reset.frame }
+            tracking = data
+        } else { tracking = nil }
     }
 
     func matches(_ epoch: UUID, _ revision: Int) -> Bool { self.epoch == epoch && self.revision == revision }
@@ -265,9 +337,11 @@ struct StudioReceipt {
     var hint: String { "committed_edit_ids (past, do not replay): " + tools.joined(separator:",") }
 
     var json: String {
-        StudioInventory.json(["protocol":"animuse.receipt.v1","state":"committed_in_document","revision":revision,
-                              "tools":tools,"layerDelta":deltaLayers,"boneDelta":deltaBones,"assetDelta":deltaAssets,
-                              "fileWritten":false,"providerVerified":false])
+        var fields: [String:Any] = ["protocol":"animuse.receipt.v1","state":"committed_in_document","revision":revision,
+                                   "tools":tools,"layerDelta":deltaLayers,"boneDelta":deltaBones,"assetDelta":deltaAssets,
+                                   "fileWritten":false,"providerVerified":false]
+        if let tracking { fields["trackingWindow"] = tracking }
+        return StudioInventory.json(fields)
     }
 
     static let none = #"{"protocol":"animuse.receipt.v1","state":"no_current_commit"}"#

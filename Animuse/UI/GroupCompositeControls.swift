@@ -130,7 +130,9 @@ private struct MemberMaskSheet: View {
                             Picker("移入组内顶层",selection:$addition) {
                                 Text("不移动").tag(UUID?.none)
                                 ForEach(vm.project.sortedLayers.filter { row in
-                                    row.parentID == nil && row.isRenderable && row.kind != .particle &&
+                                    row.parentID == nil && row.isRenderable &&
+                                        (row.kind != .particle || (vm.project.camera.multiplane?.enabled != true &&
+                                            CompositeMaskGraph.eligibleParticle(row) && roles.values.contains(where:{ $0.composited }))) &&
                                         row.jointPatch == nil && row.stageLane == nil
                                 }) { child in Text(child.name).tag(Optional(child.id)) }
                             }.accessibilityIdentifier("composite.addReceiver")
@@ -145,8 +147,10 @@ private struct MemberMaskSheet: View {
                                 get:{ roles[child.id] },
                                 set:{ role in
                                     roles[child.id] = role
-                                    if role == nil || role == .skip || role?.silhouettes == true {
+                                    if role == nil || role == .skip || role?.silhouettes == true || role?.composited == true {
                                         fillSources.remove(child.id)
+                                    }
+                                    if role == nil || role == .skip || role?.silhouettes == true {
                                         expandedSources.remove(child.id)
                                     }
                                     problem = ""
@@ -154,7 +158,7 @@ private struct MemberMaskSheet: View {
                             )) {
                                 Text("接收").tag(MemberMask.Role?.none)
                                 ForEach(MemberMask.Role.allCases,id:\.self) { role in
-                                    if role == .skip || (role.silhouettes ? child.isolatedGroup == true : (child.kind == .vector || child.kind == .image)) {
+                                    if mayChoose(role,for:child) {
                                         Text(role.title).tag(Optional(role))
                                     }
                                 }
@@ -166,7 +170,13 @@ private struct MemberMaskSheet: View {
                                         if value { expandedSources.insert(child.id) } else { expandedSources.remove(child.id) }
                                         problem = ""
                                     }
-                                )).accessibilityIdentifier("composite.expandPixel." + child.id.uuidString)
+                                ))
+                                .disabled(!expandedSources.contains(child.id) && vm.project.camera.multiplane?.enabled == true &&
+                                          roles.values.contains(where:{ $0.composited }) &&
+                                          (vm.project.camera.multiplane?.photoDefocus?.iris == nil ||
+                                           (!role.composited && !(CompositeMaskGraph.isRawProjectedRole(role) &&
+                                               CompositeMaskGraph.isFreeProjectedVector(child)))))
+                                .accessibilityIdentifier("composite.expandPixel." + child.id.uuidString)
                             }
                             if child.kind == .vector, let role = roles[child.id], role != .skip {
                                 Toggle("排除描边 · " + child.name,isOn:Binding(
@@ -178,7 +188,7 @@ private struct MemberMaskSheet: View {
                                 )).accessibilityIdentifier("composite.fillOnly." + child.id.uuidString)
                             }
                         }
-                        Text("组轮廓取隔离组内直接子层的原始矢量／PNG 轮廓并集，跟随各自透明度和组变换，不取组透明度、眼睛或混合后的画面。").font(.footnote)
+                        Text("组轮廓取直接子层的原始并集；组合成取实际 Alpha，包含组透明度、子层眼睛、内部蒙版和子层特效，不取组外背景。多平面支持传统高斯或有限光圈景深；有限光圈下可外扩组合成来源，也可外扩同组直接子层的独立矢量。保存时检查接收栈。").font(.footnote)
                         Text("添加会显示来源；隐加、隐减只取透明度。重置会先清空累计蒙版，再添加当前来源。排除描边只采样填充，保留原画笔触；纯线稿会得到空蒙版。支持矢量和未变形 PNG，每个接收层含本层蒙版最多累计 8 个来源。")
                             .font(.footnote)
                     }
@@ -197,6 +207,15 @@ private struct MemberMaskSheet: View {
                 }
             }
         }
+    }
+
+    private func mayChoose(_ role:MemberMask.Role,for child:Layer) -> Bool {
+        if role == .skip { return true }
+        if role.composited {
+            return CompositeMaskGraph.eligibleGroup(child)
+        }
+        if role.silhouettes { return child.isolatedGroup == true }
+        return child.kind == .vector || child.kind == .image
     }
 
     private func commit() {

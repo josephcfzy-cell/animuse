@@ -327,6 +327,8 @@ private struct BoneSpacesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selected: UUID?
     @State private var destination: UUID?
+    @State private var secondBone: UUID?
+    @State private var secondParent: UUID?
     @State private var problem: String?
 
     private var bones: [Bone] { vm.project.orderedBones.filter { !$0.isIKTarget } }
@@ -347,6 +349,7 @@ private struct BoneSpacesSheet: View {
                     if let bone = current {
                         playhead(bone, vm.pose)
                         controls(bone)
+                        simultaneous(bone)
                         keys(bone)
                     }
                 }
@@ -439,6 +442,38 @@ private struct BoneSpacesSheet: View {
             .accessibilityIdentifier("boneSpace.restore")
         } footer: {
             Text("切换时保持位置、角度与缩放，此后跟随新父级。跳过 IK 作用于整段，仍可手动旋转。实时 IK 请在整条链的根骨上换父级。")
+        }
+    }
+
+    private func simultaneous(_ b:Bone) -> some View {
+        Section("同帧交接") {
+            Picker("第二根骨骼",selection:$secondBone) {
+                Text("不选择").tag(nil as UUID?)
+                ForEach(bones.filter { $0.id != b.id }) { item in
+                    Text(item.name).tag(Optional(item.id))
+                }
+            }
+            .onChange(of:secondBone) { _, id in
+                secondParent = vm.project.bone(id)?.activeParentID(at:vm.currentTime)
+            }
+            if let second = secondBone,second != b.id {
+                Picker("第二根的新父级",selection:$secondParent) {
+                    Text("世界坐标").tag(nil as UUID?)
+                    ForEach(bones.filter { $0.id != second }) { item in
+                        Text(item.name).tag(Optional(item.id))
+                    }
+                }
+                Button("同步切换两根，保持姿势") {
+                    do {
+                        try vm.applyParentBatch([.init(boneID:b.id,parentID:destination),
+                                                 .init(boneID:second,parentID:secondParent)])
+                        refresh()
+                    } catch { problem = error.localizedDescription }
+                }
+                .accessibilityIdentifier("boneSpace.batch")
+            }
+            Text("第一根使用上方的切换目标。两根共享同一帧，验证最终关系后一次撤销。")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 

@@ -26,7 +26,7 @@ swiftc=swiftc; jobs=3
 if [[ -n "$SWIFTC" ]]; then swiftc=$SWIFTC; fi
 if [[ -n "$SWIFT_JOBS" ]]; then jobs=$SWIFT_JOBS; fi
 "$swiftc" -swift-version 5 -module-cache-path "$work/modules" -j "$jobs" \
-    Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,ZipReader,ZipWriter,Editing,CelExposure,TimelineEditing,AnimatedLayerIndex,TraceGuides,LinkedScenes,CurverEdit,AnimEncoders,LayerSequencer,SceneComposer,TimelineRipple,StageLanes,PlaybackClock}.swift Animuse/Audio/{VoiceSamples,AudioMixEngine}.swift \
+    Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,ZipReader,ZipWriter,Editing,CelExposure,TimelineEditing,AnimatedLayerIndex,TraceGuides,LinkedScenes,CurverEdit,AnimEncoders,LayerSequencer,TimelineRipple,StageLanes,PlaybackClock}.swift Animuse/Audio/{VoiceSamples,AudioMixEngine}.swift \
     Animuse/Render/RenderInputs.swift Animuse/Export/{StandaloneSVG,PSDLayerVisibility}.swift Animuse/App/AppModel+Curver.swift \
     "$work/main.swift" -o "$work/tests"
 "$work/tests" "$dest"

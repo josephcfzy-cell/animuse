@@ -1,6 +1,6 @@
 # 对话素材验收
 
-从整合后的 Animuse 根目录运行 `bash ChatAttachmentTests/run.sh`。需要 Swift、Python 3（Pillow、NumPy）、FFmpeg（libx264）、Node、librsvg 和 Cairo。可选设置 `SWIFTC` 指定 Swift 编译器，以及 `ATTACHMENT_PROOF` 保存可编辑的工程包和网页回放。网页仅用于检查画面，立体声音轨在工程包里。
+从整合后的 Animuse 根目录运行 `bash ChatAttachmentTests/run.sh`。需要 Swift、Python 3（Pillow、NumPy）、FFmpeg（libx264、AAC）与 ffprobe、Node、librsvg 和 Cairo。可选设置 `SWIFTC` 指定 Swift 编译器，以及 `ATTACHMENT_PROOF` 保存可编辑的工程包和网页回放。网页仅用于检查画面，立体声音轨在工程包里。
 
 ## 可复现路径
 
@@ -10,6 +10,12 @@
 4. 工程单独发送，作为独立副本打开。支持经验证的 Animuse JSON、工程包和受支持的 Moho 子集。裸 JSON 需要关联本机音源时另行确认。素材字节和来源文件名不作为模型输入；选用云模型会处理文字需求，已开启 iCloud 同步的工程按原设置同步。
 
 ## 自动化证据范围
+
+统一编译时运行本目录脚本。StoryPlateChecks.swift 包含带背景的 30 秒 12/13 镜、31/45 秒 3 镜、60 秒 24 镜，逐帧回切、重开、坏切点和时钟、角色超限、预算和失败保留附件用例。FilmAgentTests/run.sh 另检验总片长前缀、裸写末尾时长、对白和动作时间的区别。iOS 的 testLongStoryPreviewMaintainsSelectedSetsInShotOrder 在 31 秒 13 镜本机预演中检查两份不同背景的实绘颜色、草稿和原工程。以上是复测入口，不是本次已经通过的执行记录。
+
+剧情成片只在本机读取参考视频。先将总帧数除以背景数并向上取整，再用这份预算和视频可用帧数的较小值，确定不超过 90 张图片的最小整数取样间隔。60 秒单背景中，1 秒的 24 fps 素材按 24 张循环；60 秒素材每 16 个工程帧取 1 张，共 90 张。91 帧素材每 2 帧取 1 张，末张只显示 1 帧，每 91 帧循环；切到其他场景时继续计时。单画轨以画轨终点和容器时长的较小值为准，不用较长的音轨补画面；多画轨仍用容器时长，不保证读出合成画面。仍从零时刻读取，不支持任意带空段的素材。直接发送到画布或面捕仍每 2 个原工程帧取 1 张。以上均不含视频原声。
+
+实际合成仍按镜头切点。iOS 单视频缩至最长边不超过 900 像素，PNG 缓存最多 96 MiB；每张图片转成 Base64 前先检查本次剩余编码预算，整篮内嵌图片编码合计另限 128 MiB。超限失败，不逐个跳过素材或再次降采样。统一编译时，主机用例需检查音轨比画轨长的 91 帧素材重新打开后 1,440 个工程帧的画面、时钟和切回；iOS 运行 `testShortMovieUsesSourceCadenceInLongFilm` 检查实际导出、撤去输入文件、解码和循环。这些验收尚未执行。
 
 测试通过生产 `ChatAttachmentDraft.files/submit`、附件校验与事务、`FilmAgentStory.local`、`DirectorStage`、`Pose`、`AudioMixEngine`、工程包和 HTML 导出。测试替换 iOS 编解码器、窗口状态和导出调度器：FFmpeg 从导入器实际写出的私有临时副本解码，PNG 和 WAV 使用自建夹具。逐帧检查 6 秒 × 24 fps 交接，独立读取网页回放 8 帧并核对前景、背景切换和运动标记，逐样本核对工程包中的双声道混音与尾部静音。该主机测试不调用任何付费模型，不证明 iOS PhotosPicker、Vision、AVFoundation、Metal 或真实模型已通过验收。
 

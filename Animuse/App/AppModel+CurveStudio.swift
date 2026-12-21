@@ -115,6 +115,65 @@ struct CurveSession: Identifiable {
         }
     }
 
+    mutating func removeRedundantKeys() throws {
+        try change { draft in
+            let report = try CurveStudio.removeRedundantKeys(selection:draft.selected,in:&draft.project)
+            draft.selected = TimelineEditing.validSelection(draft.selected,in:draft.project)
+            return "已清理 \(report.tracks) 条轨道的 \(report.keys) 个冗余静止键"
+        }
+    }
+
+    mutating func smoothValues(strength: Double) throws {
+        try change { draft in
+            let report = try CurveStudio.smoothValues(selection:draft.selected,strength:strength,in:&draft.project)
+            return "已平滑 \(report.tracks) 条轨道的 \(report.keys) 个键" +
+                (report.terminal == 0 ? "" : "，保留 \(report.terminal) 个首尾键")
+        }
+    }
+
+    mutating func repairPlant(tip:UUID,reference:UUID? = nil,first:Int,last:Int,tolerance:Double) throws {
+        try change { state in
+            try CurveStudio.repairPlant(tipID:tip,referenceID:reference,first:first,last:last,tolerance:tolerance,in:&state.project).summary
+        }
+    }
+
+    mutating func repairRotationTransition(_ ids:[UUID],first:Int,last:Int,cut:Int,maxStep:Double,maxDelta:Double,maxShift:Double) throws {
+        try change { state in
+            try CurveStudio.repairRotationTransition(ids,first:first,last:last,cut:cut,maxStep:maxStep,
+                maxDelta:maxDelta,maxShift:maxShift,in:&state.project)
+        }
+    }
+
+    mutating func repairTransition(root:UUID,first:Int,last:Int,cut:Int,maxCrossing:Double,maxVelocityDelta:Double,maxShift:Double,
+                                   feet:[UUID] = [],contactTolerance:Double = 0) throws {
+        try change { state in
+            try CurveStudio.repairTransition(root:root,first:first,last:last,cut:cut,maxCrossing:maxCrossing,
+                maxVelocityDelta:maxVelocityDelta,maxShift:maxShift,feet:feet,contactTolerance:contactTolerance,in:&state.project)
+        }
+    }
+
+    mutating func repairSupport(center:UUID,left:UUID,right:UUID,schedule:CurveStudio.SupportSchedule,
+                                floorY:Double,tolerance:Double,halfWidth:Double,maxShift:Double) throws {
+        try change { state in
+            try CurveStudio.repairSupport(center:center,left:left,right:right,schedule:schedule,floorY:floorY,
+                tolerance:tolerance,halfWidth:halfWidth,maxShift:maxShift,in:&state.project)
+        }
+    }
+
+    mutating func handoff(prop:UUID,giver:UUID,receiver:UUID,frame:Int,tolerance:Double) throws {
+        try change { state in
+            try CurveStudio.handoff(prop:prop,giver:giver,receiver:receiver,frame:frame,tolerance:tolerance,in:&state.project)
+        }
+    }
+
+    mutating func repairDualGrip(_ firstTip:UUID,_ secondTip:UUID,reference:UUID,firstOffset:Vec2,secondOffset:Vec2,
+                                 first:Int,last:Int,tolerance:Double) throws {
+        try change { state in
+            try CurveStudio.repairDualGrip(firstTip,secondTip,reference:reference,firstOffset:firstOffset,secondOffset:secondOffset,
+                                           first:first,last:last,tolerance:tolerance,in:&state.project)
+        }
+    }
+
     mutating func stepFrames(from first: Int, to last: Int, step: Int, phase: Int) throws {
         try change { draft in
             draft.selected = try CurveStudio.holdFrames(draft.lanes.map(\.row),from:first,to:last,

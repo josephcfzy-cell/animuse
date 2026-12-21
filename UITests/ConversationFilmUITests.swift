@@ -36,6 +36,30 @@ final class ConversationFilmUITests: XCTestCase {
         XCTAssertTrue(element("chat.agent.player", in: app).waitForExistence(timeout: 15))
     }
 
+    func testResizableSplitConversationUsesTheSameComposer() {
+        let app = launch()
+        let handle = element("chat.split.handle", in: app)
+        let canvas = element("chat.canvas", in: app)
+        let transcript = element("chat.transcript", in: app)
+        XCTAssertTrue(handle.waitForExistence(timeout: 10))
+        XCTAssertTrue(canvas.exists)
+        XCTAssertTrue(transcript.exists)
+        let initial = handle.frame.midY
+        let from = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let to = from.withOffset(CGVector(dx: 0, dy: -65))
+        from.press(forDuration: 0.1, thenDragTo: to)
+        XCTAssertLessThan(handle.frame.midY, initial - 15)
+        XCTAssertTrue(canvas.exists && transcript.exists)
+        let input = element("chat.input", in: app)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "chat.input").count, 1)
+        input.tap()
+        input.typeText("工具清单")
+        app.buttons["chat.send"].tap()
+        XCTAssertTrue(app.staticTexts["工具清单"].waitForExistence(timeout: 15))
+        XCTAssertTrue(canvas.exists && transcript.exists)
+        XCTAssertTrue(app.buttons["chat.send"].exists)
+    }
+
     func testTaskSwitchKeepsDraftAndHistory() {
         let app = launch()
         let new = app.buttons["chat.task.new"], tasks = app.buttons["chat.tasks"]
@@ -73,11 +97,8 @@ final class ConversationFilmUITests: XCTestCase {
         XCTAssertTrue(undo.isEnabled, "Changing conversations must retain this document's undo stack.")
         XCTAssertTrue(element("chat.canvas", in: app).exists)
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "chat.input").count, 1)
-        app.buttons["更多"].tap()
-        app.buttons["chat.history"].tap()
         XCTAssertTrue(element("chat.history.empty", in: app).waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts[prompt].exists)
-        app.buttons["关闭"].tap()
         tasks.tap()
         let first = app.buttons[firstID]
         XCTAssertTrue(list.waitForExistence(timeout: 5))
@@ -86,10 +107,7 @@ final class ConversationFilmUITests: XCTestCase {
         first.tap()
         XCTAssertTrue(new.waitForExistence(timeout: 5))
         XCTAssertTrue((input.value as? String ?? "").contains(draft))
-        app.buttons["更多"].tap()
-        app.buttons["chat.history"].tap()
         XCTAssertTrue(app.staticTexts[prompt].waitForExistence(timeout: 5))
-        app.buttons["关闭"].tap()
         // Leave an empty task for any subsequent test in the same installation.
         new.tap()
         XCTAssertFalse((input.value as? String ?? "").contains(draft))

@@ -202,7 +202,8 @@ extension ContourTools {
 
     /// Keep existing anchors as intermediate samples. Insert missing knots,
     /// including those on an implicit close. Use the same split parameters on
-    /// all animated poses; an existing keyed profile is never silently shifted.
+    /// all animated poses; existing ink keys and hidden edges are remapped
+    /// with the geometry, and inserted anchors inherit rest-arc style samples.
     @discardableResult
     static func pressureKnots(_ id:UUID, shape:Int, knots:[Knot], time:Double?,
                               in project:inout Project) throws -> (anchors:Int,added:Int) {
@@ -270,7 +271,10 @@ extension ContourTools {
             let width = a.width + (b.width-a.width)*u
             try layer.setInkStop(shape:shape,command:sample.slot,width:width,hex:color,time:time)
         }
-        project.layers[index] = layer
+        var candidate = project
+        candidate.layers[index] = layer
+        try ProjectFile.validate(candidate)
+        project = candidate
         return (samples.count,cuts.count)
     }
 }

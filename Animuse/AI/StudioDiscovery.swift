@@ -13,6 +13,7 @@ enum StudioDiscovery {
         "检查帧率":"sampling","inspect frame rate":"sampling","检查口型轨":"mouth_tracks","inspect mouth tracks":"mouth_tracks",
         "检查图层效果":"layer_effects","inspect layer effects":"layer_effects",
         "检查步态":"gait_pose","inspect gait":"gait_pose","检查轮廓":"outlines","inspect outlines":"outlines",
+        "检查母片恢复":"master_recovery",
         "检查母时间轴":"master","检查母片":"master","inspect master":"master",
         "检查骨架朝向":"rig_directions","检查视角方向":"rig_directions","inspect rig directions":"rig_directions",
         "检查画布":"canvas","检查画幅":"canvas","inspect canvas":"canvas",
@@ -62,7 +63,7 @@ enum StudioDiscovery {
         "inspect stage":"overview", "inspect tools":"tools", "inspect actions":"actions",
         "inspect sheets":"sheets", "inspect vectors":"vectors", "inspect tracking":"tracking"
     ]
-    static var inspectionNames: [String] { Set(queries.values).union(["tool_lookup","tool_contract","layer","bucket","production_filter","master_frame","point_rig"]).union(StudioPictureQC.shapes).sorted() }
+    static var inspectionNames: [String] { Set(queries.values).union(["tool_lookup","tool_contract","layer","bucket","production_filter","master_frame","master_picture","master_sound_take","master_roll","master_lift","master_lift_two","master_insert_span","master_relocate","master_overwrite","master_extract","master_slip","master_slide","shot_camera","point_rig","rig_steps","rig_point"]).union(StudioPictureQC.shapes).sorted() }
     static func localPlan(_ prompt: String) -> PlanSpec? {
         if prompt.hasPrefix("打开面板") { return StudioTool.localPlan(prompt) }
         if prompt.hasPrefix("执行编辑命令") {
@@ -77,18 +78,40 @@ enum StudioDiscovery {
             var action = ActionSpec(); action.preset = "inspect_stage"; action.shape = report
             if valid(action) { var plan = PlanSpec(); plan.actions = [action]; return plan }
         }
+        let raw = prompt.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
+        // A question about a capability is not permission to open the
+        // associated hardware, render queue or file picker. Resolve exact
+        // guide names before the standalone handoff vocabulary sees them.
+        if raw.hasPrefix("检查制作流程") {
+            let key = String(raw.dropFirst("检查制作流程".count)).trimmingCharacters(in:.whitespaces)
+            var action = ActionSpec(); action.preset = "inspect_stage"; action.shape = "workflow"
+            if !key.isEmpty {
+                guard let code = StudioWorkflow.lookup(key) else {
+                    return StudioToolScope.reply("请使用一个流程编号或完整名称，例如「检查制作流程 R06」。")
+                }
+                action.target = code
+            }
+            guard valid(action) else { return StudioToolScope.reply("无法检查此流程。") }
+            var plan = PlanSpec(); plan.actions = [action]; return plan
+        }
         if let qc = StudioPictureQC.localPlan(prompt) { return qc }
         if let local = StudioMedia.localPlan(prompt) { return local }
         if let local = StudioFileDesk.localPlan(prompt) { return local }
         if let local = StudioRenderPlan.localPlan(prompt) { return local }
         if let tool = StudioTool.localPlan(prompt) { return tool }
-        let raw = prompt.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
         var a = ActionSpec(); a.preset = "inspect_stage"
         if let kind = queries[raw.lowercased()] { a.shape = kind }
-        else if raw.hasPrefix("检查制作流程") {
-            let id = String(raw.dropFirst("检查制作流程".count)).trimmingCharacters(in:.whitespaces).uppercased()
-            guard StudioWorkflow.all.contains(where:{ $0.id == id }) else { return StudioToolScope.reply("请使用流程编号，例如「检查制作流程 R06」。") }
-            a.shape = "workflow"; a.target = id
+        else if raw.hasPrefix(StudioWorkspaceReadback.pointInspectionCommand) {
+            guard StudioWorkspaceReadback.isPointInspection(raw) else {
+                return StudioToolScope.reply(StudioWorkspaceReadback.pointInspectionHelp)
+            }
+            a.shape = "rig_point"; a.target = raw
+        }
+        else if StudioWorkspaceReadback.isStepInspection(raw) {
+            guard StudioWorkspaceReadback.StepInspection(raw) != nil else {
+                return StudioToolScope.reply(StudioWorkspaceReadback.stepInspectionHelp)
+            }
+            a.shape = "rig_steps"; a.target = raw
         }
         else if raw.lowercased().filter({ !$0.isWhitespace }).hasPrefix("查找ai工具") {
             guard let m = StudioPhrases.match(#"查找 *AI *工具 +(.+)"#,raw),
@@ -128,6 +151,67 @@ enum StudioDiscovery {
                 var no = PlanSpec(); no.reply = "请单独发送「检查逐点绑定 图层名 形状0 从节点0」。"; return no
             }
             a.shape = "point_rig"; a.target = m[1]; a.from = Double(m[2]) ?? 0; a.to = Double(m[3]) ?? 0
+        }
+        else if raw.hasPrefix("检查母片留黑") {
+            guard let request = StudioMasterLift.command(raw,prefix:"检查母片留黑") else {
+                return StudioToolScope.reply(StudioMasterLift.help)
+            }
+            a.shape = request.shape == StudioMasterLift.two ? "master_lift_two" : "master_lift"
+            a.from = request.from; a.to = request.to; a.x = request.x; a.y = request.y
+        }
+        else if raw.hasPrefix("检查母片插入") {
+            guard var command = StudioMasterInsertSpan.command(raw,prefix:"检查母片插入") else {
+                return StudioToolScope.reply(StudioMasterInsertSpan.help)
+            }
+            command.preset = "inspect_stage"; command.shape = "master_insert_span"; a = command
+        }
+        else if raw.hasPrefix("检查母片移段") {
+            guard var command = StudioMasterRelocate.command(raw,prefix:"检查母片移段") else {
+                return StudioToolScope.reply(StudioMasterRelocate.help)
+            }
+            command.preset = "inspect_stage"; command.shape = "master_relocate"; a = command
+        }
+        else if raw.hasPrefix("检查母片覆盖") {
+            guard var command = StudioMasterOverwrite.command(raw,prefix:"检查母片覆盖") else {
+                return StudioToolScope.reply(StudioMasterOverwrite.help)
+            }
+            command.preset = "inspect_stage"; command.shape = "master_overwrite"; a = command
+        }
+        else if raw.hasPrefix("检查母片波纹") {
+            guard let pair = StudioMasterExtract.framePair(raw,prefix:"检查母片波纹") else {
+                return StudioToolScope.reply(StudioMasterExtract.help)
+            }
+            a.shape = "master_extract"; a.from = Double(pair.first); a.to = Double(pair.last)
+        }
+        else if raw.hasPrefix("检查母片滑动") {
+            guard let m = StudioPhrases.match(#"检查母片滑动\s+镜([1-9][0-9]{0,3})"#,raw)
+            else { return StudioToolScope.reply("请单独说「检查母片滑动 镜2」。") }
+            a.shape = "master_slip"; a.target = m[1]
+        }
+        else if raw.hasPrefix("检查母片滑移") {
+            guard let m = StudioPhrases.match(#"检查母片滑移\s+镜([1-9][0-9]{0,3})"#,raw)
+            else { return StudioToolScope.reply("请单独说「检查母片滑移 镜2」。") }
+            a.shape = "master_slide"; a.target = m[1]
+        }
+        else if raw.hasPrefix("检查母片切点") {
+            guard let m = StudioPhrases.match(#"检查母片切点\s+镜([1-9][0-9]{0,3})"#,raw)
+            else { return StudioToolScope.reply("请单独说「检查母片切点 镜2」。") }
+            a.shape = "master_roll"; a.target = m[1]
+        }
+        else if raw.hasPrefix("检查母片声音") {
+            guard let m = StudioPhrases.match(#"检查母片声音\s+镜([1-9][0-9]{0,3})"#,raw)
+            else { return StudioToolScope.reply("请单独说「检查母片声音 镜2」。") }
+            a.shape = "master_sound_take"; a.target = m[1]
+        }
+        else if raw.hasPrefix("检查母片画面") {
+            guard let m = StudioPhrases.match(#"检查母片画面\s+镜([1-9][0-9]{0,3})"#,raw)
+            else { return StudioToolScope.reply("请单独说「检查母片画面 镜2」。") }
+            a.shape = "master_picture"; a.target = m[1]
+        }
+        else if raw.hasPrefix("检查单镜构图") {
+            guard let m = StudioPhrases.match(#"检查单镜构图\s+第([1-9][0-9]?)镜"#,raw)
+            else { return StudioToolScope.reply("请单独说「检查单镜构图 第2镜」。") }
+            a.shape = "shot_camera"; a.target = m[1]
         }
         else if let m = StudioPhrases.match(#"检查母时间轴\s+镜([1-9][0-9]{0,3})"#,raw), let n = Int(m[1]) {
             a.shape = "master"; a.target = String(n - 1)
@@ -193,16 +277,61 @@ enum StudioDiscovery {
             canonical.x = a.x; canonical.y = a.y
             return canonical == a && StudioSuite.validName(a.target) && abs(a.x) <= 1e6 && abs(a.y) <= 1e6
         }
+        if a.shape == "master_insert_span" {
+            var edit = a; edit.preset = StudioMasterInsertSpan.id; edit.shape = ""
+            return StudioMasterInsertSpan().valid(edit)
+        }
+        if a.shape == "master_relocate" {
+            var edit = a; edit.preset = StudioMasterRelocate.id; edit.shape = ""
+            return StudioMasterRelocate().valid(edit)
+        }
+        if a.shape == "master_overwrite" {
+            var edit = a; edit.preset = StudioMasterOverwrite.id; edit.shape = ""
+            return StudioMasterOverwrite().valid(edit)
+        }
+        if a.shape == "master_lift_two" {
+            guard a.target.isEmpty else { return false }
+            var edit = a; edit.preset = StudioMasterLift.id; edit.shape = StudioMasterLift.two; edit.target = "master"
+            return StudioMasterLift().valid(edit)
+        }
+        if a.shape == "master_extract" || a.shape == "master_lift" {
+            canonical.from = a.from; canonical.to = a.to
+            let frames = 0...(FrameClock.maxProductionFrames-1)
+            return canonical == a && a.target.isEmpty && StudioSuite.integer(a.from,frames) &&
+                StudioSuite.integer(a.to,frames) && a.from <= a.to
+        }
         guard canonical == a else { return false }
+        if a.shape == "rig_point" { return StudioWorkspaceReadback.isPointInspection(a.target) }
+        if a.shape == "rig_steps" { return StudioWorkspaceReadback.StepInspection(a.target) != nil }
         if a.shape == "curvers" {
             return a.target.isEmpty || StudioInventory.dialDefinition(a.target) != nil || StudioInventory.axisDefinition(a.target) != nil
         }
         if a.shape == "sound_design" { return a.target.isEmpty || StudioSound.automationQuery(a.target) != nil }
         if a.shape == "moho_overlay" { return a.target.isEmpty || StudioSuite.validName(a.target) }
+        if a.shape == "master_slip" {
+            guard let n = Int(a.target) else { return false }
+            return (1...FilmMaster.maxCuts).contains(n) && String(n) == a.target
+        }
+        if a.shape == "master_slide" {
+            guard let n = Int(a.target) else { return false }
+            return (2..<FilmMaster.maxCuts).contains(n) && String(n) == a.target
+        }
+        if a.shape == "master_roll" {
+            guard let n = Int(a.target) else { return false }
+            return (1..<FilmMaster.maxCuts).contains(n) && String(n) == a.target
+        }
+        if ["master_picture","master_sound_take"].contains(a.shape) {
+            guard let n = Int(a.target) else { return false }
+            return (1...FilmMaster.maxCuts).contains(n) && String(n) == a.target
+        }
+        if a.shape == "shot_camera" {
+            guard let n = Int(a.target) else { return false }
+            return (1...99).contains(n) && String(n) == a.target
+        }
         if a.shape == "master" && a.target.isEmpty { return true }
         if a.shape == "master_frame" || a.shape == "master" {
             guard let index = Int(a.target), String(index) == a.target else { return false }
-            return index >= 0 && index < (a.shape == "master" ? 1024 : 216000)
+            return index >= 0 && index < (a.shape == "master" ? 1024 : FrameClock.maxProductionFrames)
         }
         if a.shape == "production_filter" { return StudioWorkspace.query(a.target) != nil }
         if a.shape == "tool_lookup" { return StudioToolFinder.Query.parse(a.target)?.target == a.target }
@@ -286,7 +415,8 @@ enum StudioDiscovery {
     static func productionHints(_ p: Project) -> [String] {
         var hints = [String]()
         for l in p.layers.lazy.filter(MotionTracking.isSequence).prefix(3) {
-            hints.append("track_motion source \(label(l.name)) frame layers=\(l.childIDs.count); user seed required; value=0 unless user specifies 遮挡补间最多N张 (1–8)")
+            let span = MotionTracking.frameExtent(l,in:p).map { "; project ticks \($0.lowerBound)...\($0.upperBound)" } ?? ""
+            hints.append("track_motion source \(label(l.name)) frame layers=\(l.childIDs.count)\(span); user seed required; value=0 unless user specifies 遮挡补间最多N张 (1–8)")
         }
         for l in p.layers.lazy.filter({ $0.kind == .vector && ($0.art?.shapes.count ?? 0) > 1 }).prefix(3) {
             hints.append(vectorHint(l))
@@ -368,14 +498,18 @@ enum StudioDiscovery {
                 let ink = s.ink.map { profile -> String in
                     let stops = profile.stops.prefix(8).map { stop -> String in
                         let when = stop.time.map { "\($0)s" } ?? "基准"
-                        return "\(stop.command)@\(when) \(stop.width)px \(stop.hex)"
+                        let force = stop.adjustablePressure.map { " 压力\($0.force)" } ?? ""
+                        let pigment = stop.adjustablePigment.map { " 原色" + $0.source } ?? ""
+                        return "\(stop.command)@\(when) \(stop.width)px \(stop.hex)" + force + pigment
                     }.joined(separator:"，")
                     let k = profile.sample(at:playhead), brush = profile.brush(at:playhead)
                     let phase = k.route.perPath ? " 错峰 \(k.spacing)" : ""
                     let trim = " · 描边键 \(profile.keys.count) · \(k.route.label)\(phase) · 范围 \(k.start) 到 \(k.end) · 线宽 ×\(k.widthScale)"
                     let redraw = profile.redrawEvery.map { $0 == 0 ? "随动" : "每 \($0) 帧" } ?? "每秒 \(profile.fps) 次"
                     let tone = " · 手绘强度键 \(profile.brushKeys?.count ?? 0) · 抖动 \(brush.jitter) 粗细 \(brush.widthNoise) 色差 \(brush.colorNoise) · 种子 \(profile.seed) 重绘 \(redraw)"
-                    return " · 笔触 \(profile.stops.count)（\(stops)）" + trim + tone + " · 隐藏线段 \(profile.hiddenEdges.prefix(16))"
+                    let opacity = profile.pressureSummary.map { " · " + $0.detail } ?? ""
+                    let response = opacity + (profile.driftSummary.map { " · " + $0.detail + " · 满压近似色 " + $0.fullRGB } ?? "")
+                    return " · 笔触 \(profile.stops.count)（\(stops)）" + response + trim + tone + " · 隐藏线段 \(profile.hiddenEdges.prefix(16))"
                 } ?? ""
                 return "\(i) \(s.commands.last == .close ? "闭" : "开") · \(op)\(s.liquidHollow == true ? "镂空" : "") · 锚点 \(anchors)\(suffix)\(ink)"
             }.joined(separator: "，")
@@ -458,6 +592,9 @@ enum StudioDiscovery {
             复制当前工程、在新窗口打开工程副本、打包当前工程、备份工程到 iCloud、恢复工程包副本
             保存导出副本、分享导出结果、取消当前导出
             检查工程负载、检查渲染缓存、生成批渲染清单 2到7帧 有声
+            设置预览帧缓存 100帧、检查预览帧缓存、清空预览帧缓存、关闭预览帧缓存（仅本窗口）
+            附送一张 .dat：导入口型切换表 口型层名｜片段 UUID｜源帧率 24/1｜到干声末（本机预演，不将表发给模型）
+            检查干声口型；导入干声口型 口型层名｜片段 UUID｜2400-4400:0,4400-8400:2（本机预演，48 kHz 原声时间码，不重新配音）
             \(StudioPerformance.examples)
             \(StudioInk.examples)
             \(StudioEditorial.examples)
@@ -469,6 +606,11 @@ enum StudioDiscovery {
             \(StudioCraft.examples)
             新建矢量画笔 晚霞 粉彩 宽24 #A1723D 间距0.8 种子44 80,120,0.33 300,80,0.8
             追加矢量画笔 晚霞 星芒 宽18 #FFBE44 140,75 180,95
+            新建矢量画笔 潮线 压感线 宽40 #457AFC 压感透明80 等宽 40,110,0.2 220,110,1 420,110,0.35
+            沿线笔压 潮线 0 压感透明 60（0–100，按原压力重调；「检查矢量层」读回）
+            沿线笔压 潮线 0 压感变色 45 -20 10（色相、饱和度、明度；0 0 0 恢复当前主色）
+            沿线笔压 潮线 0 压感变色 满压色 #FF0000（按目标反算整数 HSV）
+            沿线笔压 潮线 0 压感变色 主色 #0000FF（换主色并保持相对偏移）
             矢量橡皮 晚霞 宽12 140,75
             第1秒曲线变形 飘带 0 压缩 轴0,0到100,0 控制点0,0,1 40,30,1.4 70,0,1
             曲线变形 金带 0 压缩 轴32,110到288,110 静轴32,110 160,70 288,110 控制点32,110,1 160,70,1 288,110,1
@@ -490,6 +632,7 @@ enum StudioDiscovery {
             删除针骨 袖扣 源 织物
             隐藏控制骨 手,肘；显示控制骨分支 胸
             骨架组 主角 默认 正面
+            编辑骨架组 《主角》 加入 《背面》、编辑骨架组 《主角》 移出 《背面》、编辑骨架组 《主角》 改名 《演员》（分别发送；不能移出默认角度或任何切点引用的角度）
             透视转身 正面 到 侧面 0到1秒 转角90 交接0.5
             移动骨架切点 主角 1到2秒；删除骨架切点 主角 2秒
             解散骨架组 主角（会删除整组切点）
@@ -517,7 +660,7 @@ enum StudioDiscovery {
             笔刷噪声节拍 星 0 随动（可换成「每4帧」或「按秒」，不重置种子）
             笔刷噪声 星 0 抖动 1 粗细 0.2 色差 0.1 种子 37 帧率 12
             隐藏线段 星 0:1；显示线段 星 0:2
-            联动填色 线稿 40,70 #FBAA32（一个凸轮廓和一条贯穿直线，取点所在侧）
+            联动填色 线稿 40,70 #FBAA32（直线贯穿凸曲线或简单多边形，或单段单调贝塞尔贯穿凸多边形，取点所在侧）
             固定填色 线稿 40,70（无节点动画时转为独立路径）
             矢量填色 线稿 40,30 补缝 2 #825AD9
             形状排序 星 0,2 置顶
@@ -555,6 +698,7 @@ enum StudioDiscovery {
             解除静音图层 流光 换画通道（长按时间轴行名也可切换）
             运动跟踪 序列 0.25,0.48 到 星星
             跟踪贴附 序列 0.25,0.48 + 0.625,0.48 到 星星 遮挡补间最多3张
+            运动跟踪 序列 0.25,0.48 + 0.625,0.48 到 星星 半径4/12+自动 范围1到12帧
             生成一张透明背景的 PNG
             导出 EXR ACEScg
             导出第 4 帧 PSD / 导出分层 PSD 序列 2 到 5 帧 16位 / 导出分层 PSD 序列
@@ -654,10 +798,15 @@ enum StudioDiscovery {
                 (vectors.count > 16 ? "\n仅列出前 16 层。可用「检查图层 名称」单查。" : "")
         case "tracking":
             let sources = p.layers.filter(MotionTracking.isSequence)
-            let names = sources.prefix(16).map { "\(label($0.name)) · \($0.childIDs.count) 张画面 · \($0.anim.switchIndex.keys.count) 个切点" }
+            let names = sources.prefix(16).map { source in
+                let span = MotionTracking.frameExtent(source,in:p).map { " · 工程帧 \($0.lowerBound)–\($0.upperBound)" } ?? ""
+                return "\(label(source.name)) · \(source.childIDs.count) 张画面 · \(source.anim.switchIndex.keys.count) 个切点" + span
+            }
             return list(names, empty: "未找到跟踪源。请先导入视频或序列帧。") +
                 (sources.count > 16 ? "\n仅列出前 16 层。" : "") +
-                "\n需明确指定首帧中的归一化坐标；系统不会猜测主体。默认丢点即停；可明确加上「遮挡补间最多3张」（1–8 张，须有前后实测，可检查橙色键）。"
+                "\n需明确指定首帧中的归一化坐标；系统不会猜测主体。默认丢点即停；可明确加上「遮挡补间最多3张」（1–8 张，须有前后实测，可检查橙色键）。" +
+                "\n可在末尾加「范围24到71帧」，按工程帧从 0 起、含首尾，在第 24 帧选点。所列为时间范围，实际需连续可见、2–180 次曝光；区间外恢复原位。" +
+                "\n可在范围前写「半径4/12+自动」，按选点顺序每点一项，模板 4–9、搜索 10–24 分析像素。未指明半径时全部自动。"
         case "layer":
             guard let l = StudioActions.layer(a.target, in: p) else { return "未找到唯一匹配项。同名图层可加 #2 等序号。" }
             let title = "\(label(l.name)) · \(l.kind.displayName) · \(l.visible ? "显示" : "隐藏")\n"

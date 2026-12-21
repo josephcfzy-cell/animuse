@@ -12,6 +12,7 @@ enum DiagLog {
     static func redacted(_ input:String) -> String { "" }
     static func note(_ channel: String, _ text: String) {}
     static func error(_ channel: String, _ text: String) {}
+    static func step(_ channel: String, _ text: String) {}
 }
 struct FilmAgentState { var isRunning = false, hasDrawingHold = false }
 struct FilmAgentAssets { var previewOnly = false; var draft: String? = nil }
@@ -19,6 +20,8 @@ struct FilmAgentAssets { var previewOnly = false; var draft: String? = nil }
 @MainActor
 final class AppModel {
     struct Queue { var isRunning = false }
+    @MainActor final class PreviewHost { let previewFrames = PreviewFrameCache<Int>() }
+    var renderer: PreviewHost? = PreviewHost()
     // Isolated persistent domain; tests never write application preferences.
     let deskSuite = "AnimuseDeskHost." + UUID().uuidString
     lazy var deskStore = EditorDesk.Store(UserDefaults(suiteName:deskSuite)!)
@@ -32,8 +35,11 @@ final class AppModel {
     // sendChat routes the request once and keeps editor state out of the route.
     var conversationFilmRequests: [DirectorRequest] = []
     var conversationFilmPreviews: [Bool] = []
+    var expectingDrawerPreview = false
     func runConversationFilm(_ request: DirectorRequest,assets: FilmAgentAssets = .init()) async {
-        precondition(chatBusy && !isPlanning)
+        if expectingDrawerPreview {
+            precondition(isPlanning && !chatBusy && assets.previewOnly && assets.draft == chatDraft)
+        } else { precondition(chatBusy && !isPlanning) }
         conversationFilmRequests.append(request)
         conversationFilmPreviews.append(assets.previewOnly)
     }
@@ -52,10 +58,17 @@ final class AppModel {
     var miMoAPIKey = "", chatCloudScope = UUID(), filmAgent = FilmAgentState(), filmAgentTask: Task<Void,Never>?
     var project = SampleProject.blank(), revision = 0, documentEpoch = UUID()
     var trackBrowser: TimelineFinder.Window?
+    var weightBoneID: UUID?, audioRequestID = UUID()
+    var documentName: String { project.name }
+    func attachAudioPlayer() {}
+    func startAudioPlayback() {}
     var selection = Selection.none, selectedPoint: PointRef?, selectedKeys: Set<TimelineKey> = []
     var currentTime = 0.0, lastPlanEnd = 0.0, lastPlanStart = 0.0
     var isPlaying = false, chatBusy = false, isPlanning = false, showReplyCard = false, showChatProjects = false
+    var filmConfigurationID = UUID()
     var plannerKind = PlannerKind.builtin, cloudProvider = CloudProvider.openAI, cloudAPIKey = "", cloudModel = ""
+    var cloudModelInfo: [String:CloudWire.ModelInfo] = [:]
+    func cloudGeneration(for model:String) -> CloudWire.Generation { .init(requiredMaxTokens:64000) }
     var resolvedCloudModel = "", cloudBaseURL = "", detecting = false, lookupCount = 0
     var keyboardDismissRequest = 0, chatDraft = "", chatMessages: [ChatMessage] = [], chatImportKind = ""
     var suggestions: [String] = [], notices: [String] = []
@@ -72,6 +85,7 @@ final class AppModel {
     var fileDeskHost = FileDeskHost()
     var studioRunTestQueue:BatchRenderQueue?, studioRunTestLibrary:DocumentLibrary?
     var studioDispatchTestTransport:AnyClass?, studioToolSessionTestTransport:AnyClass?, detectedModels:[String] = []
+    var animationAgentTestTransport: AnyClass?
     var docID:String?, filmInstallationInProgress = false
     var imported: [URL] = []
     var taskTestPlanner: CloudPlanner?
@@ -82,6 +96,8 @@ final class AppModel {
     func saveCurrentDocument() -> Bool { fatalError("unexpected save") }
     func cutoutSelected() { fatalError("unexpected cutout") }
     func showToast(_ text: String, error: Bool = false) { notices.append(text) }
+    var mergedTimeline = false
+    var zeroReturn:(epoch:UUID,time:Double)?
     var viewCenter:Vec2?, viewZoom = 1.0, viewRotation = 0.0
     func play() { isPlaying = true }
     func pause() { isPlaying = false }
@@ -101,9 +117,6 @@ final class AppModel {
     var watchedMediaTargets = Set<PortableMedia.Target>()
     var drag:Bool?
     var strokePoints = [Vec2]()
-    var portableMediaBusy:Bool {
-        isRecording || renderQueue.isRunning || exportTask != nil || isPlanning || chatBusy || pendingStudioReview != nil
-    }
     func endMediaWatch() {
         mediaWatchTask?.cancel(); mediaWatchTask = nil; watchedMedium = nil; watchedMediaTargets = []
     }
@@ -193,6 +206,36 @@ extension StudioChatTests {
 
     @MainActor static func editorController() async throws {
         await sequenceController28()
+        // No provider: spy only on the exact jump from the drawer to
+        // production. A manual preview must not commit, render or discard lines.
+        do {
+            let vm = AppModel(), before = vm.project
+            vm.plannerKind = .cloud
+            vm.cloudAPIKey = "never-send"
+            vm.expectingDrawerPreview = true
+            let film = "做一段 8 秒小兔短片"
+            let paragraph = "剧情成片：小兔走来。小兔说：“等等我。”。小兔挥手。"
+            for (prefix,body,local) in [("",film+"，旁白：“不要上传，只是台词。”",false),
+                                        ("只用本机，",film+"，0秒 小兔台词：“等等我。”",true),
+                                        ("Agent：",paragraph,false),("预演：仅本机，Agent：",paragraph,true),
+                                        ("",film+"，旁白：“未闭合",false),
+                                        ("",film+"，不上云，主角台词：“等等我。”",true)] {
+                let count = vm.conversationFilmRequests.count
+                vm.chatDraft = prefix+body
+                await vm.generateAnimation(vm.chatDraft,inChat:false)
+                check(vm.conversationFilmRequests.count == count+1 && vm.conversationFilmRequests.last?.brief == body &&
+                      vm.conversationFilmRequests.last?.localOnly == local && vm.conversationFilmPreviews.last == true &&
+                      vm.editorDirector == nil && vm.chatDirector == nil && vm.chatDraft == prefix+body,
+                      "drawer sends the complete request only to a preview transaction: "+prefix)
+                check(vm.lookupCount == 0 && vm.exportRequests.isEmpty && vm.project == before && !vm.chatBusy && !vm.isPlanning,
+                      "preview dispatch alone does not render, edit or discover models")
+            }
+            let count = vm.conversationFilmRequests.count
+            await vm.generateAnimation("只用本机，"+film,inChat:false)
+            check(vm.conversationFilmRequests.count == count && vm.editorDirector?.brief == film &&
+                  vm.editorDirector?.localOnly == true && vm.lookupCount == 0,
+                  "silent manual plan stays in a local-only review even after the prefix is removed")
+        }
         for pitch in ["生成一段武松打虎的动画视频，影视级", "做个动画：小兔子在雨里回家，导出 MP4",
                       "Create a 12-second animated short about a robot", "动画制作: 橘猫等车", "给我来一支动画短片", "武松打虎",
                       "用这张图做一段 8 秒的动画短片", "根据附件的照片，制作一支动画片",
@@ -249,12 +292,12 @@ extension StudioChatTests {
             vm.chatDirector = nil
             vm.editorDirector = nil
             if let request = direction {
-                let candidate = try DirectorStage.compile(.legend,brief:request.brief,seconds:12,
-                    sources:[.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)],original:original)
+                let candidate = try DirectorStage.compile(.fixture,brief:request.brief,seconds:12,
+                    sources:[.drawing(DirectorFixture.drawing),.drawing(DirectorFixture.drawing)],original:original)
                 check(candidate.markersList.count == 6 && candidate.layers.filter({$0.kind == .group}).count == 2,
-                      "six cut legend creates two independent character stacks")
+                      "six cut fixture creates two independent character stacks")
                 let camera = candidate.camera
-                for cut in DirectorBoard.legend.cuts(12).dropLast() {
+                for cut in DirectorBoard.fixture.cuts(12).dropLast() {
                     let final = Double(cut.upperBound-1)/24
                     let next = Double(cut.upperBound)/24
                     let recipe = FilmExposure(angle:360,samples:12,grain:0,phase:0.5,readout:1)
@@ -265,7 +308,7 @@ extension StudioChatTests {
                               "C12 outgoing exposure cannot see the next Agent lens")
                     }
                 }
-                let score = try DirectorBoard.legend.music(12)
+                let score = try DirectorBoard.fixture.music(12)
                 check(score.clips.count == 7, "music bed and per-shot accents")
             }
             let command = "新建画格轨 QA123；曝光表 QA123 12 帧起 8 帧 空白"
@@ -344,6 +387,7 @@ extension StudioChatTests {
             func send(_ s: String) async { await vm.generateAnimation(s, inChat: inChat) }
             vm.plannerKind = .cloud; vm.cloudAPIKey = "fixture"
             for (name,tool) in [("打开实时面捕",StudioTool.face),("打开 Moho 工程交换",.moho),
+                                ("从 Moho 工程提取动作",.mohoAction),("打开面板 moho_action",.mohoAction),
                                 ("打开 Lua 脚本工作台",.luaBounce),("打开 Lua 摇摆",.luaShake),("打开 Lua 环绕",.luaOrbit)] {
                 await send(name)
                 guard let gate = vm.pendingStudioHandoff, case .tool(let resolved) = gate.kind else {
@@ -358,6 +402,13 @@ extension StudioChatTests {
             }
             await send("打开 Lua 环绕并导出")
             check(vm.pendingStudioHandoff == nil && vm.lookupCount == 0 && vm.exportRequests.isEmpty,"mixed script request stays local")
+            for text in ["从 Moho 工程提取动作；导出 GIF", "提取 Moho 工程动作 /private/clip.moho",
+                         "导入秘密.asaction", "导出动作 walk.mohoaction", "不要从 Moho 工程提取动作"] {
+                await send(text)
+                check(vm.pendingStudioHandoff == nil && vm.lookupCount == 0 && vm.project == original &&
+                      vm.imported.isEmpty && vm.exportRequests.isEmpty && !vm.history.canUndo,
+                      "no handoff, model or mutation for \(text)")
+            }
             vm.plannerKind = .builtin
             let command = "三维镜头 水平环绕 0；第2秒三维镜头 水平环绕 25度；IK链 尾尖 3节；第1秒IK链 尾尖 位置 170,140 权重 1；第1秒点群 窗 0:0,1 偏移 8,-3"
             await send(command)

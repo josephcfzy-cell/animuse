@@ -77,13 +77,16 @@ extension StudioChatTests {
             let raw = String(decoding:body,as:UTF8.self)
             // Only continue when caller passed *committed*, privacy-filtered document state.
             let need = ["lane 主演","lane 旁白","lane 提示","lane 参考","lane 盒","offset=0.125 rate=0.5 loop","本机审片标记 1","rig_set 主角"]
-            let banned = ["私有审片蓝","私有场记橙","NEVER_SHARE","iVBOR","secret-audio.wav"]
-            guard need.allSatisfy(raw.contains), !banned.contains(where:raw.contains) else {
+            guard need.allSatisfy(raw.contains), !stagePrivateSentinels.contains(where:raw.contains) else {
                 return #"{"actions":[],"reply":"missing confirmed lane or private state leaked"}"#
             }
         }
         return script.wire
     }
+
+    // Match the authored secrets, not the generic word “私有”, which
+    // is also part of the public live-rig tool example.
+    private static let stagePrivateSentinels = ["私有审片蓝","私有场记橙","NEVER_SHARE","iVBOR","secret-audio.wav"]
 
     static func stageFixture() throws -> Project {
         var p = Project(name:"Stage acceptance")
@@ -186,7 +189,8 @@ extension StudioChatTests {
                           bone("袖")?.fkFollow?.mix == 0.75 && bone("袖")?.fkFollow?.frames == 3,"\(wire) real captured bind, visibility and delayed FK")
                     let hints = CloudPlanner.systemPrompt(context:PlannerContext(project:p))
                     check(hints.contains("fk_follow 袖") && hints.contains("保姿绑定 徽章") && hints.contains("切点 2") &&
-                          !hints.contains("私有"),"\(wire) follow-up sees filtered committed rig results")
+                          !stagePrivateSentinels.contains(where:hints.contains),
+                          "\(wire) follow-up sees filtered committed rig results without authored secrets")
                 } else if script.id == "refine" {
                     check(p.rigSetList.first?.switches.last?.time == 2 && layer("布料")?.boundBoneIDs.count == 3 &&
                           bone("左角").flatMap(LocalRigTools.radius) == 92 && bone("右角")?.anim.y.keys.last?.value == 10,

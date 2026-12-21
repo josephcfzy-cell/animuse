@@ -56,6 +56,37 @@ private actor Probe: BatchRenderWorker {
     }
 }
 
+/// Separate counters distinguish rejection *before* rendering from an
+/// incompatible reel discovered only after writing every individual job.
+private actor GridProbe: BatchGridChecking {
+    private var checks = [String](), writes = [String]()
+    func report() -> ([String],[String]) { (checks,writes) }
+    private func spec(_ id:String, _ settings:BatchRenderSettings) -> BatchMovieSpec {
+        let scale = (id == "double" ? 2 : 1) * (settings.halfSize ? 1 : 2)
+        return BatchMovieSpec(width:160 * scale,height:90 * scale,fps:30,frames:30,
+                              hasAudio:settings.includeAudio,frameRateDenominator:id == "ntsc" ? 1001 : nil)
+    }
+    func plannedSpec(id:String,settings:BatchRenderSettings) async throws -> BatchMovieSpec {
+        checks.append(id)
+        if id == "stale" && settings.includeAudio { throw BatchRenderProblem.staleAudio }
+        return spec(id,settings)
+    }
+    func render(_ request:BatchRenderRequest,to url:URL,
+                progress:@escaping @Sendable (Double) -> Void) async throws -> BatchMovieSpec {
+        let output:BatchMovieSpec
+        switch request {
+        case .document(let id,let settings):
+            writes.append(id)
+            output = spec(id == "drift" ? "double" : id,settings)
+        case .reel(let plan):
+            writes.append("joined")
+            output = plan.result
+        }
+        try Data("grid probe".utf8).write(to:url)
+        return output
+    }
+}
+
 @main struct BatchTests {
     private static let fm = FileManager.default
     private static func movie(_ frames: Int = 30, fps: Int = 24, width: Int = 960, audio: Bool = true) -> BatchMovie {
@@ -235,6 +266,116 @@ private actor Probe: BatchRenderWorker {
         print("PASS empty/missing/symlink outputs refused; incompatible & short reels do not replace clips")
     }
 
+    @MainActor private static func perItem(_ root: URL) async throws {
+        let journal = root.appendingPathComponent("queue.json"), folder = root.appendingPathComponent("clips")
+        let proxy = BatchItemOptions(halfSize:true,muted:true)
+        let full = BatchItemOptions(halfSize:false)
+        let audio = BatchRenderSettings(includeAudio:true,halfSize:true,segmentSeconds:5)
+        let silent = BatchRenderSettings(includeAudio:false,halfSize:true,segmentSeconds:5)
+        let worker = GridProbe()
+        let queue = BatchRenderQueue(directory:folder,worker:worker,checkpoint:journal,keepCompleted:true)
+        for _ in 0..<2 { precondition(queue.addDocument(id:"same",title:"Same")) }
+        let first = queue.jobs[0].id, second = queue.jobs[1].id
+        precondition(queue.setItemOptions(proxy,for:first) && queue.setItemOptions(full,for:second))
+        queue.move(second,by:-1)
+        precondition(queue.jobs.map(\.itemOptions) == [full,proxy])
+        precondition(queue.appendReel(title:"Joined"))
+        precondition(!queue.setItemOptions(proxy,for:queue.jobs[2].id))
+        var calls = 0
+        queue.start(settings:audio) { calls += 1 }
+        precondition(queue.checkingGrid && !queue.setItemOptions(full,for:first))
+        try await wait { !queue.isRunning }
+        let failure = await worker.report()
+        precondition(failure.0 == ["same","same"] && failure.1.isEmpty && calls == 1)
+        precondition(queue.jobs.allSatisfy { failed($0).contains("合片预检") } && !fm.fileExists(atPath:folder.path))
+        precondition(failed(queue.jobs[0]).contains("第 2 段为 160×90") && failed(queue.jobs[0]).contains("第 1 段为 320×180"))
+        let saved = try BatchCheckpoint.read(journal)
+        precondition(saved.version == 2 && saved.rows.map(\.itemOptions) == [full,proxy,nil])
+        let cli = BatchRenderQueue(directory:folder,worker:worker)
+        do { try await cli.restore(from:journal,settings:audio); preconditionFailure("v2 as uniform") } catch {}
+        let resumed = BatchRenderQueue(directory:folder,worker:worker,keepCompleted:true)
+        try await resumed.restore(from:journal)
+        precondition(resumed.jobs.map(\.id) == queue.jobs.map(\.id) && !resumed.isRunning)
+        resumed.remove(resumed.jobs[2].id)
+        resumed.start(settings:resumed.settings)
+        try await wait { !resumed.isRunning }
+        let master = done(resumed.jobs[0]), copy = done(resumed.jobs[1])
+        precondition(master.spec.width == 320 && master.spec.hasAudio && copy.spec.width == 160 && !copy.spec.hasAudio)
+        precondition(!resumed.setItemOptions(proxy,for:second) && master.url != copy.url)
+        resumed.prepareAgain()
+        precondition(resumed.jobs.map(\.itemOptions) == [full,proxy])
+        resumed.start(settings:silent)
+        try await wait { !resumed.isRunning }
+        precondition(resumed.jobs.allSatisfy { !done($0).spec.hasAudio })
+        let completed = try BatchCheckpoint.read(journal)
+        let bytes = try JSONEncoder().encode(completed)
+        for n in 0...2 {
+            var json = try JSONSerialization.jsonObject(with:bytes) as! [String:Any]
+            var rows = json["rows"] as! [[String:Any]]
+            if n == 0 { json["version"] = 1 }
+            if n == 1 { rows[0].removeValue(forKey:"itemOptions") }
+            if n == 2 {
+                var movie = rows[1]["movie"] as! [String:Any]
+                var spec = movie["spec"] as! [String:Any]
+                spec["hasAudio"] = true; movie["spec"] = spec; rows[1]["movie"] = movie
+            }
+            json["rows"] = rows
+            try JSONSerialization.data(withJSONObject:json).write(to:journal)
+            do { _ = try BatchCheckpoint.read(journal); preconditionFailure("invalid row overrides") } catch {}
+        }
+        resumed.clear()
+        precondition(fm.fileExists(atPath:master.url.path) && fm.fileExists(atPath:copy.url.path))
+
+        // Different canvases can match; retained movies must neither be
+        // reread from their sources nor be imported into a muted reel.
+        let joined = GridProbe()
+        let mix = BatchRenderQueue(directory:folder,worker:joined)
+        for id in ["double","normal"] { precondition(mix.addDocument(id:id,title:id)) }
+        precondition(mix.setItemOptions(proxy,for:mix.jobs[0].id))
+        precondition(mix.setItemOptions(full,for:mix.jobs[1].id))
+        precondition(mix.appendReel(title:"Join"))
+        mix.start(settings:audio)
+        try await wait { !mix.isRunning }
+        let movie = done(mix.jobs[2])
+        precondition(movie.spec.frames == 60 && movie.spec.width == 320 && movie.spec.hasAudio)
+        precondition(!done(mix.jobs[0]).spec.hasAudio && done(mix.jobs[1]).spec.hasAudio)
+        mix.redoDocument(mix.jobs[0].id)
+        mix.start(settings:silent)
+        try await wait { !mix.isRunning }
+        let blocked = await joined.report()
+        precondition(blocked.0 == ["double","normal","double"] && blocked.1 == ["double","normal","joined"])
+        precondition(failed(mix.jobs[2]).contains("仍带声音") && fm.fileExists(atPath:movie.url.path))
+        mix.retryUnfinished()
+        mix.start(settings:audio)
+        mix.cancelAll()
+        try await wait { !mix.isRunning }
+        precondition(!mix.checkingGrid && mix.jobs[0].state == .cancelled && mix.jobs[2].state == .cancelled)
+        mix.retryUnfinished()
+        mix.start(settings:audio)
+        try await wait { !mix.isRunning }
+        precondition(done(mix.jobs[2]).url != movie.url && mix.jobs[0].itemOptions == proxy)
+
+        for bad in ["stale","ntsc","drift"] {
+            let probe = GridProbe()
+            let test = BatchRenderQueue(directory:folder,worker:probe)
+            for id in ["normal",bad] { precondition(test.addDocument(id:id,title:id)) }
+            precondition(test.appendReel(title:"No"))
+            test.start(settings:audio)
+            try await wait { !test.isRunning }
+            let results = await probe.report()
+            precondition(results.1 == (bad == "drift" ? ["normal","drift"] : []))
+            precondition(test.jobs[1].canRetry && test.jobs[2].canRetry)
+            if bad == "stale" {
+                test.retryUnfinished()
+                precondition(test.setItemOptions(.init(muted:true),for:test.jobs[1].id))
+                test.start(settings:audio)
+                try await wait { !test.isRunning }
+                precondition(!done(test.jobs[1]).spec.hasAudio && done(test.jobs[2]).spec.hasAudio)
+            }
+        }
+        print("PASS per-occurrence scale/mute, v2 recovery, no premature writes, retained audio, clock drift and cancellation")
+    }
+
     @MainActor private static func recovery(_ folder: URL) async throws {
         let journal = folder.appendingPathComponent("Journal")
         let movies = folder.appendingPathComponent("Movies")
@@ -294,6 +435,7 @@ private actor Probe: BatchRenderWorker {
         let first = done(q.jobs[0]), last = done(q.jobs[1])
         let file = try Data(contentsOf: journal)
         let snapshot = try BatchCheckpoint.read(journal)
+        precondition(snapshot.version == 1 && snapshot.rows.allSatisfy { $0.itemOptions == nil })
         precondition(snapshot.rows.map(\.document) == ["first","later",nil])
         let swapped = BatchRenderQueue(directory: folder, worker: worker)
         do { try await swapped.restore(from: journal, expecting: ["later","first"]); preconditionFailure("wrong order") } catch {}
@@ -388,15 +530,72 @@ private actor Probe: BatchRenderWorker {
         print("PASS within-shot resume: legacy settings, 3600 windows, partial frame, cancellation, corruption, new source/engine/range, symlink refusal")
     }
 
+    struct RecoveryValue:Codable,Equatable {
+        let offsets:[UUID:Int]
+        let channels:Set<UUID>
+        let order:[UUID]
+    }
+
+    static func runPin(_ path:URL,mode:String) throws {
+        let ids = (0..<24).map {
+            UUID(uuid:(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,UInt8($0)))
+        }
+        let order = mode == "edit" ? Array(ids.reversed()) : ids
+        let pairs = ids.enumerated().map { ($0.element,$0.offset) }
+        let input = mode == "voice" ? "take-changed" : "same-take"
+        let value = RecoveryValue(offsets:Dictionary(uniqueKeysWithValues:mode == "first" ? pairs : Array(pairs.reversed())),
+                                  channels:Set(mode == "first" ? ids : Array(ids.reversed())),order:order)
+        let outcome = try MasterCutSnapshot.pin(value,input:input,at:path,limit:4096) { bytes in
+            String(bytes.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 },radix:16)
+        }
+        print(outcome.current + " " + (outcome.superseded ?? "-"))
+    }
+
+    static func reopenedPin(in root:URL) throws {
+        let path = root.appendingPathComponent("native-pin.json")
+        func process(_ mode:String) throws -> [String] {
+            let child = Process(), output = Pipe()
+            child.executableURL = URL(fileURLWithPath:CommandLine.arguments[0]).standardizedFileURL
+            child.arguments = ["--native-pin",path.path,mode]
+            child.standardOutput = output
+            try child.run()
+            child.waitUntilExit()
+            precondition(child.terminationStatus == 0)
+            return String(decoding:output.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+                .split(whereSeparator:{ $0.isWhitespace }).map(String.init)
+        }
+        let original = try process("first")
+        let bytes = try Data(contentsOf:path)
+        let reopened = try process("second")
+        let after = try Data(contentsOf:path)
+        precondition(original == reopened && original.count == 2 && original[1] == "-" && after == bytes)
+        let edited = try process("edit")
+        precondition(edited[0] != original[0] && edited[1] == original[0])
+        let changedVoice = try process("voice")
+        precondition(changedVoice[0] != edited[0] && changedVoice[1] == edited[0])
+        let target = root.appendingPathComponent("outside.json")
+        try fm.moveItem(at:path,to:target)
+        try fm.createSymbolicLink(at:path,withDestinationURL:target)
+        do { try runPin(path,mode:"second"); preconditionFailure("snapshot link followed") }
+        catch { precondition(fm.fileExists(atPath:target.path)) }
+        print("PASS Native master snapshot: independent processes, UUID dictionaries/sets, ordered edit, new sound, symlink refusal")
+    }
+
     @MainActor static func main() async throws {
+        if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--native-pin" {
+            try runPin(URL(fileURLWithPath:CommandLine.arguments[2]),mode:CommandLine.arguments[3])
+            return
+        }
         let root = fm.temporaryDirectory.appendingPathComponent("render-test-" + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
         try planTests()
+        try reopenedPin(in:root)
         try await segments(root.appendingPathComponent("segments"))
         try await queueTests(root.appendingPathComponent("queue"))
         try await cancellation(root.appendingPathComponent("cancellation"))
         try await rejected(root.appendingPathComponent("malformed"))
+        try await perItem(root.appendingPathComponent("per-item"))
         try await recovery(root.appendingPathComponent("recovery"))
         try await tampering(root.appendingPathComponent("tampering"))
         #if BATCH_PACKAGE_INPUTS

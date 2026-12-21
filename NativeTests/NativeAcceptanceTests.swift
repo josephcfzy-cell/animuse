@@ -141,6 +141,25 @@ final class NativeAcceptanceTests: XCTestCase {
             XCTAssertEqual(xy.y,7,accuracy:0.05)
         }
         XCTAssertEqual(history.undo(current: resumed,time: 0)?.0,p)
+        // The estimate and recovery now run with an explicit 13x13 template,
+        // ±12 candidate reach and a range starting inside the first hold.
+        let tuned = retry + " 半径6/12 范围1到21帧"
+        let exact = try await BuiltInPlannerService().plan(prompt:tuned,context:PlannerContext(project:p))
+        XCTAssertEqual(exact.actions.first?.side,"frames:1:21|r:6/12")
+        let custom = await PreparedPlan.prepareForEditor(exact,project:p,at:0)
+        let preview = try XCTUnwrap(StudioReview(custom,original:p,epoch:epoch,revision:2,request:tuned,
+                                                 at:0,inChat:true,wasPlaying:false))
+        XCTAssertTrue(preview.summary.joined().contains("1:6/12"))
+        let result = try XCTUnwrap(preview.accept(current:p,time:0,epoch:epoch,revision:2,history:&history))
+        for f in 0..<24 {
+            let pose = Pose(project:result,time:p.frameClock.seconds(f))
+            let xy = try XCTUnwrap(pose.layerTransform[target.id]).apply(.zero)
+            let exposure = (1...21).contains(f) ? f/2 : 0
+            XCTAssertEqual(xy.x,Double(exposure * 3),accuracy:0.05)
+            XCTAssertEqual(xy.y,Double(exposure),accuracy:0.05)
+            XCTAssertEqual(pose.activeChild[seq.id],seq.childIDs[f/2])
+        }
+        XCTAssertEqual(history.undo(current:result,time:0)?.0,p)
     }
 
     func testPointGroupAndStillPNGUseExactFrame() async throws {

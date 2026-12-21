@@ -1,5 +1,26 @@
 import Foundation
 
+private actor AttachmentDecodeGate {
+    private var entered = false
+    private var released = false
+
+    func hold() async {
+        entered = true
+        while !released { await Task.yield() }
+    }
+
+    func waitUntilEntered() async -> Bool {
+        let limit = Date().addingTimeInterval(2)
+        while !entered {
+            if Date() >= limit { return false }
+            await Task.yield()
+        }
+        return true
+    }
+
+    func resume() { released = true }
+}
+
 @main struct ChatAttachmentChecks {
     @MainActor static func main() async throws {
         let vm = AppModel(), draft = ChatAttachmentDraft(), root = ProjectStore.root
@@ -25,9 +46,60 @@ import Foundation
         let picture = "secret-hero.png", video = "private-video.mp4", audio = "original.wav"
         let first = "location-2.png", second = "location-10.png"
         let film = "做一段六秒的动画短片，角色向右走过草地"
+        for setting in 0..<3 {
+            let gate = AttachmentDecodeGate(), base = ChatAttachmentImporter.apple
+            let controlled = ChatAttachmentImporter(still:base.still,movie:{ _,request in
+                await gate.hold()
+                let sample = try ChatAttachmentImporter.png(Data(contentsOf:root.appendingPathComponent(first)),"scene")
+                return ([sample],request.clock.seconds(1),false)
+            },artwork:base.artwork,audioLength:base.audioLength,voiceLevels:base.voiceLevels,render:base.render)
+            let attachment = ChatAttachmentDraft(importer:controlled)
+            let cloud = AppModel()
+            cloud.effectivePlannerKind = .cloud
+            attachment.files([url(video)],sequence:false,epoch:cloud.documentEpoch,vm:cloud)
+            while attachment.isBusy { await Task.yield() }
+            guard !attachment.isEmpty else { check(false,"setting gate fixture owns a video"); return }
+            let command = "Agent：做一段6秒动画短片，小猫走进森林。"
+            let cloudOriginal = cloud.project
+            cloud.chatDraft = command
+            let submission = Task { @MainActor in await attachment.submit(command,to:cloud) }
+            let started = await gate.waitUntilEntered()
+            switch setting {
+            case 0: cloud.chatCloudScope = UUID()
+            case 1: cloud.filmConfigurationID = UUID()
+            default: cloud.miMoConfigurationVersion = UUID()
+            }
+            await gate.resume()
+            check(started,"decoder reached the settings-change barrier")
+            let consumed = await submission.value
+            check(consumed && cloud.note == ChatAttachment.Issue.changed.localizedDescription &&
+                  cloud.films.isEmpty && cloud.briefs.isEmpty && cloud.chatMessages.isEmpty &&
+                  !attachment.isEmpty && cloud.chatDraft == command && cloud.project == cloudOriginal,
+                  "configuration change during decoding cannot submit old media to a new model")
+        }
         check(await send("hello") == false,"text alone falls through")
         check(await draft.submit("hello",to:vm,continuing:UUID()) && vm.briefs.isEmpty,
               "missing basket on resume must not become a text-only request")
+        let tablePath = url("secret-papagayo.dat")
+        let table = Data("MohoSwitch1\n1 rest\n6 O\n9 rest\n".utf8)
+        try table.write(to:tablePath)
+        await load(["secret-papagayo.dat",picture])
+        check(draft.isEmpty && vm.tableRequests.isEmpty,"switch data cannot accompany pictures")
+        await load(["secret-papagayo.dat"])
+        check(draft.items.first?.kind == .switchTable && vm.project == initial,"owned table pick is inert")
+        check(await send(film) && !draft.isEmpty && vm.briefs.isEmpty && vm.tableRequests.isEmpty,
+              "table never falls into film or arbitrary text request")
+        let pickedCommand = "Agent：导入口型切换表 阿岚｜片段 UUID｜源帧率 24/1｜到干声末"
+        check(await send("预演：" + pickedCommand) && draft.isEmpty && vm.project == initial &&
+              vm.briefs.isEmpty && vm.pendingStudioReview != nil,"attachment bypasses asset import and reaches review input")
+        check(vm.tableRequests.first?.0 == pickedCommand && vm.tableRequests.first?.1 == table &&
+              !vm.chatMessages.last!.text.contains("MohoSwitch1") && !vm.chatMessages.last!.text.contains(".dat\n"),
+              "review gets exact bytes, no contents or filename in transcript")
+        vm.pendingStudioReview = nil
+        await load(["secret-papagayo.dat"])
+        vm.activeChatSessionID = UUID()
+        check(await send(pickedCommand) && draft.isEmpty && vm.tableRequests.count == 1,
+              "selected table is bound to its original task")
         for names in [["bad.txt"],["link.png"],["large.png"],["bad.json",first],Array(repeating:first,count:7)] {
             await load(names)
             check(draft.isEmpty && vm.project == initial && vm.briefs.isEmpty,"bad file, bad mix or oversize")
@@ -67,7 +139,15 @@ import Foundation
         check(await send(film) && vm.briefs.isEmpty && !draft.isEmpty,"blocked while waiting for handoff")
         vm.pendingStudioHandoff = nil
         check(await send("预演：移动角色") && vm.project == initial && vm.briefs.isEmpty,"unsupported preview cannot mutate")
-        check(await send("做一段6秒动画短片，不要导出") && vm.project == initial && !draft.isEmpty && vm.films.count == 1,"scenic preview only")
+        check(await send("预演：Agent：做一段6秒动画短片，不要导出") &&
+              vm.project == initial && !draft.isEmpty && vm.films.isEmpty && vm.briefs.isEmpty &&
+              vm.note == DirectorRequest.missingModelAPI,
+              "explicit attached Agent with no model leaves both project and basket unchanged")
+        check(await send("预演：只用本机，Agent：做一段6秒动画短片，不要导出") &&
+              vm.project == initial && !draft.isEmpty && vm.films.count == 1 && vm.lastFilmWasLocal &&
+              vm.briefs.last == "做一段6秒动画短片，不要导出" && vm.films[0].layers.contains(where:{
+                  $0.name.hasPrefix("对话背景")
+              }),"prefixed scenic preview uses its attachment offline without mutating the current document")
         draft.reset()
         await load([picture,first,video,audio])
         check(draft.items.count == 4 && vm.project == initial,"mixed basket")
@@ -109,15 +189,37 @@ import Foundation
         check(plates[1].childIDs.count == 24,"whole decoded movie")
         let bytes = try Data(contentsOf:url(picture)).base64EncodedString()
         check(p.assets.contains(where: { $0.pngBase64 == bytes }),"actor bytes reach editable film")
+        let starts = p.markersList.map { Int(($0.time * p.frameRate).rounded()) }
+        check(starts == [0,41,68,109],"uneven storyboard uses actual frame cuts")
+        let cut = try ChatAttachmentStage.backdropSpans(2,in:p)[1].start
+        let boundary = Int((cut * p.frameRate).rounded())
+        check(boundary == 68 && starts.contains(boundary) && boundary != 72,"switch backdrop at existing camera cut, not mid-shot")
         var seen = Set<UUID>()
         for n in 0..<144 {
             let pose = Pose(project:p,time:p.frameClock.seconds(n))
-            check((pose.effectiveOpacity(plates[0]) > 0.5) == (n < 72),"still plate boundary f\(n)")
+            check((pose.effectiveOpacity(plates[0]) > 0.5) == (n < boundary),"still plate boundary f\(n)")
             if let child = pose.activeSwitchChild(plates[1]), pose.isVisible(child) {
-                seen.insert(child.id); check(n >= 72,"movie cannot leak before cut")
-            } else { check(n < 72,"no movie holes") }
+                seen.insert(child.id)
+                check(n >= boundary && child.id == plates[1].childIDs[(n-boundary)%24],
+                      "movie starts in phase at cut, no early frame or holes f\(n)")
+            } else { check(n < boundary,"no movie holes") }
         }
         check(seen.count == 24,"movie cycles all frames")
+        check(try ChatAttachmentStage.backdropSpans(1,in:p) == [.init(start:0,end:6)],"single plate covers the complete film")
+        let four = try ChatAttachmentStage.backdropSpans(4,in:p)
+        check(four.map(\.start) == p.markersList.map(\.time) &&
+              four.map(\.end) == Array(p.markersList.dropFirst().map(\.time)) + [6],
+              "ordered one-to-one background and shot assignment")
+        do {
+            _ = try ChatAttachmentStage.backdropSpans(5,in:p)
+            check(false,"extra plates must not be silently dropped")
+        } catch ChatAttachment.Issue.plateCuts { check(true,"extra plates require a revised storyboard") }
+        var unaligned = p
+        unaligned.markers?[1].time += 1.0 / 240
+        do {
+            _ = try ChatAttachmentStage.backdropSpans(2,in:unaligned)
+            check(false,"sub-frame cuts must not be rounded away")
+        } catch ChatAttachment.Issue.plateClock { check(true,"reject off-frame cut atomically") }
         guard let master = p.audio else { fatalError("missing mix") }
         let source = ProjectStore.audioDirectory
         let mix = source.appendingPathComponent(master.fileName)
@@ -226,6 +328,8 @@ import Foundation
         draft.load(epoch:vm.documentEpoch,vm:vm) { throw ProviderIssue() }
         while draft.isBusy { await Task.yield() }
         check(!vm.note.contains("secret-file") && draft.isEmpty,"provider messages are sanitized")
+        count += try await profile(root)
+        count += try await storyPlates(root)
         print("Attachment entry: \(count) passed, 144 in-app Pose frames, 24 unique decoded frames, audio pack + mixed document + undo")
     }
 }

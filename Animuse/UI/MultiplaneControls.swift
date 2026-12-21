@@ -89,6 +89,14 @@ struct MultiplaneControls: View {
                         .foregroundStyle(Theme.secondary)
                 }
                 Divider2()
+                Toggle("按真实距离排序", isOn: Binding(get: { lens.trueDistanceSort == true }, set: {
+                    apply(.sortByDistance($0), "多平面排序方式")
+                }))
+                .accessibilityIdentifier("depth.trueDistanceSort")
+                if lens.trueDistanceSort == true {
+                    Text("按相机到图层原点的三维距离从远到近绘制。合成组在组内排序，不改变对焦距离。")
+                        .foregroundStyle(Theme.secondary)
+                }
                 lensMeter
                 PerspectiveControls()
                 PhotographicDepthControl()
@@ -131,9 +139,124 @@ struct MultiplaneControls: View {
         }
     }
 
+    @State private var travelFrames = 24
+    @State private var travelMetres = 6.0
+
+    /// A single undo step owns the initial pair or whole-track removal. Never use an inherited or static
+    /// slider adjustment to destroy this track.
+    private func editTravel(_ layer:Layer, first:Int, last:Int, removing:Bool) {
+        vm.pause()
+        var next = vm.project
+        guard vm.selectedLayer?.id == layer.id, next.layer(layer.id)?.planeTravel == layer.planeTravel else {
+            vm.showToast("图层或纵深轨已变化，请重新选择。",error:true)
+            return
+        }
+        do {
+            if removing {
+                try PlaneTravelEdit.remove(layer.id,in:&next)
+            } else {
+                try PlaneTravelEdit.write(layer.id,first:first,last:last,destination:travelMetres,in:&next)
+            }
+            vm.mutate(label:removing ? "移除图层纵深" : "写入图层纵深",coalesce:0) { $0 = next }
+        } catch { vm.showToast(error.localizedDescription,error:true) }
+    }
+
+    private func editStop(_ layer:Layer, _ z:Track, frame:Int, change:PlaneTravelEdit.StopChange) {
+        vm.pause()
+        var next = vm.project
+        guard vm.selectedLayer?.id == layer.id, next.layer(layer.id)?.planeTravel == z else {
+            vm.showToast("图层或纵深轨已变化，请重新选择。",error:true)
+            return
+        }
+        do {
+            try PlaneTravelEdit.edit(layer.id,frame:frame,change:change,in:&next)
+            vm.mutate(label:"编辑纵深键",coalesce:0) { $0 = next }
+        } catch { vm.showToast(error.localizedDescription,error:true) }
+    }
+
+    @ViewBuilder private func stopEditor(_ layer:Layer, _ z:Track) -> some View {
+        let clock = vm.project.frameClock
+        let frame = Int(exactly:(vm.currentTime*clock.rate).rounded()) ?? -1
+        let n = clock.count(seconds:vm.project.duration) ?? 0
+        if frame >= 0 && frame < n, let first = z.keys.first {
+            let t = clock.seconds(frame)
+            if t <= first.time {
+                Text("首键固定为原距离。将播放头移到首键之后可添加或修改纵深键。")
+            } else {
+                let found = z.keys.first { $0.time == t }
+                DisclosureGroup("编辑纵深键 · 第 \(frame) 帧") {
+                    VStack(alignment:.leading,spacing:6) {
+                        let distance = z.value(at:t)
+                        Text("当前 \(distance) m · 分段线性，末键后保持")
+                        distanceSlider("新距离",travelMetres,"depth.travel.stop.distance") { travelMetres = $0 }
+                        if found != nil {
+                            Button("修改第 \(frame) 帧距离") {
+                                editStop(layer,z,frame:frame,change:.update(travelMetres))
+                            }.accessibilityIdentifier("depth.travel.stop.update")
+                                .disabled(abs(distance-travelMetres) <= 1e-7)
+                            Button("删除第 \(frame) 帧纵深键",role:.destructive) {
+                                editStop(layer,z,frame:frame,change:.remove)
+                            }.accessibilityIdentifier("depth.travel.stop.remove")
+                                .disabled(z.keys.count <= 2)
+                        } else {
+                            Button("在第 \(frame) 帧添加纵深键") {
+                                editStop(layer,z,frame:frame,change:.insert(travelMetres))
+                            }.accessibilityIdentifier("depth.travel.stop.insert")
+                                .disabled(z.keys.count >= PlaneTravelEdit.keyLimit)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopLabel(_ key:Keyframe) -> String {
+        let clock = vm.project.frameClock
+        if let f = Int(exactly:(key.time * clock.rate).rounded()), clock.seconds(f) == key.time {
+            return "第 \(f) 帧 · \(key.value) m"
+        }
+        return "\(key.time) s · \(key.value) m"
+    }
+
+    @ViewBuilder private func travelControl(_ layer:Layer) -> some View {
+        if let z = layer.planeTravel {
+            VStack(alignment:.leading) {
+                Text("图层纵深 · \(z.keys.count)/\(PlaneTravelEdit.keyLimit) 键").foregroundStyle(Theme.secondary)
+                stopEditor(layer,z)
+                ForEach(z.keys) { key in
+                    Button(stopLabel(key)) { vm.pause(); vm.scrub(to:key.time); travelMetres = key.value }
+                        .disabled(key.time > vm.project.duration)
+                }
+                Button("移除图层纵深并恢复原距离") {
+                    editTravel(layer,first:0,last:0,removing:true)
+                }.accessibilityIdentifier("depth.travel.remove")
+            }
+        } else if PlaneTravelEdit.canHost(layer,in:vm.project) {
+            let first = Int(exactly:(vm.currentTime * vm.project.frameRate).rounded()) ?? 0
+            let count = vm.project.frameClock.count(seconds:vm.project.duration) ?? 0
+            if first >= 0 && first < count - 1 {
+                let remaining = count - 1 - first
+                let length = min(remaining,travelFrames)
+                DisclosureGroup("图层纵深 · 写入两帧") {
+                    VStack(alignment:.leading,spacing:6) {
+                        Stepper("从第 \(first) 帧到第 \(first+length) 帧",
+                            value:Binding(get:{ length },set:{ travelFrames = $0 }),in:1...remaining)
+                            .accessibilityIdentifier("depth.travel.frames")
+                        distanceSlider("终点",travelMetres,"depth.travel.target") { travelMetres = $0 }
+                        Text("从当前静态距离线性移动，之前保持原距离，之后停在终点。帧号从 0 开始。")
+                            .foregroundStyle(Theme.secondary)
+                        Button("写入图层纵深") {
+                            editTravel(layer,first:first,last:first+length,removing:false)
+                        }.accessibilityIdentifier("depth.travel.write")
+                    }
+                }
+            }
+        }
+    }
+
     private func placement(_ layer: Layer) -> some View {
-        let d = vm.project.planeDistance(for: layer.id)
-        let end = MultiplaneEdit.pullEnd(in: vm.project, at: vm.currentTime, to: d)
+        let d = vm.project.planeDistance(for:layer.id,at:vm.currentTime)
+        let end = MultiplaneEdit.pullEnd(in: vm.project, at: vm.currentTime, to: d, layer:layer.id)
         let offset = MultiplaneEdit.focusOffset(in:vm.project,at:vm.currentTime,rotations:vm.pose.dialRotations)
         let base = MultiplaneEdit.focusBase(d,offset:offset)
         return VStack(alignment: .leading, spacing: 6) {
@@ -143,12 +266,13 @@ struct MultiplaneControls: View {
                 Button(layer.planeDistance == nil ? "已继承" : "恢复继承") {
                     apply(.place(layer.id, nil), "继承平面距离")
                 }
-                .disabled(layer.planeDistance == nil)
+                .disabled(layer.planeDistance == nil || layer.planeTravel != nil)
                 .accessibilityIdentifier("depth.inherit")
             }
             distanceSlider(layer.isContainer ? "整组距离" : "图层距离", d, "depth.distance") {
                 apply(.place(layer.id, $0), "平面距离 · " + layer.name, slider: true)
-            }
+            }.disabled(layer.planeTravel != nil)
+            travelControl(layer)
             HStack {
                 Button("对焦此层") { if let base { apply(.focus(base), "对焦此层") } }
                     .disabled(base == nil || lens.focus.isMuted || lens.focus.modifier != nil || lens.focus.isDiscrete)
@@ -163,6 +287,22 @@ struct MultiplaneControls: View {
             if base == nil {
                 Text("当前智能骨偏移使对焦距离超出镜头范围，请先减小拨杆偏移。")
                     .font(.caption).foregroundStyle(.orange)
+            }
+            if ChildPlaneOrder.editable(layer,in:vm.project) {
+                Picker("组内排序", selection: Binding<ChildPlaneOrder?>(
+                    get:{ layer.childPlaneOrder },
+                    set:{ apply(.sortChildren(layer.id,$0), "组内排序 · " + layer.name) }
+                )) {
+                    Text("跟随工程").tag(nil as ChildPlaneOrder?)
+                    ForEach(ChildPlaneOrder.allCases, id: \.rawValue) { mode in
+                        Text(mode.title).tag(Optional(mode))
+                    }
+                }
+                .accessibilityIdentifier("depth.childPlaneOrder")
+            }
+            if let metresToEye = vm.pose.depthPlanes?.originDistance(layer.id) {
+                Text("相机至原点 · " + metres(metresToEye))
+                    .monospacedDigit().foregroundStyle(Theme.secondary)
             }
             if let plane = vm.pose.depthPlanes?[layer.id] {
                 Text(plane.pinhole != nil

@@ -16,18 +16,18 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
     var spec: String {
         switch self {
         case .key:
-            return "target source clip, side bone|layer, text exact object, switchTo rotation|x|y|scaleX|scaleY|opacity|switchIndex, from exact LOCAL seconds. shape set|insert + value; switchIndex only: shape setDrawing|insertDrawing + hint exact child name (no value); move + to local seconds; remove; label + hint red|orange|green|blue|violet|cadetBlue|coral|pink|tan|turquoise|yellow|clear; ease + ease (bezier requires cp1x,cp1y,cp2x,cp2y). All uses change. Inspect actions first."
+            return "target source clip, side bone|layer, text exact object, switchTo rotation|x|y|scaleX|scaleY|opacity|switchIndex, from exact LOCAL seconds. shape set|insert + value; switchIndex only: shape setDrawing|insertDrawing + hint exact child name (no value); move + to local seconds; remove; label + hint red|orange|green|blue|violet|cadetBlue|coral|pink|tan|turquoise|yellow|clear; ease + ease (bezier requires cp1x,cp1y,cp2x,cp2y). All uses change. Inspect actions first. Exact 原生端点: shape=mohoEndpoint + value; imported sparse bone X/Y only, updates derived first sample without changing setup."
         case .track:
             return "target source clip, side bone|layer, text exact object, switchTo scalar track, or switchIndex for a drawing or cel (mute/unmute only, lower action or mainline becomes visible). shape mute|unmute|none|smooth|oscillate|bounce (value decay 0..1)|noise (value amplitude, from integer seed). All uses change."
         case .placement:
-            return "target exact placement. shape isolate + text NEW source (fork just this use), mute|unmute|up|down|remove, weight + value 0..1, repeat + value integer 1..64, range + from,to absolute seconds. Does not rewrite authored mainline keys."
+            return "target exact placement. shape isolate + text NEW source (fork just this use), mute|unmute|up|down|remove, weight + value 0..1, repeat + value integer 1..64, range + from,to absolute seconds. Past 600 s only literal 动作引用 NAME 暂停|恢复|移除 on an existing in-reel placement; inspect_action_placement before and after. Does not rewrite authored mainline keys."
         case .retarget:
             return "target existing local action, text NEW name, shape bone|layer, switchTo old subtree root, hint new root. For renamed branches or Switch drawings use shape boneMap|layerMap, switchTo and hint parallel comma lists: root followed by unique descendant names, e.g. 原嘴,张口,闭口 to 侧嘴,大喊,抿唇. side proportional|absolute. Only matching hierarchy and type; other tracks keep targets. No file access."
         }
     }
     var requiredNumbers: [ActionSpec.CodingKeys] { self == .key ? [.from] : [] }
     func timed(_ mode: String) -> Bool { false }
-    func requiresExactRequest(_ a: ActionSpec) -> Bool { a.shape == "remove" || a.shape == "none" }
+    func requiresExactRequest(_ a: ActionSpec) -> Bool { a.shape == "remove" || a.shape == "none" || a.shape == "mohoEndpoint" }
     func detail(_ a: ActionSpec, result: String) -> String { result }
     func prerequisite(in p: Project) -> String? {
         if self == .placement { return p.actionInstanceList.isEmpty ? "needs_action_placement" : nil }
@@ -48,6 +48,9 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
                 guard (0...3600).contains(a.from) else { return false }
                 c.from = a.from
                 switch a.shape {
+                case "mohoEndpoint":
+                    guard a.side == "bone", ["x","y"].contains(a.switchTo), abs(a.value) <= 10_000_000 else { return false }
+                    c.value = a.value
                 case "set", "insert":
                     guard abs(a.value) <= 10_000_000 else { return false }
                     c.value = a.value
@@ -126,7 +129,14 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
         return match
     }
 
-    private func sourceEdit(_ a: ActionSpec, in p: inout Project) throws -> String {
+    static func isSource(_ id:String) -> Bool {
+        id == Self.key.rawValue || id == Self.track.rawValue
+    }
+
+    /// Inspection and editing must use the same unique clip, channel, and
+    /// Switch eligibility. Source time is independent of the main playhead.
+    func sourceRow(_ a:ActionSpec, in p:Project) throws -> (ActionClip, SourceActionRow) {
+        guard Self.isSource(rawValue), valid(a) else { throw ActionInstanceError.invalidKey }
         let source = try Self.unique(p.actionList,a.target) { $0.name }
         let row: TimelineChannel
         if a.side == "bone", let property = BoneProperty(rawValue:a.switchTo) {
@@ -140,6 +150,17 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
             else { throw ActionInstanceError.invalidKey }
         }
         guard let line = source.editableRows(in:p).first(where:{ $0.channel == row }) else { throw ActionInstanceError.missing }
+        return (source,line)
+    }
+
+    private func sourceEdit(_ a: ActionSpec, in p: inout Project) throws -> String {
+        let (source,line) = try sourceRow(a,in:p)
+        let row = line.channel
+        if self == .key, a.shape == "mohoEndpoint" {
+            try p.retouchSparseMohoAction(source.id,row:row,at:a.from,value:a.value)
+            let count = p.actionInstanceList.filter({ $0.clipID == source.id }).count
+            return line.title + " · 源内 \(a.from) 秒 · 原生端点 \(a.value)，重算派生首帧 · 同步 \(count) 处引用"
+        }
         let edit: SourceActionEdit, description: String
         if self == .key {
             let time = " · 源内 \(a.from) 秒"
@@ -196,6 +217,58 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
         return line.title + description + " · 同步 \(count) 处引用，独立副本不变"
     }
 
+    /// Reproduce just the selected native source operation on the pre-edit
+    /// state. Inserts mint a fresh UUID; normalize that ID alone. This also
+    /// checks untouched keys, mainline, other clips, placements and duration.
+    func verifiedSourceChange(_ a:ActionSpec, before:Project, after:Project) -> Bool {
+        var expected = before
+        guard (try? sourceEdit(a,in:&expected)) != nil, expected != before else { return false }
+        if a.shape == "insert" || a.shape == "insertDrawing" {
+            guard let (source,actual) = try? sourceRow(a,in:after),
+                  let (baseline,line) = try? sourceRow(a,in:expected), source.id == baseline.id,
+                  actual.channel == line.channel,
+                  let key = actual.track.keys.first(where:{ $0.time == a.from }),
+                  let index = line.track.keys.firstIndex(where:{ $0.time == a.from }),
+                  !line.track.keys.contains(where:{ $0.time != a.from && $0.id == key.id })
+            else { return false }
+            var clip = baseline, track = line.track
+            track.keys[index].id = key.id
+            switch line.channel {
+            case .bone(let id,let property): clip.bones[id]?[property] = track
+            case .layer(let id,let property): clip.layers[id]?[property] = track
+            case .switchLayer(let id): clip.layers[id]?.switchIndex = track
+            case .camera: return false
+            }
+            guard (try? expected.replaceActionSource(clip)) != nil else { return false }
+        }
+        return expected == after
+    }
+
+    static func isPlacementState(_ a:ActionSpec) -> Bool {
+        a.preset == placement.rawValue && ["mute","unmute","remove"].contains(a.shape)
+    }
+
+    /// Only an existing ordinary local reference inside the document may
+    /// be addressed. Linked scene playback and the source clip are read-only.
+    static func placedAction(_ a:ActionSpec,in p:Project) throws -> (ActionInstance,ActionClip) {
+        guard isPlacementState(a), placement.valid(a) else { throw ActionInstanceError.invalid }
+        let item = try unique(p.actionInstanceList,a.target) { $0.name }
+        guard item.validTiming, item.end <= p.duration,
+              let clip = p.actionList.first(where:{ $0.id == item.clipID }) else { throw ActionInstanceError.invalidRange }
+        return (item,clip)
+    }
+
+    static func verifiedPlacementChange(_ a:ActionSpec,before:Project,after:Project) -> Bool {
+        guard let (item,_) = try? placedAction(a,in:before) else { return false }
+        var expected = before
+        if a.shape == "remove" {
+            guard (try? expected.removeActionInstance(id:item.id)) != nil else { return false }
+        } else {
+            guard (try? expected.setActionInstanceMuted(id:item.id,muted:a.shape == "mute")) != nil else { return false }
+        }
+        return expected != before && expected == after
+    }
+
     private func placementEdit(_ a: ActionSpec, in p: inout Project) throws -> String {
         var item = try Self.unique(p.actionInstanceList,a.target) { $0.name }
         guard let i = p.actionInstanceList.firstIndex(where: { $0.id == item.id }) else { throw ActionInstanceError.missing }
@@ -211,7 +284,7 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
             p.actionInstances?.swapAt(i,j)
             return "混合顺序 \(i+1) → \(j+1)"
         case "mute","unmute":
-            p.actionInstances?[i].muted = a.shape == "mute"
+            try p.setActionInstanceMuted(id:item.id,muted:a.shape == "mute")
             return a.shape == "mute" ? "仅暂停此处引用" : "恢复此处引用"
         case "weight": item.weight = a.value; detail = "权重 \(a.value)"
         case "repeat":
@@ -246,7 +319,12 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
             let summary: String
             switch self {
             case .key,.track: summary = try sourceEdit(a,in:&next)
-            case .placement: summary = try placementEdit(a,in:&next)
+            case .placement:
+                if t > 600 {
+                    guard t <= min(3600,p.duration) else { throw ActionInstanceError.invalidRange }
+                    _ = try Self.placedAction(a,in:p)
+                }
+                summary = try placementEdit(a,in:&next)
             case .retarget: summary = try retarget(a,in:&next)
             }
             guard next != p else { return (t,"bad unchanged edit") }
@@ -291,7 +369,10 @@ extension StudioActionEdit {
                 guard let k = StudioPhrases.match(decimal + #"\s*秒\s*(.+)"#,m[6]), let seconds = Double(k[1]) else { return nil }
                 a.from = seconds
                 let tail = k[2]
-                if let x = StudioPhrases.match(#"(设为|插入)\s*画稿\s*"# + name,tail) {
+                if let x = StudioPhrases.match(#"原生端点\s*"# + decimal,tail), let v = Double(x[1]),
+                   a.side == "bone", ["x","y"].contains(a.switchTo) {
+                    a.shape = "mohoEndpoint"; a.value = v
+                } else if let x = StudioPhrases.match(#"(设为|插入)\s*画稿\s*"# + name,tail) {
                     guard a.side == "layer", a.switchTo == "switchIndex" else { return nil }
                     a.shape = x[1] == "设为" ? "setDrawing" : "insertDrawing"; a.hint = x[2]
                 } else if let x = StudioPhrases.match(#"(设为|插入|移至|移到)\s*"# + decimal + #"\s*(秒)?"#,tail), let v = Double(x[2]) {

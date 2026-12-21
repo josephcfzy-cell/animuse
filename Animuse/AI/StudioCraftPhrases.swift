@@ -2,7 +2,7 @@ import Foundation
 
 extension StudioCraft {
     static func matchesVocabulary(_ normalized: String) -> Bool {
-        ["跟拍","物理景深","传统景深","波纹","三维场景","三维对象","三维顶点","面片贴图","网格贴图",
+        ["跟拍","有限光圈景深","物理景深","传统景深","波纹","三维场景","三维对象","三维顶点","面片贴图","网格贴图",
          "共享样式","样式库","智能骨形变","智能骨通道","智能骨转盘","录制智能拨杆","渐变样式","渐变键","渐变覆盖","渐变硬边"].contains(where:normalized.contains)
             || allCases.contains { normalized.contains($0.rawValue) }
     }
@@ -13,6 +13,7 @@ extension StudioCraft {
     主体跟拍 前景,远帆 0.5到2.5秒 构图 留边0.15 预判0.25 平滑0.125 过渡0 机感 手持
     删除跟拍 0到2秒
     物理景深 焦距50 光圈2.8 感光面36；恢复传统景深
+    有限光圈景深 焦距85mm 光圈2 感光面36mm 叶片5 角度20 宽高比1.3
     波纹插入 第12帧起 6帧
     波纹删除 第12帧起 6帧
     添加三维对象 舞台 源 盒；三维场景 舞台 1 x 0.8；三维场景 舞台 -1 focal 1.4
@@ -29,6 +30,10 @@ extension StudioCraft {
     智能骨通道 光 驱动 日照 角度60 渐变旋转 增量90 线性
     智能骨通道 光 驱动 日照 角度60 形状1 色标0 填色红 增量80 线性；智能骨通道 光 驱动 日照 角度-60 形状0 线宽 增量4
     删除智能骨通道 光 驱动 日照 角度60 形状1 色标0 填色红
+    智能骨通道 云 驱动 风 角度-180 layerX 增量8 线性；智能骨通道 云 驱动 风 角度180 layerX 增量8 线性；智能骨通道 云 驱动 风 layerX 开启整圈；智能骨转盘 风 2秒 整圈角度720 线性
+    智能骨通道 云 驱动 风 layerX 关闭整圈
+    智能骨通道 光 驱动 日照 角度30 图层显隐 隐藏；智能骨通道 光 驱动 日照 角度60 图层显隐 跟随原显隐
+    删除智能骨通道 光 驱动 日照 角度30 图层显隐
     智能骨通道 相机 驱动 运镜 角度60 水平环绕 增量15 线性；智能骨通道 相机 驱动 运镜 角度60 对焦距离 增量4 线性
     删除智能骨形变 嘴 驱动 表情 角度30；删除智能骨通道 嘴 驱动 表情 角度30 layerX
     检查共享样式；打开共享样式库（手动导入或导出）
@@ -46,6 +51,60 @@ extension StudioCraft {
 }
 
 extension StudioPhrases {
+    /// Bounded document-only optical transaction. Legacy free-form
+    /// shutter and all other editing requests keep their previous scope.
+    static func exactPupilCapture(_ text:String) -> PlanSpec? {
+        guard text.hasPrefix("有限光圈景深"), let plan = plan(text), !plan.clearFirst,
+              let first = plan.actions.first, first.preset == "depth_lens", first.shape == "pupil",
+              StudioCraft.lens.valid(first), (1...3).contains(plan.actions.count) else { return nil }
+        if plan.actions.count > 1 {
+            let shutter = plan.actions[1]
+            guard shutter.preset == "shutter_set", shutter.shape.isEmpty, shutter.target == "camera",
+                  StudioDirector.shutter.valid(shutter) else { return nil }
+        }
+        if plan.actions.count > 2 {
+            let held = plan.actions[2]
+            guard held.preset == "shutter_set", held.shape == "layer",
+                  StudioDirector.shutter.valid(held) else { return nil }
+        }
+        return plan
+    }
+
+    static func claimsFullTurn(_ text: String) -> Bool {
+        (text.contains("智能骨通道") && (text.contains("开启整圈") || text.contains("关闭整圈"))) ||
+            (text.contains("智能骨转盘") && text.contains("整圈角度"))
+    }
+
+    /// The existing +180° stop is NOT permission to overwrite it. For a
+    /// multi-step request require the literal list, including any setup keys.
+    static func exactFullTurn(_ text: String) -> PlanSpec? {
+        guard claimsFullTurn(text), let exact = plan(text), !exact.clearFirst,
+              exact.actions.contains(where:StudioCraft.isTurnCommand),
+              exact.actions.allSatisfy({ a in
+                  if a.preset == "smart_driver" { return StudioCraft.driver.valid(a) }
+                  return a.preset == "smart_channel" && SmartProperty(rawValue:a.shape)?.supportsFullTurn == true &&
+                      StudioCraft.channel.valid(a)
+              }) else { return nil }
+        return exact
+    }
+
+    /// Preserve the complete requested list when a provider proposes a
+    /// sequence of held gates and the corresponding driver keys.
+    static func exactDisplayGate(_ text:String) -> PlanSpec? {
+        guard text.contains("智能骨通道"),
+              text.contains("图层显隐") || text.lowercased().contains("layervisibility"),
+              let exact = plan(text), !exact.clearFirst else { return nil }
+        let gates = exact.actions.filter {
+            ($0.preset == "smart_channel" || $0.preset == "smart_channel_remove") &&
+                $0.shape == SmartProperty.layerVisibility.rawValue
+        }
+        let drivers = Set(gates.map { $0.switchTo })
+        guard !gates.isEmpty, exact.actions.allSatisfy({ a in
+            gates.contains(a) || (a.preset == "smart_driver" && drivers.contains(a.target))
+        }) else { return nil }
+        return exact
+    }
+
     /// Keep literals case-sensitive for document names. Property/channel names
     /// are canonicalized to a closed list, never mapped from arbitrary paths.
     static func craftCommand(_ t: String, name: String) -> ActionSpec? {
@@ -64,6 +123,12 @@ extension StudioPhrases {
         if let m = match(#"波纹(插入|删除)\s+第?"# + num + #"帧起\s+"# + num + "帧",t) {
             a.preset = "timeline_ripple"; a.target = "timeline"; a.from = number(m[2]); a.value = number(m[3]) * (m[1] == "删除" ? -1 : 1)
             return a
+        }
+        if let m = match(#"有限光圈景深\s+焦距\s*"# + n + #"(?:mm)?\s+光圈\s*"# + n + #"\s+感光面\s*"# + n +
+                         #"(?:mm)?\s+叶片\s*"# + n + #"\s+角度\s*"# + n + #"\s+宽高比\s*"# + n,t) {
+            a.preset = "depth_lens"; a.target = "camera"; a.shape = "pupil"
+            a.from = number(m[1]); a.to = number(m[2]); a.value = number(m[3])
+            a.x = number(m[4]); a.rotate = number(m[5]); a.y = number(m[6]); return a
         }
         if let m = match(#"物理景深\s+焦距\s*"# + n + #"(?:mm)?\s+光圈\s*"# + n + #"\s+感光面\s*"# + n + #"(?:mm)?"#,t) {
             a.preset = "depth_lens"; a.target = "camera"; a.from = number(m[1]); a.to = number(m[2]); a.value = number(m[3]); return a
@@ -110,6 +175,18 @@ extension StudioPhrases {
         if let m = match(#"智能骨转盘\s+"# + name + #"\s+"# + n + "秒" + angle + ease,t) {
             a.preset = "smart_driver"; a.target = m[1]; a.from = number(m[2]); a.rotate = number(m[3]); a.ease = easing(m[4]); return a
         }
+        if let m = match(#"智能骨转盘\s+"# + name + #"\s+"# + n + #"秒\s+整圈角度\s*"# + n + #"(?:度|°)?"# + ease,t) {
+            a.preset = "smart_driver"; a.target = m[1]; a.from = number(m[2]); a.rotate = number(m[3])
+            a.ease = easing(m[4]); a.text = "turn:key"
+            return StudioCraft.driver.valid(a) ? a : nil
+        }
+        let turn = #"智能骨通道\s+"# + name + #"\s+驱动\s*"# + name + #"\s+(layerX|layerY|layerRotation)\s+(开启整圈|关闭整圈)"#
+        if let m = match(turn,t),
+           let property = SmartProperty.allCases.first(where:{ $0.rawValue.caseInsensitiveCompare(m[3]) == .orderedSame }) {
+            a.preset = "smart_channel"; a.target = m[1]; a.switchTo = m[2]; a.shape = property.rawValue
+            a.rotate = 180; a.value = 0; a.ease = "linear"; a.text = m[4] == "开启整圈" ? "turn:on" : "turn:off"
+            return a
+        }
         let corrective = "智能骨形变" + dial + #"\s+强度\s*"# + n + ease
         if let m = match(corrective + #"\s+节点\s*([0-9.+,， \-]{5,1800})"#,t) {
             a.preset = "smart_shape"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3]); a.value = number(m[4])
@@ -122,11 +199,24 @@ extension StudioPhrases {
         if let m = match("删除智能骨形变" + dial,t) {
             a.preset = "smart_shape_remove"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3]); return a
         }
+        let gate = "智能骨通道" + dial + #"\s+(?:图层显隐|layerVisibility)"#
+        if let m = match(gate + #"\s+(隐藏|跟随原显隐)"#,t) {
+            a.preset = "smart_channel"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3])
+            a.shape = SmartProperty.layerVisibility.rawValue; a.ease = "linear"
+            a.value = m[4] == "隐藏" ? 0 : 1
+            return a
+        }
+        if let m = match("删除" + gate,t) {
+            a.preset = "smart_channel_remove"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3])
+            a.shape = SmartProperty.layerVisibility.rawValue
+            return a
+        }
         let scope = #"(?:\s+形状\s*"# + num + #"(?:\s+色标\s*"# + num + #")?)?"#
         let channel = "智能骨通道" + dial + scope + #"\s+([a-z\p{Han}]{1,20})"#
         let remove = t.hasPrefix("删除")
         if let m = match(remove ? "删除" + channel : channel + #"\s+增量\s*"# + n + ease,t),
-           let prop = SmartProperty.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(m[6]) == .orderedSame || $0.paintTitle == m[6] || $0.optic?.title == m[6] }) {
+           let prop = SmartProperty.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(m[6]) == .orderedSame || $0.paintTitle == m[6] || $0.effectTitle == m[6] || $0.optic?.title == m[6] }) {
+            guard prop != .layerVisibility else { return nil } // Never parse a gate as an additive delta.
             a.preset = remove ? "smart_channel_remove" : "smart_channel"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3])
             if prop.isCamera && ["相机","镜头"].contains(m[1]) { a.target = "camera" }
             a.shape = prop.rawValue

@@ -20,13 +20,14 @@ film="${FILM_DIR:-Animuse/App}"
   echo '}'
   echo 'extension AppModel {'
   sed -n '/^    func mutate(label:/,/^    }/p' Animuse/App/AppModel.swift
+  sed -n '/^    var portableMediaConflict:/,/^    }/p' Animuse/App/AppModel+PortableMedia.swift
   sed -n '/^    var portableMediaBusy:/,/^    }/p' Animuse/App/AppModel+PortableMedia.swift
   echo '}'
 } > "$work/Methods.swift"
-sources=( Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,LayerTransfer,PortableMedia,MouthTrack,AutoRigger,SceneComposer,SVGParser}.swift
+sources=( Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,LayerTransfer,PortableMedia,MouthTrack,AutoRigger,MaskAnalyzer,FilmReferenceRig,FilmExposureRenderer,SVGParser}.swift
   Animuse/Audio/{AudioMixEngine,VoiceSamples,AudioEnvelope}.swift Animuse/IO/{PortableMediaFiles,ChatAttachmentImporter}.swift
-  Animuse/App/{ChatAttachment,ChatAttachmentDraft}.swift "$film"/{DirectorArt,DirectorStage,FilmAgentStory}.swift
-  ChatAttachmentTests/Host.swift "$work/Methods.swift" ChatAttachmentTests/Checks.swift )
+  Animuse/App/{ChatAttachment,ChatAttachmentDraft}.swift "$film"/{DirectorArt,DirectorStage,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap}.swift
+  ChatAttachmentTests/Host.swift "$work/Methods.swift" ChatAttachmentTests/{Checks,ProfileChecks,StoryPlateChecks}.swift )
 mkdir -p "$work/src"
 cp "${sources[@]}" "$work/src/"
 sources=( "$work"/src/*.swift )

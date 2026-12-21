@@ -18,8 +18,23 @@ protocol StudioOperation {
 extension StudioDirector: StudioOperation {}
 
 enum StudioRegistry {
+    static func supportsLongReel(_ action:ActionSpec) -> Bool {
+        // Bounded tracking is an absolute-frame edit. Full-source tracking
+        // retains its existing late-playhead restriction.
+        if action.preset == "track_motion" {
+            return StudioProduction.trackingWindow(action) != nil && StudioProduction.valid(action)
+        }
+        // A late edit may only change the on/off state, or remove one
+        // existing local reference. Do not whitelist the entire operation:
+        // it also has modes that change the clock, blend order or source.
+        return StudioActionEdit.isPlacementState(action) || supportsLongReel(action.preset)
+    }
     static func supportsLongReel(_ id:String) -> Bool {
-        StudioBatchEdit(rawValue:id) != nil || StudioDrawing(rawValue:id) != nil || (id.hasPrefix("style_") && StudioCraft(rawValue:id) != nil) ||
+        // Angle membership is static and cannot rewrite even a future cut.
+        // A stored Action key/track is addressed in local source time; it
+        // cannot add a placement, retime the master, or extend the reel.
+        id == StudioRigGroupEdit.id || id == StudioWeightTransfer.id ||
+        StudioActionEdit.isSource(id) || id == StudioLayerCompUpdate.id || id == StudioMasterLift.id || id == StudioMasterInsertSpan.id || id == StudioMasterRelocate.id || id == StudioMasterOverwrite.id || id == StudioMasterExtract.id || id == StudioMasterSlip.id || id == StudioMasterSlide.id || id == StudioMasterRoll.id || id == StudioMasterSoundTake.id || id == StudioMasterPicture.id || id == StudioShotFraming.id || id == StudioBoneSquashStretch.id || StudioBatchEdit(rawValue:id) != nil || StudioDrawing(rawValue:id) != nil || (id.hasPrefix("style_") && StudioCraft(rawValue:id) != nil) ||
         StudioPointRig(rawValue:id) != nil || StudioWorkspace(rawValue:id) != nil || StudioEditorial(rawValue:id) != nil ||
             StudioLayerEffect(rawValue:id) != nil || StudioPerformance(rawValue:id) != nil || StudioInk(rawValue:id) != nil ||
             StudioContinuity(rawValue:id) != nil || StudioTimeline(rawValue:id) != nil || StudioSound(rawValue:id) != nil
@@ -41,10 +56,79 @@ enum StudioRegistry {
         list.append(contentsOf: StudioPointRig.allCases.map { $0 as any StudioOperation })
         list.append(contentsOf: StudioBatchEdit.allCases.map { $0 as any StudioOperation })
         list.append(contentsOf: StudioDrawing.allCases.map { $0 as any StudioOperation })
+        list.append(StudioBoneSquashStretch())
+        list.append(StudioWeightTransfer())
+        list.append(StudioRigGroupEdit())
+        list.append(StudioLayerCompUpdate())
+        list.append(StudioShotFraming())
+        list.append(StudioMasterPicture())
+        list.append(StudioMasterSoundTake())
+        list.append(StudioMasterRoll())
+        list.append(StudioMasterLift())
+        list.append(StudioMasterInsertSpan())
+        list.append(StudioMasterRelocate())
+        list.append(StudioMasterOverwrite())
+        list.append(StudioMasterExtract())
+        list.append(StudioMasterSlip())
+        list.append(StudioMasterSlide())
         return list
     }()
     static let byID = Dictionary(uniqueKeysWithValues: operations.map { ($0.rawValue, $0) })
     static let instructions = operations.map { "- " + $0.rawValue + ": " + $0.spec }.joined(separator:"\n")
+}
+
+/// Exactly the Bone inspector edit: no generated starter keys, guessed
+/// character root, inverse-kinematic reach change, or app/file effects.
+struct StudioBoneSquashStretch: StudioOperation {
+    static let id = "bone_squash_stretch"
+    static let examples = "例如「自动挤压拉伸 前臂 强度50%」或「关闭自动挤压拉伸 前臂」。请指定唯一骨名和整数百分比。"
+    let rawValue = Self.id
+    let title = "自动挤压拉伸"
+    let spec = "Only on exact 自动挤压拉伸 骨名 强度50% or 关闭自动挤压拉伸 骨名. target exact unique local bone name or UUID, not IK targets or references. value required integer percentage 0..100 (0 disables); no other fields. Static bone-local width compensation only. Never add animation keys, choose a root implicitly, or extend IK reach."
+    let requiredNumbers: [ActionSpec.CodingKeys] = [.value]
+    func timed(_ mode: String) -> Bool { false }
+    func requiresExactRequest(_ a: ActionSpec) -> Bool { true }
+    func prerequisite(in p: Project) -> String? {
+        let linked = Set(p.linkedSceneList.flatMap { $0.bones.values })
+        return p.bones.contains(where:{ !$0.isIKTarget && !linked.contains($0.id) }) ? nil : "needs_local_articulated_bone"
+    }
+    func valid(_ a: ActionSpec) -> Bool {
+        guard a.preset == rawValue, StudioSuite.validName(a.target), StudioSuite.integer(a.value,0...100) else { return false }
+        var canonical = ActionSpec()
+        canonical.preset = rawValue; canonical.target = a.target; canonical.value = a.value
+        return a == canonical
+    }
+    func apply(_ a: ActionSpec, at t: Double, in p: inout Project) -> (end:Double,status:String) {
+        guard valid(a), t.isFinite, t >= 0, t <= p.duration,
+              let bone = StudioActions.exactBone(a.target,in:p) else { return (t,"bad squash/stretch arguments or bone") }
+        var draft = p
+        do {
+            try draft.setBoneSquashStretch(bone.id,strength:a.value / 100)
+            guard draft != p else { return (t,"bad unchanged edit") }
+            try ProjectFile.validate(draft)
+        } catch { return (t,"bad squash/stretch: " + error.localizedDescription) }
+        p = draft
+        return (t,detail(a,result:""))
+    }
+    func detail(_ a: ActionSpec, result: String) -> String {
+        a.value == 0 ? "关闭自动挤压拉伸 · 原动画保留" : "自动挤压拉伸 \(a.value.formatted())% · 不改变关键帧或 IK 触及距离"
+    }
+    static func mentions(_ source: String) -> Bool {
+        source.contains("自动挤压拉伸") || source.lowercased().contains(id)
+    }
+    static func command(_ source: String) -> ActionSpec? {
+        let target = #"([^;；\n]{1,96}?)"#
+        let parsed: (name:String,value:Double)
+        if let m = StudioPhrases.match(#"自动挤压拉伸\s+"# + target + #"\s+强度\s*([0-9]{1,3})\s*[%％]"#,source),
+           let value = Double(m[2]) {
+            parsed = (m[1],value)
+        } else if let m = StudioPhrases.match(#"关闭自动挤压拉伸\s+"# + target,source) {
+            parsed = (m[1],0)
+        } else { return nil }
+        var action = ActionSpec()
+        action.preset = id; action.target = parsed.name; action.value = parsed.value
+        return Self().valid(action) ? action : nil
+    }
 }
 
 /// These commands are document operations, not file or service calls. Times are
@@ -52,6 +136,20 @@ enum StudioRegistry {
 enum StudioCraft: String, CaseIterable, StudioOperation {
     case subject = "subject_camera", removeSubject = "subject_remove"
     case lens = "depth_lens", legacy = "depth_legacy"
+    // Keep toggle semantics separate from a real +180° stop write. A
+    // positive seam address is used by the existing scalar receipt only.
+    static func turnMode(_ a: ActionSpec) -> Bool? {
+        guard a.preset == "smart_channel" else { return nil }
+        switch a.text {
+        case "turn:on": return true
+        case "turn:off": return false
+        default: return nil
+        }
+    }
+    static func isTurnCommand(_ a: ActionSpec) -> Bool {
+        turnMode(a) != nil || (a.preset == "smart_driver" && a.text == "turn:key")
+    }
+
     case driver = "smart_driver", record = "smart_record"
     case map = "mesh_map", unmap = "mesh_unmap"
     case ripple = "timeline_ripple"
@@ -110,10 +208,10 @@ enum StudioCraft: String, CaseIterable, StudioOperation {
     private static let dial = "target vector layer; switchTo bone; rotate signed degrees from rest (magnitude 0.01..180), value strength 0..2, ease linear|easeIn|easeOut|easeInOut."
     var spec: String {
         switch self {
-        case .lens: return "target camera; from focal length 18..200 mm, to f-number 1.2..22, value sensor width 16..70 mm. Enables multiplane depth; use existing plane_depth/rack_focus controls. Re-save legacy flat-only shots before enabling depth."
+        case .lens: return "target camera; from focal length 18..200 mm, to f-number 1.2..22, value sensor width 16..70 mm. For the literal 有限光圈景深 only, shape pupil, x blades 0 or 3..11, rotate -180..180 degrees, y squeeze 0.5..2. Exact lowercase fields; verify receipt with inspect_project scene. Projected mattes use bounded correlated pupil rays for raster delivery; can integrate a requested shutter, never Web/SVG. Unshaped legacy lens does not create an iris."
         case .legacy: return "target camera. Only on 恢复传统景深. Clear physical lens calibration, keep focus and current multiplane mode."
         case .record: return "target exact named action source, switchTo driver name, shape new|existing, rotate signed 0.01..180 degrees. Convert unmuted changes relative to the action's first pose to editable additive controls; no source or key deletion, never overwrite an occupied branch. No modifiers. Use smart_driver separately for playback."
-        case .driver: return "target independent driver bone; from absolute seconds, rotate degrees -180..180 including neutral zero, ease linear|easeIn|easeOut|easeInOut. Validates resolved pose."
+        case .driver: return "target independent driver bone; from absolute seconds, rotate degrees -180..180 including neutral zero, ease linear|easeIn|easeOut|easeInOut. Validates resolved pose. Only for exact 整圈角度 requests on a driver with a looping layer channel: text=turn:key, 180 < abs(rotate) <= 3600. Never wrap the key."
         case .map: return "target projection, from object index 0..15, switchTo existing local embedded PNG layer. Keep OBJ UV, auto box UV when absent; preserves projective quads. Never read files."
         case .unmap: return "target projection, from object index 0..15. Only on 解除面片贴图 or 解除网格贴图. Source and UV remain."
         case .subject: return "target camera; switchTo 1..8 comma-separated exact layers. from,to absolute seconds. shape pan|frame; size margin 0.02..0.4, x lookAhead and y smooth 0..0.5s, value blend 0..0.8. Optional hint steady|handheld|impact for camera movement; omitted preserves an existing preset. Tracks flat, multiplane or perspective artwork bounds; respects existing depth/FOV/eye disparity. Re-save a legacy paused shot to enable depth tracking. Same snapped window updates; others must not overlap."
@@ -128,7 +226,7 @@ enum StudioCraft: String, CaseIterable, StudioOperation {
         case .shape: return Self.dial + " text='0,8,0 2,-3,6' up to 512 unique zero-based pointIndex,dx,dy triples, local offsets. Inspect smart before picking points."
         case .capture: return Self.dial + " text exact compatible local vector source layer, from absolute seconds for snapshot; same layer permitted."
         case .removeShape: return "target vector layer, switchTo driver, rotate exact signed angle. Remove one corrective stop only on 删除智能骨形变."
-        case .channel: return "target layer, bone, or camera; switchTo driver bone; rotate signed degrees from rest (magnitude 0.01..180); shape=layerX|layerY|layerRotation|layerScaleX|layerScaleY|layerOpacity|layerSwitch|boneX|boneY|boneRotation|boneScaleX|boneScaleY|cameraX|cameraY|cameraZoom. target=camera, active multiplane: cameraFocus ±98m, cameraBlur ±36 (legacy), cameraPerspective ±1 (not 3D); 3D only: cameraYaw ±130, cameraPitch ±120, cameraRoll ±1440, cameraOrbitYaw ±140, cameraOrbitPitch ±110, cameraFOV ±110 (degrees), cameraDolly ±81.75m; physical defocus: cameraIris ±20.8 f-number, cameraFocalMM ±182, cameraSensorMM ±54. Vector layer only: fillR|fillG|fillB|strokeR|strokeG|strokeB ±255; fillGain|strokeGain ±1 (alpha × 1+delta); strokeWidth ±512; rampX|rampY ±4 box units, rampRotation ±3600 degrees, rampScale -0.99..9. Existing paint only; preserves shared styles. Omit text for the entire layer. For paint only: text=shape:2 targets zero-based source shape 2. For fillR/G/B or fillGain, text=shape:2/stop:1 targets only gradient stop 1 on that shape. Never broaden a requested scope. value additive delta above existing keys: XY ±16384, rotation ±3600, scale/zoom -0.99..9, opacity ±1, switch integer. ease linear|easeIn|easeOut|easeInOut."
+        case .channel: return "target layer, bone, or camera; switchTo driver bone; rotate signed degrees from rest (magnitude 0.01..180); shape=effectBlur|effectGlowRadius|effectOutlineWidth|effectShadowBlur|effectShadowX|effectShadowY (local unbound vector/image/text, px additive ±64 radius, ±32 outline, ±128 offset; enable glow/outline/shadow first) or layerX|layerY|layerRotation|layerScaleX|layerScaleY|layerOpacity|layerSwitch|boneX|boneY|boneRotation|boneScaleX|boneScaleY|cameraX|cameraY|cameraZoom. target=camera, active multiplane: cameraFocus ±98m, cameraBlur ±36 (legacy; projected group mattes resolve per eye and shutter ray; inspect_bone_pose verifies dial stop and key), cameraPerspective ±1 (not 3D); 3D only: cameraYaw ±130, cameraPitch ±120, cameraRoll ±1440, cameraOrbitYaw ±140, cameraOrbitPitch ±110, cameraFOV ±110 (degrees), cameraDolly ±81.75m; physical defocus: cameraIris ±20.8 f-number, cameraFocalMM ±182, cameraSensorMM ±54. Vector layer only: fillR|fillG|fillB|strokeR|strokeG|strokeB ±255; fillGain|strokeGain ±1 (alpha × 1+delta); strokeWidth ±512; rampX|rampY ±4 box units, rampRotation ±3600 degrees, rampScale -0.99..9. Existing paint only; preserves shared styles. Omit text for the entire layer. For paint only: text=shape:2 targets zero-based source shape 2. For fillR/G/B or fillGain, text=shape:2/stop:1 targets only gradient stop 1 on that shape. Never broaden a requested scope. value additive delta above existing keys: XY ±16384, rotation ±3600, scale/zoom -0.99..9, opacity ±1, switch integer. ease linear|easeIn|easeOut|easeInOut. Exception: shape=layerVisibility, local vector/image/text, one driver, no text, ease=linear only; held Bool value 0=hide, 1=follow authored eye/gates; never opacity. Exact 开启整圈/关闭整圈 only: text=turn:on or text=turn:off, shape=layerX|layerY|layerRotation, rotate=180, value=0, ease=linear. Toggle the existing track, not the stop. First inspect +180 scope empty; require turn_ready before enabling. Both signed endpoints must match. Repeat that inspection after."
         case .removeChannel: return "target, switchTo, shape, rotate and same optional text=shape:2 or shape:2/stop:1 identify one smart_channel stop. Only on 删除智能骨通道."
         case .clearPaint: return "target vector layer, from zero-based shape. Only on 清除渐变覆盖. Removes gradient on this shape, not all linked shapes."
         case .styleNew: return "Create unused local style. " + Self.styleFields
@@ -175,6 +273,8 @@ enum StudioCraft: String, CaseIterable, StudioOperation {
         switch self {
         case .legacy,.unmap,.clearPaint,.removeSubject,.removeMesh,.removeVertex,.removeShape,.removeChannel,.removeKey,.detach: return true
         case .paintEdge,.styleDetach,.styleRename,.styleDelete: return true
+        case .driver,.channel: return Self.isTurnCommand(a)
+        case .lens: return a.shape == "pupil"
         case .styleCapture: return a.shape == "matches"
         case .ripple: return a.value < 0
         default: return false
@@ -197,7 +297,7 @@ enum StudioCraft: String, CaseIterable, StudioOperation {
             } ? nil : (self == .map ? "needs_mesh" : "needs_mapped_mesh")
         case .subject: return p.layers.isEmpty ? "needs_art" : nil
         case .removeSubject: return p.camera.subjectCues?.isEmpty == false ? nil : "needs_subject_cue"
-        case .ripple: return p.linkedSceneList.isEmpty ? nil : "has_linked_scene"
+        case .ripple: return p.fileLinkedSceneList.isEmpty ? nil : "has_linked_scene"
         case .addMesh: return p.layers.lazy.filter { $0.meshStage != nil }.prefix(2).count == 2 ? nil : "needs_two_meshes"
         case .changeMesh,.vertex,.tintMesh: return p.layers.contains { $0.meshStage != nil } ? nil : "needs_mesh"
         case .removeMesh: return p.layers.contains { ($0.meshStage?.objectCount ?? 0) > 1 } ? nil : "needs_added_mesh"

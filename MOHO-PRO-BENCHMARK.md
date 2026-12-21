@@ -37,4 +37,4 @@
 
 ## 复测
 
-Linux/macOS 上可运行 `bash Tests/run-studio-regressions.sh` 做确定性回归；分镜模拟走真实请求解包和工程编译，不访问真实模型。另可运行 `bash Examples/Studio/make-studio.sh` 重出《有船回港》的项目包、HTML 和有声 MP4。此方式使用浏览器动画导出数据，由 headless 渲染和 FFmpeg 编码；不是 iPhone 原生编码器。Xcode 可用时，再运行 `ShortFilmUITests.testExplicitShortFilmMP4Delivery` 等 iOS 用例，并用真实服务与真机补全验收。
+Linux/macOS 上可运行 `bash Tests/run-studio-regressions.sh` 做确定性回归；分镜模拟走真实请求解包和工程编译，不访问真实模型。Xcode 可用时，再运行 `NativeTests` / `UITests` 中的 iOS 用例，并用真实服务与真机补全验收。

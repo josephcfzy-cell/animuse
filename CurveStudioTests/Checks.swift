@@ -55,9 +55,59 @@ func proof(_ q:Project, _ title:String) throws {
     let html = HTMExport.encode(project:restored,audio:nil,options:.init(fps:12))
     try html.write(to:out.appendingPathComponent(title+".html"),atomically:true,encoding:.utf8)
 }
+var replacedMotion = p
+_ = try CurveStudio.apply(.neighborSmooth,name,from:1,to:1,in:&replacedMotion)
+check(replacedMotion.layers[1].anim.x.keys[1].motion != nil)
+try CurveStudio.handles(name,from:1,to:1,cp1:Vec2(0.3,0),cp2:Vec2(0.7,1),in:&replacedMotion)
+check(replacedMotion.layers[1].anim.x.keys[1].motion == nil && replacedMotion.layers[1].anim.x.keys[1].easing == .bezier)
+_ = try CurveStudio.apply(.easing(.linear),name,from:1,to:1,in:&replacedMotion)
+check(replacedMotion.layers[1].anim.x.keys[1].cp1 == nil && replacedMotion.layers[1].anim.x.keys[1].cp2 == nil)
+_ = try CurveStudio.apply(.easing(.bezier),name,from:1,to:1,in:&replacedMotion)
+check(replacedMotion.layers[1].anim.x.keys[1].cp1 == CubicBezier.smooth.cp1 && replacedMotion.layers[1].anim.x.keys[1].cp2 == CubicBezier.smooth.cp2)
+_ = try CurveStudio.apply(.neighborSmooth,name,from:1,to:1,in:&replacedMotion)
+_ = try CurveStudio.apply(.easing(.linear),name,from:1,to:1,in:&replacedMotion)
+check(replacedMotion.layers[1].anim.x.keys[1].motion == nil && replacedMotion.layers[1].anim.x.keys[1].easing == .linear)
+check(replacedMotion.layers[1].anim.x.keys[0] == p.layers[1].anim.x.keys[0])
+for nominal in [24_000,30_000,60_000] {
+    var rational = p
+    try rational.setFrameRate(numerator:nominal,denominator:1001)
+    let clock = rational.frameClock
+    let row = CurveStudio.available(rational).first { CurveStudio.external($0,in:rational) == tokens[0] }!
+    let key = rational.layers[1].anim.x.keys[1]
+    let selection = try CurveStudio.selection([row],from:key.time,to:key.time,in:rational)
+    let destination = clock.seconds(Int((key.time * rational.frameRate).rounded()) + 3)
+    _ = try CurveStudio.edit(.transform(anchor:key.time,shift:destination-key.time,stretch:1,gain:1,offset:0),selection:selection,in:&rational)
+    check(rational.layers[1].anim.x.keys[1].time == destination)
+}
+var smoothed = p
+let smoothRow = CurveStudio.available(p).first { CurveStudio.external($0,in:p) == tokens[0] }!
+let smoothSelection = try CurveStudio.selection([smoothRow],from:1,to:2,in:p)
+let smoothReport = try CurveStudio.smoothValues(selection:smoothSelection,strength:0.5,in:&smoothed)
+check(smoothReport.keys == 2 && smoothReport.tracks == 1)
+check(smoothed.layers[1].anim.x.keys[1].value == 151)
+check(smoothed.layers[1].anim.x.keys[2].value == 296)
+check(smoothed.layers[1].anim.x.keys.map(\.id) == p.layers[1].anim.x.keys.map(\.id))
+check(smoothed.layers[1].anim.x.keys.map(\.time) == p.layers[1].anim.x.keys.map(\.time))
+check(smoothed.layers[1].anim.x.keys[0] == p.layers[1].anim.x.keys[0] &&
+      smoothed.layers[1].anim.x.keys[3] == p.layers[1].anim.x.keys[3] &&
+      smoothed.layers[1].anim.y == p.layers[1].anim.y)
+reject(p) { q in _ = try CurveStudio.smoothValues(selection:smoothSelection,strength:1.1,in:&q) }
+var groupSmoothed = p
+_ = try CurveStudio.smoothGroup(name,from:1,to:2,strength:0.5,in:&groupSmoothed)
+check(groupSmoothed.layers[1].anim.x == smoothed.layers[1].anim.x)
+check(groupSmoothed.layers[1].anim.x.keys.map(\.time) == p.layers[1].anim.x.keys.map(\.time))
+reject(p) { q in _ = try CurveStudio.smoothGroup(name,from:1,to:2,strength:0,in:&q) }
 try proof(p,"Before")
 let vm = AppModel(); vm.project = p
 let rows = CurveStudio.available(p)
+var smoothingSession = vm.startCurves(rows:rows,group:name)
+smoothingSession.state.selected = smoothSelection
+try smoothingSession.smoothValues(strength:0.5)
+check(smoothingSession.state.project == smoothed && smoothingSession.canUndo && vm.project == p)
+smoothingSession.undo(); check(smoothingSession.state.project == p && smoothingSession.canRedo)
+smoothingSession.redo(); check(smoothingSession.state.project == smoothed)
+do { try smoothingSession.smoothValues(strength:0); fatalError("accepted zero smoothing strength") }
+catch { check(smoothingSession.state.project == smoothed && vm.project == p) }
 var session = vm.startCurves(rows:rows,group:name)
 check(session.state.selected.count == 12)
 try session.edit(.transform(anchor:1,shift:0.25,stretch:0.75,gain:1,offset:10))

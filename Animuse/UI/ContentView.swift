@@ -7,7 +7,7 @@ extension UTType {
 
 /// One persistent renderer per window. Opening a panel changes available
 /// space and gesture ownership; it never presents another editor or Metal view.
-struct ContentView<ChatActions: View>: View {
+struct ContentView: View {
     @EnvironmentObject private var vm: AppModel
     @Environment(\.layoutDirection) private var readingDirection
     @State private var showRename = false
@@ -22,14 +22,13 @@ struct ContentView<ChatActions: View>: View {
     let typing: Bool
     let locked: Bool
     let dismissKeyboard: () -> Void
-    let chatActions: ChatActions
+    let openMore: () -> Void
 
-    init(typing: Bool, locked: Bool, dismissKeyboard: @escaping () -> Void,
-         @ViewBuilder chatActions: () -> ChatActions) {
+    init(typing: Bool, locked: Bool, dismissKeyboard: @escaping () -> Void, openMore: @escaping () -> Void) {
         self.typing = typing
         self.locked = locked
         self.dismissKeyboard = dismissKeyboard
-        self.chatActions = chatActions()
+        self.openMore = openMore
     }
 
     private var inspecting: Bool { vm.showsToolDrawer && !typing && !vm.filmAgent.isRunning }
@@ -39,7 +38,7 @@ struct ContentView<ChatActions: View>: View {
             VStack(spacing: 0) {
                 if window.size.height >= 132 || (!typing && !vm.filmAgent.isRunning) {
                     TopBar(showRename: $showRename, renameText: $renameText,
-                           dismissKeyboard: dismissKeyboard, chatActions: chatActions)
+                           dismissKeyboard: dismissKeyboard, openMore: openMore)
                         .disabled(locked)
                 }
                 if inspecting && vm.deskLayout.showTools && window.size.height >= 275 {
@@ -200,26 +199,20 @@ struct ToastView: View {
     }
 }
 
-private struct TopBar<ChatActions: View>: View {
+private struct TopBar: View {
     @EnvironmentObject var vm: AppModel
-    @State private var showTraceGuide = false
-    @State private var showCelSheet = false
     @Binding var showRename: Bool
     @Binding var renameText: String
     let dismissKeyboard: () -> Void
-    let chatActions: ChatActions
+    let openMore: () -> Void
 
     var body: some View {
-        AnimuseGlassGroup(spacing: 4) {
-            HStack(spacing: 6) {
-                projectMenu.animuseGlass()
-                Spacer(minLength: 0)
-                editingControls.animuseGlass()
-            }
+        HStack(spacing: 6) {
+            projectMenu.background(Theme.card, in: Capsule())
+            Spacer(minLength: 0)
+            editingControls.background(Theme.card, in: Capsule())
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
-        .sheet(isPresented: $showTraceGuide) { TraceGuideSheet().environmentObject(vm) }
-        .sheet(isPresented: $showCelSheet) { CelExposureSheet().environmentObject(vm) }
         .foregroundStyle(Theme.text)
     }
 
@@ -228,18 +221,7 @@ private struct TopBar<ChatActions: View>: View {
             Button { dismissKeyboard(); vm.showChatProjects = true } label: {
                 Label("我的工程", systemImage:"folder")
             }
-            Menu("从模板新建") {
-                ForEach(SceneTemplates.all(), id: \.id) { t in
-                    Button(t.name) { vm.newDocumentFromTemplate(t.id) }
-                }
-            }
-            Menu("新建工程") {
-                Button("Blob 角色 (演示动画)") { vm.newDocument("blob") }
-                Button("Robot 角色") { vm.newDocument("robot") }
-                Button("Cat 角色") { vm.newDocument("cat") }
-                Divider()
-                Button("空白画布") { vm.newDocument("blank") }
-            }
+            Button("新建空白工程") { vm.newDocument("blank") }
             Button {
                 dismissKeyboard()
                 switch vm.selection {
@@ -306,22 +288,7 @@ private struct TopBar<ChatActions: View>: View {
             }
             .accessibilityLabel(vm.isPlaying ? "暂停" : "播放")
             .accessibilityIdentifier(vm.isPlaying ? "pause.fill" : "play.fill")
-            Menu {
-                if vm.showsToolDrawer {
-                    Button { closeDrawer() } label: { Label("收起工具",systemImage:"xmark") }
-                        .disabled(vm.inputActive || vm.isRecording)
-                    editorCommands
-                    Menu("对话与制作") { chatActions }
-                    Menu("画布与面板") { panelCommands }
-                } else {
-                    chatActions
-                    Divider()
-                    panelCommands
-                }
-                Button { vm.fitView() } label: { Label("适合画布",systemImage:"arrow.up.left.and.arrow.down.right") }
-            } label: {
-                icon("ellipsis")
-            }
+            Button(action: openMore) { icon("ellipsis") }
             .accessibilityLabel("更多")
         }
         .buttonStyle(.plain)
@@ -332,16 +299,83 @@ private struct TopBar<ChatActions: View>: View {
         vm.showsToolDrawer = false
     }
 
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name).font(.body.weight(.semibold))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+
+/// Mounted above the whole conversation, not inside the clipped Metal preview.
+/// The background workspace is disabled while this menu is visible.
+struct WorkspaceMoreMenu<ChatActions: View>: View {
+    @EnvironmentObject var vm: AppModel
+    @Binding var showTraceGuide: Bool
+    @Binding var showCelSheet: Bool
+    let close: () -> Void
+    let dismissKeyboard: () -> Void
+    let chatActions: ChatActions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("更多").font(.headline).foregroundStyle(Theme.text)
+                Spacer()
+                Button(action: close) {
+                    Image(systemName: "xmark").font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.text).frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭菜单")
+                .accessibilityIdentifier("chat.more.close")
+            }
+            .padding(.leading, 16).padding(.trailing, 6)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    if vm.showsToolDrawer {
+                        Button {
+                            close()
+                            dismissKeyboard()
+                            vm.showsToolDrawer = false
+                        } label: { Label("收起工具", systemImage: "xmark") }
+                        .disabled(vm.inputActive || vm.isRecording)
+                        editorCommands
+                        Divider()
+                        Menu("对话与制作") { chatActions }
+                        Menu("画布与面板") { panelCommands }
+                    } else {
+                        chatActions
+                        Divider()
+                        panelCommands
+                    }
+                    Button { close(); vm.fitView() } label: {
+                        Label("适合画布", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                }
+                .buttonStyle(WorkspaceMenuRowStyle())
+                .padding(8)
+            }
+        }
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
+        .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Theme.stroke).allowsHitTesting(false) }
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .accessibilityIdentifier("chat.more.panel")
+    }
+
     private var panelCommands: some View {
         Group {
             Menu {
                 ForEach(Tool.allCases) { item in
                     Button {
+                        close()
                         dismissKeyboard()
                         vm.pause()
                         vm.showsToolDrawer = true
                         vm.deskLayout.showTools = true
-                        if let command = EditorDesk.Command(rawValue: item.rawValue) { vm.dispatchDesk(command) }
+                        if let command = EditorDesk.Command(rawValue: item.rawValue) { close(); vm.dispatchDesk(command) }
                     } label: {
                         Label(item.title, systemImage:item.icon)
                     }.accessibilityIdentifier("chat.tool." + item.rawValue)
@@ -351,10 +385,11 @@ private struct TopBar<ChatActions: View>: View {
             }
             ForEach(Panel.allCases) { item in
                 Button {
+                    close()
                     dismissKeyboard()
                     vm.pause()
                     vm.showsToolDrawer = true
-                    if let command = EditorDesk.Command(rawValue: item.rawValue) { vm.dispatchDesk(command) }
+                    if let command = EditorDesk.Command(rawValue: item.rawValue) { close(); vm.dispatchDesk(command) }
                 } label: {
                     Label(item == .ai ? "动作与表演" : item.title, systemImage:item.icon)
                 }.accessibilityIdentifier("chat.drawer." + item.rawValue)
@@ -363,33 +398,33 @@ private struct TopBar<ChatActions: View>: View {
     }
 
     @ViewBuilder private var editorCommands: some View {
-        Button { vm.dispatchDesk(.settings) } label: {
+        Button { close(); vm.dispatchDesk(.settings) } label: {
             Label("工作区与快捷键…",systemImage:"keyboard")
         }.accessibilityIdentifier("desk.open")
         Menu("显示与导航") {
-            Button(vm.deskLayout.showPanel ? "收起面板" : "显示面板") { vm.dispatchDesk(.hidePanel) }
-            Button(vm.deskLayout.showTools ? "收起工具栏" : "显示工具栏") { vm.dispatchDesk(.hideTools) }
-            Button(vm.showBones ? "隐藏骨骼" : "显示骨骼") { vm.dispatchDesk(.skeleton) }
+            Button(vm.deskLayout.showPanel ? "收起面板" : "显示面板") { close(); vm.dispatchDesk(.hidePanel) }
+            Button(vm.deskLayout.showTools ? "收起工具栏" : "显示工具栏") { close(); vm.dispatchDesk(.hideTools) }
+            Button(vm.showBones ? "隐藏骨骼" : "显示骨骼") { close(); vm.dispatchDesk(.skeleton) }
             Divider()
-            Button("上一色标键 · 全片") { vm.dispatchDesk(.prevColor) }
-            Button("下一色标键 · 全片") { vm.dispatchDesk(.nextColor) }
+            Button("上一色标键 · 全片") { close(); vm.dispatchDesk(.prevColor) }
+            Button("下一色标键 · 全片") { close(); vm.dispatchDesk(.nextColor) }
         }
         Divider()
         Menu("编辑选区") {
-            Button { vm.copySelected(includeBones: true) } label: { Label("复制（含骨骼）", systemImage: "doc.on.doc") }
-            Button { vm.copySelected(includeBones: false) } label: { Label("只复制图层", systemImage: "doc.on.doc") }
-            Button { vm.paste() } label: { Label("粘贴", systemImage: "doc.on.clipboard") }
+            Button { close(); vm.copySelected(includeBones: true) } label: { Label("复制（含骨骼）", systemImage: "doc.on.doc") }
+            Button { close(); vm.copySelected(includeBones: false) } label: { Label("只复制图层", systemImage: "doc.on.doc") }
+            Button { close(); vm.paste() } label: { Label("粘贴", systemImage: "doc.on.clipboard") }
                 .disabled(vm.clipboard.layers.isEmpty && vm.clipboard.bones.isEmpty)
-            Button { vm.duplicateSelected() } label: { Label("创建副本", systemImage: "plus.square.on.square") }
+            Button { close(); vm.duplicateSelected() } label: { Label("创建副本", systemImage: "plus.square.on.square") }
             Divider()
-            Button { vm.flipSelected() } label: { Label("水平翻转图层", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") }
-            Button { vm.swapPoseSides() } label: { Label("左右交换姿势", systemImage: "figure.arms.open") }
+            Button { close(); vm.flipSelected() } label: { Label("水平翻转图层", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") }
+            Button { close(); vm.swapPoseSides() } label: { Label("左右交换姿势", systemImage: "figure.arms.open") }
         }
-        Button("逐帧画格…") { vm.pause(); showCelSheet = true }
+        Button("逐帧画格…") { close(); vm.pause(); showCelSheet = true }
             .accessibilityIdentifier("cels.open")
         Menu("洋葱皮…") {
             Toggle("显示", isOn: $vm.onionSkin)
-            Button("移位描摹…") { vm.onionSkin = true; showTraceGuide = true }
+            Button("移位描摹…") { close(); vm.onionSkin = true; showTraceGuide = true }
                 .accessibilityIdentifier("trace.open")
             Stepper("前后各 \(vm.onionFrames) 帧", value: $vm.onionFrames, in: 1...6)
             Picker("不透明度", selection: Binding(get: { vm.onionOpacity }, set: { vm.onionOpacity = $0 })) {
@@ -397,16 +432,22 @@ private struct TopBar<ChatActions: View>: View {
             }.pickerStyle(.segmented)
         }
         Menu("权重工具") {
-            Button("平滑权重") { vm.smoothWeights() }
-            Button("左右镜像权重") { vm.mirrorWeights() }
-            Button("重置为自动权重") { vm.resetWeightsAll() }
+            Button("平滑权重") { close(); vm.smoothWeights() }
+            Button("左右镜像权重") { close(); vm.mirrorWeights() }
+            Button("重置为自动权重") { close(); vm.resetWeightsAll() }
         }
-        Button { vm.cutoutSelected() } label: { Label("去背景（选中图像图层）", systemImage: "wand.and.rays") }
+        Button { close(); vm.cutoutSelected() } label: { Label("去背景（选中图像图层）", systemImage: "wand.and.rays") }
     }
 
-    private func icon(_ name: String) -> some View {
-        Image(systemName: name).font(.body.weight(.semibold))
-            .frame(width: 44, height: 44)
+}
+private struct WorkspaceMenuRowStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(enabled ? Theme.text : Theme.secondary)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 10)
+            .background(configuration.isPressed ? Theme.cardHighlight : Color.clear, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
     }
 }

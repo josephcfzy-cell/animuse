@@ -126,6 +126,21 @@ struct ToolOptionsBar: View {
                         .pickerStyle(.segmented).frame(minWidth: 136)
                     Toggle("热力图", isOn: $vm.weightHeatMap).toggleStyle(.button).tint(vm.weightHeatMap ? Theme.accent : Theme.secondary)
                     miniSlider("半径", value: $vm.weightRadius, range: 10...400, unit: "px")
+                    if layer.kind == .vector,layer.bindingMode == .smooth {
+                        let sources = vm.project.sortedLayers.filter { candidate in
+                            candidate.id != layer.id && candidate.kind == .vector &&
+                                candidate.bindingMode == .smooth && candidate.weightOverrides?.isEmpty == false &&
+                                Set(candidate.skinBaseIDs) == Set(layer.skinBaseIDs)
+                        }
+                        if !sources.isEmpty {
+                            Menu("迁移权重") {
+                                ForEach(sources) { source in
+                                    Button(source.name) { vm.transferWeights(from:source.id,to:layer.id) }
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
                     Button("重置") { vm.resetWeights() }.buttonStyle(.bordered)
                 } else {
                     Text("选中一个已绑定骨骼的图层，然后涂刷权重").foregroundStyle(Theme.secondary)

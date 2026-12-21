@@ -25,6 +25,7 @@ struct ExportPanel: View {
     @State private var showMouthCorrection = false
     @State private var lipsyncOnImport = true
     @State private var showBatch = false
+    @State private var showProfessionalExports = false
     @State private var showFrames = false
     @State private var showStereo = false
     @State private var initialized = false
@@ -72,6 +73,7 @@ struct ExportPanel: View {
         .onChange(of: vm.documentEpoch) { _, _ in
             layerCompID = nil; options.splitLayerComps = false; options.sequenceFrames = nil
             psdMode = ""; psdFirst = 0; psdLast = 0
+            options.includeProResAudio = false
         }
         .onChange(of: vm.project.layerCompList.map(\.id)) { _, ids in
             if let layerCompID, !ids.contains(layerCompID) { self.layerCompID = nil }
@@ -85,11 +87,11 @@ struct ExportPanel: View {
 
     // MARK: Export
 
-    private var projectFPS: Int { max(1, min(60, vm.project.fps)) }
+    private var projectFPS: Int { max(1, min(FrameClock.editingRates.upperBound, vm.project.fps)) }
 
     private var frameRates: [Int] {
-        let limit = options.format == .gif ? 50 : 60
-        return Set([15, 24, 30, limit, min(projectFPS, limit), options.fps]).sorted()
+        let limit = options.format == .gif ? 50 : FrameClock.editingRates.upperBound
+        return Set([15, 24, 30, min(60,limit), limit, min(projectFPS, limit), options.fps]).sorted()
     }
 
     private var psdEnd: Int {
@@ -150,6 +152,11 @@ struct ExportPanel: View {
         } catch { vm.showToast(error.localizedDescription,error:true) }
     }
 
+    private var projectedWebRefusal: String? {
+        do { try HTMExport.checkMatteOutput(for:vm.project); return nil }
+        catch { return error.localizedDescription }
+    }
+
     @ViewBuilder private var outputSettings: some View {
         if options.format != .psd {
             if options.format != .html {
@@ -175,7 +182,7 @@ struct ExportPanel: View {
                              ? vm.project.frameClock.display : String(rate)).tag(rate)
                     }
                 }
-                .labelsHidden().pickerStyle(.segmented)
+                .labelsHidden().pickerStyle(.menu)
                 .disabled(options.format == .html && options.htmlEverySourceFrame)
             }
         }
@@ -189,7 +196,9 @@ struct ExportPanel: View {
                     Text("请检查帧范围或交付文件大小").foregroundStyle(.orange)
                 }
             } else if options.format == .html {
-                if options.htmlEverySourceFrame {
+                if let why = projectedWebRefusal {
+                    Text(why).foregroundStyle(.orange)
+                } else if options.htmlEverySourceFrame {
                     if let count = try? HTMExport.exactFrameCount(for:vm.project) {
                         Text("逐帧网页 · \(vm.project.frameClock.display) fps · \(count) 帧 · 不抽帧")
                     } else {
@@ -213,6 +222,18 @@ struct ExportPanel: View {
                     .font(.caption).foregroundStyle(.orange)
             }
         }
+        if options.format == .proRes {
+            let canUseSound = (try? ProResSoundtrack.source(in:vm.project)) != nil
+            Toggle("带声音 · 48 kHz 双声道 PCM",isOn:$options.includeProResAudio)
+                .disabled(!canUseSound && !options.includeProResAudio).font(.caption)
+                .accessibilityIdentifier("export.proResAudio")
+            if !canUseSound {
+                Text(vm.project.audioArrangement != nil
+                     ? "有声导出前，请在混音台添加片段并应用最新混音。"
+                     : "导入工程音轨后可导出有声 ProRes。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
         if options.format == .mp4 {
             Toggle("高画质编码", isOn: $options.highQualityMP4).font(.caption)
             if options.highQualityMP4 {
@@ -225,28 +246,42 @@ struct ExportPanel: View {
         Card {
             VStack(alignment: .leading, spacing: 10) {
                 Text("导出").font(.subheadline.weight(.semibold))
-                Button { showBatch = true } label: {
-                    Label("渲染队列与合片", systemImage: "film.stack").frame(maxWidth: .infinity)
+                DisclosureGroup("专业导出与合片",isExpanded:$showProfessionalExports) {
+                    Button { showBatch = true } label: {
+                        Label("渲染队列与合片", systemImage: "film.stack").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("export.batch")
+                    .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress)
+                    Button { showStereo = true } label: {
+                        Label("立体摄影机 · 四视图与输出", systemImage: "viewfinder")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("export.stereo")
+                    .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress || vm.renderQueue.isRunning)
+                    Button { showFrames = true } label: {
+                        Label("单帧与序列 · SVG / JPEG / BMP / TGA / TIFF", systemImage: "photo.stack")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("export.frames")
+                    .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress || vm.renderQueue.isRunning)
+                    Button {
+                        let note = vm.requestRenderedFrameCopy(inChat:false)
+                        if vm.pendingStudioHandoff == nil { vm.showToast(note,error:true) }
+                    } label: {
+                        Label(StudioFrameCopyRequest.command, systemImage:"doc.on.clipboard")
+                            .frame(maxWidth:.infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("export.copyRenderedFrame")
+                    .disabled(!vm.canRequestFrameCopy || vm.chatBusy || vm.isPlanning)
                 }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("export.batch")
-                .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress)
-                Button { showStereo = true } label: {
-                    Label("立体摄影机 · 四视图与输出", systemImage: "viewfinder")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("export.stereo")
-                .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress || vm.renderQueue.isRunning)
-                Button { showFrames = true } label: {
-                    Label("单帧与序列 · SVG / JPEG / BMP / TGA / TIFF", systemImage: "photo.stack")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("export.frames")
-                .disabled(vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress || vm.renderQueue.isRunning)
                 Picker("格式", selection: $options.format) {
-                    ForEach(ExportFormat.allCases) { Text($0.title).tag($0) }
+                    ForEach(showProfessionalExports ? ExportFormat.allCases : (options.format == .mp4 ? [.mp4] : [.mp4,options.format])) {
+                        Text($0.title).tag($0)
+                    }
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("export.format")
@@ -290,7 +325,7 @@ struct ExportPanel: View {
                         width: w, height: h)
                 }
                 if vm.project.transparentBackground, options.format == .mp4 {
-                    Label2(text: "透明背景在 MP4 中会变成黑色；需要 Alpha 请选 PNG 或 EXR 序列。")
+                    Label2(text: "透明背景在 MP4 中会变成黑色；需要 Alpha 请选 ProRes 4444、PNG 或 EXR 序列。")
                 }
                 if let p = vm.exportProgress {
                     VStack(alignment: .leading, spacing: 6) {
@@ -310,7 +345,8 @@ struct ExportPanel: View {
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("export.start")
                     .disabled(vm.exportTask != nil ||
-                        (options.format == .html && options.htmlEverySourceFrame && (try? HTMExport.exactFrameCount(for:vm.project)) == nil))
+                        (options.format == .html && (projectedWebRefusal != nil ||
+                            (options.htmlEverySourceFrame && (try? HTMExport.exactFrameCount(for:vm.project)) == nil))))
                 }
                 if let url = vm.exportResult {
                     HStack(spacing: 10) {

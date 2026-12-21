@@ -19,8 +19,8 @@ enum MohoSwitch {
         }
     }
 
-    static let maxBytes = 1_048_576
-    static let maxKeys = 4_000
+    static let maxBytes = MohoSwitchData.maxBytes
+    static let maxKeys = MohoSwitchData.maxRows
     struct Entry: Equatable {
         let frame: Int
         let name: String
@@ -38,11 +38,7 @@ enum MohoSwitch {
         }
     }
 
-    static func validName(_ s: String) -> Bool {
-        !s.isEmpty && s.count <= 128 && s.utf8.count <= 512 &&
-        s == s.trimmingCharacters(in: .whitespacesAndNewlines) &&
-        s.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
-    }
+    static func validName(_ s: String) -> Bool { MohoSwitchData.validName(s) }
 
     static func index(_ names: [String]) throws -> [String: Int] {
         guard !names.isEmpty, names.count <= 1_024 else { throw Failure.limit }
@@ -142,22 +138,11 @@ enum MohoSwitch {
     static func preview(_ data: Data, in p: Project, target id: UUID) throws -> Preview {
         guard data.count <= maxBytes else { throw Failure.limit }
         let (i, names, end) = try target(p, id)
-        guard var text = String(data: data, encoding: .utf8) else { throw Failure.syntax }
-        if text.first == "\u{feff}" { text.removeFirst() }
-        // Normalize CRLF first; Swift treats CRLF as a single Character.
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n")
-        guard lines.first == "MohoSwitch1", lines.count > 1 else { throw Failure.syntax }
-        guard lines.count <= maxKeys + 1 else { throw Failure.limit }
-        var rows = [Entry]()
-        for line in lines.dropFirst() {
-            let fields = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
-            guard fields.count == 2, fields[0].utf8.allSatisfy({ (48...57).contains($0) }),
-                  let frame = Int(fields[0]) else { throw Failure.syntax }
-            let name = fields[1].trimmingCharacters(in: .whitespaces)
-            guard validName(name) else { throw Failure.syntax }
-            guard frame > (rows.last?.frame ?? 0), frame <= end else { throw Failure.range }
-            rows.append(Entry(frame: frame, name: name))
-        }
+        let rows: [Entry]
+        do { rows = try MohoSwitchData.parse(data,maximumFrame:end).map { .init(frame:$0.frame,name:$0.name) } }
+        catch MohoSwitchData.Problem.syntax { throw Failure.syntax }
+        catch MohoSwitchData.Problem.range { throw Failure.range }
+        catch MohoSwitchData.Problem.limit { throw Failure.limit }
         var draft = p
         let new = try track(rows, names: names, first: 1, last: end, fps: p.fps,denominator:p.frameRateDenominator)
         guard new.keys.count <= maxKeys else { throw Failure.limit }
@@ -190,9 +175,6 @@ extension MohoReader {
         if !(obj["switch_data"] as? String ?? "").isEmpty {
             notes.insert("不访问外部切换表或音轨，只读取工程内已记录的切换键。")
         }
-        if obj["switch_interpolation"] as? Bool == true {
-            notes.insert("切换组按帧保持子层；不还原子层之间的形变插值。")
-        }
         var rows = [MohoSwitch.Entry]()
         if let value = obj["switch_keys"] {
             guard let raw = value as? Obj, raw["type"] as? String == "String",
@@ -213,6 +195,14 @@ extension MohoReader {
         keysLeft -= track.keys.count
         guard keysLeft >= 0 else { throw Problem.limit }
         project.layers[index].anim.switchIndex = track
+        if obj["switch_interpolation"] as? Bool == true {
+            let group = project.layers[index]
+            if VectorSwitchInterpolation.compatibleChildren(group, children.map { project.layers[$0] }) {
+                project.layers[index].switchChildInterpolation = true
+            } else {
+                notes.insert("切换组子画稿不能安全补间，只保留原有切换键。")
+            }
+        }
         if obj["frame_by_frame"] as? Bool == true {
             if children.count <= 500, track.keys.count <= MohoSwitch.maxKeys,
                children.allSatisfy({ project.layers[$0].kind == .vector }) {
@@ -267,7 +257,12 @@ extension MohoWriter {
         obj["frame_by_frame"] = CelExposure.isTrack(layer)
         obj["previewAlignment"] = 0
         obj["switch_data"] = ""
-        obj["switch_interpolation"] = false
+        let interpolation = layer.switchChildInterpolation == true && !list.sampled && !layer.anim.switchIndex.isMuted &&
+            VectorSwitchInterpolation.compatibleChildren(layer, layer.childIDs.compactMap { p.layer($0) })
+        obj["switch_interpolation"] = interpolation
+        if layer.switchChildInterpolation == true && !interpolation {
+            notes.insert("切换组含非整帧键、静音或不兼容画稿，Moho 副本只写入可见切换键。")
+        }
         obj["switch_keys"] = channel("String", [0] + list.rows.map(\.frame), [names[rest]] + values)
         obj["skeleton"] = ["type": "Skeleton", "binding_mode": 1, "bones": [], "bones_groups": []] as Obj
     }

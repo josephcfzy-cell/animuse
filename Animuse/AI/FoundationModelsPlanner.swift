@@ -18,7 +18,7 @@ struct GeneratedAction {
     var repeatCount: Int
     @Guide(description: "Use the preset contract first: cloth_bake damping 0…20 or spring_bake gain 0.01…3. Otherwise 1 for editor tools, 0.3 subtle to 2 exaggerated for motion.")
     var intensity: Double
-    @Guide(description: "left, right, or empty")
+    @Guide(description: "For track_motion with explicit 范围A到B帧 use frames:A:B, appending |r:4/12+auto only for explicit ordered 半径4/12+自动. Otherwise empty. For sided motions use left, right, or empty.")
     var side: String
     @Guide(description: "Extra hint such as look direction: left, right, up, down")
     var hint: String
@@ -52,7 +52,7 @@ struct GeneratedAction {
     var stiffness: Double?
     @Guide(description: "Text content, action name, rig_duplicate group name, or tag list")
     var text: String
-    @Guide(description: "Tool variant from native tool description or scene kind: character blob/robot/cat, prop star/heart/arrow/bubble/cloud/bolt/sparkle/dot/ring/drop/snowflake/flower/moon/note, particles rain/snow/stars/confetti/bubbles/hearts/fireflies, effect shadow/glow/outline/blur")
+    @Guide(description: "Tool variant from native tool description or scene kind: prop star/heart/arrow/bubble/cloud/bolt/sparkle/dot/ring/drop/snowflake/flower/moon/note/leaf/petal/crate, particles rain/snow/stars/confetti/bubbles/hearts/fireflies/leaves/petals, effect shadow/glow/outline/blur")
     var shape: String
     @Guide(description: "Native or scene colour as hex like #FF9F0A")
     var color: String
@@ -74,6 +74,16 @@ struct GeneratedAction {
     var wind: Double
     @Guide(description: "Dynamics: ground y in pixels, 0 for none")
     var floorY: Double
+    @Guide(description: "Text italic slant; omit unless explicitly requested")
+    var italic: Bool?
+    @Guide(description: "Text font family name; empty resets to the system font; omit unless requested")
+    var fontFamily: String?
+    @Guide(description: "Text letter spacing in em, -0.05 to 0.3; omit unless requested")
+    var tracking: Double?
+    @Guide(description: "Text outline width in em, 0 to 1; omit unless requested")
+    var strokeWidth: Double?
+    @Guide(description: "Text wrap width in points, 0 for no wrap up to 1200; omit unless requested")
+    var boxWidth: Double?
 }
 
 @available(iOS 26.0, *)
@@ -144,6 +154,11 @@ public final class FoundationModelsPlanner: Planner {
             a.text = g.text; a.shape = g.shape; a.color = g.color; a.color2 = g.color2
             a.x = g.x; a.y = g.y; a.size = g.size; a.value = g.value; a.from = g.from; a.to = g.to
             a.wind = g.wind; a.floorY = g.floorY
+            a.italic = g.italic ?? false
+            a.fontFamily = g.fontFamily ?? ""
+            if let v = g.tracking, v.isFinite { a.tracking = min(0.3, max(-0.05, v)) }
+            if let v = g.strokeWidth, v.isFinite { a.strokeWidth = min(1, max(0, v)) }
+            if let v = g.boxWidth, v.isFinite { a.boxWidth = min(1200, max(0, v)) }
             a.switchTo = g.switchTo ?? ""; a.stiffness = g.stiffness ?? 0
             a.opacity = min(1, max(-1, g.opacity ?? -1)); a.scaleX = min(10, max(0.01, g.scaleX ?? 1))
             a.scaleY = min(10, max(0.01, g.scaleY ?? 1))

@@ -5,16 +5,18 @@ import Foundation
 enum StudioSuite {
     static let edits = StudioRegistry.operations.map(\.rawValue) + ["ink_stop", "ink_key", "ink_brush", "ink_edge", "ink_delete", "ink_clear",
                         "bone_parent", "ik_lock", "layer_transform_group", "layer_visible_group",
-                        "mesh_create", "mesh_adjust", "cast_demo", "vector_bucket", "vector_trim", "shape_stack"]
+                        "mesh_create", "mesh_adjust", "cast_demo", "vector_bucket", "vector_trim", "shape_stack", "cage_topology"]
     static let instructions = """
     Exact native edits, previewed before commit. Use target=exact document name (or explicit #ordinal), switchTo=other exact names; no aliases. All static unless marked timed; never assume a missing shape/anchor is zero. Unused fields stay at their defaults.
     \(StudioRegistry.instructions)
-    - ink_stop: target vector layer, from=shape index and to=anchor command index, both 0-based, value width 0..512, color #RRGGBB or #RRGGBBAA. shape base (static) or key (timed). ink_key: timed reveal, from=shape, x,y visible fractions (0<=x<=y<=1), scaleX width 0..8. Two keys animate. Optional shape serial (连续正写, default)|reverse (连续反写)|parallel (分笔正写)|parallelReverse (分笔反写)|alternate (分笔交替); last 3 require value=stagger 0..0.95 (0 sync). Mode & stagger hold per key. Exact commands only, e.g. 第1秒描边进度 星 0 0到1 线宽 1 分笔交替 错峰 0.4.
+    - ink_stop: target vector layer; from=shape index and to=anchor command index, both 0-based; value width 0..512, color #RRGGBB[AA], shape base or timed key.
+    - ink_key: target vector layer, from=0-based shape, start=seconds, x/y reveal fractions (0<=x<=y<=1), scaleX width 0..8. Two keys animate. shape serial (default), reverse, parallel, parallelReverse, or alternate; last three require stagger value 0..0.95 (0 sync). Mode and stagger hold per key. Use exact phrasing for nondefault modes. For Moho writeback use serial, width scale 1, an open unshared contour, a time-0 key and later whole-frame keys. Verify one shape/time with inspect_ink; original file stays manually selected.
     - ink_brush: from=shape, size jitter 0..64 px, x width noise, y color noise both 0..1, to=integer seed 0..1000000, value fps 0..60 (0 freezes); give all six numbers. For timed intensity only set shape key, from,size,x,y,start only; e.g. 第1秒笔刷噪声键 星 0 抖动 3 粗细 0.4 色差 0.2. Do not modify base seed/fps. For clock only: shape clock, from, to integer 0 movement, 1..240 project frames, -1 base rate, e.g. 笔刷噪声节拍 星 0 随动 or 每4帧 or 按秒. ink_edge: from=shape, to=segment command, hint hide|show. Only on explicit deletion: ink_delete: from=shape, shape base or key (timed) and to=anchor, or shape reveal|brush (timed) without to, e.g. 第1秒删除笔刷噪声键 星 0. ink_clear: from=shape, remove entire ink profile.
     - shape_stack: target vector layer, switchTo comma-separated distinct zero-based shape indices OR a comma list of distinct shapeIndex:anchorCommandIndex pairs covering every logical anchor of each chosen shape (closing seam repeats first; no handles). Never mix forms or infer partial paths. shape forward|backward (one step)|front|back|neighbors (stable grouping at rear selected slot). Include entire liquid clusters, never partial. Static changes source indices. hint key with start seconds creates a held painter-order key without changing source indices. shape removeKey with start and no selection only deletes that exact depth key.
-    - vector_bucket: target vector layer, x,y explicitly given target-local seed, color #RRGGBB, value gap 0..16 px. shape omitted = local trace, vector = snapshot exact curves, linked = live fill on one side of a single straight line crossing a convex stroked unfilled contour (联动填色 线稿 40,70 #FBAA32), bake = explicitly freeze the selected linked fill on unanimated art (固定填色 线稿 40,70, omit color). linked and bake require value=0. Never substitute static trace for linked. visible = trace all visible vector outlines, canvas = trace the current rendered frame on device, recolor = top solid fill only, swatch = all matching solids IN THIS LAYER; recolor/swatch require value 0. Always match requested scope, seed and color; only use canvas when explicitly asked.
+    - vector_bucket: target vector layer, x,y explicitly given target-local seed, color #RRGGBB, value gap 0..16 px. shape omitted = local trace, vector = snapshot exact curves, ring = only 闭环原线填色 on a welded loop. seam = only 微缝原线填色 线稿 40,30 #825AD9: one open chain (simple polygon or convex curves), 1–32 strokes with existing junctions, live virtual closure ≤2 local px. Both require value=0; inspect_bucket before/after. linked = live fill on one side of one directed divider with two clear crossings in unfilled line art: straight (or collinear) through a convex curve or simple polygon, or one monotone quadratic/cubic Bézier through a convex polygon (联动填色 线稿 40,70 #FBAA32), bake = explicitly freeze the selected linked fill on unanimated art (固定填色 线稿 40,70, omit color). linked and bake require value=0. Never substitute static trace for linked. visible = trace all visible vector outlines, canvas = trace the current rendered frame on device, recolor = top solid fill only, swatch = all matching solids IN THIS LAYER; recolor/swatch require value 0. Always match requested scope, seed and color; only use canvas when explicitly asked.
     - vector_trim: target vector line layer, shape tail (remove a dangling end), cut (remove span between two junctions), weld (join an open end or split a crossing). Only at explicit local x,y and value tolerance 0.5..16 px. Static, changes topology. Never guess or retry a different position.
-    - bone_parent: timed, target bone, shape switch with switchTo=new parent bone, world to detach or remove to delete an exact switch. ik_lock: target bone, shape lock|unlock rotation in IK (not FK).
+    - cage_topology: create a new custom triangle cage on exact vector/static PNG layer with no existing cage. shape=create, text="0.5,0.5 | 0,2,4 2,3,4 3,1,4 1,0,4" (normalized interior u,v pairs strictly inside (0,1); then oriented triangle indices; 0 top-left,1 top-right,2 bottom-left,3 bottom-right, added points from 4). Complete rectangular disc, no holes, no external files. Static. Existing cage must not be replaced. Inspect before editing. 
+    - bone_parent: timed, target bone, shape switch with switchTo=new parent bone, world to detach or remove to delete an exact switch. shape batch for atomic simultaneous switches: target=first child UUID, switchTo=comma-separated childUUID=parentUUID or childUUID=world pairs (2..16 distinct children; first child must equal target). All use the same time, final graph must be acyclic, no internal IK chain split. ik_lock: target bone, shape lock|unlock rotation in IK (not FK).
     - layer_transform_group: timed, target primary pivot layer, switchTo comma-separated 1..63 OTHER distinct layers. moveX,moveY world px, rotate ±360 degrees, scaleX uniform 0.05..20. Do not repeat primary. For an explicitly requested marquee instead: shape crossing (相交框选图层) or inside (全含框选图层), required x,y and from,to as opposite design-stage corners in px, target must be hit, omit switchTo. Use only the user’s rectangle and transformation; no guessed coordinates. layer_visible_group: same selection, static hint show|hide.
     - mesh_create: target NEW layer name, shape cube|prism|quad|extrude|lathe|inflate (quad for texture: prefer yaw,pitch 0 and white tint; last three require switchTo closed vector layer; inflate needs a star-shaped outline). Give from=depth 0.01..3, to=integer frames 1..48 from clip start, value Y spin ±1440 degrees (if nonzero require 2+ frames), x=yaw,y=pitch,rotate=roll each ±360, size=distance 1.5..10,color #RRGGBB. Example: {"preset":"mesh_create","target":"盒","shape":"cube","from":1,"to":12,"value":90,"x":30,"y":-20,"rotate":0,"size":3,"color":"#42BEEB"}.
     - mesh_adjust: target existing projection, shape yaw|pitch|roll|spin|frames|distance|light|depth (depth not for OBJ), value in ranges above (light ±180). Regenerates projections, never opens a model file. Also shape projectcamera ONLY for explicit 三维投影 NAME 工程镜头 VALUE: value 0.01..0.48 is world radius/track width, or 0 restores independent lens. Enable camera3d and set keys and mesh frames first, then resample the track (frame 0 through frames-1; repeat after camera edits for the ordinary canvas). Stereo output reprojects linked full geometry for each eye. Shape projectdof ONLY for explicit 三维投影 NAME 网格景深 开启|关闭. 1 integrates finite iris and mesh depth, 0 restores whole-sheet blur. Requires projectcamera and depth_lens. Set rack_focus/camera keys first, then resample.
@@ -50,8 +52,40 @@ enum StudioSuite {
         }
     }
 
+    // Registration supplies the unshaped (legacy) defaults. Keep the decoder
+    // and every discovery surface on the same per-shape exceptions.
+    static let numberOverrides: [String: [String: [ActionSpec.CodingKeys]]] = [
+        "ik_plant_repair":["dualGrip":[.from,.to,.value,.x,.y,.moveX,.moveY],"mutualContact":[.from,.to,.value,.x],"gaitDrift":[.from,.to,.floorY,.size,.x,.hold,.value,.moveX]],
+        "support_repair":["contactSupport":[.from,.to,.x,.y,.floorY,.size,.value,.moveX,.moveY]],
+        "transition_repair":["plantedRoot":[.from,.to,.value,.x,.y,.size,.moveX]],
+        "source_key":["mohoEndpoint":[.from,.value]],
+        "curve_ease":["rangeCycle":[.from,.to,.x,.y], "customNoise":[.from,.to,.x,.y,.value],
+                      "stagger":[.from,.to,.value],"customBounce":[.from,.to,.value,.x],
+                      "customElastic":[.from,.to,.value],"clearRebound":[.from,.to]],
+        "shape_fill":["key":[.from,.to]],
+        StudioMasterLift.id: ["two":[.from,.to,.x,.y]],
+        StudioShotFraming.id: ["move":[.from,.x,.y,.value],"compose":[.from,.x,.y,.value],
+                               "path":[.from,.moveX,.moveY,.size,.x,.y,.value]],
+        "depth_lens":["pupil":[.from,.to,.value,.x,.rotate,.y]],
+        StudioWorkspace.rig.rawValue: [
+            "place": [.from, .x, .y, .scaleX, .rotate, .opacity],
+            "copy_span": [.from,.to,.value], "paste_scalar_span": [.from,.to,.value],
+            "paste_relative_span": [.from,.to,.value],
+            "paste_step_span": [.from,.to,.value], "paste_point_span": [.from,.to,.value]
+        ],
+        StudioDirector.shutter.rawValue: ["layer": [.value]],
+        StudioDirector.pin.rawValue: [
+            "create": [.x, .y, .value], "move": [.x, .y],
+            "radius": [.value], "center": [.x, .y, .value]
+        ]
+    ]
+
+    static func requiredNumbersByShape(_ kind: String) -> [String: [String]]? {
+        numberOverrides[kind]?.mapValues { $0.map(\.rawValue) }
+    }
+
     static func requiredNumbers(_ kind: String, mode: String) -> [ActionSpec.CodingKeys] {
-        if kind == StudioDirector.shutter.rawValue && mode == "layer" { return [.value] }
+        if let fields = numberOverrides[kind]?[mode] { return fields }
         if let op = StudioRegistry.byID[kind] { return op.requiredNumbers }
         switch kind {
         case "layer_transform_group" where LayerMarquee.Rule(rawValue:mode) != nil: return [.x,.y,.from,.to]
@@ -65,6 +99,7 @@ enum StudioSuite {
         case "ink_clear": return [.from]
         case "mesh_create": return [.from, .to, .x, .y, .rotate, .size, .value]
         case "mesh_adjust": return [.value]
+        case "cage_topology": return []
         case "vector_bucket", "vector_trim": return [.x, .y, .value]
         default: return []
         }
@@ -89,6 +124,21 @@ enum StudioSuite {
 
     /// Canonical projection: reject any unrelated non-default fields, including
     /// conflicting transforms and attempts to sneak a payload into an edit.
+    static func parentBatch(_ text:String) -> [IK.ParentChange]? {
+        let items = text.split(separator:",",omittingEmptySubsequences:false)
+        guard (2...16).contains(items.count) else { return nil }
+        var changes = [IK.ParentChange](), seen = Set<UUID>()
+        for item in items {
+            let pair = item.split(separator:"=",omittingEmptySubsequences:false)
+            guard pair.count == 2,let child = UUID(uuidString:String(pair[0])),
+                  seen.insert(child).inserted else { return nil }
+            let parent = UUID(uuidString:String(pair[1]))
+            guard pair[1] == "world" || (parent != nil && parent != child) else { return nil }
+            changes.append(.init(boneID:child,parentID:parent))
+        }
+        return changes
+    }
+
     static func valid(_ a: ActionSpec) -> Bool {
         if let op = StudioRegistry.byID[a.preset] { return op.valid(a) }
         guard validName(a.target), a.switchTo.utf8.count <= 4096,
@@ -156,9 +206,16 @@ enum StudioSuite {
             guard VectorTrim.Mode(rawValue:a.shape) != nil, abs(a.x) <= 1e6, abs(a.y) <= 1e6,
                   (0.5...16).contains(a.value) else { return false }
             c.x = a.x; c.y = a.y; c.value = a.value; c.shape = a.shape
+        case "cage_topology":
+            guard a.shape == "create",a.text.utf8.count <= 1600,
+                  (try? WarpCage.custom(bounds:Rect(minX:0,minY:0,maxX:1000,maxY:1000),text:a.text)) != nil else { return false }
+            c.shape = a.shape; c.text = a.text
         case "bone_parent":
-            guard ["switch","world","remove"].contains(a.shape) else { return false }
-            if a.shape == "switch" {
+            guard ["switch","world","remove","batch"].contains(a.shape) else { return false }
+            if a.shape == "batch" {
+                guard let changes = parentBatch(a.switchTo),changes.first?.boneID == UUID(uuidString:a.target) else { return false }
+                c.switchTo = a.switchTo
+            } else if a.shape == "switch" {
                 guard validName(a.switchTo), a.switchTo != a.target else { return false }
                 c.switchTo = a.switchTo
             }
@@ -276,7 +333,8 @@ enum StudioSuite {
                     detail = result.map(String.init).joined(separator:",")
                 }
             case "vector_bucket":
-                failure = ["linked","bake"].contains(a.shape) ? "bad linked bucket" : "bad bucket"
+                failure = a.shape == "seam" ? "bad bucket seam" : a.shape == "ring" ? "bad bucket ring" :
+                    (["linked","bake"].contains(a.shape) ? "bad linked bucket" : "bad bucket")
                 guard let l = StudioActions.exactLayer(a.target,in:p) else { return (t,"no unique layer") }
                 guard let mode = VectorBucket.Mode(rawValue:a.shape) else { return (t,failure) }
                 detail = String(try VectorBucket.apply(layerID:l.id,seed:Vec2(a.x,a.y),gap:a.value,color:a.color,mode:mode,time:t,in:&draft))
@@ -285,10 +343,19 @@ enum StudioSuite {
                 guard let l = StudioActions.exactLayer(a.target,in:p), let mode = VectorTrim.Mode(rawValue:a.shape)
                 else { return (t,failure) }
                 detail = String(try VectorTrim.apply(layerID:l.id,seed:Vec2(a.x,a.y),tolerance:a.value,mode:mode,in:&draft))
+            case "cage_topology":
+                failure = "bad custom cage"
+                guard let layer = StudioActions.exactLayer(a.target,in:p) else { return (t,"no unique layer") }
+                try draft.createCustomWarpCage(layerID:layer.id,text:a.text,time:t)
+                detail = String(draft.layer(layer.id)?.warpCage?.rest.count ?? 0)
             case "bone_parent", "ik_lock":
                 failure = "bad parenting"
                 guard let b = StudioActions.exactBone(a.target,in:p) else { return (t,"no unique bone") }
-                if a.preset == "ik_lock" {
+                if a.preset == "bone_parent",a.shape == "batch" {
+                    guard let changes = parentBatch(a.switchTo) else { return (t,"bad parenting") }
+                    try IK.parentCuts(changes,at:t,in:&draft)
+                    detail = String(changes.count)
+                } else if a.preset == "ik_lock" {
                     try IK.lockJoint(boneID:b.id, locked:a.shape == "lock", in:&draft)
                 } else if a.shape == "remove" {
                     try IK.removeParentCut(boneID:b.id, at:t, in:&draft)
@@ -374,6 +441,7 @@ enum StudioSuite {
         case "ink_edge": return "形状 \(i) · \(a.hint == "hide" ? "隐藏" : "显示")线段 \(j)，保留填色"
         case "ink_delete": return "形状 \(i) · 删除" + (a.shape == "reveal" ? "描边进度键" : "锚点 \(j) " + (a.shape == "base" ? "基准笔触" : "笔触键"))
         case "ink_clear": return "清除形状 \(i) 全部笔触设置、藏边及相关关键帧"
+        case "bone_parent" where a.shape == "batch": return "同步切换 \(parentBatch(a.switchTo)?.count ?? 0) 根骨骼父级，保持交接姿态"
         case "bone_parent": return a.shape == "switch" ? "切到父骨 \(a.switchTo)，保持切换瞬间的世界姿态" : a.shape == "world" ? "脱离父骨，切到世界坐标" : "移除此时刻的父骨切换"
         case "ik_lock": return (a.shape == "lock" ? "锁定" : "解锁") + " IK 关节，保留 FK"
         case "layer_transform_group" where !a.shape.isEmpty:
@@ -386,6 +454,7 @@ enum StudioSuite {
         case "mesh_adjust" where a.shape == "projectcamera":
             return a.value == 0 ? "恢复独立模型相机，重新生成投影" : "工程机位逐帧取样 · 半径比 \(a.value) · 改机位后需重采样"
         case "mesh_adjust": return "\(a.shape) → \(a.value) · 重新生成本机投影"
+        case "cage_topology": return "创建自定义三角拓扑 · \(fallback) 个控制点"
         case "cast_demo": return "合成排练：\(a.switchTo) · \(fallback) 个动作键，不采集声音或人脸"
         case "shape_stack":
             if a.shape == "removeKey" { return "删除该时刻的整层形状排序键，其他时间不变" }
@@ -394,6 +463,8 @@ enum StudioSuite {
             return "形状 \(a.switchTo) · \(move) · 新编号 \(fallback)"
         case "vector_bucket":
             guard let mode = VectorBucket.Mode(rawValue:a.shape) else { return fallback }
+            if mode == .seam { return "微缝原线填色 · 局部 (\(a.x), \(a.y)) · \(a.color) · 仅临时闭合，不新增或移动节点；间距超过 2 局部像素或轮廓失效时暂隐。" }
+            if mode == .ring { return "闭环原线填色 · 局部 (\(a.x), \(a.y)) · \(a.color) · 不增加或移动节点。" }
             if mode == .linked { return "联动填色 · 局部 (\(a.x), \(a.y)) · \(a.color) · 引用原线，不增加节点；分界线不再贯穿时填色暂隐。" }
             if mode == .bake { return "固定填色 · 局部 (\(a.x), \(a.y)) · 生成独立路径，停止跟随源线。" }
             let details = mode.isRecolor ? "改动 \(fallback) 个实色填充，不增删节点" : "补缝 \(a.value) px · \(fallback) 条路径命令"

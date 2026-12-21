@@ -7,7 +7,7 @@ import Combine
 /// No path, URL, opaque shelf ID, linked instance ID or approval is accepted.
 /// The shelf is resolved on-device, after which all displayed IDs are frozen.
 enum StudioRun {
-    static let usage = "请单独发送「批量导出 片头、片尾 合片 有声 半尺寸」「开始渲染队列」「重试未完成渲染」「重新渲染第2段」「引用工程《布景》」「刷新第1个引用」或「刷新全部引用」。需要你核对来源后确认。"
+    static let usage = "请单独发送「批量导出 片头、片尾 有声 逐段：1原尺寸、2半尺寸静音」「开始渲染队列」「重试未完成渲染」「重新渲染第2段」「引用工程《布景》」「刷新第1个引用」或「刷新全部引用」。需要你核对来源后确认。"
 
     enum Batch: Equatable {
         case named([String]), pending, retry, replay, redo(Int)
@@ -21,16 +21,72 @@ enum StudioRun {
         case refresh(Int?) // one-based; nil = all, including listed dependencies
         case invalid
     }
+    enum ItemEdit: String, Sendable {
+        case half, full, mute, halfMuted, fullMuted, reset
+
+        /// Unmentioned fields on a retained row keep their local overrides.
+        /// In particular a size-only edit must not lift an existing mute.
+        func applying(to base: BatchItemOptions) -> BatchItemOptions {
+            var result = base
+            switch self {
+            case .half: result.halfSize = true
+            case .full: result.halfSize = false
+            case .mute: result.muted = true
+            case .halfMuted: result = .init(halfSize:true, muted:true)
+            case .fullMuted: result = .init(halfSize:false, muted:true)
+            case .reset: result = .init()
+            }
+            return result
+        }
+    }
     struct Options: Equatable {
         var audio: Bool?
         var half: Bool?
         var seconds: Int?
         var reel = false
+        var itemEdits = [Int:ItemEdit]() // one-based *queue* positions; never project identifiers
+
+        var rowTokens: [String] {
+            itemEdits.sorted { $0.key < $1.key }.map { "ROW_\($0.key)=\($0.value.rawValue)" }
+        }
 
         func applying(to base: BatchRenderSettings) -> BatchRenderSettings {
             .init(includeAudio: audio ?? base.includeAudio, halfSize: half ?? base.halfSize,
                   segmentSeconds: seconds ?? base.segmentSeconds)
         }
+    }
+
+    /// Local and isolated cloud dispatch use this same closed suffix. Never
+    /// interpret words inside a quoted project title as an export setting.
+    static func takeItemEdits(_ text: inout String, into options: inout Options) -> Bool {
+        guard text.contains("逐段") else { return true }
+        var quoted = false
+        for i in text.indices {
+            if text[i] == "《" { quoted = true; continue }
+            if text[i] == "》" { quoted = false; continue }
+            guard !quoted, text[i...].hasPrefix("逐段：") || text[i...].hasPrefix("逐段:") else { continue }
+            guard i > text.startIndex, text[text.index(before:i)].isWhitespace,
+                  let suffix = StudioPhrases.match(#"逐段[：:]\s*(.+)"#,String(text[i...])) else { return false }
+            let items = suffix[1].components(separatedBy:CharacterSet(charactersIn:"、,，"))
+            guard (1...32).contains(items.count) else { return false }
+            for token in items {
+                guard let m = StudioPhrases.match(#"\s*([1-9][0-9]?)\s*(半尺寸静音|原尺寸静音|半尺寸|原尺寸|静音|跟随队列)\s*"#,token),
+                      let index = Int(m[1]), index <= 32,
+                      options.itemEdits[index] == nil else { return false }
+                switch m[2] {
+                case "半尺寸": options.itemEdits[index] = .half
+                case "原尺寸": options.itemEdits[index] = .full
+                case "静音": options.itemEdits[index] = .mute
+                case "原尺寸静音": options.itemEdits[index] = .fullMuted
+                case "半尺寸静音": options.itemEdits[index] = .halfMuted
+                case "跟随队列": options.itemEdits[index] = .reset
+                default: return false
+                }
+            }
+            text = String(text[..<i]).trimmingCharacters(in:.whitespaces)
+            return !text.isEmpty
+        }
+        return true
     }
 
     static func name(_ raw: String) -> String? {
@@ -96,6 +152,7 @@ enum StudioRun {
         // Leave unrelated ordinal edits to their original parser.
         if ["刷新第","更新第","重新关联第","解除第"].contains(where:lower.contains) && !lower.contains("引用") { return nil }
         var options = Options()
+        guard takeItemEdits(&s,into:&options) else { return .invalid }
         // Both natural, bracketed syntax and compact, whitespace-delimited
         // suffixes bind the same typed options. No ignored trailing text.
         if let natural = StudioPhrases.match(#"(?:把|将)(《[^《》]+》)(?:和|、)(《[^《》]+》)批量(?:导出|渲染)(?:成|为)?(有声|静音)?(合片|视频|MP4)?"#,s) {
@@ -147,6 +204,7 @@ enum StudioRun {
                 let parts = m[1].components(separatedBy:CharacterSet(charactersIn:"、,，"))
                 let names = parts.compactMap(name)
                 guard (2...32).contains(names.count), names.count == parts.count,
+                      options.itemEdits.keys.allSatisfy({ $0 <= names.count }),
                       names.count + (options.reel ? 1 : 0) <= 32 else { return .invalid }
                 batch = .named(names)
             } else { return .invalid }
@@ -155,7 +213,7 @@ enum StudioRun {
     }
 
     enum Problem: LocalizedError {
-        case busy, stale, missing, blocked, noQueue, empty, noHost, duplicate, notReady, incompatible
+        case busy, stale, missing, blocked, noQueue, empty, noHost, duplicate, notReady, incompatible, wrongItem
         var errorDescription:String? {
             switch self {
             case .busy: return "请先完成当前编辑、录音或导出。"
@@ -168,6 +226,7 @@ enum StudioRun {
             case .noHost: return "请先保存当前工程，再使用工程引用。"
             case .notReady: return "请先完成其他待渲染片段；单段重做只会重新渲染该段和它的合片。"
             case .incompatible: return "合片需要至少两段，包含合片最多 32 项。局部重做请保留原尺寸和声音设置，或整批重新渲染。"
+            case .wrongItem: return "逐段设置只能指向本轮要渲染的工程段，不含合片或复用段。请按队列序号指定，如「逐段：1原尺寸、2半尺寸静音」。"
             }
         }
     }
@@ -180,6 +239,7 @@ enum StudioRun {
         let indices: [Int]
         let named: [DocumentLibrary.DocSummary]
         let labels: [String]
+        let itemOptions: [Int:BatchItemOptions] // zero-based active document rows
 
         var heading: String {
             switch mode {
@@ -196,7 +256,7 @@ enum StudioRun {
             let size = settings.halfSize ? "半尺寸" : "原尺寸"
             let slices = settings.segmentSeconds.map { $0 == 0 ? "不分段" : "每 \($0) 秒缓存" } ?? "按工程设置缓存"
             let clear = !named.isEmpty && !rows.isEmpty ? "当前列表的完成记录将移出，先前的文件保留。\n" : ""
-            return "\(sound) · \(size) · \(slices)\n" + clear +
+            return "队列默认：\(sound) · \(size) · \(slices)。逐段设置以清单为准。\n" + clear +
                 "各段开始时读取本机最新保存版本，按原帧率导出 MP4，不保存当前编辑、不覆盖成片、不自动分享。合片要求同尺寸和帧率，请保持前台。"
         }
 
@@ -231,6 +291,22 @@ enum StudioRun {
                 active.append(n)
             }
             guard !active.isEmpty else { throw Problem.empty }
+            // Only the to-be-rendered document rows can be changed. Never
+            // silently target a finished/reused clip or the dependent reel.
+            var resolved = [Int:BatchItemOptions]()
+            for i in active {
+                if !names.isEmpty {
+                    guard names.indices.contains(i) else { continue }
+                    resolved[i] = BatchItemOptions()
+                } else if jobs.indices.contains(i), !jobs[i].isReel {
+                    resolved[i] = jobs[i].itemOptions
+                }
+            }
+            for (number, edit) in options.itemEdits {
+                guard number > 0, let original = resolved[number - 1] else { throw Problem.wrongItem }
+                resolved[number - 1] = edit.applying(to: original)
+            }
+            self.itemOptions = resolved
             if names.isEmpty && (options.reel || previousReel) && jobs.indices.contains(where:{ !jobs[$0].isReel && !active.contains($0) }) {
                 guard settings.halfSize == base.halfSize, settings.includeAudio == base.includeAudio else { throw Problem.incompatible }
                 for i in jobs.indices where !jobs[i].isReel && !active.contains(i) {
@@ -246,12 +322,17 @@ enum StudioRun {
             let joining = options.reel || active.contains { jobs.indices.contains($0) && jobs[$0].isReel }
             let listed = names.isEmpty && joining ? (Array(jobs.indices) + (options.reel ? [jobs.count] : [])) : active
             self.labels = try listed.map { i in
-                if !names.isEmpty, i < names.count { return "\(i+1). " + names[i].name }
+                let suffix = resolved[i].map { " · " + $0.summary(settings) } ?? ""
+                if !names.isEmpty, i < names.count { return "\(i+1). " + names[i].name + suffix }
                 if !names.isEmpty || i >= jobs.count || jobs[i].isReel { return "\(i+1). 合片（前面全部片段）" }
                 guard case .document(let id) = jobs[i].source, StudioRun.safeID(id) else { throw Problem.missing }
-                if !active.contains(i) { return "\(i+1). \(id) · 复用已完成视频，不读工程" }
+                if !active.contains(i) {
+                    guard case .completed(let movie) = jobs[i].state else { throw Problem.notReady }
+                    let spec = movie.spec
+                    return "\(i+1). \(id) · 复用已完成视频，不读工程 · \(spec.width)×\(spec.height) · \(spec.hasAudio ? "有声" : "静音")"
+                }
                 guard let doc = shelf.first(where:{ $0.id == id }) else { throw Problem.missing }
-                return "\(i+1). " + doc.name + " · " + id
+                return "\(i+1). " + doc.name + " · " + id + suffix
             }
         }
 
@@ -274,6 +355,10 @@ enum StudioRun {
             case .redo(let index): queue.redoDocument(rows[index-1].id)
             case .replay: queue.prepareAgain()
             case .pending: break
+            }
+            for (i, options) in itemOptions {
+                guard queue.jobs.indices.contains(i), queue.setItemOptions(options,for:queue.jobs[i].id)
+                else { throw Problem.stale }
             }
             if appendReel, !queue.appendReel(title:"合片") { throw Problem.incompatible }
             guard queue.canStart, queue.jobs.indices.filter({ queue.jobs[$0].state == .pending }) == indices else { throw Problem.stale }
@@ -454,7 +539,7 @@ extension AppModel {
         guard current() else { throw StudioRun.Problem.stale }
         if inChat { assistantNote("正在请云端模型安排任务。工程和图层名已替换为编号，稍后请核对。") }
         let request = try await dispatch.propose(provider:cloudProvider,baseURL:cloudBaseURL,key:cloudAPIKey,
-                                                 model:model,protocolClass:transport)
+                                                 model:model,generation:cloudGeneration(for:model),protocolClass:transport)
         guard current() else { throw StudioRun.Problem.stale }
         return await proposeStudioRun(request,inChat:inChat,preview:false,viaTool:true,stillCurrent:current)
     }
@@ -561,7 +646,10 @@ extension AppModel {
                     default: failed += 1
                     }
                 }
-                let text = "本轮渲染完成 \(completed)/\(batch.indices.count) 项，失败 \(failed) 项，取消 \(cancelled) 项。"
+                var text = "本轮渲染完成 \(completed)/\(batch.indices.count) 项，失败 \(failed) 项，取消 \(cancelled) 项。"
+                if let first = outcomes.first, case .failed(let reason) = first, reason.hasPrefix("合片预检：") {
+                    text += "\n" + reason
+                }
                 approval.state = .finished(text,completed != batch.indices.count)
                 guard let self, self.documentEpoch == epoch, self.pendingStudioHandoff?.id == handoffID else { return }
                 if inChat { self.assistantNote(text) } else { self.showToast(text,error:completed != batch.indices.count) }

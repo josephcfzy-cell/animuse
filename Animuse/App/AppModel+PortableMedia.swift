@@ -9,9 +9,15 @@ struct MediaRevision: Equatable {
 
 extension AppModel {
     var mediaRevision: MediaRevision { .init(epoch: documentEpoch, revision: revision) }
-    var portableMediaBusy: Bool {
+    /// Other media owners that must prevent an edit, even when the editor
+    /// already owns its chat/planning lock.
+    var portableMediaConflict: Bool {
         isRecording || speechTask != nil || filmInstallationInProgress || renderQueue.isRunning ||
-        exportTask != nil || isPlanning || chatBusy || pendingStudioReview != nil
+        exportTask != nil || pendingStudioReview != nil
+    }
+
+    var portableMediaBusy: Bool {
+        portableMediaConflict || isPlanning || chatBusy
     }
 
     @discardableResult

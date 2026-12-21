@@ -43,7 +43,7 @@ struct StudioWorkflowSheet:View {
     }
     private var subjects:[String] {
         if selected.edit == .blend || selected.edit == .parent { return vm.project.bones.map(\.name) }
-        if let edit = selected.edit, [StudioBatchEdit.notes,.orbit,.balance,.ensemble,.reuse,.plates].contains(edit) { return [] }
+        if let edit = selected.edit, [StudioBatchEdit.notes,.orbit,.balance,.reuse,.plates].contains(edit) { return [] }
         return vm.project.layers.map(\.name)
     }
     private var picker:some View {
@@ -53,10 +53,11 @@ struct StudioWorkflowSheet:View {
                 if let r = StudioWorkflow.all.first(where:{ $0.id == id }) { choose(r) }
             })) {
                 ForEach(StudioWorkflow.all.filter { r in
-                    filter.isEmpty || r.id == selected.id || (r.id + r.title + r.prompt).localizedCaseInsensitiveContains(filter)
+                    r.id == selected.id || r.matches(filter)
                 }) { r in Text(r.id + "  " + r.title).tag(r.id) }
             }
             Text(selected.note).font(.footnote).foregroundStyle(.secondary)
+            if let status = selected.context(in:vm.project) { Text(status).font(.caption) }
             if let op = selected.edit {
                 if let reason = op.missing(in:vm.project) {
                     Text("当前工程尚缺条件 · " + reason).font(.caption).foregroundStyle(.orange)
@@ -78,8 +79,8 @@ struct StudioWorkflowSheet:View {
             }
             Text(command).font(.footnote).textSelection(.enabled)
             Button("将此操作填入草稿") { use(command) }.disabled(!ready)
-            if !selected.follow.isEmpty {
-                Button("单独填入 · " + selected.follow) { use(selected.follow) }
+            ForEach(selected.separate,id:\.self) { step in
+                Button("单独填入 · " + step) { use(step) }
             }
             if selected.edit != nil || ["R17","R18","C10","C12"].contains(selected.id) {
                 Button("追加到下方流程") {

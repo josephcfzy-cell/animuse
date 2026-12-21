@@ -20,6 +20,10 @@ def create(i, alt=""):
                     val = 200 if (u*u+v*v)<44 else 32
                     if (u<0 and v<1) or (u>2 and v<-1): val = 118
                     f[(cy+v)*w+cx+u] = val + (u*19+v*37+7*u*v)%29 + i%12
+                    if alt.startswith("changed"):
+                        # Landmark remains at same trajectory but changes its
+                        # texture instantly. Reusing the old template fails.
+                        f[(cy+v)*w+cx+u] = 22 + (u*31 + v*13 + u*v*57 + 17*(v*v-u*3+v*7)) % 202 + i%7
     else: f = [32] * (w*h)
     if alt.startswith("pair"):
         for v in range(-8,9):
@@ -29,6 +33,7 @@ def create(i, alt=""):
                 f[(y+4*i+v)*w+x+48-i+u] = val+(u*9-v*7+u*v)%24
     (out/(alt or f"{i:02d}")).with_suffix(".png").write_bytes(png(w,h,f))
 for i in range(24): create(i)
+for i in range(6,24): create(i,f"changed{i}")
 create(0, "flat")
 create(1, "ambiguous")
 create(2, "resize")
@@ -105,3 +110,29 @@ for i in range(8):
                 for u in range(-8,9):
                     pixels[(y+v)*w+x+u] = 24+(u*31+v*13+u*v*57+(j*32+17)*(v*v-u*3+v*7))%202
         (out/f"multi-{drift}-{i}.png").write_bytes(png(w,h,pixels))
+
+# A reproducible textured rigid plane translated exactly one pixel per exposure.
+import random
+rng = random.Random(1234)
+plane = [rng.randrange(256) for _ in range(128 * 100)]
+for i in range(4):
+    pixels = [plane[y*128 + ((x-i) % 128)] for y in range(100) for x in range(128)]
+    (out / ("grid-%d.png" % i)).write_bytes(png(128,100,pixels))
+
+# The two anchors need different templates. A is six pixels from the
+# left edge; B has an exact 9x9 duplicate, but not a 17x17 duplicate.
+# Both travel 20 pixels, beyond the old automatic reach of 16.
+rng = random.Random(50203)
+stamp_a = [rng.randrange(32,240) for _ in range(9*9)]
+stamp_b = [rng.randrange(32,240) for _ in range(17*17)]
+for i in (0,1):
+    pixels = [29]*(128*100)
+    for x,y,r,stamp in ((6+20*i,24,4,stamp_a),(80+20*i,64,8,stamp_b)):
+        for dy in range(-r,r+1):
+            for dx in range(-r,r+1):
+                pixels[128*(y+dy)+x+dx] = stamp[(r+dy)*(2*r+1)+r+dx]
+    if i:
+        for dy in range(-4,5):
+            for dx in range(-4,5):
+                pixels[128*(64+dy)+65+dx] = stamp_b[(8+dy)*17+8+dx]
+    (out / ("radii-%d.png" % i)).write_bytes(png(128,100,pixels))

@@ -121,3 +121,74 @@ final class LiquidClipInkAcceptanceTests: XCTestCase {
         XCTAssertEqual(app.project,project)
     }
 }
+
+extension VectorBrushAcceptanceTests {
+    @MainActor func testPressureOpacityChatPreviewRetuneAndMetal() async throws {
+        let vm = AppModel()
+        var p = Project(name:"等宽压感透明")
+        p.canvasWidth = 512; p.canvasHeight = 384; p.duration = 2; p.fps = 24; p.transparentBackground = true
+        vm.project = p
+        await vm.sendChat("新建矢量画笔 潮线 压感线 宽40 #457AFC 压感透明80 等宽 40,110,0.2 132,110,0.2 226,110,1 324,110,0.35 420,110,0.35")
+        let first = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertEqual(vm.project,p)
+        vm.finishStudioReview(first,apply:true)
+        let original = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let renderer = try XCTUnwrap(Renderer.make())
+        // Interior plateaux, not a single antialiased ribbon seam.
+        func alpha(_ project:Project, _ x:Int, _ y:Int) throws -> Int {
+            renderer.prepare(project:project)
+            let pixels = try XCTUnwrap(renderer.renderBGRA(project:project,time:0,width:512,height:384))
+            let samples = (x-10...x+10).map { Int(pixels[(y*512+$0)*4+3]) }
+            return samples.sorted()[10]
+        }
+        XCTAssertEqual(try alpha(original,85,110),92,accuracy:6)
+        XCTAssertEqual(try alpha(original,367,110),122,accuracy:6)
+        XCTAssertGreaterThan(try alpha(original,226,110),220)
+        XCTAssertGreaterThan(try alpha(original,85,124),75)
+        XCTAssertLessThan(try alpha(original,85,136),6)
+        await vm.sendChat("沿线笔压 潮线 0 压感透明 0")
+        let retune = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertEqual(vm.project,original)
+        vm.finishStudioReview(retune,apply:true)
+        XCTAssertGreaterThan(try alpha(vm.project,85,110),248)
+        XCTAssertLessThan(try alpha(vm.project,85,136),6)
+        vm.undo(); XCTAssertEqual(vm.project,original)
+
+        await vm.sendChat("沿线笔压 潮线 0 压感变色 120 -20 -30")
+        let drift = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertEqual(vm.project,original)
+        vm.finishStudioReview(drift,apply:true)
+        let tinted = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        XCTAssertEqual(tinted.layers[0].art?.shapes[0].ink?.stops[2].hex,"#B0536E")
+        XCTAssertEqual(try alpha(tinted,85,110),try alpha(original,85,110),accuracy:1)
+        XCTAssertEqual(try alpha(tinted,367,110),try alpha(original,367,110),accuracy:1)
+        func redMinusBlue(_ project:Project) throws -> Int {
+            renderer.prepare(project:project)
+            let pixels = try XCTUnwrap(renderer.renderBGRA(project:project,time:0,width:512,height:384))
+            var values = [Int]()
+            for x in 221...231 {
+                let offset = (110*512+x)*4
+                values.append(Int(pixels[offset+2]) - Int(pixels[offset]))
+            }
+            return values.sorted()[5]
+        }
+        XCTAssertLessThan(try redMinusBlue(original),0)
+        XCTAssertGreaterThan(try redMinusBlue(tinted),0)
+        vm.undo(); XCTAssertEqual(vm.project,original)
+        await vm.sendChat("沿线笔压 潮线 0 压感变色 满压色 #FF0000")
+        let swatch = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertEqual(vm.project,original)
+        vm.finishStudioReview(swatch,apply:true)
+        let changed = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        XCTAssertGreaterThan(try redMinusBlue(changed),0)
+        XCTAssertEqual(try alpha(changed,85,110),try alpha(original,85,110),accuracy:1)
+        XCTAssertEqual(changed.layers[0].art?.shapes[0].ink?.driftSummary?.fullRGB,"#FF0103")
+        await vm.sendChat("沿线笔压 潮线 0 压感变色 主色 #FF0000")
+        vm.finishStudioReview(try XCTUnwrap(vm.pendingStudioReview),apply:true)
+        XCTAssertLessThan(try redMinusBlue(vm.project),0)
+        XCTAssertEqual(try alpha(vm.project,367,110),try alpha(original,367,110),accuracy:1)
+        vm.undo(); XCTAssertEqual(vm.project,changed)
+        vm.undo(); XCTAssertEqual(vm.project,original)
+        vm.undo(); XCTAssertEqual(vm.project,p)
+    }
+}

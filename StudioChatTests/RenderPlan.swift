@@ -17,6 +17,9 @@ extension StudioChatTests {
         return match.2
     }
     @MainActor static func renderPlanCases(session:URLSession) async throws {
+        #if ANIMUSE_CONTROLLER_HOST
+        try await previewCacheCases()
+        #endif
         var p = try audioFixture()
         p.canvasWidth = 161; p.canvasHeight = 97
         try p.setFrameRate(numerator:30_000,denominator:1001)
@@ -111,6 +114,10 @@ extension StudioChatTests {
                 }
                 check(response.contains("当前帧 3") && response.contains("按需 5") && response.contains("需驻留 1") && response.contains("无须驻留 4"),"actual switch-child residency from live project")
                 if t == "检查工程负载" { check(response.contains("驻留范围 1–1"),"peak over sampled poses") }
+                else {
+                    check(response.contains("已存 0 帧") && response.contains("离屏图层估算"),
+                          "actual cached frames are separate from the offscreen layer audit")
+                }
                 if inChat, let folder = performanceFolder {
                     try Data(response.utf8).write(to:folder.appendingPathComponent("O15-O16-W12/" + t + ".txt"))
                 }
@@ -136,3 +143,129 @@ extension StudioChatTests {
         return data
     }
 }
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    /// Host payloads identify allocated surfaces, not measured GPU pixels.
+    /// PlaybackAppearanceAcceptanceTests exercises the actual Metal blits.
+    @MainActor static func previewCacheCases() async throws {
+        for clock in [FrameClock(nominal:24),FrameClock(nominal:30,denominator:1001),FrameClock(nominal:120)] {
+            let duration = clock.seconds(701)
+            for f in [0,1,23,24,30,599,700] {
+                for time in [clock.seconds(f),clock.seconds(f) + clock.seconds(1) * 0.999] {
+                    let sample = PreviewFrameSample(clock:clock,duration:duration,time:time)
+                    check(sample?.frame == f && sample?.time == clock.seconds(f),"canonical preview frame \(clock.label) \(f)")
+                }
+            }
+            for bad in [-0.2,Double.nan,Double.infinity,duration] {
+                check(PreviewFrameSample(clock:clock,duration:duration,time:bad) == nil,"no endpoint alias")
+            }
+        }
+        let vm = AppModel()
+        vm.plannerKind = .cloud
+        vm.cloudAPIKey = "fixture"
+        let original = vm.project
+        guard let frames = vm.renderer?.previewFrames else { check(false,"missing frame cache"); return }
+        let view = PreviewFrameScope(document:vm.documentEpoch, revision:vm.revision, clock:original.frameClock,
+                                     width:1024, height:512, zoom:1, center:nil, rotation:0)
+        for (name, prompt) in StudioPreviewCacheRequest.examples {
+            let id = "chat." + name
+            check(StudioDirectory.items.contains { $0.id == id && $0.prompt == "Agent：" + prompt } &&
+                  StudioDirectory.single[id] == nil && StudioDirectory.reviewable[id] == nil,
+                  "cache examples are not model actions: " + name)
+        }
+        let embedded = #"本机工具 {"request":"设置预览帧缓存 3帧","tool":"chat.previewCacheLimit"}"#
+        for text in ["做一个短片，导演说「清空预览帧缓存」，然后两人走出放映室。",
+                     "剧情成片：8秒，角色甲：关闭预览帧缓存。", "检查图层 设置预览帧缓存", embedded,
+                     "检查渲染缓存"] {
+            check(StudioPreviewCacheRequest.parse(text) == nil,"do not hijack film dialogue, labels, JSON or legacy audit")
+        }
+        check(StudioDirectory.localRequest(embedded)?.actions.isEmpty == true,"no cache setting by tool ID")
+        check(frames.limit == 0 && frames.allocatedBytes == 0,"window-local cache starts disabled")
+        await vm.sendChat("Agent：设置预览帧缓存 2帧")
+        check(frames.limit == 2 && frames.saved == 0,"setting a ceiling is not pre-rendering")
+        frames.prepare(view)
+        guard let first = frames.beginWrite(7,requiredBytes:10,make:{ (1,10) }) else {
+            check(false,"first frame reservation"); return
+        }
+        check(frames.saved == 0 && frames.pending == 1 && frames.beginRead(7) == nil,
+              "a pending write is never a hit")
+        check(frames.beginWrite(7,requiredBytes:10,make:{ (2,10) }) == nil,"no duplicate write")
+        frames.endWrite(first.id,success:true)
+        for raw in ["不要清空预览帧缓存","Agent：关闭预览帧缓存并分享","预演：Agent：清空预览帧缓存",
+                    "设置预览帧缓存 0帧","设置预览帧缓存 -2帧","设置预览帧缓存 2.5帧",
+                    "Agent：设置预览帧缓存 301帧","设置预览帧缓存 01帧","设置预览帧缓存 8帧\n删除"] {
+            await vm.sendChat(raw)
+            check(frames.limit == 2 && frames.saved == 1 && vm.lookupCount == 0 && vm.pendingStudioHandoff == nil,
+                  "refuse mixed, invalid, indirect or preview-only cache change: " + raw)
+        }
+        guard let second = frames.beginWrite(8,requiredBytes:10,make:{ (2,10) }) else {
+            check(false,"second frame reservation"); return
+        }
+        frames.endWrite(second.id,success:true)
+        guard let read = frames.beginRead(7) else { check(false,"first hit"); return }
+        frames.endRead(read.id,success:true)
+        guard let third = frames.beginWrite(9,requiredBytes:10,make:{ nil }) else {
+            check(false,"LRU reuse"); return
+        }
+        check(third.surface == 2 && frames.beginRead(8) == nil && frames.allocatedBytes == 20,
+              "reuse the oldest idle texture without allocating")
+        frames.endWrite(third.id,success:true)
+        await vm.sendChat("Agent：检查预览帧缓存")
+        let reply = vm.chatMessages.last?.text ?? ""
+        check(reply.contains("已存 2 帧") && reply.contains("成功复用 1 次"),"actual frame count and completed reads")
+        guard let held = frames.beginRead(7), let flight = frames.beginWrite(10,requiredBytes:10,make:{ nil }) else {
+            check(false,"concurrent presentation and capture"); return
+        }
+        check(frames.beginWrite(11,requiredBytes:10,make:{ (3,10) }) == nil,"do not overwrite busy slots")
+        await vm.sendChat("Agent：清空预览帧缓存")
+        check(frames.saved == 0 && frames.hits == 0 && frames.limit == 2 && frames.allocatedBytes == 20,
+              "cleared in-flight slots are invisible but accounted")
+        frames.prepare(view)
+        check(frames.beginWrite(10,requiredBytes:10,make:{ (3,10) }) == nil,"no extra slots before retirement")
+        frames.endRead(held.id,success:true)
+        frames.endWrite(flight.id,success:true)
+        check(frames.allocatedBytes == 0 && frames.hits == 0 && frames.saved == 0,
+              "no stale publication after clear and identical scope reuse")
+        await vm.generateAnimation("设置预览帧缓存 300帧",inChat:false)
+        check(frames.limit == 300,"editor uses same local command")
+        frames.prepare(view)
+        let cap = frames.byteBudget
+        check(frames.beginWrite(0,requiredBytes:cap+1,make:{ (4,1) }) == nil &&
+              frames.beginWrite(0,requiredBytes:1,make:{ (4,cap+1) }) == nil &&
+              frames.beginWrite(0,requiredBytes:1,make:{ nil }) == nil && frames.allocatedBytes == 0,
+              "preflight, actual byte budget and allocation failure")
+        guard let full = frames.beginWrite(0,requiredBytes:cap,make:{ (5,cap) }) else {
+            check(false,"full budget"); return
+        }
+        frames.endWrite(full.id,success:true)
+        guard let recycled = frames.beginWrite(1,requiredBytes:cap,make:{ nil }) else {
+            check(false,"byte ceiling reuse"); return
+        }
+        check(recycled.surface == 5 && frames.allocatedBytes == cap,"bytes override requested frame count")
+        frames.endWrite(recycled.id,success:false)
+        check(frames.allocatedBytes == 0 && frames.beginRead(1) == nil,"GPU error is not a valid cached image")
+
+        let changes: [(inout PreviewFrameScope) -> Void] = [
+            { $0.document = UUID() }, { $0.revision += 1 }, { $0.width += 1 }, { $0.height += 1 },
+            { $0.zoom += 1 }, { $0.rotation += 0.1 }, { $0.center = Vec2(10,50) },
+            { $0.clock = FrameClock(nominal:30,denominator:1001) }
+        ]
+        for change in changes {
+            frames.prepare(view)
+            guard let t = frames.beginWrite(1,requiredBytes:4,make:{ (8,4) }) else {
+                check(false,"scope write"); return
+            }
+            frames.endWrite(t.id,success:true)
+            var changed = view
+            change(&changed)
+            frames.prepare(changed)
+            check(frames.saved == 0 && frames.beginRead(1) == nil,"no cross-scope hit")
+        }
+        await vm.sendChat("Agent：关闭预览帧缓存")
+        check(frames.limit == 0 && vm.project == original && !vm.history.canUndo && vm.lookupCount == 0 &&
+              vm.pendingStudioReview == nil && vm.pendingStudioHandoff == nil && vm.exportRequests.isEmpty,
+              "no project edit, upload, approval or automatic export")
+    }
+}
+#endif

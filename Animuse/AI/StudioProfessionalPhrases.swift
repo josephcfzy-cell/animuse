@@ -85,10 +85,10 @@ extension StudioPhrases {
             a.preset = "face_demo"; a.start = Double(m[1]) ?? 0; a.target = m[2].isEmpty ? "面捕校准" : m[2]; return a
         }
         let group = time + #"(基准|原稿)?(?:矢量点群|点群|点组)\s*"# + name +
-            #"\s+([0-9]{1,5})(?:\s*[:：]\s*([0-9,，、]{1,1024})|\s+框选\s*"# + pair + #"\s*(?:到|至)\s*"# + pair + #")?\s*"#
+            #"\s+(全部形状|[0-9]{1,5})(?:\s*[:：]\s*([0-9,，、]{1,1024})|\s+框选\s*"# + pair + #"\s*(?:到|至)\s*"# + pair + #")?\s*"#
         func points(_ m: [String]) {
             a.start = Double(m[1]) ?? 0; a.shape = m[2].isEmpty ? "key" : "base"
-            a.target = m[3]; a.from = Double(m[4]) ?? -1
+            a.target = m[3]; a.from = m[4] == "全部形状" ? -1 : (Double(m[4]) ?? -2)
             a.switchTo = m[6].isEmpty ? m[5] : "rect:\(m[6]),\(m[7]) \(m[8]),\(m[9])"
         }
         let origin = #"(?:绕\s*"# + pair + #"\s*)?"#

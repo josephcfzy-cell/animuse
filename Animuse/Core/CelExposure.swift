@@ -4,7 +4,7 @@ import Foundation
 /// evaluated by editing, PSD, Metal and HTML. Each artwork is a normal vector
 /// layer, not an external raster file or transient preview image.
 enum CelExposure {
-    static let rootTag = "animuse:cel-exposures"
+    static let rootTag = Layer.celExposureTag
     static let drawingTag = "animuse:cel-drawing"
     private static let limit = 500
     private static let epsilon = 1e-8
@@ -32,7 +32,7 @@ enum CelExposure {
         let drawing: Layer
     }
     static func isTrack(_ layer: Layer) -> Bool {
-        layer.kind == .switchLayer && layer.tags.contains(rootTag)
+        layer.isCelExposureTrack
     }
     static func parent(for layerID: UUID?, in p: Project) -> UUID? {
         guard let layer = p.layer(layerID) else { return nil }
@@ -649,7 +649,7 @@ extension CelExposure {
     /// comparing the entire editable layer. Modified art must never be replaced.
     private static func detached(_ original: Layer, to root: UUID, order: Int,
                                  tag: String, matching local: Layer? = nil) throws -> Layer {
-        guard original.boundBoneIDs.isEmpty, original.childIDs.isEmpty, original.maskLayerID == nil,
+        guard original.planeTravel == nil, original.boundBoneIDs.isEmpty, original.childIDs.isEmpty, original.maskLayerID == nil,
               original.maskStencils.isEmpty, original.memberMask == nil, original.jointPatch == nil,
               original.pathFollow == nil, !original.hasCurvers, !original.hasSmartShapes,
               original.smartChannels == nil, original.warpCage == nil, original.stageLane == nil,

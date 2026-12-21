@@ -24,6 +24,29 @@ enum SpringFollow {
         }
         var translates: Bool { self == .position || self == .all }
     }
+    /// A force step on the project clock, separate from any delayed source
+    /// motion. The start sample is continuous; the first affected interval
+    /// begins there. At stop only the added acceleration disappears, not v.
+    struct Gust: Equatable {
+        var start: Int
+        var stop: Int
+        var extra: Double
+
+        static func valid(_ gusts: [Self], first: Int, last: Int, mode: Mode,
+                          stiffness: Double, wind: Double) -> Bool {
+            if gusts.isEmpty { return true }
+            guard gusts.count <= 8, mode.translates, stiffness > 0 else { return false }
+            var previous = first
+            for gust in gusts {
+                guard previous <= gust.start, gust.start < gust.stop, gust.stop <= last,
+                      gust.extra != 0, abs(gust.extra) <= 4096, abs(wind + gust.extra) <= 4096
+                else { return false }
+                previous = gust.stop
+            }
+            return true
+        }
+    }
+
     struct Settings: Equatable {
         var source: UUID
         var follower: UUID
@@ -37,10 +60,17 @@ enum SpringFollow {
         var damping = 0.7
         var wind = 0.0
         var gravity = 0.0
+        var gusts: [Gust] = []
+
+        func effectiveWind(atIntervalStarting frame: Int) -> Double {
+            guard let active = gusts.first(where:{ $0.start <= frame && frame < $0.stop }) else { return wind }
+            return wind + active.extra
+        }
         var valid: Bool {
             source != follower && first >= 0 && last > first && last-first <= 600 &&
             Self.valid(mode:mode,delay:delay,gain:gain,mass:mass,stiffness:stiffness,
-                       damping:damping,wind:wind,gravity:gravity)
+                       damping:damping,wind:wind,gravity:gravity) &&
+            Gust.valid(gusts,first:first,last:last,mode:mode,stiffness:stiffness,wind:wind)
         }
         static func valid(mode: Mode, delay: Int, gain: Double, mass: Double, stiffness: Double,
                           damping: Double, wind: Double, gravity: Double) -> Bool {
@@ -135,7 +165,6 @@ enum SpringFollow {
             try PhysicsKeys.writable(animation[key],at:start)
             let scale = key == .scaleX || key == .scaleY
             let anchor = animation[key].value(at:start)
-            let force = key == .x ? input.wind : (key == .y ? input.gravity : 0)
             if scale && !(0.01...100).contains(anchor) { throw Problem.scale }
             if key == .rotation, let constraint = follower.constraints, constraint.clamp(anchor) != anchor {
                 throw Problem.channel
@@ -160,6 +189,9 @@ enum SpringFollow {
                     let raw = try sampled(clock.seconds(f-input.delay))
                     x = (raw-base)*input.gain
                 } else {
+                    // The displacement at frame f integrates [f-1, f). Gust
+                    // times are integer boundaries, even at fractional fps.
+                    let force = key == .x ? input.effectiveWind(atIntervalStarting:f-1) : (key == .y ? input.gravity : 0)
                     for j in 0..<steps {
                         let t = clock.seconds(f-1) + (Double(j)+0.5)*dt-delay
                         let goal = (try sampled(t)-base)*input.gain
@@ -184,7 +216,12 @@ enum SpringFollow {
         draft.bones[i].anim = animation
         try ProjectFile.validate(draft)
         p = draft
-        return "\(input.mode.title) · \(input.mode.channels.count) 通道 × \(frames.count) 帧 · " +
+        var summary = "\(input.mode.title) · \(input.mode.channels.count) 通道 × \(frames.count) 帧 · " +
             (input.stiffness == 0 ? "精确错帧" : "弹性跟随")
+        if !input.gusts.isEmpty {
+            let rows = input.gusts.map { "\($0.start) 帧起，\($0.stop) 帧停：\($0.extra)" }
+            summary += "\n阵风 · 局部 X 叠加加速度（px/s²），基础风 \(input.wind)\n" + rows.joined(separator:"；")
+        }
+        return summary
     }
 }

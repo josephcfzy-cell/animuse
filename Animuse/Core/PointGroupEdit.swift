@@ -26,8 +26,18 @@ enum PointGroupEdit {
     }
 
     static func anchorList(_ art: VectorArt, shape: Int) -> [ArtPoint] {
-        guard art.shapes.indices.contains(shape) else { return [] }
-        return PointEditing.points(in: art).filter { $0.ref.shape == shape && $0.ref.role == .anchor }
+        guard shape == -2 || shape == -1 || art.shapes.indices.contains(shape) else { return [] }
+        return PointEditing.points(in: art).filter { (shape < 0 || $0.ref.shape == shape) && $0.ref.role == .anchor }
+    }
+
+    // Stable within one topology, never a flattened point-list index.
+    // 16-bit command field and 14-bit shape field fit on all supported hosts.
+    static func anchorCode(_ ref:PointRef) -> Int {
+        ref.shape * 65536 + ref.command
+    }
+    static func anchorCode(shape:Int, command:Int) -> Int? {
+        guard (0...16383).contains(shape),(0...65535).contains(command) else { return nil }
+        return shape * 65536 + command
     }
 
     /// Explicit rectangle, never an empty list: [] in apply means ALL.
@@ -45,6 +55,10 @@ enum PointGroupEdit {
     @discardableResult
     static func apply(layerID: UUID, shape: Int, anchors: [Int], operation: Operation,
                       time: Double, keyed: Bool, in project: inout Project) throws -> Int {
+        if shape == -1 || shape == -2 {
+            return try acrossShapes(layerID:layerID, shapes:anchors, individual:shape == -2, operation:operation,
+                                    time:time,keyed:keyed,in:&project)
+        }
         guard let idx = project.layerIndex(layerID), project.layers[idx].kind == .vector,
               let base = project.layers[idx].art, !base.isEmpty else { throw Problem.selection }
         guard !project.linkedSceneList.contains(where: { $0.layers.values.contains(layerID) }) else { throw Problem.locked }
@@ -257,6 +271,203 @@ enum PointGroupEdit {
         }
         project.layers[idx] = layer
         return edited.count
+    }
+
+    /// Transform complete selected shapes in one shared coordinate frame.
+    /// Perspective uses a single homography and an exact common subdivision
+    /// of the setup drawing and historical keys. No intermediate edit commits.
+    private static func acrossShapes(layerID:UUID, shapes:[Int], individual:Bool, operation:Operation,
+                                     time:Double, keyed:Bool, in project:inout Project) throws -> Int {
+        guard let idx = project.layerIndex(layerID), project.layers[idx].kind == .vector,
+              let base = project.layers[idx].art, !base.isEmpty else { throw Problem.selection }
+        guard !project.linkedSceneList.contains(where: { $0.layers.values.contains(layerID) }) else { throw Problem.locked }
+        guard time.isFinite, time >= 0, time <= project.duration else { throw VectorPointError.time }
+        var layer = project.layers[idx]
+        if !keyed && (layer.hasPointKeys || layer.weightOverrides?.isEmpty == false || layer.hasSmartShapes) {
+            throw Problem.keyed
+        }
+        guard let current = keyed ? layer.vectorArt(at:time,samplingPaint:false) : base,
+              current.pointTopology == base.pointTopology else { throw VectorPointError.topology }
+        guard shapes.count <= 4096, Set(shapes).count == shapes.count else { throw Problem.selection }
+        let all = Set(current.shapes.indices)
+        let selected = individual || shapes.isEmpty ? all : Set(shapes)
+        guard !selected.isEmpty,selected.isSubset(of:all) else { throw Problem.selection }
+        // Whole-shape subset retains its earlier conservative boundary rule.
+        guard individual || selected == all || !current.hasPointLabels else { throw Problem.refinement }
+        var budget = 4096
+        for item in current.shapes {
+            for command in item.commands {
+                switch command {
+                case .close: break
+                case .move,.line: budget -= 1
+                case .quad: budget -= 2
+                case .cubic: budget -= 3
+                }
+                guard budget >= 0 else { throw VectorPointError.limit }
+            }
+        }
+        let points = PointEditing.points(in:current)
+        let available = points.filter { $0.ref.role == .anchor }
+        let validCodes = Set(available.map { anchorCode($0.ref) })
+        var chosen = individual && !shapes.isEmpty ? Set(shapes) :
+            Set(available.filter { selected.contains($0.ref.shape) }.map { anchorCode($0.ref) })
+        guard !chosen.isEmpty,chosen.isSubset(of:validCodes) else { throw Problem.selection }
+
+        // Expand closed-curve duplicate endpoints and explicit welds as a
+        // single graph. Handles follow their owner. A junction is never
+        // projected twice, even if selected through several linked shapes.
+        if individual {
+            var neighbors = [Int:Set<Int>]()
+            func join(_ a:Int,_ b:Int) {
+                neighbors[a,default:[]].insert(b)
+                neighbors[b,default:[]].insert(a)
+            }
+            var leaders = [Int:Int]()
+            for i in current.shapes.indices {
+                let item = current.shapes[i]
+                var first:Int?
+                for j in item.commands.indices {
+                    if case .move = item.commands[j] { first = j }
+                    if case .close = item.commands[j], let k = first,j > k+1,
+                       let a = item.commands[k].endPoint,let b = item.commands[j-1].endPoint,
+                       a.distance(to:b) < 1e-7 {
+                        join(i*65536+k,i*65536+j-1)
+                    }
+                    if let label = item.pointJunctions?[j] {
+                        let code = i*65536+j
+                        guard validCodes.contains(code) else { throw Problem.refinement }
+                        if let previous = leaders[label] { join(previous,code) }
+                        else { leaders[label] = code }
+                    }
+                }
+            }
+            var queue = Array(chosen)
+            var cursor = 0
+            while cursor < queue.count {
+                let code = queue[cursor]; cursor += 1
+                for next in neighbors[code] ?? [] where chosen.insert(next).inserted {
+                    queue.append(next)
+                }
+            }
+        }
+        let anchors = available.filter { chosen.contains(anchorCode($0.ref)) }
+        guard let left = anchors.map(\.position.x).min(), let right = anchors.map(\.position.x).max(),
+              let top = anchors.map(\.position.y).min(), let bottom = anchors.map(\.position.y).max()
+        else { throw Problem.selection }
+        let transform: (Vec2) throws -> Vec2
+        var refinements = [Int:[Int:[Piece]]]()
+        switch operation {
+        case let .affine(scale,rotation,shear,offset,fixed):
+            let pivot = fixed ?? Vec2((left+right)/2,(top+bottom)/2)
+            guard VectorPointAnimation.valid(pivot),VectorPointAnimation.valid(offset),
+                  (0.01...20).contains(abs(scale.x)),(0.01...20).contains(abs(scale.y)),
+                  abs(rotation) <= 3600, abs(shear.x) <= 10, abs(shear.y) <= 10,
+                  abs(1-shear.x*shear.y) >= 1e-6 else { throw Problem.parameters }
+            let skew = AffineTransform(a:1,b:shear.y,c:shear.x,d:1,tx:0,ty:0)
+            let matrix = AffineTransform.translation(pivot+offset) *
+                AffineTransform.rotation(radians:rotation*Angle.deg2rad) * skew *
+                AffineTransform.scale(scale.x,scale.y) * AffineTransform.translation(-pivot)
+            transform = matrix.apply
+        case .perspective(let corners):
+            guard right-left > 1e-4,bottom-top > 1e-4 else { throw Problem.perspective }
+            let map = try Quad(corners)
+            func unit(_ point:Vec2) -> Vec2 {
+                Vec2((point.x-left)/(right-left),(point.y-top)/(bottom-top))
+            }
+            transform = { try map.project(unit($0)) }
+            // Every selected curve uses the SAME source bounds; separate
+            // per-shape homographies would destroy their relative position.
+            for i in Set(anchors.map { $0.ref.shape }).sorted() {
+                let commands = current.shapes[i].commands
+                var edits = [Int:[Piece]]()
+                for j in commands.indices where j > 0 &&
+                    chosen.contains(i*65536+j-1) && chosen.contains(i*65536+j) {
+                    guard let source = cubic(commands,j) else { continue }
+                    let uv = source.map(unit)
+                    let weights = uv.map { 1 + map.g*$0.x + map.h*$0.y }
+                    if weights.dropFirst().allSatisfy({ $0 == weights[0] }) { continue }
+                    if case .quad = commands[j] { budget -= 1 }
+                    guard budget >= 0 else { throw Problem.precision }
+                    var pieces = [Piece]()
+                    try map.fit(uv,from:0,to:1,depth:0,budget:&budget,into:&pieces)
+                    edits[j] = pieces
+                }
+                if !edits.isEmpty { refinements[i] = edits }
+            }
+        default: throw Problem.parameters
+        }
+        var changed = Set<PointRef>()
+        let positions = try points.map { pt -> Vec2 in
+            let owner = pt.ref.command - (pt.ref.role == .controlOut ? 1 : 0)
+            guard chosen.contains(pt.ref.shape*65536+owner) else { return pt.position }
+            let next = try transform(pt.position)
+            guard VectorPointAnimation.valid(next) else { throw Problem.parameters }
+            if next != pt.position {
+                changed.insert(PointRef(shape:pt.ref.shape,command:owner,role:.anchor))
+            }
+            return next
+        }
+        for (shape,edits) in refinements {
+            for j in edits.keys {
+                changed.insert(PointRef(shape:shape,command:j-1,role:.anchor))
+                changed.insert(PointRef(shape:shape,command:j,role:.anchor))
+            }
+        }
+        guard !changed.isEmpty else { return 0 }
+        guard var replacement = current.replacingPositions(positions) else { throw VectorPointError.topology }
+        if !refinements.isEmpty {
+            func refineAll(_ art:VectorArt,projected:Bool) throws -> VectorArt {
+                var result = art
+                for shape in refinements.keys.sorted() {
+                    if let edits = refinements[shape] {
+                        result = try refined(result,shape:shape,by:edits,projected:projected)
+                    }
+                }
+                return result
+            }
+            replacement = try refineAll(replacement,projected:true)
+            if replacement.pointTopology != base.pointTopology {
+                guard layer.smartShapes?.isEmpty != false, layer.pointAnimation?.clothLayout == nil,
+                      layer.weightOverrides?.isEmpty != false else { throw Problem.refinement }
+                if keyed {
+                    let source = try refineAll(base,projected:false)
+                    if let previous = layer.pointAnimation {
+                        try previous.validate(for:base)
+                        let slots = PointEditing.points(in:source).count
+                        let extra = previous.key(at:time) == nil ? 1 : 0
+                        guard slots > 0, previous.keys.count + extra <= 1_000_000 / slots else { throw VectorPointError.limit }
+                        var track = VectorPointAnimation(art:source)
+                        for var key in previous.keys {
+                            guard let pose = base.replacingPositions(key.positions) else { throw VectorPointError.topology }
+                            let exact = try refineAll(pose,projected:false)
+                            key.positions = PointEditing.points(in:exact).map(\.position)
+                            track.keys.append(key)
+                        }
+                        try track.validate(for:source)
+                        layer.pointAnimation = track
+                    }
+                    layer.art = source
+                }
+            }
+        }
+        // All selected welded anchors use one map. No per-shape propagation
+        // that could project an already transformed shared anchor a second time.
+        try replacement.validateLiquidShapes()
+        if keyed {
+            let old = layer.pointAnimation?.key(at:time)
+            try layer.keyVectorArt(replacement,at:time,easing:old?.easing ?? .easeInOut)
+            if let old, let slot = layer.pointAnimation?.keys.firstIndex(where: { $0.id == old.id }) {
+                layer.pointAnimation?.keys[slot].curveWindow = old.curveWindow
+            }
+        } else {
+            layer.art = replacement
+            layer.bounds = replacement.bounds
+        }
+        var candidate = project
+        candidate.layers[idx] = layer
+        try ProjectFile.validate(candidate)
+        project = candidate
+        return changed.count
     }
 
     /// Error is Euclidean in layer-local design pixels, before skinning or

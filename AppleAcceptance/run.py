@@ -28,16 +28,138 @@ TESTS = (
     UI + "testReviewCancelApplyUndoRedoAndReopenExposure",
     UI + "testEXRRequestMustWaitForConsentAndCanCancel",
 )
-EXTRA = (
+PRODUCTION = tuple(
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/" + test
+    for test in (
+        "testThirtySecondVoicedNovelProducesVerifiedDelivery",
+        "testListenerReactionWritesOnlyTheNamedHead",
+        "testActorAngleCutUsesOneEditableDrawingAcrossShutter",
+        "testContinuousStoryTurnBuildsEditableBridgeAcrossExposure",
+        "testPairedWalkingViewsMatchToesAtTheirOwnScale",
+        "testSpeakingRearTurnKeepsOnePropAndFollowsTheSameMouthClock",
+        "testSpeakingArtKeepsMouthAndFaceRegistrationDuringCleanup",
+        "testWholePoseCorrectionPreservesKeysPaintAndBindReference",
+        "testStoryDepthRackPreservesActorRegistration",
+        "testMultiLocationRacksKeepEditableForegroundCutoutsRegistered",
+        "testRackFromForegroundToBackgroundUsesTheActualSceneryPlane",
+        "testNamedRackSelectsTheRequestedSheetsAndCarriesOpening",
+        "testTimedCameraAndRackFocusShareTheSameShot",
+        "testShotMotionRetakePreservesNonlinearCurvesOutsideCut",
+        "testRetakeCanSetAnExactPoseWithAuthoredTiming",
+        "testWorldIKRetakeReachesExactCanvasPointAndRestoresBothAxes",
+        "testHeldDrawingRetakeSurvivesReopenUndoAndRedoWithoutTouchingMouth",
+        "testMotionReadbackRequiresTheIntendedJointAndStableFeet",
+        "testRetakePreservesMeasuredHandContact",
+        "testDecodedPictureAuditFlagsDetailedFlashWithinShot",
+        "testSeriesContinuityRestoresOldAssetsAndRejectsReopenedThreads",
+    )
+) + (
+    "AnimuseNativeTests/StoryReviewPolicyTests/testSceneCleanupKeepsGradientTargetsAndRequiresVisibleFocusForeground",
+    "AnimuseNativeTests/StoryReviewPolicyTests/testReasoningUsesProviderSettingsWithoutAnAppOutputCap",
+    "AnimuseNativeTests/StoryReviewPolicyTests/testAnthropicUsesAdvertisedModelOutputAndEffort",
+    "AnimuseNativeTests/StoryReviewPolicyTests/testServiceProfilesRetainLegacySettingsAndSeparateCredentialSlots",
+    "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testMohoAttachmentCanStageAnEditableFilmActor",
+    "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testCompatibleRedrawRetainsRigidBindingAndSmartCorrectives",
+    "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testOrderedRedrawKeepsSmoothWeightsInkAndHistoricalPoses",
+    "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testCrossTopologyRedrawKeepsPaintedSkinGridAndHistoricalKeys",
+    "AnimuseNativeTests/PerspectiveTurnAcceptanceTests/testMovingTurnKeepsAnExplicitSubframeContactSample",
+    "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testTransferPaintBetweenDifferentBindSpaceGrids",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testPictureSpanCacheReusesUntouchedAndMovedCuts",
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testLayerRotationPatchesAnExistingNativeValueWithoutResampling",
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testLayerScalePatchesOnlyTheExistingNativeAxisValue",
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseMirroredScaleKeepsNativeFlipAndAnimatedZ",
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testExistingOpacityAndCameraZoomKeysKeepTheirSourceClocks",
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseCameraPanAndZoomPreserveAnimatedDepth",
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSparseLayerTranslationPreservesAnimatedZAndSetup",
+)
+EXTRA = PRODUCTION + (
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testFaceVolumeFollowsKeyLightAndPreservesEyeAndJawRegistration",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testCloseupHighlightsKeepIrisIdentityAndMovingLockAddresses",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testLocalLightSurvivesReflectionCutsAndReopen",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testLayeredHairUsesOnlyTheExposedInsetAndKeepsMotionSlots",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testMotionShadeTracksSkirtCompressionWithoutTouchingUserPaint",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testSplitFoldCarriesOneTaperAcrossTheClosingCommand",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testBodyInkFollowsExposedEdgesAndLeavesContactArtUntouched",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalArmGapBetweenQuarterPointsFailsWithOrWithoutSleeve",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testRefinedFaceBeatFollowsPictureClockAndPreservesVowelSwitch",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testRefinedOpenHandRejectsCrossingAndHollowFingerBodies",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testPortraitInkFollowsTheLidWithoutChangingGazeOrSourcePaths",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testDirectionalFinishKeepsTheDrawingAndDoesNotStackOnResume",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testPropValueContrastMustBelongToAdjoiningPlanesOnTheSubject",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalViewsKeepPaintedIdentityThroughNativeAngleSwitchAndReopen",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testRetakeProtectsPaintedEyeSpacingIrisSidesAndCostumeOrder",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalHingeSplitSurvivesSmallCorrectionsAndRejectsDrift",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalCrossViewRejectsCoveredEyesWrongActorAndHiddenPalette",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalCharacterPreservesRealEditablePartsAndRejectsFlatOrUnpaintedBind",
+    "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalSceneryInstallsMeasuredPlanesAndRejectsFlatOrOccludedDepth",
+    "AnimuseNativeTests/EpisodeMovieLineageAcceptanceTests/testValidUnboundEpisodeMovieRequiresFrozenRenderEvenWithSameDecodedSound",
+    "AnimuseNativeTests/EpisodePropContinuityTests/testColdSeriesPropReusesExactArtAndPreviousHolderWithoutPromotingDraft",
+    "AnimuseNativeTests/EpisodePropContinuityTests/testNativeLinkedPropFollowsProvedTransferAndRejectsAnUnprovenOwner",
+    "AnimuseNativeTests/DialogueHandoffSequenceTests/testTurnHandoffRetakeRejectsChangedLocalSleeveInkNotUnrelatedCamera",
+    "AnimuseNativeTests/SideWalkPropContinuityAcceptanceTests/testRecipientCloseUpKeepsOffscreenGripAndRejectsFalseInFrameProofThroughRetake",
+    "AnimuseNativeTests/HandoffGripPaintAcceptanceTests/testPosePaintDistinguishesRealContactFromSleeveCoverAndWindingHole",
+    "AnimuseNativeTests/SideWalkPropContinuityAcceptanceTests/testReceivingActorWalksAwayWithSameEditablePropAndNativeFeet",
+    "AnimuseNativeTests/SideWalkPropContinuityAcceptanceTests/testTwentyFourSecondSideWalkAndHandoffStayEditableThroughConversation",
+    "AnimuseNativeTests/SideWalkPropContinuityAcceptanceTests/testWalkAndAcceptedPropCarryDetectSeparateCalibratedDefects",
+    "AnimuseNativeTests/EpisodeSceneContinuityTests/testSeriesRevisitUsesAcceptedSetAndOnlyUnseenPlaceGetsNewArt",
+    "AnimuseNativeTests/EpisodeSceneContinuityTests/testSeriesSetPredecessorFailsClosedOnMissingOrForeignArchive",
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testPublicationReopensBeforeAndAfterFirstDocumentWrite",
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testPublicationConflictPreservesEditedAndCorruptFiles",
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testSeriesManifestAdoptsTwoEpisodesWithoutRestagingOrLosingContinuity",
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testEpisodeCastPublicationOnlyRestoresExactAcceptedPredecessor",
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testEpisodeCastRefusesSwapsAndInvisibleFrontMouthsWithoutOverwriting",
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testExplicitWardrobeAcrossEpisodesPreservesRigArtAndAcceptedArchive",
+    "AnimuseNativeTests/EpisodePublicationRecoveryTests/testWardrobeRejectsStaleSwatchAndNonGarmentWithoutChangingAcceptedArt",
+    "AnimuseNativeTests/DialogueHandoffSequenceTests/testSequenceClockOwnershipAndUnsupportedSameShot",
+    "AnimuseNativeTests/DialogueHandoffSequenceTests/testEditableSequenceKeepsGripAndSpeechAcrossIsolatedRetake",
+    "AnimuseNativeTests/DialogueHandoffSequenceTests/testAuthoredTurnThenGiveRequiresSettledSilentFrontView",
+    "AnimuseNativeTests/DialogueHandoffSequenceTests/testSameShotTurnThenGiveReopensWithOnePropAndVerifiedPalms",
+    "AnimuseNativeTests/DialogueHandoffSequenceTests/testSettledRecipientVoicePreservesReopenedPropAndPalms",
+    "AnimuseNativeTests/DialogueHandoffSequenceTests/testTimedGiverAndRecipientSpeakOnTheirOwnVisibleFaces",
+    "AnimuseNativeTests/TurnHandoffVoiceFooterTests/testLockedExplicitReceiverFooterPreservesFrameAndNeverBecomesVisualText",
+    "AnimuseNativeTests/ProductionAgentTests/testSettledReceiverVoiceRequiresExactTimedWindowAndOriginalRole",
+    "AnimuseNativeTests/ProductionAgentTests/testTimedGiverAndReceiverUseDisjointSettledMouthWindowsAndOneVisualRequest",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedOrderAndLongerTailMatchNativeFrames",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testExplicitOfflineConflictCannotSpendOrStripPrivacyOnRetry",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testTimedDialogueThroughSendChat",
+    "AnimuseNativeTests/ProductionAgentTests/testTravelOnlyWalkDecodingClockAndReview",
+    "AnimuseNativeTests/ProductionAgentTests/testAutomaticWalkHoldsBothFeetAndRecoversAuthoredHeadOnReopen",
+    "AnimuseNativeTests/DirectorIdentityAnchorTests/testDrapeGuardsDiagonalAndConcavePaintIslandsButAllowsAuthoredOverlap",
+    "AnimuseNativeTests/ProductionAgentTests/testSeriesEditablePackageBindingAndLegacyMigration",
+    "AnimuseNativeTests/ProductionAgentTests/testVisualConsecutiveWindowsUseNativeTransitionAndStayInsideCut",
+    "AnimuseNativeTests/ProductionAgentTests/testTurnBeforeGiveKeepsLateContactClockAndRejectsUnapprovedCombinations",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testRetakeRefusesLiveWardrobeLeakAfterAnOtherwiseExactCut",
+    "AnimuseNativeTests/ProductionAgentTests/testReviewIsBoundToOneDeliveredMovieAndSurvivesRelaunch",
+    "AnimuseNativeTests/DirectorIdentityAnchorTests/testDrapesFollowActorAcrossWalkButIgnoreCameraAndResetAtCuts",
+    "AnimuseNativeTests/DirectorIdentityAnchorTests/testDrapeContactAndReflection",
+    "AnimuseNativeTests/DirectorIdentityAnchorTests/testClothEdgesCannotCrossEachOtherOrTunnelThroughWrist",
+    "AnimuseNativeTests/DirectorIdentityAnchorTests/testLiveDrapeIsSeekableAndUsesEditedMotionWithoutRebaking",
+    "AnimuseNativeTests/DirectorIdentityAnchorTests/testOcclusionCompletesOnlyAnOpaqueSameColourGapAndChangesRank",
+    "AnimuseNativeTests/DirectorIdentityAnchorTests/testViewRegistrationRejectsBeltMovedToCollar",
+    "AnimuseNativeTests/ProductionAgentTests/testMusicCueFollowsFinalDialogueClock",
+    "AnimuseNativeTests/ProductionAgentTests/testTimedLensUsesExposureEndpointsWithoutRetimingActors",
+    "AnimuseNativeTests/ProductionAgentTests/testStationaryGestureTimingKeepsShotCameraAndPartnerClock",
+    "AnimuseNativeTests/ProductionAgentTests/testColourRelayIsOptInAndSharesTheLockedShotClock",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testExpressiveParagraphThroughSendChat",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testDrawnDialogueRestoresInkAndExpressiveCels",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testShotReverseShotUsesNamedSpeakerAndEstablishesAxis",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testCinematicHarborReturnsToTheSameEditableSet",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testSceneRecallMatchesPreviousVisitThroughSendChat",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testActionMatchKeepsOneGestureAcrossACutThroughSendChat",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testOfflinePropSideWalkKeepsOriginalThroughSendChat",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testOfflineDuetSideWalkDoesNotGenerateStockFilmThroughSendChat",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testDialogueLeadKeepsEditableStemsAndReactionThroughSendChat",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testDialogueFirstKeepsEditableMixBusesThroughSendChat",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testDialogueTailKeepsEditableStemsAndReactionThroughSendChat",
     "AnimuseNativeTests/AutoRig28AcceptanceTests/testChatCanSplitTwoActorsBeforeAnyInspectorAction",
-    "AnimuseNativeTests/FilmAgentAcceptanceTests/testSendChatCreatesEditableFilmAndDecodedMovie",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testPreviewContinuesWithTheSameReviewedBoardAndAssets",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testNovelAdaptationRetainsWordsAndReportsOriginalRanges",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testLongNovelKeepsChapterOrderAndCompleteDialogue",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testCancelAtFirstRealPreviewPreservesOriginal",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testArtworkTimeoutCanExplicitlyContinueInSameWindowOnly",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testDraftOwnsPickedMediaBeforeRemovalAndUndo",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testStagedAudioFailureAndCancellationNeverTouchOriginal",
+    "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testDryVoiceSwitchTableFromComposer",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testReferenceFromComposerSurvivesInEditableFilmAndDecodedShots",
     "AnimuseNativeTests/VideoFaceAcceptanceTests/testVisionRefusesFeaturelessSource",
     "AnimuseUITests/ConversationFilmUITests/testOneSentenceProducesPlayableMP4WithoutLeavingChat",
@@ -48,6 +170,10 @@ EXTRA = (
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedPointBindingPreservesOriginalAndMetalPixels",
     "AnimuseNativeTests/PhysicsBakeAcceptanceTests/testCollisionPromptPackAndMetal",
     "AnimuseNativeTests/PhysicsBakeAcceptanceTests/testDelayedSpringPromptPackAndMetal",
+    "AnimuseNativeTests/PhysicsBakeAcceptanceTests/testKeyedObstacleUsesIncomingVelocityAndPreservesOriginalTrack",
+    "AnimuseNativeTests/NestedReferencesAcceptanceTests/testPrivatePointKeysReadBackFromMetal",
+    "AnimuseNativeTests/NestedReferencesAcceptanceTests/testPrivateBezierHandlesStayOnTheirSideInMetal",
+    "AnimuseNativeTests/NestedReferencesAcceptanceTests/testInteriorPointColoursFollowAnimatedVertexInMetal",
     "AnimuseNativeTests/NestedReferencesAcceptanceTests/testC09PlateRefreshAndKeyedLightMetal",
     "AnimuseUITests/FileDeskUITests/testPackReviewCancelThenGenerateLocalCopy",
     "AnimuseNativeTests/TimelineRangeAcceptanceTests/testFractionalPreviewRangeSurvivesSaveUndoAndReopen",
@@ -60,9 +186,20 @@ EXTRA = (
     "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testMagnetDrivesReopenedMetalPixels",
     "AnimuseNativeTests/GroundedGaitAcceptanceTests/testWorldSpaceFootfallsSurviveRoundTripAndMetal",
     "AnimuseNativeTests/FrameClockAcceptanceTests/testFractionalClockUndoReopenAndAudioMovie",
+    "AnimuseNativeTests/ProResAudioAcceptanceTests/testChatConfirmationAndStaleMasterDoNotExport",
+    "AnimuseNativeTests/ProResAudioAcceptanceTests/testVoicedMovieRetainsEncodedAlphaAndExactPCM",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSourceOutlinePreservesControlPointsAndNativePixels",
     "AnimuseNativeTests/GeometryPresetAcceptanceTests/testReopensEditableGeometryAndReadsMetalPixels",
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterEditUndoReopenAndRender",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testSoundOnlyRetakeReviewAuditionAndUndo",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterRollMovesSharedCutAndPreservesBothTakes",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterLiftLeavesBlackSilentGapWithoutRipple",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterInsertSpanPreservesEveryOriginalFrameAndUsesDecodedSourcePCM",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterRelocatePermutesEditablePictureAndStereoPCM",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterOverwriteKeepsDurationAndUnselectedPCM",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterExtractReviewsBothRetainedEdgesAndPreservesPCM",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterSlipAdvancesSourceOnlyAndAuditionsBothHandles",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterSlideMovesWholeCenterAndReviewsBothEdges",
     "AnimuseUITests/FilmMasterUITests/testAppendSplitApplyAndUndoMaster",
     "AnimuseNativeTests/NestedRigAcceptanceTests/testLinkedAnglesFollowActualMotionAndMuteSleepingExpressions",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSourceReopenPatchAndNativePixels",
@@ -73,8 +210,27 @@ EXTRA = (
     "AnimuseNativeTests/MaskStackAcceptanceTests/testMixedMatteAnimationAndBlendModes",
     "AnimuseNativeTests/CineIrisAcceptanceTests/testShapedIrisDecodesAndRacksThroughMetal",
     "AnimuseNativeTests/GroupCompositeAcceptanceTests/testNestedGroupsMaskAndOpacityInMetal",
+    "AnimuseNativeTests/CompositedMatteAcceptanceTests/testHiddenNestedMatteUsesChildEffectsAndIndependentAlpha",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testSharpNestedProjectedAlphaInMetalAndReview",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testSharpMatteOverscanAffectsReceiverGaussianOnly",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPerEyeGaussianMatteRetainsExteriorAndFocusInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testSmartBlurMatteReallocatesOnZeroCrossingInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testFinitePupilReprojectsEachDeepMatteInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testStereoPupilShutterPreservesEyeCutAndEditedLocalClockInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPupilDistanceOrderRecomputesForEveryEyeInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPupilMaskExpansionSamplesOutsideCanvasInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPupilMixedInkStackPreservesEyeAndBothPagesInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPupilGroupInkSubtractsBeforeOuterExpansionInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPupilPNGUsesDecodedAlphaNotPigmentInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testFixedPlateTurnPreservesPupilPNGAlphaInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testObliquePlateUsesSignedLocalAxesInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testMonoGaussianShutterRebuildsMatteAtEachRay",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testStereoGaussianMatteShutterKeepsIndependentEyeAndTime",
+    "AnimuseNativeTests/ParticleMatteAcceptanceTests/testParticleSourcesAndReceiversCompositeOnceInMetal",
     "AnimuseNativeTests/GroupCompositeAcceptanceTests/testCrossPlaneIsolationOcclusionAndRackInMetal",
     "AnimuseNativeTests/NestedReferencesAcceptanceTests/testNestedRefreshRoundTripAndPixels",
+    "AnimuseNativeTests/NestedReferencesAcceptanceTests/testSavedRigPerformanceReopensWithoutShelfInMetal",
+    "AnimuseNativeTests/NestedReferencesAcceptanceTests/testWholeRigMatteTracksSourceAndFreezesOnDetachInMetal",
     "AnimuseNativeTests/NativeAcceptanceTests/testSegmentRecoveryReassemblesGlobalFramesAndAudio",
     "AnimuseNativeTests/CanvasSnapAcceptanceTests/testGridAlignmentReopensAndMovesNativePixels",
     "AnimuseNativeTests/CanvasSnapAcceptanceTests/testProjectedKnotGestureIsOneUndoAndSurvivesMetalReadback",
@@ -103,6 +259,9 @@ EXTRA = (
     "AnimuseNativeTests/InkFlow21AcceptanceTests/testAlternatingRevealAndMotionBoilReachMetal",
     "AnimuseNativeTests/CameraSubjectAcceptanceTests/testPhotographicDefocusChangesActualBackgroundContrast",
     "AnimuseNativeTests/CameraSubjectAcceptanceTests/testFollowKeepsMovingLayerCenteredAndRespectsOutsideCue",
+    "AnimuseNativeTests/CameraSubjectAcceptanceTests/testFollowRigidImageMatchesEvaluatedBindingOffset",
+    "AnimuseNativeTests/PlaneTravelAcceptanceTests/testTravelAgentRequiresExactAddressAndBothStops",
+    "AnimuseNativeTests/PlaneTravelAcceptanceTests/testTravellingSheetOcclusionOnMetal",
     "AnimuseNativeTests/PerspectiveTurnAcceptanceTests/testTurnRendersBothSidesAndIntermediateOcclusion",
     "AnimuseNativeTests/ReviewDeskAcceptanceTests/testVerifiedReceiptUndoAndReopen",
     "AnimuseNativeTests/StageLaneAcceptanceTests/testNativeRigGateEditorialNotesAndMixer",
@@ -128,7 +287,8 @@ EXTRA = (
     "AnimuseUITests/BrushShelfUITests/testShelfChangesTipAndReturnsToDrawing",
     "AnimuseNativeTests/VectorBrushAcceptanceTests/testEditablePressureAndErasureMetal",
     "AnimuseNativeTests/VectorBrushAcceptanceTests/testOrdinaryFreehandPressureReopensAndRendersMetal",
-    "AnimuseNativeTests/VectorBrushAcceptanceTests/testNativeClipInkReopensAndRendersMetal",
+    "AnimuseNativeTests/VectorBrushAcceptanceTests/testPressureOpacityChatPreviewRetuneAndMetal",
+    "AnimuseNativeTests/LiquidClipInkAcceptanceTests/testNativeClipInkReopensAndRendersMetal",
     "AnimuseNativeTests/LocalRigAcceptanceTests/testPinMovesNearArtworkAndLeavesFarArtworkExact",
     "AnimuseNativeTests/FilmExposureAcceptanceTests/testMetalShutterGrainAndAlpha",
     "AnimuseNativeTests/JointPatchAcceptanceTests/testMovingSeamRetainsClippedNativePixels",
@@ -153,9 +313,7 @@ EXTRA = (
     "AnimuseUITests/AudioMixerUITests/testMixerOpensFromAdvancedExport",
     "AnimuseUITests/AudioMixerUITests/testSoloBusReopensAsDraft",
     "AnimuseUITests/AudioMixerUITests/testResetTimeScaleKeepsOriginalMasterPending",
-    "AnimuseUITests/ShortFilmUITests/testOfflineStoryboardCanCreateANewEditableProject",
     "AnimuseUITests/CelExposureUITests/testPortableShelfStartsWithNoConsent",
-    "AnimuseUITests/ShortFilmUITests/testCinemaCutAndScoreFromAdvancedAI",
 )
 EXCLUDE = {".DS_Store", "xcuserdata", "build", "__pycache__"}
 OLD_ID = "com.minis.animuse"
@@ -199,14 +357,36 @@ def check_manifest(tests, root=ROOT):
     spec = (root / "project.yml").read_text()
     if f"  {SCHEME}:" not in spec:
         raise Blocked("Acceptance scheme is absent")
-    for path in tests:
-        target, cls, name = path.split("/")
-        folder = {"AnimuseUITests": "UITests", "AnimuseNativeTests": "NativeTests"}[target]
-        source = (root / folder / (cls + ".swift")).read_text()
-        if f"- {target}" not in spec or not re.search(r"\bfunc\s+" + re.escape(name) + r"\s*\(", source):
-            raise Blocked("Missing test: " + path)
     if len(tests) != len(set(tests)):
         raise Blocked("Duplicate test identifier in manifest")
+    folders = {"AnimuseUITests": "UITests", "AnimuseNativeTests": "NativeTests"}
+    # XCTest discovers methods on the case, including extensions in other
+    # files. The filename is not evidence that a method belongs to a case.
+    types = re.compile(r"^(?:(?:@\w+|final|public|private|open|internal|fileprivate|nonisolated)\s+)*"
+                       r"(?:class|extension|struct|enum|actor|protocol)\s+(\w+)\b", re.M)
+    methods = re.compile(r"^[ \t]+(?:(?:@\w+|public|private|internal|final|nonisolated|override)[ \t]+)*"
+                         r"func[ \t]+(test\w+)[ \t]*\(", re.M)
+    indexed = {}
+    for path in tests:
+        target, cls, name = path.split("/")
+        if f"- {target}" not in spec or target not in folders:
+            raise Blocked("Missing test target: " + path)
+        if target not in indexed:
+            counts = {}
+            for file in (root / folders[target]).rglob("*.swift"):
+                source = file.read_text()
+                declarations = list(types.finditer(source))
+                for i, decl in enumerate(declarations):
+                    tail = declarations[i+1].start() if i+1 < len(declarations) else len(source)
+                    end_of_type = re.search(r"^}", source[decl.end():tail], re.M)
+                    if end_of_type:
+                        tail = decl.end() + end_of_type.start()
+                    for method in methods.finditer(source, decl.end(), tail):
+                        key = (decl[1],method[1])
+                        counts[key] = counts.get(key,0) + 1
+            indexed[target] = counts
+        if indexed[target].get((cls,name)) != 1:
+            raise Blocked("Missing or ambiguous test: " + path)
 
 
 def make_snapshot(folder, bundle, root=ROOT, expected=None):
@@ -315,9 +495,11 @@ def validate_results(summary, results, expected, device_id, physical):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list", action="store_true", help="only validate the test manifest, without an Apple run")
-    parser.add_argument("--extended", action="store_true", help="also run existing editor and film UI tests")
-    parser.add_argument("--case", metavar="TARGET/CLASS/METHOD", action="append",
-                        help="run only this manifest test; repeat for several instead of --extended")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--extended", action="store_true", help="also run existing editor and film UI tests")
+    selection.add_argument("--production", action="store_true", help="run the targeted novel-to-film cases")
+    selection.add_argument("--case", metavar="TARGET/CLASS/METHOD", action="append",
+                           help="run only this manifest test; repeat for several")
     parser.add_argument("--ios-major", metavar="N", type=int,
                         help="require this installed Simulator major instead of using the newest")
     destination = parser.add_mutually_exclusive_group()
@@ -326,8 +508,6 @@ def main():
     parser.add_argument("--team", metavar="TEAMID", help="existing Apple development team, required for --device")
     parser.add_argument("--bundle", metavar="BUNDLE_ID", help="dedicated test-only app identifier, must end in .acceptance")
     args = parser.parse_args()
-    if args.extended and args.case:
-        parser.error("--extended and --case are mutually exclusive")
     if args.ios_major is not None and (args.device or args.ios_major < 17):
         parser.error("--ios-major is for Simulator only and must be 17 or newer")
     if args.case:
@@ -336,9 +516,13 @@ def main():
             parser.error("each --case must be unique")
         if any(case not in catalog for case in args.case):
             parser.error("--case must exactly match a test from --extended --list")
-        tests = tuple(args.case)
+        tests, label = tuple(args.case), "focused"
+    elif args.production:
+        tests, label = PRODUCTION, "production"
+    elif args.extended:
+        tests, label = TESTS + EXTRA, "extended"
     else:
-        tests = TESTS + (EXTRA if args.extended else ())
+        tests, label = TESTS, "smoke"
     check_manifest(tests)
     if args.list:
         print("Manifest validation only (no Apple execution):")
@@ -369,7 +553,7 @@ def main():
     out.mkdir()
     print("Evidence:", out, flush=True)
     receipt = {"outcome": "NOT RUN", "source_sha256": provenance(), "expected": list(tests),
-               "selection": "focused" if args.case else ("extended" if args.extended else "smoke"),
+               "selection": label,
                "platform": "physical iOS" if args.device else "iOS Simulator",
                "Xcode": xcode, "XcodeGen": run("xcodegen", "--version"),
                "online_model": "not tested", "iCloud": "not tested", "production_signing": "not tested"}

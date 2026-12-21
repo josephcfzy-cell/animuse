@@ -173,12 +173,17 @@ enum MouthCorrection {
     }
 
     static func preview(_ c: Command, in p: Project) throws -> Preview {
-        let total = totalFrames(p)
-        guard (1...limit).contains(c.frameCount), c.startFrame >= 0, c.startFrame <= total - c.frameCount else {
-            throw Problem.frames
+        try preview(layerID:c.layerID,startFrame:c.startFrame,count:c.frameCount,in:p) { original,names in
+            try shapes(c,original:original,names:names)
         }
-        let span = c.startFrame..<(c.startFrame + c.frameCount)
-        guard let i = p.layerIndex(c.layerID) else { throw Problem.target }
+    }
+
+    private static func preview(layerID: UUID, startFrame: Int, count: Int, in p: Project,
+                                choose: ([Int],[String]) throws -> [Int]) throws -> Preview {
+        let total = totalFrames(p)
+        guard (1...limit).contains(count), startFrame >= 0, startFrame <= total-count else { throw Problem.frames }
+        let span = startFrame..<(startFrame+count)
+        guard let i = p.layerIndex(layerID) else { throw Problem.target }
         let layer = p.layers[i]
         try validate(layer: layer, range: span, project: p)
         let names = try layer.childIDs.map { id -> String in
@@ -188,7 +193,7 @@ enum MouthCorrection {
         let track = layer.anim.switchIndex
         let clock = p.frameClock
         let original = span.map { Int(track.value(at: clock.seconds($0))) }
-        let result = try shapes(c, original: original, names: names)
+        let result = try choose(original,names)
         let changed = original.indices.reduce(0) { $0 + (original[$1] == result[$1] ? 0 : 1) }
         return Preview(layerIndex: i, original: original, proposed: result, changed: changed)
     }
@@ -198,10 +203,32 @@ enum MouthCorrection {
     /// at high fps it could silently merge two adjacent phonemes into one.
     @discardableResult
     static func apply(_ c: Command, in p: inout Project) throws -> Int {
-        let plan = try preview(c, in: p)
-        guard plan.changed > 0 else { return 0 }
+        install(try preview(c,in:p),startFrame:c.startFrame,in:&p)
+    }
+
+    /// Externally timed explicit drawing slots, with the same driven-channel
+    /// and adjacent-key protection as retakes.
+    static func applyTimedSlots(layerID: UUID, startFrame: Int, slots: [Int], in p: inout Project) throws -> Int {
+        let plan = try preview(layerID:layerID,startFrame:startFrame,count:slots.count,in:p) { _,names in
+            guard slots.allSatisfy(names.indices.contains) else { throw Problem.shape }
+            return slots
+        }
+        return install(plan,startFrame:startFrame,in:&p)
+    }
+
+    static func applyTimedSlots(layerID: UUID, startFrame: Int, slots: [Int],
+                                retain: Set<Int>, in p: inout Project) throws -> Int {
+        let plan = try preview(layerID:layerID,startFrame:startFrame,count:slots.count,in:p) { _,names in
+            guard slots.allSatisfy(names.indices.contains) else { throw Problem.shape }
+            return slots
+        }
+        return install(plan,startFrame:startFrame,retain:retain,in:&p)
+    }
+
+    private static func install(_ plan: Preview,startFrame:Int,retain:Set<Int> = [],in p: inout Project) -> Int {
+        guard plan.changed > 0 || !retain.isEmpty else { return 0 }
         let i = plan.layerIndex, track = p.layers[i].anim.switchIndex
-        let span = c.startFrame..<(c.startFrame + c.frameCount)
+        let span = startFrame..<(startFrame+plan.proposed.count)
         let clock = p.frameClock, result = plan.proposed
         let start = clock.seconds(span.lowerBound)
         let end = min(p.duration, clock.seconds(span.upperBound))
@@ -216,7 +243,7 @@ enum MouthCorrection {
                 var old = track.keys[cursor]
                 old.value = Double(result[j])
                 keys.append(old)
-            } else if before != result[j] {
+            } else if before != result[j] || retain.contains(span.lowerBound+j) {
                 keys.append(Keyframe(time: t, value: Double(result[j]), easing: .linear))
             }
             before = result[j]

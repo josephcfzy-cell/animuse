@@ -36,8 +36,10 @@ struct VectorBucketSheet: View {
             }
         }
         switch mode {
-        case .vector: return "闭合路径直接着色；相交路径生成独立边界，不跟随源线。需要跟随直线请选「联动填色」。"
-        case .linked: return "在同层一个无填充凸轮廓与一条贯穿直线间点击。色块跟随节点动画，不增加锚点。直线移出或轮廓不再凸时暂隐。"
+        case .vector: return "闭合路径直接着色；相交路径生成独立边界，不跟随源线。需要跟随分界线请选「联动填色」。"
+        case .seam: return "点在单条开放轮廓内，支持简单直边凹形或凸曲线。共 1–32 笔，多笔须已联动端点。只为色块临时闭合首尾，不改原线；间距超过 2 局部像素或轮廓交叉时色块暂隐。"
+        case .ring: return "可在多个彼此分离的焊点闭环中选一个。只给点中的闭环着色，不补缝或增加锚点；该闭环失效时色块暂隐。"
+        case .linked: return "点选无填充线稿中的一侧。直线或共线线段可贯穿凸曲线或简单多边形；单段二次、三次贝塞尔可贯穿凸多边形。须有两个明确交点。色块跟随节点动画，歧义帧暂隐。"
         case .bake: return "点选一个联动色块，转成不再跟随源线的独立闭合路径。已有节点动画时不支持。"
         case .trace: return "点按本层的空白区域，沿可见描边和色块边界新增可编辑的闭合路径。"
         case .visible: return "以播放头处可见的矢量轮廓为边界，写入选中层底部。图像、遮罩、遮挡和透视请用画面描摹。"
@@ -206,7 +208,12 @@ struct VectorBucketSheet: View {
             } else {
                 let n = try VectorBucket.apply(layerID:layerID,seed:seed,gap:mode.takesGap ? gap : 0,
                                                color:mode == .bake ? "" : color,mode:mode,time:vm.currentTime,in:&copy)
-                message = mode == .linked ? "预演完成：色块跟随原线，不增加可编辑节点。" : mode.isRecolor ? "将替换 \(n) 个实色填充。" : "预演完成：\(n) 个矢量路径命令。"
+                if mode == .seam, let art = source?.art {
+                    let seam = try art.bucketSeam(Array(art.shapes.indices))
+                    message = String(format:"预演完成：首尾间距 %.3f 局部像素，色块跟随原线。不增加锚点或焊点。",seam.gap)
+                } else {
+                    message = [.linked,.ring].contains(mode) ? "预演完成：色块跟随原线，不增加可编辑节点。" : mode.isRecolor ? "将替换 \(n) 个实色填充。" : "预演完成：\(n) 个矢量路径命令。"
+                }
             }
             preview = try viewport(copy)
             proposed = copy; revision = vm.revision; epoch = vm.documentEpoch; time = vm.currentTime

@@ -99,6 +99,21 @@ func pointRigChecks() throws {
     near(firstAnchor(pointRigRead(revised,layer.id,frame:23).posed.shapes[0]).x,82)
     try saveHTML(revised,"RelayEdit")
     _=try saveRig(revised,"RelayEdit")
+
+    var fractional = q
+    var inserted = Track(defaultValue:0)
+    inserted.setKey(time:0,value:0,easing:.linear)
+    inserted.setKey(time:7.5/24,value:18,easing:.linear)
+    inserted.setKey(time:23.0/24,value:46,easing:.linear)
+    fractional.bones[0].anim.x = inserted
+    let sparse = try MohoOverlay.preview(fractional,original:url)
+    let reopened = sparse.output.preview.project.bones[0].anim.x
+    check(reopened.keys.count < 24)
+    for frame in 0..<24 {
+        let time = q.frameClock.seconds(frame)
+        near(reopened.value(at:time),inserted.value(at:time))
+    }
+
     // A real binding edit, *not* a transform on its pre-existing parent.
     // Include the seam in a multi-selection; only four native points change.
     var binding = q

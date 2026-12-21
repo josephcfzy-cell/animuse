@@ -54,7 +54,7 @@ struct ProductionTimelineSheet: View {
         } catch {
             issue = initial.audioArrangement?.clips.isEmpty == false && Int(length) != count
                 ? "已有时长绑定的混音编排。请保留原时长，将后续镜头作为独立工程合片。"
-                : "只能延长，至多 60 分钟，工程帧率须在 1–60 fps 之间。"
+                : "只能延长，至多 60 分钟，工程帧率须在 1–120 fps 之间。"
         }
     }
 
@@ -75,7 +75,7 @@ struct ProductionTimelineSheet: View {
                     .accessibilityIdentifier("production.length")
             }
             Picker("快速设定",selection:Binding(get:{Int(length) ?? 0},set:{length=String($0)})) {
-                let f = min(60,max(1,initial.frameRate))
+                let f = min(Double(FrameClock.editingRates.upperBound),max(1,initial.frameRate))
                 Text("自定义 / 当前").tag(Int(length) ?? 0)
                 ForEach(lengthChoices(rate: f), id: \.self) { m in
                     Text("\(m) 分钟").tag(Int(Double(m * 60) * f))

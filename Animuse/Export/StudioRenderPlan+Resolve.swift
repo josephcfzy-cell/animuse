@@ -3,6 +3,9 @@ import Foundation
 extension StudioRenderPlan {
     static func recipe(_ a:ActionSpec, in p:Project) throws -> MovieBatchPlan {
         guard valid(a), a.shape == "batch" else { throw MovieBatchPlan.Problem.badRequest }
+        if a.text == "svg" && p.camera.exposure?.active == true {
+            throw FrameDeliveryProblem.unsupported("快门合成或胶片颗粒")
+        }
         var plan = try MovieBatchPlan(project:p,first:Int(a.from),last:Int(a.to),scale:1,audio:a.hint == "sound")
         plan.chunk = Int(a.value); plan.companion = a.text
         return plan
@@ -23,12 +26,15 @@ extension StudioRenderPlan {
         let timeline = "帧钟 \(p.frameClock.label) · 总帧 \(frames) · 当前帧 \(at)"
         let policy = "离屏纹理：固定 \(pinned) · 按需 \(renderable - pinned) · 蒙版源 \(maskSources.count)"
         var particles = 0
+        let scoped = try CompositeMaskGraph.plan(p).particleLayers
         for layer in p.layers where layer.kind == .particle {
-            guard let ps = layer.particle, (0...65_535).contains(ps.count),
-                  (ps.scatterPoints?.count ?? 0) <= 65_535 else {
+            guard let ps = layer.particle else { throw FrameDeliveryProblem.unsupported("该粒子设置") }
+            let fixed = ps.scatterPoints?.count ?? 0
+            let burst = scoped.contains(layer.id) && fixed > 0 ? fixed : ps.count
+            guard (0...65_535).contains(burst), fixed <= 65_535 else {
                 throw FrameDeliveryProblem.unsupported("该粒子设置")
             }
-            particles += max(ps.count,ps.scatterPoints?.count ?? 0)
+            particles += max(burst,fixed)
             guard particles <= 100_000 else { throw FrameDeliveryProblem.unsupported("超过十万个粒子") }
         }
         // The inspection runs on the local editor actor. Bound aggregate work,

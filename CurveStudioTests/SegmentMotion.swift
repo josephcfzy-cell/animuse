@@ -124,3 +124,231 @@ do {
     try MotionFixture.prompt.write(to:folder.appendingPathComponent("commands.txt"),atomically:true,encoding:.utf8)
     print("PASS T09 REOPEN: editable project and 579 exact channel samples preserved; 3 evaluated HTML players.")
 }
+
+// Stagger is an outgoing time quantizer. It must not replace the base ease,
+// move neighboring keys, bake new keys, or erase other procedural motion.
+do {
+    let first = n
+    var source = try MotionFixture.project()
+    let row = TimelineChannel.layer(source.layers[0].id,.x)
+    var key = source.layers[0].anim.x.keys[1]
+    key.easing = .bezier; key.cp1 = Vec2(0.18,0.42); key.cp2 = Vec2(0.72,0.84)
+    key.curveWindow = Vec2(0.1,0.85); key.editorialLabel = .coral
+    source.layers[0].anim.x.keys[1] = key
+    let ref = TimelineKey(row:row,keyID:key.id)
+    let original = source.layers[0].anim.x
+    let vm = AppModel(); vm.project = source; vm.selectedKeys = [ref]
+    var draft = vm.startCurves(rows:[row],group:nil)
+    try draft.edit(.stagger(steps:4))
+    let edited = draft.state.project
+    var expected = source
+    expected.layers[0].anim.x.keys[1].motion = .stagger(steps:4)
+    check(edited == expected && vm.project == source)
+    draft.undo(); check(draft.state.project == source)
+    draft.redo(); try vm.commitCurves(draft,visible:[row])
+    check(vm.project == edited && vm.history.undoStack.count == 1)
+    var history = vm.history
+    check(history.undo(current:edited,time:0)?.0 == source)
+    check(history.redo(current:source,time:0)?.0 == edited)
+
+    let archive = out.appendingPathComponent("Stagger.animuse-pack")
+    try ProjectPack.save(edited,audioURL:nil,to:archive)
+    let reopened = try ProjectPack.load(Data(contentsOf:archive)).0
+    check(reopened == edited)
+    let overlay = reopened.layers[0].anim.x
+    let action = try ActionLibrary.capture(reopened,name:"阶梯动作",from:0,to:4)
+    check((try? ActionLibrary.capture(reopened,name:"残段",from:1,to:2)) == nil)
+    check(CurveStudio.inspect(reopened,at:1.375).contains("阶梯错动 4 级 · bezier"))
+    for f in 0...384 {
+        let t = Double(f)/96
+        let plateau = f >= 96 && f < 192 ? Double(f/24)/4 : t
+        let target = original.value(at:plateau)
+        check(overlay.value(at:t) == target)
+        check(action.layers[source.layers[0].id]?.x.value(at:t) == target)
+    }
+    check(overlay.value(at:1.249999) == key.value)
+    check(overlay.value(at:1.25) == original.value(at:1.25))
+    check(overlay.value(at:Double(2).nextDown) == original.value(at:1.75))
+    check(overlay.value(at:2) == original.keys[2].value)
+    check(MotionFixture.page(reopened) != MotionFixture.page(source))
+    var resized = reopened
+    try CurveStudio.edit(.stagger(steps:8),selection:[ref],in:&resized)
+    check(resized.layers[0].anim.x.value(at:1.375) == original.value(at:1.375))
+    try CurveStudio.edit(.stagger(steps:1),selection:[ref],in:&resized)
+    check(resized == source)
+    var legacy = reopened
+    try CurveStudio.edit(.easing(.linear),selection:[ref],in:&legacy)
+    check(legacy.layers[0].anim.x.keys[1].motion == nil)
+
+    // An independent integer-frame oracle on three rational NTSC clocks:
+    // per-step delay follows the segment length, never a fixed FPS or phase.
+    for rate in [24_000,30_000,60_000] {
+        for steps in [2,3,4,7,11,128] {
+            for offset in [0,31,999_999] {
+                func stamp(_ f:Int) -> Double { Double(offset+f) * 1001 / Double(rate) }
+                var left = Keyframe(time:stamp(0),value:0,easing:.easeIn)
+                left.motion = .stagger(steps:steps)
+                let span = steps*3
+                let track = Track(keys:[left,.init(time:stamp(span),value:1,easing:.linear)])
+                for f in 0...span {
+                    let q = Double(f/3)/Double(steps)
+                    check(abs(track.value(at:stamp(f))-q*q*q) < 1e-12)
+                }
+            }
+        }
+    }
+    for bad in [0,-1,129] {
+        reject(source) { _ = try CurveStudio.edit(.stagger(steps:bad),selection:[ref],in:&$0) }
+    }
+    for raw in [
+        #"{"mode":"stagger","a":1,"b":0,"seed":0}"#,
+        #"{"mode":"stagger","a":2.5,"b":0,"seed":0}"#,
+        #"{"mode":"stagger","a":129,"b":0,"seed":0}"#,
+        #"{"mode":"stagger","a":4,"b":0.1,"seed":0}"#,
+        #"{"mode":"stagger","a":4,"b":0,"seed":1}"#
+    ] { check((try? JSONDecoder().decode(SegmentMotion.self,from:Data(raw.utf8))) == nil) }
+    let terminal = TimelineKey(row:row,keyID:original.keys[3].id)
+    reject(source) { _ = try CurveStudio.edit(.stagger(steps:4),selection:[ref,terminal],in:&$0) }
+    reject(source) { _ = try CurveStudio.edit(.stagger(steps:1),selection:[ref],in:&$0) }
+    reject(reopened) { _ = try CurveStudio.edit(.stagger(steps:4),selection:[ref],in:&$0) }
+    for conflict in 0...6 {
+        var p = source
+        switch conflict {
+        case 0: p.layers[0].anim.x.keys[1].motion = .smooth
+        case 1: p.layers[0].anim.x.keys[1].motion = .cycle(back:1,gap:0)
+        case 2: p.layers[0].anim.x.keys[1].motion = .noise(amplitude:2,frequency:1,seed:0)
+        case 3: p.layers[0].anim.x.keys[1].easing = .segmentStep
+        case 4: p.layers[0].anim.x.isDiscrete = true
+        case 5: p.layers[0].anim.x.muted = true
+        default: p.layers[0].anim.x.modifier = .oscillate
+        }
+        reject(p) { _ = try CurveStudio.edit(.stagger(steps:8),selection:[ref],in:&$0) }
+    }
+    print("PASS T09 STAGGER: \(n-first) native, clock, archive, action, history and refusal checks.")
+}
+
+// Per-key rebound: preserve every byte of authored control data under the
+// effect, including a split curve window. No extra frame keys, no FPS dependency.
+do {
+    let initial = n
+    var base = try MotionFixture.project()
+    var key = base.layers[0].anim.x.keys[1]
+    key.easing = .bezier; key.cp1 = Vec2(0.22,0.05); key.cp2 = Vec2(0.7,0.85)
+    key.curveWindow = Vec2(0.2,0.87); key.editorialLabel = .turquoise
+    base.layers[0].anim.x.keys[1] = key
+    let row = TimelineChannel.layer(base.layers[0].id,.x)
+    let ref = TimelineKey(row:row,keyID:key.id)
+    let bounce = SegmentMotion.bounce(count:4,height:0.75)
+    let forward = SegmentMotion.elastic(amplitude:0.25,reverse:false)
+    let reverse = SegmentMotion.elastic(amplitude:0.25,reverse:true)
+    let original = base.layers[0].anim.x
+    let controller = AppModel(); controller.project = base; controller.selectedKeys = [ref]
+    var draft = controller.startCurves(rows:[row],group:nil)
+    try draft.edit(.rebound(bounce))
+    var expected = base; expected.layers[0].anim.x.keys[1].motion = bounce
+    check(draft.state.project == expected && controller.project == base)
+    try draft.edit(.rebound(reverse))
+    draft.undo(); check(draft.state.project == expected)
+    try controller.commitCurves(draft,visible:[row])
+    var history = controller.history
+    check(controller.project == expected && history.undo(current:expected,time:0)?.0 == base)
+    check(history.redo(current:base,time:0)?.0 == expected)
+
+    for (index,effect) in [bounce,forward,reverse].enumerated() {
+        var current = base
+        try CurveStudio.edit(.rebound(effect),selection:[ref],in:&current)
+        var unchanged = current; unchanged.layers[0].anim.x.keys[1].motion = nil
+        check(unchanged == base)
+        let archive = out.appendingPathComponent("Rebound-\(index).animuse-pack")
+        try ProjectPack.save(current,audioURL:nil,to:archive)
+        let opened = try ProjectPack.load(Data(contentsOf:archive)).0
+        check(opened == current && MotionFixture.page(opened) != MotionFixture.page(base))
+        let capture = try ActionLibrary.capture(opened,name:"曲段回弹",from:0,to:4)
+        check((try? ActionLibrary.capture(opened,name:"跨段截取",from:1,to:2)) == nil)
+        let track = opened.layers[0].anim.x
+        for f in 0...384 {
+            let t = Double(f)/96, v = track.value(at:t)
+            check(capture.layers[opened.layers[0].id]?.x.value(at:t) == v)
+            if t <= 1 || t >= 2 { check(v == original.value(at:t)) }
+        }
+        try CurveStudio.edit(.rebound(nil),selection:[ref],in:&current)
+        check(current == base)
+    }
+
+    // Closed-form apex and contact times, including unit ratio. For three
+    // quarter-height bounces the result also matches the old fixed ease.
+    for count in SegmentMotion.bounceCounts {
+        for factor in [0.1,0.25,0.75,1.0] {
+            let effect = SegmentMotion.bounce(count:count,height:factor)
+            let r = sqrt(factor)
+            func end(_ k:Int) -> Double {
+                if factor == 1 { return 1+2*Double(k) }
+                return 1+2*r*(1-pow(r,Double(k)))/(1-r)
+            }
+            let span = end(count)
+            check(effect.reboundValue(0) == 0 && effect.reboundValue(1) == 1)
+            for k in 1...count {
+                let midpoint = (end(k-1)+end(k))/(2*span)
+                check(abs(effect.reboundValue(end(k-1)/span)-1) < 1e-11)
+                check(abs(effect.reboundValue(midpoint)-(1-pow(factor,Double(k)))) < 1e-11)
+            }
+            for f in 0...480 {
+                let u = Double(f)/480, v = effect.reboundValue(u)
+                check((0...1).contains(v))
+                if count == 3 && factor == 0.25 { check(abs(v-Easing.easeOutBounce.apply(u)) < 1e-12) }
+            }
+        }
+    }
+    for (i,v) in [0.0,1.25,0.875,1.0625,0.96875,1.0].enumerated() {
+        let u = Double(i)/5
+        check(abs(forward.reboundValue(u)-v) < 1e-12 && abs(reverse.reboundValue(1-u)-(1-v)) < 1e-12)
+    }
+    for numerator in [24_000,30_000,60_000] {
+        func clock(_ index:Int) -> Double { Double(1500+index)*1001/Double(numerator) }
+        var a = Keyframe(time:clock(0),value:80,easing:.easeIn)
+        a.motion = reverse
+        let track = Track(keys:[a,.init(time:clock(100),value:20)])
+        check(abs(track.value(at:clock(80))-95) < 1e-10)
+        for i in 0...100 {
+            let u = Double(i)/100
+            check(abs(track.value(at:clock(i))-(20+60*forward.reboundValue(1-u))) < 1e-9)
+        }
+    }
+    for raw in [
+        #"{"mode":"customBounce","a":0,"b":0.75,"seed":0}"#,
+        #"{"mode":"customBounce","a":2.5,"b":0.75,"seed":0}"#,
+        #"{"mode":"customBounce","a":13,"b":0.75,"seed":0}"#,
+        #"{"mode":"customBounce","a":3,"b":1.01,"seed":0}"#,
+        #"{"mode":"customElastic","a":0,"b":0,"seed":0}"#,
+        #"{"mode":"customElastic","a":0.3,"b":0.5,"seed":0}"#,
+        #"{"mode":"customElastic","a":0.3,"b":1,"seed":8}"#
+    ] { check((try? JSONDecoder().decode(SegmentMotion.self,from:Data(raw.utf8))) == nil) }
+    let invalid:[SegmentMotion] = [.smooth,.stagger(steps:5),.bounce(count:-1,height:0.75),
+        .bounce(count:1,height:0.09),.bounce(count:3,height:.nan),
+        .elastic(amplitude:1.001,reverse:true),.elastic(amplitude:.infinity,reverse:false)]
+    for bad in invalid { reject(base) { _ = try CurveStudio.edit(.rebound(bad),selection:[ref],in:&$0) } }
+    let terminal = TimelineKey(row:row,keyID:original.keys[3].id)
+    reject(base) { _ = try CurveStudio.edit(.rebound(forward),selection:[ref,terminal],in:&$0) }
+    reject(base) { _ = try CurveStudio.edit(.rebound(nil),selection:[ref],in:&$0) }
+    for conflict in 0...6 {
+        var p = base
+        switch conflict {
+        case 0: p.layers[0].anim.x.keys[1].motion = .stagger(steps:4)
+        case 1: p.layers[0].anim.x.keys[1].motion = .smooth
+        case 2: p.layers[0].anim.x.keys[2].motion = .cycle(back:1,gap:0)
+        case 3: p.layers[0].anim.x.keys[1].easing = .segmentStep
+        case 4: p.layers[0].anim.x.isDiscrete = true
+        case 5: p.layers[0].anim.x.muted = true
+        default: p.layers[0].anim.x.modifier = .oscillate
+        }
+        reject(p) { _ = try CurveStudio.edit(.rebound(forward),selection:[ref],in:&$0) }
+    }
+    var alpha = base
+    alpha.layers[0].anim.opacity.keys = [.init(time:1,value:0),.init(time:2,value:1)]
+    let alphaRow = TimelineChannel.layer(alpha.layers[0].id,.opacity)
+    let opacity = TimelineKey(row:alphaRow,keyID:alpha.layers[0].anim.opacity.keys[0].id)
+    for effect in [forward,reverse] {
+        reject(alpha) { _ = try CurveStudio.edit(.rebound(effect),selection:[ref,opacity],in:&$0) }
+    }
+    print("PASS T09 REBOUND: \(n-initial) native, analytic, archive, action and rejection checks.")
+}

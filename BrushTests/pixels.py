@@ -106,3 +106,24 @@ for y in range(im.height):
         peak = max(peak, max(abs(a-b) for a,b in zip(observed,goal)))
         assert peak <= 1, (x,y,observed,goal)
 print(f"PASS D10 {im.width*im.height:,} pixels: hue, mask, dark luma, 90° rotation, peak premultiplied error {peak}/255")
+
+# The source knots at either end of these plateaux have the same opacity.
+# Median avoids testing an antialiased path boundary as if it were a knot.
+from statistics import median
+fade = open_frame('Freehand-Opacity')
+def sample_alpha(x, y):
+    return median(alpha(fade, i, y) for i in range(x - 10, x + 11))
+assert abs(sample_alpha(85, 110) - 92) <= 6
+assert abs(sample_alpha(367, 110) - 122) <= 6
+assert sample_alpha(226, 110) > 220
+assert sample_alpha(85, 124) > 75 and sample_alpha(85, 136) < 6
+print("PASS decoded HTML: independent pressure opacity on a fixed-width stroke")
+
+# The same authored stroke, differing only in its RGB response. Validate
+# all alpha bytes and interior colour plateaux from the decoded HTML/SVG.
+drift = open_frame('Freehand-Drift')
+assert drift.getchannel('A').tobytes() == fade.getchannel('A').tobytes()
+for x, expected in [(85, (92, 74, 237)), (367, (138, 77, 225))]:
+    observed = [median(drift.getpixel((i, 110))[ch] for i in range(x - 10, x + 11)) for ch in range(3)]
+    assert all(abs(a - b) <= 6 for a, b in zip(observed, expected)), (x, observed, expected)
+print("PASS decoded HTML: pressure pigment changes RGB without changing the alpha mask")

@@ -1,6 +1,21 @@
 import XCTest
 
 final class PhoneDeveloperUITests: XCTestCase {
+    func testAppearanceCanSwitchWithoutLeavingSettings() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-test-open", "settings", "-ui-test-paused"]
+        app.launch()
+        let picker = app.descendants(matching: .any).matching(identifier: "settings.appearance").firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 15))
+        for title in ["浅色", "深色", "跟随系统"] {
+            picker.tap()
+            let choice = app.buttons[title]
+            XCTAssertTrue(choice.waitForExistence(timeout: 5))
+            choice.tap()
+            XCTAssertTrue(picker.exists)
+        }
+    }
+
     func testDeveloperConsoleAndConfig() {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-test-open-settings", "-ui-test-paused"]

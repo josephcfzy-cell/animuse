@@ -77,13 +77,15 @@ enum VectorBrush {
     static func apply(layerID: UUID?, tip: Tip, points: [Vec2], pressure: [Double] = [],
                       width: Double, color: String = "#252937", spacing: Double = 1,
                       angle: Double = 0, seed: Int = 1, texture: String? = nil,
-                      imageStamp: ImageStamp? = nil, time: Double = 0,
+                      imageStamp: ImageStamp? = nil, pressureOpacity: Int = 0, fixedWidth: Bool = false,
+                      time: Double = 0,
                       in project: inout Project) throws -> UUID {
         guard time.isFinite, time >= 0, time <= project.duration, time < 86_400 else { throw Problem.parameters }
         guard !project.isPerspectiveCamera else { throw Problem.transform }
         guard layerID != nil || tip != .eraser else { throw Problem.layer }
         let paint = try footprint(tip: tip, points: points, pressure: pressure, width: width, color: color,
-                                  spacing: spacing, angle: angle, seed: seed, texture: texture, imageStamp: imageStamp)
+                                  spacing: spacing, angle: angle, seed: seed, texture: texture, imageStamp: imageStamp,
+                                  pressureOpacity: pressureOpacity, fixedWidth: fixedWidth)
         var draft = project
         var t = time
         let target: UUID
@@ -188,6 +190,9 @@ enum VectorBrush {
     private struct Dab {
         var p: Vec2
         var r: Double
+        // Source sample, not inferred from the eventual width. All other
+        // brushes keep this nil and retain their existing reduction rules.
+        var force: Double? = nil
         func lerp(_ other: Dab, _ u: Double) -> Dab {
             Dab(p: p.lerp(other.p,u), r: r + (other.r-r)*u)
         }
@@ -196,8 +201,9 @@ enum VectorBrush {
     /// Used by the live preview, Shelf's pressure test card, touch commit and AI.
     static func footprint(tip: Tip, points: [Vec2], pressure: [Double] = [], width: Double, color: String,
                           spacing: Double = 1, angle: Double = 0, seed: Int = 1, texture: String? = nil,
-                          imageStamp: ImageStamp? = nil) throws -> VectorArt {
-        guard (1...512).contains(points.count), points.allSatisfy(VectorPointAnimation.valid),
+                          imageStamp: ImageStamp? = nil, pressureOpacity: Int = 0, fixedWidth: Bool = false) throws -> VectorArt {
+        guard tip == .freehand || (pressureOpacity == 0 && !fixedWidth),
+              (1...512).contains(points.count), points.allSatisfy(VectorPointAnimation.valid),
               pressure.isEmpty || pressure.count == points.count, pressure.allSatisfy({ (0...1).contains($0) }),
               (1...256).contains(width), (0.25...4).contains(spacing), (-360...360).contains(angle),
               (0...1_000_000).contains(seed), colorIsValid(color) else { throw Problem.parameters }
@@ -207,7 +213,8 @@ enum VectorBrush {
             guard tip == .stamp ? validTexture(texture) : texture == nil else { throw Problem.texture }
         }
         if tip == .freehand {
-            return VectorArt(shapes:[try freehand(points,pressure:pressure,width:width,color:color,smooth:true,closed:false)])
+            return VectorArt(shapes:[try freehand(points,pressure:pressure,width:width,color:color,smooth:true,closed:false,
+                                                   pressureOpacity:pressureOpacity,fixedWidth:fixedWidth)])
         }
         var knots: [Dab] = []
         for (i, p) in points.enumerated() {
@@ -284,8 +291,11 @@ enum VectorBrush {
     /// coordinates are on a straight line. Mouse/stylus-neutral strokes keep
     /// the existing constant-width, simplified-path behaviour.
     static func freehand(_ points:[Vec2], pressure:[Double], width:Double, color:String,
-                         smooth:Bool, closed:Bool, guided:Bool = false) throws -> VectorShape {
-        guard (2...512).contains(points.count), points.allSatisfy(VectorPointAnimation.valid),
+                         smooth:Bool, closed:Bool, guided:Bool = false,
+                         pressureOpacity:Int = 0, fixedWidth:Bool = false) throws -> VectorShape {
+        guard (0...100).contains(pressureOpacity), !fixedWidth || pressureOpacity > 0,
+              pressureOpacity == 0 || (!closed && !guided && !pressure.isEmpty),
+              (2...512).contains(points.count), points.allSatisfy(VectorPointAnimation.valid),
               pressure.isEmpty || pressure.count == points.count,
               pressure.allSatisfy({ (0...1).contains($0) }), (1...256).contains(width),
               colorIsValid(color) else { throw Problem.parameters }
@@ -293,29 +303,43 @@ enum VectorBrush {
         let p = pressure.isEmpty ? Array(repeating:1.0,count:points.count) : pressure
         let pen = closed ? HexColor.darker(color,0.3) : color
         let fill = closed ? color : "#00000000"
-        if let lo = p.min(), let hi = p.max(), hi-lo < 0.012 {
+        let steady = (p.max() ?? 1) - (p.min() ?? 1) < 0.012
+        if pressureOpacity == 0 && steady {
             let reduced = guided ? points : PathBuilder.simplify(PathBuilder.decimate(points,minDistance:3),tolerance:2.5)
             guard reduced.count >= 2 else { throw Problem.parameters }
             let commands = guided ? Shapes.line(reduced[0],reduced[reduced.count-1]) : (smooth ? PathBuilder.smoothPath(reduced,closed:closed) : PathBuilder.polygonPath(reduced,closed:closed))
             return VectorShape(fillHex:fill,strokeHex:pen,strokeWidth:width*max(0.25,p.reduce(0,+)/Double(p.count)),commands:commands)
         }
+        // Keep the old low-variance width rule, but no longer throw away
+        // faint pressure variations when opacity is the channel being drawn.
+        let steadyWidth = width * max(0.25,p.reduce(0,+)/Double(p.count))
         var samples:[Dab] = []
         for (i,v) in points.enumerated() {
-            let dab = Dab(p:v,r:width*(0.16+0.84*p[i])*0.5)
+            let dynamic = steady ? steadyWidth : width*(0.16+0.84*p[i])
+            let dab = Dab(p:v,r:(fixedWidth ? width : dynamic)*0.5,force:pressureOpacity > 0 ? p[i] : nil)
             if let last = samples.last, last.p.distance(to:v) < 1e-6 {
                 samples[samples.count-1].r = max(last.r,dab.r)
+                if let force = dab.force { samples[samples.count-1].force = max(last.force ?? 0,force) }
             } else { samples.append(dab) }
         }
         let filtered = reduced(samples,tolerance:min(0.45,width*0.035))
         guard filtered.count >= 2 else { throw Problem.parameters }
         let path = filtered.map(\.p)
         let commands = smooth ? PathBuilder.smoothPath(path,closed:closed) : PathBuilder.polygonPath(path,closed:closed)
-        var source = VectorShape(fillHex:fill,strokeHex:pen,strokeWidth:width,commands:commands)
+        let baseWidth = steady && !fixedWidth ? steadyWidth : width
+        var source = VectorShape(fillHex:fill,strokeHex:pen,strokeWidth:baseWidth,commands:commands)
         let anchors = commands.indices.filter { commands[$0].endPoint != nil }
         guard anchors.count >= filtered.count else { throw Problem.complex }
         var ink = InkProfile()
         ink.stops = anchors.enumerated().map { i,c in
-            InkStop(command:c,width:2*filtered[i % filtered.count].r,hex:pen,time:nil)
+            let dab = filtered[i % filtered.count]
+            let capture = dab.force.map {
+                InkStop.Pressure(force:$0,strength:pressureOpacity,pigment:.init(source:pen))
+            }
+            return InkStop(command:c,width:2*dab.r,hex:capture?.applying(to:pen) ?? pen,time:nil,pressure:capture)
+        }
+        if pressureOpacity > 0 {
+            guard let summary = ink.pressureSummary, summary.maximum > 0 else { throw Problem.parameters }
         }
         source.ink = ink
         try VectorArt(shapes:[source]).validateInk()
@@ -394,7 +418,12 @@ enum VectorBrush {
                 let w = knots[i].p-knots[a].p
                 let s = length2 > 1e-10 ? max(0,min(1,w.dot(u)/length2)) : 0
                 let projected = knots[a].lerp(knots[b],s)
-                let error = max(projected.p.distance(to:knots[i].p),abs(projected.r-knots[i].r))
+                var error = max(projected.p.distance(to:knots[i].p),abs(projected.r-knots[i].r))
+                // Keep pressure excursions larger than half an alpha code
+                // at full response, even on a straight, fixed-width stroke.
+                if let l = knots[a].force, let r = knots[b].force, let f = knots[i].force {
+                    error = max(error, abs(l+(r-l)*s-f) * 510 * tolerance)
+                }
                 if error > largest { largest = error; index = i }
             }
             if index != a {
@@ -562,6 +591,11 @@ extension VectorBrush {
         var seed: Int = 1
         var texture = VectorBrush.sampleTexture
         var imageStamp: ImageStamp?
+        // Missing fields in existing favourites mean the legacy pen.
+        var pressureOpacity: Int?
+        var fixedWidth: Bool?
+        var activePressureOpacity: Int { tip == .freehand ? (pressureOpacity ?? 0) : 0 }
+        var activeFixedWidth: Bool { activePressureOpacity > 0 && fixedWidth == true }
         var activeImage: ImageStamp? { tip == .stamp ? imageStamp : nil }
         var stamp: String? { tip == .stamp && imageStamp == nil ? texture : nil }
 
@@ -570,20 +604,23 @@ extension VectorBrush {
                 && (0.25...4).contains(spacing) && (-360...360).contains(angle)
                 && (0...1_000_000).contains(seed)
                 && texture.utf8.count == 64 && texture.utf8.allSatisfy { (48...51).contains($0) }
+                && (0...100).contains(pressureOpacity ?? 0)
                 && imageStamp?.valid != false
                 && (tip != .stamp || imageStamp != nil || VectorBrush.validTexture(texture))
         }
 
         func preview(points: [Vec2], pressure: [Double]) throws -> VectorArt {
             try VectorBrush.footprint(tip:tip, points:points, pressure:pressure, width:width,
-                color:tip == .eraser ? "#F26B85" : color, spacing:spacing, angle:angle, seed:seed, texture:stamp, imageStamp:activeImage)
+                color:tip == .eraser ? "#F26B85" : color, spacing:spacing, angle:angle, seed:seed, texture:stamp,
+                imageStamp:activeImage,pressureOpacity:activePressureOpacity,fixedWidth:activeFixedWidth)
         }
 
         @discardableResult func apply(layerID: UUID?, points: [Vec2], pressure: [Double], time: Double,
                                       in p: inout Project) throws -> UUID {
             try VectorBrush.apply(layerID:layerID, tip:tip, points:points, pressure:pressure, width:width,
                                   color:color, spacing:spacing, angle:angle, seed:seed, texture:stamp,
-                                  imageStamp:activeImage,time:time, in:&p)
+                                  imageStamp:activeImage,pressureOpacity:activePressureOpacity,
+                                  fixedWidth:activeFixedWidth,time:time, in:&p)
         }
     }
 
@@ -597,8 +634,8 @@ extension VectorBrush {
                 && s.rangeOfCharacter(from:.controlCharacters) == nil
         }
         static func load(_ data: Data) -> [Preset] {
-            // 48 32x32 RGBA dabs: 5,464 base64 bytes each, plus JSON slash escaping.
-            guard data.count <= 576_000, let presets = try? JSONDecoder().decode([Preset].self,from:data),
+            // 48 64x64 RGBA dabs, bounded even with base64 slash escaping.
+            guard data.count <= 2_200_000, let presets = try? JSONDecoder().decode([Preset].self,from:data),
                   presets.count <= 48, Set(presets.map(\.id)).count == presets.count,
                   presets.allSatisfy({ validName($0.folder) && validName($0.name) && $0.recipe.valid })
             else { return [] }
@@ -613,6 +650,15 @@ extension VectorBrush {
         let recipe: Recipe
         let layer: UUID?
         let requireSelection: Bool
+
+        /// A finger has no force sensor. Disable only this gesture's capture,
+        /// not the user's active preset or the next Pencil gesture.
+        func withoutForceSensor() -> Touch {
+            var local = recipe
+            local.pressureOpacity = nil
+            return Touch(document:document,revision:revision,time:time,recipe:local,
+                         layer:layer,requireSelection:requireSelection)
+        }
     }
 }
 
@@ -636,7 +682,7 @@ extension VectorBrush {
         let width: Int
         let height: Int
         let pixels: Data
-        static let edges = [8,16,32]
+        static let edges = [8,16,32,64]
 
         private static func count(_ n:Int, _ longer:Int, _ edge:Int) -> Int {
             max(1,(n*edge + longer/2)/longer)

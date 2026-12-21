@@ -102,12 +102,76 @@ public enum Easing: String, Codable, CaseIterable, Hashable {
 /// interval, not document coordinates: moving a take and its source together
 /// (or capturing it in an action) preserves the cycle's phase.
 struct SegmentMotion: Codable, Hashable {
-    enum Mode: String, Codable { case neighborSmooth, rangeCycle, customNoise }
+    enum Mode: String, Codable { case neighborSmooth, rangeCycle, customNoise, stagger, customBounce, customElastic }
     let mode: Mode
     let a: Double, b: Double
     let seed: Int
 
     static let smooth = SegmentMotion(.neighborSmooth)
+    /// The count is per segment, not seconds or frames. One is the edit
+    /// command to remove the overlay and is never a saved mode.
+    static let staggerSteps = 2...128
+    static func stagger(steps:Int) -> Self { .init(.stagger,Double(steps)) }
+    var staggerCount:Int? {
+        guard mode == .stagger, let count = Int(exactly:a), Self.staggerSteps.contains(count),
+              b == 0, seed == 0 else { return nil }
+        return count
+    }
+    // Bounce: a = integer rebound count, b = successive height ratio.
+    // Elastic: a = first overshoot as a fraction of the authored delta,
+    // b = time reversal flag (0/1). These never use the noise seed.
+    static let bounceCounts = 1...12
+    static func bounce(count:Int, height:Double) -> Self { .init(.customBounce,Double(count),height) }
+    static func elastic(amplitude:Double, reverse:Bool) -> Self { .init(.customElastic,amplitude,reverse ? 1 : 0) }
+    var isRebound:Bool { mode == .customBounce || mode == .customElastic }
+
+    /// A normalized free fall followed by n parabolic flights. At constant
+    /// acceleration the duration of a full flight is twice the drop time
+    /// times sqrt(relative height). Accumulate rather than divide by 1-r:
+    /// scale 1 is valid, including near-unity values.
+    private func bounceValue(_ u:Double) -> Double {
+        guard let count = Int(exactly:a), Self.bounceCounts.contains(count) else { return u }
+        let ratio = sqrt(b)
+        var total = 1.0, width = 2.0
+        for _ in 0..<count { width *= ratio; total += width }
+        let time = u*total
+        if time <= 1 { return time*time }
+        var start = 1.0, height = 1.0
+        width = 2.0
+        for _ in 0..<count {
+            width *= ratio; height *= b
+            if time <= start+width {
+                let f = min(1,max(0,(time-start)/width))
+                return 1-4*height*f*(1-f)
+            }
+            start += width
+        }
+        return 1
+    }
+
+    /// C1 damped lobes. Successive extrema alternate across the target
+    /// with half the previous amplitude. The first peak is exact at 1/5;
+    /// reversal mirrors both axes, including the overshoot.
+    func reboundValue(_ u:Double) -> Double {
+        guard valid, isRebound, u > 0, u < 1 else { return u }
+        if mode == .customBounce { return bounceValue(u) }
+        let phase = (b == 1 ? 1-u : u)*5
+        let i = min(4,Int(phase))
+        let f = phase-Double(i), smooth = f*f*(3-2*f)
+        func extremum(_ n:Int) -> Double {
+            switch n {
+            case 0: return 0
+            case 1: return 1+a
+            case 2: return 1-0.5*a
+            case 3: return 1+0.25*a
+            case 4: return 1-0.125*a
+            default: return 1
+            }
+        }
+        let result = extremum(i)*(1-smooth)+extremum(i+1)*smooth
+        return b == 1 ? 1-result : result
+    }
+
     static func noise(amplitude:Double, frequency:Double, seed:Int) -> Self {
         .init(.customNoise,amplitude,frequency,seed)
     }
@@ -119,6 +183,11 @@ struct SegmentMotion: Codable, Hashable {
     var valid: Bool {
         switch mode {
         case .neighborSmooth: return a == 0 && b == 0 && seed == 0
+        case .stagger: return staggerCount != nil
+        case .customBounce:
+            guard let count = Int(exactly:a) else { return false }
+            return Self.bounceCounts.contains(count) && (0.1...1).contains(b) && seed == 0
+        case .customElastic: return (0.01...1).contains(a) && (b == 0 || b == 1) && seed == 0
         case .rangeCycle: return (0...86_400).contains(a) && b >= 0 && a-b >= 0.000001 && seed == 0
         case .customNoise: return (0.000001...100_000).contains(a) && (0.01...240).contains(b)
                                       && (0...2_147_483_647).contains(seed)
@@ -134,6 +203,9 @@ struct SegmentMotion: Codable, Hashable {
     func label(at t:Double) -> String {
         switch mode {
         case .neighborSmooth: return "邻键平滑"
+        case .stagger: return "阶梯错动 \(staggerCount ?? 0) 级"
+        case .customBounce: return "自定义弹跳 \(Int(exactly:a) ?? 0)次 高度比\(b)"
+        case .customElastic: return "自定义弹性 幅度\(a) " + (b == 1 ? "反向" : "正向")
         case .rangeCycle: return "回指循环 \(t-a)–\(t-b)秒"
         case .customNoise: return "自定义噪声 幅度\(a) 频率\(b)Hz 种子\(seed)"
         }
@@ -306,6 +378,18 @@ public struct Track: Codable, Hashable {
             if let motion, motion.valid {
                 switch motion.mode {
                 case .neighborSmooth: return neighborValue(index,phase:phase)
+                case .customBounce, .customElastic:
+                    return k.value+(next.value-k.value)*motion.reboundValue(phase)
+                case .stagger:
+                    // Quantize *time*, not the value: the existing ease,
+                    // handles and split window still shape each plateau.
+                    // Exact rational frame boundaries can arrive a few ULP
+                    // early. Never round onto the next key until its time.
+                    let count = motion.a
+                    let tolerance = min(1e-8, 8 * max(t.ulp,k.time.ulp,next.time.ulp) * count / duration)
+                    let step = min(count-1, floor(phase*count + tolerance))
+                    guard step > 0 else { return k.value }
+                    return k.value + (next.value-k.value)*k.curveValue(step/count)
                 case .customNoise:
                     let center = k.value+(next.value-k.value)*phase
                     return center + motion.noiseValue(elapsed:t-k.time,remaining:next.time-t)
@@ -382,19 +466,16 @@ public struct Track: Codable, Hashable {
         }
     }
 
-    public func key(at t: Double, tolerance: Double = 0.02) -> Keyframe? {
+    public func key(at t: Double, tolerance: Double = 1e-8) -> Keyframe? {
         keys.min(by: { abs($0.time - t) < abs($1.time - t) }).flatMap { abs($0.time - t) <= tolerance ? $0 : nil }
     }
 
-    /// Insert or replace (within 1/60 s). Non-finite input is ignored so a bad plan cannot poison the track.
+    /// Authoring is timestamp-exact, not display-refresh dependent. A 1/60 s
+    /// radius silently deleted adjacent frames at 60–120 Hz. Pointer hit
+    /// testing can still request a larger explicit tolerance via key(at:).
     public mutating func setKey(time: Double, value: Double, easing: Easing = .easeInOut, cp1: Vec2? = nil, cp2: Vec2? = nil) {
         guard time.isFinite, value.isFinite, time >= 0, time < 1_000_000 else { return }
-        // Prefer the exact key even when an earlier key is less than one frame
-        // away (e.g. two manually placed keys around a cut).
-        let near = keys.firstIndex(where: { abs($0.time - time) < 1.0 / 60.0 })
-        if let first = near {
-            let i = abs(keys[first].time - time) <= 1e-8 ? first :
-                (keys[first...].firstIndex(where: { abs($0.time - time) <= 1e-8 }) ?? first)
+        if let i = keys.firstIndex(where: { abs($0.time - time) <= 1e-8 }) {
             keys[i].value = value
             keys[i].easing = easing
             keys[i].curveWindow = nil
@@ -423,8 +504,8 @@ public struct Track: Codable, Hashable {
         guard let i = keys.firstIndex(where: { $0.id == id }) else { return }
         var k = keys[i]
         keys.remove(at: i)
-        keys.removeAll { abs($0.time - time) < 1.0 / 120.0 }
         k.time = max(0, time)
+        keys.removeAll { abs($0.time - k.time) <= 1e-8 }
         keys.append(k)
         keys.sort { $0.time < $1.time }
     }

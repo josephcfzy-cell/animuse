@@ -23,6 +23,7 @@ enum StudioDynamicsReadback {
             let name = p.layer(e.source).map { StudioDiscovery.label($0.name) } ?? "?"
             return "\(name):\(e.operation.rawValue):\(e.inverted ? "invert" : "normal"):\(e.opacity)"
                 + (e.excludeStrokes == true ? ":fill（排除描边）" : "")
+                + (e.composited == true ? ":composite（组合成 Alpha）" : "")
                 + (e.expandPixel == true ? ":expand（外扩一像素）" : "")
         }
         var summary = names.joined(separator:" → ")
@@ -150,10 +151,21 @@ enum StudioDynamicsReadback {
             let rows = layers.compactMap { follow($0,in:p,sample:sample.pathSamples[$0.id]) }
             return "引导位置和方向 @\(time)s · 不包含图层自身偏移\n" + list(Array(rows),"")
         case "bucket":
-            guard let l = StudioActions.exactLayer(a.target,in:p),
-                  let sample = try? VectorBucket.sample(layerID:l.id,seed:Vec2(a.x,a.y),time:time,in:p),
-                  StudioSuite.color(sample.color,alpha:true) else { return "未找到唯一可取色的矢量图层或命中纯色。请检查名称和局部内点。" }
-            return "vector_bucket \(StudioDiscovery.label(l.name)) @\(time)s · (\(a.x),\(a.y)) · 形状 \(sample.index) · \(sample.color) · 同色 \(sample.matches) 处"
+            let missing = "未找到唯一可取色的矢量图层或命中纯色。请检查名称和局部内点。"
+            guard let l = StudioActions.exactLayer(a.target,in:p) else { return missing }
+            var status = ""
+            if let art = l.vectorArt(at:time,samplingPaint:false),
+               let slot = art.shapes.firstIndex(where:{ $0.bucketRole == .seam }),
+               let seam = try? art.bucketSeam(art.shapes.indices.filter { art.shapes[$0].bucketRole == .rim }),
+               let view = try? art.resolvingBucketRegions() {
+                let state = view.shapes[slot].commands.isEmpty ? "色块暂隐" : "轮廓有效"
+                status = String(format:" · 微缝原线填色：首尾 %.3f 局部像素，%@",seam.gap,state)
+            }
+            guard let sample = try? VectorBucket.sample(layerID:l.id,seed:Vec2(a.x,a.y),time:time,in:p),
+                  StudioSuite.color(sample.color,alpha:true) else {
+                return status.isEmpty ? missing : "未命中可取色的纯色"+status
+            }
+            return "vector_bucket \(StudioDiscovery.label(l.name)) @\(time)s · (\(a.x),\(a.y)) · 形状 \(sample.index) · \(sample.color) · 同色 \(sample.matches) 处"+status
         default: return nil
         }
     }

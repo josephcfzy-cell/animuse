@@ -7,8 +7,9 @@ enum StudioActions {
     Native studio tools (use exact names, not guesses; if ambiguous ask, actions=[]). For these tools only, identify duplicate names in project insertion order with #1, #2, etc. only when explicitly specified, e.g. head#2.
     Editor only, never combine these seven tools with export, app effects, project, import or external sources:
     - rig_set: target new group name, switchTo comma-separated existing distinct bone roots (2...16, first default). Static. No overlapping members within a set; nested groups must be contained within one existing branch. rig_cut: target existing group, switchTo member root at start.
-    - rig_duplicate: only if explicitly asked to copy a rig. target existing branch, switchTo unique new root name, text group name (same as original group if present), start. One copy per request. Duplicate selects an editable copy, NOT a newly drawn view.
-    - plane_depth: target layer, value 2...100 metres OR shape inherit. Static; enables depth. An isolated group anchors its external slot, while children retain individual projected depths. multiplane: static shape on|off or shape aperture (value 0...36) or perspective (value 0...1).
+    - rig_duplicate: only if explicitly asked to copy a rig. target existing branch, switchTo unique new root name, text group name (same as original group if present), start. One copy per request. Duplicate selects an editable copy, NOT a newly drawn view. It does not copy Action placements. A placement driving copied tracks at the cut blocks duplication; do not mute or retime it automatically.
+    - plane_depth: target layer, value 2...100 metres OR shape inherit. Static; enables depth. An isolated group anchors its external slot, while children retain individual projected depths. Alternatively ONLY standalone 图层纵深 NAME 第F至G帧 到D米: shape travel, target NAME, from F and to G absolute zero-based integer frames, value D metres. Linear; hold before and after; no overwrite. On existing travel, 图层纵深 NAME 第F帧 加键到D米 / 改键到D米 / 删键 uses shape addStop / editStop / dropStop respectively, target NAME, from F, value D except omit value for dropStop. Never substitute an operation. 2–16 keys; first fixed. 移除图层纵深 NAME uses shape removeTravel and target only. Requires active multiplane to write, local unbound root art, no masks. Use inspect_layer_pose at time 0 on target before and after.
+    - multiplane: static shape on|off, distance (sort by 3D eye-to-transformed-layer-origin distance) or depth (restore Z order); sorting enables depth and never changes focus. Or shape aperture (value 0...36) or perspective (value 0...1). For a local isolated group only, set target=group and shape distance|depth|authored|inherit to control its child order, not its own slot. Finite-pupil masked optics require the exact standalone order command and the verify_with readback; real distance is re-evaluated per raw pupil ray on this raster backend.
     - rack_focus: animate focus in metres to value 2...100 OR to target layer depth. Optional from metres else current. start, duration, ease. Requires nonzero legacy aperture or a valid depth_lens.
     - follow_path: bake target unbound layer pivot (shape layer) or root bone head (shape root) along switchTo single static vector stroke, same parent, duration <=30. Optional hint tangent on layers, rotate offset degrees. from/to normalized along stroke e.g. 1 to 0 reverse. Use ease linear for constant speed.
     Never run linked asset refresh or a render queue via chat. Only propose a split sequence for saved layer comps as specified below.
@@ -62,6 +63,51 @@ enum StudioActions {
     }
     static func exactLayer(_ name: String, in p: Project) -> Layer? {
         resolve(name, in: p.layers, id: \.id, label: \.name, aliases: [:])
+    }
+    static func exactRigSource(_ name:String, in p:Project) -> Layer? {
+        // Copied children intentionally have the same display names as the
+        // original. Resolve unique top-level identity before testing rig
+        // capability; a selected cached actor is addressed by its file
+        // wrapper, never a nested child, ordinal, fuzzy alias or live copy.
+        let target = name.trimmingCharacters(in:.whitespacesAndNewlines)
+        if let id = UUID(uuidString:target) {
+            guard let candidate = p.layer(id), p.mayReferenceRig(candidate) else { return nil }
+            return candidate
+        }
+        let candidates = p.layers.filter { $0.parentID == nil && $0.name == target }
+        guard candidates.count == 1, let candidate = candidates.first, p.mayReferenceRig(candidate) else { return nil }
+        return candidate
+    }
+    static func exactLiveRig(_ target:String, in p:Project) -> LinkedScene? {
+        let literal = target.trimmingCharacters(in:.whitespacesAndNewlines)
+        let matches = p.liveRigReferences.filter { link in
+            if let id = UUID(uuidString:literal) { return link.groupID == id }
+            return p.layer(link.groupID)?.name == literal
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+    static func exactLiveRigSourceBone(_ target:String, of link:LinkedScene, in p:Project) -> UUID? {
+        let literal = target.trimmingCharacters(in:.whitespacesAndNewlines)
+        if let id = UUID(uuidString:literal) { return link.bones[id] != nil && p.bone(id) != nil ? id : nil }
+        let matches = link.bones.keys.filter { p.bone($0)?.name == literal }
+        return matches.count == 1 ? matches.first : nil
+    }
+    static func exactLiveRigSourceLayer(_ target:String, of link:LinkedScene, in p:Project) -> UUID? {
+        let literal = target.trimmingCharacters(in:.whitespacesAndNewlines)
+        if let id = UUID(uuidString:literal) { return link.layers[id] != nil && p.layer(id) != nil ? id : nil }
+        let matches = link.layers.keys.filter { p.layer($0)?.name == literal }
+        return matches.count == 1 ? matches.first : nil
+    }
+    static func exactLiveRigSourceDrawing(_ target:String, under parent:Layer, of link:LinkedScene,
+                                          in p:Project) -> Layer? {
+        guard VectorSwitchInterpolation.ordinary(parent), link.layers[parent.id] != nil else { return nil }
+        let literal = target.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard Int(literal) == nil else { return nil }
+        let id = UUID(uuidString:literal)
+        let candidates = parent.childIDs.compactMap { p.layer($0) }.filter { child in
+            child.parentID == parent.id && link.layers[child.id] != nil && (id.map { $0 == child.id } ?? (child.name == literal))
+        }
+        return candidates.count == 1 ? candidates.first : nil
     }
     static func bone(_ name: String, in p: Project) -> Bone? {
         resolve(name, in: p.bones, id: \.id, label: \.name, aliases: boneNames)
@@ -169,8 +215,8 @@ enum StudioActions {
         return "smart bone \(rawKind)"
     }
 
-    /// Write an exact window, leaving keys outside it intact. setKey's 1/60 s merge radius
-    /// would otherwise eat adjacent frames at 60/120 fps. Reuse key identity at exact matches.
+    /// Write an exact window, leaving keys outside it intact. Reuse key identity at
+    /// exact matches, including keys authored at high sample rates.
     static func replace(_ keys: [Keyframe], in track: inout Track) {
         guard let first = keys.first, let last = keys.last else { return }
         var ids = [Double: UUID]()

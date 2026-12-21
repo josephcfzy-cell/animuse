@@ -13,6 +13,7 @@ enum MohoExchange {
     static let member = "Project.mohoproj"
     static let maxBytes = 32 * 1_048_576
     static let maxJSON = 16 * 1_048_576
+    static let maxJSONDepth = 96, maxJSONNodes = 1_200_000
 
     struct Draft {
         var project: Project
@@ -42,16 +43,18 @@ enum MohoExchange {
     }
 
     enum Problem: LocalizedError {
-        case limit, format, container, inflate, malformed, empty, changed
+        case limit, format, container, inflate, malformed, empty, changed, compositeMatte, planeTravel
         var errorDescription: String? {
             switch self {
-            case .limit: return "超出安全限制：文件 32 MiB、工程 JSON 16 MiB、画布 8192、时长 120 秒，或几何/关键帧过多。"
+            case .limit: return "超出安全限制：文件 32 MiB、工程 JSON 16 MiB、画布 8192、时长 \(MohoPreflight.exchangeSeconds) 秒（按完整画格计），或几何/关键帧过多。"
             case .format: return "请选择 Moho 12 及之后的 .moho 或 Project.mohoproj。暂不读取 .anme。"
             case .container: return "工程压缩包损坏、加密或缺少唯一的 Project.mohoproj。"
             case .inflate: return "工程压缩数据无效或当前环境不支持 DEFLATE。"
             case .malformed: return "工程数据不完整，或图形、关键帧、层级结构不受支持。"
             case .empty: return "没有可转换的矢量形状或骨骼。未写入工程。"
             case .changed: return "当前工程已切换或修改，请重新预览。"
+            case .planeTravel: return "Moho 交换暂不支持图层纵深移动；未生成文件，请保留 Animuse 工程或交付成片。"
+            case .compositeMatte: return "此工程含组合成蒙版，Moho 交换无法无损写入。未生成文件；请保留 Animuse 工程或改用成片交付。"
             }
         }
     }
@@ -135,7 +138,9 @@ enum MohoExchange {
 
     static func prepared(_ bytes: Data, overlay: Bool = false) throws -> (Data, Object, Int) {
         guard bytes.count <= maxBytes else { throw Problem.limit }
-        let json = bytes.starts(with: [0x50, 0x4b]) ? try extract(bytes, overlay: overlay) : Data(bytes)
+        let zipped = bytes.starts(with: [0x50, 0x4b])
+        if overlay && zipped { _ = try OriginalPackage(bytes) }
+        let json = zipped ? try extract(bytes) : Data(bytes)
         guard !json.isEmpty, json.count <= maxJSON else { throw Problem.limit }
         // Limit the object graph before Foundation allocates millions of tiny
         // arrays, and reject deep input before descending into nested layers.
@@ -152,7 +157,7 @@ enum MohoExchange {
             case 0: throw Problem.format
             default: continue
             }
-            guard (0...96).contains(depth), nodes <= 1_200_000 else { throw Problem.limit }
+            guard (0...maxJSONDepth).contains(depth), nodes <= maxJSONNodes else { throw Problem.limit }
         }
         guard let doc = try? JSONSerialization.jsonObject(with: json) as? Object,
               doc["mime_type"] as? String == mime, doc["major_version"] as? Int == 1,
@@ -160,7 +165,14 @@ enum MohoExchange {
         return (json, doc, version)
     }
 
+    static func requireRepresentableMatte(_ project: Project) throws {
+        guard !project.layers.contains(where:{ $0.planeTravel != nil }) else { throw Problem.planeTravel }
+        guard CompositeMaskGraph.sources(in:project.layers).isEmpty else { throw Problem.compositeMatte }
+    }
+
     static func encode(_ project: Project, includeProduction: Bool = false) throws -> Output {
+        try requireRepresentableMatte(project)
+        try MohoPreflight.checkFullTurns(project)
         try MohoPreflight.checkLiveBuckets(project)
         try ProjectFile.validate(project)
         let writer = MohoWriter(project)
@@ -174,9 +186,25 @@ enum MohoExchange {
         guard json.count <= maxJSON else { throw Problem.limit }
         let bytes = try archive(json)
         var preview = try decode(bytes, name: project.name)
+        try verifyVisibility(project, readback: preview.project)
         preview.notes = Array(Set(preview.notes).union(writer.notes)).sorted()
         preview.receipt = MohoPreflight.inspect(project, includeProduction: includeProduction, output: preview.structure)
         return Output(bytes: bytes, preview: preview)
+    }
+
+    /// The plan checks Double arithmetic; the preview also sees the actual
+    /// serialized numbers and channel associations. Imported bone IDs are
+    /// fresh, so compare slots in the writer's single skeleton, not UUIDs.
+    static func verifyVisibility(_ source: Project, readback: Project) throws {
+        for layer in source.layers where MohoPreflight.supportsSmartVisibility(layer, in: source) {
+            guard let original = layer.smartChannels?.first(where: { $0.property == .layerVisibility }),
+                  let copy = readback.layer(layer.id)?.smartChannels?.first(where: { $0.property == .layerVisibility }),
+                  let driver = source.boneIndex(original.driver), readback.boneIndex(copy.driver) == driver,
+                  copy.stops.count == original.stops.count,
+                  zip(original.stops, copy.stops).allSatisfy({
+                      abs($0.angle - $1.angle) <= 1e-12 && $0.delta == $1.delta && $1.incoming?.hold == true
+                  }) else { throw MohoPreflight.GateProblem.readback }
+        }
     }
 
     static func archive(_ json: Data) throws -> Data {
@@ -191,7 +219,7 @@ enum MohoExchange {
 
     // Read only the bounded JSON entry. Do not inflate the thumbnail, assets
     // or unknown members, including entries containing traversal sequences.
-    private static func extract(_ input: Data, overlay: Bool) throws -> Data {
+    private static func extract(_ input: Data) throws -> Data {
         let b = input.startIndex == 0 ? input : Data(input)
         func u16(_ i: Int) -> Int { ZipReader.u16(b, i) }
         func u32(_ i: Int) -> Int { ZipReader.u32(b, i) }
@@ -211,12 +239,7 @@ enum MohoExchange {
             let next = i + n + u16(pos + 30) + u16(pos + 32)
             guard next <= end else { throw Problem.container }
             defer { pos = next }
-            guard b[i..<(i+n)] == target else {
-                // Stale preview.jpg is not part of the editable document.
-                // Reject any other resources instead of silently losing them.
-                if overlay && b[i..<(i+n)] != Data("preview.jpg".utf8) { throw MohoOverlay.Failure.members }
-                continue
-            }
+            guard b[i..<(i+n)] == target else { continue }
             let local = u32(pos + 42), method = u16(pos + 10), flags = u16(pos + 8)
             let packed = u32(pos + 20), size = u32(pos + 24), crc = u32(pos + 16)
             guard found == nil, u16(pos + 34) == 0, flags & ~0x080e == 0,
@@ -240,6 +263,145 @@ enum MohoExchange {
         }
         guard pos == end, let found else { throw Problem.container }
         return found
+    }
+
+    /// Keep native resources opaque. Only the Project.mohoproj entry is
+    /// rebuilt; resource bytes, compression, names and per-entry metadata are
+    /// copied verbatim. No member is extracted to the filesystem.
+    static func replacingProject(in original:Data, before:Data, after:Data) throws -> Data {
+        guard original.starts(with:[0x50,0x4b]) else { return try archive(after) }
+        let source = try OriginalPackage(original)
+        guard before != after else { return original }
+        let replacement = try OriginalPackage(archive(after))
+        guard let project = replacement.entries.first else { throw Problem.container }
+        var output = Data(), directory = Data(), count = 0
+        func append(_ row:OriginalPackage.Entry, from package:OriginalPackage) {
+            let offset = UInt32(output.count)
+            output.append(package.bytes[row.local])
+            var central = Data(package.bytes[row.central])
+            var address = Data()
+            address.appendLE(offset)
+            central.replaceSubrange(42..<46,with:address)
+            directory.append(central)
+            count += 1
+        }
+        for entry in source.entries {
+            // A thumbnail becomes stale after a project edit.
+            if entry.name.lowercased() == "preview.jpg" { continue }
+            if entry.name == member { append(project,from:replacement) }
+            else { append(entry,from:source) }
+        }
+        let offset = UInt32(output.count)
+        output.append(directory)
+        output.appendLE(UInt32(0x06054b50))
+        output.appendLE(UInt16(0)); output.appendLE(UInt16(0))
+        output.appendLE(UInt16(count)); output.appendLE(UInt16(count))
+        output.appendLE(UInt32(directory.count)); output.appendLE(offset)
+        output.appendLE(UInt16(source.comment.count))
+        output.append(source.comment)
+        guard output.count <= maxBytes else { throw Problem.limit }
+        let readback = try OriginalPackage(output)
+        let originalResources = source.entries.filter { $0.name != member && $0.name.lowercased() != "preview.jpg" }
+        let writtenResources = readback.entries.filter { $0.name != member }
+        guard originalResources.map(\.name) == writtenResources.map(\.name),
+              zip(originalResources,writtenResources).allSatisfy({
+                  let sourceRecord = source.bytes[$0.0.central]
+                  let outputRecord = readback.bytes[$0.1.central]
+                  return source.bytes[$0.0.local] == readback.bytes[$0.1.local] &&
+                      sourceRecord.prefix(42) == outputRecord.prefix(42) &&
+                      sourceRecord.dropFirst(46) == outputRecord.dropFirst(46)
+              }), try extract(output) == after else { throw MohoOverlay.Failure.verification }
+        return output
+    }
+
+    private struct OriginalPackage {
+        struct Entry {
+            let name:String
+            let local:Range<Int>
+            let central:Range<Int>
+        }
+        let bytes:Data
+        let entries:[Entry]
+        let comment:Data
+
+        init(_ input:Data) throws {
+            let b = Data(input)
+            func u16(_ i:Int) -> Int { ZipReader.u16(b,i) }
+            func u32(_ i:Int) -> Int { ZipReader.u32(b,i) }
+            let last = b.count-22
+            guard last >= 0, b.count <= MohoExchange.maxBytes,
+                  let end = stride(from:last,through:max(0,last-65535),by:-1).first(where:{
+                      u32($0) == 0x06054b50 && $0+u16($0+20) == last
+                  }) else { throw Problem.container }
+            let start = u32(end+16), count = u16(end+10)
+            guard (1...256).contains(count), count == u16(end+8), u32(end+4) == 0,
+                  start+u32(end+12) == end else { throw Problem.container }
+            var pos = start, rows:[Entry] = [], names = Set<String>()
+            for _ in 0..<count {
+                guard pos+46 <= end, u32(pos) == 0x02014b50, u16(pos+34) == 0 else { throw Problem.container }
+                let n = u16(pos+28), next = pos+46+n+u16(pos+30)+u16(pos+32)
+                guard n > 0, next <= end else { throw Problem.container }
+                let nameBytes = b[(pos+46)..<(pos+46+n)]
+                guard let name = String(data:nameBytes,encoding:.utf8), Self.safeName(name),
+                      names.insert(Self.pathKey(name)).inserted
+                else { throw MohoOverlay.Failure.members }
+                let flags = u16(pos+8), method = u16(pos+10), offset = u32(pos+42)
+                let crc = u32(pos+16), packed = u32(pos+20), size = u32(pos+24)
+                let fileType = (u32(pos+38) >> 16) & 0xf000
+                guard [0,0x4000,0x8000].contains(fileType), flags & ~0x080e == 0,
+                      method == 0 || method == 8, size < Int(UInt32.max),
+                      offset+30+n <= start, u32(offset) == 0x04034b50,
+                      u16(offset+6) == flags, u16(offset+8) == method, u16(offset+26) == n,
+                      b[(offset+30)..<(offset+30+n)] == nameBytes else { throw Problem.container }
+                let lower = offset+30+n+u16(offset+28), upper = lower+packed
+                guard upper <= start, method != 0 || packed == size else { throw Problem.container }
+                if method == 0, Int(ZipCRC32.checksum(b[lower..<upper])) != crc { throw Problem.container }
+                var stop = upper
+                if flags & 8 != 0 {
+                    // A signature is optional; a CRC can itself equal it.
+                    func matches(_ i:Int) -> Bool {
+                        i+12 <= start && u32(i) == crc && u32(i+4) == packed && u32(i+8) == size
+                    }
+                    if upper+16 <= start && u32(upper) == 0x08074b50 && matches(upper+4) { stop += 16 }
+                    else if matches(upper) { stop += 12 }
+                    else { throw Problem.container }
+                } else {
+                    guard u32(offset+14) == crc, u32(offset+18) == packed, u32(offset+22) == size else {
+                        throw Problem.container
+                    }
+                }
+                rows.append(.init(name:name,local:offset..<stop,central:pos..<next))
+                pos = next
+            }
+            let ordered = rows.map(\.local).sorted { $0.lowerBound < $1.lowerBound }
+            let files = Set(rows.filter { !$0.name.hasSuffix("/") }.map { Self.pathKey($0.name) })
+            guard rows.allSatisfy({ entry in
+                let path = Self.pathKey(entry.name)
+                return path.indices.filter { path[$0] == "/" }.allSatisfy { !files.contains(String(path[..<$0])) }
+            }) else { throw MohoOverlay.Failure.members }
+            guard pos == end, rows.filter({ $0.name == MohoExchange.member }).count == 1,
+                  zip(ordered,ordered.dropFirst()).allSatisfy({ $0.0.upperBound <= $0.1.lowerBound })
+            else { throw Problem.container }
+            bytes = b
+            entries = rows
+            comment = Data(b[(end+22)..<b.count])
+        }
+
+        private static func pathKey(_ name:String) -> String {
+            let path = name.hasSuffix("/") ? String(name.dropLast()) : name
+            return path.precomposedStringWithCanonicalMapping.lowercased()
+        }
+
+        private static func safeName(_ name:String) -> Bool {
+            let path = name.hasSuffix("/") ? String(name.dropLast()) : name
+            let components = path.split(separator:"/",omittingEmptySubsequences:false)
+            return !path.isEmpty && !path.contains("\\") && !path.contains(":") &&
+                path.rangeOfCharacter(from:.controlCharacters) == nil &&
+                components.allSatisfy {
+                    !$0.isEmpty && !$0.hasSuffix(".") && !$0.hasSuffix(" ") &&
+                    !["lua","luac","lnk","command","sh","exe","bat"].contains((String($0) as NSString).pathExtension.lowercased())
+                }
+        }
     }
 
     private static func unpack(_ raw: Data, _ size: Int) throws -> Data {

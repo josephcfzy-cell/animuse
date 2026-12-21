@@ -1,6 +1,24 @@
 import Foundation
 
 extension StudioDynamics {
+    static func gripOffsets(_ text:String,count:Int) -> [Vec2]? {
+        guard (2...4).contains(count),text.utf8.count <= 180 else { return nil }
+        let pairs = text.components(separatedBy:" ")
+        guard pairs.count == count else { return nil }
+        var result:[Vec2] = []
+        for pair in pairs {
+            let fields = pair.components(separatedBy:",")
+            guard fields.count == 2,fields.allSatisfy({ field in
+                !field.isEmpty && field.utf8.count <= 20 &&
+                field.utf8.allSatisfy({ $0 == 43 || $0 == 45 || $0 == 46 || (48...57).contains($0) })
+            }),let x = Double(fields[0]),let y = Double(fields[1]),abs(x) <= 1e6,abs(y) <= 1e6 else { return nil }
+            let v = Vec2(x,y)
+            guard !result.contains(v) else { return nil }
+            result.append(v)
+        }
+        return result
+    }
+
     /// A model may not default a missing index to 0, drop a malformed list
     /// entry or add an unrelated transform. Required numbers are decoded
     /// strictly in ActionSpec; this projection also covers offline commands.
@@ -12,16 +30,27 @@ extension StudioDynamics {
             let opacity: Double
             let excludeStrokes: Bool
             let expandPixel: Bool
+            let composited: Bool
         }
         var mattes: [Matte] = []
         struct Collider {
             let proxy: RigidStage.Proxy
             let mass: Double
             let velocity: Vec2
+            let spin: Double
+            let explicitSpin: Bool
+            let followsKeys: Bool
 
             init?(_ token: Substring) {
                 let fields = token.split(separator:":",omittingEmptySubsequences:false)
-                guard fields.count == 4, let proxy = RigidStage.Proxy(rawValue:String(fields[0])) else { return nil }
+                guard (4...5).contains(fields.count) else { return nil }
+                let kind = fields[0]
+                let keyPrefix = "keyed-"
+                let follows = kind.hasPrefix(keyPrefix)
+                let geometry = follows ? kind.dropFirst(keyPrefix.count) : kind
+                guard let proxy = RigidStage.Proxy(rawValue:String(geometry)),
+                      !follows || (fields.count == 4 && proxy != .rotatingBox) else { return nil }
+                followsKeys = follows
                 var values = [Double]()
                 for f in fields.dropFirst() {
                     guard f.utf8.count <= 20, f.utf8.allSatisfy({ $0 == 45 || $0 == 46 || (48...57).contains($0) }),
@@ -29,12 +58,38 @@ extension StudioDynamics {
                     values.append(v)
                 }
                 self.proxy = proxy; mass = values[0]; velocity = Vec2(values[1],values[2])
-                guard (mass == 0 ? velocity == .zero : (0.1...100).contains(mass)) else { return nil }
+                explicitSpin = values.count == 4
+                spin = explicitSpin ? values[3] : 0
+                guard !followsKeys || mass == 0,
+                      (mass == 0 ? velocity == .zero : (0.1...100).contains(mass)),
+                      abs(spin) <= 3600,
+                      !explicitSpin || (mass > 0 && proxy.allowsSpin) else { return nil }
             }
         }
         var colliders = [Collider]()
+        var rigidBoundary: RigidStage.Boundary = .closed
+        var rigidLink: RigidStage.Link = .free
         var clothSettings: ClothStage.Settings?
         var springMode: SpringFollow.Mode?
+        var springGusts: [SpringFollow.Gust] = []
+
+        private static func parseGusts(_ text: String) -> [SpringFollow.Gust]? {
+            if text.isEmpty { return [] }
+            let tokens = text.split(separator:" ",omittingEmptySubsequences:false)
+            guard tokens.count <= 8 else { return nil }
+            var result = [SpringFollow.Gust]()
+            for token in tokens {
+                let fields = token.split(separator:":",omittingEmptySubsequences:false)
+                guard fields.count == 3,
+                      let start = Int(fields[0]), String(start) == fields[0],
+                      let stop = Int(fields[1]), String(stop) == fields[1],
+                      fields[2].utf8.count <= 20,
+                      fields[2].utf8.allSatisfy({ $0 == 45 || $0 == 46 || (48...57).contains($0) }),
+                      let extra = Double(fields[2]) else { return nil }
+                result.append(.init(start:start,stop:stop,extra:extra))
+            }
+            return result
+        }
         var names: [String] = []
         var ease: Easing = .easeInOut
         var segmentEdit: CurveStudio.Edit?
@@ -70,6 +125,69 @@ extension StudioDynamics {
             }
             if [.curves,.removeGroup,.handles,.transform,.easeGroup,.values,.view,.holdFrames].contains(kind), !CurveDeck.validName(a.target) { return nil }
             switch kind {
+            case .transition:
+                guard [a.from,a.to,a.value].allSatisfy({ StudioSuite.integer($0,1...(Int(Int32.max)-1)) }),
+                      a.to-a.from >= 2,a.to-a.from <= 120,a.value > a.from,a.value < a.to,
+                      (0...1e8).contains(a.x),(0...1e10).contains(a.y),(0.001...10000).contains(a.size) else { return nil }
+                c.from = a.from; c.to = a.to; c.value = a.value; c.x = a.x; c.y = a.y; c.size = a.size
+                if a.shape == "rotationGroup" {
+                    let rest = a.switchTo.components(separatedBy:",")
+                    guard (1...15).contains(rest.count),Self.unique([a.target]+rest),
+                          (0...3600).contains(a.x),(0...1e6).contains(a.y),(0.001...3600).contains(a.size) else { return nil }
+                    c.shape = a.shape; c.switchTo = a.switchTo
+                } else if a.shape == "plantedRoot" {
+                    guard Self.unique([a.target,a.text,a.switchTo]),(0.001...10000).contains(a.moveX) else { return nil }
+                    c.shape = a.shape; c.text = a.text; c.switchTo = a.switchTo; c.moveX = a.moveX
+                }
+            case .support:
+                guard Self.unique([a.target,a.text,a.switchTo]),
+                      [a.from,a.to,a.x,a.y].allSatisfy({ StudioSuite.integer($0,0...Int(Int32.max)) }),
+                      a.from <= a.to,a.x <= a.y,
+                      CurveStudio.SupportSchedule(left:Int(a.from)...Int(a.to),right:Int(a.x)...Int(a.y)).valid,
+                      abs(a.floorY) <= 1e8,(0...10000).contains(a.size),
+                      (0.001...10000).contains(a.value),(0.001...10000).contains(a.moveX) else { return nil }
+                c.from = a.from; c.to = a.to; c.x = a.x; c.y = a.y; c.floorY = a.floorY
+                c.size = a.size; c.value = a.value; c.moveX = a.moveX; c.text = a.text; c.switchTo = a.switchTo
+                if a.shape == "contactSupport" {
+                    guard (0.001...10000).contains(a.moveY) else { return nil }
+                    c.shape = a.shape; c.moveY = a.moveY
+                }
+            case .handoff:
+                guard Self.unique([a.target,a.text,a.switchTo]),
+                      StudioSuite.integer(a.from,0...Int(Int32.max)),(0.001...10000).contains(a.value) else { return nil }
+                c.from = a.from; c.value = a.value; c.text = a.text; c.switchTo = a.switchTo
+            case .plant:
+                guard StudioSuite.integer(a.from,0...Int(Int32.max)),StudioSuite.integer(a.to,0...Int(Int32.max)),
+                      a.to > a.from,a.to-a.from <= 120,(0.001...10000).contains(a.value),
+                      a.switchTo.isEmpty || StudioSuite.validName(a.switchTo) else { return nil }
+                c.from = a.from; c.to = a.to; c.value = a.value; c.switchTo = a.switchTo
+                if a.shape == "gaitDrift" {
+                    guard Self.unique([a.target,a.switchTo]),abs(a.floorY) <= 1e8,
+                          (0.001...10000).contains(a.size),(0...1e6).contains(a.x),
+                          StudioSuite.integer(a.hold,2...30),(0.001...10000).contains(a.moveX) else { return nil }
+                    c.shape = a.shape; c.floorY = a.floorY; c.size = a.size; c.x = a.x; c.hold = a.hold; c.moveX = a.moveX
+                } else if a.shape == "mutualContact" {
+                    guard Self.unique([a.target,a.switchTo]),(0.001...10000).contains(a.x) else { return nil }
+                    c.shape = a.shape; c.x = a.x
+                } else if a.shape == "boneContact" {
+                    guard Self.unique([a.target,a.switchTo]) else { return nil }
+                    c.shape = a.shape
+                } else if a.shape == "plantGroup" {
+                    let names = [a.target]+a.text.components(separatedBy:",")
+                    guard (2...4).contains(names.count),Self.unique(names),a.switchTo.isEmpty else { return nil }
+                    c.shape = a.shape; c.text = a.text
+                } else if a.shape == "gripGroup" {
+                    let names = [a.target]+a.text.components(separatedBy:",")
+                    guard Self.unique(names),!a.switchTo.isEmpty,
+                          StudioDynamics.gripOffsets(a.hint,count:names.count) != nil else { return nil }
+                    c.shape = a.shape; c.text = a.text; c.hint = a.hint
+                } else if a.shape == "dualGrip" {
+                    guard !a.switchTo.isEmpty,Self.unique([a.target,a.text]),
+                          [a.x,a.y,a.moveX,a.moveY].allSatisfy({ $0.isFinite && abs($0) <= 1e6 }),
+                          Vec2(a.x,a.y) != Vec2(a.moveX,a.moveY) else { return nil }
+                    c.shape = a.shape; c.text = a.text
+                    c.x = a.x; c.y = a.y; c.moveX = a.moveX; c.moveY = a.moveY
+                }
             case .cloth:
                 guard let first = Int(exactly:a.from), let last = Int(exactly:a.to),
                       let columns = Int(exactly:a.x), let rows = Int(exactly:a.y), let seam = Int(exactly:a.size),
@@ -98,13 +216,19 @@ extension StudioDynamics {
                       a.to > a.from, a.to-a.from <= 600, let delay = Int(exactly:a.rotate),
                       SpringFollow.Settings.valid(mode:mode,delay:delay,gain:a.intensity,mass:a.value,
                                                   stiffness:a.stiffness,damping:a.moveY,wind:a.x,gravity:a.y) else { return nil }
-                springMode = mode
+                guard let gusts = Self.parseGusts(a.text),
+                      SpringFollow.Gust.valid(gusts,first:Int(a.from),last:Int(a.to),mode:mode,
+                                              stiffness:a.stiffness,wind:a.x) else { return nil }
+                springMode = mode; springGusts = gusts; c.text = a.text
                 c.switchTo = a.switchTo; c.shape = a.shape; c.from = a.from; c.to = a.to
                 c.rotate = a.rotate; c.intensity = a.intensity; c.value = a.value; c.stiffness = a.stiffness
                 c.moveY = a.moveY; c.x = a.x; c.y = a.y
             case .rigid:
-                guard ["","roll"].contains(a.hint) else { return nil }
-                c.hint = a.hint
+                guard let link = RigidStage.Link(rawValue:a.shape),
+                      ["","roll"].contains(a.hint),
+                      ["","floor","open"].contains(a.side) else { return nil }
+                rigidBoundary = RigidStage.Boundary(rawValue:a.side) ?? .closed
+                c.hint = a.hint; c.side = a.side
                 names = [a.target] + (a.switchTo.isEmpty ? [] : StudioSuite.names(a.switchTo))
                 let parts = a.text.split(separator:" ",omittingEmptySubsequences:false)
                 guard (1...12).contains(names.count), names.count == parts.count,
@@ -113,10 +237,14 @@ extension StudioDynamics {
                       a.to > a.from, a.to-a.from <= 600, abs(a.x) <= 4096, abs(a.y) <= 4096,
                       (0...1).contains(a.value), (0...1).contains(a.moveX) else { return nil }
                 for part in parts {
-                    guard let item = Collider(part) else { return nil }
+                    guard let item = Collider(part), !item.explicitSpin || a.hint == "roll" else { return nil }
                     colliders.append(item)
                 }
-                guard colliders.contains(where:{ $0.mass > 0 }) else { return nil }
+                guard colliders.contains(where:{ $0.mass > 0 }),colliders.filter(\.followsKeys).count <= 1,
+                      link == .free || (colliders.count >= 2 && colliders.prefix(2).contains(where:{ $0.mass > 0 }) &&
+                                        !colliders.contains(where:\.followsKeys))
+                else { return nil }
+                rigidLink = link; c.shape = a.shape
                 c.switchTo = a.switchTo; c.text = a.text; c.from = a.from; c.to = a.to
                 c.x = a.x; c.y = a.y; c.value = a.value; c.moveX = a.moveX
             case .follow,.editFollow:
@@ -139,6 +267,27 @@ extension StudioDynamics {
                 }
             case .unfollow,.unmask,.removeCage,.removeGroup,.stopCycle: break
             case .mask:
+                if StudioDynamics.isMaskRevision(a) {
+                    var local = [a.target,a.switchTo]
+                    if a.shape == "plate" {
+                        guard let angle = Int(exactly:a.rotate),
+                              MaskStackEdit.PupilPlateRegistration.rotations.contains(angle),
+                              MaskStackEdit.PupilPlateRegistration.Reflection(rawValue:a.hint) != nil else { return nil }
+                        c.rotate = a.rotate; c.hint = a.hint
+                    } else if a.shape == "plate_offset" {
+                        guard MaskStackEdit.validPupilPlateOffset(Vec2(a.moveX,a.moveY)) else { return nil }
+                        c.moveX = a.moveX; c.moveY = a.moveY
+                    } else if a.shape == "strength" {
+                        guard (0...1).contains(a.opacity) else { return nil }
+                        c.opacity = a.opacity
+                    } else {
+                        local.append(a.text)
+                        c.text = a.text
+                    }
+                    guard Self.unique(local), local.allSatisfy({ StudioSuite.names($0) == [$0] }) else { return nil }
+                    c.shape = a.shape; c.switchTo = a.switchTo
+                    break
+                }
                 let sources = StudioSuite.names(a.switchTo)
                 let tokens = a.text.split(separator:" ",omittingEmptySubsequences:false)
                 guard (1...MaskStencil.limit).contains(sources.count), tokens.count == sources.count,
@@ -146,13 +295,15 @@ extension StudioDynamics {
                 for (name,word) in zip(sources,tokens) {
                     let v = word.split(separator:":",omittingEmptySubsequences:false)
                     let options = v.dropFirst(3).map(String.init)
-                    guard v.count >= 3, options.isEmpty || options == ["fill"] || options == ["expand"] || options == ["fill","expand"],
+                    let validOptions = [[],["fill"],["expand"],["fill","expand"],["composite"],["composite","expand"]]
+                    guard v.count >= 3, validOptions.contains(options),
                           let op = MaskStencil.Operation(rawValue:String(v[0])),
                           v[1] == "normal" || v[1] == "invert", v[2].utf8.count <= 20,
                           v[2].utf8.allSatisfy({ $0 == 46 || (48...57).contains($0) }),
                           let opacity = Double(v[2]), (0...1).contains(opacity) else { return nil }
                     mattes.append(Matte(name:name,operation:op,inverted:v[1] == "invert",opacity:opacity,
-                                        excludeStrokes:options.contains("fill"),expandPixel:options.contains("expand")))
+                                        excludeStrokes:options.contains("fill"),expandPixel:options.contains("expand"),
+                                        composited:options.contains("composite")))
                 }
                 c.switchTo = a.switchTo; c.text = a.text
             case .cage:
@@ -182,8 +333,16 @@ extension StudioDynamics {
             case .transform,.handles:
                 guard time.contains(a.from), time.contains(a.to), a.from <= a.to else { return nil }
                 if kind == .transform {
-                    guard abs(a.x) <= 86400, (0.01...100).contains(a.y), abs(a.moveX) <= 100, abs(a.moveY) <= 1e6,
-                          a.x != 0 || a.y != 1 || a.moveX != 1 || a.moveY != 0 else { return nil }
+                    if ["snapFrames","removeRedundant"].contains(a.shape) {
+                        guard a.x == 0,a.y == 1,a.moveX == 1,a.moveY == 0 else { return nil }
+                        c.shape = a.shape
+                    } else if a.shape == "smoothValues" {
+                        guard a.x == 0,a.y == 1,a.moveX > 0,a.moveX <= 1,a.moveY == 0 else { return nil }
+                        c.shape = a.shape
+                    } else {
+                        guard a.shape.isEmpty, abs(a.x) <= 86400, (0.01...100).contains(a.y), abs(a.moveX) <= 100, abs(a.moveY) <= 1e6,
+                              a.x != 0 || a.y != 1 || a.moveX != 1 || a.moveY != 0 else { return nil }
+                    }
                 } else {
                     guard (0...1).contains(a.x), (0...1).contains(a.moveX), (-1...2).contains(a.y),
                           (-1...2).contains(a.moveY) else { return nil }
@@ -202,6 +361,20 @@ extension StudioDynamics {
                     c.shape = a.shape
                     switch SegmentMotion.Mode(rawValue:a.shape) {
                     case .neighborSmooth: segmentEdit = .neighborSmooth
+                    case .customBounce:
+                        guard let count = Int(exactly:a.value) else { return nil }
+                        let effect = SegmentMotion.bounce(count:count,height:a.x)
+                        guard effect.valid else { return nil }
+                        segmentEdit = .rebound(effect); c.value = a.value; c.x = a.x
+                    case .customElastic:
+                        guard ["forward","reverse"].contains(a.hint) else { return nil }
+                        let effect = SegmentMotion.elastic(amplitude:a.value,reverse:a.hint == "reverse")
+                        guard effect.valid else { return nil }
+                        segmentEdit = .rebound(effect); c.value = a.value; c.hint = a.hint
+                    case .stagger:
+                        guard let steps = Int(exactly:a.value),
+                              steps == 1 || SegmentMotion.staggerSteps.contains(steps) else { return nil }
+                        segmentEdit = .stagger(steps:steps); c.value = a.value
                     case .rangeCycle:
                         guard a.x >= 0, a.y-a.x >= 0.000001, a.y <= a.from else { return nil }
                         segmentEdit = .rangeCycle(from:a.x,to:a.y); c.x = a.x; c.y = a.y
@@ -210,6 +383,7 @@ extension StudioDynamics {
                               SegmentMotion.noise(amplitude:a.x,frequency:a.y,seed:seed).valid else { return nil }
                         segmentEdit = .customNoise(amplitude:a.x,frequency:a.y,seed:seed)
                         c.x = a.x; c.y = a.y; c.value = a.value
+                    case nil where a.shape == "clearRebound": segmentEdit = .rebound(nil)
                     case nil:
                         guard let mode = Easing(rawValue:a.shape) else { return nil }
                         ease = mode

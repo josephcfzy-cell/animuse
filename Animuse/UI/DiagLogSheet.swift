@@ -18,7 +18,7 @@ struct DiagLogSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { actions }
         }
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
     }
 
     private var list: some View {
@@ -26,7 +26,7 @@ struct DiagLogSheet: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 VStack(alignment:.leading,spacing:6) {
                     Toggle("记录提示词摘要",isOn:$includeBrief)
-                    Text("默认只记流程、模型、参数和结果。开启后会保存最多 360 字的提示词，分享前请检查隐私。关闭不会删除旧记录。")
+                    Text("默认只记流程、模型、参数和结果。开启后会保存最多 360 字的提示词和模型返回的动作计划，并逐条记录正在执行的动作；分享前请检查隐私。关闭不会删除旧记录。")
                         .font(.caption).foregroundStyle(.secondary)
                 }.padding()
                 if diskFailed {

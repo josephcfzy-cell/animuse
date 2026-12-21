@@ -33,7 +33,7 @@ struct RigidStageSheet: View {
                                 .accessibilityIdentifier("rigidStage.preview")
                         }
                     } footer: {
-                        Text("只写入可动层的 XY 键，不会覆盖已有后续变换。起始包围框不能重叠，且必须在画布内。")
+                        Text("只写入可动层的 XY 键；随键障碍保留原有轨道。圆体与旋转矩形的角动力学同时写入旋转键。起始碰撞代理不能重叠，也不得穿过已启用的舞台边界。")
                     }
                 }
                 if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
@@ -61,12 +61,41 @@ struct RigidStageSheet: View {
             PhysicsNumber("重力 ↓",value:$settings.gravity)
             PhysicsNumber("反弹",value:$settings.restitution)
             PhysicsNumber("摩擦",value:$settings.friction)
-            Toggle("圆形摩擦滚动 · 写入旋转键",isOn:$settings.rolling)
-            if settings.rolling { Text("移动圆体的轴心需在包围盒中心。方形仍只平移。").font(.caption) }
+            Picker("首两物体中心连接",selection:$settings.link) {
+                ForEach(RigidStage.Link.allCases,id:\.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }.accessibilityIdentifier("rigidStage.link")
+            if settings.link != .free {
+                let pair = settings.bodies.prefix(2)
+                if pair.count == 2 && pair.contains(where:{ $0.mass > 0 }) {
+                    let names = pair.map { vm.project.layer($0.id)?.name ?? "已丢失" }
+                    Text(names.joined(separator:" ↔ ") + " · " +
+                         (settings.link == .rod ? "保持起始中心距" : "以起始中心距为上限，可松弛") +
+                         "。只烘焙运动，不绘制连接线。").font(.caption)
+                } else {
+                    Text("请先添加两个物体，前两个至少一个可动。").font(.caption).foregroundStyle(.orange)
+                }
+            }
+            if settings.link != .free && settings.bodies.contains(where:\.followsKeys) {
+                Text("随键障碍不能和定长杆或限长绳同时使用。").font(.caption).foregroundStyle(.orange)
+            }
+            Picker("舞台边界",selection:$settings.boundary) {
+                ForEach(RigidStage.Boundary.allCases,id:\.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }.accessibilityIdentifier("rigidStage.boundary")
+            Toggle("圆体滚动与矩形角动力学 · 写入旋转键",isOn:Binding(get:{ settings.rolling },set:{ enabled in
+                settings.rolling = enabled
+                if !enabled {
+                    for i in settings.bodies.indices { settings.bodies[i].spin = 0 }
+                }
+            }))
+            if settings.rolling { Text("移动圆体和旋转矩形的轴心需在包围盒中心。可设置初始角速度；原方形和定向矩形仍只平移。").font(.caption) }
         } header: {
-            Text("画布四边封闭")
+            Text("舞台与碰撞边界")
         } footer: {
-            Text("水平与垂直加速度：−4096…4096 px/s²。反弹和摩擦：0…1。")
+            Text("仅地面保留画布底边，开放舞台移除全部画布墙；物体之间仍发生碰撞。水平与垂直加速度：−4096…4096 px/s²。反弹和摩擦：0…1。")
         }
     }
 
@@ -75,8 +104,9 @@ struct RigidStageSheet: View {
         let choices = vm.project.layers.filter { !picked.contains($0.id) && RigidStage.candidate($0) }
         return Section {
             ForEach($settings.bodies) { $item in
-                PhysicsBodyRow(layer:vm.project.layer(item.id),item:$item) {
+                PhysicsBodyRow(layer:vm.project.layer(item.id),item:$item,rolling:settings.rolling) {
                     let id = item.id
+                    if settings.bodies.prefix(2).contains(where:{ $0.id == id }) { settings.link = .free }
                     settings.bodies.removeAll { $0.id == id }
                 }
             }
@@ -93,7 +123,7 @@ struct RigidStageSheet: View {
         } header: {
             Text("碰撞物体 · \(picked.count)/12")
         } footer: {
-            Text("选择无绑定的根级矢量、图片或文字。使用包围框或以其长边为直径的圆形代理，不按透明轮廓碰撞。质量 0.1…100，初速 ±4096 px/s。至少一个可动物体。")
+            Text("选择无绑定的根级矢量、图片或文字。可用轴对齐矩形、定向矩形、旋转矩形或圆形代理。不按透明轮廓碰撞；开启角动力学时旋转矩形才改变角度。质量 0.1…100，初速 ±4096 px/s。至少一个可动物体。")
         }
     }
 
@@ -118,6 +148,7 @@ struct RigidStageSheet: View {
 private struct PhysicsBodyRow: View {
     let layer: Layer?
     @Binding var item: RigidStage.Body
+    let rolling: Bool
     let remove: () -> Void
 
     var body: some View {
@@ -131,16 +162,32 @@ private struct PhysicsBodyRow: View {
             Picker("碰撞体",selection:$item.proxy) {
                 ForEach(RigidStage.Proxy.allCases,id:\.self) { shape in Text(shape.title).tag(shape) }
             }.pickerStyle(.segmented)
+            .onChange(of:item.proxy) { _, proxy in
+                if !proxy.allowsSpin { item.spin = 0 }
+                if proxy == .rotatingBox { item.followsKeys = false }
+            }
             Toggle("固定为障碍",isOn:Binding(get:{ item.mass == 0 },set:{ pinned in
                 item.mass = pinned ? 0 : 1
-                if pinned { item.velocity = .zero }
+                if pinned { item.velocity = .zero; item.spin = 0 }
+                else { item.followsKeys = false }
             }))
+            if item.mass == 0 && item.proxy != .rotatingBox {
+                Toggle("随整帧线性 XY 键移动",isOn:$item.followsKeys)
+                    .accessibilityIdentifier("rigidStage.keyedObstacle")
+                if item.followsKeys {
+                    Text("每次模拟只能指定一个随键障碍，不会写入它的动画。").font(.caption)
+                }
+            }
             if item.mass != 0 {
                 PhysicsNumber("质量",value:$item.mass)
                 PhysicsNumber("初速 →",value:$item.velocity.x)
                 PhysicsNumber("初速 ↓",value:$item.velocity.y)
+                if rolling && item.proxy.allowsSpin {
+                    PhysicsNumber("初始角速度 °/s",value:$item.spin)
+                    Text("−3600…3600°/s，正值顺时针。").font(.caption).foregroundStyle(.secondary)
+                }
             }
-            if !item.valid { Text("请核对质量和速度。").font(.caption).foregroundStyle(.orange) }
+            if !item.valid { Text("请核对质量、速度和角速度。").font(.caption).foregroundStyle(.orange) }
         }
     }
 }
@@ -253,6 +300,11 @@ struct PhysicsComparison: View {
     }
 }
 
+private struct SpringGustEntry: Identifiable {
+    let id = UUID()
+    var gust: SpringFollow.Gust
+}
+
 struct SpringFollowSheet: View {
     @EnvironmentObject private var vm: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -269,6 +321,7 @@ struct SpringFollowSheet: View {
     @State private var damping = 0.7
     @State private var wind = 0.0
     @State private var gravity = 0.0
+    @State private var gustEntries = [SpringGustEntry]()
     @State private var initialized = false
     @State private var proposal: PhysicsProposal?
     @State private var job: Task<Void,Never>?
@@ -279,7 +332,8 @@ struct SpringFollowSheet: View {
         let force = mode.translates && elastic
         let selected = SpringFollow.Settings(source:source,follower:follower,mode:mode,first:first,last:last,
             delay:delay,gain:gain,mass:elastic ? mass : 1,stiffness:elastic ? stiffness : 0,
-            damping:elastic ? damping : 1,wind:force ? wind : 0,gravity:force ? gravity : 0)
+            damping:elastic ? damping : 1,wind:force ? wind : 0,gravity:force ? gravity : 0,
+            gusts:force ? gustEntries.map(\.gust) : [])
         return selected.valid && (!elastic || stiffness > 0) ? selected : nil
     }
 
@@ -293,6 +347,7 @@ struct SpringFollowSheet: View {
                         PhysicsWindow(first:$first,last:$last)
                         routing
                         response
+                        if elastic && mode.translates { gustEditor }
                     }.disabled(job != nil)
                     Section {
                         if let job {
@@ -348,6 +403,41 @@ struct SpringFollowSheet: View {
             Text("普通 FK 骨骼")
         } footer: {
             Text("负数提前，正数延后，增益 0.01…3。缩放按比例计算，镜像或接近零的缩放不支持。")
+        }
+    }
+
+    private var gustEditor: some View {
+        let start = max(first,gustEntries.last?.gust.stop ?? first)
+        let valid = SpringFollow.Gust.valid(gustEntries.map(\.gust),first:first,last:last,mode:mode,
+                                           stiffness:stiffness,wind:wind)
+        return Section {
+            ForEach($gustEntries) { $entry in
+                VStack(alignment:.leading) {
+                    Stepper("起风 · \(entry.gust.start) 帧",value:$entry.gust.start,in:first...max(first,last-1))
+                    Stepper("停风 · \(entry.gust.stop) 帧",value:$entry.gust.stop,in:(first+1)...max(first+1,last))
+                    PhysicsNumber("叠加风 →",value:$entry.gust.extra)
+                    Button("移除此段",role:.destructive) {
+                        let id = entry.id
+                        gustEntries.removeAll { $0.id == id }
+                    }.buttonStyle(.borderless)
+                }
+            }
+            Button("添加阵风") {
+                guard gustEntries.count < 8, start < last else { return }
+                let delta = wind > 0 ? -360.0 : 360.0
+                let gust = SpringFollow.Gust(start:start,stop:min(start+6,last),extra:delta)
+                gustEntries.append(SpringGustEntry(gust:gust))
+            }
+            .disabled(start >= last || gustEntries.count >= 8 || !valid)
+            .accessibilityIdentifier("springFollow.addGust")
+            if !valid {
+                Text("请按先后设置区间内互不重叠的阵风，停帧须大于起帧。叠加风不能为零，叠加风和合风均不得超限。")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        } header: {
+            Text("定时阵风 · \(gustEntries.count)/8")
+        } footer: {
+            Text("按项目帧叠加到基础风，沿局部 X 轴，范围 ±4096 px/s²。起风帧起生效，停风帧起恢复基础风；惯性保留。错帧只影响源骨。")
         }
     }
 

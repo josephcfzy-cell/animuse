@@ -130,7 +130,6 @@ public enum BuiltInPlanner {
             var a = item.action
             a.start = parallel ? Double(i) * 0.15 : cursor
             cursor += a.duration > 0 && item.advance > 0 ? item.advance : (item.advance > 0 ? item.advance : 0)
-            if a.preset == "cycle" { a.start = 0 }
             plan.actions.append(a)
         }
         return plan
@@ -168,15 +167,6 @@ public struct BuiltInPlannerService: Planner {
                 plan.actions.removeAll { $0.preset == "cycle" }
             }
             plan.actions.append(c)
-        }
-        // A scene brings its own weather; drop the separate weather action the phrase planner added for the same words.
-        if let sc = plan.actions.first(where: { $0.preset == "scene" }) {
-            let effective = (sc.shape.isEmpty ? (SceneComposer.theme(id: sc.text)?.weather ?? "") : sc.shape).lowercased()
-            if effective == "none" {
-                plan.actions.removeAll { $0.preset == "particles" }
-            } else if !effective.isEmpty {
-                plan.actions.removeAll { $0.preset == "particles" && $0.shape.lowercased() == effective }
-            }
         }
         return plan
     }

@@ -1,5 +1,38 @@
 import Foundation
 
+extension TimelineCycle {
+    /// No implicit 0.2-second span, inferred count, partial patch or target.
+    static func accepts(_ spec: ActionSpec) -> Bool {
+        guard (1...20).contains(spec.repeatCount) else { return false }
+        var allowed = ActionSpec()
+        allowed.preset = "cycle"; allowed.repeatCount = spec.repeatCount; allowed.shape = spec.shape
+        switch spec.shape {
+        case "whole": break
+        case "range":
+            guard (0...3600).contains(spec.from), (0...3600).contains(spec.to), spec.from < spec.to else { return false }
+            allowed.from = spec.from; allowed.to = spec.to
+        case "":
+            guard (0...600).contains(spec.start), (0...3600).contains(spec.duration), spec.duration > 0 else { return false }
+            allowed.start = spec.start; allowed.duration = spec.duration
+        default: return false
+        }
+        return allowed == spec
+    }
+
+    static func apply(_ spec: ActionSpec, in p: inout Project, at base: Double, extendDuration: Bool = true) throws -> Result {
+        guard accepts(spec) else { throw Problem.arguments }
+        let range: (Double, Double)
+        switch spec.shape {
+        case "whole": range = (0, p.duration)
+        case "range": range = (spec.from, spec.to)
+        default:
+            let start = base + spec.start
+            range = (start, start + spec.duration)
+        }
+        return try repeatTail(&p, from: range.0, to: range.1, times: spec.repeatCount, extendDuration: extendDuration)
+    }
+}
+
 /// Colour words (zh/en) → hex, used by AI actions.
 public enum ColorNames {
     static let table: [(String, String)] = [
@@ -26,7 +59,12 @@ public enum ColorNames {
 
 public enum TextFactory {
     /// Rough metrics (no UIKit here): CJK ≈ 1 em, Latin ≈ 0.55 em.
-    public static func estimateBounds(text: String, fontSize: Double, boxWidth: Double = 0) -> Rect {
+    public static func estimateBounds(text: String, fontSize: Double, boxWidth: Double = 0, tracking: Double = 0) -> Rect {
+        let kern = tracking.isFinite ? max(-0.9, tracking) : 0
+        func glyph(_ ch: Character) -> Double {
+            let units = ch.unicodeScalars.first.map { $0.value > 0x2E80 ? 1.0 : 0.56 } ?? 0.6
+            return max(0.05, units + kern) * fontSize * 1.02
+        }
         var lines = text.components(separatedBy: "\n")
         if boxWidth > fontSize {   // wrap by estimated character width
             var wrapped: [String] = []
@@ -34,7 +72,7 @@ public enum TextFactory {
                 var cur = ""
                 var w = 0.0
                 for ch in line {
-                    let cw = (ch.unicodeScalars.first.map { $0.value > 0x2E80 ? 1.0 : 0.56 } ?? 0.6) * fontSize * 1.02
+                    let cw = glyph(ch)
                     if w + cw > boxWidth, !cur.isEmpty { wrapped.append(cur); cur = ""; w = 0 }
                     cur.append(ch); w += cw
                 }
@@ -45,36 +83,21 @@ public enum TextFactory {
         var maxW = 0.0
         for line in lines {
             var w = 0.0
-            for ch in line { w += ch.unicodeScalars.first.map { $0.value > 0x2E80 ? 1.0 : 0.56 } ?? 0.6 }
+            for ch in line { w += glyph(ch) }
             maxW = max(maxW, w)
         }
-        let w = max(fontSize * 0.8, maxW * fontSize * 1.02 + fontSize * 0.3)
+        let w = max(fontSize * 0.8, maxW + fontSize * 0.3)
         let h = Double(lines.count) * fontSize * 1.25 + fontSize * 0.2
         return Rect(center: .zero, size: Vec2(w, h))
     }
 }
 
-/// Scene-level AI actions: content creation (characters, text, props, particles, SVG), look
+/// Scene-level AI actions: content creation (text, props, particles, original SVG), look
 /// (effects, gradients), rig intelligence (dynamics, smart bones, binding), and clip reuse.
+/// There are no stock characters, outfits, scenes or fixed stories: every actor and
+/// setting is original art drawn by a configured model or imported by the user.
 extension ActionApplier {
-    static let scenePresets = StudioActions.setupPresets + ["camera_move", "follow_through", "freeze_keys", "character", "text", "prop", "particles", "effect", "gradient", "background", "dynamics", "smartbone", "cycle", "svg", "bind", "remove", "weights", "constraint", "marker", "scatter", "autorig", "cloth", "template", "scene", "dressup", "autoweights", "modifier", "retime", "iktarget", "blend", "mask", "cutout", "expression"]
-
-    /// The head layer of the character named by `target` (or the first character on stage).
-    static func dressupHead(_ target: String, in project: Project) -> Layer? {
-        if let b = TargetResolver.bone(target, in: project) {
-            var root = b
-            while let pid = root.parentID, let parent = project.bone(pid) { root = parent }
-            let chain = Set([root.id] + project.descendants(ofBone: root.id))
-            if let l = project.layers.first(where: { $0.tags.contains("head") && !Set($0.boundBoneIDs).intersection(chain).isEmpty }) { return l }
-        }
-        return project.layers.first { $0.tags.contains("head") && !$0.boundBoneIDs.isEmpty }
-    }
-
-    static func templateID(_ name: String) -> String? {
-        let t = SceneTemplates.all()
-        let n = name.lowercased()
-        return t.first { $0.id == n || $0.name == name || $0.name.contains(name) || $0.id.contains(n) }?.id
-    }
+    static let scenePresets = StudioActions.setupPresets + ["camera_move", "follow_through", "freeze_keys", "text", "text_style", "prop", "particles", "effect", "gradient", "background", "dynamics", "smartbone", "cycle", "svg", "bind", "remove", "weights", "constraint", "marker", "scatter", "autorig", "cloth", "autoweights", "modifier", "retime", "iktarget", "blend", "mask", "cutout", "expression"]
 
     /// Platform hook: the iOS app decodes the layer's PNG into an alpha mask (or a Vision person mask);
     /// tests install a synthetic provider. nil → the layer cannot be analysed.
@@ -91,6 +114,14 @@ extension ActionApplier {
         }
     }
     static func isScene(_ name: String) -> Bool { scenePresets.contains(name) }
+
+    static func applyCycle(_ a: ActionSpec, project: inout Project, at base: Double,
+                           extendDuration: Bool = true) -> (end: Double, status: String) {
+        do {
+            let result = try TimelineCycle.apply(a,in:&project,at:base,extendDuration:extendDuration)
+            return (result.end, result.summary)
+        } catch { return (base, "bad cycle: " + error.localizedDescription) }
+    }
 
     static func applyScene(_ a: ActionSpec, project: inout Project, at t0: Double) -> (end: Double, status: String)? {
         let cx = project.canvasWidth / 2, cy = project.canvasHeight / 2
@@ -112,68 +143,67 @@ extension ActionApplier {
         case "follow_through":
             return (t0 + a.duration, StudioActions.delayed(a, at: t0, in: &project))
 
-        case "character":
-            // hint carries "hair=long;hairColor=#…;outfit=school;hat=cap;glasses=round;pos=left"
-            let tokens = ActionHint.parse(a.hint)
-            let kind = (a.shape.isEmpty ? a.target : a.shape).lowercased()
-            let preset: CharacterSpec.Preset
-            switch kind.trimmingCharacters(in:.whitespacesAndNewlines) {
-            case "robot","机器人","小机器人": preset = .robot
-            case "cat","猫","小猫","猫咪": preset = .cat
-            case "blob","团子","小团子": preset = .blob
-            default: return (t0,"unknown character")
-            }
-            var look = Look()
-            look.apply(tokens: tokens)
-            var spec = CharacterSpec(preset: preset, name: a.text.isEmpty ? nil : a.text,
-                                     bodyHex: ColorNames.optional(a.color), accentHex: ColorNames.optional(a.color2),
-                                     scale: a.size > 0 ? a.size / 450 : 1,
-                                     position: Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : project.canvasHeight * 0.78),
-                                     look: look.isDefault ? nil : look)
-            if !a.color2.isEmpty, ColorNames.optional(a.color2) == nil { spec.accentHex = a.color2 }
-            let pos = (tokens["pos"] ?? "").lowercased()
-            if a.x <= 0 {
-                if pos.contains("left") || pos.contains("左") { spec.position.x = project.canvasWidth * 0.28 }
-                else if pos.contains("right") || pos.contains("右") { spec.position.x = project.canvasWidth * 0.72 }
-                else if pos.contains("center") || pos.contains("中") { spec.position.x = cx }
-                else {
-                    // With no position given, a new character takes a free spot instead of standing inside an existing one.
-                    let onStage = project.bones.filter { b in b.parentID == nil && !b.tags.contains("ik") && project.descendants(ofBone: b.id).count >= 3 }.count
-                    if onStage > 0 {
-                        let width = project.canvasWidth
-                        let side = onStage % 2 == 1 ? -1.0 : 1.0
-                        let x = cx + side * width * 0.24 * Double((onStage + 1) / 2)
-                        spec.position.x = min(width * 0.82, max(width * 0.18, x))
-                    }
-                }
-            }
-            CharacterFactory.insert(spec, into: &project)
-            return (t0, "added \(spec.name)")
 
-        case "dressup":
-            let tokens = ActionHint.parse(a.hint)
-            guard let headLayer = dressupHead(a.target, in: project) else { return (t0, "no character on stage") }
-            let n = CharacterFactory.dressUp(tokens: tokens, head: headLayer, into: &project)
-            return (t0, n > 0 ? "dressup \(n) parts" : "nothing to change")
 
-        case "scene":
-            guard let theme = SceneComposer.theme(id: a.text) ?? SceneComposer.theme(matching: a.hint) else { return (t0, "unknown scene") }
-            var options = SceneOptions()
-            options.weather = a.shape.isEmpty ? nil : a.shape.lowercased()
-            options.count = a.repeatCount
-            let n = SceneComposer.build(theme, into: &project, options: options)
-            return (t0, "scene \(theme.name) (\(n) layers)")
+        case "text_style":
+            let texts = project.layers.filter { $0.kind == .text && $0.text != nil }
+            let wanted = a.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            let layer: Layer?
+            if wanted.isEmpty {
+                layer = texts.count == 1 ? texts.first : nil
+            } else {
+                let n = TargetResolver.normalize(wanted)
+                if let id = UUID(uuidString: wanted), let l = texts.first(where: { $0.id == id }) { layer = l }
+                else if let l = texts.first(where: { TargetResolver.normalize($0.name) == n }) { layer = l }
+                else if let l = texts.first(where: { TargetResolver.normalize($0.name).contains(n) || $0.tags.contains(n) }) { layer = l }
+                else { layer = nil }
+            }
+            guard let layer, let i = project.layerIndex(layer.id), var spec = layer.text else { return (t0, "no text layer") }
+            let hint = " " + a.hint.lowercased() + " "
+            let words = Set(hint.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+            if !a.text.isEmpty { spec.text = a.text }
+            if !a.color.isEmpty { spec.colorHex = ColorNames.hex(a.color, default: spec.colorHex) }
+            if a.size > 0, a.size.isFinite { spec.fontSize = min(2000, a.size) }
+            if a.italic { spec.italic = true }
+            if words.contains("upright") || hint.contains("正体") || hint.contains("非斜体") || hint.contains("取消斜体") || hint.contains("not italic") { spec.italic = false }
+            let regular = words.contains("regular") || words.contains("normal") || words.contains("unbold") || hint.contains("取消粗体") || hint.contains("非粗体") || hint.contains("细体") || hint.contains("not bold")
+            if regular { spec.bold = false }
+            else if words.contains("bold") || hint.contains("粗体") || hint.contains("加粗") { spec.bold = true }
+            if words.contains("left") || hint.contains("左对齐") { spec.alignment = "leading" }
+            else if words.contains("right") || hint.contains("右对齐") { spec.alignment = "trailing" }
+            else if words.contains("center") || hint.contains("居中") { spec.alignment = "center" }
+            if hint.contains("无描边") || hint.contains("取消描边") || words.contains("nostroke") || hint.contains("no stroke") { spec.strokeHex = nil }
+            else if let stroke = ColorNames.optional(a.color2) { spec.strokeHex = stroke }
+            if !a.fontFamily.isEmpty {
+                let family = a.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+                if ["system", "default", "默认", "系统", "系统字体"].contains(family.lowercased()) { spec.fontFamily = "" }
+                else { spec.fontFamily = String(family.prefix(80)) }
+            }
+            if a.tracking.isFinite, a.tracking != -1 { spec.tracking = min(0.3, max(-0.05, a.tracking)) }
+            if a.strokeWidth.isFinite, a.strokeWidth >= 0 { spec.strokeWidth = min(1, a.strokeWidth) }
+            if a.boxWidth.isFinite, a.boxWidth >= 0 { spec.boxWidth = min(1200, a.boxWidth) }
+            if words.contains("nowrap") || hint.contains("不换行") || hint.contains("单行") || hint.contains("no wrap") { spec.boxWidth = 0 }
+            project.layers[i].text = spec
+            let b = TextFactory.estimateBounds(text: spec.text, fontSize: spec.fontSize, boxWidth: spec.boxWidth, tracking: spec.tracking)
+            project.layers[i].bounds = Rect(center: project.layers[i].pivot, size: b.size)
+            return (t0, "text style")
 
         case "text":
             let content = a.text.isEmpty ? "Hello" : a.text
             let fontSize = a.size > 0 ? a.size : 120
             let pos = Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : project.canvasHeight * 0.22)
-            let b = TextFactory.estimateBounds(text: content, fontSize: fontSize)
+            let tracking = a.tracking.isFinite && a.tracking != -1 ? min(0.3, max(-0.05, a.tracking)) : 0
+            let strokeWidth = a.strokeWidth.isFinite && a.strokeWidth >= 0 ? min(1, a.strokeWidth) : 0.06
+            let boxWidth = a.boxWidth.isFinite && a.boxWidth >= 0 ? min(1200, a.boxWidth) : 0
+            let b = TextFactory.estimateBounds(text: content, fontSize: fontSize, boxWidth: boxWidth, tracking: tracking)
             let bounds = b.offsetBy(pos)
+            let family = String(a.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
             let layer = Layer(name: a.text.isEmpty ? "text" : String(a.text.prefix(12)), kind: .text, order: project.maxOrder + 10,
                               pivot: pos, bounds: bounds, bindingMode: .rigid, tags: ["text"],
                               text: TextSpec(text: content, fontSize: fontSize, colorHex: ColorNames.hex(a.color, default: "#FFFFFF"),
-                                             bold: true, alignment: "center", strokeHex: ColorNames.optional(a.color2)))
+                                             bold: true, alignment: "center", strokeHex: ColorNames.optional(a.color2),
+                                             tracking: tracking, strokeWidth: strokeWidth, boxWidth: boxWidth,
+                                             italic: a.italic, fontFamily: family))
             project.layers.append(layer)
             if !a.hint.contains("static") {
                 let req = MotionRequest(preset: "pop", targetLayer: layer.id, start: t0, duration: max(0.6, a.duration), repeatCount: 1, intensity: a.intensity, hint: a.hint)
@@ -257,7 +287,7 @@ extension ActionApplier {
             if tags.isEmpty { tags = ["tail", "hair", "forearm"] }
             let collideText = (a.hint + " " + a.target).lowercased()
             let collide = collideText.contains("碰撞") || collideText.contains("collide") || collideText.contains("互碰")
-            let enabled = PhysicsBaker.enable(on: &project, tags: tags, stiffness: a.stiffness > 0 ? a.stiffness : 140, damping: a.value > 0 ? a.value : 11, wind: a.wind, floorY: a.floorY > 0 ? a.floorY : nil, collide: collide)
+            let enabled = PhysicsBaker.enable(on: &project, tags: tags, stiffness: a.stiffness > 0 ? a.stiffness : 140, damping: a.value > 0 ? a.value : 11, wind: a.wind, floorY: a.floorY > 0 ? a.floorY : nil, collide: collide, gravity: a.gravity, weight: a.weight > 0 ? a.weight : 1)
             guard enabled > 0 else { return (t0, "no bones for \(tags)") }
             let baked = PhysicsBaker.bake(project: &project, fps: project.fps)
             return (t0, "physics \(baked) bones")
@@ -265,9 +295,6 @@ extension ActionApplier {
         case "smartbone":
             return (t0, StudioActions.smartBone(a, in: &project))
 
-        case "cycle":
-            let end = ActionLibrary.cycle(&project, from: t0, to: t0 + max(0.2, a.duration), times: max(1, a.repeatCount))
-            return (end, "looped")
 
         case "svg":
             let center = Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : cy), size = a.size > 0 ? a.size : 400
@@ -408,10 +435,7 @@ extension ActionApplier {
             if a.hint.contains("bake") || a.hint.contains("烘焙") || a.returnToRest { _ = PhysicsBaker.bake(project: &project, fps: project.fps) }
             return (t0, "cloth \(r.columns)×\(r.rows) → \(project.bone(pid)?.name ?? "bone")")
 
-        case "template":
-            let id = templateID(a.shape.isEmpty ? (a.text.isEmpty ? a.target : a.text) : a.shape)
-            guard let tid = id, SceneTemplates.instantiate(tid, into: &project) else { return (t0, "no template \(a.shape.isEmpty ? a.text : a.shape)") }
-            return (project.duration, "template \(tid)")
+
 
         case "autoweights":
             let layer = a.target.isEmpty ? (project.layers.first { $0.tags.contains("body") } ?? project.sortedLayers.last { $0.isRenderable && !$0.boundBoneIDs.isEmpty }) : StudioActions.layer(a.target, in: project)
@@ -463,6 +487,14 @@ extension ActionApplier {
                 if time < f0 { return time }
                 return time > f1 ? time + shift : f0 + (time - f0) / factor
             }
+            // Preflight *all* sheet splits before modifying any channel.
+            var depthSplits = [Int:Track]()
+            for i in project.layers.indices {
+                guard let z = project.layers[i].planeTravel else { continue }
+                guard let split = PlaneTravelEdit.splitForRetime(z,from:f0,to:f1,map:mapped)
+                else { return (t0, "bad retime collision") }
+                depthSplits[i] = split
+            }
             guard StudioWork.retimeExtra(&project, map: mapped) else { return (t0, "bad retime collision") }
             func retimeTrack(_ track: inout Track) {
                 for j in track.keys.indices {
@@ -507,6 +539,10 @@ extension ActionApplier {
                 retimeTrack(&project.layers[i].anim.scaleX)
                 retimeTrack(&project.layers[i].anim.scaleY)
                 retimeTrack(&project.layers[i].anim.opacity)
+                if var z = depthSplits[i] {
+                    retimeTrack(&z)
+                    project.layers[i].planeTravel = z
+                }
                 if !CelExposure.isTrack(project.layers[i]) { retimeTrack(&project.layers[i].anim.switchIndex) }
             }
             retimeTrack(&project.camera.zoom)
@@ -565,14 +601,11 @@ extension ActionApplier {
         case "clip":
             if a.value >= 1 {
                 guard a.value.isFinite, a.value.rounded() == a.value else { return (t0, "bad clip rate: use frame_rate") }
-                let nominal = Int(min(120, a.value))
-                if nominal <= 60 {
-                    do { try project.setFrameRate(numerator:nominal,denominator:1) }
-                    catch { return (t0, "bad clip rate: " + error.localizedDescription) }
-                } else {
-                    guard project.filmMaster == nil, project.isIntegerFrameRate else { return (t0, "bad clip rate") }
-                    project.fps = nominal
-                }
+                // Legacy clip syntax retains its numeric cap, but may not
+                // bypass the same EDL and exposure-sheet protections at 61–120 Hz.
+                let nominal = Int(min(Double(FrameClock.editingRates.upperBound), a.value))
+                do { try project.setFrameRate(numerator:nominal,denominator:1) }
+                catch { return (t0, "bad clip rate: " + error.localizedDescription) }
             }
             if a.to > 0 { project.duration = max(0.5, min(120, a.to)) }
             let clipHint = a.hint.lowercased()
@@ -594,7 +627,12 @@ extension ActionApplier {
 
         case "remove":
             if let b = TargetResolver.bone(a.target, in: project) { project.removeBone(b.id); return (t0, "removed bone") }
-            if let l = TargetResolver.layer(a.target, in: project) { project.removeLayer(l.id); return (t0, "removed layer") }
+            if let l = TargetResolver.layer(a.target, in: project) {
+                do {
+                    try project.removeLayerCheckingMattes(l.id)
+                    return (t0, "removed layer")
+                } catch { return (t0, "bad matte removal: " + error.localizedDescription) }
+            }
             return (t0, "target not found")
 
         default:

@@ -21,17 +21,31 @@ enum PhotographicDepthEdit {
             }
         }
     }
-    static func apply(_ edit:Edit,in p:inout Project) throws {
+    /// Calibration and finite pupil must be installed atomically. The
+    /// ordinary Gaussian lens command must not implicitly create a pupil.
+    static func setLens(focal:Double,aperture:Double,sensor:Double,iris:CineIris?,in project:inout Project) throws {
+        let optical = PhotographicDefocus(focalMM:focal,fNumber:aperture,sensorMM:sensor,
+            iris:iris,irisStops:project.camera.multiplane?.photoDefocus?.irisStops)
+        guard optical.valid else { throw Problem.settings }
+        guard project.camera.multiplane?.enabled == true ||
+              project.camera.subjectCues?.contains(where:{ $0.tracksDepth != true }) != true
+        else { throw Problem.follow }
+        var candidate = project
+        var existing = candidate.camera.multiplane ?? MultiplaneCamera()
+        existing.enabled = true; existing.photoDefocus = optical
+        candidate.camera.multiplane = existing
+        if !CompositeMaskGraph.sources(in:candidate.layers).isEmpty {
+            try GroupCompositeEdit.validate(candidate)
+        }
+        project = candidate
+    }
+
+    static func apply(_ edit:Edit,in project:inout Project) throws {
+        var p = project
         switch edit {
         case let .lens(focal,aperture,sensor):
-            let optical=PhotographicDefocus(focalMM:focal,fNumber:aperture,sensorMM:sensor, iris:p.camera.multiplane?.photoDefocus?.iris,irisStops:p.camera.multiplane?.photoDefocus?.irisStops)
-            guard optical.valid else { throw Problem.settings }
-            guard p.camera.multiplane?.enabled == true || p.camera.subjectCues?.contains(where:{ $0.tracksDepth != true }) != true
-            else { throw Problem.follow }
-            var existing=p.camera.multiplane ?? MultiplaneCamera()
-            existing.enabled=true
-            existing.photoDefocus=optical
-            p.camera.multiplane=existing
+            try setLens(focal:focal,aperture:aperture,sensor:sensor,
+                        iris:p.camera.multiplane?.photoDefocus?.iris,in:&p)
         case let .iris(blades, angle, squeeze):
             let iris = CineIris(blades: blades, angle: angle, squeeze: squeeze)
             guard iris.valid else { throw Problem.pupil }
@@ -67,5 +81,11 @@ enum PhotographicDepthEdit {
         case .legacy:
             p.camera.multiplane?.photoDefocus=nil
         }
+        if !CompositeMaskGraph.sources(in:p.layers).isEmpty {
+            // The same capability check applies to the native inspector as
+            // to model proposals. An unsupported lens must not be stored.
+            try GroupCompositeEdit.validate(p)
+        }
+        project = p
     }
 }

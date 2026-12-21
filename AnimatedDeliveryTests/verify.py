@@ -58,3 +58,18 @@ for ext in ['webp', 'png', 'gif']:
 for w,h in [(1,1), (257,37), (16384,1), (33,163)]:
     verify(tmp / f'sample-{w}.webp', f'sample-{w}-{{}}.rgba', 6, (w,h), 60000)
 print(f"PASS O04 output: Pillow/libwebp {features.version('webp')} independently decoded 96 exact RGBA WebP frames (incl. transparent RGB, noise, 16384x1, 1x1 and 59.94 fps); APNG all RGBA and GIF all binary alpha/timing verified on 72 frames each.")
+
+# Every display frame is distinct. APNG uses exact rational timing; WebP
+# alternates integer millisecond delays while preserving absolute boundaries.
+for suffix in ('webp', 'apng'):
+    with Image.open(tmp / ('high-' + suffix)) as high:
+        assert high.n_frames == 120
+        end = 0
+        for i in range(120):
+            high.seek(i)
+            high.load()
+            assert high.convert("RGBA").getpixel((0, 0)) == (i, 32, 0, 255)
+            end += high.info['duration']
+            expected = ((i+1)*1000+60)//120 if suffix == 'webp' else (i+1)*1000/120
+            assert abs(end - expected) < 1e-6
+        print(f'PASS {suffix}: 120 distinct frames, {end:.3f} ms; every frame boundary verified.')

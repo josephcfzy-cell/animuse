@@ -30,7 +30,8 @@ public struct RigSet: Codable, Hashable, Identifiable {
 
 enum RigSetError: LocalizedError {
     case invalidName, duplicateName, missing, bounds, missingBone, overlap, handle, invalidCut, noCut
-    case incompleteArt, linkedSource, duplicateAngleName, sizeLimit, occupied
+    case incompleteArt, linkedSource, duplicateAngleName, sizeLimit, occupied, activeAction
+    case noAction, unsafeHold, holdMismatch, holdLimit
     var errorDescription: String? {
         switch self {
         case .invalidName: return "请填写 1 到 48 个字的名称。"
@@ -44,6 +45,11 @@ enum RigSetError: LocalizedError {
         case .invalidCut: return "切换点超出范围、重复或顺序无效。"
         case .noCut: return "当前位置没有切换点。"
         case .incompleteArt: return "所选骨架与其他分支共用图层或控制器。请改选共同的父级，或手动分组。"
+        case .activeAction: return "切换帧有动作引用正在驱动这套骨架或画稿。普通复制不会继承动作引用。请选择动作未生效的帧，或明确使用「复制动作定格」。"
+        case .noAction: return "此帧没有动作引用驱动该分支。请检查时间、权重和静音状态，或使用普通复制。"
+        case .unsafeHold: return "请选择正在显示的独立本机 FK 分支和空闲切换帧。定格不支持联动控制、外部引用、复杂变形、混合蒙版或母片。"
+        case .holdMismatch: return "定格后的骨骼、画稿、图序或切换状态不能保持一致，未复制。"
+        case .holdLimit: return "动作定格限 256 根复制骨、512 个复制层、20 万个变换及切换键。请在不超过 2048 骨、4096 层的工程中选较小分支。"
         case .duplicateAngleName: return "新角度不能与现有骨骼同名，请换个名称。"
         case .sizeLimit: return "复制后将超过此工作台的图层或骨骼数量上限。"
         case .linkedSource: return "引用内容请先解除关联，再创建新角度。"
@@ -80,7 +86,10 @@ extension Project {
         guard time.isFinite, time >= 0, time <= duration, fps > 0, time < 1_000_000 else {
             throw RigSetError.invalidCut
         }
-        return min(duration, (time * frameRate).rounded() / frameRate)
+        // Match the same rational frame instant used by playback and export.
+        // Dividing by the rounded Double rate can land before a Switch key.
+        guard let frame = Int(exactly:(time * frameRate).rounded()) else { throw RigSetError.invalidCut }
+        return min(duration, frameClock.seconds(frame))
     }
 
     mutating func switchRig(id: UUID, rootID: UUID, at time: Double) throws {
@@ -348,6 +357,27 @@ private extension Track {
     mutating func renewRigKeys() {
         for i in keys.indices { keys[i].id = UUID() }
     }
+
+    /// A held track must match the sampler exactly, including defaults and
+    /// modifier clocks on untouched tracks. Only the key IDs may differ.
+    func matchesRigCopy(of source:Track) -> Bool {
+        guard keys.count == source.keys.count else { return false }
+        var checked = self
+        for i in keys.indices {
+            guard keys[i].id != source.keys[i].id else { return false }
+            checked.keys[i].id = source.keys[i].id
+        }
+        return checked == source
+    }
+}
+
+/// A readback for an explicit cut hold, not a new archive record. Each
+/// counted channel is a single, editable key on the new branch only.
+struct RigAngleCopy {
+    let root: UUID
+    let time: Double
+    let boneKeys: Int
+    let layerKeys: Int
 }
 
 extension Project {
@@ -356,6 +386,18 @@ extension Project {
     /// Validating a local copy keeps an invalid cloning request entirely non-mutating.
     @discardableResult
     mutating func duplicateRigAngle(rootID: UUID, name: String, groupName: String, at time: Double) throws -> UUID {
+        try copyRigAngle(rootID:rootID,name:name,groupName:groupName,at:time,holdAction:false).root
+    }
+
+    /// Freeze only the effective Action channels in the copy. Do not clone
+    /// a placement, change its other targets or pretend to inherit its clock.
+    @discardableResult
+    mutating func duplicateHeldRigAngle(rootID: UUID, name: String, groupName: String, at time: Double) throws -> RigAngleCopy {
+        try copyRigAngle(rootID:rootID,name:name,groupName:groupName,at:time,holdAction:true)
+    }
+
+    private mutating func copyRigAngle(rootID: UUID, name: String, groupName: String, at time: Double,
+                                       holdAction: Bool) throws -> RigAngleCopy {
         try ProjectFile.validate(self)
         guard let root = bone(rootID) else { throw RigSetError.missingBone }
         guard !root.isIKTarget else { throw RigSetError.handle }
@@ -363,7 +405,7 @@ extension Project {
         guard !bones.contains(where: { $0.name.caseInsensitiveCompare(title) == .orderedSame }) else {
             throw RigSetError.duplicateAngleName
         }
-        _ = try rigTime(time)
+        let cutTime = try rigTime(time)
         let group = rigSetList.first { $0.rootIDs.contains(rootID) }
         if let group, group.rootIDs.count >= 16 { throw RigSetError.bounds }
         let tree = RigTree(bones)
@@ -427,13 +469,50 @@ extension Project {
             } else if l.maskStencils.contains(where: { artIDs.contains($0.source) }) { throw RigSetError.incompleteArt }
         }
 
+        // Action placements address original UUIDs only. A clone receives
+        // authored tracks, not those placements. At the snapped selection
+        // frame, refuse to silently substitute base animation for the mixed
+        // tracks. Ask the same sampler as Pose: a muted, unrelated, or
+        // out-of-window placement is not a reason to block this branch.
+        if holdAction {
+            if let group {
+                guard group.name == groupName else { throw RigSetError.missing }
+                guard !group.switches.contains(where:{ abs($0.time-cutTime) < 1e-8 }) else { throw RigSetError.occupied }
+            }
+            try validateActionHold(branch:branch,art:artIDs,time:cutTime)
+        }
+        let sampled = evaluatingActions(at:cutTime)
+        var boneKeys = 0, layerKeys = 0
+        for i in bones.indices where branch.contains(bones[i].id) {
+            let old = bones[i].anim, mixed = sampled.bones[i].anim
+            guard old != mixed else { continue }
+            guard holdAction else { throw RigSetError.activeAction }
+            for slot in BoneProperty.allCases where old[slot] != mixed[slot] { boneKeys += 1 }
+        }
+        for i in layers.indices where artIDs.contains(layers[i].id) {
+            let old = layers[i].anim, mixed = sampled.layers[i].anim
+            guard old != mixed else { continue }
+            guard holdAction else { throw RigSetError.activeAction }
+            for slot in LayerProperty.allCases where old[slot] != mixed[slot] { layerKeys += 1 }
+            if old.switchIndex != mixed.switchIndex {
+                guard layers[i].kind == .switchLayer,
+                      let index = Int(exactly:mixed.switchIndex.value(at:cutTime)),
+                      layers[i].childIDs.indices.contains(index) else { throw RigSetError.unsafeHold }
+                layerKeys += 1
+            }
+        }
+        if holdAction && boneKeys + layerKeys == 0 { throw RigSetError.noAction }
+
         let boneMap = Dictionary(uniqueKeysWithValues: branch.map { ($0, UUID()) })
         let layerMap = Dictionary(uniqueKeysWithValues: artIDs.map { ($0, UUID()) })
         guard let newRoot = boneMap[rootID] else { throw RigSetError.missingBone }
         var draft = self
-        for b in bones {
+        for (i,b) in bones.enumerated() {
             guard let newID = boneMap[b.id] else { continue }
             var copy = b
+            // mixAction substitutes only driven tracks, including the
+            // categorical Switch default. Renew its temporary seed ID below.
+            if holdAction { copy.anim = sampled.bones[i].anim }
             copy.id = newID
             if b.id == rootID { copy.tags.removeAll { $0.hasPrefix(RigFacing.prefix) } }
             copy.name = b.id == rootID ? title : title + " · " + b.name
@@ -448,9 +527,10 @@ extension Project {
             draft.bones.append(copy)
         }
         let curveGroups = Project.freshCurverGroups(layers.filter { layerMap[$0.id] != nil })
-        for l in layers {
+        for (i,l) in layers.enumerated() {
             guard let newID = layerMap[l.id] else { continue }
             var copy = l
+            if holdAction { copy.anim = sampled.layers[i].anim }
             copy.id = newID
             copy.name = title + " · " + l.name
             copy.parentID = l.parentID.map { layerMap[$0] ?? $0 }
@@ -536,8 +616,107 @@ extension Project {
         }
         try draft.selectRigPath(group: groupID, root: newRoot, at: time)
         try ProjectFile.validate(draft)
+        if holdAction {
+            try verifyActionHold(draft,sampled:sampled,boneMap:boneMap,layerMap:layerMap,time:cutTime)
+        }
         self = draft
-        return newRoot
+        return RigAngleCopy(root:newRoot,time:cutTime,boneKeys:boneKeys,layerKeys:layerKeys)
+    }
+}
+
+private extension Project {
+    /// Holding an Action is narrower than cloning authored tracks. In
+    /// particular, do not leave a camera/follow control pointing to a
+    /// newly hidden branch, or rewrite a shared parent to install the copy.
+    func validateActionHold(branch:Set<UUID>,art:Set<UUID>,time:Double) throws {
+        guard time < duration, filmMaster == nil, linkedSceneList.isEmpty, localLayerReferences.isEmpty,
+              camera.multiplane?.enabled != true,
+              camera.smartChannels?.contains(where:{ branch.contains($0.driver) }) != true,
+              camera.subjectCues?.contains(where:{ !art.isDisjoint(with:$0.targets) }) != true,
+              RigActivation(self,at:time).inactive.isDisjoint(with:branch) else { throw RigSetError.unsafeHold }
+        guard bones.count <= 2048, layers.count <= 4096, branch.count <= 256, art.count <= 512
+        else { throw RigSetError.holdLimit }
+        for rig in smartBoneList {
+            guard !branch.contains(rig.boneID),
+                  !rig.targets.contains(where:{ branch.contains($0.targetID) || art.contains($0.targetID) })
+            else { throw RigSetError.unsafeHold }
+        }
+        var budget = 200_000
+        for b in bones {
+            guard branch.isDisjoint(with:b.fkFollow?.sources ?? []),
+                  b.smartChannels?.contains(where:{ branch.contains($0.driver) }) != true
+            else { throw RigSetError.unsafeHold }
+            guard branch.contains(b.id) else { continue }
+            guard b.ikTargetID == nil, b.ikChain == nil, !b.isIKTarget, b.fkFollow == nil,
+                  b.smartChannels == nil, b.parentCuts == nil, b.dynamics == nil, !b.tags.contains("turn:bridge")
+            else { throw RigSetError.unsafeHold }
+            for slot in BoneProperty.allCases { budget -= b.anim[slot].keys.count }
+        }
+        for l in layers {
+            if !art.contains(l.id) {
+                if let guide = l.pathFollow?.guide, art.contains(guide) { throw RigSetError.unsafeHold }
+                if let cage = l.warpCage, !branch.isDisjoint(with:cage.bones.compactMap({ $0 })) {
+                    throw RigSetError.unsafeHold
+                }
+                continue
+            }
+            guard l.parentID.map({ art.contains($0) }) ?? true,
+                  l.kind != .particle, l.stageLane == nil, l.sourceSample == nil, l.meshStage == nil,
+                  l.mediaSamples == nil, l.externalMedia == nil, l.psdBinding == nil, l.psdArchive == nil,
+                  l.jointPatch == nil, l.maskStencils.isEmpty, l.memberMask == nil, l.pathFollow == nil,
+                  l.smartShapes == nil, l.smartChannels == nil, l.curvers == nil, l.warpCage == nil,
+                  l.switchChildInterpolation != true, !l.isCelExposureTrack,
+                  l.boundBoneIDs.isEmpty || (l.bindingMode == .rigid && l.boundBoneIDs.count == 1)
+            else { throw RigSetError.unsafeHold }
+            for slot in LayerProperty.allCases { budget -= l.anim[slot].keys.count }
+            budget -= l.anim.switchIndex.keys.count
+        }
+        guard budget >= 0 else { throw RigSetError.holdLimit }
+    }
+
+    /// Compare evaluated matrices and exposure, not merely authored key
+    /// counts. Names break painter-order ties; even a correct transform is
+    /// insufficient if renaming the copy moves it behind another drawing.
+    func verifyActionHold(_ draft:Project,sampled:Project,boneMap:[UUID:UUID],layerMap:[UUID:UUID],time:Double) throws {
+        guard draft.bones.prefix(bones.count).elementsEqual(bones),
+              draft.layers.prefix(layers.count).elementsEqual(layers),
+              draft.actions == actions, draft.actionInstances == actionInstances,
+              draft.smartBones == smartBones else { throw RigSetError.holdMismatch }
+        let before = Pose(project:self,time:time), after = Pose(project:draft,time:time)
+        guard before.camera == after.camera else { throw RigSetError.holdMismatch }
+        for (i,b) in bones.enumerated() {
+            let id = boneMap[b.id] ?? b.id
+            guard before.boneWorld[b.id] == after.boneWorld[id],
+                  before.boneRest[b.id] == after.boneRest[id],
+                  before.dialRotations[b.id] == after.dialRotations[id]
+            else { throw RigSetError.holdMismatch }
+            if id != b.id {
+                guard before.boneWorld[b.id] != nil, after.boneWorld[b.id] == nil, let copy = draft.bone(id)
+                else { throw RigSetError.holdMismatch }
+                for slot in BoneProperty.allCases {
+                    guard copy.anim[slot].matchesRigCopy(of:sampled.bones[i].anim[slot]) else { throw RigSetError.holdMismatch }
+                }
+            }
+        }
+        for (i,l) in layers.enumerated() {
+            let id = layerMap[l.id] ?? l.id
+            let selected = before.activeChild[l.id].map { layerMap[$0] ?? $0 }
+            guard let copy = after.layerAt(id), before.layerTransform[l.id] == after.layerTransform[id],
+                  before.layerOpacity[l.id] == after.layerOpacity[id],
+                  before.effectiveOpacity(l) == after.effectiveOpacity(copy),
+                  selected == after.activeChild[id], id == l.id || !after.isVisible(l)
+            else { throw RigSetError.holdMismatch }
+            if id != l.id {
+                let track = sampled.layers[i].anim
+                guard copy.anim.switchIndex.matchesRigCopy(of:track.switchIndex) else { throw RigSetError.holdMismatch }
+                for slot in LayerProperty.allCases {
+                    guard copy.anim[slot].matchesRigCopy(of:track[slot]) else { throw RigSetError.holdMismatch }
+                }
+            }
+        }
+        let expected = sortedLayers.filter { before.isVisible($0) }.map { layerMap[$0.id] ?? $0.id }
+        let actual = draft.sortedLayers.filter { after.isVisible($0) }.map(\.id)
+        guard actual == expected else { throw RigSetError.holdMismatch }
     }
 }
 

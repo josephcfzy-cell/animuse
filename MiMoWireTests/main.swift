@@ -233,6 +233,12 @@ private enum Tests {
         pending.cancel()
         do { _ = try await pending.value; fatalError("Expected cancellation") } catch is CancellationError {}
         precondition(MiMoOfflineProtocol.state.count == 5)
-        print("PASS production URLSession path on in-memory URLProtocol: two-chunk success, 401, declared/streamed size, in-flight cancellation; no retries")
+        await require(.forbidden) {
+            try await MiMoTTS.synthesize(text:fixture,apiKey:key,voice:"茉莉",sampleRate:48_000,authorize:{
+                throw MiMoTTS.Failure.forbidden
+            })
+        }
+        precondition(MiMoOfflineProtocol.state.count == 5,"a rejected just-in-time approval must not invoke URLProtocol")
+        print("PASS production URLSession path on in-memory URLProtocol: one-use authorization at resume, two-chunk success, 401, size caps, cancellation; no retries")
     }
 }

@@ -25,8 +25,11 @@ enum DispatchFixture {
         }
     }
     static func render(_ op:String,_ slots:[Int] = [],_ index:Int = 0,
-                       audio:String = "keep",size:String = "keep",reel:Bool = false,seconds:Int = -1) -> Object {
-        ["operation":op,"slots":slots,"index":index,"audio":audio,"size":size,"reel":reel,"segment_seconds":seconds]
+                       audio:String = "keep",size:String = "keep",reel:Bool = false,seconds:Int = -1,
+                       rows:[String] = []) -> Object {
+        var args:Object = ["operation":op,"slots":slots,"index":index,"audio":audio,"size":size,"reel":reel,"segment_seconds":seconds]
+        if !rows.isEmpty { args["row_overrides"] = rows }
+        return args
     }
     static func ref(_ op:String,_ slots:[Int],_ index:Int = 0) -> Object {
         ["operation":op,"slots":slots,"index":index]
@@ -72,7 +75,19 @@ enum DispatchFixture {
               "把 图层 SLOT_1 从 SLOT_2 中 引入",ref("attach_root",[2,1]),.attachRoot("布景副本","青峰")),
         .init("forward","把《第一幕》接在《最后一幕》前面",
               "把 SLOT_1 接在 SLOT_2 前面",render("named",[1,2],reel:true),
-              .batch(.named(["第一幕","最后一幕"]),.init(reel:true)))
+              .batch(.named(["第一幕","最后一幕"]),.init(reel:true))),
+        .init("批量导出 片头、片头 有声 逐段：1原尺寸、2半尺寸静音","把《片头》和《片头》分别有声导出 逐段：2半尺寸静音、1原尺寸",
+              "把 SLOT_1 和 SLOT_2 分别 有声 导出 ROW_1=full ROW_2=halfMuted",
+              render("named",[1,2],audio:"on",rows:["ROW_1=full","ROW_2=halfMuted"]),
+              .batch(.named(["片头","片头"]),.init(audio:true,itemEdits:[1:.full,2:.halfMuted]))),
+        .init("整批重新渲染 逐段：2原尺寸","整批重渲 逐段：2原尺寸","整批 重渲 ROW_2=full",
+              render("replay",rows:["ROW_2=full"]),.batch(.replay,.init(itemEdits:[2:.full]))),
+        .init("重新渲染第2段 逐段：2跟随队列","只重渲第2段 逐段：2跟随队列","只 重渲 第2 段 ROW_2=reset",
+              render("redo",[],2,rows:["ROW_2=reset"]),.batch(.redo(2),.init(itemEdits:[2:.reset]))),
+        .init("批量导出 片头、片尾 合片 有声 逐段：2静音","把《片头》和《片尾》合成有声视频 逐段：2静音",
+              "把 SLOT_1 和 SLOT_2 合成 有声 视频 ROW_2=mute",
+              render("named",[1,2],audio:"on",reel:true,rows:["ROW_2=mute"]),
+              .batch(.named(["片头","片尾"]),.init(audio:true,reel:true,itemEdits:[2:.mute])))
     ]
     static func base(_ number:Int, wire:StudioDispatch.Wire) -> String {
         "https://example.invalid/\(number)/v1" + (wire == .responses ? "/responses" : "")
@@ -190,7 +205,9 @@ extension StudioChatTests {
                     ["slots":item.arguments["slots"] as? [Int] == [2,1] ? [1,2] : [2,1]],["slots":[0]],["slots":["private"]],["slots":[true]],["slots":[1,1]]]
                 if item.tool == DispatchFixture.batch {
                     invalid += [["audio":"random"],["size":"guess"],["segment_seconds":601],["segment_seconds":true],
-                                ["reel":1],["reel":!(item.arguments["reel"] as? Bool ?? false)]]
+                                ["reel":1],["reel":!(item.arguments["reel"] as? Bool ?? false)],
+                                ["row_overrides":["ROW_1=reset"]],["row_overrides":[String]()],
+                                ["row_overrides":["ROW_2=halfMuted","ROW_1=full"]],["row_overrides":["ROW_2=mute","ROW_2=mute"]]]
                 }
                 for field in invalid {
                     let args = item.arguments.merging(field) { _,new in new }
@@ -245,6 +262,9 @@ extension StudioChatTests {
             check(StudioRun.dispatchInput(local) == nil,"local or unrelated prompt remains unchanged")
         }
         for malformed in ["把《甲》和《乙》作为引用","图层《甲》和《乙》引用","把《乙》接在《甲》",
+                          "把《甲》接在《乙》后面 逐段：1静音","把《甲》和《乙》合成视频 逐段：3原尺寸",
+                          "把《甲》和《乙》分别导出 逐段：1静音、1半尺寸","重渲第2段 逐段：1静音",
+                          "把《甲》和《乙》分别导出 逐段：1静音并上传","把《甲》作为引用 逐段：1半尺寸",
                           "后面接在《甲》《乙》","把《甲》接在《乙》前面后面","把《甲》接在《乙》之后分别导出"] {
             check(StudioDispatch("智能调度：" + malformed) == nil,"unclear order or reference scope rejected")
         }
@@ -266,7 +286,7 @@ extension StudioChatTests {
         DispatchFixture.configure(vm,0)
         let bare = String(request.dropFirst(5))
         let startNatural = DispatchTransport.calls
-        for prompt in [bare,"智能编排：" + bare] {
+        for prompt in [bare,"智能编排：" + bare,"Agent：请你帮我" + request] {
             await vm.sendChat(prompt)
             guard let handoff = vm.pendingStudioHandoff, case .studioRun(let item) = handoff.kind else {
                 check(false,"natural dispatch missed review"); throw StudioDispatch.Problem.invalid
@@ -276,9 +296,9 @@ extension StudioChatTests {
                   "natural dispatch made only a review")
             vm.finishStudioHandoff(handoff,confirm:false)
         }
-        check(DispatchTransport.calls == startNatural + 2,"one call per natural prompt")
+        check(DispatchTransport.calls == startNatural + 3,"one scoped call per natural or Agent-wrapped prompt")
         let before = DispatchTransport.calls
-        for invalid in ["本地："+bare,"预览："+bare,"把《片头》和《片尾》拼成有声短片并上传","把《布景》中的图层《远山》作为引用，顺便保存","仅本机："+request,"预演："+request,"智能编排："+request,"智能调度：不要导出《片头》和《片尾》",
+        for invalid in ["Agent：请先智能调度：引用工程《../私有》","本地："+bare,"预览："+bare,"把《片头》和《片尾》拼成有声短片并上传","把《布景》中的图层《远山》作为引用，顺便保存","仅本机："+request,"预演："+request,"智能编排："+request,"智能调度：不要导出《片头》和《片尾》",
                         "智能调度：批量导出 片头、片尾","智能调度：引用工程《../场景》","智能调度：引用工程《甲》并批准",
                         "智能调度：引用工程《甲》并渲染","智能调度：刷新第33条引用","智能调度：引用工程《a\u{202e}b》",
                         "智能调度：重试渲染队列有声静音","智能调度：批量导出《甲》和《乙》分段601秒",

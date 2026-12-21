@@ -128,6 +128,67 @@ final class MixedDeliveryAcceptanceTests: XCTestCase {
 }
 
 extension MixedDeliveryAcceptanceTests {
+    @MainActor
+    func testPerItemReelRejectsBeforeEncodingThenMatchesGridAndMutes() async throws {
+        let shelf = ProjectStore.library
+        let original = UserDefaults.standard.string(forKey:"doc.last")
+        let prefix = String(UUID().uuidString.prefix(8))
+        let names = [prefix+"Large",prefix+"Small"]
+        let handles = names.map { DocumentLibrary.draft(name:$0) }
+        let sound = ProjectStore.audioDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer {
+            for handle in handles { try? shelf.delete(id:handle.id,matching:handle) }
+            try? FileManager.default.removeItem(at:sound)
+            UserDefaults.standard.set(original,forKey:"doc.last")
+        }
+        try AcceptanceFixture.writeCues(sound)
+        for i in handles.indices {
+            var project = AcceptanceFixture.scene()
+            if i == 0 { project.canvasWidth = 640; project.canvasHeight = 360 }
+            project.audio = AudioTrack(fileName:sound.lastPathComponent,displayName:"Source",duration:4)
+            try shelf.save(project,to:handles[i])
+        }
+        let vm = AppModel(openDocID:handles[0].id)
+        vm.plannerKind = .builtin
+        let queue = vm.renderQueue, initial = vm.project
+        defer {
+            queue.cancelAll()
+            for job in queue.jobs {
+                if case .completed(let movie) = job.state { try? FileManager.default.removeItem(at:movie.url) }
+            }
+            if !queue.isRunning { queue.clear() }
+        }
+        func run(_ prompt:String, shouldFail:Bool) async throws {
+            await vm.sendChat(prompt)
+            let proposal = try XCTUnwrap(vm.pendingStudioHandoff)
+            guard case .studioRun(let approval) = proposal.kind else { return XCTFail("No local review") }
+            XCTAssertEqual(approval.state,.ready)
+            XCTAssertTrue(approval.review.entries.contains(where: { $0.contains("本段静音") }))
+            XCTAssertFalse(queue.isRunning)
+            await vm.approveStudioRun(proposal)
+            for _ in 0..<1800 where queue.isRunning { try await Task.sleep(nanoseconds:50_000_000) }
+            XCTAssertFalse(queue.isRunning)
+            guard case .finished(_,let failed) = approval.state else { return XCTFail("No result") }
+            XCTAssertEqual(failed,shouldFail)
+            vm.finishStudioHandoff(proposal,confirm:false)
+        }
+        try await run("批量导出 \(names[0])、\(names[1]) 有声 合片 逐段：1原尺寸、2原尺寸静音",shouldFail:true)
+        XCTAssertEqual(queue.jobs.count,3)
+        for row in queue.jobs {
+            guard case .failed(let reason) = row.state else { return XCTFail("Encoded before grid validation") }
+            XCTAssertTrue(reason.hasPrefix("合片预检"))
+        }
+        let order = queue.jobs.map(\.id)
+        try await run("重试未完成渲染 逐段：1半尺寸",shouldFail:false)
+        XCTAssertEqual(order,queue.jobs.map(\.id))
+        for (i,job) in queue.jobs.enumerated() {
+            guard case .completed(let movie) = job.state else { return XCTFail("Missing MP4") }
+            XCTAssertEqual(movie.spec,BatchMovieSpec(width:320,height:180,fps:24,frames:i == 2 ? 192 : 96,hasAudio:i != 1))
+            try await NativeBatchReel.verify(movie)
+        }
+        XCTAssertEqual(vm.project,initial)
+    }
+
     /// Requires Metal/AVFoundation. Isolated app test shelf; never switch or
     /// mutate the user's active document, or issue a provider request.
     @MainActor

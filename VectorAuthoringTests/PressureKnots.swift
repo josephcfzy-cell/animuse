@@ -66,10 +66,39 @@ do {
     check(try ProjectPack.load(Data(contentsOf:pack)).0 == p,"D09 two ink profiles and animated positions reopen")
     let original = p
     let different = [cool[0], K(position:0.4,width:22,color:"#123456"), cool[4]]
-    reject("D09 do not silently move existing keyed stops") {
-        try ContourTools.pressureKnots(target,shape:0,knots:different,time:1.5,in:&p)
-    }
-    check(p == original,"D09 entire failed profile remains atomic")
+    // Existing animated colors survive refinement at a later frame.
+    let oldShape = original.layers[0].art!.shapes[0]
+    let priorEnd = oldShape.commands.count-1
+    let previousEnd = oldShape.ink!.stop(priorEnd,on:oldShape,at:1)
+    let inserted = try ContourTools.pressureKnots(target,shape:0,knots:different,time:1.5,in:&p)
+    check(inserted.added == 1,"D09 insert a knot after ink keys exist")
+    let newShape = p.layers[0].art!.shapes[0]
+    let newEnd = newShape.commands.count-1
+    let remappedEnd = newShape.ink!.stop(newEnd,on:newShape,at:1)
+    check(previousEnd.width == remappedEnd.width && previousEnd.hex == remappedEnd.hex,"D09 exact old endpoint ink record")
+    check(p.layers[0].pointAnimation?.keys.map(\.id) == original.layers[0].pointAnimation?.keys.map(\.id),"D09 preserve geometry key IDs after keyed ink refinement")
+    check(try ProjectFile.decode(JSONEncoder().encode(p)) == p,"D09 keyed ink refinement roundtrip")
+    var masked = scene(Shapes.line(start,end))
+    let maskedID = masked.layers[0].id
+    try masked.layers[0].setInkStop(shape:0,command:0,width:4,hex:"#FF0000",time:0)
+    try masked.layers[0].setInkStop(shape:0,command:1,width:12,hex:"#0000FF",time:1)
+    try masked.layers[0].setInkEdge(shape:0,command:1,hidden:true)
+    try ContourTools.pressureKnots(maskedID,shape:0,knots:cool,time:1.5,in:&masked)
+    let maskedShape = masked.layers[0].art!.shapes[0]
+    check(maskedShape.ink?.hiddenEdges == [1,2,3,4],"D09 hidden edge follows all new segments")
+    check(maskedShape.ink?.stop(4,on:maskedShape,at:1).width == 12,"D09 endpoint key remapped with hidden edges")
+    check(try ProjectFile.decode(JSONEncoder().encode(masked)) == masked,"D09 hidden keyed ink roundtrip")
+    // The ordinary insert-node command shares the same animated ink
+    // remapper, rather than requiring the pressure-knot tool.
+    var subdivided = masked
+    let originalCommands = maskedShape.commands.count
+    _ = try V.apply(layerID:maskedID,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&subdivided)
+    let splitShape = subdivided.layers[0].art!.shapes[0]
+    check(splitShape.commands.count == originalCommands+1 && splitShape.ink?.hiddenEdges == [1,2,3,4,5],
+          "ordinary split retains the hidden source edge and remaps others")
+    check(splitShape.ink?.stop(originalCommands,on:splitShape,at:1).width == 12,
+          "ordinary split retains exact endpoint ink key")
+    check(try ProjectFile.decode(JSONEncoder().encode(subdivided)) == subdivided,"ordinary split ink reopen")
     var line = scene(Shapes.line(start,end))
     let lineID = line.layers[0].id
     try line.layers[0].setInkStop(shape:0,command:1,width:3,hex:"#112233")
@@ -112,4 +141,31 @@ do {
         check(!K.valid(bad),"D09 invalid profile")
     }
     print("PASS D09 \(checks-initial) tests: 25 animated poses × 132 Bernstein samples; worst displacement \(peak) px; closure, RGBA, keys and pack re-open.")
+}
+
+// Capture data moves with original anchors, never onto an interpolated
+// anchor or another path. An indexed weld must fail without dropping ink.
+do {
+    var p = Project(name:"压感线 · 分段")
+    p.canvasWidth = 480; p.canvasHeight = 256; p.duration = 2
+    let target = try VectorBrush.apply(layerID:nil,tip:.freehand,
+        points:[Vec2(12,50),Vec2(224,50),Vec2(414,50)],pressure:[0.2,1,0.3],
+        width:8,color:"#334455",pressureOpacity:80,fixedWidth:true,in:&p)
+    let before = p
+    reject("weld must not erase pressure metadata") {
+        try V.apply(layerID:target,shape:0,operation:.weld(other:0,ends:.endStart,tolerance:512),
+                    time:0,keyed:false,in:&p)
+    }
+    check(p == before,"failed weld did not detach pressure")
+    try V.apply(layerID:target,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&p)
+    let split = p.layers[0].art!.shapes[0].ink!
+    check(split.stops.count == 4 && split.stops[1].pressure == nil,"new midpoint is not an input sample")
+    check(split.stops.compactMap { $0.adjustablePressure?.force } == [0.2,1,0.3],"pressure survived split")
+    try p.layers[0].setPressureOpacity(shape:0,strength:45)
+    check(p.layers[0].art!.shapes[0].ink!.stops[1] == split.stops[1],"preserve interpolated midpoint")
+    try p.layers[0].setPressureDrift(shape:0,drift:.init(hue:120,saturation:-20,value:-30))
+    let tinted = p.layers[0].art!.shapes[0].ink!
+    check(tinted.stops[1] == split.stops[1] && tinted.driftSummary?.count == 3,
+          "split point never inherits pressure or source pigment")
+    check(try ProjectFile.decode(JSONEncoder().encode(p)) == p,"reopen pressure after split and adjustment")
 }

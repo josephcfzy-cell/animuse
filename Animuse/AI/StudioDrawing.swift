@@ -6,6 +6,7 @@ enum StudioDrawing: String, CaseIterable, StudioOperation {
     case new = "swatch_new", replace = "swatch_replace", select = "swatch_select"
     case delete = "swatch_delete", collect = "swatch_collect", paint = "swatch_apply"
     case bend = "point_bend", noise = "point_noise"
+    case pointColor = "point_color_fill", pointColorClear = "point_color_clear"
 
     var title:String {
         switch self {
@@ -17,6 +18,8 @@ enum StudioDrawing: String, CaseIterable, StudioOperation {
         case .paint: return "色板上色"
         case .bend: return "点群弯曲"
         case .noise: return "节点扰动"
+        case .pointColor: return "点色填充"
+        case .pointColorClear: return "清除点色"
         }
     }
     var spec:String {
@@ -31,6 +34,10 @@ enum StudioDrawing: String, CaseIterable, StudioOperation {
         case .paint: return "target exact vector layer, switchTo palette name, value zero-based color slot, text CSV shape indices, shape fill|stroke. No shared overrides."
         case .bend: return point + "hint horizontal|vertical, value signed arc degrees ±300, nonzero."
         case .noise: return point + "value radius 0.001..4096 px, x integer seed 0..2147483647."
+        case .pointColor:
+            return "Only explicit 点色填充. target exact local vector layer; from zero-based shape index, text exact comma-separated vertex indices 0..3, color #RRGGBB, value requested 1..100 percent. True interpolated interior of a straight convex triangle/quad. Preserve curves, original base fill, opacity and strokes; no render, fill-region conversion or asset deletion. Do not guess vertices, request review."
+        case .pointColorClear:
+            return "Only explicit 清除点色. target exact local vector layer; from zero-based shape index, text exact comma-separated vertex indices 0..3. Remove only requested vertex pigments, not other paints or paths. Request review."
         }
     }
     var requiredNumbers:[ActionSpec.CodingKeys] {
@@ -38,14 +45,20 @@ enum StudioDrawing: String, CaseIterable, StudioOperation {
         case .bend: return [.from,.to,.value]
         case .noise: return [.from,.to,.value,.x]
         case .paint: return [.value]
+        case .pointColor: return [.from,.value]
+        case .pointColorClear: return [.from]
         default: return []
         }
     }
     func timed(_ mode:String) -> Bool { false }
-    func requiresExactRequest(_ a:ActionSpec) -> Bool { self == .replace || self == .delete }
+    var isPointColor:Bool { self == .pointColor || self == .pointColorClear }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { self == .replace || self == .delete || isPointColor }
     func prerequisite(in p:Project) -> String? {
         if [.select,.replace,.delete,.paint].contains(self) && p.swatchBook == nil { return "needs_document_palette" }
         if self == .collect && p.layers.contains(where:{ $0.kind == .image && $0.assetID != nil }) { return nil }
+        if isPointColor, !p.layers.contains(where:{ $0.art?.shapes.contains(where:PointColors.permits) == true }) {
+            return "needs_convex_solid_triangle_quad"
+        }
         if [.collect,.paint,.bend,.noise].contains(self) &&
             !p.layers.contains(where:{ $0.kind == .vector && $0.art?.isEmpty == false }) { return "needs_vector" }
         return nil
@@ -81,6 +94,15 @@ enum StudioDrawing: String, CaseIterable, StudioOperation {
             guard SwatchBook.nameOK(a.switchTo), StudioSuite.integer(a.value,0...63),
                   ["fill","stroke"].contains(a.shape), Self.indices(a.text,all:false) != nil else { return false }
             c.switchTo = a.switchTo; c.value = a.value; c.shape = a.shape; c.text = a.text
+        case .pointColor,.pointColorClear:
+            guard StudioSuite.integer(a.from,0...16383), let vertices = Self.indices(a.text,all:false),
+                  (1...4).contains(vertices.count), vertices.allSatisfy({ (0...3).contains($0) }) else { return false }
+            c.from = a.from; c.text = a.text
+            if self == .pointColor {
+                guard StudioSuite.integer(a.value,1...100),
+                      PointColors.Swatch(hex:a.color,strength:a.value/100).valid else { return false }
+                c.color = a.color; c.value = a.value
+            }
         case .bend,.noise:
             guard StudioSuite.integer(a.from,0...16383), Self.indices(a.text,all:true) != nil,
                   (a.shape == "base" && a.to == 0) || (a.shape == "key" && (0...3600).contains(a.to)) else { return false }
@@ -113,6 +135,18 @@ enum StudioDrawing: String, CaseIterable, StudioOperation {
                       let ids = Self.indices(a.text,all:false) else { return (t,bad) }
                 result = try SwatchBook.apply(.paint(a.switchTo,Int(a.value),layer.id,ids,stroke:a.shape == "stroke"),in:&draft)
                     + " · 形状 " + a.text
+            case .pointColor,.pointColorClear:
+                guard let layer = StudioActions.exactLayer(a.target,in:p),
+                      let indices = Self.indices(a.text,all:false) else { return (t,bad) }
+                let shape = Int(a.from)
+                let pigment:PointColors.Swatch? = self == .pointColor ? .init(hex:a.color,strength:a.value/100) : nil
+                let count = try PointColors.apply(layer:layer.id,shape:shape,vertices:indices,paint:pigment,in:&draft)
+                guard count > 0, let verified = draft.layer(layer.id)?.art?.shapes[shape] else { return (t,bad) }
+                let stored = verified.pointColors?.vertices
+                guard indices.allSatisfy({ stored?[$0] == pigment }) else { return (t,bad) }
+                try draft.refreshRigReferences(previous:p)
+                let readback = pigment.map { $0.hex + " · " + String(Int(a.value)) + "% 强度" } ?? "已恢复原填色"
+                result = "「\(layer.name)」形状 \(shape) 节点 \(a.text) · \(readback) · 原描边和形状帧保留"
             case .bend,.noise:
                 guard let layer = StudioActions.exactLayer(a.target,in:p), layer.jointPatch == nil,
                       let ids = Self.indices(a.text,all:true) else { return (t,bad) }
@@ -140,12 +174,21 @@ enum StudioDrawing: String, CaseIterable, StudioOperation {
     色板上色 星 0,1 填充 夜景 1
     第1秒横向弯曲 星 0:全部 45度
     基准节点扰动 星 0:1,2 半径 6 种子 17
+    点色填充 《灯面》 形状0 节点0,2 #FF9060 强度75%
+    清除点色 《灯面》 形状0 节点2
     """
+    static let pointColorHelp = "请指定普通实色三角形或凸四边形的原层、形状、节点及强度。例：「点色填充 《灯面》 形状0 节点0,2 #FF9060 强度75%」。未修改工程。"
+
     static func command(_ s:String) -> ActionSpec? {
         let name = #"([\p{Han}A-Za-z0-9_.·#-]{1,80})"#
         let n = #"(-?\d{1,6}(?:\.\d{1,6})?)"#
         var a = ActionSpec()
-        if let m = StudioPhrases.match(#"(新建色板|替换色板)\s+"# + name + #"\s+([#0-9a-fA-F ]+)"#,s) {
+        if let m = StudioPhrases.match(#"点色填充\s+《([^《》;；\n]{1,80})》\s+形状(\d{1,5})\s+节点([0-3](?:,[0-3]){0,3})\s+(#[0-9a-fA-F]{6})\s+强度(\d{1,3})[%％]"#,s) {
+            a.preset = Self.pointColor.rawValue; a.target = m[1]; a.from = Double(m[2]) ?? -1
+            a.text = m[3]; a.color = m[4].uppercased(); a.value = Double(m[5]) ?? -1
+        } else if let m = StudioPhrases.match(#"清除点色\s+《([^《》;；\n]{1,80})》\s+形状(\d{1,5})\s+节点([0-3](?:,[0-3]){0,3})"#,s) {
+            a.preset = Self.pointColorClear.rawValue; a.target = m[1]; a.from = Double(m[2]) ?? -1; a.text = m[3]
+        } else if let m = StudioPhrases.match(#"(新建色板|替换色板)\s+"# + name + #"\s+([#0-9a-fA-F ]+)"#,s) {
             a.preset = (m[1] == "新建色板" ? Self.new : Self.replace).rawValue
             a.target = m[2]; a.text = m[3].split(separator:" ").joined(separator:" ")
         } else if let m = StudioPhrases.match(#"(选用色板|删除色板)\s+"# + name,s) {

@@ -39,6 +39,8 @@ struct VectorAuthoringSheet: View {
     @State private var strength = 0.8
     @State private var falloff = VectorAuthoring.Falloff.smooth
     @State private var restore = false
+    @State private var restrictBrush = false
+    @State private var brushAnchors = Set<Int>()
     @State private var message = ""
     @State private var dragging:PointRef?
     @State private var confirmDelete = false
@@ -131,7 +133,7 @@ struct VectorAuthoringSheet: View {
                     if mode != .move { role = .anchor }
                     if pairs { resetPair() }
                     if mode == .split, command == 0 { command = 1 }
-                    if mode != .magnet { restore = false }
+                    if mode != .magnet { restore = false; restrictBrush = false; brushAnchors.removeAll() }
                     refreshPoint()
                 }
             viewport(layer,bounds:pairs ? pairBounds(layer) : VectorArt.computeBounds([art.shapes[shape]]))
@@ -219,7 +221,7 @@ struct VectorAuthoringSheet: View {
             Stepper("闭合参考起点 #\(seam)",value:$seam,in:0...1364)
                 .onChange(of:seam) { _,_ in clear() }
         }
-        Text("在 \(vm.frameLabel) 写入参考形状此刻的局部轮廓，保留原样式，不改参考。按顺序匹配开闭一致的子路径；旧节点帧同步升为三次曲线并按需细分。开放路径及多子路径的起点请设为 0。")
+        Text("在 \(vm.frameLabel) 写入参考形状此刻的局部轮廓。带压感笔触或柔性权重的路径请选顺向、起点 0，参考稿须保持命令类型和节点顺序。其余可匹配的旧节点帧按需细分。")
             .font(.footnote).foregroundStyle(.secondary)
     }
 
@@ -352,6 +354,14 @@ struct VectorAuthoringSheet: View {
 
     private var brushControls:some View {
         Section {
+            if !mesh {
+                Toggle("仅影响选中锚点",isOn:$restrictBrush)
+                    .accessibilityIdentifier("vectorEdit.limitMagnet")
+                    .onChange(of:restrictBrush) { _,_ in
+                        brushAnchors.removeAll(); dragging = nil; clear(); samples = []
+                    }
+                if restrictBrush { magnetSelectionControls }
+            }
             Picker("磁笔",selection:$restore) {
                 Text("推动").tag(false); Text("恢复到第零帧").tag(true)
             }.pickerStyle(.segmented).onChange(of:restore) { _,v in
@@ -376,6 +386,77 @@ struct VectorAuthoringSheet: View {
         } footer: {
             Text("连续拖动预览。恢复使用已保存的第零帧，而不是静态底稿。")
         }
+    }
+
+    @ViewBuilder private var magnetSelectionControls:some View {
+        if let art = current, art.shapes.indices.contains(shape) {
+            let item = art.shapes[shape]
+            let hidden = Set(item.hiddenAnchors ?? [])
+            let choices = item.commands.indices.filter {
+                item.commands[$0].endPoint != nil && !hidden.contains($0) && item.pointJunctions?[$0] == nil
+            }
+            HStack {
+                Text("已选 \(brushAnchors.count)/\(VectorAuthoring.magnetLimit)")
+                Spacer()
+                Button("清除选择") { brushAnchors.removeAll(); clear() }
+                    .buttonStyle(.borderless).disabled(brushAnchors.isEmpty)
+            }
+            ScrollView(.horizontal,showsIndicators:false) {
+                LazyHStack {
+                    ForEach(choices,id:\.self) { slot in
+                        Button("#\(slot)") { toggleBrushAnchor(slot) }
+                            .buttonStyle(.bordered)
+                            .tint(brushAnchors.contains(slot) ? Theme.accent : Color.secondary)
+                            .accessibilityValue(brushAnchors.contains(slot) ? "已选" : "未选")
+                            .accessibilityIdentifier("vectorEdit.anchor.\(slot)")
+                    }
+                }
+            }
+            if !brushAnchors.isEmpty {
+                Text(brushAnchors.sorted().map { "#\($0)" }.joined(separator:"、"))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Text("轻点蓝点或编号选择，再拖动磁笔。只影响所选锚点与其控制柄，重复闭合点成对跟随。隐藏点和联动点不可选。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func toggleBrushAnchor(_ index:Int) {
+        clear()
+        guard let base = layer?.art, let art = current,
+              let zero = layer?.vectorArt(at:0,samplingPaint:false),
+              base.shapes.indices.contains(shape), art.shapes.indices.contains(shape),
+              zero.shapes.indices.contains(shape) else { return }
+        do {
+            let pair = try VectorAuthoring.magnetSlots([index],base:base.shapes[shape],
+                current:art.shapes[shape],zero:zero.shapes[shape])
+            if !brushAnchors.isDisjoint(with:pair) { brushAnchors.subtract(pair) }
+            else if brushAnchors.count < VectorAuthoring.magnetLimit { brushAnchors.insert(index) }
+            else { throw VectorAuthoring.Problem.selection }
+        } catch { message = error.localizedDescription }
+    }
+
+    private func pickBrushAnchor(at start:Vec2,scale:Double) {
+        guard let art = current else { return }
+        let hits = PointEditing.visiblePoints(in:art).filter {
+            $0.ref.shape == shape && $0.ref.role == .anchor && $0.position.distance(to:start)*scale <= 18
+        }.sorted { $0.position.distance(to:start) < $1.position.distance(to:start) }
+        guard let hit = hits.first else { return }
+        let tied = hits.prefix { abs(hit.position.distance(to:start)-$0.position.distance(to:start))*scale < 0.5 }
+        if tied.count > 1 {
+            // The repeated M/Z endpoint is one logical choice. Never guess
+            // between genuinely coincident but independent anchors.
+            let ids = Set(tied.map { $0.ref.command })
+            guard let first = ids.min(), let base = layer?.art, let zero = layer?.vectorArt(at:0,samplingPaint:false),
+                  base.shapes.indices.contains(shape), zero.shapes.indices.contains(shape),
+                  let pair = try? VectorAuthoring.magnetSlots([first],base:base.shapes[shape],
+                      current:art.shapes[shape],zero:zero.shapes[shape]), pair == ids else {
+                clear(); message = "此处有重叠点，请直接点选下方的编号。"; return
+            }
+            toggleBrushAnchor(first)
+            return
+        }
+        toggleBrushAnchor(hit.ref.command)
     }
     private var radiusCap:Double {
         let bounds = layer?.bounds ?? .zero
@@ -473,9 +554,10 @@ struct VectorAuthoringSheet: View {
         for pt in PointEditing.visiblePoints(in:art) where pt.ref.shape == index {
             let anchor = pt.ref.role == .anchor
             if !anchor && mode != .move && mode != .curve { continue }
-            let active = mode == .junction
-                ? (anchor && pt.ref.command == (guide ? otherCommand : command))
-                : pt.ref == selection && mode != .magnet && !pairs
+            let active:Bool
+            if mode == .magnet { active = restrictBrush && brushAnchors.contains(pt.ref.command) }
+            else if mode == .junction { active = anchor && pt.ref.command == (guide ? otherCommand : command) }
+            else { active = pt.ref == selection && !pairs }
             let p = map(pt.position), r:CGFloat = active ? 5 : (anchor ? 3.5 : 2.5)
             let box = CGRect(x:p.x-r,y:p.y-r,width:r*2,height:r*2)
             context.fill(anchor ? Path(ellipseIn:box) : Path(box),
@@ -490,6 +572,10 @@ struct VectorAuthoringSheet: View {
         guard !pairs else { return }
         let start = local(value.startLocation), next = local(value.location)
         if mode == .magnet {
+            if !mesh && restrictBrush && dragging == nil && start.distance(to:next)*k < 5 {
+                if finish { pickBrushAnchor(at:start,scale:k) }
+                return
+            }
             if samples.isEmpty || dragging == nil {
                 samples = [start]; dragging = selection; clear()
             }
@@ -527,6 +613,7 @@ struct VectorAuthoringSheet: View {
     private func clear() { proposal = nil; message = "" }
     private func resetPoint() {
         if pairs { resetPair() }
+        brushAnchors.removeAll()
         command = mode == .split ? 1 : 0; role = .anchor; dragging = nil
         refreshPoint()
     }
@@ -558,16 +645,25 @@ struct VectorAuthoringSheet: View {
             case .split: op = .split(command:command,t:split)
             case .erase: op = .delete(command:command)
             case .magnet:
-                op = .magnet(samples:samples,radius:radius,strength:strength,restore:restore,falloff:falloff)
+                let selected:[Int]? = !mesh && restrictBrush ? brushAnchors.sorted() : nil
+                if selected?.isEmpty == true { throw VectorAuthoring.Problem.selection }
+                op = .magnet(samples:samples,radius:radius,strength:strength,restore:restore,falloff:falloff,anchors:selected)
             }
             let index = mesh ? -1 : shape, useKey = !topology && (restore || keyed || mesh || mode == .morph)
             var draft = vm.project
             let count = try VectorAuthoring.apply(layerID:layerID,shape:index,operation:op,
                                                    time:vm.currentTime,keyed:useKey,in:&draft)
             guard count > 0, let after = draft.layer(layerID) else { message = "未改变任何点。"; return }
+            var measured:String?
+            if mode == .magnet && !mesh && restrictBrush {
+                guard let layer else { throw VectorAuthoring.Problem.stale }
+                measured = try VectorAuthoring.magnetReport(brushAnchors.sorted(),shape:index,
+                    time:vm.currentTime,before:layer,after:after)
+            }
             previewTime = vm.currentTime
             proposal = Proposal(operation:op,epoch:vm.documentEpoch,revision:vm.revision,
                                 time:vm.currentTime,shape:index,keyed:useKey,after:after)
+            if let measured { message = "仅选中点 · 局部坐标（含重复闭合点）\n" + measured; return }
             if mode == .junction, let art = after.art, let id = art.shapes[shape].pointJunctions?[command] {
                 message = "联动 J\(id)： " + art.junctionMembers(id).map { "\($0.shape):\($0.command)" }.joined(separator:"、")
                 return

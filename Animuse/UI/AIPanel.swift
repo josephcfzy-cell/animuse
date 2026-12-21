@@ -3,9 +3,14 @@ import SwiftUI
 struct AIPanel: View {
     @EnvironmentObject var vm: AppModel
     @Environment(\.scenePhase) private var scenePhase
-    @State private var resumeFilmPlayback: UUID?
-    @State private var showShortFilm = false
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showPerformance = false
+    private struct PreviewConsent {
+        let text:String
+        let document, task, configuration:UUID
+        let revision:Int
+    }
+    @State private var pendingPreview:PreviewConsent?
 
     private struct Quick: Identifiable { let label: String; let preset: String; let hint: String; var id: String { "\(preset):\(hint)" } }
     private let quick: [Quick] = [
@@ -20,27 +25,12 @@ struct AIPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Button {
-                    vm.editorDirector = DirectorRequest(brief:vm.chatDraft)
+                    vm.editorDirector = DirectorDraftPrivacy.manualRequest(vm.chatDraft)
                 } label: {
                     Label("动画导演 · 选角、分镜、预演",systemImage:"movieclapper.fill")
                         .frame(maxWidth:.infinity,minHeight:44)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(vm.chatBusy || vm.isPlanning || vm.isRecording || vm.exportTask != nil)
-                Button {
-                    resumeFilmPlayback = vm.isPlaying ? vm.documentEpoch : nil
-                    vm.pause()
-                    showShortFilm = true
-                } label: {
-                    Label("AI 短片", systemImage: "film.stack")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .animuseGlass(cornerRadius: 16)
-                .accessibilityIdentifier("editor.shortFilm")
                 .disabled(vm.chatBusy || vm.isPlanning || vm.isRecording || vm.exportTask != nil)
                 Button {
                     vm.pause()
@@ -81,8 +71,7 @@ struct AIPanel: View {
                 // Keep the action planner available for explicit text-only edits.
                 if !vm.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button {
-                        let text = vm.chatDraft
-                        Task { await vm.runPlanner(prompt: text) }
+                        planDraft()
                     } label: {
                         Label("把输入框的文字作为动作指令", systemImage:"figure.walk.motion")
                     }
@@ -133,14 +122,45 @@ struct AIPanel: View {
         } message: {
             Text("同名源动作将被当前整段关键帧替换。引用会立即跟随，已复制的关键帧不变。")
         }
+        .confirmationDialog("将画面要求发给云端预演？", isPresented:Binding(
+            get:{ pendingPreview != nil },set:{ if !$0 { pendingPreview = nil } }
+        ), titleVisibility:.visible, presenting:pendingPreview) { consent in
+            Button("仅预演，不导出") { runDraft(consent) }
+            Button("取消",role:.cancel) {}
+        } message: { _ in
+            Text("独立导演不支持对白。可用对话流程发送画面要求和角色描述，可能计费。台词留在本机，不合成语音、不创建工程。")
+        }
         .sheet(item:$vm.editorDirector) { DirectorSheet(request:$0).environmentObject(vm) }
-        .sheet(isPresented: $showShortFilm, onDismiss: shortFilmClosed) { ShortFilmSheet().environmentObject(vm) }
     }
 
-    private func shortFilmClosed() {
-        defer { resumeFilmPlayback = nil }
-        guard resumeFilmPlayback == vm.documentEpoch, scenePhase == .active, !vm.isPlaying else { return }
-        vm.play()
+    private func planDraft() {
+        let raw = vm.chatDraft
+        let request = PreviewConsent(text:raw,document:vm.documentEpoch,task:vm.activeChatSessionID,
+                                     configuration:vm.filmConfigurationID,revision:vm.revision)
+        let goal = DirectorDraftPrivacy.goal(raw)
+        if DirectorRequest.routes(StudioReview.request(raw).prompt) {
+            if FilmAgentStory.needsSpeechPreview(goal), vm.effectivePlannerKind == .cloud,
+               !DirectorDraftPrivacy.requiresLocal(raw) {
+                pendingPreview = request
+                return
+            }
+        } else if FilmAgentStory.hasVoiceRequest(goal) || FilmAgentStory.unparsedSpeech(goal) {
+            vm.showToast("请把故事和台词写在一起，用「剧情成片：」在对话框预演。未发送。",error:true)
+            return
+        }
+        runDraft(request)
+    }
+
+    private func runDraft(_ request:PreviewConsent) {
+        Task { @MainActor in
+            guard scenePhase == .active, request.text == vm.chatDraft, request.document == vm.documentEpoch,
+                  request.revision == vm.revision, request.task == vm.activeChatSessionID,
+                  request.configuration == vm.filmConfigurationID else {
+                vm.showToast("草稿、工程或模型设置已变化，请重新确认。",error:true)
+                return
+            }
+            await vm.runPlanner(prompt:request.text)
+        }
     }
 
     private var sourceName: String {
@@ -197,7 +217,7 @@ struct AIPanel: View {
             CloudSettingsFields()
                 .padding(.top, 6)
         }
-        .tint(Theme.accent)
+        .tint(Theme.controlTint(colorScheme))
     }
 
     private func reportView(_ report: ApplyReport) -> some View {

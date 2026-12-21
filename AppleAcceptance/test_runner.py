@@ -28,6 +28,31 @@ class RunnerContract(unittest.TestCase):
         with self.assertRaises(run.Blocked):
             run.check_manifest(run.TESTS + run.TESTS)
 
+    def test_manifest_uses_test_type_not_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "project.yml").write_text(f"  {run.SCHEME}:\n    - AnimuseNativeTests\n")
+            folder = root / "NativeTests"
+            folder.mkdir()
+            (folder / "Primary.swift").write_text(
+                "final class Primary: XCTestCase {\n"
+                "    func testOne() {}\n"
+                "}\n"
+                "final class Neighbor: XCTestCase {\n"
+                "    func testTwo() {}\n"
+                "}\n"
+            )
+            companion = folder / "Helper.swift"
+            companion.write_text("extension Primary {\n    @MainActor func testThree() {}\n}\n")
+            names = ["AnimuseNativeTests/Primary/testOne", "AnimuseNativeTests/Neighbor/testTwo",
+                     "AnimuseNativeTests/Primary/testThree"]
+            run.check_manifest(names, root)
+            with self.assertRaisesRegex(run.Blocked, "Missing or ambiguous test"):
+                run.check_manifest(["AnimuseNativeTests/Primary/testTwo"], root)
+            companion.write_text("extension Primary {\n    func testOne() {}\n}\n")
+            with self.assertRaisesRegex(run.Blocked, "Missing or ambiguous test"):
+                run.check_manifest(names[:1], root)
+
     def test_isolated_copy_preserves_production(self):
         original = run.provenance()
         with tempfile.TemporaryDirectory() as tmp:
@@ -123,6 +148,28 @@ class RunnerContract(unittest.TestCase):
         output = io.StringIO()
         with patch("sys.argv", argv), contextlib.redirect_stdout(output), patch("run.run") as launch:
             run.main()
+            launch.assert_not_called()
+        self.assertEqual(output.getvalue().splitlines()[1:], chosen)
+
+    def test_walk_cloth_and_art_fixtures_are_focusable_without_expanding_production(self):
+        # These are test class names, not the names of their Swift source files.
+        chosen = [
+            "AnimuseNativeTests/ProductionAgentTests/testTravelOnlyWalkDecodingClockAndReview",
+            "AnimuseNativeTests/ProductionAgentTests/testAutomaticWalkHoldsBothFeetAndRecoversAuthoredHeadOnReopen",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testDrapesFollowActorAcrossWalkButIgnoreCameraAndResetAtCuts",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testDrapeContactAndReflection",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testClothEdgesCannotCrossEachOtherOrTunnelThroughWrist",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testLiveDrapeIsSeekableAndUsesEditedMotionWithoutRebaking",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testOcclusionCompletesOnlyAnOpaqueSameColourGapAndChangesRank",
+            "AnimuseNativeTests/DirectorIdentityAnchorTests/testViewRegistrationRejectsBeltMovedToCollar",
+        ]
+        self.assertTrue(set(chosen).isdisjoint((*run.TESTS, *run.PRODUCTION)))
+        argv = ["run.py", "--list"]
+        for name in chosen:
+            argv.extend(["--case", name])
+        output = io.StringIO()
+        with patch("sys.argv", argv), contextlib.redirect_stdout(output), patch("run.run") as launch:
+            run.main()  # checks the Swift declarations before listing the exact selectors
             launch.assert_not_called()
         self.assertEqual(output.getvalue().splitlines()[1:], chosen)
 

@@ -37,6 +37,6 @@ extension PhysicsProposal {
         var next = source
         let summary = try SpringFollow.bake(input,in:&next)
         return Self(original:source,proposed:next,epoch:epoch,revision:revision,label:"骨骼错帧与弹性烘焙",
-                    summary:summary,first:input.first,last:input.last,preview:(input.first + input.last)/2)
+                    summary:summary,first:input.first,last:input.last,preview:input.gusts.first?.stop ?? ((input.first + input.last)/2))
     }
 }

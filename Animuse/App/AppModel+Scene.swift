@@ -96,10 +96,52 @@ extension AppModel {
         }
     }
 
+    func setSwitchChildInterpolation(_ id:UUID, enabled:Bool) {
+        do {
+            var draft = project
+            try VectorSwitchInterpolation.set(id,enabled:enabled,in:&draft)
+            try ProjectFile.validate(draft)
+            pause()
+            mutate(label: enabled ? "启用子画稿补间" : "使用逐帧保持", coalesce: 0) { $0 = draft }
+        } catch { showToast(error.localizedDescription,error:true) }
+    }
+
+    func createCurveBank(guide:UUID, artwork:[UUID], recipe:CurveParticles.Recipe) {
+        do {
+            var draft = project
+            let name = try CurveParticles.create(guide:guide,artwork:artwork,recipe:recipe,in:&draft)
+            try ProjectFile.validate(draft)
+            guard let first = draft.layers.last, first.particle?.curve != nil else { return }
+            mutate(label:"曲线粒子",coalesce:0) { $0 = draft }
+            selection = .layer(first.id)
+            showToast("已创建 \(name) · 原图层未改变")
+        } catch { showToast(error.localizedDescription,error:true) }
+    }
+
+    func setCurveRecipe(_ id:UUID, recipe:CurveParticles.Recipe) {
+        do {
+            var draft = project
+            try CurveParticles.update(group:id,recipe:recipe,in:&draft)
+            try ProjectFile.validate(draft)
+            mutate(label:"粒子节拍",coalesce:0) { $0 = draft }
+        } catch { showToast(error.localizedDescription,error:true) }
+    }
+
     func setParticleCount(_ n: Int) {
-        guard case .layer(let id) = selection, var ps = project.layer(id)?.particle else { return }
+        guard case .layer(let id) = selection, var ps = project.layer(id)?.particle, ps.curve == nil else { return }
         ps.count = max(1, min(160, n))
-        mutate { p in if let i = p.layerIndex(id) { p.layers[i].particle = ps } }
+        updateOrdinaryParticle(ps,layer:id)
+    }
+
+    func updateOrdinaryParticle(_ settings:ParticleSettings,layer id:UUID) {
+        guard let i = project.layerIndex(id) else { return }
+        var draft = project
+        draft.layers[i].particle = settings
+        if !CompositeMaskGraph.sources(in:draft.layers).isEmpty {
+            do { try GroupCompositeEdit.validate(draft) }
+            catch { showToast(error.localizedDescription,error:true); return }
+        }
+        mutate { $0 = draft }
     }
 
     func setBackgroundGradient(_ g: Gradient?) {
@@ -187,8 +229,12 @@ extension AppModel {
     }
 
     func cycleAll(times: Int) {
-        mutate { p in _ = ActionLibrary.cycle(&p, from: 0, to: p.duration, times: max(1, times)) }
-        showToast("已循环 \(times) 遍")
+        var draft = project
+        do {
+            let result = try TimelineCycle.repeatTail(&draft,from:0,to:project.duration,times:times)
+            mutate(label:"循环时间轴",coalesce:0) { $0 = draft }
+            showToast(result.summary)
+        } catch { showToast(error.localizedDescription,error:true) }
     }
 
     // MARK: - Audio playback & waveform

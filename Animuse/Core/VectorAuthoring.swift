@@ -58,17 +58,22 @@ enum VectorAuthoring {
         case split(command:Int, t:Double)
         case delete(command:Int)
         case curvature(command:Int, amount:Double)
-        case magnet(samples:[Vec2], radius:Double, strength:Double, restore:Bool, falloff:Falloff = .smooth)
+        /// nil retains the whole-shape/cage tool. An empty explicit selection
+        /// must never turn into a stroke across the whole drawing.
+        case magnet(samples:[Vec2], radius:Double, strength:Double, restore:Bool,
+                    falloff:Falloff = .smooth, anchors:[Int]? = nil)
     }
     enum Problem: LocalizedError {
         case input, path, handle, lock, topology, key, radius, complex, stale
-        case contour, incompatible, weld, distance, indexed, slicing, junction, labeled
+        case contour, incompatible, orderedReference, weld, distance, indexed, slicing, junction, labeled, selection
         var errorDescription: String? {
             switch self {
+            case .selection: return "请指定同一形状内 1–16 个可见且未联动的锚点。重复闭合点只选一端，不能选 Z、网格或发生开合变化的接缝。"
             case .junction: return "请选择同层不同形状的开放路径锚点，可选线中节点。每组 2–32 笔，每笔一个点；请检查该节点是否已经联动。"
             case .labeled: return "请先在精调路径中解除此笔的联动并恢复隐藏锚点，再重建命令编号。"
             case .contour: return "两个形状的子路径须逐一对应且开闭一致；指定起点只适用于单条闭合参考轮廓。"
             case .incompatible: return "请使用另一矢量形状作参照；只会复制当前秒的局部轮廓。"
+            case .orderedReference: return "有笔锋或柔性权重的轮廓需要顺向、起点 0，参考稿须保留同样的命令类型和节点顺序。"
             case .weld: return "请选择相邻、同款、不透明、无填色的单条开放描边。闭合自身请用尾接头并保留至少三段。"
             case .distance: return "基准或某一节点帧的端点距离超过容差。没有焊接任何帧。"
             case .indexed: return "绑定、修形、关联、液态组、变形器、笔触索引或用作引导线的路径不能在此重建。"
@@ -176,7 +181,8 @@ enum VectorAuthoring {
         guard time.isFinite, (0...project.duration).contains(time) else { throw VectorPointError.time }
         let i = try editable(layerID,in:project)
         var layer = project.layers[i]
-        if shape == -1, case let .magnet(path,radius,strength,restore,falloff) = operation {
+        if shape == -1, case let .magnet(path,radius,strength,restore,falloff,anchors) = operation {
+            guard anchors == nil else { throw Problem.selection }
             guard keyed, let initial = layer.warpCage else { throw Problem.key }
             var cage = initial
             try cage.validate(boneIDs:Set(project.bones.map(\.id)))
@@ -232,16 +238,41 @@ enum VectorAuthoring {
             return 1
         case let .morph(reference,slot,direction,seam):
             guard keyed else { throw Problem.key }
-            try eligible(layer,shape:shape,in:project)
             guard reference != layerID || slot != shape, let other = project.layer(reference),
                   other.kind == .vector, let referenceBase = other.art,
                   referenceBase.shapes.indices.contains(slot) else { throw Problem.incompatible }
             try check(referenceBase)
             try other.pointAnimation?.validate(for:referenceBase)
             guard let target = other.vectorArt(at:time,samplingPaint:false) else { throw Problem.incompatible }
-            let count = try morph(&layer,shape:shape,reference:target.shapes[slot].commands,
+            let count: Int
+            let source = base.shapes[shape]
+            let weighted = layer.weightOverrides?.isEmpty == false ||
+                (!layer.boundBoneIDs.isEmpty && (layer.bindingMode != .rigid || layer.boundBoneIDs.count > 1))
+            var referenceTopology = base
+            referenceTopology.shapes[shape].commands = target.shapes[slot].commands
+            let ordered = referenceTopology.pointTopology == base.pointTopology
+            if source.ink != nil || (weighted && (!hasStableSkinGrid(layer) || ordered)) {
+                // Painted and weighted nodes already carry stable identities.
+                // Reusing their exact order leaves every attachment in place.
+                guard direction == .forward, seam == 0 else { throw Problem.orderedReference }
+                guard !source.hasPointLabels, !base.hasLiquidShapes, layer.pointAnimation?.clothLayout == nil,
+                      layer.jointPatch == nil, !layer.hasPointRig,
+                      var pose = layer.vectorArt(at:time,samplingPaint:false) else { throw Problem.indexed }
+                try layer.pointAnimation?.validate(for:base)
+                pose.shapes[shape].commands = target.shapes[slot].commands
+                guard pose.pointTopology == base.pointTopology else { throw Problem.orderedReference }
+                try check(pose)
+                try installMorph(&layer,pose,time:time)
+                count = pose.shapes[shape].commands.count
+            } else {
+                try affineTopology(layer,shape:shape,in:project)
+                count = try morph(&layer,shape:shape,reference:target.shapes[slot].commands,
                                   direction:direction,seam:seam,time:time)
-            project.layers[i] = layer
+            }
+            var candidate = project
+            candidate.layers[i] = layer
+            try ProjectFile.validate(candidate)
+            project = candidate
             return count
         case let .weld(other,ends,tolerance):
             guard !keyed else { throw Problem.key }
@@ -258,8 +289,17 @@ enum VectorAuthoring {
             return 1
         case .split(let c,let t):
             guard !keyed, t > 0, t < 1 else { throw Problem.input }
-            try rewrite(&layer,shape:shape) { try split(&$0,at:c,t:t) }
-            project.layers[i] = layer
+            if layer.hasSmartShapes || base.shapes[shape].ink != nil || hasStableSkinGrid(layer) ||
+                (layer.bindingMode == .rigid && layer.boundBoneIDs.count == 1) {
+                try refineInk(&layer,shape:shape,cuts:[(c,t)],replaceBase:true,in:project,preserveAffineRig:true)
+                var candidate = project
+                candidate.layers[i] = layer
+                try ProjectFile.validate(candidate)
+                project = candidate
+            } else {
+                try rewrite(&layer,shape:shape) { try split(&$0,at:c,t:t) }
+                project.layers[i] = layer
+            }
             return 1
         case .delete(let c):
             guard !keyed else { throw Problem.input }
@@ -290,24 +330,47 @@ enum VectorAuthoring {
         guard var sample = layer.vectorArt(at:time,samplingPaint:false) else { throw VectorPointError.layer }
         let original = sample.shapes[shape].commands
         var result = original, count = 1
+        var restricted = false
         switch operation {
         case let .move(command,role,target,link):
             try move(&result,at:command,role:role,to:target,link:link)
         case let .curvature(command,amount):
             try curve(&result,at:command,amount:amount)
-        case let .magnet(path,radius,strength,restore,falloff):
+        case let .magnet(path,radius,strength,restore,falloff,anchors):
             guard !restore || (keyed && layer.hasPointKeys && time > 1e-7),
                   let zero = layer.vectorArt(at:0,samplingPaint:false) else { throw Problem.key }
             let brush = try Brush(path,radius:radius,strength:strength,restore:restore,falloff:falloff)
-            count = try brush.sweep(&result,rest:zero.shapes[shape].commands)
+            let selection = try anchors.map {
+                try magnetSlots($0,base:base.shapes[shape],current:sample.shapes[shape],zero:zero.shapes[shape])
+            }
+            if let selection, let track = layer.pointAnimation {
+                try verifyMagnetSeams(selection,shape:shape,base:base,track:track)
+            }
+            restricted = selection != nil
+            count = try brush.sweep(&result,rest:zero.shapes[shape].commands,selection:selection)
         case .split,.delete,.morph,.weld,.junction,.release,.visibility: throw Problem.input
         }
         guard original != result else { return 0 }
         sample.shapes[shape].commands = result
-        try sample.propagateJunctions(from:shape)
+        // Restricted selections cannot contain junctions; do not touch
+        // branches on any other shape, even to move them a zero distance.
+        if !restricted { try sample.propagateJunctions(from:shape) }
         sample.bounds = VectorArt.computeBounds(sample.shapes)
         try check(sample)
-        if keyed {
+        if keyed && restricted {
+            // Point keys share one clock. Never retime an existing key or
+            // restart a neighbouring anchor's easing when inserting a pose.
+            guard time == 0 || time > 1e-7 else { throw Problem.slicing }
+            if let near = layer.pointAnimation?.key(at:time), near.time != time { throw Problem.slicing }
+            if let first = layer.pointAnimation?.keys.first, time > 0 && time <= first.time && first.time > 0 {
+                // A track may start after frame zero. Its first pose is
+                // implicitly held backwards; keep the original at zero.
+                guard first.time > 1e-7, time > 1e-7 else { throw Problem.slicing }
+                let initial = VectorPointKey(time:0,positions:first.positions)
+                layer.pointAnimation?.keys.insert(initial,at:0)
+            }
+            try installMorph(&layer,sample,time:time)
+        } else if keyed {
             let old = layer.pointAnimation?.key(at:time)
             try layer.keyVectorArt(sample,at:time,easing:old?.easing ?? .easeInOut)
             if let old, let slot = layer.pointAnimation?.keys.firstIndex(where: { $0.id == old.id }) {
@@ -332,7 +395,9 @@ enum VectorAuthoring {
         try rewriteArt(&layer) { try edit(&$0.shapes[shape].commands) }
     }
 
-    private static func rewriteArt(_ layer:inout Layer,edit:(inout VectorArt) throws -> Void) throws {
+    private static func rewriteArt(_ layer:inout Layer,preserveSmart:Bool = false,
+                                   preserveSkinGrid:Bool = false,
+                                   edit:(inout VectorArt) throws -> Void) throws {
         guard let base = layer.art else { throw VectorPointError.layer }
         var revised = base
         try edit(&revised)
@@ -353,8 +418,45 @@ enum VectorAuthoring {
             try next.validate(for:revised)
             layer.pointAnimation = next
         }
+        if preserveSmart, var tracks = layer.smartShapes {
+            // Subdivision is affine in source coordinates. Transform each
+            // unscaled correction vector field with the same operation,
+            // preserving signed angles, easing and strength independently.
+            let old = PointEditing.points(in:base).map(\.position)
+            let rest = PointEditing.points(in:revised).map(\.position)
+            let stopCount = tracks.reduce(0) { $0+$1.stops.count }
+            guard stopCount <= 1_000_000 / max(1,rest.count) else { throw SmartDialError.limit }
+            for i in tracks.indices {
+                guard tracks[i].topology == base.pointTopology else { throw SmartDialError.topology }
+                tracks[i].topology = revised.pointTopology
+                for j in tracks[i].stops.indices {
+                    var stop = tracks[i].stops[j], goal = old
+                    guard stop.indices.count == stop.deltas.count else { throw SmartDialError.point }
+                    for (index,delta) in zip(stop.indices,stop.deltas) {
+                        guard goal.indices.contains(index) else { throw SmartDialError.point }
+                        goal[index] = goal[index]+delta
+                    }
+                    guard var frame = base.replacingPositions(goal) else { throw SmartDialError.topology }
+                    try edit(&frame)
+                    guard frame.pointTopology == revised.pointTopology else { throw SmartDialError.topology }
+                    let moved = PointEditing.points(in:frame).map(\.position)
+                    guard moved.count == rest.count else { throw SmartDialError.topology }
+                    stop.indices = []; stop.deltas = []
+                    for k in rest.indices {
+                        let delta = moved[k]-rest[k]
+                        if abs(delta.x) > 1e-9 || abs(delta.y) > 1e-9 {
+                            stop.indices.append(k); stop.deltas.append(delta)
+                        }
+                    }
+                    // A neutral stop is still an interpolation boundary.
+                    if stop.indices.isEmpty { stop.indices = [0]; stop.deltas = [.zero] }
+                    tracks[i].stops[j] = stop
+                }
+            }
+            layer.smartShapes = tracks
+        }
         layer.art = revised
-        layer.bounds = revised.bounds
+        if !preserveSkinGrid { layer.bounds = revised.bounds }
     }
 }
 
@@ -508,6 +610,82 @@ private extension VectorAuthoring {
 }
 
 extension VectorAuthoring {
+    static let magnetLimit = 16
+
+    /// A selection addresses command numbers, never a flattened point index.
+    /// Only expand a seam when M and the final endpoint are exactly the same
+    /// in the source, the displayed pose and frame zero. A coincidental overlap
+    /// at one time cannot authorize another endpoint to move.
+    static func magnetSlots(_ requested:[Int],base:VectorShape,current:VectorShape,zero:VectorShape) throws -> Set<Int> {
+        guard (1...magnetLimit).contains(requested.count) else { throw Problem.selection }
+        var slots = Set<Int>()
+        for n in requested {
+            let join = try Join(current.commands,at:n)
+            var owners = [n]
+            if join.closed && (n == join.start || n == join.last) {
+                for path in [base.commands,current.commands,zero.commands] {
+                    guard path.indices.contains(join.last),
+                          let start = path[join.start].endPoint, let end = path[join.last].endPoint,
+                          (join.repeated ? start == end : start.distance(to:end) >= 1e-7) else { throw Problem.selection }
+                }
+                if join.repeated { owners = [join.start,join.last] }
+            }
+            for owner in owners {
+                guard base.hiddenAnchors?.contains(owner) != true, base.pointJunctions?[owner] == nil,
+                      slots.insert(owner).inserted else { throw Problem.selection }
+            }
+        }
+        return slots
+    }
+
+    /// Two endpoints can also coincide at rest and frame zero but separate
+    /// in a later pose. Such a pair isn't a stable shared anchor.
+    private static func verifyMagnetSeams(_ slots:Set<Int>,shape:Int,base:VectorArt,track:VectorPointAnimation) throws {
+        let commands = base.shapes[shape].commands
+        var aliases = [(Int,Int)]()
+        for n in slots {
+            guard case .move = commands[n] else { continue }
+            let join = try Join(commands,at:n)
+            if join.repeated { aliases.append((join.start,join.last)) }
+        }
+        if aliases.isEmpty { return }
+        var offsets = [Int:Int]()
+        for (i,pt) in PointEditing.points(in:base).enumerated() where pt.ref.shape == shape && pt.ref.role == .anchor {
+            offsets[pt.ref.command] = i
+        }
+        // validate(for:) already checked every key's size against this topology.
+        for (first,last) in aliases {
+            guard let a = offsets[first], let b = offsets[last],
+                  track.keys.allSatisfy({ $0.positions[a] == $0.positions[b] }) else { throw Problem.selection }
+        }
+    }
+
+    /// Read the actual staged geometry, including the outgoing cubic stored
+    /// on the *next* command. Report touched slots beyond the generic first
+    /// eight commands and distinguish a handle-only recovery from a miss.
+    static func magnetReport(_ anchors:[Int],shape:Int,time:Double,before:Layer,after:Layer) throws -> String {
+        guard let source = before.art, source.shapes.indices.contains(shape),
+              let old = before.vectorArt(at:time,samplingPaint:false),
+              let next = after.vectorArt(at:time,samplingPaint:false),
+              let zero = before.vectorArt(at:0,samplingPaint:false),
+              source.pointTopology == old.pointTopology, source.pointTopology == next.pointTopology,
+              source.pointTopology == zero.pointTopology else { throw Problem.selection }
+        let slots = try magnetSlots(anchors,base:source.shapes[shape],current:old.shapes[shape],zero:zero.shapes[shape])
+        func number(_ x:Double) -> String { if let n = Int(exactly:x) { return String(n) }; return String(x) }
+        func xy(_ p:Vec2) -> String { "\(number(p.x)),\(number(p.y))" }
+        var edits = [Int:[String]]()
+        for (a,b) in zip(PointEditing.points(in:old),PointEditing.points(in:next)) where a.position != b.position {
+            let owner = a.ref.command - (a.ref.role == .controlOut ? 1 : 0)
+            guard a.ref.shape == shape, slots.contains(owner) else { throw Problem.selection }
+            let name = a.ref.role == .anchor ? "锚" : (a.ref.role == .controlOut ? "出柄" : "入柄")
+            edits[owner,default:[]].append("\(name) \(xy(a.position)) → \(xy(b.position))")
+        }
+        guard !edits.isEmpty else { throw Problem.selection }
+        return slots.sorted().map { slot in
+            "#\(slot) " + (edits[slot]?.joined(separator:" · ") ?? "未变")
+        }.joined(separator:"\n")
+    }
+
     /// A continuous brush, not one imprint per reported touch. Restoration
     /// takes the strongest falloff on the swept capsule. Push advects each
     /// anchor along the polyline using steps <= radius/6; collinear input
@@ -566,19 +744,20 @@ extension VectorAuthoring {
 
         /// Attached handles share the anchor's displacement or recovery
         /// factor. This keeps tangent length and angle on untouched knots.
-        func sweep(_ path:inout [PathCommand], rest:[PathCommand]) throws -> Int {
+        func sweep(_ path:inout [PathCommand], rest:[PathCommand], selection:Set<Int>? = nil) throws -> Int {
             guard path.count == rest.count else { throw VectorPointError.topology }
             let before = path
             var prior = (delta:Vec2.zero,blend:0.0)
             var changes = Set<Int>()
             func mapped(_ point:Vec2, _ target:Vec2, _ edit:(delta:Vec2,blend:Double), owner:Int) -> Vec2 {
+                if edit.blend == 0 && edit.delta == .zero { return point }
                 let next = edit.blend == 1 ? target : point.lerp(target,edit.blend)+edit.delta
                 if next != point { changes.insert(owner) }
                 return next
             }
             for i in path.indices {
                 guard let anchor = before[i].endPoint else { prior = (.zero,0); continue }
-                let edit = response(anchor)
+                let edit = selection?.contains(i) == false ? (delta:Vec2.zero,blend:0.0) : response(anchor)
                 switch (before[i],rest[i]) {
                 case (.move(let p),.move(let p0)):
                     path[i] = .move(mapped(p,p0,edit,owner:i))
@@ -609,6 +788,30 @@ private extension VectorAuthoring {
               !p.layers.contains(where: { $0.pathFollow?.guide == layer.id }),
               !base.hasLiquidShapes, base.shapes[shape].ink == nil else { throw Problem.indexed }
         guard !base.shapes[shape].hasPointLabels else { throw Problem.labeled }
+    }
+
+    /// Smooth skin weights address a spatial lattice, independently of path
+    /// commands. Keep its registration when changing the contour topology.
+    static func hasStableSkinGrid(_ layer:Layer) -> Bool {
+        layer.bindingMode == .smooth && !layer.boundBoneIDs.isEmpty &&
+            !layer.hasPointRig && layer.pinOverlayCount == nil && layer.warpCage == nil &&
+            layer.pointAnimation?.clothLayout == nil && layer.jointPatch == nil
+    }
+
+    /// Refine rest contours, animation keys and additive Smart Bone stops
+    /// together. Point-indexed deformation modes need their own remapper.
+    static func affineTopology(_ layer:Layer,shape:Int,in project:Project) throws {
+        guard !layer.hasPointRig,layer.pinOverlayCount == nil,layer.warpCage == nil,
+              layer.pointAnimation?.clothLayout == nil,layer.jointPatch == nil,
+              layer.boundBoneIDs.isEmpty || (layer.bindingMode == .rigid && layer.boundBoneIDs.count == 1) ||
+                hasStableSkinGrid(layer)
+        else { throw Problem.indexed }
+        try layer.validateSmartShapes(bones:Set(project.bones.map(\.id)))
+        var plain = layer
+        plain.boundBoneIDs = []
+        if hasStableSkinGrid(layer) { plain.weightOverrides = nil }
+        plain.smartShapes = nil
+        try eligible(plain,shape:shape,in:project)
     }
 
     /// Directed join: keep the first knot's exact path at every existing
@@ -799,7 +1002,8 @@ private extension VectorAuthoring {
             }
         }
         let match = direction == .reverse || (direction == .auto && reverseCost < normalCost) ? reversed : forward
-        try rewriteArt(&layer) { art in
+        let preserveSkinGrid = hasStableSkinGrid(layer)
+        try rewriteArt(&layer,preserveSmart:true,preserveSkinGrid:preserveSkinGrid) { art in
             let parts = try Contour.read(art.shapes[shape].commands,like:rest)
             art.shapes[shape].commands = try zip(parts,schedule).flatMap { try $0.refined($1).output }
         }
@@ -881,21 +1085,101 @@ extension VectorAuthoring {
     /// Multiple edits use the same rest-space split parameters on every
     /// point key, rather than replaying N complete topology migrations.
     static func refineInk(_ layer:inout Layer, shape:Int, cuts:[(slot:Int,t:Double)],
-                          replaceBase:Bool, in project:Project) throws {
+                          replaceBase:Bool, in project:Project,preserveAffineRig:Bool = false) throws {
         guard !cuts.isEmpty, cuts.count <= 256, let base = layer.art, base.shapes.indices.contains(shape),
               layer.pointAnimation?.clothLayout == nil, layer.warpCage == nil,
               layer.jointPatch == nil else { throw Problem.indexed }
         var draft = layer
-        // A plain freehand trace already has pressure stops. A replacement
-        // base profile supersedes *only* those static stops, not hidden edges,
-        // redraw/noise settings or keyed ink. Never orphan indexed animation.
-        if replaceBase, var ink = base.shapes[shape].ink, ink.stops.allSatisfy({ $0.time == nil }) {
-            ink.stops = []
-            if ink == InkProfile() { draft.art?.shapes[shape].ink = nil }
+        let source = base.shapes[shape]
+        // Noise uses source command indices; subdividing would change the
+        // random pattern. Keep that case explicit rather than re-seeding it.
+        if let ink = source.ink {
+            guard !ink.hasNoise, !ink.hasBrushKeys, ink.redrawEvery == nil else { throw Problem.indexed }
         }
-        try eligible(draft,shape:shape,in:project)
+        var eligibility = draft
+        eligibility.art?.shapes[shape].ink = nil
+        if preserveAffineRig { try affineTopology(eligibility,shape:shape,in:project) }
+        else { try eligible(eligibility,shape:shape,in:project) }
         try draft.pointAnimation?.validate(for:base)
-        try rewrite(&draft,shape:shape) { path in
+        var bySlot = [Int:[Double]]()
+        for cut in cuts {
+            guard source.commands.indices.contains(cut.slot),cut.slot > 0,
+                  cut.t.isFinite, (cut.t > 0), (cut.t < 1),
+                  cut.t > (bySlot[cut.slot]?.last ?? 0) else { throw Problem.input }
+            bySlot[cut.slot,default:[]].append(cut.t)
+        }
+        var remapped = source.ink
+        if var profile = remapped {
+            let old = profile
+            var ends = [Int:Int](), edges = [Int:Range<Int>]()
+            var cursor = 0
+            for slot in source.commands.indices {
+                let count = (bySlot[slot]?.count ?? 0)+1
+                edges[slot] = cursor..<(cursor+count)
+                ends[slot] = cursor+count-1
+                cursor += count
+            }
+            profile.stops = try old.stops.map { stop in
+                guard let index = ends[stop.command] else { throw Problem.indexed }
+                var next = stop; next.command = index; return next
+            }
+            profile.hiddenEdges = try old.hiddenEdges.flatMap { slot -> [Int] in
+                guard let span = edges[slot] else { throw Problem.indexed }
+                return Array(span)
+            }
+            // Carry the previous stroke's style to each inserted anchor at
+            // the rest-space arc fraction. Endpoint records remain exact.
+            // Intermediate sRGB values use the existing 8-bit color mixer.
+            for slot in bySlot.keys.sorted() {
+                guard let ts = bySlot[slot], let span = edges[slot],
+                      let start = source.commands[slot-1].endPoint else { throw Problem.path }
+                let command = source.commands[slot]
+                let right: Int
+                let length: Double
+                if case .close = command {
+                    right = PointEditing.subpathStart(source.commands,slot)
+                    guard let end = source.commands[right].endPoint else { throw Problem.path }
+                    length = start.distance(to:end)
+                } else {
+                    right = slot
+                    length = ContourTools.arcLength(from:start,command:command)
+                }
+                guard length.isFinite,length > 1e-8 else { throw Problem.path }
+                let left = slot-1
+                let rawTimes = old.stops.filter { $0.command == left || $0.command == right }.compactMap(\.time).sorted()
+                var times = [Double]()
+                for t in rawTimes where times.last.map({ t-$0 >= 1e-7 }) ?? true { times.append(t) }
+                guard profile.stops.count + ts.count*(times.count+1) <= 4096 else { throw InkError.complexity }
+                for (n,t) in ts.enumerated() {
+                    let u:Double
+                    switch command {
+                    case .line,.close: u = t
+                    case let .quad(control,end):
+                        let (prefix,_) = PointEditing.splitQuad(start,control,end,t)
+                        u = ContourTools.arcLength(from:start,command:.quad(control:prefix.0,to:prefix.1))/length
+                    case let .cubic(c1,c2,end):
+                        let (prefix,_) = PointEditing.splitCubic(start,c1,c2,end,t)
+                        u = ContourTools.arcLength(from:start,command:.cubic(c1:prefix.0,c2:prefix.1,to:prefix.2))/length
+                    case .move: throw Problem.path
+                    }
+                    guard u.isFinite,(0...1).contains(u) else { throw Problem.path }
+                    for time in [nil] + times.map({ Optional($0) }) {
+                        let lhs = old.stop(left,on:source,at:time), rhs = old.stop(right,on:source,at:time)
+                        profile.stops.append(InkStop(command:span.lowerBound+n,width:lhs.width+(rhs.width-lhs.width)*u,
+                                                     hex:HexColor.mix(lhs.hex,rhs.hex,u),time:time))
+                    }
+                }
+            }
+            profile.stops.sort {
+                $0.command == $1.command ? ($0.time ?? -1) < ($1.time ?? -1) : $0.command < $1.command
+            }
+            remapped = profile
+        }
+        // Apply the SAME subdivision to base and every shape key. The
+        // remapped style is common source metadata, not baked into geometry.
+        let preserveSkinGrid = hasStableSkinGrid(draft)
+        try rewriteArt(&draft,preserveSmart:preserveAffineRig,preserveSkinGrid:preserveSkinGrid) { artwork in
+            var path = artwork.shapes[shape].commands
             var next = path.count, end = 1.0
             for cut in cuts.reversed() {
                 guard cut.slot <= next, cut.t.isFinite, cut.t > 0 else { throw Problem.input }
@@ -905,7 +1189,11 @@ extension VectorAuthoring {
                 next = cut.slot
                 end = cut.t
             }
+            artwork.shapes[shape].commands = path
+            artwork.shapes[shape].ink = remapped
         }
+        if let art = draft.art { try art.validateInk() }
+        if preserveAffineRig { try draft.validateSmartShapes(bones:Set(project.bones.map(\.id))) }
         layer = draft
     }
 }

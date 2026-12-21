@@ -13,6 +13,7 @@ struct PreparedPlan {
     init(paste snapshot:LayerTransfer, title:String, offset:Vec2, mirrored:Bool, project:Project, at start:Double) throws {
         var candidate = project
         try snapshot.paste(into:&candidate,as:title,offset:offset,mirrored:mirrored)
+        candidate = try candidate.reconcilingLiveRigEdit(from:project)
         guard StudioWork.validCelTracks(candidate) else { throw LayerTransfer.Problem.invalid }
         var a = ActionSpec()
         a.preset = "layer_copy"; a.target = snapshot.name; a.switchTo = title
@@ -50,10 +51,32 @@ struct PreparedPlan {
         if let last = scene.actions.last, !StudioWork.validCelTracks(candidate) {
             report.items.append(AppliedAction(action: last, status: "bad cel key", endTime: start))
         }
+        if let last = scene.actions.last, report.items.allSatisfy(\.isOK) {
+            do {
+                candidate = try candidate.reconcilingLiveRigEdit(from:project,
+                    detaching:Self.rigDetachTargets(scene,in:project))
+            } catch {
+                let detail = (error as? LinkedScene.LiveRigFailure)?.localizedDescription ??
+                    LinkedScene.LiveRigFailure.conflict.localizedDescription
+                report.items.append(AppliedAction(action:last,status:"bad live rig: " + detail,endTime:start))
+            }
+        }
+        if let last = scene.actions.last, report.items.allSatisfy(\.isOK) {
+            do { try PlaneTravelEdit.validate(in:candidate) }
+            catch { report.items.append(AppliedAction(action:last,status:"bad plane travel: " + error.localizedDescription,endTime:start)) }
+        }
         self.report = report
         let accepted = report.items.allSatisfy { $0.isOK }
         editedProject = accepted && !scene.actions.isEmpty ? candidate : nil
         effects = accepted ? plan.actions.filter { ActionApplier.appPresets.contains($0.preset) } : []
+    }
+
+    static func rigDetachTargets(_ plan:PlanSpec,in project:Project) -> Set<UUID> {
+        guard !project.liveRigReferences.isEmpty else { return [] }
+        return Set(plan.actions.compactMap { action in
+            guard action.preset == "link_local" else { return nil }
+            return StudioActions.exactLayer(action.target,in:project)?.id
+        })
     }
 
     var failure: String? {
@@ -62,10 +85,40 @@ struct PreparedPlan {
         let names = failed.prefix(4).map { ChatPlanner.labels[$0.action.preset] ?? $0.action.preset }
         let guidance: String
         switch failed.first?.status {
+        case let failure? where failure.hasPrefix("bad plane travel: "):
+            guidance = String(failure.dropFirst("bad plane travel: ".count))
+        case let failure? where failure.hasPrefix("bad cycle: "):
+            guidance = String(failure.dropFirst("bad cycle: ".count))
+        case let failure? where failure.hasPrefix("bad live rig: "):
+            guidance = String(failure.dropFirst("bad live rig: ".count))
+        case let failure? where failure.hasPrefix("bad matte removal: "):
+            guidance = String(failure.dropFirst("bad matte removal: ".count))
         case "cannot split image rig":
             guidance = "请使用未绑定、无动画的独立 PNG，并检查每个角色的轮廓。无法完整拆分，原图未改动。"
         case "unknown character":
             guidance = "此角色没有对应的经典造型。请使用动画导演绘制或指定已有图层。"
+        case "bad master_lift":
+            guidance = "请核对母片帧段和区外跨镜/淡化。留黑保留原素材和片长，不会截掉区外声音。没有改动。"
+        case "bad master_insert_span":
+            guidance = "请核对原母片插入帧及已暂存源的声画长度；插入点不能截断其他镜头的先入、延出或淡化。没有改动母片。"
+        case "bad master_relocate":
+            guidance = "请检查母片移段，核对原帧范围和原落点。原选段两端、落点任一处如有仍在使用的先入/延出或淡化，不能自动截掉。没有改动。"
+        case "bad master_overwrite":
+            guidance = "请核对母片起止帧、已导入的有声源及源入点。不能影响区外仍有用的跨镜或淡化；请先检查母片覆盖。没有改动母片。"
+        case "bad master_extract":
+            guidance = "请先「检查母片波纹 31–40帧」核对范围。请选择母片帧并避开保留区的先入、延出或淡化，且至少保留一帧。母片未改动。"
+        case "bad master_slip":
+            guidance = "请用「检查母片滑动 镜2」核实声画可用帧数。当前源、备选声画与先入/延出都要有余量。没有改动母片。"
+        case "bad master_slide":
+            guidance = "请选择前后都有相邻镜头的中间镜号，确认两侧保留至少一帧，且有足够已发布的画面、声音及跨镜余量。没有改动母片。"
+        case "bad master_roll":
+            guidance = "请核对相邻镜号和方向，两镜都要保留至少1帧，备选画面和已发布音源要够新长度及原跨镜余量。没有改动母片。"
+        case "bad master_sound_take":
+            guidance = "请选有已发布音轨的兼容备选源，确保入点两侧够先入、延出和整镜长度，且目标镜头并未静音；原工程未改动。"
+        case "bad master_picture":
+            guidance = "候选镜头和原镜头必须已存在、规格一致，并有足够画面帧数。请核对母时间轴镜号、源号、入点和片长；原片未修改。"
+        case "bad shot_reframe":
+            guidance = "需使用导演连续编号且有硬切保护的平面镜头；不支持跟拍、景深、智能驱动、受控或静音轨。请检查目标视窗未超出画布，倍率在 1–6 之间。"
         case "bad master_insert", "bad master_move", "bad master_move_scene", "bad master_trim", "bad master_audio", "bad master_scene", "bad master_remove", "bad master_split", "bad master_duplicate":
             guidance = "请先「检查母时间轴」。镜号从 1 开始，源 0 是当前工程，入点从 0 开始。核对声画余量与淡入淡出；外部来源需先在母时间轴手动导入。"
         case "bad rig_facing", "bad rig_facing_clear", "bad rig_motion", "bad rig_path":
@@ -80,7 +133,11 @@ struct PreparedPlan {
             guidance = "请先「检查帧率」。切换须保持画格关键帧对齐；已有母片、相同帧率或非法比率不会改动。"
         case "bad vector_junction","bad vector_release","bad vector_visibility":
             guidance = "先「检查轮廓」。指定形状号和锚点命令号；联动需不同形状的开放路径，基准和各节点帧均不能超过容差。显隐仅影响点工具，不改描边。"
-        case "bad shape_outline","bad vector_morph","bad vector_weld","bad vector_draw","bad vector_move","bad vector_split","bad vector_curve","bad vector_delete","bad vector_magnet":
+        case "bad shape_fill":
+            guidance = "请指定已有纯色填充的本机闭合形状，形状从 0 开始；静态改色须非透明。关键帧用「调整填色键 图层 形状0 24帧 #2271AC80」，不改设置色；支持透明度 00。渐变、点色、液态和引用画稿不会被改写。"
+        case "bad vector_magnet":
+            guidance = "请先「检查轮廓」，确认笔迹扫到目标。恢复需要已有动画和晚于第零帧的时间。选点磁笔限同一形状内 1–16 个可见、未联动的锚点；重复闭合点只选一端，不能无损切分缓动时请选已有节点帧。"
+        case "bad shape_outline","bad vector_morph","bad vector_weld","bad vector_draw","bad vector_move","bad vector_split","bad vector_curve","bad vector_delete":
             guidance = "请先「检查轮廓」。形状和路径命令从 0 起，增删锚点需要未绑定点动画的可编辑原稿。"
         case "bad draw_geometry":
             guidance = "使用新图层名，填色或描边须可见。螺旋线只用描边，星形可选 3–32 个角。"
@@ -102,20 +159,44 @@ struct PreparedPlan {
             guidance = "「检查光阑」可查看当前摄影景深。先校准镜头，叶片数 0 或 3–11，宽高比 0.5–2。"
         case "bad layer_metadata","bad layer_metadata_clear":
             guidance = "请输入「检查制作标注」。一次可选 1–64 个明确、不重复的本机图层；不能改引用内部。"
+        case "bad link_rig_bone_delete","bad link_rig_layer_delete":
+            guidance = StudioWorkspace.rigScalarDeleteHelp
+        case "bad link_rig_bone_key","bad link_rig_bone_follow":
+            guidance = "请选择唯一的实例组和其原骨，指定实际已有的通道。 " + StudioWorkspace.rigBoneHelp
+        case "bad link_rig_layer_key","bad link_rig_layer_follow":
+            guidance = "请选择唯一实例及其原层，不能用复制子层或摆放组代替原层。 " + StudioWorkspace.rigLayerHelp
+        case "bad link_rig_visibility_key","bad link_rig_visibility_follow","bad link_rig_drawing_key","bad link_rig_drawing_follow",
+             "bad link_rig_visibility_delete","bad link_rig_drawing_delete":
+            guidance = "请指定唯一的实例、原层和直接子稿，不能使用复制层或下标。 " + StudioWorkspace.rigStepHelp
+        case "bad link_rig_point_offset","bad link_rig_point_follow","bad link_rig_point_key","bad link_rig_point_delete":
+            guidance = "请选择唯一实例与原矢量层中的现有锚点或控制柄。帧号、坐标或拓扑不合规，或指定键未变化时，整组不写入。 " + StudioWorkspace.rigPointHelp
+        case "bad link_live_rig":
+            if let a = failed.first?.action, StudioWorkspace.rigCopyShapes.contains(a.shape) {
+                var attempt = PlanSpec(); attempt.actions = [a]
+                guidance = StudioWorkspace.rigEditHelp("",attempted:attempt)
+            } else {
+                guidance = "请指定唯一的顶层角色组、已载入的单角色工程引用组或其 UUID。实例名称不能重复；位置时间须在片内。不能引用另一个表演实例。 " + StudioWorkspace.rigCommandHelp
+            }
         case "bad link_place","bad link_local":
             guidance = "请「检查引用组」，指定已存在的本机引用组完整名称。本次编辑不读来源；如需更新，单独发送「刷新第1个引用」并核对来源。"
         case "bad render_checkpoint","bad render_checkpoint_clear":
             guidance = "请「检查分段渲染」。设置 1–600 秒的整数恢复间隔，不会自动入队。"
         case "bad live_follow","bad follow_edit","bad follow_key","bad follow_key_remove","bad follow_clear":
             guidance = "输入「检查实时沿径」。需要本机单轮廓引导和独立跟随层。开放路径的进度限 0–1，删除时须留下至少一个进度键。"
+        case let failure? where failure.hasPrefix("bad mask_stack: ") || failure.hasPrefix("bad mask_clear: "):
+            guidance = String(failure.dropFirst(failure.hasPrefix("bad mask_stack: ") ? "bad mask_stack: ".count : "bad mask_clear: ".count))
         case "bad mask_stack","bad mask_clear":
-            guidance = "请检查蒙版堆栈。指定 1–8 个不同的本机矢量或 PNG 源，逐项给出运算、正反相和强度；不得嵌套。"
+            guidance = "请检查蒙版堆栈。普通来源用本机矢量或 PNG；需要隔离组的合成结果时，请明确指定「组合成」。每次最多 8 个不同来源。去除蒙版请指定目标图层。"
         case "bad cage_key","bad cage_key_remove","bad cage_clear","bad cage_split","bad cage_flip","bad cage_rebind":
             guidance = "输入「检查变形网格」。使用已有行列数和从 0 开始的编号；不可翻面或塌陷。删除最后一帧请用「解除变形网格 图层名」。"
         case "bad curve_hold_frames":
             guidance = "请在所有选定轨道的入点、出点先打键。步长为正整数，相位小于步长，最多 20000 个键。请避开同轨动作覆盖和实时约束。"
         case "bad curve_group","bad curve_remove","bad curve_transform","bad curve_handles","bad curve_ease","bad curve_value","bad curve_view":
             guidance = "输入「检查曲线组」。请使用已打键的唯一通道和片内时段；不能覆盖或越过其它关键帧。换画轨与外部引用仅供对照。"
+        case "bad rig_group_edit":
+            guidance = "请用「检查骨架组」核对本机组名、唯一骨名和切点。每组 2–16 个独立角度；不能移出默认或切点使用的角度，不能操作关联骨架。"
+        case "bad comp_update":
+            return "图层组合不存在、重名或没有可记录的图层；未改动。"
         case "bad action_cycle","bad action_cycle_clear":
             guidance = "输入「检查动作循环」。请用动作实例名而不是动作源名，速度 0.125–8，相位 0–1。"
         case "bad pose_reflect":
@@ -173,13 +254,16 @@ struct PreparedPlan {
         case "bad curver_axis":
             guidance = "原轴动画需 3–16 个有序点，端点与绑定轴相同，切线倍率 0.05–2。发送「检查曲线变形」查看原轴键。"
         case "bad curver_link":
-            guidance = "请先「检查曲线变形」。用「共享曲线 金带 0 到 碧带」追加到另一未满 5 条曲线的本地画稿层。要独立保留动画，请用「解除曲线共享 碧带 0」。"
+            guidance = "请先「检查曲线变形」。用「共享曲线 金带 0 到 碧带」追加到另一未满曲线数上限的本地画稿层。要独立保留动画，请用「解除曲线共享 碧带 0」。"
         case "bad curver_dial":
             guidance = "先「检查曲线变形」。请给出骨骼名、非零角度，并依次给出每个控制点的偏移和宽度倍率。"
         case "bad curver_key", "bad curver_remove":
             guidance = "请从「检查曲线变形」核对绑定轴、控制点和从 0 开始的编号。删除帧需给出准确时间。"
         case "bad patch_create", "bad patch_adjust", "bad patch_remove":
             guidance = "请从「检查关节补片」核对图层、骨骼与半径。源层需为未遮罩、无特效的不透明本地矢量画稿。"
+        case let failure? where ["bad stereo_set: ", "bad shutter_set: ", "bad depth_lens: ", "bad depth_legacy: ", "bad lens: "].contains(where:failure.hasPrefix):
+            let prefixes = ["bad stereo_set: ", "bad shutter_set: ", "bad depth_lens: ", "bad depth_legacy: ", "bad lens: "]
+            guidance = String(failure.dropFirst(prefixes.first(where:failure.hasPrefix)?.count ?? 0))
         case "bad shutter_set", "bad stereo_set", "bad stereo_clear":
             guidance = "请先发送「检查摄影设置」核对快门参数与立体布局。"
         case "bad media_detach":
@@ -197,7 +281,11 @@ struct PreparedPlan {
         case "bad stack":
             guidance = "请使用未做布尔运算的矢量图层，核对形状编号及排序方向。"
         case "bad linked bucket":
-            guidance = "请选只有一个无填充凸轮廓和一条贯穿直线的普通线稿层，指定一侧的局部内点。只能固定已有的静态联动填色。"
+            guidance = "选同层无填充轮廓和贯穿线，指定一侧的局部内点。直线可贯穿凸曲线或简单多边形；单段单调贝塞尔须贯穿凸多边形。只能固定已有的静态联动填色。"
+        case "bad bucket seam":
+            guidance = VectorBucket.Problem.seam.localizedDescription
+        case "bad bucket ring":
+            guidance = VectorBucket.Problem.ring.localizedDescription
         case "bad bucket":
             guidance = "请选未绑权重且没有形状键的本地闭合线稿，指定图层局部坐标内点和 0–16 像素的补缝值。"
         case "bad camera3d":
@@ -226,6 +314,8 @@ struct PreparedPlan {
             guidance = "请核对闭合路径及从 0 开始的形状编号，运算形状前需有底形。已有节点帧或手绘权重时不能添加形状。"
         case "bad tracking source", "bad tracking result":
             guidance = "请先导入连续画面，选未绑骨、无位置动画的独立图层，并在首帧指定清晰且不靠边的跟踪点。跟踪不可靠时不会写入位置键。"
+        case let failure? where failure.hasPrefix("bad tracking window: "):
+            guidance = String(failure.dropFirst("bad tracking window: ".count))
         case "bad action modifier":
             guidance = "修饰器和静音属于整条轨道。请选完整源范围，或改用「引用动作」以保留目标键。"
         case "bad source_key", "bad source_track", "bad instance_action", "bad retarget_action":
@@ -252,12 +342,16 @@ struct PreparedPlan {
             guidance = "请指定新组名和 2–16 个不重叠、尚未分组的骨架分支。"
         case "bad rig duplicate":
             guidance = "请检查原骨架、新名称和组名。已分组的骨架必须加入原组，不能直接复制引用内容或与其他骨架混绑的图层。"
+        case "bad rig duplicate active action":
+            guidance = RigSetError.activeAction.localizedDescription + "\n" + StudioRigHold.help
         case "bad rig duplicate size":
             guidance = "每次只能复制一套骨架；骨骼与图层合计超过 20 万关键帧时请在界面中操作。"
         case "bad rig cut":
             guidance = "请核对组名及成员骨骼，并将切换时间设在片段内。"
         case "bad static setting":
             guidance = "图层距离和多平面设置是全片属性，请去掉起始时间。"
+        case "bad child order":
+            guidance = "请指定唯一的本机隔离合成组，例如「合成组 布景 按真实距离排序」。不能修改引用内的组。"
         case "bad plane depth", "bad lens":
             guidance = "距离应为 2–100 米，景深强度 0–36，透视强度 0–1。"
         case "bad smart focus":
@@ -282,6 +376,9 @@ struct PreparedPlan {
             guidance = "请在片段内选取未被约束或修饰器占用的轨道。"
         case "no unique bone", "no unique layer", "no unique driver", "no unique driven layer":
             guidance = "请核对名称。多个同名目标可用 head#2 这样的编号指定第二个。"
+        case let status? where status.hasPrefix("no bone (") || status.hasPrefix("no layer ("):
+            // Name only what the user can act on; the preset is in the list above.
+            guidance = "需要的骨骼或图层当前工程里没有。请先给角色绑骨，或删去这几个动作后重发；同一计划里的其他动作不会单独应用。"
         default:
             guidance = "请检查目标名称或调整指令。"
         }

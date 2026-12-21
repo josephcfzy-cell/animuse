@@ -5,6 +5,7 @@ import Foundation
 enum RigEdit {
     case configure(id: UUID?, name: String, roots: [UUID], initial: UUID)
     case duplicate(root: UUID, name: String, groupName: String)
+    case duplicateHeld(root: UUID, name: String, groupName: String)
     case set(group: UUID, root: UUID)
     case expose(group: UUID, root: UUID)
     case facing(group: UUID, root: UUID, value: RigFacing?)
@@ -16,6 +17,7 @@ enum RigEdit {
         switch self {
         case .configure(let id, _, _, _): return id == nil ? "建立角度组" : "编辑角度组"
         case .duplicate: return "复制骨架为新角度"
+        case .duplicateHeld: return "复制动作定格"
         case .set: return "切换骨架"
         case .expose: return "切换角度及其上级"
         case .facing: return "设置原稿朝向"
@@ -47,6 +49,10 @@ extension AppModel {
         case let .duplicate(root, name, groupName):
             select = try next.duplicateRigAngle(rootID: root, name: name, groupName: groupName, at: currentTime)
             snapped = try next.rigTime(currentTime)
+        case let .duplicateHeld(root, name, groupName):
+            let held = try next.duplicateHeldRigAngle(rootID:root,name:name,groupName:groupName,at:currentTime)
+            select = held.root
+            snapped = held.time
         case let .set(group, root):
             try next.switchRig(id: group, rootID: root, at: currentTime)
             snapped = try next.rigTime(currentTime)

@@ -24,6 +24,9 @@ struct CLIProblem: LocalizedError {
         --transparent          remove canvas and gradient (TIFF)
     Uses saved stereo settings unless overridden. Closed local input, no scripts,
     network or overwrites. SVG/Cairo reference raster (not 3D Metal). Silent movies.
+    For supported deep mattes, saved shutter is integrated independently inside
+    each eye, including supported finite-pupil rays, before standard fit,
+    field weaving, and layout.
     """
 
     static func run(_ args: [String]) throws {
@@ -73,9 +76,10 @@ struct CLIProblem: LocalizedError {
             }
         }
         let plan = try job.plan(project)
-        let count = try job.write(project, to: out, prepare: StandaloneSVG.check, render: { p, t, w, h in
+        try StandaloneSVG.checkRasterSize(project,width:plan.inputWidth,height:plan.inputHeight)
+        let count = try job.write(project, to: out, prepare: SVGHost.checkRaster, render: { p, t, w, h in
             try StereoHost.pixels(p,t,w,h)
-        }, progress: { _ in })
+        }, pupil:SVGHost.pupilRay, progress: { _ in })
         let result: [String: Any] = [
             "layout":job.settings.layout.rawValue,"images":count,"width":plan.width,"height":plan.height,
             "fps":[plan.numerator,plan.denominator],"first":plan.range.lowerBound,"last":plan.range.upperBound - 1,

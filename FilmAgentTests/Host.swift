@@ -6,9 +6,18 @@ import FoundationNetworking
 // Public model/host interfaces only. Linux substitutes independent SVG rendering,
 // WAV decoding and FFmpeg for Metal/AVFoundation, never the actual runner.
 enum PlannerKind { case builtin, onDevice, cloud }
+
+enum HostVoiceInventory {
+    static let a = FilmVoiceCasting.Voice(id:"a",name:"甲",language:.mandarin,quality:2)
+    static let b = FilmVoiceCasting.Voice(id:"b",name:"乙",language:.mandarin,quality:2)
+    static let english = FilmVoiceCasting.Voice(id:"rms",name:"rms",language:.english,quality:1)
+    static let otherEnglish = FilmVoiceCasting.Voice(id:"slt",name:"slt",language:.english,quality:1)
+    static let available = TaskLocal(wrappedValue:[b,otherEnglish,english,a])
+}
 enum DiagLog {
     static func note(_ category:String,_ message:String) {}
     static func error(_ category:String,_ message:String) {}
+    static func step(_ category:String,_ message:String) {}
     static func redacted(_ text:String) -> String { "" }
 }
 enum ProjectStore {
@@ -64,8 +73,47 @@ final class FilmAgentMedia {
         return data
     }
 
-    static func verify(_ url:URL,duration:Double,audio:Bool) async throws {
-        let data = try command(["ffprobe","-v","error","-count_frames","-show_streams","-of","json",url.path])
+    static func verifySound(_ url:URL,reference:URL,starts:[Int]) async throws -> FilmSoundDeliveryAudit.Receipt {
+        typealias Audit = FilmSoundDeliveryAudit
+        guard let original = VoiceSamples.readWAV(reference,sampleRate:48_000,channels:2) else {
+            throw Audit.Problem.source
+        }
+        var check = try Audit.Check(reference:original,frames:starts.last ?? 0)
+        let info = try command(["ffprobe","-v","error","-select_streams","a:0","-show_frames",
+                                "-show_entries","frame=best_effort_timestamp_time,nb_samples,pkt_duration_time,duration_time",
+                                "-of","json",url.path])
+        let decoded = try command(["ffmpeg","-v","error","-xerror","-threads","1","-i",url.path,
+                                   "-map","0:a:0","-vn","-c:a","pcm_s16le","-f","s16le","-"])
+        let json = try JSONSerialization.jsonObject(with:info) as? [String:Any]
+        guard let packets = json?["frames"] as? [[String:Any]] else { throw Audit.Problem.decode }
+        try decoded.withUnsafeBytes { bytes in
+            let pcm = bytes.bindMemory(to:Int16.self)
+            guard bytes.count.isMultiple(of:4), pcm.count == bytes.count/2 else { throw Audit.Problem.decode }
+            var cursor = 0
+            for packet in packets {
+                try Task.checkCancellation()
+                guard let text = packet["best_effort_timestamp_time"] as? String, let time = Double(text),
+                      let size = packet["nb_samples"] as? Int, size > 0, size <= (pcm.count-cursor)/2
+                else { throw Audit.Problem.decode }
+                let start = try Audit.tick(time)
+                let visible: Int
+                if let span = (packet["duration_time"] ?? packet["pkt_duration_time"]) as? String, let duration = Double(span) {
+                    let count = try Audit.tick(duration)
+                    guard count >= 0 else { throw Audit.Problem.clock }
+                    visible = min(count,size)
+                } else { visible = size }
+                try check.append(UnsafeBufferPointer(rebasing:pcm[cursor..<(cursor+2*size)]),at:start,visible:0..<visible)
+                cursor += 2*size
+            }
+            guard cursor == pcm.count else { throw Audit.Problem.decode }
+        }
+        return try check.finish(starts:starts)
+    }
+
+    static func verify(_ url:URL,duration:Double,audio:Bool,starts:[Int],
+                       preview:[Int:[UInt8]] = [:]) async throws -> [FilmShotPictureAudit.Finding] {
+        let data = try command(["ffprobe","-v","error","-count_frames","-show_streams","-show_frames",
+                                "-show_entries","frame=media_type,best_effort_timestamp_time:stream","-of","json",url.path])
         let json = try JSONSerialization.jsonObject(with:data) as? [String:Any]
         let streams = json?["streams"] as? [[String:Any]] ?? []
         let videos = streams.filter { $0["codec_type"] as? String == "video" }
@@ -76,6 +124,36 @@ final class FilmAgentMedia {
               videos.first?["r_frame_rate"] as? String == "24/1",
               !audio || (sounds.first?["sample_rate"] as? String == "48000" && sounds.first?["channels"] as? Int == 2)
         else { throw DirectionFailure("Host ffprobe failed") }
+        var audit = try FilmDeliveryAudit(duration:duration)
+        let samples = Set(try audit.samples(starts:starts))
+        guard let frames = json?["frames"] as? [[String:Any]] else { throw FilmDeliveryAudit.Problem.timestamp }
+        var presentation = [Int]()
+        for frame in frames where frame["media_type"] as? String == "video" {
+            guard let text = frame["best_effort_timestamp_time"] as? String, let stamp = Double(text)
+            else { throw FilmDeliveryAudit.Problem.timestamp }
+            presentation.append(try audit.record(stamp))
+        }
+        try audit.finish()
+        // FFmpeg's decoded output comes in presentation order. Bind it to
+        // the separately verified stamps, never to the editable SVG source.
+        guard presentation == Array(0..<audit.frameCount) else { throw FilmDeliveryAudit.Problem.timestamp }
+        let size = "\(FilmShotPictureAudit.width):\(FilmShotPictureAudit.height)"
+        let pixels = try command(["ffmpeg","-v","error","-threads","2","-i",url.path,
+                                  "-an","-vf","scale="+size+":flags=area,format=rgba",
+                                  "-vsync","0","-threads","1","-f","rawvideo","-pix_fmt","rgba","-"])
+        let stride = FilmShotPictureAudit.byteCount
+        guard pixels.count == audit.frameCount*stride else { throw FilmDeliveryAudit.Problem.shots }
+        var pictures = [Int:[UInt8]]()
+        var allSolids = Array<FilmShotPictureAudit.Kind?>(repeating:nil,count:audit.frameCount)
+        var motion = Array<FilmShotPictureAudit.MotionSignature?>(repeating:nil,count:audit.frameCount)
+        for frame in presentation {
+            try Task.checkCancellation()
+            let thumbnail = Array(pixels[(frame*stride)..<((frame+1)*stride)])
+            allSolids[frame] = FilmShotPictureAudit.solid(thumbnail)
+            if allSolids[frame] == nil { motion[frame] = FilmShotPictureAudit.MotionSignature.make(thumbnail) }
+            if samples.contains(frame) { pictures[frame] = thumbnail }
+        }
+        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures,allSolids:allSolids,motion:motion)
     }
 
     static func export(_ film:Project, to folder:URL) async throws -> URL {
@@ -115,7 +193,10 @@ final class FilmAgentMedia {
 final class AppModel {
     struct Queue { var isRunning = false }
     var project = Project(name:"先前工程 secret-project") {
-        didSet { if filmAgent.hasDrawingHold { filmConfigurationID = UUID() } }
+        didSet {
+            if filmAgent.hasDrawingHold { filmConfigurationID = UUID() }
+            filmDubbingHold = nil
+        }
     }
     var revision = 0, documentEpoch = UUID()
     var isPlaying = false, chatBusy = true, isPlanning = false, inputActive = false
@@ -127,6 +208,7 @@ final class AppModel {
     var cloudAPIKey = "token-test-only" { didSet { if oldValue != cloudAPIKey { filmConfigurationID = UUID() } } }
     var cloudModel = "test" { didSet { if oldValue != cloudModel { filmConfigurationID = UUID() } } }
     var cloudBaseURL = "https://example.invalid/v1" { didSet { if oldValue != cloudBaseURL { filmConfigurationID = UUID() } } }
+    func cloudGeneration(for model:String) -> CloudWire.Generation { .init(requiredMaxTokens:64000) }
     var detectedModels: [String] = [] {
         didSet {
             if cloudModel.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
@@ -138,6 +220,7 @@ final class AppModel {
     var miMoAPIKey = MiMoOfflineProtocol.testKey
     var effectivePlannerKind: PlannerKind { plannerKind }
     var filmAgentTask: Task<Void,Never>?, filmAgentExportID: UUID?
+    var filmDubbingHold: FilmDubbingHold?
     var filmAgent = FilmAgentState() {
         didSet {
             if let data = filmAgent.preview, oldValue.preview != data { previews.insert(data) }
@@ -152,7 +235,10 @@ final class AppModel {
     func chatTaskDidChange() {}
     var chatDraft = "" {
         didSet {
-            if !chatBusy && oldValue != chatDraft && filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
+            if !chatBusy && oldValue != chatDraft {
+                if filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
+                filmDubbingHold = nil
+            }
         }
     }
     var failureAtSave = false, outputFolder: URL?, waitForCancel = false
@@ -182,8 +268,58 @@ final class AppModel {
             } catch { print("Host export failed: \(error)") }
         }
     }
+    nonisolated static func availableFilmVoices() -> [FilmVoiceCasting.Voice] { HostVoiceInventory.available.get() }
+
     func cancelExport() { exportTask?.cancel(); exportEpoch = UUID(); exportTask = nil; exportResult = nil }
-    nonisolated static func renderSpeech(_ line:String,style:String,sampleRate:Double) async throws -> [Float] {
+    nonisolated static func renderSpeech(_ line:String,style:String,sampleRate:Double,
+                                         timing:FilmSpeechTiming.Capture? = nil) async throws -> [Float] {
+        let fixtures = [(DrawnVoiceFixture.lines,"ANIMUSE_DRAWN_DIALOGUE_EXPORT"),
+                        (ReverseShotFixture.lines,"ANIMUSE_REVERSE_SHOT_EXPORT")]
+        for (lines, option) in fixtures {
+            guard let role = lines.firstIndex(of:line) else { continue }
+            if let path = ProcessInfo.processInfo.environment[option], !path.isEmpty {
+                // Fixed, allowlisted test lines only, not user-controlled filter syntax.
+                guard let voice = FilmVoiceCasting.current.get()?.voice.id, ["rms","slt"].contains(voice) else {
+                    throw DirectionFailure("Missing Flite voice assignment")
+                }
+                let pcm = try FilmAgentMedia.command(["ffmpeg","-v","error","-threads","1","-f","lavfi","-i",
+                    "flite=text="+lines[role]+":voice="+voice,"-ac","1","-ar","48000","-f","s16le","-"])
+                return pcm.withUnsafeBytes { $0.bindMemory(to:Int16.self).map { Float(Int16(littleEndian:$0))/32768 } }
+            }
+            // Core coverage must also work on hosts without libflite.
+            return (0..<24_000).map { i in
+                let level = [0.20,0,0.48,0.74,0,0.31][i/4000]
+                return Float(level * sin(Double(i) * (0.045+Double(role)*0.02)))
+            }
+        }
+        if ["马，乌。","乌，马。"].contains(line) {
+            // Equal RMS throughout /m/, /a/ and /u/; NOT synthesized speech.
+            // The 24 kHz Float32 source and 160-sample prefix at 48 kHz
+            // deliberately differ from the edited movie / mixer clock.
+            let forward = line == "马，乌。"
+            let order = forward ? [(80,"m"),(4080,"a"),(8080,"sil"),(10080,"u"),(14080,"sil")]
+                                : [(80,"u"),(4080,"sil"),(6080,"m"),(10080,"a"),(14080,"sil")]
+            timing?.pcm(frames:8_000,channels:1,bytesPerFrame:4,rate:24_000,converted:16_000)
+            for (offset,phone) in order { timing?.add(.sound(phone),atByte:offset*4) }
+            timing?.pcm(frames:8_000,channels:1,bytesPerFrame:4,rate:24_000,converted:16_000)
+            var pcm = [Float](repeating:0,count:32_000)
+            for n in 0..<28_000 {
+                if (forward ? 16_000..<20_000 : 8_000..<12_000).contains(n) { continue }
+                pcm[n+160] = Float(0.25*sin(Double(n)*(forward ? 288.0 : 480.0)*2*Double.pi/48_000.0))
+            }
+            return pcm
+        }
+        if line == "听见了" {
+            // One identical line for every speaker. Only the bound voice
+            // and pitch determine this fixture's samples, never the words.
+            guard let take = FilmVoiceCasting.current.get(), HostVoiceInventory.available.get().contains(take.voice) else {
+                throw DirectionFailure("No local casting")
+            }
+            if style.isEmpty { return Array(repeating:0.2,count:48000*7) } // require the same casting on a fast retry
+            let hz = (take.voice.id == "a" ? 400.0 : 600.0) * Double(take.pitch)
+            let level = Double(take.volume) / 3
+            return (0..<24_000).map { Float(level * sin(2 * .pi * hz * Double($0) / sampleRate)) }
+        }
         if line == "一路有光" {
             return (0..<24000).map { Float(sin(Double($0) * 0.05) * 0.3) }
         }

@@ -40,6 +40,11 @@ do {
     let tee = host.project
     try editBranch(lower)
     let cross = host.project
+    reject("selected brush must not move an unselected linked branch") {
+        try editBranch(.magnet(samples:[Vec2(160,120),Vec2(160,150)],radius:80,strength:1,
+                               restore:false,anchors:[1]),0,true)
+    }
+    check(host.project == cross,"restricted brush cannot propagate through junctions")
     check(host.history.undo(current:cross,time:1)?.0 == tee,"one undo restores T")
     check(host.history.redo(current:tee,time:1)?.0 == cross,"redo restores three members")
     let base = cross.layers[0].art!

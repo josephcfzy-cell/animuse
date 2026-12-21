@@ -1,90 +1,5 @@
 import Foundation
 
-// A shared channel vocabulary for the touch editor, the planner and headless tests.
-enum BoneProperty: String, CaseIterable, Identifiable {
-    case rotation, x, y, scaleX, scaleY
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .rotation: return "旋转 °"
-        case .x: return "X"
-        case .y: return "Y"
-        case .scaleX: return "缩放 X"
-        case .scaleY: return "缩放 Y"
-        }
-    }
-    var range: ClosedRange<Double> {
-        switch self {
-        case .rotation: return -180...180
-        case .x, .y: return -800...800
-        case .scaleX, .scaleY: return 0.1...3
-        }
-    }
-}
-
-extension BoneAnimation {
-    subscript(_ key: BoneProperty) -> Track {
-        get {
-            switch key {
-            case .rotation: return rotation
-            case .x: return x
-            case .y: return y
-            case .scaleX: return scaleX
-            case .scaleY: return scaleY
-            }
-        }
-        set {
-            switch key {
-            case .rotation: rotation = newValue
-            case .x: x = newValue
-            case .y: y = newValue
-            case .scaleX: scaleX = newValue
-            case .scaleY: scaleY = newValue
-            }
-        }
-    }
-}
-
-enum LayerProperty: String, CaseIterable, Identifiable {
-    case x, y, rotation, scaleX, scaleY, opacity
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .x: return "X"
-        case .y: return "Y"
-        case .rotation: return "旋转 °"
-        case .scaleX: return "缩放 X"
-        case .scaleY: return "缩放 Y"
-        case .opacity: return "不透明度"
-        }
-    }
-}
-
-extension LayerAnimation {
-    subscript(_ key: LayerProperty) -> Track {
-        get {
-            switch key {
-            case .x: return x
-            case .y: return y
-            case .rotation: return rotation
-            case .scaleX: return scaleX
-            case .scaleY: return scaleY
-            case .opacity: return opacity
-            }
-        }
-        set {
-            switch key {
-            case .x: x = newValue
-            case .y: y = newValue
-            case .rotation: rotation = newValue
-            case .scaleX: scaleX = newValue
-            case .scaleY: scaleY = newValue
-            case .opacity: opacity = newValue
-            }
-        }
-    }
-}
-
 enum CameraProperty: String, CaseIterable {
     case x, y, zoom, focus
     case yaw, pitch, roll, orbitYaw, orbitPitch, dolly, fov
@@ -212,6 +127,7 @@ enum TimelineEditing {
         }
 
         func capture(_ row: TimelineChannel, _ track: inout Track, fallback: Double? = nil) {
+            if let rows, !rows.contains(row) { return }
             guard !track.isDiscrete, !track.isMuted, track.modifier == nil, !protected.contains(row) else {
                 result.skipped += 1; return
             }
@@ -395,6 +311,32 @@ extension TimelineEditing {
         return target
     }
 
+    /// A presentation index only. Retain the row identity even when copied
+    /// channels share key UUIDs. Do not round to the nearest display frame.
+    struct MergedColumn {
+        let time:Double
+        var keys:Set<TimelineKey>
+    }
+    static func mergedColumns(in project:Project, rows:[TimelineChannel]) -> [MergedColumn] {
+        var events = [(Double,TimelineKey)]()
+        for row in Set(rows) {
+            guard let track = row.track(in:project) else { continue }
+            for key in track.keys where key.time.isFinite {
+                events.append((key.time,TimelineKey(row:row,keyID:key.id)))
+            }
+        }
+        events.sort { $0.0 < $1.0 }
+        var columns = [MergedColumn]()
+        for (time,ref) in events {
+            if let last = columns.last?.time, time - last <= epsilon {
+                columns[columns.count-1].keys.insert(ref)
+            } else {
+                columns.append(.init(time:time,keys:[ref]))
+            }
+        }
+        return columns
+    }
+
     static func column(in project: Project, rows: [TimelineChannel], at time: Double) -> Set<TimelineKey> {
         var keys = Set<TimelineKey>()
         for row in rows {
@@ -553,8 +495,7 @@ extension TimelineEditing {
             return !p.linkedSceneList.contains { $0.bones.values.contains(id) }
                 && p.bone(id)?.tags.contains(where:{ $0.hasPrefix("animuse:linked:") }) != true
         case .layer(let id, _), .switchLayer(let id):
-            return !p.linkedSceneList.contains { $0.groupID == id || $0.layers.values.contains(id) }
-                && p.layer(id)?.tags.contains(where:{ $0.hasPrefix("animuse:linked:") }) != true
+            return p.canEditLocalLayer(id)
         }
     }
 
@@ -899,6 +840,32 @@ enum SourceActionEdit {
 }
 
 extension Project {
+    /// An imported sparse native segment has a setup value and a last
+    /// authored key. The editor's clip-local first frame is a derived
+    /// sample, not an independently editable native key in this mode.
+    mutating func retouchSparseMohoAction(_ clipID:UUID,row:TimelineChannel,at time:Double,value:Double) throws {
+        guard mohoOrigin != nil, value.isFinite, let clip = actionList.first(where:{ $0.id == clipID }),
+              clip.layers.isEmpty, clip.bones.count == 1,
+              case .bone(let id,let property) = row, property == .x || property == .y,
+              let bone = bone(id), bone.name == clip.name,
+              bones.filter({ $0.name == bone.name }).count == 1,
+              var motion = clip.bones[id] else { throw ActionInstanceError.invalidKey }
+        var track = motion[property]
+        guard track.keys.count == 2, !track.isMuted, !track.isDiscrete, track.modifier == nil,
+              track.keys[0].time == 0, track.keys.allSatisfy({ $0.easing == .linear && $0.editorialLabel == nil && $0.curveWindow == nil }),
+              track.keys[1].time == clip.duration, abs(time-clip.duration) <= 1e-9,
+              let slot = Int(exactly:(clip.duration*frameRate).rounded()), slot >= 1, slot < 432_000,
+              frameClock.seconds(slot) == clip.duration,
+              abs(track.keys[0].value - (track.defaultValue+(track.keys[1].value-track.defaultValue)/Double(slot+1))) <= 1e-8
+        else { throw ActionInstanceError.invalidKey }
+        track.keys[0].value = track.defaultValue+(value-track.defaultValue)/Double(slot+1)
+        track.keys[1].value = value
+        motion[property] = track
+        var next = clip
+        next.bones[id] = motion
+        try replaceActionSource(next)
+    }
+
     mutating func editActionTrack(_ clipID: UUID, row: TimelineChannel, edit: SourceActionEdit) throws {
         guard var clip = actionList.first(where: { $0.id == clipID }) else { throw ActionInstanceError.missing }
         try clip.applySourceEdit(edit, row: row, in: self)

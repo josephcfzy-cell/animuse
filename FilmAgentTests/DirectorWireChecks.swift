@@ -59,7 +59,8 @@ extension FilmAgentTests {
     static func directorWireChecks() async {
         func service(_ route: String, _ provider: CloudProvider) -> DirectorService {
             .init(provider: provider, url: "https://director.invalid/\(route)/v1", key: DirectorWireFixture.sensitive,
-                  model: "fixture-model", trace: ProductionTrace(), protocolClass: DirectorWireFixture.self)
+                  model: "fixture-model", trace: ProductionTrace(), generation:.init(requiredMaxTokens:64000),
+                  protocolClass: DirectorWireFixture.self)
         }
         func assertFailure<T: Decodable>(_ type: T.Type, _ route: String, _ expected: String,
                                          provider: CloudProvider, budget: TimeInterval) async {
@@ -77,17 +78,17 @@ extension FilmAgentTests {
             check(calls == [.init(route: route, timeout: budget, isAnthropic: provider == .anthropic)],
                   "wrong budget, provider or retry count: \(calls)")
         }
-        check(FilmCloudPlanner.Budget.storyboard.total == 60 && FilmCloudPlanner.Budget.artwork.total == 120, "resource limits")
-        await assertFailure(DirectorDrawing.self, "timeout", "角色绘制等不到云端响应", provider: .anthropic, budget: 90)
-        await assertFailure(DirectorDrawing.Speaking.self, "timeout", "角色绘制等不到云端响应", provider: .openAI, budget: 90)
+        check(FilmCloudPlanner.Budget.storyboard.total == 60 && FilmCloudPlanner.Budget.artwork.total == 300, "resource limits")
+        await assertFailure(DirectorDrawing.self, "timeout", "角色绘制等不到云端响应", provider: .anthropic, budget: 180)
+        await assertFailure(DirectorDrawing.Speaking.self, "timeout", "角色绘制等不到云端响应", provider: .openAI, budget: 180)
         await assertFailure(DirectorBoard.self, "timeout", "分镜等不到云端响应", provider: .anthropic, budget: 45)
-        await assertFailure(DirectorDrawing.self, "cancelled", "连接已中断", provider: .anthropic, budget: 90)
-        await assertFailure(DirectorDrawing.self, "connection", "未能连接模型服务", provider: .anthropic, budget: 90)
-        await assertFailure(DirectorDrawing.self, "tls", "HTTPS 配置", provider: .anthropic, budget: 90)
-        await assertFailure(DirectorDrawing.self, "401", "密钥与模型权限", provider: .anthropic, budget: 90)
-        await assertFailure(DirectorDrawing.self, "429", "限流或额度", provider: .anthropic, budget: 90)
-        await assertFailure(DirectorDrawing.self, "504", "HTTP 504", provider: .anthropic, budget: 90)
-        await assertFailure(DirectorDrawing.self, "malformed", "不符合所选模型协议", provider: .anthropic, budget: 90)
+        await assertFailure(DirectorDrawing.self, "cancelled", "连接已中断", provider: .anthropic, budget: 180)
+        await assertFailure(DirectorDrawing.self, "connection", "未能连接模型服务", provider: .anthropic, budget: 180)
+        await assertFailure(DirectorDrawing.self, "tls", "HTTPS 配置", provider: .anthropic, budget: 180)
+        await assertFailure(DirectorDrawing.self, "401", "密钥与模型权限", provider: .anthropic, budget: 180)
+        await assertFailure(DirectorDrawing.self, "429", "限流或额度", provider: .anthropic, budget: 180)
+        await assertFailure(DirectorDrawing.self, "504", "HTTP 504", provider: .anthropic, budget: 180)
+        await assertFailure(DirectorDrawing.self, "malformed", "不符合所选模型协议", provider: .anthropic, budget: 180)
         DirectorWireFixture.reset()
         let cancelled = Task { @MainActor in
             _ = try await service("timeout", .anthropic).ask(DirectorDrawing.self, system: "", input: "") { _ in }

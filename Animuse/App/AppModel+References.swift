@@ -42,7 +42,8 @@ enum ReferenceShelf {
 
     private static func read(_ sourceID: String, hostID: String, documents: [DocumentLibrary.DocSummary],
                              from library: DocumentLibrary) throws -> (Project, Date) {
-        guard sourceID != hostID else { throw LinkedScenes.Problem.selfLink }
+        guard sourceID != hostID, !sourceID.hasPrefix(LinkedScene.liveRigPrefix)
+        else { throw LinkedScenes.Problem.selfLink }
         guard let item = documents.first(where: { $0.id == sourceID }) else { throw LinkedScenes.Problem.noSource }
         let p = try library.open(id: item.id).0
         return (p, item.modified)
@@ -52,7 +53,7 @@ enum ReferenceShelf {
         let (p, _) = try read(sourceID, hostID: hostID, documents: library.list(), from: library)
         guard p.layers.contains(where: \.isRenderable) else { throw LinkedScenes.Problem.noVisuals }
         let roots = p.layers.filter { $0.parentID == nil }.map { Option(id: $0.id, title: $0.name) }
-        return Preview(id: sourceID, name: p.name, roots: roots, count: p.layers.count, nestedCount:p.linkedSceneList.count)
+        return Preview(id: sourceID, name: p.name, roots: roots, count: p.layers.count, nestedCount:p.fileLinkedSceneList.count)
     }
 
     static func perform(_ request: Request, host: Project, hostID: String,
@@ -71,13 +72,14 @@ enum ReferenceShelf {
                                              hostID: hostID, to: &candidate, modified: date)
             focus = candidate.linkedSceneList.first { $0.id == id }?.groupID
         case .unlink(let id):
-            guard LinkedScenes.unlink(id, in: &candidate) else { throw LinkedScenes.Problem.changed }
+            guard host.fileLinkedSceneList.contains(where:{ $0.id == id }),
+                  LinkedScenes.unlink(id, in: &candidate) else { throw LinkedScenes.Problem.changed }
         case .refreshDependencies(let allowed):
             return try refreshDependencies(host:host, hostID:hostID, approved:allowed, library:library)
         case .refreshAll:
             return try refresh(host: host, hostID: hostID, enabled: nil, library: library)
         case .refresh(let id, let reset):
-            guard let link = host.linkedSceneList.first(where: { $0.id == id }) else { throw LinkedScenes.Problem.changed }
+            guard let link = host.fileLinkedSceneList.first(where: { $0.id == id }) else { throw LinkedScenes.Problem.changed }
             let (source, date) = try read(link.sourceID, hostID: hostID, documents: documents, from: library)
             try LinkedScenes.refresh(id, source: source, hostID: hostID, in: &candidate, modified: date, reset: reset)
             focus = link.groupID
@@ -98,7 +100,7 @@ enum ReferenceShelf {
                                     library:DocumentLibrary) throws -> Result {
         guard !approved.isEmpty, approved.count <= 32,
               Set(approved.map(\.id)).count == approved.count,
-              approved.allSatisfy({ host.linkedSceneList.contains($0) }) else { throw LinkedScenes.Problem.stale }
+              approved.allSatisfy({ host.fileLinkedSceneList.contains($0) }) else { throw LinkedScenes.Problem.stale }
         let docs = library.list()
         var loaded = [String:(Project, Date, DocumentLibrary.Handle)]()
         var candidate = host
@@ -152,7 +154,7 @@ enum ReferenceShelf {
         var candidate = host
         let docs = library.list()
         var loaded = [String: (Project, Date)]()
-        for link in host.linkedSceneList {
+        for link in host.fileLinkedSceneList {
             try Task.checkCancellation()
             if let enabled {
                 guard enabled.contains(link.id) else { continue }
@@ -191,12 +193,13 @@ enum ReferenceShelf {
 
 extension AppModel {
     func referenceAutoEnabled(_ link: LinkedScene) -> Bool {
-        guard let id = docID else { return false }
+        guard !link.isLiveRig, let id = docID else { return false }
         return UserDefaults.standard.bool(forKey: ReferenceShelf.preferenceKey(link, hostID: id))
     }
 
     func setReferenceAuto(_ link: LinkedScene, enabled: Bool) {
-        guard let id = docID, project.linkedSceneList.contains(where: { $0.id == link.id && $0.sourceID == link.sourceID })
+        guard !link.isLiveRig, let id = docID,
+              project.fileLinkedSceneList.contains(where: { $0.id == link.id && $0.sourceID == link.sourceID })
         else { return }
         let key = ReferenceShelf.preferenceKey(link, hostID: id)
         if enabled { UserDefaults.standard.set(true, forKey: key) }
@@ -250,8 +253,8 @@ extension AppModel {
     }
 
     func refreshReferencesOnOpen() {
-        guard let id = docID, !project.linkedSceneList.isEmpty else { return }
-        let enabled = Set(project.linkedSceneList.filter { referenceAutoEnabled($0) }.map(\.id))
+        guard let id = docID, !project.fileLinkedSceneList.isEmpty else { return }
+        let enabled = Set(project.fileLinkedSceneList.filter { referenceAutoEnabled($0) }.map(\.id))
         guard !enabled.isEmpty else { return }
         let epoch = documentEpoch, start = revision, snapshot = project
         Task { @MainActor [weak self] in
@@ -260,7 +263,7 @@ extension AppModel {
                     try ReferenceShelf.refresh(host: snapshot, hostID: id, enabled: enabled, library: ProjectStore.library)
                 }.value
                 guard let self, self.documentEpoch == epoch, self.docID == id, result.changed else { return }
-                guard self.revision == start, snapshot.linkedSceneList.allSatisfy({
+                guard self.revision == start, snapshot.fileLinkedSceneList.allSatisfy({
                     !enabled.contains($0.id) || self.referenceAutoEnabled($0)
                 }) else {
                     self.showToast("工作台已改变，保留本地画面。请在「工程引用」中手动刷新。")
@@ -317,5 +320,185 @@ extension AppModel {
         pause()
         mutate(label:request.label,coalesce:0) { $0 = draft }
         showToast("已" + request.label)
+    }
+}
+
+/// Pure current-project commands, never a request for access to another
+/// document. A restored/removed override is a single undo transaction.
+extension AppModel {
+    enum LocalReferenceEdit {
+        case create(UUID)
+        case restore(UUID, LocalLayerReference.Channel?)
+        case release(UUID)
+        case createRig(UUID)
+        case releaseRig(UUID)
+        case rigChannel(UUID, sourceBone: UUID, channel: BoneProperty, edit: LinkedScenes.LiveRigChannelEdit)
+        case rigLayerChannel(UUID, sourceLayer: UUID, channel: LayerProperty, edit: LinkedScenes.LiveRigChannelEdit)
+        case rigVisibility(UUID, sourceLayer: UUID, edit: LinkedScenes.LiveRigVisibilityEdit)
+        case rigDrawing(UUID, sourceLayer: UUID, edit: LinkedScenes.LiveRigDrawingEdit)
+        case rigPoint(UUID, sourceLayer: UUID, edit: LinkedScenes.LiveRigPointEdit)
+
+        var label: String {
+            switch self {
+            case .create: return "新建实时图层引用"
+            case .restore(_, let channel): return "恢复来源：" + (channel?.title ?? "全部通道")
+            case .release: return "解除本地图层引用"
+            case .createRig: return "新建实时角色引用"
+            case .releaseRig: return "解除实时角色引用"
+            case .rigChannel(_, _, let channel, let edit):
+                switch edit {
+                case .key: return "引用实例打键：" + channel.title
+                case .deleteKey: return "删除引用关键帧：" + channel.title
+                case .followSource: return "引用通道恢复跟随：" + channel.title
+                }
+            case .rigLayerChannel(_, _, let channel, let edit):
+                switch edit {
+                case .key: return "引用实例图层打键：" + channel.title
+                case .deleteKey: return "删除引用图层关键帧：" + channel.title
+                case .followSource: return "引用图层通道恢复跟随：" + channel.title
+                }
+            case .rigVisibility: return "编辑引用实例显隐"
+            case .rigDrawing: return "编辑引用实例换画"
+            case .rigPoint: return "编辑引用实例节点"
+            }
+        }
+    }
+
+    @discardableResult func editLocalReference(_ request: LocalReferenceEdit, epoch: UUID,
+                                               revision expected: Int) throws -> UUID {
+        guard documentEpoch == epoch, revision == expected else { throw LocalLayerReference.Problem.changed }
+        var draft = project
+        let focus: UUID
+        switch request {
+        case .create(let source): focus = try draft.makeLayerReference(to:source)
+        case .restore(let id, let channel):
+            try draft.resetLayerReference(id,channel:channel)
+            focus = id
+        case .release(let id):
+            try draft.unlinkLayerReference(id)
+            focus = id
+        case .createRig(let id):
+            focus = try draft.makeRigReference(to:id)
+        case .releaseRig(let id):
+            try draft.unlinkRigReference(id)
+            focus = id
+        case .rigChannel(let wrapper, let sourceBone, let channel, let edit):
+            try draft.editRigReferenceChannel(wrapper,sourceBone:sourceBone,channel:channel,edit:edit)
+            focus = wrapper
+        case .rigLayerChannel(let wrapper, let sourceLayer, let channel, let edit):
+            try draft.editRigReferenceLayerChannel(wrapper,sourceLayer:sourceLayer,channel:channel,edit:edit)
+            focus = wrapper
+        case .rigVisibility(let wrapper, let sourceLayer, let edit):
+            try draft.editRigReferenceVisibility(wrapper,sourceLayer:sourceLayer,edit:edit)
+            focus = wrapper
+        case .rigDrawing(let wrapper, let sourceLayer, let edit):
+            try draft.editRigReferenceDrawing(wrapper,sourceLayer:sourceLayer,edit:edit)
+            focus = wrapper
+        case .rigPoint(let wrapper, let sourceLayer, let edit):
+            try draft.editRigReferencePoint(wrapper,sourceLayer:sourceLayer,edit:edit)
+            focus = wrapper
+        }
+        try ProjectFile.validate(draft)
+        pause()
+        mutate(label:request.label,coalesce:0) { $0 = draft }
+        selectLayer(focus)
+        return focus
+    }
+}
+
+/// The inspector works in authored layer space, before skeleton, camera,
+/// masks and painter order. A draft replaces just one sampled coordinate
+/// relative to the original; it never accumulates on the instance offset.
+struct LiveRigPointPreview {
+    let source:VectorShape
+    let instance:VectorShape
+    let selected:PointRef
+    let origin:Vec2
+    let delta:Vec2
+    let extent:Rect
+
+    init?(project p:Project, wrapper:UUID, sourceLayer:UUID, point:PointRef, frame:Int, delta:Vec2) {
+        guard let frames = p.frameClock.count(seconds:p.duration), (0..<frames).contains(frame) else { return nil }
+        let t = p.frameClock.seconds(frame)
+        guard let link = p.liveRigReferences.first(where:{ $0.groupID == wrapper }),
+              let copyID = link.layers[sourceLayer], let original = p.layer(sourceLayer),
+              LinkedScenes.canEditLiveRigPoints(original),
+              let a = original.vectorArt(at:t,samplingPaint:false),
+              let b = p.layer(copyID)?.vectorArt(at:t,samplingPaint:false),
+              a.shapes.indices.contains(point.shape), a.pointTopology == b.pointTopology,
+              let start = PointEditing.points(in:a).first(where:{ $0.ref == point })?.position,
+              LinkedScenes.liveRigPointRange.contains(delta.x), LinkedScenes.liveRigPointRange.contains(delta.y),
+              VectorPointAnimation.valid(start+delta) else { return nil }
+        source = a.shapes[point.shape]; instance = b.shapes[point.shape]
+        selected = PointRef(shape:0,command:point.command,role:point.role)
+        origin = start; self.delta = delta
+        let positions = PointEditing.points(in:VectorArt(shapes:[source,instance])).map(\.position)
+        extent = Rect.bounding(points:positions + [start+delta])
+    }
+
+    func proposed(_ offset:Vec2) -> VectorShape {
+        var art = VectorArt(shapes:[instance])
+        PointEditing.move(selected,in:&art,to:origin+offset,moveHandles:false)
+        return art.shapes[0]
+    }
+
+    func drag(_ translation:Vec2, scale:Double) -> Vec2 {
+        guard scale.isFinite, scale > 0 else { return delta }
+        let next = delta + translation/scale
+        let range = LinkedScenes.liveRigPointRange
+        func limit(_ x:Double) -> Double { min(range.upperBound,max(range.lowerBound,x)) }
+        let value = Vec2(limit(next.x),limit(next.y))
+        return VectorPointAnimation.valid(origin+value) ? value : delta
+    }
+}
+
+extension AppModel {
+    /// The sheet supplies the exact reviewed project epoch/revision. Do not
+    /// apply a transfer to a newly selected project or a changed recipient.
+    @discardableResult func transferRigTake(from:UUID, to:UUID, epoch:UUID, revision expected:Int) throws -> UUID {
+        guard documentEpoch == epoch, revision == expected else { throw LocalLayerReference.Problem.changed }
+        var draft = project
+        try LinkedScenes.transferRigTake(from:from,to:to,in:&draft)
+        pause()
+        mutate(label:"复制角色实例表演",coalesce:0) { $0 = draft }
+        selection = .layer(to)
+        return to
+    }
+
+    @discardableResult func copyRigScalarSpan(from donor:UUID, to target:UUID, source:UUID,
+                                              axis:LinkedScenes.RigScalarAxis, span:LinkedScenes.RigScalarSpan,
+                                              preserveOutside:Bool = false, relative:Bool = false, paired:Bool = false, epoch:UUID, revision expected:Int) throws -> UUID {
+        guard documentEpoch == epoch, revision == expected else { throw LocalLayerReference.Problem.changed }
+        var draft = project
+        try LinkedScenes.transferRigScalarSpan(from:donor,to:target,source:source,axis:axis,span:span,
+                                               preserveOutside:preserveOutside,relative:relative,paired:paired,in:&draft)
+        pause()
+        mutate(label:relative ? "相对粘贴实例轴段" : (preserveOutside ? "粘贴实例轴段" : "移植角色实例轴"),coalesce:0) { $0 = draft }
+        selection = .layer(target)
+        return target
+    }
+
+    @discardableResult func pasteRigStepSpan(from donor:UUID, to target:UUID, source:UUID,
+                                             axis:LinkedScenes.RigDiscreteAxis, span:LinkedScenes.RigStepSpan,
+                                             epoch:UUID, revision expected:Int) throws -> UUID {
+        guard documentEpoch == epoch, revision == expected else { throw LocalLayerReference.Problem.changed }
+        var draft = project
+        try LinkedScenes.pasteRigStepSpan(from:donor,to:target,source:source,axis:axis,span:span,in:&draft)
+        pause()
+        mutate(label:"粘贴实例阶跃",coalesce:0) { $0 = draft }
+        selection = .layer(target)
+        return target
+    }
+
+    @discardableResult func pasteRigPointSpan(from donor:UUID, to target:UUID, source:UUID,
+                                              point:PointRef, span:LinkedScenes.RigScalarSpan,
+                                              epoch:UUID, revision expected:Int) throws -> UUID {
+        guard documentEpoch == epoch, revision == expected else { throw LocalLayerReference.Problem.changed }
+        var draft = project
+        try LinkedScenes.pasteRigPointSpan(from:donor,to:target,source:source,point:point,span:span,in:&draft)
+        pause()
+        mutate(label:"粘贴实例节点段",coalesce:0) { $0 = draft }
+        selection = .layer(target)
+        return target
     }
 }
