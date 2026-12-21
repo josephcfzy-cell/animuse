@@ -924,6 +924,82 @@ def planted_recovery_check():
 
 planted_recovery_check()
 
+# Read both arms at the same time against the same moving hip. These
+# references are in stage coordinates, independent of Swift's local keys.
+wired("Animuse/App/ProductionAgent.swift", "var bothHands:Bool?", "bothHands != true || handPlant==true",
+      "func hold(near:", "(plant-2)...(gather+1)", "bothHands:duel.bothHands==true",
+      "let plural=", "let both=Self.seatedRecovery", "both != (s.duel?.bothHands==true)",
+      "if let far=recovery.hold(near:false)")
+wired("Animuse/App/DirectorStage.swift", "let hold=hit.recovery?.hold(near:near)",
+      "struct FloorAnchor", "func compatible(", "DirectorStage.armSegmentDistance",
+      "partner.tip.x-wristX", "partner.compatible(with:pose", "director:dual-plant:",
+      "Set(near).isDisjoint(with:far)", "plantRecoveryHand(rig,recovery,near:false",
+      "plantRecoveryHand(rig,recovery,near:true,partner:farAnchor", "p=candidate")
+
+
+def paired_plant_check():
+    import cmath
+    from math import radians, sqrt
+
+    def solve(s, wrist, side, upper, lower):
+        d = abs(wrist-s)
+        if not abs(upper-lower) < d < upper+lower:
+            return None
+        u = (upper**2-lower**2+d*d)/(2*d)
+        return s+(wrist-s)*(u-1j*side*sqrt(upper**2-u*u))/d
+
+    def point_gap(p, a, b):
+        f = ((p-a)/(b-a)).real
+        return abs(p-a-(b-a)*max(0, min(1, f)))
+
+    def clearance(a, b, c, d):
+        if (((c-a)/(b-a)).imag*((d-a)/(b-a)).imag < 0 and
+                ((a-c)/(d-c)).imag*((b-c)/(d-c)).imag < 0):
+            return 0
+        return min(point_gap(a, c, d), point_gap(b, c, d), point_gap(c, a, b), point_gap(d, a, b))
+
+    assert clearance(0j, 3+3j, 3j, 3+0j) == 0
+    assert solve(0j, 180j, 1, 60, 70) is None
+    checked = 0
+    for n in range(72, 241):
+        span = n-23
+        push = n-1-min(24, span*42//100)
+        gather = push-min(10, span//6)
+        near_start = max(39, gather-10)
+        near_end = gather+min(3, (push-gather)//3)
+        far_start, far_end = near_start-2, gather+1
+        assert 36 < far_start < near_start < gather < far_end < near_end < push
+        for side in (-1, 1):
+            for scale in (.75, 1, 1.3):
+                rot = cmath.exp(-1j*side*radians(42))
+                depth = 120-50*sin(radians(42))
+                def hip(t):
+                    f = max(0, (t-gather)/(near_end-gather))
+                    down = 1-.08*f*f*(3-2*f)
+                    return scale*(-68*side*down+1j*(depth*down-120))
+                # Near and far wrists have different offsets and lengths.
+                arms = [(-45, 95, 95, 25, .18), (25, 97, 93, 22, .06)]
+                for tick in range(8*near_start, 8*far_end+1):
+                    anchors = []
+                    for x, upper, lower, palm, offset in arms:
+                        shoulder = scale*rot*(side*x-170j)
+                        wrist = hip(near_start).real+shoulder.real-scale*(side*(upper+lower)*offset+7j)
+                        s = hip(tick/8)+shoulder
+                        e = solve(s, wrist, side, scale*upper, scale*lower)
+                        assert e is not None
+                        read = s+scale*upper*cmath.exp(1j*cmath.phase(e-s))
+                        read += scale*lower*cmath.exp(1j*cmath.phase(wrist-e))
+                        assert abs(read-wrist) < 1e-7
+                        anchors.append((e, read, read-scale*side*palm))
+                    (a, b, c), (d, e, f) = anchors
+                    assert side*(f.real-b.real) >= 8
+                    assert min(clearance(a, b, d, e), clearance(a, b, e, f), clearance(b, c, d, e)) >= 6
+                    checked += 1
+    print(f"PASS paired support, staggered hand release and forearm clearance: {checked} samples")
+
+
+paired_plant_check()
+
 # The new inter-island model is a source/numeric check, never invoke Swift here.
 import runpy
 runpy.run_path(str(repo_root / "FilmAgentTests/cloth_lobe_contract.py"))

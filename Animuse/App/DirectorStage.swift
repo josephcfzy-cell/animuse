@@ -697,9 +697,9 @@ enum DirectorStage {
                 let attacking = beat.actor == actor && near
                 amount = max(amount,0.5*beat.guardWeight(frame),close*relax*(attacking ? 1 : 0.52))
             }
-            if near,let hit=beats.first,actor != hit.actor,let r=hit.recovery,r.handPlant {
-                let open=ramp(Double(frame-r.plant+7)/6)*ramp(Double(r.lift+7-frame)/6)
-                let load=ramp(Double(frame-r.plant+2)/2)*ramp(Double(r.lift+2-frame)/2)
+            if let hit=beats.first,actor != hit.actor,let hold=hit.recovery?.hold(near:near) {
+                let open=ramp(Double(frame-hold.lowerBound+7)/6)*ramp(Double(hold.upperBound+7-frame)/6)
+                let load=ramp(Double(frame-hold.lowerBound+2)/2)*ramp(Double(hold.upperBound+2-frame)/2)
                 return .init(curl:amount*(1-open),spread:0.38*open,pressure:0.55*load)
             }
             let contact = near && beats.contains { $0.impact && $0.actor == actor && ($0.peak...$0.release).contains(frame) }
@@ -2152,26 +2152,52 @@ enum DirectorStage {
         }
     }
 
+    /// A far arm already baked into a candidate. Check it again on the
+    /// combined pose; two individually valid supports can cross or coincide.
+    private struct FloorAnchor {
+        let layer:Layer
+        let hand:Bone
+        let forearm:Bone
+        let wrist:Vec2
+        let tip:Vec2
+        let through:Double
+
+        func compatible(with pose:Pose,elbow:Vec2,nearWrist:Vec2,nearTip:Vec2,floorY:Double) -> Bool {
+            guard pose.isVisible(layer),let m=pose.layerTransform[layer.id],
+                  !pose.inactiveBoneIDs.contains(hand.id),
+                  m.apply(pose.boneTail(hand)).distance(to:tip)<1e-4,
+                  m.apply(pose.boneHead(hand)).distance(to:wrist)<1e-4,
+                  let art=VectorPointPose(layer:layer,pose:pose)?.canvas,
+                  DirectorStage.palmTouchesFloor(art,wrist:wrist,tip:tip,floorY:floorY) else { return false }
+            let farElbow=m.apply(pose.boneHead(forearm))
+            return DirectorStage.armSegmentDistance(elbow,nearWrist,farElbow,wrist)>=6 &&
+                DirectorStage.armSegmentDistance(elbow,nearWrist,wrist,tip)>=6 &&
+                DirectorStage.armSegmentDistance(nearWrist,nearTip,farElbow,wrist)>=6
+        }
+    }
+
     /// One rigid palm contact for the entire support interval. Fit the
     /// painted underside at touchdown, then re-read every held exposure.
     private static func plantRecoveryHand(_ rig:Rig,_ r:DirectorBoard.Shot.Duel.Recovery,
-                                          side:Double,floorY:Double,times:[Double],in p:inout Project) throws -> Bool {
-        guard let slot=rig.joints["近臂"],p.layers.indices.contains(slot),
-              let chain=rig.drawnLimbs["近臂"],chain.count==3,Set(chain).count==3,
-              chain.allSatisfy({ p.bones.indices.contains($0) }) else { return false }
+                                          near:Bool,partner:FloorAnchor? = nil,side:Double,
+                                          floorY:Double,times:[Double],in p:inout Project) throws -> FloorAnchor? {
+        let name=near ? "近臂" : "远臂"
+        guard let hold=r.hold(near:near),let slot=rig.joints[name],p.layers.indices.contains(slot),
+              let chain=rig.drawnLimbs[name],chain.count==3,Set(chain).count==3,
+              chain.allSatisfy({ p.bones.indices.contains($0) }) else { return nil }
         let arm=chain.map { p.bones[$0] },layer=p.layers[slot]
         let upper=arm[0],lower=arm[1],hand=arm[2]
         guard layer.boundBoneIDs==arm.map(\.id),hand.tags.contains("director:hand"),
               lower.parentID==upper.id,hand.parentID==lower.id,
-              arm.allSatisfy({ !$0.isIKTarget && $0.ikTargetID==nil && $0.length>=8 }) else { return false }
-        let first=p.frameClock.seconds(r.plant),last=p.frameClock.seconds(r.lift)
-        let start=p.frameClock.seconds(r.plant-10),end=p.frameClock.seconds(r.lift+10)
+              arm.allSatisfy({ !$0.isIKTarget && $0.ikTargetID==nil && $0.length>=8 }) else { return nil }
+        let first=p.frameClock.seconds(hold.lowerBound),last=p.frameClock.seconds(hold.upperBound)
+        let start=p.frameClock.seconds(hold.lowerBound-10),end=p.frameClock.seconds(hold.upperBound+10)
         var samples=[PlantSample]()
         for t in times where t>=start && t<=end {
             try Task.checkCancellation()
             let pose=Pose.unprojected(project:p,time:t)
             guard pose.isVisible(layer),let m=pose.layerTransform[layer.id],
-                  abs(m.a*m.d-m.b*m.c-1)<1e-6,abs(m.scaleX-1)<1e-6,abs(m.scaleY-1)<1e-6 else { return false }
+                  abs(m.a*m.d-m.b*m.c-1)<1e-6,abs(m.scaleX-1)<1e-6,abs(m.scaleY-1)<1e-6 else { return nil }
             let wrist=m.apply(pose.boneHead(hand)),tip=m.apply(pose.boneTail(hand))
             let u=min(1,(t-start)/(first-start),(end-t)/(end-last))
             let amount=(first...last).contains(t) ? 1.0 : min(Double(1).nextDown,u*u*(3-2*u))
@@ -2180,17 +2206,22 @@ enum DirectorStage {
         }
         guard let plant=samples.first(where:\.held),plant.time==first,
               samples.last(where:\.held)?.time==last,
-              let begin=samples.first,let finish=samples.last,begin.time==start,finish.time==end else { return false }
+              let begin=samples.first,let finish=samples.last,begin.time==start,finish.time==end else { return nil }
         let reach=upper.length+lower.length
         let hipX=p.layers[rig.base].anim.x.value(at:first)
+        // Keep the forward hand close to its shoulder, leaving room for
+        // the rear hand without stretching either arm to full extension.
+        let offsets=near ? [0.18,0.32,0.06,0.45] : [0.06,0.18,0.32,0.45]
         var attempts=0
         for tilt in [0.0,15,28] {
             let angle=tilt*Angle.deg2rad
             let direction=Vec2(-side*cos(angle),sin(angle))
-            for distance in [0.18,0.32,0.06,0.45] {
+            for distance in offsets {
                 try Task.checkCancellation()
                 let x=plant.shoulder.x-side*reach*distance+direction.x*hand.length
                 guard (hipX-x)*side>hand.length else { continue }
+                let wristX=x-direction.x*hand.length
+                if let partner,(partner.tip.x-wristX)*side<8 { continue }
                 var target=Vec2(x,floorY-2)
                 guard let seed=plant.angles(target:target,heading:direction.angle,side:side,arm:arm) else { continue }
                 var probe=p
@@ -2223,8 +2254,8 @@ enum DirectorStage {
                 guard ok else { continue }
                 // Bound geometry readback on large drawings.
                 attempts += 1
-                guard attempts<=4 else { return false }
-                var held=0
+                guard attempts<=4 else { return nil }
+                var held=0,paired=0
                 for sample in samples {
                     try Task.checkCancellation()
                     let pose=Pose.unprojected(project:draft,time:sample.time)
@@ -2238,15 +2269,28 @@ enum DirectorStage {
                           wrist.distance(to:target-direction*hand.length)<1e-4,
                           art.bounds.maxY>=floorY-2,
                           palmTouchesFloor(art,wrist:wrist,tip:tip,floorY:floorY) else { ok=false; break }
+                    if let partner,sample.time<=partner.through {
+                        let elbow=m.apply(pose.boneHead(lower))
+                        guard partner.compatible(with:pose,elbow:elbow,nearWrist:wrist,nearTip:tip,floorY:floorY)
+                        else { ok=false; break }
+                        paired += 1
+                    }
                     held += 1
                 }
-                guard ok,held>=r.lift-r.plant+1 else { continue }
-                draft.layers[rig.base].tags.append("director:palm-plant:\(r.plant):\(r.lift):\(held)")
+                guard ok,held>=hold.count else { continue }
+                if near {
+                    if r.bothHands {
+                        guard let far=r.hold(near:false),paired>=far.upperBound-hold.lowerBound+1 else { continue }
+                        draft.layers[rig.base].tags.append("director:dual-plant:\(far.lowerBound):\(far.upperBound):\(paired)")
+                    }
+                    draft.layers[rig.base].tags.append("director:palm-plant:\(hold.lowerBound):\(hold.upperBound):\(held)")
+                }
                 p=draft
-                return true
+                return FloorAnchor(layer:layer,hand:hand,forearm:lower,wrist:target-direction*hand.length,
+                                   tip:target,through:last)
             }
         }
-        return false
+        return nil
     }
 
     static func palmTouchesFloor(_ art:VectorArt,wrist:Vec2,tip:Vec2,floorY:Double) -> Bool {
@@ -2428,7 +2472,16 @@ enum DirectorStage {
         }
         guard peak>=6,!leap || apex>=12 else { return nil }
         if let recovery,recovery.handPlant {
-            guard try plantRecoveryHand(rig,recovery,side:side,floorY:floorY,times:times,in:&candidate) else { return nil }
+            var farAnchor:FloorAnchor?
+            if recovery.bothHands {
+                guard let far=rig.drawnLimbs["远臂"],let near=rig.drawnLimbs["近臂"],
+                      Set(near).isDisjoint(with:far),
+                      let anchor=try plantRecoveryHand(rig,recovery,near:false,side:side,
+                                                      floorY:floorY,times:times,in:&candidate) else { return nil }
+                farAnchor=anchor
+            }
+            guard try plantRecoveryHand(rig,recovery,near:true,partner:farAnchor,side:side,
+                                        floorY:floorY,times:times,in:&candidate) != nil else { return nil }
         }
         for t in times {
             try Task.checkCancellation()
@@ -3799,7 +3852,7 @@ enum DirectorStage {
                             let swing = Angle.difference(aim*Angle.deg2rad,upper*Angle.deg2rad)*Angle.rad2deg
                             let straight = near ? reach : 0
                             let shoulder = guardPose+straight*(swing-drive*side)
-                            let rearReach = near && beat.recovery?.handPlant==true
+                            let rearReach = beat.recovery?.hold(near:near) != nil
                             let brace = 52*ready+(rearReach ? -18.0 : 18.0)*(fall?.arms ?? 0)
                             let flex = -side*(55*load+49*dodge+(near ? 0 : 34*reach)+brace)
                             let elbow = flex-straight*p.bones[chain[1]].restAngle
@@ -3904,6 +3957,9 @@ enum DirectorStage {
                     let stance=DuelStance(actor:victim,beats:[beat])
                     guard let n=try lockDrawnCrouch(rigs[victim],cut:beat.start..<(beat.end+1),in:&draft,duel:stance),
                           times.allSatisfy({ strikeContact(rigs,actor:beat.actor,time:$0,in:draft) }) else {
+                        if beat.recovery?.bothHands==true {
+                            throw DirectionFailure("双手撑地未能同时核实两掌分开贴地、前臂间距、双脚支撑与命中。请错开两肩，补齐两臂肘腕掌标记，手腕下垂到髋部以下。")
+                        }
                         if beat.recovery?.handPlant==true {
                             throw DirectionFailure("单手撑地起身未能同时核实手掌贴地、落座、脚点与命中。请让受击者近肩靠后，补齐肘腕掌标记，腕部下垂到髋部以下。")
                         }
@@ -4189,7 +4245,18 @@ enum DirectorStage {
                                     results.append((i,note+" · 撑地待复核","受击者缺少掌面接地复核记录。"))
                                     continue
                                 }
-                                note += " · F\(recovery.plant)–\(recovery.lift) 单手撑地"
+                                if let far=recovery.hold(near:false) {
+                                    let pair="director:dual-plant:\(far.lowerBound):\(far.upperBound):"
+                                    guard p.layers.contains(where:{ layer in
+                                        layer.order==30+(1-beat.actor)*50 && layer.tags.contains { $0.hasPrefix(pair) }
+                                    }) else {
+                                        results.append((i,note+" · 双手撑地待复核","受击者缺少两掌共同支撑的复核记录。"))
+                                        continue
+                                    }
+                                    note += " · F\(far.lowerBound) 远手先撑，F\(recovery.plant)–\(far.upperBound) 双掌支撑，F\(recovery.lift) 近手卸力"
+                                } else {
+                                    note += " · F\(recovery.plant)–\(recovery.lift) 单手撑地"
+                                }
                             }
                             note += " · F\(recovery.seated) 跌坐，F\(recovery.push) 前倾起身，F\(recovery.end) 站稳"
                         }

@@ -343,6 +343,40 @@ final class ProductionAgentTests:XCTestCase {
         }
     }
 
+    func testBothHandsNeedDistinctEvidenceAndStaggeredSupport() throws {
+        let text="林舟一拳击中阿洛胸口，阿洛跌坐在地，双手撑地，重新站起。"
+        for action in ["双手撑地","两手按住地板","两只手向后撑在地上","双掌撑在身后的地面"] {
+            let line=text.replacingOccurrences(of:"双手撑地",with:action)
+            XCTAssertTrue(DirectorBoard.seatedRecovery(line,attacker:"林舟",handPlant:true,bothHands:true))
+            XCTAssertFalse(DirectorBoard.seatedRecovery(line,attacker:"林舟",handPlant:true))
+        }
+        for action in ["一手撑地","双手撑着椅子","没有双手撑地","双手抱膝","林舟双手撑地","“双手撑地”","双手按住地图"] {
+            let line=text.replacingOccurrences(of:"双手撑地",with:action)
+            XCTAssertFalse(DirectorBoard.seatedRecovery(line,attacker:"林舟",handPlant:true,bothHands:true))
+        }
+        var shot=DirectorBoard.Shot(beat:"双手撑地",lens:"全景",moves:["受击","反击"],end:[41,59],weight:1)
+        shot.duel = .init(counter:false,fallAndRise:true,bothHands:true)
+        XCTAssertTrue(shot.duelBeats(0..<72).isEmpty)
+        shot.duel = .init(counter:false,fallAndRise:true,handPlant:true,bothHands:true)
+        let restored=try JSONDecoder().decode(DirectorBoard.Shot.self,from:JSONEncoder().encode(shot))
+        for n in 72...240 {
+            let cut=23..<(23+n)
+            let r=try XCTUnwrap(restored.duelBeats(cut).first?.recovery)
+            let far=try XCTUnwrap(r.hold(near:false)),near=try XCTUnwrap(r.hold(near:true))
+            XCTAssertGreaterThan(far.lowerBound,r.seated)
+            XCTAssertLessThan(far.lowerBound,near.lowerBound)
+            XCTAssertTrue(near.contains(r.gather) && far.contains(r.gather))
+            XCTAssertLessThan(far.upperBound,near.upperBound)
+            func pressure(_ front:Bool,_ frame:Int) -> Double {
+                DirectorStage.handPose(restored,actor:0,near:front,cut:cut,frame:frame,holding:false).pressure
+            }
+            XCTAssertGreaterThan(pressure(false,far.lowerBound),pressure(true,far.lowerBound))
+            XCTAssertGreaterThan(pressure(true,r.gather),0.5)
+            XCTAssertGreaterThan(pressure(false,r.gather),0.5)
+            XCTAssertLessThan(pressure(false,near.upperBound),pressure(true,near.upperBound))
+        }
+    }
+
     func testComboAndImpactUseDistinctExposureClocks() throws {
         var shot = DirectorBoard.Shot(beat:"连击",lens:"双人",moves:["反击","闪避"],end:[41,59],weight:1)
         let cut = 24..<96
@@ -1804,9 +1838,14 @@ extension ProductionAgentTests {
     }
 
     func testRecoveryPlantReplaysPaintAndBothAnchorsWithoutMovingFeet() throws {
+        try checkPlantedRecovery(both:false)
+        try checkPlantedRecovery(both:true)
+    }
+
+    private func checkPlantedRecovery(both:Bool) throws {
         let cut=12..<84
-        var shot=DirectorBoard.Shot(beat:"单手撑地",lens:"全景",moves:["受击","反击"],end:[41,59],weight:1)
-        shot.duel = .init(counter:false,fallAndRise:true,handPlant:true)
+        var shot=DirectorBoard.Shot(beat:both ? "双手撑地" : "单手撑地",lens:"全景",moves:["受击","反击"],end:[41,59],weight:1)
+        shot.duel = .init(counter:false,fallAndRise:true,handPlant:true,bothHands:both)
         let beats=shot.duelBeats(cut),stance=DirectorStage.DuelStance(actor:0,beats:beats)
         let hit=try XCTUnwrap(beats.first),r=try XCTUnwrap(hit.recovery)
         for valid in [false,true] {
@@ -1814,6 +1853,11 @@ extension ProductionAgentTests {
                 if part.joint=="远腿" {
                     let x=part.pivot.x
                     return part.withLimb(.init(hinge:Vec2(x+10,-70),tip:Vec2(x,-20),end:Vec2(x,0)))
+                }
+                if part.joint=="远臂",both {
+                    let arm=DirectorPart("远臂",25,-290,
+                        "EEBB88 M 18 -290 L 32 -290 L 32 -195 L 32 -100 L 32 -75 L 18 -75 L 18 -100 L 18 -195 Z")
+                    return arm.withLimb(.init(hinge:Vec2(25,-195),tip:Vec2(25,-100),end:Vec2(25,-75)))
                 }
                 guard part.joint=="近臂",valid else { return part }
                 let arm=DirectorPart("近臂",-45,-290,
@@ -1830,9 +1874,12 @@ extension ProductionAgentTests {
             }
             try DirectorStage.poseDuel([rig],beat:hit,gain:1,in:&film)
             let before=film.layers[rig.base].anim
+            let rotations=film.bones.map { $0.anim.rotation }
             let count=try DirectorStage.lockDrawnCrouch(rig,cut:cut,in:&film,duel:stance)
             if !valid {
                 XCTAssertNil(count)
+                XCTAssertEqual(film.bones.map { $0.anim.rotation },rotations)
+                XCTAssertFalse(film.layers[rig.base].tags.contains { $0.hasPrefix("director:dual-plant:") })
                 XCTAssertEqual(film.layers[rig.base].anim.x,before.x)
                 XCTAssertEqual(film.layers[rig.base].anim.y,before.y)
                 XCTAssertFalse(film.layers[rig.base].tags.contains { $0.hasPrefix("director:palm-plant:") })
@@ -1840,6 +1887,7 @@ extension ProductionAgentTests {
             }
             XCTAssertNotNil(count)
             let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+            XCTAssertEqual(saved.layers[rig.base].tags.contains { $0.hasPrefix("director:dual-plant:") },both)
             let arm=saved.layers[try XCTUnwrap(rig.joints["近臂"])]
             let hand=saved.bones[try XCTUnwrap(rig.drawnLimbs["近臂"]?.last)]
             let anchor=Pose.unprojected(project:saved,time:clock.seconds(r.plant))
@@ -1856,6 +1904,18 @@ extension ProductionAgentTests {
                 let ink=try XCTUnwrap(VectorPointPose(layer:arm,pose:pose)).canvas
                 XCTAssertTrue(DirectorStage.palmTouchesFloor(ink,wrist:wrist,tip:tip,floorY:floor))
                 XCTAssertFalse(DirectorStage.palmTouchesFloor(ink,wrist:wrist,tip:tip,floorY:floor+30))
+                if let far=r.hold(near:false),t<=clock.seconds(far.upperBound) {
+                    let other=saved.layers[try XCTUnwrap(rig.joints["远臂"])]
+                    let palm=saved.bones[try XCTUnwrap(rig.drawnLimbs["远臂"]?.last)]
+                    let bind=try XCTUnwrap(anchor.layerTransform[other.id])
+                    let current=try XCTUnwrap(pose.layerTransform[other.id])
+                    let end=current.apply(pose.boneTail(palm)),joint=current.apply(pose.boneHead(palm))
+                    XCTAssertLessThan(end.distance(to:bind.apply(anchor.boneTail(palm))),1e-4)
+                    XCTAssertLessThan(joint.distance(to:bind.apply(anchor.boneHead(palm))),1e-4)
+                    XCTAssertGreaterThanOrEqual(end.x-wrist.x,8-1e-4)
+                    let paint=try XCTUnwrap(VectorPointPose(layer:other,pose:pose)).canvas
+                    XCTAssertTrue(DirectorStage.palmTouchesFloor(paint,wrist:joint,tip:end,floorY:floor))
+                }
                 for part in ["近腿","远腿"] {
                     let foot=saved.bones[try XCTUnwrap(rig.drawnLimbs[part]?.last)]
                     let id=saved.layers[try XCTUnwrap(rig.joints[part])].id

@@ -1059,7 +1059,11 @@ struct DirectorBoard: Codable, Equatable {
             text += "\nA seated recovery needs a biped with the lower torso ending at hip level, hips above ankles, both legs of comparable length, forward knee bends and a short fitted costume. Keep feet clear of skirts."
         }
         if shots.contains(where:{ $0.duel?.handPlant==true && $0.moves.indices.contains(actor) && $0.moves[actor]=="受击" }) {
-            text += "\nFor one-hand ground support, place the near shoulder on the rear side (away from the opponent). Give 近臂 explicit elbow, wrist and palm-end coordinates. Draw the relaxed arm hanging almost vertically. The upper arm + forearm should reach from shoulder to just below hip level. Fill the palm through its endpoint, no long loose sleeves."
+            if shots.contains(where:{ $0.duel?.bothHands==true && $0.moves.indices.contains(actor) && $0.moves[actor]=="受击" }) {
+                text += "\nFor two-hand ground support place the near shoulder behind the far shoulder (away from the opponent), with the far shoulder nearer the centre of the chest. Give both 近臂 and 远臂 separate elbow, wrist and palm-end coordinates. Both arms should hang nearly vertically, wrists just below hip height, palms filled to their ends, no loose sleeves."
+            } else {
+                text += "\nFor one-hand ground support, place the near shoulder on the rear side (away from the opponent). Give 近臂 explicit elbow, wrist and palm-end coordinates. Draw the relaxed arm hanging almost vertically. The upper arm + forearm should reach from shoulder to just below hip level. Fill the palm through its endpoint, no long loose sleeves."
+            }
         }
         if shots.contains(where:{ $0.moves.contains("受击") && $0.moves.indices.contains(actor) && $0.moves[actor] == "反击" }) {
             text += "\nFor a torso punch, give 近臂 a visible skin-filled palm around its explicit end, wrist and elbow. Use a straight relaxed arm hanging from the forward shoulder, total length around 45% of the character height."
@@ -1112,13 +1116,21 @@ struct DirectorBoard: Codable, Equatable {
                 ["近臂","远臂"].allSatisfy({ name in parts.contains(where:{ $0.joint==name && $0.art.bounds.maxY < -36 }) })
             let seated=shots.contains { $0.duel?.fallAndRise==true && $0.moves.indices.contains(actor) && $0.moves[actor]=="受击" }
             if seated && !biped { throw DirectionFailure("跌坐起身需要双足人物，双臂须独立且远离地面。") }
-            if shots.contains(where:{ $0.duel?.handPlant==true && $0.moves.indices.contains(actor) && $0.moves[actor]=="受击" }) {
-                guard let arm=parts.first(where:{ $0.joint=="近臂" }),let limb=arm.limb,let end=limb.end,
-                      limb.valid(from:arm.pivot,in:arm.art.bounds),
-                      let near=parts.first(where:{ $0.joint=="近腿" }),let far=parts.first(where:{ $0.joint=="远腿" }),
-                      limb.tip.y >= (near.pivot.y+far.pivot.y)*0.5,
-                      DirectorDrawing.Retouch.paintCoverage(arm.art,tolerance:0.1)(end.lerp(limb.tip,0.35)) else {
-                    throw DirectionFailure("单手撑地需要独立近臂，肘、腕、掌端标记完整，手腕达到髋高，掌心有实际填色。")
+            let supported=shots.filter { $0.duel?.handPlant==true && $0.moves.indices.contains(actor) && $0.moves[actor]=="受击" }
+            if !supported.isEmpty {
+                let both=supported.contains { $0.duel?.bothHands==true }
+                for label in (both ? ["近臂","远臂"] : ["近臂"]) {
+                    guard let arm=parts.first(where:{ $0.joint==label }),let limb=arm.limb,let end=limb.end,
+                          limb.valid(from:arm.pivot,in:arm.art.bounds),
+                          let near=parts.first(where:{ $0.joint=="近腿" }),let far=parts.first(where:{ $0.joint=="远腿" }),
+                          limb.tip.y >= (near.pivot.y+far.pivot.y)*0.5,
+                          DirectorDrawing.Retouch.paintCoverage(arm.art,tolerance:0.1)(end.lerp(limb.tip,0.35)) else {
+                        throw DirectionFailure("撑地需要独立的\(label)，肘、腕、掌端标记完整，手腕达到髋高，掌心有实际填色。")
+                    }
+                }
+                if both,let near=parts.first(where:{ $0.joint=="近臂" }),let far=parts.first(where:{ $0.joint=="远臂" }),
+                   (near.pivot.x-far.pivot.x)*(actor==0 ? 1.0 : -1.0)>=0 {
+                    throw DirectionFailure("双手撑地需要错开肩部，近肩比远肩更远离对手。")
                 }
             }
             if runs || (jumps && biped) || seated {
@@ -1283,8 +1295,10 @@ struct DirectorBoard: Codable, Equatable {
             var strikes:Int? = nil
             var fallAndRise:Bool? = nil
             var handPlant:Bool? = nil
+            var bothHands:Bool? = nil
             var valid:Bool {
-                (handPlant != true || fallAndRise==true) &&
+                (bothHands != true || handPlant==true) &&
+                    (handPlant != true || fallAndRise==true) &&
                     (1...(counter ? 2 : 3)).contains(strikes ?? 1) &&
                     (fallAndRise != true || (!counter && (strikes ?? 1)==1))
             }
@@ -1298,14 +1312,24 @@ struct DirectorBoard: Codable, Equatable {
                 let end:Int
 
                 let handPlant:Bool
+                let bothHands:Bool
                 // Cap the length of the loaded hold on dialogue-paced takes.
                 var plant:Int { max(seated+3,gather-10) }
                 var lift:Int { gather+min(3,(push-gather)/3) }
 
-                init(start:Int,end:Int,handPlant:Bool = false) {
+                /// The forward (far) shoulder runs out of reach first.
+                /// Move that hand off the floor before the chest swings.
+                func hold(near:Bool) -> ClosedRange<Int>? {
+                    guard handPlant else { return nil }
+                    if near { return plant...lift }
+                    return bothHands ? (plant-2)...(gather+1) : nil
+                }
+
+                init(start:Int,end:Int,handPlant:Bool = false,bothHands:Bool = false) {
                     self.start=start
                     self.end=end
                     self.handPlant=handPlant
+                    self.bothHands=bothHands
                     seated=start+min(14,(end-start)/3)
                     push=end-min(24,(end-start)*42/100)
                     gather=push-min(10,(end-start)/6)
@@ -1392,7 +1416,10 @@ struct DirectorBoard: Codable, Equatable {
                 if !impact { return [single] }
                 var hit=Duel.Beat(actor:lead,start:first,loaded:single.loaded,peak:single.peak,
                                   release:single.peak+2,end:last,impact:true)
-                if falling { hit.recovery=Duel.Recovery(start:hit.recoilPeak,end:last,handPlant:duel.handPlant==true) }
+                if falling {
+                    hit.recovery=Duel.Recovery(start:hit.recoilPeak,end:last,handPlant:duel.handPlant==true,
+                                               bothHands:duel.bothHands==true)
+                }
                 return [hit]
             }
             // A brief second jab and a longer finishing beat. Bound each
@@ -1742,7 +1769,7 @@ struct DirectorBoard: Codable, Equatable {
     static let duelInstruction = """
     For explicit successive missed punches, add strikes:2 or 3 inside duel. It counts the lead's punches only, with at most three strikes INCLUDING any counter. Use at least one second per strike. Do not infer a combination from a single punch.
     For an explicitly landed single torso punch followed IN THE SAME SENTENCE by the recipient falling back to a seated position and getting up, set duel.fallAndRise=true. Allow 3–6 seconds and keep full ground and rear clearance. Use only for a seated fall followed by a rise. Omit for a fall without recovery, lying down or ordinary recoil.
-    When the same recipient explicitly braces ONE hand on the ground after sitting and before rising, also set duel.handPlant=true. Omit for an unassisted rise, both hands, named left/right hand, furniture or an assisting person. Keep the area behind the hips clear.
+    If the same recipient braces a hand on the ground after sitting and before rising, also set duel.handPlant=true. For TWO hands explicitly on the ground use duel:{"counter":false,"fallAndRise":true,"handPlant":true,"bothHands":true}. Omit bothHands for one hand. Omit both hand controls for an unassisted rise, named left/right hand, furniture or an assisting person. Keep the area behind the hips clear.
     Only for an explicitly landed single punch to chest/abdomen use moves ["反击","受击"] or reversed, duel:{"counter":false}, 1–3 seconds (3–6 with fallAndRise), stationary 全景 or 双人 with exactly two original actors 18–19 apart, no other performance controls. Give the attacker a long hanging arm and an articulated hand. Never mark a miss, threat, quoted line, face strike or ambiguous blow as 受击.
     For an explicitly described two-person dodge in a fight, use an optional shot "duel":{"counter":false}. Use moves ["反击","闪避"] when actor 0 strikes and actor 1 dodges, reversed for actor 1. This is an intentional miss. Set counter true ONLY if the defender immediately strikes back and the first attacker evades in this same beat. Only two original actors, 全景 or 双人, stationary, no props, angle changes, matched cuts, recall or other performance controls. Place them 18–28 units apart by walking in the previous shot (e.g. end [39,61]), repeat that end here. Allow 1–3 seconds or 2–4 for a counter. Omit duel if incompatible. Never invent combat or replace actual contact with a miss.
     """
@@ -2071,7 +2098,7 @@ struct DirectorBoard: Codable, Equatable {
             return clause.range(of:#"拳.{0,10}(?:击中|打中|命中|砸中|打在|击在|落在|砸在|击打到).{0,12}(?:胸|腹|肚子|躯干)"#,options:.regularExpression) != nil
         }
     }
-    static func seatedRecovery(_ text:String,attacker:String? = nil,handPlant:Bool = false) -> Bool {
+    static func seatedRecovery(_ text:String,attacker:String? = nil,handPlant:Bool = false,bothHands:Bool = false) -> Bool {
         let raw=text.replacingOccurrences(of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'"#,with:" ",options:.regularExpression)
         return raw.components(separatedBy:CharacterSet(charactersIn:"。；;！？!?\n")).contains { line in
             guard let fall=line.range(of:#"跌坐|摔坐|坐倒|一屁股(?:跌|摔|坐)"#,options:.regularExpression),
@@ -2080,8 +2107,12 @@ struct DirectorBoard: Codable, Equatable {
                                       options:.regularExpression,range:fall.upperBound..<line.endIndex) else { return false }
             if handPlant {
                 let action=String(line[fall.upperBound..<rise.lowerBound])
-                guard !["双手","两手","两只手","左手","右手","双掌","双臂","扶他","扶她","帮他","帮她"].contains(where:action.contains),
-                      action.range(of:#"(?:一只手|一手|单手|手掌|手|单掌)(?:向后|往后|在身后|用力|猛地|紧紧)?(?:支?撑|按)(?:住|着|在|向)?(?:地面|地上|地板|地)"#,options:.regularExpression) != nil else { return false }
+                let plural=#"(?:双手|两只手|两手|双掌|两个手掌)"#
+                let single=#"(?:一只手|一手|单手|手掌|手|单掌)"#
+                let ground=#"(?:向后|往后|在身后|用力|猛地|紧紧|同时|先后){0,2}(?:支?撑|按)(?:住|着|在)?(?:身后(?:的)?)?(?:地面|地上|地板|地(?!图|方|球|毯))"#
+                guard !["左手","右手","双臂","扶他","扶她","帮他","帮她","被扶","搀扶","试着","尝试"].contains(where:action.contains),
+                      bothHands == (action.range(of:plural,options:.regularExpression) != nil),
+                      action.range(of:(bothHands ? plural : single)+ground,options:.regularExpression) != nil else { return false }
             }
             let clause=String(line[..<rise.upperBound])
             if let attacker, !attacker.isEmpty,
@@ -2187,7 +2218,11 @@ struct DirectorBoard: Codable, Equatable {
                 else { direction = nil }
                 let source=direction ?? visual
                 let attacker=s.moves.firstIndex(of:"反击").map { cast[$0].name }
-                let supported=Self.seatedRecovery(source,attacker:attacker,handPlant:true)
+                let both=Self.seatedRecovery(source,attacker:attacker,handPlant:true,bothHands:true)
+                let supported=Self.seatedRecovery(source,attacker:attacker,handPlant:true) || both
+                if both != (s.duel?.bothHands==true) || (both && s.duel?.handPlant != true) {
+                    throw DirectionFailure("\(shot) 仅在原文明示双手撑地起身时，同时设置 duel.fallAndRise、handPlant 和 bothHands 为 true。")
+                }
                 if supported && s.duel?.handPlant != true {
                     throw DirectionFailure("\(shot) 原文明示跌坐后单手撑地起身，受击镜头请同时设置 duel.fallAndRise 和 duel.handPlant 为 true。")
                 }
@@ -2195,7 +2230,7 @@ struct DirectorBoard: Codable, Equatable {
                       Self.torsoStrike(source),attack.handPlant != true || supported,
                       attack.fallAndRise != true || Self.seatedRecovery(direction ?? visual,attacker:attacker),
                       direction != nil || shots.filter({ $0.moves.contains("受击") }).count == 1 else {
-                    throw DirectionFailure("\(shot) 的受击需要原文明示一拳击中胸腹，只允许单次命中。fallAndRise 还需要同句明确跌坐后重新站起，handPlant 须明确单手撑地。")
+                    throw DirectionFailure("\(shot) 的受击需要原文明示一拳击中胸腹，只允许单次命中。fallAndRise 还需要同句明确跌坐后重新站起，handPlant 须明确用手撑地。")
                 }
             }
             if s.duel != nil {
@@ -3856,6 +3891,9 @@ extension DirectorService {
                 if beat.impact {
                     shotData += " / actor \(beat.actor) lands one torso punch at F\(beat.peak), held through F\(beat.release), recoil F\(beat.recoilPeak). Intentional overlap at the fist, never a head strike. Do not request a gain change."
                     if let recovery=beat.recovery {
+                        if let far=recovery.hold(near:false) {
+                            shotData += " / Far palm braces at F\(far.lowerBound)–F\(far.upperBound). Check two separate planted palms at F\(recovery.gather) if shown. Far hand releases first."
+                        }
                         if recovery.handPlant {
                             shotData += " / Near palm bears weight on the ground behind the hips at F\(recovery.plant)–F\(recovery.lift). Check the visible contact, do not infer sliding from a single frame."
                         }
