@@ -2847,7 +2847,16 @@ extension VectorPointPose {
     }
 
     func renderedSlots(layer: Layer, pose: Pose) throws -> VectorArt.DrawingSlots {
-        var slots = try posed.drawingSlots(at:pose.time,rest:layer.art,projectRate:pose.project.frameRate) { point in
+        var surface=posed
+        if layer.hasPointKeys,!layer.hasCurvers,!layer.hasSmartPaint,
+           pose.switchDrawings[layer.id]==nil,let rest=layer.art,
+           rest.shapes.count==posed.shapes.count,rest.shapes.contains(where:{ $0.motionShade != nil }),
+           let stage=LiveCloth.stage(layer,pose) {
+            // Use the final, collision-limited points. Sample before ink
+            // expands the shape list and leave the source and keys intact.
+            surface=posed.shadingMotion(from:rest,stage:stage)
+        }
+        var slots = try surface.drawingSlots(at:pose.time,rest:layer.art,projectRate:pose.project.frameRate) { point in
             world.apply(field.isIdentity ? point : field.apply(point))
         }
         if layer.hasCurvers { slots.art = try field.art(slots.art) }
@@ -2855,6 +2864,132 @@ extension VectorPointPose {
             slots.art = SmartPaint(layer,pose.dialRotations).grade(slots.art, pens:slots.inkSlots.union(slots.liquidPenSlots), sources:slots.paintSources)
         }
         return slots
+    }
+}
+
+extension VectorArt {
+    /// Each exposure depends only on its own geometry. No previous-frame
+    /// state to leak across a cut, a reverse seek, or an alternate view.
+    func shadingMotion(from rest:VectorArt,stage:AffineTransform) -> VectorArt {
+        guard shapes.count==rest.shapes.count else { return self }
+        var result=self,budget=1024
+        for i in shapes.indices {
+            let source=rest.shapes[i],current=shapes[i]
+            guard let material=source.motionShade,current.motionShade==material,
+                  source.gradient==current.gradient,current.paintStyle==nil,current.styleLinks==nil,
+                  current.pointColors==nil,current.liquidMode == .normal,current.bucketRole==nil,
+                  source.commands.count==current.commands.count,(4...128).contains(source.commands.count),
+                  budget>=source.commands.count else { continue }
+            budget-=source.commands.count
+            if let ramp=material.sample(rest:source,posed:current,stage:stage) {
+                result.shapes[i].gradient=ramp
+            }
+        }
+        return result
+    }
+}
+
+extension MotionShade {
+    /// Least-squares affine transport of a gradient through matching
+    /// contour samples. A gradient is a covector, so a shear acts by
+    /// the inverse transpose, not by the point transform.
+    private struct Fit {
+        let origin:Vec2
+        let current:Vec2
+        let x:Vec2
+        let y:Vec2
+        let det:Double
+
+        init?(_ a:[Vec2],_ b:[Vec2]) {
+            guard a.count==b.count,a.count>=3 else { return nil }
+            let p=a.reduce(Vec2.zero,+)/Double(a.count)
+            let q=b.reduce(Vec2.zero,+)/Double(b.count)
+            var xx=0.0,xy=0.0,yy=0.0,u=Vec2.zero,v=Vec2.zero
+            for (s,t) in zip(a,b) {
+                let r=s-p,d=t-q
+                xx+=r.x*r.x
+                xy+=r.x*r.y
+                yy+=r.y*r.y
+                u+=d*r.x
+                v+=d*r.y
+            }
+            let area=xx*yy-xy*xy
+            guard area.isFinite,area>1e-6*(xx+yy)*(xx+yy) else { return nil }
+            let dx=(u*yy-v*xy)/area,dy=(v*xx-u*xy)/area
+            let determinant=dx.x*dy.y-dy.x*dx.y
+            guard (0.35...2.8).contains(determinant),
+                  (0.4...2.5).contains(dx.length),(0.4...2.5).contains(dy.length) else { return nil }
+            origin=p
+            current=q
+            x=dx
+            y=dy
+            det=determinant
+        }
+
+        func vector(_ v:Vec2) -> Vec2 { x*v.x+y*v.y }
+
+        func normal(_ n:Vec2) -> Vec2 {
+            Vec2(y.y*n.x-x.y*n.y,x.x*n.y-y.x*n.x)/det
+        }
+    }
+
+    fileprivate func sample(rest:VectorShape,posed:VectorShape,stage:AffineTransform) -> Gradient? {
+        guard (-1...1).contains(side),let gradient=rest.gradient,!gradient.isRadial,
+              let start=gradient.start,let end=gradient.end,var stops=gradient.stops,
+              stops.count==(kind == .strand ? 6 : 4),
+              stops.first?.offset==0,stops.last?.offset==1,
+              (try? PaintStyle.check(gradient)) != nil else { return nil }
+        let a=LiveCloth.polygon(rest),b=LiveCloth.polygon(posed)
+        let original=Rect.bounding(points:a),box=Rect.bounding(points:b)
+        let sx=stage.applyVector(.unitX),sy=stage.applyVector(.unitY)
+        guard min(original.width,original.height,box.width,box.height)>0.5,
+              abs(sx.x*sy.y-sx.y*sy.x)>1e-7,let fit=Fit(a,b) else { return nil }
+        let axis=end-start
+        guard abs(axis.length-1)<1e-5 else { return nil }
+        let normal=Vec2(axis.x/original.width,axis.y/original.height)
+        let transported=fit.normal(normal)
+        let scaled=Vec2(transported.x*box.width,transported.y*box.height)
+        guard scaled.length.isFinite,scaled.length>0.1 else { return nil }
+        let p=fit.origin
+        let local=Vec2((p.x-original.minX)/original.width,(p.y-original.minY)/original.height)
+        let center=(local-start).dot(axis)+(box.center-fit.current).dot(transported)
+        let ray=Vec2(Double(side)*0.65,side==0 ? 1 : 0.76).normalized
+        let along=normal.normalized
+        let moved=fit.vector(along)
+        let world=stage.applyVector(moved)
+        guard world.length.isFinite,world.length>1e-6 else { return nil }
+        let turn=(world.normalized-along).dot(ray)
+        var direction=scaled.normalized
+        let shift:Double
+        switch kind {
+        case .strand:
+            // Slide the narrow band along a swinging lock.
+            shift=max(-0.065,min(0.065,-0.16*turn))
+        case .crease:
+            // In compression expose more of the dark root.
+            shift=max(-0.055,min(0.055,0.22*(moved.length-1)-0.035*turn))
+        case .cloth,.backHair:
+            // Bias broad planes toward the stage light while preserving
+            // the fabric's own motion. Hair uses the lit side of the ramp.
+            let key=Vec2(sx.dot(ray)*box.width,sy.dot(ray)*box.height).normalized
+            let sign:Double=kind == .cloth ? 1 : -1
+            direction=(direction*0.70+key*(sign*0.30)).normalized
+            shift=max(-0.045,min(0.045,-0.08*turn))
+        }
+        // Translate all interior stops together. Keep the authored
+        // colour pairs, transition width, hard edges and end swatches.
+        let middle=(stops[1].offset+stops[stops.count-2].offset)*0.5
+        let delta=0.5+(middle-center)/scaled.length-middle+shift
+        let low=max(-0.12,0.004-stops[1].offset)
+        let high=min(0.12,0.996-stops[stops.count-2].offset)
+        guard delta.isFinite,low<=high,direction.length>0.99 else { return nil }
+        let slide=max(low,min(high,delta))
+        if abs(slide)<1e-7,direction.distance(to:axis)<1e-7 { return nil }
+        for i in 1..<(stops.count-1) { stops[i].offset+=slide }
+        let half=direction*0.5
+        let result=Gradient(stops:stops,start:Vec2(0.5,0.5)-half,end:Vec2(0.5,0.5)+half)
+        guard (try? PaintStyle.check(result)) != nil else { return nil }
+        return result
     }
 }
 

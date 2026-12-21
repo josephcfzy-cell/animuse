@@ -377,6 +377,7 @@ struct DirectorPart: Codable {
             if let g = reflected.shapes[i].gradient,let stops = g.stops,!g.isRadial,
                let a = g.start,let b = g.end {
                 reflected.shapes[i].gradient = Gradient(stops:stops,start:Vec2(1-a.x,a.y),end:Vec2(1-b.x,b.y))
+                reflected.shapes[i].motionShade=art.shapes[i].motionShade
             } else if joint=="头",let fill=DirectorDrawing.mirroredFaceShade(reflected.shapes[i]) {
                 reflected.shapes[i].gradient=fill
             }
@@ -2297,6 +2298,15 @@ struct DirectorDrawing:Decodable {
         return (result,eyes.count)
     }
 
+    private static func motionShade(_ kind:MotionShade.Kind,_ look:DirectorBoard.OriginalLook) -> MotionShade? {
+        switch look.key {
+        case .upperLeft: return MotionShade(kind:kind,side:1)
+        case .upperRight: return MotionShade(kind:kind,side:-1)
+        case .overhead: return MotionShade(kind:kind,side:0)
+        case .diffuse: return nil
+        }
+    }
+
     /// Shape-local accents follow the original point keys through blinks,
     /// speaking-eye extraction and lock motion. No new path addresses.
     static func finishHighlights(_ parts:[DirectorPart],look:DirectorBoard.OriginalLook,
@@ -2432,6 +2442,7 @@ struct DirectorDrawing:Decodable {
             let base=DirectorCelPaint.colour(rgb),tone=DirectorCelPaint.colour(lifted)
             art.shapes[slot].gradient=Gradient.ramp([(0,base),(low-0.008,base),(low+0.008,tone),
                 (high-0.008,tone),(high+0.008,base),(1,base)],from:start,to:start+axis)
+            art.shapes[slot].motionShade=motionShade(.strand,look)
             bands+=1
         }
         guard glints+bands>0 else { return unchanged }
@@ -2713,6 +2724,9 @@ struct DirectorDrawing:Decodable {
                     let base=DirectorCelPaint.colour(rgb),tone=DirectorCelPaint.colour(dark)
                     art.shapes[s].gradient=Gradient.ramp([(0,base),(0.682,base),(0.698,tone),(1,tone)],
                                                        from:start,to:start+axis)
+                    if label=="披风" || label=="裙摆" {
+                        art.shapes[s].motionShade=motionShade(.crease,look)
+                    }
                 }
             }
             guard strokes+creases>0 else { continue }
@@ -2832,6 +2846,11 @@ struct DirectorDrawing:Decodable {
                     .init(offset:0,hex:swatch),.init(offset:edge-0.008,hex:swatch),
                     .init(offset:edge+0.008,hex:other),.init(offset:1,hex:other)
                 ],start:start,end:start+axis)
+            }
+            if label=="披风" || label=="裙摆" {
+                art.shapes[slot].motionShade=motionShade(.cloth,look)
+            } else if label=="后发" {
+                art.shapes[slot].motionShade=motionShade(.backHair,look)
             }
             result[i]=part.withArt(art)
             count += 1

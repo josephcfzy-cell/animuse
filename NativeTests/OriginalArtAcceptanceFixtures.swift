@@ -684,6 +684,22 @@ final class OriginalArtAcceptanceTests:XCTestCase {
         let closed=try XCTUnwrap(saved.layers[headIndex].vectorArt(at:clock.seconds(19)))
         XCTAssertEqual(closed.shapes[0].gradient,jaw)
         XCTAssertNotEqual(closed.shapes[11].commands,head.art.shapes[11].commands)
+        // The editable gradient stays at rest. Only the render copy
+        // reacts to the moving lock after points and skinning are posed.
+        XCTAssertEqual(closed.shapes[11].motionShade?.kind,.strand)
+        func renderedBand(_ frame:Int) throws -> Gradient {
+            let pose=Pose.unprojected(project:saved,time:clock.seconds(frame))
+            let layer=saved.layers[headIndex]
+            let sample=try XCTUnwrap(VectorPointPose(layer:layer,pose:pose))
+            let ink=try sample.renderedArt(layer:layer,pose:pose)
+            return try XCTUnwrap(ink.shapes.compactMap(\.gradient).first { $0.stops?.count==6 })
+        }
+        let swing=try renderedBand(19)
+        XCTAssertNotEqual(swing,band)
+        XCTAssertEqual(swing.stops?.map(\.hex),band.stops?.map(\.hex))
+        _=try renderedBand(47)
+        _=try renderedBand(0)
+        XCTAssertEqual(try renderedBand(19),swing)
         XCTAssertEqual(closed.shapes[11].gradient,band)
         for i in [6,9] {
             let iris=VectorArt(shapes:[closed.shapes[i]])
@@ -887,6 +903,55 @@ final class OriginalArtAcceptanceTests:XCTestCase {
             let owner=DirectorPartLayout.owners[a.joint] ?? a.joint
             if ["近臂","远臂","躯干"].contains(owner) { XCTAssertEqual(a.art,b.art) }
         }
+    }
+
+    func testMotionShadeTracksSkirtCompressionWithoutTouchingUserPaint() throws {
+        let look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
+            light:"#FFF4CE",accent:"#E2804F",air:"#688CA4",motif:"雨丝与铜扣")
+        let skirt=DirectorPart("裙摆",-29,-210,"""
+        708CA8 M -54 -232 L 15 -232 L 15 -132 L -54 -132 Z
+        485E78 M -42 -215 L -34 -215 L -38 -155 Z
+        """)
+        let materials=try DirectorDrawing.finishMaterials(try turnArt()+[skirt],look:look)
+        let finish=try DirectorDrawing.finishLinework(materials.parts,look:look)
+        let part=try XCTUnwrap(finish.parts.first { $0.joint=="裙摆" })
+        let source=try JSONDecoder().decode(VectorArt.self,from:JSONEncoder().encode(part.art))
+        XCTAssertEqual(source.shapes[0].motionShade?.kind,.cloth)
+        XCTAssertEqual(source.shapes[1].motionShade?.kind,.crease)
+        XCTAssertEqual(source.shadingMotion(from:source,stage:.identity),source)
+        let rest=try XCTUnwrap(source.shapes[1].gradient)
+        func boundary(_ fill:Gradient) throws -> Double {
+            let stops=try XCTUnwrap(fill.stops)
+            XCTAssertEqual(stops.count,4)
+            return (stops[1].offset+stops[2].offset)/2
+        }
+        let neutral=try boundary(rest)
+        for scale in [0.80,1.20] {
+            let warped=source.transformed(by:.scale(1,scale))
+            let frame=warped.shadingMotion(from:source,stage:.identity)
+            let crease=try XCTUnwrap(frame.shapes[1].gradient)
+            let edge=try boundary(crease)
+            XCTAssertTrue(scale<1 ? edge<neutral : edge>neutral)
+            XCTAssertEqual(crease.stops?.map(\.hex),rest.stops?.map(\.hex))
+            XCTAssertEqual(frame.shapes.map(\.commands),warped.shapes.map(\.commands))
+            XCTAssertEqual(frame.shapes.map(\.ink),source.shapes.map(\.ink))
+            XCTAssertEqual(frame.bounds,warped.bounds)
+        }
+        let moved=source.transformed(by:.init(a:1,b:0,c:0.12,d:1,tx:30,ty:50))
+        let normal=moved.shadingMotion(from:source,stage:.identity)
+        let reflected=moved.shadingMotion(from:source,stage:.scale(-1,1))
+        XCTAssertNotEqual(normal.shapes[0].gradient,reflected.shapes[0].gradient)
+        XCTAssertEqual(normal.shapes[0].gradient?.stops?.map(\.hex),source.shapes[0].gradient?.stops?.map(\.hex))
+        XCTAssertEqual(moved.shadingMotion(from:source,stage:.scale(0,1)),moved)
+        let flat=source.transformed(by:.scale(1,0))
+        XCTAssertEqual(flat.shadingMotion(from:source,stage:.identity),flat)
+        var edited=source
+        edited.shapes[0].gradient=Gradient.night
+        edited.shapes[1].fillHex="#243040"
+        XCTAssertTrue(edited.shapes.allSatisfy { $0.motionShade==nil })
+        let custom=edited.transformed(by:.scale(1,0.8))
+        XCTAssertEqual(custom.shadingMotion(from:edited,stage:.identity),custom)
+        XCTAssertEqual(source,part.art)
     }
 
     func testSplitFoldCarriesOneTaperAcrossTheClosingCommand() throws {

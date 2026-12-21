@@ -45,9 +45,17 @@ public enum PathCommand: Codable, Hashable {
     case close
 }
 
+/// Only generated material fills opt into deformation-aware shading.
+/// The ordinary editable gradient is always the complete rest drawing.
+struct MotionShade: Codable, Hashable {
+    enum Kind: String, Codable { case strand, crease, cloth, backHair }
+    let kind:Kind
+    let side:Int   // horizontal component of the stage shadow direction
+}
+
 public struct VectorShape: Codable, Hashable {
     public var fillHex: String {
-        didSet { if oldValue != fillHex { makeLocal(.fill) } }
+        didSet { if oldValue != fillHex { motionShade=nil; makeLocal(.fill) } }
     }
     public var strokeHex: String? {
         didSet { if oldValue != strokeHex { makeLocal(.stroke) } }
@@ -78,8 +86,12 @@ public struct VectorShape: Codable, Hashable {
     public var opacity: Double
     /// Optional gradient fill (overrides fillHex when present).
     public var gradient: Gradient? {
-        didSet { if gradient != nil { makeLocal(.fill) } }
+        didSet {
+            if oldValue != gradient { motionShade=nil }
+            if gradient != nil { makeLocal(.fill) }
+        }
     }
+    var motionShade:MotionShade?
     /// When linked, gradient remains the compatible base fill.
     public var paintStyle: PaintStyle?
     var styleLinks: StyleLinks?

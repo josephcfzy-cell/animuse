@@ -550,3 +550,70 @@ _,eye_y,_,covered=jaw_samples(front_inks+[occlusion],[5,8])
 assert not any(y>eye_y+.12 for _,y in covered)
 assert all(visible(front_inks+[occlusion],*p)=="1A273B" for p in front_eyes)
 print(f"PASS face volume reference: {jaw_cases} view, light and reflection combinations plus covered jaw with visible eyes")
+
+# Paint follows the final posed geometry, including live collision corrections.
+# The source, eye glints, masks and project paint keys must not be rewritten.
+runtime=(ROOT/"Animuse/Core/VectorPointAnimation.swift").read_text()
+model=(ROOT/"Animuse/Core/Project.swift").read_text()
+ordered(runtime,"LiveCloth.evaluate(layer:layer,authored:keyed","posed = sample.replacingPositions(",
+        "func renderedSlots(layer: Layer","layer.hasPointKeys","pose.switchDrawings[layer.id]==nil",
+        "surface=posed.shadingMotion(", "surface.drawingSlots(")
+ordered(runtime,"func shadingMotion(", "source.gradient==current.gradient","current.paintStyle==nil",
+        "result.shapes[i].gradient=ramp","private struct Fit","let area=xx*yy-xy*xy",
+        "let transported=fit.normal(normal)","let world=stage.applyVector(moved)",
+        "case .strand:", "case .crease:", "case .cloth,.backHair:", "PaintStyle.check(result)")
+for kind in ("strand","crease","cloth","backHair"):
+    assert f".motionShade=motionShade(.{kind},look)" in drawing
+assert "if oldValue != gradient { motionShade=nil }" in model
+assert "testMotionShadeTracksSkirtCompressionWithoutTouchingUserPaint" in runner
+
+# Solve the material-plane equation independently. Project three transported
+# contour landmarks to a plane, then recover the original gradient index at
+# every other point on the actual authored paths. Translation must cancel.
+def normalized(x,y):
+    d=hypot(x,y)
+    return x/d,y/d
+
+def transport_case(ring,axis,matrix,translation):
+    x,y,w,h=bounds([ring])
+    def tone(p):
+        return .5+axis[0]*((p[0]-x)/w-.5)+axis[1]*((p[1]-y)/h-.5)
+    a,b,c,d=matrix
+    mapped=[(a*u+b*v+translation[0],c*u+d*v+translation[1]) for u,v in ring]
+    left,top,width,height=bounds([mapped])
+    (x0,y0),(x1,y1),(x2,y2)=mapped[:3]
+    z0,z1,z2=map(tone,ring[:3])
+    det=(x1-x0)*(y2-y0)-(y1-y0)*(x2-x0)
+    nx=((z1-z0)*(y2-y0)-(z2-z0)*(y1-y0))/det
+    ny=((x1-x0)*(z2-z0)-(x2-x0)*(z1-z0))/det
+    assert abs(a*nx+c*ny-axis[0]/w)<1e-9
+    assert abs(b*nx+d*ny-axis[1]/h)<1e-9
+    for p,(u,v) in zip(ring,mapped):
+        assert abs(tone(p)-(z0+nx*(u-x0)+ny*(v-y0)))<1e-9
+    center=z0+nx*(left+width/2-x0)+ny*(top+height/2-y0)
+    return center,hypot(nx*width,ny*height)
+
+pleat=contour("485E78 M -42 -215 L -34 -215 L -38 -155 Z")[1]
+panel=contour("708CA8 M -54 -232 L 15 -232 L 15 -132 L -54 -132 Z")[1]
+cases=0
+for ring,axis,stops in [(strand,(0,1),(.287,.303,.417,.433)),(inset,(0,1),(.289,.305,.459,.475)),
+                        (pleat,(0,-1),(.682,.698)),(panel,normalized(69*.65,100*.76),(.692,.708))]:
+    for angle in (-.34,-.17,0,.17,.34):
+        for shear in (-.2,-.05,0,.05,.2):
+            for stretch in (.80,1,1.20):
+                u,v=cos(angle),sin(angle)
+                matrix=(u,u*shear-v*stretch,v,v*shear+u*stretch)
+                center,size=transport_case(ring,axis,matrix,(0,0))
+                alt=transport_case(ring,axis,matrix,(317,-135))
+                assert max(abs(center-alt[0]),abs(size-alt[1]))<1e-9
+                for bias in (-.065,0,.065):
+                    mid=(stops[0]+stops[-1])/2
+                    delta=.5+(mid-center)/size-mid+bias
+                    move=min(.12,.996-stops[-1],max(-.12,.004-stops[0],delta))
+                    out=[s+move for s in stops]
+                    assert 0<out[0]<out[-1]<1
+                    assert all(abs((b-a)-(d-c))<1e-10 for a,b,c,d in zip(stops,stops[1:],out,out[1:]))
+                    if angle==shear==bias==0 and stretch==1:
+                        assert abs(move)<1e-10
+                    cases+=1
+print(f"PASS motion paint reference: {cases} rotation, shear, compression and band cases, invariant to translation")
