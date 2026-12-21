@@ -1474,8 +1474,8 @@ wired("Animuse/App/FilmAgentStory.swift",'open.tags.contains("film-face-phrase")
 wired("Animuse/App/DirectorStage.swift","radius*pose.gazeY*scale",
       "FilmAgentStory.FacePhrase(", "gazeY:pose.gaze.y")
 wired("Animuse/App/AppModel+FilmAgent.swift","func stageFaces(",
-      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 2",
-      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 2",
+      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 3",
+      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 3",
       "try stageFaces(prepared,in:&film)")
 clock_count=0
 for duration in range(12,1441):
@@ -1573,3 +1573,73 @@ for first,second,mirror in product(expressions,expressions,(-1,1)):
                 assert abs(sx*px)<=1.15+1e-12 and abs(sy*py+mirror*shear*px)<=1.26+1e-12
             face_samples+=1
 print(f"PASS facial animation reference: {clock_count} retimed channel clocks, {face_samples} bounded expression blends")
+
+# Refined mouth corners and brief facial accents share the retimed cut.
+wired("Animuse/App/FilmAgentStory.swift","struct MouthPose","bend*u*u*(0.86-0.14*facing*u)",
+      "phrase.first.transform(mouth:lip,in:space,facing:facing,curved:true)",
+      "sample.a.apply(q,in:lip)","sample.b.apply(q,in:lip)","let tilt = curved ? 0",
+      "room-y*mouth.height/2","private func freeGaze","private func accent",
+      "pulse(frame-onset-1)","let aim=freeGaze","base-0.10*gaze.y+detail.lid",
+      "else if let blinkFrame","tension-0.055*gaze.y+detail.rise")
+wired("Animuse/App/AppModel+FilmAgent.swift","FilmAgentStory.applySpeech(levels,target:target",
+      "edits[i] == nil,protectedShot == nil","voice.motion.source != .energy",
+      "levels.count<=proofCuts[k].count","FilmAgentStory.FacePhrase(actor:index",
+      "FilmAgentStory.shapeSpeechTransitions(","performance.append(")
+wired("Animuse/App/FilmAgentStory.swift","static func shapeSpeechTransitions",
+      "for level in 1...3","f>0 && f+1<levels.count","before==4 || after==4",
+      "before==0 && after==0","changes[f-1]==nil","changes[f+1]==nil",
+      "write(width,to:&cel.anim.scaleX)","write(height,to:&cel.anim.scaleY)")
+
+accents=0
+for n,percent in product(range(12,1441),range(20,51)):
+    p,h,s=[((n-1)*v+50)//100 for v in (percent,percent+10,78)]
+    if p>=13:
+        assert 3<=p-10<p-2<p<=h
+    for blink in [None,h,min(h+2,s-3) if n>=24 else None]:
+        onset=max(p,h-2,blink+2 if blink else p)
+        if s-onset<7:
+            continue
+        assert p<onset+2<onset+3<onset+6<s
+        if blink:
+            assert blink+3<=onset+1
+        accents+=1
+for (_,_,_,gx,gy),side in product(expressions,(-1,1)):
+    aim=complex(gx*side,gy)
+    offset=complex(.18*side,.68) if gx<0 else complex(.24*side,.23)
+    for t in range(9):
+        gaze=aim+.09*min(1,t/2,(8-t)/2)*(offset-aim)
+        assert abs(gaze)<=1 and abs(gaze-aim)<.1
+
+corners=0
+for (sx,sy,slope,_,_),side,w,h,above,below in product(
+        expressions,(-1,1),(8,45,160),(5,30,51),(0,.01,9),(0,.8,20)):
+    top,bottom=h/2+above,h/2+below
+    sy=min(sy,2*min(top,bottom)/h)
+    available=(top if slope>0 else bottom)-sy*h/2
+    bend=min(max(0,available),.17*h,abs(slope)*w/2)*(-1 if slope>0 else 1)
+    for step in range(-40,41):
+        u=step/40
+        delta=bend*u*u*(.86-.14*side*u)
+        upper,lower=delta-sy*h/2,delta+sy*h/2
+        assert -top-1e-9<=upper<lower<=bottom+1e-9
+        assert isclose(lower-upper,sy*h)
+        if step==0: assert delta==0
+        if abs(step)==40 and slope: assert delta*slope<0
+        corners+=1
+
+# Check all short vowel neighbourhoods, including silent runs, starts,
+# and terminal round vowels. Each edited run needs a neutral guard key.
+for line in product(range(5),repeat=6):
+    for level in (1,2,3):
+        changes=set()
+        for f in range(1,len(line)-1):
+            if line[f]!=level:
+                continue
+            pair=(line[f-1],line[f+1])
+            if 4 in pair or (0 in pair and pair!=(0,0)) or (level==3 and 1 in pair and pair!=(0,0)):
+                changes.add(f)
+        if changes:
+            guards={f+d for f in changes for d in (-1,1)}-changes
+            assert 0<=min(guards)<min(changes)<=max(changes)<max(guards)<len(line)
+            assert all(line[i] not in (0,4) for i in changes)
+print(f"PASS face details: {accents} accent windows, {corners} lip samples, {5**6} vowel sequences")

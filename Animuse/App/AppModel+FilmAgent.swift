@@ -2775,7 +2775,7 @@ extension AppModel {
             }
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
-                (board.originalLook == nil || saved?.faceReviewVersion == 2)
+                (board.originalLook == nil || saved?.faceReviewVersion == 3)
             var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil
             if pixelReview && !cachedVisualApproved {
                 guard let originalSets = script.originalSets, let originalProps = script.originalProps,
@@ -2899,7 +2899,7 @@ extension AppModel {
                     progress?.props = script.originalProps ?? [:]
                     progress?.repair = script.shotRepair
                     progress?.visualPassed = true
-                    progress?.faceReviewVersion = 2
+                    progress?.faceReviewVersion = 3
                     for (i,source) in script.sources.enumerated() {
                         if case .drawing(let parts) = source {
                             let previous = progress?.actors[i]
@@ -3624,6 +3624,13 @@ extension AppModel {
                             let generated = slotMouths[i] != nil || drawnMouths[index] != nil
                             levels = try FilmAgentStory.exposures(levels,target:target,generated:generated,in:&film)
                             try FilmAgentStory.applySpeech(levels,target:target,startFrame:startFrame,active:voice.motion.active,to:&film)
+                            if generated,paragraph,board.originalLook != nil,edits[i] == nil,protectedShot == nil,
+                               voice.motion.source != .energy,let active=voice.motion.active,
+                               let k=proofCuts.firstIndex(where:{ $0.lowerBound==startFrame }),
+                               levels.count<=proofCuts[k].count,board.shots.indices.contains(k),
+                               FilmAgentStory.FacePhrase(actor:index,shot:board.shots[k],cut:proofCuts[k],cue:slot.acting) != nil {
+                                FilmAgentStory.shapeSpeechTransitions(levels,target:target,startFrame:startFrame,active:active,in:&film)
+                            }
                             performance.append(.init(target:target,frame:startFrame,levels:levels,active:voice.motion.active))
                             if let witness=voicedWitness,handoffVoiceFrames[witness.shot]?[witness.role] == nil {
                                 handoffVoiceFrames[witness.shot,default:[:]][witness.role] = witness.frame

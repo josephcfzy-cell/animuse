@@ -923,6 +923,93 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         }
     }
 
+    func testFaceAccentFollowsGazeAndProtectsDirectedEyes() throws {
+        var shot=Self.board.shots[1]
+        shot.faceBeat = .init(actor:0,mood:"生气",settle:"开心",peak:32)
+        let cut=31..<151
+        func make(_ cue:String) throws -> FilmAgentStory.FacePhrase {
+            try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:shot,cut:cut,cue:cue))
+        }
+        let phrase=try make("")
+        let glance=phrase.sample(phrase.peak-6,facing:1).gaze
+        XCTAssertLessThan(glance.x,1)
+        XCTAssertGreaterThan(glance.y,0)
+        XCTAssertEqual(phrase.sample(phrase.peak-6,facing:-1).gaze.x,-glance.x,accuracy:1e-9)
+        XCTAssertEqual(phrase.sample(phrase.peak,facing:1).gaze,Vec2(1,0))
+        let up=try make("抬眼"),down=try make("垂眼"),closed=try make("抬眼闭眼")
+        let frame=phrase.peak-6
+        XCTAssertEqual(up.sample(frame,facing:1).gaze,Vec2(0,-1))
+        XCTAssertEqual(down.sample(frame,facing:1).gaze,Vec2(0,1))
+        XCTAssertGreaterThan(up.sample(frame,facing:1).height,down.sample(frame,facing:1).height)
+        XCTAssertGreaterThan(up.sample(frame,facing:1).lift,down.sample(frame,facing:1).lift)
+        XCTAssertEqual(closed.sample(phrase.hold,facing:1).height,0.08,accuracy:1e-9)
+        // A horizontal lock isolates the eyelid accent from vertical tracking.
+        shot.faceBeat = .init(actor:0,mood:"生气",settle:"开心",peak:32,toward:1)
+        let locked=try make("")
+        let hit=locked.sample(locked.hold,facing:1)
+        XCTAssertEqual(hit.height,0.66-0.085,accuracy:1e-9)
+        XCTAssertGreaterThan(locked.sample(locked.hold+1,facing:1).lift,hit.lift)
+        for f in cut {
+            let pose=phrase.sample(f,facing:1)
+            XCTAssertLessThanOrEqual(pose.gaze.length,1.000001)
+            XCTAssertTrue((0.08...1.35).contains(pose.height))
+        }
+    }
+
+    func testCurvedLipCornersAndSpeechBoundariesSurviveReopen() throws {
+        let lip=Rect(minX:-20,minY:-10,maxX:20,maxY:10)
+        let space=Rect(minX:-25,minY:-14,maxX:25,maxY:13)
+        for side in [-1.0,1.0] {
+            for mood in [FilmAgentStory.DrawnMood.happy,.angry,.worried] {
+                let pose=mood.transform(mouth:lip,in:space,facing:side,curved:true)
+                XCTAssertEqual(pose.apply(.zero,in:lip),.zero)
+                for x in [-20.0,20.0] {
+                    let corner=pose.apply(Vec2(x,0),in:lip)
+                    XCTAssertTrue(mood == .happy ? corner.y<0 : corner.y>0)
+                    let upper=pose.apply(Vec2(x,-10),in:lip),lower=pose.apply(Vec2(x,10),in:lip)
+                    XCTAssertTrue(space.contains(upper) && space.contains(lower))
+                    XCTAssertLessThan(upper.y,lower.y)
+                }
+            }
+        }
+        var board=Self.board
+        board.shots[1].faceBeat = .init(actor:0,mood:"开心",peak:32)
+        let cuts=board.cuts(12),start=cuts[1].lowerBound
+        let actor=try JSONDecoder().decode(DirectorDrawing.Speaking.self,
+            from:DrawnVoiceFixture.drawing(left:false)).checked()
+        var p=Project()
+        p.fps=24
+        p.duration=12
+        _=try DirectorStage.install(.drawing(actor.parts),name:"林舟",index:0,original:Project(),into:&p)
+        let mouth=try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:actor.poses,in:&p)
+        _=try FilmAgentStory.performDrawing(mouth,for:0,name:"林舟",guide:actor.guide,cuts:cuts,
+            slots:[],roles:[:],shots:board.shots,refined:true,in:&p)
+        let levels=try FilmAgentStory.exposures([0,2,2,4,2,3,3,0,3,0],target:mouth,generated:true,in:&p)
+        try FilmAgentStory.applySpeech(levels,target:mouth,startFrame:start,active:levels.indices,to:&p)
+        let control=try XCTUnwrap(p.layer(mouth)).anim.switchIndex
+        FilmAgentStory.shapeSpeechTransitions(levels,target:mouth,startFrame:start,active:levels.indices,in:&p)
+        let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+        let owner=try XCTUnwrap(saved.layer(mouth))
+        XCTAssertEqual(owner.anim.switchIndex,control)
+        XCTAssertEqual(owner.childIDs.count,5)
+        guard owner.childIDs.count==5 else { return }
+        let open=try XCTUnwrap(saved.layer(owner.childIDs[2]))
+        let wide=try XCTUnwrap(saved.layer(owner.childIDs[3]))
+        func time(_ i:Int) -> Double { saved.frameClock.seconds(start+i) }
+        XCTAssertEqual(open.anim.scaleX.value(at:time(2)),0.82,accuracy:1e-8)
+        XCTAssertEqual(open.anim.scaleX.value(at:time(4)),0.90,accuracy:1e-8)
+        XCTAssertEqual(wide.anim.scaleY.value(at:time(6)),0.84,accuracy:1e-8)
+        XCTAssertEqual(wide.anim.scaleY.value(at:time(8)),1,accuracy:1e-8)
+        for i in [-1,0,9,10] {
+            XCTAssertEqual(open.anim.scaleX.value(at:time(i)),1,accuracy:1e-8)
+            XCTAssertEqual(wide.anim.scaleY.value(at:time(i)),1,accuracy:1e-8)
+        }
+        for i in [0,4] {
+            let cel=try XCTUnwrap(saved.layer(owner.childIDs[i]))
+            XCTAssertTrue(cel.anim.scaleX.isEmpty && cel.anim.scaleY.isEmpty)
+        }
+    }
+
     func testRefinedFaceBeatFollowsPictureClockAndPreservesVowelSwitch() throws {
         var board=Self.board
         board.originalLook = .init(key:.upperLeft,shadow:"#172639",mid:"#66809B",light:"#EADCC5",

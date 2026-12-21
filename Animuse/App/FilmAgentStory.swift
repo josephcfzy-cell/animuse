@@ -797,6 +797,51 @@ enum FilmAgentStory {
         else { throw DirectionFailure("主角口型不可见或被其他动作覆盖。") }
     }
 
+    /// Shape the open frames bordering a closure or rounded vowel. The
+    /// switch, phoneme marks, and closed/rounded drawings stay untouched.
+    static func shapeSpeechTransitions(_ levels:[Int],target:UUID,startFrame:Int,
+                                       active:Range<Int>,in p:inout Project) {
+        guard active.count>=3,active.lowerBound>=0,active.upperBound<=levels.count,
+              let owner=p.layer(target),owner.kind == .switchLayer,
+              !owner.tags.contains(frontAngleMouth),(4...5).contains(owner.childIDs.count),
+              owner.childIDs.allSatisfy({ p.layer($0)?.tags.contains("film-face-phrase")==true })
+        else { return }
+        let clock=p.frameClock
+        for level in 1...3 {
+            guard let i=p.layerIndex(owner.childIDs[level]) else { continue }
+            var cel=p.layers[i]
+            // Each drawing already pivots at its own lips, before rigid
+            // head binding. Fence both sides so a later line starts clean.
+            var width=[Int:Double](),height=[Int:Double]()
+            for f in active where f>0 && f+1<levels.count && levels[f]==level {
+                let before=f>active.lowerBound ? levels[f-1] : level
+                let after=f+1<active.upperBound ? levels[f+1] : level
+                if before==4 || after==4 {
+                    width[f]=after==4 ? 0.82 : 0.90
+                }
+                if before==0 && after==0 { continue } // keep a one-frame vowel legible
+                if before==0 || after==0 {
+                    height[f]=after==0 ? 0.84 : 0.88
+                } else if level==3 && (before==1 || after==1) {
+                    height[f]=0.92
+                }
+            }
+            func write(_ changes:[Int:Double],to track:inout Track) {
+                var keys=changes
+                for f in changes.keys {
+                    if changes[f-1]==nil { keys[f-1]=1 }
+                    if changes[f+1]==nil { keys[f+1]=1 }
+                }
+                for (f,value) in keys.sorted(by:{ $0.key<$1.key }) {
+                    track.setKey(time:clock.seconds(startFrame+f),value:value,easing:.linear)
+                }
+            }
+            write(width,to:&cel.anim.scaleX)
+            write(height,to:&cel.anim.scaleY)
+            p.layers[i]=cel
+        }
+    }
+
     struct Phonation {
         let target: UUID
         let frame: Int
@@ -1833,6 +1878,23 @@ enum FilmAgentStory {
         return actors
     }
 
+    struct MouthPose {
+        let matrix:AffineTransform
+        let bend:Double
+        let facing:Double
+
+        static let identity=MouthPose(matrix:.identity,bend:0,facing:1)
+
+        func apply(_ point:Vec2,in lip:Rect) -> Vec2 {
+            let q=matrix.apply(point)
+            guard bend != 0 else { return q }
+            // The same displacement at equal x preserves the separation
+            // of opposing lip points. Keep the centre and favour one corner.
+            let u=max(-1,min(1,2*(point.x-lip.center.x)/lip.width))
+            return q+Vec2(0,bend*u*u*(0.86-0.14*facing*u))
+        }
+    }
+
     /// All four vowel drawings share a single clearance-limited transform
     /// per sample. Their switch remains owned by the speech scheduler.
     private static func keyMouth(_ owner:Int,cuts:[Range<Int>],moods:[DrawnMood],
@@ -1840,11 +1902,11 @@ enum FilmAgentStory {
         let invalid = DirectionFailure("无法保留这位演员的表情口型，请重新制作。")
         let ids = p.layers[owner].childIDs
         let lip=p.layers[owner].bounds
-        var frames=[(frame:Int,a:AffineTransform,b:AffineTransform,x:Double,y:Double,hold:Bool)]()
+        var frames=[(frame:Int,a:MouthPose,b:MouthPose,x:Double,y:Double,hold:Bool)]()
         for (k,cut) in cuts.enumerated() {
             if let phrase=phrases[k] {
-                let a=phrase.first.transform(mouth:lip,in:space,facing:facing)
-                let b=phrase.last.transform(mouth:lip,in:space,facing:facing)
+                let a=phrase.first.transform(mouth:lip,in:space,facing:facing,curved:true)
+                let b=phrase.last.transform(mouth:lip,in:space,facing:facing,curved:true)
                 for f in phrase.mouthFrames {
                     let (x,y)=phrase.weights(f)
                     frames.append((f,a,b,x,y,f==cut.upperBound-1))
@@ -1865,8 +1927,10 @@ enum FilmAgentStory {
             for sample in frames {
                 try Task.checkCancellation()
                 let positions=points.map { q -> Vec2 in
-                    if sample.x==1 { return sample.a.apply(q) }
-                    return q+(sample.a.apply(q)-q)*sample.x+(sample.b.apply(q)-q)*sample.y
+                    let a=sample.a.apply(q,in:lip)
+                    if sample.x==1 { return a }
+                    let b=sample.b.apply(q,in:lip)
+                    return q+(a-q)*sample.x+(b-q)*sample.y
                 }
                 guard let art=base.replacingPositions(positions) else { throw invalid }
                 cel.bounds=cel.bounds.union(art.bounds)
@@ -1892,11 +1956,9 @@ enum FilmAgentStory {
             else { self = .neutral }
         }
 
-        // Positive determinant, the same transform for every contour and
-        // handle in all four cels. No stock paths or guessed fill colours.
-        // Limit expansion by the clearance of the entire mouth bank, not
-        // by each individual cel, to avoid drift or pumping between vowels.
-        func transform(mouth:Rect, in head:Rect, facing:Double) -> AffineTransform {
+        // Use one coordinate system for the whole bank, including all
+        // handles and interior drawings. Legacy shots keep their shear.
+        func transform(mouth:Rect, in head:Rect, facing:Double,curved:Bool=false) -> MouthPose {
             let sx, sy, slope:Double
             switch self {
             case .neutral: return .identity
@@ -1911,8 +1973,13 @@ enum FilmAgentStory {
             let x = min(sx,2*halfWidth/mouth.width)
             let y = min(sy,2*halfHeight/mouth.height)
             let limit = max(0,(2*halfHeight-y*mouth.height)/mouth.width)
-            let tilt = min(limit,max(-limit,slope*facing))
-            return .init(a:x,b:tilt,c:0,d:y,tx:(1-x)*anchor.x,ty:(1-y)*anchor.y-tilt*anchor.x)
+            let tilt = curved ? 0 : min(limit,max(-limit,slope*facing))
+            let matrix=AffineTransform(a:x,b:tilt,c:0,d:y,tx:(1-x)*anchor.x,ty:(1-y)*anchor.y-tilt*anchor.x)
+            let room=slope>0 ? anchor.y-head.minY : head.maxY-anchor.y
+            let available=max(0,room-y*mouth.height/2)
+            let travel=min(available,0.17*mouth.height,abs(slope)*mouth.width/2)
+            let bend=curved ? (slope>0 ? -travel : travel) : 0
+            return MouthPose(matrix:matrix,bend:bend,facing:facing)
         }
 
         func direction(_ facing:Double) -> Vec2 {
@@ -2011,21 +2078,43 @@ enum FilmAgentStory {
             return (0,strength*(1-ramp(leave,end)))
         }
 
+        // A single short refixation on the way to the first expression.
+        // Both stops lie inside the safe disc, including a full angry gaze.
+        private func freeGaze(_ frame:Int,facing:Double) -> Vec2 {
+            let aim=first.direction(facing)
+            let t=frame-(peak-10)
+            guard peak-cut.lowerBound>=13,t>0,t<8,aim != .zero,
+                  !cue.contains("闭眼"),!cue.contains("睁眼") else { return aim }
+            let amount=min(1,Double(t)/2,Double(8-t)/2)
+            let offset=first == .worried ? Vec2(0.18*facing,0.68) : Vec2(0.24*facing,0.23)
+            return aim+(offset-aim)*(0.09*amount)
+        }
+
+        // A small, asymmetric accent when the second emotion first registers.
+        // Wait out a blink and leave the settled review pose untouched.
+        private func accent(_ frame:Int) -> (lid:Double,rise:Double,angle:Double) {
+            guard first != last,!cue.contains("闭眼"),!cue.contains("睁眼") else { return (0,0,0) }
+            let onset=max(peak,hold-2,blinkFrame.map { $0+2 } ?? peak)
+            guard settle-onset>=7 else { return (0,0,0) }
+            func pulse(_ t:Int) -> Double {
+                let v=max(0,min(1,Double(t)/2,Double(5-t)/3))
+                return v*v*(3-2*v)
+            }
+            let lid=pulse(frame-onset),brow=pulse(frame-onset-1)
+            switch last {
+            case .happy: return (-0.085*lid,0.04*brow,-2*brow)
+            case .worried: return (-0.05*lid,0.065*brow,-3*brow)
+            case .angry: return (-0.09*lid,-0.06*brow,3*brow)
+            case .surprised: return (0.095*lid,0.08*brow,0)
+            case .neutral: return (-0.04*lid,-0.025*brow,0)
+            }
+        }
+
         func sample(_ frame:Int,facing:Double,mirrored:Bool=false) -> (height:Double,lift:Double,tilt:Double,gaze:Vec2) {
             let a=first.eyes,b=last.eyes
             let (eye,other)=weights(frame)
             let (brow,next)=weights(frame,lead:1)
             let (look,then)=weights(frame,lead:2)
-            var height=1+(a.height-1)*eye+(b.height-1)*other
-            let opens=cue.contains("睁眼"),closes=cue.contains("闭眼")
-            if closes || opens {
-                let shut=opens && closes ? eye : (closes ? (frame<peak ? eye : 1) : (frame<peak ? 1-eye : 0))
-                height=height+(0.08-height)*shut
-            } else if let blinkFrame {
-                let d=frame-blinkFrame
-                let shut=max(0,min(1,Double(d+2)/2,Double(3-d)/3))
-                height=height+(0.08-height)*shut
-            }
             let gaze:Vec2
             // A fixed target does not drift back toward the nose just
             // because the actor's expression softens.
@@ -2035,17 +2124,31 @@ enum FilmAgentStory {
                 gaze=Vec2(0,(cue.contains("抬眼") ? -1.0 : 1.0)*fixation)
             } else if let gazeSide {
                 gaze=Vec2((mirrored ? -gazeSide : gazeSide)*0.76*fixation,0)
-            } else if first==last {
-                gaze=first.direction(facing)*fixation
             } else {
-                gaze=first.direction(facing)*look+last.direction(facing)*then
+                let aim=freeGaze(frame,facing:facing)
+                gaze=first==last ? aim*fixation : aim*look+last.direction(facing)*then
             }
-            // Relax the brow slightly during a sustained hold without
-            // moving the eyelids or changing the vowel clock.
+
+            // The upper lid follows vertical gaze. Apply closures last so
+            // even a raised glance cannot prise open a closed eye.
+            let detail=accent(frame)
+            let base=1+(a.height-1)*eye+(b.height-1)*other
+            var height=min(1.35,max(0.08,base-0.10*gaze.y+detail.lid))
+            let opens=cue.contains("睁眼"),closes=cue.contains("闭眼")
+            if closes || opens {
+                let shut=opens && closes ? eye : (closes ? (frame<peak ? eye : 1) : (frame<peak ? 1-eye : 0))
+                height=height+(0.08-height)*shut
+            } else if let blinkFrame {
+                let d=frame-blinkFrame
+                let shut=max(0,min(1,Double(d+2)/2,Double(3-d)/3))
+                height=height+(0.08-height)*shut
+            }
             let (hit,release,_)=timing(lead:1)
             let ease=min(1,max(0,Double(frame-hit)/4),max(0,Double(release-frame)/4))
             let tension=1-0.12*ease
-            return (height,(a.lift*brow+b.lift*next)*tension,(a.angle*brow+b.angle*next)*tension,gaze)
+            let rise=(a.lift*brow+b.lift*next)*tension-0.055*gaze.y+detail.rise
+            let angle=(a.angle*brow+b.angle*next)*tension+detail.angle
+            return (max(0.08,height),rise,angle,gaze)
         }
     }
 
