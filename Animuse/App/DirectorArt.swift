@@ -3484,7 +3484,7 @@ struct DirectorScenery: Codable, Sendable {
         let original=FilmAgentStory.storyBody(FilmAgentStory.routingBrief(brief)).map { FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats($0)) } ?? []
         let aligned=original.count==board.shots.count ? local.compactMap { original[$0] } : []
         let context=board.originalLook != nil && !aligned.isEmpty ? aligned.joined(separator:" / ") : brief
-        return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\nStory data: \(context)\nShots staging here: "+
+        return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\nStory data: \(context)\nShots staging here: " +
             beats.joined(separator:" / ")+floor+focus.directions
     }
 
