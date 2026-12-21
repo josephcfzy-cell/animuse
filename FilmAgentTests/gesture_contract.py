@@ -928,3 +928,57 @@ planted_recovery_check()
 import runpy
 runpy.run_path(str(repo_root / "FilmAgentTests/cloth_lobe_contract.py"))
 runpy.run_path(str(repo_root / "FilmAgentTests/wardrobe_retake_contract.py"))
+
+# Face timing reference. Validate independently on the final integer cut,
+# including the two-frame pupil lead on short shots and paired review edges.
+wired("Animuse/App/ProductionAgent.swift","struct FaceBeat:", "func landmarks(",
+      "if let face=s.faceBeat", "shot.faceBeat == nil", "marks.peak,marks.settle")
+wired("Animuse/App/FilmAgentStory.swift",'open.tags.contains("film-face-phrase")',
+      'rounded.curveWindow=key.curveWindow','private static func keyMouth(',
+      "phrase.mouthFrames", "struct FacePhrase", "let directed=DrawnMood(cue)",
+      "weights(frame,lead:1)", "weights(frame,lead:2)", "let gaze=phrase.sample(",
+      "cues[k] = slot.acting", "if refined", "phrase.sample(frame,facing:facing)",
+      "try keyMouth(owner,cuts:cuts")
+wired("Animuse/App/DirectorStage.swift","radius*pose.gazeY*scale",
+      "FilmAgentStory.FacePhrase(", "gazeY:pose.gaze.y")
+wired("Animuse/App/AppModel+FilmAgent.swift","func stageFaces(",
+      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 1",
+      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 1",
+      "try stageFaces(prepared,in:&film)")
+clock_count=0
+for duration in range(12,1441):
+    end=duration-1
+    for percent in range(20,51):
+        peak,hold,settle=[(end*p+50)//100 for p in (percent,percent+10,78)]
+        review=(peak//2,peak,settle)
+        assert 0<review[0]<review[1]<review[2]<end
+        for lead in (0,1,2):
+            hit=max(1,peak-lead)
+            stop=max(hold-lead,hit+1)
+            release=max(settle-lead,stop+1)
+            assert 0<hit<stop<release<end
+            if lead:
+                assert hit<=peak and stop<=hold and release<=settle
+            clock_count+=1
+
+# Each pose is a convex combination of two authored expressions and rest.
+# A common lower-triangular transform protects winding across vowel switches.
+from itertools import product
+expressions=[(1,1,0,0,0),(1.15,.92,.17,.42,-.32),(.86,.95,-.19,-.45,.84),
+             (.64,1.26,0,.65,-.68),(.94,.74,-.12,1,0)]
+face_samples=0
+for first,second,mirror in product(expressions,expressions,(-1,1)):
+    for step in range(101):
+        u=step/100
+        t=u*u*(3-2*u)
+        strength=.68 if first==second else .88
+        for x,y in [(t,0),(1-t,strength*t),(0,strength*(1-t))]:
+            assert x>=0 and y>=0 and x+y<=1+1e-12
+            sx,sy,shear,gx,gy=[rest*(1-x-y)+a*x+b*y for rest,a,b in zip(expressions[0],first,second)]
+            assert sx*sy>0 and (mirror*gx)**2+gy**2<=1+1e-12
+            for blink in (.08,.55,1,1.25):
+                assert gx*gx+(gy*blink/blink)**2<=1+1e-12
+            for px,py in product((-1,1),repeat=2):
+                assert abs(sx*px)<=1.15+1e-12 and abs(sy*py+mirror*shear*px)<=1.26+1e-12
+            face_samples+=1
+print(f"PASS facial animation reference: {clock_count} retimed channel clocks, {face_samples} bounded expression blends")

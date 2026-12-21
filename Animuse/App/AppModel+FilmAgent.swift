@@ -655,6 +655,8 @@ private struct FilmSavedComposition: Codable {
     var voiceLines: [FilmVoiceReview.Line] = []
     var dubs: [Dub] = []
     var visualPassed = false
+    // A pre-expression approval sampled different faces at different times.
+    var faceReviewVersion:Int? = nil
     var planNotes: FilmPlanNotes? = nil
     var adaptation: DirectorNovelAdaptation.Result? = nil
     var repair: DirectorShotRepair? = nil
@@ -2374,12 +2376,17 @@ extension AppModel {
                         let needArm = board.needsTimedArm(i)
                         let specification = DirectorDrawing.instructions + DirectorBoard.walkArtInstruction(brief) +
                             board.turnArtHint(i) + DirectorBoard.hingeArtInstruction + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandoff ? DirectorStage.handoffArmInstruction : board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
-                        let refined=board.originalLook == nil ? "" : DirectorDrawing.originalQualityInstructions
+                        var refined=board.originalLook == nil ? "" : DirectorDrawing.originalQualityInstructions
+                        if !refined.isEmpty,board.shots.contains(where:{ $0.faceBeat?.actor==i }) {
+                            refined += "\nThis actor carries a close facial performance. Where visible, reserve separate contours for brow, eye white and moving iris with clearance inside the white. Mark the existing eye rig using faceInk and pupilInk for a mouth bank, or eyeGroups for a silent drawing. Keep the rest pose relaxed and the brow clear of the eye. Never invent eyes on a concealed face."
+                        }
                         var quality:DirectorDrawing.OriginalArtQuality?
                         let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection
                         // A silent listener can use a closed switch and optional eye guides.
                         // Never request an extra redraw of a pinned actor for this.
-                        let reacts = paragraph && board.shots.contains { $0.listenerReaction?.actor == i }
+                        let reacts = paragraph && board.shots.contains {
+                            $0.listenerReaction?.actor == i || $0.faceBeat?.actor == i
+                        }
                         if needsMouth || reacts {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
@@ -2743,7 +2750,16 @@ extension AppModel {
                     }
                     let pupilKeys = try FilmAgentStory.performDrawing(target,for:index,name:name,
                         guide:eyeGuides[index],cuts:cuts,slots:pictureSlots,roles:roles,shots:board.shots,
-                        repair:script.shotRepair,in:&project)
+                        refined:board.originalLook != nil,repair:script.shotRepair,in:&project)
+                    let prefix="director:face-phrases:"
+                    if let owner=project.layer(target),let tag=owner.tags.first(where:{ $0.hasPrefix(prefix) }),
+                       let count=Int(tag.dropFirst(prefix.count)) {
+                        let mouth=owner.childIDs.contains { project.layer($0)?.tags.contains("film-face-phrase")==true }
+                        let channels=[eyeGuides[index] != nil ? "眉眼" : "",mouth ? "嘴角" : ""].filter { !$0.isEmpty }
+                        if !channels.isEmpty {
+                            notes.append("\(name) · \(count) 镜分段表演 · \(channels.joined(separator:"、"))，对白开合独立")
+                        }
+                    }
                     if pupilKeys > 0 {
                         notes.append("\(name) · 瞳孔视线 · \(pupilKeys) 个节点关键帧，独立于眨眼")
                     }
@@ -2754,7 +2770,8 @@ extension AppModel {
                 return notes
             }
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
-                (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true
+                (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
+                (board.originalLook == nil || saved?.faceReviewVersion == 1)
             var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil
             if pixelReview && !cachedVisualApproved {
                 guard let originalSets = script.originalSets, let originalProps = script.originalProps,
@@ -2878,6 +2895,7 @@ extension AppModel {
                     progress?.props = script.originalProps ?? [:]
                     progress?.repair = script.shotRepair
                     progress?.visualPassed = true
+                    progress?.faceReviewVersion = 1
                     for (i,source) in script.sources.enumerated() {
                         if case .drawing(let parts) = source {
                             let previous = progress?.actors[i]
@@ -2968,8 +2986,17 @@ extension AppModel {
                 for view in [root]+fronts {
                     if let head = view.childIDs.compactMap({ film.layer($0) }).first(where:{ $0.tags.contains(DirectorStage.eyeTag) }),
                        let track = head.pointAnimation {
+                        if board.originalLook != nil,view.id==root.id {
+                            let marks=board.shots.filter { $0.faceBeat?.actor==i }.count
+                            if marks>0 { filmAgent.steps.append("\(role.name) · \(marks) 镜眉眼表演 · 视线先行，眉眼随后") }
+                        }
                         filmAgent.steps.append("\(view.name) · 眼眉动画已合入头部 · \(track.keys.count) 个可编辑节点关键帧")
                     }
+                }
+                if board.originalLook != nil,board.shots.contains(where:{ $0.faceBeat?.actor==i }),
+                   !root.childIDs.compactMap({ film.layer($0) }).contains(where:{ $0.tags.contains(DirectorStage.eyeTag) }),
+                   !(paragraph && drawnMouths[i] != nil && eyeGuides[i] != nil) {
+                    filmAgent.steps.append(role.name+" · 未取得可用眼眉动画，保留原画眼部")
                 }
                 let hands = root.childIDs.compactMap { film.layer($0) }.filter {
                     $0.tags.contains(DirectorStage.fingerTag) && $0.hasPointRig && $0.pointAnimation != nil

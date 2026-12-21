@@ -753,13 +753,17 @@ enum FilmAgentStory {
             var track = VectorPointAnimation(art:shaped)
             for key in mood.keys {
                 let points = key.positions.map { squeeze.apply($0) }
-                guard key.hold, let pose = shaped.replacingPositions(points) else { return small }
-                track.keys.append(VectorPointKey(time:key.time,positions:points,easing:key.easing,hold:true))
+                guard key.hold || open.tags.contains("film-face-phrase"),
+                      let pose = shaped.replacingPositions(points) else { return small }
+                var rounded=VectorPointKey(time:key.time,positions:points,easing:key.easing,hold:key.hold)
+                rounded.curveWindow=key.curveWindow
+                track.keys.append(rounded)
                 cel.bounds = cel.bounds.union(pose.bounds)
             }
             try track.validate(for:shaped)
             cel.pointAnimation = track
             cel.tags.append("film-mouth-expression")
+            if open.tags.contains("film-face-phrase") { cel.tags.append("film-face-phrase") }
         }
         p.layers[i].childIDs.append(cel.id)
         p.layers.append(cel)
@@ -1817,25 +1821,47 @@ enum FilmAgentStory {
         return actors
     }
 
-    /// Per-shot expression cels for one drawn actor: every mouth cel of the
-    /// switch keeps its topology and gains one held point key per shot.
-    private static func keyMouth(_ owner:Int, cuts:[Range<Int>], in p:inout Project,
-                                 posesForCel:(Int,VectorArt) -> [VectorArt]) throws {
+    /// All four vowel drawings share a single clearance-limited transform
+    /// per sample. Their switch remains owned by the speech scheduler.
+    private static func keyMouth(_ owner:Int,cuts:[Range<Int>],moods:[DrawnMood],
+                                 phrases:[Int:FacePhrase],space:Rect,facing:Double,in p:inout Project) throws {
         let invalid = DirectionFailure("无法保留这位演员的表情口型，请重新制作。")
         let ids = p.layers[owner].childIDs
-        for (level,id) in ids.enumerated() {
+        let lip=p.layers[owner].bounds
+        var frames=[(frame:Int,a:AffineTransform,b:AffineTransform,x:Double,y:Double,hold:Bool)]()
+        for (k,cut) in cuts.enumerated() {
+            if let phrase=phrases[k] {
+                let a=phrase.first.transform(mouth:lip,in:space,facing:facing)
+                let b=phrase.last.transform(mouth:lip,in:space,facing:facing)
+                for f in phrase.mouthFrames {
+                    let (x,y)=phrase.weights(f)
+                    frames.append((f,a,b,x,y,f==cut.upperBound-1))
+                }
+            } else {
+                let a=moods[k].transform(mouth:lip,in:space,facing:facing)
+                frames.append((cut.lowerBound,a,.identity,1,0,true))
+            }
+        }
+        for id in ids {
             try Task.checkCancellation()
             guard let i = p.layerIndex(id), let base = p.layers[i].art, p.layers[i].parentID == p.layers[owner].id,
                   p.layers[i].pointAnimation == nil else { throw invalid }
             var cel = p.layers[i]
-            let poses = posesForCel(level,base)
-            guard poses.count == cuts.count, poses.allSatisfy({ $0.pointTopology == base.pointTopology }) else { throw invalid }
+            let points=PointEditing.points(in:base).map(\.position)
+            guard !points.isEmpty,frames.count<=1_000_000/points.count else { throw invalid }
             var track = VectorPointAnimation(art:base)
-            for (shot,art) in poses.enumerated() {
-                cel.bounds = cel.bounds.union(art.bounds)
-                track.keys.append(VectorPointKey(time:p.frameClock.seconds(cuts[shot].lowerBound),
-                    positions:PointEditing.points(in:art).map(\.position),easing:.linear,hold:true))
+            for sample in frames {
+                try Task.checkCancellation()
+                let positions=points.map { q -> Vec2 in
+                    if sample.x==1 { return sample.a.apply(q) }
+                    return q+(sample.a.apply(q)-q)*sample.x+(sample.b.apply(q)-q)*sample.y
+                }
+                guard let art=base.replacingPositions(positions) else { throw invalid }
+                cel.bounds=cel.bounds.union(art.bounds)
+                track.keys.append(VectorPointKey(time:p.frameClock.seconds(sample.frame),positions:positions,
+                                                 easing:sample.hold ? .linear : .easeInOut,hold:sample.hold))
             }
+            if !phrases.isEmpty { cel.tags.append("film-face-phrase") }
             try track.validate(for:base)
             cel.tags.append("film-mouth-expression")
             cel.pointAnimation = track
@@ -1877,6 +1903,16 @@ enum FilmAgentStory {
             return .init(a:x,b:tilt,c:0,d:y,tx:(1-x)*anchor.x,ty:(1-y)*anchor.y-tilt*anchor.x)
         }
 
+        func direction(_ facing:Double) -> Vec2 {
+            switch self {
+            case .worried: return Vec2(-0.45*facing,0.84)
+            case .surprised: return Vec2(0.65*facing,-0.68)
+            case .angry: return Vec2(facing,0)
+            case .happy: return Vec2(0.42*facing,-0.32)
+            case .neutral: return .zero
+            }
+        }
+
         var eyes:(height:Double,lift:Double,angle:Double) {
             switch self {
             case .neutral: return (1,0,0)
@@ -1885,6 +1921,89 @@ enum FilmAgentStory {
             case .angry: return (0.66,-0.15,17)
             case .surprised: return (1.25,0.4,0)
             }
+        }
+    }
+
+    /// A shared, cut-local acting clock. Only the validated storyboard
+    /// and unquoted acting directions enter this path. Spoken text, audio
+    /// and phoneme timing are independent of these expression curves.
+    struct FacePhrase {
+        let cut:Range<Int>
+        let peak,hold,settle:Int
+        let first,last:DrawnMood
+        let cue:String
+
+        init?(actor:Int,shot:DirectorBoard.Shot,cut:Range<Int>,cue:String) {
+            guard shot.handoff==nil,shot.duel==nil,shot.listenerReaction==nil,
+                  shot.actorView==nil,shot.turnIntoView != true,shot.prop==nil,shot.handshakeBeat==nil,
+                  !shot.moves.contains(where:DirectorBoard.contactMoves.contains),
+                  shot.moves.indices.contains(actor),
+                  ["静候","表情","点头","摇头"].contains(shot.moves[actor]) else { return nil }
+            let beat:DirectorBoard.Shot.FaceBeat? = shot.faceBeat.flatMap { $0.actor==actor && $0.valid ? $0 : nil }
+            let directed=DrawnMood(cue)
+            guard beat != nil || directed != .neutral ||
+                  ["抬眼","垂眼","眨眼","闭眼","睁眼"].contains(where:cue.contains),
+                  let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat?.peak ?? 32) else { return nil }
+            self.cut=cut
+            self.cue=cue
+            peak=marks.peak
+            hold=marks.hold
+            settle=marks.settle
+            let planned=DrawnMood(beat?.mood ?? "")
+            let opening=directed == .neutral ? planned : directed
+            first=opening
+            // Never let a different generated mood replace an explicit
+            // delivery direction half-way through a line.
+            last=directed != .neutral && directed != planned ? directed :
+                (beat?.settle.map(DrawnMood.init) ?? opening)
+        }
+
+        var mouthFrames:[Int] { [cut.lowerBound,peak,hold,settle,cut.upperBound-1] }
+
+        func timing(lead:Int) -> (Int,Int,Int) {
+            let hit=max(cut.lowerBound+1,peak-lead),release=max(hit+1,hold-lead)
+            return (hit,release,max(release+1,settle-lead))
+        }
+
+        func weights(_ frame:Int,lead:Int=0) -> (Double,Double) {
+            let start=cut.lowerBound,end=cut.upperBound-1
+            func ramp(_ a:Int,_ b:Int) -> Double {
+                let x=min(1,max(0,Double(frame-a)/Double(b-a)))
+                return x*x*(3-2*x)
+            }
+            let (hit,release,resolved)=timing(lead:lead)
+            if frame<=hit { return (ramp(start,hit),0) }
+            if frame<=release { return (1,0) }
+            let strength:Double = first==last ? 0.68 : 0.88
+            if frame<resolved {
+                let t=ramp(release,resolved)
+                return (1-t,strength*t)
+            }
+            return (0,strength*(1-ramp(resolved,end)))
+        }
+
+        func sample(_ frame:Int,facing:Double) -> (height:Double,lift:Double,tilt:Double,gaze:Vec2) {
+            let a=first.eyes,b=last.eyes
+            let (eye,other)=weights(frame)
+            let (brow,next)=weights(frame,lead:1)
+            let (look,then)=weights(frame,lead:2)
+            var height=1+(a.height-1)*eye+(b.height-1)*other
+            let opens=cue.contains("睁眼"),closes=cue.contains("闭眼")
+            if closes || opens {
+                let shut=opens && closes ? eye : (closes ? (frame<peak ? eye : 1) : (frame<peak ? 1-eye : 0))
+                height=height+(0.08-height)*shut
+            } else if cue.contains("眨眼") {
+                let d=frame-hold
+                let shut=max(0,min(1,Double(d+2)/2,Double(3-d)/3))
+                height=height+(0.08-height)*shut
+            }
+            let gaze:Vec2
+            if cue.contains("抬眼") || cue.contains("垂眼") {
+                gaze=Vec2(0,(cue.contains("抬眼") ? -1.0 : 1.0)*(look+then))
+            } else {
+                gaze=first.direction(facing)*look+last.direction(facing)*then
+            }
+            return (height,a.lift*brow+b.lift*next,a.angle*brow+b.angle*next,gaze)
         }
     }
 
@@ -1927,7 +2046,8 @@ enum FilmAgentStory {
     /// a head turn and bone edits must transform both in exactly the same way.
     private static func keyDrawnPupil(_ eye:inout Layer, count:Int, facing:Double,
                                       cuts:[Range<Int>], cues:[String], moods:[DrawnMood],
-                                      listeners:[Listening?],duelGaze:[Int:Double],project:Project) throws {
+                                      listeners:[Listening?],duelGaze:[Int:Double],phrases:[Int:FacePhrase],
+                                      project:Project) throws {
         guard let art = eye.art, let travel = DirectorDrawing.Speaking.PupilTravel(art:art,count:count) else { return }
         let points = PointEditing.points(in:art)
         var track = VectorPointAnimation(art:art)
@@ -1940,13 +2060,7 @@ enum FilmAgentStory {
             else if cues[k].contains("抬眼") { direction = Vec2(0,-1) }
             else if cues[k].contains("垂眼") { direction = Vec2(0,1) }
             else {
-                switch moods[k] {
-                case .worried: direction = Vec2(-0.45*facing,0.84)
-                case .surprised: direction = Vec2(0.65*facing,-0.68)
-                case .angry: direction = Vec2(facing,0)
-                case .happy: direction = Vec2(0.42*facing,-0.32)
-                case .neutral: direction = Vec2(0.73*(listeners[k]?.localX ?? 0),0)
-                }
+                direction = moods[k] == .neutral ? Vec2(0.73*(listeners[k]?.localX ?? 0),0) : moods[k].direction(facing)
             }
             let start = cut.lowerBound, last = cut.upperBound-1
             // All handles and anchors travel as one. Monotone interpolation
@@ -1955,6 +2069,16 @@ enum FilmAgentStory {
                 let positions = points.map { $0.ref.shape < travel.firstShape ? $0.position : $0.position+delta }
                 track.keys.append(VectorPointKey(time:project.frameClock.seconds(frame),positions:positions,
                                                  easing:.easeInOut,hold:frame == last))
+            }
+            if let phrase=phrases[k] {
+                let (hit,release,resolved)=phrase.timing(lead:2)
+                for frame in [start,hit,release,resolved,last] {
+                    let gaze=phrase.sample(frame,facing:facing).gaze
+                    guard gaze.length<=1.000001 else { throw DirectionFailure("表情视线超出虹膜活动范围。") }
+                    pose(frame,gaze*travel.radius)
+                    if gaze != .zero { moved=true }
+                }
+                continue
             }
             pose(start,.zero)
             guard direction != .zero, cut.count >= 7 else { continue }
@@ -1985,7 +2109,7 @@ enum FilmAgentStory {
     static func performDrawing(_ target:UUID, for actor:Int, name:String,
                                guide:DirectorDrawing.Speaking.Guide?, cuts:[Range<Int>],
                                slots:[VoicePlan.Slot], roles:[Int:Int], shots:[DirectorBoard.Shot] = [],
-                               repair:DirectorShotRepair? = nil,in p:inout Project) throws -> Int {
+                               refined:Bool=false,repair:DirectorShotRepair? = nil,in p:inout Project) throws -> Int {
         var pupilKeys = 0
         let invalid = DirectionFailure("原画面部结构已改变，未覆盖已有角色绑定。")
         guard let owner = p.layerIndex(target), let parent = p.layers[owner].parentID,
@@ -2010,6 +2134,12 @@ enum FilmAgentStory {
             }
             guard let k = cuts.firstIndex(where:{ $0.lowerBound == slot.frames.lowerBound }) else { throw invalid }
             cues[k] = slot.acting
+        }
+        var phrases=[Int:FacePhrase]()
+        if refined {
+            for k in cuts.indices where shots.indices.contains(k) {
+                phrases[k]=FacePhrase(actor:actor,shot:shots[k],cut:cuts[k],cue:cues[k])
+            }
         }
         let moods = cues.map(DrawnMood.init)
         let lip = p.layers[owner].bounds, head = ink.bounds
@@ -2078,6 +2208,18 @@ enum FilmAgentStory {
                     }
                     continue
                 }
+                if let phrase=phrases[k] {
+                    for frame in cut {
+                        let pose=phrase.sample(frame,facing:facing)
+                        let stamp=p.frameClock.seconds(frame)
+                        let ease:Easing=frame==last ? .segmentStep : .linear
+                        let rise=min((b.minY-head.minY)*0.5,max(-gap*0.2,pose.lift*e.height))
+                        eye.anim.scaleY.setKey(time:stamp,value:min(maxHeight,pose.height),easing:ease)
+                        brow.anim.y.setKey(time:stamp,value:-rise,easing:ease)
+                        brow.anim.rotation.setKey(time:stamp,value:facing*min(turn,max(-turn,pose.tilt)),easing:ease)
+                    }
+                    continue
+                }
                 let response = listener?.window
                 let blink = cues[k].contains("眨眼") || (response == nil && moods[k] == .neutral && (k+actor*2)%3 == 1)
                 let expression = listener?.expression
@@ -2102,7 +2244,7 @@ enum FilmAgentStory {
             }
             if let count = guide.pupilInk {
                 try keyDrawnPupil(&eye,count:count,facing:facing,cuts:cuts,cues:cues,moods:moods,
-                                  listeners:listeners,duelGaze:duelGaze,project:p)
+                                  listeners:listeners,duelGaze:duelGaze,phrases:phrases,project:p)
                 pupilKeys = eye.pointAnimation?.keys.count ?? 0
             }
             let remaining = VectorArt(shapes:Array(ink.shapes.dropLast(top.count)))
@@ -2127,11 +2269,12 @@ enum FilmAgentStory {
             p.layers[owner].order = p.layers[h].order+3
             p.layers += [eye,brow]
         }
-        guard moods.contains(where:{ $0 != .neutral }) else { return pupilKeys }
-        let transforms = moods.map { $0.transform(mouth:lip,in:space,facing:facing) }
-        try keyMouth(owner,cuts:cuts,in:&p) { _,base in
-            transforms.map { $0 == .identity ? base : base.transformed(by:$0) }
+        if !phrases.isEmpty {
+            p.layers[owner].tags.append("director:face-phrases:\(phrases.count)")
         }
+        guard moods.contains(where:{ $0 != .neutral }) || phrases.values.contains(where:{ $0.first != .neutral })
+        else { return pupilKeys }
+        try keyMouth(owner,cuts:cuts,moods:moods,phrases:phrases,space:space,facing:facing,in:&p)
         return pupilKeys
     }
 

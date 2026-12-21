@@ -77,6 +77,7 @@ EXTRA = PRODUCTION + (
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testLocalLightSurvivesReflectionCutsAndReopen",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testBodyInkFollowsExposedEdgesAndLeavesContactArtUntouched",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testOriginalArmGapBetweenQuarterPointsFailsWithOrWithoutSleeve",
+    "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testRefinedFaceBeatFollowsPictureClockAndPreservesVowelSwitch",
     "AnimuseNativeTests/DrawnVoiceStoryReviewTests/testRefinedOpenHandRejectsCrossingAndHollowFingerBodies",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testPortraitInkFollowsTheLidWithoutChangingGazeOrSourcePaths",
     "AnimuseNativeTests/OriginalArtAcceptanceTests/testDirectionalFinishKeepsTheDrawingAndDoesNotStackOnResume",

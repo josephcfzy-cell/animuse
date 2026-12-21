@@ -914,6 +914,64 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         }
     }
 
+    func testRefinedFaceBeatFollowsPictureClockAndPreservesVowelSwitch() throws {
+        var board=Self.board
+        board.originalLook = .init(key:.upperLeft,shadow:"#172639",mid:"#66809B",light:"#EADCC5",
+                                   accent:"#E8A05F",air:"#324A66",motif:"雨棚拱窗和铜色袖扣")
+        board.shots[1].faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",peak:30)
+        let decoded=try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(board))
+        XCTAssertEqual(decoded.shots[1].faceBeat,board.shots[1].faceBeat)
+        let cuts=board.cuts(12),cut=cuts[1]
+        let phrase=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:board.shots[1],cut:cut,cue:""))
+        XCTAssertNil(FilmAgentStory.FacePhrase(actor:1,shot:board.shots[1],cut:cut,cue:""))
+        XCTAssertNil(FilmAgentStory.FacePhrase(actor:0,shot:board.shots[1],cut:0..<11,cue:""))
+        var blocked=board.shots[1]
+        blocked.listenerReaction = .init(actor:0,toward:1)
+        XCTAssertNil(FilmAgentStory.FacePhrase(actor:0,shot:blocked,cut:cut,cue:"笑"))
+        let override=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:board.shots[1],cut:cut,cue:"生气地眨眼"))
+        XCTAssertEqual(override.first,.angry)
+        XCTAssertEqual(override.last,.angry)
+        XCTAssertEqual(override.sample(override.hold,facing:1).height,0.08,accuracy:1e-6)
+        let pick=try DirectorVisualReview.samplingPlan(shots:board.shots,cuts:cuts)
+        XCTAssertEqual(pick[1].frames,[cut.lowerBound+(phrase.peak-cut.lowerBound)/2,phrase.peak,phrase.settle])
+        XCTAssertNil(pick[1].reference)
+        XCTAssertNil(pick[1].reserved)
+        let actor=try JSONDecoder().decode(DirectorDrawing.Speaking.self,
+                                           from:DrawnVoiceFixture.drawing(left:false)).checked()
+        var p=Project()
+        p.fps=24
+        p.duration=12
+        _=try DirectorStage.install(.drawing(actor.parts),name:"林舟",index:0,original:Project(),into:&p)
+        let mouth=try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:actor.poses,in:&p)
+        let control=try XCTUnwrap(p.layer(mouth)?.anim.switchIndex)
+        let spoken=FilmAgentStory.VoicePlan.Slot(frames:cut,actor:"林舟",text:"生气地闭眼",acting:"")
+        _=try FilmAgentStory.performDrawing(mouth,for:0,name:"林舟",guide:actor.guide,cuts:cuts,
+            slots:[spoken],roles:[0:0],shots:board.shots,refined:true,in:&p)
+        XCTAssertEqual(try FilmAgentStory.exposures([0,4,2],target:mouth,generated:true,in:&p),[0,4,2])
+        let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+        let owner=try XCTUnwrap(saved.layer(mouth))
+        XCTAssertEqual(owner.anim.switchIndex,control)
+        XCTAssertEqual(owner.childIDs.count,5)
+        let eyes=try XCTUnwrap(saved.layers.first { $0.tags.contains("film-eyes") })
+        let brow=try XCTUnwrap(saved.layers.first { $0.tags.contains("film-brow") })
+        let clock=saved.frameClock
+        XCTAssertGreaterThan(eyes.anim.scaleY.value(at:clock.seconds(phrase.peak)),1)
+        XCTAssertLessThan(eyes.anim.scaleY.value(at:clock.seconds(phrase.settle)),1)
+        XCTAssertLessThan(brow.anim.y.value(at:clock.seconds(phrase.peak-1)),0)
+        for id in owner.childIDs {
+            let cel=try XCTUnwrap(saved.layer(id))
+            let art=try XCTUnwrap(cel.art)
+            let track=try XCTUnwrap(cel.pointAnimation)
+            try track.validate(for:art)
+            let keys=track.keys.filter { $0.time>=clock.seconds(cut.lowerBound) && $0.time<clock.seconds(cut.upperBound) }
+            XCTAssertEqual(keys.map(\.time),phrase.mouthFrames.map { clock.seconds($0) })
+            XCTAssertEqual(keys.map(\.hold),[false,false,false,false,true])
+            XCTAssertEqual(keys.first?.positions,keys.last?.positions)
+            XCTAssertEqual(Set(keys.map(\.positions)).count,3)
+            XCTAssertTrue(cel.tags.contains("film-face-phrase"))
+        }
+    }
+
     func testSilentEyesShareHairKeysWithoutChangingOtherInk() throws {
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with:DrawnVoiceFixture.drawing(left:false)) as? [String:Any])
         var pieces = try XCTUnwrap(object["pieces"] as? [[String:Any]])

@@ -1506,6 +1506,27 @@ struct DirectorBoard: Codable, Equatable {
             return .init(start:a,peak:b,release:c,end:d,degrees:12*Double(timing.strength ?? 100)/100,
                          legacyCut:legacy ? cut : nil)
         }
+        /// A local expression cue, never dialogue or a request for audio.
+        struct FaceBeat: Codable, Equatable {
+            let actor:Int
+            let mood:String
+            var settle:String? = nil
+            var peak:Int = 32
+            var valid:Bool {
+                let moods=["惊讶","担心","开心","生气"]
+                return moods.contains(mood) && (20...50).contains(peak) &&
+                    (settle.map { $0 != mood && (moods.contains($0) || $0=="平静") } ?? true)
+            }
+
+            // Sample the same retimed landmarks in both playback and review.
+            static func landmarks(_ cut:Range<Int>,peak:Int) -> (peak:Int,hold:Int,settle:Int)? {
+                guard cut.count>=12,(20...50).contains(peak) else { return nil }
+                let span=cut.count-1
+                func at(_ percent:Int) -> Int { cut.lowerBound+(span*percent+50)/100 }
+                return (at(peak),at(peak+10),at(78))
+            }
+        }
+        var faceBeat:FaceBeat? = nil
         var listenerReaction: ListenerReaction? = nil
         // On the incoming walk shot only. Names, action and response
         // come from the two visual clauses. No timing field is required.
@@ -1592,6 +1613,7 @@ struct DirectorBoard: Codable, Equatable {
 
         static let instructions = """
         This is the original artwork production path. In the same storyboard JSON, provide top-level originalLook: { "key":"upperLeft", "shadow":"#RRGGBB", "mid":"#RRGGBB", "light":"#RRGGBB", "accent":"#RRGGBB", "air":"#RRGGBB", "motif":"4–100 characters tied to this exact story" }. The example swatches are placeholders: choose five different real opaque hex colors. Key must be upperLeft, upperRight, overhead or diffuse. Use a clear read from shadow to midtone to light; the light-to-shadow luma span must be at least 40% of an 8-bit scale and each intermediate gap at least 14%. Accent is for a limited foreground or actor focal region, air for distant forms; make those two colors clearly different. Motif is a concrete original silhouette/material echo across the character and sets, not a rating, genre label, template or text to draw. Retain any user-specified colors. Keep the originalLook object unchanged in storyboard revisions, before commissioning any assets.
+        For an important emotional change in a quiet shot, optionally add shot "faceBeat":{"actor":0,"mood":"惊讶","settle":"开心","peak":32}. Choose one visible actor in focus, with move 表情, 静候, 点头 or 摇头. Use only when supported by the story. mood must be 惊讶, 担心, 开心 or 生气. Optional settle is a DIFFERENT one of those or 平静. Required peak is an integer percentage 20–50 of the shot. Allow at least 12 frames. Omit on listenerReaction, prop, handoff, duel, angle changes and other interactions. Do not put dialogue or voice settings here.
         """
     }
     var artDirection: String? = nil
@@ -1755,7 +1777,7 @@ struct DirectorBoard: Codable, Equatable {
         if active {
             guard let originalLook else { throw DirectionFailure("原画精制的分镜必须提供 originalLook，之后才绘制素材。") }
             try originalLook.checked()
-        } else if originalLook != nil {
+        } else if originalLook != nil || shots.contains(where:{ $0.faceBeat != nil }) {
             throw DirectionFailure("本轮未选择原画精制，请省略 originalLook。")
         }
     }
@@ -2113,6 +2135,16 @@ struct DirectorBoard: Codable, Equatable {
             }
             guard (1...8).contains(s.weight) else {
                 throw DirectionFailure("\(shot) 的时长权重 weight 必须为 1–8 的整数。")
+            }
+            if let face=s.faceBeat {
+                guard originalLook != nil,face.valid,cast.indices.contains(face.actor),
+                      s.moves.indices.contains(face.actor),["表情","静候","点头","摇头"].contains(s.moves[face.actor]),
+                      Self.focusIndex(s.lens,count:cast.count).map({ $0==face.actor }) ?? true,
+                      s.listenerReaction==nil,s.duel==nil,s.handoff==nil,s.actorView==nil,
+                      s.prop==nil,s.turnIntoView != true,s.handshakeBeat==nil,
+                      !s.moves.contains(where:Self.contactMoves.contains) else {
+                    throw DirectionFailure("\(shot) 的 faceBeat 仅用于原画精制的可见静止演员。请用正确的 actor、情绪和 20–50 的 peak，避开互动、转身和听者反应。")
+                }
             }
             try s.checkedCue(number:i+1)
             if let exchange = s.walkExchange {
@@ -2517,6 +2549,9 @@ struct DirectorBoard: Codable, Equatable {
         let ranges=cuts(seconds)
         guard ranges.count==shots.count else { throw DirectionFailure("原创动作镜头时钟不完整。") }
         for (shot,cut) in zip(shots,ranges) {
+            if let face=shot.faceBeat,Shot.FaceBeat.landmarks(cut,peak:face.peak)==nil {
+                throw DirectionFailure("faceBeat 需要至少 12 帧及 20–50 的峰值百分比，请调整镜头时长或删除表情安排。")
+            }
             if shot.duel != nil && shot.duelBeats(cut).isEmpty {
                 throw DirectionFailure("双人攻防每拳至少 18 帧，单次躯干命中至少 24 帧，跌坐再起身至少 72 帧，全镜最多 240 帧。请调整权重或移除 duel。")
             }
@@ -3487,7 +3522,7 @@ extension DirectorVisualReview {
     /// beats, prop holds and light changes keep their own review: no peak,
     /// landing, cue or handoff is re-read across a reference.
     static func cutReferenceEligible(_ shot:DirectorBoard.Shot) -> Bool {
-        !shot.moves.contains(where:DirectorBoard.isSprint) &&
+        shot.faceBeat == nil && !shot.moves.contains(where:DirectorBoard.isSprint) &&
         !shot.moves.contains("扑跃") && shot.listenerReaction == nil && (shot.originalPerformance ?? []).isEmpty && shot.gestureTiming == nil && shot.throwArc == nil &&
             shot.duel == nil && shot.handshakeBeat == nil && shot.carry == nil && shot.lightCue == nil && shot.turnIntoView != true &&
             !shot.moves.contains(where:DirectorBoard.contactMoves.contains)
@@ -3669,6 +3704,10 @@ extension DirectorVisualReview {
             return [lead.loaded,lead.peak,beats.count == 2 ? beats[1].peak : lead.release+(lead.end-lead.release)/2]
         }
         if shot.listenerReaction != nil { return try reactionFrames(shot,cut:cut) }
+        if let face=shot.faceBeat,shot.originalPerformance?.isEmpty != false,
+           let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:face.peak) {
+            return [cut.lowerBound+(marks.peak-cut.lowerBound)/2,marks.peak,marks.settle]
+        }
         if shot.turnIntoView == true, cut.count >= 48 {
             let bridge = DirectorBoard.actorTurnSpan(cut)
             return [bridge.lowerBound-1,bridge.lowerBound+bridge.count/2,cut.upperBound-1]
@@ -3724,7 +3763,9 @@ extension DirectorVisualReview {
         return try shots.indices.map { i in
             var plan=Sampling()
             let cut = cuts[i]
-            if shots[i].duel != nil || shots[i].listenerReaction != nil || (shots[i].turnIntoView == true && cut.count >= 48) {
+            if shots[i].duel != nil || shots[i].listenerReaction != nil ||
+                (shots[i].faceBeat != nil && shots[i].originalPerformance?.isEmpty != false && cut.count>=12) ||
+                (shots[i].turnIntoView == true && cut.count >= 48) {
                 plan.frames = try actingFrames(shots[i],cut:cut,index:i,repair:nil)
                 return plan
             }
@@ -3823,6 +3864,10 @@ extension DirectorService {
                     continue
                 }
                 shotData += " / intentional miss: actor \(beat.actor) loads at F\(beat.loaded), reaches at F\(beat.peak), actor \(1-beat.actor) evades. Check visible arm direction, separation, role order and gaze toward the opponent when eyes are readable. A faint trailing arm during a fast punch may be an intentional afterimage. Do not require contact or infer unseen action."
+            }
+            if let face=shot.faceBeat,face.valid,
+               let marks=DirectorBoard.Shot.FaceBeat.landmarks(cuts[i],peak:face.peak) {
+                shotData += " / Actor \(face.actor) has a facial beat at F\(marks.peak), settling at F\(marks.settle). Check visible eye and brow continuity only when readable. Do not infer dialogue or lip sync."
             }
             if let cue = shot.listenerReaction, let window = shot.reactionWindow(cuts[i]) {
                 shotData += " / listener actor \(cue.actor) tilts toward actor \(cue.toward) during F\(window.start)-F\(window.end), holding F\(window.peak)-F\(window.release). Judge only visible phases."

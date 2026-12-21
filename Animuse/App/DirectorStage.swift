@@ -959,6 +959,7 @@ enum DirectorStage {
         var lift = 0.0
         var tilt = 0.0
         var gaze = 0.0
+        var gazeY = 0.0
     }
 
     /// A dodge reads the wind-up before the arm reaches full extension.
@@ -1050,7 +1051,9 @@ enum DirectorStage {
                     let radius = travel.map { local >= $0.firstShape ? $0.radius : 0 } ?? 0
                     edits.append((j,{ pose in
                         let scale = max(0.08,min(limit,pose.height))
-                        return Vec2(point.x+radius*pose.gaze,point.y+(point.y-eye.center.y)*(scale-1))
+                        // Compress vertical pupil travel with the socket.
+                        // The pre-blink displacement stays in the safe disc.
+                        return Vec2(point.x+radius*pose.gaze,point.y+(point.y-eye.center.y)*(scale-1)+radius*pose.gazeY*scale)
                     }))
                 } else {
                     edits.append((j,{ pose in
@@ -1073,8 +1076,15 @@ enum DirectorStage {
         for (i,cut) in cuts.enumerated() where !cut.isEmpty {
             try Task.checkCancellation()
             let gain = repair?.listenerGain(i,actor:actor) ?? 1
-            let poses = cut.map { frame in
-                eyePose(board.shots[i],actor:actor,index:i,cut:cut,frame:frame,
+            let phrase=board.originalLook == nil ? nil :
+                FilmAgentStory.FacePhrase(actor:actor,shot:board.shots[i],cut:cut,cue:"")
+            let poses = cut.map { frame -> EyePose in
+                if let phrase {
+                    let pose=phrase.sample(frame,facing:actor==0 ? 1 : -1)
+                    return EyePose(height:pose.height,lift:pose.lift,tilt:pose.tilt,
+                                   gaze:pose.gaze.x,gazeY:pose.gaze.y)
+                }
+                return eyePose(board.shots[i],actor:actor,index:i,cut:cut,frame:frame,
                         mirrored:body.anim.scaleX.value(at:clock.seconds(frame)) < 0,gain:gain)
             }
             for j in poses.indices {
