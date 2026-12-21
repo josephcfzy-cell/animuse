@@ -3472,7 +3472,7 @@ enum FilmEpisodeCastStore {
             }
         }
         guard !bank.artDirection.isEmpty,bank.artDirection.utf8.count<=1440,bank.actors.count<=24,
-              Set(bank.actors.map(.identity)).count == bank.actors.count else { throw DirectionFailure(mismatch) }
+              Set(bank.actors.map(\.identity)).count == bank.actors.count else { throw DirectionFailure(mismatch) }
         func nameKey(_ s:String) -> String { s.precomposedStringWithCanonicalMapping.lowercased().filter { !$0.isWhitespace } }
         guard Set(bank.actors.map { nameKey($0.role.name) }).count==bank.actors.count,
               Set(story.actors.map { nameKey($0.name) }).count==story.actors.count,

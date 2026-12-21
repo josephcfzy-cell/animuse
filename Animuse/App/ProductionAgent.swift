@@ -539,8 +539,10 @@ struct DirectorBoard: Codable, Equatable {
             // The caller passes both sound and picture spans for each take.
             // Identical ranges are the same take here (the original timed
             // scheduler independently rejects identical or overlapping starts).
-            let ordered = Set(characterSlots.map(\.frames)).sorted {
-                $0.lowerBound == $1.lowerBound ? $0.upperBound < $1.upperBound : $0.lowerBound < $1.lowerBound
+            let spans = Set<Range<Int>>(characterSlots.map(\.frames))
+            let ordered = spans.sorted { lhs, rhs in
+                if lhs.lowerBound == rhs.lowerBound { return lhs.upperBound < rhs.upperBound }
+                return lhs.lowerBound < rhs.lowerBound
             }
             guard zip(ordered,ordered.dropFirst()).allSatisfy({ $0.upperBound <= $1.lowerBound }) else {
                 throw DirectionFailure("镜头 \(i+1) 的两段定时口型不能重叠。")
