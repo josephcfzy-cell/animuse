@@ -2775,7 +2775,7 @@ extension AppModel {
             }
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
-                (board.originalLook == nil || saved?.faceReviewVersion == 1)
+                (board.originalLook == nil || saved?.faceReviewVersion == 2)
             var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil
             if pixelReview && !cachedVisualApproved {
                 guard let originalSets = script.originalSets, let originalProps = script.originalProps,
@@ -2899,7 +2899,7 @@ extension AppModel {
                     progress?.props = script.originalProps ?? [:]
                     progress?.repair = script.shotRepair
                     progress?.visualPassed = true
-                    progress?.faceReviewVersion = 1
+                    progress?.faceReviewVersion = 2
                     for (i,source) in script.sources.enumerated() {
                         if case .drawing(let parts) = source {
                             let previous = progress?.actors[i]

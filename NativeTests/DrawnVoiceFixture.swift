@@ -981,6 +981,106 @@ final class DrawnVoiceStoryReviewTests: XCTestCase {
         }
     }
 
+    func testFaceBeatFixationSurvivesMirrorsAndRetimedBlinks() throws {
+        var shot=Self.board.shots[1]
+        shot.faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",peak:32,toward:1,blink:true)
+        let beat=try XCTUnwrap(shot.faceBeat)
+        XCTAssertEqual(beat.gazeSide(in:shot),1)
+        var swapped=shot
+        swapped.end=[80,30]
+        XCTAssertEqual(beat.gazeSide(in:swapped),-1)
+        swapped.end=[30,30]
+        XCTAssertNil(beat.gazeSide(in:swapped))
+        swapped.end=[30,80]
+        swapped.moves[1]="走路"
+        XCTAssertNil(beat.gazeSide(in:swapped))
+        let legacy=try JSONDecoder().decode(DirectorBoard.Shot.FaceBeat.self,
+            from:Data(#"{"actor":0,"mood":"开心","peak":32}"#.utf8))
+        XCTAssertNil(legacy.toward)
+        XCTAssertNil(legacy.blink)
+        for count in [12,23,24,25,48,120,1440] {
+            let cut=37..<(37+count)
+            let phrase=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:shot,cut:cut,cue:""))
+            XCTAssertEqual(phrase.sample(cut.lowerBound,facing:1).gaze,.zero)
+            XCTAssertEqual(phrase.sample(cut.upperBound-1,facing:1).gaze,.zero)
+            for frame in (cut.lowerBound+3)...(cut.upperBound-4) {
+                let gaze=phrase.sample(frame,facing:1).gaze
+                XCTAssertEqual(gaze.x,0.76,accuracy:1e-8)
+                XCTAssertEqual(phrase.sample(frame,facing:1,mirrored:true).gaze.x,-gaze.x,accuracy:1e-8)
+            }
+            if count>=24 {
+                let blink=try XCTUnwrap(phrase.blinkFrame)
+                XCTAssertGreaterThan(blink,phrase.peak)
+                XCTAssertLessThan(blink,phrase.settle)
+                XCTAssertEqual(phrase.sample(blink,facing:1).height,0.08,accuracy:1e-8)
+                XCTAssertGreaterThan(phrase.sample(phrase.peak,facing:1).height,1)
+                XCTAssertGreaterThan(phrase.sample(phrase.settle,facing:1).height,0.4)
+            } else { XCTAssertNil(phrase.blinkFrame) }
+            let raised=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:shot,cut:cut,cue:"抬眼"))
+            XCTAssertEqual(raised.sample(raised.peak,facing:1).gaze,Vec2(0,-1))
+            let shut=try XCTUnwrap(FilmAgentStory.FacePhrase(actor:0,shot:shot,cut:cut,cue:"闭眼"))
+            XCTAssertNil(shut.blinkFrame)
+            XCTAssertEqual(shut.sample(shut.settle,facing:1).height,0.08,accuracy:1e-8)
+        }
+    }
+
+    func testSpeakingAndSilentFixationsSharePupilPositions() throws {
+        var object=try XCTUnwrap(JSONSerialization.jsonObject(with:DrawnVoiceFixture.drawing(left:false)) as? [String:Any])
+        var pieces=try XCTUnwrap(object["pieces"] as? [[String:Any]])
+        let h=try XCTUnwrap(pieces.firstIndex { $0["part"] as? String=="头" })
+        var paths=try XCTUnwrap(pieces[h]["paths"] as? [String])
+        paths.removeLast(5)
+        let first=paths.count
+        paths+=["FFF5DF M 35 -430 L 75 -430 L 75 -402 L 35 -402 Z",
+                "15283B M 50 -422 L 60 -422 L 60 -410 L 50 -410 Z",
+                "372031 M 31 -449 L 79 -449 L 79 -443 L 31 -443 Z"]
+        pieces[h]["paths"]=paths
+        pieces[h]["eyeGroups"]=[[first,2,1,1]]
+        object["pieces"]=pieces
+        object["faceInk"]=[2,1]
+        object["pupilInk"]=1
+        let data=try JSONSerialization.data(withJSONObject:object)
+        let speaker=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:data).checked()
+        let silent=try JSONDecoder().decode(DirectorDrawing.self,from:data).parts()
+        let head=try XCTUnwrap(silent.first { $0.joint=="头" })
+        XCTAssertEqual(speaker.guide?.pupilInk,1)
+        var board=Self.board
+        board.originalLook = .init(key:.upperLeft,shadow:"#172639",mid:"#66809B",light:"#EADCC5",
+                                   accent:"#E8A05F",air:"#324A66",motif:"雨棚拱窗和铜色袖扣")
+        board.shots[1].faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",peak:32,toward:1,blink:true)
+        let cuts=board.cuts(12),cut=cuts[1]
+        let slot=FilmAgentStory.VoicePlan.Slot(frames:cut,actor:"林舟",text:"闭眼垂眼",acting:"")
+        for sign in [1.0,-1.0] {
+            var p=Project()
+            p.fps=24
+            p.duration=12
+            let rig=try DirectorStage.install(.drawing(speaker.parts),name:"林舟",index:0,original:Project(),into:&p)
+            p.layers[rig.base].anim.scaleX.setKey(time:0,value:sign)
+            let body=p.layers[rig.base],clock=p.frameClock
+            var plain=DirectorStage.vector("原画头",head.art.shapes,0)
+            try DirectorStage.bakeEyes(head,body:body,head:&plain,actor:0,board:board,cuts:cuts,clock:clock)
+            let mouth=try FilmAgentStory.prepareSpeaker("林舟",drawnMouths:speaker.poses,in:&p)
+            let control=try XCTUnwrap(p.layer(mouth)).anim.switchIndex
+            _=try FilmAgentStory.performDrawing(mouth,for:0,name:"林舟",guide:speaker.guide,cuts:cuts,
+                slots:[slot],roles:[0:0],shots:board.shots,refined:true,in:&p)
+            let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+            XCTAssertEqual(try XCTUnwrap(saved.layer(mouth)).anim.switchIndex,control)
+            let eye=try XCTUnwrap(saved.layers.first { $0.tags.contains("film-pupil") })
+            let spoken=try XCTUnwrap(eye.pointAnimation)
+            let quiet=try XCTUnwrap(plain.pointAnimation)
+            let eyeArt=try XCTUnwrap(eye.art)
+            let i=try XCTUnwrap(PointEditing.points(in:eyeArt).firstIndex { $0.ref.shape==1 })
+            let j=try XCTUnwrap(PointEditing.points(in:head.art).firstIndex { $0.ref.shape==first+1 })
+            for frame in cut {
+                let time=clock.seconds(frame)
+                let a=try XCTUnwrap(spoken.positions(at:time))[i]
+                let b=try XCTUnwrap(quiet.positions(at:time))[j]
+                XCTAssertEqual(a.x,b.x,accuracy:1e-6)
+                if frame==cut.lowerBound+3 { XCTAssertGreaterThan(sign*(a.x-50),0) }
+            }
+        }
+    }
+
     func testSilentEyesShareHairKeysWithoutChangingOtherInk() throws {
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with:DrawnVoiceFixture.drawing(left:false)) as? [String:Any])
         var pieces = try XCTUnwrap(object["pieces"] as? [[String:Any]])

@@ -1944,6 +1944,8 @@ enum FilmAgentStory {
         let peak,hold,settle:Int
         let first,last:DrawnMood
         let cue:String
+        let gazeSide:Double?
+        let blinkFrame:Int?
 
         init?(actor:Int,shot:DirectorBoard.Shot,cut:Range<Int>,cue:String) {
             guard shot.handoff==nil,shot.duel==nil,shot.listenerReaction==nil,
@@ -1958,6 +1960,15 @@ enum FilmAgentStory {
                   let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat?.peak ?? 32) else { return nil }
             self.cut=cut
             self.cue=cue
+            gazeSide=beat?.gazeSide(in:shot)
+            // A directed blink wins over a planned one. Keep the two
+            // review landmarks readable even in a retimed short take.
+            if cue.contains("闭眼") || cue.contains("睁眼") { blinkFrame=nil }
+            else if cue.contains("眨眼") { blinkFrame=marks.hold }
+            else if beat?.blink==true,cut.count>=24 {
+                let center=min(marks.hold+2,marks.settle-3)
+                blinkFrame=center>=marks.peak+2 ? center : nil
+            } else { blinkFrame=nil }
             peak=marks.peak
             hold=marks.hold
             settle=marks.settle
@@ -1983,7 +1994,12 @@ enum FilmAgentStory {
                 let x=min(1,max(0,Double(frame-a)/Double(b-a)))
                 return x*x*(3-2*x)
             }
-            let (hit,release,resolved)=timing(lead:lead)
+            // Pupils acquire a target in at most three picture frames,
+            // hold the fixation, then release just before the cut. Brows
+            // and lids keep the slower emotional clock.
+            let (arrival,release,landing)=timing(lead:lead)
+            let hit=lead==2 ? min(start+3,arrival) : arrival
+            let resolved=lead==2 ? min(release+3,landing) : landing
             if frame<=hit { return (ramp(start,hit),0) }
             if frame<=release { return (1,0) }
             let strength:Double = first==last ? 0.68 : 0.88
@@ -1991,10 +2007,11 @@ enum FilmAgentStory {
                 let t=ramp(release,resolved)
                 return (1-t,strength*t)
             }
-            return (0,strength*(1-ramp(resolved,end)))
+            let leave=lead==2 ? max(resolved,end-3) : resolved
+            return (0,strength*(1-ramp(leave,end)))
         }
 
-        func sample(_ frame:Int,facing:Double) -> (height:Double,lift:Double,tilt:Double,gaze:Vec2) {
+        func sample(_ frame:Int,facing:Double,mirrored:Bool=false) -> (height:Double,lift:Double,tilt:Double,gaze:Vec2) {
             let a=first.eyes,b=last.eyes
             let (eye,other)=weights(frame)
             let (brow,next)=weights(frame,lead:1)
@@ -2004,18 +2021,31 @@ enum FilmAgentStory {
             if closes || opens {
                 let shut=opens && closes ? eye : (closes ? (frame<peak ? eye : 1) : (frame<peak ? 1-eye : 0))
                 height=height+(0.08-height)*shut
-            } else if cue.contains("眨眼") {
-                let d=frame-hold
+            } else if let blinkFrame {
+                let d=frame-blinkFrame
                 let shut=max(0,min(1,Double(d+2)/2,Double(3-d)/3))
                 height=height+(0.08-height)*shut
             }
             let gaze:Vec2
+            // A fixed target does not drift back toward the nose just
+            // because the actor's expression softens.
+            let strength:Double=first==last ? 0.68 : 0.88
+            let fixation=min(1,look+then/strength)
             if cue.contains("抬眼") || cue.contains("垂眼") {
-                gaze=Vec2(0,(cue.contains("抬眼") ? -1.0 : 1.0)*(look+then))
+                gaze=Vec2(0,(cue.contains("抬眼") ? -1.0 : 1.0)*fixation)
+            } else if let gazeSide {
+                gaze=Vec2((mirrored ? -gazeSide : gazeSide)*0.76*fixation,0)
+            } else if first==last {
+                gaze=first.direction(facing)*fixation
             } else {
                 gaze=first.direction(facing)*look+last.direction(facing)*then
             }
-            return (height,a.lift*brow+b.lift*next,a.angle*brow+b.angle*next,gaze)
+            // Relax the brow slightly during a sustained hold without
+            // moving the eyelids or changing the vowel clock.
+            let (hit,release,_)=timing(lead:1)
+            let ease=min(1,max(0,Double(frame-hit)/4),max(0,Double(release-frame)/4))
+            let tension=1-0.12*ease
+            return (height,(a.lift*brow+b.lift*next)*tension,(a.angle*brow+b.angle*next)*tension,gaze)
         }
     }
 
@@ -2059,7 +2089,7 @@ enum FilmAgentStory {
     private static func keyDrawnPupil(_ eye:inout Layer, count:Int, facing:Double,
                                       cuts:[Range<Int>], cues:[String], moods:[DrawnMood],
                                       listeners:[Listening?],duelGaze:[Int:Double],phrases:[Int:FacePhrase],
-                                      project:Project) throws {
+                                      root:Layer?,project:Project) throws {
         guard let art = eye.art, let travel = DirectorDrawing.Speaking.PupilTravel(art:art,count:count) else { return }
         let points = PointEditing.points(in:art)
         var track = VectorPointAnimation(art:art)
@@ -2077,17 +2107,26 @@ enum FilmAgentStory {
             let start = cut.lowerBound, last = cut.upperBound-1
             // All handles and anchors travel as one. Monotone interpolation
             // between these translations stays in the certified inset disc.
-            func pose(_ frame:Int,_ delta:Vec2) {
+            func pose(_ frame:Int,_ delta:Vec2,easing:Easing = .easeInOut) {
                 let positions = points.map { $0.ref.shape < travel.firstShape ? $0.position : $0.position+delta }
                 track.keys.append(VectorPointKey(time:project.frameClock.seconds(frame),positions:positions,
-                                                 easing:.easeInOut,hold:frame == last))
+                                                 easing:easing,hold:frame == last))
             }
             if let phrase=phrases[k] {
-                let (hit,release,resolved)=phrase.timing(lead:2)
-                for frame in [start,hit,release,resolved,last] {
-                    let gaze=phrase.sample(frame,facing:facing).gaze
+                // Match silent actors frame for frame. Keep both ends of
+                // each fixation and discard only identical interior keys.
+                var glances=[Vec2]()
+                for frame in cut {
+                    let time=project.frameClock.seconds(frame)
+                    let mirrored=(root?.anim.scaleX.value(at:time) ?? 1)<0
+                    let gaze=phrase.sample(frame,facing:facing,mirrored:mirrored).gaze
                     guard gaze.length<=1.000001 else { throw DirectionFailure("表情视线超出虹膜活动范围。") }
-                    pose(frame,gaze*travel.radius)
+                    glances.append(gaze)
+                }
+                for j in glances.indices {
+                    let gaze=glances[j]
+                    if j>0,j+1<glances.count,glances[j-1]==gaze,glances[j+1]==gaze { continue }
+                    pose(start+j,gaze*travel.radius,easing:.linear)
                     if gaze != .zero { moved=true }
                 }
                 continue
@@ -2256,7 +2295,7 @@ enum FilmAgentStory {
             }
             if let count = guide.pupilInk {
                 try keyDrawnPupil(&eye,count:count,facing:facing,cuts:cuts,cues:cues,moods:moods,
-                                  listeners:listeners,duelGaze:duelGaze,phrases:phrases,project:p)
+                                  listeners:listeners,duelGaze:duelGaze,phrases:phrases,root:root,project:p)
                 pupilKeys = eye.pointAnimation?.keys.count ?? 0
             }
             let remaining = VectorArt(shapes:Array(ink.shapes.dropLast(top.count)))

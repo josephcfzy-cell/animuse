@@ -1087,7 +1087,8 @@ enum DirectorStage {
                 FilmAgentStory.FacePhrase(actor:actor,shot:board.shots[i],cut:cut,cue:"")
             let poses = cut.map { frame -> EyePose in
                 if let phrase {
-                    let pose=phrase.sample(frame,facing:actor==0 ? 1 : -1)
+                    let reflected=body.anim.scaleX.value(at:clock.seconds(frame))<0
+                    let pose=phrase.sample(frame,facing:actor==0 ? 1 : -1,mirrored:reflected)
                     return EyePose(height:pose.height,lift:pose.lift,tilt:pose.tilt,
                                    gaze:pose.gaze.x,gazeY:pose.gaze.y)
                 }

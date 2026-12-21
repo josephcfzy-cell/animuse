@@ -1474,8 +1474,8 @@ wired("Animuse/App/FilmAgentStory.swift",'open.tags.contains("film-face-phrase")
 wired("Animuse/App/DirectorStage.swift","radius*pose.gazeY*scale",
       "FilmAgentStory.FacePhrase(", "gazeY:pose.gaze.y")
 wired("Animuse/App/AppModel+FilmAgent.swift","func stageFaces(",
-      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 1",
-      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 1",
+      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 2",
+      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 2",
       "try stageFaces(prepared,in:&film)")
 clock_count=0
 for duration in range(12,1441):
@@ -1492,6 +1492,65 @@ for duration in range(12,1441):
             if lead:
                 assert hit<=peak and stop<=hold and release<=settle
             clock_count+=1
+
+# Derive the retimed gaze windows independently. A partner fixation
+# must not depend on the amplitude of a second facial expression.
+wired("Animuse/App/ProductionAgent.swift","func gazeSide(in shot:Shot)",
+      "shot.end[actor] != shot.end[partner]","face.gazeSide(in:s)==nil",
+      "face.gazeSide(in:shot) != nil")
+wired("Animuse/App/FilmAgentStory.swift","beat?.gazeSide(in:shot)","beat?.blink==true,cut.count>=24",
+      "min(start+3,arrival)","min(release+3,landing)","max(resolved,end-3)",
+      'if cue.contains("抬眼")',"else if let gazeSide","mirrored ? -gazeSide : gazeSide",
+      "root?.anim.scaleX.value(at:time)","glances.append(gaze)","gaze*travel.radius,easing:.linear")
+wired("Animuse/App/DirectorStage.swift","let reflected=body.anim.scaleX","mirrored:reflected")
+fixations=blinks=0
+for duration in range(12,1441):
+    last=duration-1
+    for percent in range(20,51):
+        peak,hold,settle=(int(last*p/100+.5) for p in (percent,percent+10,78))
+        hit=max(1,peak-2)
+        release=max(hit+1,hold-2)
+        landing=min(release+3,max(release+1,settle-2))
+        leave=max(landing,last-3)
+        assert 1<=min(3,hit)<release<landing<=leave<last
+        assert landing-release<=3 and last-leave<=3
+        if duration>=24:
+            center=min(hold+2,settle-3)
+            assert peak<=center-2<center<center+3<=settle
+            blinks+=1
+        fixations+=1
+
+def gaze_keys(duration,peak,hold,settle,strength,side,mirror):
+    last=duration-1
+    hit=max(1,peak-2)
+    release=max(hit+1,hold-2)
+    landing=min(release+3,max(release+1,settle-2))
+    def ramp(f,a,b):
+        v=max(0,min(1,(f-a)/(b-a)))
+        return v*v*(3-2*v)
+    def sample(f):
+        t=ramp(f,release,landing)
+        first=ramp(f,0,min(3,hit))*(1-t)
+        second=t*strength*(1-ramp(f,max(landing,last-3),last))
+        return mirror*side*.76*min(1,first+second/strength)
+    all_frames=[sample(f) for f in range(duration)]
+    keys=[i for i,g in enumerate(all_frames) if i in (0,last) or
+          all_frames[i-1]!=g or all_frames[i+1]!=g]
+    assert len(keys)<=14 and all_frames[0]==all_frames[-1]==0
+    for a,b in zip(keys,keys[1:]):
+        for f in range(a,b+1):
+            g=all_frames[a]+(all_frames[b]-all_frames[a])*(f-a)/(b-a)
+            assert abs(g-all_frames[f])<1e-10 and abs(g)<=.760001
+            if 3<=f<=last-3:
+                assert abs(mirror*g-side*.76)<1e-10
+for duration in (12,13,23,24,25,48,101,1440):
+    for percent in (20,32,50):
+        marks=[((duration-1)*p+50)//100 for p in (percent,percent+10,78)]
+        for strength in (.68,.88):
+            for side in (-1,1):
+                for mirror in (-1,1):
+                    gaze_keys(duration,*marks,strength,side,mirror)
+print(f"PASS partner gaze: {fixations} timings, {blinks} protected blink windows, 192 mirror/key reconstructions")
 
 # Each pose is a convex combination of two authored expressions and rest.
 # A common lower-triangular transform protects winding across vowel switches.
