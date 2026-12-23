@@ -8,10 +8,16 @@ enum ArtStudio {
         var height: Int { self == .actor ? 1600 : 900 }
     }
     enum Command: Equatable {
-        case street(String),shift(Bool) // true = move camera right
+        case street(String),litStreet(String),shift(Bool),oblique(StreetAngle) // true = move camera right
         case ideas(Kind,String),showIdeas,choose(Option,UUID),view(ArtTurn.Angle,ArtTurn.Angle), start(Kind,String), staged(Kind,String), resume, repair(String,String), append(String,String), reshape(String,String), invalid
         static func parse(_ input: String) -> Self? {
             let s=input.trimmingCharacters(in:.whitespacesAndNewlines)
+            if s=="环境换机位：斜俯" {return .oblique(.high)}
+            if s=="环境换机位：斜仰" {return .oblique(.low)}
+            for prefix in ["光影建筑原画：","光影建筑原画:"] where s.hasPrefix(prefix) {
+                let brief=String(s.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
+                return brief.isEmpty || brief.utf8.count>4800 ? .invalid:.litStreet(brief)
+            }
             if s=="环境换机位：左移" {return .shift(false)}
             if s=="环境换机位：右移" {return .shift(true)}
             for prefix in ["建筑空间原画：","建筑空间原画:"] where s.hasPrefix(prefix) {
@@ -131,7 +137,7 @@ enum ArtStudio {
         }
         func validate(scope:UUID,model:String) throws {
             try plan.validate(staged:refinementCursor != nil,canvas:(kind.width,kind.height))
-            if let street=plan.street {guard kind == .environment,study != nil,needsVisualPass || (study?.reviews ?? 0)>0 else {throw Problem("空间稿缺少单独观察凭据。")};try street.validate(plan);guard plan.proof==street.route else {throw Problem("画面结构与锁定机位不符。")}}
+            if let street=plan.street {guard kind == .environment,study != nil,street.camera.angle==alternate?.angle,needsVisualPass || (study?.reviews ?? 0)>0 else {throw Problem("空间稿缺少单独观察凭据。")};try street.validate(plan);guard plan.proof==street.route else {throw Problem("画面结构与锁定机位不符。")}}
             if alternate != nil && plan.street==nil {throw Problem("换机位缺少母版场景。")}
             if let study {guard refinementCursor != nil,study.valid,let proof=plan.proof else {throw Problem("原生观察稿缺少有效预算或结构约定。")};try proof.validate(kind,plan.parts)}
             if let design { _=try design.rough.master(kind,id:design.option.blockID) }
@@ -174,7 +180,7 @@ enum ArtStudio {
                        "Art direction and layout: "+String(decoding:data,as:UTF8.self),
                        "Paint exactly ONE native vector block with id "+part.id+"; use the whole shared coordinate system.",
                        "Target part: "+part.name+". "+part.direction]
-            if let street=plan.street {lines.append(street.sheet(part.id))}
+            if let street=plan.street {lines.append(street.sheet(part.id));lines.append(street.lensGuide);if let light=street.lightSheet(part.id) {lines.append(light)}}
             if let design { lines.append(try design.rough.drawingGuide()) }
             if let seams=plan.seams,!seams.isEmpty {
                 lines.append("Native registration (canvas pixels). Paint a continuous opaque disk, respect local clip. Do not cover somebody else's registered contact with later marks. Only the named near part may cover its underpaint.")
@@ -294,7 +300,7 @@ enum ArtStudio {
 
 extension ArtStudio {
     static func canStudy(_ command:Command?) -> Bool {
-        if case .street?=command {return true};if case .shift?=command {return true}
+        if case .street?=command {return true};if case .litStreet?=command {return true};if command?.cameraMove != nil {return true}
         switch command {case .staged?,.resume?:return true;default:return false}
     }
     struct StudyLedger:Codable {
@@ -383,16 +389,20 @@ extension ArtStudio {
 }
 
 extension ArtStudio {
-    struct StreetOrigin:Codable,Equatable {let document:String,task:UUID,right:Bool,source:String}
+    enum StreetAngle:String,Codable {case high,low
+        var label:String {self == .high ? "斜俯":"斜仰"}
+    }
+    struct StreetOrigin:Codable,Equatable {let document:String,task:UUID,right:Bool,source:String;var angle:StreetAngle?=nil}
     // World units are decimetres. Camera looks along +Z, parallel to the ground.
     // This is a constrained layout for hand-drawn planar street elevations, not a 3D renderer.
     struct Street:Codable,Equatable {
-        struct Camera:Codable,Equatable {var x:Int;let eye:Int,focal:Int,vp:Int,horizon:Int}
+        struct Camera:Codable,Equatable {var x:Int,eye:Int;let focal:Int,vp:Int,horizon:Int;var angle:StreetAngle?=nil}
         struct House:Codable,Equatable {
             let part:String,x:Int,z:Int,width:Int,depth:Int,height:Int
             let edge:String,front:String,side:String
         }
         struct Far:Codable,Equatable {let part:String,x:Int,y:Int,z:Int,ink:String}
+        var sun:Sun?=nil // nil for every legacy street; no claim of measured cast shadows
         var camera:Camera
         let near:House,middle:House,far:Far,frontLit:Bool
         struct Probe {
@@ -413,7 +423,26 @@ extension ArtStudio {
         An ORIGINAL one-point architectural street study on 1600x900. Return a normal three-part staged plan PLUS "street":{"camera":{"x":0,"eye":16,"focal":850,"vp":800,"horizon":415},"near":{"part":"near","x":-95,"z":130,"width":42,"depth":50,"height":44,"edge":"#282F38","front":"#C79168","side":"#685147"},"middle":{"part":"middle","x":-70,"z":265,"width":25,"depth":75,"height":55,"edge":"#303440","front":"#C69E80","side":"#63554E"},"far":{"part":"far","x":16,"y":28,"z":470,"ink":"#504550"},"frontLit":true}. Coordinates/lengths in decimetres; camera looks horizontally down +Z. These are example masses, not a template: choose readable placement, story, palette, trims and surface character. Only three paintable parts in order far/middle/near; different IDs. Near and middle boxes must expose the SAME side toward the camera plus a front facade. Two facades must not hide their tested cornices/wall seams. Vary colour and depth but keep consistent front vs side key, significant value difference, opaque measurable front/side patches and real contrasting cornice/trim at top, front corner, plinth and receding top. Far anchor is a visible actual landmark edge. No seams or proof; host projects the structural route. Keep all masses on screen including optional +/-0.8m camera truck. Never paint construction guides, locator dots or test cards.
         """
         func project(_ x:Double,_ y:Double,_ z:Double)->Vec2 {
-            Vec2(Double(camera.vp)+Double(camera.focal)*(x-Double(camera.x))/z,Double(camera.horizon)+Double(camera.focal)*(Double(camera.eye)-y)/z)
+            let q=viewVector(x-Double(camera.x),y-Double(camera.eye),z-stationZ)
+            guard q.2>1 else {return Vec2(.infinity,.infinity)}
+            return Vec2(Double(camera.vp)+Double(camera.focal)*q.0/q.2,Double(camera.horizon)-Double(camera.focal)*q.1/q.2)
+        }
+        // Orientation is host-derived, never arbitrary provider transform data. +pitch looks up.
+        var stationZ:Double {camera.angle == .high ? -5:(camera.angle == .low ? 4:0)}
+        var yaw:Double {camera.angle == .high ? -4:(camera.angle == .low ? 4:0)}
+        var pitch:Double {camera.angle == .high ? -4:(camera.angle == .low ? 3:0)}
+        func viewVector(_ x:Double,_ y:Double,_ z:Double)->(Double,Double,Double) {
+            let h=yaw*Double.pi/180,v=pitch*Double.pi/180
+            let a=cos(h)*x-sin(h)*z,b=sin(h)*x+cos(h)*z
+            return (a,cos(v)*y-sin(v)*b,sin(v)*y+cos(v)*b)
+        }
+        func vanishing(_ x:Double,_ y:Double,_ z:Double)->Vec2? {
+            let q=viewVector(x,y,z);guard abs(q.2)>0.00001 else{return nil}
+            return Vec2(Double(camera.vp)+Double(camera.focal)*q.0/q.2,Double(camera.horizon)-Double(camera.focal)*q.1/q.2)
+        }
+        var lensGuide:String {
+            func vp(_ p:Vec2?)->String {guard let p else{return "at infinity (parallel)"};return "("+String(Int(p.x.rounded()))+","+String(Int(p.y.rounded()))+")"}
+            return "Host pinhole: yaw "+String(yaw)+"°, pitch "+String(pitch)+"°; axis VPs: street depth "+vp(vanishing(0,0,1))+", frontage "+vp(vanishing(1,0,0))+", vertical "+vp(vanishing(0,1,0))+". These are drafting evidence, never paint guide lines."
         }
         func corners(_ a:House)->[Vec2] {
             let x=Double(a.x),w=Double(a.width),h=Double(a.height),z=Double(a.z),d=Double(a.depth)
@@ -433,7 +462,7 @@ extension ArtStudio {
             }
             return out
         }
-        var probes:[Probe] {points(near)+points(middle)}
+        var probes:[Probe] {points(near)+points(middle)+lightProbes}
         var route:StudyGuide {
             func anchor(_ p:Vec2,_ id:String,_ ink:String)->StudyGuide.Anchor {.init(part:id,ink:ink,x:min(999,max(0,Int((p.x/1.6).rounded()))),y:min(999,max(0,Int((p.y/0.9).rounded()))))}
             func top(_ a:House)->StudyGuide.Anchor {let c=corners(a);return anchor((c[0]+c[1])*0.5,a.part,a.edge)}
@@ -443,7 +472,7 @@ extension ArtStudio {
             let c=camera
             guard (-300...300).contains(c.x),(8...36).contains(c.eye),(480...1500).contains(c.focal),(320...1280).contains(c.vp),(160...720).contains(c.horizon),
                   plan.parts.map(\.id)==[far.part,middle.part,near.part],plan.seams?.isEmpty != false,
-                  RGB.parse(far.ink) != nil,(-2000...2000).contains(far.x),(0...300).contains(far.y),(40...2000).contains(far.z) else {throw Problem("空间稿须使用有效的平视镜头及远中近三层。")}
+                  RGB.parse(far.ink) != nil,(-2000...2000).contains(far.x),(0...300).contains(far.y),(40...2000).contains(far.z) else {throw Problem("机位参数超出支持范围，或远中近建筑层无效。")}
             for a in [near,middle] {
                 guard (-600...600).contains(a.x),(35...1100).contains(a.z),(10...230).contains(a.width),(12...250).contains(a.depth),(10...180).contains(a.height),
                       let face=RGB.parse(a.front),let side=RGB.parse(a.side),let trim=RGB.parse(a.edge),!trim.near(face,48),!trim.near(side,48),
@@ -464,10 +493,12 @@ extension ArtStudio {
             }
             func hides(_ house:House,_ p:Vec2)->Bool {let v=corners(house);return inside(p,[v[0],v[1],v[7],v[6]]) || inside(p,[v[2],v[4],v[5],v[3]])}
             guard !hides(near,f),!hides(middle,f),!points(middle).contains(where:{hides(near,$0.p)}) else {throw Problem("前景体块会遮住已声明的可见地标或实测墙面，请在开画前重排。")}
+            if camera.angle != nil && c.eye>=min(near.height,middle.height)-2 {throw Problem("斜机位露出未登记的屋顶，不假设已有屋顶原画。")}
+            if let sun {try validateLight(sun);guard !lightProbes.contains(where:{$0.part==middle.part && hides(near,$0.p)}) else {throw Problem("前景会遮住中景雨篷光照证据。")}}
             try route.validate(.environment,plan.parts)
         }
         func shifted(right:Bool,plan:Plan)throws->Self {
-            try validate(plan);var n=self;n.camera.x+=right ? 8 : -8;try n.validate(plan)
+            try validate(plan);guard camera.angle==nil else {throw Problem("只从原始母版换机位。")};var n=self;n.camera.x+=right ? 8 : -8;try n.validate(plan)
             guard (camera.x<near.x)==(n.camera.x<near.x) else {throw Problem("该位移将越到建筑另一侧，不伪造新立面。")};return n
         }
         func sheet(_ part:String)->String {
@@ -476,13 +507,19 @@ extension ArtStudio {
             let v=corners(a)
             return "Host-projected actual canvas coordinates (do not paint construction lines). Top front left/right: "+fmt(v[0])+"/"+fmt(v[1])+"; visible corner top/foot "+fmt(v[2])+"/"+fmt(v[3])+"; receding side top/foot "+fmt(v[4])+"/"+fmt(v[5])+"; front plinth left/right "+fmt(v[6])+"/"+fmt(v[7])+". Real trims "+a.edge+". Interior native material patch samples (position and base pigment; retain natural small variation): "+points(a).filter{$0.normal==nil}.map{fmt($0.p)+" "+$0.ink}.joined(separator:", ")+". Maintain story-specific wear, texture, light and landmark identity; no sample dots."
         }
-        func cameraPlan(from old:Plan,right:Bool)throws->Plan {
-            let scene=try shifted(right:right,plan:old),guide=scene.route
+        func moved(right:Bool,angle:StreetAngle?,plan:Plan)throws->Self {
+            guard let angle else {return try shifted(right:right,plan:plan)}
+            try validate(plan);guard camera.angle==nil,right==(angle == .high) else {throw Problem("不组合任意机位或从衍生画稿继续推断。")}
+            var n=self;n.camera.angle=angle;n.camera.x+=right ? 6 : -6;n.camera.eye+=right ? 6 : -6
+            try n.validate(plan);guard (camera.x<near.x)==(n.camera.x<near.x) else {throw Problem("斜机位露出未画的另一侧。")};return n
+        }
+        func cameraPlan(from old:Plan,right:Bool,angle:StreetAngle?=nil)throws->Plan {
+            let scene=try moved(right:right,angle:angle,plan:old),guide=scene.route
             let parts=old.parts.map{p->Part in
                 let n=guide.nodes.first{$0.part==p.id}!
                 return .init(id:p.id,name:p.name,direction:"Redraw this same authored asset at the NEW camera. Source-only visual intent (discard any old screen coordinates): "+String(p.direction.prefix(160)),x:(n.x+5)/10,y:(n.y+5)/10)
             }
-            var plan=Plan(name:String(old.name.prefix(12))+(right ? " · 右机位":" · 左机位"),look:old.look,palette:old.palette,parts:parts)
+            var plan=Plan(name:String(old.name.prefix(12))+" · "+(angle?.label ?? (right ? "右机位":"左机位")),look:old.look,palette:old.palette,parts:parts)
             plan.street=scene;plan.proof=guide;try plan.validate(staged:true,canvas:(1600,900));try scene.validate(plan);return plan
         }
     }
@@ -492,7 +529,10 @@ extension ArtStudio.Street {
     func finding(_ id:Int)->ArtStudio.Verdict? {
         guard id>=3,probes.indices.contains(id-3) else{return nil}
         let q=probes[id-3],material=q.normal==nil
-        return .init(approved:false,target:q.part,issue:material ? .material:.perspective,x:Int((q.p.x/16).rounded()),y:Int((q.p.y/9).rounded()),observation:q.label+(material ? "的实画色、同向明暗或与母版的材质对照不符。":"的实际边缘未按锁定机位投影出现，或不是该部件的可见颜料。"))
+        let cast=material && id>=55
+        let issue:ArtStudio.Defect=cast ? .light:(material ? .material:.perspective)
+        let reason=cast ? "未在当前机位投影边界的正确一侧取得匹配的实际亮/暗色块。保持雨篷、原材质和另一侧不动。" : (material ? "的实画色、同向明暗或与母版的材质对照不符。":"的实际边缘未按锁定机位投影出现，或不是该部件的可见颜料。")
+        return .init(approved:false,target:q.part,issue:issue,x:Int((q.p.x/16).rounded()),y:Int((q.p.y/9).rounded()),observation:q.label+reason)
     }
     // Real half-resolution BGRA composite and matching leave-one-native-layer-out control.
     // For edges find the actual pigment AND contrast across the projected normal, not any nearby mark.
@@ -534,6 +574,15 @@ extension ArtStudio.Street {
                 if let old=reference[index],let now=swatches[index],old.near(now,24) {continue};failed.insert(index+3)
             }}
         }}
+        if !lightProbes.isEmpty {
+            for k in 0..<6 {
+                let shade=52+3*k+1,lit=shade+1
+                if let a=swatches[shade],let b=swatches[lit],b.value-a.value<18 {failed.insert(shade+3)}
+                if let reference {for i in [shade,lit] {
+                    if let old=reference[i],let now=swatches[i],old.near(now,24) {continue};failed.insert(i+3)
+                }}
+            }
+        }
         return failed.sorted()
     }
 }
@@ -544,5 +593,80 @@ extension ArtStudio.Draft {
         var copy=try Self(kind:kind,brief:brief,plan:plain,scope:scope,model:model,review:needsVisualPass,staged:refinementCursor != nil)
         copy.master=master;copy.refinementCursor=refinementCursor;copy.design=design;copy.publishedDocument=publishedDocument
         return copy
+    }
+}
+
+extension ArtStudio.Command {
+    var cameraMove:(right:Bool,angle:ArtStudio.StreetAngle?)? {
+        switch self {case let .shift(right):return (right,nil);case let .oblique(a):return (a == .high,a);default:return nil}
+    }
+}
+
+extension ArtStudio.Street {
+    struct Awning:Codable,Equatable {let from:Int,to:Int,height:Int,reach:Int,shade:String}
+    struct Sun:Codable,Equatable {let drift:Int,drop:Int,near:Awning,middle:Awning}
+    static let sunContract="""
+    For this explicitly lit street, also return street.sun={"drift":18,"drop":130,"near":{"from":15,"to":83,"height":90,"reach":6,"shade":"#755748"},"middle":{"from":14,"to":84,"height":90,"reach":6,"shade":"#786355"}}. frontLit must be true. These are illustrative values: place an actual projecting shop awning/cornice high on each front wall. from/to and height are percentages of that facade; reach is depth in decimetres toward the street/camera. One directional sun casts rays toward +Z and down: drift/drop are signed X/positive downward components per 100 units of +Z. Shadow and adjacent uncovered wall need distinct opaque actual pigments, not labels or locator dots. Keep original surface sample spots unobscured. Do not supply an angled camera or alternate view yourself.
+    """
+    struct ShadeLayout {
+        let canopy:[Vec2],shadow:[Vec2],tests:[Probe]
+    }
+    func shadeLayout(_ a:House,_ e:Awning,_ sun:Sun)->ShadeLayout {
+        let x=Double(a.x),w=Double(a.width),z=Double(a.z),y=Double(a.height)*Double(e.height)/100
+        let l=x+w*Double(e.from)/100,r=x+w*Double(e.to)/100,d=Double(e.reach)
+        let drift=d*Double(sun.drift)/100,drop=d*Double(sun.drop)/100
+        let c=[project(l,y,z),project(r,y,z),project(r,y,z-d),project(l,y,z-d)]
+        let b=[project(l,y,z),project(r,y,z),project(r+drift,y-drop,z),project(l+drift,y-drop,z)]
+        let u=c[2]-c[3],n=Vec2(-u.y,u.x)*(1/max(0.001,hypot(u.x,u.y)))
+        let gap=min(3.4,drop*0.31)
+        var tests=[Probe]()
+        for t in [0.2,0.5,0.8] {
+            let x0=l+(r-l)*t
+            tests.append(.init(part:a.part,ink:a.edge,label:"突出雨篷外缘",p:project(x0,y,z-d),normal:n))
+            tests.append(.init(part:a.part,ink:e.shade,label:"定向光投影内暗面",p:project(x0+drift,y-drop+gap,z),normal:nil))
+            tests.append(.init(part:a.part,ink:a.front,label:"同材质投影外亮面",p:project(x0+drift,y-drop-gap,z),normal:nil))
+        }
+        return .init(canopy:c,shadow:b,tests:tests)
+    }
+    var lightProbes:[Probe] {guard let sun else{return []};return shadeLayout(near,sun.near,sun).tests+shadeLayout(middle,sun.middle,sun).tests}
+    var referenceCount:Int {sun==nil ? 12:24}
+    // Convex footprint INCLUDING a margin in native pixels. Fail closed at silhouette grazes.
+    static func touches(_ p:Vec2,_ poly:[Vec2],margin:Double)->Bool {
+        var positive=false,negative=false
+        for i in poly.indices {let a=poly[i],b=poly[(i+1)%poly.count],d=b-a
+            let distance=((p.x-a.x)*d.y-(p.y-a.y)*d.x)/max(0.001,hypot(d.x,d.y))
+            positive = positive || distance>margin;negative = negative || distance < -margin
+        }
+        return !(positive && negative)
+    }
+    func validateLight(_ sun:Sun)throws {
+        guard frontLit,(-45...45).contains(sun.drift),(100...220).contains(sun.drop) else {throw ArtStudio.Problem("双立面需共同接受来自正面的有界定向光。")}
+        var curtains=[[Vec2]]()
+        for (a,e) in [(near,sun.near),(middle,sun.middle)] {
+            guard (5...35).contains(e.from),(65...95).contains(e.to),(58...94).contains(e.height),(3...14).contains(e.reach),
+                  let shade=RGB.parse(e.shade),let wall=RGB.parse(a.front),wall.value-shade.value>=35 else {throw ArtStudio.Problem("雨篷几何或同材质投影色差不足。")}
+            let drift=Double(e.reach)*Double(sun.drift)/100,drop=Double(e.reach)*Double(sun.drop)/100
+            guard Double(a.width)*Double(e.from)/100+drift>=1,Double(a.width)*Double(e.to)/100+drift<Double(a.width)-1,
+                  Double(a.height)*Double(e.height)/100-drop-min(3.4,drop*0.31)>1 else {throw ArtStudio.Problem("投影离开已登记的受光立面。")}
+            let q=shadeLayout(a,e,sun)
+            guard (q.canopy+q.shadow+q.tests.map(\.p)).allSatisfy({(16...1584).contains($0.x) && (16...884).contains($0.y)}) else {throw ArtStudio.Problem("雨篷或投影超出可测画面。")}
+            for k in 0..<3 {
+                let dark=q.tests[3*k+1].p,lit=q.tests[3*k+2].p
+                guard hypot(dark.x-lit.x,dark.y-lit.y)>=12,!Self.touches(dark,q.canopy,margin:4),!Self.touches(lit,q.canopy,margin:4),
+                      Self.touches(dark,q.shadow,margin:0),!Self.touches(lit,q.shadow,margin:4) else {throw ArtStudio.Problem("当前机位的明暗对照太窄或被篷面遮挡。")}
+            }
+            let forbidden=points(a).contains {p in Self.touches(p.p,q.canopy,margin:4) || Self.touches(p.p,q.shadow,margin:4)}
+            guard !forbidden else {throw ArtStudio.Problem("雨篷挡住该立面原有的登记材质或轮廓。")}
+            curtains.append(q.canopy)
+        }
+        let farPoint=project(Double(far.x),Double(far.y),Double(far.z))
+        guard !curtains.contains(where:{Self.touches(farPoint,$0,margin:4)}),
+              !(points(middle)+shadeLayout(middle,sun.middle,sun).tests).contains(where:{Self.touches($0.p,curtains[0],margin:4)}) else {throw ArtStudio.Problem("近景雨篷遮住中远景测点。")}
+    }
+    func lightSheet(_ id:String)->String? {
+        guard let sun,let a=[near,middle].first(where:{$0.part==id}) else{return nil}
+        let e=a.part==near.part ? sun.near:sun.middle,q=shadeLayout(a,e,sun)
+        func coords(_ v:[Vec2])->String {v.map{"("+String(Int($0.x.rounded()))+","+String(Int($0.y.rounded()))+")"}.joined(separator:" ")}
+        return "Construct a real projecting awning (four native corners in polygon order): "+coords(q.canopy)+". Cast shadow hitting the SAME front-wall material, four ordered native corners: "+coords(q.shadow)+". Paint its shaded base "+e.shade+" with actual light/shadow boundary, adjacent uncovered wall "+a.front+", an opaque natural rim "+a.edge+" on the canopy outer edge. Shadow behind awning; no arrows, guide lines or measuring dots."
     }
 }

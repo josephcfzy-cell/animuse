@@ -70,7 +70,7 @@ final class ArtStudioPreviewTests:XCTestCase {
         let parts=["far","middle","near"].map{ArtStudio.Part(id:$0,name:$0,direction:"walls",x:50,y:40)}
         var original=ArtStudio.Plan(name:"Street",look:"level",palette:["#FFFFFF","#282F38"],parts:parts)
         original.street=street;original.proof=street.route
-        func art(_ plan:ArtStudio.Plan,geometry:ArtStudio.Street)throws->ArtStudio.Draft {
+        func art(_ plan:ArtStudio.Plan,geometry:ArtStudio.Street,omitShadow:Bool=false)throws->ArtStudio.Draft {
             var d=try ArtStudio.Draft(kind:.environment,brief:"native test",plan:plan,scope:UUID(),model:"test",review:true,staged:true)
             func draw(_ part:ArtStudio.Part,_ marks:[[String:Any]])throws {
                 let data=try JSONSerialization.data(withJSONObject:["id":part.id,"name":part.name,"marks":marks])
@@ -83,6 +83,12 @@ final class ArtStudioPreviewTests:XCTestCase {
             for (i,a) in [geometry.middle,geometry.near].enumerated() {
                 let v=geometry.corners(a)
                 var marks:[[String:Any]]=[["path":path([v[0],v[1],v[7],v[6]],closed:true),"fill":a.front],["path":path([v[2],v[4],v[5],v[3]],closed:true),"fill":a.side]]
+                if let sun=geometry.sun {
+                    let e=a.part==geometry.near.part ? sun.near:sun.middle,q=geometry.shadeLayout(a,e,sun)
+                    if !omitShadow {marks.append(["path":path(q.shadow,closed:true),"fill":e.shade])}
+                    marks.append(["path":path(q.canopy,closed:true),"fill":a.side])
+                    marks.append(["path":path([q.canopy[3],q.canopy[2]],closed:false),"stroke":a.edge,"width":6])
+                }
                 for (a1,b1) in [(0,1),(2,3),(2,4),(6,7)] {marks.append(["path":path([v[a1],v[b1]],closed:false),"stroke":a.edge,"width":6])}
                 try draw(parts[i+1],marks)
             }
@@ -94,6 +100,17 @@ final class ArtStudioPreviewTests:XCTestCase {
         XCTAssertTrue(base.0.isEmpty);XCTAssertEqual(base.1.count,12);XCTAssertTrue(target.0.isEmpty)
         let stale=try art(alternate,geometry:street),bad=try await renderer.measurement(stale,reference:base.1)
         XCTAssertFalse(bad.0.isEmpty,"copying old screen positions must not pass a new camera")
+        var lit=street;lit.sun=try JSONDecoder().decode(ArtStudio.Street.Sun.self,from:Data(##"{"drift":18,"drop":130,"near":{"from":15,"to":83,"height":90,"reach":6,"shade":"#755748"},"middle":{"from":14,"to":84,"height":90,"reach":6,"shade":"#786355"}}"##.utf8))
+        var src=original;src.street=lit;src.proof=lit.route
+        let anchor=try await renderer.measurement(art(src,geometry:lit))
+        XCTAssertTrue(anchor.0.isEmpty);XCTAssertEqual(anchor.1.count,24)
+        for shot in [ArtStudio.StreetAngle.high,.low] {
+            let plan=try lit.cameraPlan(from:src,right:shot == .high,angle:shot),geometry=try XCTUnwrap(plan.street)
+            let correct=try await renderer.measurement(art(plan,geometry:geometry),reference:anchor.1)
+            XCTAssertTrue(correct.0.isEmpty)
+            let missing=try await renderer.measurement(art(plan,geometry:geometry,omitShadow:true),reference:anchor.1)
+            XCTAssertTrue(missing.0.contains(56),"an unpainted projected shadow cannot pass")
+        }
     }
     func testNativeMetalFogPreservesTransparentFirstStopAndMarkOpacity() throws {
         let json=##"{"id":"mist","name":"Fog","marks":[{"path":"M 0 0 L 256 0 L 256 256 L 0 256 Z","opacity":0.5,"gradient":{"kind":"linear","from":[0,0],"to":[1,0],"stops":[{"at":0,"color":"#AABBCC00"},{"at":1,"color":"#AABBCCFF"}]}}]}"##

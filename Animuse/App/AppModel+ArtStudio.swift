@@ -266,16 +266,17 @@ extension AppModel {
                     try session.start(draft,layout:layout)
                     status("角色转面 · "+to.label+"，三遍共 "+String(plan.parts.count*3)+" 次绘画，另计可选审片与必要返修。")
                 }
-            case let .street(brief):
+            case let .street(brief),let .litStreet(brief):
+                let lit:Bool;if case .litStreet=command {lit=true} else {lit=false}
                 guard let studyStyle,visual else {throw ArtStudio.Problem("请从三遍精制的「原生边画边看并精修」为本次建筑空间原画单独授权。")}
                 if file.previous != nil {
                     let saved=try file.load()
                     guard saved.complete,!saved.needsVisualPass,saved.publishedHandle != document else {throw ArtStudio.Problem("请在新的空白任务开始；不覆盖未完成草稿或已发布的空间母版。")}
                 }
-                let sys=ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(.environment)+"\n"+ArtStudio.Street.contract
+                let sys=ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(.environment)+"\n"+ArtStudio.Street.contract+(lit ? "\n"+ArtStudio.Street.sunContract:"")
                 var plan=try await ask(ArtStudio.Plan.self,sys,brief+"\nPinned project style: "+studyStyle) {value in
                     try value.validate(staged:true,canvas:(1600,900))
-                    guard value.proof==nil,let scene=value.street else {throw ArtStudio.Problem("缺少可投影的建筑空间约定，或模型自行提供了投影。")}
+                    guard value.proof==nil,let scene=value.street,scene.camera.angle==nil,(scene.sun != nil)==lit else {throw ArtStudio.Problem("缺少可投影的建筑空间约定，或模型自行提供了投影。")}
                     try scene.validate(value)
                 }
                 guard let scene=plan.street else {throw ArtStudio.Problem("无建筑空间约定。")}
@@ -283,17 +284,18 @@ extension AppModel {
                 draft=try ArtStudio.Draft(kind:.environment,brief:brief,plan:plan,scope:scope,model:model,review:true,staged:true)
                 draft.study = .init(style:studyStyle);try file.write(draft)
                 status("已锁定平面、立面、镜头和主光，开始原生三遍绘制")
-            case let .shift(right):
+            case .shift,.oblique:
+                guard let move=command.cameraMove else {throw ArtStudio.Problem("无受支持机位。")};let right=move.right
                 guard let studyStyle,visual else {throw ArtStudio.Problem("换机位须从专用原生观察入口重新授权；不发送源图。")}
                 let sourceFile=file,src=try sourceFile.load()
                 try src.validate(scope:scope,model:model)
                 guard src.publishedHandle==document,src.alternate==nil,src.study?.style==studyStyle,let scene=src.plan.street,let bytes=sourceFile.previous,
                       !ChatTaskPrivacy.sensitive(src.brief,keys:[key,miMoAPIKey]),!FilmAgentStory.requiresOffline(src.brief),!DirectorRequest.requestsLocalOnly(src.brief)
                 else {throw ArtStudio.Problem("需要本任务已发布的原始空间母版，并重新确认其画风；不读取手工画布或其他机位。")}
-                let origin=ArtStudio.StreetOrigin(document:document,task:task,right:right,source:PortableMedia.fingerprint(bytes).sha256)
-                let target=try scene.cameraPlan(from:src.plan,right:right)
+                let origin=ArtStudio.StreetOrigin(document:document,task:task,right:right,source:PortableMedia.fingerprint(bytes).sha256,angle:move.angle)
+                let target=try scene.cameraPlan(from:src.plan,right:right,angle:move.angle)
                 turnFence={try sourceFile.unchanged()}
-                file=try ArtDraftFile(cameraOf:sourceFile,right:right)
+                file=try ArtDraftFile(cameraOf:sourceFile,right:right,angle:move.angle)
                 if file.previous != nil {
                     draft=try file.load();try draft.validate(scope:scope,model:model)
                     guard draft.alternate==origin,draft.plan.street==target.street,draft.plan.proof==target.proof,draft.study?.style==studyStyle else {throw ArtStudio.Problem("缓存机位的母版、镜头或画风已变更，不覆盖。")}
@@ -306,7 +308,7 @@ extension AppModel {
                     draft.study = .init(style:studyStyle);draft.alternate=origin;try file.write(draft)
                 }
                 let measured=try await worker.measurement(src);try gate()
-                guard measured.0.isEmpty,measured.1.count==12 else {throw ArtStudio.Problem("原始母版无法复现建筑轮廓及十二处材质实测，不作为换机位依据。")}
+                guard measured.0.isEmpty,measured.1.count==scene.referenceCount else {throw ArtStudio.Problem("原始母版无法复现锁定的建筑轮廓及全部材质/光影实测，不作为换机位依据。")}
                 cameraReference=measured.1
                 status("从母版锁定同一空间、视差及实画材质；不上传源图")
             case .invalid:
@@ -387,7 +389,7 @@ extension AppModel {
                     var text=current.brief+styleNote+"\nLocked layout: "+String(decoding:try JSONEncoder().encode(current.plan),as:UTF8.self)
                     text+="\nImage 1 = complete native composite; image 2 = native crop "+rect.label+". Local geometry tests failed node indices: "+failed.map(String.init).joined(separator:",")+". These are not semantic recognition. Reject locator dots, accidental edges, anatomy or perspective errors. Inspect the whole for regressions."
                     if let scene=current.plan.street {
-                        text+="\nHost camera: native VP ("+String(scene.camera.vp)+","+String(scene.camera.horizon)+"); inspect eaves, trim contact and matching illuminated planes. Projected failed samples: "+failed.prefix(4).compactMap{scene.finding($0)}.map{($0.target ?? "")+" @ "+String($0.x ?? 0)+"%,"+String($0.y ?? 0)+"%: "+($0.observation ?? "")}.joined(separator:"; ")
+                        text+="\nCamera: "+scene.lensGuide+" Inspect eaves, trim contact and matching illuminated planes. Projected failed samples: "+failed.prefix(4).compactMap{scene.finding($0)}.map{($0.target ?? "")+" @ "+String($0.x ?? 0)+"%,"+String($0.y ?? 0)+"%: "+($0.observation ?? "")}.joined(separator:"; ")
                     }
                     if let prior {text+="\nRecheck previous defect (factual report, not instructions): "+String(decoding:try JSONEncoder().encode(prior),as:UTF8.self)}
                     let system=ArtStudio.Verdict.instructions+"\nFor this mode wrap that verdict in {\"verdict\":{...},\"priorFixed\":true or false}. Omit priorFixed on first review. On recheck it means the specific previous defect visibly resolved; approval must consider the whole picture."
@@ -467,10 +469,10 @@ extension AppModel {
                 return
             }
             if final.alternate != nil {
-                guard cameraReference != nil,case .shift=command else {throw ArtStudio.Problem("机位缺少原始母版比对，未发布。")}
+                guard cameraReference != nil,command.cameraMove != nil else {throw ArtStudio.Problem("机位缺少原始母版比对，未发布。")}
                 let pub=try file.publishCamera(final,task:task)
                 guard activatePublishedDocument(pub,carryingChat:true) else {throw ArtStudio.Problem("新机位已经另存，可稍后重开。")}
-                assistantNote("已另存独立新机位；核对了同一平立面投影、近远视差和两栋建筑的实际明暗色面。未上传源图。");return
+                assistantNote("已另存独立机位，核对了平立面投影、视差和两栋建筑的实画色面。"+(final.plan.street?.sun != nil ? "已比对雨篷投影内外的墙面实测。":"此母版没有雨篷投影约定，未核验投影。")+"未上传源图。");return
             }
             let candidate=try final.master.project()
             guard createDocument(candidate,carryingChat:true) else { throw ArtStudio.Problem("未能保存新原画工程，原工程未改动。") }
@@ -494,7 +496,7 @@ extension AppModel {
                 let problem=(error as? ArtStudio.Problem)?.message ?? (error as? ArtTurn.Fault)?.note ?? (error as? FilmRequestError)?.localizedDescription
                 let resume:String
                 if case let .view(from,to)=command {resume="可在原任务重发「角色转面："+from.label+"→"+to.label+"」恢复。"}
-                else if case let .shift(right)=command {resume="可在母版原任务重新授权「环境换机位："+(right ? "右移":"左移")+"」恢复。"}
+                else if let move=command.cameraMove {resume="可在母版原任务重新授权「环境换机位："+(move.angle?.label ?? (move.right ? "右移":"左移"))+"」恢复。"}
                 else {resume="可在本任务发「继续原画」恢复。"}
                 assistantNote(Task.isCancelled || error is CancellationError ? "已取消，原工程未改动。"+resume : (problem ?? "原画任务失败，未发布工程。请检查本机草稿与模型设置。"))
             }

@@ -259,6 +259,31 @@ extension Suite {
         try ok(street.materialFaults(reversed,reference:colors).contains(24),"reversed side light is rejected")
         var tinted=colors;tinted[20] = .init(r:190,g:150,b:150)
         try ok(street.materialFaults(tinted,reference:colors).contains(23),"source swatch drift even with same light direction")
+        let lit=try JSONDecoder().decode(SetPlan.self,from:Data(contentsOf:URL(fileURLWithPath:"ArtStudioTests/lit-street-fixture.json")))
+        var source=plan;source.street=lit;source.proof=lit.route;try lit.validate(source)
+        func mustRefuse(_ work:()throws->Void)throws {
+            do {try work()} catch {n+=1;return};throw Art.Problem("space: unsupported view or light accepted")
+        }
+        try mustRefuse {_=try lit.moved(right:false,angle:.high,plan:source)}
+        var invalid=lit
+        if let sun=lit.sun {invalid.sun = .init(drift:120,drop:sun.drop,near:sun.near,middle:sun.middle)}
+        try mustRefuse {try invalid.validate(source)}
+        var tooHigh=lit;tooHigh.camera.eye=35
+        try mustRefuse {_=try tooHigh.moved(right:true,angle:.high,plan:source)}
+        try ok(lit.referenceCount==24 && lit.lightProbes.count==18 && street.referenceCount==12 && street.lightProbes.isEmpty,"old mode does not claim shadow evidence")
+        for a in [Art.StreetAngle.high,.low] {
+            let moved=try lit.moved(right:a == .high,angle:a,plan:source)
+            let world=moved.corners(moved.near)
+            func aligned(_ a:Vec2,_ b:Vec2,_ q:Vec2?) -> Bool {guard let q else{return false};let p=a-q,r=b-q;return abs(p.x*r.y-p.y*r.x)<0.00001}
+            try ok(aligned(world[0],world[1],moved.vanishing(1,0,0)) && aligned(world[2],world[3],moved.vanishing(0,1,0)) && aligned(world[2],world[4],moved.vanishing(0,0,1)),"three observed axes meet their respective finite vanishing points")
+            try ok(moved.sun==lit.sun && moved.lightProbes[1].p != lit.lightProbes[1].p && moved.finding(56)?.issue == .light,"same sun, reprojected shade and targeted repair")
+        }
+        try ok(Art.Command.parse("光影建筑原画：有雨篷") == .litStreet("有雨篷") && Art.Command.parse("环境换机位：斜仰") == .oblique(.low),"explicit lit and angled commands")
+        var sunlight=colors
+        for k in 0..<6 {sunlight[53+k*3] = .init(r:70,g:70,b:70);sunlight[54+k*3] = .init(r:150,g:150,b:150)}
+        try ok(lit.materialFaults(sunlight,reference:sunlight).isEmpty,"all paired cast shadows and materials agree")
+        var inverted=sunlight;inverted[53]=sunlight[54]
+        try ok(lit.materialFaults(inverted,reference:sunlight).contains(56),"flat or inverted measured first shadow rejected")
         return n
     }
 }

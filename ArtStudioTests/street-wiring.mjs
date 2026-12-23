@@ -11,11 +11,11 @@ function checkStreet(read) {
  ok(a.includes("lines.append(street.sheet(part.id))")&&v.includes("plan.proof=scene.route"),"projected guide in native paint calls");
  ok(v.includes("let control=try frame(without")&&v.includes("Street.evidence(q,full:full,without:control")&&v.includes("for id in Set(proof.nodes"),"same leave-one-out render budget");
  ok(a.includes("contributes($0) && color($0).near(expected")&&a.includes("guard count>=17"),"directional ink and real material footprint");
- ok(v.includes("measured.1.count==12")&&v.includes("reference:cameraReference")&&a.includes("old.near(now,24)"),"source-target real material comparison");
+ ok(v.includes("measured.1.count==scene.referenceCount")&&v.includes("reference:cameraReference")&&a.includes("old.near(now,24)"),"source-target real material comparison");
  ok(pipe.includes("draft.plan.street?.finding($0)")&&pipe.includes("hooks.protect(draft,candidate,window)")&&pipe.includes("faults.isSubset(of:$0)"),"old protected local rollback extended");
- ok(v.includes("file=try ArtDraftFile(cameraOf:sourceFile,right:right)")&&disk.includes("street-right.json")&&disk.includes("library.stagePublication")&&disk.includes("completeFileProtectionUntilFirstUserAuthentication"),"separate task scratch + reservation");
- ok(v.includes("let pub=draft.publishedHandle")&&v.includes("不重复调用模型")&&v.includes("cameraReference != nil,case .shift=command"),"cache and fresh-target fence");
- ok(disk.includes("PortableMedia.fingerprint(bytes).sha256==origin.source")&&disk.includes("ArtDraftFile(cameraOf:home,right:origin.right).url==url")&&read("ArtStudioTests/TurnDisk.swift").includes("camera reuses reservation after cold restart"),"cold reservation, target and exact source bound at publication");
+ ok(v.includes("file=try ArtDraftFile(cameraOf:sourceFile,right:right,angle:move.angle)")&&disk.includes("street-right.json")&&disk.includes("library.stagePublication")&&disk.includes("completeFileProtectionUntilFirstUserAuthentication"),"separate task scratch + reservation");
+ ok(v.includes("let pub=draft.publishedHandle")&&v.includes("不重复调用模型")&&v.includes("cameraReference != nil,command.cameraMove != nil"),"cache and fresh-target fence");
+ ok(disk.includes("PortableMedia.fingerprint(bytes).sha256==origin.source")&&disk.includes("ArtDraftFile(cameraOf:home,right:origin.right,angle:origin.angle).url==url")&&read("ArtStudioTests/TurnDisk.swift").includes("camera reuses reservation after cold restart"),"cold reservation, target and exact source bound at publication");
  ok(read("NativeTests/ArtStudioPreviewTests.swift").includes("testTwoStreetCamerasAreMeasuredFromNativePaint")&&read("ArtStudioTests/Run.swift").includes("try streetCases()"),"hosted native and Swift regressions registered");
  return n;
 }

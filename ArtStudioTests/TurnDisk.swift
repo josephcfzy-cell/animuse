@@ -89,6 +89,15 @@ enum ProjectStore {
         try check(!published.inserted && published.handle.id==pending.id && cached.publishedHandle==pending.id,"camera reuses reservation after cold restart")
         try check(try ArtDraftFile.read(home.url)==sourceBytes && wrongSlot.previous==nil && cached.alternate==origin,"independent left/right camera tasks preserve original exact bytes")
         try reject {_=try reopened.publishCamera(variant,task:task)}
+        var high=try ArtStudio.Draft(kind:.environment,brief:"storage",plan:street.cameraPlan(from:layout0,right:true,angle:.high),scope:scope,model:key,review:false,staged:true)
+        var bound=origin;bound.angle = .high
+        high.study = .init(style:"warm",reviews:1);high.alternate=bound;try fill(&high);high.refinementCursor=6
+        var elevated=try ArtDraftFile(cameraOf:home,right:true,angle:.high),lower=try ArtDraftFile(cameraOf:home,right:false,angle:.low)
+        try reject {_=try lower.publishCamera(high,task:task)}
+        try check(Set([reopened.url,elevated.url,lower.url,wrongSlot.url]).count==4,"all four camera reservations have distinct slots")
+        let extra=try elevated.publishCamera(high,task:task),read=try ArtDraftFile(cameraOf:home,right:true,angle:.high).load()
+        try check(read.publishedHandle==extra.handle.id && read.alternate?.angle == .high && extra.handle.id != published.handle.id,"new oblique survives reopen without colliding with a legacy truck")
+        try check(try ArtDraftFile.read(home.url)==sourceBytes && lower.previous==nil,"second camera does not touch source or another camera")
         print("PASS \(count) actual disk family/DocumentLibrary checks (cold resume, byte-preserved original, stale/mismatched contexts; no network).")
     }
 }

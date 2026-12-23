@@ -1,0 +1,57 @@
+{
+  "camera": {
+    "x": 0,
+    "eye": 16,
+    "focal": 850,
+    "vp": 800,
+    "horizon": 415
+  },
+  "near": {
+    "part": "near",
+    "x": -95,
+    "z": 130,
+    "width": 42,
+    "depth": 50,
+    "height": 44,
+    "edge": "#282F38",
+    "front": "#C79168",
+    "side": "#685147"
+  },
+  "middle": {
+    "part": "middle",
+    "x": -70,
+    "z": 265,
+    "width": 25,
+    "depth": 75,
+    "height": 55,
+    "edge": "#303440",
+    "front": "#C69E80",
+    "side": "#63554E"
+  },
+  "far": {
+    "part": "far",
+    "x": 16,
+    "y": 28,
+    "z": 470,
+    "ink": "#504550"
+  },
+  "frontLit": true,
+  "sun": {
+    "drift": 18,
+    "drop": 130,
+    "near": {
+      "from": 15,
+      "to": 83,
+      "height": 90,
+      "reach": 6,
+      "shade": "#755748"
+    },
+    "middle": {
+      "from": 14,
+      "to": 84,
+      "height": 90,
+      "reach": 6,
+      "shade": "#786355"
+    }
+  }
+}

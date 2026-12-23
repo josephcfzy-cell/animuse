@@ -26,8 +26,9 @@ struct ArtDraftFile {
     init(document:String,task:UUID) throws {
         url=try Self.location(document:document,task:task);previous=try Self.read(url)
     }
-    init(cameraOf base:ArtDraftFile,right:Bool)throws {
-        url=base.url.deletingPathExtension().appendingPathExtension(right ? "street-right.json":"street-left.json")
+    init(cameraOf base:ArtDraftFile,right:Bool,angle:ArtStudio.StreetAngle?=nil)throws {
+        let suffix=angle.map{"street-oblique-"+$0.rawValue+".json"} ?? (right ? "street-right.json":"street-left.json")
+        url=base.url.deletingPathExtension().appendingPathExtension(suffix)
         previous=try Self.read(url)
     }
     // Separate per-camera scratch, never replace the original source or a manual canvas.
@@ -37,8 +38,8 @@ struct ArtDraftFile {
         try src.validate(scope:final.scope,model:final.model);try final.validate(scope:final.scope,model:final.model)
         guard let bytes=home.previous,PortableMedia.fingerprint(bytes).sha256==origin.source,src.publishedHandle==origin.document,
               src.alternate==nil,let scene=src.plan.street,src.study?.style==final.study?.style,
-              try ArtDraftFile(cameraOf:home,right:origin.right).url==url,
-              try scene.shifted(right:origin.right,plan:src.plan)==final.plan.street else {throw ArtStudio.Problem("发布机位与源工程、任务或原始空间约定不符。")}
+              try ArtDraftFile(cameraOf:home,right:origin.right,angle:origin.angle).url==url,
+              try scene.moved(right:origin.right,angle:origin.angle,plan:src.plan)==final.plan.street else {throw ArtStudio.Problem("发布机位与源工程、任务或原始空间约定不符。")}
         if previous != nil {let saved=try load();guard saved.alternate==origin,saved.publishedHandle==nil else {throw ArtStudio.Problem("机位已发布或来源变化，未覆盖。")}}
         try write(final)
         let ru=url.appendingPathExtension("reservation"),library=ProjectStore.library
