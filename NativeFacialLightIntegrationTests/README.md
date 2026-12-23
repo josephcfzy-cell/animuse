@@ -1,0 +1,5 @@
+# Continuous form, facial landmarks and a live editable silhouette
+
+Run `SWIFTC=/path/to/swiftc NativeFacialLightIntegrationTests/run.sh`. An optional `SURFACE_ENGINE` selects an immutable source checkout. `SURFACE_OUTPUT` must point to an empty directory if retaining test output. Uses the repository's Linux librsvg/Cairo pixel test harness plus Pillow/NumPy; no provider calls, downloaded imagery, IPA build or Metal/device claim.
+
+Fixed model JSON, not showcase artwork: the production chat command/plan/draw/checkpoint/publish/editable-project/cold-reopen route must carry the three tools. The actual reopened project is narrowed by moving original target vertices via the same primitive the point editor uses. Independent geometry and pixel checks reject stale mask support, light on opaque foreground eyelash/microphone shapes, gaze edits outside the eye, lost gradient transitions, residual borrowers after source deletion, mutations to the original document and non-reversible edits. Only the software generates detailed facial geometry/gradients. This tests functional behavior, not facial beauty.

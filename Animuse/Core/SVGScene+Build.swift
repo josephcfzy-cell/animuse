@@ -20,7 +20,13 @@ extension SVGScene {
         let s = max(1e-6, fit / max(vb.width, vb.height))
         let m = AffineTransform.translation(opts.center) * AffineTransform.scale(s, s) * AffineTransform.translation(-vb.center)
         let b = Builder(doc: doc, m: m, scale: s, start: options.start, order: project.maxOrder + 10)
+        guard opts.liveMaterialTargets.isEmpty || (opts.strictArtwork && opts.surfacePainterStack && !opts.makeRig &&
+              opts.liveMaterialTargets.count <= 64 && Set(opts.liveMaterialTargets.values).count == opts.liveMaterialTargets.count &&
+              opts.liveMaterialTargets.allSatisfy({ clip, target in clip == "native-surface-" + target &&
+                  (1...40).contains(target.utf8.count) && SVGScene.TimedReader.validIdentifier(target) })) else { return Summary() }
+        b.liveMaterialTargets = opts.liveMaterialTargets
         let root = b.buildRoot(name: opts.rootName, painterStack: opts.strictArtwork && opts.surfacePainterStack)
+        guard b.usedLiveClips == Set(opts.liveMaterialTargets.keys) else { return Summary() }
         guard !doc.invalid, !doc.strict || b.clipEnd <= 3600 else { return Summary() }
         b.renumber(from: root)
         if options.makeRig { b.makeRig() }
@@ -52,6 +58,8 @@ extension SVGScene {
         var layers: [Layer] = []
         var clipEnd: Double = 0
         var remainingGeometry = 65_536, remainingDashWork = 131_072
+        var liveMaterialTargets: [String:String] = [:], usedLiveClips = Set<String>()
+        private var liveWrappers: [ObjectIdentifier:UUID] = [:]
         var indices = [UUID:Int]()
         var remainingKeys = 16_384, remainingPoints = 250_000
         var summary = Summary()
@@ -186,17 +194,51 @@ extension SVGScene {
                 entries.append((seq, tie, id))
                 tie += 1
             }
+            var previous: Node?, previousIDs=[UUID]()
             for c in node.children where !c.isDefs {
-                for id in buildNode(c) {
-                    entries.append((c.seq, tie, id))
-                    tie += 1
+                if let clip=c.clipID, let target=liveMaterialTargets[clip] {
+                    // Never use a display name as identity. The checked generated wrapper follows
+                    // the direct target sibling; its projected fill contour must be identical.
+                    guard let original=previous, original.rawID==target, previousIDs.count==1,
+                          !c.children.isEmpty, c.shapes.isEmpty, original.children.isEmpty,
+                          original.local == .identity, c.local == .identity, original.toUser == c.toUser,
+                          let i=index(previousIDs[0]), layers[i].kind == .vector, layers[i].art?.shapes.count==1,
+                          let visible=layers[i].art?.shapes.first, visible.gradient==nil,
+                          SVGParser.alpha(of:visible.fillHex)==1, visible.opacity==1, visible.strokeWidth==0,
+                          original.ownOpacity==1, original.clipID==nil, original.shapes.count==1,
+                          let raw=original.shapes.first, raw.local == .identity,
+                          let outline=doc.clips[clip]?.shapes, outline.count==1,
+                          (3...4096).contains(outline[0].commands.count), outline[0].commands.last == .close,
+                          outline[0].commands.filter({ if case .move = $0 {return true};return false }).count == 1,
+                          outline[0].commands.filter({$0 == .close}).count == 1, outline[0].toUser == .identity,
+                          outline[0].commands == SVGParser.shapeCommands(tag:raw.tag,attrs:raw.attrs),
+                          usedLiveClips.insert(clip).inserted else { doc.invalid=true; return [] }
+                    liveWrappers[ObjectIdentifier(c)] = previousIDs[0]
                 }
+                let built=buildNode(c)
+                for id in built { entries.append((c.seq,tie,id));tie+=1 }
+                previous=c; previousIDs=built
             }
             entries.sort { $0.seq == $1.seq ? $0.tie < $1.tie : $0.seq < $1.seq }
             var ids = entries.map { $0.id }
             for id in ids { if let i = index(id) { layers[i].parentID = parentID } }
             if !doc.strict { ids = collapseSwitches(ids, owner: node) }
-            if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: doc.localArtworkFrames ? .identity : (doc.strict ? node.toUser : node.toUser * node.local.inverted)) {
+            if let source = liveWrappers[ObjectIdentifier(node)] {
+                // No hidden contour copy. Every editable leaf clips to the *same* real target UUID.
+                var remaining=ids, linked=0
+                while let id=remaining.popLast(), let i=index(id) {
+                    let row=layers[i]
+                    guard row.maskStencils.isEmpty else { doc.invalid=true; return [] }
+                    if row.kind == .vector && row.childIDs.isEmpty {
+                        layers[i].installMaskStack([MaskStencil(source:source,excludeStrokes:true)])
+                        layers[i].followsMaterialSurface=true; linked+=1
+                    } else if row.kind == .group && !row.childIDs.isEmpty {
+                        remaining.append(contentsOf:row.childIDs)
+                    } else { doc.invalid=true; return [] }
+                }
+                guard linked>0 else { doc.invalid=true; return [] }
+                summary.masks += 1
+            } else if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: doc.localArtworkFrames ? .identity : (doc.strict ? node.toUser : node.toUser * node.local.inverted)) {
                 applyMask(maskID, to: ids)
                 if doc.localArtworkFrames, let i = index(maskID) {
                     layers[i].parentID = parentID; ids.append(maskID)

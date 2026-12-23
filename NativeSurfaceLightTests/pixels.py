@@ -9,7 +9,7 @@ spec=importlib.util.spec_from_file_location("art_pixels",here/"ArtPipelineTests"
 a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)
 root=Path(sys.argv[1])
 def pixels(f):return a.pixels(ET.parse(f).getroot(),360,300)
-for k in ["formWash","celPlanes","edgeSheen"]:
+for k in ["formWash","celPlanes","edgeSheen","continuousForm"]:
     s=[]
     for dr in ["right","left"]:
         tag=k+"-"+dr;f=root/tag
@@ -34,3 +34,28 @@ for k in ["formWash","celPlanes","edgeSheen"]:
     if k=="edgeSheen":assert s[0]-s[1]>120,(k,s)
     else:assert s[0]>30 and s[1]<-30,(k,s)
     print(k,"reversing light direction",s)
+
+# Compare actual *persisted/re-rendered native* fills, not the emitted SVG or just a
+# path count. Each stripe crosses the same uninterrupted surface; omit foreground bars.
+import itertools
+for dr in ["right","left"]:
+    legacy=pixels(root/("formWash-"+dr)/"reopened.svg").astype("int16")
+    folder=root/("continuousForm-"+dr)
+    fresh=pixels(folder/"reopened.svg").astype("int16")
+    off=pixels(folder/"hidden.svg").astype("int16")
+    changed=pixels(folder/"stop-edited.svg").astype("int16")
+    editDelta=np.abs(changed-fresh).max(axis=2)
+    outside=np.asarray(Image.fromarray((off[:,:,3]==0).astype("uint8")*255).filter(ImageFilter.MinFilter(5)))>0
+    assert (editDelta>8).sum()>200 and not (editDelta[outside]>1).any()
+    assert not (editDelta[16:289,186:198]>1).any() and not (editDelta[87:96,1:353]>1).any()
+    def stats(img,y):
+        lanes=[img[y,65:182,:3],img[y,201:300,:3]]
+        steps=np.concatenate([np.abs(np.diff(l,axis=0)).max(axis=1) for l in lanes])
+        rgb=len(set(map(tuple,np.concatenate(lanes).tolist())))
+        plateau=max(sum(1 for _ in g) for l in lanes for _,g in itertools.groupby(map(tuple,l.tolist())))
+        return rgb,plateau,int(steps.max())
+    for y in [120,150,180]:
+        old=stats(legacy,y);new=stats(fresh,y)
+        assert new[0]>=2*old[0] and new[1]<=old[1]/2 and new[2]<=4 and old[2]>=7,(dr,y,old,new)
+        print("continuous native fill",dr,"row",y,"(distinct RGB, longest flat run, worst neighbor step)",old,"->",new)
+    print("single persisted gradient stop edit", dr, int((editDelta>8).sum()),"changed pixels, 0 tested leakage")

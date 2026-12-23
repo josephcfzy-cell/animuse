@@ -1,0 +1,5 @@
+# Native live material regression
+
+Run `LiveMaterialLinkTests/run.sh` with Swift, Python/NumPy and librsvg. This literal geometric test is not a model-produced art sample, Apple device test or aesthetic score. It sends an explicit trusted mapping of generated clip IDs to target source IDs to the same static SVG importer used by the FreeSVG master. A direct bare-SVG comparator keeps the old editable snapshot.
+
+The native point tool alters an owner anchor after import; a second case keys the same contour on the point-animation timeline and compares both endpoints pixel for pixel. The test writes and reopens native projects, exports real frames, compares the baseline, checks occlusion and verifies that the painted detail itself (not merely its clipping window) follows rigid layer/ancestor movement and a separately animated single rigid bone. Invalid smooth-skin links fail closed. A hidden/deleted owner never reveals unclipped paint. Invalid mappings, changed clip geometry, reordered/nonadjacent callers and dangerous direct single-leaf mask removal are rejected.

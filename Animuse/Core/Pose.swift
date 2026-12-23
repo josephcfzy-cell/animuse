@@ -538,6 +538,23 @@ public struct Pose {
             }
         }
         if project.layers.contains(where: { $0.pathFollow != nil }) { resolvePathFollows(localTransforms) }
+        // The clipping path comes from the original posed owner by UUID. In addition, carry
+        // the editable material itself with the owner's rigid frame. Strip the common parent
+        // placement exactly once (including inherited shear/mirror), before camera projection.
+        for row in project.layers where row.followsMaterialSurface == true {
+            guard let owner=LiveMaterialLink.source(of:row,lookup:layerAt),
+                  let common=owner.parentID, let parent=layerTransform[common],
+                  var surface=layerTransform[owner.id], let paint=layerTransform[row.id],
+                  abs(parent.a*parent.d-parent.b*parent.c)>1e-10,
+                  inheritedOpacity(owner)>0.000001 else {layerOpacity[row.id]=0;continue}
+            if let bone=owner.boundBoneIDs.first {
+                guard !inactiveBoneIDs.contains(bone), boneWorld[bone] != nil else {layerOpacity[row.id]=0;continue}
+                surface=surface * skinMatrix(forBone:bone) * (owner.rigidBindOffset ?? .identity)
+            }
+            let result=surface * parent.inverted * paint
+            guard result.array.allSatisfy(\.isFinite) else {layerOpacity[row.id]=0;continue}
+            layerTransform[row.id]=result
+        }
         let cam = project.camera
         let zoom = cam.zoom.value(at: t)
         if (cam.useTrackCenter || !cam.x.isEmpty || !cam.y.isEmpty) && !(cam.x.isEmpty && cam.y.isEmpty) {

@@ -4,7 +4,7 @@ import Foundation
 /// not an asset: the caller must bind its result to the named visible source silhouette.
 /// The normal field is an analytic form proxy, not inferred anatomy or scene lighting.
 enum NativeSurfaceLight {
-    enum Kind: String, Codable, Equatable { case formWash, celPlanes, edgeSheen }
+    enum Kind: String, Codable, Equatable { case formWash, celPlanes, edgeSheen, continuousForm }
     struct Recipe: Codable, Equatable {
         var id: String, kind: Kind, target: String
         var region, key: [Double]
@@ -45,7 +45,7 @@ enum NativeSurfaceLight {
     }
     struct Issue:LocalizedError {let message:String;init(_ s:String){message=s};var errorDescription:String?{message}}
     static let instructions = """
-    surfaceLights (optional group array): an authored surface receives locally calculated native shading, NOT an image or an automatic character. Example: {"id":"cheek-key","kind":"formWash","target":"face-plane","region":[260,270,320,430],"key":[-0.8,-0.6],"palette":["#563F57","#CE8580","#FBD7AB"],"strength":0.82,"softness":0.75}. All eight fields required. target is a direct named, untransformed opaque filled path/rect/ellipse/circle/polygon in this SAME neutral group, with literal #RRGGBB fill, no stroke; never a nested shape, recipe, group or ID in another group. No separate surfaceBindings entry for a light. Region is the in-canvas [x,y,width,height] of the desired rounded lighting plane; both dimensions >=12px. key=[dx,dy] points TOWARD the projected light in canvas coordinates (negative y = above); each component -1...1, length >=0.1, software normalizes. palette=three literal #RRGGBB inks [shadow tint, reflected/bounce tint, key/specular tint]; strength 0.05...1, softness 0...1. formWash produces a broad rounded shadow/key transition and cooler/warm return; celPlanes makes a few hard-edged planes with a controlled terminator and bounce; edgeSheen places a tapered specular crescent on the light-facing edge of the region's elliptic form, NOT a silhouette outline. Choose the region as carefully as the lamp; a misaligned region cannot infer anatomical form. Avoid glazing eyes, seams or near objects: author them later in the same stack. Reuse the same key across touching planes where light should agree. Do not send generated polygons. IDs start lowercase a-z then lowercase letters, digits or hyphens (1...40 chars).
+    surfaceLights (optional group array): an authored surface receives locally calculated native shading, NOT an image or an automatic character. Example: {"id":"cheek-key","kind":"continuousForm","target":"face-plane","region":[260,270,320,430],"key":[-0.8,-0.6],"palette":["#563F57","#CE8580","#FBD7AB"],"strength":0.82,"softness":0.75}. All eight fields required. target is a direct named, untransformed opaque filled path/rect/ellipse/circle/polygon in this SAME neutral group, with literal #RRGGBB fill, no stroke; never a nested shape, recipe, group or ID in another group. No separate surfaceBindings entry for a light. Region is the in-canvas [x,y,width,height] of the desired rounded lighting plane; both dimensions >=12px. key=[dx,dy] points TOWARD the projected light in canvas coordinates (negative y = above); each component -1...1, length >=0.1, software normalizes. palette=three literal #RRGGBB inks [shadow tint, reflected/bounce tint, key/specular tint]; strength 0.05...1, softness 0...1. PREFER continuousForm for skin, necks, gently turning cloth and broad environmental planes: three locally computed, continuously interpolated native gradient fills for the shadow-to-key turn, bounce and highlight. No stacked polygon bands. For an unclipped fade, fit region around the FULL target; the rectangular region is a hard work bound. formWash (legacy banded wash) produces a broad rounded shadow/key transition and cooler/warm return; celPlanes makes a few hard-edged planes with a controlled terminator and bounce; edgeSheen places a tapered specular crescent on the light-facing edge of the region's elliptic form, NOT a silhouette outline. Choose the region as carefully as the lamp; a misaligned region cannot infer anatomical form. Avoid glazing eyes, seams or near objects: author them later in the same stack. Reuse the same key across touching planes where light should agree. Do not send generated polygons. IDs start lowercase a-z then lowercase letters, digits or hyphens (1...40 chars).
     """
     private static func localKey(_ s:String)->Bool {
         let b=s.utf8
@@ -64,7 +64,7 @@ enum NativeSurfaceLight {
         var s=String(r);s=String(repeating:"0",count:places-s.count)+s
         while s.last=="0" {s.removeLast()};return "\(n/d)."+s
     }
-    static func expand(_ r:Recipe,canvasWidth:Int,canvasHeight:Int)throws->String {
+    private static func validate(_ r:Recipe,canvasWidth:Int,canvasHeight:Int)throws {
         guard (16...16384).contains(canvasWidth),(16...16384).contains(canvasHeight),
               localKey(r.id),localKey(r.target),r.id != r.target,
               r.palette.count==3,r.palette.allSatisfy(hexInk),r.region.count==4,r.region.allSatisfy(\.isFinite),
@@ -74,6 +74,13 @@ enum NativeSurfaceLight {
         let x=r.region[0],y=r.region[1],w=r.region[2],h=r.region[3]
         guard x>=0,y>=0,w>=12,h>=12,x+w<=Double(canvasWidth),y+h<=Double(canvasHeight),hypot(r.key[0],r.key[1])>=0.1
         else {throw Issue("Surface light needs an in-canvas region >=12px on both axes and a nonzero light direction.")}
+    }
+
+    /// Legacy path-only interface cannot represent new root-level paint definitions.
+    /// Fail closed rather than returning dangling url(#...) fills.
+    static func expand(_ r:Recipe,canvasWidth:Int,canvasHeight:Int)throws->String {
+        try validate(r,canvasWidth:canvasWidth,canvasHeight:canvasHeight)
+        let x=r.region[0],y=r.region[1],w=r.region[2],h=r.region[3]
         // Transform the direction into ellipse coordinates; after scaling back the
         // projected specular-axis displacement is parallel to the artist's camera-space key.
         let px=r.key[0]/w,py=r.key[1]/h,m=hypot(px,py),kx=px/m,ky=py/m
@@ -149,6 +156,8 @@ enum NativeSurfaceLight {
             }
         }
         switch r.kind {
+        case .continuousForm:
+            throw Issue("Continuous surface light requires its root gradient definitions; use paint().")
         case .formWash,.celPlanes:
             let wash=r.kind == .formWash
             let corners=[P(x,y),P(x+w,y),P(x+w,y+h),P(x,y+h)]
@@ -184,5 +193,74 @@ enum NativeSurfaceLight {
         }
         guard !pieces.isEmpty else{throw Issue("Projected light has no editable coverage in its region.")}
         return pieces.joined()
+    }
+}
+
+extension NativeSurfaceLight {
+    /// Reserved for the locally computed, root-level SVG definitions. Identifiers never
+    /// come from an external paint server or cross namespaces; the master rejects collisions.
+    static func definitionIDs(for r:Recipe)->[String] {
+        guard r.kind == .continuousForm else{return []}
+        return ["turn","bounce","crest"].map{"native-light-"+r.id+"-"+$0}
+    }
+
+    /// Editable native objects, not a prerendered plate: one directional gradient and two
+    /// radial glazes. Each decal ends at its region and is *additionally* silhouette-bound
+    /// by the production compositor. Only new, explicitly requested work uses this representation.
+    static func paint(_ r:Recipe,canvasWidth:Int,canvasHeight:Int)throws->(content:String,definitions:String) {
+        guard r.kind == .continuousForm else {
+            return (try expand(r,canvasWidth:canvasWidth,canvasHeight:canvasHeight),"")
+        }
+        try validate(r,canvasWidth:canvasWidth,canvasHeight:canvasHeight)
+        let x=r.region[0],y=r.region[1],w=r.region[2],h=r.region[3],s=r.softness
+        let ids=definitionIDs(for:r), k=r.key
+        let x0=Int(ceil(x*100)),y0=Int(ceil(y*100)),x1=Int(floor((x+w)*100)),y1=Int(floor((y+h)*100))
+        let d="M"+decimal(x0,2)+" "+decimal(y0,2)+"L"+decimal(x1,2)+" "+decimal(y0,2)+"L"+decimal(x1,2)+" "+decimal(y1,2)+"L"+decimal(x0,2)+" "+decimal(y1,2)+"Z"
+        // SVG objectBoundingBox is anisotropic. A linear *normal* transforms with the
+        // transposed scale, while a projected source position uses the inverse scale.
+        // Consequently a chosen 45° key stays 45° even on a tall, thin panel.
+        let nx=k[0]*w,ny=k[1]*h,amplitude=0.48/max(abs(nx),abs(ny)),dx=nx*amplitude,dy=ny*amplitude
+        let ux=k[0]/w,uy=k[1]/h,length=hypot(ux,uy),ax=ux/length,ay=uy/length
+        func unit(_ n:Double)->String { decimal(Int((max(0,min(1,n))*1000).rounded()),3) }
+        func smooth(_ n:Double)->Double {let f=min(1,max(0,n));return f*f*(3-2*f)}
+        func stops(_ count:Int,_ sample:(Double)->(String,Double))->String {
+            (0..<count).map{ j in
+                let t=Double(j)/Double(count-1),(pigment,opticalAlpha)=sample(t)
+                // Quantize opacity to its actual stored 8-bit stop value once. All
+                // intermediate pixel values are native interpolations, not painted steps.
+                let byte=(max(0,min(1,opticalAlpha*r.strength))*255).rounded()
+                return "<stop offset=\""+unit(t)+"\" stop-color=\""+pigment+"\" stop-opacity=\""+unit(byte/255)+"\"/>"
+            }.joined()
+        }
+        var defs="<linearGradient id=\""+ids[0]+"\" x1=\""+unit(0.5-dx)+"\" y1=\""+unit(0.5-dy)+"\" x2=\""+unit(0.5+dx)+"\" y2=\""+unit(0.5+dy)+"\">"
+        // A continuous shadow rolloff uncovers the actual base pigment. A quiet direct
+        // return at the bright end shares the key hue with the separately editable crest.
+        // Duplicate neither offsets nor polygons; both central samples are transparent.
+        defs+=stops(17){ t in
+            if t<=0.5 {
+                let start=0.19*(1-s),u=(t-start)/(0.485-start)
+                return (r.palette[0],0.66*(1-smooth(u)))
+            }
+            let end=0.81+0.18*s,u=(t-0.5625)/(end-0.5625)
+            return (r.palette[2],0.31*smooth(u))
+        }
+        defs+="</linearGradient>"
+        func radial(_ id:String,_ centerX:Double,_ centerY:Double,_ radius:Double,_ pigment:String,_ fn:(Double)->Double)->String {
+            let open="<radialGradient id=\""+id+"\" cx=\""+unit(centerX)+"\" cy=\""+unit(centerY)+"\" r=\""+unit(radius)+"\">"
+            return open+stops(13){(pigment,fn($0))}+"</radialGradient>"
+        }
+        // A low-elevation return on the unlit shoulder, not an all-over white veil.
+        defs+=radial(ids[1],0.5-0.36*ax,0.5-0.36*ay,0.40+0.21*s,r.palette[1]){ t in
+            0.34*(1-smooth(t))
+        }
+        // Sum a broad diffuse lobe and narrower roughness-dependent sheen. At t=1
+        // both have dropped exactly to 0, without a visible outer bounding ring.
+        defs+=radial(ids[2],0.5+0.29*ax,0.5+0.29*ay,0.50+0.20*s,r.palette[2]){ t in
+            let diffuse=1-smooth(t),spec=max(0,1-t/(0.23+0.32*s))
+            return 0.53*diffuse+0.20*spec*spec*(3-2*spec)
+        }
+        let content=ids.map{"<path d=\""+d+"\" fill=\"url(#"+$0+")\"/>"}.joined()
+        guard content.utf8.count+defs.utf8.count<=8192 else{throw Issue("Continuous surface light exceeds paint budget.")}
+        return (content,defs)
     }
 }

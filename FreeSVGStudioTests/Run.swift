@@ -133,6 +133,7 @@ import Foundation
         let saved=try publishedSide.export(document:entry.handle.id,task:materialCtx.task)
         try check(try saved.master==reread && Data(contentsOf:publishedSide.sourceURL)==Data(expanded.utf8) && lib.openSnapshot(id:untouched.id).2==base,"published independent usable static SVG matches reopened editable project; original remains untouched")
         n+=try await surfaceCases()
+        n+=try await faceCases()
         print("PASS \(n) Free SVG Studio: real strict importer and disk publication, scripted model; no Metal or network.")
     }
 }

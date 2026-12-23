@@ -1803,6 +1803,9 @@ public struct Layer: Codable, Hashable, Identifiable {
         }
     }
     private(set) var maskStack: [MaskStencil]?
+    /// On native material leaves only. The sole fill-only mask is the original, visible
+    /// target layer UUID, never a name or separately stored copy of its silhouette.
+    var followsMaterialSurface: Bool?
     var jointPatch: JointPatchSpec?
     /// Absolute camera distance in metres; nil inherits the nearest placed ancestor.
     public var planeDistance: Double?
@@ -4394,6 +4397,13 @@ public struct Project: Codable, Hashable {
 
     public mutating func removeLayer(_ id: UUID) {
         var all = Set([id] + descendants(ofLayer: id))
+        // Deleting an actual surface cannot turn its generated clipped paint into unbounded art.
+        // Unrelated siblings, including any manually added non-material artwork, are preserved.
+        let material=layers.compactMap { l -> UUID? in
+            guard l.followsMaterialSurface == true, let owner=l.maskLayerID, all.contains(owner) else { return nil }
+            return l.id
+        }
+        all.formUnion(material)
         let dependent = layers.filter { $0.jointPatch.map { all.contains($0.source) } ?? false }
         for patch in dependent { all.insert(patch.id) }
         let lostGroups = Set(layers.lazy.filter { all.contains($0.id) }.flatMap { ($0.curvers ?? []).compactMap(\.sharedID) })
@@ -5496,6 +5506,7 @@ enum MaskStackEdit {
         else { throw Problem.target }
         let linked = Set(p.linkedSceneList.flatMap { $0.layers.values })
         guard !linked.contains(id) else { throw Problem.owner }
+        guard p.layers[i].followsMaterialSurface != true else { throw LiveMaterialLink.Problem }
         switch edit {
         case .clear:
             guard p.layers[i].memberMask?.seed != .stack else { throw MemberMask.Problem.seed }
@@ -5662,6 +5673,7 @@ enum ProjectFile {
     }
 
     static func validate(_ project: Project) throws {
+        try LiveMaterialLink.validate(project)
         for layer in project.layers {
             if let ps = layer.particle, let curve = ps.curve {
                 guard layer.kind == .particle, layer.art?.isEmpty == false, curve.valid(for:ps) else {
@@ -6417,5 +6429,41 @@ extension Project {
         draft.layers[i].effects = effects.isActive ? effects : nil
         try ProjectFile.validate(draft)
         self = draft
+    }
+}
+
+
+// Checked both when opening/mutating a document and on the live render path; a bad,
+// dangling or stripped ordinary mask never exposes the underlying overpaint.
+enum LiveMaterialLink {
+    struct Failure: LocalizedError {
+        var errorDescription: String? { "原生材质依赖同组的实色矢量表面。不能单独清空材质蒙版或把它改成不支持的变形；请在原画母版返修绑定，或删除对应材质。" }
+    }
+    static let Problem=Failure()
+    static func source(of row: Layer, lookup: (UUID)->Layer?) -> Layer? {
+        guard row.followsMaterialSurface == true, row.kind == .vector, row.childIDs.isEmpty,
+              !row.hasVisualEffects, row.boundBoneIDs.isEmpty, row.jointPatch == nil,
+              let id=row.maskLayerID, row.id != id, let source=lookup(id), source.kind == .vector,
+              source.followsMaterialSurface != true, source.art?.isEmpty == false, source.childIDs.isEmpty,
+              source.maskStencils.isEmpty, source.jointPatch==nil, !source.hasVisualEffects,
+              source.boundBoneIDs.isEmpty || (source.boundBoneIDs.count==1 && source.bindingMode == .rigid),
+              !source.hasCurvers, source.warpCage == nil, source.pathFollow?.bend != true,
+              row.planeDistance==nil, row.planeTravel==nil, source.planeDistance==nil, source.planeTravel==nil,
+              row.maskStencils == [MaskStencil(source:id,excludeStrokes:true)], let common=source.parentID else { return nil }
+        var cursor=row.parentID, seen=Set<UUID>()
+        while let parent=cursor, seen.insert(parent).inserted, seen.count<=64 {
+            if parent==common { return lookup(common)?.kind == .group ? source:nil }
+            guard let l=lookup(parent), l.kind == .group, l.planeDistance==nil, l.planeTravel==nil else { return nil }
+            cursor=l.parentID
+        }
+        return nil
+    }
+    static func validate(_ p:Project)throws {
+        guard p.layers.contains(where:{ $0.followsMaterialSurface != nil }) else {return}
+        var rows=[UUID:Layer]()
+        for l in p.layers { guard rows.updateValue(l,forKey:l.id)==nil else {throw Problem} }
+        for l in p.layers where l.followsMaterialSurface != nil {
+            guard source(of:l,lookup:{rows[$0]}) != nil else {throw Problem}
+        }
     }
 }

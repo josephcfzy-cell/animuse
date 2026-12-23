@@ -20,6 +20,9 @@ public enum SVGScene {
         /// source masters can explicitly restore their old import semantics; native documents
         /// already on disk retain their existing tags and never get silently migrated.
         var surfacePainterStack = true
+        /// Only a checked native material master supplies these clip → *authored shape* IDs.
+        /// Generic static SVG and archived masters never infer a live link from a guessed prefix.
+        var liveMaterialTargets: [String:String] = [:]
         public var rootName = "svg scene"
         public init() {}
     }
