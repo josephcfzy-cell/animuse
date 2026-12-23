@@ -80,7 +80,7 @@ extension StudioChatTests {
         #endif
         guard let script = dynamicScripts.first(where: { path.contains("/dynamic-" + $0.id + "/") }) else { return "[]" }
         if script.id == "graph" || script.id == "refine" {
-            var body = request.httpBody ?? Data()
+            var body = fixtureUploadBody(request) ?? Data()
             if body.isEmpty, let stream = request.httpBodyStream {
                 stream.open(); defer { stream.close() }
                 var chunk = [UInt8](repeating:0,count:4096)
@@ -165,7 +165,12 @@ extension StudioChatTests {
 
 extension StudioChatTests {
     static func dynamicProof(session:URLSession) async throws -> Set<String> {
-        let base = try dynamicFixture(), required = Set(StudioDynamics.allCases.map(\.rawValue))
+        let base = try dynamicFixture()
+        // The retake repairs (IK plant, prop handoff, support and planted-root
+        // transition) need a posed character; NativeTests/CurveStudioAcceptanceTests
+        // proves those. Every other registered dynamics edit must be scripted here.
+        let retakeRepairs = Set([StudioDynamics.plant, .handoff, .support, .transition].map { $0.rawValue })
+        let required = Set(StudioDynamics.allCases.map(\.rawValue)).subtracting(retakeRepairs)
         var proven = required
         let out = ProcessInfo.processInfo.environment["ANIMUSE_DYNAMICS_EVIDENCE"].map { URL(fileURLWithPath:$0) }
         if let out {
@@ -266,7 +271,7 @@ extension StudioChatTests {
         let expected = try PlanParser.parse(gustWire)
         let local = try await builtin(prompt,p)
         guard let plain = StudioPhrases.plan(bare), let action = expected.actions.first,
-              let baseline = PreparedPlan(plain,project:p,at:0).editedProject else {
+              let baseline = PreparedPlan.baked(plain, project: p, at: 0).editedProject else {
             check(false,"missing spring baseline"); return
         }
         check(local.actions == expected.actions && StudioDynamics.spring.requiresExactRequest(action),"gust grammar")
@@ -281,7 +286,7 @@ extension StudioChatTests {
                        "4:10:360 9:16:-180","4:25:360","04:10:360","4:10:360:20"] {
             var invalid = expected; invalid.actions[0].text = tokens
             check(!StudioDynamics.spring.valid(invalid.actions[0]),"invalid gust contract")
-            check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"reject invalid gust atomically")
+            check(PreparedPlan.baked(invalid, project: p, at: 0).editedProject == nil,"reject invalid gust atomically")
         }
         for wire in [CloudProvider.openAI,.anthropic] {
             let endpoint = CloudPlanner(baseURL:"https://example.invalid/dynamic-gust/v1",apiKey:"fixture",model:"fixture",provider:wire,session:session)
@@ -391,7 +396,7 @@ extension StudioChatTests {
         check(StudioDeviceBrief.editorIntensity("cloth_bake",generated:.infinity).isInfinite,"do not turn invalid damping into valid default")
         let gain = "骨骼弹性 浮标 源 主动 平移 0到24帧 错帧0 增益0.01 质量1 刚度0 阻尼1 风0 重力0"
         if let model = StudioPhrases.plan(gain) {
-            let tx = PreparedPlan(model,project:p,at:0)
+            let tx = PreparedPlan.baked(model, project: p, at: 0)
             check(tx.report.items.first?.action.intensity == 0.01 && nearly(tx.editedProject?.bones[4].anim.x.value(at:1) ?? -1,0.64),"preserve registered lower spring limit through ActionApplier")
         } else { check(false,"spring low gain grammar") }
         for command in [
@@ -399,10 +404,10 @@ extension StudioChatTests {
             "布面烘焙 飘带 0到24帧 4x4 钉0,4 缝2 定帧8 断4 风0 重力120 外拉60 刚度0.55 阻尼20 地面0"
         ] {
             guard let plan = StudioPhrases.plan(command), plan.actions.count == 1 else { check(false,"missing cloth grammar"); continue }
-            let tx = PreparedPlan(plan,project:p,at:0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.report.items.first?.action == plan.actions.first && tx.editedProject?.layers[5].pointAnimation?.keys.count == 25,"typed damping retained at 0/20, no motion clamp")
             var invalid = plan; invalid.actions[0].intensity = 20.01
-            check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"reject damping before generic coercion")
+            check(PreparedPlan.baked(invalid, project: p, at: 0).editedProject == nil,"reject damping before generic coercion")
         }
         let rodPrompt = "刚体碰撞 赤球,金球 0到24帧 风0 重力0 反弹0 摩擦0 圆:1:80:0 圆:3:0:0 定长杆"
         let rodWire = #"[{"preset":"rigid_bake","target":"赤球","switchTo":"金球","shape":"rod","text":"circle:1:80:0 circle:3:0:0","from":0,"to":24,"x":0,"y":0,"value":0,"moveX":0}]"#
@@ -410,7 +415,7 @@ extension StudioChatTests {
         if let parsed = StudioPhrases.plan(rodPrompt) {
             check(parsed.actions == rodPlan.actions,"literal and model rod actions agree")
             let safe = StudioActions.checkedModelPlan(rodPlan,prompt:rodPrompt)
-            let tx = PreparedPlan(safe,project:p,at:0)
+            let tx = PreparedPlan.baked(safe, project: p, at: 0)
             for name in ["赤球","金球"] {
                 let track = tx.editedProject?.layers.first(where:{ $0.name == name })?.anim.x
                 check(track?.keys.count == 25 && nearly(track?.value(at:1) ?? 0,20),"model rod reaches actual coupled keys")
@@ -441,7 +446,7 @@ extension StudioChatTests {
         let spinPlan = try PlanParser.parse(spinWire)
         if let parsed = StudioPhrases.plan(spinCommand) {
             check(parsed.actions == spinPlan.actions,"signed spin local/wire grammar")
-            let tx = PreparedPlan(parsed,project:p,at:0)
+            let tx = PreparedPlan.baked(parsed, project: p, at: 0)
             let before = p.layers.first(where:{ $0.name == "赤球" })!
             let after = tx.editedProject?.layer(before.id)
             check(nearly(after?.anim.rotation.value(at:1) ?? 0,-180) &&
@@ -456,11 +461,11 @@ extension StudioChatTests {
         check(StudioActions.checkedModelPlan(live,prompt:exact.replacingOccurrences(of:"月,云",with:"云,月")).actions.isEmpty,"model cannot reorder mask sources")
         var bad = live
         bad.clearFirst = true
-        check(PreparedPlan(bad,project:p,at:0).failure != nil,"cannot clear before applying live edits")
+        check(PreparedPlan.baked(bad, project: p, at: 0).failure != nil,"cannot clear before applying live edits")
         bad = live
         bad.actions.removeLast()
         bad.actions.append(StudioTool.moho.action)
-        let effect = PreparedPlan(bad,project:p,at:0)
+        let effect = PreparedPlan.baked(bad, project: p, at: 0)
         check(effect.failure != nil && effect.effects.isEmpty && effect.editedProject == nil,"mixed picker and edit rejected")
         let malformed = [
             #"{"preset":"cloth_bake","target":"飘带","from":0,"to":24,"x":4,"y":4,"text":"0,4,4","size":2,"shape":"frame","value":8,"hold":5,"wind":0,"moveY":120,"moveX":60,"stiffness":0.55,"intensity":4,"floorY":0}"#,
@@ -509,7 +514,7 @@ extension StudioChatTests {
             "实时沿径 星 引导 轨迹 形状0 0到2秒 进度0到1 切线 偏角0 法向4 线性；沿径进度键 星 1秒 1.2 缓出"
         ] {
             guard let plan = StudioPhrases.plan(s), plan.actions.count == 2 else { check(false,"missing negative grammar \(s)"); continue }
-            let tx = PreparedPlan(plan,project:p,at:0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.report.items.first?.isOK == true && tx.failure != nil && tx.editedProject == nil && tx.effects.isEmpty,
                   "later error rolls back earlier edit: \(s)")
         }

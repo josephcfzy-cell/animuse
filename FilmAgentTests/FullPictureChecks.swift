@@ -40,7 +40,11 @@ extension FilmAgentTests {
         for frame in 0..<96 {
             // Hold at a cut on both sides (must not flag). Separately drop
             // part of a moving first shot and repeat a detailed image.
-            let motion = (28...37).contains(frame) ? 28 : (41...55).contains(frame) ? 41 : frame
+            // The second hold resumes from where it stopped. The palette
+            // repeats every eight steps, so jumping ahead by fifteen would
+            // put one alien frame between two identical neighbours, which is
+            // exactly the flash the audit must report.
+            let motion = (28...37).contains(frame) ? 28 : (41...55).contains(frame) ? 41 : frame > 55 ? frame-14 : frame
             for y in 0..<36 {
                 for x in 0..<64 {
                     let tile = ((x+motion*4)/8+y/6)%palette.count

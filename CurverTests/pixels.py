@@ -52,4 +52,5 @@ def run():
     assert not errors,errors
     print("PASS Node + librsvg","75 interactive HTML frames and 9 standalone SVGs: motion / width / warped mask / UV / fill")
 
-run()
+if __name__=="__main__":
+    run()

@@ -22,6 +22,7 @@ final class Session {
     var activeCanvasSnap: CanvasSnap.Preset = .off
     var pointSnapAxis: CanvasSnap.Axis = .xy
     var pointSnapDrag: CanvasSnap.PointDrag?
+    var correctPointPoseLayer: UUID?
     var usePointGuide: Bool { pointMode == .move && activeCanvasSnap != .off }
     var documentEpoch = UUID()
     var revision = 0

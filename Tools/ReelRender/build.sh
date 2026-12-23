@@ -11,10 +11,10 @@ if [[ "$(uname -s)" == Linux ]]; then
 else
     pkg-config --atleast-version=2.46 librsvg-2.0 || { echo 'Requires librsvg 2.46+ and Cairo.' >&2; exit 2; }
     read -r -a libs <<< "$(pkg-config --libs-only-L --libs-only-l librsvg-2.0 cairo gobject-2.0)"
-    flags+=("${libs[@]}")
+    flags+=(${libs[@]+"${libs[@]}"})
 fi
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" \
-    "${REEL_OPTIMIZATION:--O}" "${flags[@]}" \
+    "${REEL_OPTIMIZATION:--O}" ${flags[@]+"${flags[@]}"} \
     Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipReader,ZipWriter,FilmExposureRenderer,PortableMedia}.swift \
     Animuse/Export/{LayerCompArchive,FrameBitmap,FrameJPEG,FrameDelivery,StandaloneSVG,BatchProjectInput,BatchRenderQueue,BatchCheckpoint,FilmMasterMedia}.swift \
     Animuse/IO/DocumentLibrary.swift Tools/FrameRender/SVGHost.swift Tools/ReelRender/{CLI,Worker}.swift -o "$out"

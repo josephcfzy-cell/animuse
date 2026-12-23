@@ -95,7 +95,7 @@ extension StudioChatTests {
     }
     static func sound11Reply(_ request: URLRequest) -> String {
         guard let path = request.url?.path, let item = soundJobs.first(where: { path.contains("/sound11-" + $0.0 + "/") }) else { return "[]" }
-        var data = request.httpBody ?? Data()
+        var data = fixtureUploadBody(request) ?? Data()
         if data.isEmpty, let stream = request.httpBodyStream {
             stream.open(); defer { stream.close() }
             var b = [UInt8](repeating:0,count:4096)

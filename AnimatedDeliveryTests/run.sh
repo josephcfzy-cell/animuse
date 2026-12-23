@@ -12,12 +12,12 @@ if [[ "$(uname -s)" == Linux ]]; then
     flags+=(-Xlinker -l:librsvg-2.so.2 -Xlinker -l:libcairo.so.2 -Xlinker -l:libgobject-2.0.so.0)
 else
     read -r -a libraries <<< "$(pkg-config --libs-only-L --libs-only-l librsvg-2.0 cairo gobject-2.0)"
-    flags+=("${libraries[@]}")
+    flags+=(${libraries[@]+"${libraries[@]}"})
 fi
 sw="${SWIFTC:-swiftc}"
 "$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/{Core/AnimEncoders,Export/Exporter,AI/StudioSequence,App/AppModel+StudioHandoff,UI/StudioHandoffSheet}.swift
-"$sw" -swift-version 5 -module-cache-path "${ANIMATED_MODULE_CACHE:-$tmp/modules}" -j "${SWIFT_JOBS:-2}" "${flags[@]}" \
-    Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipWriter,ZipReader,PSDWriter,AnimEncoders}.swift \
+"$sw" -swift-version 5 -module-cache-path "${ANIMATED_MODULE_CACHE:-$tmp/modules}" -j "${SWIFT_JOBS:-2}" ${flags[@]+"${flags[@]}"} \
+    Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipWriter,ZipReader,PSDWriter,AnimEncoders,FilmExposureRenderer}.swift \
     Animuse/Export/{LayerCompArchive,FrameBitmap,FrameJPEG,FrameDelivery,StandaloneSVG}.swift \
     Tools/FrameRender/SVGHost.swift AnimatedDeliveryTests/{Koi,Checks}.swift -o "$tmp/check"
 "$tmp/check" "$out" "$tmp"

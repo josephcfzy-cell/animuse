@@ -81,7 +81,7 @@ extension StudioChatTests {
         if request.url?.path.contains("/editorial-turn-courier/") == true { return courierMotionWire }
         guard let path = request.url?.path,
               let job = editorialScripts.first(where:{ path.contains("/editorial-" + $0.id + "/") }) else { return "[]" }
-        var body = request.httpBody ?? Data()
+        var body = fixtureUploadBody(request) ?? Data()
         if body.isEmpty, let stream = request.httpBodyStream {
             stream.open(); defer { stream.close() }
             var bytes = [UInt8](repeating:0,count:4096)
@@ -426,7 +426,7 @@ extension StudioChatTests {
         }
         func reject(_ text:String,_ base:Project) throws {
             guard let plan = StudioPhrases.plan(text), !plan.actions.isEmpty else { check(false,"negative syntax " + text); return }
-            let tx = PreparedPlan(plan,project:base,at:0)
+            let tx = PreparedPlan.baked(plan, project: base, at: 0)
             check(tx.failure != nil && tx.editedProject == nil && tx.effects.isEmpty,"atomic denial " + text)
         }
         for suffix in ["母片插镜 镜1 源5 入0 长24 场次 风起","删除末骨 躯干","删除末骨 微笑","复制画稿 右影 改为 非法","调整层序 左影 下移","图层改名 左影 改为 右影","指定朝向 行走 成员 微笑 右侧","按位移转向 行走 驱动 躯干 0到1秒 阈值0.1","母片插镜 镜1 源0 入0 长24 场次 风起；母片混音 镜1 增益0.7 先入3 延出0 淡入2 淡出4"] {
@@ -474,13 +474,13 @@ extension StudioChatTests {
         check(staged.filmMaster?.sources.first?.pack == data && staged.filmMaster?.index(at:19)?.frame == 34 && staged.filmMaster?.index(at:19)?.source == 1,"reference only staged media")
         check(context.contains("staged source:frames:audio 1:96:false") && !context.contains("SECRET_STAGED") && !context.contains("隐私标题") && !context.contains(data.base64EncodedString()),"only editorial source numbers in remote prompt")
         let resize = try await builtin("画布尺寸 1920×1080",staged)
-        check(PreparedPlan(resize,project:staged,at:0).editedProject == nil,"external canvas dimensions frozen")
+        check(PreparedPlan.baked(resize, project: staged, at: 0).editedProject == nil,"external canvas dimensions frozen")
         var turn = try stageFixture()
         var dot = turn.layers[0]; dot.id = UUID(); dot.name = "远耳"; dot.order = turn.maxOrder + 1
         turn.layers.append(dot)
         let command = "透视转身 正面 到 侧面 0到1秒 转角90 交接0.5"
         let strict = try await builtin(command,turn)
-        check(PreparedPlan(strict,project:turn,at:0).editedProject == nil,"missing pair refuses to guess")
+        check(PreparedPlan.baked(strict, project: turn, at: 0).editedProject == nil,"missing pair refuses to guess")
         let permissive = try await builtin(command + " 允许遮挡",turn)
         check(StudioActions.checkedModelPlan(permissive,prompt:command).actions.isEmpty,"provider cannot assume occlusion")
         let baked = try await edited(command + " 允许遮挡",turn)
@@ -577,7 +577,7 @@ extension StudioChatTests {
                 check(StudioActions.checkedModelPlan(expected,prompt:head + " 保留动作").actions.isEmpty,
                       "no implicit one-sided accessories")
                 let strict = try await builtin(head + " 保留动作",p)
-                check(PreparedPlan(strict,project:p,at:0).editedProject == nil,"incomplete pairing is still atomic during gait")
+                check(PreparedPlan.baked(strict, project: p, at: 0).editedProject == nil,"incomplete pairing is still atomic during gait")
             }
             for provider in [CloudProvider.openAI,.anthropic] {
                 let url = "https://example.invalid/editorial-turn-" + (large ? "courier" : "motion") + "/v1"

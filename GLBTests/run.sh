@@ -13,7 +13,7 @@ if [[ "${GLB_ROBOT:-0}" == 1 ]]; then
     python3 -B GLBTests/robot.py "$work/textures"
     args+=("$work/textures")
 fi
-"$work/tests" "$out" "${args[@]}"
+"$work/tests" "$out" ${args[@]+"${args[@]}"}
 python3 -B GLBTests/readback.py "$out"
 if [[ -n "${GLB_VALIDATOR:-}" ]]; then
     node GLBTests/validate.cjs "$GLB_VALIDATOR" "$out"

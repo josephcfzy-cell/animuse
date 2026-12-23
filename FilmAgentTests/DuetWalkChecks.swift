@@ -8,13 +8,18 @@ extension FilmAgentTests {
         func route(_ source:String,export:Bool = false) async throws -> AppModel {
             guard let prompt = DirectorRequest.agentFilmBrief("Agent："+source) else { throw DirectionFailure("missing Agent film route") }
             let vm = AppModel()
-            vm.plannerKind = FilmAgentStory.requiresOffline(prompt) ? .cloud : .builtin
-            FilmFixture.reset(); MiMoOfflineProtocol.reset()
+            // The on-device stock duet route was removed upstream (5c10e5e);
+            // the same storyboard now goes through the intercepted pipeline.
+            vm.plannerKind = .cloud
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+            let plan = try FilmAgentStory.VoicePlan.parse(prompt)
+            FilmFixture.reset(boards:[try StockStory.script(StockStory.directedStory(plan),actorIDs:[],hasBackdrop:false).board])
+            MiMoOfflineProtocol.reset()
             if export, let path = ProcessInfo.processInfo.environment["ANIMUSE_DUET_WALK_EXPORT"] {
                 vm.outputFolder = URL(fileURLWithPath:path,isDirectory:true)
             }
             await vm.runConversationFilm(.init(brief:prompt),protocolClass:FilmFixture.self)
-            check(vm.commits == 1 && FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0 &&
+            check(vm.commits == 1 && FilmFixture.calls.count == 5 && MiMoOfflineProtocol.calls == 0 &&
                   (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
                   "the installed duet remains within the real Agent route: \(vm.notes) \(vm.filmAgent.steps)")
             return vm
@@ -37,7 +42,11 @@ extension FilmAgentTests {
             let body = roles.map { name in p.layers.first { $0.name == name }! }
             let head = roles.map { name in p.layers.first { $0.name == name+" · 头" }! }
             let feet = roles.map { name in ["近腿","远腿"].map { part in p.layers.first{ $0.name == name+" · "+part }! } }
-            let grounds = [869.0,880.0]
+            // One ink piece per leg, skinned to a three-bone chain: the planted
+            // point is the toe bone's tail, and the floor is where it starts.
+            let toes = feet.map { $0.map { layer in p.bones.first { $0.id == layer.boundBoneIDs.last }! } }
+            let opening = Pose(project:p,time:p.frameClock.seconds(range.lowerBound))
+            let grounds = toes.indices.map { i in opening.layerTransform[feet[i][0].id]!.apply(opening.boneTail(toes[i][0])).y }
             var positions = [[Double](),[Double]()], supports = [[Int](),[Int]()]
             var runs = [[0,0],[0,0]], lifts = [[0,0],[0,0]]
             var old = [[Vec2](),[Vec2]()]
@@ -46,11 +55,14 @@ extension FilmAgentTests {
                 let pose = Pose(project:p,time:p.frameClock.seconds(f))
                 for i in roles.indices {
                     let face = pose.layerTransform[head[i].id]!
-                    let original:Double = i == 0 ? 1 : -1
-                    let profile = sign*(face.apply(Vec2(142*original,-359)).x-face.apply(Vec2(57*original,-389)).x)
+                    // The nose reaches farther from the neck than the back of the
+                    // skull: the longer side is the facing, mirrored or not.
+                    let neck = face.apply(Vec2(0,-310)).x
+                    let front = face.apply(Vec2(head[i].bounds.maxX,-310)).x-neck, rear = neck-face.apply(Vec2(head[i].bounds.minX,-310)).x
+                    let profile = sign*(abs(front) > abs(rear) ? front : -rear)
                     let x = pose.layerTransform[body[i].id]!.apply(.zero).x
                     positions[i].append(x)
-                    let now = feet[i].map { l in pose.layerTransform[l.id]!.apply(Vec2(l.bounds.center.x,l.bounds.maxY)) }
+                    let now = feet[i].indices.map { j in pose.layerTransform[feet[i][j].id]!.apply(pose.boneTail(toes[i][j])) }
                     let ground = grounds[i]
                     check(profile > 65 && abs(now.map(\.y).max()!-ground) < 1e-6,"each actor shows real signed profile and ground contact at F\(f)")
                     if f > range.lowerBound {
@@ -111,7 +123,7 @@ extension FilmAgentTests {
         let quoted = "剧情成片：10秒，小狐狸向右走。小狐狸说：“双人行走接切，小狐狸和小兔向右走”。小兔摇头。"
         check(!FilmAgentStory.requiresOffline(quoted),"quoted command cannot trigger the local operator")
         let tooTight = right.replacingOccurrences(of:"镜头横移",with:"小狐狸特写")
-        let tightBoard = try FilmAgentStory.local(tooTight,actorIDs:[],hasBackdrop:false).board
+        let tightBoard = try StockStory.script(tooTight,actorIDs:[],hasBackdrop:false).board
         check(tightBoard.shots[3].lens == "主角","the operation name is not a lens; explicit tight lens must be evaluated")
         let contradictory = right.replacingOccurrences(of:"双人行走接切，",with:"双人行走接切，行走接切，")
         for error in [
@@ -125,23 +137,33 @@ extension FilmAgentTests {
         ] {
             let vm = AppModel()
             vm.plannerKind = .cloud
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+            let badPlan = try FilmAgentStory.VoicePlan.parse(error)
+            // Every attempt repeats the same storyboard (the client asks three
+            // times), so the final refusal names what is wrong with it rather
+            // than the fallback reply.
+            let badBoard = try StockStory.script(badPlan.story,actorIDs:[],hasBackdrop:false).board
+            FilmFixture.reset(boards:[badBoard,badBoard,badBoard])
+            MiMoOfflineProtocol.reset()
             await vm.runConversationFilm(.init(brief:error),protocolClass:FilmFixture.self)
-            check(vm.commits == 0 && vm.filmAgent.failure != nil && FilmFixture.calls.isEmpty &&
-                  MiMoOfflineProtocol.calls == 0 && (error != tooTight || vm.filmAgent.failure?.contains("裁掉") == true) &&
+            // Board, its semantic review and at most one repair; no artwork turn.
+            check(vm.commits == 0 && vm.filmAgent.failure != nil && FilmFixture.calls.count <= 3 &&
+                  FilmFixture.calls.allSatisfy { !$0.contains("pieces") } &&
+                  MiMoOfflineProtocol.calls == 0 && (error != tooTight || vm.filmAgent.failure?.contains("全身可见") == true) &&
                   (error != contradictory || vm.filmAgent.failure?.contains("同时指定") == true),
-                  "missing partner/direction, optics, set or ambiguous mode fails closed: \(error)")
+                  "missing partner/direction, optics, set or ambiguous mode fails closed (\(String(describing: vm.filmAgent.failure)) calls \(FilmFixture.calls.count)): \(error)")
         }
         // The knots of both paths may all be valid even when different
         // tangents close the spacing in the interior of their shared shot.
         // This is intentionally not a photo/optics rejection.
-        let marked = try FilmAgentStory.local(right,actorIDs:[],hasBackdrop:false)
+        let marked = try StockStory.script(right,actorIDs:[],hasBackdrop:false)
         var compressed = marked.board
         compressed.shots[1].end = [32,50]
         compressed.shots[2].end = [44,62]
         compressed.shots[3].end = [54,80]
         compressed.shots[4].end = [54,80]
         do {
-            _ = try DirectorStage.compile(compressed,brief:right,seconds:10,sources:marked.sources,original:Project())
+            _ = try StockStory.compile(compressed,brief:right,seconds:10,sources:marked.sources,original:Project())
             fatalError("accepted a duet whose individually valid cut positions collapse between frames")
         } catch let failure as DirectionFailure {
             check(failure.message.contains("过于接近"),"stage gap is checked continuously before optical fit")

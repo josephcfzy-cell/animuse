@@ -27,6 +27,11 @@ SWIFT
   echo '        fatalError("wrong export format")'
   echo '    }'
   echo '}'
+  # The sequence dispatch reads frame ranges with the phrase matcher; only
+  # that one matcher is compiled here, not the whole command catalogue.
+  echo 'enum StudioPhrases {'
+  sed -n -E '/^    static func match\(_ pattern: String, _ source: String\) -> \[String\]\? \{/,/^    }/p' Animuse/AI/StudioPhrases.swift
+  echo '}'
 } > "$work/Dispatch.swift"
 flags=(-I Tools/FrameRender/C)
 if [[ "$(uname -s)" == Linux ]]; then
@@ -34,9 +39,9 @@ if [[ "$(uname -s)" == Linux ]]; then
 else
     pkg-config --atleast-version=2.46 librsvg-2.0
     read -r -a libs <<< "$(pkg-config --libs-only-L --libs-only-l librsvg-2.0 cairo gobject-2.0)"
-    flags+=("${libs[@]}")
+    flags+=(${libs[@]+"${libs[@]}"})
 fi
-"$sw" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" "${flags[@]}" \
+"$sw" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" ${flags[@]+"${flags[@]}"} \
     Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,FilmExposureRenderer,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipWriter,ZipReader,PSD,PSDWriter}.swift \
     Animuse/Export/{LayerCompArchive,FrameBitmap,FrameJPEG,FrameDelivery,StandaloneSVG,PSDSequence,PSDLayerVisibility}.swift \
     Animuse/AI/StudioSequence.swift Tools/FrameRender/SVGHost.swift "$work/Dispatch.swift" PSDSequenceTests/Checks.swift -o "$work/check"

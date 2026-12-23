@@ -10,6 +10,7 @@ private final class StudioTransport: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        if serveFixtureModelListing() { return }
         guard let url = request.url, url.host == "example.invalid", request.httpMethod == "POST",
               let client else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
@@ -135,6 +136,42 @@ private final class StudioTransport: URLProtocol {
     }
 }
 
+#if compiler(>=6.2)
+/// Runs the harness's async jobs on threads with a generous stack.
+private final class RoomyExecutor: TaskExecutor, @unchecked Sendable {
+    private let lock = NSLock()
+    private var jobs: [UnownedJob] = []
+    private let signal = DispatchSemaphore(value: 0)
+
+    init(width: Int = max(4, ProcessInfo.processInfo.activeProcessorCount), stack: Int = 64 << 20) {
+        for _ in 0..<width {
+            let thread = Thread { [self] in
+                while true {
+                    signal.wait()
+                    lock.lock()
+                    let job = jobs.isEmpty ? nil : jobs.removeFirst()
+                    lock.unlock()
+                    job?.runSynchronously(on: asUnownedTaskExecutor())
+                }
+            }
+            thread.stackSize = stack
+            thread.qualityOfService = QualityOfService.userInitiated
+            thread.name = "Animuse.ChatHarness"
+            thread.start()
+        }
+    }
+
+    func enqueue(_ job: UnownedJob) {
+        lock.lock()
+        jobs.append(job)
+        lock.unlock()
+        signal.signal()
+    }
+
+    func asUnownedTaskExecutor() -> UnownedTaskExecutor { UnownedTaskExecutor(ordinary: self) }
+}
+#endif
+
 @main
 enum StudioChatTests {
     static var total = 0
@@ -154,7 +191,9 @@ enum StudioChatTests {
     }
     static func edited(_ text: String, _ p: Project, at: Double = 0) async throws -> Project {
         let plan = try await builtin(text, p)
-        let prepared = PreparedPlan(plan, project: p, at: at)
+        // The app's entry point: plan baking runs on a dedicated large stack. This top-level
+        // code runs on a 512 KB cooperative thread, where an IK plan overflows in debug builds.
+        let prepared = await PreparedPlan.prepareForEditor(plan, project: p, at: at)
         check(prepared.effects.isEmpty && prepared.failure == nil && prepared.editedProject != nil,
               "\(text) → \(plan.actions.map { $0.preset + ":" + $0.target }) / \(prepared.report.items.map { $0.status })")
         return prepared.editedProject ?? p
@@ -208,9 +247,24 @@ enum StudioChatTests {
     }
 
     static func main() async throws {
+        // Suite progress must stay visible when output is piped and a run ends early.
+        setvbuf(stdout, nil, _IOLBF, 0)
+        #if compiler(>=6.2)
+        // Swift's cooperative threads get 512 KB. A -Onone build of the offline
+        // planner needs more than that below this call chain, so give the whole
+        // harness room instead of picking stack sizes call by call.
+        try await withTaskExecutorPreference(RoomyExecutor()) { try await run() }
+        #else
+        try await run()
+        #endif
+    }
+
+    private static func run() async throws {
         #if ANIMUSE_CONTROLLER_HOST
         if ProcessInfo.processInfo.environment["ANIMUSE_VISEME_TAKE_ONLY"] == "1" {
+            diagnostic("BEGIN visemeTakeChat")
             try await visemeTakeChat()
+            diagnostic("END visemeTakeChat")
             precondition(failures.isEmpty,failures.joined(separator:"\n"))
             return
         }
@@ -263,7 +317,8 @@ enum StudioChatTests {
                      "autoweights", "modifier", "retime", "blend", "mask", "cutout"] {
             check(common.contains(name + ":"), "studio tool available to both model adapters: " + name)
         }
-        check(prompt.contains("lighthouse_bay"), "updated location available")
+        // Stock locations were removed outright; the model must not be offered them.
+        check(!prompt.contains("lighthouse_bay") && !prompt.contains("rain_night"), "removed stock locations are not offered")
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StudioTransport.self]
         let session = URLSession(configuration: config)
@@ -278,7 +333,7 @@ enum StudioChatTests {
                                      provider: provider, session: session)
             let base = MannequinFixture.project()
             let plan = try await model.plan(prompt: "躯干带动头部并缓慢运镜", context: PlannerContext(project: base))
-            let result = PreparedPlan(plan, project: base, at: 0)
+            let result = await PreparedPlan.prepareForEditor(plan, project: base, at: 0)
             check(result.failure == nil && result.effects.isEmpty && result.report.items.count == 4, "\(provider): complete native edit")
             if let p = result.editedProject {
                 check(nearly(p.bones[dst].anim.rotation.value(at: 0.6), 10), "\(provider): source rotation appears three frames later")
@@ -385,72 +440,149 @@ enum StudioChatTests {
             #"{"preset":"retime","from":0,"to":8,"value":2}"#
         ] {
             let raw = #"[{"preset":"marker","text":"not committed"},"# + bad + #",{"preset":"export","shape":"mp4"}]"#
-            let tx = PreparedPlan(try PlanParser.parse(raw), project: rig, at: 0)
+            let tx = PreparedPlan.baked(try PlanParser.parse(raw), project: rig, at: 0)
             check(tx.failure != nil && tx.editedProject == nil && tx.effects.isEmpty, "reject and roll back: \(bad)")
         }
         var ambiguous = rig
         MannequinFixture.insert(into: &ambiguous, position: Vec2(400, 0))
         let test = try await builtin("冻结骨骼 head", ambiguous)
-        check(PreparedPlan(test, project: ambiguous, at: 0).failure != nil, "ambiguous multi-actor target")
+        check(PreparedPlan.baked(test, project: ambiguous, at: 0).failure != nil, "ambiguous multi-actor target")
         let separate = try await edited("冻结骨骼 head#2；冻结图层 eyes#2", ambiguous)
         let heads = separate.bones.filter { $0.name == "head" }, pairs = separate.layers.filter { $0.name == "eyes" }
         check(heads.count == 2 && heads[0].anim.isEmpty && !heads[1].anim.isEmpty, "explicit second skeleton only")
         check(pairs.count == 2 && pairs[0].anim.isEmpty && !pairs[1].anim.isEmpty, "explicit second layer only")
         let fade = try PlanParser.parse(#"[{"preset":"raw","target":"head","opacity":0.25,"duration":1}]"#)
-        let faded = PreparedPlan(fade, project: rig, at: 0).editedProject
+        let faded = PreparedPlan.baked(fade, project: rig, at: 0).editedProject
         check(faded?.layer(headID)?.anim.opacity.keys.last?.value == 0.25 && faded?.bones[dst] == rig.bones[dst],
               "raw opacity reaches the layer rather than its same-named bone")
         let invalid = try PlanParser.parse(#"[{"preset":"raw","target":"eyes","switchTo":"999999999999999999"}]"#)
-        check(PreparedPlan(invalid, project: rig, at: 0).failure != nil, "raw switch index range checked")
+        check(PreparedPlan.baked(invalid, project: rig, at: 0).failure != nil, "raw switch index range checked")
         let oversized = "[" + Array(repeating: #"{"preset":"wave"}"#, count: 9).joined(separator: ",") + "]"
         check((try? PlanParser.parse(oversized)) == nil, "external planner respects eight-action limit")
+        diagnostic("BEGIN studioSetup")
         try await studioSetup(session: session)
+        diagnostic("END studioSetup")
+        diagnostic("BEGIN productionTools")
         try await productionTools(session: session)
+        diagnostic("END productionTools")
+        diagnostic("BEGIN productionBridge")
         try await productionBridge(session: session)
+        diagnostic("END productionBridge")
+        diagnostic("BEGIN professional")
         try await professional(session: session)
+        diagnostic("END professional")
+        diagnostic("BEGIN suite")
         try await suite(session: session)
+        diagnostic("END suite")
+        diagnostic("BEGIN projectCamera19")
         try await projectCamera19(session:session)
+        diagnostic("END projectCamera19")
+        diagnostic("BEGIN meshDepth20")
         try await meshDepth20(session:session)
+        diagnostic("END meshDepth20")
+        diagnostic("BEGIN marquee17")
         try await marquee17(session:session)
+        diagnostic("END marquee17")
         try bucketStudioTests()
         #if ANIMUSE_CONTROLLER_HOST
+        diagnostic("BEGIN bucketRing440")
         try await bucketRing440()
+        diagnostic("END bucketRing440")
+        diagnostic("BEGIN bucketMulti441")
         try await bucketMulti441()
+        diagnostic("END bucketMulti441")
+        diagnostic("BEGIN bucketSeam")
         try await bucketSeam()
+        diagnostic("END bucketSeam")
         #endif
         #if ANIMUSE_CONTROLLER_HOST
+        diagnostic("BEGIN linkedBucket28")
         try await linkedBucket28()
+        diagnostic("END linkedBucket28")
         #endif
+        diagnostic("BEGIN director")
         try await director(session: session)
+        diagnostic("END director")
+        diagnostic("BEGIN generatedCurveBridge")
         try await generatedCurveBridge()
+        diagnostic("END generatedCurveBridge")
         #if ANIMUSE_CONTROLLER_HOST
+        diagnostic("BEGIN liveIK26")
         try await liveIK26(session:session)
+        diagnostic("END liveIK26")
+        diagnostic("BEGIN segment17")
         try await segment17(session:session)
+        diagnostic("END segment17")
+        diagnostic("BEGIN holdFrames18")
         try await holdFrames18(session:session)
+        diagnostic("END holdFrames18")
+        diagnostic("BEGIN freehand19")
         try await freehand19(session:session)
+        diagnostic("END freehand19")
+        diagnostic("BEGIN inkFlow21")
         try await inkFlow21()
+        diagnostic("END inkFlow21")
+        diagnostic("BEGIN orderedTools20")
         try await orderedTools20()
+        diagnostic("END orderedTools20")
+        diagnostic("BEGIN toolFinder21")
         try await toolFinder21()
+        diagnostic("END toolFinder21")
         #endif
         #if ANIMUSE_CONTROLLER_HOST
+        diagnostic("BEGIN fileDeskController")
         try await fileDeskController(session:session)
+        diagnostic("END fileDeskController")
+        diagnostic("BEGIN renderPlanCases")
         try await renderPlanCases(session:session)
+        diagnostic("END renderPlanCases")
+        diagnostic("BEGIN studioRunCases")
         try await studioRunCases()
+        diagnostic("END studioRunCases")
         try await studioRunCases(viaTools:true)
+        diagnostic("BEGIN toolSession26")
         try await toolSession26()
+        diagnostic("END toolSession26")
+        diagnostic("BEGIN animationAgent33")
         try await animationAgent33()
+        diagnostic("END animationAgent33")
+        diagnostic("BEGIN stereoDeliveryAgent")
         try await stereoDeliveryAgent()
+        diagnostic("END stereoDeliveryAgent")
+        diagnostic("BEGIN agentFilmRouting33")
         try await agentFilmRouting33()
+        diagnostic("END agentFilmRouting33")
+        diagnostic("BEGIN mediaReviewCases")
         try await mediaReviewCases(session:session)
+        diagnostic("END mediaReviewCases")
+        diagnostic("BEGIN deskController")
         try await deskController(session:session)
+        diagnostic("END deskController")
+        diagnostic("BEGIN psdDelivery")
         try await psdDelivery(session:session)
+        diagnostic("END psdDelivery")
+        diagnostic("BEGIN pictureQCProof")
         try await pictureQCProof(session:session)
-        try await editorController()
+        diagnostic("END pictureQCProof")
+        diagnostic("BEGIN editorController")
+        // The film phase reports its own failures; an error escaping it must not end the whole run.
+        do { try await editorController() } catch { check(false,"editorController: \(error)") }
+        diagnostic("END editorController")
+        diagnostic("BEGIN videoFaceController")
         try await videoFaceController()
+        diagnostic("END videoFaceController")
+        diagnostic("BEGIN webController")
         try await webController(session:session)
+        diagnostic("END webController")
+        diagnostic("BEGIN professionalController")
         try await professionalController()
+        diagnostic("END professionalController")
+        diagnostic("BEGIN suiteController")
         try await suiteController()
+        diagnostic("END suiteController")
+        diagnostic("BEGIN taskConversation")
         try await taskConversation()
+        diagnostic("END taskConversation")
         #endif
         print("Studio chat: \(total - failures.count)/\(total) checks passed.")
         if !failures.isEmpty { exit(1) }
@@ -496,7 +628,7 @@ private extension StudioChatTests {
             let model = CloudPlanner(baseURL: "https://example.invalid/setup/v1", apiKey: "fixture", model: "unit",
                                      provider: provider, session: session)
             let plan = try await model.plan(prompt: "切到侧面、移焦到塔并让星星沿路径运动", context: context)
-            let tx = PreparedPlan(plan, project: p, at: 0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.effects.isEmpty && tx.report.items.count == 6 && tx.failure == nil, "\(provider): all six editor actions")
             guard let q = tx.editedProject else { check(false, "\(provider): no edit"); continue }
             check(Pose(project: q, time: 1).isVisible(q.layers[1]) && !Pose(project: q, time: 1).isVisible(q.layers[0]),
@@ -583,7 +715,7 @@ private extension StudioChatTests {
               carried.bones[0].anim.rotation.isEmpty && carried.bones[1] == p.bones[1],
               "root carries its bound art, without rotating or translating other actors")
         let half = try PlanParser.parse(#"[{"preset":"follow_path","target":"星星","switchTo":"stroke 1","duration":1,"from":0.25,"to":0.75,"ease":"linear"}]"#)
-        let part = PreparedPlan(half, project: p, at: 0).editedProject ?? p
+        let part = PreparedPlan.baked(half, project: p, at: 0).editedProject ?? p
         check(center(part, 0) == Vec2(140,100) && center(part, 1) == Vec2(140,180), "normalized subrange")
         var curve = p
         curve.layers[3].anim.x.setKey(time: 0, value: 35)
@@ -617,7 +749,7 @@ private extension StudioChatTests {
           {"preset":"follow_path","target":"纸飞机","switchTo":"航线","hint":"tangent","duration":3,"ease":"linear"}
         ]}
         """#)
-        let exampleTx = PreparedPlan(example, project: blank, at: 0)
+        let exampleTx = PreparedPlan.baked(example, project: blank, at: 0)
         if let e = exampleTx.editedProject {
             check(e.layers.count == 2 && e.layers[1].anim.rotation.keys.count == 91 && e.layers[1].anim.x.keys.count == 91,
                   "an entirely editor-generated SVG guide drives a named prop on a blank canvas")
@@ -637,11 +769,11 @@ private extension StudioChatTests {
         for input in ["新建骨架组 主角：正面", "让图层 星星 沿路径 stroke_1 移动并沿切线旋转，持续 2 秒；导出视频",
                       "导出所有项目到渲染队列", "批量导出 MP4", "刷新引用图层并导出", "batch render", "refresh reference layers"] {
             let plan = try await builtin(input, p)
-            let tx = PreparedPlan(plan, project: p, at: 0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.effects.isEmpty && tx.editedProject == nil, "never trigger a second action: \(input)")
         }
         let export = try await builtin("导出 MP4", p)
-        check(PreparedPlan(export, project: p, at: 0).effects.first?.shape == "mp4", "legacy explicit single-file request is preserved")
+        check(PreparedPlan.baked(export, project: p, at: 0).effects.first?.shape == "mp4", "legacy explicit single-file request is preserved")
         let negated = try await builtin("挥手，不要导出视频", p)
         check(!negated.actions.contains { $0.preset == "export" }, "negated export is not an export")
         let newProject = try PlanParser.parse(#"[{"preset":"project","text":"new","shape":"blank"}]"#)
@@ -684,7 +816,7 @@ private extension StudioChatTests {
             #"{"preset":"refresh_reference","target":"file:///example"}"#
         ] {
             let plan = try PlanParser.parse(#"[{"preset":"marker","text":"never commit"},"# + bad + "]")
-            let tx = PreparedPlan(plan, project: q, at: 0)
+            let tx = PreparedPlan.baked(plan, project: q, at: 0)
             check(tx.failure != nil && tx.effects.isEmpty && tx.editedProject == nil, "atomic refusal: \(bad)")
         }
         let plan = try await builtin("让图层 星星 沿路径 stroke_1 移动，持续 3 秒", p)
@@ -695,7 +827,7 @@ private extension StudioChatTests {
             Array(repeating: .line(.zero), count: 3000)
         ] {
             var invalid = p; invalid.layers[3].art?.shapes[0].commands = cmds
-            let tx = PreparedPlan(plan, project: invalid, at: 0)
+            let tx = PreparedPlan.baked(plan, project: invalid, at: 0)
             check(tx.failure != nil && tx.editedProject == nil, "bad or oversized guide refused")
         }
     }
@@ -724,7 +856,7 @@ private extension StudioChatTests {
             let model = CloudPlanner(baseURL: "https://example.invalid/editor/v1", apiKey: "fixture", model: "unit",
                                      provider: provider, session: session)
             let plan = try await model.plan(prompt: "预演打点、采集、引用动作、切图层组合和调混音", context: context)
-            let tx = PreparedPlan(plan, project: p, at: 0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(StudioReview.required(plan, explicit: false) && tx.effects.isEmpty && tx.failure == nil &&
                   tx.report.items.count == 8, "\(provider) new tools stage in one transaction: \(tx.report.items.map(\.status))")
             let id = UUID()
@@ -765,7 +897,7 @@ private extension StudioChatTests {
         check(explicit.preview && StudioReview.required(camera, explicit: explicit.preview) &&
               !StudioReview.required(camera, explicit: false), "old commands can opt in, don't silently change workflow")
         let action = try await builtin("导出 MP4", p)
-        let export = PreparedPlan(action, project: p, at: 0)
+        let export = PreparedPlan.baked(action, project: p, at: 0)
         check(StudioReview(export, original: p, epoch: UUID(), revision: 1, request: "导出 MP4", at: 0,
                            inChat: true, wasPlaying: true) == nil, "preview cannot execute I/O")
         let marked = try await edited("第 1 秒矢量点 stroke_1 0:1 锚点偏移 16,-8；第 2 秒记录形状 stroke_1", p)
@@ -837,7 +969,7 @@ private extension StudioChatTests {
             #"{"preset":"audio_clip","target":"1","shape":"mute"},{"preset":"export","shape":"mp4"}"#
         ] {
             let plan = try PlanParser.parse(#"[{"preset":"marker","text":"never commit"},"# + invalid + "]")
-            let tx = PreparedPlan(plan, project: sheet, at: 0)
+            let tx = PreparedPlan.baked(plan, project: sheet, at: 0)
             check(tx.failure != nil && tx.editedProject == nil && tx.effects.isEmpty,
                   "reject and roll back before preview \(invalid)")
         }
@@ -894,9 +1026,9 @@ private extension StudioChatTests {
             let requested = try await file.plan(prompt: request, context: context)
             check(requested.actions.first?.text == "allComps" && requested.actions.first?.hint == "float32",
                   "\(wire) sequence dispatch with precision and split")
-            check(PreparedPlan(requested, project: p, at: 0).failure != nil, "\(wire) no split on empty comp library")
+            check(PreparedPlan.baked(requested, project: p, at: 0).failure != nil, "\(wire) no split on empty comp library")
             var saved = p; try saved.addLayerComp(name: "台", isolating: [window.id])
-            let split = PreparedPlan(requested, project: saved, at: 0)
+            let split = PreparedPlan.baked(requested, project: saved, at: 0)
             check(split.failure == nil && split.editedProject == nil && split.effects.count == 1,
                   "\(wire) one recipe, no render/no mutation in preparation")
             for unwanted in ["导出 PNG", "导出 EXR", "导出 EXR P3", "不导出 EXR", "给我 MP4", "导出所有图层组合 EXR ACEScg"] {
@@ -970,12 +1102,12 @@ private extension StudioChatTests {
                                            ("导入 EXR","exr","")] {
             let plan = try await builtin(command, p)
             check(plan.actions.count == 1 && plan.actions.first?.shape == format && plan.actions.first?.target == profile &&
-                  PreparedPlan(plan, project: p, at: 0).effects.count == 1, "validated image request: \(command)")
+                  PreparedPlan.baked(plan, project: p, at: 0).effects.count == 1, "validated image request: \(command)")
         }
         let offline = CloudPlanner(baseURL: "", apiKey: "", model: "")
         for command in ["检查工程", "工具清单", "检查跟踪源", "检查矢量层", "检查图层 流光", "检查曝光表", "检查动作库"] {
             let read = try await offline.plan(prompt: command, context: PlannerContext(project: made))
-            let prepared = PreparedPlan(read, project: made, at: 0)
+            let prepared = PreparedPlan.baked(read, project: made, at: 0)
             let answer = prepared.effects.first.map { StudioDiscovery.answer($0, in: made) } ?? ""
             check(!answer.isEmpty && prepared.editedProject == nil && prepared.effects.count == 1, "offline local inspection: \(command)")
         }
@@ -996,7 +1128,7 @@ private extension StudioChatTests {
         for command in ["导出 PNG ACEScg","导出 EXR P3 及动画","不要导出 EXR","导出 EXR file:///tmp/out.exr","导入 EXR ../../private.exr",
                         "导出所有图层组合 PNG 32位","导出 PNG EXR","运动跟踪 片段 到 星星","曝光表 不存在 24 帧","液态形状 窗 -1 相减"] {
             let plan = try await builtin(command, p)
-            let tx = PreparedPlan(plan, project: p, at: 0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.effects.isEmpty && tx.editedProject == nil, "cannot degrade into unrelated action: \(command)")
         }
         for bad in [
@@ -1017,7 +1149,7 @@ private extension StudioChatTests {
             #"{"preset":"export","shape":"png"}"#
         ] {
             let plan = try PlanParser.parse(#"[{"preset":"cel_layer","target":"甲"},"# + bad + "]")
-            let tx = PreparedPlan(plan, project: p, at: 0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.failure != nil && tx.editedProject == nil && tx.effects.isEmpty, "rollback mixed bridge: \(bad)")
         }
         for missing in [#"[{"preset":"liquid_shape","shape":"normal"}]"#, #"[{"preset":"x_sheet","from":0,"shape":"reverse"}]"#,
@@ -1113,7 +1245,7 @@ extension StudioChatTests {
         let detached = try await edited("解除IK链 尾尖",noKey)
         check(StudioActions.bone("尾尖",in:detached)?.ikChain == nil && detached.bones.count == q.bones.count, "detach preserves independent handles")
         let retime = try PlanParser.parse(#"[{"preset":"retime","from":0,"to":4,"value":2}]"#)
-        if var shifted = PreparedPlan(retime,project:q,at:0).editedProject {
+        if var shifted = PreparedPlan.baked(retime, project: q, at: 0).editedProject {
             let chain = StudioActions.bone("尾尖",in:shifted)?.ikChain
             check(chain?.influence.keys.map(\.time) == [0,0.5] && chain?.cuts.map(\.time) == [1,1.5] && shifted.camera.multiplane?.camera3D?.orbitYaw.keys.last?.time == 1,
                   "retime camera, blend and handle switch together")
@@ -1165,7 +1297,7 @@ extension StudioChatTests {
             #"{"preset":"face_demo","target":"../x"}"#
         ] {
             let plan = try PlanParser.parse(#"[{"preset":"camera3d","shape":"key","switchTo":"yaw","value":8},"# + bad + "]")
-            let tx = PreparedPlan(plan,project:p,at:0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.editedProject == nil && tx.effects.isEmpty && tx.failure != nil,"atomic rejection: \(bad)")
         }
         for omitted in [
@@ -1179,19 +1311,19 @@ extension StudioChatTests {
                      "导出 Moho","导入 /tmp/x.moho","第2秒三维镜头推轨3度","不要生成一张透明背景的 PNG","生成一张透明背景的 PNG 再导出 GIF",
                      "导出当前帧 PNG 序列","预演面捕测试动作；导出 MP4"] {
             let plan = try await builtin(text,p)
-            let tx = PreparedPlan(plan,project:p,at:0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.effects.isEmpty && tx.editedProject == nil,"blocked: \(text)")
         }
         for tool in StudioTool.allCases {
             var bad = tool.action; bad.text = "external"
             var plan = PlanSpec(); plan.actions = [bad]
-            check(PreparedPlan(plan,project:p,at:0).failure != nil,"tool rejects payload: \(tool.rawValue)")
+            check(PreparedPlan.baked(plan, project: p, at: 0).failure != nil,"tool rejects payload: \(tool.rawValue)")
             plan.actions = [tool.action]
             check(StudioActions.checkedModelPlan(plan,prompt:"挥手").actions.isEmpty,"model cannot invent tool: \(tool.rawValue)")
         }
         var ambiguous = p
         ambiguous.layers.append(Layer(name:"窗",kind:.vector))
         let request = try await builtin("点群 窗 0 偏移 4,8",ambiguous)
-        check(PreparedPlan(request,project:ambiguous,at:0).failure != nil,"ambiguous layer fails before change")
+        check(PreparedPlan.baked(request, project: ambiguous, at: 0).failure != nil,"ambiguous layer fails before change")
     }
 }

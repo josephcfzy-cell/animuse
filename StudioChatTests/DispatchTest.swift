@@ -132,13 +132,15 @@ private final class DispatchTransport:URLProtocol {
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        // The Anthropic wire reads the model listing before its first request.
+        if serveFixtureModelListing() { return }
         Task { @MainActor in
             Self.calls += 1
             Self.hook?()
             do {
                 guard let url = request.url, url.host == "example.invalid", request.httpMethod == "POST",
                       url.pathComponents.count >= 4, let n = Int(url.pathComponents[1]),
-                      let data = request.httpBody,
+                      let data = fixtureUploadBody(request),
                       let body = try JSONSerialization.jsonObject(with:data) as? [String:Any],
                       body["model"] as? String == DispatchFixture.model,
                       let tools = body["tools"] as? [[String:Any]], tools.count == 1,

@@ -132,7 +132,13 @@ close(field.apply(Vec2(60,132)),Vec2(60,132))
 for i in 1...3 { try put([a + Vec2(1,0),b + Vec2(1,0)],[1,1],0,at:i) }
 try put([a + Vec2(1,0),b + Vec2(1,0)],[1,1],0,at:4)
 check(vm.project.layers[0].curvers?.count == 5)
-reject { try put(at:5) }
+// The per-layer limit is CurverTrack.capacity (raised from 5 for Moho parity):
+// fill to the limit, refuse one more, then step back to the five-track scene.
+for i in 5..<CurverTrack.capacity { try put([a + Vec2(1,0),b + Vec2(1,0)],[1,1],0,at:i) }
+check(vm.project.layers[0].curvers?.count == CurverTrack.capacity)
+reject { try put(at:CurverTrack.capacity) }
+for i in stride(from:CurverTrack.capacity - 1,through:5,by:-1) { try vm.removeCurver(layerID:id,index:i) }
+check(vm.project.layers[0].curvers?.count == 5)
 let five = try ProjectFile.decode(JSONEncoder().encode(vm.project))
 close(try CurverField(layer:five.layers[0],pose:Pose(project:five,time:0)).apply(Vec2(60,110)),Vec2(64,100))
 try vm.removeCurver(layerID:id,index:4)

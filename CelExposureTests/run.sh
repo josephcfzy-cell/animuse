@@ -8,7 +8,9 @@ out=$(cd "${1:-$work}" && pwd)
 sources=()
 "${SWIFTC:-swiftc}" -frontend -parse -target arm64-apple-ios17.0 Animuse/UI/{CelXSheet,CelExposureSheet}.swift UITests/CelExposureUITests.swift
 while IFS= read -r -d '' path; do sources+=("$path"); done < <(
-  find Animuse/{Core,Character,AI} -name '*.swift' ! -name FoundationModelsPlanner.swift -print0
+  # The AI sources reach three Export types (master recovery, batch queue and checkpoints).
+find Animuse/Core Animuse/Character Animuse/AI \
+    Animuse/Export/FilmMasterMedia.swift Animuse/Export/BatchRenderQueue.swift Animuse/Export/BatchCheckpoint.swift -name '*.swift' ! -name FoundationModelsPlanner.swift -print0
 )
 cat > "$work/main.swift" <<'SWIFT'
 import Foundation
@@ -34,7 +36,7 @@ awk '/^    func setSwitchIndex\(/ {on=1} on { print } on && /^    }/ {exit}' Ani
 awk '/^    func deleteSelected\(/ {on=1} on { print } on && /^    }/ {exit}' Animuse/App/AppModel+Editing.swift >> "$work/main.swift"
 echo '}' >> "$work/main.swift"
 cat CelExposureTests/Checks.swift CelExposureTests/MultiChecks.swift >> "$work/main.swift"
-"${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-3}" -o "$work/tests" "${sources[@]}" Animuse/App/AppModel+Cels.swift "$work/main.swift"
+"${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-3}" -o "$work/tests" ${sources[@]+"${sources[@]}"} Animuse/App/AppModel+Cels.swift "$work/main.swift"
 "$work/tests" "$out"
 node Examples/Cinema/frames.cjs "$out/CelStudy.html" 0 1 2 4 15 20 > "$work/frames.ndjson"
 python3 - "$work/frames.ndjson" "$out/cel-frames.json" <<'PY'

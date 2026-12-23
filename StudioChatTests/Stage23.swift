@@ -267,7 +267,7 @@ extension StudioChatTests {
             var invalid = a; invalid.svg = "<svg/>"
             check(!kind.valid(invalid),"23 canonical fields " + prompt)
             let checked = StudioActions.checkedModelPlan(plan,prompt:prompt)
-            let edit = PreparedPlan(checked,project:p,at:0)
+            let edit = PreparedPlan.baked(checked, project: p, at: 0)
             let epoch = UUID()
             var history = History()
             guard let tx = StudioReview(edit,original:p,epoch:epoch,revision:0,request:prompt,at:0,inChat:true,wasPlaying:false),
@@ -871,7 +871,7 @@ extension StudioChatTests {
         check(agent.read(inspect)["authored_total"] as? Int == 0,"Agent sees no prior mask")
         guard let plan = agent.prepare(prepare) else { check(false,"agent rejected exact composed text intent"); return }
         let edit = await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0)
-        check(agent.receive(edit,requested:plan)["ok"] as? Bool == true &&
+        check(AnimationAgent.Stage.receiving(&agent,prepared:edit,requested:plan)["ok"] as? Bool == true &&
               !agent.checkedAfterEdit && agent.sealed() == nil,"native apply runs privately")
         let observed = agent.read(inspect)
         let rows = observed["items"] as? [[String:Any]]
@@ -928,7 +928,7 @@ extension StudioChatTests {
         _ = denied.read(inspect)
         if let attempt = denied.prepare(prepare) {
             let staged = await PreparedPlan.prepareForEditor(attempt,project:denied.draft,at:0)
-            let receipt = denied.receive(staged,requested:attempt)
+            let receipt = AnimationAgent.Stage.receiving(&denied,prepared:staged,requested:attempt)
             let reason = receipt["error"] as? String ?? ""
             check(receipt["ok"] as? Bool == false && reason.contains("含文字") && reason.contains("光圈为 0") &&
                   denied.draft == before && denied.sealed() == nil,"Agent returns text-specific rejection without modifying the scene")
@@ -1048,7 +1048,7 @@ extension StudioChatTests {
               "Agent contract distinguishes supported eyes and unsupported sources")
         if let prepared = session.prepare(edit) {
             let draft = await PreparedPlan.prepareForEditor(prepared,project:session.draft,at:0)
-            let result = session.receive(draft,requested:prepared)
+            let result = AnimationAgent.Stage.receiving(&session,prepared:draft,requested:prepared)
             let verified = session.read(read)["stereo"] as? [String:Any]
             check(result["ok"] as? Bool == true && verified?["baseline_mm"] as? Double == 380 &&
                   verified?["convergence_m"] as? Double == 9 && verified?["layout"] as? String == "pair" &&
@@ -1067,7 +1067,7 @@ extension StudioChatTests {
         _ = try describe(&blurAgent)
         if let plan = blurAgent.prepare(edit) {
             let prepared = await PreparedPlan.prepareForEditor(plan,project:blurAgent.draft,at:0)
-            let result = blurAgent.receive(prepared,requested:plan)
+            let result = AnimationAgent.Stage.receiving(&blurAgent,prepared:prepared,requested:plan)
             let answer = blurAgent.read(read)
             _ = try StudioToolSession.Exchange(call:read,output:answer)
             let optics = answer["stereo"] as? [String:Any], lens = answer["multiplane"] as? [String:Any]
@@ -1099,7 +1099,7 @@ extension StudioChatTests {
         _ = try describe(&denied)
         if let plan = denied.prepare(edit) {
             let draft = await PreparedPlan.prepareForEditor(plan,project:denied.draft,at:0)
-            let rejected = denied.receive(draft,requested:plan)
+            let rejected = AnimationAgent.Stage.receiving(&denied,prepared:draft,requested:plan)
             check(rejected["ok"] as? Bool == false && (rejected["error"] as? String)?.contains("摄影景深") == true &&
                   denied.draft == incompatible && denied.sealed() == nil,"Agent returns exact native refusal, no failed change")
         } else { check(false,"Agent didn't reach native compatibility check") }
@@ -1194,7 +1194,7 @@ extension StudioChatTests {
             "action_json":#"{"preset":"multiplane","shape":"aperture","value":12}"#])
         if let plan = agent.prepare(apply) {
             let edited = await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0)
-            let result = agent.receive(edited,requested:plan)
+            let result = AnimationAgent.Stage.receiving(&agent,prepared:edited,requested:plan)
             let observed = agent.read(inspect)["multiplane"] as? [String:Any]
             let done = try StudioToolCall(id:"optic-done",name:"finish_task",arguments:[
                 "outcome":"complete","note":"核对传统景深、未设置摄影光圈"])
@@ -1275,7 +1275,7 @@ extension StudioChatTests {
                 let call = try edit(json)
                 guard let plan = agent.prepare(call) else { check(false,"dial step \(step) rejected"); return }
                 let draft = await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0)
-                let receipt = agent.receive(draft,requested:plan)
+                let receipt = AnimationAgent.Stage.receiving(&agent,prepared:draft,requested:plan)
                 _ = try StudioToolSession.Exchange(call:call,output:receipt)
                 guard let lookup = receipt["verify_with_inspect_bone_pose"] as? Object else {
                     check(false,"missing dial verification address \(receipt)"); return
@@ -1390,7 +1390,7 @@ extension StudioChatTests {
         let provided = try StudioToolCall(id:"write-pupil",name:"apply_edit",arguments:["action_json":json])
         guard let intention = agent.prepare(provided) else { check(false,"valid pupil Agent not prepared"); return }
         let compiled = await PreparedPlan.prepareForEditor(intention,project:agent.draft,at:0)
-        let receipt = agent.receive(compiled,requested:intention)
+        let receipt = AnimationAgent.Stage.receiving(&agent,prepared:compiled,requested:intention)
         check(receipt["ok"] as? Bool == true && receipt["verify_with_inspect_project"] is Object,
               "literal authorized command gives exact native verification address")
         _ = try checkTool("inspect_project",layers)
@@ -1472,7 +1472,7 @@ extension StudioChatTests {
             guard let plan = agent.prepare(call) else {
                 check(false,"Agent rejected correct optics step \(i)"); return
             }
-            let reply = agent.receive(await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0),requested:plan)
+            let reply = AnimationAgent.Stage.receiving(&agent,prepared:await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0),requested:plan)
             guard reply["ok"] as? Bool == true else { check(false,"joint optics native refusal: \(reply)"); return }
             script.append(("apply_edit",call.arguments))
             if i < 2 {
@@ -1562,7 +1562,7 @@ extension StudioChatTests {
         let literal = try edit(json)
         guard let plan = session.prepare(literal) else { check(false,"exact pupil group order refused before application"); return }
         let edits = await PreparedPlan.prepareForEditor(plan,project:session.draft,at:0)
-        let receive = session.receive(edits,requested:plan)
+        let receive = AnimationAgent.Stage.receiving(&session,prepared:edits,requested:plan)
         guard receive["ok"] as? Bool == true, let receipt = receive["verify_with_inspect_layer_pose"] as? Object else {
             check(false,"no exact group order witness \(receive)"); return
         }
@@ -1639,7 +1639,7 @@ extension StudioChatTests {
               agent.draft == original,"cannot strip explicit edge expansion")
         let opt = try editor(json)
         guard let plan = agent.prepare(opt) else { check(false,"Agent refused exact one-source physical expansion"); return }
-        let response = agent.receive(await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0),requested:plan)
+        let response = AnimationAgent.Stage.receiving(&agent,prepared:await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0),requested:plan)
         guard response["ok"] as? Bool == true,let receipt = response["verify_with_inspect_mask_stack"] as? Object else {
             check(false,"native grow witness not given \(response)"); return
         }
@@ -1693,7 +1693,7 @@ extension StudioChatTests {
         }
         let call = try editor(raw)
         guard let prepared = agent.prepare(call) else { check(false,"compound preparation refused"); return }
-        let got = agent.receive(await PreparedPlan.prepareForEditor(prepared,project:agent.draft,at:0),requested:prepared)
+        let got = AnimationAgent.Stage.receiving(&agent,prepared:await PreparedPlan.prepareForEditor(prepared,project:agent.draft,at:0),requested:prepared)
         guard let one = got["verify_with_inspect_mask_stack"] as? Object,
               let two = got["verify_with_inspect_mask_stack_page_2"] as? Object else {
             check(false,"missing compound receipts \(got)"); return
@@ -1776,7 +1776,7 @@ extension StudioChatTests {
               "Agent cannot substitute source or invert the requested flag")
         let tool = try edit(json)
         guard let plan = runner.prepare(tool) else { check(false,"literal optical member toggle declined"); return }
-        let receipt = runner.receive(await PreparedPlan.prepareForEditor(plan,project:runner.draft,at:0),requested:plan)
+        let receipt = AnimationAgent.Stage.receiving(&runner,prepared:await PreparedPlan.prepareForEditor(plan,project:runner.draft,at:0),requested:plan)
         guard let address = receipt["verify_with_inspect_mask_stack"] as? Dict else {
             check(false,"no addressed recipient: (receipt)"); return
         }
@@ -1807,7 +1807,7 @@ extension StudioChatTests {
         runner = AnimationAgent.Stage(project:extra,goal:goal,at:0)
         for (name,args) in script.dropLast(3) { _ = try read(name,args) }
         guard let multi = runner.prepare(tool) else { check(false,"ungated native multi-recipient case"); return }
-        let blocked = runner.receive(await PreparedPlan.prepareForEditor(multi,project:extra,at:0),requested:multi)
+        let blocked = AnimationAgent.Stage.receiving(&runner,prepared:await PreparedPlan.prepareForEditor(multi,project:extra,at:0),requested:multi)
         check(blocked["ok"] as? Bool != true && runner.draft == extra,"multiple recipients require native manual review; Agent never commits only one")
         await vm.sendChat("预演："+goal)
         if let local = vm.pendingStudioReview { vm.finishStudioReview(local,apply:true) }
@@ -1872,7 +1872,7 @@ extension StudioChatTests {
         check(runner.prepare(bad) == nil && runner.draft == source,"cannot silently apply fill-only stroke controls to a bitmap")
         let action = try edit(raw)
         guard let plan = runner.prepare(action) else { check(false,"valid raw PNG in a composed stack was refused"); return }
-        let receipt = runner.receive(await PreparedPlan.prepareForEditor(plan,project:source,at:0),requested:plan)
+        let receipt = AnimationAgent.Stage.receiving(&runner,prepared:await PreparedPlan.prepareForEditor(plan,project:source,at:0),requested:plan)
         guard let witness = receipt["verify_with_inspect_mask_stack"] as? Dict else {
             check(false,"bitmap mask tool skipped its native witness (receipt)"); return
         }
@@ -1962,7 +1962,7 @@ extension StudioChatTests {
             check(stage.prepare(wrong) == nil && stage.prepare(full) == nil && stage.draft == original,
                   "changing anchor, omitting scalar or replacing stack is not authorized")
             guard let action = stage.prepare(call) else { check(false,"Agent refused exact named mask operation"); return }
-            let out = stage.receive(await PreparedPlan.prepareForEditor(action,project:original,at:0),requested:action)
+            let out = AnimationAgent.Stage.receiving(&stage,prepared:await PreparedPlan.prepareForEditor(action,project:original,at:0),requested:action)
             guard let a = out["verify_with_inspect_mask_stack"] as? Obj,
                   let b = out["verify_with_inspect_mask_stack_page_2"] as? Obj else {
                 check(false,"missing two post-edit receipts: \(out)"); return
@@ -2079,7 +2079,7 @@ extension StudioChatTests {
         check([unsupported,substituted,fractional,missing,noDirection,wrongAxis,flipped,wrong].allSatisfy { stage.prepare($0) == nil } &&
               stage.draft == original,"reject unsupported angles/axis, missing required fields, or disagreeing intent/source")
         guard let ready = stage.prepare(intended) else { check(false,"Agent rejected exact reviewed register edit"); return }
-        let receipt = stage.receive(await PreparedPlan.prepareForEditor(ready,project:original,at:0),requested:ready)
+        let receipt = AnimationAgent.Stage.receiving(&stage,prepared:await PreparedPlan.prepareForEditor(ready,project:original,at:0),requested:ready)
         guard let witness = receipt["verify_with_inspect_mask_stack"] as? Obj else {
             check(false,"no addressed registration readback \(receipt)"); return
         }
@@ -2180,7 +2180,7 @@ extension StudioChatTests {
             check(try bad.allSatisfy{ stage.prepare(try write($0)) == nil } && stage.draft == original,
                   "wrong or absent axis, off-grid shift, overflow and wrong source never stage")
             guard let ready = stage.prepare(intended) else { check(false,"approved offset did not prepare"); continue }
-            let receipt = stage.receive(await PreparedPlan.prepareForEditor(ready,project:original,at:0),requested:ready)
+            let receipt = AnimationAgent.Stage.receiving(&stage,prepared:await PreparedPlan.prepareForEditor(ready,project:original,at:0),requested:ready)
             guard let witness = receipt["verify_with_inspect_mask_stack"] as? Obj else {
                 check(false,"offset did not return exact receiver witness: \(receipt)"); continue
             }

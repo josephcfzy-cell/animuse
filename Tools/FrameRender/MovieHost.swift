@@ -15,8 +15,12 @@ struct MovieHost {
     let ffprobe: URL
     private let format: String?
 
+    /// The first `name` on the caller's PATH, else the usual install roots.
     private static func binary(_ name:String) throws -> URL {
-        for root in ["/usr/bin","/opt/homebrew/bin","/usr/local/bin"] {
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let roots = path.split(separator:":",omittingEmptySubsequences:true).map(String.init) +
+            ["/usr/bin","/opt/homebrew/bin","/usr/local/bin"]
+        for root in roots {
             let url = URL(fileURLWithPath:root).appendingPathComponent(name)
             if FileManager.default.isExecutableFile(atPath:url.path) { return url }
         }

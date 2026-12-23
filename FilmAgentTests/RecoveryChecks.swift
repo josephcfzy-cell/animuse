@@ -20,23 +20,44 @@ private final class RecoveryFixture: URLProtocol {
     override func stopLoading() {}
 
     override func startLoading() {
-        guard let url = request.url, let client, url.absoluteString == "https://example.invalid/recovery/v1/messages",
-              request.httpMethod == "POST", request.value(forHTTPHeaderField:"x-api-key") == "token-test-only",
-              let data = request.httpBody, let payload = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
-              let system = payload["system"] as? String, system.hasPrefix(AnimuseTaskManual.cloud),
-              system.components(separatedBy: AnimuseTaskManual.heading).count == 2,
-              let messages = payload["messages"] as? [[String:String]],
-              let input = messages.first?["content"], payload["model"] as? String == "glm-5.4" else {
-            fatalError("Unexpected recovery request")
-        }
+        guard let url = request.url, let client else { fatalError("Unexpected recovery request: no url/client") }
+        guard url.absoluteString == "https://example.invalid/recovery/v1/messages" else {
+            fatalError("Unexpected recovery request url \(url.absoluteString)") }
+        guard request.httpMethod == "POST" else { fatalError("Unexpected recovery method \(String(describing: request.httpMethod))") }
+        guard request.value(forHTTPHeaderField:"x-api-key") == "token-test-only" else { fatalError("Unexpected recovery key") }
+        // URLSession hands the body to a registered protocol as a stream on
+        // this host; read it the way the film fixture does.
+        let data: Data
+        if let body = request.httpBody { data = body }
+        else if let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var buffer = [UInt8](repeating:0,count:4096), collected = Data()
+            while true {
+                let n = stream.read(&buffer,maxLength:buffer.count)
+                guard n >= 0, collected.count+n <= 512*1024 else { fatalError("recovery request stream invalid or oversized") }
+                if n == 0 { break }
+                collected.append(contentsOf:buffer.prefix(n))
+            }
+            data = collected
+        } else { fatalError("Unexpected recovery request: no body") }
+        guard let payload = try? JSONSerialization.jsonObject(with:data) as? [String:Any] else { fatalError("Unexpected recovery payload") }
+        guard let system = payload["system"] as? String, system.hasPrefix(AnimuseTaskManual.cloud) else {
+            fatalError("Unexpected recovery system prefix \(String((payload["system"] as? String)?.prefix(80) ?? "nil")) manualPrefix \(AnimuseTaskManual.cloud.prefix(40))") }
+        guard system.components(separatedBy: AnimuseTaskManual.heading).count == 2 else { fatalError("Unexpected recovery headings \(system.components(separatedBy: AnimuseTaskManual.heading).count)") }
+        guard let messages = payload["messages"] as? [[String:String]] else { fatalError("Unexpected recovery messages") }
+        guard let input = messages.first?["content"] else { fatalError("Unexpected recovery input") }
+        guard payload["model"] as? String == "glm-5.4" else { fatalError("Unexpected recovery model \(String(describing: payload["model"]))") }
         for secret in ["secret-project","secret-actor","token-test-only",MiMoOfflineProtocol.testKey,MiMoOfflineProtocol.phrase,"林间有一束光。"] {
             precondition(!String(decoding:data,as:UTF8.self).contains(secret), "recovery leaked a private field")
         }
-        let phase = !system.contains("pieces") ? "board" : input.hasPrefix("小狐") ? "fox" : "otter"
+        let phase = system.contains("continuity editor") ? "review"
+            : !system.contains("pieces") ? "board"
+            : input.hasPrefix("Location: ") ? "scenery"
+            : input.hasPrefix("小狐") ? "fox" : "otter"
         if phase == "otter" { precondition(input.hasPrefix("海獭")) }
         let response: Reply = Self.lock.withLock {
             Self.seen.append(phase)
-            precondition(!Self.replies.isEmpty, "unapproved retry or extra request")
+            guard !Self.replies.isEmpty else { fatalError("unapproved retry or extra request: \(Self.seen) reply for \(phase)") }
             return Self.replies.removeFirst()
         }
         switch response {
@@ -46,16 +67,19 @@ private final class RecoveryFixture: URLProtocol {
         }
         // Shot 1 is crowded. The agent must recover the already adjusted board.
         let board = """
-        {"title":"小河灯","setting":"月夜山谷","cast":[{"name":"小狐","design":"披风和铜铃"},{"name":"海獭","design":"棕色绒毛"}],"shots":[
+        {"title":"小河灯","setting":"月夜山谷","artDirection":"统一的测试美术指导：扁平原画与柔和夜色。","cast":[{"name":"小狐","design":"披风和铜铃"},{"name":"海獭","design":"棕色绒毛"}],"shots":[
           {"beat":"遇见","lens":"全景","moves":["前行","静候"],"end":[40,54],"weight":3},
           {"beat":"等候","lens":"主角","moves":["回望","蓄力"],"end":[33,70],"weight":2},
           {"beat":"结伴","lens":"拉远","moves":["前行","前行"],"end":[39,64],"weight":3}]}
         """
         let color = phase == "fox" ? "DA7022" : "622645"
+        // The torso reaches up into the head: a finished drawing may not
+        // leave a gap at the neck, or the pipeline asks for a repair turn.
         let parts: [[String:Any]] = ["远腿","躯干","头","近腿"].enumerated().map { i, label in
             let y = [0,-100,-280,0][i], x = [0,-57,-70,-40][i]
+            let height = label == "躯干" ? 200 : 131
             let paths = (0..<4).map { t in
-                "\(color) M \(x+t) \(y) L \(x+110-t) \(y-70) L \(x) \(y-131) Z"
+                "\(color) M \(x+t) \(y) L \(x+110-t) \(y-70) L \(x) \(y-height) Z"
             }
             return ["part":label,"x":x,"y":y-60,"paths":paths]
         }
@@ -66,7 +90,16 @@ private final class RecoveryFixture: URLProtocol {
             }
         }
         let art = String(decoding:try! JSONSerialization.data(withJSONObject:drawing),as:UTF8.self)
-        let content = response == .malformed ? "{}" : phase == "board" ? board : art
+        // The pipeline commissions one original scenery per distinct location
+        // (dc39da6) between the board and the artwork turns.
+        let sceneryJSON: String
+        if phase == "scenery", let range = input.range(of:"Location: ") {
+            let name = String(input[range.upperBound...].prefix(while:{ !$0.isNewline }))
+            sceneryJSON = String(decoding:try! JSONEncoder().encode(StockStory.scenery(name.isEmpty ? "场地" : name)),as:UTF8.self)
+        } else { sceneryJSON = art }
+        let content = response == .malformed ? "{}"
+            : phase == "board" ? board
+            : phase == "review" ? "{\"issues\":[]}" : sceneryJSON
         let bytes = try! JSONSerialization.data(withJSONObject:["content":[["type":"text","text":content]]])
         let http = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",
                                    headerFields:["Content-Length":String(bytes.count)])!
@@ -100,12 +133,14 @@ extension FilmAgentTests {
             guard let offer = vm.filmDrawingOffer(basketID:basket) else {
                 throw DirectionFailure("Expected a continuation after \(vm.notes)")
             }
-            check(offer.actor == actor && offer.maximumRequests == (3-actor)*2,"bounded outstanding requests")
+            // A remaining role may spend its drawing and two repairs.
+            check(offer.actor == actor && offer.maximumRequests == (3-actor)*3,
+                  "bounded outstanding requests (actor \(offer.actor) max \(offer.maximumRequests)): \(vm.filmAgent.steps)")
             return offer.id
         }
 
         MiMoOfflineProtocol.reset()
-        HTTP.script([.ok,.ok,.timeout,.ok])
+        HTTP.script([.ok,.ok,.ok,.ok,.timeout,.ok])
         let vm = configured(), prior = vm.project
         vm.isPlaying = true
         if let path = ProcessInfo.processInfo.environment["ANIMUSE_FILM_RECOVERY_EXPORT"], !path.isEmpty {
@@ -113,18 +148,19 @@ extension FilmAgentTests {
         }
         await run(vm,voiced)
         check(vm.isPlaying && vm.project == prior && vm.commits == 0 && vm.exportTask == nil,"no partial installation")
-        check(vm.chatDraft == voiced && vm.filmAgent.failure?.contains("分镜和 1 位角色") == true,"restore brief and state")
+        check(vm.chatDraft == voiced && vm.filmAgent.failure?.contains("分镜、1 位角色原画、1 套场景") == true,
+              "restore brief and state (draft \(vm.chatDraft == voiced) failure \(String(describing: vm.filmAgent.failure)) calls \(HTTP.calls)): \(vm.notes) \(vm.filmAgent.steps)")
         check(vm.filmAgent.status.contains("绘制角色 2/2") && vm.filmAgent.steps.contains { $0.contains("已校正 1 镜") },
               "surface actual stage and corrected count")
         check(vm.filmAgent.voiceReview == nil && MiMoOfflineProtocol.calls == 0,"no implicit speech")
-        check(HTTP.calls == ["board","fox","otter"],"transport failure must not auto-retry")
+        check(HTTP.calls == ["board","review","scenery","fox","otter"],"transport failure must not auto-retry")
         let ticket = try expect(vm)
         check(vm.filmDrawingOffer(basketID:UUID()) == nil,"added attachment invalidates text resume")
         await vm.continueConversationFilm(UUID(),protocolClass:HTTP.self)
         vm.isRecording = true
         await vm.continueConversationFilm(ticket,protocolClass:HTTP.self)
         vm.isRecording = false
-        check(HTTP.calls.count == 3 && vm.chatDraft == voiced,"forged and busy calls blocked")
+        check(HTTP.calls.count == 5 && vm.chatDraft == voiced,"forged and busy calls blocked")
         let job = Task { await vm.continueConversationFilm(ticket,protocolClass:HTTP.self) }
         for _ in 0..<800 where vm.filmAgent.voiceReview == nil {
             try await Task.sleep(nanoseconds:10_000_000)
@@ -133,7 +169,7 @@ extension FilmAgentTests {
         check(vm.chatBusy && MiMoOfflineProtocol.calls == 0 && vm.commits == 0 && review.line == MiMoOfflineProtocol.phrase,
               "recovered lips still require fresh Xiaomi consent")
         await vm.continueConversationFilm(ticket,protocolClass:HTTP.self)
-        check(HTTP.calls == ["board","fox","otter","otter"] && vm.filmAgent.steps.contains("小狐 · 复用原画"),
+        check(HTTP.calls == ["board","review","scenery","fox","otter","otter"] && vm.filmAgent.steps.contains("小狐 · 复用原画"),
               "exactly one unfinished actor, double tap blocked")
         vm.answerFilmVoice(review.id,approved:true)
         await job.value
@@ -148,7 +184,7 @@ extension FilmAgentTests {
         check(vm.filmDrawingOffer(basketID:nil) == nil && !vm.filmAgent.hasDrawingHold,
               "no drawing retry after installation or export failure")
         await vm.continueConversationFilm(ticket,protocolClass:HTTP.self)
-        check(HTTP.calls.count == 4 && MiMoOfflineProtocol.calls == 1,"no replay after completion")
+        check(HTTP.calls.count == 6 && MiMoOfflineProtocol.calls == 1,"no replay after completion")
         if vm.outputFolder != nil {
             check(vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil,"verified reopened film: \(vm.notes)")
         }
@@ -160,26 +196,26 @@ extension FilmAgentTests {
         let held = configured(), original = held.project
         let a = HostVoiceInventory.a, b = HostVoiceInventory.b
         let new = FilmVoiceCasting.Voice(id:"later",name:"丙",language:.mandarin,quality:3)
-        HTTP.script([.ok,.ok,.timeout,.ok])
+        HTTP.script([.ok,.ok,.ok,.ok,.timeout,.ok])
         await HostVoiceInventory.available.withValue([b,a]) { await run(held,dialogue) }
         let firstVoice = try expect(held)
         await HostVoiceInventory.available.withValue([b,new]) {
             await held.continueConversationFilm(firstVoice,protocolClass:HTTP.self)
         }
-        check(held.filmAgent.failure?.contains("恢复原音色") == true && HTTP.calls == ["board","fox","otter"] &&
+        check(held.filmAgent.failure?.contains("恢复原音色") == true && HTTP.calls == ["board","review","scenery","fox","otter"] &&
               held.commits == 0 && original == held.project,"no paid artwork retry without the original local voice")
         let restored = try expect(held)
         await HostVoiceInventory.available.withValue([a,new,b]) {
             await held.continueConversationFilm(restored,protocolClass:HTTP.self)
         }
         let takes = held.filmAgent.steps.filter { $0.contains("本机语音 · 普通话") }
-        check(held.commits == 1 && HTTP.calls == ["board","fox","otter","otter"] &&
+        check(held.commits == 1 && HTTP.calls == ["board","review","scenery","fox","otter","otter"] &&
               takes.count == 2 && takes[0].hasSuffix(" · 甲") && takes[1].hasSuffix(" · 乙") &&
               MiMoOfflineProtocol.calls == 1, "restore takes in their original voices, no new Xiaomi request: \(held.notes)")
         let dubbed = configured()
         let words = "林间有一束光。"
         let batch = brief + "，用小米 MiMo 配音，0秒 小狐台词：“"+words+"”；2秒 海獭台词：“"+words+"”；4秒 小狐台词：“"+words+"”"
-        HTTP.script([.ok,.ok,.timeout,.ok])
+        HTTP.script([.ok,.ok,.ok,.ok,.timeout,.ok])
         MiMoOfflineProtocol.script([.init(text:words,voice:"茉莉"),.init(text:words,voice:"冰糖")])
         await run(dubbed,batch)
         let dubbingHold = try expect(dubbed)
@@ -195,13 +231,13 @@ extension FilmAgentTests {
               "restored drawing keeps the exact jobs but binds fresh one-use batch approval")
         dubbed.answerFilmVoice(approval.id,approved:true)
         await continuing.value
-        check(HTTP.calls == ["board","fox","otter","otter"] && MiMoOfflineProtocol.calls == 2 &&
+        check(HTTP.calls == ["board","review","scenery","fox","otter","otter"] && MiMoOfflineProtocol.calls == 2 &&
               dubbed.project.audioArrangement?.fileClips.count == 3 && dubbed.commits == 1,
               "only the missing drawing and approved unique speech reach the respective mocked providers")
         // Stale settings, a swapped document, revision, direct uncommitted
         // project edit and draft edit→revert must never reissue a request.
         for scenario in 0..<10 {
-            HTTP.script([.ok,.timeout])
+            HTTP.script([.ok,.ok,.ok,.timeout])
             let stale = configured()
             if scenario == 8 { stale.cloudModel = ""; stale.detectedModels = ["glm-5.4"] }
             await run(stale,voiced)
@@ -219,55 +255,57 @@ extension FilmAgentTests {
             default: stale.project.name += "!"
             }
             await stale.continueConversationFilm(id,protocolClass:HTTP.self)
-            check(stale.filmDrawingOffer(basketID:nil) == nil && HTTP.calls.count == 2 && stale.commits == 0,"stale \(scenario)")
+            check(stale.filmDrawingOffer(basketID:nil) == nil && HTTP.calls.count == 4 && stale.commits == 0,"stale \(scenario)")
         }
 
-        HTTP.script([.ok,.timeout])
+        HTTP.script([.ok,.ok,.ok,.timeout])
         let changedSpeech = configured()
         await run(changedSpeech,voiced)
         let voiceTicket = try expect(changedSpeech,actor:1)
         changedSpeech.miMoConfigurationVersion = UUID()
         await changedSpeech.continueConversationFilm(voiceTicket,protocolClass:HTTP.self)
-        check(HTTP.calls.count == 2 && changedSpeech.filmDrawingOffer(basketID:nil) == nil,"voice settings changed")
+        check(HTTP.calls.count == 4 && changedSpeech.filmDrawingOffer(basketID:nil) == nil,"voice settings changed")
 
         // Parent cancellation, stop button and background are separate causes.
         for trigger in 0..<3 {
-            HTTP.script([.ok,.ok,.pending,.timeout])
+            HTTP.script([.ok,.ok,.ok,.ok,.pending,.timeout])
             let interrupted = configured()
             let t = Task { await run(interrupted,brief) }
-            for _ in 0..<500 where HTTP.calls.count < 3 { try await Task.sleep(nanoseconds:10_000_000) }
-            check(HTTP.calls.count == 3,"entered pending HTTP draw")
+            for _ in 0..<500 where HTTP.calls.count < 5 { try await Task.sleep(nanoseconds:10_000_000) }
+            check(HTTP.calls.count == 5,"entered pending HTTP draw")
             if trigger == 0 { t.cancel() }
             else { interrupted.cancelFilmAgent(trigger == 1 ? .stop : .background) }
             await t.value
             check(interrupted.filmAgent.failure?.contains("已停止") == true && !interrupted.chatBusy &&
-                  interrupted.commits == 0 && HTTP.calls.count == 3,"cancellation does not auto-resume")
-            check(interrupted.filmAgent.failure?.contains("进入后台") == (trigger == 2),"specific cancellation attribution")
+                  interrupted.commits == 0 && HTTP.calls.count == 5,"cancellation does not auto-resume")
+            check(interrupted.filmAgent.failure?.contains("系统后台执行时间已结束") == (trigger == 2),
+                  "specific cancellation attribution (trigger \(trigger)): \(String(describing: interrupted.filmAgent.failure)) \(interrupted.notes)")
             let old = try expect(interrupted)
             await interrupted.continueConversationFilm(old,protocolClass:HTTP.self)
             let fresh = try expect(interrupted)
             await interrupted.continueConversationFilm(old,protocolClass:HTTP.self)
-            check(fresh != old && HTTP.calls == ["board","fox","otter","otter"],"single-use retry on \(trigger)")
+            check(fresh != old && HTTP.calls == ["board","review","scenery","fox","otter","otter"],"single-use retry on \(trigger)")
         }
 
-        HTTP.script([.malformed,.malformed])
+        // The client asks three times and a drawing may be repaired twice.
+        HTTP.script([.malformed,.malformed,.malformed])
         let badBoard = configured()
         await run(badBoard,brief)
-        check(badBoard.filmDrawingOffer(basketID:nil) == nil && HTTP.calls == ["board","board"],"never cache invalid board")
+        check(badBoard.filmDrawingOffer(basketID:nil) == nil && HTTP.calls == ["board","board","board"],"never cache invalid board")
 
-        HTTP.script([.ok,.malformed,.malformed,.ok,.ok])
+        HTTP.script([.ok,.ok,.ok,.malformed,.malformed,.malformed,.ok,.ok])
         let preview = configured(), previewRaw = "预演：" + voiced
         await run(preview,voiced,.init(previewOnly:true,draft:previewRaw))
         let first = try expect(preview,actor:1)
-        check(HTTP.calls == ["board","fox","fox"] && preview.chatDraft == previewRaw,"malformed drawing, preserve preview prefix")
+        check(HTTP.calls == ["board","review","scenery","fox","fox","fox"] && preview.chatDraft == previewRaw,"malformed drawing, preserve preview prefix")
         await preview.continueConversationFilm(first,protocolClass:HTTP.self)
-        check(HTTP.calls == ["board","fox","fox","fox","otter"] && preview.filmAgent.failure == nil &&
+        check(HTTP.calls == ["board","review","scenery","fox","fox","fox","fox","otter"] && preview.filmAgent.failure == nil &&
               preview.commits == 0 && preview.optionsUsed == nil && preview.filmAgent.voiceReview == nil,
               "retry respects preview-only; no render, speech or save")
 
         // Cleaned-up staged layers must be re-imported, never replay a closure
         // or an expired layer ID. A new basket cannot consume the same offer.
-        HTTP.script([.ok,.timeout,.ok])
+        HTTP.script([.ok,.ok,.ok,.timeout,.ok])
         let linked = configured(), basket = UUID()
         var finishes:[Bool] = []
         func staged(_ id: UUID, _ ticket: UUID?, _ suffix: String) -> FilmAgentAssets {
@@ -280,12 +318,12 @@ extension FilmAgentTests {
         }
         await run(linked,brief,staged(basket,nil,"before"))
         let offer = try expect(linked,basket:basket)
-        check(finishes == [false] && linked.filmDrawingOffer(basketID:nil) == nil && HTTP.calls == ["board","otter"],
+        check(finishes == [false] && linked.filmDrawingOffer(basketID:nil) == nil && HTTP.calls == ["board","review","scenery","otter"],
               "release first stage, no text-only resume")
         await run(linked,brief,staged(UUID(),offer,"different"))
-        check(finishes == [false,false] && HTTP.calls.count == 2 && linked.commits == 0,"reject changed basket")
+        check(finishes == [false,false] && HTTP.calls.count == 4 && linked.commits == 0,"reject changed basket")
         await run(linked,brief,staged(basket,offer,"after"))
-        check(finishes == [false,false,true] && linked.commits == 1 && HTTP.calls == ["board","otter","otter"] &&
+        check(finishes == [false,false,true] && linked.commits == 1 && HTTP.calls == ["board","review","scenery","otter","otter"] &&
               linked.project.layers.contains { $0.name.contains("secret-actor-after") } &&
               !linked.project.layers.contains { $0.name.contains("secret-actor-before") },"only new staging adopted")
         MiMoOfflineProtocol.reset()

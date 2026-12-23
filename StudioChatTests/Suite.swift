@@ -154,7 +154,7 @@ extension StudioChatTests {
               StudioActions.exactLayer("章",in:sculpt)?.meshStage?.source == "inflate" &&
               StudioActions.exactLayer("章",in:sculpt)?.meshStage?.depth == 0.7, "offline lathe, inflate and geometry edits")
         let timed = try PlanParser.parse(#"[{"preset":"retime","from":0,"to":3,"value":2}]"#)
-        if var q = PreparedPlan(timed,project:cut,at:0).editedProject {
+        if var q = PreparedPlan.baked(timed, project: cut, at: 0).editedProject {
             check(StudioActions.exactBone("花",in:q)?.parentCuts?.map(\.time) == [0.5,1] &&
                   profile(q)?.keys.map(\.time) == [0,0.5] && profile(q)?.stops.map(\.time) == [nil,0.5],
                   "retime applies to inheritance, pressure and arc tracks")
@@ -203,7 +203,7 @@ extension StudioChatTests {
             #"{"preset":"studio_tool","shape":"frames","hint":"frame","target":"svg","from":0,"to":1}"#
         ] {
             let plan = try PlanParser.parse(#"[{"preset":"camera3d","shape":"key","switchTo":"yaw","value":8},"# + bad + "]")
-            let tx = PreparedPlan(plan,project:p,at:0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.editedProject == nil && tx.failure != nil && tx.effects.isEmpty,"rollback entire edit: \(bad)")
         }
         for text in ["删除笔触键 窗 0:1","清除笔触 窗 0","脱离父骨 花","删除父骨切换 花"] {
@@ -463,10 +463,10 @@ extension StudioChatTests {
         let viaPoints = try await edited("形状排序 水珠 0:0,0:1,0:2,0:3,2:1,2:2,2:3,2:4 相邻",p)
         check(viaPoints.layers[0].art?.shapes.map(\.fillHex) == ["#FF0000","#00FF00","#0000FF"],"whole cubic shape selection by logical anchor identity")
         let wrong = try PlanParser.parse(#"[{"preset":"shape_stack","target":"水珠","switchTo":"0:0,0:1,0:2,0:3,1:0","shape":"front"}]"#)
-        check(PreparedPlan(wrong,project:p,at:0).editedProject == nil,"partial additional shape selection rolls back")
+        check(PreparedPlan.baked(wrong, project: p, at: 0).editedProject == nil,"partial additional shape selection rolls back")
         for pair in ["0:0,0:0","0:0,1","1:","0::3",":1","-1:0"] {
             let plan = try PlanParser.parse("[{\"preset\":\"shape_stack\",\"target\":\"水珠\",\"switchTo\":\"\(pair)\",\"shape\":\"front\"}]")
-            let tx = PreparedPlan(plan,project:p,at:0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.editedProject == nil && tx.failure != nil && tx.effects.isEmpty, "bad anchor pair rejected: \(pair)")
         }
         let request = "形状排序 水珠 0,2 相邻；液态形状 水珠 1 融合 圆角8；第1秒液态形状 水珠 1 半径键24 线性；第0.5秒形状排序键 水珠 0,1 置顶"
@@ -488,20 +488,20 @@ extension StudioChatTests {
         check(q == same && history.undo(current:q,time:0)?.0 == p && history.redo(current:p,time:0)?.0 == q,"art channels survive reopen/undo/redo")
         check(StudioDiscovery.vectorHint(l).contains("depthKeys=1") && StudioDiscovery.vectorHint(l).contains("radiusKeys=2"),"art keys in machine inspection")
         let wire = try PlanParser.parse(#"[{"preset":"liquid_move","target":"水珠","from":1,"shape":"radius","value":20,"start":1.5},{"preset":"shape_stack","target":"水珠","hint":"key","shape":"back","switchTo":"0,1","start":1.5}]"#)
-        let result = PreparedPlan(wire,project:q,at:0).editedProject
+        let result = PreparedPlan.baked(wire, project: q, at: 0).editedProject
         check(result?.layers[0].vectorArt(at:1.5)?.shapes[1].liquidRounding == 20 &&
               result?.layers[0].art?.drawOrder(at:1.5) == [0,1,2], "typed wire edits use same document tracks")
         let noValue = #"[{"preset":"liquid_move","target":"水珠","from":1,"shape":"radius","start":1.5}]"#
         check((try? PlanParser.parse(noValue)) == nil,"radius is never inferred")
         let bad = try PlanParser.parse(#"[{"preset":"liquid_move","target":"水珠","from":1,"shape":"radius","start":0.5,"value":20},{"preset":"shape_stack","target":"水珠","switchTo":"1","shape":"back"}]"#)
-        let rejected = PreparedPlan(bad,project:q,at:0)
+        let rejected = PreparedPlan.baked(bad, project: q, at: 0)
         check(rejected.editedProject == nil,"partial cluster rejected, preceding width key rolls back")
         let deleted = try await edited("第0.5秒删除形状排序键 水珠；第1秒液态形状 水珠 1 删除半径键",q)
         check(deleted.layers[0].art?.hasStackKeys == false && deleted.layers[0].art?.shapes[1].liquidRadiusTrack?.keys.count == 1,"delete only exact requested keys")
         let cleared = try await edited("液态形状 水珠 1 清除全部半径键",deleted)
         check(cleared.layers[0].art?.hasArtTracks == false && cleared.layers[0].art?.shapes[1].liquidRounding == 8,"clear radius track retains source radius")
         let timed = try PlanParser.parse(#"[{"preset":"retime","from":0,"to":2,"value":2}]"#)
-        if var short = PreparedPlan(timed,project:q,at:0).editedProject {
+        if var short = PreparedPlan.baked(timed, project: q, at: 0).editedProject {
             check(short.layers[0].art?.shapes[1].liquidRadiusTrack?.keys.map(\.time) == [0,0.5] &&
                   short.layers[0].art?.shapes[0].paintOrderTrack?.keys.map(\.time) == [0.25], "retime carries both art tracks")
             ActionApplier.clearAnimation(&short)

@@ -5,6 +5,9 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/animuse-points.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 cat > "$scratch/main.swift" <<'SWIFT'
 import Foundation
+// The tool controller is written against iOS, where UIKit re-exports the CoreGraphics
+// overlay (CGSize.zero). Sliced into a macOS host it needs the import spelled out.
+import CoreGraphics
 final class AppModel {
     var project = Project()
     var currentTime = 0.0
@@ -29,6 +32,7 @@ final class AppModel {
     var selectedPoint: PointRef?
     var inputActive = false
     var selectedCelTrack: UUID?
+    var correctPointPoseLayer: UUID?
     var forceAtStart = 1.0
     var strokePoints = [Vec2]()
     var strokeForces = [Double]()
@@ -73,7 +77,7 @@ cat PointGroupTests/Checks.swift >> "$scratch/main.swift"
 "${SWIFTC:-swiftc}" -frontend -parse -target arm64-apple-ios17.0 \
     Animuse/UI/{PointGroupSheet,PointAnimationControls}.swift
 src=()
-while IFS= read -r -d '' file; do src+=("$file"); done < <(find Animuse/Core Animuse/AI Animuse/Character -name '*.swift' ! -name FoundationModelsPlanner.swift -print0)
+while IFS= read -r -d '' file; do src+=("$file"); done < <(find Animuse/Core Animuse/AI Animuse/Character Animuse/Export/FilmMasterMedia.swift Animuse/Export/BatchRenderQueue.swift Animuse/Export/BatchCheckpoint.swift -name '*.swift' ! -name FoundationModelsPlanner.swift -print0)
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$scratch/modules" -j "${SWIFT_JOBS:-3}" \
-    "${src[@]}" Animuse/App/{AppModel+PointGroup,AppModel+VectorBrush}.swift "$scratch/main.swift" -o "$scratch/test"
+    ${src[@]+"${src[@]}"} Animuse/App/{AppModel+PointGroup,AppModel+VectorBrush}.swift "$scratch/main.swift" -o "$scratch/test"
 "$scratch/test" "${POINT_GROUP_OUTPUT:-$scratch}"

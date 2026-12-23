@@ -237,11 +237,15 @@ extension StudioChatTests {
                   "silent manual plan stays in a local-only review even after the prefix is removed")
         }
         for pitch in ["生成一段武松打虎的动画视频，影视级", "做个动画：小兔子在雨里回家，导出 MP4",
-                      "Create a 12-second animated short about a robot", "动画制作: 橘猫等车", "给我来一支动画短片", "武松打虎",
+                      "Create a 12-second animated short about a robot", "动画制作: 橘猫等车", "给我来一支动画短片",
                       "用这张图做一段 8 秒的动画短片", "根据附件的照片，制作一支动画片",
                       "只用本机做一段武松打虎动画短片", "offline: make a short film"] {
             check(DirectorRequest.routes(pitch), "routes a plain filmmaking request: " + pitch)
         }
+        // A title alone does not ask for a film to be made: the route needs a making
+        // verb, a wanted film or an attachment, and a film word (0ac6605).
+        check(!DirectorRequest.routes("武松打虎") && DirectorRequest.routes("做一段武松打虎动画"),
+              "a bare story title is not a new film")
         for command in ["检查武松打虎短片的第一个镜头", "导出当前动画为视频", "打开动画导演",
                         "给图层小兔制作行走关键帧", "生成当前角色的待机动画", "武松打虎的故事讲了什么？",
                         "制作流程：相机键", "怎么做一段动画短片？", "帮我分析这部电影的分镜",
@@ -269,10 +273,14 @@ extension StudioChatTests {
                 check(vm.conversationFilmRequests.count == 2 && vm.conversationFilmRequests.last?.localOnly == true &&
                       vm.lookupCount == 0, "explicit offline filmmaking cannot discover or call a cloud model")
                 vm.plannerKind = .builtin
+                // The chat hands every film request to the conversation film and
+                // marks a preview on it (b08279a); the separate chat review sheet is
+                // gone (1df0766). "Never auto-renders" is the preview mark.
                 await send(filmPrompt + "，但先不要导出")
-                check(vm.conversationFilmRequests.count == 2 && vm.chatDirector != nil,
+                check(vm.conversationFilmRequests.count == 3 && vm.conversationFilmPreviews.last == true &&
+                      vm.conversationFilmRequests.last?.localOnly == false && vm.chatDirector == nil &&
+                      vm.editorDirector == nil && vm.project == original,
                       "the conversation never auto-renders an explicit no-export request")
-                vm.chatDirector = nil
                 let timed = "生成 6 秒小狐狸和小兔的短片，1秒 小狐狸台词：“当前工程不要导出”；3秒 小兔台词：“不要上传，只是台词”"
                 await send(timed)
                 check(vm.conversationFilmRequests.last?.brief == timed &&
@@ -285,15 +293,17 @@ extension StudioChatTests {
                       "speech preview stays in dedicated no-TTS controller, not the old shot-only sheet")
             }
             await send(inChat ? "预演：" + filmPrompt : filmPrompt)
-            check(vm.conversationFilmRequests.count == (inChat ? 4 : 0), "manual review never starts one-shot film")
-            let direction = inChat ? vm.chatDirector : vm.editorDirector
+            check(vm.conversationFilmRequests.count == (inChat ? 6 : 0) && (!inChat || vm.conversationFilmPreviews.last == true) &&
+                  vm.chatDirector == nil, "manual review never starts one-shot film")
+            let direction = inChat ? vm.conversationFilmRequests.last : vm.editorDirector
             check(direction != nil && vm.project == original && vm.lookupCount == 0 && vm.exportRequests.isEmpty,
                   "film brief opens review without auto-export, silent asset substitution or network discovery")
-            vm.chatDirector = nil
             vm.editorDirector = nil
             if let request = direction {
+                // The fixture has no authored scenery; the app's pipeline draws its
+                // own sets and passes them as originalSets.
                 let candidate = try DirectorStage.compile(.fixture,brief:request.brief,seconds:12,
-                    sources:[.drawing(DirectorFixture.drawing),.drawing(DirectorFixture.drawing)],original:original)
+                    sources:[.drawing(DirectorFixture.drawing),.drawing(DirectorFixture.drawing)],original:original,includeScenery:false)
                 check(candidate.markersList.count == 6 && candidate.layers.filter({$0.kind == .group}).count == 2,
                       "six cut fixture creates two independent character stacks")
                 let camera = candidate.camera

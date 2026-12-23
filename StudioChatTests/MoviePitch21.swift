@@ -77,7 +77,7 @@ extension StudioChatTests {
                 let model = CloudPlanner(baseURL:"https://example.invalid/media11-"+label+"/v1",apiKey:"fixture",
                                          model:"unit",provider:provider,session:session)
                 let match = try await model.plan(prompt:spoken,context:ctx)
-                let tx = PreparedPlan(match,project:input,at:0)
+                let tx = PreparedPlan.baked(match, project: input, at: 0)
                 check(match.actions == [expected] && tx.effects == [expected] && tx.editedProject == nil,
                       "T06 pitch mock \(provider) typed picker only "+label)
                 let rejected = try await model.plan(prompt:altered,context:ctx)

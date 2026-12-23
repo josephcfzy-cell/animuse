@@ -109,7 +109,7 @@ extension StudioChatTests {
             for provider in [CloudProvider.openAI,.anthropic] {
                 let model = CloudPlanner(baseURL:"https://example.invalid/media11-\(label)/v1",apiKey:"fixture",model:"unit",provider:provider,session:session)
                 let answer = try await model.plan(prompt:prompt,context:PlannerContext(project:p))
-                let tx = PreparedPlan(answer,project:p,at:0)
+                let tx = PreparedPlan.baked(answer, project: p, at: 0)
                 check(answer.actions == [expect] && tx.effects == [expect] && tx.editedProject == nil,
                       "L22 \(provider) typed operation "+label)
                 let other = try await model.plan(prompt:moviePrompts[(i+1)%4].1,context:PlannerContext(project:p))
@@ -281,7 +281,7 @@ extension StudioChatTests {
         for forbidden in ["混音片段 1 起点 0.05秒","混音片段 1 裁切 0.1秒到0.4秒",
                           "时间块 电影片段 1 移动音画 3帧；混音片段 1 起点 0.4秒"] {
             let plan = try await builtin(forbidden,recut)
-            let tx = PreparedPlan(plan,project:recut,at:0)
+            let tx = PreparedPlan.baked(plan, project: recut, at: 0)
             check(plan.actions.last?.preset == "audio_clip" && tx.failure != nil && tx.editedProject == nil &&
                   tx.effects.isEmpty,"T11 reject split scheduling and mixed-plan bypass: "+forbidden)
         }

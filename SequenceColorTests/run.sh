@@ -101,9 +101,9 @@ sw="${SWIFTC:-swiftc}"
     Animuse/App/{AppModel+EXR,AppModel+StudioHandoff,AppModel+IO}.swift
 flags=()
 if [[ "$(uname -s)" = Linux ]]; then flags+=(-I SequenceColorTests/zshim); fi
-"$sw" -swift-version 5 -module-cache-path "$scratch/modules" -j "${SWIFT_JOBS:-3}" "${flags[@]}" \
+"$sw" -swift-version 5 -module-cache-path "$scratch/modules" -j "${SWIFT_JOBS:-3}" ${flags[@]+"${flags[@]}"} \
     Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,LinkedScenes,LayerComps}.swift \
-    Animuse/Export/{EXRImage,EXRScanline,EXRPiz,EXRReader,EXRPlate,SequenceColor,SequencePNG,SequenceArchive,LayerCompArchive}.swift \
+    Animuse/Export/{EXRImage,EXRScanline,EXRPiz,EXRReader,EXRPlate,SequenceColor,SequencePNG,SequenceArchive,LayerCompArchive,ProResSoundtrack}.swift \
     Animuse/Core/PSDWriter.swift Animuse/Export/{PSDSequence,PSDLayerVisibility}.swift \
     Animuse/App/AppModel+EXR.swift "$scratch/Receiver.swift" Animuse/AI/StudioSequence.swift SequenceColorTests/{Checks,CodecGrid,FloatPlate,SequenceGrammar}.swift -o "$scratch/check"
 "$scratch/check" "$proof"

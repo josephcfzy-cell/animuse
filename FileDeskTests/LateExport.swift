@@ -10,13 +10,19 @@ private struct Project {
 }
 private struct ExportOptions {
     enum Format {
-        case mp4, html, psd
+        case mp4, proRes, html, psd
         var isSequence:Bool { false }
         var title:String { "MP4" }
     }
     var format = Format.mp4, fps = 24, includeAudio = false, splitLayerComps = false
-    var layerCompLabel:String?, psdTime = 0.0, scale = 1.0
+    // Mirrors Animuse/Export/Exporter.swift (commit 57b4779):
+    // ProRes audio opt-in, HTML per-source-frame choice and PSD frame range.
+    var includeProResAudio = false, htmlEverySourceFrame = false
+    var layerCompLabel:String?, psdTime = 0.0, scale = 1.0, psdFrames:Range<Int>?
     func validateSequence(readyToRender:Bool) throws {}
+}
+private enum ProResSoundtrack {
+    static func source(in project: Project) throws -> Int { 0 }
 }
 private enum ProjectStore {
     static let exportsDirectory = URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
@@ -51,7 +57,7 @@ private struct Exporter {
     struct Queue { var isRunning = false }
     var renderQueue = Queue(), exportEpoch = UUID(), project = Project(), currentTime = 0.0
     var exportTask:Task<Void,Never>?, exportResult:URL?, exportProgress:Double?, exportMessage:String?
-    func exportHTML(includeAudio:Bool,fps:Int) { fatalError("unexpected HTML") }
+    func exportHTML(includeAudio:Bool,fps:Int,everySourceFrame:Bool = false) { fatalError("unexpected HTML") }
     func showToast(_ text:String,error:Bool) { fatalError("unexpected error") }
 }
 

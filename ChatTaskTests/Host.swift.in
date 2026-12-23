@@ -2,7 +2,9 @@ struct MediaIdentity { let sha256: String; let bytes: Int }
 struct ProductionTrace {}
 enum ActionApplier { static let appPresets: Set<String> = ["project","export","again","speak","speed"] }
 struct DirectionFailure: Error { init(_ text: String) {} }
-enum DirectorBoard { struct Role { var name = "" } }
+// The board compiler is exercised by FilmAgentTests. storyBeats only needs this hook so a
+// forward catch stays inside one shot; this host has no catch evidence to offer.
+enum DirectorBoard { struct Role { var name = "" }; static func catchPhrase(_ sentence:String) -> String? { nil } }
 struct PlanSpec { var marker = "" }
 enum PlannerKind { case builtin, onDevice, cloud }
 struct FilmAgentState { var isRunning = false, hasDrawingHold = false }

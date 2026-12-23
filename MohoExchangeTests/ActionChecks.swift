@@ -328,14 +328,19 @@ private func closeVisibilityChecks() throws {
     full.layers = []
     for i in 0..<9 {
         var row = panel(i)
-        let stops = (0..<(i == 8 ? 1 : 32)).map { j in
-            SmartChannelStop.displayGate(angle:Double(i*32+j+1)/2,shown:j%2 == 1)
+        // Spelled out: the ternary bound and mixed Int/Bool/Double inference defeat the Swift 6.3 type checker.
+        let stopCount = i == 8 ? 1 : 32
+        let stops = (0..<stopCount).map { (j: Int) -> SmartChannelStop in
+            let angle = Double(i * 32 + j + 1) / 2
+            return SmartChannelStop.displayGate(angle: angle, shown: j % 2 == 1)
         }
         row.smartChannels = [.init(driver:dial.id,property:.layerVisibility,stops:stops)]
         full.layers.append(row)
         if i == 7 {
             let atLimit = try MohoExchange.encode(full)
-            check(atLimit.preview.receipt?.counts["smartVisibilityLayers"] == 8)
+            // Spelled out: the optional chain compared with a literal defeats the Swift 6.3 type checker.
+            let visibilityLayers: Int? = atLimit.preview.receipt?.counts["smartVisibilityLayers"]
+            check(visibilityLayers == 8)
         }
     }
     try refused(full,.frames)

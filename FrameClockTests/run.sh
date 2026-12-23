@@ -29,7 +29,7 @@ cat FrameClockTests/Checks.swift >> "$work/main.swift"
     NativeTests/FrameClockAcceptanceTests.swift
 flags=()
 if [[ "$(uname -s)" == Linux ]]; then flags+=(-I SequenceColorTests/zshim); fi
-"$sw" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" "${flags[@]}" \
+"$sw" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" ${flags[@]+"${flags[@]}"} \
     Animuse/Core/{Geometry,Keyframes,Scene,Project,AutoRigger,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,TimelineRipple,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,JointPatch,LocalRigTools,SmartShapeEdit,PaintStyleEdit,MohoPreflight,PathFollowEdit,PortableMedia,VectorOutlineEdit}.swift \
     Animuse/App/AppModel+Timeline.swift Animuse/Export/{BatchRenderQueue,BatchCheckpoint,FilmMasterMedia}.swift \
     Animuse/Core/MohoSwitchData.swift Animuse/IO/Moho*.swift "$work/main.swift" -o "$work/test"

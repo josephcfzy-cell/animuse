@@ -162,9 +162,12 @@ for forbidden in ["Private", "UUID", "anchor", "source", "samples", "neutral", "
     expect(!json.contains(forbidden))
 }
 let packet = try C.decode(data)
-let player = try C.player(packet)
-expect(player.base.name != p.name && player.base.layers != p.layers && player.clips.count == 2)
-expect(player.start == 0 && player.project.duration == 2)
+// No bundled avatars (5c10e5e): a packet plays on any document that has as
+// many headed actors as the packet has lanes.
+let stage = project()
+let player = try C.replay(packet,in:stage,routes:C.heads(in:stage).map { C.suggested(stage,head:$0) },start:0,name:"合演包")
+expect(stage.layers != p.layers && player.clips.count == 2 && player.start == 0)
+expect(player.frames == 48 && player.project.duration == stage.duration)
 try html(player.project,"Player")
 let clone = try C.replay(packet,in:p,routes:routes,start:0.5,name:"镜像")
 expect(clone.clips.map(\.id) != take.clips.map(\.id))
@@ -196,17 +199,17 @@ rejects { _ = try C.replay(packet,in:p,routes:[r0],start:0,name:"错位") }
 var missing = r1; missing.eyes = nil
 rejects { _ = try C.replay(packet,in:p,routes:[r0,missing],start:0,name:"少轨") }
 var invalid = packet; invalid.version = 2
-rejects { _ = try C.player(invalid) }
+rejects { _ = try C.replay(invalid,in:p,routes:routes,start:0,name:"坏包") }
 invalid = packet; invalid.lanes[0].mouth?[1] = 5
-rejects { _ = try C.player(invalid) }
+rejects { _ = try C.replay(invalid,in:p,routes:routes,start:0,name:"坏包") }
 invalid = packet; invalid.lanes[1].roll?[0] = .nan
-rejects { _ = try C.player(invalid) }
+rejects { _ = try C.replay(invalid,in:p,routes:routes,start:0,name:"坏包") }
 invalid = packet; invalid.lanes[0].lookX = []
-rejects { _ = try C.player(invalid) }
+rejects { _ = try C.replay(invalid,in:p,routes:routes,start:0,name:"坏包") }
 invalid = packet; invalid.fps = Int.max
-rejects { _ = try C.player(invalid) }
+rejects { _ = try C.replay(invalid,in:p,routes:routes,start:0,name:"坏包") }
 invalid = packet; invalid.frames = Int.max
-rejects { _ = try C.player(invalid) }
+rejects { _ = try C.replay(invalid,in:p,routes:routes,start:0,name:"坏包") }
 
 var interrupted = try C.Session(routes:routes,now:0)
 try interrupted.receive([dark,dark],at:0.1)
@@ -232,7 +235,7 @@ quartetRoutes[0].dial = arm.id
 quartetRoutes[1].source = .face; quartetRoutes[2].source = .pad
 let four = try C.rehearsal(in:ensemble,routes:quartetRoutes,start:0,name:"四人")
 let fourPacket = try C.decode(C.encode(four))
-expect(try C.player(fourPacket).clips.count == 4)
+expect(try C.replay(fourPacket,in:ensemble,routes:quartetRoutes,start:0,name:"四人包").clips.count == 4)
 expect(fourPacket.lanes[0].roll == nil && fourPacket.lanes[0].dial?.count == 49)
 let count = try C.demo(in:&ensemble,start:2,name:"合演")
 expect(count > 500 && ensemble.duration == 4 && ensemble.actionList.count == 4)

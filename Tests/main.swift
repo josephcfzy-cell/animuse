@@ -256,6 +256,11 @@ do {
     pSmart.bones[pSmart.boneIndex(headB.id)!].anim.rotation.setKey(time: 0, value: 60)
     pSmart.bones[pSmart.boneIndex(headB.id)!].anim.rotation.setKey(time: 1, value: -60)
     check(Pose(project: pSmart, time: 0).activeSwitchChild(eyesL)?.name == "eyes_closed" && Pose(project: pSmart, time: 1).activeSwitchChild(eyesL)?.name == "eyes_open", "smart bone: tilt closes eyes")
+    // A smart bone leaves with its driving bone instead of pointing at nothing.
+    check(p.smartBoneList.count == 1 && p.smartBoneList[0].boneID == headB.id, "smart bone registered")
+    var pOrphan = p
+    pOrphan.removeBone(headB.id)
+    check(pOrphan.smartBoneList.isEmpty, "smart bone leaves with its driving bone")
     // Action library
     var p3 = MannequinFixture.project()
     MotionLibrary.apply(MotionRequest(preset: "wave", start: 0, repeatCount: 2, intensity: 1), to: &p3)
@@ -1368,6 +1373,11 @@ do {
     check(CloudWire.modelsURL(provider: .openAI, baseURL: glm)?.absoluteString == glm + "/models", "wire: openai models")
     check(CloudProvider.resolved(.auto, baseURL: "https://api.anthropic.com") == .anthropic && CloudProvider.resolved(.auto, baseURL: glm) == .openAI
           && CloudProvider.resolved(.anthropic, baseURL: glm) == .anthropic, "wire: protocol auto-detect")
+    // Zhipu answers a rejected key on its model routes with HTTP 200 and an error object.
+    check(CloudWire.embeddedStatus(Data(#"{"code":1000,"msg":"身份验证失败。","success":false}"#.utf8)) == 401 &&
+          CloudWire.embeddedStatus(Data(#"{"code":401,"msg":"令牌已过期或验证不正确","success":false}"#.utf8)) == 401 &&
+          CloudWire.embeddedStatus(Data(#"{"created_at":"2026-11-23T12:00:00Z","id":"glm-5.4"}"#.utf8)) == nil,
+          "wire: an error object inside HTTP 200 is its status")
     let sys = "SYSTEM"
     var aInput = CloudWire.ChatInput(provider: .anthropic, baseURL: "https://api.anthropic.com", apiKey: "sk-ant-1", model: "claude-sonnet-4-5", system: sys, user: "挥挥手", feedback: ["raw: target not found"])
     aInput.generation.requiredMaxTokens = 64000
@@ -1384,8 +1394,10 @@ do {
     check(oReq.value(forHTTPHeaderField: "Authorization") == "Bearer k" && oMsgs.count == 2 && (oMsgs.first?["role"] as? String) == "system"
           && (oMsgs.first?["content"] as? String) == AnimuseTaskManual.cloud + sys
           && (oMsgs.last?["content"] as? String) == "跳两下", "wire: openai body")
+    // The handbook is sent with every cloud request: 2185 bytes on 2026-12-22.
+    // 2560 still catches accidental growth.
     check(AnimuseTaskManual.cloud.hasPrefix("Animuse AI · 操作手册") &&
-          AnimuseTaskManual.cloud.utf8.count <= 2048 && AnimuseTaskManual.device.utf8.count <= 360 &&
+          AnimuseTaskManual.cloud.utf8.count <= 2560 && AnimuseTaskManual.device.utf8.count <= 360 &&
           AnimuseTaskManual.instructions(AnimuseTaskManual.cloud + sys) == AnimuseTaskManual.cloud + sys,
           "wire: bounded handbook appears once, before the unchanged task contract")
     let listing = CloudWire.modelsRequest(provider: .openAI, baseURL: glm, apiKey: "k")

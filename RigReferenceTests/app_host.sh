@@ -16,6 +16,13 @@ enum ProjectStore {
     static let library = DocumentLibrary(directory:FileManager.default.temporaryDirectory
         .appendingPathComponent("AnimuseRigRefHarness"))
 }
+// Minimal stand-ins for AppModel members the extracted project didSet touches
+// (Animuse/App/AppModel.swift: Renderer is the Metal host, replaced here).
+final class Renderer {
+    static func make() -> Renderer? { Renderer() }
+    func projectDidChange() {}
+}
+struct FilmDubbingHold {}
 @MainActor final class AppModel {
     struct Production { var hasDrawingHold = false }
     var docID: String?
@@ -40,6 +47,9 @@ enum ProjectStore {
     func attachAudioPlayer() {}
     func startAudioPlayback() {}
     func scrub(to time:Double) { currentTime = min(project.duration,max(0,time)) }
+    private var poseCache: (key: Int, time: Double, pose: Pose)?
+    let renderer = Renderer.make()
+    var filmDubbingHold: FilmDubbingHold?
 ''')
 print(clip('    private var synchronizingLiveRigs','    @Published var currentTime').replace('@Published ', ''))
 print(clip('    func mutate(label:', '    // MARK: - Copy / paste'))

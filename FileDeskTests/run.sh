@@ -7,7 +7,7 @@ sw="${SWIFTC:-swiftc}"
 "$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/UI/{FileDeskApproval,DocumentSheet,StudioHandoffSheet}.swift \
     Animuse/App/{AppModel,AppModel+IO,AppModel+FileDesk,AppModel+StudioHandoff,AnimuseApp}.swift Animuse/IO/FileDeskStorage.swift
 "$sw" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" \
-    Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader}.swift \
+    Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PortableMedia}.swift \
     Animuse/IO/{DocumentLibrary,FileDeskStorage}.swift FileDeskTests/main.swift -o "$work/files"
 "$work/files" "$work"
 python3 -B FileDeskTests/readback.py "$work"

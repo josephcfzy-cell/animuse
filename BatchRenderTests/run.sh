@@ -18,5 +18,5 @@ if (( $# >= 2 )); then
 fi
 "${SWIFTC:-swiftc}" -swift-version 5 -parse-as-library -j "${SWIFT_JOBS:-2}" -module-cache-path "$scratch/modules" \
     "$root/Animuse/Export/BatchRenderQueue.swift" "$root/Animuse/Export/BatchCheckpoint.swift" "$root/Animuse/Export/BatchRecoveryShelf.swift" "$root/BatchRenderTests/main.swift" \
-    "${args[@]}" -o "$scratch/BatchTests"
+    ${args[@]+"${args[@]}"} -o "$scratch/BatchTests"
 "$scratch/BatchTests" "$@"

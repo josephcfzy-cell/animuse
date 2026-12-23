@@ -124,20 +124,25 @@ def committed(name):
           '25 HTML + 5 SVGs; measured (center,width) at 0/6/12/18/24 for gold, mint, rose:',samples[::6])
     return frames
 
-if (root/'Chat.html').is_file() or (root/'Panel.html').is_file():
-    chat,panel=[committed(n) for n in ('ChatAxis','PanelAxis')]
-    assert all(np.array_equal(chat[i],panel[i]) for i in range(25))
-    if len(sys.argv)>2:
-        native=Path(sys.argv[2])
-        for name in ('ChatAxis','PanelAxis'):
-            title='<title>R11 · 同风异彩</title>'.encode('utf8')
-            player=(root/f'{name}.html').read_bytes()
-            assert player.count(title)==1 and player.replace(title,b'<title>Sail</title>')==(native/'Animated-DialAxis.html').read_bytes()
-            for f in [0,6,12,18,24]:
-                assert (root/f'{name}-{f}.svg').read_bytes()==(native/f'Animated-DialAxis-{f}.svg').read_bytes(),(name,'literal SVG',f)
-            assert (root/f'{name}-Pixels.png').read_bytes()==(native/'Animated-DialAxis-Pixels.png').read_bytes()
-        print('PASS R11 SOURCE ORACLE: identical chat/panel players and standalone SVGs to native apart from title, unchanged originals, private local receipts')
-else:
-    for kind in ['Axis','Tangent']:
-        test('Animated-'+kind,kind=='Axis')
-    committed('Animated-DialAxis')
+def main():
+    if (root/'Chat.html').is_file() or (root/'Panel.html').is_file():
+        chat,panel=[committed(n) for n in ('ChatAxis','PanelAxis')]
+        assert all(np.array_equal(chat[i],panel[i]) for i in range(25))
+        if len(sys.argv)>2:
+            native=Path(sys.argv[2])
+            for name in ('ChatAxis','PanelAxis'):
+                title='<title>R11 · 同风异彩</title>'.encode('utf8')
+                player=(root/f'{name}.html').read_bytes()
+                assert player.count(title)==1 and player.replace(title,b'<title>Sail</title>')==(native/'Animated-DialAxis.html').read_bytes()
+                for f in [0,6,12,18,24]:
+                    assert (root/f'{name}-{f}.svg').read_bytes()==(native/f'Animated-DialAxis-{f}.svg').read_bytes(),(name,'literal SVG',f)
+                assert (root/f'{name}-Pixels.png').read_bytes()==(native/'Animated-DialAxis-Pixels.png').read_bytes()
+            print('PASS R11 SOURCE ORACLE: identical chat/panel players and standalone SVGs to native apart from title, unchanged originals, private local receipts')
+    else:
+        for kind in ['Axis','Tangent']:
+            test('Animated-'+kind,kind=='Axis')
+        committed('Animated-DialAxis')
+
+
+if __name__=='__main__':
+    main()

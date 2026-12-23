@@ -22,13 +22,15 @@ private final class TailCycleWire: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        // The Anthropic wire reads the model listing before its first request.
+        if serveFixtureModelListing() { return }
         Task { @MainActor in
             do {
                 guard let url = request.url, url.host == "example.invalid", var state = Self.state,
                       Self.names.indices.contains(state.step)
                 else { throw URLError(.badServerResponse) }
                 let data:Data
-                if let body = request.httpBody { data = body }
+                if let body = fixtureUploadBody(request) { data = body }
                 else if let stream = request.httpBodyStream {
                     stream.open(); defer { stream.close() }
                     var buffer = [UInt8](repeating:0,count:4096), collected = Data()

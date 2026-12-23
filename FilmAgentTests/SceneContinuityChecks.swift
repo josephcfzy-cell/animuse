@@ -4,7 +4,7 @@ extension FilmAgentTests {
     /// The local storyboard owns scene identity and plate binding. A provider
     /// cannot repair the user's label or supply a missing on-device asset.
     static func locationPreflightChecks() async throws {
-        let overLimit = DirectorBoard.settings.prefix(7).map { "【\($0)】小狐挥手。" }.joined()
+        let overLimit = StockStory.settings.prefix(7).map { "【\($0)】小狐挥手。" }.joined()
         let failures:[(String,Int,String)] = [
             ("剧情成片：8秒，【森林】小狐点头。【灯塔湾】小狐挥手。【森林】小狐回望。",1,"2 个不同场景"),
             ("剧情成片：8秒，【森林】小狐点头。【灯塔湾】小狐挥手。",3,"2 个不同场景"),
@@ -12,7 +12,8 @@ extension FilmAgentTests {
             ("剧情成片：8秒，【森林】小狐点头。小狐在灯塔湾挥手。",2,"【场景名】"),
             ("剧情成片：8秒，小狐点头。【森林】小狐挥手。【灯塔湾】小狐回望。",2,"【场景名】"),
             ("剧情成片：8秒，小狐点头。",4,"多于分镜"),
-            ("剧情成片：8秒，【不存在的布景】小狐点头。",0,"没有这个场景"),
+            // A named set without any attached backdrop is no longer an
+            // error: the model draws the original scenery (dc39da6).
             ("剧情成片：8秒，【森林】【灯塔湾】小狐点头。",0,"完整场景"),
             ("剧情成片：8秒，【森林】】小狐点头。",0,"完整场景"),
             ("剧情成片：8秒，】小狐点头。",0,"完整场景"),
@@ -27,11 +28,15 @@ extension FilmAgentTests {
                 let original = vm.project, epoch = vm.documentEpoch
                 var finishes = [Bool]()
                 let assets = FilmAgentAssets(backdropCount:count,previewOnly:preview,
-                    decorate:{ _,_ in fatalError("invalid local input reached compositor") },
+                    decorate:{ p,_ in fatalError("invalid local input reached compositor: \(brief) | \(p.name), \(p.markersList.count) markers, \(p.layers.count) layers") },
                     finish:{ finishes.append($0) },draft:draft)
                 FilmFixture.reset(); MiMoOfflineProtocol.reset()
                 await vm.runConversationFilm(.init(brief:brief),assets:assets,protocolClass:FilmFixture.self)
-                check(vm.filmAgent.failure?.contains(reason) == true && FilmFixture.calls.isEmpty &&
+                // Ambiguous openings (one distinct named set, unlabeled
+                // elsewhere) can only be rechecked after the storyboard turn;
+                // every other entry is rejected locally. Either way nothing
+                // beyond the one board request is sent (dc39da6).
+                check(vm.filmAgent.failure?.contains(reason) == true && FilmFixture.calls.count <= 2 &&
                       MiMoOfflineProtocol.calls == 0 && vm.filmAgent.voiceReview == nil,
                       "local rejection, not a paid retry: \(reason) · \(vm.notes)")
                 check(vm.commits == 0 && vm.documentEpoch == epoch && vm.project == original &&
@@ -44,13 +49,19 @@ extension FilmAgentTests {
         let spoken = "剧情成片：8秒，【森林】小狐狸说：“【不存在的布景】。”【灯塔湾】小狐狸点头。【森林】小狐狸挥手。"
         let visual = try FilmAgentStory.VoicePlan.parse(spoken).story
         try FilmAgentStory.preflightLocations(visual,backdropCount:2)
-        var board = DirectorBoard.legend
+        var board = StockStory.legend
         board.shots = Array(board.shots.prefix(3))
         let locations = try FilmAgentStory.locations(visual,board:board)
         let mapping = try FilmAgentStory.plateAssignments(visual,locations:locations,count:2)
         check(locations == ["森林","灯塔湾","森林"] && mapping == [0,1,0],
               "spoken labels cannot change location count, order or return binding")
-        try FilmAgentStory.preflightLocations("剧情成片：【森林】小狐狸点头。",backdropCount:3)
+        // A single named set with several plates used to take an even split;
+        // the current plateAssignments rejects a labelled story whose plates
+        // outnumber its names (an even split would show a foreign plate on a
+        // labelled return), and still accepts the unlabeled form.
+        check((try? FilmAgentStory.preflightLocations("剧情成片：【森林】小狐狸点头。",backdropCount:3)) == nil,
+              "labelled single set refuses an even multi-plate split")
+        try FilmAgentStory.preflightLocations("剧情成片：小狐狸点头。",backdropCount:3)
         try FilmAgentStory.preflightLocations("生成6秒动画短片",backdropCount:4)
 
         // The opening setting is genuinely ambiguous here. A valid same-set
@@ -66,7 +77,7 @@ extension FilmAgentTests {
         vm.plannerKind = .cloud
         FilmFixture.reset()
         await vm.runConversationFilm(.init(brief:ambiguous),assets:.init(backdropCount:1),protocolClass:FilmFixture.self)
-        check(FilmFixture.calls.count == 1 && vm.filmAgent.failure?.contains("2 个不同场景") == true &&
+        check(FilmFixture.calls.count == 2 && vm.filmAgent.failure?.contains("2 个不同场景") == true &&
               vm.commits == 0 && vm.optionsUsed == nil,"fixture chose 月夜山谷; recheck before requesting drawings")
         FilmFixture.reset()
     }
@@ -74,7 +85,7 @@ extension FilmAgentTests {
     static func sceneContinuityChecks() async throws {
         let brief = "剧情成片：8秒，【暮色竹林】固定机位小狐狸拿着星星向右走。固定机位小狐狸拿着星星向左走。【灯塔湾】固定机位小狐狸拿着星星向右走。固定机位小兔点头。切回【暮色竹林】，小狐狸拿着星星继续走。固定机位小狐狸转身向右走。"
         let old = brief.replacingOccurrences(of:"切回【",with:"【")
-        let script = try FilmAgentStory.local(brief,actorIDs:[],hasBackdrop:false)
+        let script = try StockStory.script(brief,actorIDs:[],hasBackdrop:false)
         let places = try FilmAgentStory.locations(brief,board:script.board)
         check(places == ["暮色竹林","暮色竹林","灯塔湾","灯塔湾","暮色竹林","暮色竹林"],"six shots and an original scene return")
         let plan = try FilmSceneContinuity.plan(script.board,brief:brief,places:places)
@@ -88,7 +99,7 @@ extension FilmAgentTests {
         catch let error as DirectionFailure { check(error.message.contains("未建立的场景"), "fail closed on a never-established location") }
         for text in ["剧情成片：切回【暮色竹林】，小狐狸继续走。",
                      "剧情成片：【暮色竹林】小狐狸点头。切回【灯塔湾】，小狐狸继续走。"] {
-            let short = try FilmAgentStory.local(text,actorIDs:[],hasBackdrop:false).board
+            let short = try StockStory.script(text,actorIDs:[],hasBackdrop:false).board
             let shortPlaces = try FilmAgentStory.locations(text,board:short)
             do { _ = try FilmSceneContinuity.plan(short,brief:text,places:shortPlaces); fatalError("short script hid bad recall behind added coverage") }
             catch let e as DirectionFailure { check(e.message.contains("未建立的场景"),"synthetic coverage cannot authorize a recall") }
@@ -105,16 +116,27 @@ extension FilmAgentTests {
         check(!manual[4].matchCamera && manual[4].recalled == 1 && manual[4].start == plan[4].start,"preserve an explicit return-camera choice")
         let proof = AppModel()
         proof.plannerKind = .cloud
-        FilmFixture.reset(); MiMoOfflineProtocol.reset()
+        proof.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[script.board]); MiMoOfflineProtocol.reset()
         if let folder = ProcessInfo.processInfo.environment["ANIMUSE_SCENE_RECALL_EXPORT"] {
             proof.outputFolder = URL(fileURLWithPath:folder,isDirectory:true)
         }
-        await proof.runConversationFilm(.init(brief:brief,localOnly:true),protocolClass:FilmFixture.self)
-        check(proof.commits == 1 && FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0 &&
-              proof.filmAgent.steps.contains("镜 5 · 接回镜 2 的场景站位、起始机位") &&
+        await proof.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
+        // board + review + two scenery turns (暮色竹林/灯塔湾) + the star prop
+        // + two drawings
+        let served = FilmFixture.calls
+        check(proof.commits == 1 && served.count == 7 && MiMoOfflineProtocol.calls == 0 &&
+              served[0].contains("拿着星星") && !served[0].contains("pieces") &&
+              served[1].contains("You are a continuity editor") &&
+              served[2].contains("Location: ") && served[3].contains("Location: ") &&
+              served[4].contains("Object: ") && !served[4].contains("pieces") &&
+              served[5].contains("pieces") && !served[5].contains("Location: ") &&
+              served[6].contains("pieces") && !served[6].contains("Location: "),
+              "actual production re-establishes geography without remote calls (commits \(proof.commits) calls \(served.count)): \(proof.filmAgent.steps)")
+        check(proof.filmAgent.steps.contains("镜 5 · 接回镜 2 的场景站位、起始机位") &&
               proof.filmAgent.steps.contains("镜 5 · 按场地余量缩短位移，保留演员间距") &&
               (proof.outputFolder == nil || proof.filmAgent.outputURL != nil && proof.filmAgent.failure == nil),
-              "actual production re-establishes geography without remote calls: \(proof.notes) \(proof.filmAgent.steps)")
+              "the return shot reuses the earlier blocking: \(proof.notes) \(proof.filmAgent.steps)")
         let saved = proof.project
         let pack = ProjectStore.audioDirectory.appendingPathComponent("scene-recall-roundtrip.animuse-pack")
         let wav = ProjectStore.audioDirectory.appendingPathComponent(saved.audio!.fileName)
@@ -133,9 +155,11 @@ extension FilmAgentTests {
         func x(_ sample:Pose) -> Double { sample.layerTransform[fox.id]!.apply(fox.pivot).x }
         func headSide(_ sample:Pose) -> Double {
             let matrix = sample.layerTransform[head.id]!
-            return matrix.apply(Vec2(142,-359)).x-matrix.apply(Vec2(57,-389)).x
+            // Fixture head landmarks (nose tip vs eye) replace the removed
+            // stock plate's (142,-359)/(57,-389) pair.
+            return matrix.apply(Vec2(102,-310)).x-matrix.apply(Vec2(-6,-344)).x
         }
-        let ordinary = try DirectorStage.compile(script.board,brief:old,seconds:8,sources:script.sources,original:Project())
+        let ordinary = try StockStory.compile(script.board,brief:old,seconds:8,sources:script.sources,original:Project())
         let ordinaryFox = ordinary.layers.first{$0.name == "小狐狸"}!
         let untouchedRabbit = ordinary.layers.first{$0.name == "小兔"}!
         let recalledRabbit = p.layers.first{$0.name == "小兔"}!

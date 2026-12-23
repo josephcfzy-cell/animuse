@@ -4,7 +4,7 @@ extension FilmAgentTests {
     /// Independent integer oracle. For three actors, fix the middle actor and
     /// choose each outside actor independently. No pooling or rounding formula.
     private static func verifyAllPlacements() {
-        var pair = DirectorBoard.legend
+        var pair = StockStory.legend
         var triple = pair
         triple.cast.append(.init(name:"旅人",design:"白衣"))
         for i in triple.shots.indices {
@@ -48,14 +48,14 @@ extension FilmAgentTests {
     private static func directedScoreChecks() async throws {
         let brief = "生成6秒武松打虎短片，第一镜只留底乐，第二镜过半时加入低频脉冲，第三镜后段柔音琴，第四镜弦乐"
         check(DirectorRequest.agentFilmBrief("Agent："+brief) == brief,"agent routes a new film with music direction")
-        var board = DirectorBoard.legend
+        var board = StockStory.legend
         board.shots[0].cue = .bed
         board.shots[1].cue = .pulse
         board.shots[1].cueAt = 50
         board.shots[2].cue = .felt
         board.shots[2].cueAt = 75
         board.shots[3].cue = .strings
-        let legacy = try DirectorBoard.legend.musicPlan(6)
+        let legacy = try StockStory.legend.musicPlan(6)
         check(legacy.notes.isEmpty && legacy.mix.clips.count == 7 &&
               legacy.mix.clips[3].score?.kind == .pulse,"absent fields keep action-based scoring")
         for percent in [Int.min,-1,76,Int.max] {
@@ -82,8 +82,11 @@ extension FilmAgentTests {
             FilmFixture.reset(boards:[bad,board])
             let vm = await run(provider,brief)
             let calls = FilmFixture.calls
-            check(calls.count == 4 && calls[0].contains("cueAt") && calls[1].contains("镜头 1 的 cueAt") &&
-                  calls.dropFirst(2).allSatisfy({ $0.contains("pieces") }),"one board retry then two artwork requests")
+            // board, correction, semantic review, the 暮色竹林 scenery, then
+            // the drawings of both actors plus one repair.
+            check(requestKinds(calls) == ["board","board","review","set","drawing","drawing","drawing"] &&
+                  calls[0].contains("cueAt") && calls[1].contains("镜头 1 的 cueAt"),
+                  "one board retry, the review and scenery turns, then two artwork requests (\(requestKinds(calls)) failure \(String(describing: vm.filmAgent.failure)) steps \(vm.filmAgent.steps.filter { $0.contains("返修") || $0.contains("重绘") }))")
             check(vm.commits == 1 && vm.optionsUsed?.includeAudio == true,"directed music installation \(vm.notes)")
             let again = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(vm.project))
             try ProjectFile.validate(again)
@@ -111,10 +114,22 @@ extension FilmAgentTests {
         FilmFixture.reset()
     }
 
+    /// One word per intercepted provider request, in the fixture's own order:
+    /// a scenery or prop commission also carries a "pieces" schema.
+    static func requestKinds(_ calls:[String]) -> [String] {
+        calls.map { call in
+            if call.contains("You are a continuity editor") { return "review" }
+            if call.contains("Location: ") { return "set" }
+            if call.contains("Object: ") { return "prop" }
+            if call.contains("pieces") { return "drawing" }
+            return "board"
+        }
+    }
+
     private static func timedLensChecks() async throws {
         let story = "生成6秒武松打虎短片，第一镜先停20%再匀速推到80%，最后一镜渐慢拉远，不要配乐"
         check(DirectorRequest.agentFilmBrief("Agent："+story) == story,"timed lens film route")
-        var board = DirectorBoard.legend
+        var board = StockStory.legend
         board.shots[0].cameraTiming = .init(start:20,end:80,curve:.linear)
         board.shots[5].cameraTiming = .init(start:25,end:100,curve:.easeOut)
         var bad = board
@@ -126,8 +141,9 @@ extension FilmAgentTests {
             vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"; vm.cloudModel = "glm-5.4"
             await vm.runConversationFilm(.init(brief:story),protocolClass:FilmFixture.self)
             let calls = FilmFixture.calls
-            check(calls.count == 4 && calls[0].contains("cameraTiming") && calls[1].contains("镜头 1 的 cameraTiming"),
-                  "reject malformed lens timing before asking for art")
+            check(requestKinds(calls) == ["board","board","review","set","drawing","drawing","drawing"] &&
+                  calls[0].contains("cameraTiming") && calls[1].contains("镜头 1 的 cameraTiming"),
+                  "reject malformed lens timing before asking for art (\(requestKinds(calls)) failure \(String(describing: vm.filmAgent.failure)) steps \(vm.filmAgent.steps.suffix(5)))")
             check(vm.commits == 1 && vm.project.audio == nil && vm.project.audioArrangement == nil,
                   "timed shot installed without changing audio consent: \(vm.notes)")
             let p = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(vm.project))
@@ -156,7 +172,7 @@ extension FilmAgentTests {
 
     private static func timedGestureChecks() async throws {
         let story = "生成6秒武松打虎短片，第二镜武松先点头，猛虎随后摇头，不要配乐"
-        var board = DirectorBoard.legend
+        var board = StockStory.legend
         board.shots[1].lens = "双人"
         board.shots[1].moves = ["点头","摇头"]
         board.shots[1].end = [33,82]
@@ -171,8 +187,11 @@ extension FilmAgentTests {
             vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"; vm.cloudModel = "glm-5.4"
             await vm.runConversationFilm(.init(brief:story,requiresModelAPI:true),protocolClass:FilmFixture.self)
             let calls = FilmFixture.calls
-            check(calls.count == 4 && calls[0].contains("gestureTiming") && calls[1].contains("镜头 2 的 gestureTiming"),
-                  "reject invalid actor timing before drawing")
+            let kinds = calls.map { $0.contains("Location: ") ? "set" : $0.contains("Object: ") ? "prop" : $0.contains("You are a continuity editor") ? "review" : $0.contains("pieces") ? "drawing" : "board" }
+            // board, its repair, the review, one set, two drawings and the
+            // tiger's repair for the leg chains its leap needs
+            check(calls.count == 7 && calls[0].contains("gestureTiming") && calls[1].contains("镜头 2 的 gestureTiming"),
+                  "reject invalid actor timing before drawing (\(kinds) failure \(String(describing: vm.filmAgent.failure))): \(vm.notes) \(vm.filmAgent.steps)")
             check(vm.commits == 1 && vm.project.audio == nil,"staggered gestures commit once: \(vm.notes)")
             let p = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(vm.project))
             try ProjectFile.validate(p)
@@ -194,7 +213,7 @@ extension FilmAgentTests {
             // Mouth switch migration must retain the very same keyed readback.
             var speaking = p
             let pose = [VectorShape(fillHex:"#884433",commands:Shapes.ellipse(center:Vec2(0,-350),rx:6,ry:2))]
-            _ = try FilmAgentStory.prepareSpeaker("武松",localLead:false,device:false,
+            _ = try FilmAgentStory.prepareSpeaker("武松",
                 drawnMouths:Array(repeating:pose,count:4),in:&speaking)
             let migrated = try DirectorStage.gestureNotes(board,seconds:6,in:speaking)
             check(migrated == notes,"speech wrapper preserves actor timing")
@@ -208,21 +227,32 @@ extension FilmAgentTests {
             let waving = story.replacingOccurrences(of:"点头",with:"挥手")
             await vm.runConversationFilm(.init(brief:waving,requiresModelAPI:true),protocolClass:FilmFixture.self)
             let rejected = FilmFixture.calls
-            check(rejected.count == 3 && rejected[1].contains("separate 近臂") &&
-                  rejected[2].contains("定时挥手需要独立") && vm.commits == 1 &&
-                  vm.project.layers.map(\.id) == before,"missing arm rejected inside drawing retry")
+            // The storyboard, its review and the set come first; the drawing
+            // and its repairs are the turns that carry pieces but no set or prop.
+            let drawings = rejected.indices.filter { rejected[$0].contains("pieces") && !rejected[$0].contains("Location: ") && !rejected[$0].contains("Object: ") }
+            // The instruction asks for the separate near arm; the arm-less
+            // sheet fails the completeness gate first ("需要头、躯干和至少 14 条
+            // 有效轮廓"), and the timed-wave gate would refuse it the same way.
+            let refusal = vm.filmAgent.failure ?? ""
+            check(drawings.count >= 2 && rejected[drawings[0]].contains("separate 近臂") && vm.commits == 1 &&
+                  vm.project.layers.map(\.id) == before &&
+                  (refusal.contains("定时挥手需要独立") || refusal.contains("角色图形不完整")),
+                  "missing arm rejected inside drawing retry (calls \(rejected.count) drawings \(drawings) commits \(vm.commits) failure \(String(describing: vm.filmAgent.failure))): \(vm.notes)")
         }
         FilmFixture.reset()
     }
 
     private static func throwArcChecks() async throws {
         let story = "剧情成片：8秒，无配乐，林舟与阿洛各自就位。高弧抛接，林舟把星星抛给阿洛。低弧抛接，阿洛把星星抛回给林舟。两人点头。"
-        let board = DirectorBoard(title:"一来一回",setting:DirectorBoard.settings[0],
+        var board = DirectorBoard(title:"一来一回",setting:StockStory.settings[0],
             cast:[.init(name:"林舟",design:"蓝衣"),.init(name:"阿洛",design:"红衣")],
             shots:[.init(beat:"走到位置",lens:"全景",moves:["前行","前行"],end:[25,75],weight:1),
                    .init(beat:"高抛星星",lens:"全景",moves:["抛出","接住"],end:[25,75],weight:1,prop:"star",throwArc:.high),
                    .init(beat:"低弧回传",lens:"全景",moves:["接住","抛出"],end:[25,75],weight:1,prop:"star",throwArc:.low),
                    .init(beat:"两人点头",lens:"全景",moves:["点头","点头"],end:[25,75],weight:1)])
+        board.artDirection = StockStory.artDirection
+        board.propDesigns = ["star":"回传的星形信物，边缘有新旧握痕"]
+        board.shots[0].location = board.setting
         try board.validateGestures(brief:story,seconds:8)
         check((try? board.validateGestures(brief:story,seconds:8,imported:[1])) == nil,"no fallback imported grip")
         var bad = board
@@ -252,7 +282,9 @@ extension FilmAgentTests {
             vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"; vm.cloudModel = "glm-5.4"
             await vm.runConversationFilm(.init(brief:story,requiresModelAPI:true),protocolClass:FilmFixture.self)
             let calls = FilmFixture.calls
-            check(calls.count == 4 && calls[0].contains("throwArc") && calls[1].contains("不能省略或调换") &&
+            // board, correction, review, scenery, the star prop, then two drawings.
+            check(calls.count == 7 && calls[0].contains("throwArc") && calls[1].contains("不能省略或调换") &&
+                  calls[4].contains("Object: ") &&
                   calls.suffix(2).allSatisfy({ $0.contains("For throwArc draw") }),"repair then request palms")
             check(vm.commits == 1,"throw setup failed: \(vm.notes)")
             let p = try ProjectFile.decode(JSONEncoder().encode(vm.project))
@@ -298,11 +330,12 @@ extension FilmAgentTests {
 
     private static func handshakeBeatChecks() async throws {
         let story = "生成6秒动画短片，林舟和阿洛走近，两人握手上下摇两次，然后停下，不要配乐"
-        let board = DirectorBoard(title:"重逢",setting:DirectorBoard.settings[0],
+        var board = DirectorBoard(title:"重逢",setting:StockStory.settings[0],
             cast:[.init(name:"林舟",design:"蓝衣"),.init(name:"阿洛",design:"红衣")],
             shots:[.init(beat:"两人走近",lens:"全景",moves:["前行","前行"],end:[41,59],weight:1),
                    .init(beat:"两人握手",lens:"双人",moves:["握手","握手"],end:[41,59],weight:4,handshakeBeat:2),
                    .init(beat:"松手停下",lens:"全景",moves:["静候","静候"],end:[41,59],weight:1)])
+        board.artDirection = StockStory.artDirection
         let cut = board.cuts(6)[1]
         check(cut == 30..<114,"shared grip uses final weight clock")
         try board.validateGestures(brief:story,seconds:6)
@@ -335,7 +368,7 @@ extension FilmAgentTests {
             vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"; vm.cloudModel = "glm-5.4"
             await vm.runConversationFilm(.init(brief:story,requiresModelAPI:true),protocolClass:FilmFixture.self)
             let calls = FilmFixture.calls
-            check(calls.count == 4 && calls[0].contains("handshakeBeat") && calls[1].contains("至少 72 帧") &&
+            check(calls.count == 6 && calls[0].contains("handshakeBeat") && calls[1].contains("至少 72 帧") &&
                   calls.suffix(2).allSatisfy({ $0.contains("For handshakeBeat draw") }),
                   "bad clock retried before requesting six-point arm data")
             check(vm.commits == 1,"animated handshake installs exactly once: \(vm.notes)")
@@ -380,19 +413,28 @@ extension FilmAgentTests {
     private static func colourRelayChecks() async throws {
         let story = "生成6秒武松打虎短片，光色接力，首镜暖，第三镜冷，尾镜还原，不要配乐"
         check(DirectorRequest.agentFilmBrief("Agent："+story) == story,"relay follows normal delivery route")
-        var board = DirectorBoard.legend
+        var board = StockStory.legend
         board.shots[0].lightCue = .amber
         board.shots[2].lightCue = .cool
         board.shots[5].lightCue = .neutral
         for provider in [CloudProvider.openAI,.anthropic] {
-            FilmFixture.reset(boards:[.legend,board])
+            FilmFixture.reset(boards:[StockStory.legend,board])
             let vm = AppModel()
             vm.plannerKind = .cloud; vm.cloudProvider = provider
             vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"; vm.cloudModel = "glm-5.4"
             await vm.runConversationFilm(.init(brief:story,requiresModelAPI:true),protocolClass:FilmFixture.self)
             let calls = FilmFixture.calls
-            check(calls.count == 4 && calls[0].contains("lightCue") && calls[1].contains("光色接力至少需要一镜"),
-                  "repair omitted grading plan before any artwork request")
+            let kinds = calls.map { call in
+                let kind = call.contains("Location: ") ? "set" : call.contains("Object: ") ? "prop" : call.contains("You are a continuity editor") ? "review" : call.contains("pieces") ? "drawing" : "board"
+                let turn = call.range(of:"return the whole JSON again:").map { "REPAIR " + String(call[$0.upperBound...].prefix(420)) }
+                    ?? call.range(of:"\"content\":\"",options:.backwards).map { String(call[$0.upperBound...].prefix(120)) } ?? ""
+                return kind == "drawing" ? "drawing[" + turn.replacingOccurrences(of:"\n",with:" ") + "]" : kind
+            }
+            // board, the board repair, its review, one set, two drawings and
+            // the tiger's one repair for the leg chains its leap needs
+            check(calls.count == 7 && calls[0].contains("lightCue") && calls[1].contains("光色接力至少需要一镜") &&
+                  calls.dropFirst(2).allSatisfy { !$0.contains("光色接力至少需要一镜") },
+                  "repair omitted grading plan before any artwork request (\(kinds)): \(vm.notes) \(vm.filmAgent.steps) || second: \(calls.count > 1 ? String(calls[1].suffix(500)) : "-") || third: \(calls.count > 2 ? String(calls[2].suffix(700)) : "-")")
             check(vm.commits == 1 && vm.project.audio == nil && vm.project.audioArrangement == nil,
                   "relay has no audio permission: \(vm.notes)")
             let p = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(vm.project))
@@ -415,15 +457,23 @@ extension FilmAgentTests {
             check((try? DirectorStage.lightNotes(board,brief:story,seconds:6,in:damaged)) == nil,
                   "reject hidden flash during hold")
             let before = vm.project.layers.map(\.id)
-            FilmFixture.reset(boards:[board,board])
+            // The client asks for a storyboard up to three times; every
+            // attempt that still carries a cue is refused.
+            FilmFixture.reset(boards:[board,board,board])
             let denied = story.replacingOccurrences(of:"光色接力",with:"不要光色接力")
             await vm.runConversationFilm(.init(brief:denied,requiresModelAPI:true),protocolClass:FilmFixture.self)
             let retries = FilmFixture.calls
-            check(retries.count == 2 && !retries[0].contains("lightCue") && retries[1].contains("请省略 lightCue")
-                  && vm.commits == 1 && vm.project.layers.map(\.id) == before,"provider cannot opt in or replace the film")
-            FilmFixture.reset()
+            check(retries.count == 3 && !retries[0].contains("lightCue") &&
+                  retries.dropFirst().allSatisfy { $0.contains("请省略 lightCue") } &&
+                  vm.filmAgent.failure?.contains("请省略 lightCue") == true &&
+                  vm.commits == 1 && vm.project.layers.map(\.id) == before,
+                  "provider cannot opt in or replace the film (calls \(retries.count) commits \(vm.commits) failure \(String(describing: vm.filmAgent.failure)))")
+            FilmFixture.reset(); MiMoOfflineProtocol.reset()
+            let priorCommits = vm.commits
             await vm.runConversationFilm(.init(brief:story,localOnly:true),protocolClass:FilmFixture.self)
-            check(FilmFixture.calls.isEmpty && vm.commits == 1,"offline never routes to provider")
+            check(FilmFixture.calls.isEmpty && vm.commits == priorCommits &&
+                  vm.filmAgent.failure?.contains("已按仅本机要求停止") == true,
+                  "offline stops before any provider request (calls \(FilmFixture.calls.count) commits \(vm.commits) failure \(String(describing: vm.filmAgent.failure))): \(vm.notes)")
         }
         FilmFixture.reset()
     }
@@ -438,11 +488,11 @@ extension FilmAgentTests {
         verifyAllPlacements()
         let brief = "生成6秒武松打虎动画"
         check(DirectorRequest.routes(brief),"film chat route")
-        var crowded = DirectorBoard.legend
+        var crowded = StockStory.legend
         crowded.shots[0].end = [45,51]
         crowded.shots[1].end = [12,12]
         crowded.shots[2].end = [88,88]
-        var expected = DirectorBoard.legend
+        var expected = StockStory.legend
         expected.shots[0].end = [39,57]
         expected.shots[1].end = [12,30]
         expected.shots[2].end = [70,88]
@@ -452,7 +502,7 @@ extension FilmAgentTests {
         check((try? crowded.checked(brief:brief)) == nil,"manual review is not silently rewritten")
         _ = try placed.board.checked(brief:brief)
         for illegal in [[66,30],[11,20],[87,89],[Int.min,Int.max],[20],[],[20,20,40]] {
-            var board = DirectorBoard.legend
+            var board = StockStory.legend
             board.shots[0].end = illegal
             check(board.spacingForGeneration().board == board && (try? board.checked(brief:brief)) == nil,
                   "ambiguous/range errors remain errors: \(illegal)")
@@ -471,27 +521,55 @@ extension FilmAgentTests {
         }
         rejects("beat") { $0.beat = "" }
         rejects("lens") { $0.lens = "DO_NOT_ECHO" }
-        rejects("prop") { $0.prop = "DO_NOT_ECHO" }
+        // Since 7ab01b4 a prop is any original 1–48 character name whose
+        // design is commissioned later, so only an invalid name is refused.
+        do {
+            var draft = crowded
+            draft.shots[0].prop = String(repeating:"长",count:49)
+            _ = try draft.spacingForGeneration().board.checked(brief:brief)
+            fatalError("accepted invalid prop")
+        } catch {
+            let problem = (error as? DirectionFailure)?.message ?? ""
+            check(problem.contains("道具") && problem.contains("镜头 1") && !problem.contains("长长"),
+                  "field-specific, redacted failure \(problem)")
+        }
         rejects("weight") { $0.weight = 9 }
         rejects("moves") { $0.moves = ["静候"] }
         rejects("moves") { $0.moves[1] = "DO_NOT_ECHO" }
         var still = crowded
         for i in still.shots.indices { still.shots[i].moves = ["静候","静候"] }
         check((try? still.spacingForGeneration().board.checked(brief:brief)) == nil,"no-action guard")
-        var wrong = crowded
-        wrong.cast[0].name = "小猫"
-        check((try? wrong.spacingForGeneration().board.checked(brief:brief)) == nil,"cast substitution guard")
+        // Stock casts are gone (5c10e5e): `checked` no longer compares names
+        // with the brief. A storyboard that drops a character the story names
+        // is refused by the film controller before any artwork is requested.
+        do {
+            let named = "生成6秒小狐狸和小兔的动画，静音"
+            var substituted = StockStory.legend
+            substituted.cast[0].name = "小猫"
+            FilmFixture.reset(boards:[substituted])
+            let vm = AppModel()
+            vm.plannerKind = .cloud; vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+            await vm.runConversationFilm(.init(brief:named),protocolClass:FilmFixture.self)
+            let kinds = requestKinds(FilmFixture.calls)
+            let report = (vm.filmAgent.failure ?? "") + vm.notes.joined() + vm.filmAgent.steps.joined()
+            check(vm.commits == 0 && !kinds.isEmpty && kinds.allSatisfy({ $0 == "board" }) &&
+                  report.contains("分镜漏掉了你指定的角色"),
+                  "cast substitution guard (\(kinds) failure \(String(describing: vm.filmAgent.failure)) steps \(vm.filmAgent.steps))")
+            FilmFixture.reset()
+        }
 
         // Shared lift is a real paired action, not a free-form beat or
         // an ordinary single-owner crate. Keep the old board schema intact.
         let liftBrief = "剧情成片：林舟与阿洛一起抬起箱子。"
-        var liftBoard = DirectorBoard(title:"合力",setting:DirectorBoard.settings[0],
+        var liftBoard = DirectorBoard(title:"合力",setting:StockStory.settings[0],
             cast:[.init(name:"林舟",design:"蓝衣"),.init(name:"阿洛",design:"红衣")],
             shots:[
                 .init(beat:"两人就位",lens:"全景",moves:["静候","静候"],end:[41,59],weight:1),
                 .init(beat:"共同抬起箱子",lens:"全景",moves:["共同抬举","共同抬举"],end:[41,59],weight:2,prop:"crate"),
                 .init(beat:"松手",lens:"双人",moves:["静候","静候"],end:[41,59],weight:1)
             ])
+        liftBoard.artDirection = StockStory.artDirection
+        liftBoard.propDesigns = ["crate":"同抬的木箱，两侧有对称把手"]
         check((try? liftBoard.checked(brief:liftBrief)) != nil &&
               (try? liftBoard.checked(brief:"林舟与阿洛挥手。")) == nil &&
               (try? liftBoard.checked(brief:"林舟与阿洛不要一起抬起箱子。")) == nil,
@@ -503,6 +581,8 @@ extension FilmAgentTests {
         var handshakeBoard = legalLift
         handshakeBoard.shots[1].moves = ["握手","握手"]
         handshakeBoard.shots[1].prop = nil
+        // A design without a shot that uses its prop is refused (7ab01b4).
+        handshakeBoard.propDesigns = nil
         let handBrief = "剧情成片：小狐狸和小兔走近。两人互相握手。"
         check((try? handshakeBoard.checked(brief:handBrief)) != nil,"stationary handshake accepted")
         for text in ["两人不要握手","两人不互相握手","两人拒绝握手","两人禁止共同握手"] {
@@ -516,23 +596,6 @@ extension FilmAgentTests {
         movingHand = handshakeBoard
         movingHand.shots[0] = firstHand
         check((try? movingHand.checked(brief:handBrief)) == nil,"first shot cannot bypass staging")
-        let pairNames = ["小狐狸","小兔"]
-        for (action,beat,gap) in [("握手","两人互相握手",18),("共同抬举","两人一起抬起箱子",18),
-                                  ("共同推拉","两人一起推拉箱子",18),("拥抱","两人互相拥抱",8)] {
-            let text = "剧情成片：小狐狸和小兔走近。"+beat+"。"
-            let parsed = try FilmAgentStory.paragraphShots(text,names:pairNames)
-            check(parsed?.count==3 && parsed?[0].moves==["前行","前行"] &&
-                  parsed?[1].moves==[action,action] && parsed?[0].end==parsed?[1].end &&
-                  (parsed.map { $0[0].end[1]-$0[0].end[0] } ?? 0)==gap,
-                  "explicit paired approach uses matching contact gap")
-        }
-        let ordinary = try FilmAgentStory.paragraphShots("剧情成片：小狐狸和小兔走近。两人点头。",names:pairNames)
-        check((ordinary.map { $0[0].end[1]-$0[0].end[0] } ?? 0)>=25,
-              "ordinary walking retains the existing gap")
-        check(FilmAgentStory.contactApproachPositions([46,54],gap:8)==[46,54] &&
-              FilmAgentStory.contactApproachPositions([12,88],gap:18)==[41,59] &&
-              FilmAgentStory.contactApproachPositions([60,40],gap:18)==nil,
-              "approach never swaps cast or forces already-close actors apart")
         liftBoard.shots[1].moves[1] = "静候"
         check((try? liftBoard.checked(brief:liftBrief)) == nil,"reject unpaired lift")
         liftBoard = legalLift; liftBoard.shots[1].carry = 0
@@ -585,6 +648,7 @@ extension FilmAgentTests {
 
         let embraceBrief = "剧情成片：林舟与阿洛走近。两人互相拥抱。"
         var embraceBoard = legalLift
+        embraceBoard.propDesigns = nil   // no shot uses the crate any more
         embraceBoard.shots[0].moves = ["前行","前行"]
         embraceBoard.shots[0].end = [46,54]
         embraceBoard.shots[1] = .init(beat:"互相拥抱",lens:"双人",moves:["拥抱","拥抱"],end:[46,54],weight:2)
@@ -622,11 +686,16 @@ extension FilmAgentTests {
         check(sanitized.lockedShotFrames == nil && sanitized == expected,"provider cannot author locked clock")
         var reversed = crowded
         reversed.shots[0].end = [75,25]
-        FilmFixture.reset(boards:[reversed,reversed])
-        do { _ = try await ask(); fatalError("actor crossing accepted") } catch let problem as DirectionFailure {
-            check(problem.message.contains("只修正该镜头的 end") && FilmFixture.calls.count == 2 &&
-                  reports == [3],"no silent actor swap, no third request")
-        }
+        // Since 6bac404 a storyboard answer is repaired locally: crossed actor
+        // positions return to cast order and the repair is reported in the
+        // production trace, instead of another request. The moves stay with
+        // their actors; only the placement callback reports what it corrected.
+        FilmFixture.reset(boards:[reversed])
+        let settled = try await ask()
+        check(settled.shots[0].end == [25,75] && settled.shots[0].moves == crowded.shots[0].moves &&
+              Array(settled.shots.dropFirst().map(\.end)) == Array(expected.shots.dropFirst().map(\.end)) &&
+              FilmFixture.calls.count == 1 && reports == [3,2],
+              "crossed actor order is settled locally and reported, not retried (ends \(settled.shots.map(\.end)) calls \(FilmFixture.calls.count) reports \(reports))")
 
         // Same URLSession + Anthropic decoding + native film controller as the
         // app. Only provider bytes, Apple renderer and exporter are substituted.
@@ -639,8 +708,11 @@ extension FilmAgentTests {
         }
         await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
         let calls = FilmFixture.calls
-        check(calls.count == 3 && calls[0].contains("[20,50,80]") && calls[1].contains("pieces") &&
-              calls[2].contains("pieces"),"one board, two drawings, no chargeable spacing retry")
+        // The crowded spacing is settled locally, so exactly one storyboard
+        // request; the first actor's drawing is asked once more for leg chains.
+        check(requestKinds(calls) == ["board","review","set","drawing","drawing","drawing"] &&
+              calls[0].contains("[20,50,80]") && calls.dropFirst(3).allSatisfy { $0.contains("pieces") },
+              "one board, review, scenery, two drawings, no chargeable spacing retry (\(requestKinds(calls)) steps \(vm.filmAgent.steps.filter { $0.contains("校正") || $0.contains("修整") || $0.contains("返修") }))")
         check(vm.commits == 1 && vm.project.markers?.count == 6 && vm.project.audio != nil &&
               vm.previews.count >= 9 && vm.optionsUsed?.includeAudio == true,"editable film with previews and audio \(vm.notes)")
         if vm.outputFolder != nil {

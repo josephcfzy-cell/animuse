@@ -32,7 +32,7 @@ extension StudioChatTests {
         check(StudioDirector.refusal(widened,prompt:prompt) != nil,"R13 scope cannot disappear")
         for text in ["stop:1","shape:-1","shape:0.5","shape:01","shape:1/stop:","shape:1/stop:32","shape:1/stop:2/stop:0","shape:1/stop:+1","shape:1/../raw","shape:2/stop:3","shape:8"] {
             var bad = parsed; bad.actions[2].text = text
-            let tx = PreparedPlan(bad,project:base,at:0)
+            let tx = PreparedPlan.baked(bad, project: base, at: 0)
             check(tx.editedProject == nil && tx.failure != nil && tx.effects.isEmpty,"R13 refuses entire malformed batch " + text)
         }
         let native = AppModel(); native.project = base

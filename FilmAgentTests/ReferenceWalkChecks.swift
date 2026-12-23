@@ -38,13 +38,24 @@ extension FilmAgentTests {
         func run(_ story:String,source:Project,export:Bool = false) async throws -> AppModel {
             guard let input = DirectorRequest.agentFilmBrief("Agent："+story) else { throw DirectionFailure("missing Agent route") }
             let vm = AppModel()
-            vm.plannerKind = FilmAgentStory.requiresOffline(input) ? .cloud : .builtin
+            // The on-device reference-walk route was removed upstream
+            // (5c10e5e); the staged portrait is still never uploaded — only
+            // the storyboard and scenery turns run through the interceptor.
+            vm.plannerKind = .cloud
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+            let plan = try FilmAgentStory.VoicePlan.parse(input)
+            FilmFixture.reset(boards:[try StockStory.script(StockStory.directedStory(plan),actorIDs:[image.id],hasBackdrop:false).board])
+            MiMoOfflineProtocol.reset()
             if export, let dir = ProcessInfo.processInfo.environment["ANIMUSE_REFERENCE_WALK_EXPORT"] {
                 vm.outputFolder = URL(fileURLWithPath:dir,isDirectory:true)
             }
-            FilmFixture.reset(); MiMoOfflineProtocol.reset()
             await vm.runConversationFilm(.init(brief:input),assets:.init(source:source,actorIDs:[image.id]),protocolClass:FilmFixture.self)
-            check(FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0,"the data/portrait never leave local Agent input")
+            // board + review + one scenery turn; the staged actor needs no
+            // drawing. A portrait that cannot walk the cut is refused before
+            // any turn.
+            check((vm.commits == 1 ? FilmFixture.calls.count == 3 : [0,3].contains(FilmFixture.calls.count)) &&
+                  MiMoOfflineProtocol.calls == 0 && FilmFixture.calls.allSatisfy { !$0.contains("secret") },
+                  "the portrait never leaves local Agent input (commits \(vm.commits) calls \(FilmFixture.calls.count) failure \(String(describing: vm.filmAgent.failure))): \(vm.notes) \(vm.filmAgent.steps)")
             return vm
         }
         let right = try await run(brief("右"),source:source,export:true)
@@ -172,7 +183,11 @@ extension FilmAgentTests {
             guard let brief = DirectorRequest.agentFilmBrief("Agent："+text) else { throw DirectionFailure("missing Agent route") }
             let vm = AppModel()
             vm.plannerKind = .cloud
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
             vm.outputFolder = output
+            let plan = try FilmAgentStory.VoicePlan.parse(brief)
+            FilmFixture.reset(boards:[try StockStory.script(StockStory.directedStory(plan),actorIDs:ids,hasBackdrop:false).board])
+            MiMoOfflineProtocol.reset()
             await vm.runConversationFilm(.init(brief:brief),assets:.init(source:source,actorIDs:ids),protocolClass:FilmFixture.self)
             return vm
         }
@@ -189,9 +204,12 @@ extension FilmAgentTests {
               control.commits == 1, left.commits == 1 else {
             throw DirectionFailure("control or mirrored entry failed: \(control.notes) \(left.notes)")
         }
-        check(FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0 &&
+        // board + review + two scenery turns (暮色竹林, 灯塔湾); the staged
+        // actor needs no drawing, and its photo never appears in a request.
+        check(FilmFixture.calls.count == 4 && FilmFixture.calls.allSatisfy { !$0.contains("secret") } &&
+              MiMoOfflineProtocol.calls == 0 &&
               (target == nil || (right.filmAgent.outputURL != nil && right.filmAgent.failure == nil)),
-              "real Agent imports calibrated local portrait without sending it to a configured cloud: \(right.notes)")
+              "real Agent imports calibrated local portrait without sending it to a configured cloud (calls \(FilmFixture.calls.count)): \(right.filmAgent.steps)")
         let p = right.project
         let pack = home.appendingPathComponent("refstep-reopened.animuse-pack")
         try ProjectPack.save(p,audioURL:home.appendingPathComponent(master.fileName),to:pack,sourceDirectory:home)
@@ -302,7 +320,7 @@ extension FilmAgentTests {
         }
         let voice = try FilmAgentStory.VoicePlan.parse(story)
         let spec = FilmFoleyRequest(FilmDialogueMix.directive(voice.story).story)
-        let board = voice.paced(try FilmAgentStory.local(spec.story,actorIDs:[image.id],hasBackdrop:false).board)
+        let board = voice.paced(try StockStory.script(spec.story,actorIDs:[image.id],hasBackdrop:false).board)
         var cropped = p
         cropped.camera.x.setKey(time:foley[0].start,value:-2100,easing:.segmentStep)
         check((try? FilmFootstepFoley.plan(board,brief:spec.story,seconds:8,in:cropped)) == nil,
@@ -322,7 +340,7 @@ extension FilmAgentTests {
         for (data,ids) in [(unbound,[image.id]),(source,[image.id,UUID()])] {
             let blocked = try await run(story,source:data,ids:ids)
             check(blocked.commits == 0 && blocked.filmAgent.failure != nil && FilmFixture.calls.isEmpty,
-                  "unbound image or multiple attachments are not treated as measured dual soles")
+                  "unbound image or multiple attachments are not treated as measured dual soles (commits \(blocked.commits) calls \(FilmFixture.calls.count) failure \(String(describing: blocked.filmAgent.failure)))")
         }
         print("PASS reference footstep Foley · \(foley.count) image contacts around F\(cut), authored geometry drift \(maximumDrift) px, greatest mesh-to-sole discrepancy \(peak) px, \(original.frames) restored PCM samples")
     }

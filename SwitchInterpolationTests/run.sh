@@ -9,7 +9,7 @@ sw="${SWIFTC:-swiftc}"
 flags=()
 if [[ $(uname -s) == Linux ]]; then flags+=(-I SequenceColorTests/zshim); fi
 "$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/{UI/PropertiesPanel,App/AppModel+Scene,Render/Renderer,Render/AssetCache}.swift
-"$sw" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" "${flags[@]}" \
+"$sw" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" ${flags[@]+"${flags[@]}"} \
   Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,LayerMetadataEdit,FilmExposureRenderer,LayerComps,PaintStyleEdit}.swift \
   Animuse/Core/{PointRigEdit,AnimatedLayerIndex,JointPatch,LocalRigTools,SmartShapeEdit,MohoPreflight,PathFollowEdit,PortableMedia,VectorOutlineEdit}.swift \
   Animuse/Export/{StandaloneSVG,FrameDelivery,FrameBitmap,FrameJPEG,LayerCompArchive}.swift \

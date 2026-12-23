@@ -82,7 +82,7 @@ extension StudioChatTests {
                 let call = try toCall(n,json)
                 guard let plan = agent.prepare(call) else { check(false,"Agent cannot call shutter tool \(n)"); return }
                 let ready = await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:vm.currentTime)
-                let receipt = agent.receive(ready,requested:plan)
+                let receipt = AnimationAgent.Stage.receiving(&agent,prepared:ready,requested:plan)
                 _ = try StudioToolSession.Exchange(call:call,output:receipt)
                 check(receipt["ok"] as? Bool == true,"Agent's exact action succeeded")
                 if n == 0 {
@@ -195,7 +195,7 @@ extension StudioChatTests {
                 }
                 guard let request = stage.prepare(edit) else { check(false,"exact optical sequence step \(i) rejected"); return }
                 let result = await PreparedPlan.prepareForEditor(request,project:stage.draft,at:vm.currentTime)
-                let receipt = stage.receive(result,requested:request)
+                let receipt = AnimationAgent.Stage.receiving(&stage,prepared:result,requested:request)
                 _ = try StudioToolSession.Exchange(call:edit,output:receipt)
                 check(receipt["ok"] as? Bool == true,"native applied optics beat \(i)")
                 _ = stage.read(wrong)

@@ -214,7 +214,8 @@ func faultChecks() throws {
     bad = p; bad.audioArrangement?.clips[0].envelope = .init(origin: 18000, count: 90000, attack: 0, release: 0)
     reject(bad,12,6,"corrupt envelope")
     bad = p
-    while bad.audioArrangement!.clips.count < 24 {
+    // Fill to the current per-project clip ceiling; the ripple must add at least one.
+    while bad.audioArrangement!.clips.count < AudioArrangement.maximumClips {
         bad.audioArrangement!.clips.append(.init(source: audio, start: 0, length: 0.2))
     }
     reject(bad,12,6,"excessive clips")

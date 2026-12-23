@@ -219,11 +219,29 @@ struct ReelWorker: BatchRenderWorker {
             try await appendPCM(source, frames:spec.samples(spec.frames),to:sound,in:folder)
         }
         try sound.close()
+        let timed = try await clocked(spec, stream: raw, in: folder, name: "timed.mp4")
         var tail = finish(spec, sound: pcm, url: url)
-        let ticks = spec.videoScale, step = spec.ticksPerFrame
-        tail.insert(contentsOf: ["-c:v","copy","-bsf:v","setts=pts=N*\(step):dts=N*\(step):duration=\(step):time_base=1/\(ticks)"],
-                    at: tail.count - 1)
-        try await run(["-fflags","+genpts","-r",spec.wireRate,"-f","h264","-i",raw.path] + tail)
+        tail.insert(contentsOf: ["-c:v","copy","-bsf:v",restamp(spec)], at: tail.count - 1)
+        try await run(["-f","mov","-i",timed.path] + tail)
+    }
+
+    /// The elementary stream carries no timestamps, and FFmpeg reads it in a
+    /// fixed fine time base, rounding each frame's length: 75 frames at 29 fps
+    /// came out one tick long. Give the frames their track time base first.
+    /// (`-r` as an input option is gone in FFmpeg 9, and `setts` with
+    /// `time_base=` is read differently by FFmpeg 6 and 9.)
+    private func clocked(_ spec: BatchMovieSpec, stream: URL, in folder: URL, name: String) async throws -> URL {
+        let timed = folder.appendingPathComponent(name)
+        try await run(["-framerate",spec.wireRate,"-f","h264","-i",stream.path,"-map","0:v:0","-an","-c:v","copy",
+                       "-video_track_timescale","\(spec.videoScale)","-movie_timescale","\(spec.movieScale)",
+                       "-map_metadata","-1",timed.path])
+        return timed
+    }
+
+    /// Number the frames in the track time base: whole ticks from the first.
+    private func restamp(_ spec: BatchMovieSpec) -> String {
+        let step = spec.ticksPerFrame
+        return "setts=pts=N*\(step):dts=N*\(step):duration=\(step)"
     }
 
     private struct StreamInfo: Decodable {
@@ -342,12 +360,11 @@ extension ReelWorker {
                            "-bsf:v","h264_mp4toannexb","-f","h264","pipe:1"],stream:stream)
         }
         try stream.close()
+        let timed = try await clocked(spec,stream:raw,in:scratch,name:"timed-master.mp4")
         var tail = finish(spec,sound:mix,url:output)
         if spec.hasAudio { tail.replaceSubrange(0..<6,with:["-f","wav"]) }
-        let ticks = spec.videoScale, step = spec.ticksPerFrame
-        tail.insert(contentsOf:["-c:v","copy","-bsf:v","setts=pts=N*\(step):dts=N*\(step):duration=\(step):time_base=1/\(ticks)"],
-                    at:tail.count-1)
-        try await run(["-fflags","+genpts","-r",spec.wireRate,"-f","h264","-i",raw.path] + tail)
+        tail.insert(contentsOf:["-c:v","copy","-bsf:v",restamp(spec)],at:tail.count-1)
+        try await run(["-f","mov","-i",timed.path] + tail)
     }
 
     /// Render the explicitly selected edit, not a queue of reduced intermediate

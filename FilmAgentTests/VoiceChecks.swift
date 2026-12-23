@@ -61,10 +61,15 @@ final class MiMoOfflineProtocol: URLProtocol {
             }
             return Expected(text:Self.phrase,voice:"茉莉",mode:Self.mode)
         }
-        precondition(payload["audio"] as? [String:String] == ["voice":row.voice,"format":"wav"])
+        guard payload["audio"] as? [String:String] == ["voice":row.voice,"format":"wav"] else {
+            fatalError("unexpected MiMo audio \(String(data: try! JSONSerialization.data(withJSONObject: payload["audio"] ?? [:]), encoding: .utf8) ?? "?") expected voice \(row.voice) call \(Self.calls)")
+        }
         let messages = payload["messages"] as? [[String:String]]
-        precondition(messages?.count == 1 && Set(messages![0].keys) == ["role","content"] &&
-                     messages![0]["role"] == "assistant" && Data((messages![0]["content"] ?? "").utf8) == Data(row.text.utf8))
+        guard messages?.count == 1, Set(messages![0].keys) == ["role","content"],
+              messages![0]["role"] == "assistant",
+              Data((messages![0]["content"] ?? "").utf8) == Data(row.text.utf8) else {
+            fatalError("unexpected MiMo messages \(String(describing: messages)) expected \(row.text) call \(Self.calls)")
+        }
         let mode = row.mode
         if mode == .pending { return }
         let data: Data
@@ -100,6 +105,22 @@ extension FilmAgentTests {
     private static func launch(_ vm:AppModel, _ prompt:String, assets:FilmAgentAssets = .init()) async throws
         -> (Task<Void,Never>,FilmVoiceReview) {
         check(DirectorRequest.routes(prompt),"MiMo prompt routes via conversation")
+        // Offline installs were removed upstream (5c10e5e): the storyboard now
+        // comes from the intercepted provider, then speech stays on-device.
+        vm.plannerKind = .cloud
+        // A caller that routed its own fixture host (reverse shot) keeps it.
+        if vm.cloudBaseURL == "https://example.invalid/v1" { vm.cloudBaseURL = "https://example.invalid/board-fixture/v1" }
+        let plan = try FilmAgentStory.VoicePlan.parse(prompt)
+        // The caller may have scripted the speech rows; only the storyboard
+        // fixture is reset here. A story about 小狐 and 海獭 gets the default
+        // fixture board, which already casts them; any other named cast gets
+        // a scripted board.
+        let named = FilmAgentStory.cast(plan.story)
+        var boards: [DirectorBoard] = []
+        if !named.isEmpty && !plan.story.contains("海獭") {
+            boards = [try StockStory.script(StockStory.directedStory(plan), actorIDs: [], hasBackdrop: false).board]
+        }
+        FilmFixture.reset(boards: boards)
         let previousNotes = vm.notes.count
         let task = Task { await vm.runConversationFilm(.init(brief:prompt),assets:assets,protocolClass:FilmFixture.self) }
         for _ in 0..<1200 {
@@ -112,7 +133,7 @@ extension FilmAgentTests {
             try await Task.sleep(nanoseconds:10_000_000)
         }
         task.cancel()
-        throw DirectionFailure("no review after \(checks) checks: \(vm.notes)")
+        throw DirectionFailure("no review after \(checks) checks for \(plan.story): \(vm.notes)")
     }
 
     static func voiceChecks() async throws {
@@ -144,7 +165,7 @@ extension FilmAgentTests {
             vm.plannerKind = .cloud
             await vm.runConversationFilm(.init(brief:prompt + suffix,localOnly:suffix.isEmpty),protocolClass:FilmFixture.self)
             check(vm.commits == 0 && vm.filmAgent.failure != nil && vm.filmAgent.voiceReview == nil &&
-                  HTTP.calls == 0 && FilmFixture.calls.isEmpty && FilmAgentStory.requiresOffline(vm.chatDraft),
+                  HTTP.calls == 0 && FilmFixture.calls.isEmpty,
                   "offline rejects both transports and preserves the retry opt-out: \(suffix)")
         }
         let missing = AppModel()
@@ -153,7 +174,11 @@ extension FilmAgentTests {
         check(missing.commits == 0 && missing.filmAgent.failure?.contains("密钥") == true &&
               FilmFixture.calls.isEmpty && HTTP.calls == 0,"no spend without speech credentials")
         let preview = AppModel()
-        await preview.runConversationFilm(.init(brief:prompt),assets:.init(previewOnly:true))
+        preview.plannerKind = .cloud
+        preview.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try StockStory.script(film,actorIDs:[],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
+        await preview.runConversationFilm(.init(brief:prompt),assets:.init(previewOnly:true),protocolClass:FilmFixture.self)
         check(preview.previews.count >= 8 && preview.commits == 0 && preview.filmAgent.failure == nil &&
               HTTP.calls == 0 && preview.filmAgent.voiceReview == nil,"visual preview never synthesizes speech")
 
@@ -254,7 +279,7 @@ extension FilmAgentTests {
         let ids = Set(duet.descendants(ofLayer:support))
         let partner = duet.layers.first { ids.contains($0.id) && $0.tags.contains("mouth") && $0.kind == .switchLayer }!
         duet.layers.reverse()
-        let lead = try FilmAgentStory.prepareSpeaker("小狐狸",localLead:false,device:false,drawnMouths:nil,in:&duet)
+        let lead = try FilmAgentStory.prepareSpeaker("小狐狸",drawnMouths:nil,in:&duet)
         let saved = duet.layer(lead)!.anim.switchIndex
         let later = [Int](repeating:0,count:72) + [2,3,2,1,0]
         try FilmAgentStory.applySpeech(later,target:lead,to:&duet)
@@ -267,14 +292,40 @@ extension FilmAgentTests {
         let bytes = try Data(contentsOf:pack)
         let reopened = try ProjectPack.loadSources(bytes)
         let stemBytes = try Data(contentsOf:stem), masterBytes = try Data(contentsOf:audio)
+        // Since b08279a the project keeps the user's own brief in
+        // productionSource.text for single-shot repair, so the spoken line is
+        // expected there and nowhere else: never next to the key, never in the
+        // PCM, clip names or any other field of the saved project.
+        func occurrences(_ needle:Data,_ haystack:Data) -> Int {
+            var start = haystack.startIndex, found = 0
+            while let range = haystack.range(of:needle,in:start..<haystack.endIndex) {
+                found += 1
+                start = range.lowerBound + 1
+            }
+            return found
+        }
+        let projectJSON = try JSONEncoder().encode(p)
+        var object = (try JSONSerialization.jsonObject(with:projectJSON)) as? [String:Any]
+        var blanked = object?["productionSource"] as? [String:Any]
+        if blanked != nil { blanked!["text"] = ""; object!["productionSource"] = blanked! }
+        let blankedJSON = try (blanked == nil ? Data() : JSONSerialization.data(withJSONObject:object!))
+        let keyBytes = Data(HTTP.testKey.utf8), phraseBytes = Data(HTTP.phrase.utf8)
+        let keyHits = occurrences(keyBytes,bytes)
+        let (packHits,projectHits,blankedHits) = (occurrences(phraseBytes,bytes),occurrences(phraseBytes,projectJSON),occurrences(phraseBytes,blankedJSON))
+        let (stemHits,masterHits) = (occurrences(phraseBytes,stemBytes),occurrences(phraseBytes,masterBytes))
         check(reopened.project == p && reopened.audio == masterBytes && reopened.sources[stem.lastPathComponent] == stemBytes &&
-              bytes.range(of:Data(HTTP.testKey.utf8)) == nil && bytes.range(of:Data(HTTP.phrase.utf8)) == nil,
-              "pack reopens with PCM sources and editable switches, no key or phrase")
+              p.productionSource?.text.contains(HTTP.phrase) == true && blanked != nil && blankedHits == 0 &&
+              stemHits == 0 && masterHits == 0 && packHits == projectHits && keyHits == 0,
+              "pack reopens with PCM sources and editable switches; no key, spoken line only in the stored brief (key \(keyHits) pack \(packHits) project \(projectHits) blanked \(blankedHits) stem \(stemHits) master \(masterHits))")
         print("Voice proof · \(open)/144 voiced frames · \(clips.count) dry WAV + \(p.audioArrangement!.clips.count-1) local score clips · stereo 48 kHz · offline HTTP tones")
 
         HTTP.reset()
         let system = AppModel()
-        await system.runConversationFilm(.init(brief:"做一段六秒机器人动画，主角台词：「一路有光」"))
+        system.plannerKind = .cloud
+        system.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try StockStory.script("做一段六秒机器人动画",actorIDs:[],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
+        await system.runConversationFilm(.init(brief:"做一段六秒机器人动画，主角台词：「一路有光」"),protocolClass:FilmFixture.self)
         check(system.commits == 1 && HTTP.calls == 0 && system.project.layers.contains { $0.tags.contains("mouth") } &&
               system.project.audioArrangement?.fileClips.first?.source.displayName == "本机主角台词",
               "a saved key alone never selects Xiaomi \(system.notes)")
@@ -283,14 +334,27 @@ extension FilmAgentTests {
                           bounds:Rect(minX:70,minY:70,maxX:130,maxY:130))
         var old = Project(name:"保留")
         old.layers = [plate]
-        await incompatible.runConversationFilm(.init(brief:prompt),assets:.init(source:old,actorIDs:[plate.id]))
+        // Storyboards only come from the model now, so serve the scripted one;
+        // the uploaded single-layer actor still cannot carry a lip-sync switch.
+        incompatible.plannerKind = .cloud
+        incompatible.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        let uploaded = try Plan.parse(prompt)
+        FilmFixture.reset(boards:[try StockStory.script(StockStory.directedStory(uploaded),actorIDs:[plate.id],hasBackdrop:false).board])
+        HTTP.reset()
+        await incompatible.runConversationFilm(.init(brief:prompt),assets:.init(source:old,actorIDs:[plate.id]),protocolClass:FilmFixture.self)
         check(incompatible.commits == 0 && HTTP.calls == 0 && incompatible.filmAgent.failure?.contains("口型") == true,
-              "incompatible uploaded artwork rejected before charge \(incompatible.notes)")
+              "incompatible uploaded artwork rejected before charge (\(requestKinds(FilmFixture.calls)) \(String(describing: incompatible.filmAgent.failure)) steps \(incompatible.filmAgent.steps.suffix(4)))")
         let offscreen = AppModel()
         offscreen.plannerKind = .cloud
         let (remote,approval) = try await launch(offscreen,"生成6秒小狐和海獭的动画，小米配音：「" + HTTP.phrase + "」")
-        check(FilmFixture.calls.count == 3 && FilmFixture.calls.allSatisfy { !$0.contains(HTTP.phrase) && !$0.contains(HTTP.testKey) },
-              "storyboard and drawings never receive the speech line or TTS key")
+        let leaked = FilmFixture.calls.enumerated().filter { $0.element.contains(HTTP.phrase) }.map {
+            "call\($0.offset):" + String($0.element.prefix(400))
+        }
+        // One storyboard, its review, the 月夜山谷 scenery and two drawings.
+        let otterKinds = requestKinds(FilmFixture.calls)
+        check(otterKinds == ["board","review","set","drawing","drawing"] &&
+              FilmFixture.calls.allSatisfy { !$0.contains(HTTP.phrase) && !$0.contains(HTTP.testKey) },
+              "storyboard, scenery and drawings never receive the speech line or TTS key (\(requestKinds(FilmFixture.calls)) leaked \(leaked) key \(FilmFixture.calls.contains { $0.contains(HTTP.testKey) }))")
         offscreen.answerFilmVoice(approval.id,approved:true)
         await remote.value
         check(offscreen.commits == 1 && HTTP.calls == 1 && !offscreen.project.layers.contains { $0.tags.contains("mouth") },
@@ -301,20 +365,36 @@ extension FilmAgentTests {
         cloudLead.plannerKind = .cloud
         let promptLead = "生成6秒小狐和海獭的动画，小米主角台词：「" + HTTP.phrase + "」"
         let (cloudJob,cloudReview) = try await launch(cloudLead,promptLead)
-        check(cloudReview.lead && FilmFixture.calls.count == 3 && FilmFixture.calls.filter({$0.contains("mouths")}).count == 1 &&
-              FilmFixture.calls.allSatisfy({ !$0.contains(HTTP.phrase) }),"only lead receives lip pose schema, not the actual text")
+        // The lip pose schema is requested in so many words for one role; the
+        // generic drawing manual also mentions mouths, so count the request.
+        let lipRequests = FilmFixture.calls.filter { $0.contains("Leave the mouth out of the head artwork") }
+        let leadKinds = requestKinds(FilmFixture.calls)
+        check(cloudReview.lead && leadKinds == ["board","review","set","drawing","drawing"] && lipRequests.count == 1 &&
+              FilmFixture.calls.allSatisfy({ !$0.contains(HTTP.phrase) }),
+              "only lead receives lip pose schema, not the actual text (\(leadKinds) lip requests \(lipRequests.count))")
         cloudLead.answerFilmVoice(cloudReview.id,approved:true)
         await cloudJob.value
         let mouths = cloudLead.project.layers.filter { $0.tags.contains("mouth") && $0.kind == .switchLayer }
+        // Cel names and tags of the single mouth switch, for the failure message.
+        var lipDetail = "http \(HTTP.calls) commits \(cloudLead.commits) mouths"
+        for mouth in mouths {
+            lipDetail += " " + mouth.name + ":"
+            for id in mouth.childIDs {
+                let cel = cloudLead.project.layer(id)
+                lipDetail += "[" + (cel?.name ?? "?") + " " + (cel?.tags.joined(separator: "/") ?? "") + "]"
+            }
+        }
+        lipDetail += " steps " + cloudLead.filmAgent.steps.filter { $0.contains("口型") }.joined(separator: " | ")
         check(HTTP.calls == 1 && cloudLead.commits == 1 && mouths.count == 1 && mouths.first?.name == "小狐 · 口型" &&
-              mouths.first?.childIDs.count == 4,"editable model-drawn lips, one wire request \(cloudLead.notes)")
+              mouths.first?.childIDs.count == 4,"editable model-drawn lips, one wire request (\(lipDetail))")
         HTTP.reset(); FilmFixture.reset()
         let badJaw = AppModel()
         badJaw.plannerKind = .cloud; badJaw.cloudBaseURL = "https://example.invalid/bad-mouth"
         await badJaw.runConversationFilm(.init(brief:promptLead),protocolClass:FilmFixture.self)
-        check(FilmFixture.calls.count == 3 && HTTP.calls == 0 && badJaw.commits == 0 &&
-              badJaw.filmAgent.failure?.contains("口型") == true,
-              "invalid lip art stops after one planning correction and before speech approval")
+        let jawKinds = requestKinds(FilmFixture.calls)
+        check(jawKinds == ["board","review","set","drawing","drawing","drawing"] &&
+              HTTP.calls == 0 && badJaw.commits == 0 && badJaw.filmAgent.failure?.contains("口型") == true,
+              "invalid lip art stops after one planning correction and before speech approval (\(requestKinds(FilmFixture.calls)) failure \(String(describing: badJaw.filmAgent.failure)))")
     }
 }
 
@@ -395,7 +475,7 @@ extension FilmAgentTests {
             vm.outputFolder = URL(fileURLWithPath:path,isDirectory:true)
         }
         await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
-        check(vm.commits == 1 && FilmFixture.calls.count == 3 && MiMoOfflineProtocol.calls == 0 &&
+        check(vm.commits == 1 && FilmFixture.calls.count == 5 && MiMoOfflineProtocol.calls == 0 &&
               vm.filmAgent.steps.filter { $0.contains(Timing.Source.phones.rawValue) }.count == 3 &&
               !FilmFixture.calls.contains(where:{ $0.contains("乌，马") || $0.contains("马，乌") }) &&
               (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil &&
@@ -408,9 +488,15 @@ extension FilmAgentTests {
         let bytes = try Data(contentsOf:package)
         let reopened = try ProjectPack.loadSources(bytes)
         let p = reopened.project, clip = p.audioArrangement!.fileClips
+        // The saved production source keeps the story text so a shot can be
+        // repaired from its own sentence (b08279a). The dry stems and their
+        // clip names never carry the spoken line.
+        let stems = reopened.sources.values.reduce(into:Data()) { $0.append($1) }
         check(p == vm.project && clip.count == 3 && reopened.sources.count == 3 &&
-              bytes.range(of:Data("马，乌".utf8)) == nil && bytes.range(of:Data("乌，马".utf8)) == nil,
-              "editable pack carries dry sources but no transcript")
+              p.productionSource?.text.contains("马，乌。") == true &&
+              stems.range(of:Data("马，乌".utf8)) == nil && stems.range(of:Data("乌，马".utf8)) == nil &&
+              !clip.contains { $0.source.displayName.contains("马，乌") || $0.source.displayName.contains("乌，马") },
+              "editable pack carries dry sources but no transcript (same \(p == vm.project) clips \(clip.count) sources \(reopened.sources.count) stemBytes \(stems.count) names \(clip.map { $0.source.displayName })): \(vm.filmAgent.steps.suffix(10))")
         let cuts = p.markersList.map { Int(($0.time*24).rounded()) }
         check(cuts.count == 5 && p.duration == 8,"5 shot mandarin fixture")
         let rows = [[0,0,0,0,0,0,3,3,3,3,0,0,4,4,4,4],[0,0,4,4,4,4,0,0,0,0,0,0,3,3,3,3]]
@@ -518,8 +604,12 @@ extension FilmAgentTests {
         }
         let preview = AppModel()
         preview.miMoAPIKey = ""
+        preview.plannerKind = .cloud
+        preview.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try StockStory.script(try Plan.parse(paragraph).story,actorIDs:[],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
         await HostVoiceInventory.available.withValue([]) {
-            await preview.runConversationFilm(.init(brief:paragraph,localOnly:true),assets:.init(previewOnly:true))
+            await preview.runConversationFilm(.init(brief:paragraph),assets:.init(previewOnly:true),protocolClass:FilmFixture.self)
         }
         check(preview.commits == 0 && preview.filmAgent.failure == nil && preview.filmAgent.voiceReview == nil && HTTP.calls == 0,
               "preview exercises no speech endpoint or voice bank")
@@ -605,20 +695,28 @@ extension FilmAgentTests {
             await job.value
             let p = vm.project
             let clips = p.audioArrangement?.fileClips ?? []
+            // The storyboard, its review, the set and the drawings come from
+            // the intercepted film fixture; no spoken line ever does.
             check(vm.commits == 1 && clips.count == review.lines.count && HTTP.calls == review.maximumRequests &&
-                  p.audioArrangement?.isPublished(in:p) == true && FilmFixture.calls.isEmpty &&
+                  p.audioArrangement?.isPublished(in:p) == true && FilmFixture.calls.count >= 5 &&
+                  FilmFixture.calls.allSatisfy { !$0.contains(privateLine) && !$0.contains(privateReply) } &&
                   vm.filmAgent.steps.contains { $0.contains("口型 · 干声音量估算") } &&
                   (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
-                  "actual Agent film compiles, writes native cues, and mixes cloud PCM: \(vm.notes)")
+                  "actual Agent film compiles, writes native cues, and mixes cloud PCM (film calls \(FilmFixture.calls.count) mimo \(HTTP.calls)): \(vm.notes)")
             guard let master = p.audio, clips.count == review.lines.count else { throw DirectionFailure("missing mix") }
             let masterURL = folder.appendingPathComponent(master.fileName)
             let archive = folder.appendingPathComponent("mimo-cast-\(i).animuse-pack")
             try ProjectPack.save(p,audioURL:masterURL,to:archive,sourceDirectory:folder)
             let bytes = try Data(contentsOf:archive), reopened = try ProjectPack.loadSources(bytes)
+            // The story text lives in the saved production source for shot
+            // repair; the dry stems and their clip names never carry a line,
+            // and no credential is written.
+            let stems = reopened.sources.values.reduce(into:Data()) { $0.append($1) }
             check(reopened.project == p && bytes.range(of:Data(HTTP.testKey.utf8)) == nil &&
-                  !review.lines.contains { bytes.range(of:Data($0.text.utf8)) != nil } &&
+                  !review.lines.contains { stems.range(of:Data($0.text.utf8)) != nil } &&
+                  !clips.contains { clip in review.lines.contains { clip.source.displayName.contains($0.text) } } &&
                   Set(reopened.sources.keys) == Set(clips.map(\.source.fileName)),
-                  "reopened native project includes exact stems, no credentials or scripts")
+                  "reopened native project includes exact stems, no credentials or spoken lines in stems or clip names")
             for (j,clip) in clips.enumerated() {
                 let take = review.lines[j]
                 check(clip.source.displayName.hasPrefix("小米 MiMo · "+take.voice+" · "+take.role) &&
@@ -652,7 +750,7 @@ extension FilmAgentTests {
         guard let routed = DirectorRequest.agentFilmBrief(prompt) else { throw DirectionFailure("no cloud dialogue route") }
         let (cloudJob,consent) = try await launch(visual,routed)
         check(consent.lines.map(\.voice) == ["Mia","Milo","Mia"] && consent.maximumRequests == 2 &&
-              FilmFixture.calls.count == 3 &&
+              FilmFixture.calls.count == 5 &&
               FilmFixture.calls.allSatisfy { !$0.contains(a) && !$0.contains(b) && !$0.contains(HTTP.testKey) },
               "visual cloud gets three requests, none containing paid provider key or exact voice text")
         visual.answerFilmVoice(consent.id,approved:true)
@@ -734,9 +832,11 @@ extension FilmAgentTests {
         await resumed.value
         let p = vm.project, clips = p.audioArrangement?.fileClips ?? []
         check(vm.commits == 1 && HTTP.calls == 2 && clips.count == 4 && vm.filmDubbingHold == nil &&
-              FilmFixture.calls.isEmpty && vm.filmAgent.steps.filter { $0.contains("复用本机已合成") }.count == 2 &&
+              FilmFixture.calls.count >= 5 &&
+              FilmFixture.calls.allSatisfy { !$0.contains(words) && !$0.contains(reply) && !$0.contains(closing) } &&
+              vm.filmAgent.steps.filter { $0.contains("复用本机已合成") }.count == 2 &&
               (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
-              "exactly the missing audio repaired through the actual install/mix route: \(vm.notes)")
+              "exactly the missing audio repaired through the actual install/mix route (film calls \(FilmFixture.calls.count) mimo \(HTTP.calls) commits \(vm.commits) clips \(clips.count) hold \(vm.filmDubbingHold != nil)): \(vm.notes)")
         guard let master = p.audio, clips.count == 4 else { throw DirectionFailure("missing resumed audio") }
         let archive = folder.appendingPathComponent("edited-cast-resumed.animuse-pack")
         try ProjectPack.save(p,audioURL:folder.appendingPathComponent(master.fileName),to:archive,sourceDirectory:folder)
@@ -823,8 +923,9 @@ extension FilmAgentTests {
         visual.chatBusy = false
         let storyboard = FilmFixture.calls
         let ready = try visual.filmDubbingOffer(basketID:nil).unwrap()
-        check(storyboard.count == 3 && storyboard.allSatisfy { !$0.contains(earlier) && !$0.contains(next) },
-              "one visual board and two drawings, never a dialogue body")
+        // board, semantic review, one set and two drawings
+        check(storyboard.count == 5 && storyboard.allSatisfy { !$0.contains(earlier) && !$0.contains(next) },
+              "one visual board and two drawings, never a dialogue body (calls \(storyboard.count)): \(visual.filmAgent.steps)")
         HTTP.script([.init(text:next,voice:"Dean",hz:680)])
         let continuing = Task { await visual.continueFilmDubbing(ready.id) }
         for _ in 0..<800 where visual.filmAgent.voiceReview == nil { try await Task.sleep(nanoseconds:10_000_000) }

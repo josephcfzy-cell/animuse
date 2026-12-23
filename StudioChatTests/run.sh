@@ -71,7 +71,7 @@ if [[ "${ANIMUSE_STUDIO_RUN_MP4:-0}" == 1 ]]; then
     sources+=(-Xlinker -l:librsvg-2.so.2 -Xlinker -l:libcairo.so.2 -Xlinker -l:libgobject-2.0.so.0)
   else
     read -r -a libs <<< "$(pkg-config --libs-only-L --libs-only-l librsvg-2.0 cairo gobject-2.0)"
-    sources+=("${libs[@]}")
+    sources+=(${libs[@]+"${libs[@]}"})
   fi
 fi
 sources+=(LayerBatchTests/MarqueeFixture.swift StudioChatTests/Marquee.swift)
@@ -122,7 +122,7 @@ sources+=("$scratch/ChatMethods.swift" "$scratch/Recipe.swift"
   StudioChatTests/{Performance,AudioFixture,GaitFixture,InkScripts}.swift
   StudioChatTests/Editorial.swift StudioChatTests/Workspace.swift StudioChatTests/Dynamics.swift StudioChatTests/Bucket.swift StudioChatTests/Craft.swift StudioChatTests/DirectorFixture.swift StudioChatTests/Parity.swift StudioChatTests/ControllerHost.swift StudioChatTests/Suite.swift StudioChatTests/Director.swift StudioChatTests/Stage.swift)
 "${SWIFTC:-swiftc}" -DANIMUSE_CONTROLLER_HOST -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
-  -j "${SWIFT_JOBS:-3}" -o "$scratch/check" "${sources[@]}" StudioChatTests/main.swift
+  -j "${SWIFT_JOBS:-3}" -o "$scratch/check" ${sources[@]+"${sources[@]}"} StudioChatTests/main.swift
 "$scratch/check"
 if [[ "${ANIMUSE_POINT_RIG_BRIDGE:-0}" == 1 ]]; then
   python3 -B StudioChatTests/point_rig_bridge.py after

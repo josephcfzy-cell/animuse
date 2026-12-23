@@ -18,7 +18,7 @@ extension StudioChatTests {
         guard let path = request.url?.path,
               let item = (mediaPrompts + (moviePrompts + pitchPrompts21).map { ($0.0,$0.1,StudioMedia.Request(movie:$0.2)) } +
                           [("psdArchive","",StudioMedia.Request(.psdArchive,1)),("psdMerge","",StudioMedia.Request(.psdMerge,1)),("psdUpdate","",StudioMedia.Request(.psdUpdate,1)),("routeBind","",StudioMedia.Request(.routeBind)),("routeRefresh","",StudioMedia.Request(.routeRefresh))]).first(where:{ path.contains("/media11-\($0.0)/") }) else { return "[]" }
-        var payload = request.httpBody ?? Data()
+        var payload = fixtureUploadBody(request) ?? Data()
         if payload.isEmpty, let stream = request.httpBodyStream {
             stream.open(); defer { stream.close() }
             var buffer = [UInt8](repeating:0,count:4096)
@@ -164,7 +164,7 @@ extension StudioChatTests {
                     CloudPlanner(baseURL:"https://example.invalid/media11-\(id)/v1",apiKey:"fixture",model:"unit",provider:provider,session:session)
                 }
                 let answer = try await planner(name).plan(prompt:text,context:context)
-                let tx = PreparedPlan(answer,project:project,at:0)
+                let tx = PreparedPlan.baked(answer, project: project, at: 0)
                 check(answer.actions == [intent.action] && tx.effects == [intent.action] && tx.editedProject == nil,
                       "media \(provider)/\(name) exact reviewed effect "+answer.reply)
                 let other = try await planner(name == "psd" ? "svg":"psd").plan(prompt:text,context:context)
@@ -173,7 +173,7 @@ extension StudioChatTests {
                 check(injected.actions.isEmpty,"media \(provider)/\(name) no unsolicited effect")
             }
             var mixed = local; mixed.actions.append(StudioDesk.action("view_read"))
-            check(PreparedPlan(mixed,project:project,at:0).failure != nil,"reject mixed media \(name)")
+            check(PreparedPlan.baked(mixed, project: project, at: 0).failure != nil,"reject mixed media \(name)")
             var poisoned = intent.action; poisoned.text = "/tmp/unselected"
             check(StudioMedia.decode(poisoned) == nil,"media strict payload \(name)")
         }
@@ -652,7 +652,7 @@ extension StudioChatTests {
         for api in [CloudProvider.openAI,.anthropic] {
             let planner = CloudPlanner(baseURL:"https://example.invalid/media11-psdUpdate/v1",apiKey:"fixture",model:"unit",provider:api,session:session)
             let plan = try await planner.plan(prompt:prompt,context:PlannerContext(project:edited))
-            check(plan.actions == [intent.action] && PreparedPlan(plan,project:edited,at:0).effects == [intent.action],
+            check(plan.actions == [intent.action] && PreparedPlan.baked(plan, project: edited, at: 0).effects == [intent.action],
                   "PSD simulated \(api) exact reviewed update")
             let other = try await planner.plan(prompt:"请帮我更新第2批分层 PSD 的图稿",context:PlannerContext(project:edited))
             check(other.actions.isEmpty,"PSD simulated \(api) rejects slot substitution")
@@ -947,7 +947,7 @@ extension StudioChatTests {
             let model = CloudPlanner(baseURL:"https://example.invalid/media11-psdMerge/v1",apiKey:"fixture",
                                      model:"unit",provider:provider,session:session)
             let plan = try await model.plan(prompt:human,context:PlannerContext(project:original))
-            check(plan.actions == [request.action] && PreparedPlan(plan,project:original,at:0).effects == [request.action],
+            check(plan.actions == [request.action] && PreparedPlan.baked(plan, project: original, at: 0).effects == [request.action],
                   "L19 typed merge via simulated \(provider)")
             for other in ["请帮我更新第1批分层 PSD 的图稿","请帮我合并第2批分层 PSD 的新图层和顺序"] {
                 let reject = try await model.plan(prompt:other,context:PlannerContext(project:original))

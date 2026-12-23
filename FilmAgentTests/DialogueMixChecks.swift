@@ -13,13 +13,18 @@ extension FilmAgentTests {
               parsed.cues.map(\.text) == ordinary.cues.map(\.text),"routing flag leaves all shot and speech words intact")
         let quoted = try FilmAgentStory.VoicePlan.parse(story.replacingOccurrences(of:"听见了",with:property))
         check(!FilmDialogueMix.directive(quoted.story).enabled,"words spoken by the actor never request a mixer action")
+        // Offline installs were removed upstream (5c10e5e): run the same
+        // authored board through the cloud fixture. Two scenery turns cover
+        // 雨夜街道 and 灯塔湾, plus one board and two drawings.
         let vm = AppModel()
         vm.plannerKind = .cloud
-        FilmFixture.reset(); MiMoOfflineProtocol.reset()
+        vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try parsed.paced(StockStory.script(parsed.story,actorIDs:[],hasBackdrop:false).board)])
+        MiMoOfflineProtocol.reset()
         let path = ProcessInfo.processInfo.environment["ANIMUSE_DIALOGUE_MIX_EXPORT"]
         if let path { vm.outputFolder = URL(fileURLWithPath:path,isDirectory:true) }
-        await vm.runConversationFilm(.init(brief:brief,localOnly:true),protocolClass:FilmFixture.self)
-        check(vm.commits == 1 && FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0 &&
+        await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
+        check(vm.commits == 1 && FilmFixture.calls.count == 6 && MiMoOfflineProtocol.calls == 0 &&
               vm.filmAgent.steps.contains { $0.contains("对白优先混音 · 2 段发声") } &&
               vm.filmAgent.steps.contains { $0.contains("先听声") } && vm.filmAgent.steps.contains { $0.contains("切到听者") } &&
               (path == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
@@ -97,6 +102,8 @@ extension FilmAgentTests {
         }
         let blocked = AppModel()
         blocked.plannerKind = .cloud
+        FilmFixture.reset(boards:[try parsed.paced(StockStory.script(parsed.story,actorIDs:[],hasBackdrop:false).board)])
+        MiMoOfflineProtocol.reset()
         await blocked.runConversationFilm(.init(brief:marked.replacingOccurrences(of:"12秒，",with:"12秒，不要配乐，")),protocolClass:FilmFixture.self)
         check(blocked.commits == 0 && blocked.filmAgent.failure?.contains("需要本次成片的台词和配乐") == true &&
               FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0,"conflicting override stops before a provider request or save")

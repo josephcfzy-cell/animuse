@@ -24,7 +24,7 @@ awk '/^enum FrameDeliveryProblem:/ {on=1} on {print} on && /^}/ {exit}' Animuse/
 cat SmartShapeTests/Checks.swift SmartShapeTests/Koi.swift SmartShapeTests/Take.swift SmartShapeTests/Paint.swift SmartShapeTests/LensFixture.swift SmartShapeTests/Lens.swift SmartShapeTests/ScopedPaint25.swift >> "$work/main.swift"
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" \
   Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,ZipReader,ZipWriter,Editing,CelExposure,TimelineEditing,AnimatedLayerIndex,TraceGuides,LinkedScenes,CurverEdit,ShapeStackEdit,SmartShapeEdit}.swift \
-  Animuse/Core/{PaintStyleEdit,VectorAuthoring,VectorBrush,VectorTrim,VectorBucket,BucketCanvas,BucketTopology}.swift \
+  Animuse/Core/{PaintStyleEdit,VectorOutlineEdit,PointGroupEdit,ContourTools,VectorAuthoring,VectorBrush,VectorTrim,VectorBucket,BucketCanvas,BucketTopology}.swift \
   SmartShapeTests/ScopedFixture25.swift \
   Animuse/Render/RenderInputs.swift Animuse/Export/{StandaloneSVG,PSDLayerVisibility}.swift Animuse/App/AppModel+SmartDial.swift \
   "$work/main.swift" -o "$work/tests"

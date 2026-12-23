@@ -155,8 +155,10 @@ private final class ReseedTransport: URLProtocol {
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        // The Anthropic wire reads the model listing before its first request.
+        if serveFixtureModelListing() { return }
         Task { @MainActor in
-            guard let url = request.url, url.host == "example.invalid", let body = request.httpBody,
+            guard let url = request.url, url.host == "example.invalid", let body = fixtureUploadBody(request),
                   let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)
             else { client?.urlProtocol(self,didFailWithError:URLError(.badURL)); return }
             Self.packets.append(String(decoding:body,as:UTF8.self))

@@ -13,7 +13,7 @@ echo '}' >> "$work/PackHost.swift"
     "$root"/Animuse/{UI/{ExportPanel,AudioMixerSheet},Audio/AudioMixFiles,IO/ProjectStore,App/AppModel+Documents}.swift \
     "$root"/UITests/AudioMixerUITests.swift "$root"/NativeTests/MixAutomationAcceptanceTests.swift
 "$swift" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-3}" \
-    "$root"/Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader}.swift \
+    "$root"/Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PortableMedia}.swift \
     "$root"/Animuse/Audio/{VoiceSamples,AudioMixEngine}.swift "$root/Animuse/IO/DocumentLibrary.swift" \
     "$root"/Animuse/Export/{BatchRenderQueue,BatchCheckpoint,BatchProjectInput}.swift \
     "$work/PackHost.swift" "$root/AudioMixerTests/Automation.swift" "$root/AudioMixerTests/main.swift" -o "$work/mixer"

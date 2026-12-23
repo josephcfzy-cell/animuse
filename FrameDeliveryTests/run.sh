@@ -20,9 +20,9 @@ sw="${SWIFTC:-swiftc}"
   sed -n '/^extension StudioFrames {/,/^}/p' Animuse/App/AppModel+StudioHandoff.swift
 } > "$work/Schema.swift"
 "$sw" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-3}" \
-    Animuse/Core/{Geometry,Keyframes,Pose,Project,PaintStyleEdit,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipWriter}.swift \
+    Animuse/Core/{Geometry,Keyframes,Pose,Project,PaintStyleEdit,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipWriter,VectorOutlineEdit}.swift \
     Animuse/Export/{LayerCompArchive,FrameBitmap,FrameJPEG,FrameDelivery,StandaloneSVG}.swift \
-    Animuse/App/AppModel+FrameDelivery.swift Animuse/AI/{StudioTool,StudioFrames}.swift "$work/Schema.swift" \
+    Animuse/App/AppModel+FrameDelivery.swift Animuse/AI/{StudioTool,StudioFrames,StudioProRes}.swift "$work/Schema.swift" \
     FrameDeliveryTests/{Host,Profiles,Checks}.swift -o "$work/check"
 "$work/check" "$proof"
 if [[ "${FRAME_REFERENCE:-0}" == 1 ]]; then

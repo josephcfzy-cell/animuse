@@ -118,7 +118,7 @@ extension StudioChatTests {
         var spec = ActionSpec()
         spec.preset = "video_face"; spec.target = "参考视频"
         var fake = PlanSpec(); fake.actions = [spec]
-        let bypass = PreparedPlan(fake,project:p,at:0)
+        let bypass = PreparedPlan.baked(fake, project: p, at: 0)
         check(bypass.editedProject == nil && bypass.effects.isEmpty && bypass.failure != nil,
               "provider-authored preset cannot access video frames")
         for bad in ["视频面捕","视频面捕 /etc/bad","视频面捕 参考视频｜头=不存在","视频面捕 参考视频｜网格=绘本头像｜头=head",

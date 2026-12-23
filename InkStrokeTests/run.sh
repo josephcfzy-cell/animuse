@@ -10,7 +10,7 @@ swiftc=${SWIFTC:-swiftc}
     Animuse/UI/{PropertiesPanel,InkStrokeControls}.swift Animuse/App/AppModel+Tools.swift \
     Animuse/Render/{AssetCache,Renderer,RenderInputs}.swift Animuse/Core/{Project,VectorPointAnimation,HTMExport}.swift
 "$swiftc" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-3}" \
-    -o "$work/tests" Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,ZipReader,ZipWriter,Editing,CelExposure,TimelineEditing,AnimatedLayerIndex,TraceGuides}.swift \
+    -o "$work/tests" Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,ZipReader,ZipWriter,Editing,CelExposure,TimelineEditing,AnimatedLayerIndex,TraceGuides,LinkedScenes}.swift \
     Animuse/Core/{PlaybackClock,LayerSequencer,TimelineRipple,StageLanes,TimelineFinder,MohoPreflight}.swift \
     Animuse/Audio/{VoiceSamples,AudioMixEngine}.swift Animuse/Export/PSDLayerVisibility.swift \
     Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift "$work/Errors.swift" InkStrokeTests/{Flow21,main}.swift

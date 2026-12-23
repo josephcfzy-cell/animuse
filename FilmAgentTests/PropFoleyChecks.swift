@@ -11,9 +11,15 @@ extension FilmAgentTests {
             guard let brief = DirectorRequest.agentFilmBrief("Agent："+text) else { throw DirectionFailure("missing Agent film route") }
             let vm = AppModel()
             vm.plannerKind = .cloud
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
             vm.outputFolder = out
             vm.failureAtSave = failSave
-            await vm.runConversationFilm(.init(brief:brief,localOnly:true),assets:.init(previewOnly:preview),protocolClass:FilmFixture.self)
+            // Offline installs were removed upstream (5c10e5e); the scripted
+            // storyboard turn now feeds the same pipeline.
+            let plan = try FilmAgentStory.VoicePlan.parse(brief)
+            FilmFixture.reset(boards:[try StockStory.script(StockStory.directedStory(plan),actorIDs:[],hasBackdrop:false).board])
+            MiMoOfflineProtocol.reset()
+            await vm.runConversationFilm(.init(brief:brief),assets:.init(previewOnly:preview),protocolClass:FilmFixture.self)
             return vm
         }
         FilmFixture.reset()
@@ -31,8 +37,9 @@ extension FilmAgentTests {
             throw DirectionFailure("foley pipeline failed: \(vm.notes) \(vm.filmAgent.steps)")
         }
         let p = vm.project
-        check(FilmFixture.calls.isEmpty && (target == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
-              "real Agent route completes offline with native project, audio and delivery")
+        // board + review + scenery + one prop drawing + two actor drawings
+        check(FilmFixture.calls.count == 6 && (target == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
+              "real Agent route completes through the intercepted pipeline with native project, audio and delivery")
         let baseline = try await run(story)
         guard baseline.commits == 1, let prior = baseline.project.audioArrangement else {
             throw DirectionFailure("baseline pipeline failed: \(baseline.notes)")
@@ -64,7 +71,7 @@ extension FilmAgentTests {
               p.markersList.map(\.time) == baseline.project.markersList.map(\.time) &&
               p.markersList.map(\.name) == baseline.project.markersList.map(\.name),
               "Foley cannot change cuts, hand trajectory or camera")
-        let board = voice.paced(try FilmAgentStory.local(flag.story,actorIDs:[],hasBackdrop:false).board)
+        let board = voice.paced(try StockStory.script(flag.story,actorIDs:[],hasBackdrop:false).board)
         let cuts = board.cuts(10)
         let expected = [1,3].map { k in cuts[k].upperBound - 1 - Int((0.22 * Double(cuts[k].count-1)).rounded()) }
         let hands = ["小兔","小狐狸"].map { name in p.layers.first { $0.name == name+" · 近臂" }! }
@@ -137,8 +144,10 @@ extension FilmAgentTests {
         let after = Set(try FileManager.default.contentsOfDirectory(atPath:directory.path))
         check(preview.commits == 0 && preview.filmAgent.steps.contains(where:{ $0.contains("仅预演，不写音轨") }) &&
               failSave.commits == 0 && failSave.filmAgent.failure?.contains("保存失败") == true &&
-              after == existing && FilmFixture.calls.isEmpty,
-              "preview stays silent; failed save removes every staged take without changing the prior project")
+              // Both runs reach the storyboard and artwork turns on the cloud
+              // pipeline; neither may leave a file behind.
+              after == existing,
+              "preview stays silent; failed save removes every staged take without changing the prior project (preview commits \(preview.commits) failSave \(String(describing: failSave.filmAgent.failure)) leftovers \(after.subtracting(existing)) preview only \(preview.filmAgent.steps.contains(where:{ $0.contains("仅预演，不写音轨") }))): \(preview.filmAgent.steps.suffix(6))")
         print("PASS prop catch foley · \(changed) changed stereo sample positions only in cues \(expected) · pan \(foley.map(\.pan))")
     }
 }

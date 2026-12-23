@@ -13,7 +13,12 @@ film="${FILM_DIR:-Animuse/App}"
 {
   echo 'import Foundation'
   sed -n '/^struct DirectorRequest:/,/^}/p; /^struct DirectionFailure:/,/^}/p; /^struct DirectorBoard:/,/^}/p' "$film/ProductionAgent.swift"
-  sed -n '/^struct FilmAgentAssets {/,/^}/p' "$film/AppModel+FilmAgent.swift"
+  # Types the film sources name since the shot-repair and visual-review work
+  # moved into ProductionAgent; same extraction as the request types above.
+  sed -n '/^struct DirectorShotRepair:/,/^}/p; /^enum DirectorVisualConsent {/,/^}/p; /^struct DirectorVisualReview: Decodable {/,/^}/p; /^extension DirectorVisualReview {/,/^}/p' "$film/ProductionAgent.swift"
+  # FilmAgentAssets and the episode records it carries.
+  { sed -n '/^struct FilmEpisodeReviewSeed:/,/^struct FilmAgentAssets {/p' "$film/AppModel+FilmAgent.swift"
+    sed -n '/^struct FilmAgentAssets {/,/^}/p' "$film/AppModel+FilmAgent.swift" | tail -n +2; }
   sed -n '/^struct ChatMessage:/,/^}/p' Animuse/App/AppModel+Chat.swift
   echo 'enum StudioReview {'
   sed -n '/^    static func request(_ raw:/,/^    }/p' Animuse/AI/StudioReview.swift
@@ -24,18 +29,20 @@ film="${FILM_DIR:-Animuse/App}"
   sed -n '/^    var portableMediaBusy:/,/^    }/p' Animuse/App/AppModel+PortableMedia.swift
   echo '}'
 } > "$work/Methods.swift"
-sources=( Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,LayerTransfer,PortableMedia,MouthTrack,AutoRigger,MaskAnalyzer,FilmReferenceRig,FilmExposureRenderer,SVGParser}.swift
-  Animuse/Audio/{AudioMixEngine,VoiceSamples,AudioEnvelope}.swift Animuse/IO/{PortableMediaFiles,ChatAttachmentImporter}.swift
+sources=( Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,LayerTransfer,PortableMedia,MouthTrack,AutoRigger,MaskAnalyzer,FilmReferenceRig,FilmExposureRenderer,SVGParser,PhotographicDepthEdit,PerspectiveTurn}.swift
+  Animuse/Audio/{AudioMixEngine,VoiceSamples,AudioEnvelope}.swift Animuse/IO/{PortableMediaFiles,ChatAttachmentImporter,DocumentLibrary}.swift
   Animuse/App/{ChatAttachment,ChatAttachmentDraft}.swift "$film"/{DirectorArt,DirectorStage,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap}.swift
-  ChatAttachmentTests/Host.swift "$work/Methods.swift" ChatAttachmentTests/{Checks,ProfileChecks,StoryPlateChecks}.swift )
+  ChatAttachmentTests/Host.swift "$work/Methods.swift" ChatAttachmentTests/{StockStory,Checks,ProfileChecks,StoryPlateChecks}.swift
+  # The neutral two-actor drawing for a named actor without an attachment.
+  StudioChatTests/DirectorFixture.swift )
 mkdir -p "$work/src"
-cp "${sources[@]}" "$work/src/"
+cp ${sources[@]+"${sources[@]}"} "$work/src/"
 sources=( "$work"/src/*.swift )
 if [[ "${TYPE_ONLY:-0}" == 1 ]]; then
-  "$swift" -swift-version 5 -parse-as-library -whole-module-optimization -typecheck -module-cache-path "$work/modules" "${sources[@]}"
+  "$swift" -swift-version 5 -parse-as-library -whole-module-optimization -typecheck -module-cache-path "$work/modules" ${sources[@]+"${sources[@]}"}
   exit 0
 fi
-"$swift" -swift-version 5 -parse-as-library -whole-module-optimization -num-threads 1 -module-cache-path "$work/modules" "${sources[@]}" -o "$work/check"
+"$swift" -swift-version 5 -parse-as-library -whole-module-optimization -num-threads 1 -module-cache-path "$work/modules" ${sources[@]+"${sources[@]}"} -o "$work/check"
 mkdir -p "$work/audio"
 python3 -B ChatAttachmentTests/fixtures.py "$work"
 "$work/check" "$work"

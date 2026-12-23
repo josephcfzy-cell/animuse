@@ -17,6 +17,7 @@ final class AppModel {
     var pose: Pose { Pose(project:project,time:currentTime) }
     var viewCenter: Vec2?, viewZoom = 1.2, viewRotation = 0.34
     var selectedCelTrack: UUID?, forceAtStart = 1.0
+    var correctPointPoseLayer: UUID?
     var drawingGuide = DrawingGuide.freehand, activeDrawingGuide = DrawingGuide.freehand
     var strokePoints = [Vec2](), strokeForces = [Double]()
     var history = History()

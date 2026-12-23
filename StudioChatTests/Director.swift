@@ -47,7 +47,7 @@ extension StudioChatTests {
         if path.contains("/director-follow/") {
             // Verify this is a *follow-up*: a planner with stale context gets
             // no edit. Inspect transmitted JSON, not local helper output.
-            var body = request.httpBody ?? Data()
+            var body = fixtureUploadBody(request) ?? Data()
             if body.isEmpty, let stream = request.httpBodyStream {
                 stream.open(); defer { stream.close() }
                 var chunk = [UInt8](repeating:0,count:4096)
@@ -91,7 +91,7 @@ extension StudioChatTests {
         let center = #"{"preset":"local_pin","target":"Art","shape":"center","switchTo":"Pin","x":180,"y":20,"value":100}"#
         func run(_ actions:[String], in project:Project) throws -> PreparedPlan {
             let plan = try PlanParser.parse("[" + actions.joined(separator:",") + "]")
-            return PreparedPlan(plan,project:project,at:0)
+            return PreparedPlan.baked(plan, project: project, at: 0)
         }
         // Exercise the Agent's own contract read, strict action decoder,
         // receipt checks and final inspection without a network provider.
@@ -106,8 +106,8 @@ extension StudioChatTests {
         for (index,action) in [create,move,resize,center].enumerated() {
             let call = try StudioToolCall(id:"edit\(index)",name:"apply_edit",arguments:["action_json":action])
             guard let plan = agent.prepare(call) else { check(false,"pin Agent decode \(index)"); break }
-            let step = PreparedPlan(plan,project:agent.draft,at:0)
-            check(agent.receive(step,requested:plan)["ok"] as? Bool == true, "pin Agent receipt \(index)")
+            let step = PreparedPlan.baked(plan, project: agent.draft, at: 0)
+            check(AnimationAgent.Stage.receiving(&agent,prepared:step,requested:plan)["ok"] as? Bool == true, "pin Agent receipt \(index)")
         }
         check(agent.sealed() == nil && agent.original == base, "Agent cannot commit without its closing check")
         _ = agent.read(inspect)
@@ -203,7 +203,7 @@ extension StudioChatTests {
         try driven.storeAction(clip)
         try driven.linkAction(clipID:clip.id,name:"动作",start:0.5,duration:1)
         let copyPlan = try PlanParser.parse(#"[{"preset":"rig_duplicate","target":"正面","switchTo":"新造型","text":"主角"}]"#)
-        let blocked = PreparedPlan(copyPlan,project:driven,at:0.5)
+        let blocked = PreparedPlan.baked(copyPlan, project: driven, at: 0.5)
         check(blocked.failure?.contains("动作引用") == true && blocked.editedProject == nil && blocked.effects.isEmpty,
               "AI cannot create a replacement angle losing the live Action at its cut")
         let prompt = StudioRigGroupEdit.example
@@ -274,7 +274,7 @@ extension StudioChatTests {
             proven.formUnion(plan.actions.map(\.preset))
             let axis = "第1秒曲线原轴 叠色 0 线性 轴点0,0,1 50,-12,1.6 100,0,1"
             let axisProposal = try await model("axis").plan(prompt:axis,context:PlannerContext(project:first))
-            let axisTx = PreparedPlan(axisProposal,project:first,at:0)
+            let axisTx = PreparedPlan.baked(axisProposal, project: first, at: 0)
             var axisHistory = History()
             if let proposal = StudioReview(axisTx,original:first,epoch:epoch,revision:11,request:axis,at:0,inChat:true,wasPlaying:false),
                let edited = proposal.accept(current:first,time:0,epoch:epoch,revision:11,history:&axisHistory),
@@ -287,7 +287,7 @@ extension StudioChatTests {
             check(wrongAxis.actions.isEmpty,"\(wire) rejects a substituted tangent gain")
             let sharing = "共享曲线 叠色 0 到 线稿"
             let linkedPlan = try await model("share").plan(prompt:sharing,context:PlannerContext(project:first))
-            let linkedTx = PreparedPlan(linkedPlan,project:first,at:0)
+            let linkedTx = PreparedPlan.baked(linkedPlan, project: first, at: 0)
             var independent = History()
             if let proposal = StudioReview(linkedTx,original:first,epoch:epoch,revision:11,request:sharing,at:0,inChat:true,wasPlaying:false),
                let edited = proposal.accept(current:first,time:0,epoch:epoch,revision:11,history:&independent),
@@ -303,7 +303,7 @@ extension StudioChatTests {
             let stale = try await model("follow").plan(prompt:follow,context:PlannerContext(project:base))
             check(stale.actions.isEmpty && stale.reply == "missing confirmed edit state", "\(wire) fixture refuses stale context")
             let newPlan = try await model("follow").plan(prompt:follow,context:PlannerContext(project:first))
-            let tx = PreparedPlan(newPlan,project:first,at:0)
+            let tx = PreparedPlan.baked(newPlan, project: first, at: 0)
             guard let secondView = StudioReview(tx,original:first,epoch:epoch,revision:11,request:follow,at:0,inChat:true,wasPlaying:false),
                   let second = secondView.accept(current:first,time:0,epoch:epoch,revision:11,history:&history) else {
                 check(false,"\(wire) director follow-up: \(newPlan.reply) \(tx.report.items.map(\.status))"); continue
@@ -322,7 +322,7 @@ extension StudioChatTests {
             let restored = try ProjectFile.decode(JSONEncoder().encode(second))
             check(restored == second && history.undoStack.count == 2, "\(wire) full document round-trip")
             let erase = try await model("remove").plan(prompt:removeRequest,context:PlannerContext(project:restored))
-            let cut = PreparedPlan(erase,project:restored,at:0)
+            let cut = PreparedPlan.baked(erase, project: restored, at: 0)
             guard let thirdView = StudioReview(cut,original:restored,epoch:epoch,revision:12,request:removeRequest,at:0,inChat:true,wasPlaying:false),
                   let third = thirdView.accept(current:restored,time:0,epoch:epoch,revision:12,history:&history) else {
                 check(false,"\(wire) targeted remove: \(erase.reply) \(cut.report.items.map(\.status))"); continue
@@ -344,7 +344,7 @@ extension StudioChatTests {
             check(!safe.contains("DO_NOT_SHARE") && !safe.contains("PRIVATE") && !safe.contains(stamp.sha256) &&
                   safe.contains("media_detach linked slots: 1"), "\(wire) only anonymous linked slots on wire")
             let media = try await model("detach").plan(prompt:"解除媒体关联 1",context:mediaContext)
-            let mediaTx = PreparedPlan(media,project:sound,at:0)
+            let mediaTx = PreparedPlan.baked(media, project: sound, at: 0)
             if let mediaReview = StudioReview(mediaTx,original:sound,epoch:epoch,revision:13,request:"解除媒体关联 1",at:0,inChat:true,wasPlaying:false),
                let unlinked = mediaReview.accept(current:sound,time:0,epoch:epoch,revision:13,history:&history) {
                 check(unlinked.audio?.fileName == "DO_NOT_SHARE.wav" && unlinked.audio?.externalMedia == nil && history.undo(current:unlinked,time:0)?.0 == sound, "\(wire) reversible detach, no file I/O")
@@ -380,7 +380,7 @@ extension StudioChatTests {
             let fakeTool = try await model("fake").plan(prompt:"挥手",context:mediaContext)
             check(fakeTool.actions.isEmpty, "\(wire) cannot invent media picker")
             let faster = try PlanParser.parse(#"[{"preset":"retime","from":0,"to":3,"value":2}]"#)
-            if var q = PreparedPlan(faster,project:restored,at:0).editedProject {
+            if var q = PreparedPlan.baked(faster, project: restored, at: 0).editedProject {
                 check(StudioActions.exactLayer("叠色",in:q)?.curvers?.first?.keys.map(\.time) == [0,0.5,1], "\(wire) retime curved geometry")
                 ActionApplier.clearAnimation(&q)
                 check(StudioActions.exactLayer("叠色",in:q)?.curvers?.first?.keys.map(\.time) == [0] &&
@@ -408,13 +408,27 @@ extension StudioChatTests {
         try await clipInk26()
         #endif
         let expected = Set(StudioRegistry.operations.map(\.rawValue))
-        check(expected.isSubset(of:proven),"every registered director action committed: missing \(expected.subtracting(proven))")
+        // The retake repairs and the weight transfer need a posed character; NativeTests
+        // (CurveStudioAcceptanceTests, VectorAuthoringAcceptanceTests) prove those.
+        let nativeOnly = Set((["weight_transfer"] + [StudioDynamics.plant, .handoff, .support, .transition].map { $0.rawValue }))
+        check(expected.subtracting(nativeOnly).isSubset(of:proven),
+              "every registered director action committed: missing \(expected.subtracting(nativeOnly).subtracting(proven))")
+        diagnostic("BEGIN directorPhrases")
         try await directorPhrases(base)
+        diagnostic("END directorPhrases")
+        diagnostic("BEGIN directorReject")
         try await directorReject(base)
+        diagnostic("END directorReject")
         #if ANIMUSE_CONTROLLER_HOST
+        diagnostic("BEGIN directorController")
         try await directorController()
+        diagnostic("END directorController")
+        diagnostic("BEGIN curverDialController")
         try await curverDialController()
+        diagnostic("END curverDialController")
+        diagnostic("BEGIN sharedCurverController")
         try await sharedCurverController()
+        diagnostic("END sharedCurverController")
         #endif
     }
 }
@@ -435,7 +449,7 @@ extension StudioChatTests {
               "C12 directed scan and shutter hold, exact local command")
         let wires = try PlanParser.parse(#"[{"preset":"shutter_set","target":"camera","rotate":270,"from":10,"value":0,"to":15,"x":0,"hint":"sine","y":-0.75},{"preset":"shutter_set","target":"线稿","shape":"layer","value":0}]"#)
         let matching = StudioActions.checkedModelPlan(wires,prompt:scanRequest)
-        check(PreparedPlan(matching,project:p,at:0).editedProject == scan,"C12 typed tool replay matches local command")
+        check(PreparedPlan.baked(matching, project: p, at: 0).editedProject == scan,"C12 typed tool replay matches local command")
         let reversedScan = scanRequest.replacingOccurrences(of:"向上",with:"向下")
         check(StudioActions.checkedModelPlan(wires,prompt:reversedScan).actions.isEmpty,"C12 model cannot reverse readout")
         let released = try await edited("图层快门 线稿 跟随采样",scan)
@@ -456,7 +470,7 @@ extension StudioChatTests {
             let command = head + parameters + texture + samples
             if tip == .freehand {
                 let unsuitable = try await builtin(head+" 间距0.8 角度10 种子44"+samples,p)
-                let refusal = PreparedPlan(unsuitable,project:p,at:0)
+                let refusal = PreparedPlan.baked(unsuitable, project: p, at: 0)
                 check(refusal.editedProject == nil && refusal.effects.isEmpty,"centreline refuses irrelevant procedural parameters")
             }
             let added = try await edited(command,p)
@@ -467,7 +481,7 @@ extension StudioChatTests {
         let bound = StudioActions.exactLayer("叠色",in:bent)?.curvers?.first
         check(bound?.keys.count == 2 && bound?.keys.last?.easing == .linear && bound?.bones.compactMap({ $0 }) == [StudioActions.exactBone("手",in:p)!.id], "bone-controlled offline curver")
         let changed = try await builtin(tape.replacingOccurrences(of:"1秒",with:"2秒").replacingOccurrences(of:"半径64",with:"半径34"),bent)
-        check(PreparedPlan(changed,project:bent,at:0).failure != nil,"a second key cannot silently change existing radius")
+        check(PreparedPlan.baked(changed, project: bent, at: 0).failure != nil,"a second key cannot silently change existing radius")
         let straight = try await edited("删除曲线变形器 叠色 0",bent)
         check(StudioActions.exactLayer("叠色",in:straight)?.curvers == nil,"whole curve removed explicitly")
         let cap = try await edited("新建关节补片 肘缝 源 窗 骨骼 手 偏移0,0 半径18 #FDA670；调整关节补片 肘缝 偏移2,-4 半径20 #FDA670",p)
@@ -552,7 +566,7 @@ extension StudioChatTests {
             #"{"preset":"inspect_stage","shape":"receipt","value":22}"#
         ] {
             let r = try PlanParser.parse(#"[{"preset":"camera3d","shape":"key","switchTo":"yaw","value":8},"# + bad + "]")
-            let tx = PreparedPlan(r,project:p,at:0)
+            let tx = PreparedPlan.baked(r, project: p, at: 0)
             check(tx.failure != nil && tx.editedProject == nil && tx.effects.isEmpty, "director transaction rollback: \(bad)")
         }
         for destructive in ["矢量橡皮 窗 宽10 12,12","删除曲线变形器 窗 0","关闭立体相机","关闭摄影快门与颗粒","删除关节补片 衣角","解除媒体关联 1"] {
@@ -734,7 +748,7 @@ extension StudioChatTests {
             }
             let altered = bind.replacingOccurrences(of:"静轴32,110 160,70",with:"静轴32,110 160,80")
             let bad = try await builtin("第1秒"+altered,read)
-            check(!bad.actions.isEmpty && PreparedPlan(bad,project:read,at:0).failure != nil,"R11 existing curved axis cannot be silently rebound")
+            check(!bad.actions.isEmpty && PreparedPlan.baked(bad, project: read, at: 0).failure != nil,"R11 existing curved axis cannot be silently rebound")
             let deletion = try await builtin(remove,read)
             let query = StudioActions.checkedModelPlan(deletion,prompt:"检查曲线变形")
             check(!query.clearFirst && query.actions.map(\.preset) == ["inspect_stage"],
@@ -800,7 +814,7 @@ extension StudioChatTests {
         check(StudioActions.checkedModelPlan(substitute,prompt:attach).actions.isEmpty,
               "R11 planner cannot replace sharing with an unrelated curve edit")
         let conflict = try await builtin([bind,attach,attach].joined(separator:"；"),p)
-        check(conflict.actions.count == 3 && PreparedPlan(conflict,project:p,at:0).editedProject == nil,
+        check(conflict.actions.count == 3 && PreparedPlan.baked(conflict, project: p, at: 0).editedProject == nil,
               "R11 duplicate destination fails entire proposal")
         for inChat in [true,false] {
             let vm = AppModel(); vm.project = p

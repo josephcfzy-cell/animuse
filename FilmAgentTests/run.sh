@@ -137,12 +137,17 @@ sed -n '/^struct ChatMessage:/,/^}/p' Animuse/App/AppModel+Chat.swift >> "$scrat
 sources+=(Animuse/App/ChatTaskStore.swift "$scratch/TaskContext.swift" "$scratch/StudioRequest.swift" FilmAgentTests/RecoveryChecks.swift)
 sources+=(Animuse/AI/CloudWire.swift)
 "$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel,DirectorArt,DirectorStage,ProductionAgent,AppModel+Chat,ChatAttachmentDraft}.swift Animuse/UI/ChatView.swift NativeTests/FilmAgentAcceptanceTests.swift NativeTests/DrawnVoiceFixture.swift
-"$sw" -whole-module-optimization -num-threads 1 -DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
-    "${sources[@]}" "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \
-    Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel+FilmAgent,AppModel+MiMoNarration,GenerationBackgroundLease}.swift \
-    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift NativeTests/DrawnVoiceFixture.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,AudioDeliveryChecks,DrawnVoiceChecks,SceneContinuityChecks,ActionMatchChecks,DialogueOverlapChecks,DialogueMixChecks,WalkMatchChecks,DuetWalkChecks,ReferenceWalkChecks,PropFoleyChecks,FootstepFoleyChecks,AmbienceBridgeChecks,main}.swift -o "$scratch/tests"
+  "$sw" -whole-module-optimization -num-threads 8 -DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
+      ${sources[@]+"${sources[@]}"} "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \
+      Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel+FilmAgent,AppModel+MiMoNarration,GenerationBackgroundLease}.swift \
+      Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift NativeTests/DrawnVoiceFixture.swift FilmAgentTests/{Host,StockStory,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,AudioDeliveryChecks,DrawnVoiceChecks,SceneContinuityChecks,ActionMatchChecks,DialogueOverlapChecks,DialogueMixChecks,WalkMatchChecks,DuetWalkChecks,ReferenceWalkChecks,PropFoleyChecks,FootstepFoleyChecks,AmbienceBridgeChecks,main}.swift -o "$scratch/tests"
+# Some macOS virtual machines leave an unsigned executable hanging at its
+# first launch; an ad-hoc signature is enough for this host build.
+codesign -f -s - "$scratch/tests" 2>/dev/null
 "$scratch/tests"
 
+# Compile parallelism: the typechecker/optimize thread count only affects
+# wall clock, not the deterministic runtime the checks verify.
 # SVG container metadata includes a serial frame number. Verify actual decoded
 # pixels, not just unique source bytes, before reporting a moving preview.
 if [[ -n "${ANIMUSE_FILM_EXPORT:-}" ]]; then

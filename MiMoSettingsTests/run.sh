@@ -23,7 +23,12 @@ final class UserDefaults {
     func set(_ value: String, forKey key: String) { saved[key] = value }
     func string(forKey key: String) -> String? { saved[key] }
 }
+// Real type lives in Animuse/App/AppModel+FilmAgent.swift (not compiled here);
+// the extracted saveMiMoSettings only clears the hold, so an empty stand-in
+// keeps the real Animuse/App/AppModel.swift property type name.
+struct FilmDubbingHold {}
 final class AppModel {
+    var filmDubbingHold: FilmDubbingHold?
 SWIFT
 awk '/static let miMoSettingsDidChange/ { on=1 } on && /@Published var isPlanning/ { exit } on { print }' \
     Animuse/App/AppModel.swift >> "$scratch/main.swift"

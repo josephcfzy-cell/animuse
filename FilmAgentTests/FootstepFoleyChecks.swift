@@ -12,8 +12,14 @@ extension FilmAgentTests {
         func run(_ text:String,output:URL? = nil) async throws -> AppModel {
             guard let brief = DirectorRequest.agentFilmBrief("Agent："+text) else { throw DirectionFailure("missing Agent route") }
             let vm = AppModel()
-            vm.plannerKind = .cloud  // The exact walk directive forces this route local.
+            vm.plannerKind = .cloud
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
             vm.outputFolder = output
+            // Offline installs were removed upstream (5c10e5e); serve the
+            // scripted storyboard for the same brief.
+            let plan = try FilmAgentStory.VoicePlan.parse(brief)
+            FilmFixture.reset(boards:[try StockStory.script(StockStory.directedStory(plan),actorIDs:[],hasBackdrop:false).board])
+            MiMoOfflineProtocol.reset()
             await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
             return vm
         }
@@ -36,9 +42,12 @@ extension FilmAgentTests {
         guard let control = baseline.project.audioArrangement, baseline.commits == 1 else {
             throw DirectionFailure("original mix failed: \(baseline.notes)")
         }
-        check(FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0 &&
+        // The scripted storyboard, its review, the sets, the prop and the two
+        // drawings all come from the intercepted fixture; the offline protocol
+        // stays unused. Without an output folder the host export is skipped.
+        check(MiMoOfflineProtocol.calls == 0 && FilmFixture.calls.count >= 5 &&
               (target == nil || (vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil)),
-              "actual Agent orchestration saved, verified and never called the provider: \(vm.notes)")
+              "actual Agent orchestration saved, verified and never called the provider (calls \(FilmFixture.calls.count)): \(vm.notes) \(vm.filmAgent.steps.suffix(6))")
         let p = vm.project, pack = home.appendingPathComponent("footstep-reopen.animuse-pack")
         try ProjectPack.save(p,audioURL:home.appendingPathComponent(published.fileName),to:pack,sourceDirectory:home)
         let readback = try ProjectPack.loadSources(Data(contentsOf:pack))
@@ -57,15 +66,22 @@ extension FilmAgentTests {
         for (a,actor) in actors.enumerated() {
             for side in ["近","远"] {
                 let l = p.layers.first { $0.name == actor+" · "+side+"腿" }!
-                let neutral = 869+Double(a)*11
+                // Each leg is one ink piece skinned to a three-bone chain, so the
+                // visible sole is the toe bone's tail, read on the picture clock.
+                guard let toe = p.bones.first(where: { $0.id == l.boundBoneIDs.last }) else {
+                    throw DirectionFailure("missing toe bone for \(l.name)")
+                }
                 // Cross-check independently, starting at every potential landing
                 // and searching backwards for the height of its last swing.
                 let points = range.lowerBound-1...range.upperBound
                 let soles = points.map { f in
                     let pose = Pose(project:p,time:clock.seconds(f))
-                    return pose.layerTransform[l.id]!.apply(Vec2(l.bounds.center.x,l.bounds.maxY))
+                    return pose.layerTransform[l.id]!.apply(pose.boneTail(toe))
                 }
                 func sole(_ f:Int) -> Vec2 { soles[f-points.lowerBound] }
+                // The director keeps one sole on the floor through the paired
+                // walk, so the lowest measured point of this walk is the floor.
+                let neutral = soles.map(\.y).max()!
                 for frame in range where abs(sole(frame).y-neutral) < 1e-6 && sole(frame-1).y < neutral-0.000001 {
                     let planted = sole(frame)
                     let drift = planted.distance(to:sole(frame+1))
@@ -132,15 +148,21 @@ extension FilmAgentTests {
         }
         var hidden = p
         hidden.camera.x.setKey(time:steps[0].start,value:-2000,easing:.segmentStep)
-        let board = voice.paced(try FilmAgentStory.local(spec.story,actorIDs:[],hasBackdrop:false).board)
+        let board = voice.paced(try StockStory.script(spec.story,actorIDs:[],hasBackdrop:false).board)
         check((try? FilmFootstepFoley.plan(board,brief:spec.story,seconds:12,in:hidden)) == nil,
               "cropping a verified landing does not invent panned offscreen Foley")
         let idle = "剧情成片：6秒，脚步拟音，固定机位小狐狸点头。固定机位小狐狸回望。固定机位小狐狸点头。"
         let bad = AppModel()
         bad.plannerKind = .cloud
+        bad.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(); MiMoOfflineProtocol.reset()
         await bad.runConversationFilm(.init(brief:idle),protocolClass:FilmFixture.self)
-        check(bad.commits == 0 && bad.filmAgent.failure?.contains("需要本机内置侧身角色") == true &&
-              FilmFixture.calls.isEmpty,"no grounded walk: fail closed before save")
+        // The grounded-walk requirement text was reworded when the stock
+        // profile tag was removed (38d5336); the request is still rejected
+        // before any storyboard request.
+        check(bad.commits == 0 && bad.filmAgent.failure?.contains("脚步拟音需要") == true &&
+              FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0,
+              "no grounded walk: fail closed before save (commits \(bad.commits) calls \(FilmFixture.calls.count) failure \(String(describing: bad.filmAgent.failure))): \(bad.filmAgent.steps)")
         print("PASS footstep Foley · each actor \(counts) measured contact(s), cut F\(cuts[3]), maximal point drift \(maxDrift) world px, all \(base.frames) original mix samples recoverable")
     }
 }

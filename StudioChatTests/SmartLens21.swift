@@ -123,13 +123,13 @@ extension StudioChatTests {
             }
             var malformed = expected
             malformed.actions[1].value = 2000
-            var tx = PreparedPlan(malformed,project:base,at:0)
+            var tx = PreparedPlan.baked(malformed, project: base, at: 0)
             check(tx.editedProject == nil && tx.failure != nil && tx.effects.isEmpty,label+" range error aborts batch")
             malformed = expected; malformed.actions[1].target = base.layers[0].name
-            tx = PreparedPlan(malformed,project:base,at:0)
+            tx = PreparedPlan.baked(malformed, project: base, at: 0)
             check(tx.editedProject == nil && tx.failure != nil && tx.effects.isEmpty,label+" non-camera destination denied")
             var asleep = base; asleep.camera.multiplane?.enabled = false
-            tx = PreparedPlan(expected,project:asleep,at:0)
+            tx = PreparedPlan.baked(expected, project: asleep, at: 0)
             check(tx.editedProject == nil && tx.failure != nil && tx.effects.isEmpty,label+" no silent activation")
         }
         if failures.count == failed {

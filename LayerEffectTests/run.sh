@@ -15,7 +15,7 @@ sw="${SWIFTC:-swiftc}"
 "$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/UI/PropertiesPanel.swift Animuse/App/AppModel+Scene.swift \
     Animuse/Render/{AssetCache,Renderer,RenderInputs}.swift Animuse/Export/{Exporter,StandaloneSVG}.swift
 "$sw" -swift-version 5 -module-cache-path "$tmp/modules" -j "${SWIFT_JOBS:-2}" \
-    Animuse/Core/{Geometry,Keyframes,Pose,Project,PaintStyleEdit,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipWriter,ZipReader}.swift \
+    Animuse/Core/{Geometry,Keyframes,Pose,Project,PaintStyleEdit,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipWriter,ZipReader,VectorOutlineEdit}.swift \
     Animuse/Export/{LayerCompArchive,FrameBitmap,FrameJPEG,FrameDelivery,StandaloneSVG}.swift \
     Animuse/Render/RenderInputs.swift "$tmp/Controller.swift" LayerEffectTests/{Host,LayerEffectFixture}.swift -o "$tmp/check"
 "$tmp/check" "$out"

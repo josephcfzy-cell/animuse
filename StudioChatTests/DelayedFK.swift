@@ -30,7 +30,7 @@ extension StudioChatTests {
         let entire=try await builtin("解除实时跟随 风铃",authored)
         check(StudioDirector.refusal(entire,prompt:clear) != nil,"R16 model cannot widen explicit release")
         let bad=try await builtin(command+"；实时跟随 风力 源 风铃 延迟1帧 混合1 缩放",p)
-        let invalid=PreparedPlan(bad,project:p,at:0)
+        let invalid=PreparedPlan.baked(bad, project: p, at: 0)
         check(bad.actions.count==4 && invalid.failure != nil && invalid.editedProject==nil,"R16 reject cross-channel cycle atomically")
         for inChat in [true,false] {
             let vm=AppModel()

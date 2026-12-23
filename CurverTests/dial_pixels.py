@@ -71,4 +71,6 @@ def run():
     assert max(counts) <= (0 if committed else 320),counts
     proof.save(root/("R11-Approved.png" if committed else "R11-Ribbon.png"))
     print("PASS R11", "COMMITTED" if committed else "VISUAL", "50 exported player frames + 10 independent SVGs; 60px center travel, 12–24px thickness, max pair mask delta", max(counts))
-run()
+
+if __name__=="__main__":
+    run()

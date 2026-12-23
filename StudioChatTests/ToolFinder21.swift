@@ -95,7 +95,8 @@ extension StudioChatTests {
 
     @MainActor private static func restrictedAgentEditDirectory() throws {
         let project = Project()
-        let restricted:Set<String> = ["remove","template","media_detach"]
+        // "template" left with the stock templates (5c10e5e); the Agent restriction list follows.
+        let restricted:Set<String> = ["remove","media_detach"]
         let manifest = try JSONSerialization.jsonObject(with:Data(StudioInventory.manifest(project).utf8)) as? [String:Any]
         check(manifest?["excludedAgentEditToolIDs"] as? [String] == restricted.sorted(),
               "A05 manifest distinguishes generic Agent from explicit requests")

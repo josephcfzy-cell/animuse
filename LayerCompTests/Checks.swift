@@ -85,7 +85,10 @@ private func sample() -> Project {
         try vm.editLayerComp(.apply(clean.id))
         let another = vm.project
         check(another.layer(group.id)?.visible == false && another.layer(bg.id)?.visible == true, "second pass")
-        let tmp = FileManager.default.temporaryDirectory
+        // Fixed file names in the shared temp directory would collide with a previous run's
+        // archives, which the writer rightly refuses to overwrite.
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("animuse-comps." + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         let library = DocumentLibrary(directory: tmp.appendingPathComponent("Shelf"))
         let file = DocumentLibrary.draft(name: p.name)
         try library.save(another, to: file)

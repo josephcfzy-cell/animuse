@@ -108,8 +108,9 @@ extension StudioChatTests {
                   "text_style edits content, style, metrics, alignment and recomputes bounds")
             let r2 = ActionApplier.applyScene(resetPlan.actions[0], project: &p, at: 0)
             let t2 = p.layers.first(where: { $0.kind == .text })?.text
+            // Style tokens must not wipe the family; only fontFamily "system" does.
             check(r2?.status == "text style" && t2?.italic == false && t2?.bold == false && t2?.alignment == "trailing" &&
-                  t2?.strokeHex == nil && t2?.fontFamily == "" && t2?.boxWidth == 0,
+                  t2?.strokeHex == nil && t2?.fontFamily == "Georgia" && t2?.boxWidth == 0,
                   "text_style hint tokens reset italic, bold, alignment, stroke and wrapping")
             var none = ActionSpec(); none.preset = "text_style"; none.target = "不存在"
             check(ActionApplier.applyScene(none, project: &p, at: 0)?.status == "no text layer", "text_style refuses an unknown target")

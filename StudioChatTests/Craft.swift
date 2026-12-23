@@ -95,7 +95,7 @@ extension StudioChatTests {
         if path.contains("/craft-uv16/") { return StudioUVFixture.wire }
         guard let script = craftScripts.first(where: { path.contains("/craft-" + $0.id + "/") }) else { return "[]" }
         if script.id == "scene" || script.id == "trim" {
-            var body = request.httpBody ?? Data()
+            var body = fixtureUploadBody(request) ?? Data()
             if body.isEmpty, let stream = request.httpBodyStream {
                 stream.open(); defer { stream.close() }
                 var buffer = [UInt8](repeating:0,count:4096)
@@ -309,12 +309,12 @@ extension StudioChatTests {
         let blocked = try await builtin("从 /tmp/secret.json 导入样式库",p)
         check(blocked.actions.isEmpty,"never accept a model file path for styles")
         let first = try await builtin("提取共享样式 云 0 暖光 填色 全部匹配；更新共享样式 暖光 填色:#356189",p)
-        let change = PreparedPlan(first,project:p,at:0)
+        let change = PreparedPlan.baked(first, project: p, at: 0)
         check(change.editedProject?.layers[0].art?.shapes[0].fillHex == "#356189" &&
               change.editedProject?.layers[1].art?.shapes[0].fillHex == "#356189","shared multi-layer capture committed through chat")
         check(StudioActions.checkedModelPlan(first,prompt:"提取共享样式 云 0 暖光 填色 仅此形状").actions.isEmpty,"no widening of capture scope")
         let failure = try await builtin("新建共享样式 墨 线宽:5；关联共享样式 云 0 墨 线宽",p)
-        let rejected = PreparedPlan(failure,project:p,at:0)
+        let rejected = PreparedPlan.baked(failure, project: p, at: 0)
         check(rejected.failure != nil && rejected.editedProject == nil && rejected.effects.isEmpty,"later invalid width without outline rolls back library creation")
         let brief = StudioDeviceBrief.make(prompt:"更新共享样式 夜墨 线宽:4",context:PlannerContext(project:p))
         check(brief?.instructions.contains("style_update:") == true && brief?.instructions.contains("style_capture:") == true,"on-device style contracts")
@@ -344,7 +344,7 @@ extension StudioChatTests {
         ]
         for item in bad {
             let plan = try PlanParser.parse("[" + item + "]")
-            check(PreparedPlan(plan,project:p,at:0).editedProject == nil,"strict craft validation \(item.prefix(34))")
+            check(PreparedPlan.baked(plan, project: p, at: 0).editedProject == nil,"strict craft validation \(item.prefix(34))")
         }
         if let scenario = craftScripts.first(where:{ $0.id == "edges" }) {
             let edgePlan = try PlanParser.parse(scenario.wire)
@@ -355,7 +355,7 @@ extension StudioChatTests {
             check(StudioActions.checkedModelPlan(invalid,prompt:scenario.prompt).actions.isEmpty,"paint_edge no dropped key")
             for (index,position) in [(1,1.0),(2,-0.01),(3,1.0)] {
                 var broken = edgePlan; broken.actions[index].value = position
-                let rejected = PreparedPlan(broken,project:p,at:0)
+                let rejected = PreparedPlan.baked(broken, project: p, at: 0)
                 check(rejected.editedProject == nil && rejected.effects.isEmpty,"paint_edge crossing rollback")
             }
             let descriptor = StudioDeviceBrief.make(prompt:"移动渐变硬边 远云 0 暮线 色标1 到0.3",context:PlannerContext(project:p))
@@ -365,14 +365,14 @@ extension StudioChatTests {
         check(StudioActions.checkedModelPlan(insert,prompt:craftScripts[1].prompt).actions.isEmpty,"reject reversed user intent")
         var mixed = insert
         mixed.actions.append(StudioTool.moho.action)
-        let denied = PreparedPlan(mixed,project:p,at:0)
+        let denied = PreparedPlan.baked(mixed, project: p, at: 0)
         check(denied.editedProject == nil && denied.effects.isEmpty,"no mixed file handoff")
         let radial = try await builtin("渐变样式 云 0 日光 径向 0.5,0.5到0.4,0.5 半径0.6 色标0:#FFFAC2 1:#FF903100",p)
-        check(PreparedPlan(radial,project:p,at:0).editedProject?.paintStyles.first?.base.isRadial == true,"radial native style with alpha")
+        check(PreparedPlan.baked(radial, project: p, at: 0).editedProject?.paintStyles.first?.base.isRadial == true,"radial native style with alpha")
         let quad = try await builtin("新建三维投影 四角 面片",p)
         check(quad.actions.first?.shape == "quad" && quad.actions.first?.color == "#FFFFFF" && quad.actions.first?.x == 0,"flat untinted local quad")
         let invalid = try await builtin("智能骨转盘 风 1秒 角度30；三维场景 舞台 9 x 1",p)
-        let tx = PreparedPlan(invalid,project:p,at:0)
+        let tx = PreparedPlan.baked(invalid, project: p, at: 0)
         check(tx.failure != nil && tx.editedProject == nil && tx.effects.isEmpty,"later missing object rolls back first authored key")
     }
 }
@@ -435,7 +435,7 @@ extension StudioChatTests {
             let wire = #"[{"preset":"smart_channel","target":"光","switchTo":"日照","rotate":60,"shape":"\#(name)","value":\#(pair.1),"ease":"linear"}]"#
             let cloud = try PlanParser.parse(wire)
             let typed = try await builtin("智能骨通道 光 驱动 日照 角度60 \(name) 增量\(pair.1) 线性",base)
-            check(cloud.actions == typed.actions && cloud.actions.first?.shape == name && PreparedPlan(cloud,project:base,at:0).editedProject?.layers.first?.smartChannels?.first?.property == pair.0,"R13 wire and local \(name)")
+            check(cloud.actions == typed.actions && cloud.actions.first?.shape == name && PreparedPlan.baked(cloud, project: base, at: 0).editedProject?.layers.first?.smartChannels?.first?.property == pair.0,"R13 wire and local \(name)")
         }
         for chat in [true,false] {
             let vm = AppModel(); vm.project = base

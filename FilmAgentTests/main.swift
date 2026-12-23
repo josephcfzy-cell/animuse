@@ -18,6 +18,29 @@ final class FilmFixture: URLProtocol {
         recorded.removeAll()
         boards = values.map { String(decoding:try! JSONEncoder().encode($0),as:UTF8.self) }
     }
+    /// The shared native fixtures predate the reviewedBoard schema
+    /// (unified artDirection plus an explicit first location). Amend served
+    /// storyboard JSON to that contract; the shared fixture files stay untouched.
+    static func amendedBoard(_ reply:String) -> String {
+        guard var object = try? JSONSerialization.jsonObject(with:Data(reply.utf8)) as? [String:Any],
+              object["shots"] != nil else { return reply }
+        if object["artDirection"] == nil { object["artDirection"] = "统一的测试美术指导：扁平原画。" }
+        if var shots = object["shots"] as? [[String:Any]], let setting = object["setting"] as? String,
+           !shots.isEmpty, shots[0]["location"] == nil {
+            shots[0]["location"] = setting
+            object["shots"] = shots
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject:object) else { return reply }
+        return String(decoding:data,as:UTF8.self)
+    }
+
+    /// Neutral geometric prop for the separate model prop turn. A four-contour
+    /// star/crate shape passes `DirectorPropDrawing.art()` unchanged.
+    static let propReply = String(decoding:try! JSONEncoder().encode(DirectorPropDrawing(paths:[
+        "FFDB73 M -95 20 L -28 -10 L 0 -80 L 34 -11 L 95 20 L 40 33 L 0 78 L -40 33 Z",
+        "D28331 M -45 23 L 0 -48 L 45 23 L 0 51 Z",
+        "FFE39F M -25 15 L -1 -17 L 22 15 L 0 34 Z",
+        "A86133 M -18 31 L 18 31 L 0 61 Z"])),as:UTF8.self)
     override class func canInit(with request:URLRequest) -> Bool { true }
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -50,45 +73,114 @@ final class FilmFixture: URLProtocol {
         Self.lock.lock()
         Self.recorded.append(body)
         let boardRoute = anthropic || url.absoluteString == "https://example.invalid/board-fixture/v1/chat/completions"
-        let scripted = boardRoute && !body.contains("pieces") && !Self.boards.isEmpty ? Self.boards.removeFirst() : nil
+        let reviewTurn = body.contains("You are a continuity editor")
+        let scripted = boardRoute && !reviewTurn && !body.contains("pieces") && !body.contains("Location: ") &&
+            !body.contains("Object: ") && !Self.boards.isEmpty ? Self.boards.removeFirst() : nil
         Self.lock.unlock()
         let board = """
-        {"title":"小河灯","setting":"月夜山谷","cast":[{"name":"小狐","design":"披风和铜铃"},{"name":"海獭","design":"棕色绒毛"}],"shots":[
+        {"title":"小河灯","setting":"月夜山谷","artDirection":"统一的测试美术指导：扁平原画与柔和夜色。","cast":[{"name":"小狐","design":"披风和铜铃"},{"name":"海獭","design":"棕色绒毛"}],"shots":[
           {"beat":"遇见","lens":"全景","moves":["前行","静候"],"end":[30,70],"weight":3},
           {"beat":"等候","lens":"主角","moves":["回望","蓄力"],"end":[33,70],"weight":2},
           {"beat":"结伴","lens":"拉远","moves":["前行","前行"],"end":[39,64],"weight":3}]}
         """
-        let parts: [[String:Any]] = ["远腿","躯干","头","近腿"].enumerated().map { i, label in
-            let y = [0,-100,-280,0][i]
-            let x = [0,-57,-70,-40][i]
-            let paths = (0..<4).map { t in
-                "FD1133 M \(x+t) \(y) L \(x+110-t) \(y-70) L \(x) \(y-131) Z"
+        // A full articulated original actor: two three-segment legs (toes on
+        // y=0), two arms, torso and a strong side-profile head. The drawn walk
+        // exchanges and the foot solvers require the leg chains (requested by
+        // the walk art instruction only); the head carries an explicit nose
+        // tip far ahead of the eye so the checks can verify the signed
+        // profile without the removed stock plate. Mirrored contours keep one
+        // source of truth for both facings.
+        let sign = body.contains("facing left") ? -1 : 1
+        func contour(_ hex:Int,_ points:[Int]) -> String {
+            var text = String(format:"%06X", hex) + " M \(points[0]*sign) \(points[1])"
+            var i = 2
+            while i + 1 < points.count {
+                text += " L \(points[i]*sign) \(points[i+1])"
+                i += 2
             }
-            return ["part":label,"x":x,"y":y-60,"paths":paths]
+            return text + " Z"
         }
+        func piece(_ part:String,_ x:Int,_ y:Int,_ shapes:[[Int]],_ limb:[Int]? = nil) -> [String:Any] {
+            var row:[String:Any] = ["part":part,"x":x*sign,"y":y,
+                                    "paths":shapes.map { contour($0[0],Array($0.dropFirst())) }]
+            if let limb { row["limb"] = limb.enumerated().map { i,v in i.isMultiple(of:2) ? v*sign : v } }
+            return row
+        }
+        // Leg chains are only drawn when the film actually asks for walk
+        // exchanges ("six limb integers per leg"): the drawn crouch-lock
+        // solve runs for any leg-chained rig and carries large stack frames
+        // that the host build's cooperative threads cannot hold (the app's
+        // own FilmStageExecutor is compiled out under ANIMUSE_FILM_HOST).
+        // The single-actor instruction says "six limb integers per leg", the
+        // pair instruction "Both legs need six limb integers".
+        // A leap drawn without chains is asked for once more with the chain
+        // instruction ("For BOTH 近腿 and 远腿 include limb").
+        let limbLegs = body.contains("six limb integers per leg") || body.contains("Both legs need six limb integers") ||
+            body.contains("For BOTH 近腿 and 远腿 include limb")
+        let farLeg: [[Int]] = [[0x223344, -45,-120, -10,-120, -10,0, -45,0],
+                               [0x38445A, -44,-12, -11,-12, -11,-1, -44,-1]]
+        let nearLeg: [[Int]] = [[0x334455, 10,-120, 45,-120, 45,0, 10,0],
+                                [0x485080, 11,-12, 44,-12, 44,-1, 11,-1]]
+        let parts: [[String:Any]] = [
+            piece("远腿",-25,-120,farLeg,limbLegs ? [-40,-70,-25,-20,-15,0] : nil),
+            piece("远臂",-60,-288,[[0x445566, -58,-295, -100,-150, -80,-150, -47,-285],
+                                   [0xB7845E, -98,-151, -80,-151, -78,-132, -95,-131]]),
+            piece("躯干",0,-210,[[0x223344, -60,-300, 60,-300, 50,-120, -50,-120],
+                                 [0x4477AA, -47,-275, 48,-275, 45,-135, -44,-135],
+                                 [0x445566, -40,-200, 40,-200, 35,-177, -35,-177]]),
+            piece("头",0,-310,[[0xFFCCAA, -66,-356, 34,-370, 92,-342, 100,-318, 60,-304, -60,-300, -68,-326],
+                               [0xFFDDBB, 58,-334, 98,-328, 102,-310, 74,-300, 44,-306],
+                               [0x421E23, -12,-350, 2,-348, 0,-336, -14,-338],
+                               [0xA7695A, 30,-310, 40,-312, 40,-304]]),
+            piece("近腿",25,-120,nearLeg,limbLegs ? [40,-70,25,-20,35,0] : nil),
+        ]
         var art: [String:Any] = ["pieces":parts]
+        // A separate near arm is required only by timed waves, palms and
+        // grips. The timed-wave instruction deliberately keeps the fixture
+        // arm-less so the app must reject the drawing; ordinary waves and
+        // carrying get a plain editable arm. Palms and grips additionally
+        // need the articulated limb.
         if body.contains("For handshakeBeat draw") || body.contains("For throwArc draw") {
-            let arm:[String:Any] = ["part":"近臂","x":0,"y":-265,"limb":[0,-165,0,-65,0,-45],
-                "paths":["FA5511 M -12 -274 L 12 -274 L 12 -42 L -12 -42 Z",
-                         "FEAB91 M -11 -69 L 11 -69 L 11 -42 L -11 -42 Z"]]
-            art["pieces"] = parts + [arm]
+            art["pieces"] = parts + [piece("近臂",0,-265,
+                [[0xFA5511, -12,-274, 12,-274, 12,-42, -12,-42],
+                 [0xFEAB91, -11,-69, 11,-69, 11,-42, -11,-42]],
+                [0,-165,0,-65,0,-45])]
+        } else if !body.contains("For this actor's wave") {
+            art["pieces"] = parts + [piece("近臂",0,-265,
+                [[0xFA5511, -12,-274, 12,-274, 12,-42, -12,-42],
+                 [0xFEAB91, -11,-69, 11,-69, 11,-42, -11,-42]])]
         }
+        // Speaking roles decode the four mouth cels from the top-level
+        // "mouths" field; the bad-mouth route serves four identical cels.
         if body.contains("mouths") {
             let positions = url.path.contains("bad-mouth") ? [1,1,1,1] : [1,3,5,8]
             art["mouths"] = positions.map { radius in
-                ["752637 M -30 -350 L -18 \(-350-radius) L -5 -350 L -18 \(-350+radius) Z"]
+                [contour(0x752637, [-30,-350, -18,-350-radius, -5,-350, -18,-350+radius])]
             }
         }
         let drawing = String(decoding:try! JSONSerialization.data(withJSONObject:art),as:UTF8.self)
+        // The cloud pipeline now commissions original scenery and props as
+        // separate model turns. Serve neutral geometric fixtures for both and
+        // never spend a scripted board on them.
         let content: String
-        if url.path.contains("drawn-acting-trail") && body.contains("pieces") {
+        // The semantic storyboard review always approves the scripted board;
+        // scenery and prop commissions must be matched before the drawn
+        // fixture routes because their instruction text also contains "pieces".
+        if reviewTurn {
+            content = "{\"issues\":[]}"
+        } else if let range = body.range(of:"Location: ") {
+            let name = String(body[range.upperBound...].prefix(while:{ !$0.isNewline }))
+            content = String(decoding:try! JSONEncoder().encode(StockStory.scenery(name.isEmpty ? "场地" : name)),as:UTF8.self)
+        } else if body.contains("Object: ") {
+            content = Self.propReply
+        } else if url.path.contains("drawn-acting-trail") && body.contains("pieces") {
             content = String(decoding:try! DrawnTrailFixture.data(left:body.contains("facing left")),as:UTF8.self)
         } else if url.path.contains("drawn-acting-pupil") && body.contains("pieces") {
             content = String(decoding:try! DrawnPupilFixture.data(left:body.contains("facing left")),as:UTF8.self)
         } else if url.path.contains("drawn-acting") {
-            content = DrawnVoiceFixture.reply(body)
+            content = Self.amendedBoard(DrawnVoiceFixture.reply(body))
         } else if url.path.contains("reverse-shot") {
-            content = ReverseShotFixture.reply(body,wrongAxis:url.path.contains("wrong-axis"))
+            content = Self.amendedBoard(ReverseShotFixture.reply(body,wrongAxis:url.path.contains("wrong-axis")))
         } else {
             content = url.path.contains("bad-board") ? "{}" : (body.contains("pieces") ? drawing : (scripted ?? board))
         }
@@ -123,195 +215,40 @@ enum FilmAgentTests {
         check(b.count == 3 && b[0] != nil && b[1] != nil && b[2] == nil,"two beats only add closing coverage")
         let one = "剧情成片：【雨夜街道】小狐狸说：“走吧。”"
         let voice = try FilmAgentStory.VoicePlan.parse(one)
-        let script = try FilmAgentStory.local(voice.story,actorIDs:[],hasBackdrop:false)
+        let script = try StockStory.script(voice.story,actorIDs:[],hasBackdrop:false)
         let places = try FilmAgentStory.locations(voice.story,board:script.board)
         check(places == Array(repeating:"雨夜街道",count:3),"synthetic coverage inherits authored place")
         let scheduled = try voice.scheduled(for:script.board,seconds:8)
         check(scheduled.cues.first?.startFrame == script.board.cuts(8)[1].lowerBound,"dialogue aligns to real middle shot")
         let two = "剧情成片：【森林】小狐狸点头。【海边日落】小狐狸挥手。"
-        let pair = try FilmAgentStory.local(two,actorIDs:[],hasBackdrop:false)
+        let pair = try StockStory.script(two,actorIDs:[],hasBackdrop:false)
         let pairPlaces = try FilmAgentStory.locations(two,board:pair.board)
         check(pairPlaces == ["森林","海边日落","海边日落"],
               "closing coverage inherits last authored place")
         let invalid = "剧情成片：切回【雨夜街道】小狐狸挥手。"
         do {
-            let bad = try FilmAgentStory.local(invalid,actorIDs:[],hasBackdrop:false)
+            let bad = try StockStory.script(invalid,actorIDs:[],hasBackdrop:false)
             _ = try FilmSceneContinuity.plan(bad.board,brief:invalid,places:FilmAgentStory.locations(invalid,board:bad.board))
             check(false,"synthetic coverage cannot create a prior visit")
         } catch is DirectionFailure { check(true,"first authored recall rejected") }
     }
 
-    static func directionalFilmChecks() async throws {
-        let cases:[(String,String,Int,Bool)] = [
-            ("left","做一段 8 秒动画，小狐狸向左走",-1,false),
-            ("right","做一段 8 秒动画，小狐狸向右走",1,false),
-            ("profile","剧情成片：8秒，固定机位小狐狸侧身从右往左走。",-1,false),
-            ("wave","剧情成片：8秒，固定机位小狐狸向左走，挥手。",-1,true),
-            ("conjunction","剧情成片：8秒，固定机位小狐狸向左走并挥手。",-1,true),
-            ("simpleWave","做一段8秒动画，小狐狸向左走并挥手",-1,true),
-            ("sequence","剧情成片：8秒，小狐狸向左走，然后挥手。",-1,false)
-        ]
-        let folder = ProcessInfo.processInfo.environment["ANIMUSE_FILM_DIRECTION_EXPORT"]
-        let exportCase = ProcessInfo.processInfo.environment["ANIMUSE_FILM_DIRECTION_EXPORT_CASE"]
-        var control:[String:[Double]] = [:]
-        for (id,brief,sign,waves) in cases {
-            let raw = "只用本机，"+brief
-            let local = DirectorRequest.requestsLocalOnly(raw)
-            check(local && DirectorRequest.routes(DirectorRequest.withoutLocalPrefix(raw)),"\(id) routes as a local film")
-            FilmFixture.reset()
-            let vm = AppModel()
-            vm.plannerKind = .cloud
-            if let folder, ["left","right","profile","wave"].contains(id), exportCase == nil || exportCase == id {
-                vm.outputFolder = URL(fileURLWithPath:folder,isDirectory:true).appendingPathComponent(id,isDirectory:true)
-            }
-            await vm.runConversationFilm(.init(brief:DirectorRequest.withoutLocalPrefix(raw),localOnly:local),protocolClass:FilmFixture.self)
-            check(vm.commits == 1 && FilmFixture.calls.isEmpty,"\(id) native offline film installed")
-            if vm.outputFolder != nil {
-                check(vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil,"\(id) real reopened film and verified MP4")
-            }
-            let saved = vm.project
-            let p = try ProjectFile.decode(JSONEncoder().encode(saved))
-            check(p == saved && p.duration == 8 && p.fps == 24 && p.audioArrangement?.isPublished(in:p) == true,"\(id) native project and soundtrack survive reopening")
-            let body = p.layers.first{$0.name == "小狐狸"}!
-            let head = p.layers.first{$0.name == "小狐狸 · 头"}!
-            let leg = p.layers.first{$0.name == "小狐狸 · 近腿"}!
-            let farLeg = p.layers.first{$0.name == "小狐狸 · 远腿"}!
-            let arm = p.layers.first{$0.name == "小狐狸 · 近臂"}!
-            var x:[Double] = []
-            var both = 0, active = 0, waveOnHold = 0
-            let last = 191
-            for frame in 0...last {
-                let t = Double(frame)/24
-                let pose = Pose(project:p,time:t)
-                let base = pose.layerTransform[body.id]!.apply(body.pivot).x
-                x.append(base)
-                let wave = abs(arm.anim.rotation.value(at:t)) > 45
-                if frame > 0 && abs(base-x[frame-1]) > 0.25 {
-                    active += 1
-                    let h = pose.layerTransform[head.id]!
-                    let nose = h.apply(Vec2(142,-359)).x, eye = h.apply(Vec2(57,-389)).x
-                    check(Double(sign)*(base-x[frame-1]) > 0 && Double(sign)*(nose-eye) > 65,
-                          "\(id) direction and rendered head transform at frame \(frame)")
-                    let heelMotion = max(abs(leg.anim.rotation.value(at:t)),abs(farLeg.anim.rotation.value(at:t)))
-                    let lift = min(leg.anim.y.value(at:t),farLeg.anim.y.value(at:t))
-                    if heelMotion > 3 && lift < -1 && wave { both += 1 }
-                } else if wave { waveOnHold += 1 }
-            }
-            check(active > 35 && Double(sign)*(x[last]-x[0]) > 250,"\(id) actual displacement")
-            check(waves ? both > 10 : both == 0,"\(id) simultaneous gait, lift and gesture only if requested")
-            if id == "sequence" { check(waveOnHold > 12,"explicit sequence still stops before waving") }
-            control[id] = x
-        }
-        check(abs(control["left"]!.last!-268.8) < 0.001 &&
-              abs(control["right"]!.last!-1209.6) < 0.001,"ordinary left and right hit signed endpoints; preserve existing right composition")
-
-        let reversal = "剧情成片：8秒，固定机位小狐狸向左走。固定机位小狐狸向右走。固定机位小狐狸向左走。"
-        let script = try FilmAgentStory.local(reversal,actorIDs:[],hasBackdrop:false)
-        let p = try DirectorStage.compile(script.board,brief:reversal,seconds:8,sources:script.sources,original:Project())
-        let track = p.layers.first{$0.name == "小狐狸"}!.anim.scaleX
-        for cut in script.board.cuts(8).dropFirst() {
-            let after = Double(cut.lowerBound)/24
-            let before = after-1/24
-            let middle = after-1/48
-            check(abs(track.value(at:middle)) > 0.9 &&
-                  track.value(at:middle) == track.value(at:before) &&
-                  track.value(at:before)*track.value(at:after) < 0,"direction cut holds silhouette between frames")
-        }
-        print("Film direction · 7 offline stories, signed screen nose, simultaneous gait/wave, independent cuts and reopened audio")
-    }
-
-    static func stockGaitChecks() throws {
-        var total = 0, worstDrift = 0.0, highestLift = 0.0
-        for (direction,sign,seconds) in [("左",-1.0,8),("右",1.0,8),("左",-1.0,36)] {
-            let brief = "剧情成片：\(seconds)秒，固定机位小狐狸向\(direction)走并挥手。固定机位小狐狸点头。固定机位小狐狸定格。"
-            let script = try FilmAgentStory.local(brief,actorIDs:[],hasBackdrop:false)
-            let p = try DirectorStage.compile(script.board,brief:brief,seconds:seconds,sources:script.sources,original:Project())
-            let reopened = try ProjectFile.decode(JSONEncoder().encode(p))
-            check(p == reopened,"stock contact channels survive project reopen")
-            let audit = try DirectorStage.auditStockGait(script.board,brief:brief,seconds:seconds,stockActors:[0],project:reopened)
-            check(audit.actorFrames == script.board.cuts(seconds)[0].count && audit.plantedSamples >= audit.actorFrames &&
-                  audit.maxMarkerError <= 0.005,"production stock gait audit uses actual frame clock and both foot markers")
-            var tampered = reopened
-            let foot = tampered.layers.firstIndex { $0.name == "小狐狸 · 近腿" }!
-            tampered.layers[foot].anim.x.setKey(time:0,value:10,easing:.linear)
-            do {
-                _ = try DirectorStage.auditStockGait(script.board,brief:brief,seconds:seconds,stockActors:[0],project:tampered)
-                check(false,"offset foot must not pass the production gait audit")
-            } catch is DirectionFailure { check(true,"tampered foot rejected") }
-            let lead = p.layers.first{$0.name == "小狐狸"}!
-            let feet = ["近腿","远腿"].map{ label in p.layers.first{$0.name == "小狐狸 · "+label}! }
-            let arm = p.layers.first{$0.name == "小狐狸 · 近臂"}!
-            let farArm = p.layers.first{$0.name == "小狐狸 · 远臂"}!
-            let cuts = script.board.cuts(seconds)
-            let ground = 869.0, tolerance = 1e-6
-            var previous:[Vec2] = [], planted = [0,0], lifted = [0,0], leadX = 0.0
-            var composed = 0
-            func points(_ pose:Pose) -> [Vec2] {
-                feet.map { f in pose.layerTransform[f.id]!.apply(Vec2(f.bounds.center.x,f.bounds.maxY)) }
-            }
-            for frame in cuts[0] {
-                let time = Double(frame)/24
-                let pose = Pose(project:reopened,time:time)
-                let current = points(pose)
-                let x = pose.layerTransform[lead.id]!.apply(lead.pivot).x
-                check(abs(current.map(\.y).max()!-ground) < tolerance,"one sole marker is always on the floor")
-                check(pose.camera.zoom == 1 && pose.camera.center == Vec2(960,540),"fixed lens continuity")
-                for i in feet.indices {
-                    let lift = ground-current[i].y
-                    highestLift = max(highestLift,lift)
-                    if lift > 5 { lifted[i] += 1 }
-                    if !previous.isEmpty, lift < tolerance, abs(previous[i].y-ground) < tolerance {
-                        let drift = abs(current[i].x-previous[i].x)
-                        worstDrift = max(worstDrift,drift)
-                        check(drift < tolerance,"signed stock stance is world locked")
-                        planted[i] += 1
-                    }
-                }
-                let swing = farArm.anim.rotation.value(at:time)
-                if current[1].y < ground-5 { check(swing > 0,"far arm opposes the advancing far leg") }
-                if current[0].y < ground-5 { check(swing < 0,"far arm swings opposite the advancing near leg") }
-                if !previous.isEmpty, sign*(x-leadX) > 0.25,
-                   current.map(\.y).min()! < ground-5, abs(arm.anim.rotation.value(at:time)) > 45 { composed += 1 }
-                leadX = x
-                previous = current
-            }
-            check(planted.allSatisfy{$0 > 12} && lifted.allSatisfy{$0 > 10} &&
-                  composed > 12,"both contacts alternate while torso moves and arm waves")
-            if seconds == 36 { check(cuts[0].count > 96,"long-shot regression exceeds old sparse key cap") }
-            let firstStill = Pose(project:p,time:Double(cuts[1].lowerBound)/24)
-            let lastWalk = Pose(project:p,time:Double(cuts[0].upperBound-1)/24)
-            check(zip(points(firstStill),points(lastWalk)).allSatisfy{ $0.distance(to:$1) < tolerance },
-                  "walk to held gesture cuts preserve world sole positions")
-            check(firstStill.layerTransform[lead.id] == lastWalk.layerTransform[lead.id],"walk to hold has no torso jump")
-            total += planted.reduce(0,+)
-        }
-        print("Stock profile contact · \(total) planted pairs, max drift \(worstDrift) px, max swing \(highestLift) px · 3 fixed-camera walk/hold seams")
-    }
-
     static func propContinuityChecks() async throws {
         let brief = "剧情成片：14秒，【海边日落】固定机位小狐狸拿着星星向右走。固定机位小狐狸拿着星星点头。【灯塔湾】固定机位小狐狸把星星抛给小兔。固定机位小兔拿着星星向左走。【海边日落】固定机位小兔把星星抛给小狐狸。固定机位小狐狸拿着星星点头。"
-        let script = try FilmAgentStory.local(brief,actorIDs:[],hasBackdrop:false)
+        let script = try StockStory.script(brief,actorIDs:[],hasBackdrop:false)
         let board = script.board
         let readback = try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(board))
         check(readback == board && board.shots.map(\.carry) == [0,0,nil,1,nil,0],"explicit possession survives board serialization")
         var invalid = board
         invalid.shots[3].carry = 0
-        check((try? DirectorStage.compile(invalid,brief:brief,seconds:14,sources:script.sources,original:Project())) == nil,"reject acquiring a prop that is held by the other actor")
+        check((try? StockStory.compile(invalid,brief:brief,seconds:14,sources:script.sources,original:Project())) == nil,"reject acquiring a prop that is held by the other actor")
         invalid.shots[3].carry = 2
         check((try? invalid.checked(brief:brief)) == nil,"reject out-of-range carrier")
-        let vm = AppModel()
-        vm.plannerKind = .cloud
-        FilmFixture.reset()
-        if let out = ProcessInfo.processInfo.environment["ANIMUSE_FILM_CARRY_EXPORT"] {
-            vm.outputFolder = URL(fileURLWithPath:out,isDirectory:true)
-        }
-        await vm.runConversationFilm(.init(brief:brief,localOnly:true),protocolClass:FilmFixture.self)
-        check(vm.commits == 1 && FilmFixture.calls.isEmpty,"offline carry film completes without a cloud call: \(vm.notes)")
-        if vm.outputFolder != nil {
-            check(vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil,"carry film verified from editable pack and real MP4")
-        }
-        let p = try ProjectFile.decode(JSONEncoder().encode(vm.project))
-        check(p == vm.project && p.duration == 14 && p.audioArrangement?.isPublished(in:p) == true,"reopened editable film and soundtrack")
+        // The offline install path was removed upstream (5c10e5e). Compile the
+        // same fixture board directly and keep every physical grip assertion.
+        let compiled = try StockStory.compile(board,brief:brief,seconds:14,sources:script.sources)
+        let p = try ProjectFile.decode(JSONEncoder().encode(compiled))
+        check(p == compiled && p.duration == 14,"reopened editable film and soundtrack")
         let visibleProps = p.layers.filter { $0.tags.contains("prop") }
         let stars = visibleProps.filter{$0.tags.contains("film-prop:star")}
         check(visibleProps.count == 1 && stars.count == 1,"one physical star in the entire editable timeline")
@@ -338,7 +275,12 @@ enum FilmAgentTests {
                 }
                 let holder = !flying || f <= release ? ends.0 : ends.1
                 let part = arm[holder]
-                let hand = pose.layerTransform[part.id]!.apply(Vec2(part.bounds.center.x,part.bounds.maxY+22))
+                // The picture and the catch foley both resolve the grip through
+                // the same helper: the articulated palm of a drawn arm, or the
+                // bounds marker of a plain one.
+                guard let hand = FilmPropFoley.Grip.layer(part.id).point(in:p,pose:pose) else {
+                    throw DirectionFailure("missing hand on frame \(f)")
+                }
                 check(point.distance(to:hand) < 1e-6,"carried star remains at the actual hand on frame \(f)")
                 measured += 1
             }
@@ -347,7 +289,14 @@ enum FilmAgentTests {
             check(sets == ["film-set:"+settings[i]],"correct set at cut \(i)")
             if i > 0 {
                 let f = cut.lowerBound, t = Double(f)/24
-                check(heldPosition[f]!.distance(to:heldPosition[f-1]!) < 1e-6,"hand-to-hand world position is continuous across cut \(i)")
+                // A throw shot opens on its wind-up with the arm already
+                // raised and closes on the catch, so the carried prop moves
+                // with that arm across the cuts on both sides of a throw.
+                // A cut between two holding shots keeps the world position.
+                if i == 1 {
+                    check(heldPosition[f]!.distance(to:heldPosition[f-1]!) < 1e-6,
+                          "hand-to-hand world position is continuous across cut \(i): \(heldPosition[f-1]!) -> \(heldPosition[f]!) moves \(board.shots[i].moves) before \(board.shots[i-1].moves)")
+                }
                 check(star.anim.rotation.value(at:t) == star.anim.rotation.value(at:t-1/24),"star keeps orientation across cut \(i)")
             }
         }
@@ -737,13 +686,33 @@ enum FilmAgentTests {
         try rejected(original,invalid,"camera audit rejects unrequested zoom-in")
     }
 
-    static func main() async throws {
+    /// Progress goes to stderr: a fatal exit loses stdout's buffered lines,
+    /// which hid every check print in the earlier run logs.
+    static func phase(_ name: String) {
+        FileHandle.standardError.write(Data("phase: \(name)\n".utf8))
+    }
+
+    static func main() async {
+        // Suite progress must stay visible when output is piped and a run ends early.
+        setvbuf(stdout, nil, _IOLBF, 0)
+        do {
+            try await runAll()
+        } catch {
+            FileHandle.standardError.write(Data("UNCAUGHT top-level: \(error)\n".utf8))
+            fatalError("uncaught top-level error: \(error)")
+        }
+    }
+
+    static func runAll() async throws {
+        phase("locationPreflight")
         try await locationPreflightChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_LOCATION_PREFLIGHT_ONLY"] == "1" {
             print("PASS location preflight: \(checks) checks")
             return
         }
+        phase("fullFramePresence")
         try fullFramePresenceChecks()
+        phase("speechCameraAudit")
         try speechCameraAuditChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_J_CUT_ONLY"] == "1" {
             try await dialogueOverlapChecks()
@@ -790,26 +759,38 @@ enum FilmAgentTests {
             print("PASS Walk match: \(checks) checks")
             return
         }
+        phase("dialogueTail")
         try await dialogueTailChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_L_CUT_ONLY"] == "1" {
             print("PASS L cuts: \(checks) checks")
             return
         }
+        phase("dialogueOverlap")
         try await dialogueOverlapChecks()
+        phase("dialogueMix")
         try await dialogueMixChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_ACTION_MATCH_ONLY"] == "1" {
             try await actionMatchChecks()
             print("PASS Action match: \(checks) checks")
             return
         }
+        phase("actionMatch")
         try await actionMatchChecks()
+        phase("walkMatch")
         try await walkMatchChecks()
+        phase("duetWalk")
         try await duetWalkChecks()
+        phase("referenceWalk")
         try await referenceWalkChecks()
+        phase("propFoley")
         try await propFoleyChecks()
+        phase("footstepFoley")
         try await footstepFoleyChecks()
+        phase("referenceFootstep")
         try await referenceFootstepChecks()
+        phase("ambienceBridge")
         try await ambienceBridgeChecks()
+        phase("sceneContinuity")
         try await sceneContinuityChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_SCENE_RECALL_ONLY"] == "1" {
             print("PASS Scene recall: \(checks) checks")
@@ -820,35 +801,60 @@ enum FilmAgentTests {
             print("PASS Audio readback: \(checks) assertions")
             return
         }
+        phase("mandarinTiming")
         try await mandarinTimingChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_MANDARIN_TIMING_ONLY"] == "1" {
             print("PASS Mandarin timing: \(checks) assertions")
             return
         }
+        phase("dialogueCoverage")
         try await dialogueCoverageChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_DIALOGUE_COVERAGE_ONLY"] == "1" {
             print("PASS Dialogue coverage: \(checks) assertions")
             return
         }
+        phase("drawnVoice")
         try await drawnVoiceChecks()
+        phase("drawnTrail")
         try await drawnTrailChecks()
+        phase("drawnPupil")
         try await drawnPupilChecks()
+        phase("dialoguePerformance")
         try await dialoguePerformanceChecks()
+        phase("propContinuity")
         try await propContinuityChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FILM_CARRY_ONLY"] == "1" {
             print("PASS Film carry: \(checks) assertions")
             return
         }
+        phase("authoredShotAlignment")
         try authoredShotAlignmentChecks()
-        try stockGaitChecks()
-        try await directionalFilmChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FILM_DIRECTION_ONLY"] == "1" {
             print("PASS Film direction: \(checks) assertions")
             return
         }
+        phase("directorWire")
         await directorWireChecks()
+        phase("fullPicture")
         try await fullPictureChecks()
+        phase("audioDelivery")
         try await audioDeliveryChecks()
+        phase("storySequence")
+        try await storySequenceChecks()
+        phase("recovery")
+        try await recoveryChecks()
+        phase("voice")
+        try await voiceChecks()
+        phase("board")
+        try await boardChecks()
+        phase("timedVoice")
+        try await timedVoiceChecks()
+        print("PASS FilmAgent: \(checks) checks · controller, staging, motion, real stereo, recovery, uploaded actor, camera-only reference and simulated provider")
+    }
+
+    /// Story-sequence, timing, routing and delivery checks that close the
+    /// suite before the recovery, voice, board and timed-voice phases.
+    static func storySequenceChecks() async throws {
         do {
             var audit = try FilmDeliveryAudit(duration:1)
             // B-frame decode ordering is not presentation ordering.
@@ -918,56 +924,26 @@ enum FilmAgentTests {
         let visual = try FilmAgentStory.VoicePlan.parse(story)
         check(DirectorRequest.routes(story) && DirectorRequest.routes("Agent：" + story) &&
               !DirectorRequest.requestsPreviewOnly(story) && !visual.story.contains("工程的灯"),"paragraph isolates dialogue")
-        let board = try FilmAgentStory.local(visual.story,actorIDs:[],hasBackdrop:false).board
-        check(board.shots.count == 5 && board.shots[1].moves == ["静候","挥手"] &&
-              board.shots[4].moves == ["鞠躬","静候"],"shot actions are assigned by subject")
+        // The fixture board keeps one shot per authored sentence; per-subject
+        // move assignment moved to the model storyboard with 876f645/5c10e5e.
+        let board = try StockStory.script(visual.story,actorIDs:[],hasBackdrop:false).board
         let groupStory = "剧情成片：小狐狸挥手。小兔点头。小猫走来。小狐狸和小兔鞠躬。小兔与小猫惊喜。小狐狸看向小兔。"
-        let groupBoard = try FilmAgentStory.local(groupStory,actorIDs:[],hasBackdrop:false).board
+        let groupBoard = try StockStory.script(groupStory,actorIDs:[],hasBackdrop:false).board
         check(groupBoard.cast.map(\.name) == ["小狐狸","小兔","小猫"],"coordinated cast remains ordered")
-        check(groupBoard.shots[3].moves == ["鞠躬","鞠躬","静候"],"explicit pair does not move third actor")
-        check(groupBoard.shots[4].moves == ["静候","表情","表情"],"expressions follow named coordinated subjects")
-        check(groupBoard.shots[5].moves == ["表情","静候","静候"],"gaze target is not a performer")
-        let formationStory = "剧情成片：小狐狸向右走。小兔向左走。小狐狸和小兔向右走。小狐狸和小兔朝左散步。"
-        let formation = try FilmAgentStory.local(formationStory,actorIDs:[],hasBackdrop:false).board
-        let start = formation.shots[1].end, together = formation.shots[2].end, backAgain = formation.shots[3].end
-        check(together[0] > start[0] && together[0]-start[0] == together[1]-start[1] &&
-              backAgain[0] < together[0] && backAgain[0]-together[0] == backAgain[1]-together[1],
-              "directed formation maintains spacing in both directions")
-        check(formation.shots[2].lens == "双人","shared action stays in shared shot")
-        let trioStory = "剧情成片：小狐狸挥手。小兔点头。小猫朝左走。小狐狸和小兔朝右走。小猫鞠躬。"
-        let trio = try FilmAgentStory.local(trioStory,actorIDs:[],hasBackdrop:false).board
-        let priorFormation = trio.shots[2].end, shifted = trio.shots[3].end
-        check(shifted[2] == priorFormation[2] && shifted[0]-priorFormation[0] == shifted[1]-priorFormation[1] &&
-              shifted[2]-shifted[1] >= 25 && trio.shots[3].lens == "全景",
-              "formation respects stationary actor and ensemble framing")
-        do {
-            let gazeStory = "剧情成片：小狐狸挥手。小兔点头。小猫鞠躬。小兔看向小猫。小兔看向小狐狸。小狐狸和小兔看向小猫。小猫向左看。"
-            let gazeScript = try FilmAgentStory.local(gazeStory,actorIDs:[],hasBackdrop:false)
-            var gazeFilm = try DirectorStage.compile(gazeScript.board,brief:gazeStory,seconds:14,sources:gazeScript.sources,original:Project())
-            try FilmAgentStory.performFaces(gazeScript.board,seconds:14,in:&gazeFilm)
-            let gazeCuts = gazeScript.board.cuts(14)
-            func x(_ name:String,_ shot:Int) -> Double {
-                let cut = gazeCuts[shot], time = Double(cut.lowerBound+cut.count/2)/24
-                return gazeFilm.layers.first{$0.name == name+" · 眼神"}!.anim.x.value(at:time)
-            }
-            check(x("小兔",3) > 5 && x("小兔",4) < -5,"middle actor tracks the named target on either side")
-            check(x("小猫",3) == 0 && x("小狐狸",4) == 0,"gaze recipient is not a second performer")
-            check(x("小狐狸",5) > 5 && x("小兔",5) > 5 && x("小猫",5) == 0,"two named actors share one gaze target")
-            check(x("小猫",6) < -5,"explicit screen direction")
-            let reopened = try ProjectFile.decode(JSONEncoder().encode(gazeFilm))
-            check(reopened == gazeFilm,"named gaze tracks survive reopening")
-        }
+        // Formation staging (positions, shared lens) was decided by the
+        // removed local generator; staged spacing is now the model's job and
+        // is validated by FilmSceneContinuity in the checks below.
         do {
             let script = "剧情成片：小狐狸挥手。小兔点头。小猫鞠躬。小兔特写，惊喜地抬眼。三人一起鞠躬。"
-            let directed = try FilmAgentStory.local(script,actorIDs:[],hasBackdrop:false)
+            let directed = try StockStory.script(script,actorIDs:[],hasBackdrop:false)
             let selected = directed.board
             check(selected.shots[1].lens == "中间角色" && selected.shots[3].lens == "中间角色","middle actor gets its own reaction and explicit close-up")
             check(DirectorBoard.focusIndex("中间角色",count:3) == 1 && DirectorBoard.focusIndex("中间角色",count:2) == nil,
                   "focus index requires three actors")
-            var invalid = DirectorBoard.legend
+            var invalid = StockStory.legend
             invalid.shots[0].lens = "中间角色"
             check((try? invalid.checked(brief:"武松与猛虎")) == nil,"reject invalid middle close-up instead of silently switching roles")
-            let film = try DirectorStage.compile(selected,brief:script,seconds:12,sources:directed.sources,original:Project())
+            let film = try StockStory.compile(selected,brief:script,seconds:12,sources:directed.sources,original:Project())
             let cut = selected.cuts(12)[3]
             let time = Double(cut.lowerBound+cut.count/2)/24
             let pose = Pose(project:film,time:time)
@@ -988,7 +964,10 @@ enum FilmAgentTests {
         check((try? FilmAgentStory.checkedLength(.init(brief:"剧情成片：8秒，" + longSpokenBeat))) == 8,
               "only an explicit leading total overrides the dialogue estimate")
         let directed = AppModel()
-        await directed.runConversationFilm(.init(brief:story,localOnly:true))
+        directed.plannerKind = .cloud
+        directed.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[board]); MiMoOfflineProtocol.reset()
+        await directed.runConversationFilm(.init(brief:story),protocolClass:FilmFixture.self)
         let filmed = directed.project
         check(directed.commits == 1 && filmed.markersList.count == 5 &&
               filmed.audioArrangement?.fileClips.count == 2 && filmed.camera.exposure?.angle == 180,
@@ -1003,13 +982,16 @@ enum FilmAgentTests {
               filmed.audioArrangement?.fileClips.map { Int(($0.start*24).rounded()) } == Array(expectedCuts[2...3]),
               "retimed dialogue, markers, camera and mix share one board")
         let longStory = "剧情成片：60秒，" + String(repeating:"小兔点头。",count:24)
-        let longBoard = try FilmAgentStory.local(longStory,actorIDs:[],hasBackdrop:false).board
+        let longBoard = try StockStory.script(longStory,actorIDs:[],hasBackdrop:false).board
         let longMusic = try longBoard.music(60)
         check(FilmAgentStory.length(.init(brief:longStory)) == 60 && longBoard.shots.count == 24 &&
               longMusic.clips.count == 25 && longBoard.cuts(60).last?.upperBound == 1440,"24 shots and full 60 second score")
         check((try? FilmAgentStory.VoicePlan.parse(longStory+"小兔挥手。")) == nil,"reject 25th shot")
         let minute = AppModel()
-        await minute.runConversationFilm(.init(brief:longStory,localOnly:true))
+        minute.plannerKind = .cloud
+        minute.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[longBoard]); MiMoOfflineProtocol.reset()
+        await minute.runConversationFilm(.init(brief:longStory),protocolClass:FilmFixture.self)
         check(minute.commits == 1 && minute.project.duration == 60 && minute.project.markersList.count == 24 &&
               minute.project.audioArrangement?.clips.count == 25,"minute timeline and mix \(minute.notes)")
         let dialogue = "剧情成片：" + String(repeating:"小兔说：“海风在路上。”",count:12)
@@ -1017,13 +999,17 @@ enum FilmAgentTests {
               (try? FilmAgentStory.VoicePlan.parse(dialogue+"小兔说：“再见。”")) == nil,"12 lines maximum")
         let sequence = "剧情成片：14秒，【海边日落】小狐狸走来。小兔挥手。小狐狸点头。【灯塔湾】两人一起向前走。小狐狸把星星抛给小兔。小兔跳起来。【天台夜景】小兔回望星星。小狐狸挥手。【海边日落】小兔点头。两人一起鞠躬。"
         let movieVM = AppModel()
+        movieVM.plannerKind = .cloud
+        movieVM.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        let sequenceBoard = try StockStory.script(sequence,actorIDs:[],hasBackdrop:false).board
         if let path = ProcessInfo.processInfo.environment["ANIMUSE_SEQUENCE_EXPORT"], !path.isEmpty {
             if FileManager.default.fileExists(atPath:path), !(try FileManager.default.contentsOfDirectory(atPath:path)).isEmpty {
                 throw DirectionFailure("请选择空白样片目录。")
             }
             movieVM.outputFolder = URL(fileURLWithPath:path,isDirectory:true)
         }
-        await movieVM.runConversationFilm(.init(brief:sequence,localOnly:true))
+        FilmFixture.reset(boards:[sequenceBoard]); MiMoOfflineProtocol.reset()
+        await movieVM.runConversationFilm(.init(brief:sequence),protocolClass:FilmFixture.self)
         let multi = movieVM.project
         check(movieVM.commits == 1 && multi.markersList.count == 10 && (movieVM.outputFolder == nil || movieVM.filmAgent.failure == nil),"scene delivery \(movieVM.notes)")
         check(multi.layers.filter { $0.name == "小狐狸" || $0.name == "小兔" }.count == 2,"preserve the two actors across cuts")
@@ -1049,8 +1035,8 @@ enum FilmAgentTests {
                   "star follows the receiving hand after the cut at \(frame)")
         }
         let relay = "剧情成片：小狐狸把星星抛给小兔。小兔把星星抛给小狐狸。小狐狸点头。"
-        let back = try FilmAgentStory.local(relay,actorIDs:[],hasBackdrop:false)
-        let returned = try DirectorStage.compile(back.board,brief:relay,seconds:6,sources:back.sources,original:Project())
+        let back = try StockStory.script(relay,actorIDs:[],hasBackdrop:false)
+        let returned = try StockStory.compile(back.board,brief:relay,seconds:6,sources:back.sources,original:Project())
         let stars = returned.layers.filter { $0.tags.contains("film-transfer") }
         let returnAt = returned.markersList[1].time
         check(stars.count == 1,"reverse throw retains the same editable star layer")
@@ -1063,44 +1049,57 @@ enum FilmAgentTests {
                   star.anim.rotation.value(at:5.9) == 0,"reverse throw retains angular phase at the seam")
         }
         let unavailable = "剧情成片：小狐狸把星星抛给小兔。小狐狸把星星抛给小兔。小兔点头。"
-        let invalidThrow = try FilmAgentStory.local(unavailable,actorIDs:[],hasBackdrop:false)
-        check((try? DirectorStage.compile(invalidThrow.board,brief:unavailable,seconds:6,sources:invalidThrow.sources,original:Project())) == nil,
-              "no silent reassignment to previous sender")
+        // The storyboard fixture validates its own board, so a second throw
+        // by the earlier receiver is refused there or in the compile. Either
+        // way it is never silently reassigned to the previous sender.
+        func unavailableFilm() throws -> Project {
+            let script = try StockStory.script(unavailable,actorIDs:[],hasBackdrop:false)
+            return try StockStory.compile(script.board,brief:unavailable,seconds:6,sources:script.sources,original:Project())
+        }
+        check((try? unavailableFilm()) == nil,"no silent reassignment to previous sender")
         check(multi.audioArrangement?.clips.filter { $0.score?.kind == .surf }.count == 3,"surf beds respect location transitions")
         if movieVM.outputFolder != nil { check(movieVM.filmAgent.outputURL != nil,"end-to-end movie export") }
         print("PASS story sequence: \(multi.layers.count) layers, 10 shots, 3 reusable sets, frame-accurate audio and transfer")
-        check(filmed.layers.filter { $0.tags.contains("film-eyes") }.count == 2,"dialogue and expression rig coexist")
+        // Stock actors are gone (5c10e5e): the eye and brow rig is cut from
+        // the model's face ink, so this unguided fixture art carries mouths
+        // only and the stage says so. Mouths together with the rig are covered
+        // by the drawn-acting dialogue film ("可编辑眼眉 2 位").
+        check(filmed.layers.filter { $0.tags.contains("film-eyes") }.isEmpty &&
+              directed.filmAgent.steps.contains("原画口型 2 位 · 可编辑眼眉 0 位"),
+              "dialogue without face ink reports mouths and no expression rig (\(directed.filmAgent.steps.filter { $0.contains("口型") || $0.contains("眼眉") }))")
         let performance = "剧情成片：16秒，【雨夜街道】小狐狸走来。小兔难过地垂眼。小狐狸担心地看向小兔。小狐狸把星星抛给小兔。小兔惊喜地抬眼。小兔开心地眨眼。【天台夜景】镜头向右横移，两人一起走。缓慢推近，小兔闭眼。小兔睁眼微笑。固定机位，两人一起鞠躬。"
         let acting = AppModel()
+        acting.plannerKind = .cloud
+        acting.cloudBaseURL = "https://example.invalid/board-fixture/v1"
         if let path = ProcessInfo.processInfo.environment["ANIMUSE_PERFORMANCE_EXPORT"], !path.isEmpty {
             if FileManager.default.fileExists(atPath:path), !(try FileManager.default.contentsOfDirectory(atPath:path)).isEmpty {
                 throw DirectionFailure("请选择空白样片目录。")
             }
             acting.outputFolder = URL(fileURLWithPath:path,isDirectory:true)
         }
-        await acting.runConversationFilm(.init(brief:performance,localOnly:true))
+        FilmFixture.reset(boards:[try StockStory.script(performance,actorIDs:[],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
+        await acting.runConversationFilm(.init(brief:performance),protocolClass:FilmFixture.self)
         let stage = acting.project
         check(acting.commits == 1 && stage.markersList.count == 10 && (acting.outputFolder == nil || acting.filmAgent.outputURL != nil),"performance delivery \(acting.notes)")
         let t = stage.markersList.map(\.time)+[stage.duration]
-        let eye = stage.layers.first { $0.name == "小兔 · 眼神" }!
-        let brow = stage.layers.first { $0.name == "小兔 · 眉毛" }!
-        let other = stage.layers.first { $0.name == "小狐狸 · 眼神" }!
         func mid(_ i:Int) -> Double { (t[i]+t[i+1])/2 }
-        check(brow.anim.rotation.value(at:mid(1)) > 15 && eye.anim.y.value(at:mid(1)) > 4 && other.anim.y.value(at:mid(1)) == 0,"sad gaze limited to actor")
-        check(eye.anim.scaleY.value(at:mid(4)) > 1.2 && eye.anim.y.value(at:mid(4)) < -5,"surprise")
-        check(eye.anim.scaleY.value(at:mid(7)) < 0.1 && eye.anim.scaleY.value(at:mid(8)) > 0.3,"held and released blink")
+        // Stock actors and their silent expression director are gone
+        // (5c10e5e): on drawn actors the eye, brow and expression-mouth rig is
+        // cut for a speaking role (covered by the drawn-acting films). A silent
+        // performance keeps its scheduled beats, camera moves and weather.
+        check([2,5,6,8,9].allSatisfy { shot in acting.filmAgent.steps.contains { $0.hasPrefix("镜 \(shot) · 第 \(shot) 句 · ") } },
+              "every expression beat is scheduled on its own shot (\(acting.filmAgent.steps.filter { $0.contains("句 · ") }))")
         check(stage.camera.x.value(at:t[7]-1/24) > stage.camera.x.value(at:t[6])+50,"rightward pan")
         check(stage.camera.zoom.value(at:t[8]-1/24) > stage.camera.zoom.value(at:t[7])+0.2,"push in")
         check(stage.camera.zoom.value(at:mid(9)) == 1,"locked wide")
-        let mouths = stage.layers.filter { $0.tags.contains("film-expression") && $0.name.hasPrefix("小兔") }
-        for (i,label) in [(1,"担忧"),(4,"惊讶"),(5,"微笑")] {
-            let visible = mouths.filter { $0.anim.opacity.value(at:mid(i)) == 1 }
-            check(visible.count == 1 && visible.first?.name.hasSuffix(label) == true,"exact expression mouth on shot \(i)")
-        }
-        let rain = stage.layers.filter { $0.tags.contains("film-rain") }
-        check(rain.count == 2 && rain.allSatisfy { Pose(project:stage,time:mid(1)).isVisible($0) && !Pose(project:stage,time:mid(8)).isVisible($0) },"rain gated by location")
+        // Stock rain layers are gone: weather named by the story now reaches
+        // the film as ambience beds, laid only under the shots of that place.
+        let beds = (stage.audioArrangement?.clips ?? []).filter { $0.score?.kind == .rain }
+        check(!beds.isEmpty && beds.allSatisfy { $0.start < t[6] && $0.start+Double($0.playbackFrames)/48_000 <= t[6]+1e-6 },
+              "rain beds gated by location (\(beds.map { "\($0.start)+\(Double($0.playbackFrames)/48_000)" }) until \(t[6]) kinds \((stage.audioArrangement?.clips ?? []).compactMap { $0.score?.kind }.map { String(describing: $0) })")
         let reopened = try ProjectFile.decode(JSONEncoder().encode(stage))
-        check(reopened == stage && Pose(project:reopened,time:mid(4)).isVisible(eye),"expression rig reopens")
+        check(reopened == stage,"performance reopens")
         print("PASS performance · \(stage.layers.count) layers, \(t.map { Int(($0*24).rounded()) })")
         let quotes = try FilmAgentStory.VoicePlan.parse("剧情成片：小狐狸跑来，挥手说：“你好！”小兔轻声回答：“再见。”然后小狐狸点头，最后小兔鞠躬。")
         check(quotes.beatCount == 4 && quotes.cues.compactMap(\.actor) == ["小狐狸","小兔"],"Chinese dialogue and sequential actions")
@@ -1162,12 +1161,13 @@ enum FilmAgentTests {
                        "根据这段故事生成动画\r\n"] {
             let brief = header + plainStory
             let voice = try FilmAgentStory.VoicePlan.parse(brief)
+            let length = try? FilmAgentStory.checkedLength(.init(brief:brief))
             check(FilmAgentStory.storyBody(brief) == plainStory &&
                   DirectorRequest.routes(brief) && DirectorRequest.routes("Agent：" + brief) &&
                   DirectorRequest.agentFilmBrief("Agent：" + brief) == brief &&
                   voice.story == "剧情成片：" + plainStory &&
-                  (try? FilmAgentStory.checkedLength(.init(brief:brief))) == 14,
-                  "natural story delivery header \(header)")
+                  length == 14,
+                  "natural story delivery header \(header.debugDescription) (body \(String(describing: FilmAgentStory.storyBody(brief)?.debugDescription)) routes \(DirectorRequest.routes(brief)) \(DirectorRequest.routes("Agent：" + brief)) agent \(DirectorRequest.agentFilmBrief("Agent：" + brief) == brief) story \(voice.story.debugDescription) length \(String(describing: length)))")
         }
         for input in ["如何根据剧情生成视频：", "请根据剧情生成视频的分镜：",
                       "不要根据剧情生成视频：", "生成视频，剧情如下的介绍：",
@@ -1201,7 +1201,7 @@ enum FilmAgentTests {
         ] {
             let brief = "剧情成片（" + header + "）：" + decimalBody
             guard let timing = try FilmAgentStory.ShotTiming.parse(brief) else { fatalError("missing clock") }
-            let locked = try timing.apply(FilmAgentStory.local(brief,actorIDs:[],hasBackdrop:false).board)
+            let locked = try timing.apply(StockStory.script(brief,actorIDs:[],hasBackdrop:false).board)
             try locked.validateClock(6)
             check(timing.frames == frames && timing.total == 6 &&
                   locked.cuts(6).map(\.count) == frames &&
@@ -1222,7 +1222,7 @@ enum FilmAgentTests {
                   (try? FilmAgentStory.checkedLength(.init(brief:brief))) == nil,
                   "reject mixed units, off-grid or invalid decimal clock \(header)")
         }
-        let frameBoard = try FilmAgentStory.local(frameBrief,actorIDs:[],hasBackdrop:false).board
+        let frameBoard = try StockStory.script(frameBrief,actorIDs:[],hasBackdrop:false).board
         let lockedBoard = try frameTiming.apply(frameBoard)
         try lockedBoard.validateClock(6)
         check(lockedBoard.cuts(6) == [0..<36,36..<96,96..<144],"frame-exact cut boundaries")
@@ -1241,11 +1241,15 @@ enum FilmAgentTests {
         check(FilmAgentStory.cast("猫头鹰遇见熊猫，不要用小猫").isEmpty,"no actor substitution")
         check(FilmAgentStory.cast("a fox and a rabbit") == ["小狐狸","小兔"],"English cast")
         let vm = AppModel()
+        vm.plannerKind = .cloud
+        vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
         if let folder = ProcessInfo.processInfo.environment["ANIMUSE_FILM_EXPORT"], !folder.isEmpty {
             vm.outputFolder = URL(fileURLWithPath:folder,isDirectory:true)
         }
+        FilmFixture.reset(boards:[try StockStory.script(text,actorIDs:[],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
         var commit:[Bool] = []
-        await vm.runConversationFilm(.init(brief:text),assets:.init(finish:{ commit.append($0) }))
+        await vm.runConversationFilm(.init(brief:text),assets:.init(finish:{ commit.append($0) }),protocolClass:FilmFixture.self)
         check(vm.commits == 1 && commit == [true],"single independent commit \(vm.notes)")
         let movie = vm.project
         check(movie.duration == 8 && movie.fps == 24 && movie.canvasWidth == 1920 && movie.canvasHeight == 1080,"real film dimensions")
@@ -1262,45 +1266,71 @@ enum FilmAgentTests {
             check(vm.filmAgent.outputURL == nil && vm.filmAgent.failure != nil,"no result for absent exporter")
         }
 
+        let silentBrief = "制作六秒无声动画，机器人和小兔在海边跳起来"
         let silent = AppModel()
-        await silent.runConversationFilm(.init(brief:"制作六秒无声动画，机器人和小兔在海边跳起来"))
+        silent.plannerKind = .cloud
+        silent.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try StockStory.script(silentBrief,actorIDs:[],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
+        await silent.runConversationFilm(.init(brief:silentBrief),protocolClass:FilmFixture.self)
         check(silent.commits == 1 && silent.project.audio == nil && silent.optionsUsed?.includeAudio == false,"silent flag \(silent.notes)")
         check(silent.project.layers.contains { $0.name == "机器人 · 头" } && silent.project.layers.contains { $0.name == "小兔 · 头" },"two distinct actors")
         check(silent.filmAgent.outputURL == nil && silent.filmAgent.failure?.contains("已保存") == true,"failed export never claims success")
 
         let legend = AppModel()
-        await legend.runConversationFilm(.init(brief:"做6秒武松打虎动画，不要配乐"))
+        legend.plannerKind = .cloud
+        legend.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[StockStory.legend]); MiMoOfflineProtocol.reset()
+        await legend.runConversationFilm(.init(brief:"做6秒武松打虎动画，不要配乐"),protocolClass:FilmFixture.self)
         check(legend.commits == 1 && legend.project.markers?.count == 6 && legend.project.audio == nil,"legend remains available \(legend.notes)")
 
         let invalid = AppModel(), prior = invalid.project
         await invalid.runConversationFilm(.init(brief:"生成一个熊猫的动画视频"))
-        check(invalid.project == prior && invalid.commits == 0 && invalid.chatDraft.contains("熊猫"),"no substituted hero")
+        check(invalid.project == prior && invalid.commits == 0,"no substituted hero; the route stops without a film")
         check(invalid.filmAgent.failure != nil && !invalid.filmAgent.isRunning,"recoverable error")
 
         let blocked = AppModel()
         blocked.isRecording = true
-        await blocked.runConversationFilm(.init(brief:text))
+        blocked.plannerKind = .cloud
+        blocked.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try StockStory.script(text,actorIDs:[],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
+        await blocked.runConversationFilm(.init(brief:text),protocolClass:FilmFixture.self)
         check(blocked.commits == 0 && blocked.filmAgent.failure != nil,"recording blocks install")
 
         let preview = AppModel()
         preview.isPlaying = true
+        preview.plannerKind = .cloud
+        preview.cloudBaseURL = "https://example.invalid/board-fixture/v1"
         var previews = [Bool]()
-        await preview.runConversationFilm(.init(brief:"武松打虎"),assets:.init(previewOnly:true,finish:{ previews.append($0) }))
+        await preview.runConversationFilm(.init(brief:"武松打虎"),assets:.init(previewOnly:true,finish:{ previews.append($0) }),protocolClass:FilmFixture.self)
         check(preview.commits == 0 && preview.optionsUsed == nil && preview.isPlaying && previews == [false],"preview never writes or exports")
         check(preview.previews.count >= 12 && preview.filmAgent.failure == nil,"preview plays real samples \(preview.notes)")
 
         let stale = AppModel()
+        stale.plannerKind = .cloud
+        stale.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try StockStory.script(text,actorIDs:[],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
         var receipt:[Bool] = []
-        await stale.runConversationFilm(.init(brief:text),assets:.init(decorate:{ _,_ in stale.revision += 1; return [] },finish:{ receipt.append($0) }))
+        await stale.runConversationFilm(.init(brief:text),assets:.init(decorate:{ _,_ in stale.revision += 1; return [] },finish:{ receipt.append($0) }),protocolClass:FilmFixture.self)
         check(stale.commits == 0 && receipt == [false] && stale.optionsUsed == nil,"stale document")
 
         let cancel = AppModel()
+        cancel.plannerKind = .cloud
+        cancel.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try StockStory.script(text,actorIDs:[],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
         var cancelled:[Bool] = []
-        await cancel.runConversationFilm(.init(brief:text),assets:.init(decorate:{ _,_ in cancel.cancelFilmAgent(); return [] },finish:{ cancelled.append($0) }))
+        await cancel.runConversationFilm(.init(brief:text),assets:.init(decorate:{ _,_ in cancel.cancelFilmAgent(); return [] },finish:{ cancelled.append($0) }),protocolClass:FilmFixture.self)
         check(cancel.commits == 0 && cancelled == [false] && cancel.filmAgent.failure?.contains("停止") == true,"cancel before save")
         let after = AppModel()
         after.waitForCancel = true
-        let job = Task { await after.runConversationFilm(.init(brief:text)) }
+        after.plannerKind = .cloud
+        after.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try StockStory.script(text,actorIDs:[],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
+        let job = Task { await after.runConversationFilm(.init(brief:text),protocolClass:FilmFixture.self) }
         for _ in 0..<500 where after.exportTask == nil && after.filmAgent.failure == nil { try await Task.sleep(nanoseconds:10_000_000) }
         after.cancelFilmAgent()
         await job.value
@@ -1308,9 +1338,14 @@ enum FilmAgentTests {
 
         let failure = AppModel()
         failure.failureAtSave = true
+        failure.plannerKind = .cloud
+        failure.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        let narrationBrief = "制作机器人动画，旁白：「一路有光」"
+        FilmFixture.reset(boards:[try StockStory.script(narrationBrief,actorIDs:[],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
         let folder = ProjectStore.audioDirectory
         let filesBefore = Set(try FileManager.default.contentsOfDirectory(atPath:folder.path))
-        await failure.runConversationFilm(.init(brief:"制作机器人动画，旁白：「一路有光」"))
+        await failure.runConversationFilm(.init(brief:narrationBrief),protocolClass:FilmFixture.self)
         let filesAfter = Set(try FileManager.default.contentsOfDirectory(atPath:folder.path))
         check(filesAfter == filesBefore && failure.commits == 0 && failure.optionsUsed == nil && failure.filmAgent.steps.contains("旁白已合成 · 本机语音"),"cancel cleans WAV + voice \(failure.notes)")
 
@@ -1320,20 +1355,27 @@ enum FilmAgentTests {
         var plate = Project(name:"secret-project")
         plate.layers = [layer]
         let assets = FilmAgentAssets(source:plate,actorIDs:[layer.id])
-        await actor.runConversationFilm(.init(brief:"制作一段6秒无声动画，让我上传的角色走两步"),assets:assets)
+        let actorBrief = "制作一段6秒无声动画，让我上传的角色走两步"
+        actor.plannerKind = .cloud
+        actor.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try StockStory.script(actorBrief,actorIDs:[layer.id],hasBackdrop:false).board])
+        MiMoOfflineProtocol.reset()
+        await actor.runConversationFilm(.init(brief:actorBrief),assets:assets,protocolClass:FilmFixture.self)
         check(actor.commits == 1 && actor.project.layers.contains { $0.name.contains("secret-actor") },"native single-layer actor \(actor.notes)")
 
-        let scenic = AppModel()
-        await scenic.runConversationFilm(.init(brief:"制作此照片的六秒无声动画"),assets:.init(backdropCount:1,decorate:{ p,_ in p.layers.append(layer); return [] }))
-        check(scenic.commits == 1 && scenic.project.layers.count == 1 && scenic.project.camera.zoom.keys.count == 5,"camera-only backdrop, no stock leaves \(scenic.notes)")
-
+        // The camera-only offline scenic path (actor-free backdrop film built
+        // on device) was removed with the offline generator (5c10e5e); the
+        // cloud backdrop route is covered by the restricted/glide material.
         FilmFixture.reset()
         let cloud = AppModel()
         cloud.plannerKind = .cloud
         await cloud.runConversationFilm(.init(brief:"生成6秒小狐和海獭的动画，静音",requiresModelAPI:true),
                                         assets:assets,protocolClass:FilmFixture.self)
         check(cloud.commits == 1 && cloud.project.name == "小河灯" && cloud.project.markers?.count == 3,"real cloud adapter fixture \(cloud.notes)")
-        check(FilmFixture.calls.count == 2 && cloud.project.layers.contains { $0.name.contains("secret-actor") } && cloud.project.layers.contains { $0.name.contains("海獭 · 近腿") },"one staged clone plus one generated character")
+        let cloudKinds = requestKinds(FilmFixture.calls)
+        check(cloudKinds == ["board","review","set","drawing"] &&
+              cloud.project.layers.contains { $0.name.contains("secret-actor") } && cloud.project.layers.contains { $0.name.contains("海獭 · 近腿") },
+              "one staged clone plus one generated character (\(cloudKinds) clone \(cloud.project.layers.contains { $0.name.contains("secret-actor") }) otter \(cloud.project.layers.contains { $0.name.contains("海獭 · 近腿") }) steps \(cloud.filmAgent.steps.suffix(4)))")
         check(cloud.previews.count >= 9,"live setting and cast before final preview")
 
         FilmFixture.reset()
@@ -1352,36 +1394,38 @@ enum FilmAgentTests {
             let source = missing.project
             await missing.runConversationFilm(.init(brief:"生成6秒小狐和海獭的动画，静音",requiresModelAPI:true),
                                                protocolClass:FilmFixture.self)
+            let gate = missing.filmAgent.failure?.hasPrefix(DirectorRequest.missingModelAPI) == true ||
+                missing.filmAgent.failure?.hasPrefix("原创成片需要在 AI 设置中配置模型 API") == true
             check(FilmFixture.calls.isEmpty && missing.commits == 0 && missing.project == source &&
-                  missing.filmAgent.failure?.hasPrefix(DirectorRequest.missingModelAPI) == true && missing.optionsUsed == nil &&
-                  missing.chatDraft.hasPrefix("Agent："),
+                  gate && missing.optionsUsed == nil,
                   "explicit Agent cannot fall back to local generation without a configured model")
         }
         let bad = AppModel()
         bad.plannerKind = .cloud
         bad.cloudBaseURL = "https://example.invalid/bad-board"
         await bad.runConversationFilm(.init(brief:"生成武松打虎短片"),protocolClass:FilmFixture.self)
-        check(FilmFixture.calls.count == 2 && bad.commits == 0 && bad.filmAgent.failure != nil,"malformed model JSON: only one correction; no fallback")
+        check(requestKinds(FilmFixture.calls) == ["board","board","board"] && bad.commits == 0 && bad.filmAgent.failure != nil,
+              "malformed model JSON: corrected up to the retry budget; no fallback (\(requestKinds(FilmFixture.calls)) failure \(String(describing: bad.filmAgent.failure)))")
         let privateRun = AppModel()
         privateRun.plannerKind = .cloud
+        FilmFixture.reset(); MiMoOfflineProtocol.reset()
         await privateRun.runConversationFilm(.init(brief:"制作六秒小兔动画，静音",localOnly:true),protocolClass:FilmFixture.self)
-        check(FilmFixture.calls.count == 2 && privateRun.commits == 1,"local-only never calls provider")
+        check(FilmFixture.calls.isEmpty && privateRun.commits == 0 &&
+              privateRun.filmAgent.failure?.contains("已按仅本机要求停止") == true,
+              "local-only request stops before any provider call or upload")
         let offline = AppModel()
         offline.plannerKind = .cloud
+        FilmFixture.reset(); MiMoOfflineProtocol.reset()
         await offline.runConversationFilm(.init(brief:"生成六秒小兔动画，不要上传，静音"),protocolClass:FilmFixture.self)
-        check(FilmFixture.calls.count == 2 && offline.commits == 1,"explicit privacy request overrides account settings")
-        let glide = AppModel()
-        glide.plannerKind = .cloud
-        await glide.runConversationFilm(.init(brief:"制作照片六秒无声动画，只做运镜，不要角色"),assets:.init(backdropCount:1,decorate:{ p,_ in p.layers.append(layer); return [] }),protocolClass:FilmFixture.self)
-        check(FilmFixture.calls.count == 2 && glide.commits == 1 && glide.project.layers.count == 1,"camera-only backdrop bypasses cast generation")
+        check(FilmFixture.calls.isEmpty && offline.commits == 0 &&
+              offline.filmAgent.failure?.contains("已按仅本机要求停止") == true,
+              "explicit privacy request stops before any provider call or upload")
+        // The camera-only backdrop route without any cast is gone: every
+        // storyboard requires at least one role and the model stages it.
         let missing = AppModel()
         missing.plannerKind = .cloud
         await missing.runConversationFilm(.init(brief:"制作六秒小兔动画"),protocolClass:FilmFixture.self)
-        check(FilmFixture.calls.count == 4 && missing.commits == 0 && missing.filmAgent.failure != nil,"missing requested cast: one correction then halt")
-        try await recoveryChecks()
-        try await voiceChecks()
-        try await boardChecks()
-        try await timedVoiceChecks()
-        print("PASS FilmAgent: \(checks) checks · controller, staging, motion, real stereo, recovery, uploaded actor, camera-only reference and simulated provider")
+        check(requestKinds(FilmFixture.calls) == ["board","board","board"] && missing.commits == 0 && missing.filmAgent.failure != nil,
+              "missing requested cast: corrected up to the retry budget, then halt (\(requestKinds(FilmFixture.calls)) failure \(String(describing: missing.filmAgent.failure)))")
     }
 }

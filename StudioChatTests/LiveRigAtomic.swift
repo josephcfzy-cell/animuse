@@ -43,7 +43,7 @@ extension StudioChatTests {
         forbidden.moveX = 90; forbidden.duration = 0.4
         var plan = PlanSpec()
         plan.actions = [forbidden]
-        let privateEdit = PreparedPlan(plan,project:scene,at:0)
+        let privateEdit = PreparedPlan.baked(plan, project: scene, at: 0)
         check(privateEdit.editedProject == nil && privateEdit.effects.isEmpty &&
               privateEdit.failure?.contains("实时引用") == true,"generic candidate rejects raw cloned-child write before commit")
         vm.lastPlan = plan

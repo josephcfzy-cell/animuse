@@ -48,7 +48,7 @@ extension StudioChatTests {
     static func timeline11Reply(_ request:URLRequest) -> String {
         guard let path = request.url?.path,
               let job = (columnScripts+viewScripts11+channels15Jobs+sequence16Jobs+track19Jobs).first(where:{ path.contains("/timeline11-"+$0.id+"/") }) else { return "[]" }
-        var body = request.httpBody ?? Data()
+        var body = fixtureUploadBody(request) ?? Data()
         if body.isEmpty, let stream = request.httpBodyStream {
             stream.open(); defer { stream.close() }
             var bytes = [UInt8](repeating:0,count:4096)
@@ -238,7 +238,7 @@ extension StudioChatTests {
             guard let plan = StudioPhrases.plan(compound), plan.actions.count == compound.components(separatedBy:"；").count else {
                 check(false,"syntax "+text); continue
             }
-            let tx = PreparedPlan(plan,project:base,at:0)
+            let tx = PreparedPlan.baked(plan, project: base, at: 0)
             check(tx.editedProject == nil && tx.failure != nil && tx.effects.isEmpty,"rollback all "+text)
         }
         for text in ["不要自动冻结 开启","区间定姿 左翼 6到2帧","姿势打键 左翼 第0帧 旋转 181",
@@ -248,7 +248,7 @@ extension StudioChatTests {
         }
         var late = base; late.duration = 1200
         let plan = StudioPhrases.plan("预览区间 24000到24047帧")!
-        let tx = PreparedPlan(plan,project:late,at:990)
+        let tx = PreparedPlan.baked(plan, project: late, at: 990)
         check(tx.editedProject?.previewTimes?.start == 1001,"late 24000/1001 preview starts precisely at 1001 seconds")
     }
 }
@@ -486,7 +486,7 @@ extension StudioChatTests {
         check(brief?.instructions.contains("channel_mute:") == true && brief?.instructions.contains("switchIndex") == true,"T11 local brief")
         for text in ["静音图层 缺席 换画通道","静音骨骼 流光 换画通道","动作源轨 掠过 图层 流光 换画 平滑","静音图层 流光 换画通道"] {
             let plan = try await builtin("静音图层 流光 换画通道；"+text,original)
-            let tx = PreparedPlan(plan,project:original,at:0)
+            let tx = PreparedPlan.baked(plan, project: original, at: 0)
             check(tx.editedProject == nil && tx.effects.isEmpty,"T11 rollback "+text)
         }
         print("T11 switch/cel: \(total-first) checks; 11 label colors, Chinese + two mocked adapters, preview, stale rejection, atomic commit, readback and source/destination playback.")

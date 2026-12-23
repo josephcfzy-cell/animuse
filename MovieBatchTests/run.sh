@@ -9,5 +9,5 @@ out="${ANIMUSE_MOVIE_EVIDENCE:-$tmp/proof}"
 FRAME_OPTIMIZATION="${FRAME_OPTIMIZATION:--Onone}" bash Tools/FrameRender/build.sh "$tmp/render"
 args=()
 if [[ -n "${ANIMUSE_RENDER_CHAT:-}" ]]; then args+=("$ANIMUSE_RENDER_CHAT"); fi
-python3 -B MovieBatchTests/verify.py "$tmp/render" FrameBatchTests/Transfer.animuse "$out" "${args[@]}"
+python3 -B MovieBatchTests/verify.py "$tmp/render" FrameBatchTests/Transfer.animuse "$out" ${args[@]+"${args[@]}"}
 bash MovieBatchTests/controller.sh "$out/Clock-30000-1001.animuse-pack" "$out/Controller"

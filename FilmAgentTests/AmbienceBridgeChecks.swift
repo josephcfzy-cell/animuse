@@ -13,8 +13,14 @@ extension FilmAgentTests {
             guard let brief = DirectorRequest.agentFilmBrief("Agent："+text) else { throw DirectionFailure("missing Agent route") }
             let vm = AppModel()
             vm.plannerKind = .cloud
+            vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
             vm.outputFolder = output
-            await vm.runConversationFilm(.init(brief:brief,localOnly:true),assets:.init(source:source),protocolClass:FilmFixture.self)
+            // Offline installs were removed upstream (5c10e5e); the scripted
+            // storyboard turn feeds the same pipeline.
+            let plan = try FilmAgentStory.VoicePlan.parse(brief)
+            FilmFixture.reset(boards:[try StockStory.script(StockStory.directedStory(plan),actorIDs:[],hasBackdrop:false).board])
+            MiMoOfflineProtocol.reset()
+            await vm.runConversationFilm(.init(brief:brief),assets:.init(source:source),protocolClass:FilmFixture.self)
             return vm
         }
         let originalIntent = try FilmAgentStory.VoicePlan.parse(ordinary)
@@ -34,9 +40,10 @@ extension FilmAgentTests {
         guard baseline.commits == 1, let prior = baseline.project.audioArrangement else {
             throw DirectionFailure("disabled production changed: \(baseline.notes)")
         }
-        check(FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0 &&
+        // board + review + four scenery turns (海边日落/灯塔湾/雨夜街道/赛博朋克) + two drawings
+        check(FilmFixture.calls.count == 8 && MiMoOfflineProtocol.calls == 0 &&
               (target == nil || (hero.filmAgent.outputURL != nil && hero.filmAgent.failure == nil)),
-              "Agent ran local native picture, mixer and delivery")
+              "Agent ran the intercepted pipeline with native picture, mixer and delivery")
         let p = hero.project, cuts = p.markersList.map { Int(($0.time*24).rounded()) }
         let keep = [cuts[4],cuts[6]], overlap = [cuts[5],cuts[7]]
         let pack = home.appendingPathComponent("room-bridge-reopen.animuse-pack")
@@ -50,7 +57,7 @@ extension FilmAgentTests {
               rooms.allSatisfy{ Int(($0.trimIn*48000).rounded()) == Int(($0.start*48000).rounded()) } &&
               unchangedRoomLayout(rooms,prior:prior) &&
               hero.filmAgent.steps.contains(where:{ $0.contains("环境声桥") && $0.contains("F"+String(keep[0])) }),
-              "three editable ambient spans on absolute source phase, prior disabled path remains five separate named room entries")
+              "three editable ambient spans on absolute source phase, prior disabled path remains five separate named room entries (reopened \(reopened.project == p) sources \(reopened.sources.count) buses \(mix.busList.map(\.name)) rooms \(rooms.map { "\(($0.score?.kind).map { String(describing:$0) } ?? "-") start \($0.start) trim \($0.trimIn) end \($0.playbackEnd)" }) prior \(prior.clips.filter { $0.busID == prior.busList.last?.id }.count) cuts \(cuts) steps \(hero.filmAgent.steps.suffix(8)))")
         check(mix.busList.map(\.automation) == prior.busList.map(\.automation) &&
               mix.fileClips.map(\.start) == prior.fileClips.map(\.start) &&
               mix.fileClips.map(\.pan) == prior.fileClips.map(\.pan) &&

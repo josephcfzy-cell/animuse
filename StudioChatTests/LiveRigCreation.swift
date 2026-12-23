@@ -6,6 +6,35 @@ import FoundationNetworking
 
 /// No real endpoint. Pass through the configured CloudPlanner wire and the
 /// real sendChat review coordinator, recording any attempted literal send.
+extension URLProtocol {
+    /// Anthropic Messages needs max_tokens; the planner reads the model listing before the first POST.
+    /// Returns false for any other request.
+    func serveFixtureModelListing() -> Bool {
+        guard request.httpMethod == "GET", let url = request.url, url.host == "example.invalid",
+              url.path.contains("/models/"), let client else { return false }
+        client.urlProtocol(self,didReceive:HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!,
+                           cacheStoragePolicy:.notAllowed)
+        client.urlProtocol(self,didLoad:Data(#"{"max_tokens":64000}"#.utf8))
+        client.urlProtocolDidFinishLoading(self)
+        return true
+    }
+}
+
+/// URLSession moves an upload body into a stream before a protocol sees it.
+/// Shared by every fixture transport that inspects what the app uploaded.
+func fixtureUploadBody(_ request:URLRequest) -> Data? {
+    if let body = request.httpBody { return body }
+    guard let stream = request.httpBodyStream else { return nil }
+    stream.open(); defer { stream.close() }
+    var payload = Data(); var buffer = [UInt8](repeating:0,count:4096)
+    while payload.count < 4_000_000 {
+        let n = stream.read(&buffer,maxLength:buffer.count)
+        if n <= 0 { break }
+        payload.append(contentsOf:buffer.prefix(n))
+    }
+    return payload
+}
+
 private final class LiveRigCreationTransport: URLProtocol {
     @MainActor static var packets: [(body: String, system: String)] = []
     @MainActor static var answer = ""
@@ -81,8 +110,13 @@ private final class LiveRigCreationTransport: URLProtocol {
     override func stopLoading() {}
     override func startLoading() {
         Task { @MainActor in
-            guard let url = request.url, url.host == "example.invalid", request.httpMethod == "POST",
-                  let data = request.httpBody,
+            guard let url = request.url, url.host == "example.invalid" else {
+                client?.urlProtocol(self,didFailWithError:URLError(.badURL)); return
+            }
+            if serveFixtureModelListing() { return }
+            let payload = fixtureUploadBody(request)
+            guard request.httpMethod == "POST",
+                  let data = payload,
                   let body = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
                   let messages = (body["messages"] ?? body["input"]) as? [[String:Any]],
                   let system = body["system"] as? String ?? body["instructions"] as? String ?? messages.first?["content"] as? String,
@@ -2207,7 +2241,7 @@ extension StudioChatTests {
                     if bone { subframe.linkedScenes![0].rigBoneChannels![0].track.keys[2].time += 1e-10 }
                     else { subframe.linkedScenes![0].rigLayerChannels![0].track.keys[2].time += 1e-10 }
                     try subframe.refreshRigReferences()
-                    check(PreparedPlan(literal,project:subframe,at:0).editedProject == nil,
+                    check(PreparedPlan.baked(literal, project: subframe, at: 0).editedProject == nil,
                           "subframe key must not be rounded onto a destructive command")
                     var copied = action
                     copied.switchTo = (bone ? link.bones[arm]! : link.layers[paw]!).uuidString
@@ -2315,15 +2349,15 @@ extension StudioChatTests {
         guard let plan = session.prepare(write), plan.actions == [action] else {
             check(false,"missing exact scalar deletion preflight "+goal); return
         }
-        let prepared = PreparedPlan(plan,project:p,at:0.1)
+        let prepared = PreparedPlan.baked(plan, project: p, at: 0.1)
         var altered = native
         try altered.editRigReferenceChannel(p.liveRigReferences[1].groupID,
             sourceBone:p.liveRigReferences[1].bones.keys.first!,channel:.scaleY,edit:.key(frame:0,value:1.25))
         let forged = PreparedPlan(scene:plan,report:prepared.report,verifiedProject:altered)
         var attacked = session
-        check(attacked.receive(forged,requested:plan)["ok"] as? Bool == false && attacked.draft == p,
+        check(AnimationAgent.Stage.receiving(&attacked,prepared:forged,requested:plan)["ok"] as? Bool == false && attacked.draft == p,
               "even a valid native result cannot also change another replica")
-        let receipt = session.receive(prepared,requested:plan)
+        let receipt = AnimationAgent.Stage.receiving(&session,prepared:prepared,requested:plan)
         let proof = receipt["verify_with_inspect_rig_channel"] as? Fields
         check(proof?["channel"] as? String == action.shape && proof?["frame"] as? Int == Int(action.from) &&
               session.draft == native && !session.checkedAfterEdit,"exact pre-read cannot complete a deletion")

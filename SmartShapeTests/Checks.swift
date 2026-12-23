@@ -557,11 +557,17 @@ do {
         near(b[2].endPoint!,a[1].endPoint!)
     }
     check(try ProjectFile.decode(JSONEncoder().encode(source)) == source)
-    var unsafe = bound
-    unsafe.layers[0].bindingMode = .smooth
-    let saved = unsafe
-    reject { _ = try VectorAuthoring.apply(layerID:id,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&unsafe) }
-    check(unsafe == saved)
+    var smooth = bound
+    smooth.layers[0].bindingMode = .smooth
+    let saved = smooth
+    // 851fbb1 added hasStableSkinGrid: a smooth skin grid keeps its lattice
+    // registration across refinement, so this split is now accepted (mirrored
+    // by NativeTests/VectorAuthoringAcceptanceTests smooth-sleeve test).
+    _ = try VectorAuthoring.apply(layerID:id,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&smooth)
+    check(smooth.layers[0].bindingMode == .smooth && smooth.layers[0].boundBoneIDs == [bone.id])
+    check(smooth.layers[0].pointAnimation?.keys.map(\.id) == saved.layers[0].pointAnimation?.keys.map(\.id))
+    check(smooth.layers[0].smartShapes?.map(\.driver) == saved.layers[0].smartShapes?.map(\.driver))
+    check(smooth.layers[0].art!.shapes[0].commands.count == saved.layers[0].art!.shapes[0].commands.count + 1)
 }
 
 // Link/clipboard cloning must map the controls, not depend on old UUIDs.

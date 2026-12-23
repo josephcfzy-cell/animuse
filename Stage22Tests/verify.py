@@ -9,17 +9,21 @@ def quoted(s): return re.findall(r'"([a-zA-Z0-9_]+)"',s)
 def named_list(file,name):
     return quoted(re.search(r'let '+name+r' = [^\[]*\[([^\]]+)\]',ai(file)).group(1))
 def cases(text, name):
-    data=re.search(r'\benum '+name+r'\s*:[^{]*\{([^}]*)',text).group(1)
-    values={}
-    for line in data.splitlines():
-        line=line.split('//')[0].strip()
-        if not line: continue
-        if not line.startswith('case '): break
-        for part in line[5:].split(','):
-            key,_,value=part.partition('=')
-            key=key.strip()
-            if not key: continue
-            values[key]=value.strip(' "') or key
+    # A body may interleave static helpers between case lines (StudioCraft does),
+    # so scan to the enum's closing brace and take only its top-level `case` lines.
+    depth, values = 1, {}
+    # Cases may also start on the `enum … {` line itself.
+    first, _, rest = text[re.search(r'\benum '+name+r'\s*:[^{]*\{',text).end():].partition('\n')
+    for line in [first] + rest.splitlines():
+        stripped, at_top = line.split('//')[0].strip(), depth == 1
+        depth += line.count('{') - line.count('}')
+        if at_top and stripped.startswith('case '):
+            for part in stripped[5:].split(','):
+                key,_,value=part.partition('=')
+                key=key.strip().rstrip(' }')
+                if not key: continue
+                values[key]=value.strip().strip('"').rstrip(' }') or key
+        if depth <= 0: break
     assert values,name
     return values
 allai='\n'.join(p.read_text() for p in sorted((root/'Animuse/AI').glob('*.swift')))
@@ -41,7 +45,9 @@ contracts=set(registry)|motion|legacy|{i for i in base|extras if ' '+i+':' in sp
 assert all_doc==contracts,('missing',all_doc-contracts,'extra',contracts-all_doc)
 assert not set('export cutout studio_tool editor_desk project inspect_stage import'.split()) & all_doc
 panels=cases(ai('StudioTool'),'StudioTool')
-matched=set(re.findall(r'case \.(\w+):',source('UI/StudioHandoffSheet').split('private func destination(')[1]))
+# One label may route several tools, e.g. `case .fbx,.fbxArt:`.
+labels=source('UI/StudioHandoffSheet').split('private func destination(')[1].split('\n    private func')[0]
+matched=set(re.findall(r'\.(\w+)', ' '.join(re.findall(r'case ((?:\.\w+,?\s*)+):', labels))))
 assert set(panels)<=matched,set(panels)-matched
 commands=cases(source('Core/EditorDesk'),'Command')
 dispatch=source('App/AppModel+EditorDesk').split('func dispatchDesk(')[1]
@@ -56,9 +62,16 @@ assert 'swatches' in inspections
 for file in ['ChatView','AIPanel']: assert 'StudioDirectoryButton(' in source('UI/'+file)
 assert all(i in ai('StudioDeviceBrief') and i in directory for i in cases(ai('StudioDrawing'),'StudioDrawing').values())
 index={'document':sorted(all_doc),'inspection':sorted(inspections),'command':sorted(commands.values()),'panel':sorted(panels.values()),'workspace':sorted(desk),'file':sorted(cases(ai('StudioFileDesk'),'Mode').values()),'media':sorted(cases(ai('StudioMedia'),'Mode').values())}
-dest=root/'docs'/'STAGE23-IDS.json'
-if '--write' in sys.argv: dest.write_text(json.dumps(index,indent=2,ensure_ascii=False)+'\n')
-assert json.loads(dest.read_text())==index,'regenerate with python3 Stage22Tests/verify.py --write'
+# docs/STAGE23-IDS.json is the frozen Stage 23 snapshot that Stage23Tests/verify.py
+# diffs against Stage 22. The live index only has to extend it: later stages add
+# tools, and a removal is listed here with the change that made it.
+retired={'document':{'character','dressup','scene','template'},  # stock templates, 5c10e5e
+         'panel':{'film'}}                                        # became film_master, cc8511a
+snapshot=json.loads((root/'docs'/'STAGE23-IDS.json').read_text())
+for group,ids in snapshot.items():
+    assert set(ids)-set(index[group])==retired.get(group,set()), (group,sorted(set(ids)-set(index[group])))
+# Prints the live index for review; the Stage 23 snapshot is never overwritten.
+if '--write' in sys.argv: print(json.dumps(index,indent=2,ensure_ascii=False))
 print('Source entries', {k:len(v) for k,v in index.items()},'including',len(registry),'registered director operations')
 # Verify generated PNG fixtures independently of the Swift decoder.
 def png(path):

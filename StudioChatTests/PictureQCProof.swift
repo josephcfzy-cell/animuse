@@ -167,7 +167,7 @@ extension StudioChatTests {
         for wire in [CloudProvider.openAI,.anthropic] {
             let provider = CloudPlanner(baseURL:"https://example.invalid/qc14/v1",apiKey:"fixture",model:"unit",provider:wire,session:session)
             let proposed = try await provider.plan(prompt:natural,context:PlannerContext(project:p))
-            let tx = PreparedPlan(proposed,project:p,at:0)
+            let tx = PreparedPlan.baked(proposed, project: p, at: 0)
             check(tx.effects == expected.actions && tx.editedProject == nil && proposed.actions == expected.actions,"QC \(wire) typed, uncommitted handoff")
             let host = AppModel(); host.project = p
             _ = host.performChatEffects(tx.effects)

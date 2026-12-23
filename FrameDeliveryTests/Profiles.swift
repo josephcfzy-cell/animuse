@@ -5,6 +5,9 @@ import Foundation
 // StudioTool, StudioFrames and native file worker can run together on Linux.
 enum StudioDesk { static func localPlan(_ s: String) -> PlanSpec? { nil } }
 enum StudioWeb { static func localPlan(_ s: String) -> PlanSpec? { nil } }
+// The real Animuse/AI/StudioToolScope.swift drags in the whole StudioChat
+// tool catalog; StudioTool.swift only needs the same reply(_:) signature.
+enum StudioToolScope { static func reply(_ s: String) -> PlanSpec { var p = PlanSpec(); p.reply = s; return p } }
 
 extension Check {
     @MainActor static func profiles(_ p: Project) async throws {

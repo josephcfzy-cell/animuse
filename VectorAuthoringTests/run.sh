@@ -29,6 +29,7 @@ final class AppModel {
     let usePointGuide = false
     var pointSnapDrag: CanvasSnap.PointDrag?
     var pointSnapAxis = CanvasSnap.Axis.xy
+    var correctPointPoseLayer: UUID?
     func showToast(_ text:String,error:Bool) { notice = text }
     func pick(_ q:Vec2) { beginPointEdit(at:q,tolerance:0.1) }
     func drag(_ q:Vec2) { movePointEdit(to:q) }

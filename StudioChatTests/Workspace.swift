@@ -106,7 +106,7 @@ extension StudioChatTests {
     static func workspaceReply(_ request:URLRequest) -> String {
         guard let path = request.url?.path,
               let script = workspaceScripts.first(where:{ path.contains("/workspace-" + $0.id + "/") }) else { return "[]" }
-        var body = request.httpBody ?? Data()
+        var body = fixtureUploadBody(request) ?? Data()
         if body.isEmpty, let stream = request.httpBodyStream {
             stream.open(); defer { stream.close() }
             var buf = [UInt8](repeating:0,count:4096)
@@ -437,7 +437,7 @@ extension StudioChatTests {
             check(p.duration == 720 && p.renderCheckpointSeconds == 2 && g?.maskStencils.count == 1 && g?.blendMode == .softLight && g?.anim.opacity.keys.count == 1,"12-minute extension and masked group")
             check(p.camera.multiplane?.photoDefocus?.irisStops?.keys.count == 2 && p.camera.multiplane?.photoDefocus?.fNumber(at:1) == 5.4,"linear aperture pull")
             let late = try PlanParser.parse(#"[{"preset":"render_checkpoint","target":"project","value":60}]"#)
-            let tx = PreparedPlan(late,project:p,at:710)
+            let tx = PreparedPlan.baked(late, project: p, at: 710)
             let review = StudioReview(tx,original:p,epoch:UUID(),revision:0,request:"分段恢复 60秒",at:710,inChat:true,wasPlaying:false)
             check(review?.proposed.renderCheckpointSeconds == 60 && review?.proposed.duration == 720,"late playhead can review safely")
         case "unbind":
@@ -475,7 +475,7 @@ extension StudioChatTests {
         check(StudioActions.checkedModelPlan(proposal,prompt:revised).actions.isEmpty,"do not let provider alter notes")
         for s in ["分段恢复 2秒；吸附节点 云 1秒 形状0 命令999 锚点 grid16","分段恢复 2秒；延长片长 12帧","分段恢复 2秒；定位引用组 不存在 1秒 位移1,2 缩放1 旋转1 不透明度1","分段恢复 2秒；光圈键 0秒 2.8 线性","分段恢复 2秒；制作标注 云,丢失 标签 新 色标 - 注释 -","分段恢复 2秒；新建隔离组 无效 成员 云,丢失"] {
             guard let plan = StudioPhrases.plan(s), plan.actions.count == 2 else { check(false,"negative grammar \(s)"); continue }
-            let tx = PreparedPlan(plan,project:p,at:0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.report.items.first?.isOK == true && tx.failure != nil && tx.editedProject == nil && tx.effects.isEmpty,"workspace rollback \(s)")
         }
         for s in ["吸附节点 云 1秒 形状0 命令3 入柄 angle15 仅X","吸附节点 云 1秒 形状6000 命令3 锚点 grid16","分段恢复 601秒","光圈键 0秒 0.9 线性","光斑光阑 2片 旋转0 宽高比1","吸附图层 云,云 1秒 grid16","制作标注 云 标签 夜景 色标 蓝色 注释 file:///external"] {

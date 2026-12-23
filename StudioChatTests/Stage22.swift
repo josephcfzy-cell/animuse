@@ -8,8 +8,10 @@ private final class Router22Transport: URLProtocol {
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        // The Anthropic wire reads the model listing before its first request.
+        if serveFixtureModelListing() { return }
         guard let client, let url = request.url, url.host == "example.invalid",
-              let data = request.httpBody,
+              let data = fixtureUploadBody(request),
               let obj = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
               let msgs = obj["messages"] as? [[String:Any]],
               let sys = obj["system"] as? String ?? msgs.first(where: { $0["role"] as? String == "system" })?["content"] as? String,
@@ -59,7 +61,7 @@ extension StudioChatTests {
                 check(false,"22 parse " + prompt); continue
             }
             let checked = StudioActions.checkedModelPlan(parsed,prompt:prompt)
-            let proposal = PreparedPlan(checked,project:p,at:0)
+            let proposal = PreparedPlan.baked(checked, project: p, at: 0)
             let epoch = UUID()
             var history = History()
             guard let review = StudioReview(proposal,original:p,epoch:epoch,revision:11,request:prompt,at:0,inChat:true,wasPlaying:false),
@@ -71,7 +73,7 @@ extension StudioChatTests {
             let restored = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(changed))
             check(restored == changed && history.undo(current:changed,time:0)?.0 == p,"22 reopen + undo " + prompt)
             if checked.actions.first?.preset == "point_noise" {
-                check(PreparedPlan(checked,project:p,at:0).editedProject == changed,"22 deterministic noise")
+                check(PreparedPlan.baked(checked, project: p, at: 0).editedProject == changed,"22 deterministic noise")
             }
             p = restored
             proven.insert(parsed.actions[0].preset)
@@ -110,7 +112,7 @@ extension StudioChatTests {
             check(StudioActions.checkedModelPlan(parsed,prompt:"把星改得更亮").actions.isEmpty,
                   "no inferred point painting slots")
             let checked = StudioActions.checkedModelPlan(parsed,prompt:prompt)
-            let plan = PreparedPlan(checked,project:painting,at:0)
+            let plan = PreparedPlan.baked(checked, project: painting, at: 0)
             let epoch = UUID()
             var undo = History()
             guard let review = StudioReview(plan,original:painting,epoch:epoch,revision:1,

@@ -71,13 +71,18 @@ def check(label, f, expected, result):
         r, bl, _ = swatches(b[:,320:])
         assert len(r) > 150 and len(bl) > 400 and r.mean() > bl.mean()+10, (label,f,"orientation")
 
-source = player("Source")
-assert len(set(source.values())) >= 44
-for label in names:
-    frames = player(label) if label != "Source" else source
-    assert set(frames) == set(range(48))
-    for f in frames:
-        check(label, f, source[f], frames[f])
-    for f in samples:
-        check(label, f, single("Source",f), single(label,f))
-print(f"PASS L03 OUTPUT: {len(names)*48} HTML player frames, {len(names)*6} SVG renders; mirrored RGB stripes, rig switch visibility and animated masks, worst signal-normalized channel sum {max_mean:.3f}.")
+def main():
+    source = player("Source")
+    assert len(set(source.values())) >= 44
+    for label in names:
+        frames = player(label) if label != "Source" else source
+        assert set(frames) == set(range(48))
+        for f in frames:
+            check(label, f, source[f], frames[f])
+        for f in samples:
+            check(label, f, single("Source",f), single(label,f))
+    print(f"PASS L03 OUTPUT: {len(names)*48} HTML player frames, {len(names)*6} SVG renders; mirrored RGB stripes, rig switch visibility and animated masks, worst signal-normalized channel sum {max_mean:.3f}.")
+
+
+if __name__ == "__main__":
+    main()

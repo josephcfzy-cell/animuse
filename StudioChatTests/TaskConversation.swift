@@ -14,9 +14,11 @@ private final class TaskChatTransport: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        // The Anthropic wire reads the model listing before its first request.
+        if serveFixtureModelListing() { return }
         Task { @MainActor in
             guard let url = request.url, url.host == "example.invalid",
-                  let body = request.httpBody, let object = try? JSONSerialization.jsonObject(with:body) as? [String:Any],
+                  let body = fixtureUploadBody(request), let object = try? JSONSerialization.jsonObject(with:body) as? [String:Any],
                   let messages = object["messages"] as? [[String:Any]],
                   let user = messages.last?["content"] as? String, messages.last?["role"] as? String == "user",
                   let system = object["system"] as? String ?? messages.first?["content"] as? String,

@@ -22,7 +22,7 @@ mkdir -p "$out"
 } > "$t/Schema.swift"
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$t/modules" -j "${SWIFT_JOBS:-2}" \
  Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader}.swift \
- Animuse/Core/{PlaybackClock,PropFactory,HTMExport,AnimatedLayerIndex,LayerSequencer,TimelineRipple,StageLanes,TimelineFinder}.swift \
+ Animuse/Core/{PlaybackClock,PropFactory,HTMExport,AnimatedLayerIndex,LayerSequencer,TimelineRipple,StageLanes,TimelineFinder,LinkedScenes}.swift \
  Animuse/Audio/{VoiceSamples,AudioMixEngine}.swift Animuse/Export/PSDLayerVisibility.swift Animuse/AI/StudioViewport.swift "$t/Schema.swift" TimelineFinderTests/main.swift -o "$t/check"
 "$t/check" "$out"
 python3 -B TimelineFinderTests/verify.py "$out"

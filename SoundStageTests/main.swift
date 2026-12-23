@@ -6,6 +6,16 @@ import FoundationNetworking
 @testable import Animuse
 #endif
 
+// The real DiagLog persists under the user's document directory, which this
+// host never touches; mirror the inert stand-in used by FilmAgentTests so
+// Planner.swift's diagnostics hook compiles. (run.sh excludes DiagLog.swift.)
+enum DiagLog {
+    static func note(_ category:String,_ message:String) {}
+    static func error(_ category:String,_ message:String) {}
+    static func step(_ category:String,_ message:String) {}
+    static func redacted(_ text:String) -> String { "" }
+}
+
 @main
 enum SoundStage {
     typealias Mix = AudioArrangement

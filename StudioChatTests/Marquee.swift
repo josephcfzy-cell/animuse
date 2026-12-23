@@ -31,7 +31,7 @@ extension StudioChatTests {
         var crossing = valid
         crossing.shape = "crossing"; crossing.y = 100; crossing.to = 131
         let cross = try await builtin("第1秒相交框选图层 75,100 到 285,131 主选 暖灯 位移 48,32 旋转 90 缩放 1.25",p)
-        check(cross.actions == [crossing] && PreparedPlan(cross,project:p,at:0).editedProject.map(MarqueeFixture.matches) == true,
+        check(cross.actions == [crossing] && PreparedPlan.baked(cross, project: p, at: 0).editedProject.map(MarqueeFixture.matches) == true,
               "L06 crossing path")
         var wrong = valid
         wrong.target = "月"
@@ -43,7 +43,7 @@ extension StudioChatTests {
         check(!StudioSuite.valid(wrong),"L06 degenerate marquee")
         var muted = p
         muted.layers[1].anim.x.muted = true
-        let no = PreparedPlan(plan,project:muted,at:0)
+        let no = PreparedPlan.baked(plan, project: muted, at: 0)
         check(no.editedProject == nil && no.failure != nil && no.effects.isEmpty,"L06 protected member prevents partial mutation")
 
         for chat in [true,false] {

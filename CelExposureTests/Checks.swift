@@ -95,7 +95,8 @@ let stroke = VectorShape(fillHex: "#ffa455", commands: Shapes.circle(center: Vec
     try ProjectPack.save(p, audioURL: nil, to: url)
     let loaded = try ProjectPack.load(Data(contentsOf: url)).0
     expect(loaded == p, "packed scene round trip preserves keys and whole vector cels")
-    let html = HTMExport.encode(project: loaded, audio: nil, options: .init(fps: 120, loops: false))
+    // The player frame index below is read as f/60 s, so the page must play at 60 fps.
+    let html = HTMExport.encode(project: loaded, audio: nil, options: .init(fps: 60, loops: false))
     try html.write(to: out.appendingPathComponent("CelStudy.html"), atomically: true, encoding: .utf8)
     let rootIndices = loaded.renderOrder.indices.filter { loaded.renderOrder[$0].tags.contains(CelExposure.drawingTag) }
     let frames = [0, 1, 2, 4, 15, 20]

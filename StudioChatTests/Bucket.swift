@@ -18,7 +18,7 @@ extension StudioChatTests {
         guard let plan = StudioPhrases.plan(cmd) else { check(false,"bucket phrases missing"); return }
         check(plan.actions.map(\.shape) == ["vector","visible","swatch","recolor"],"bucket scope not guessed")
         check(StudioActions.checkedModelPlan(plan,prompt:cmd).actions.count == 4,"explicit compound bucket")
-        let tx = PreparedPlan(plan,project:p,at:0.5)
+        let tx = PreparedPlan.baked(plan, project: p, at: 0.5)
         let epoch = UUID()
         guard let review = StudioReview(tx,original:p,epoch:epoch,revision:1,request:cmd,at:0.5,inChat:true,wasPlaying:false)
         else { check(false,"bucket preview: \(tx.report.items.map(\.status))"); return }
@@ -50,7 +50,7 @@ extension StudioChatTests {
         for (word,x,mode) in [("裁尾",10,"tail"),("切段",55,"cut"),("焊接",22,"weld")] {
             let text = "\(word) 线稿 \(x),50 容差 2"
             guard let plan = StudioPhrases.plan(text) else { check(false,"missing trim phrase"); continue }
-            let tx = PreparedPlan(plan,project:p,at:0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(plan.actions.first?.shape == mode && tx.editedProject?.layers[0].art != cut && tx.failure == nil &&
                   tx.editedProject?.layers[1] == upper && tx.effects.isEmpty,"trim preview \(text) \(tx.report.items.map(\.status))")
             check(StudioActions.checkedModelPlan(plan,prompt:text).actions.count == 1,"explicit \(text)")
@@ -66,7 +66,7 @@ extension StudioChatTests {
             #"{"preset":"vector_trim","target":"线稿","shape":"tail","x":80,"y":50,"value":2}"#
         ] {
             let plan = try PlanParser.parse(#"[{"preset":"vector_trim","target":"线稿","shape":"tail","x":10,"y":50,"value":2},"# + bad + "]")
-            let tx = PreparedPlan(plan,project:p,at:0)
+            let tx = PreparedPlan.baked(plan, project: p, at: 0)
             check(tx.editedProject == nil && tx.failure != nil,"malformed second operation rolls back \(bad)")
         }
     }
@@ -189,8 +189,8 @@ extension StudioChatTests {
         }
         let call = try StudioToolCall(id:"create",name:"apply_edit",arguments:["action_json":action])
         guard let plan = stage.prepare(call) else { check(false,"D15 Agent requested edit refused"); return }
-        let prepared = PreparedPlan(plan,project:stage.draft,at:0)
-        let accepted = stage.receive(prepared,requested:plan)
+        let prepared = PreparedPlan.baked(plan, project: stage.draft, at: 0)
+        let accepted = AnimationAgent.Stage.receiving(&stage,prepared:prepared,requested:plan)
         check(accepted["ok"] as? Bool == true && !stage.checkedAfterEdit && stage.draft == direct,"D15 Agent staged exact edit")
         let inspect = stage.read(try StudioToolCall(id:"after",name:"inspect_bucket",arguments:address))
         let slots = inspect["slots"] as? [[String:Any]]
@@ -298,8 +298,8 @@ extension StudioChatTests {
         check(stage.prepare(apply) == nil && stage.draft == p,"Agent wrong pre-seed cannot authorize ring")
         _ = stage.read(try call("before","inspect_bucket",exact))
         guard let action = stage.prepare(apply) else { check(false,"Agent ring draft rejected");return }
-        let tx = PreparedPlan(action,project:stage.draft,at:0)
-        check(stage.receive(tx,requested:action)["ok"] as? Bool == true && stage.draft == native,"native staged no-anchor ring")
+        let tx = PreparedPlan.baked(action, project: stage.draft, at: 0)
+        check(AnimationAgent.Stage.receiving(&stage,prepared:tx,requested:action)["ok"] as? Bool == true && stage.draft == native,"native staged no-anchor ring")
         _ = stage.read(try call("wrong2","inspect_bucket",wrong))
         check(stage.read(finish)["ok"] as? Bool == false,"different post-seed cannot verify ring")
         let observed = stage.read(try call("after","inspect_bucket",exact))
@@ -423,7 +423,7 @@ extension StudioChatTests {
         let action = ##"{"preset":"vector_bucket","target":"双环线稿","shape":"ring","x":148,"y":60,"value":0,"color":"#A632CE"}"##
         guard let accepted = stage.prepare(try call("apply_edit",["action_json":action]))
         else { check(false,"Agent rejected clicked component");return }
-        _ = stage.receive(PreparedPlan(accepted,project:stage.draft,at:0),requested:accepted)
+        _ = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(accepted, project: stage.draft, at: 0),requested:accepted)
         _ = stage.read(try call("inspect_bucket",wrong))
         let finish = try call("finish_task",["outcome":"complete","note":"已校验环与种子"])
         check(stage.read(finish)["ok"] as? Bool == false,"same-layer different loop does not verify")

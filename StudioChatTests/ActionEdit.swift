@@ -96,7 +96,7 @@ extension StudioChatTests {
             check(q.actionList[0].bones[arm.id]?.rotation.keys.last?.value == 100 &&
                   q.actionList[1].bones[arm.id]?.rotation.keys.last?.value == 80,"fork isolated from later edits")
             let bad = try await builtin("动作引用 第二次 暂停；动作源键 摇摆 骨骼 左臂 旋转 0.75秒 设为 12",q)
-            let refused = PreparedPlan(bad,project:q,at:0)
+            let refused = PreparedPlan.baked(bad, project: q, at: 0)
             check(refused.failure != nil && refused.editedProject == nil,"missing key rejects all")
         }
         #if ANIMUSE_CONTROLLER_HOST
@@ -245,7 +245,7 @@ extension StudioChatTests {
         let corrupt = Profile.remap.replacingOccurrences(of:"圆口=圆唇",with:"圆口=抿唇")
         check(StudioActionEdit.command(corrupt) == nil,"duplicate mapping refuses before commit")
         let stray = try await builtin(Profile.remap.replacingOccurrences(of:"圆口=圆唇",with:"圆口=月下"),workspace)
-        let no = PreparedPlan(stray,project:workspace,at:0)
+        let no = PreparedPlan.baked(stray, project: workspace, at: 0)
         check(no.failure != nil && no.editedProject == nil,"non-child destination refused")
         print("PASS ActionProfileAI: \(total-start) checks · chat and advanced controllers, native import, approval, named edits, two fixture protocols, per-frame proof")
     }

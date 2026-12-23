@@ -64,7 +64,7 @@ extension StudioChatTests {
             return #"[{"preset":"studio_tool","shape":"batch"}]"#
         }
         if script.id == "follow" {
-            var body = request.httpBody ?? Data()
+            var body = fixtureUploadBody(request) ?? Data()
             if body.isEmpty, let stream = request.httpBodyStream {
                 stream.open(); defer { stream.close() }
                 var chunk = [UInt8](repeating:0,count:4096)
@@ -262,7 +262,7 @@ extension StudioChatTests {
             #"{"preset":"export","shape":"mp4"}"#
         ] {
             let plan = try PlanParser.parse(#"[{"preset":"review_note","target":"timeline","from":0,"text":"必须回滚"},"# + bad + "]")
-            let tx = PreparedPlan(plan,project:base,at:0)
+            let tx = PreparedPlan.baked(plan, project: base, at: 0)
             check(tx.failure != nil && tx.effects.isEmpty && tx.editedProject == nil,"invalid second edit discards pending review note: \(bad)")
         }
         for prompt in ["打开渲染队列并导出 MP4","不要打开合片","提交审片 请求审批","打开审片台；审核通过","导出 MohoSwitch1 到 /tmp/cue.dat",
@@ -276,21 +276,21 @@ extension StudioChatTests {
             check(plan.actions.count == 1 && StudioSuite.valid(plan.actions[0]),"strict local grammar: \(prompt)")
         }
         let repeated = try await builtin("新建骨骼层 动作 根 手；新建骨骼层 第二轨 根 手",base)
-        let duplicate = PreparedPlan(repeated,project:base,at:0)
+        let duplicate = PreparedPlan.baked(repeated, project: base, at: 0)
         check(duplicate.failure != nil && duplicate.editedProject == nil,"same source cannot gain two control layers atomically")
         let cycle = try await builtin("实时跟随 袖 源 手 延迟3帧 混合0.75；实时跟随 手 源 袖 延迟2帧 混合0.5",base)
-        let invalid = PreparedPlan(cycle,project:base,at:0)
+        let invalid = PreparedPlan.baked(cycle, project: base, at: 0)
         check(invalid.failure != nil && invalid.editedProject == nil,"second FK edge closing a cycle rolls back both")
         var control = try PlanParser.parse(#"[{"preset":"review_note","target":"timeline","from":0,"text":"拒绝清空"}]"#)
         control.clearFirst = true
-        check(PreparedPlan(control,project:base,at:0).editedProject == nil,"clearFirst blocked before stage write")
+        check(PreparedPlan.baked(control, project: base, at: 0).editedProject == nil,"clearFirst blocked before stage write")
         let hidden = try await edited("隐藏控制骨 手",base)
         let visible = try await edited("显示控制骨 手",hidden)
         check(visible == base,"single controller hide/show exact inverse")
         let branch = try await edited("新建针骨 甲 源 布料 位置0,0 半径64；新建针骨 乙 源 布料 位置110,0 半径64；新建针骨 丙 源 布料 位置0,45 半径64",base)
         let fourth = try await builtin("新建针骨 丁 源 布料 位置110,45 半径64",branch)
         check(StudioActions.exactLayer("布料",in:branch)?.boundBoneIDs.count == 4 &&
-              PreparedPlan(fourth,project:branch,at:0).failure != nil,"3 named pins + one anchor; fourth rejected")
+              PreparedPlan.baked(fourth, project: branch, at: 0).failure != nil,"3 named pins + one anchor; fourth rejected")
         #if ANIMUSE_CONTROLLER_HOST
         try await stageController(base)
         #endif

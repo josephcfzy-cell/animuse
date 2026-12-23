@@ -53,7 +53,7 @@ extension StudioChatTests {
         vm.undo()
         check(vm.project == p && !vm.history.canUndo,"joint undo")
         var bad = p; bad.layers[3].pivot = .zero
-        let rejected = PreparedPlan(text,project:bad,at:0)
+        let rejected = PreparedPlan.baked(text, project: bad, at: 0)
         check(rejected.editedProject == nil || rejected.editedProject == bad,"invalid light -> no backdrop transfer")
         let tested = try await continuity12(session:session,seed:p)
         return Set(second.plan.actions.map(\.preset)).union(tested)
@@ -207,7 +207,7 @@ extension StudioChatTests {
                        "关联布景灯光 ../私有 甲光 到 乙景 乙光","解除布景灯光 乙光 乙景",
                        "还原布景灯光 乙景 乙光；照明键 不存在 1秒 灯心0.5,0.5 半径0.5 颜色#FFAA22 强度0.8"] {
             let plan = try await builtin(phrase,q)
-            let candidate = PreparedPlan(plan,project:q,at:0)
+            let candidate = PreparedPlan.baked(plan, project: q, at: 0)
             check(candidate.editedProject == nil || candidate.editedProject == q,"C09 rejection atomic \(phrase)")
         }
         print("C09-Linked: \(total-start) checks exercised, \(proven.sorted()) via native chat.")

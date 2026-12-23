@@ -10,8 +10,10 @@ private final class Ink21Transport: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        // The Anthropic wire reads the model listing before its first request.
+        if serveFixtureModelListing() { return }
         guard let client, let url = request.url, url.host == "example.invalid", request.httpMethod == "POST",
-              let data = request.httpBody,
+              let data = fixtureUploadBody(request),
               let body = try? JSONSerialization.jsonObject(with:data) as? [String:Any] else {
             client?.urlProtocol(self,didFailWithError:URLError(.badURL)); return
         }

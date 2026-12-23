@@ -47,8 +47,9 @@ enum PlannerKind { case builtin, cloud }
         tableRequests.append((raw,bytes)); pendingStudioReview = 1
     }
     func sendChat(_ text: String) async { briefs.append(text) }
-    // No fake export or cloud call. Run the actual offline script, native
-    // layer/camera builder and submitted attachment compositor in this host.
+    // No fake export or cloud call. Run the host storyboard (StockStory stands
+    // in for the removed offline generator), the native layer/camera builder
+    // and the submitted attachment compositor in this host.
     func runConversationFilm(_ request: DirectorRequest, assets: FilmAgentAssets) async {
         var committed = false
         defer { assets.finish?(committed) }
@@ -57,17 +58,19 @@ enum PlannerKind { case builtin, cloud }
         do {
             let plan = try FilmAgentStory.VoicePlan.parse(request.brief)
             let seconds = try FilmAgentStory.checkedLength(request)
-            var story = try FilmAgentStory.local(plan.story,actorIDs:assets.actorIDs,hasBackdrop:assets.hasBackdrop)
+            var story = try StockStory.script(plan.story,actorIDs:assets.actorIDs,hasBackdrop:assets.hasBackdrop)
             if let timing = try FilmAgentStory.ShotTiming.parse(request.brief) {
                 story.board = try timing.apply(story.board)
             }
             story.board = plan.paced(story.board)
             let places = try FilmAgentStory.locations(plan.story,board:story.board)
             let assignments = try FilmAgentStory.plateAssignments(plan.story,locations:places,count:assets.backdropCount)
-            var movie = try story.scenic
-                ? FilmAgentStory.scenic(story.board,seconds:seconds,hasBackdrop:assets.hasBackdrop,brief:plan.story)
+            // A story without actors is a camera-only film. The stage draws no
+            // stock scenery any more: the attachments supply the backdrop.
+            var movie = try story.board.cast.isEmpty
+                ? StockStory.scenic(story.board,seconds:seconds,hasBackdrop:assets.hasBackdrop,brief:plan.story)
                 : DirectorStage.compile(story.board,brief:plan.story,seconds:seconds,sources:story.sources,
-                                        original:assets.source ?? project,includeScenery:!assets.hasBackdrop)
+                                        original:assets.source ?? project,includeScenery:false)
             if let notes = try assets.decorate?(&movie,assignments), !notes.isEmpty { note = notes.joined(separator:" ") }
             films.append(movie)
             if !assets.previewOnly { committed = createDocument(movie) }

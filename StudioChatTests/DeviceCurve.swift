@@ -23,7 +23,7 @@ extension StudioChatTests {
         if let typed = decodeCurve(spec,"bezier",curve) {
             check(expected.actions == [typed],"generated action equals cloud wire with explicit nondefault handles")
             var plan = PlanSpec(); plan.actions = [typed]
-            let candidate = PreparedPlan(plan,project:drafted,at:0)
+            let candidate = PreparedPlan.baked(plan, project: drafted, at: 0)
             if let next = candidate.editedProject {
                 let reopened = try ProjectFile.decode(JSONEncoder().encode(next))
                 let key = reopened.actionList.first?.bones[arm.id]?.rotation.keys.first
@@ -55,10 +55,10 @@ extension StudioChatTests {
         var camera = ActionSpec(); camera.preset = "camera_move"; camera.moveX = 80
         if let a = decodeCurve(camera,"bezier",curve) {
             var plan = PlanSpec(); plan.actions = [a]
-            let p = PreparedPlan(plan,project:base,at:0).editedProject
+            let p = PreparedPlan.baked(plan, project: base, at: 0).editedProject
             check(p?.camera.x.keys.first?.cp1 == Vec2(0.21,-0.28),"camera pan preserves requested handle")
             plan.actions[0].value = 2
-            check(PreparedPlan(plan,project:base,at:0).editedProject == nil,"overshooting zoom still rejected by real validator")
+            check(PreparedPlan.baked(plan, project: base, at: 0).editedProject == nil,"overshooting zoom still rejected by real validator")
         } else { check(false,"camera curve adapter refused supported value") }
         if failures.count == failedBefore {
             print("DeviceCurve: \(total-before) host bridge checks, native editor transaction and pack round-trip; Apple generator not run.")

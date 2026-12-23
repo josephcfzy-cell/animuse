@@ -5,7 +5,7 @@ extension FilmAgentTests {
         let text = "剧情成片：12秒，【暮色竹林】固定机位小狐狸挥手，小兔点头。小兔反应特写。对白提前8帧，小狐狸问：“听见了”。小狐狸反应特写。对白提前8帧，小兔说：“听见了”。固定机位两人鞠躬。"
         let regular = text.replacingOccurrences(of:"对白提前8帧，",with:"")
         func board(_ plan:FilmAgentStory.VoicePlan) throws -> DirectorBoard {
-            try plan.paced(FilmAgentStory.local(plan.story,actorIDs:[],hasBackdrop:false).board)
+            try plan.paced(StockStory.script(plan.story,actorIDs:[],hasBackdrop:false).board)
         }
         let plan = try FilmAgentStory.VoicePlan.parse(text)
         let shots = try board(plan), cuts = shots.cuts(12)
@@ -33,14 +33,20 @@ extension FilmAgentTests {
             } catch is DirectionFailure { check(true,"illegal timing, forbidden crossing, absent named listener or new scene rejected") }
         }
 
+        // The offline install route was removed upstream (5c10e5e). The same
+        // authored board is now served by the cloud fixture and validated by
+        // the production pipeline: board, one scenery turn, two drawings.
         let vm = AppModel()
         vm.plannerKind = .cloud
-        FilmFixture.reset(); MiMoOfflineProtocol.reset()
+        vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try board(plan)]); MiMoOfflineProtocol.reset()
         if let folder = ProcessInfo.processInfo.environment["ANIMUSE_J_CUT_EXPORT"] {
             vm.outputFolder = URL(fileURLWithPath:folder,isDirectory:true)
         }
-        await vm.runConversationFilm(.init(brief:text,localOnly:true),protocolClass:FilmFixture.self)
-        check(vm.commits == 1 && FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0 &&
+        FileHandle.standardError.write(Data("overlap: run text\n".utf8))
+        await vm.runConversationFilm(.init(brief:text),protocolClass:FilmFixture.self)
+        FileHandle.standardError.write(Data("overlap: run done\n".utf8))
+        check(vm.commits == 1 && FilmFixture.calls.count == 5 && MiMoOfflineProtocol.calls == 0 &&
               vm.filmAgent.steps.filter { $0.contains("先听声") }.count == 2 &&
               !vm.filmAgent.steps.contains { $0.contains("调整为全景") } &&
               (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
@@ -83,7 +89,10 @@ extension FilmAgentTests {
         }
         let old = try FilmAgentStory.VoicePlan.parse(regular)
         let baseline = AppModel()
-        await baseline.runConversationFilm(.init(brief:regular,localOnly:true),protocolClass:FilmFixture.self)
+        baseline.plannerKind = .cloud
+        baseline.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try board(old)]); MiMoOfflineProtocol.reset()
+        await baseline.runConversationFilm(.init(brief:regular),protocolClass:FilmFixture.self)
         let stock = baseline.project
         func same(_ a:Track,_ b:Track) -> Bool {
             a.keys.count == b.keys.count && zip(a.keys,b.keys).allSatisfy {
@@ -98,7 +107,10 @@ extension FilmAgentTests {
               "unmarked takes retain old audio timing")
         let invalidGeometry = text.replacingOccurrences(of:"小兔反应特写",with:"固定机位小兔反应特写")
         let invalidVM = AppModel()
-        await invalidVM.runConversationFilm(.init(brief:invalidGeometry,localOnly:true),protocolClass:FilmFixture.self)
+        invalidVM.plannerKind = .cloud
+        invalidVM.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try board(try FilmAgentStory.VoicePlan.parse(invalidGeometry))]); MiMoOfflineProtocol.reset()
+        await invalidVM.runConversationFilm(.init(brief:invalidGeometry),protocolClass:FilmFixture.self)
         check(invalidVM.commits == 0 && invalidVM.filmAgent.failure?.contains("把说话者完整留在画外") == true,
               "keep authored camera rather than secretly adjusting an incompatible reaction picture")
         print("PASS six-shot J cuts · sources and camera preserved · starts \(takes.map { $0.frames.lowerBound }), visible speakers at \(marked.values.sorted(by:{ $0.take < $1.take }).map(\.cut))")
@@ -110,7 +122,7 @@ extension FilmAgentTests {
         let text = "剧情成片：12秒，【暮色竹林】固定机位小狐狸挥手，小兔点头。对白延续8帧，小狐狸问：“听见了”。小兔反应特写。对白延续8帧，小兔说：“听见了”。小狐狸反应特写。固定机位两人鞠躬。"
         let regular = text.replacingOccurrences(of:"对白延续8帧，",with:"")
         func board(_ plan:FilmAgentStory.VoicePlan) throws -> DirectorBoard {
-            try plan.paced(FilmAgentStory.local(plan.story,actorIDs:[],hasBackdrop:false).board)
+            try plan.paced(StockStory.script(plan.story,actorIDs:[],hasBackdrop:false).board)
         }
         let plan = try FilmAgentStory.VoicePlan.parse(text)
         let shots = try board(plan), cuts = shots.cuts(12)
@@ -142,26 +154,34 @@ extension FilmAgentTests {
         }
         let vm = AppModel()
         vm.plannerKind = .cloud
-        FilmFixture.reset(); MiMoOfflineProtocol.reset()
+        vm.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        FilmFixture.reset(boards:[try board(plan)]); MiMoOfflineProtocol.reset()
         if let folder = ProcessInfo.processInfo.environment["ANIMUSE_L_CUT_EXPORT"] {
             vm.outputFolder = URL(fileURLWithPath:folder,isDirectory:true)
         }
-        await vm.runConversationFilm(.init(brief:text,localOnly:true),protocolClass:FilmFixture.self)
-        check(vm.commits == 1 && FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0 &&
+        await vm.runConversationFilm(.init(brief:text),protocolClass:FilmFixture.self)
+        check(vm.commits == 1 && FilmFixture.calls.count == 5 && MiMoOfflineProtocol.calls == 0 &&
               vm.filmAgent.steps.filter { $0.contains("切到听者") }.count == 2 &&
               !vm.filmAgent.steps.contains { $0.contains("调整为全景") } &&
               (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
               "L cuts failed: \(vm.notes) \(vm.filmAgent.steps)")
         let saved = vm.project, folder = ProjectStore.audioDirectory
         let pack = folder.appendingPathComponent("dialogue-tail-roundtrip.animuse-pack")
+        FileHandle.standardError.write(Data("tail: before save\n".utf8))
         try ProjectPack.save(saved,audioURL:folder.appendingPathComponent(saved.audio!.fileName),to:pack,sourceDirectory:folder)
+        FileHandle.standardError.write(Data("tail: after save\n".utf8))
         let reopened = try ProjectPack.loadSources(Data(contentsOf:pack))
+        FileHandle.standardError.write(Data("tail: after load\n".utf8))
         let p = reopened.project, stems = p.audioArrangement!.fileClips
         check(p == saved && p.markersList.count == 6 && stems.count == 2 && reopened.sources.count == 2 &&
               stems.map(\.source.displayName) == ["本机小狐狸台词 · 镜2","本机小兔台词 · 镜4"],
               "L cuts keep original picture labels on independently editable stems through reopen")
         let baseline = AppModel()
-        await baseline.runConversationFilm(.init(brief:regular,localOnly:true),protocolClass:FilmFixture.self)
+        baseline.plannerKind = .cloud
+        baseline.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+        let oldPlan = try FilmAgentStory.VoicePlan.parse(regular)
+        FilmFixture.reset(boards:[try board(oldPlan)]); MiMoOfflineProtocol.reset()
+        await baseline.runConversationFilm(.init(brief:regular),protocolClass:FilmFixture.self)
         let stock = baseline.project
         func same(_ a:Track,_ b:Track) -> Bool {
             a.keys.count == b.keys.count && zip(a.keys,b.keys).allSatisfy {
@@ -200,7 +220,13 @@ extension FilmAgentTests {
         for bad in [text.replacingOccurrences(of:"小兔反应特写",with:"固定机位小兔反应特写"),
                     text.replacingOccurrences(of:"对白延续8帧",with:"对白延续18帧")] {
             let blocked = AppModel()
-            await blocked.runConversationFilm(.init(brief:bad,localOnly:true),protocolClass:FilmFixture.self)
+            blocked.plannerKind = .cloud
+            blocked.cloudBaseURL = "https://example.invalid/board-fixture/v1"
+            // The bad variant must be authored from its own brief: the fault
+            // (fixed listener lens / overlong tail) lives in the board the
+            // pipeline validates, not just in the prose.
+            FilmFixture.reset(boards:[try board(try FilmAgentStory.VoicePlan.parse(bad))]); MiMoOfflineProtocol.reset()
+            await blocked.runConversationFilm(.init(brief:bad),protocolClass:FilmFixture.self)
             check(blocked.commits == 0 && blocked.filmAgent.failure != nil,"unsafe lens or an all-offscreen take must not install")
         }
         // A single drawn performer can finish a line over a reaction
@@ -213,7 +239,7 @@ extension FilmAgentTests {
         drawn.cloudBaseURL = "https://example.invalid/drawn-acting"
         await drawn.runConversationFilm(.init(brief:mixed),protocolClass:FilmFixture.self)
         let messages = FilmFixture.calls
-        check(drawn.commits == 1 && messages.count == 3 && !messages.contains { $0.contains("听见了") } &&
+        check(drawn.commits == 1 && messages.count == 5 && !messages.contains { $0.contains("听见了") } &&
               MiMoOfflineProtocol.calls == 0 && drawn.filmAgent.steps.contains { $0.contains("先听声") } &&
               drawn.filmAgent.steps.contains { $0.contains("切到听者") } &&
               drawn.project.layers.filter { $0.tags.contains("film-mouth-expression") }.count == 8,

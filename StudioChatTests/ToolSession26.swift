@@ -33,6 +33,8 @@ private final class Tool26Transport:URLProtocol {
     override class func canInit(with request:URLRequest) -> Bool { true }
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func startLoading() {
+        // The Anthropic wire reads the model listing before its first request.
+        if serveFixtureModelListing() { return }
         Task { @MainActor in
             guard var state = Self.state else { client?.urlProtocol(self,didFailWithError:URLError(.badURL));return }
             let index = state.count
@@ -58,7 +60,7 @@ private final class Tool26Transport:URLProtocol {
     enum Probe:Error { case request, schema, privacy, history, geometry }
     func response(_ fixture:Fixture,index:Int) throws -> (HTTPURLResponse,Data,[Object]) {
         guard let url = request.url,url.host == "example.invalid",request.httpMethod == "POST",
-              let body = request.httpBody,let input = try JSONSerialization.jsonObject(with:body) as? Object,
+              let body = fixtureUploadBody(request),let input = try JSONSerialization.jsonObject(with:body) as? Object,
               input["model"] as? String == Self.model,let tools = input["tools"] as? [Object],
               fixture.operations.indices.contains(index) else { throw Probe.request }
         let bodyText = String(decoding:body,as:UTF8.self)

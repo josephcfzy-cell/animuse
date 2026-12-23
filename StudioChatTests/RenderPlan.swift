@@ -38,7 +38,7 @@ extension StudioChatTests {
                     CloudPlanner(baseURL:"https://example.invalid/render11-\(id)/v1",apiKey:"fixture",model:"unit",provider:provider,session:session)
                 }
                 let answer = try await planner(name).plan(prompt:text,context:context)
-                let tx = PreparedPlan(answer,project:p,at:0)
+                let tx = PreparedPlan.baked(answer, project: p, at: 0)
                 check(answer.actions == expected.actions && tx.effects == expected.actions && tx.editedProject == nil,
                       "\(provider) render \(name) no automatic export")
                 let altered = try await planner(name == "batch" ? "silent":"batch").plan(prompt:text,context:context)

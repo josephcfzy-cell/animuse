@@ -335,3 +335,45 @@ final class AppModel {
         }
     }
 }
+
+#if compiler(>=6.2)
+/// The app runs the synchronous scene compiler on a thread with an 8 MB stack
+/// (`FilmStageExecutor` in AppModel+FilmAgent.swift, compiled out under
+/// ANIMUSE_FILM_HOST). The host must give the same job the same room: Swift's
+/// cooperative threads have 512 KB and a -Onone nested solve overflows them.
+private final class FilmStageExecutor: SerialExecutor, @unchecked Sendable {
+    private let lock = NSLock()
+    private var queue = [UnownedJob]()
+    private var active = false
+
+    func enqueue(_ job: UnownedJob) {
+        lock.lock()
+        queue.append(job)
+        if active { lock.unlock(); return }
+        active = true
+        lock.unlock()
+        let thread = Thread { [self] in
+            while let next = dequeue() {
+                autoreleasepool { next.runSynchronously(on: asUnownedSerialExecutor()) }
+            }
+        }
+        thread.name = "AnimuseHarness.FilmStage"
+        thread.qualityOfService = .userInitiated
+        thread.stackSize = 8*1024*1024
+        thread.start()
+    }
+
+    private func dequeue() -> UnownedJob? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !queue.isEmpty else { active = false; return nil }
+        return queue.removeFirst()
+    }
+}
+
+private let harnessStageExecutor = FilmStageExecutor()
+
+extension FilmStageCompiler {
+    nonisolated var unownedExecutor: UnownedSerialExecutor { harnessStageExecutor.asUnownedSerialExecutor() }
+}
+#endif

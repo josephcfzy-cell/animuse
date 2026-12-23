@@ -85,7 +85,7 @@ extension StudioChatTests {
     static func performanceReply(_ request:URLRequest) -> String {
         guard let path = request.url?.path,
               let job = (performanceScripts + traceScripts + sequenceScripts).first(where:{ path.contains("/perform-" + $0.id + "/") }) else { return "[]" }
-        var body = request.httpBody ?? Data()
+        var body = fixtureUploadBody(request) ?? Data()
         if body.isEmpty, let stream = request.httpBodyStream {
             stream.open(); defer { stream.close() }
             var bytes = [UInt8](repeating:0,count:4096)
@@ -236,7 +236,8 @@ extension StudioChatTests {
             let expectedRead = restoring ? "#2 锚 192,106 → 184,98" : "#2 锚 176,90 → 192,106"
             check(summary.contains(expectedRead) && summary.contains("出柄") && summary.contains("入柄") &&
                   summary.contains("#4 锚") == !restoring,"measured selection in review")
-            let readback = try read("检查轮廓",1)
+            // The outline listing carries no coordinates; the bounded local readback is what the Agent addresses.
+            let readback = try read("检查轮廓",1) + "\n" + StudioInk.readback(layer,at:1)
             check(readback.contains(restoring ? "2C 184,98" : "2C 192,106"),"reopened coordinates in Agent inspector")
             return readback
         case "branchDraw","branchLink","branchMove","branchHide","branchFree","branchSolo":
@@ -262,7 +263,7 @@ extension StudioChatTests {
                 altered.actions[0].x = 2
                 check(StudioActions.checkedModelPlan(altered,prompt:review.request).actions.isEmpty,"cannot redirect weld target")
                 var invalid = expected; invalid.actions[1].value = 15.99
-                let failed = PreparedPlan(invalid,project:previous,at:0)
+                let failed = PreparedPlan.baked(invalid, project: previous, at: 0)
                 check(failed.report.items.first?.isOK == true && failed.failure != nil && failed.editedProject == nil,"all junctions or none")
             }
             return inspect + "\n" + StudioInk.readback(layer,at:1)
@@ -350,7 +351,7 @@ extension StudioChatTests {
                 return max(sample.boneHead(near).y,sample.boneHead(far).y) < 168.99999
             }
             check((id == "run") == !flight.isEmpty,"\(id) flight phase \(flight)")
-            check(PreparedPlan(expected,project:p,at:0).editedProject == nil,"\(id) conflict refused")
+            check(PreparedPlan.baked(expected, project: p, at: 0).editedProject == nil,"\(id) conflict refused")
             let text = try read("检查步态",0.25)
             check(text.contains("旋转键 49") && text.contains("NearFoot"),"native FK pose inspection")
             return text + "\n腾空帧 \(flight)"
@@ -428,7 +429,7 @@ extension StudioChatTests {
         } else { check(false,"missing chat review") }
 
         let off = try await builtin("关闭自动挤压拉伸 前臂",expected)
-        check(PreparedPlan(off,project:expected,at:0).editedProject == p,"explicit disable restores original")
+        check(PreparedPlan.baked(off, project: expected, at: 0).editedProject == p,"explicit disable restores original")
         for raw in [
             #"{"actions":[{"preset":"bone_squash_stretch","target":"前臂"}]}"#,
             #"{"actions":[{"preset":"bone_squash_stretch","target":"前臂","value":"50"}]}"#,
@@ -450,7 +451,7 @@ extension StudioChatTests {
         check(StudioActions.checkedModelPlan(proposal,prompt:"让角色挥手").actions.isEmpty,"model cannot inject a rig setting")
         var ambiguous = p
         ambiguous.bones.append(Bone(name:forearm.name,parentID:root.id,head:Vec2(29,20)))
-        let rejected = PreparedPlan(exact,project:ambiguous,at:0)
+        let rejected = PreparedPlan.baked(exact, project: ambiguous, at: 0)
         check(rejected.failure != nil && rejected.editedProject == nil,"no best-effort match for duplicate names")
         print("Squash/stretch native + local/scoped chat: \(total-start) assertions; committed \(committedTools.sorted())")
         return committedTools
@@ -519,9 +520,9 @@ extension StudioChatTests {
                 check((try? JSONDecoder().decode(ActionSpec.self,from:bytes)) == nil,"guide strict \(a.shape).\(key)")
             }
             var mixed = plan; mixed.actions.append(a)
-            check(PreparedPlan(mixed,project:p,at:0).failure != nil,"mixed viewer effect denied")
+            check(PreparedPlan.baked(mixed, project: p, at: 0).failure != nil,"mixed viewer effect denied")
             mixed = plan; mixed.clearFirst = true
-            check(PreparedPlan(mixed,project:p,at:0).effects.isEmpty,"cannot clear with guide")
+            check(PreparedPlan.baked(mixed, project: p, at: 0).effects.isEmpty,"cannot clear with guide")
         }
         for raw in ["联动锚点 树冠 形状0 命令1 接 形状0 命令2 容差1","联动锚点 树冠 形状0 命令1 接 形状1 命令2 容差513",
                     "解除锚点联动 树冠 形状0 命令-1","锚点显隐 树冠 形状0 命令1 删除",
@@ -545,8 +546,8 @@ extension StudioChatTests {
         let wire = try PlanParser.parse(#"[{"preset":"frame_rate","target":"timeline","hint":"120/1"}]"#)
         let approved = StudioActions.checkedModelPlan(wire,prompt:highPrompt)
         let source = Project()
-        let a = PreparedPlan(high,project:source,at:0)
-        let b = PreparedPlan(approved,project:source,at:0)
+        let a = PreparedPlan.baked(high, project: source, at: 0)
+        let b = PreparedPlan.baked(approved, project: source, at: 0)
         check(a.failure == nil && a.editedProject?.fps == 120 && a.editedProject == b.editedProject,
               "120 Hz chat command and validated model JSON both commit the same project edit")
         check(a.editedProject?.duration == source.duration && a.editedProject?.layers == source.layers,
@@ -555,9 +556,9 @@ extension StudioChatTests {
         var wrong = rate; wrong.actions[0].hint = "30000/1001"
         check(StudioActions.checkedModelPlan(wrong,prompt:performanceScripts[0].prompt).actions.isEmpty,"cannot change exact clock")
         wrong = rate; wrong.actions.append(contentsOf:rate.actions)
-        check(PreparedPlan(wrong,project:p,at:0).failure != nil,"sampling is standalone")
+        check(PreparedPlan.baked(wrong, project: p, at: 0).failure != nil,"sampling is standalone")
         let badPatch = try await builtin("口型校正 口型组 0帧起 8帧 指定 2；口型校正 口型组 71帧起 4帧 指定 3",p)
-        let failed = PreparedPlan(badPatch,project:try audioFixture(),at:0)
+        let failed = PreparedPlan.baked(badPatch, project: try audioFixture(), at: 0)
         check(failed.report.items.first?.isOK == true && failed.failure != nil && failed.editedProject == nil,"atomic rollback on final out-of-range phoneme")
         let gait = try PlanParser.parse(performanceScripts[3].wire)
         for i in 0..<5 {
@@ -570,7 +571,7 @@ extension StudioChatTests {
             check(!StudioPerformance.gait.valid(a),"bad stride \(i)")
         }
         var missing = gait; missing.actions[0].switchTo = "NearShin,FarShin,NearFoot,Missing,NearArm,FarArm"
-        check(PreparedPlan(missing,project:try gaitFixture(),at:0).failure != nil,"no silent omission of unknown foot")
+        check(PreparedPlan.baked(missing, project: try gaitFixture(), at: 0).failure != nil,"no silent omission of unknown foot")
     }
 }
 
@@ -622,7 +623,7 @@ extension StudioChatTests {
             let model = try await performancePlan(job,provider,session,base)
             let literal = try await builtin(local[i],base), expected = try PlanParser.parse(job.wire)
             check(model.actions == expected.actions && literal.actions == expected.actions,"\(provider) guide dual wire + local \(job.id) \(model.reply)")
-            let tx = PreparedPlan(model,project:base,at:0.5)
+            let tx = PreparedPlan.baked(model, project: base, at: 0.5)
             check(tx.editedProject == nil && tx.effects.count == 1,"editor-only proposal \(job.id)")
             let before = vm.traceView
             _ = vm.performChatEffects(tx.effects,inChat:true)
@@ -687,7 +688,7 @@ extension StudioChatTests {
             let model = try await performancePlan(job,provider,session,base)
             let literal = try await builtin(job.prompt,base), expected = try PlanParser.parse(job.wire)
             check(model.actions == expected.actions && literal.actions == expected.actions,"\(provider) codec \(job.id) \(model.reply)")
-            let tx = PreparedPlan(model,project:base,at:0)
+            let tx = PreparedPlan.baked(model, project: base, at: 0)
             let vm = AppModel(); vm.project = base
             _ = vm.performChatEffects(tx.effects,inChat:true)
             guard let gate = vm.pendingStudioHandoff, case .sequence(let recipe,let passes) = gate.kind else { check(false,"missing color approval " + job.id); continue }

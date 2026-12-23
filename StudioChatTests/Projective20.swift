@@ -22,7 +22,7 @@ extension StudioChatTests {
             default: request.svg = "foreign"
             }
             var invalid = wire; invalid.actions = [request]
-            check(PreparedPlan(invalid,project:input,at:0).editedProject == nil,"D04 rejected unsafe input \(i)")
+            check(PreparedPlan.baked(invalid, project: input, at: 0).editedProject == nil,"D04 rejected unsafe input \(i)")
         }
         for chat in [true,false] {
             let vm = AppModel(); vm.project = input

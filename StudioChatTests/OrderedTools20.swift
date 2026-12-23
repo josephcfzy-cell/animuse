@@ -8,8 +8,10 @@ private final class OrderedTools20Transport: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        // The Anthropic wire reads the model listing before its first request.
+        if serveFixtureModelListing() { return }
         guard let client, let url = request.url, url.host == "example.invalid",
-              let bytes = request.httpBody, let requestData = try? JSONSerialization.jsonObject(with:bytes) as? [String: Any] else {
+              let bytes = fixtureUploadBody(request), let requestData = try? JSONSerialization.jsonObject(with:bytes) as? [String: Any] else {
             client?.urlProtocol(self,didFailWithError:URLError(.badURL)); return
         }
         let msg = requestData["messages"] as? [[String:Any]] ?? []

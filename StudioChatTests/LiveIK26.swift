@@ -28,7 +28,7 @@ extension StudioChatTests {
         for text in ["北灯:0","北灯:nan","北灯:-1","北灯:1001","北灯:1,北灯:2","北灯:1,","北灯:1e2","北灯:1,,红门:1",
                      "北灯:1,不存在:3","北灯:1,云台末端:2","../x:1","文件;命令:1"] {
             var bad = wire; bad.actions[1].text = text
-            let draft = PreparedPlan(bad,project:base,at:0)
+            let draft = PreparedPlan.baked(bad, project: base, at: 0)
             check(draft.editedProject == nil && draft.failure != nil && draft.effects.isEmpty,"R04 atomic bad target \(text)")
         }
         let bad = #"{"actions":[{"preset":"ik_retarget","target":"云台末端","shape":"mix","text":"北灯:1"}]}"#

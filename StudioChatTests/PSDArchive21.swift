@@ -41,7 +41,7 @@ extension StudioChatTests {
             let model = CloudPlanner(baseURL:"https://example.invalid/media11-psdArchive/v1",apiKey:"fixture",
                                      model:"unit",provider:provider,session:session)
             let plan = try await model.plan(prompt:human,context:PlannerContext(project:original))
-            check(plan.actions == [request.action] && PreparedPlan(plan,project:original,at:0).effects == [request.action],
+            check(plan.actions == [request.action] && PreparedPlan.baked(plan, project: original, at: 0).effects == [request.action],
                   "L19 typed archive via simulated \(provider)")
             for other in ["请帮我更新第1批分层 PSD 的图稿","请帮我合并第1批分层 PSD 的新图层和顺序",
                           "请帮我合并第2批分层 PSD 并归档源文件移除的图层"] {

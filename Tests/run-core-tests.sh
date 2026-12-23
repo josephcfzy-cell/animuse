@@ -15,5 +15,5 @@ while IFS= read -r -d '' source; do sources+=("$source"); done < <(
         ../Animuse/Export/FilmMasterMedia.swift ../Animuse/Export/BatchRenderQueue.swift ../Animuse/Export/BatchCheckpoint.swift \
         -name '*.swift' ! -name 'FoundationModelsPlanner.swift' -type f -print0
 )
-"${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$scratch/modules" -O -j "${SWIFT_JOBS:-4}" -o "$scratch/AnimuseCoreTests" "${sources[@]}"
+"${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$scratch/modules" -O -j "${SWIFT_JOBS:-4}" -o "$scratch/AnimuseCoreTests" ${sources[@]+"${sources[@]}"}
 "$scratch/AnimuseCoreTests"

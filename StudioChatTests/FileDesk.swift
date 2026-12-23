@@ -51,7 +51,7 @@ extension StudioChatTests {
                     apiKey:"fixture",model:"fixture",provider:provider,session:session)
                 let plan = try await model.plan(prompt:phrase,context:context)
                 check(plan.actions == [action] && plan.reply.isEmpty, "file desk simulated wire + sanitized reply \(provider)/\(mode)")
-                let prepared = PreparedPlan(plan,project:p,at:0)
+                let prepared = PreparedPlan.baked(plan, project: p, at: 0)
                 check(prepared.effects == [action] && prepared.editedProject == nil && prepared.failure == nil,
                       "file desk no implicit mutation \(provider)/\(mode)")
             }

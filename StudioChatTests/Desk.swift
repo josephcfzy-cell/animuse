@@ -153,7 +153,7 @@ extension StudioChatTests {
         for provider in [CloudProvider.openAI,.anthropic] {
             let planner = CloudPlanner(baseURL:"https://example.invalid/desk-bind/v1",apiKey:"fixture",model:"unit",provider:provider,session:session)
             let plan = try await planner.plan(prompt:query, context:ctx)
-            let accepted = PreparedPlan(plan,project:Project(),at:0)
+            let accepted = PreparedPlan.baked(plan, project: Project(), at: 0)
             check(accepted.effects.first?.preset == StudioDesk.id && accepted.effects.count == 1 && accepted.editedProject == nil,"model protocol proposes typed, non-project change")
             let vm = AppModel()
             defer { vm.deskStore.defaults.removePersistentDomain(forName:vm.deskSuite) }

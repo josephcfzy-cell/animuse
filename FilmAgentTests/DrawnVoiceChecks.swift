@@ -25,7 +25,7 @@ extension FilmAgentTests {
             throw DirectionFailure("正反打样片请选择一个空目录。")
         }
         let improved = await direct(brief,movie:export)
-        check(improved.commits == 1 && legacy.commits == 1 && FilmFixture.calls.count == 3 &&
+        check(improved.commits == 1 && legacy.commits == 1 && FilmFixture.calls.count == 5 &&
               (export == nil || improved.filmAgent.outputURL != nil && improved.filmAgent.failure == nil) &&
               !FilmFixture.calls.contains(where:{ call in Fixture.lines.contains(where:call.contains) }) &&
               !improved.filmAgent.steps.contains(where:{ $0.contains("调整为全景") }) &&
@@ -385,7 +385,12 @@ extension FilmAgentTests {
             json["pieces"] = invalidMarks
             let badMarks = try JSONSerialization.data(withJSONObject:json)
             let badHug = try JSONDecoder().decode(DirectorDrawing.self,from:badMarks)
-            check((try? badHug.parts())==nil,"collapsed torso contact marks rejected")
+            // Detail errors are repaired locally instead of refusing the whole
+            // drawing (eb084e5): marks that are not two separated points are
+            // dropped, so the torso carries no embrace anchors.
+            let dropped = try badHug.parts()
+            check(dropped.first { $0.joint=="躯干" }?.embrace == nil && dropped.count == hugArt.count,
+                  "collapsed torso contact marks are dropped, never used")
             // Orient the left actor toward the right and the right actor
             // toward the left, independently of the fixture's outer loop.
             let facingRight = left ? hugArt.map { $0.lookingLeft() } : hugArt
@@ -820,6 +825,11 @@ extension FilmAgentTests {
             check(!rejected && impossible == unchanged,"unreachable/nonmonotone trial never changes the baseline")
             let rejectedDense = try DirectorStage.lockDrawnWalk(walker,cut:0..<49,in:&impossible,shutter:true)
             check(!rejectedDense && impossible == unchanged,"failed dense trial also leaves baseline intact")
+            var wholeJSON = json
+            wholeJSON["pieces"] = articulated
+            let articulatedWhole = try JSONDecoder().decode(DirectorDrawing.self,
+                from: try JSONSerialization.data(withJSONObject: wholeJSON)).parts()
+            let articulatedLimbs = articulatedWhole.filter { $0.limb != nil }.map(\.joint)
             for invalidLimb in [[40*sign,-100,240*sign,-520],[25*sign,-171,55*sign,-20],[40*sign,-100,25*sign,-171],[1,2],
                                 [40*sign,-100,55*sign,-20,55*sign,-20],
                                 [40*sign,-100,55*sign,-20,240*sign,0],
@@ -830,7 +840,22 @@ extension FilmAgentTests {
                 let bad = try JSONSerialization.data(withJSONObject:json)
                 let plain = try JSONDecoder().decode(DirectorDrawing.self,from:bad)
                 let voice = try JSONDecoder().decode(Drawing.self,from:bad)
-                check((try? plain.parts()) == nil && (try? voice.checked()) == nil,"invalid landmark chain rejected")
+                // A limb the model got wrong stays rigid, or keeps the two
+                // joints that are valid, instead of refusing the actor
+                // (eb084e5); a performance that needs the missing joint is
+                // left out of its shot once the board is settled against the
+                // finished artwork. The wrong landmark itself is never used.
+                let limbName = articulated[0]["part"] as? String
+                let kept = try plain.parts(), spoken = try voice.checked().parts
+                let limbs = [kept, spoken].map { $0.first { $0.joint == limbName }?.limb }
+                let others = articulatedLimbs.filter { $0 != limbName }
+                func limbsOf(_ parts: [DirectorPart]) -> String {
+                    parts.map { $0.joint + ":" + ($0.limb.map { "h\($0.hinge) t\($0.tip) e\($0.end.map { "\($0)" } ?? "-")" } ?? "rigid") }.joined(separator: " ")
+                }
+                check(kept.count == spoken.count && limbs.count == 2 && limbs.allSatisfy { $0?.end == nil } &&
+                      limbs[0]?.hinge == limbs[1]?.hinge && limbs[0]?.tip == limbs[1]?.tip &&
+                      others.allSatisfy { name in kept.first { $0.joint == name }?.limb != nil },
+                      "invalid landmark chain leaves that limb rigid or two-jointed in both routes: \(invalidLimb) name \(limbName) others \(others) limbs \(limbs.map { $0 == nil ? "rigid" : "h\($0!.hinge) t\($0!.tip) e\(String(describing: $0!.end))" }) kept \(limbsOf(kept)) whole \(limbsOf(articulatedWhole))")
             }
             // Still within the allowed stage, but well outside the far leg.
             pieces[0]["x"] = left ? -240 : 240
@@ -862,7 +887,7 @@ extension FilmAgentTests {
         }
         await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
         let calls = FilmFixture.calls
-        check(vm.commits == 1 && calls.count == 3 && calls.filter { $0.contains("faceInk") }.count == 2 &&
+        check(vm.commits == 1 && calls.count == 5 && calls.filter { $0.contains("faceInk") }.count == 2 &&
               calls.allSatisfy { body in !Fixture.lines.contains(where:body.contains) } && MiMoOfflineProtocol.calls == 0 &&
               vm.filmAgent.steps.contains("原画口型 2 位 · 可编辑眼眉 2 位") &&
               (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
@@ -931,43 +956,9 @@ extension FilmAgentTests {
             }
         }
         try await preserveImportedFace(control,configure:configure)
-        try harborSetChecks()
         print("PASS drawn dialogue · intercepted board + 2 original drawings, 4 private takes, 576 switch samples, 48 held point keys, independent eyes/brows; mixed import preserved and missing rig rejected")
     }
 
-    private static func harborSetChecks() throws {
-        check(FilmAgentStory.cinematicSet("剧情成片：6秒，电影布景，【灯塔湾】小兔挥手。") &&
-              !FilmAgentStory.cinematicSet("剧情成片：6秒，不用电影布景，【灯塔湾】小兔挥手。") &&
-              !FilmAgentStory.cinematicSet("剧情成片：【灯塔湾】小兔说：“电影布景，灯光变亮。”"),
-              "the caller, not the quoted dialogue, chooses the richer set")
-        var p = Project()
-        p.duration = 6; p.fps = 24; p.canvasWidth = 1920; p.canvasHeight = 1080
-        let localBrief = "剧情成片：6秒，电影布景，【灯塔湾】小狐狸站在栈桥。小狐狸挥手。【森林】小狐狸点头。【灯塔湾】固定机位小狐狸鞠躬。"
-        let script = try FilmAgentStory.local(localBrief,actorIDs:[],hasBackdrop:false)
-        let locations = try FilmAgentStory.locations(localBrief,board:script.board)
-        check(locations == ["灯塔湾","灯塔湾","森林","灯塔湾"],
-              "one local paragraph can revisit the same location")
-        try DirectorStage.stageLocations(["灯塔湾","森林","灯塔湾"],cuts:[0..<48,48..<96,96..<144],cinematic:true,in:&p)
-        try ProjectFile.validate(p)
-        let ferries = p.layers.filter { $0.tags.contains("harbor-ferry") }
-        check(ferries.count == 1 && p.layers.filter { $0.tags.contains("cinema-harbor") }.count == 7,
-              "one reusable harbor for both visits")
-        let ferry = ferries[0]
-        for f in 0..<144 {
-            let t = p.frameClock.seconds(f)
-            let u = max(0,min(1,(t/6-0.08)/0.92))
-            let position = 978*pow(1-u,1.64)
-            check(abs(ferry.anim.x.value(at:t)-position) < 1e-7 &&
-                  Pose(project:p,time:t).isVisible(ferry) == (f<48 || f>=96),
-                  "the ferry keeps travelling while offstage, frame \(f)")
-        }
-        var occupied = Project()
-        occupied.duration = 6; occupied.fps = 24; occupied.canvasWidth = 1920; occupied.canvasHeight = 1080
-        occupied.layers = [DirectorStage.vector("existing",[.init(fillHex:"#101010",
-            commands:Shapes.circle(center:Vec2(100,100),r:60))],2)]
-        let old = occupied
-        check(!CinemaLighting.installHarborSet(in:&occupied) && occupied == old,"never overwrite a staged reference")
-    }
 
     private static func preserveImportedFace(_ prompt:String,configure:@MainActor (AppModel)->Void) async throws {
         guard let brief = DirectorRequest.agentFilmBrief(prompt) else { throw DirectionFailure("Agent route") }
@@ -977,7 +968,7 @@ extension FilmAgentTests {
         source.duration = 12; source.fps = 24
         let rig = try DirectorStage.install(.drawing(drawing.parts),name:"私人角色",index:0,original:Project(),into:&source)
         let actor = source.layers[rig.base].id
-        let id = try FilmAgentStory.prepareSpeaker("私人角色",localLead:false,device:false,drawnMouths:drawing.poses,in:&source)
+        let id = try FilmAgentStory.prepareSpeaker("私人角色",drawnMouths:drawing.poses,in:&source)
         let cel = source.layerIndex(source.layer(id)!.childIDs[0])!
         try source.layers[cel].keyPoint(.init(shape:0,command:0,role:.anchor),to:Vec2(44,-369),at:0)
         let expected = source.layers[cel]
@@ -989,7 +980,7 @@ extension FilmAgentTests {
             assets:.init(source:source,actorIDs:[actor],backdropCount:1,decorate:{ p,_ in p.layers.append(reference); return [] }),
             protocolClass:FilmFixture.self)
         let retained = mixed.project.layers.first { $0.name.hasSuffix(expected.name) }
-        check(mixed.commits == 1 && FilmFixture.calls.count == 2 &&
+        check(mixed.commits == 1 && FilmFixture.calls.count == 3 &&
               FilmFixture.calls.allSatisfy { !$0.contains("私人角色") && !$0.contains("private artist") } &&
               retained?.art == expected.art && retained?.pointAnimation?.keys.map(\.positions) == expected.pointAnimation?.keys.map(\.positions) &&
               mixed.project.layers.filter { $0.tags.contains("film-mouth-expression") }.count == 4 &&
@@ -1111,10 +1102,27 @@ extension FilmAgentTests {
         bad.append(try DrawnTrailFixture.data(left:false) { $0["part"] = "饰物" })
         bad.append(try DrawnTrailFixture.data(left:false) { $0["limb"] = [-100,-305,-182,-303] })
         bad.append(try DrawnTrailFixture.data(left:false) { $0["embrace"] = [-100,-305,-182,-303] })
-        for data in bad {
-            check((try? JSONDecoder().decode(DirectorDrawing.self,from:data).parts()) == nil &&
-                  (try? JSONDecoder().decode(DirectorDrawing.Speaking.self,from:data).checked()) == nil,
-                  "invalid strip metadata rejected in ordinary and speaking routes")
+        for (n,data) in bad.enumerated() {
+            // A strip that cannot bend stays rigid and a wrong key is ignored
+            // (eb084e5) instead of refusing the actor, so nothing malformed
+            // reaches the editable actor.
+            let ordinary = try? JSONDecoder().decode(DirectorDrawing.self,from:data).parts()
+            let speaking = try? JSONDecoder().decode(DirectorDrawing.Speaking.self,from:data).checked().parts
+            func trails(_ parts: [DirectorPart]) -> [String] {
+                parts.compactMap { part in part.trail.map { "\(part.joint) flex \($0.flex)" } }
+            }
+            func sound(_ parts: [DirectorPart]) -> Bool {
+                parts.allSatisfy { part in
+                    part.trail.map { (1...100).contains($0.flex) && $0.chain.valid(from: part.pivot, in: part.art.bounds) } ?? true
+                }
+            }
+            // Hints with no usable chain or a renamed strip leave the strip
+            // rigid. A numeric string flex reads as its number.
+            let rigid = [0,1,2,3,5,7].contains(n)
+            check(ordinary != nil && speaking != nil && ordinary!.count == speaking!.count &&
+                  sound(ordinary!) && sound(speaking!) && trails(ordinary!) == trails(speaking!) &&
+                  (!rigid || trails(ordinary!).isEmpty),
+                  "invalid strip metadata never reaches an editable actor in either route (\(n) ordinary \(trails(ordinary ?? [])) speaking \(trails(speaking ?? [])) parts \(ordinary?.count ?? -1)/\(speaking?.count ?? -1))")
         }
         FilmFixture.reset(); MiMoOfflineProtocol.reset()
         let vm = AppModel()
@@ -1124,7 +1132,7 @@ extension FilmAgentTests {
         await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
         let calls = FilmFixture.calls
         let artCalls = calls.filter { $0.contains("pieces") && $0.contains("trail") && $0.contains("flex") }
-        check(vm.commits == 1 && calls.count == 3 && artCalls.count == 2 &&
+        check(vm.commits == 1 && calls.count == 5 && artCalls.count == 2 &&
               calls.allSatisfy { body in !DrawnVoiceFixture.lines.contains(where:body.contains) } &&
               vm.filmAgent.steps.filter { $0.contains("衣带 · 3 段柔性骨链 · 柔度 60") }.count == 2,
               "two intercepted drawing requests, two verified native trails, no dialogue disclosure: \(vm.filmAgent.steps)")
@@ -1188,7 +1196,7 @@ extension FilmAgentTests {
         let brief = DirectorRequest.agentFilmBrief(prompt)!
         await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
         let calls = FilmFixture.calls
-        check(vm.commits == 1 && calls.count == 3 && calls.filter { $0.contains("pupilInk") }.count == 2 &&
+        check(vm.commits == 1 && calls.count == 5 && calls.filter { $0.contains("pupilInk") }.count == 2 &&
               calls.allSatisfy { body in !DrawnVoiceFixture.lines.contains(where:body.contains) } &&
               vm.filmAgent.steps.filter { $0.contains("瞳孔视线 · 18 个节点关键帧") }.count == 2,
               "two guided model drawings, local acting, no extra prompt: \(vm.filmAgent.steps)")

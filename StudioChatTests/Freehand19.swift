@@ -129,7 +129,7 @@ extension StudioChatTests {
         var direct = created
         try direct.layers[0].setPressureOpacity(shape:0,strength:40)
         let expected = try await builtin(update,created)
-        let draft = PreparedPlan(expected,project:created,at:0)
+        let draft = PreparedPlan.baked(expected, project: created, at: 0)
         check(draft.editedProject == direct,"retune identical to direct controller")
         let epoch = UUID()
         var history = History()
@@ -164,7 +164,7 @@ extension StudioChatTests {
         }
         var tinted = created
         try tinted.layers[0].setPressureDrift(shape:0,drift:.init(hue:120,saturation:-20,value:-30))
-        let stagePlan = PreparedPlan(planned,project:created,at:0)
+        let stagePlan = PreparedPlan.baked(planned, project: created, at: 0)
         check(stagePlan.editedProject == tinted && stagePlan.report.items.first?.status.contains("点 2 #457AFC → #B0536E") == true,
               "drift preflight gives original and authored colour")
         let brush = AppModel(); brush.project = created
@@ -273,8 +273,8 @@ extension StudioChatTests {
                 guard let plan = stage.prepare(try call("apply_edit",["action_json":raw])) else {
                     check(false,"pressure Agent prepare \(kind) \(percent)"); return
                 }
-                let applied = PreparedPlan(plan,project:stage.draft,at:0)
-                let receipt = stage.receive(applied,requested:plan)
+                let applied = PreparedPlan.baked(plan, project: stage.draft, at: 0)
+                let receipt = AnimationAgent.Stage.receiving(&stage,prepared:applied,requested:plan)
                 guard let address = receipt["verify_with_inspect_ink"] as? Object else {
                     check(false,"pressure receipt \(receipt)"); return
                 }
@@ -311,14 +311,14 @@ extension StudioChatTests {
                   "drift inspectable before editing")
             check(color.prepare(adjust) == nil && color.draft == created,"drift cannot be replaced by opacity")
             guard let command = color.prepare(edit) else { check(false,"drift prepare \(kind)"); return }
-            let result = PreparedPlan(command,project:created,at:0)
+            let result = PreparedPlan.baked(command, project: created, at: 0)
             var forged = tinted
             try forged.layers[0].setInkStop(shape:0,command:1,width:9,hex:"#5C4AED5C")
             let alternate = PreparedPlan(scene:command,report:result.report,verifiedProject:forged)
             var tamper = color
-            check(tamper.receive(alternate,requested:command)["ok"] as? Bool != true && tamper.draft == created,
+            check(AnimationAgent.Stage.receiving(&tamper,prepared:alternate,requested:command)["ok"] as? Bool != true && tamper.draft == created,
                   "drift cannot smuggle a width edit past a matching summary")
-            let receipt = color.receive(result,requested:command)
+            let receipt = AnimationAgent.Stage.receiving(&color,prepared:result,requested:command)
             guard let verify = receipt["verify_with_inspect_ink"] as? Object else {
                 check(false,"missing drift verification address \(receipt)"); return
             }
@@ -348,8 +348,8 @@ extension StudioChatTests {
                 _ = session.read(probe)
                 check(session.prepare(edit) == nil,"reject HSV substitution for swatch")
                 guard let exactPlan = session.prepare(replace) else { check(false,"swatch prepare"); return }
-                let applied = PreparedPlan(exactPlan,project:starting,at:0)
-                let report = session.receive(applied,requested:exactPlan)
+                let applied = PreparedPlan.baked(exactPlan, project: starting, at: 0)
+                let report = AnimationAgent.Stage.receiving(&session,prepared:applied,requested:exactPlan)
                 guard let address = report["verify_with_inspect_ink"] as? Object else {
                     check(false,"missing swatch receipt"); return
                 }

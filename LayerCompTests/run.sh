@@ -27,6 +27,16 @@ final class Exporter {
         return Output(url: URL(fileURLWithPath: "/tmp/receipt"), frameCount: 1)
     }
 }
+// startExport consults these only on the ProRes-audio and stale-finish paths,
+// which the checks never request; stand-ins mirror Animuse signatures.
+enum ProResSoundtrack {
+    static func source(in project: Project) throws -> Int { 0 }
+}
+enum ProjectStore {
+    static var exportsDirectory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("Exports", isDirectory: true)
+    }
+}
 @MainActor final class AppModel {
     var project = Project()
     var documentName = ""
@@ -50,7 +60,7 @@ final class Exporter {
     func endMediaWatch() {}
     func attachAudioPlayer() {}
     func startAudioPlayback() {}
-    func exportHTML(includeAudio: Bool, fps: Int) {}
+    func exportHTML(includeAudio: Bool, fps: Int, everySourceFrame: Bool = false) {}
 SWIFT
 awk '/^    func mutate\(label:/ {on=1} on {print} /^    private func restoreHistoryProject/ {end=1} end && /^    }/ {exit}' Animuse/App/AppModel.swift >> "$scratch/Shell.swift"
 awk '/^    func startExport\(/ {on=1} on {print} on && /^    }/ {exit}' Animuse/App/AppModel+IO.swift >> "$scratch/Shell.swift"
@@ -59,7 +69,7 @@ echo '}' >> "$scratch/Shell.swift"
     Animuse/App/{AppModel+LayerComps,AppModel+IO}.swift Animuse/UI/{LayersPanel,LayerCompsSheet,ExportPanel}.swift \
     Animuse/Core/{LayerComps,Project,LinkedScenes}.swift Animuse/Export/{Exporter,LayerCompArchive}.swift UITests/LayerCompUITests.swift
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$scratch/modules" -j 3 \
-    Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,LinkedScenes,LayerComps}.swift \
+    Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,LinkedScenes,LayerComps,PortableMedia}.swift \
     Animuse/App/AppModel+LayerComps.swift Animuse/IO/DocumentLibrary.swift Animuse/Export/{PSDLayerVisibility,LayerCompArchive}.swift \
     "$scratch/Shell.swift" LayerCompTests/Checks.swift -o "$scratch/check"
 "$scratch/check" "$@"

@@ -37,6 +37,8 @@ private final class Agent33Transport: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        // The Anthropic wire reads the model listing before its first request.
+        if serveFixtureModelListing() { return }
         Task { @MainActor in
             guard let state = Self.state else {
                 client?.urlProtocol(self,didFailWithError:URLError(.badURL))
@@ -69,7 +71,7 @@ private final class Agent33Transport: URLProtocol {
         case "/v1/responses": wire = .responses
         default: throw Wrong.route
         }
-        guard let body = request.httpBody, let envelope = try JSONSerialization.jsonObject(with:body) as? Object,
+        guard let body = fixtureUploadBody(request), let envelope = try JSONSerialization.jsonObject(with:body) as? Object,
               envelope["model"] as? String == "fixture-agent-33",
               let messages = envelope[wire == .responses ? "input" : "messages"] as? [Object],
               let tools = envelope["tools"] as? [Object] else { throw Wrong.request }
@@ -191,6 +193,8 @@ private final class LatePlacementPlanner440: URLProtocol {
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        // The Anthropic wire reads the model listing before its first request.
+        if serveFixtureModelListing() { return }
         let plan = #"{"actions":[{"preset":"instance_action","target":"晚段","shape":"weight","value":0.2}],"clearFirst":false}"#
         guard let url = request.url, url.host == "example.invalid",
               let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:nil),
@@ -230,7 +234,7 @@ extension StudioChatTests {
         check(substitute.prepare(try call("apply_edit",["action_json":snapshot])) == nil,
               "explicit live closure may never become a detached fill")
         guard let request = stage.prepare(apply) else { check(false,"Agent seam unavailable"); return }
-        let receipt = stage.receive(PreparedPlan(request,project:original,at:0),requested:request)
+        let receipt = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(request, project: original, at: 0),requested:request)
         check(receipt["verify_with_inspect_bucket"] != nil && stage.draft == expected && !stage.checkedAfterEdit,
               "seam draft requires its own readback")
         wrong = address; wrong["x"] = 71
@@ -561,10 +565,12 @@ extension StudioChatTests {
             local.finishStudioHandoff(panel,confirm:false)
         } else { check(false,"missing standalone PAL TIFF review") }
         StereoDeliverySpy.requests = 0
-        await local.sendChat("预演：Agent："+offline)
+        // The offline Agent route is only selected with the explicit local lead; a bare "Agent："
+        // goes to the model Agent, which this unconfigured host does not have.
+        await local.sendChat("预演：只用本机，Agent："+offline)
         check(local.pendingStudioHandoff == nil && StereoDeliverySpy.requests == 0 &&
               local.chatMessages.last?.text.contains("立体 TIFF 预检") == true,"Agent TIFF preflight never exports")
-        await local.sendChat("Agent："+offline)
+        await local.sendChat("只用本机，Agent："+offline)
         if let panel = local.pendingStudioHandoff, case .frames(let action) = panel.kind {
             check(StudioStereoRecipe.decode(action) == StudioStereoRecipe.literal(offline) &&
                   local.lookupCount == 0 && StereoDeliverySpy.requests == 0 && local.exportTask == nil,
@@ -717,8 +723,8 @@ extension StudioChatTests {
         guard let requested = stage.prepare(try call("apply_edit",["action_json":json])) else {
             check(false,"prepare selected smoothing candidate"); return
         }
-        let prepared = PreparedPlan(requested,project:stage.draft,at:0)
-        let result = stage.receive(prepared,requested:requested)
+        let prepared = PreparedPlan.baked(requested, project: stage.draft, at: 0)
+        let result = AnimationAgent.Stage.receiving(&stage,prepared:prepared,requested:requested)
         check(result["ok"] as? Bool == true && stage.draft.bone(root.id)?.anim.x.keys[1].value == 5,
               "selected candidate changes actual authored bone key")
         let finish = try call("finish_task",["outcome":"complete","note":"verified"])
@@ -757,8 +763,8 @@ extension StudioChatTests {
         let json = #"{"preset":"face_key","target":"小兔 · 眼神","start":0.125,"shape":"openness","value":0.08}"#
         let call = try StudioToolCall(id:"pose",name:"apply_edit",arguments:["action_json":json])
         guard let requested = session.prepare(call), let action = requested.actions.first else { check(false,"face_key discovery/prepare"); return }
-        let prepared = PreparedPlan(requested,project:session.draft,at:0.125)
-        let accepted = session.receive(prepared,requested:requested)
+        let prepared = PreparedPlan.baked(requested, project: session.draft, at: 0.125)
+        let accepted = AnimationAgent.Stage.receiving(&session,prepared:prepared,requested:requested)
         check(accepted["ok"] as? Bool == true && !session.checkedAfterEdit,"staged native edit requires a fresh read")
         guard let verifyArgs = accepted["verify_with_inspect_track"] as? [String:Any] else {
             check(false,"face receipt declares exact required readback"); return
@@ -817,7 +823,7 @@ extension StudioChatTests {
         guard let exact = StudioPhrases.exactDisplayGate(goal), exact.actions.count == 2 else {
             check(false,"Smart visibility literal was not parsed"); return
         }
-        check(PreparedPlan(exact,project:base,at:0).editedProject == expected,"Smart visibility literal native replay")
+        check(PreparedPlan.baked(exact, project: base, at: 0).editedProject == expected,"Smart visibility literal native replay")
         var changed = exact
         changed.actions[0].shape = "layerOpacity"
         check(StudioActions.checkedModelPlan(changed,prompt:goal).actions.isEmpty,"refuse substituted opacity")
@@ -849,13 +855,13 @@ extension StudioChatTests {
         check(stage.prepare(try call(hide)) == nil && stage.draft == base,"opposite branch cannot authorize a hide")
         _ = stage.read(try call(read(15)))
         guard let firstEdit = stage.prepare(try call(hide)) else { check(false,"first held gate not prepared"); return }
-        _ = stage.receive(PreparedPlan(firstEdit,project:base,at:0),requested:firstEdit)
+        _ = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(firstEdit, project: base, at: 0),requested:firstEdit)
         check(stage.read(try call(read(15)))["verified"] as? Bool == true,"verify exact visibility stop")
         check(stage.read(try call(finish))["ok"] as? Bool == false,"cannot finish before requested release")
         _ = stage.read(try call(read(45)))
         guard let next = stage.prepare(try call(release)) else { check(false,"release not prepared"); return }
         let draft = stage.draft
-        _ = stage.receive(PreparedPlan(next,project:draft,at:0),requested:next)
+        _ = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(next, project: draft, at: 0),requested:next)
         check(stage.read(try call(read(45)))["visibility_mode"] as? String == "follow_authored","release readback")
         for (time,state) in [(0.0,"no_stop"),(0.25,"hide"),(0.5,"hide"),(0.75,"follow_authored")] {
             let detail:Step = ("inspect_smart_channel",["kind":"layer","target":"光","track":0,"time":time,"page":1])
@@ -924,7 +930,7 @@ extension StudioChatTests {
         guard let exact = StudioPhrases.exactFullTurn(goal), exact.actions.count == 2 else {
             check(false,"full-turn request not recognized"); return
         }
-        check(PreparedPlan(exact,project:base,at:0).editedProject == expected,"toggle + unwrapped driver literal")
+        check(PreparedPlan.baked(exact, project: base, at: 0).editedProject == expected,"toggle + unwrapped driver literal")
         var wrong = exact; wrong.actions[0].text = ""
         check(StudioActions.checkedModelPlan(wrong,prompt:goal).actions.isEmpty,"do not rewrite seam as zero")
         wrong = exact; wrong.actions.removeLast()
@@ -933,7 +939,7 @@ extension StudioChatTests {
         check(!StudioCraft.channel.valid(wrong.actions[0]),"no parallel stop mutation")
         check(StudioActions.checkedModelPlan(exact,prompt:"让云动起来").actions.isEmpty,"no unsolicited mode")
         if let off = StudioPhrases.exactFullTurn("智能骨通道 云 驱动 风 layerX 关闭整圈") {
-            let disabled = PreparedPlan(off,project:expected,at:0).editedProject
+            let disabled = PreparedPlan.baked(off, project: expected, at: 0).editedProject
             check(disabled?.layers == base.layers && disabled?.bones == expected.bones,"off preserves rotation track")
         } else { check(false,"turn off parse") }
 
@@ -965,7 +971,7 @@ extension StudioChatTests {
         let before = stage.read(try call(read(180)))
         check(before["full_turn"] as? Bool == false && before["turn_ready"] as? Bool == true,"eligible paired seam")
         guard let togglePlan = stage.prepare(try call(toggle)) else { check(false,"toggle not prepared"); return }
-        let receipt = stage.receive(PreparedPlan(togglePlan,project:base,at:0),requested:togglePlan)
+        let receipt = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(togglePlan, project: base, at: 0),requested:togglePlan)
         check((receipt["verify_with_inspect_smart_channel_stop"] as? Object)?["scope"] as? String == "","turn marker isn't a paint scope")
         check(stage.read(try call(read(-180)))["verified"] as? Bool == false,"negative branch cannot verify mode")
         let after = stage.read(try call(read(180)))
@@ -974,7 +980,7 @@ extension StudioChatTests {
         _ = stage.read(try call(key))
         guard let keyPlan = stage.prepare(try call(write)) else { check(false,"turn key not prepared"); return }
         let draft = stage.draft
-        _ = stage.receive(PreparedPlan(keyPlan,project:draft,at:0),requested:keyPlan)
+        _ = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(keyPlan, project: draft, at: 0),requested:keyPlan)
         let readback = stage.read(try call(key))
         check(readback["verified"] as? Bool == true && readback["key_angle"] as? Double == 720,"raw key receipt")
         let row = stage.read(try call(detail))["channel"] as? Object
@@ -1202,7 +1208,7 @@ extension StudioChatTests {
             }
             let edit = #"{"preset":"ik_key","target":"RangeTip","shape":"position","start":0,"x":180,"y":125}"#
             if let requested = compareStage.prepare(try call("apply_edit",["action_json":edit])) {
-                let write = compareStage.receive(PreparedPlan(requested,project:compareStage.draft,at:0),requested:requested)
+                let write = AnimationAgent.Stage.receiving(&compareStage,prepared:PreparedPlan.baked(requested, project: compareStage.draft, at: 0),requested:requested)
                 check(write["ok"] as? Bool == true,"native IK position write for comparison")
                 let result = compareStage.read(compareCall)
                 let comparisons = result["tips"] as? [Object]
@@ -1437,7 +1443,7 @@ extension StudioChatTests {
             let action = #"{"preset":"curve_transform","target":"Plateau","shape":"removeRedundant","from":0,"to":4,"x":0,"y":1,"moveX":1,"moveY":0}"#
             let write = try call("apply_edit",["action_json":action])
             if let plan = stage.prepare(write) {
-                let result = stage.receive(PreparedPlan(plan,project:stage.draft,at:0),requested:plan)
+                let result = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(plan, project: stage.draft, at: 0),requested:plan)
                 let finish = try call("finish_task",["outcome":"complete","note":"已完成清理"])
                 _ = stage.read(try call("inspect_project",["kind":"scene","page":1]))
                 check(stage.read(finish)["ok"] as? Bool == false && stage.sealed() == nil,
@@ -1793,7 +1799,7 @@ extension StudioChatTests {
             }
             let json = #"{"preset":"smart_channel","target":"ScalarFollower","switchTo":"ScalarDial","shape":"boneX","rotate":-60,"value":-45,"ease":"linear"}"#
             if let requested = stage.prepare(try call("apply_edit",["action_json":json])) {
-                let receipt = stage.receive(PreparedPlan(requested,project:stage.draft,at:0),requested:requested)
+                let receipt = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(requested, project: stage.draft, at: 0),requested:requested)
                 check(receipt["ok"] as? Bool == true && receipt["verify_with_inspect_smart_channel_stop"] as? Object != nil,
                       "scalar write gives exact readback address")
                 let finish = try call("finish_task",["outcome":"complete","note":"verified"])
@@ -1826,7 +1832,7 @@ extension StudioChatTests {
             }
             let removeJSON = #"{"preset":"smart_channel_remove","target":"ScalarPaint","switchTo":"ScalarDial","shape":"fillR","rotate":60,"text":"shape:0"}"#
             if let requested = removal.prepare(try call("apply_edit",["action_json":removeJSON])) {
-                let receipt = removal.receive(PreparedPlan(requested,project:removal.draft,at:0),requested:requested)
+                let receipt = AnimationAgent.Stage.receiving(&removal,prepared:PreparedPlan.baked(requested, project: removal.draft, at: 0),requested:requested)
                 check(receipt["ok"] as? Bool == true,"native scoped paint removal")
                 var wrong = scoped; wrong["scope"] = ""
                 let other = removal.read(try call("inspect_smart_channel_stop",wrong))
@@ -1857,7 +1863,7 @@ extension StudioChatTests {
             }
             let json = #"{"preset":"smart_record","target":"RecordedTake","switchTo":"RecordedDial","shape":"new","rotate":-60}"#
             if let requested = record.prepare(try call("apply_edit",["action_json":json])) {
-                let receipt = record.receive(PreparedPlan(requested,project:record.draft,at:0),requested:requested)
+                let receipt = AnimationAgent.Stage.receiving(&record,prepared:PreparedPlan.baked(requested, project: record.draft, at: 0),requested:requested)
                 check(receipt["ok"] as? Bool == true && receipt["verify_with_inspect_smart_record"] as? Object != nil,
                       "native recording replay accepts fresh driver identity")
                 let finish = try call("finish_task",["outcome":"complete","note":"verified"])
@@ -1881,7 +1887,7 @@ extension StudioChatTests {
                 }
                 let keyJSON = #"{"preset":"smart_driver","target":"RecordedDial","from":1,"rotate":-60,"ease":"linear"}"#
                 if let keyRequest = key.prepare(try call("apply_edit",["action_json":keyJSON])) {
-                    let write = key.receive(PreparedPlan(keyRequest,project:key.draft,at:0),requested:keyRequest)
+                    let write = AnimationAgent.Stage.receiving(&key,prepared:PreparedPlan.baked(keyRequest, project: key.draft, at: 0),requested:keyRequest)
                     check(write["ok"] as? Bool == true && write["verify_with_inspect_smart_driver_key"] as? Object != nil,
                           "native driver replay accepts newly allocated neutral and endpoint keys")
                     check(key.read(try call("inspect_smart_driver_key",["target":"RecordedDial","time":0]))["verified"] as? Bool == false &&
@@ -1984,8 +1990,8 @@ extension StudioChatTests {
                 let json = #"{"preset":"smart_shape","target":"ControlledLine","switchTo":"Dial","rotate":60,"value":1,"ease":"linear","text":"1,0,55"}"#
                 let write = try call("apply_edit",["action_json":json])
                 if let requested = stage.prepare(write) {
-                    let prepared = PreparedPlan(requested,project:stage.draft,at:0)
-                    let receipt = stage.receive(prepared,requested:requested)
+                    let prepared = PreparedPlan.baked(requested, project: stage.draft, at: 0)
+                    let receipt = AnimationAgent.Stage.receiving(&stage,prepared:prepared,requested:requested)
                     check(receipt["ok"] as? Bool == true &&
                           receipt["verify_with_inspect_smart_shape_stop"] as? Object != nil,
                           "corrective write returns exact native verification address")
@@ -2686,7 +2692,7 @@ extension StudioChatTests {
         check((try? audit.beginLiteralEdit(a)) == nil && audit.draft == source,"read-only cannot use native edit loop")
         var stage = AnimationAgent.Stage(project:source,goal:goal,at:0)
         let request = try stage.beginLiteralEdit(a)
-        let copy = PreparedPlan(request.plan,project:source,at:0)
+        let copy = PreparedPlan.baked(request.plan, project: source, at: 0)
         check((try? stage.verifyLiteralEdit(copy,request:request.plan,inspection:"inspect_project")) == nil &&
               stage.sealed() == nil,"a generic read cannot stand in for same-shot verification")
     }
@@ -2808,7 +2814,7 @@ extension StudioChatTests {
         }
         for rate in [(24,1),(30_000,1001),(120,1)] {
             let source = try base(rate.0,rate.1)
-            guard let q = PreparedPlan(exact,project:source,at:0).editedProject else {
+            guard let q = PreparedPlan.baked(exact, project: source, at: 0).editedProject else {
                 check(false,"numbered shot: missing native project \(rate)");continue
             }
             var only = source; only.camera = q.camera
@@ -2836,7 +2842,7 @@ extension StudioChatTests {
         for (input,first,last) in [("把第2镜改成缓慢拉远",1.45*1.12,1.45),("把第2镜改成定镜",1.25,1.25),
                                    ("单镜构图 第2镜 移到中心400,205 倍率1.5",1.25,1.5)] {
             let local = try await builtin(input,p)
-            let q = PreparedPlan(local,project:p,at:0).editedProject
+            let q = PreparedPlan.baked(local, project: p, at: 0).editedProject
             check(q.map { abs($0.camera.zoom.value(at:1)-first) < 1e-8 &&
                 abs($0.camera.zoom.value(at:47/24)-last) < 1e-8 } == true,"numbered shot: \(input)")
             if input.hasPrefix("单镜") {
@@ -2858,7 +2864,7 @@ extension StudioChatTests {
             let scoped = try StudioBridge.scopedPlan("{\"actions\":["+actionJSON+"]}")
             check(local.actions == scoped.actions && StudioActions.checkedModelPlan(scoped,prompt:input).actions == scoped.actions,
                   "numbered shot: new mode exact local and model contract")
-            guard let q = PreparedPlan(local,project:p,at:0).editedProject else {
+            guard let q = PreparedPlan.baked(local, project: p, at: 0).editedProject else {
                 check(false,"numbered shot: new mode failed native edit");continue
             }
             var expected = p; expected.camera = q.camera
@@ -2899,7 +2905,7 @@ extension StudioChatTests {
         check((try? StudioBridge.scopedPlan("{\"actions\":["+missing+"]}")) == nil,
               "numbered shot: missing initial zoom cannot default")
         let invalidPath = try await builtin("单镜构图 第2镜 起点中心1,1 倍率2 终点中心400,205 倍率1.5",p)
-        check(PreparedPlan(invalidPath,project:p,at:0).editedProject == nil,"numbered shot: invalid opening composition rejected")
+        check(PreparedPlan.baked(invalidPath, project: p, at: 0).editedProject == nil,"numbered shot: invalid opening composition rejected")
         // Native auto-fit: moving subject, fixed safe viewport, exact request.
         var fitted = p
         let bounds = Rect(minX:480,minY:130,maxX:540,maxY:190)
@@ -2914,7 +2920,7 @@ extension StudioChatTests {
             check(action.shape == "fit" && action.switchTo == "FitActor" && action.value == 20,
                   "shot fit: exact local action")
             check((shot.fitOutsideCount(action,in:fitted) ?? 0) > 0,"shot fit: original clipping")
-            if let fixed = PreparedPlan(fitPlan,project:fitted,at:0).editedProject,
+            if let fixed = PreparedPlan.baked(fitPlan, project: fitted, at: 0).editedProject,
                let next = StudioShotFraming.Shot(2,in:fixed) {
                 var only = fitted; only.camera = fixed.camera
                 check(fixed == only && next.fitOutsideCount(action,in:fixed) == 0,"shot fit: all frames safe, camera only")
@@ -2938,8 +2944,8 @@ extension StudioChatTests {
             let fitJSON = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"fit","switchTo":"FitActor","value":20}"#
             let write = try StudioToolCall(id:"fit-write",name:"apply_edit",arguments:["action_json":fitJSON])
             if let requested = stage.prepare(write) {
-                let prepared = PreparedPlan(requested,project:stage.draft,at:0)
-                _ = stage.receive(prepared,requested:requested)
+                let prepared = PreparedPlan.baked(requested, project: stage.draft, at: 0)
+                _ = AnimationAgent.Stage.receiving(&stage,prepared:prepared,requested:requested)
                 let afterFit = stage.read(read)
                 check(afterFit["fit_verified"] as? Bool == true && afterFit["fit_outside_frames"] as? Int == 0,
                       "shot fit: native post-edit receipt")
@@ -2959,8 +2965,10 @@ extension StudioChatTests {
         skinned.bones.append(bone); skinned.layers.append(skinLayer)
         let early = StudioShotFraming.framingBounds(skinLayer.id,pose:Pose(project:skinned,time:p.frameClock.seconds(24)))
         let late = StudioShotFraming.framingBounds(skinLayer.id,pose:Pose(project:skinned,time:p.frameClock.seconds(47)))
-        check(early.map { abs($0.minX-480)<1e-6 } == true &&
-              late.map { abs($0.minX-540)<1e-6 } == true,"framing: evaluated rigid bone moves vector bounds")
+        // The evaluated drawing includes its default stroke, hence the 1 px outset.
+        check(early.map { abs($0.minX-479)<1e-6 && $0.width == 62 && $0.height == 62 } == true &&
+              late.map { abs($0.minX-539)<1e-6 && $0.width == 62 && $0.minY == early?.minY && $0.maxY == early?.maxY } == true,
+              "framing: evaluated rigid bone moves vector bounds")
         let skinGoal = "单镜构图 第2镜 自动适配 FitSkinned 边距20"
         if let action = StudioShotFraming.command(skinGoal),let shot = StudioShotFraming.Shot(2,in:skinned) {
             check((shot.fitOutsideCount(action,in:skinned) ?? 0)>0,"framing: detects bone-driven clipping")
@@ -3013,7 +3021,7 @@ extension StudioChatTests {
                 let json = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"follow","switchTo":"FitRunner","value":20}"#
                 let call = try StudioToolCall(id:"follow-write",name:"apply_edit",arguments:["action_json":json])
                 if let requested = stage.prepare(call) {
-                    let result = stage.receive(PreparedPlan(requested,project:stage.draft,at:0),requested:requested)
+                    let result = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(requested, project: stage.draft, at: 0),requested:requested)
                     let after = stage.read(read)
                     check(result["ok"] as? Bool == true && after["fit_verified"] as? Bool == true,
                           "shot follow: native edit and replay verification")
@@ -3051,7 +3059,7 @@ extension StudioChatTests {
             let json = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"smoothFollow","switchTo":"SmoothActor","value":20}"#
             let call = try StudioToolCall(id:"smooth-write",name:"apply_edit",arguments:["action_json":json])
             if let requested = stage.prepare(call) {
-                let result = stage.receive(PreparedPlan(requested,project:stage.draft,at:0),requested:requested)
+                let result = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(requested, project: stage.draft, at: 0),requested:requested)
                 let after = stage.read(read)
                 check(result["ok"] as? Bool == true && after["fit_verified"] as? Bool == true &&
                       after["fit_motion_bounds_xy"] as? [Double] == before["fit_motion_bounds_xy"] as? [Double],
@@ -3091,7 +3099,7 @@ extension StudioChatTests {
             let json = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"denseSmoothFollow","switchTo":"SmoothActor","value":20}"#
             let call = try StudioToolCall(id:"dense-write",name:"apply_edit",arguments:["action_json":json])
             if let requested = stage.prepare(call) {
-                let result = stage.receive(PreparedPlan(requested,project:stage.draft,at:0),requested:requested)
+                let result = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(requested, project: stage.draft, at: 0),requested:requested)
                 let after = stage.read(read)
                 check(result["ok"] as? Bool == true && after["fit_verified"] as? Bool == true &&
                       stage.draft.camera == camera,"dense follow: exact native Agent edit and verification")
@@ -3138,7 +3146,7 @@ extension StudioChatTests {
                   "shot fit pair: Chinese delimiter canonicalized")
             let initial = shot.fitCoverage(action,in:pair)
             check(initial?.targetOutsideFrames.count == 2 && (initial?.outsideFrames ?? 0) > 0,"shot fit pair: both measured")
-            if let fixed = PreparedPlan(pairPlan,project:pair,at:0).editedProject,let next = StudioShotFraming.Shot(2,in:fixed) {
+            if let fixed = PreparedPlan.baked(pairPlan, project: pair, at: 0).editedProject,let next = StudioShotFraming.Shot(2,in:fixed) {
                 var only = pair; only.camera = fixed.camera
                 let coverage = next.fitCoverage(action,in:fixed)
                 check(fixed == only && coverage?.outsideFrames == 0 && coverage?.targetOutsideFrames == [0,0],
@@ -3163,7 +3171,7 @@ extension StudioChatTests {
             let json = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"fit","switchTo":"FitActor,FitPartner","value":20}"#
             let call = try StudioToolCall(id:"pair-write",name:"apply_edit",arguments:["action_json":json])
             if let requested = stage.prepare(call) {
-                let result = stage.receive(PreparedPlan(requested,project:stage.draft,at:0),requested:requested)
+                let result = AnimationAgent.Stage.receiving(&stage,prepared:PreparedPlan.baked(requested, project: stage.draft, at: 0),requested:requested)
                 check(result["ok"] as? Bool == true,"shot fit pair: native Agent write")
                 let afterPair = stage.read(read)
                 check(afterPair["fit_verified"] as? Bool == true && afterPair["fit_target_outside_frames"] as? [Int] == [0,0],
@@ -3223,7 +3231,7 @@ extension StudioChatTests {
         check(StudioShotFraming.Shot.fitComposition(Rect(minX:5,minY:120,maxX:40,maxY:180),width:640,height:360,margin:20) != nil,
               "shot fit: near-edge subject has feasible composition")
         let crop = try await builtin("单镜构图 第2镜 移到中心1,1 倍率2",p)
-        check(PreparedPlan(crop,project:p,at:0).editedProject == nil,"numbered shot: no out-of-canvas move")
+        check(PreparedPlan.baked(crop, project: p, at: 0).editedProject == nil,"numbered shot: no out-of-canvas move")
         let corrupt:[(inout Project)->Void] = [
             { $0.markers?.remove(at:1) }, { $0.markers?.remove(at:2) },
             { $0.camera.y.keys[4].easing = .segmentStep },
@@ -3543,7 +3551,7 @@ extension StudioChatTests {
         }
         var broken = p
         broken.filmMaster?.sources[0] = .init(name:"SECRET_CORRUPT",frames:96,hasAudio:false,pack:Data([1]))
-        check(PreparedPlan(exact,project:broken,at:0).editedProject == nil,"picture retake: corrupted staged bytes refused")
+        check(PreparedPlan.baked(exact, project: broken, at: 0).editedProject == nil,"picture retake: corrupted staged bytes refused")
         let stale = AppModel(); stale.project = p
         await stale.sendChat(goal)
         if let review = stale.pendingStudioReview {
@@ -3754,7 +3762,7 @@ extension StudioChatTests {
         check(local.project == p && local.pendingStudioReview == nil && !local.history.canUndo,"sound take cancel")
         for input in ["母片换声音 镜2 源1 入2帧","母片换声音 镜2 源1 入26帧","母片换声音 镜2 源0 入24帧"] {
             let parsed = try await builtin(input,p)
-            check(PreparedPlan(parsed,project:p,at:0).editedProject == nil,"sound take: no J/L handles or sound")
+            check(PreparedPlan.baked(parsed, project: p, at: 0).editedProject == nil,"sound take: no J/L handles or sound")
         }
         var stale = preview.proposed
         do {
@@ -3762,7 +3770,7 @@ extension StudioChatTests {
             check(false,"sound take: extension exceeds verified audio duration")
         } catch { check(stale == preview.proposed,"sound take: failed trim atomic") }
         var muted = p; try muted.masterSound(at:1,gain:0,lead:3,tail:5,fadeIn:3,fadeOut:4)
-        check(PreparedPlan(exact,project:muted,at:0).editedProject == nil,"sound take: don't secretly unmute a cut")
+        check(PreparedPlan.baked(exact, project: muted, at: 0).editedProject == nil,"sound take: don't secretly unmute a cut")
         let scene:Step = ("inspect_project",["kind":"scene","page":1])
         let find:Step = ("find_capabilities",["query":id,"page":1])
         let describe:Step = ("describe_tool",["id":id,"page":1])
@@ -3925,7 +3933,7 @@ extension StudioChatTests {
             let base = rate == (24,1) ? p : try project(rate.0,rate.1)
             let backwards = try await builtin("母片滚动切点 镜2 前移6帧",base)
             for delta in [6,-6] {
-                let tx = PreparedPlan(delta > 0 ? literal : backwards,project:base,at:0)
+                let tx = PreparedPlan.baked(delta > 0 ? literal : backwards, project: base, at: 0)
                 guard let rolled = tx.editedProject, let old = base.filmMaster, let new = rolled.filmMaster else {
                     check(false,"roll did not produce proposal \(rate) \(delta)");continue
                 }
@@ -3946,7 +3954,7 @@ extension StudioChatTests {
         }
         for bad in ["母片滚动切点 镜4 后移1帧","母片滚动切点 镜2 后移20帧","母片滚动切点 镜2 前移22帧"] {
             let local = try await builtin(bad,p)
-            check(PreparedPlan(local,project:p,at:0).editedProject == nil,"roll zero-length or final cut refused")
+            check(PreparedPlan.baked(local, project: p, at: 0).editedProject == nil,"roll zero-length or final cut refused")
         }
         let local = AppModel(); local.project = p; local.plannerKind = .cloud
         await local.sendChat("检查母片切点 镜2")
@@ -4131,7 +4139,7 @@ extension StudioChatTests {
             let base = rate == (24,1) ? p : try make(rate.0,rate.1)
             let backwards = try await builtin("母片滑移镜头 镜2 前移6帧",base)
             for delta in [-6,6] {
-                let candidate = PreparedPlan(delta > 0 ? exact : backwards,project:base,at:0)
+                let candidate = PreparedPlan.baked(delta > 0 ? exact : backwards, project: base, at: 0)
                 guard let q = candidate.editedProject, let a = base.filmMaster, let b = q.filmMaster else {
                     check(false,"slide \(rate) needs native review (\(candidate.failure ?? ""))");continue
                 }
@@ -4154,7 +4162,7 @@ extension StudioChatTests {
         }
         for bad in ["母片滑移镜头 镜4 后移1帧","母片滑移镜头 镜2 后移20帧","母片滑移镜头 镜2 前移12帧"] {
             let invalid = try await builtin(bad,p)
-            check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"slide needs all three nonempty candidates")
+            check(PreparedPlan.baked(invalid, project: p, at: 0).editedProject == nil,"slide needs all three nonempty candidates")
         }
         let local = AppModel(); local.project = p; local.plannerKind = .cloud
         await local.sendChat("检查母片滑移 镜2")
@@ -4353,7 +4361,7 @@ extension StudioChatTests {
             let base = rate == (24,1) ? p : try make(rate.0,rate.1)
             let backwards = try await builtin("母片滑动素材 镜2 前移6帧",base)
             for delta in [-6,6] {
-                let candidate = PreparedPlan(delta > 0 ? exact : backwards,project:base,at:0)
+                let candidate = PreparedPlan.baked(delta > 0 ? exact : backwards, project: base, at: 0)
                 guard let q = candidate.editedProject, let a = base.filmMaster, let b = q.filmMaster else {
                     check(false,"slip \(rate) needs native review (\(candidate.failure ?? ""))");continue
                 }
@@ -4369,11 +4377,11 @@ extension StudioChatTests {
         }
         for bad in ["母片滑动素材 镜5 后移1帧","母片滑动素材 镜2 后移92帧","母片滑动素材 镜2 前移21帧"] {
             let invalid = try await builtin(bad,p)
-            check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"slip needs available linked sources")
+            check(PreparedPlan.baked(invalid, project: p, at: 0).editedProject == nil,"slip needs available linked sources")
         }
         for good in ["母片滑动素材 镜1 后移1帧","母片滑动素材 镜4 前移1帧"] {
             let firstOrLast = try await builtin(good,p)
-            check(PreparedPlan(firstOrLast,project:p,at:0).editedProject != nil,"slip allowed at first/last slot")
+            check(PreparedPlan.baked(firstOrLast, project: p, at: 0).editedProject != nil,"slip allowed at first/last slot")
         }
         // A different picture may hide a missing original sound source.
         // Do not approve a slip that the master exporter cannot resolve.
@@ -4666,7 +4674,7 @@ extension StudioChatTests {
         var expected:Project?
         for rate in [(24,1),(30_000,1001),(120,1)] {
             let base = rate == (24,1) ? p : try fixture(rate)
-            let result = PreparedPlan(exact,project:base,at:0)
+            let result = PreparedPlan.baked(exact, project: base, at: 0)
             guard let compact = result.editedProject, let a = base.filmMaster, let b = compact.filmMaster else {
                 check(false,"extract missing \(rate) proposal: \(result.failure ?? "")");continue
             }
@@ -4973,7 +4981,7 @@ extension StudioChatTests {
         var expected:Project?
         for rate in [(24,1),(30_000,1001),(120,1)] {
             let base = rate == (24,1) ? p : try fixture(rate)
-            let result = PreparedPlan(exact,project:base,at:0)
+            let result = PreparedPlan.baked(exact, project: base, at: 0)
             guard let changed = result.editedProject, let a = base.filmMaster, let b = changed.filmMaster else {
                 check(false,"overwrite missing \(rate) proposal: \(result.failure ?? "")");continue
             }
@@ -5387,7 +5395,7 @@ extension StudioChatTests {
         var expected:Project?
         for rate in [(24,1),(30_000,1001),(120,1)] {
             let base = rate == (24,1) ? p : try fixture(rate)
-            let result = PreparedPlan(exact,project:base,at:0)
+            let result = PreparedPlan.baked(exact, project: base, at: 0)
             guard let changed = result.editedProject, let a = base.filmMaster, let b = changed.filmMaster else {
                 check(false,"relocation missing \(rate) proposal: \(result.failure ?? "")");continue
             }
@@ -5613,7 +5621,7 @@ extension StudioChatTests {
         var expected:Project?
         for rate in [(24,1),(30_000,1001),(120,1)] {
             let base = rate == (24,1) ? p : try fixture(rate)
-            let result = PreparedPlan(exact,project:base,at:0)
+            let result = PreparedPlan.baked(exact, project: base, at: 0)
             guard let changed = result.editedProject, let a = base.filmMaster, let b = changed.filmMaster else {
                 check(false,"insert missing \(rate) proposal: \(result.failure ?? "")");continue
             }
@@ -5947,7 +5955,7 @@ extension StudioChatTests {
         var expected:Project?
         for rate in [(24,1),(30_000,1001),(120,1)] {
             let base = rate == (24,1) ? p : try fixture(rate)
-            let result = PreparedPlan(exact,project:base,at:0)
+            let result = PreparedPlan.baked(exact, project: base, at: 0)
             guard let compact = result.editedProject, let a = base.filmMaster, let b = compact.filmMaster else {
                 check(false,"lift missing \(rate) proposal: \(result.failure ?? "")");continue
             }
@@ -6403,19 +6411,19 @@ extension StudioChatTests {
             check(review?.proposed == expected,"source edit independent of playhead at \(clock) \(prepared.report.items.map(\.status))")
         }
         for clock in [720.1,3600.1] {
-            let prepared = PreparedPlan(batch,project:p,at:clock)
+            let prepared = PreparedPlan.baked(batch, project: p, at: clock)
             check(StudioReview(prepared,original:p,epoch:UUID(),revision:0,request:goal,at:clock,inChat:true,wasPlaying:false) == nil,
                   "playhead outside current reel is refused")
         }
         var invalid = batch
         invalid.actions[0].from = 1.1
-        check(PreparedPlan(invalid,project:p,at:601).editedProject == nil,"out-of-source local time cannot spill onto the reel")
+        check(PreparedPlan.baked(invalid, project: p, at: 601).editedProject == nil,"out-of-source local time cannot spill onto the reel")
         for op in ["instance_action","retarget_action","save_action","link_action","refresh_action","apply_action","camera_move"] {
             check(!StudioRegistry.supportsLongReel(op),"late source exception cannot grant "+op)
         }
         var mixed = batch
         mixed.actions.append(try PlanParser.parse(#"[{"preset":"camera_move","duration":1,"moveX":20,"moveY":0,"size":1}]"#).actions[0])
-        check(PreparedPlan(mixed,project:p,at:601).editedProject == nil,"late mixed motion cannot commit an edited prefix")
+        check(PreparedPlan.baked(mixed, project: p, at: 601).editedProject == nil,"late mixed motion cannot commit an edited prefix")
         var dirty = changedKey; dirty.duration += 1
         check(!StudioActionEdit.key.verifiedSourceChange(batch.actions[0],before:p,after:dirty),"source witness fails on timeline expansion")
         dirty = changedKey; dirty.actionInstances?[0].muted = true
@@ -6563,7 +6571,7 @@ extension StudioChatTests {
                   "fixed placement interval independent of playhead \(clock): \(prepared.report.items.map(\.status))")
         }
         for clock in [720.1,3600.1] {
-            check(PreparedPlan(batch,project:p,at:clock).editedProject == nil,"late placement gate refuses clock \(clock) beyond current reel")
+            check(PreparedPlan.baked(batch, project: p, at: clock).editedProject == nil,"late placement gate refuses clock \(clock) beyond current reel")
         }
         for clause in ["动作引用 晚段 权重 0.2","动作引用 晚段 上移","动作引用 晚段 重复 2",
                        "动作引用 晚段 区间 610秒到611秒","动作引用 晚段 独立为 私用","动作引用 不存在 暂停",
@@ -6571,13 +6579,13 @@ extension StudioChatTests {
             guard let notAllowed = StudioPhrases.plan(clause), !notAllowed.actions.isEmpty else {
                 check(false,"refusal fixture parses \(clause)"); continue
             }
-            check(PreparedPlan(notAllowed,project:p,at:601).editedProject == nil,"late edit refuses \(clause)")
+            check(PreparedPlan.baked(notAllowed, project: p, at: 601).editedProject == nil,"late edit refuses \(clause)")
         }
         var beyond = p; beyond.actionInstances?[2].duration = 180
-        check(PreparedPlan(batch,project:beyond,at:601).editedProject == nil,"already out-of-reel placement cannot be edited by this route")
+        check(PreparedPlan.baked(batch, project: beyond, at: 601).editedProject == nil,"already out-of-reel placement cannot be edited by this route")
         var mixed = batch
         mixed.actions.append(try PlanParser.parse(#"[{"preset":"camera_move","duration":1,"moveX":20,"moveY":0,"size":1}]"#).actions[0])
-        check(PreparedPlan(mixed,project:p,at:601).editedProject == nil,"ordinary motion still can't commit late with a valid edit prefix")
+        check(PreparedPlan.baked(mixed, project: p, at: 601).editedProject == nil,"ordinary motion still can't commit late with a valid edit prefix")
         let scene:Step = ("inspect_project",["kind":"scene","page":1])
         func address(_ item:ActionInstance, source:UUID? = nil, stop:Double? = nil) -> String {
             "\(item.id.uuidString):\((source ?? item.clipID).uuidString):\(String(item.start.bitPattern,radix:16)):\(String((stop ?? item.end).bitPattern,radix:16))"
@@ -6781,7 +6789,7 @@ extension StudioChatTests {
         }
         var mixed = plan
         mixed.actions += StudioPhrases.plan("应用图层组合 白天")?.actions ?? []
-        check(PreparedPlan(mixed,project:p,at:0).editedProject == nil &&
+        check(PreparedPlan.baked(mixed, project: p, at: 0).editedProject == nil &&
               StudioActions.checkedModelPlan(plan,prompt:"分析已有图层组合").actions.isEmpty,
               "preset update is standalone and a model cannot infer overwrite from analysis")
 
@@ -7169,7 +7177,7 @@ extension StudioChatTests {
                   review.proposed.layers.last?.boundBoneIDs == [copy.id] &&
                   review.proposed.rigSetList.first?.activeRoot(at:0.5) == copy.id,
                   prefix+" single declared frame, checked copy, independent bindings and preview")
-            let replay = PreparedPlan(review.plan,project:p,at:0)
+            let replay = PreparedPlan.baked(review.plan, project: p, at: 0)
             var forged = review.plan, untouched = p
             forged.clearFirst = true
             let rejected = ActionApplier.apply(forged,to:&untouched,at:0)
@@ -7263,8 +7271,8 @@ extension StudioChatTests {
             }
             var mixed = plan; mixed.actions.append(a)
             var cleared = plan; cleared.clearFirst = true
-            check(PreparedPlan(mixed,project:source,at:0).editedProject == nil &&
-                  PreparedPlan(cleared,project:source,at:0).editedProject == nil &&
+            check(PreparedPlan.baked(mixed, project: source, at: 0).editedProject == nil &&
+                  PreparedPlan.baked(cleared, project: source, at: 0).editedProject == nil &&
                   StudioActions.checkedModelPlan(plan,prompt:commands[(index+1)%commands.count]).actions.isEmpty &&
                   StudioActions.checkedModelPlan(plan,prompt:"看看主角").actions.isEmpty,
                   "no clearing, added actions or invented edits")

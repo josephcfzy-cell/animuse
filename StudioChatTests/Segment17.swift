@@ -234,10 +234,10 @@ extension StudioChatTests {
         }
         var invalid = expected
         invalid.actions[2].value = 73.5
-        let tx = PreparedPlan(invalid,project:base,at:0)
+        let tx = PreparedPlan.baked(invalid, project: base, at: 0)
         check(tx.editedProject == nil && tx.effects.isEmpty && tx.failure != nil,"T09-20 malformed seed rolls back previous operations")
         invalid = expected; invalid.actions[1].y = 2.5
-        let bad = PreparedPlan(invalid,project:base,at:0)
+        let bad = PreparedPlan.baked(invalid, project: base, at: 0)
         check(bad.editedProject == nil && bad.effects.isEmpty && bad.failure != nil,"T09-20 forward cycle rejected atomically")
         if failures.count == failed {
             print("PASS T09 AI20: \(total-initial) checks; native draft and both production controllers, two mocked model adapters, precise readback, cancel/stale/undo, saved HTML and SVG.")
@@ -269,7 +269,7 @@ extension StudioChatTests {
         for count in [-1.0,0,1.5,129] {
             var bad = exact
             bad.actions[0].value = count
-            check(PreparedPlan(bad,project:base,at:0).editedProject == nil,"stagger invalid count \(count)")
+            check(PreparedPlan.baked(bad, project: base, at: 0).editedProject == nil,"stagger invalid count \(count)")
         }
         var substituted = exact
         substituted.actions[0].shape = "linear"; substituted.actions[0].value = 0
@@ -339,8 +339,8 @@ extension StudioChatTests {
         check(rejected.prepare(wrong) == nil && rejected.draft == base,"Agent cannot swap stagger count")
         let write = try call("apply_edit",["action_json":staggerAction])
         guard let plan = stage.prepare(write) else { check(false,"Agent stagger preparation"); return }
-        let proposal = PreparedPlan(plan,project:stage.draft,at:0)
-        let receipt = stage.receive(proposal,requested:plan)
+        let proposal = PreparedPlan.baked(plan, project: stage.draft, at: 0)
+        let receipt = AnimationAgent.Stage.receiving(&stage,prepared:proposal,requested:plan)
         check(receipt["ok"] as? Bool == true && stage.draft == expected && !stage.checkedAfterEdit,
               "Agent native result, still needs inspection")
         let after = stage.read(read)
@@ -464,8 +464,8 @@ extension StudioChatTests {
         check(refused.prepare(wrong) == nil && refused.draft == base,"Agent cannot swap rebound target")
         let write = try call("apply_edit",["action_json":raw])
         guard let plan = stage.prepare(write) else { check(false,"Agent rebound preparation"); return }
-        let prepared = PreparedPlan(plan,project:stage.draft,at:0)
-        let edit = stage.receive(prepared,requested:plan)
+        let prepared = PreparedPlan.baked(plan, project: stage.draft, at: 0)
+        let edit = AnimationAgent.Stage.receiving(&stage,prepared:prepared,requested:plan)
         check(edit["verify_with_inspect_curve_rebound"] as? [String:String] == ["group":"水青"] &&
               stage.draft == expected,"rebound receipt returns exact address")
         let state = stage.read(sample)
