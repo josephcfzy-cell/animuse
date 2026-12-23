@@ -68,6 +68,7 @@ enum ArtTurn {
         let head:String,coat:String,rows:[Row]
         var seams:[NativeArtSeam]?=nil
         var quarter:Quarter?=nil
+        var badgeLock:Bool?=nil // host opt-in only when the canonical source actually exposes a distinct garment badge
         static let contract="""
         Redesign this ORIGINAL CHARACTER at the specified angle, not by copying or flipping its paths. Return JSON only:
         {"head":"source head/hair part id","coat":"source main costume/torso id","rows":[{"id":"existing semantic id","x":50,"y":35,"direction":"target landmarks in pixels, visible shape, local registration and line of sight"}]}.
@@ -90,6 +91,9 @@ enum ArtTurn {
                 return .init(id:row.id,name:old?.name ?? target.label+"细节",direction:row.direction,x:row.x,y:row.y)
             }
             let kept=Set(rows.map(\.id)), proposed=seams ?? []
+            if badgeLock==true {
+                guard [.front,.quarter].contains(target),kept.contains("identity-mark"),ids.contains("identity-mark"),head != "identity-mark",coat != "identity-mark" else {throw ArtStudio.Problem("已核验的衣装身份标记必须保留原独立部件。")}
+            }
             if target == .quarter {guard let quarter else {throw ArtStudio.Problem("三分之四转面缺少近远眼/鼻部实画核验计划。")};try quarter.validate(kept)}
             else if quarter != nil {throw ArtStudio.Problem("非三分之四目标不能附加该视角的眼鼻核验。")}
             for original in source.plan.seams ?? [] {
@@ -195,6 +199,55 @@ enum ArtTurn {
             return .init(box:b,shape:bits,colors:colors)
         }
     }
+    // Positive evidence from BOTH canonical and target documents. Count only the actual
+    // topmost solid badge pixels that differ from the directly underlying garment paint;
+    // a detached sticker, colour name, hidden mark, or bare rectangle bounds do not count.
+    struct Badge {
+        let x:Double,y:Double,area:Double,bits:[Bool],pigments:[Paint:Int]
+        var swatches:[Paint] {pigments.keys.sorted{a,b in let i=pigments[a]!,j=pigments[b]!;return i==j ? a.hex<b.hex:i>j}}
+        var guide:String {"Source identity-mark on coat: normalized horizontal offset from middle "+String(Int(x*100))+"%; height from top "+String(Int(y*100))+"%; visible contrast colours "+swatches.prefix(3).map(\.hex).joined(separator:",")+". Preserve its garment side, relative height, silhouette and dominant contrast. Do not mirror the mark or redraw it as a loose prop."}
+        func agrees(_ b:Self)->Bool {
+            guard bits.count==144,b.bits.count==144,x*b.x>0,abs(x)>=0.075,abs(b.x)>=0.035,abs(y-b.y)<=0.18,area>0,
+                  (0.32...2.8).contains(b.area/area),let old=swatches.first,let now=b.swatches.first,old.near(now) else {return false}
+            let intersection=zip(bits,b.bits).filter{$0.0 && $0.1}.count,union=zip(bits,b.bits).filter{$0.0 || $0.1}.count
+            guard union>0,Double(intersection)/Double(union)>=0.46 else{return false}
+            let total=pigments.values.reduce(0,+),newTotal=b.pigments.values.reduce(0,+)
+            // An important secondary pigment cannot be replaced by one stray pixel.
+            return swatches.prefix(3).allSatisfy {ink in
+                (pigments[ink] ?? 0)*5<total || b.pigments.filter{ink.near($0.key)}.values.reduce(0,+)*10>=newTotal
+            }
+        }
+    }
+    static func measureBadge(_ stack:Stack,coat:String)throws->Badge {
+        guard let row=stack.sheets.first(where:{$0.id=="identity-mark"}),let body=stack.sheets.first(where:{$0.id==coat}),row.id != body.id,
+              row.bounds.width>=5,row.bounds.height>=5,body.bounds.width>=10,body.bounds.height>=10 else {throw ArtStudio.Problem("无足够大的独立衣装身份标记。")}
+        var budget=1_200_000,bits=[Bool](),colors=[Paint:Int](),x=0.0,y=0.0,count=0
+        for j in 0..<12 {for i in 0..<12 {
+            let p=Vec2(row.bounds.minX+row.bounds.width*(Double(i)+0.5)/12,row.bounds.minY+row.bounds.height*(Double(j)+0.5)/12)
+            func covers(_ plane:Plane)throws->Bool {
+                guard plane.bounds.contains(p) else{return false}
+                budget-=plane.loops.reduce(1){$0+$1.count}
+                guard budget>=0 else {throw ArtStudio.Problem("身份标记对照超出本机几何预算。")}
+                return plane.covers(p)
+            }
+            var top:Paint?,confirmed=false
+            for layer in stack.sheets.reversed() where layer.bounds.contains(p) {
+                if let clip=layer.clip,try !clip.contains(where:covers) {continue}
+                guard let hit=try layer.ink.reversed().first(where:covers) else {continue}
+                guard let color=hit.paint else {break}
+                if let marker=top {
+                    if layer.id==coat && !marker.near(color) {confirmed=true;colors[marker,default:0]+=1;x+=p.x;y+=p.y;count+=1}
+                    break
+                }
+                guard layer.id==row.id else {break};top=color
+            }
+            bits.append(confirmed)
+        }}
+        guard count>=13 else {throw ArtStudio.Problem("身份标记没有足够可见且与实际衣料形成对比的像素。")}
+        let cx=(x/Double(count)-body.bounds.center.x)/body.bounds.width,cy=(y/Double(count)-body.bounds.minY)/body.bounds.height
+        guard abs(cx)>=0.035,abs(cx)<=0.55,(0...1).contains(cy) else {throw ArtStudio.Problem("身份标记缺少可辨认的衣装侧别或高度。")}
+        return Badge(x:cx,y:cy,area:Double(count)/144*row.bounds.width*row.bounds.height/(body.bounds.width*body.bounds.height),bits:bits,pigments:colors)
+    }
     static func inputs(_ source:ArtStudio.Draft,_ angle:Angle,stack:Stack,part:String?=nil)throws->String {
         var out=["Original \(angle.rawValue) model-authored sheet, canonical identity: "+source.plan.name,
                  "Art direction: "+source.plan.look,"Design palette: "+source.plan.palette.joined(separator:",")];
@@ -219,6 +272,11 @@ enum ArtTurn {
         guard target != angle else {throw ArtStudio.Problem("相同视角不是转面。")}
         let other=try Stack(master)
         if target == .quarter {guard let q=layout.quarter else {throw ArtStudio.Problem("未取得三分之四眼鼻结构。")};try q.validate(Set(master.partIDs));try q.verify(other,head:layout.head)}
+        if layout.badgeLock==true {
+            guard [.front,.quarter].contains(angle),[.front,.quarter].contains(target) else {throw ArtStudio.Problem("该角度不能核验身份标记的同侧投影。")}
+            let original=try measureBadge(source,coat:layout.coat)
+            guard let current=try? measureBadge(other,coat:layout.coat),original.agrees(current) else {throw Fault(id:"identity-mark",note:"与原创母版相比，衣装标记的真实承托/侧别、颜色、局部形状、相对高度或面积不符。"+original.guide)}
+        }
         let base=try [source.sample(layout.head),source.sample(layout.coat)]
         let made=try [layout.head,layout.coat].map{id in do{return try other.sample(id)} catch {throw Fault(id:id,note:"转面中的身份部件 "+id+" 没有足够可见原色与轮廓。")}}
         func ratio(_ a:Double,_ b:Double)->Double {a/max(0.001,b)}

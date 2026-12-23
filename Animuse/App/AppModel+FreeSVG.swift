@@ -26,31 +26,57 @@ extension ArtStudioRender {
     }
     // Read only the complete generated master; render leave-one-group-out controls locally.
     // No additional image is sent to the model. At most seven 600x800 readbacks per check.
-    func studyFigureFault(_ master:FreeSVGStudio.Master)throws->FreeSVGStudio.FigureGuide.Fault? {
-        guard let guide=master.plan.figure else {return nil}
+    struct FigureMeasurement {
+        let fault:FreeSVGStudio.FigureGuide.Fault?
+        var proven:Set<String> = []
+        var reveals:[String:[UInt8]] = [:] // temporary local controls, never encoded or uploaded
+    }
+    func studyFigureFault(_ master:FreeSVGStudio.Master)throws->FigureMeasurement {
+        typealias S=FreeSVGStudio
+        guard let guide=master.plan.figure else {return .init(fault:nil)}
         try guide.validate(parts:master.plan.groups.map(\.id),format:master.plan.format)
         let w=600,h=800
-        guard let engine=renderer ?? Renderer.make(),engine.setupError==nil else {throw FreeSVGStudio.Problem("人物结构核验需要可用的本机渲染器。")}
+        guard let engine=renderer ?? Renderer.make(),engine.setupError==nil else {throw S.Problem("人物结构核验需要可用的本机渲染器。")}
         renderer=engine
         func render(_ p:Project)throws->[UInt8] {
             try Task.checkCancellation();engine.prepare(project:p)
-            guard let bytes=engine.renderBGRA(project:p,time:0,width:w,height:h),bytes.count==w*h*4 else {throw FreeSVGStudio.Problem("不能核验结构像素，不将草稿标为通过。")}
+            guard let bytes=engine.renderBGRA(project:p,time:0,width:w,height:h),bytes.count==w*h*4 else {throw S.Problem("不能核验结构像素，不将草稿标为通过。")}
             return bytes
         }
-        let full=try render(master.project())
-        var hits=[String:FreeSVGStudio.FigureGuide.Hit]()
-        for id in Set(guide.marks.map(\.group)).sorted() {
-            let control=master.groups.count==1 ? [UInt8](repeating:0,count:full.count) : try render(master.project(omitting:id))
-            for mark in guide.marks where mark.group==id {
-                if let hit=try FreeSVGStudio.FigureGuide.locate(mark,full:full,without:control,w:w,h:h) {hits[mark.role]=hit}
+        let full=try render(master.project()),covers=guide.pose?.overlaps ?? []
+        let marks=Dictionary(uniqueKeysWithValues:guide.marks.map{($0.role,$0)}),hidden=Set(covers.map(\.role))
+        let needed=Set(covers.compactMap{marks[$0.role]?.group}).union(covers.map(\.front))
+        var hits=[String:S.FigureGuide.Hit](),singles=[String:[UInt8]]()
+        let clear=[UInt8](repeating:0,count:full.count)
+        for id in Set(guide.marks.map(\.group)).union(needed).sorted() {
+            let control=master.groups.count==1 ? clear : try render(master.project(omitting:id))
+            if needed.contains(id) {singles[id]=control}
+            for mark in guide.marks where mark.group==id && !hidden.contains(mark.role) {
+                if let hit=try S.FigureGuide.locate(mark,full:full,without:control,w:w,h:h) {hits[mark.role]=hit}
             }
         }
-        return guide.diagnose(hits,w:w,h:h)
+        var proven=Set<String>()
+        var fault:S.FigureGuide.Fault?,doubles=[String:[UInt8]]()
+        for cover in covers {
+            guard let mark=marks[cover.role],let front=singles[cover.front],let rear=singles[mark.group] else {throw S.Problem("缺少遮挡组。")}
+            let key=mark.group+":"+cover.front
+            if doubles[key]==nil {doubles[key]=master.groups.count==2 ? clear : try render(master.project(omitting:mark.group,andOmitting:cover.front))}
+            guard let both=doubles[key] else {throw S.Problem("缺少双组对照。")}
+            switch try S.PoseProof.witness(mark:mark,cover:cover,full:full,minusRear:rear,minusFront:front,minusBoth:both,w:w,h:h) {
+            case let .proven(p):hits[mark.role]=p;proven.insert(mark.role)
+            case .missingRear:
+                if fault==nil {fault = .init(target:mark,reason:"移除前景后仍无法确认该组的后方原画："+mark.at+"。补足真实底稿，保持前景不动。")}
+            case .missingCover:
+                let m=S.FigureMark(role:"cover-"+mark.role,group:cover.front,pigment:cover.ink,x:mark.x,y:mark.y,r:mark.r)
+                if fault==nil {fault = .init(target:m,reason:"后侧底稿存在，但声明的前景色没有在该接触区遮住 "+mark.role+"。仅修前景局部。")}
+            }
+        }
+        return .init(fault:fault ?? guide.diagnose(hits,w:w,h:h),proven:proven,reveals:singles.filter{row in covers.contains(where:{$0.front==row.key})})
     }
-    func studyCompare(_ old:FreeSVGStudio.Master,_ next:FreeSVGStudio.Master,window:FreeSVGStudio.Window)throws {
+    func studyCompare(_ old:FreeSVGStudio.Master,_ next:FreeSVGStudio.Master,window:FreeSVGStudio.Window,allowHiddenChange:Bool=false)throws {
         let (a,w,h)=try studyPixels(old),(b,n,m)=try studyPixels(next)
         guard w==n,h==m else {throw FreeSVGStudio.Problem("候选画幅变化。")}
-        try FreeSVGStudio.checkLocalPixels(a,b,width:w,height:h,window:window)
+        try FreeSVGStudio.checkLocalPixels(a,b,width:w,height:h,window:window,requireChange:!allowHiddenChange)
     }
     /// Always the project's own native Metal image, never an SVG/browser snapshot.
     func svgImage(_ p:Project,upload:Bool)throws->Data {
@@ -133,9 +159,14 @@ extension AppModel {
                 };throw S.Problem("没有完整回答。")
             }
             try gate()
+            let complex:Bool
+            if case .complexPose = command {complex=true} else {complex=false}
             let structured:Bool,operation:S.Command
             if case let .figure(brief)=command {
                 guard studyStyle != nil,visual else {throw S.Problem("人物结构原画仅在独立授权的「边画边看并精修」中运行。")}
+                structured=true;operation = .start(.portrait,brief)
+            } else if case let .complexPose(brief)=command {
+                guard studyStyle != nil,visual else {throw S.Problem("复杂姿势原画仅能在边画边看授权模式开始。")}
                 structured=true;operation = .start(.portrait,brief)
             } else {structured=false;operation=command}
             switch operation {
@@ -149,9 +180,12 @@ extension AppModel {
                         if !style.isEmpty {user+="\nOwner's project visual direction: "+style}
                     }
                     if structured {system+="\n"+S.FigureGuide.prompt}
+                    if complex {system+="\n"+S.PoseProof.prompt}
                     return try await call(S.Plan.self,system,user) {
                         try $0.check(fmt);try S.probe($0)
                         if studyStyle != nil {try $0.checkStudy()}
+                        if complex && $0.figure?.pose==nil {throw S.Problem("复杂姿势需要双侧结构与前后遮挡计划。")}
+                        if !complex && $0.figure?.pose != nil {throw S.Problem("普通人物结构不接受额外双侧控制。")}
                         if structured && $0.figure==nil {throw S.Problem("人物结构原画必须从可验证的结构计划开始。")}
                     }
                 }
@@ -173,7 +207,7 @@ extension AppModel {
                 }
             case .resume:
                 if r.job==nil,let id=r.last?.document ?? r.approved?.document {assistantNote("原画已交付，未重新请求。");if id != document {openDocument(id:id)};return}
-            case .figure,.export,.invalid:return
+            case .figure,.complexPose,.export,.invalid:return
             }
             guard var job=r.job else {throw S.Problem("本任务没有待续 SVG 草稿。")}
             guard !ChatTaskPrivacy.sensitive(job.master.brief,keys:[key,miMoAPIKey]),!FilmAgentStory.requiresOffline(job.master.brief) else {throw S.Problem("原任务要求本机处理，未发送。")}
@@ -182,6 +216,7 @@ extension AppModel {
                 throw S.Problem("本工程的画风约定与开稿时不同，未向模型发送旧约定。请恢复开稿时的约定再续作，或新开任务。")
             }
             if job.reserve==nil,job.study != nil {
+                var underlay:(front:String,source:[UInt8],window:S.Window)?=nil
                 job=try await S.studyDraw(job,authorized:studyStyle != nil && visual,gate:gate,paint:{ m,part,intent,focus in
                     let input=try S.groupRequest(m,part:part,revision:intent)
                     var images=[Data](),user=input.user
@@ -192,7 +227,16 @@ extension AppModel {
                     }
                     return try await call(S.Group.self,input.system,user,images) {g in var trial=m;try trial.accept(g,as:part.id,replacing:intent != nil)}
                 },inspect:{ m,previous in
-                    let fault=try await worker.studyFigureFault(m);try gate()
+                    let measured=try await worker.studyFigureFault(m);try gate()
+                    let fault=measured.fault
+                    var verifiedHidden:Bool?=nil
+                    if let prior=underlay {
+                        guard let revealed=measured.reveals[prior.front] else {throw S.ProtectedRetake(reason:"返修未能重建同一遮挡对照。")}
+                        do {try S.checkLocalPixels(prior.source,revealed,width:600,height:800,window:prior.window)}
+                        catch let failure as S.Problem {throw S.ProtectedRetake(reason:failure.reason)}
+                        if let role=previous?.structureRole {verifiedHidden=measured.proven.contains(role)} else {verifiedHidden=false}
+                        underlay=nil
+                    }
                     let observation=try await worker.studyPictures(m,window:previous?.window);try gate()
                     var user=m.brief+"\nLocked visual contract: "+(m.plan.direction?.note ?? "")+"\nProject direction: "+(m.plan.pinnedStyle ?? "")+"\n"+observation.1
                     user+="\nPainter order and intended structure: "+m.plan.groups.map{$0.id+": "+$0.note}.joined(separator:" | ")
@@ -201,9 +245,16 @@ extension AppModel {
                         user+="\nLocked projected construction sheet: "+figure.description()
                         user+="\nLocal paint-evidence check: "+(fault?.reason ?? "Measured anchors and projected segments pass. Independently inspect anatomy, pose, perspective, identity and embedded locator-dot cheating; technical checks do not prove drawing quality.")
                     }
-                    let review=try await call(S.Finding.self,S.Finding.contract,user,observation.0) {try $0.validate(m,afterRepair:previous != nil)}
-                    return S.Finding.enforcing(fault,on:review,previous:previous)
-                },verifyLocal:{ old,next,window in try await worker.studyCompare(old,next,window:window) },
+                    if let verifiedHidden {user+="\nLocal reveal-control check for previous hidden anatomy: "+(verifiedHidden ? "passed" : "failed")+". You have not been sent the revealed picture. Judge the visible composite for regressions; the host verifies the hidden repair."}
+                    var review=try await call(S.Finding.self,S.Finding.contract,user,observation.0) {try $0.validate(m,afterRepair:previous != nil)}
+                    if let verifiedHidden {review.resolvedPrevious=verifiedHidden}
+                    let decision=S.Finding.enforcing(fault,on:review,previous:previous)
+                    if let role=decision.structureRole,let cover=m.plan.figure?.pose?.overlaps.first(where:{$0.role==role}),
+                       let before=measured.reveals[cover.front],let window=decision.window {
+                        underlay=(cover.front,before,window)
+                    }
+                    return decision
+                },verifyLocal:{ old,next,window in try await worker.studyCompare(old,next,window:window,allowHiddenChange:underlay != nil) },
                 preview:{ project in let pixels=try await worker.svgImage(project,upload:false);try gate();self.artStudioPreview=pixels },
                 checkpoint:{ next in r.job=next;try f.save(r)},status:status)
             } else if job.reserve==nil {

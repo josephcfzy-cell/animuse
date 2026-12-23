@@ -630,6 +630,14 @@ struct ChatView: View {
                 }
             }
             Menu("自由 SVG 原画（独立母版）") {
+                Button("准备复杂姿势原画（双侧/遮挡）") {
+                    prepareMenuAction();let current=vm.chatDraft
+                    switch FreeSVGStudio.Command.parse(current) {
+                    case let .figure(brief)?,let .start(.portrait?,brief)?:vm.chatDraft="SVG复杂姿势原画："+brief
+                    case .complexPose?:break
+                    default:vm.chatDraft="SVG复杂姿势原画："+current
+                    }
+                }
                 Button("准备人物结构原画指令") {
                     prepareMenuAction()
                     let current=vm.chatDraft
@@ -672,6 +680,17 @@ struct ChatView: View {
                 }
             }
             Menu("三遍精制（每部件 3 次模型绘制）") {
+                Button("准备带单侧衣装标记的人物原画") {
+                    prepareMenuAction()
+                    let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+                    guard !raw.contains("identity-mark") else {return}
+                    let brief:String
+                    switch ArtStudio.Command.parse(raw) {
+                    case let .start(.actor,text)?,let .staged(.actor,text)?:brief=text
+                    default:brief=raw
+                    }
+                    vm.chatDraft="精制人物原画："+brief+"；正面或三分之四可见躯干，任选一侧衣装设计剧情相关的小标记。标记独立分件 ID 必须为 identity-mark，压在有明显色差的主衣料上，不跨中线，不被其他层盖住。"
+                }
                 ForEach([ArtStudio.Kind.actor,.environment],id:\.self) { kind in
                     Button("精制"+kind.title) {
                         prepareMenuAction()

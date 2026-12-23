@@ -14,6 +14,7 @@ extension FreeSVGStudio {
         var reservedDetailSVG:Data?=nil
         var study:StudyLedger?=nil // persistent counters, NEVER permission to upload
     }
+    struct ProtectedRetake:Error {let reason:String}
     struct StudyLedger:Codable {
         var observations=0,inspections=0,fixes=0
         var valid:Bool {(0...3).contains(observations) && (0...3).contains(inspections) && (0...2).contains(fixes)}
@@ -72,8 +73,10 @@ extension FreeSVGStudio {
         var candidate=job.master,previous:Finding?
         while ledger.inspections<3 {
             ledger.inspections+=1;try save();status("整图结构与画风复检 "+String(ledger.inspections)+"/3")
-            let review=try await inspect(candidate,previous);try check();try review.validate(candidate,afterRepair:previous != nil)
-            if previous != nil && review.resolvedPrevious != true {try stop("模型未确认上一处缺陷已修好；候选改稿已撤回，保留完整底稿。")}
+            let review:Finding
+            do {review=try await inspect(candidate,previous)} catch let violation as ProtectedRetake {try stop(violation.reason)}
+            try check();try review.validate(candidate,afterRepair:previous != nil)
+            if previous != nil && review.resolvedPrevious != true {try stop("复检未确认上一处缺陷已修好；候选改稿已撤回，保留完整底稿。")}
             if review.ready {job.master=candidate;job.reviewed=true;try save();return job}
             guard ledger.fixes<2,ledger.inspections<3,let id=review.group,let note=review.note,let window=review.window,
                   let part=candidate.plan.groups.first(where:{$0.id==id}) else {break}
@@ -91,7 +94,7 @@ extension FreeSVGStudio {
 
     /// Genuine image regression: compare every native-resolution BGRA pixel, ignoring one
     /// level of rounding per channel. Sibling source equality alone cannot catch overpainting.
-    static func checkLocalPixels(_ before:[UInt8],_ after:[UInt8],width:Int,height:Int,window:Window)throws {
+    static func checkLocalPixels(_ before:[UInt8],_ after:[UInt8],width:Int,height:Int,window:Window,requireChange:Bool=true)throws {
         guard window.local else {throw Problem("局部窗口无效。")}
         let (l,t,r,b)=try window.pixels(width,height)
         guard before.count==width*height*4,after.count==before.count else {throw Problem("无法核对候选像素。")}
@@ -103,7 +106,7 @@ extension FreeSVGStudio {
                 changed=true
             }
         }}
-        guard changed else {throw Problem("返修没有产生可见变化，未宣称修复。")}
+        guard changed || !requireChange else {throw Problem("返修没有产生可见变化，未宣称修复。")}
     }
     struct Receipt:Codable {let edit:Repair?,document:String}
     struct Record:Codable {

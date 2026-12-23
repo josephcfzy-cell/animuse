@@ -11,7 +11,7 @@ enum FreeSVGStudio {
         var width:Int {self == .portrait ? 1200 : 1600};var height:Int {self == .portrait ? 1600 : 900}
     }
     enum Command:Equatable {
-        case start(Format?,String),figure(String),resume,retouch(String,String),export,invalid
+        case start(Format?,String),figure(String),complexPose(String),resume,retouch(String,String),export,invalid
         static func parse(_ text:String)->Self? {
             let s=text.trimmingCharacters(in:.whitespacesAndNewlines)
             if s=="继续SVG原画" {return .resume};if s=="导出SVG母版" {return .export}
@@ -20,6 +20,10 @@ enum FreeSVGStudio {
                 guard let i=rest.firstIndex(where:{$0==":" || $0=="："}) else{return .invalid}
                 let id=String(rest[..<i]),note=String(rest[rest.index(after:i)...]).trimmingCharacters(in:.whitespacesAndNewlines)
                 return key(id) && !note.isEmpty && note.utf8.count<=1200 ? .retouch(id,note):.invalid
+            }
+            for prefix in ["SVG复杂姿势原画：","SVG复杂姿势原画:"] where s.hasPrefix(prefix) {
+                let brief=String(s.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
+                return !brief.isEmpty && brief.utf8.count<=4800 ? .complexPose(brief):.invalid
             }
             for prefix in ["SVG人物结构原画：","SVG人物结构原画:"] where s.hasPrefix(prefix) {
                 let brief=String(s.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
@@ -34,7 +38,7 @@ enum FreeSVGStudio {
         }
     }
     static func canStudy(_ text:String)->Bool {
-        switch Command.parse(text) {case .start?,.figure?,.resume?:return true;default:return false}
+        switch Command.parse(text) {case .start?,.figure?,.complexPose?,.resume?:return true;default:return false}
     }
     static func key(_ s:String)->Bool {
         (1...40).contains(s.utf8.count) && s.utf8.first.map{(97...122).contains($0)}==true && s.utf8.allSatisfy{(97...122).contains($0)||(48...57).contains($0)||$0==45}
@@ -223,13 +227,13 @@ enum FreeSVGStudio {
             guard recipeIDs.isDisjoint(with:literalIDs) else {throw Problem("配方 ID 与已有 SVG 元素、共用定义或语义组的 ID 冲突。")}
         }
         /// The SAME end product drives strict import, rendering, disk pin and user export; no fallback on error.
-        func source(only:String?=nil,omitting:String?=nil)throws->String {
+        func source(only:String?=nil,omitting:String?=nil,andOmitting second:String?=nil)throws->String {
             try validateStructure()
             guard only==nil || groups.contains(where:{$0.id==only}) else {throw Problem("指定原画组不存在。")}
             let f=plan.format
             var src="<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(f.width)\" height=\"\(f.height)\" viewBox=\"0 0 \(f.width) \(f.height)\">\n"+plan.defs
             var nodes="",definitions=""
-            for g in groups where (only==nil || g.id==only) && g.id != omitting {
+            for g in groups where (only==nil || g.id==only) && g.id != omitting && g.id != second {
                 let part=try g.composed(in:f)
                 nodes+="\n"+part.svg;definitions+=part.definitions
                 // Account for root close and, when present, the generated root-level <defs> wrapper.
@@ -239,12 +243,12 @@ enum FreeSVGStudio {
             return src+nodes+"\n</svg>"
         }
         func checked()throws {_=try source()}
-        func project(only:String?=nil,omitting:String?=nil)throws->Project {
+        func project(only:String?=nil,omitting:String?=nil,andOmitting second:String?=nil)throws->Project {
             guard !groups.isEmpty else {throw Problem("没有可导入的原画组。")}
-            let raw=try source(only:only,omitting:omitting) // validates the actual ground-truth geometry and target IDs first
+            let raw=try source(only:only,omitting:omitting,andOmitting:second) // validates the actual ground-truth geometry and target IDs first
             var links=[String:String]()
             if liveSurfaceVersion==1 {
-                for g in groups where (only==nil || g.id==only) && g.id != omitting {
+                for g in groups where (only==nil || g.id==only) && g.id != omitting && g.id != second {
                     for b in try g.bindings() {links[NativeSurfaceBinding.clipID(for:b.target)]=b.target}
                 }
             }
@@ -436,18 +440,21 @@ extension FreeSVGStudio {
     }
     struct FigureGuide:Codable,Equatable {
         let frame:String,view:String,signature:String,marks:[FigureMark]
+        var pose:PoseProof?=nil // richer opt-in schema; old construction sheets remain one-sided
         static let prompt="""
         For this requested SINGLE HUMAN CHARACTER reserve an additional "figure":{"frame":"face|full","view":"front|quarter|profile","signature":"visible identity motif and what must remain invariant","marks":[{"role":"nose","group":"face","x":500,"y":360,"r":16,"pigment":"#815846"}]}. x,y and search radius r=6..30 are integer canvas thousandths. All views need near-eye,nose,chin,signature; front and quarter also need far-eye (profile omits far-eye). Full figure additionally requires shoulder,elbow,wrist,hand-contact on ONE visible arm and hip,knee,ankle,toe on ONE visible leg. Use exactly these roles. Choose the view/framing honestly from the brief; if incompatible (rear, fully obscured, etc.) do not invent anatomy. For signature specify ONE characteristic, visible design mark (not a generic background patch). Each anchor needs a real locally contrasting pigment, owned by its named original group, at a distinctive existing contour/fold/feature. Do NOT add locator dots, grids, stickers or mark labels. Place the nose between the eye line and chin in projected space. Vary foreshortened limb lengths deliberately, keep distinct projected segments. At most 6 owning groups. Make the facial and body topology of ONE visible side legible; don't claim a second body, hidden fingers or cropped feet are measured.
         """
         func description(for group:String?=nil)->String {
             let own=marks.filter{group==nil || $0.group==group}
-            return "\(frame) \(view); identity: \(signature); "+own.map(\.at).joined(separator:"; ")
+            let projection=pose.map{"; "+$0.note} ?? ""
+            return "\(frame) \(view)"+projection+"; identity: \(signature); "+own.map(\.at).joined(separator:"; ")
         }
         func validate(parts:[String],format:Format)throws {
             let full=frame=="full",profile=view=="profile"
             var require:Set<String> = ["near-eye","nose","chin","signature"]
             if !profile {require.insert("far-eye")}
             if full {require.formUnion(["shoulder","elbow","wrist","hand-contact","hip","knee","ankle","toe"])}
+            if let pose {require.formUnion(PoseProof.otherRoles);require.formUnion(pose.pitchRoles);try pose.check(self,parts:parts)}
             guard format == .portrait,["face","full"].contains(frame),["front","quarter","profile"].contains(view),clean(signature,bytes:320),
                   marks.count==require.count,Set(marks.map(\.role))==require,Set(marks.map(\.group)).count<=6,
                   marks.allSatisfy({parts.contains($0.group) && $0.rgb != nil && (0...999).contains($0.x) && (0...999).contains($0.y) && (6...30).contains($0.r)}) else {throw Problem("人物结构表缺标志、分组、实画颜色或超出探测范围。")}
@@ -464,20 +471,24 @@ extension FreeSVGStudio {
             var result=[("near-eye","nose"),("nose","chin")]
             if view != "profile" {result.append(("near-eye","far-eye"))}
             if frame=="full" {result += [("shoulder","elbow"),("elbow","wrist"),("wrist","hand-contact"),("shoulder","hip"),("hip","knee"),("knee","ankle"),("ankle","toe")]}
+            if pose != nil {
+                result += [("shoulder","other-shoulder"),("hip","other-hip"),("other-shoulder","other-elbow"),("other-elbow","other-wrist"),("other-wrist","other-hand-contact"),("other-shoulder","other-hip"),("other-hip","other-knee"),("other-knee","other-ankle"),("other-ankle","other-toe")]
+                if pose?.pitch != "level" {result += [("upper-a","upper-b"),("lower-a","lower-b")]}
+            }
             return result
         }
         struct Hit:Equatable {let x:Int,y:Int}
         struct Fault {let target:FigureMark;let reason:String}
         // Require observable group contribution AND a matching pigment on a contrasting
         // local edge; a matching flat background or completely occluded feature cannot pass.
-        static func locate(_ mark:FigureMark,full:[UInt8],without:[UInt8],w:Int,h:Int)throws->Hit? {
+        static func locate(_ mark:FigureMark,full:[UInt8],without:[UInt8],w:Int,h:Int,allow:((Int,Int)->Bool)?=nil)throws->Hit? {
             guard (8...1024).contains(w),(8...1024).contains(h),full.count==w*h*4,without.count==full.count,
                   (0...999).contains(mark.x),(0...999).contains(mark.y),(6...30).contains(mark.r),let rgb=mark.rgb else {throw Problem("无效的结构探测画面或坐标。")}
             let cx=mark.x*w/1000,cy=mark.y*h/1000,rx=max(3,mark.r*w/1000),ry=max(3,mark.r*h/1000)
             var hit:Hit?,best=Double.greatestFiniteMagnitude,matches=0
             for y in max(0,cy-ry)...min(h-1,cy+ry) {for x in max(0,cx-rx)...min(w-1,cx+rx) {
                 let d=pow(Double(x-cx)/Double(rx),2)+pow(Double(y-cy)/Double(ry),2)
-                guard d<=1 else {continue}
+                guard d<=1,allow?(x,y) != false else {continue}
                 let i=(y*w+x)*4
                 guard full[i+3]>=224,(0..<4).contains(where:{abs(Int(full[i+$0])-Int(without[i+$0]))>=14}) else {continue}
                 let dr=Int(full[i+2])-rgb.0,dg=Int(full[i+1])-rgb.1,db=Int(full[i])-rgb.2
@@ -508,7 +519,8 @@ extension FreeSVGStudio {
             // Pair lengths alone can accept a bent knee/elbow on the wrong side of
             // the projected chain. Compare signed turns only where the original design
             // has a substantial bend and all rays are resolved at the sampling scale.
-            let triples=frame=="full" ? [("shoulder","elbow","wrist"),("hip","knee","ankle"),("elbow","wrist","hand-contact")] : []
+            var triples=frame=="full" ? [("shoulder","elbow","wrist"),("hip","knee","ankle"),("elbow","wrist","hand-contact")] : []
+            if pose != nil {triples += [("other-shoulder","other-elbow","other-wrist"),("other-hip","other-knee","other-ankle"),("other-elbow","other-wrist","other-hand-contact")]}
             for (a,b,c) in triples {
                 guard let ma=table[a],let mb=table[b],let mc=table[c],let pa=hits[a],let pb=hits[b],let pc=hits[c] else {continue}
                 func sine(_ x:Double,_ y:Double,_ u:Double,_ v:Double)->Double? {
@@ -527,7 +539,86 @@ extension FreeSVGStudio {
                     return .init(target:furthest?.0 ?? mb,reason:"实际 "+a+"/"+b+"/"+c+" 的弯折方向与姿势设定相反或被拉直。请局部重建关节，不要改变已验收的另一端。")
                 }
             }
+            if let pose,let bad=pose.pitchFault(hits,marks:table,w:w,h:h) {return bad}
             return nil
         }
+    }
+}
+
+extension FreeSVGStudio {
+    struct PoseProof:Codable,Equatable {
+        struct Cover:Codable,Equatable {let role:String,front:String,ink:String}
+        let side:String,pitch:String,overlaps:[Cover]
+        static let otherRoles=Set(["other-shoulder","other-elbow","other-wrist","other-hand-contact","other-hip","other-knee","other-ankle","other-toe"])
+        var pitchRoles:Set<String> {pitch=="level" ? []:["upper-a","upper-b","lower-a","lower-b"]}
+        var note:String {
+            "Unprefixed chains belong to ACTOR "+side+"; other-* belong to opposite side. Pitch cue: "+pitch+". Rear landmarks and covering paint: "+overlaps.map{$0.role+" behind "+$0.front+" "+$0.ink}.joined(separator:"; ")
+        }
+        static let prompt="""
+        Override the one-side/role list for complex pose. frame MUST be full; face is front or quarter. Include all ordinary full marks PLUS other-shoulder,other-elbow,other-wrist,other-hand-contact,other-hip,other-knee,other-ankle,other-toe. Unprefixed roles correspond to the actor's own left/right, not screen left; keep that assignment through crossing. Inside figure include pose:{side:"left|right",pitch:"high|low|level",overlaps:[{role:"other-wrist",front:"foreground-group-id",ink:"#RRGGBB"}]}. Plan 1–2 actually hidden limb landmarks, each genuinely PAINTED UNDER a later opaque foreground group. Rear feature must still be real contrasting paint when the covering group is removed. Front ink identifies the actual cover at that position; a missing rear limb, a dot, or hidden opacity is not a solution. Keep the union of all owner groups + covers + distinct rear/front pairs <=6 (usually 3–4 groups, no need to split every joint). All unlisted marks must be visible. For high/low add upper-a,upper-b,lower-a,lower-b: edge endpoints of TWO intrinsically equal-width recurring details at distinct body heights/depths, upper pair well above lower, not locator guides. Make upper span clearly wider for a designed top-down pitch cue, lower wider for a low-angle cue; choose level when no such comparison is requested. No numerical camera-angle claim; preserve subject-specific foreshortening.
+        """
+        func check(_ guide:FigureGuide,parts:[String])throws {
+            guard guide.frame=="full",guide.view != "profile",["left","right"].contains(side),["high","low","level"].contains(pitch),
+                  (1...2).contains(overlaps.count),Set(overlaps.map(\.role)).count==overlaps.count else {throw Problem("双侧结构须指定人物自身左右、全身取景及一到两处真实遮挡。")}
+            let roles=Set(["shoulder","elbow","wrist","hand-contact","hip","knee","ankle","toe"]).union(Self.otherRoles)
+            // One visible blob cannot substantiate both homologous joints.
+            let hidden=Set(overlaps.map(\.role))
+            for name in roles where !name.hasPrefix("other-") && !hidden.contains(name) && !hidden.contains("other-"+name) {
+                if let a=guide.marks.first(where:{$0.role==name}),let b=guide.marks.first(where:{$0.role=="other-"+name}),a.group==b.group,a.pigment.lowercased()==b.pigment.lowercased() {
+                    guard hypot(Double(a.x)-Double(b.x),Double(a.y)-Double(b.y))>Double(max(a.r,b.r)) else {throw Problem("两侧同名关节不能共用同一色标和重叠探测区域："+name)}
+                }
+            }
+            var owners=Set(guide.marks.map(\.group)),pairs=Set<String>()
+            for cover in overlaps {
+                guard roles.contains(cover.role),let rear=guide.marks.first(where:{$0.role==cover.role}),
+                      let ri=parts.firstIndex(of:rear.group),let fi=parts.firstIndex(of:cover.front),ri<fi,
+                      cover.ink.range(of:"^#[0-9a-fA-F]{6}$",options:.regularExpression) != nil else {throw Problem("遮挡声明必须引用后画的另一组、不透明前景色及已规划的肢体点。")}
+                owners.insert(cover.front);pairs.insert(rear.group+":"+cover.front)
+            }
+            guard owners.count+pairs.count<=6 else {throw Problem("分组剔除对照超过6次预算，请归并背景与肢体组。")}
+            guard pitch != "level" else {return}
+            let names=["upper-a","upper-b","lower-a","lower-b"]
+            let marks=names.compactMap {name in guide.marks.first(where:{$0.role==name})}
+            guard marks.count==4,marks.allSatisfy({(0...999).contains($0.x) && (0...999).contains($0.y)}) else {throw Problem("俯仰结构需要上下两组真实重复细节的可见端点。")}
+            let points=marks.map{(Double($0.x)*0.75,Double($0.y))}
+            guard Self.projectedScale(points,pitch:pitch,margin:1.18) else {throw Problem("未规划可测的上下透视尺度差，请改用平视或重新安排等宽参照物。")}
+        }
+        static func projectedScale(_ p:[(Double,Double)],pitch:String,margin:Double)->Bool {
+            guard p.count==4 else {return false}
+            let a=p[0],b=p[1],c=p[2],d=p[3],upper=hypot(a.0-b.0,a.1-b.1),lower=hypot(c.0-d.0,c.1-d.1)
+            return min(upper,lower)>=4 && max(a.1,b.1)<min(c.1,d.1) && abs(a.0-b.0)>abs(a.1-b.1) && abs(c.0-d.0)>abs(c.1-d.1) &&
+                (pitch=="high" ? upper>=margin*lower:lower>=margin*upper)
+        }
+        func pitchFault(_ hits:[String:FigureGuide.Hit],marks:[String:FigureMark],w:Int,h:Int)->FigureGuide.Fault? {
+            guard pitch != "level" else {return nil}
+            let names=["upper-a","upper-b","lower-a","lower-b"]
+            let pts=names.compactMap{hits[$0]}.map{(Double($0.x),Double($0.y))}
+            guard !Self.projectedScale(pts,pitch:pitch,margin:1.08) else {return nil}
+            let targets=names.compactMap{marks[$0]}
+            func drift(_ m:FigureMark)->Double {guard let p=hits[m.role] else {return .infinity};return hypot(Double(p.x)-Double(m.x)*Double(w)/1000,Double(p.y)-Double(m.y)*Double(h)/1000)}
+            guard let worst=targets.max(by:{drift($0)<drift($1)}) else{return nil}
+            return .init(target:worst,reason:"上下等宽设计参照的实画投影没有预期的近大远小；修复偏离最远的端点，不据此猜测真实相机角度。")
+        }
+    }
+}
+
+extension FreeSVGStudio.PoseProof {
+    enum Contact {case proven(FreeSVGStudio.FigureGuide.Hit),missingRear,missingCover}
+    // Four images at the same camera/coordinates. Looking merely for a rear colour in
+    // an isolated group would not prove the foreground actually caused the occlusion.
+    static func witness(mark:FreeSVGStudio.FigureMark,cover:Cover,full:[UInt8],minusRear:[UInt8],minusFront:[UInt8],minusBoth:[UInt8],w:Int,h:Int)throws->Contact {
+        typealias G=FreeSVGStudio.FigureGuide
+        let paint=FreeSVGStudio.FigureMark(role:"cover-"+mark.role,group:cover.front,pigment:cover.ink,x:mark.x,y:mark.y,r:mark.r)
+        guard let rgb=paint.rgb,full.count==minusRear.count,full.count==minusFront.count,full.count==minusBoth.count else {throw FreeSVGStudio.Problem("遮挡对照数据不全。")}
+        guard try G.locate(mark,full:minusFront,without:minusBoth,w:w,h:h) != nil else {return .missingRear}
+        if try G.locate(mark,full:full,without:minusRear,w:w,h:h) != nil {return .missingCover}
+        let located=try G.locate(mark,full:minusFront,without:minusBoth,w:w,h:h) {x,y in
+            let i=(y*w+x)*4
+            guard full[i+3]>=246,(0..<4).allSatisfy({abs(Int(full[i+$0])-Int(minusRear[i+$0]))<=2}),
+                  (0..<4).contains(where:{abs(Int(full[i+$0])-Int(minusFront[i+$0]))>=14}) else {return false}
+            let a=Int(full[i+2])-rgb.0,b=Int(full[i+1])-rgb.1,c=Int(full[i])-rgb.2
+            return a*a+b*b+c*c<=44*44
+        }
+        return located.map(Contact.proven) ?? .missingCover
     }
 }

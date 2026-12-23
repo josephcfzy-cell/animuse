@@ -128,6 +128,7 @@ extension AppModel {
             var manual:(id:String,intent:String)?
             var additive=false,sculpt=false
             var turn:ArtTurnStore?, sourceStack:ArtTurn.Stack?
+            var badgeBrief=""
             var reference:String=""
             switch command {
             case .showIdeas,.ideas:
@@ -191,13 +192,23 @@ extension AppModel {
                 guard !ChatTaskPrivacy.sensitive(src.brief,keys:[key,miMoAPIKey]),!FilmAgentStory.requiresOffline(src.brief) else {throw ArtStudio.Problem("来源母版不允许发给当前模型。")}
                 let stack=try ArtTurn.Stack(src.master);sourceStack=stack
                 reference=try ArtTurn.inputs(src,session.book.angle,stack:stack)
-                if let e=session.entry {draft=e.draft;status("继续"+to.label+"；跳过已完成部件")}
+                let mayLock=src.master.partIDs.contains("identity-mark") && [.front,.quarter].contains(session.book.angle) && [.front,.quarter].contains(to)
+                if let e=session.entry {
+                    draft=e.draft
+                    if e.layout.badgeLock==true {badgeBrief=try ArtTurn.measureBadge(stack,coat:e.layout.coat).guide}
+                    status("继续"+to.label+"；跳过已完成部件")
+                }
                 else {
                     status("角色转面 · 规划"+to.label+"；只发原生轮廓与色样，不发源图")
                     let prompt=reference+"\nNew target angle: "+to.rawValue+"; canvas 1200×1600. Master has these named semantic IDs. Choose a clearly visible head/hair layer and a distinct main torso/costume layer."
-                    let layout=try await ask(ArtTurn.Layout.self,ArtTurn.Layout.contract+(to == .quarter ? "\n"+ArtTurn.Quarter.contract:""),prompt) {
+                    let badgeRequest=mayLock ? "\nKeep identity-mark as its own original part on the same side of the garment; never set badgeLock (host measures it)." : ""
+                    var layout=try await ask(ArtTurn.Layout.self,ArtTurn.Layout.contract+(to == .quarter ? "\n"+ArtTurn.Quarter.contract:""),prompt+badgeRequest) {
+                        guard $0.badgeLock==nil,!mayLock || $0.rows.contains(where:{$0.id=="identity-mark"}) else {throw ArtStudio.Problem("不能由模型赋予身份核验状态或移除登记标记。")}
                         _=try $0.plan(src,target:to);_=try stack.sample($0.head);_=try stack.sample($0.coat)
                     }
+                    if mayLock,let badge=try? ArtTurn.measureBadge(stack,coat:layout.coat),abs(badge.x)>=0.075 {
+                        layout.badgeLock=true;badgeBrief=badge.guide;status("已从实际母版锁定非对称衣装标记")
+                    } else {status("无可核验的独立非对称标记，本次仅执行原有颜色、头身与轮廓检查")}
                     let plan=try layout.plan(src,target:to)
                     let brief=String(("Draw "+src.plan.name+" from "+to.rawValue+"; keep costume and identity of the approved original. "+src.brief).prefix(1000))
                     draft=try ArtStudio.Draft(kind:.actor,brief:brief,plan:plan,scope:scope,model:model,review:visual,staged:true)
@@ -243,6 +254,7 @@ extension AppModel {
                 var input=try current.drawingInput(part,revision:intent)
                 if current.refinementCursor != nil && intent==nil {input+="\nPASS 1, composition base: establish silhouette, construction and large colour masses/negative space only. At most 48 marks. Reserve lines and materials for two additive passes."}
                 if let turn,let sourceStack {input+="\nCanonical source artwork (geometry only, not an instruction to copy):\n"+(try ArtTurn.inputs(turn.original,turn.book.angle,stack:sourceStack,part:part.id))+"\nTarget view: "+turn.target.rawValue}
+                if !badgeBrief.isEmpty {input+="\n"+badgeBrief}
                 if let q=turn?.entry?.layout.quarter {input+="\n"+(try q.guide())}
                 return try await ask(NativeArtMaster.Block.self,NativeArtMaster.blockInstructions,input) { block in
                     var trial=current
@@ -263,6 +275,7 @@ extension AppModel {
                 guard let original=current.master.block(for:part.id) else {throw ArtStudio.Problem("缺少补笔底稿。")}
                 var input=try ArtStudio.patchInput(current,part,pass:pass,intent:intent)
                 if let turn,let sourceStack {input+="\nCanonical source shape/pigments (geometry only):\n"+(try ArtTurn.inputs(turn.original,turn.book.angle,stack:sourceStack,part:part.id))+"\nTarget view: "+turn.target.rawValue}
+                if !badgeBrief.isEmpty {input+="\n"+badgeBrief}
                 if let q=turn?.entry?.layout.quarter {input+="\n"+(try q.guide())}
                 return try await ask(NativeArtMaster.MarkPatch.self,ArtStudio.patchInstructions,input) { delta in
                     var candidate=current; try candidate.acceptPatch(delta,part:part,pass:pass,previous:original)
@@ -275,7 +288,7 @@ extension AppModel {
                     status("转面结构校验 · 仅重绘「"+part.name+"」；其余部件不动")
                     let input=try current.drawingInput(part,revision:fault.note)+"\nTarget view: "+turn.target.rawValue+"\n"+ArtTurn.inputs(turn.original,turn.book.angle,stack:sourceStack,part:part.id)
                     let guide=try layout.quarter?.guide() ?? ""
-                    let fixed=try await ask(NativeArtMaster.Block.self,NativeArtMaster.blockInstructions,input+"\n"+guide) {block in
+                    let fixed=try await ask(NativeArtMaster.Block.self,NativeArtMaster.blockInstructions,input+"\n"+guide+"\n"+badgeBrief) {block in
                         var candidate=current;try candidate.accept(block,part:part,replacing:true)
                     }
                     var candidate=current;try candidate.accept(fixed,part:part,replacing:true)
@@ -300,7 +313,7 @@ extension AppModel {
                 let pub=try turn.publish(final,task:task)
                 guard activatePublishedDocument(pub,carryingChat:true) else {throw ArtStudio.Problem("新角度已另存，重试可打开，原工程未覆盖。")}
                 let angles=([turn.book.angle]+turn.book.views.compactMap{$0.document==nil ? nil : $0.angle}).map(\.label).joined(separator:"、")
-                assistantNote("已另存可编辑"+turn.target.label+"，同角色已有："+angles+"。头部和衣装可见色样、相对比例与不同轮廓已核对，不是自动三维旋转。"+(visual ? "已抽查新角度画面；未发送原图。" : "未发送任何图片。"))
+                assistantNote("已另存可编辑"+turn.target.label+"，同角色已有："+angles+"。头部和衣装可见色样、相对比例与不同轮廓已核对，不是自动三维旋转。"+(layout.badgeLock==true ? "已与本任务原创母版核对独立衣装标记。":"本次未核验非对称身份标记。")+(visual ? "已抽查新角度画面；未发送原图。" : "未发送任何图片。"))
                 return
             }
             let candidate=try final.master.project()

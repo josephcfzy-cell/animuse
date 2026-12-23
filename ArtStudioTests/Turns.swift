@@ -92,6 +92,22 @@ enum TurnSuite {
         let cover=try art("cover","#F2B392","M 420 280 L 565 280 L 565 370 L 420 370 Z")
         try covered.apply(cover,expectedID:"cover",replacing:false)
         try no {try ArtTurn.approve(source:stack,angle:.front,target:.quarter,layout:qLayout,master:covered)}
+        // Both marks are supported by the actual underlying coat, not just a nominal side.
+        func marked(_ m:NativeArtMaster,_ path:String,_ colour:String="#D93450")throws->NativeArtMaster {
+            var v=m;try v.apply(art("identity-mark",colour,path),expectedID:"identity-mark",replacing:false);return v
+        }
+        let badgeFront="M 333 563 L 363 563 L 363 583 L 333 583 Z"
+        let badgeQuarter="M 410 566 L 430 566 L 430 582 L 410 582 Z"
+        let bSource=try ArtTurn.Stack(marked(source.master,badgeFront))
+        var protectedLayout=qLayout;protectedLayout.badgeLock=true
+        let same=try marked(qc,badgeQuarter)
+        try ArtTurn.approve(source:bSource,angle:.front,target:.quarter,layout:protectedLayout,master:same)
+        let opposite=try marked(qc,"M 566 566 L 586 566 L 586 582 L 566 582 Z")
+        try no {try ArtTurn.approve(source:bSource,angle:.front,target:.quarter,layout:protectedLayout,master:opposite)}
+        let wrongInk=try marked(qc,badgeQuarter,"#45DD52")
+        try no {try ArtTurn.approve(source:bSource,angle:.front,target:.quarter,layout:protectedLayout,master:wrongInk)}
+        try no {_=try ArtTurn.measureBadge(ArtTurn.Stack(marked(source.master,badgeFront,"#36597C")),coat:"coat")}
+        try no {_=try ArtTurn.measureBadge(ArtTurn.Stack(marked(source.master,"M 10 565 L 30 565 L 30 585 L 10 585 Z")),coat:"coat")}
         let sideStack=try ArtTurn.Stack(good)
         let mirror=try build("mirrored","M 605 205 L 425 220 L 418 277 L 375 320 L 431 330 L 450 401 L 522 445 L 585 415 L 634 298 Z","M 628 462 L 396 476 L 364 634 L 409 900 L 646 875 L 633 580 Z")
         try no {try ArtTurn.approve(source:sideStack,angle:.profile,target:.back,layout:layout,master:mirror)}

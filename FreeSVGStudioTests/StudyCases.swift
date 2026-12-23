@@ -108,6 +108,44 @@ extension Checks {
         try test(again.resolvedPrevious==false,"unfixed structural point cannot be approved in round two")
         let legacy=S.Finding.enforcing(nil,on:.init(ready:true,structureRole:"spoof"),previous:nil)
         try test(legacy.ready && legacy.structureRole==nil,"model cannot inject measured role")
+        try test(S.Command.parse("SVG复杂姿势原画：俯视") == .complexPose("俯视") && S.canStudy("SVG复杂姿势原画：俯视"),"explicit bilateral entry")
+        let markRole="other-wrist",under=S.FigureMark(role:markRole,group:"rear",pigment:"#FF0000",x:500,y:500,r:18)
+        let cover=S.PoseProof.Cover(role:markRole,front:"coat",ink:"#0000FF")
+        let extra=body.filter{["shoulder","elbow","wrist","hand-contact","hip","knee","ankle","toe"].contains($0.role)}.map { m in
+            m.role=="wrist" ? under:S.FigureMark(role:"other-"+m.role,group:"rear",pigment:m.pigment,x:min(990,m.x+240),y:m.y,r:m.r)
+        }
+        var bilateral=S.FigureGuide(frame:"full",view:"quarter",signature:"collar",marks:body+extra)
+        bilateral.pose = .init(side:"left",pitch:"level",overlaps:[cover])
+        try bilateral.validate(parts:["rear","face","coat"],format:.portrait)
+        try denied {try bilateral.validate(parts:["coat","face","rear"],format:.portrait)}
+        var wrongSide=bilateral;wrongSide.pose = .init(side:"viewer-left",pitch:"level",overlaps:[cover])
+        try denied {try wrongSide.validate(parts:["rear","face","coat"],format:.portrait)}
+        var bBudget=bilateral
+        let crowded=bilateral.marks.enumerated().map{ idx,m -> S.FigureMark in
+            let group=idx<4 ? "different-"+String(idx):m.group
+            return .init(role:m.role,group:group,pigment:m.pigment,x:m.x,y:m.y,r:m.r)
+        }
+        bBudget = .init(frame:"full",view:"quarter",signature:"collar",marks:crowded,pose:bilateral.pose)
+        try denied {try bBudget.validate(parts:["rear","face","different-0","different-1","different-2","different-3","coat"],format:.portrait)}
+        var hiddenRear=none,frontBlue=none
+        for y in 49...51 {for x in 49...51 {let i=(y*w+x)*4;hiddenRear[i+2]=255;hiddenRear[i+3]=255}}
+        for y in 43...57 {for x in 43...57 {let i=(y*w+x)*4;frontBlue[i]=255;frontBlue[i+3]=255}}
+        func witness(_ full:[UInt8],_ minusRear:[UInt8],_ minusFront:[UInt8],_ both:[UInt8])throws->S.PoseProof.Contact {
+            try S.PoseProof.witness(mark:under,cover:cover,full:full,minusRear:minusRear,minusFront:minusFront,minusBoth:both,w:w,h:h)
+        }
+        if case .proven=try witness(frontBlue,frontBlue,hiddenRear,none) {n+=1} else {throw S.Problem("genuine hidden paint not found")}
+        if case .missingRear=try witness(frontBlue,frontBlue,none,none) {n+=1} else {throw S.Problem("absent hidden drawing passed")}
+        if case .missingRear=try witness(frontBlue,frontBlue,hiddenRear,hiddenRear) {n+=1} else {throw S.Problem("unrelated red background passed")}
+        if case .missingCover=try witness(hiddenRear,none,hiddenRear,none) {n+=1} else {throw S.Problem("visible rear misclassified as occluded")}
+        // No difference in the outer composition is permitted only with a separate reveal proof.
+        try S.checkLocalPixels(frontBlue,frontBlue,width:w,height:h,window:under.repairWindow,requireChange:false)
+        try S.checkLocalPixels(none,hiddenRear,width:w,height:h,window:under.repairWindow)
+        var escaped=hiddenRear;escaped[0]=50
+        try denied {try S.checkLocalPixels(none,escaped,width:w,height:h,window:under.repairWindow)}
+        let perspective=[mark("upper-a",200,400),mark("upper-b",320,400),mark("lower-a",205,780),mark("lower-b",275,780)]
+        var pitched=S.FigureGuide(frame:"full",view:"quarter",signature:"collar",marks:bilateral.marks+perspective)
+        pitched.pose = .init(side:"left",pitch:"high",overlaps:[cover]);try pitched.validate(parts:["rear","face","coat"],format:.portrait)
+        pitched.pose = .init(side:"left",pitch:"low",overlaps:[cover]);try denied {try pitched.validate(parts:["rear","face","coat"],format:.portrait)}
         return n
     }
     private enum Failure:Error {case missing}
