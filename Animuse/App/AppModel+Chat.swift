@@ -261,7 +261,8 @@ extension AppModel {
             guard !artConsent.enabled || standaloneReviewConfiguration == filmConfigurationID else {
                 assistantNote("发送原画给模型审片前，需要在「独立原画 → 审片并生成独立原画」重新确认本次授权。"); return
             }
-            await runArtStudio(cmd, visual:artConsent.enabled, prompt:raw)
+            guard studyStyle==nil || (artConsent.enabled && ArtStudio.canStudy(cmd) && standaloneReviewConfiguration==filmConfigurationID) else {assistantNote("原生边画边看须从三遍精制的专用授权入口启动。");return}
+            await runArtStudio(cmd, visual:artConsent.enabled, prompt:raw,studyStyle:studyStyle)
             return
         }
         #endif

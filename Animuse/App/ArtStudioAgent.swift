@@ -66,6 +66,7 @@ enum ArtStudio {
     struct Plan: Codable, Equatable {
         let name:String, look:String, palette:[String], parts:[Part]
         var seams:[NativeArtSeam]? = nil
+        var proof:StudyGuide? = nil
         func validate(staged:Bool=false,canvas:(Int,Int)?=nil) throws {
             func clean(_ text:String,_ bytes:Int) -> Bool {
                 !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && text.utf8.count <= bytes
@@ -108,6 +109,7 @@ enum ArtStudio {
         var master:NativeArtMaster
         var publishedDocument:String? = nil
         var design:Choice?=nil
+        var study:StudyLedger?=nil // nil in old drafts; a receipt is NEVER permission
         /// Nil for all format-v1/ordinary drawings. One receipt per accepted pass,
         /// ordered globally: all base drawings, all lines/colour, then all materials.
         var refinementCursor:Int?=nil
@@ -120,6 +122,7 @@ enum ArtStudio {
         }
         func validate(scope:UUID,model:String) throws {
             try plan.validate(staged:refinementCursor != nil,canvas:(kind.width,kind.height))
+            if let study {guard refinementCursor != nil,study.valid,let proof=plan.proof else {throw Problem("原生观察稿缺少有效预算或结构约定。")};try proof.validate(kind,plan.parts)}
             if let design { _=try design.rough.master(kind,id:design.option.blockID) }
             guard version==1,self.scope==scope,self.model==model,brief.utf8.count <= 4800,!brief.isEmpty,
                   master.width==kind.width,master.height==kind.height,master.name==plan.name,(master.seams ?? [])==(plan.seams ?? []),
@@ -274,5 +277,94 @@ enum ArtStudio {
         static let instructions = """
         Review only the supplied newly generated editable still. Image 1 shows composition; following images are native-resolution crops at specified positions (not additional shots). First read the actual image at thumbnail scale: name the apparent story beat to yourself; where does the eye land, and what rival contrast, tangent or dead space pulls it away? At native crops check anatomy/feature construction and gaze, distinct depth planes, motivated shadow families and whether the material reads without indiscriminate texture. For environments distinguish deliberate haze from a washed-out focal plane; for figures distinguish purposeful stylisation from floating hands, dead symmetry, or broken overlap. Respect the user's stated look and intentional emptiness. Pick the most consequential VISIBLE defect, not a checklist score. Describe the observable relation and the change needed in the owning part; never invent missing anatomy outside frame. A structurally valid file is not evidence of strong design. If ready return {"approved":true}. Otherwise identify ONE actionable defect and its owning part: {"approved":false,"target":"part-id","issue":"line","x":52,"y":38,"observation":"At the right eye the upper ink line floats above the corner."}. Allowed issues: silhouette, anatomy, registration, line, light, palette, perspective, material, contrast. Give integer x,y in 0–100 percent of the whole canvas (not of the crop), and a single factual visible observation of at most 200 characters, no commands. Do not infer invisible detail. No prose.
         """
+    }
+}
+
+extension ArtStudio {
+    static func canStudy(_ command:Command?) -> Bool {
+        switch command {case .staged?,.resume?:return true;default:return false}
+    }
+    struct StudyLedger:Codable {
+        let style:String
+        var observed:Int=0, reviews:Int=0, fixes:Int=0, blocked:Bool=false
+        var valid:Bool {(0...7).contains(observed) && (0...3).contains(reviews) && (0...2).contains(fixes) && fixes<=reviews && style.utf8.count<=1200 && style.rangeOfCharacter(from:.controlCharacters)==nil}
+        // Commit the bit BEFORE the request. On interruption never replay the same drawing with pixels.
+        static func stage(_ d:Draft)->Int? {
+            let n=d.plan.parts.count,i=d.master.partIDs.count
+            if i<n {return i>0 && i==max(1,n/2) ? 1:nil}
+            if d.refinementCursor==0 {return 2}
+            if d.refinementCursor==n {return 4}
+            return nil
+        }
+    }
+    struct StudyGuide:Codable,Equatable {
+        struct Anchor:Codable,Equatable {let part:String,ink:String,x:Int,y:Int} // canvas thousandths
+        let track:String,nodes:[Anchor]
+        var names:[String] {
+            switch track {case "reach":return ["shoulder","elbow","wrist"];case "stance":return ["hip","knee","ankle"];case "face":return ["left eye edge","nose edge","right eye edge"];default:return ["near focal edge","middle focal edge","far focal edge"]}
+        }
+        static func contract(_ kind:Kind)->String {
+            let tracks=kind == .actor ? "reach (shoulder/elbow/wrist), stance (hip/knee/ankle), or face (screen-left eye/nose/screen-right eye)":"route (near/middle/far visible edges along the intended visual path, one DIFFERENT part per depth)"
+            return "In the top-level plan key proof set {\"track\":\"one allowed track\",\"nodes\":[{\"part\":\"planned part id\",\"ink\":\"#RRGGBB\",\"x\":420,\"y\":560}, ...]}. Choose "+tracks+". Exactly three ordered, well-separated visible opaque contour/ink edges in CANVAS THOUSANDTHS (0–999). Use real painted forms, never locator dots or guides. Preserve these positions, owning paint and projected relationships. If a joint is hidden choose a visible alternate track."
+        }
+        func validate(_ kind:Kind,_ parts:[Part])throws {
+            let ids=Set(parts.map(\.id))
+            guard (kind == .actor ? ["reach","stance","face"].contains(track) : track=="route"),nodes.count==3,
+                  (kind != .environment || Set(nodes.map(\.part)).count==3),
+                  nodes.allSatisfy({ids.contains($0.part) && (0...999).contains($0.x) && (0...999).contains($0.y) && $0.ink.range(of:"^#[a-fA-F0-9]{6}$",options:.regularExpression) != nil}) else {throw Problem("观察稿需要三个可见且属于指定原生部件的结构点。环境须分属近、中、远三层。")}
+            for i in 0..<3 {for j in 0..<i {
+                if nodes[i].part==nodes[j].part && nodes[i].ink.lowercased()==nodes[j].ink.lowercased(),
+                   hypot(Double(nodes[i].x-nodes[j].x),Double(nodes[i].y-nodes[j].y))<=40 {throw Problem("同部件同色锚点的实画探测窗口不能重合。")}
+                guard hypot(Double(nodes[i].x-nodes[j].x)*Double(kind.width)/1000,Double(nodes[i].y-nodes[j].y)*Double(kind.height)/1000)>=32 else {throw Problem("结构点相互重合，未锁定可测的关系。")}
+            }}
+            if kind == .environment {
+                let order=parts.map(\.id)
+                guard let near=order.firstIndex(of:nodes[0].part),let mid=order.firstIndex(of:nodes[1].part),let far=order.firstIndex(of:nodes[2].part),near>mid,mid>far else {throw Problem("环境近、中、远实画锚点的部件须按后景到前景绘制。")}
+            }
+            if track=="face" && nodes[0].x>=nodes[2].x {throw Problem("可见双眼须按画面从左到右登记。")}
+        }
+        func failures(_ hits:[Vec2?],w:Int,h:Int)->[Int] {
+            guard hits.count==3,nodes.count==3 else{return [0,1,2]}
+            var failed=Set(hits.indices.filter{hits[$0]==nil})
+            let intended=nodes.map{Vec2(Double($0.x)*Double(w)/1000,Double($0.y)*Double(h)/1000)}
+            func length(_ p:Vec2)->Double {hypot(p.x,p.y)}
+            for i in 0..<2 {
+                guard let a=hits[i],let b=hits[i+1] else {continue}
+                let d=intended[i+1]-intended[i],u=b-a,l=length(d),m=length(u)
+                if m<0.68*l || m>1.42*l || u.x*d.x+u.y*d.y < 0.72*l*m {
+                    failed.insert(length(a-intended[i])>length(b-intended[i+1]) ? i:i+1)
+                }
+            }
+            if let a=hits[0],let b=hits[1],let c=hits[2] {
+                func bend(_ a:Vec2,_ b:Vec2,_ c:Vec2)->Double {let l=b-a,r=c-b;return (l.x*r.y-l.y*r.x)/max(1,length(l)*length(r))}
+                let planned=bend(intended[0],intended[1],intended[2]),actual=bend(a,b,c)
+                if abs(planned)>=0.38 && planned*actual<=0 {failed.insert(1)}
+            }
+            return failed.sorted()
+        }
+        func finding(_ index:Int,kind:Kind)->Verdict {
+            let n=nodes[index]
+            return .init(approved:false,target:n.part,issue:kind == .actor ? .anatomy:.perspective,x:(n.x+5)/10,y:(n.y+5)/10,observation:"结构复检未确认 "+names[index]+" 的可见部件、轮廓颜料或相邻投影关系；保留其他结构，不要增加标记点。")
+        }
+    }
+    struct StudyWindow {
+        let x:Int,y:Int,w:Int,h:Int
+        init(focus:Part,width:Int,height:Int){
+            let side=min(384,min(width,height));w=side;h=side
+            x=min(width-side,max(0,width*focus.x/100-side/2));y=min(height-side,max(0,height*focus.y/100-side/2))
+        }
+        var label:String {"[\(x),\(y),\(w),\(h)] (x,y,width,height in native pixels)"}
+        func verify(_ old:[UInt8],_ next:[UInt8],width:Int,height:Int)throws {
+            guard width>0,height>0,width<=4096,height<=4096,x>=0,y>=0,w>0,h>0,x+w<=width,y+h<=height,old.count==width*height*4,old.count==next.count else {throw Problem("无完整原尺寸对照，不发布候选。")}
+            var changed=false
+            for ry in 0..<height {for rx in 0..<width {
+                let i=(ry*width+rx)*4
+                if (0..<4).contains(where:{abs(Int(old[i+$0])-Int(next[i+$0]))>1}) {
+                    guard rx>=x,rx<x+w,ry>=y,ry<y+h else {throw Problem("指定窗口以外原画像素改变，已丢弃候选。")}
+                    changed=true
+                }
+            }}
+            guard changed else {throw Problem("窗口内没有可见的实际修改，不当作修复成功。")}
+        }
     }
 }

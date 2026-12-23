@@ -380,7 +380,7 @@ struct ChatView: View {
             .sheet(isPresented:$showFilmReview) { FilmProductionReviewSheet().environmentObject(vm) }
             .sheet(item:$styleEditor) { studyStylePanel($0) }
             .alert(item:$visualSubmission) { ticket in
-                Alert(title:Text(ticket.studyStyle == nil ? "生成并自动审片":"授权本次 SVG 边画边看"),
+                Alert(title:Text(ticket.studyStyle == nil ? "生成并自动审片":"授权本次原画边画边看"),
                       message:Text(visualWarning(ticket)),
                       primaryButton:.default(Text("同意并生成")) { submitReviewedStory(ticket) },
                       secondaryButton:.cancel())
@@ -396,13 +396,16 @@ struct ChatView: View {
 
     private func visualWarning(_ ticket:VisualSubmission)->String {
         if let style=ticket.studyStyle {
+            if ArtStudio.canStudy(ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story)) {
+                return "仅当前任务模型新画的原生母版，不发当前画布、相册、附件、手工稿或转面来源。三遍绘制中最多3次随作画请求发一张合成和一张原尺寸局部；完稿最多3次全图＋局部复核、2轮指定窗口逐笔修型（每轮选笔＋改笔），可能额外计费。续作需重新同意相同画风。发送的工程画风文字："+(style.isEmpty ? "无":style)
+            }
             return "仅本任务的模型原创合成稿，不含当前画布、相册、手工改稿和附件。绘制中最多3次发送合成预览及局部；完稿最多3次发送合成预览，返修复检可带局部。最多两轮局部返修，可能额外计费。续作须保持开稿时的约定；本次同意的工程画风文字："+(style.isEmpty ? "无":style)
         }
         return FreeSVGStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "本次新创作可向所选模型发送一张新作缩略图；组级修稿只发新画的那一组，不发原整图、附件或手工画布。未通过可局部重画一次，再发送一张复检。可能额外计费。" : ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次新作的全图预览及最多两张原尺寸局部；角色转面只审新角度，不发送源图。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"
     }
     private func studyStylePanel(_ target:StudyStyleEditor)->some View {
         VStack(alignment:.leading,spacing:16) {
-            Text("本工程的 SVG 画风约定").font(.headline)
+            Text("本工程的原画画风约定").font(.headline)
             Text("例如：外轮廓收锋，暗部只用两级；人物近黑、背景灰蓝；旧车票是唯一暖色。只存在本机。仅在另行确认「边画边看」时发给当前模型，普通原画不使用。留空可清除。").font(.footnote)
             TextEditor(text:$styleText).frame(minHeight:100)
             Button("保存到本工程") {
@@ -680,6 +683,14 @@ struct ChatView: View {
                 }
             }
             Menu("三遍精制（每部件 3 次模型绘制）") {
+                Button("编辑工程画风（仅本机）") {
+                    prepareMenuAction();guard let id=vm.docID else {return}
+                    styleText=storedStudyStyle(id);styleEditor=StudyStyleEditor(id:vm.documentEpoch,document:id)
+                }
+                Button("原生边画边看并精修（单独授权）") {
+                    prepareMenuAction();guard let id=vm.docID else {return}
+                    visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,document:vm.documentEpoch,configuration:vm.filmConfigurationID,studyStyle:storedStudyStyle(id))
+                }.disabled(!ArtStudio.canStudy(ArtStudio.Command.parse(DirectorVisualConsent.split(vm.chatDraft).story)) || vm.effectivePlannerKind != .cloud)
                 Button("准备带单侧衣装标记的人物原画") {
                     prepareMenuAction()
                     let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)

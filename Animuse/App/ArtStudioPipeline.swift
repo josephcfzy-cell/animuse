@@ -6,7 +6,7 @@ extension ArtStudio {
     /// the private master alone. A failing repair never changes a committed project.
     @MainActor
     static func run(_ start:Draft, manual:(id:String,intent:String)? = nil, visual:Bool,
-                    checked:() throws -> Void,
+                    studyHooks:StudyHooks?=nil, checked:() throws -> Void,
                     paint:(Draft,Part,String?) async throws -> NativeArtMaster.Block,
                     additive:Bool=false, sculpt:Bool=false,
                     sculptor:((Draft,Part,String) async throws -> Draft)?=nil,
@@ -19,6 +19,16 @@ extension ArtStudio {
         var draft=start
         func gate() throws { try Task.checkCancellation(); try checked() }
         try gate()
+        guard (draft.study != nil)==(studyHooks != nil) else {throw Problem("原生观察稿必须另行授权；不能用普通完稿审片代替。")}
+        if let ledger=draft.study {
+            guard ledger.valid,!ledger.blocked,visual,manual==nil,draft.refinementCursor != nil,let proof=draft.plan.proof else {throw Problem("原生观察草稿或预算不适用；已保留原稿。")}
+            try proof.validate(draft.kind,draft.plan.parts)
+        }
+        func observe(_ next:Part)async throws {
+            guard let hooks=studyHooks,let bit=StudyLedger.stage(draft),var receipt=draft.study,receipt.observed & bit == 0 else {return}
+            receipt.observed |= bit;draft.study=receipt;try gate();try checkpoint(draft)
+            try await hooks.observe(draft,next);try gate()
+        }
         if draft.needsVisualPass && !visual { throw Problem("本稿尚未通过上次要求的视觉复检。请重新同意本次原创画面审片后继续。") }
         func draw(_ part:Part,_ intent:String?,_ persist:Bool) async throws {
             try gate()
@@ -58,17 +68,51 @@ extension ArtStudio {
         } else {
             for (i,part) in draft.plan.parts.enumerated().dropFirst(draft.master.partIDs.count) {
                 status((draft.refinementCursor == nil ? "绘制 " : "构图底稿 ")+"\(i+1)/\(draft.plan.parts.count) · "+part.name)
-                try await draw(part,nil,true)
+                try await observe(part);try await draw(part,nil,true)
             }
             while let (part,pass)=draft.nextPass {
                 let progress=(draft.refinementCursor ?? 0) % draft.plan.parts.count+1
                 status("\(pass.label) \(progress)/\(draft.plan.parts.count) · "+part.name)
-                try await add(part,pass,nil,true)
+                try await observe(part);try await add(part,pass,nil,true)
             }
         }
         try gate()
         guard draft.complete else { throw Problem("部件尚未画完，未发布工程。") }
         if let beforeReview {draft=try await beforeReview(draft);try gate()}
+        if let hooks=studyHooks,var receipt=draft.study,let proof=draft.plan.proof {
+            // Persist only the accepted full base + consumed budget, never speculative artwork.
+            let base=draft
+            func reserve()throws {var saved=base;saved.study=receipt;saved.needsVisualPass=true;try gate();try checkpoint(saved)}
+            func stop(_ reason:String)throws->Never {receipt.blocked=true;try reserve();throw Problem(reason+" 未发布候选，完整底稿仍保留。")}
+            var prior:Verdict?,lastFailed:Set<Int>?,lastTarget:Int?
+            var detail=draft.plan.parts[draft.plan.parts.count/2]
+            while receipt.reviews<3 {
+                receipt.reviews+=1;try reserve();status("原生整图结构与画风复检 "+String(receipt.reviews)+"/3")
+                let (read,failed)=try await hooks.review(draft,detail,prior);try gate()
+                try read.verdict.check(draft)
+                guard failed.allSatisfy({proof.nodes.indices.contains($0)}) else {throw Problem("结构复核目标不在锁定的原生约定内。")}
+                let faults=Set(failed)
+                if prior != nil {
+                    if read.priorFixed != true || !(lastFailed.map{faults.isSubset(of:$0)} ?? false) || (lastTarget.map{faults.contains($0)} ?? false) {
+                        try stop("上一处缺陷未修好，或先前通过的结构出现倒退。")
+                    }
+                }
+                let local=failed.first
+                let verdict=local.map{proof.finding($0,kind:draft.kind)} ?? read.verdict
+                if verdict.approved {draft.study=receipt;draft.needsVisualPass=false;return draft}
+                guard receipt.fixes<2,receipt.reviews<3,let id=verdict.target,let part=draft.plan.parts.first(where:{$0.id==id}),let sculptor else {
+                    try stop("本次原生精修已用完允许的返修或复检次数。")
+                }
+                let (focus,note)=try verdict.correction(for:part)
+                let window=StudyWindow(focus:focus,width:draft.kind.width,height:draft.kind.height)
+                receipt.fixes+=1;try reserve();status("原生局部逐笔精修 "+String(receipt.fixes)+"/2 · "+id)
+                let candidate=try await sculptor(draft,part,note+"\nChange selected existing marks ONLY inside native rect "+window.label+". Preserve all paint outside it.");try gate()
+                guard candidate.master.partIDs==draft.master.partIDs,candidate.master.partIDs.filter({$0 != id}).allSatisfy({candidate.master.block(for:$0)==draft.master.block(for:$0)}) else {try stop("未经指定的原生部件发生变化。")}
+                do {try await hooks.protect(draft,candidate,window)} catch let v as Problem {try stop(v.message)}
+                try gate();draft=candidate;detail=focus;lastTarget=local;lastFailed=faults;prior=verdict
+            }
+            try stop("没有剩余的整图复检次数。")
+        }
         if visual {
             // Do not carry permission across sessions. This flag is a requirement,
             // never an authorization, including if the network drops during review.
@@ -98,5 +142,14 @@ extension ArtStudio {
         }
         try gate()
         return draft
+    }
+}
+
+extension ArtStudio {
+    struct StudyReview:Decodable {let verdict:Verdict,priorFixed:Bool?}
+    struct StudyHooks {
+        let observe:(Draft,Part) async throws -> Void
+        let review:(Draft,Part,Verdict?) async throws -> (StudyReview,[Int])
+        let protect:(Draft,Draft,StudyWindow) async throws -> Void
     }
 }

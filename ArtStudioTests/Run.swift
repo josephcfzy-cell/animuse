@@ -172,6 +172,50 @@ import Foundation
         }
         try await rejects {try masked.apply(NativeArtMaster.decodeBlock(Data(brown.replacingOccurrences(of:"#256B40",with:"#256B4080").utf8)),expectedID:"face",replacing:true)}
         try check(inspections==0,"text-only workflows never request rendered frames")
+        // New native study must use the actual three-pass state machine, not the ordinary final-review route.
+        var guidedPlan=plan
+        let chain=ArtStudio.StudyGuide(track:"reach",nodes:[
+            .init(part:"back",ink:"#256B40",x:200,y:300),.init(part:"face",ink:"#256B40",x:440,y:550),.init(part:"hair",ink:"#256B40",x:700,y:300)])
+        guidedPlan.proof=chain
+        try chain.validate(.actor,parts)
+        try await rejects {try chain.validate(.environment,parts)}
+        let exact:[Vec2?]=[Vec2(120,240),Vec2(264,440),Vec2(420,240)]
+        try check(chain.failures(exact,w:600,h:800).isEmpty && chain.failures([exact[0],nil,exact[2]],w:600,h:800)==[1],"visible or missing projected landmark")
+        try check(chain.failures([exact[0],Vec2(264,180),exact[2]],w:600,h:800).contains(1),"bent elbow mirrored across baseline")
+        var native=try ArtStudio.Draft(kind:.actor,brief:"Original test brief",plan:guidedPlan,scope:scope,model:"mock",review:true,staged:true)
+        native.study = .init(style:"ink")
+        var bits=[Int](),studySaves=[ArtStudio.Draft](),studyReviews=0,protected=0
+        let hooks=ArtStudio.StudyHooks(observe:{d,_ in bits.append(d.study!.observed)},review:{_,_,prior in
+            studyReviews+=1
+            // First model verdict approves incorrectly. Real local failure takes precedence.
+            return (.init(verdict:.init(approved:true),priorFixed:prior==nil ? nil:true),prior==nil ? [1]:[])
+        },protect:{_,_,_ in protected+=1})
+        try await rejects {_=try await ArtStudio.run(native,visual:true,checked:{},paint:paint,preview:preview,inspect:neverReview,checkpoint:save,status:{_ in})}
+        let studied=try await ArtStudio.run(native,visual:true,studyHooks:hooks,checked:{},paint:paint,sculptor:{d,part,note in
+            try check(part.id=="face" && note.contains("native rect"),"host selects only local defect and original window")
+            var candidate=d;try candidate.accept(block(part.id,retake:true),part:part,replacing:true);return candidate
+        },patch:{d,p,pass,intent in try delta(d,p,pass,intent)},preview:preview,inspect:neverReview,checkpoint:{studySaves.append($0)},status:{_ in})
+        let originalStudy=try XCT(studySaves.first(where:{$0.complete}))
+        try check(bits==[1,3,7] && studyReviews==2 && protected==1 && !studied.needsVisualPass && studied.study?.fixes==1,"three persisted observation stages, local veto then full recheck")
+        try check(studySaves.filter{$0.complete}.allSatisfy{$0.master==originalStudy.master} && studied.master != originalStudy.master,"speculative candidate never checkpointed")
+        let denied=ArtStudio.StudyHooks(observe:{_,_ in throw Stop.dropped},review:{_,_,_ in (.init(verdict:.init(approved:true),priorFixed:nil),[1])},protect:{_,_,_ in throw ArtStudio.Problem("pixel spill")})
+        var stopped:ArtStudio.Draft?
+        try await rejects {_=try await ArtStudio.run(originalStudy,visual:true,studyHooks:denied,checked:{},paint:paint,sculptor:{d,_,_ in d},preview:preview,inspect:neverReview,checkpoint:{stopped=$0},status:{_ in})}
+        try check(stopped?.study?.blocked==true && stopped?.master==originalStudy.master,"spill blocks publication and retains the original")
+        let at=try XCT(studySaves.first(where:{!$0.baseComplete && $0.study?.observed==1}))
+        let disk=try JSONDecoder().decode(ArtStudio.Draft.self,from:JSONEncoder().encode(at))
+        try disk.validate(scope:scope,model:"mock")
+        let again=ArtStudio.StudyHooks(observe:{d,_ in bits.append(d.study!.observed)},review:{_,_,_ in (.init(verdict:.init(approved:true),priorFixed:nil),[])},protect:{_,_,_ in throw Stop.dropped})
+        bits=[]
+        _=try await ArtStudio.run(disk,visual:true,studyHooks:again,checked:{},paint:paint,patch:{d,p,pass,intent in try delta(d,p,pass,intent)},preview:preview,inspect:neverReview,checkpoint:{_ in},status:{_ in})
+        try check(bits==[3,7],"disk resume never replays the charged drawing observation")
+        let spot=ArtStudio.StudyWindow(focus:parts[1],width:400,height:400)
+        let empty=[UInt8](repeating:0,count:400*400*4)
+        var center=empty;center[((spot.y+1)*400+spot.x+1)*4]=8
+        try spot.verify(empty,center,width:400,height:400)
+        try await rejects {try spot.verify(empty,empty,width:400,height:400)}
+        center[((spot.y+spot.h)*400+spot.x+1)*4]=8
+        try await rejects {try spot.verify(empty,center,width:400,height:400)}
         checks += try TurnSuite.run()
         checks += try await RevisionSuite.run()
         checks += try await RevisionSuite.designs()

@@ -37,6 +37,34 @@ final class ArtStudioPreviewTests:XCTestCase {
         let a=try channels(left),b=try channels(right)
         XCTAssertGreaterThan(Int(a[0])-Int(a[2]),100);XCTAssertGreaterThan(Int(b[2])-Int(b[0]),100)
     }
+    func testNativeStudyUsesRealLayerContributionAndProtectedPixels() async throws {
+        let parts=["far","middle","near"].map{ArtStudio.Part(id:$0,name:$0,direction:"Visible edge",x:50,y:40)}
+        let colors=["#E02030","#208040","#3050E0"],xs=[200,700,1100]
+        let guide=ArtStudio.StudyGuide(track:"route",nodes:[2,1,0].map{i in
+            .init(part:parts[i].id,ink:colors[i],x:xs[i]*1000/1600,y:310)
+        })
+        let plan=ArtStudio.Plan(name:"Route",look:"flat",palette:colors,parts:parts,proof:guide)
+        var d=try ArtStudio.Draft(kind:.environment,brief:"route",plan:plan,scope:UUID(),model:"mock",review:true,staged:true)
+        func block(_ i:Int,_ color:String,_ x:Int)throws->NativeArtMaster.Block {
+            let json="{\"id\":\"\(parts[i].id)\",\"name\":\"\(parts[i].id)\",\"marks\":[{\"path\":\"M \(x) 200 L \(x+80) 200 L \(x+80) 360 L \(x) 360 Z\",\"fill\":\"\(color)\"}]}"
+            return try NativeArtMaster.decodeBlock(Data(json.utf8))
+        }
+        for i in parts.indices {try d.accept(block(i,colors[i],xs[i]),part:parts[i],replacing:false)}
+        let renderer=ArtStudioRender()
+        let actual=try await renderer.structure(d)
+        XCTAssertTrue(actual.isEmpty)
+        var changed=d
+        try changed.accept(block(1,"#920292",xs[1]),part:parts[1],replacing:true)
+        let faulty=try await renderer.structure(changed)
+        XCTAssertEqual(faulty,[1])
+        let focus=ArtStudio.Part(id:"middle",name:"middle",direction:"edge",x:46,y:31)
+        let box=ArtStudio.StudyWindow(focus:focus,width:1600,height:900)
+        try await renderer.protect(d,changed,box)
+        var escaped=d
+        try escaped.accept(block(1,colors[1],1280),part:parts[1],replacing:true)
+        do {try await renderer.protect(d,escaped,box);XCTFail("escape outside local window")}
+        catch let e as ArtStudio.Problem {XCTAssertTrue(e.message.contains("窗口以外"))}
+    }
     func testNativeMetalFogPreservesTransparentFirstStopAndMarkOpacity() throws {
         let json=##"{"id":"mist","name":"Fog","marks":[{"path":"M 0 0 L 256 0 L 256 256 L 0 256 Z","opacity":0.5,"gradient":{"kind":"linear","from":[0,0],"to":[1,0],"stops":[{"at":0,"color":"#AABBCC00"},{"at":1,"color":"#AABBCCFF"}]}}]}"##
         var art=try NativeArtMaster(name:"Fog test",width:256,height:256)
