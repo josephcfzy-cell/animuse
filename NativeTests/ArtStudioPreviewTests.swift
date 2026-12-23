@@ -11,7 +11,10 @@ final class ArtStudioPreviewTests:XCTestCase {
         let spec=##"{"part":"face","feature":"eye","face":{"id":"gaze","kind":"eyePlanes","target":"face","guide":[[531,551],[549,530],[578,528],[605,548],[576,568],[546,566]],"palette":["#302537","#DAE0D8","#746B7D","#8B7584","#FFE9C8"],"inkWidth":2,"light":[-0.8,-0.6],"iris":[0.57,0.53,0.21,0.36]}}"##
         let recipe=try JSONDecoder().decode(ArtStudio.PortraitFinish.self,from:Data(spec.utf8))
         func fixture(_ hidden:Bool)throws->ArtStudio.Draft {
-            let plan=ArtStudio.Plan(name:"Near",look:"fixture",palette:["#302537","#C59888"],parts:[face,cover])
+            let guide=ArtStudio.StudyGuide(track:"reach",nodes:[(292,250),(292,480),(750,500)].map{
+                .init(part:"face",ink:"#C59888",x:$0.0,y:$0.1)
+            })
+            let plan=ArtStudio.Plan(name:"Near",look:"fixture",palette:["#302537","#C59888"],parts:[face,cover],proof:guide)
             var d=try ArtStudio.Draft(kind:.actor,brief:"fixture",plan:plan,scope:UUID(),model:"offline",review:false,staged:true)
             for (p,shape,color) in [(face,"M 350 300 L 900 300 L 900 1000 L 350 1000 Z","#C59888"),
                                     (cover,hidden ? "M 488 488 L 650 488 L 650 610 L 488 610 Z":"M 700 800 L 725 800 L 725 820 Z","#292735")] {
@@ -27,7 +30,18 @@ final class ArtStudioPreviewTests:XCTestCase {
             let src=try XCTUnwrap(CGImageSourceCreateWithData(data as CFData,nil)),crop=try XCTUnwrap(CGImageSourceCreateImageAtIndex(src,0,nil))
             XCTAssertEqual(crop.width,384);XCTAssertEqual(crop.height,384)
         }
+        let worker=ArtStudioRender(),q=ArtStudio.FocalTarget(part:"face",feature:"eye",x:50,y:35,observed:"lid",intent:"clean")
+        let visible=try await worker.visibleFoci(old,[(q,face)])
+        XCTAssertEqual(visible,[true])
+        let pair=try await worker.automaticBoards(old,test)
+        XCTAssertEqual(pair.count,2)
+        for (k,data) in pair.enumerated() {
+            let src=try XCTUnwrap(CGImageSourceCreateWithData(data as CFData,nil)),img=try XCTUnwrap(CGImageSourceCreateImageAtIndex(src,0,nil))
+            XCTAssertEqual(img.width,k==0 ? 600:768);XCTAssertEqual(img.height,k==0 ? 400:384);XCTAssertLessThanOrEqual(data.count,768*1024)
+        }
         let hidden=try fixture(true),behind=try recipe.candidate(hidden,focus:face)
+        let noContribution=try await worker.visibleFoci(hidden,[(q,face)])
+        XCTAssertEqual(noContribution,[false])
         do {_=try await ArtStudioRender().portraitProof(hidden,behind);XCTFail("occluding foreground must hide the improvement")}
         catch is ArtStudio.Problem {}
     }

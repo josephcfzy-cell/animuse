@@ -133,3 +133,61 @@ extension ArtStudio {
         }
     }
 }
+
+extension ArtStudio {
+    /// Uses ONLY the unused part of the original study ledger; the first review already
+    /// ranked the visible opportunities. Reserve before either request. We never checkpoint
+    /// unreviewed art: if the process dies after reservation, resume returns the sound base.
+    @MainActor static func autoFinish(_ start:Draft,authorized:Bool,checked:()throws->Void,
+        checkpoint:(Draft)throws->Void,visible:(Draft,[(FocalTarget,Part)])async throws->[Bool],
+        design:(Draft,FocalTarget,Part)async throws->PortraitFinish,
+        compare:(Draft,PortraitFinish.Candidate,FocalTarget)async throws->FocalJudgment) async throws->Draft {
+        func gate()throws {try Task.checkCancellation();try checked()}
+        try gate()
+        guard authorized,var auto=start.automaticPortrait,var ledger=start.study else {throw Problem("需重新确认本次人物自动精描授权。")}
+        try auto.check(start)
+        var base=start
+        func keep(_ reason:String)throws->Draft {
+            auto.phase = .kept;auto.original=nil;auto.reason=reason;base.automaticPortrait=auto
+            try auto.check(base);try gate();try checkpoint(base);return base
+        }
+        switch auto.phase {
+        case .applied,.kept:return base
+        case .drawing:throw Problem("三遍人物底稿尚未通过完整审片。")
+        case .reserved:return try keep("上次请求已预扣，不重发画面或重算；保留已审底稿。")
+        case .selected:break
+        }
+        guard ledger.fixes<2,ledger.reviews<3 else {return try keep("结构审片已使用本次剩余额度；保留已审底稿。")}
+        let ranked=try auto.ranked(in:base)
+        guard !ranked.isEmpty else {return try keep("没有值得修改且避开保护区的焦点；保留已审底稿。")}
+        let seen:[Bool]
+        do {seen=try await visible(base,ranked);try gate()} catch is CancellationError {throw CancellationError()}
+        catch {try gate();return try keep("无法核对候选部件的实际可见贡献；保留已审底稿。")}
+        guard seen.count==ranked.count,let i=seen.firstIndex(of:true) else {return try keep("提议的重点没有可见笔迹可供精描；保留已审底稿。")}
+        let (target,part)=ranked[i]
+        guard let original=base.master.block(for:part.id) else {throw Problem("缺少可保护的原始部件。")}
+        ledger.fixes+=1;ledger.reviews+=1;auto.phase = .reserved;auto.chosen=target
+        base.study=ledger;base.automaticPortrait=auto
+        try auto.check(base);try gate();try checkpoint(base)
+        let outcome:(PortraitFinish.Candidate,FocalJudgment)
+        do {
+            let recipe=try await design(base,target,part);try gate()
+            guard recipe.part==part.id,recipe.feature.rawValue==target.feature else {throw Problem("配方擅自更换了优先修订的部件或手法。")}
+            let trial=try recipe.candidate(base,focus:part)
+            guard try trial.full.master.restoringPortrait(original)==base.master else {throw Problem("非焦点笔迹或原有轴心改变。")}
+            let judgment=try await compare(base,trial,target);try gate();try judgment.check()
+            outcome=(trial,judgment)
+        } catch is CancellationError {throw CancellationError()}
+        catch {
+            try gate() // never publish into a switched document, task, model or cancelled session
+            return try keep("候选未取得完整的局部、结构及整图美术依据；保留已审底稿。")
+        }
+        let (trial,judgment)=outcome
+        guard judgment.choice=="revision" else {return try keep(judgment.reason)}
+        var chosen=trial.full
+        auto.phase = .applied;auto.original=original;auto.reason=judgment.reason
+        chosen.automaticPortrait=auto;try auto.check(chosen);try gate()
+        do {try checkpoint(chosen)} catch {try gate();return try keep("无法完整保存可还原的候选；保留已审底稿。")}
+        return chosen
+    }
+}

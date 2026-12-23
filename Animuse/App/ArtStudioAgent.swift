@@ -141,6 +141,7 @@ enum ArtStudio {
         var master:NativeArtMaster
         var publishedDocument:String? = nil
         var design:Choice?=nil
+        var automaticPortrait:AutomaticPortrait?=nil // optional local receipt; never image permission
         var alternate:StreetOrigin?=nil
         var study:StudyLedger?=nil // nil in old drafts; a receipt is NEVER permission
         /// Nil for all format-v1/ordinary drawings. One receipt per accepted pass,
@@ -162,6 +163,7 @@ enum ArtStudio {
             if let street=plan.street {guard kind == .environment,study != nil,street.camera.angle==alternate?.angle,needsVisualPass || (study?.reviews ?? 0)>0 else {throw Problem("空间稿缺少单独观察凭据。")};try street.validate(plan);guard plan.proof==street.route else {throw Problem("画面结构与锁定机位不符。")}}
             if alternate != nil && plan.street==nil {throw Problem("换机位缺少母版场景。")}
             if let study {guard refinementCursor != nil,study.valid,let proof=plan.proof else {throw Problem("原生观察稿缺少有效预算或结构约定。")};try proof.validate(kind,plan.parts)}
+            if let automaticPortrait {try automaticPortrait.check(self)}
             if let design { _=try design.rough.master(kind,id:design.option.blockID) }
             guard version==1,self.scope==scope,self.model==model,brief.utf8.count <= 4800,!brief.isEmpty,
                   master.width==kind.width,master.height==kind.height,master.name==plan.name,(master.seams ?? [])==(plan.seams ?? []),
@@ -691,5 +693,76 @@ extension ArtStudio.Street {
         let e=a.part==near.part ? sun.near:sun.middle,q=shadeLayout(a,e,sun)
         func coords(_ v:[Vec2])->String {v.map{"("+String(Int($0.x.rounded()))+","+String(Int($0.y.rounded()))+")"}.joined(separator:" ")}
         return "Construct a real projecting awning (four native corners in polygon order): "+coords(q.canopy)+". Cast shadow hitting the SAME front-wall material, four ordered native corners: "+coords(q.shadow)+". Paint its shaded base "+e.shade+" with actual light/shadow boundary, adjacent uncovered wall "+a.front+", an opaque natural rim "+a.edge+" on the canopy outer edge. Shadow behind awning; no arrows, guide lines or measuring dots."
+    }
+}
+
+extension ArtStudio {
+    static func canAutoPortrait(_ cmd:Command?)->Bool {
+        switch cmd {case .staged(.actor,_)?,.resume?:return true;default:return false}
+    }
+    struct FocalAim:Codable {
+        let lead:String,protectX:Int,protectY:Int,keep:String
+        func check(_ plan:Plan)throws {
+            guard plan.parts.contains(where:{$0.id==lead}),(0...100).contains(protectX),(0...100).contains(protectY),AutomaticPortrait.note(keep) else {throw Problem("角色视觉重点或受保护的留白/身份区无效。")}
+        }
+    }
+    struct FocalPlan:Decodable {let plan:Plan,aim:FocalAim}
+    struct FocalTarget:Codable,Equatable {
+        let part:String,feature:String,x:Int,y:Int,observed:String,intent:String
+        func point(_ p:Plan)->Part? {
+            guard let o=p.parts.first(where:{$0.id==part}),["eye","lip","hair","fold","gesture","glaze"].contains(feature),
+                  (0...100).contains(x),(0...100).contains(y),AutomaticPortrait.note(observed),AutomaticPortrait.note(intent) else {return nil}
+            return .init(id:part,name:o.name,direction:o.direction,x:x,y:y)
+        }
+    }
+    struct FocalChoice:Codable {
+        let options:[FocalTarget] // highest artistic priority first; [] is a real result
+        func check(_ p:Plan)throws {
+            guard options.count<=2,options.allSatisfy({$0.point(p) != nil}) else {throw Problem("自动精描只能提出至多两处有可见依据的候选。")}
+        }
+    }
+    struct FocalJudgment:Decodable {
+        let choice:String,improved:Bool,identityKept:Bool,styleKept:Bool,reason:String
+        func check()throws {
+            guard ["base","revision"].contains(choice),AutomaticPortrait.note(reason),
+                  choice=="base" || (improved && identityKept && styleKept) else {throw Problem("修前/修后美术结论没有确认局部改善与整体一致。")}
+        }
+    }
+    struct AutomaticPortrait:Codable {
+        enum Phase:String,Codable {case drawing,selected,reserved,kept,applied}
+        let aim:FocalAim
+        var phase:Phase = .drawing
+        var choice:FocalChoice?=nil,chosen:FocalTarget?=nil
+        var original:NativeArtMaster.Block?=nil,reason:String?=nil
+        static func note(_ t:String)->Bool {let s=t.trimmingCharacters(in:.whitespacesAndNewlines);return !s.isEmpty && s==t && s.utf8.count<=720 && s.count<=240 && s.rangeOfCharacter(from:.controlCharacters)==nil}
+        func check(_ d:Draft)throws {
+            try aim.check(d.plan)
+            guard d.kind == .actor,d.refinementCursor != nil,let ledger=d.study,ledger.valid,d.plan.street==nil,d.plan.lake==nil else {throw Problem("自动精描只接受原生三遍人物观察稿。")}
+            try choice?.check(d.plan)
+            switch phase {
+            case .drawing:guard choice==nil,chosen==nil,original==nil,reason==nil else {throw Problem("未开画的精描收据异常。")}
+            case .selected,.reserved,.kept,.applied:
+                guard d.complete,!d.needsVisualPass,!ledger.blocked,ledger.reviews>0,choice != nil else {throw Problem("缺少已审合格的完整人物底稿。")}
+                if phase == .selected,chosen != nil {throw Problem("焦点收据跳过了预扣。")}
+                if let chosen {guard choice?.options.contains(chosen)==true,chosen.point(d.plan) != nil else {throw Problem("已选焦点不在核对的提案内。")}}
+                if phase == .reserved || phase == .applied {guard ledger.fixes>0,ledger.reviews>=2,chosen != nil else {throw Problem("精描余量或定位收据异常。")}}
+                let terminal=phase == .applied || phase == .kept
+                guard (phase == .applied)==(original != nil),terminal ? reason.map(Self.note)==true : reason==nil else {throw Problem("精描还原记录不完整。")}
+                if let original {guard original.id==chosen?.part else {throw Problem("精描的备份不是同一部件。")};_=try d.master.restoringPortrait(original)}
+            }
+        }
+        func ranked(in d:Draft)throws->[(FocalTarget,Part)] {
+            var result=[(FocalTarget,Part)]()
+            try choice?.check(d.plan)
+            let quiet=StudyWindow(focus:.init(id:aim.lead,name:"",direction:"",x:aim.protectX,y:aim.protectY),width:d.kind.width,height:d.kind.height)
+            for q in choice?.options ?? [] {
+                guard let p=q.point(d.plan),let block=d.master.block(for:q.part),block.marks.count<128 else {continue}
+                let w=StudyWindow(focus:p,width:d.kind.width,height:d.kind.height)
+                guard w.x+w.w<=quiet.x || quiet.x+quiet.w<=w.x || w.y+w.h<=quiet.y || quiet.y+quiet.h<=w.y else {continue}
+                let r=Rect(minX:Double(w.x),minY:Double(w.y),maxX:Double(w.x+w.w),maxY:Double(w.y+w.h))
+                if (try? d.master.portraitLedger(block,window:r)) != nil {result.append((q,p))}
+            }
+            return result
+        }
     }
 }

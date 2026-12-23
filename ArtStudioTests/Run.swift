@@ -11,6 +11,7 @@ import Foundation
             throw ArtStudio.Problem("unexpected success")
         }
         checks += try portraitCases()
+        checks += try await automaticPortraitCases()
         let scope=UUID()
         let parts=["back","face","hair"].enumerated().map{ ArtStudio.Part(id:$1,name:$1,direction:"Maintain landmarks at specified canvas coordinates",x:20+$0*25,y:50) }
         let plan=ArtStudio.Plan(name:"actor test",look:"lateral warm light",palette:["#080808","#EFEFEF"],parts:parts)

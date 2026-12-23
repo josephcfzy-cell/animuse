@@ -51,3 +51,67 @@ extension Suite {
         return n
     }
 }
+
+extension Suite {
+    @MainActor static func automaticPortraitCases()async throws->Int {
+        typealias A=ArtStudio
+        var n=0;func check(_ ok:Bool,_ reason:String)throws {guard ok else {throw A.Problem(reason)};n+=1}
+        let face=A.Part(id:"face",name:"Face",direction:"native layout",x:50,y:35)
+        let guide=A.StudyGuide(track:"face",nodes:[(350,290),(500,320),(650,290)].map{.init(part:"face",ink:"#B48978",x:$0.0,y:$0.1)})
+        let plan=A.Plan(name:"Mock portrait",look:"quiet eyes",palette:["#B48978","#593C47"],parts:[face],proof:guide)
+        var fresh=try A.Draft(kind:.actor,brief:"thoughtful",plan:plan,scope:UUID(),model:"offline",review:true,staged:true)
+        fresh.study = .init(style:"quiet ink")
+        fresh.automaticPortrait = .init(aim:.init(lead:"face",protectX:90,protectY:90,keep:"Keep the sleeve silhouette."))
+        let safe=A.FocalTarget(part:"face",feature:"gesture",x:50,y:35,observed:"The brow tail loses its direction.",intent:"Taper only the end.")
+        let shield=A.FocalTarget(part:"face",feature:"glaze",x:85,y:85,observed:"Quiet sleeve.",intent:"Add a sheen.")
+        let choice=A.FocalChoice(options:[shield,safe])
+        var basePaint=0,patches=0,views=0,receipts=[A.Draft]()
+        let hooks=A.StudyHooks(observe:{_,_ in},review:{_,lead,_ in
+            try check(lead.id==face.id,"original plan gave review its lead")
+            views+=1;return (.init(verdict:.init(approved:true),priorFixed:nil,focus:choice),[])
+        },protect:{_,_,_ in})
+        func block(_ path:String,_ color:String)throws->NativeArtMaster.Block {
+            let data=try JSONSerialization.data(withJSONObject:["id":"face","name":"Face","marks":[["path":path,"fill":color]]])
+            return try NativeArtMaster.decodeBlock(data)
+        }
+        let selected=try await A.run(fresh,visual:true,studyHooks:hooks,checked:{},paint:{_,_,_ in
+            basePaint+=1;return try block("M 280 280 L 920 280 L 920 1040 L 280 1040 Z","#B48978")
+        },patch:{d,p,pass,_ in
+            patches+=1;let x=290+20*patches
+            let mark=try block("M \(x) 700 L \(x+10) 704 L \(x+4) 712 Z","#593C47").marks[0]
+            return .init(id:p.id,pass:pass,baseCount:d.master.block(for:p.id)!.marks.count,marks:[mark])
+        },preview:{_,_ in},inspect:{_,_ in throw A.Problem("unexpected ordinary review")},checkpoint:{receipts.append($0)},status:{_ in})
+        try check(basePaint==1 && patches==2 && views==1 && selected.automaticPortrait?.phase == .selected,"empty to three passes and selected sound baseline")
+        let gesture=try JSONDecoder().decode(A.PortraitFinish.self,from:Data(##"{"part":"face","feature":"gesture","ink":[{"path":"M 525 555 Q 551 533 585 546","stroke":"#593C47","width":5,"pathPressure":[[0.1],[0.7,1,0.1]]}]}"##.utf8))
+        var designs=0,boards=0,approve=true,mismatch=false
+        func perform(_ d:A.Draft,_ grant:Bool=true)async throws->A.Draft {
+            try await A.autoFinish(d,authorized:grant,checked:{},checkpoint:{receipts.append($0)},visible:{_,qs in qs.map{_ in true}},design:{_,q,_ in
+                try check(receipts.last?.automaticPortrait?.phase == .reserved,"charge checkpoint before contact")
+                try check(q==safe,"skip quiet region; use second actionable ranked choice")
+                designs+=1;return gesture
+            },compare:{_,_,_ in
+                boards+=1;if mismatch {throw A.Problem("real structure regressed")}
+                return .init(choice:approve ? "revision":"base",improved:approve,identityKept:true,styleKept:true,reason:"The brow reads against the cheek.")
+            })
+        }
+        let chosen=try await perform(selected),record=chosen.automaticPortrait!
+        try check(designs==1 && boards==1 && record.phase == .applied && chosen.study?.fixes==1 && chosen.study?.reviews==2,"one focus and shared review charge")
+        let restored=try chosen.master.restoringPortrait(record.original!)
+        try check(restored==selected.master && chosen.master != restored,"exact original source and UUIDs recoverable")
+        let reopened=try JSONDecoder().decode(A.Draft.self,from:JSONEncoder().encode(chosen))
+        try reopened.validate(scope:chosen.scope,model:chosen.model)
+        _=try await perform(reopened);try check(designs==1 && boards==1,"complete receipt no replay")
+        let charged=receipts.first{$0.automaticPortrait?.phase == .reserved}!
+        let interrupted=try await perform(try JSONDecoder().decode(A.Draft.self,from:JSONEncoder().encode(charged)))
+        try check(interrupted.master==restored && interrupted.automaticPortrait?.phase == .kept && designs==1 && boards==1,"reserved interrupt falls back; no re-upload")
+        var denied=false;do {_=try await perform(selected,false)}catch{denied=true}
+        try check(denied && designs==1,"old consent never authorises boards")
+        approve=false;let no=try await perform(selected);try check(no.master==restored && no.automaticPortrait?.phase == .kept,"art director chose original")
+        mismatch=true;let fail=try await perform(selected);try check(fail.master==restored,"failed evidence keeps sound original")
+        var spent=selected;spent.study!.reviews=3
+        let pre=designs,exhausted=try await perform(spent);try check(exhausted.master==restored && designs==pre,"no new quota on structural exhaustion")
+        var done=selected;done.automaticPortrait!.choice = .init(options:[])
+        let untouched=try await perform(done);try check(untouched.master==restored && designs==pre,"deliberate empty choice")
+        return n
+    }
+}

@@ -470,6 +470,18 @@ extension NativeArtMaster {
             return "#\(row.index+1) [\(box)] "+String(s.prefix(1050))+(s.count>1050 ? " [excerpt]":"")
         }.joined(separator:"\n")
     }
+    /// Undo only the verified append, restoring the original implicit pivot and UUID-bearing slot.
+    /// Never accept an unrelated block, reordered source, changed mask or a whole-layer replacement.
+    func restoringPortrait(_ base:Block)throws->Self {
+        guard let i=slots.firstIndex(where:{$0.block.id==base.id}) else {throw Issue.scope}
+        let final=slots[i].block,count=final.marks.count-base.marks.count
+        guard (1...Pass.touchUp.allowance).contains(count),final.name==base.name,final.clip==base.clip,
+              final.anchors==base.anchors,Array(final.marks.prefix(base.marks.count))==base.marks else {throw Issue.scope}
+        var restored=self;restored.slots[i].block=base
+        let layer=try restored.existingLayer(base.id)
+        guard final.pivot == (base.pivot ?? [layer.pivot.x,layer.pivot.y]) else {throw Issue.scope}
+        _=try restored.archive();return restored
+    }
     func selectedMarks(_ pick:Pick,in part:Block)throws->String {
         try pick.check(part);guard block(for:part.id)==part else {throw Issue.scope}
         let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]

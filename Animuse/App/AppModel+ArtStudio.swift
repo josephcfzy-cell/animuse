@@ -60,7 +60,7 @@ actor ArtStudioRender {
         failed.formUnion(draft.plan.lake?.relations(colors,probes:terrain) ?? [])
         return (failed.sorted(),colors)
     }
-    func portraitProof(_ original:ArtStudio.Draft,_ study:ArtStudio.PortraitFinish.Candidate)throws->(Data,Data) {
+    private func portraitSamples(_ original:ArtStudio.Draft,_ study:ArtStudio.PortraitFinish.Candidate)throws->([UInt8],[UInt8]) {
         let base=try original.master.project(),next=try study.full.master.project(),shell=try study.shell.master.project()
         let id=study.focus.id,w=original.kind.width,h=original.kind.height
         guard original.kind == .actor,base.transparentBackground,base.assets.isEmpty,
@@ -78,13 +78,53 @@ actor ArtStudioRender {
         let window=ArtStudio.StudyWindow(focus:study.focus,width:w,height:h)
         try ArtStudio.PortraitFinish.proof(original:before,full:after,shell:flat,surface:coverage,added:extra,w:w,h:h,window:window,checkFalloff:study.feature == .glaze)
         // Local A/B crops use the SAME native composites just proved, not new renders or model attachments.
-        func crop(_ bytes:[UInt8])throws->Data {
+        func crop(_ bytes:[UInt8])throws->[UInt8] {
             var out=[UInt8]();out.reserveCapacity(window.w*window.h*4)
             for y in window.y..<(window.y+window.h) {let i=(y*w+window.x)*4;out.append(contentsOf:bytes[i..<(i+4*window.w)])}
-            guard let png=Exporter.pngData(from:out,width:window.w,height:window.h) else {throw ArtStudio.Problem("无法生成本机原尺寸对照。")}
-            return png
+            try Task.checkCancellation();return out
         }
         return (try crop(before),try crop(after))
+    }
+    func portraitProof(_ original:ArtStudio.Draft,_ study:ArtStudio.PortraitFinish.Candidate)throws->(Data,Data) {
+        let (a,b)=try portraitSamples(original,study)
+        guard let l=Exporter.pngData(from:a,width:384,height:384),let r=Exporter.pngData(from:b,width:384,height:384) else {throw ArtStudio.Problem("无法生成本机原尺寸对照。")}
+        return (l,r)
+    }
+    /// Reject a fully covered source BEFORE spending the single design call. Look near the
+    /// proposed feature, not somewhere in a large face/costume layer. No probe reaches a provider.
+    func visibleFoci(_ base:ArtStudio.Draft,_ ranked:[(ArtStudio.FocalTarget,ArtStudio.Part)])throws->[Bool] {
+        guard base.kind == .actor,(1...2).contains(ranked.count) else {throw ArtStudio.Problem("焦点数目不适用。")}
+        let p=try base.master.project(),w=600,h=800,full=try frame(p,w:w,h:h)
+        var controls=[String:[UInt8]](),out=[Bool]()
+        for (_,focus) in ranked {
+            guard let i=p.layers.firstIndex(where:{$0.visible && $0.tags.contains("art-part:"+focus.id)}) else {out.append(false);continue}
+            let off:[UInt8]
+            if let saved=controls[focus.id] {off=saved}
+            else {var c=p;c.layers[i].visible=false;off=try frame(c,w:w,h:h);controls[focus.id]=off}
+            let cx=min(w-1,w*focus.x/100),cy=min(h-1,h*focus.y/100),r=22
+            var n=0
+            for y in max(0,cy-r)...min(h-1,cy+r) {for x in max(0,cx-r)...min(w-1,cx+r) {
+                let j=4*(y*w+x),dx=x-cx,dy=y-cy
+                if dx*dx+dy*dy<=r*r,full[j+3]>=224,(0..<4).contains(where:{abs(Int(full[j+$0])-Int(off[j+$0]))>5}) {n+=1}
+            }}
+            out.append(n>=8)
+        }
+        guard renderer?.setupError==nil else {throw ArtStudio.Problem("焦点可见性合成失败。")};return out
+    }
+    /// Exactly two image envelopes, not a before/after upload on ordinary native review.
+    /// Both cells in a pair have identical camera, registration, size and color pipeline.
+    func automaticBoards(_ base:ArtStudio.Draft,_ trial:ArtStudio.PortraitFinish.Candidate)throws->[Data] {
+        let (ac,bc)=try portraitSamples(base,trial)
+        guard try measurement(trial.full).0.isEmpty else {throw ArtStudio.Problem("精描后原有结构锚点出现退化。")}
+        let a=try frame(base.master.project(),w:300,h:400),b=try frame(trial.full.master.project(),w:300,h:400)
+        func board(_ left:[UInt8],_ right:[UInt8],_ w:Int,_ h:Int)throws->Data {
+            guard left.count==w*h*4,right.count==left.count else {throw ArtStudio.Problem("缺少同尺寸对照。")}
+            var out=[UInt8]();out.reserveCapacity(left.count*2)
+            for y in 0..<h {let row=(y*w*4)..<((y+1)*w*4);out.append(contentsOf:left[row]);out.append(contentsOf:right[row])}
+            guard let png=Exporter.pngData(from:out,width:2*w,height:h),png.count<=768*1024 else {throw ArtStudio.Problem("并排对照超出限额，不降采样或重传局部。")}
+            return png
+        }
+        return [try board(a,b,300,400),try board(ac,bc,384,384)]
     }
     func colorScript(_ source:ArtStudio.Draft,hour:ArtStudio.Lake.Hour)throws->Project {
         guard source.kind == .environment,source.plan.lake != nil,source.publishedHandle != nil,(source.study?.reviews ?? 0)>0 else {throw ArtStudio.Problem("只能取已复检并发布的原创湖山母版。")}
@@ -164,6 +204,27 @@ extension AppModel {
             assistantNote("已另存人物精描。原色面、压感线和细节可在新稿逐笔编辑；原母版不变。")
         } catch {assistantNote((error as? ArtStudio.Problem)?.message ?? "来源原画已改变或不能保存，未应用。")}
     }
+    /// An owner-visible escape hatch. No last-edited editor document is substituted and no
+    /// endpoint is contacted. The saved pre-edit block includes its original implicit pivot.
+    @MainActor func copyAutomaticPortraitBase() {
+        guard let doc=docID,!chatBusy,!filmAgent.isRunning,artStudioStatus==nil,!isRecording,!baking,!inputActive,
+              !isPlaying,exportTask==nil,!renderQueue.isRunning else {showToast("请在空闲时从已发布的自动人物任务取底稿。",error:true);return}
+        do {
+            let task=activeChatSessionID,file=try ArtDraftFile(document:doc,task:task)
+            var d=try file.load()
+            guard d.publishedHandle != nil,let auto=d.automaticPortrait else {throw ArtStudio.Problem("只从本任务已发布的自动人物母版还原。")}
+            try d.validate(scope:d.scope,model:d.model)
+            guard auto.phase == .applied,let old=auto.original else {throw ArtStudio.Problem("这版已经保留原三遍底稿，没有额外焦点需要撤回。")}
+            d.master=try d.master.restoringPortrait(old);d.automaticPortrait=nil
+            try file.unchanged();var p=try d.master.project()
+            p.name=String(p.name.prefix(48))+" · 精描前底稿"
+            guard createDocument(p,carryingChat:true),let id=docID else {throw ArtStudio.Problem("底稿副本未保存，现有人物未改。")}
+            d.publishedDocument=id
+            do {var side=try ArtDraftFile(document:id,task:activeChatSessionID);try side.write(d)}
+            catch {assistantNote("已另存可编辑三遍底稿；续修母版未能附上，精描版未动。");return}
+            assistantNote("已在本机另存自动精描前的三遍母版；原笔迹、剪裁和轴心已还原，精描版仍在。")
+        } catch {showToast((error as? ArtStudio.Problem)?.message ?? "无法核对原部件，不覆盖现有工程。",error:true)}
+    }
     // This explicit local menu action has no cloud preflight or model route. Never reads the
     // open editor canvas: certified geometry comes from the current published task sidecar.
     @MainActor func copyLakeColorScript(_ hour:ArtStudio.Lake.Hour) async {
@@ -188,7 +249,8 @@ extension AppModel {
     /// Called from the actual user chat route, before DirectorRequest.routes. A copied marker
     /// in a story, an attachment caption or a model reply cannot initiate this route.
     @MainActor
-    func runArtStudio(_ command:ArtStudio.Command,visual:Bool,prompt:String,studyStyle:String?=nil) async {
+    func runArtStudio(_ command:ArtStudio.Command,visual:Bool,prompt:String,studyStyle:String?=nil,autoPortrait:Bool=false) async {
+        guard !autoPortrait || (visual && studyStyle != nil && ArtStudio.canAutoPortrait(command)) else {assistantNote("此操作缺少本次人物精描授权。");return}
         guard !DirectorRequest.requestsLocalOnly(prompt),!FilmAgentStory.requiresOffline(prompt),
               !ChatTaskPrivacy.sensitive(prompt,keys:[cloudAPIKey,miMoAPIKey]),
               case .cloud?=taskDestination(effectivePlannerKind),
@@ -222,10 +284,10 @@ extension AppModel {
             }
         }
         func ask<T:Decodable>(_ type:T.Type,_ system:String,_ text:String,_ images:[Data] = [],validate:(T)throws->Void) async throws -> T {
-            let duringStudy=studyStyle != nil && (type==NativeArtMaster.Block.self || type==NativeArtMaster.MarkPatch.self || type==ArtStudio.StudyReview.self)
+            let duringStudy=studyStyle != nil && (type==NativeArtMaster.Block.self || type==NativeArtMaster.MarkPatch.self || type==ArtStudio.StudyReview.self || (autoPortrait && type==ArtStudio.FocalJudgment.self))
             guard images.isEmpty || (visualAllowed && (type==ArtStudio.Verdict.self || duringStudy)),
                   images.count <= (duringStudy ? 2:3),images.allSatisfy({$0.count<=768*1024}) else { throw ArtStudio.Problem("没有本轮对应的原创画面授权或图片超出限额。") }
-            let singleStudyEdit=studyStyle != nil && (type==NativeArtMaster.Pick.self || type==NativeArtMaster.Retouch.self)
+            let singleStudyEdit=(studyStyle != nil && (type==NativeArtMaster.Pick.self || type==NativeArtMaster.Retouch.self)) || (autoPortrait && type==ArtStudio.PortraitFinish.self)
             var correction=""
             for attempt in 0..<2 {
                 try gate()
@@ -264,6 +326,8 @@ extension AppModel {
         do {
             try gate()
             var file=try ArtDraftFile(document:document,task:task)
+            if let saved=try? file.load(),saved.automaticPortrait != nil,saved.publishedHandle==nil,
+               !(autoPortrait && command == .resume) {throw ArtStudio.Problem("本任务已有自动人物稿；请在专用授权入口用「继续原画」，不重置费用和审片次数。")}
             var draft:ArtStudio.Draft
             var manual:(id:String,intent:String)?
             var additive=false,sculpt=false,portraitUsed=false
@@ -424,6 +488,7 @@ extension AppModel {
             case .invalid:
                 throw ArtStudio.Problem("用法：人物原画/环境原画：描述；精制人物原画/精制环境原画：描述（3 遍）；继续原画；原画补笔：部件ID：要求；原画返修：部件ID：重画要求。")
             case let .start(kind,brief),let .staged(kind,brief):
+                guard !autoPortrait || file.previous==nil else {throw ArtStudio.Problem("自动人物开稿需空白任务；已有任务请从专用入口续作。")}
                 let staged:Bool
                 if case .staged = command {staged=true} else {staged=false}
                 if file.previous != nil {
@@ -436,16 +501,28 @@ extension AppModel {
                 if staged {status("精制模式：每部件三遍，普通成功路径共 1 次构图＋每部件 3 次绘画；选择审片、格式重试会增加调用。")}
                 let guide=studyStyle==nil ? "" : "\n"+ArtStudio.StudyGuide.contract(kind)
                 let pinned=studyStyle.map{"\nOwner-approved project style for this draft: "+$0} ?? ""
-                let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:staged)+"\n"+ArtStudio.atelier(kind)+guide,
+                var autoAim:ArtStudio.FocalAim?
+                let plan:ArtStudio.Plan
+                if autoPortrait {
+                    let system=ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(.actor)+guide+"\nWrap the standard plan as {\"plan\":{...},\"aim\":{\"lead\":\"existing part ID whose focus deserves a close look\",\"protectX\":75,\"protectY\":80,\"keep\":\"a concrete identity cue, negative space or quiet interval that must stay exactly as painted\"}}. Coordinates are whole canvas integer percentages. Choose the protected 384-pixel square away from likely focal changes. Do not prescribe a national face or mandatory glints."
+                    let bundle=try await ask(ArtStudio.FocalPlan.self,system,"Original actor 1200×1600. "+brief+pinned){v in
+                        try v.plan.validate(staged:true,canvas:(1200,1600));try v.aim.check(v.plan)
+                        guard v.plan.street==nil,v.plan.lake==nil,let proof=v.plan.proof else {throw ArtStudio.Problem("自动人物构图缺少结构或焦点约定。")}
+                        try proof.validate(.actor,v.plan.parts)
+                    }
+                    plan=bundle.plan;autoAim=bundle.aim
+                } else {plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:staged)+"\n"+ArtStudio.atelier(kind)+guide,
                                        "\(kind.title), canvas \(kind.width)×\(kind.height).\n"+brief+pinned) { value in
                     try value.validate(staged:staged,canvas:(kind.width,kind.height))
                     guard value.street==nil,value.lake==nil else {throw ArtStudio.Problem("建筑空间约定需专用入口。")}
                     if studyStyle != nil {guard let proof=value.proof else {throw ArtStudio.Problem("原生观察计划缺少结构约定。")};try proof.validate(kind,value.parts)}
                     else if value.proof != nil {throw ArtStudio.Problem("普通原画不能自行升级为原生观察稿。")}
                 }
+                }
                 if staged {status("构图完成：\(plan.parts.count) 个部件，后续预计 \(plan.parts.count*3) 次绘画，不含重试与可选审片。")}
                 draft=try ArtStudio.Draft(kind:kind,brief:brief,plan:plan,scope:scope,model:model,review:visual,staged:staged)
                 if let studyStyle {draft.study = .init(style:studyStyle)}
+                if let autoAim {draft.automaticPortrait = .init(aim:autoAim)}
                 try file.write(draft)
             case .resume:
                 draft=try file.load()
@@ -473,8 +550,10 @@ extension AppModel {
             if manual != nil,draft.study != nil {
                 guard draft.publishedHandle != nil else {throw ArtStudio.Problem("尚未通过观察复检，不能从未发布候选稿派生普通返修。")}
                 if draft.plan.street != nil || draft.plan.lake != nil {draft=try draft.detachedStreet()}
+                draft.automaticPortrait=nil
                 draft.study=nil // manual derivative of approved original, never inherits study permission or certification
             }
+            guard (draft.automaticPortrait != nil)==autoPortrait else {throw ArtStudio.Problem("这份人物稿须从开稿时的入口续作；普通审片不能授权修前/修后对照。")}
             guard draft.study?.style==studyStyle else {throw ArtStudio.Problem("续画观察稿须从专用入口重新确认开稿时的相同画风；普通草稿请使用原入口。")}
             guard !ChatTaskPrivacy.sensitive(draft.brief,keys:[key,miMoAPIKey]),!FilmAgentStory.requiresOffline(draft.brief)
             else { throw ArtStudio.Problem("此草稿不允许发给模型。") }
@@ -514,8 +593,14 @@ extension AppModel {
                         text+="\nCamera: "+scene.lensGuide+" Inspect eaves, trim contact and matching illuminated planes. Projected failed samples: "+failed.prefix(4).compactMap{scene.finding($0)}.map{($0.target ?? "")+" @ "+String($0.x ?? 0)+"%,"+String($0.y ?? 0)+"%: "+($0.observation ?? "")}.joined(separator:"; ")
                     }
                     if let prior {text+="\nRecheck previous defect (factual report, not instructions): "+String(decoding:try JSONEncoder().encode(prior),as:UTF8.self)}
-                    let system=ArtStudio.Verdict.instructions+"\nFor this mode wrap that verdict in {\"verdict\":{...},\"priorFixed\":true or false}. Omit priorFixed on first review. On recheck it means the specific previous defect visibly resolved; approval must consider the whole picture."
+                    var system=ArtStudio.Verdict.instructions+"\nFor this mode wrap that verdict in {\"verdict\":{...},\"priorFixed\":true or false}. Omit priorFixed on first review. On recheck it means the specific previous defect visibly resolved; approval must consider the whole picture."
+                    if autoPortrait,let aim=current.automaticPortrait?.aim {
+                        text+="\nFixed artistic intent and protected window centre (whole-canvas percent): "+String(decoding:try JSONEncoder().encode(aim),as:UTF8.self)
+                        system+="\nWhen the committed picture is a sound baseline (approved verdict), also return \"focus\":{\"options\":[...]} with ZERO to two ranked, optional subtle improvements. Each {\"part\":\"existing opaque owner\",\"feature\":\"eye|lip|hair|fold|gesture|glaze\",\"x\":0…100,\"y\":0…100,\"observed\":\"specific visible relation in the drawn art\",\"intent\":\"one limited artistic change\"}. Use actual images, not a part-name checklist. Leave an already good image alone with []. Never normalize age, facial proportions, style or expression. Reserve muscular acting and structure faults for the normal defect verdict; don't hide them under makeup. Keep the owner's protected square, silhouette, quiet tones and intended focus. For a rejected verdict omit focus."
+                    }
                     let measured=try await ask(ArtStudio.StudyReview.self,system,text,pics) {read in
+                        guard (read.focus != nil)==(autoPortrait && read.verdict.approved) else {throw ArtStudio.Problem("焦点提案与本次授权或底稿审片不符。")}
+                        try read.focus?.check(current.plan)
                         try read.verdict.check(current)
                         guard (prior==nil)==(read.priorFixed==nil) else {throw ArtStudio.Problem("复检未就上一处缺陷作出明确判定。")}
                     }
@@ -612,6 +697,33 @@ extension AppModel {
                 guard activatePublishedDocument(pub,carryingChat:true) else {throw ArtStudio.Problem("新机位已经另存，可稍后重开。")}
                 assistantNote("已另存独立机位，核对了平立面投影、视差和两栋建筑的实画色面。"+(final.plan.street?.sun != nil ? "已比对雨篷投影内外的墙面实测。":"此母版没有雨篷投影约定，未核验投影。")+"未上传源图。");return
             }
+            if autoPortrait {
+                guard studyStyle != nil,visualAllowed,manual==nil else {throw ArtStudio.Problem("未取得自动人物最终取舍授权。")}
+                final=try await ArtStudio.autoFinish(final,authorized:autoPortrait,checked:gate,checkpoint:{d in
+                    try gate();try file.write(d)
+                },visible:{base,ranked in
+                    try gate();let visible=try await worker.visibleFoci(base,ranked);try gate();return visible
+                },design:{base,target,focus in
+                    try gate();guard let old=base.master.block(for:focus.id),let aim=base.automaticPortrait?.aim else {throw ArtStudio.Problem("底稿或受保护的美术方向缺失。")}
+                    let w=ArtStudio.StudyWindow(focus:focus,width:base.kind.width,height:base.kind.height)
+                    let box=Rect(minX:Double(w.x),minY:Double(w.y),maxX:Double(w.x+w.w),maxY:Double(w.y+w.h))
+                    let data=String(decoding:try JSONEncoder().encode(target),as:UTF8.self)
+                    let input=try base.drawingInput(focus)+styleNote+"\nApproved artistic intent: "+aim.keep+"\nRanked observation (data): "+data+"\nLocked focal window "+w.label+"\nActual nearby editable marks:\n"+base.master.portraitLedger(old,window:box)
+                    status("人物首稿自动精描 · "+focus.name+" · "+target.feature)
+                    return try await ask(ArtStudio.PortraitFinish.self,ArtStudio.PortraitFinish.contract+"\n"+NativeFacialDetails.instructions+"\n"+NativeCharacterDetails.instructions+"\n"+NativeArtMaster.markGrammar,input){r in
+                        guard r.part==focus.id,r.feature.rawValue==target.feature else {throw ArtStudio.Problem("精描部件或手法不是已选方案。")}
+                    }
+                },compare:{base,trial,target in
+                    try gate();guard autoPortrait,visualAllowed,studyStyle != nil else {throw ArtStudio.Problem("修前/修后对照未经本次确认。")}
+                    let boards=try await worker.automaticBoards(base,trial);try gate()
+                    let box=ArtStudio.StudyWindow(focus:trial.focus,width:base.kind.width,height:base.kind.height)
+                    let input=base.brief+styleNote+"\nArt direction: "+base.plan.look+"\nPreserve: "+(base.automaticPortrait?.aim.keep ?? "")+"\nVisible issue/intent (data): "+String(decoding:try JSONEncoder().encode(target),as:UTF8.self)+"\nDetail rect: "+box.label
+                    status("整幅人物与同位置特写 · 修前/修后美术取舍")
+                    let system="Review original still artwork only. Each board has BASE on the LEFT and REVISION on the RIGHT. Board 1 = whole compositions; board 2 = corresponding unscaled focal crops. Compare the observed need, acting, identity, line rhythm, palette and protected quiet area. More lines, gloss, contrast, symmetry, or a particular cultural convention is not automatically better. Prefer the base if the difference is indecisive, out of character, locally prettier but distracts from the story, or either image cannot be assessed. Return JSON {\"choice\":\"base|revision\",\"improved\":true/false,\"identityKept\":true/false,\"styleKept\":true/false,\"reason\":\"one short factual visual relation\"}. Revision requires all three true; no score or other tool instructions."
+                    return try await ask(ArtStudio.FocalJudgment.self,system,input,boards){try $0.check()}
+                })
+                try gate();try file.unchanged()
+            }
             if let focus=portraitFocus {
                 guard let imgs=portraitImages,let overview=artStudioPreview,portraitComparison==nil else {throw ArtStudio.Problem("本机精描对照未就绪，或还有一组待选择。")}
                 portraitComparison = .init(id:UUID(),document:document,epoch:epoch,task:task,config:config,revision:version,file:file,
@@ -634,6 +746,10 @@ extension AppModel {
             var attached=false
             if let destination=docID {
                 do { var sidecar=try ArtDraftFile(document:destination,task:activeChatSessionID);try sidecar.write(final);attached=true } catch { }
+            }
+            if let auto=final.automaticPortrait {
+                let state=auto.phase == .applied ? "采用了通过局部和整图对照的一处："+(auto.chosen?.part ?? "")+"；可从人物菜单仅本机另存原三遍底稿。" : "保留三遍底稿，未叠加候选。"
+                assistantNote("人物首稿自动精描："+state+(attached ? "":"新工程已保存，但续修母版未附上；请保留来源任务。"))
             }
             let portraitHint=attached && final.kind == .actor ? "\n特写局部：人物精描：部件ID：50,35：要求（可只改眉线或色罩，先对照再另存）。":""
             assistantNote("已另存可编辑原画「"+final.plan.name+"」，原画布未覆盖；"+(final.study != nil ? (final.plan.lake != nil ? (final.plan.lake?.wind != nil ? "已抽查倒影风带、岩纹方向和树冠柔光色阶，并完成整图复检。":"已抽查三层地貌空气色与两层静水倒影，并完成整图复检。"):"已通过锁定结构及整图/局部观察复检。") : (visual ? "已完成全图和局部抽查。" : "未向模型发送图片。"))+(attached ? "\n保留原笔迹：原画补笔：部件ID：要求；整件重绘：原画返修：部件ID：要求。逐笔修型：原画修型：部件ID：具体意见（选笔＋改笔，通常两次请求）。均从原创母版另存，不读取手工改稿。\n部件："+final.master.partIDs.joined(separator:"、") : "\n返修草稿未能附到新工程，原画图层已保存。")+portraitHint+(released ? "" : "\n来源任务的状态已变化，未覆盖其草稿。"))

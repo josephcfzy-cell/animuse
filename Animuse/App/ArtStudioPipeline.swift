@@ -24,6 +24,11 @@ extension ArtStudio {
             guard ledger.valid,!ledger.blocked,visual,manual==nil,draft.refinementCursor != nil,let proof=draft.plan.proof else {throw Problem("原生观察草稿或预算不适用；已保留原稿。")}
             try proof.validate(draft.kind,draft.plan.parts)
         }
+        if let auto=draft.automaticPortrait,auto.phase != .drawing {
+            // First-stage approval and all consumed allowances are already in the checkpoint.
+            // Returning here avoids replaying a completed structural review on resume.
+            try auto.check(draft);return draft
+        }
         func observe(_ next:Part)async throws {
             guard let hooks=studyHooks,let bit=StudyLedger.stage(draft),var receipt=draft.study,receipt.observed & bit == 0 else {return}
             receipt.observed |= bit;draft.study=receipt;try gate();try checkpoint(draft)
@@ -85,7 +90,7 @@ extension ArtStudio {
             func reserve()throws {var saved=base;saved.study=receipt;saved.needsVisualPass=true;try gate();try checkpoint(saved)}
             func stop(_ reason:String)throws->Never {receipt.blocked=true;try reserve();throw Problem(reason+" 未发布候选，完整底稿仍保留。")}
             var prior:Verdict?,lastFailed:Set<Int>?,lastTarget:Int?
-            var detail=draft.plan.parts[draft.plan.parts.count/2]
+            var detail=draft.plan.parts.first(where:{$0.id==draft.automaticPortrait?.aim.lead}) ?? draft.plan.parts[draft.plan.parts.count/2]
             while receipt.reviews<3 {
                 receipt.reviews+=1;try reserve();status("原生整图结构与画风复检 "+String(receipt.reviews)+"/3")
                 let (read,failed)=try await hooks.review(draft,detail,prior);try gate()
@@ -99,7 +104,15 @@ extension ArtStudio {
                 }
                 let local=failed.first
                 let verdict=local.flatMap{draft.plan.street?.finding($0) ?? draft.plan.lake?.finding($0)} ?? local.map{proof.finding($0,kind:draft.kind)} ?? read.verdict
-                if verdict.approved {draft.study=receipt;draft.needsVisualPass=false;return draft}
+                if verdict.approved {
+                    draft.study=receipt;draft.needsVisualPass=false
+                    if var auto=draft.automaticPortrait {
+                        guard let choice=read.focus else {throw Problem("缺少自动人物底稿的取舍。")}
+                        try choice.check(draft.plan);auto.choice=choice;auto.phase = .selected;draft.automaticPortrait=auto
+                        try auto.check(draft);try gate();try checkpoint(draft)
+                    }
+                    return draft
+                }
                 guard receipt.fixes<2,receipt.reviews<3,let id=verdict.target,let part=draft.plan.parts.first(where:{$0.id==id}),let sculptor else {
                     try stop("本次原生精修已用完允许的返修或复检次数。")
                 }
@@ -146,7 +159,7 @@ extension ArtStudio {
 }
 
 extension ArtStudio {
-    struct StudyReview:Decodable {let verdict:Verdict,priorFixed:Bool?}
+    struct StudyReview:Decodable {let verdict:Verdict,priorFixed:Bool?;var focus:FocalChoice?=nil}
     struct StudyHooks {
         let observe:(Draft,Part) async throws -> Void
         let review:(Draft,Part,Verdict?) async throws -> (StudyReview,[Int])

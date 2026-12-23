@@ -64,6 +64,7 @@ struct ChatView: View {
         let document:UUID
         let configuration:UUID
         var studyStyle:String?=nil // nil = original review permission only
+        var autoPortrait=false // only set by the separate, user-confirmed action below
     }
     @State private var visualSubmission:VisualSubmission?
     private struct StudyStyleEditor:Identifiable {let id:UUID;let document:String}
@@ -400,6 +401,9 @@ struct ChatView: View {
     }
 
     private func visualWarning(_ ticket:VisualSubmission)->String {
+        if ticket.autoPortrait {
+            return "将本次原创人物做原生三遍绘制。模型可看正在绘制的整图及局部，选出最多两个候选，最多取一处精描。为最终选择，可发送本次底稿与候选的并排整图和一对同位置局部。共享原生上限：绘制中最多3次发图、审片最多3次，每次至多两张；结构和美术合计最多2次修正。只用本任务生成的矢量和画面，不发相册、手工画布或其他工程。可能计费。工程画风："+((ticket.studyStyle ?? "").isEmpty ? "未设定":(ticket.studyStyle ?? ""))
+        }
         if let style=ticket.studyStyle {
             let cmd=ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story)
             if cmd?.cameraMove != nil {return "从本任务已发布的原创空间母版读取布局、设计文字和本机实测材质；不发送源图、手工画布或附件。按所选机位重新投影已有场景，另画一个新工程。新作绘制中最多3次、复检最多3次各发新合成＋局部；至多2轮逐笔返修，可能额外计费。此次发送的母版画风："+(style.isEmpty ? "无":style)}
@@ -527,7 +531,7 @@ struct ChatView: View {
         }
         let art=DirectorVisualConsent.split(ticket.draft)
         if (ArtStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) || (FreeSVGStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) {
-            sendFromComposer(art.story+"\n"+DirectorVisualConsent.marker,reviewConfiguration:ticket.configuration,studyStyle:ticket.studyStyle)
+            sendFromComposer(art.story+"\n"+DirectorVisualConsent.marker,reviewConfiguration:ticket.configuration,studyStyle:ticket.studyStyle,autoPortrait:ticket.autoPortrait)
             return
         }
         guard let request=ChatStoryAction.reviewedMovie(ticket.draft) else {
@@ -774,6 +778,26 @@ struct ChatView: View {
                         else { vm.chatDraft="精制"+kind.title+"："+raw }
                     }
                 }
+            }
+            Button("一键三遍人物＋自动选焦精描（单独授权）") {
+                prepareMenuAction()
+                guard let doc=vm.docID else {return}
+                let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+                let text:String
+                switch ArtStudio.Command.parse(raw) {
+                case .resume?:text=raw
+                case let .start(.actor,b)?,let .staged(.actor,b)?:text="精制人物原画："+b
+                case nil:guard !raw.isEmpty else {return};text="精制人物原画："+raw
+                default:vm.showToast("请填人物创作描述，或用「继续原画」续作同一自动稿。",error:true);return
+                }
+                var style=storedStudyStyle(doc)
+                if case .resume?=ArtStudio.Command.parse(text),let f=try? ArtDraftFile(document:doc,task:vm.activeChatSessionID),
+                   let d=try? f.load(),d.automaticPortrait != nil,let previous=d.study?.style {style=previous}
+                vm.chatDraft=text
+                visualSubmission=VisualSubmission(draft:text,session:vm.activeChatSessionID,document:vm.documentEpoch,configuration:vm.filmConfigurationID,studyStyle:style,autoPortrait:true)
+            }.disabled(vm.effectivePlannerKind != .cloud || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+            Button("另存此人物自动精描前的三遍底稿（仅本机）") {
+                prepareMenuAction();vm.copyAutomaticPortraitBase()
             }
             Button("人物近景精描（部件＋画面位置）") {
                 prepareMenuAction()
@@ -1052,7 +1076,7 @@ struct ChatView: View {
         vm.play()
     }
 
-    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil, studyStyle:String?=nil) {
+    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false) {
         guard !submitting, !showTasks, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         closeMoreMenu()
@@ -1124,7 +1148,7 @@ struct ChatView: View {
             // Text-only turns do not enter the attachment importer at all.
             if media.isEmpty {
                 DiagLog.note("提交", "\(ticket) 进入文字指令路由")
-                await vm.sendChat(text,standaloneReviewConfiguration:reviewConfiguration,studyStyle:studyStyle)
+                await vm.sendChat(text,standaloneReviewConfiguration:reviewConfiguration,studyStyle:studyStyle,autoPortrait:autoPortrait)
                 return
             }
             DiagLog.note("提交", "\(ticket) 进入附件处理")
