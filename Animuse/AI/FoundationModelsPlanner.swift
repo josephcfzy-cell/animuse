@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 #if canImport(FoundationModels)
 import FoundationModels
@@ -189,12 +190,25 @@ public final class FoundationModelsPlanner: Planner {
 
 enum OnDevicePlannerSupport {
     /// True when the binary contains the iOS 26 Foundation Models planner and the device can run it.
+    /// Asking the system re-reads its eligibility file on every call, and
+    /// view bodies ask on every interface update (including each played
+    /// frame), so an answer is reused for a few seconds.
     static var available: Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = answer.withLock({ $0 }), now - cached.at < 3 { return cached.value }
+        let fresh = probe()
+        answer.withLock { $0 = (at: now, value: fresh) }
+        return fresh
+    }
+
+    private static func probe() -> Bool {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) { return FoundationModelsPlanner.isAvailable }
         #endif
         return false
     }
+
+    private static let answer = OSAllocatedUnfairLock<(at: Double, value: Bool)?>(initialState: nil)
 }
 
 /// Returns the iOS 26 on-device planner when the binary and device support it.

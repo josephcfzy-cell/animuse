@@ -100,6 +100,7 @@ final class AppModel: ObservableObject {
             // Also invalidate edits made before an undo transaction increments revision.
             poseCache = nil
             renderer?.projectDidChange()
+            syncPlaybackClock()
             if filmAgent.hasDrawingHold { filmConfigurationID = UUID() }
             if filmDubbingHold != nil { filmDubbingHold = nil }
             guard !synchronizingLiveRigs else { return }
@@ -127,7 +128,15 @@ final class AppModel: ObservableObject {
             }
         }
     }
-    @Published var currentTime: Double = 0
+    /// Views re-read the clock through `objectWillChange`. Scrubs and seeks
+    /// announce every change; playback announces once per project frame
+    /// (see `advanceClock`).
+    private var clockTime: Double = 0
+    var currentTime: Double {
+        get { clockTime }
+        set { clockTime = newValue; clockAnnouncement &+= 1 }
+    }
+    @Published private var clockAnnouncement = 0
     @Published var isPlaying = false
     @Published var selection: Selection = .none
     @Published var tool: Tool = .rotate
@@ -568,22 +577,43 @@ final class AppModel: ObservableObject {
         lastTick = 0
         attachAudioPlayer()
         startAudioPlayback()
-        let target = PlaybackDisplayTarget(model: self)
-        let link = CADisplayLink(target: target, selector: #selector(PlaybackDisplayTarget.pulse(_:)))
-        // A scheduling hint, never a playback clock. Lower-refresh devices,
-        // power saving and thermal limits may deliver fewer callbacks; tick(_:)
-        // keeps using elapsed time instead of counting display refreshes.
-        if project.frameRate > 60 {
-            link.preferredFrameRateRange = CAFrameRateRange(minimum:30, maximum:120, preferred:120)
-        }
-        link.add(to: .main, forMode: .common)
-        displayLink = link
+        syncPlaybackClock()
     }
     func pause() {
         isPlaying = false
         displayLink?.invalidate()
         displayLink = nil
         stopAudioPlayback()
+    }
+    /// The display link exists only while time can change something the user
+    /// sees or hears. An empty document keeps the "playing" state, but
+    /// announcing a clock that moves nothing to the whole interface on every
+    /// refresh would cost a core for nothing.
+    private var playbackHasContent: Bool {
+        !project.layers.isEmpty || !project.bones.isEmpty || !project.linkedSceneList.isEmpty
+            || !project.actionList.isEmpty || !project.actionInstanceList.isEmpty
+            || project.audio != nil || project.audioArrangement != nil
+            || project.voiceCues?.isEmpty == false || project.microphoneDial != nil || project.controllerDial != nil
+    }
+    private func syncPlaybackClock() {
+        guard isPlaying else { return }
+        if playbackHasContent {
+            guard displayLink == nil else { return }
+            lastTick = 0
+            let target = PlaybackDisplayTarget(model: self)
+            let link = CADisplayLink(target: target, selector: #selector(PlaybackDisplayTarget.pulse(_:)))
+            // A scheduling hint, never a playback clock. Lower-refresh devices,
+            // power saving and thermal limits may deliver fewer callbacks; tick(_:)
+            // keeps using elapsed time instead of counting display refreshes.
+            if project.frameRate > 60 {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum:30, maximum:120, preferred:120)
+            }
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        } else if displayLink != nil {
+            displayLink?.invalidate()
+            displayLink = nil
+        }
     }
     fileprivate func tick(_ link: CADisplayLink) {
         if lastTick == 0 { lastTick = link.timestamp; return }
@@ -592,10 +622,26 @@ final class AppModel: ObservableObject {
             area: project.previewTimes
         )
         lastTick = link.timestamp
-        currentTime = step.time
+        advanceClock(to: step.time)
         if step.stopped { pause() }
         else if step.wrapped { startAudioPlayback() }
     }
+    /// The canvas shows whole project frames (PreviewFrameSample), so a
+    /// refresh that lands in the frame already on screen has nothing new to
+    /// show, while every announcement re-evaluates each view that observes
+    /// this model. A 30 fps film on a 60 Hz display therefore announces the
+    /// clock 30 times a second, not 60; the clock itself keeps the exact time.
+    func advanceClock(to time: Double) {
+        let clock = project.frameClock, duration = project.duration
+        let frame = PreviewFrameSample(clock: clock, duration: duration, time: time)?.frame
+        let shown = PreviewFrameSample(clock: clock, duration: duration, time: currentTime)?.frame
+        let wrapped = time < currentTime
+        clockTime = time
+        if frame != shown || wrapped { clockAnnouncement &+= 1 }
+    }
+    /// True while playback advances the clock. Read by the native tests; the
+    /// display link itself stays private.
+    var playbackClockRunning: Bool { displayLink != nil }
 
     func scrub(to t: Double) {
         guard t.isFinite else { return }
