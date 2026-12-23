@@ -13,19 +13,19 @@ extension ArtStudio {
         }
         struct Side:Decodable {let brow:Pen,open:Eye?,closed:Pen?}
         let skin:Pen,planes:[Pen],left:Side?,right:Side?,nose:Pen,lip:Pen,seam:Pen
-        var surfaces:[FacePatch]?=nil,edges:[Edge]?=nil,lock:Pen?=nil
+        var surfaces:[FacePatch]?=nil,edges:[Edge]?=nil,lock:Pen?=nil,glass:OpticalPaint?=nil
         static let contract="""
         Return ONE editable head, not a block or an SVG. {"skin":Pen,"planes":[0–3 Pen as locked in chart],"left":{"brow":Pen,"open":Eye},"right":...,"nose":Pen,"lip":Pen,"seam":Pen}. Left/right are screen sides. Omit a hidden side entirely. For a closed eye use {"brow":Pen,"closed":Pen}, no open eye. Pen={"curve":[[x,y],[qx,qy,x,y],[c1x,c1y,c2x,c2y,x,y],...],"color":"#RRGGBB","width":OPTIONAL native px,"pressure":OPTIONAL rows}. First pair = move; next 2/4/6 numbers = line/quadratic/cubic segment. Without width draw closed coloured plane; with width draw open ink (0.35–12px) and optionally native pressure rows. Every role has its OWN 0–100 square, mapped by the host to this character's actual pose. No canvas coordinates. Start with one individual closed head/jaw contour in the entire head square, then the exact requested number of deliberate cheek/temple/skin planes in that same square, not additional eyes. Brows use their own expressive tracks; nose spans bridge-to-tip; lip and open seam share one mouth square. Make the contour, facial planes, brows, mouth tension, expression and palette specific to the actual person. Do not draw a generic symmetrical mask. Skin and lip must be closed fills, seam open ink. Never insert anatomy belonging to a different role.
         Eye={"corners":[leftY,rightY],"top":[x1,y1,x2,y2],"bottom":[x1,y1,x2,y2],"colors":["sclera","iris","pupil","lash"],"radius":0.20,"pupil":0.45,"weight":1.8}. Four actual hex colours; upper/lower cubic controls run LEFT→RIGHT with 3<x1<=x2<97, endpoints x=3/97 and y 18…82. Keep upper controls above and lower below the corner chord at their x; open height at centre must be visible. Author the near and far lid shapes independently (heavy, restrained, smiling, tired etc). Radius 0.08…0.34 of projected eye width, pupil 0.20…0.76 of iris. Shared gaze, projected far-eye compression and iris clipping are host operations. No mandatory shine. Hair, glasses, neck and ears outside this silhouette belong in their allocated parts, not here.
-        """ + "\n" + FacePatch.contract + "\n" + actingContract
+        """ + "\n" + FacePatch.contract + "\n" + actingContract + "\n" + OpticalPaint.contract
         static func number(_ v:Double)->String {String(format:"%.3f",locale:Locale(identifier:"en_US_POSIX"),v)}
         static func path(_ p:Vec2)->String {number(p.x)+" "+number(p.y)}
         static func rgb(_ s:String)->Bool {s.range(of:"^#[a-fA-F0-9]{6}$",options:.regularExpression) != nil}
         static func mark(_ d:String,_ c:String,_ w:Double?=nil,_ pressure:[[Double]]?=nil)->NativeArtMaster.Mark {
             .init(path:d,fill:w==nil ? c:nil,stroke:w==nil ? nil:c,width:w,opacity:1,gradient:nil,brush:nil,points:nil,pressure:nil,pathPressure:pressure,spacing:nil,angle:nil,seed:nil)
         }
-        func block(_ h:HeadChart,plan:Plan)throws->NativeArtMaster.Block {
-            try h.check(plan)
+        func block(_ chart:HeadChart,plan:Plan)throws->NativeArtMaster.Block {
+            let h=try resolvedGlass(chart,plan:plan)
             let err=Problem("脸部构形配方或笔迹不适用；不以失真的五官代替。")
             var marks=[NativeArtMaster.Mark]()
             func pen(_ p:Pen,_ role:String)throws {
@@ -94,7 +94,12 @@ extension ArtStudio {
                 for j in [0,2] {guard e.top[j+1]<chord(e.top[j]),e.bottom[j+1]>chord(e.bottom[j]) else {throw err}}
                 func xy(_ x:Double,_ y:Double)->String {Self.path(h.point(role,x,y))}
                 let d="M "+xy(3,y0)+" C "+xy(e.top[0],e.top[1])+" "+xy(e.top[2],e.top[3])+" "+xy(97,y1)
-                marks.append(Self.mark(d+" C "+xy(e.bottom[2],e.bottom[3])+" "+xy(e.bottom[0],e.bottom[1])+" "+xy(3,y0)+" Z",e.colors[0]))
+                let aperture=d+" C "+xy(e.bottom[2],e.bottom[3])+" "+xy(e.bottom[0],e.bottom[1])+" "+xy(3,y0)+" Z"
+                if let glass,let design=glass.side(role) {
+                    let orb=try OpticalEye(h,role,rest,design)
+                    marks.append(contentsOf:try orb.render(glass,plan:plan,aperture:aperture,lash:d));continue
+                }
+                marks.append(Self.mark(aperture,e.colors[0]))
                 func value(_ x:Double,_ ctrl:[Double],_ ends:[Double]?=nil)->Double {
                     var lo=0.0,hi=1.0
                     func cubic(_ t:Double,_ a:Double,_ b:Double,_ c:Double,_ d:Double)->Double {let s=1-t;return s*s*s*a+3*s*s*t*b+3*s*t*t*c+t*t*t*d}
@@ -121,7 +126,17 @@ extension ArtStudio {
                 let strain=h.beat.map{Double((name=="left" ? $0.left:$0.right).lid)/100} ?? 0
                 marks.append(Self.mark(d,e.colors[3],min(e.weight*(1+0.14*strain),w*0.12),[[0.12],[0.58,1,0.88,0.1]]))
             }
-            try pen(nose,"nose");try pen(lip,"mouth");try pen(seam,"mouth")
+            try pen(nose,"nose")
+            var nosePaths=Set([marks.last!.path ?? ""])
+            for a in glass?.alae ?? [] {
+                guard let w=a.width,w<=5,(2...6).contains(a.curve.count),a.pressure != nil,
+                      a.curve.allSatisfy({row in stride(from:1,to:row.count,by:2).allSatisfy{row[$0]>=46}}) else {throw Problem("鼻翼只能是原鼻下半部的短压感线。")}
+                try pen(a,"nose")
+                guard let path=marks.last?.path,nosePaths.insert(path).inserted else {throw Problem("鼻翼不能重复原鼻线。")}
+            }
+            try pen(lip,"mouth")
+            if let grade=glass?.lip {marks[marks.count-1]=try lipPaint(marks[marks.count-1],h,grade,plan:plan)}
+            try pen(seam,"mouth")
             guard marks.count==h.count,let part=plan.parts.first(where:{$0.id==h.part}) else {throw err}
             let seams=(plan.seams ?? []).filter{$0.behind==h.part || $0.front==h.part}
             let anchors=seams.isEmpty ? nil:Dictionary(uniqueKeysWithValues:seams.map{($0.id,[$0.x,$0.y])})
@@ -136,10 +151,12 @@ extension ArtStudio {
     struct HeadAdjustment:Decodable {
         struct Move:Decodable {let role:String,dx:Int,dy:Int,sx:Int,sy:Int}
         struct Tone:Decodable {let site:FaceLight.Site,gain:Int,edge:Int}
+        struct OpticalGrade:Decodable {let material:String,gain:Int}
         let moves:[Move],observation:String
+        var optical:[OpticalGrade]?=nil
         var tones:[Tone]?=nil
         static let contract="""
-        Return {"observation":"specific relation to fix","moves":[{"role":"leftEye|rightEye|leftBrow|rightBrow|nose|mouth","dx":-2,"dy":1,"sx":96,"sy":103}]}. Coordinate ONE to SIX linked original groups, no redraw, no extra eyes. dx/dy are integer percentages of head width/height on its rolled axes, each ±8. Scale 82…118 percent about that feature's original projected centre. Choose only groups fitting the supplied 384px window. Preserve intended face tilt, expression, skin/head contour, pigment, pressure, gaze, occlusion, profile and identifying asymmetry. If evidence does not support a safe adjustment return an empty moves array; original will be retained, not approved. No absolute canvas coords. If a socket, bridge or under-lip lighting surface is linked to a group you select, use equal sx and sy; its original editable paint travels with the feature. Do not move anatomy as a substitute for lighting. To adjust an existing visible lighting surface, instead return "moves":[] and "tones":[{"site":"bridge","gain":114,"edge":-4}]. One or two actually visible and entirely local surfaces only; gain=65…145 percent of original opacity, edge=-10…10 percentage points on interior gradient stops (+ expands core, - softens it). No geometry, palette, temperature flip, replacement light or new paint. Never mix both forms of repair.
+        Return {"observation":"specific relation to fix","moves":[{"role":"leftEye|rightEye|leftBrow|rightBrow|nose|mouth","dx":-2,"dy":1,"sx":96,"sy":103}]}. Coordinate ONE to SIX linked original groups, no redraw, no extra eyes. dx/dy are integer percentages of head width/height on its rolled axes, each ±8. Scale 82…118 percent about that feature's original projected centre. Choose only groups fitting the supplied 384px window. Preserve intended face tilt, expression, skin/head contour, pigment, pressure, gaze, occlusion, profile and identifying asymmetry. If evidence does not support a safe adjustment return an empty moves array; original will be retained, not approved. No absolute canvas coords. If a socket, bridge or under-lip lighting surface is linked to a group you select, use equal sx and sy; its original editable paint travels with the feature. Do not move anatomy as a substitute for lighting. To adjust an existing visible lighting surface, instead return "moves":[] and "tones":[{"site":"bridge","gain":114,"edge":-4}]. One or two actually visible and entirely local surfaces only; gain=65…145 percent of original opacity, edge=-10…10 percentage points on interior gradient stops (+ expands core, - softens it). No geometry, palette, temperature flip, replacement light or new paint. Never mix repair types. For a proven eye/lip material return moves:[] and optical:[{"material":"leftEye:iris","gain":112}], ONLY from the visible-material list. One or two materials; gain 65…140 excluding 100. For catch/tear it changes opacity; for sclera/iris/lip it changes the breadth of original colour stops without new pigments. No geometry or changing the gaze. Omit optical otherwise.
         """
         func apply(_ old:Draft,focus:Part)throws->Draft {
             var next=try applyToBlock(old,focus:focus)
@@ -147,16 +164,36 @@ extension ArtStudio {
                 var control=old
                 try control.master.apply(ref,expectedID:ref.id,replacing:true)
                 let moved=try applyToBlock(control,focus:focus)
-                next.faceSource = .init(neutral:moved.master.block(for:ref.id),fringe:old.faceSource?.fringe)
+                next.faceSource = .init(neutral:moved.master.block(for:ref.id),fringe:old.faceSource?.fringe,opticalMask:old.faceSource?.opticalMask)
             };return next
         }
         private func applyToBlock(_ old:Draft,focus:Part)throws->Draft {
             guard let h=old.headChart,h.part==focus.id else {throw Problem("没有属于本人物的构形记录。")};try h.check(old.plan)
             guard let block=old.master.block(for:h.part),block.marks.count==h.count,
                   AutomaticPortrait.note(observation),moves.count<=6,Set(moves.map(\.role)).count==moves.count,
-                  (moves.isEmpty ? (1...2).contains(tones?.count ?? 0):(tones ?? []).isEmpty) else {throw Problem("没有足够依据做安全的成组脸部修型。")}
+                  [!moves.isEmpty,!(tones ?? []).isEmpty,!(optical ?? []).isEmpty].filter({$0}).count==1,
+                  (tones ?? []).count<=2,(optical ?? []).count<=2 else {throw Problem("没有足够依据做安全的成组脸部修型。")}
             let roi=StudyWindow(focus:focus,width:old.kind.width,height:old.kind.height)
             var marks=block.marks;let theta=Double(h.roll)*Double.pi/180,co=cos(theta),si=sin(theta)
+            let grades=optical ?? []
+            guard Set(grades.map(\.material)).count==grades.count else {throw Problem("不能重复调同一个眼唇材质。")}
+            for e in grades {
+                guard let ids=h.opticalSlots[e.material],(65...140).contains(e.gain),e.gain != 100 else {throw Problem("眼唇局部色阶超出约定。")}
+                for i in ids {
+                    let m=marks[i];guard let path=m.path else {throw Problem("无法隔离原生眼唇笔迹。")}
+                    let coords=path.split(separator:" ").compactMap{Double($0)}
+                    guard coords.count>=6,coords.count%2==0,stride(from:0,to:coords.count,by:2).allSatisfy({j in
+                        coords[j]>=Double(roi.x+1) && coords[j]<=Double(roi.x+roi.w-1) && coords[j+1]>=Double(roi.y+1) && coords[j+1]<=Double(roi.y+roi.h-1)
+                    }) else {throw Problem("整块眼唇材质必须位于当前授权窗口。")}
+                    if let ramp=m.gradient {
+                        let stops=ramp.stops.map{NativeArtMaster.Stop(at:pow($0.at,100/Double(e.gain)),color:$0.color)}
+                        marks[i] = .init(path:path,fill:m.fill,stroke:nil,width:nil,opacity:m.opacity,gradient:.init(kind:ramp.kind,from:ramp.from,to:ramp.to,radius:ramp.radius,stops:stops),brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
+                    } else {
+                        guard e.material.hasSuffix(":catch") || e.material.hasSuffix(":tear"),let alpha=m.opacity else {throw Problem("未找到实际的反射颜料。")}
+                        marks[i] = .init(path:path,fill:m.fill,stroke:nil,width:nil,opacity:min(0.98,max(0.08,alpha*Double(e.gain)/100)),gradient:nil,brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
+                    }
+                }
+            }
             for t in tones ?? [] {
                 guard let ix=h.relief?.sites.firstIndex(of:t.site),Set((tones ?? []).map(\.site)).count==tones?.count,
                       (65...145).contains(t.gain),(-10...10).contains(t.edge),t.gain != 100 || t.edge != 0 else {throw Problem("面部调光只能使用已存在的局部体积面。")}
@@ -177,10 +214,11 @@ extension ArtStudio {
                       m.dx != 0 || m.dy != 0 || m.sx != 100 || m.sy != 100 else {throw Problem("所选脸部笔组或改动幅度越界。")}
                 let c=h.axis(m.role).0,tx=Double(m.dx*h.width)/100,ty=Double(m.dy*h.height)/100
                 let relief=h.linkedRelief(m.role)
-                guard relief.isEmpty || m.sx==m.sy else {throw Problem("带眼窝、鼻梁或唇下体积的笔组只允许平移与等比缩放，以保留原光向。")}
+                let optical=h.optics?.side(m.role) != nil || (h.optics?.lipTone==true && m.role=="mouth")
+                guard (relief.isEmpty && !optical) || m.sx==m.sy else {throw Problem("带眼窝、鼻梁或唇下体积的笔组只允许平移与等比缩放，以保留原光向。")}
                 for i in Array(slot.range)+relief {
                     let ink=marks[i]
-                    guard let src=ink.path,ink.brush==nil,(ink.gradient != nil)==relief.contains(i) else {throw Problem("无法可靠映射原始脸部笔迹。")}
+                    guard let src=ink.path,ink.brush==nil,ink.gradient==nil || relief.contains(i) || (optical && slot.range.contains(i)) else {throw Problem("无法可靠映射原始脸部笔迹。")}
                     let tokens=src.split(separator:" ");var j=0,out=[String]()
                     while j<tokens.count {
                         let op=String(tokens[j]);j+=1
@@ -197,9 +235,7 @@ extension ArtStudio {
                         }
                     }
                     let path=out.joined(separator:" ")
-                    if relief.contains(i) {
-                        marks[i] = .init(path:path,fill:ink.fill,stroke:nil,width:nil,opacity:ink.opacity,gradient:ink.gradient,brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
-                    } else {marks[i]=HeadDrawing.mark(path,ink.fill ?? ink.stroke ?? "",ink.width,ink.pathPressure)}
+                    marks[i] = .init(path:path,fill:ink.fill,stroke:ink.stroke,width:ink.width,opacity:ink.opacity,gradient:ink.gradient,brush:nil,points:nil,pressure:nil,pathPressure:ink.pathPressure,spacing:nil,angle:nil,seed:nil)
                 }
             }
             var next=old

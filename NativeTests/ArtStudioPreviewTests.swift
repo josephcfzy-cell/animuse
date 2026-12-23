@@ -41,6 +41,24 @@ final class ArtStudioPreviewTests:XCTestCase {
         var unchanged=actor;try unchanged.master.apply(XCTUnwrap(source.neutral),expectedID:head.id,replacing:true)
         let neutral=try await worker.inspectHead(unchanged,acting)
         XCTAssertTrue(neutral.faults.contains(126),"foreground and true skin lighting alone do not count as a facial performance")
+        var optics=ch
+        optics.optics = .init(left:.init(catchlight:true,tear:true),right:.init(catchlight:true,tear:false),lamp:nil,wings:0,lipTone:true)
+        var glassPaint=packet
+        let leftIris=A.OpticalPaint.Iris(crown:[0.73,0.91,0.68,0.89,0.76],root:[0.89,0.68,0.91,0.76,0.87],collar:0.86,inner:"#75B09B",depth:69,tear:[16,84,9])
+        let rightIris=A.OpticalPaint.Iris(crown:[0.83,0.69,0.92,0.75,0.88],root:[0.70,0.89,0.74,0.91,0.76],collar:0.85,inner:"#7B9B9D",depth:66,tear:nil)
+        glassPaint.glass = .init(left:leftIris,right:rightIris,window:[[-86,-46],[76,-51],[82,61],[-75,54]],size:38,density:90,lip:[1,52,61])
+        var portrait=try A.Draft(kind:.actor,brief:"painted optical face",plan:plan,scope:UUID(),model:"offline",review:false,staged:true)
+        portrait.standaloneHead=optics
+        try portrait.accept(glassPaint.block(optics,plan:plan),part:head,replacing:false);portrait.faceSource=try glassPaint.source(optics,plan:plan)
+        let fixed=try XCTUnwrap(portrait.headChart),glazed=try await worker.inspectHead(portrait,fixed)
+        XCTAssertTrue(glazed.optical.contains("leftEye:sclera"));XCTAssertTrue(glazed.optical.contains("leftEye:iris"))
+        XCTAssertTrue(glazed.optical.contains("leftEye:tear"));XCTAssertTrue(glazed.optical.contains("mouth:lip"))
+        let eyeCenter=fixed.axis("leftEye").0,lx=Int(eyeCenter.x),ly=Int(eyeCenter.y)
+        let hideEye="M \(lx-58) \(ly-34) L \(lx+58) \(ly-34) L \(lx+58) \(ly+34) L \(lx-58) \(ly+34) Z"
+        let hair=try JSONSerialization.data(withJSONObject:["id":"lock","name":"Near dark fringe","marks":[["path":hideEye,"fill":"#758F84"]]])
+        try portrait.accept(NativeArtMaster.decodeBlock(hair),part:cover,replacing:false)
+        let occulted=try await worker.inspectHead(portrait,fixed)
+        XCTAssertTrue(occulted.faults.contains(130));XCTAssertFalse(occulted.optical.contains("leftEye:catch"));XCTAssertFalse(occulted.optical.contains("leftEye:iris"))
         var veiled=d
         let veil=try JSONSerialization.data(withJSONObject:["id":"lock","name":"Hair","marks":[["path":"M 390 265 L 815 265 L 815 755 L 390 755 Z","fill":"#C59680"]]])
         try veiled.accept(NativeArtMaster.decodeBlock(veil),part:cover,replacing:false)

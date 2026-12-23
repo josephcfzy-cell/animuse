@@ -154,10 +154,11 @@ extension ArtStudio.HeadDrawing {
     }
     func source(_ h:ArtStudio.HeadChart,plan:ArtStudio.Plan)throws->ArtStudio.FaceSource? {
         guard h.hasSource else {return nil}
-        var rest=h;rest.beat=nil;rest.acting="asDrawn"
+        let fixed=try resolvedGlass(h,plan:plan)
+        var rest=fixed;rest.beat=nil;rest.acting="asDrawn"
         let neutral:NativeArtMaster.Block?
         if h.beat != nil {neutral=try block(rest,plan:plan)} else {neutral=nil}
-        return .init(neutral:neutral,fringe:try fringePair(h,plan:plan)?.0)
+        return .init(neutral:neutral,fringe:try fringePair(h,plan:plan)?.0,opticalMask:fixed.opticalMask)
     }
 }
 

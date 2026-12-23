@@ -88,7 +88,7 @@ extension Suite {
                zip(regraded.marks,original.marks).allSatisfy{$0.0.path==$0.1.path},"tonal repair changes pigment envelope, not geometry")
         var geometryRejected=false;do {try A.preserveFaceActing(reopened,shift.apply(reopened,focus:parts[0]),after:verdict)}catch{geometryRejected=true}
         try ok(geometryRejected,"even a valid facial move is not authorized by a light verdict")
-        var free=c;free.unlit="flat";free.acting="asDrawn";try H.decision(free,nil,plan)
+        var free=c;free.unlit="flat";free.acting="asDrawn";free.eyeStyle="asDrawn";try H.decision(free,nil,plan)
         let originalFlat=try recipe(open,open).block(free,plan:plan);try ok(originalFlat==face,"explicit flat style byte-identical, including asymmetry")
         var bad=false;do {_=try lightSheet.block(free,plan:plan)}catch{bad=true};try ok(bad,"flat plan cannot silently receive lighting paint")
         var dark=lit;dark.relief = .init(finish:.cel,key:[0,0,-90],light:1,shade:0,strength:48,sites:lit.relief!.sites)
@@ -100,7 +100,7 @@ extension Suite {
         var performed=lit
         performed.beat = .init(left:.init(brow:54,lid:46,pull:58),right:.init(brow:-12,lid:8,pull:-24),intent:"Holds back a reply.")
         performed.fringe = .init(part:lockPart.id,reach:5,density:25);performed.rimCount=1
-        try H.decision(performed,nil,actPlan)
+        performed.eyeStyle="asDrawn";try H.decision(performed,nil,actPlan)
         var actingSheet=lightSheet
         actingSheet.edges=[.init(start:24,end:44,color:"#523C44",width:4,forces:[0.05,0.68,1,0.08])]
         actingSheet.lock=pen([[16,1],[24,0,40,2,44,5],[43,14,36,30,29,32],[32,16,22,10,16,1]],"#42303D")
@@ -129,6 +129,46 @@ extension Suite {
         var lost=loaded;lost.faceSource=nil;bad=false;do{try lost.validateFaceSource()}catch{bad=true};try ok(bad,"missing original cannot silently lead to a fresh reference request")
         var flatAct=c;flatAct.unlit="flat";flatAct.acting="asDrawn"
         try ok(try recipe(open,open).block(flatAct,plan:plan)==face,"explicit as-drawn eye and curves are unchanged")
+        // A locked bright window on the cornea, not a hardcoded star on top of every pupil.
+        typealias Glass=A.OpticalPaint
+        var glossy=performed;glossy.eyeStyle=nil
+        glossy.optics = .init(left:.init(catchlight:true,tear:true),right:.init(catchlight:true,tear:false),lamp:nil,wings:1,lipTone:true)
+        let ls=Glass.Iris(crown:[0.82,0.92,0.67,0.86,0.74],root:[0.71,0.89,0.78,0.92,0.82],collar:0.84,inner:"#77A08A",depth:59,tear:[14,78,8])
+        let rs=Glass.Iris(crown:[0.69,0.80,0.92,0.77,0.86],root:[0.80,0.73,0.93,0.85,0.72],collar:0.83,inner:"#749883",depth:55,tear:nil)
+        var optics=Glass(left:ls,right:rs,window:[[-76,-42],[80,-34],[68,61],[-72,48]],size:34,density:80,
+                         alae:[.init(curve:[[41,67],[31,57,19,68,14,77]],color:"#774E51",width:2.1,pressure:[[0.08],[0.72,0.48,0.05]])],lip:[2,46,61])
+        var lensSheet=actingSheet;lensSheet.glass=optics
+        try H.decision(glossy,nil,actPlan)
+        let resolved=try lensSheet.resolvedGlass(glossy,plan:actPlan),primary=try lensSheet.block(glossy,plan:actPlan),stored=try lensSheet.source(glossy,plan:actPlan)!
+        try ok(stored.opticalMask==resolved.opticalMask && stored.neutral?.marks.count==primary.marks.count,"rest, posed and resumed eyes share resolved visible slots")
+        let lr=resolved.bands.first{$0.role=="leftEye"}!,lg=lr.range.lowerBound,pr=resolved.pupilIndex(lr)!
+        try ok(pr==lg+3 && primary.marks[pr].fill==eye.colors[2] && primary.marks[lg].gradient != nil && primary.marks[lg+2].gradient != nil && primary.marks[lg+1].path != primary.marks[lg+2].path,"actual volume, own collarette and original pupil colour")
+        let mr=resolved.bands.first{$0.role=="mouth"}!,nr=resolved.bands.first{$0.role=="nose"}!
+        try ok(primary.marks[mr.range.lowerBound].path==painted.marks[pband.lowerBound].path && primary.marks[mr.range.lowerBound].gradient != nil && nr.range.count==2,"actual lip shape/acting unchanged under pigment; original nose and bounded alar stroke")
+        var gd=act;gd.standaloneHead=glossy
+        let firstOptical=try await A.run(gd,visual:false,checked:{},paint:{src,part,_ in
+            if let f=src.faceSource?.fringe,part.id==f.id{return f};return primary
+        },patch:{src,part,pass,_ in
+            let m=NativeArtMaster.Mark(path:"M 530 379 L 534 382",fill:nil,stroke:"#64505A",width:1,opacity:1,gradient:nil,brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
+            return .init(id:part.id,pass:pass,baseCount:src.master.block(for:part.id)!.marks.count,marks:[m])
+        },faceSource:{_,_,_ in stored},preview:{_,_ in},inspect:{_,_ in throw A.Problem("unexpected upload")},checkpoint:{try $0.validateFaceSource()},status:{_ in})
+        let again=try JSONDecoder().decode(A.Draft.self,from:JSONEncoder().encode(firstOptical))
+        try again.validate(scope:gd.scope,model:gd.model)
+        try ok(again.complete && again.headChart?.opticalMask==resolved.opticalMask && again.master==firstOptical.master,"real first pass, local lock and eye material reopen without a model")
+        var tune=A.HeadAdjustment(moves:[],observation:"Less pronounced iris transition.")
+        tune.optical=[.init(material:"leftEye:iris",gain:81)]
+        let tuned=try tune.apply(again,focus:parts[0]),tm=tuned.master.block(for:"head")!
+        try A.preserveFaceActing(again,tuned,after:verdict)
+        try ok(tm.marks[pr]==primary.marks[pr] && tm.marks[lg+2].gradient?.stops != primary.marks[lg+2].gradient?.stops && zip(tm.marks,primary.marks).allSatisfy{$0.0.path==$0.1.path},"original eye geometry, catch and pupil protected during local chromatic adjustment")
+        var rearChart=glossy;rearChart.relief=dark.relief;rearChart.fringe=nil
+        var backSheet=lensSheet;backSheet.lock=nil
+        let backMask=try backSheet.resolvedGlass(rearChart,plan:actPlan)
+        try ok(backMask.opticalMask==0 && !backMask.opticalSlots.keys.contains("leftEye:catch"),"back light produces no fake frontal glint or transparent reserved mark")
+        var winkChart=blink;winkChart.eyeStyle=nil;winkChart.unlit="flat";winkChart.optics = .init(left:nil,right:.init(catchlight:false,tear:false),lamp:.init(key:[-42,-20,80],light:1,shade:0),wings:0,lipTone:false)
+        var winkSheet=recipe(closed,open);optics = .init(left:nil,right:rs);winkSheet.glass=optics
+        let winkResolved=try winkSheet.resolvedGlass(winkChart,plan:litPlan),w=try winkSheet.block(winkChart,plan:litPlan)
+        try ok(winkResolved.bands.first{$0.role=="leftEye"}?.range.count==1 && winkResolved.opticalSlots["leftEye:tear"]==nil && w.marks.count==winkResolved.count,"no iris, tears or catch inserted behind a closed lid")
+        var nondrawing=c;nondrawing.eyeStyle="asDrawn";bad=false;do{_=try lensSheet.block(nondrawing,plan:plan)}catch{bad=true};try ok(bad,"legacy/as-drawn cannot receive glass extras")
         return count
     }
 }

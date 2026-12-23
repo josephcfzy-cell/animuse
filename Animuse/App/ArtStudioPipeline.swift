@@ -4,12 +4,12 @@ extension ArtStudio {
     /// A lighting verdict cannot authorize changing the brow pose, outline, mouth,
     /// gaze, rig or even a single native path, regardless of the repair transport.
     static func preserveFaceActing(_ old:Draft,_ next:Draft,after verdict:Verdict)throws {
-        guard let h=old.headChart,let light=h.relief,verdict.target==h.part,
+        guard let h=old.headChart,(h.relief != nil || h.optics != nil),verdict.target==h.part,
               let reason=verdict.issue,[Defect.light,.contrast,.palette,.material].contains(reason) else {return}
         guard let a=old.master.block(for:h.part),let b=next.master.block(for:h.part),a.marks.count==b.marks.count,
               a.clip==b.clip,a.pivot==b.pivot,a.anchors==b.anchors,old.master.partIDs==next.master.partIDs,
               old.master.partIDs.filter({$0 != h.part}).allSatisfy({old.master.block(for:$0)==next.master.block(for:$0)}) else {throw Problem("面部明暗返修改变了原稿结构。")}
-        let permitted=h.reliefStart..<(h.reliefStart+light.sites.count)
+        let permitted=Set(h.reliefStart..<(h.reliefStart+(h.relief?.sites.count ?? 0))).union(h.opticalSlots.values.flatMap{$0})
         for i in a.marks.indices {
             let x=a.marks[i],y=b.marks[i]
             if x==y {continue}
@@ -180,7 +180,7 @@ extension ArtStudio {
                 status("视觉返修 · "+part.name)
                 let (focus,correction)=try verdict.correction(for:part)
                 let approvedBase=draft
-                if !additive && sculptor != nil && (sculpt || (draft.headChart?.relief != nil && draft.headChart?.part==id) || verdict.issue.map{[Defect.anatomy,.silhouette,.registration,.perspective,.line].contains($0)} == true) {try await reshape(focus,correction)}
+                if !additive && sculptor != nil && (sculpt || ((draft.headChart?.relief != nil || draft.headChart?.optics != nil) && draft.headChart?.part==id) || verdict.issue.map{[Defect.anatomy,.silhouette,.registration,.perspective,.line].contains($0)} == true) {try await reshape(focus,correction)}
                 else if draft.refinementCursor != nil || additive {try await add(part,.touchUp,correction,false)}
                 else {try await draw(part,correction,false)}
                 try preserveFaceActing(approvedBase,draft,after:verdict)

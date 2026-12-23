@@ -144,7 +144,10 @@ enum ArtStudio {
         var headRepairSpent:Bool?=nil // only standalone optional final repair, never consent
         var faceSource:FaceSource?=nil // local vector controls, never additional image permission
         var standaloneHead:HeadChart?=nil
-        var headChart:HeadChart? {automaticPortrait?.aim.head ?? standaloneHead}
+        var headChart:HeadChart? {
+            var h=automaticPortrait?.aim.head ?? standaloneHead
+            h?.opticalMask=faceSource?.opticalMask;return h
+        }
         var automaticPortrait:AutomaticPortrait?=nil // optional local receipt; never image permission
         var alternate:StreetOrigin?=nil
         var study:StudyLedger?=nil // nil in old drafts; a receipt is NEVER permission
@@ -184,7 +187,14 @@ enum ArtStudio {
             guard let h=headChart,h.hasSource,let block=master.block(for:h.part) else {
                 guard faceSource==nil else {throw Problem("局部表演凭据不属于该原画。")};return
             }
-            guard let source=faceSource,(source.neutral != nil)==(h.beat != nil),(source.fringe != nil)==(h.fringe != nil) else {throw Problem("缺少同一角色原线或前发来源，不能猜补。")}
+            guard let source=faceSource,(source.neutral != nil)==(h.beat != nil),(source.fringe != nil)==(h.fringe != nil),(source.opticalMask != nil)==(h.optics != nil) else {throw Problem("缺少同一角色原线或前发来源，不能猜补。")}
+            try h.check(plan)
+            guard block.marks.count>=h.count else {throw Problem("已绘制的部件没有原始五官笔组。")}
+            for b in h.bands where h.optics?.side(b.role) != nil {
+                let i=b.range.lowerBound
+                guard (0...2).allSatisfy({block.marks[i+$0].gradient != nil}),let pupil=h.pupilIndex(b),
+                      block.marks[pupil].gradient==nil,block.marks[pupil].fill != nil,block.marks[b.range.upperBound-1].stroke != nil else {throw Problem("已保存的球面、虹膜、瞳孔或睫线次序错误。")}
+            }
             if let ref=source.neutral {
                 guard ref.id==h.part,ref.clip==block.clip,ref.pivot==block.pivot,ref.anchors==block.anchors,
                       ref.marks.count==h.count,block.marks.count>=h.count,ref.marks.first==block.marks.first else {throw Problem("原表演对照与头部不匹配。")}
@@ -739,6 +749,12 @@ extension ArtStudio {
         var ensemble:EnsembleDirection?=nil // absent in all single-focus receipts
         func check(_ plan:Plan)throws {
             try head?.check(plan)
+            if let h=head,let lamp=h.optics?.lamp,let wardrobe=ensemble?.wardrobe {
+                let axis=wardrobe.lamp
+                let matches:Bool
+                switch axis {case .left:matches=lamp.key[0] < -8;case .right:matches=lamp.key[0]>8;case .above:matches=lamp.key[1] < -8;case .below:matches=lamp.key[1]>8}
+                guard matches else {throw Problem("眼球与服装须使用同一镜头来光。")}
+            }
             if let h=head,let identity=ensemble?.wardrobe?.identity,h.part != identity {throw Problem("服装比稿与脸部构形必须锁定同一面部身份部件。")}
             if let light=head?.relief,let lamp=ensemble?.wardrobe?.lamp,!light.agrees(lamp) {throw Problem("脸部与全身衣料来光相反，请遵从同一场景灯位。")}
             try ensemble?.check(plan,lead:lead)
@@ -893,8 +909,28 @@ extension ArtStudio {
         }
     }
     struct Fringe:Codable {let part:String,reach:Int,density:Int}
+    /// The optional common emitter is authored for this shot. No hard-coded
+    /// white star, iris colour, or anatomical shape based on a genre label.
+    struct EyeDesign:Codable {
+        struct Lamp:Codable {let key:[Int],light:Int,shade:Int}
+        struct Side:Codable {let catchlight:Bool,tear:Bool}
+        let left:Side?,right:Side?,lamp:Lamp?
+        var wings:Int?=nil,lipTone:Bool?=nil
+        func side(_ role:String)->Side? {role=="leftEye" ? left:(role=="rightEye" ? right:nil)}
+        func shot(_ h:HeadChart)->Lamp? {h.relief.map{.init(key:$0.key,light:$0.light,shade:$0.shade)} ?? lamp}
+        func check(_ h:HeadChart,_ p:Plan)throws {
+            guard left != nil || right != nil,(left==nil || h.left == .open),(right==nil || h.right == .open),
+                  (0...2).contains(wings ?? 0),abs(h.yaw)<62 || (wings ?? 0)<=1,
+                  (lamp==nil)==(h.relief != nil),let s=shot(h),s.key.count==3,
+                  s.key.allSatisfy({(-100...100).contains($0)}),s.key.map({$0*$0}).reduce(0,+)>=625,
+                  p.palette.indices.contains(s.light),p.palette.indices.contains(s.shade),p.palette[s.light].lowercased() != p.palette[s.shade].lowercased()
+            else {throw Problem("五官精绘的可见侧、灯位、色板或鼻翼数量不适用。")}
+            for role in ["leftEye","rightEye"] where side(role) != nil {guard h.axis(role).1>=13 else {throw Problem("这侧睑裂太小，请保留原眼色而非强行加闪光。")}}
+        }
+    }
     struct FaceSource:Codable {
         let neutral:NativeArtMaster.Block?,fringe:NativeArtMaster.Block?
+        var opticalMask:Int?=nil // local, resolved AFTER intersecting actual posed and rest apertures
     }
     struct HeadChart:Codable {
         enum Lid:String,Codable {case open,closed,hidden}
@@ -906,7 +942,13 @@ extension ArtStudio {
         var reliefStart:Int {1+planes}
         var rimStart:Int {reliefStart+(relief?.sites.count ?? 0)}
         var castStart:Int {rimStart+(rimCount ?? 0)}
-        var hasSource:Bool {beat != nil || fringe != nil}
+        var optics:EyeDesign?=nil,eyeStyle:String?=nil,opticalMask:Int?=nil
+        var hasSource:Bool {beat != nil || fringe != nil || optics != nil}
+        func catchVisible(_ role:String)->Bool {((opticalMask ?? 0) & (role=="leftEye" ? 1:2)) != 0}
+        func pupilIndex(_ b:Band)->Int? {
+            let open=(b.role=="leftEye" && left == .open) || (b.role=="rightEye" && right == .open)
+            return open ? b.range.lowerBound+(optics?.side(b.role)==nil ? 2:3):nil
+        }
         var upperBeat:Bool {
             guard let b=beat else {return false}
             return [(left,b.left),(right,b.right)].contains{lid,s in lid != .hidden && (abs(s.brow)>=12 || abs(s.lid)>=12 || abs(s.pull)>=30)}
@@ -927,9 +969,25 @@ extension ArtStudio {
             func add(_ r:String,_ k:Int){a.append(.init(role:r,range:n..<(n+k)));n+=k}
             add("head",castStart+(fringe==nil ? 0:2))
             for (s,lid) in [("left",left),("right",right)] where lid != .hidden {
-                add(s+"Brow",1);add(s+"Eye",lid == .open ? 4:1)
+                let role=s+"Eye"
+                add(s+"Brow",1)
+                if let design=optics?.side(role) {add(role,5+(catchVisible(role) ? 1:0)+(design.tear ? 1:0))}
+                else {add(role,lid == .open ? 4:1)}
             }
-            add("nose",1);add("mouth",2);return a
+            add("nose",1+(optics?.wings ?? 0));add("mouth",2);return a
+        }
+        /// Stable owner/material locations. A genuinely occluded optional glint
+        /// has no index. An open optical eye retains one linked anatomical band.
+        var opticalSlots:[String:[Int]] {
+            guard let optics else {return [:]};var out=[String:[Int]]()
+            for b in bands {
+                if let d=optics.side(b.role) {
+                    let i=b.range.lowerBound,tag=b.role+":"
+                    out[tag+"sclera"]=[i];out[tag+"iris"]=[i+1,i+2]
+                    if catchVisible(b.role) {out[tag+"catch"]=[i+4]}
+                    if d.tear {out[tag+"tear"]=[i+4+(catchVisible(b.role) ? 1:0)]}
+                } else if b.role=="mouth",optics.lipTone==true {out["mouth:lip"]=[b.range.lowerBound]}
+            };return out
         }
         var count:Int {bands.last?.range.upperBound ?? 0}
         var hTurn:Double {Double(yaw)*Double.pi/180}
@@ -975,7 +1033,11 @@ extension ArtStudio {
                   (-80...80).contains(gazeX),(-75...75).contains(gazeY),(0...3).contains(planes),
                   left != .hidden || right != .hidden,(yaw<62 || right == .hidden),(yaw > -62 || left == .hidden)
             else {throw Problem("头部投影、眼鼻嘴顺序或侧面可见性不适用。")}
-            try relief?.check(self,p);try beat?.check()
+            try relief?.check(self,p);try beat?.check();try optics?.check(self,p)
+            guard eyeStyle.map({$0=="asDrawn"}) != false,eyeStyle==nil || optics==nil else {throw Problem("不能同时选择原眼色与眼球精绘。")}
+            if let mask=opticalMask {
+                guard let optic=optics,(0...3).contains(mask),((mask & 1)==0 || optic.left?.catchlight==true),((mask & 2)==0 || optic.right?.catchlight==true) else {throw Problem("眼部反射记录与实际可见侧不符。")}
+            }
             guard beat==nil || upperBeat || lowerBeat,(0...2).contains(rimCount ?? 0),acting.map({$0=="asDrawn"}) != false,beat==nil || acting==nil else {throw Problem("原笔迹表情与联动微表情不能重叠。")}
             if let f=fringe {
                 guard let light=relief,light.key[2]>0,let a=p.parts.firstIndex(where:{$0.id==part}),let b=p.parts.firstIndex(where:{$0.id==f.part}),b>a,
@@ -992,6 +1054,11 @@ extension ArtStudio {
         }
         /// Facial defect namespace is disjoint from the original 0…2 structure track.
         func finding(_ i:Int)->Verdict? {
+            if (130...131).contains(i),let opt=optics {
+                let role=i==130 ? "leftEye":"rightEye";guard opt.side(role) != nil else {return nil}
+                let (x,y)=target(role)
+                return .init(approved:false,target:part,issue:.light,x:x,y:y,observation:"The finished composite does not support the optical pigment or requested visible wet/catch detail on the registered "+role+". Do not shift the gaze or open a covered eye to fake highlights.")
+            }
             if i==128,(rimCount ?? 0)>0 {
                 let (x,y)=target("head");return .init(approved:false,target:part,issue:.line,x:x,y:y,observation:"The selected original contour intervals have no visible ink on the actual composite.")
             }
@@ -1008,13 +1075,14 @@ extension ArtStudio {
             return .init(approved:false,target:part,issue:.anatomy,x:x,y:y,observation:"Native composite does not support the declared "+role+" at its projected place, pigment or aperture. Inspect occlusion and linked facial relationships.")
         }
         static func decision(_ h:HeadChart?,_ omitted:String?,_ p:Plan)throws {
-            if let h {guard omitted==nil,h.relief != nil || h.unlit != nil,h.beat != nil || h.acting=="asDrawn" else {throw Problem("新构形脸请选择体积光或明确保留平涂／自由画法。")};try h.check(p)}
+            if let h {guard omitted==nil,h.opticalMask==nil,h.relief != nil || h.unlit != nil,h.beat != nil || h.acting=="asDrawn",h.optics != nil || h.eyeStyle=="asDrawn" else {throw Problem("新脸须明确皮肤、表演与眼色画法；反光是否可见只由本机判断。")};try h.check(p)}
             else {guard let omitted,["tiny","hidden","nonhuman","outside","intentional"].contains(omitted) else {throw Problem("人物构图须选用头部构形或说明不适用原因。")}}
         }
         static let contract="""
         For a human-like uncovered face with a visible eye, include aim.head, not disconnected canvas coordinates. {"part":"single planned head+features owner","cx":600,"cy":430,"width":260,"height":310,"yaw":24,"pitch":-4,"roll":5,"eyeY":43,"noseY":62,"mouthY":76,"gap":43,"eyeWidth":21,"mouthWidth":36,"gazeX":-16,"gazeY":5,"left":"open","right":"open","planes":2}. Author unique proportions and expression; do not copy example. cx/cy/width/height are canvas pixels (96–700 x 110–820). yaw in degrees ±78 (+ looking screen-right), pitch ±32, roll ±38. Eyes/nose/mouth rows crown-to-chin percentages; gap=eye centre separation as % of head width, widths in %. Gaze shared in eye units (-80…80,-75…75). Each screen eye open/closed/hidden independently; at yaw>=62 hide screen-right far eye, <=-62 hide screen-left. 0…3 internal skin planes. Keep hair/props separately layered. Choose construction only where appropriate: for fully masked, tiny, deliberately impossible/faceless, non-human or out-of-frame heads omit head rather than fabricating anatomy. When omitted also set headOmission to EXACTLY tiny, hidden, nonhuman, outside, or intentional; omit headOmission when head is present. Other groups do NOT contain eye/nose/mouth ink.
         On each new constructed head make an art choice: include head.relief={"finish":"soft","key":[-55,-40,70],"light":1,"shade":0,"strength":42,"sites":["leftSocket","bridge","rightCheek"]} OR head.unlit="flat" (intentional graphic flat colour) or "free" (identity/style needs artist-authored planes only). Do not copy these example values. Key points TOWARD light in canvas space: +x right, +y down, +z toward camera, each -100…100, length >=25. Tie it to the shot lighting including any wardrobe lamp; do not arbitrarily light every face from above. Light/shade are zero-based indices of DIFFERENT colours in the actual plan palette, not new skin tones. Strength 12…68. Choose soft (feathered) or cel (crisp with shorter transitions), 2–4 DISTINCT visible zones from at least two families: leftSocket/rightSocket, bridge, leftCheek/rightCheek, underLip/chin. Do not request a hidden socket or a far cheek at full profile. The first paint pass supplies original plane contours and normals; do not set relief when little or no modelling should be seen.
         For a new constructed head choose head.acting="asDrawn" for quiet, already strongly posed or intentionally impossible acting, OR head.beat={"intent":"this individual hesitates before responding","left":{"brow":15,"lid":40,"pull":22},"right":{"brow":-9,"lid":14,"pull":-8}}. Each signed integer -100…100; brow raises inner brow relative to outer, lid tightens or opens the aperture, pull lifts/spreads or drops/releases that mouth corner with the connected cheek and lower lid. Left/right are screen sides. Do not copy examples or add a smile by default. Keep planned gaze direction independent from the moving lid. Optional rimCount 0–2 requests hand-weighted contour intervals on the artist's own skull. Optional fringe={"part":"existing later foreground lock ID","reach":4,"density":20} ONLY when one specific opaque front lock should cast a visible short shadow on this face; requires relief key with positive z and enough lateral component, reach 2–8 percent head width and density 8–34%. It is a separate registered lock painted in the SAME head answer, not the entire hairstyle. Keep the visible eyes and acting legible. Omit fringe if unsupported.
+        Choose head.eyeStyle="asDrawn" for graphic eyes or a closed/hidden face, OR head.optics={"left":{"catchlight":true,"tear":true},"right":{"catchlight":true,"tear":false},"wings":1,"lipTone":true}. Only include sides actually OPEN and large enough to read; each may forgo any shine. Head relief supplies the existing light, so omit optics.lamp when relief exists; otherwise include optics.lamp={"key":[x,y,z],"light":paletteIndex,"shade":differentIndex} with the same shot direction, no default white. wings=0…2 optional authored nose-wing accents (max one at profile); lipTone=true optionally models tone on the artist's own lip silhouette. Never supply opticalMask: visibility is determined locally after actual eyelid intersection. Select this treatment for the depiction, not for a national style. No compulsory sparkle, eyeliner or symmetric nose.
         """
     }
 }
