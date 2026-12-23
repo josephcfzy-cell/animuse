@@ -7,11 +7,17 @@ import CoreGraphics
 actor ArtStudioRender {
     var renderer:Renderer?
     func pictures(_ draft:ArtStudio.Draft,details:[ArtStudio.Part]) throws -> [Data] {
+        try pictures(master:draft.master,kind:draft.kind,details:details)
+    }
+    func thumbnail(_ rough:ArtStudio.Rough,kind:ArtStudio.Kind,id:String)throws->Data {
+        guard let pic=try pictures(master:rough.master(kind,id:id),kind:kind,details:[]).first else {throw ArtStudio.Problem("小稿渲染失败。")};return pic
+    }
+    private func pictures(master:NativeArtMaster,kind:ArtStudio.Kind,details:[ArtStudio.Part])throws->[Data] {
         try Task.checkCancellation()
         guard details.count <= 2,let r=renderer ?? Renderer.make(),r.setupError==nil else { throw ArtStudio.Problem("无法启动原画渲染。") }
         renderer=r
-        let project=try draft.master.project()
-        let w=draft.kind.width,h=draft.kind.height
+        let project=try master.project()
+        let w=kind.width,h=kind.height
         r.prepare(project:project)
         var size=640,overview:Data?
         while size>=256 {
@@ -120,10 +126,54 @@ extension AppModel {
             var file=try ArtDraftFile(document:document,task:task)
             var draft:ArtStudio.Draft
             var manual:(id:String,intent:String)?
-            var additive=false
+            var additive=false,sculpt=false
             var turn:ArtTurnStore?, sourceStack:ArtTurn.Stack?
             var reference:String=""
             switch command {
+            case .showIdeas,.ideas:
+                guard file.previous==nil else {throw ArtStudio.Problem("构图比稿请在一个新的空白任务中开始；不会覆盖已接受的母版。")}
+                let store=try ArtIdeasFile(base:file)
+                let pair:ArtStudio.Ideas
+                if case let .ideas(kind,brief)=command {
+                    if let old=try store.load(),old.kind==kind,old.brief==brief {
+                        try old.checked(scope:scope,model:model,document:document,task:task);pair=old
+                    } else {
+                        status("画两张构图小稿 · 一次请求；画完先由你看图定稿，不会自动精描")
+                        let result=try await ask(ArtStudio.RoughPair.self,ArtStudio.RoughPair.contract+"\nNative marks inside each sketch only:\n"+NativeArtMaster.markGrammar,
+                            ArtStudio.atelier(kind)+"\nCanvas \(kind.width)×\(kind.height); brief: "+brief) {try $0.validate(kind)}
+                        try gate();try file.unchanged()
+                        pair=ArtStudio.Ideas(id:UUID(),scope:scope,model:model,document:document,task:task,kind:kind,brief:brief,pair:result)
+                        try store.install(pair)
+                    }
+                } else {
+                    guard let old=try store.load() else {throw ArtStudio.Problem("本任务没有已画的小稿。")}
+                    try old.checked(scope:scope,model:model,document:document,task:task);pair=old
+                }
+                let left=try await worker.thumbnail(pair.pair.a,kind:pair.kind,id:"rough-a");try gate()
+                let right=try await worker.thumbnail(pair.pair.b,kind:pair.kind,id:"rough-b");try gate()
+                self.artStudioGallery = .init(id:pair.id,document:epoch,task:task,modelConfig:config,left:left,right:right,a:pair.pair.a.pitch,b:pair.pair.b.pitch)
+                assistantNote("两张原生构图小稿已保存在当前任务，未发送任何图片。选 A 或 B 后再发送定稿指令；也可发「重看原画小稿」。")
+                return
+            case let .choose(option,token):
+                let store=try ArtIdeasFile(base:file)
+                guard let ideas=try store.load() else {throw ArtStudio.Problem("此会话找不到对应的构图比稿。")}
+                try ideas.checked(scope:scope,model:model,document:document,task:task)
+                let selected=try ideas.chosen(option,matching:token)
+                guard !ChatTaskPrivacy.sensitive(ideas.brief,keys:[key,miMoAPIKey]),!FilmAgentStory.requiresOffline(ideas.brief) else {throw ArtStudio.Problem("这份比稿不能发送给模型。")}
+                if file.previous != nil {
+                    draft=try file.load()
+                    guard draft.design?.set==token,draft.design?.option==option else {throw ArtStudio.Problem("已定稿或当前任务有其他画稿，未覆盖。")}
+                    try draft.validate(scope:scope,model:model)
+                    if let published=draft.publishedHandle {assistantNote("该方案已发布，无需重复生成。");if published != document {openDocument(id:published)};return}
+                } else {
+                    status("定稿 "+option.rawValue+" · 将选中的构图、色块和原始轮廓作为三遍精制作画依据")
+                    let guide=try selected.rough.drawingGuide(),kind=ideas.kind
+                    let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(kind),ideas.brief+"\nCanvas \(kind.width)×\(kind.height).\n"+guide) {try $0.validate(staged:true,canvas:(kind.width,kind.height))}
+                    try gate();try store.unchanged()
+                    draft=try ArtStudio.Draft(kind:kind,brief:ideas.brief,plan:plan,scope:scope,model:model,review:visual,staged:true)
+                    draft.design=selected;try file.write(draft)
+                    status("后续三遍共 "+String(plan.parts.count*3)+" 次部件绘画，另计必要的格式重试和可选审片。")
+                }
             case let .view(from,to):
                 let session=try ArtTurnStore(file:file,document:document,task:task,scope:scope,model:model,from:from,to:to)
                 turn=session;turnFence={try session.check()}
@@ -167,7 +217,7 @@ extension AppModel {
                 }
                 status("规划"+kind.title+"构图、光源、色板和前后层")
                 if staged {status("精制模式：每部件三遍，普通成功路径共 1 次构图＋每部件 3 次绘画；选择审片、格式重试会增加调用。")}
-                let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:staged),
+                let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:staged)+"\n"+ArtStudio.atelier(kind),
                                        "\(kind.title), canvas \(kind.width)×\(kind.height).\n"+brief) { try $0.validate(staged:staged,canvas:(kind.width,kind.height)) }
                 if staged {status("构图完成：\(plan.parts.count) 个部件，后续预计 \(plan.parts.count*3) 次绘画，不含重试与可选审片。")}
                 draft=try ArtStudio.Draft(kind:kind,brief:brief,plan:plan,scope:scope,model:model,review:visual,staged:staged)
@@ -176,6 +226,8 @@ extension AppModel {
                 draft=try file.load()
             case let .append(id,intent):
                 draft=try file.load();manual=(id,intent);additive=true
+            case let .reshape(id,intent):
+                draft=try file.load();manual=(id,intent);sculpt=true
             case let .repair(id,intent):
                 draft=try file.load();manual=(id,intent)
             }
@@ -195,7 +247,18 @@ extension AppModel {
                     var trial=current
                     try trial.accept(block,part:part,replacing:intent != nil)
                 }
-            },additive:additive,patch:{ current,part,pass,intent in
+            },additive:additive,sculpt:sculpt,sculptor:{ current,part,intent in
+                guard let original=current.master.block(for:part.id) else {throw ArtStudio.Problem("不能修型：指定部件不在本次原创母版。")}
+                let guide=try current.drawingInput(part)+"\nLocal correction: "+intent
+                status("选笔 · 从「"+part.name+"」现有笔迹中定位问题")
+                let pick=try await ask(NativeArtMaster.Pick.self,NativeArtMaster.pickContract,guide+"\nOriginal mark ledger:\n"+current.master.editLedger(original)) {try $0.check(original)}
+                status("修型 · 仅开放「"+part.name+"」第 "+pick.indexes.map(String.init).joined(separator:"、")+" 笔")
+                let selected=try current.master.selectedMarks(pick,in:original)
+                let edits=try await ask(NativeArtMaster.Retouch.self,NativeArtMaster.retouchContract+"\nNative marks inside a replacement only:\n"+NativeArtMaster.markGrammar,guide+"\ncount="+String(original.marks.count)+"; exactly numbered original marks:\n"+selected) {delta in
+                    var test=current.master;try test.revise(delta,selected:pick,on:original)
+                }
+                var next=current;try next.master.revise(edits,selected:pick,on:original);return next
+            },patch:{ current,part,pass,intent in
                 guard let original=current.master.block(for:part.id) else {throw ArtStudio.Problem("缺少补笔底稿。")}
                 var input=try ArtStudio.patchInput(current,part,pass:pass,intent:intent)
                 if let turn,let sourceStack {input+="\nCanonical source shape/pigments (geometry only):\n"+(try ArtTurn.inputs(turn.original,turn.book.angle,stack:sourceStack,part:part.id))+"\nTarget view: "+turn.target.rawValue}
@@ -253,7 +316,7 @@ extension AppModel {
             if let destination=docID {
                 do { var sidecar=try ArtDraftFile(document:destination,task:activeChatSessionID);try sidecar.write(final);attached=true } catch { }
             }
-            assistantNote("已另存可编辑原画「"+final.plan.name+"」，原画布未覆盖；"+(visual ? "已完成全图和局部抽查。" : "未向模型发送图片。")+(attached ? "\n保留原笔迹：原画补笔：部件ID：要求；整件重绘：原画返修：部件ID：要求。均从原创母版另存，不读取手工改稿。\n部件："+final.master.partIDs.joined(separator:"、") : "\n返修草稿未能附到新工程，原画图层已保存。")+(released ? "" : "\n来源任务的状态已变化，未覆盖其草稿。"))
+            assistantNote("已另存可编辑原画「"+final.plan.name+"」，原画布未覆盖；"+(visual ? "已完成全图和局部抽查。" : "未向模型发送图片。")+(attached ? "\n保留原笔迹：原画补笔：部件ID：要求；整件重绘：原画返修：部件ID：要求。逐笔修型：原画修型：部件ID：具体意见（选笔＋改笔，通常两次请求）。均从原创母版另存，不读取手工改稿。\n部件："+final.master.partIDs.joined(separator:"、") : "\n返修草稿未能附到新工程，原画图层已保存。")+(released ? "" : "\n来源任务的状态已变化，未覆盖其草稿。"))
         } catch {
             if documentEpoch==epoch,activeChatSessionID==task {
                 let problem=(error as? ArtStudio.Problem)?.message ?? (error as? ArtTurn.Fault)?.note ?? (error as? FilmRequestError)?.localizedDescription

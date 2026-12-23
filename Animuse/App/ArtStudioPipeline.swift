@@ -8,7 +8,8 @@ extension ArtStudio {
     static func run(_ start:Draft, manual:(id:String,intent:String)? = nil, visual:Bool,
                     checked:() throws -> Void,
                     paint:(Draft,Part,String?) async throws -> NativeArtMaster.Block,
-                    additive:Bool=false,
+                    additive:Bool=false, sculpt:Bool=false,
+                    sculptor:((Draft,Part,String) async throws -> Draft)?=nil,
                     patch:((Draft,Part,NativeArtMaster.Pass,String?) async throws -> NativeArtMaster.MarkPatch)?=nil,
                     beforeReview:((Draft) async throws -> Draft)?=nil,
                     preview:(Draft,Part) async throws -> Void,
@@ -40,12 +41,19 @@ extension ArtStudio {
             if persist {try checkpoint(next)}
             draft=next
         }
+        func reshape(_ part:Part,_ intent:String) async throws {
+            try gate()
+            guard let sculptor else {throw Problem("此端不支持逐笔修型，未改动原画。")}
+            let next=try await sculptor(draft,part,intent)
+            try gate();try await preview(next,part);try gate();draft=next
+        }
         if let manual {
             guard draft.complete,let part=draft.plan.parts.first(where:{$0.id==manual.id}) else {
                 throw Problem("部件不属于当前已完成的原画，请使用画稿中的英文部件 ID。")
             }
-            status((additive ? "正在保留旧线稿补笔「" : "正在整件返修「")+part.name+"」")
-            if additive {try await add(part,.touchUp,manual.intent,false)}
+            status((sculpt ? "正在选择并修正原有笔迹「" : (additive ? "正在保留旧线稿补笔「" : "正在整件返修「"))+part.name+"」")
+            if sculpt {try await reshape(part,manual.intent)}
+            else if additive {try await add(part,.touchUp,manual.intent,false)}
             else {try await draw(part,manual.intent,false)}
         } else {
             for (i,part) in draft.plan.parts.enumerated().dropFirst(draft.master.partIDs.count) {
@@ -79,7 +87,8 @@ extension ArtStudio {
                 if let manual,manual.id != id { throw Problem("视觉审片指出另一部件有问题，未超出指定范围返修或发布。") }
                 status("视觉返修 · "+part.name)
                 let (focus,correction)=try verdict.correction(for:part)
-                if draft.refinementCursor != nil || additive {try await add(part,.touchUp,correction,false)}
+                if !additive && sculptor != nil && (sculpt || verdict.issue.map{[Defect.anatomy,.silhouette,.registration,.perspective,.line].contains($0)} == true) {try await reshape(part,correction)}
+                else if draft.refinementCursor != nil || additive {try await add(part,.touchUp,correction,false)}
                 else {try await draw(part,correction,false)}
                 status("复检 · "+part.name+"原尺寸局部")
                 verdict=try await inspect(draft,[focus]); try gate(); try verdict.check(draft)

@@ -246,6 +246,9 @@ final class AppModel: ObservableObject {
     @Published var chatBusy = false {
         didSet { if oldValue && !chatBusy { flushChatTask() } }
     }
+    #if os(iOS) && !ANIMUSE_CONTROLLER_HOST && !ANIMUSE_FILM_HOST
+    @Published var artStudioGallery: ArtStudio.Gallery?
+    #endif
     @Published var artStudioStatus: String?
     @Published var artStudioPreview: Data?
     @Published var filmAgent = FilmAgentState()

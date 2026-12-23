@@ -157,4 +157,21 @@ struct ArtDraftFile {
         return pub
     }
 }
+/// Separate protected task scratch. Reading options never interprets an editable user canvas.
+@MainActor struct ArtIdeasFile {
+    let url:URL,saved:Data?
+    init(base:ArtDraftFile)throws {
+        url=base.url.deletingPathExtension().appendingPathExtension("ideas.json")
+        saved=try ArtTurnStore.bytes(url,limit:128*1024)
+    }
+    func unchanged()throws {
+        guard try ArtTurnStore.bytes(url,limit:128*1024)==saved else {throw ArtStudio.Problem("另一窗口更新了构图比稿，未覆盖。")}
+    }
+    func load()throws->ArtStudio.Ideas? {try saved.map{try JSONDecoder().decode(ArtStudio.Ideas.self,from:$0)}}
+    func install(_ proposal:ArtStudio.Ideas)throws {
+        try unchanged();try proposal.checked(scope:proposal.scope,model:proposal.model,document:proposal.document,task:proposal.task);let bytes=try JSONEncoder().encode(proposal)
+        guard bytes.count<=128*1024 else {throw ArtStudio.Problem("两张小稿超过本地预算。")}
+        try bytes.write(to:url,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
 #endif

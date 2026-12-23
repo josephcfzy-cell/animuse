@@ -403,3 +403,97 @@ extension NativeArtMaster.Stop {
         at=try c.required("at");color=try c.required("color")
     }
 }
+
+// One-based stroke numbers belong ONLY to the exact local snapshot passed to revise.
+// No model-supplied layer handles, pigments from old documents, code or file references.
+extension NativeArtMaster {
+    struct Pick:Decodable {
+        let id:String,indexes:[Int]
+        init(from decoder:Decoder)throws {let c=try decoder.artKeys("id indexes");id=try c.required("id");indexes=try c.required("indexes")}
+        func check(_ block:Block)throws {
+            guard id==block.id,(1...8).contains(indexes.count),Set(indexes).count==indexes.count,
+                  indexes.allSatisfy({(1...block.marks.count).contains($0)}) else {throw Issue.scope}
+        }
+    }
+    struct Retouch:Decodable {
+        struct Change:Decodable {
+            let index:Int,replace:[Mark]?,shift:[Int]?
+            init(from decoder:Decoder)throws {
+                let c=try decoder.artKeys("index replace shift");index=try c.required("index");replace=try c.optional("replace");shift=try c.optional("shift")
+                guard (replace==nil) != (shift==nil) else {throw Issue.scope}
+            }
+        }
+        let id:String,count:Int,changes:[Change]
+        init(from decoder:Decoder)throws {let c=try decoder.artKeys("id count changes");id=try c.required("id");count=try c.required("count");changes=try c.required("changes")}
+    }
+    // A wrapper with its own JSON root must never ask the provider to also return
+    // the single-block root. Reuse only the supported primitive specifications.
+    static var markGrammar:String {
+        let native=blockInstructions
+        guard let start=native.range(of:"A path mark uses") else {return "Use the host native path or brush markup; no image or code."}
+        return String(native[start.lowerBound...])
+    }
+    static let pickContract="""
+    You are a cleanup artist selecting existing editable strokes to correct a specific visible flaw. Return {"id":"exact part id","indexes":[2,4]} with 1–8 one-based numbers from the provided original ledger only. Choose ALL associated lines for a coordinated correction (e.g. a misplaced eye's whites, iris, upper lid and glint), not a nearby unrelated stroke. BBoxes are canvas pixels [left,top,right,bottom]. Select the narrowest correction; cannot promise a repair to another part. No new strokes, files or prose.
+    """
+    static let retouchContract="""
+    You are correcting the selected existing marks, not repainting the whole illustration. Return {"id":"exact part id","count":16,"changes":[{"index":2,"shift":[-5,3]},{"index":4,"replace":[]}]}. Index is ONE-BASED in the frozen original. Use at most one operation per selected index, only for defects you can actually correct. shift is a small integer pixel translation of the ORIGINAL geometry, preserving line weight, gradients and Bézier curvature; use the same shift for a related group when appropriate. replace:[] erases an erroneous stroke; replace:[native mark,…] redraws that single old stroke with 1–4 marks in the same painter-order position. Never erase or alter unselected strokes. Emptying a whole part, huge silhouettes laid over other features, altered clip/anchors or moving items far from the old footprint will be rejected. Use the exact curve, colour and construction observed; leave purposeful asymmetry alone. Return only JSON.
+    """
+    func editLedger(_ part:Block)throws->String {
+        guard block(for:part.id)==part else {throw Issue.scope}
+        return try part.marks.enumerated().map { n,m in
+            let b=VectorArt(shapes:try paint(m)).bounds
+            let box=[b.minX,b.minY,b.maxX,b.maxY].map{String(Int($0.rounded()))}.joined(separator:",")
+            let signature=m.path.map{String($0.prefix(102))} ?? ((m.brush ?? "")+" points="+String(m.points?.count ?? 0))
+            return "#\(n+1) [\(box)] "+(m.fill ?? m.gradient?.stops.first?.color ?? "no fill")+" / "+(m.stroke ?? "no stroke")+" "+signature
+        }.joined(separator:"\n")
+    }
+    func selectedMarks(_ pick:Pick,in part:Block)throws->String {
+        try pick.check(part);guard block(for:part.id)==part else {throw Issue.scope}
+        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        let result=try pick.indexes.map{ i in "#\(i) "+String(decoding:try encoder.encode(part.marks[i-1]),as:UTF8.self) }.joined(separator:"\n")
+        guard result.utf8.count<=72*1024 else {throw Issue.budget};return result
+    }
+    private func shiftMark(_ m:Mark,_ d:[Int])throws->Mark {
+        guard d.count==2,d.allSatisfy({(-96...96).contains($0)}),d != [0,0] else {throw Issue.scope}
+        func shifted(_ p:[Double])->[Double] { [p[0]+Double(d[0]),p[1]+Double(d[1])] }
+        func pair(_ p:Vec2)->String {
+            func format(_ x:Double)->String { String(format:"%.10f",locale:Locale(identifier:"en_US_POSIX"),x).replacingOccurrences(of:"\\.?0+$",with:"",options:.regularExpression) }
+            let a=shifted([p.x,p.y]);return format(a[0])+" "+format(a[1])
+        }
+        var moved:String?=nil
+        if let original=m.path {
+            moved=try path(original,closed:m.fill != nil || m.gradient != nil).map { command in
+                switch command {case .move(let a):return "M "+pair(a);case .line(let a):return "L "+pair(a);case let .quad(a,b):return "Q "+pair(a)+" "+pair(b);case let .cubic(a,b,c):return "C "+pair(a)+" "+pair(b)+" "+pair(c);case .close:return "Z"}
+            }.joined(separator:" ")
+        }
+        return Mark(path:moved,fill:m.fill,stroke:m.stroke,width:m.width,opacity:m.opacity,gradient:m.gradient,brush:m.brush,points:m.points?.map(shifted),pressure:m.pressure,pathPressure:m.pathPressure,spacing:m.spacing,angle:m.angle,seed:m.seed)
+    }
+    mutating func revise(_ edits:Retouch,selected:Pick,on old:Block)throws {
+        try selected.check(old)
+        guard block(for:old.id)==old,edits.id==old.id,edits.count==old.marks.count,
+              !edits.changes.isEmpty,edits.changes.count<=selected.indexes.count,
+              Set(edits.changes.map(\.index)).count==edits.changes.count,
+              edits.changes.allSatisfy({selected.indexes.contains($0.index)}) else {throw Issue.scope}
+        let layer=try existingLayer(old.id)
+        let ops=Dictionary(uniqueKeysWithValues:edits.changes.map{($0.index,$0)})
+        var next=[Mark]()
+        for (offset,m) in old.marks.enumerated() {
+            guard let change=ops[offset+1] else {next.append(m);continue}
+            let replacements:[Mark]
+            if let shift=change.shift {replacements=[try shiftMark(m,shift)]} else {replacements=change.replace ?? []}
+            guard replacements.count<=4 else {throw Issue.budget}
+            let oldBox=VectorArt(shapes:try paint(m)).bounds
+            let pad=min(96,max(24,max(oldBox.width,oldBox.height)*0.35))
+            let scope=oldBox.insetBy(-pad,-pad)
+            for r in replacements {
+                let b=VectorArt(shapes:try paint(r)).bounds
+                guard b.minX>=scope.minX,b.minY>=scope.minY,b.maxX<=scope.maxX,b.maxY<=scope.maxY else {throw Issue.scope}
+            }
+            next.append(contentsOf:replacements)
+        }
+        guard !next.isEmpty,next.count<=128,next != old.marks else {throw Issue.scope}
+        let baked=Block(id:old.id,name:old.name,marks:next,clip:old.clip,pivot:old.pivot ?? [layer.pivot.x,layer.pivot.y],anchors:old.anchors)
+        try apply(baked,expectedID:old.id,replacing:true)
+    }
+}

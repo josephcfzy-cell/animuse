@@ -8,9 +8,21 @@ enum ArtStudio {
         var height: Int { self == .actor ? 1600 : 900 }
     }
     enum Command: Equatable {
-        case view(ArtTurn.Angle,ArtTurn.Angle), start(Kind,String), staged(Kind,String), resume, repair(String,String), append(String,String), invalid
+        case ideas(Kind,String),showIdeas,choose(Option,UUID),view(ArtTurn.Angle,ArtTurn.Angle), start(Kind,String), staged(Kind,String), resume, repair(String,String), append(String,String), reshape(String,String), invalid
         static func parse(_ input: String) -> Self? {
             let s=input.trimmingCharacters(in:.whitespacesAndNewlines)
+            if s=="重看原画小稿" {return .showIdeas}
+            if s.hasPrefix("原画定稿：") || s.hasPrefix("原画定稿:") {
+                let bits=s.dropFirst(5).split(whereSeparator:{$0==":" || $0=="："})
+                guard bits.count==2,let o=Option(rawValue:String(bits[0])),let token=UUID(uuidString:String(bits[1])) else{return .invalid};return .choose(o,token)
+            }
+            for kind in [Kind.actor,.environment] {
+                let prefix=kind == .actor ? "人物比稿":"环境比稿"
+                for sep in ["：",":"] where s.hasPrefix(prefix+sep) {
+                    let brief=String(s.dropFirst(prefix.count+1)).trimmingCharacters(in:.whitespacesAndNewlines)
+                    guard !brief.isEmpty,brief.utf8.count<=4800 else {return .invalid};return .ideas(kind,brief)
+                }
+            }
             if s.hasPrefix("角色转面：") || s.hasPrefix("角色转面:") {
                 let pair=s.dropFirst(5).split(separator:"→",omittingEmptySubsequences:false)
                 guard pair.count==2,let from=ArtTurn.Angle.read(pair[0]),let to=ArtTurn.Angle.read(pair[1]),
@@ -27,14 +39,14 @@ enum ArtStudio {
                 }
                 }
             }
-            for op in ["原画返修","原画补笔"] {
+            for op in ["原画返修","原画补笔","原画修型"] {
             for sep in ["：",":"] where s.hasPrefix(op+sep) {
                 let body=s.dropFirst(5)
                 guard let i=body.firstIndex(where:{ $0 == ":" || $0 == "：" }) else { return .invalid }
                 let key=String(body[..<i]).trimmingCharacters(in:.whitespaces)
                 let intent=String(body[body.index(after:i)...]).trimmingCharacters(in:.whitespacesAndNewlines)
                 guard isID(key), !intent.isEmpty, intent.utf8.count <= 800 else { return .invalid }
-                return op=="原画补笔" ? .append(key,intent) : .repair(key,intent)
+                return op=="原画修型" ? .reshape(key,intent) : (op=="原画补笔" ? .append(key,intent) : .repair(key,intent))
             }
             }
             return nil
@@ -77,6 +89,15 @@ enum ArtStudio {
         """
     }
 
+    /// Concrete direction, not fixed characters, look presets, asset templates or numeric art scores.
+    static func atelier(_ kind:Kind)->String {
+        let shared="""
+        Design for one story beat, not a catalogue icon. State the exact moment, what the viewer should notice FIRST, the next quieter detail, and which region stays almost empty. In "look" commit to framing/lens, the perspective or eye line, a dominant silhouette and countershape, a three-value thumbnail, one motivated key light with reflected colour, and a restrained accent reserved for the focus. Define two contrasting materials by how their edges and highlights behave. Give each part a job within the whole image, not the same level of finish. Do not blanket every shape with gradients, grain, outlines or rim light. When a cheek or other soft turning form needs a wash, avoid a small hard-sided patch that chops off the falloff. Use the full relevant silhouette as the wash boundary, place a small radial centre on the plane and taper stop alpha to zero before the boundary; leave crisp edges only where the form actually occludes. Aim dry-brush marks along the local cloth or rock direction, not in a uniform sprinkle. Within the requested tradition decide a particular graphic language rather than assigning a nationality a preset: anime may use fine broken ink, deliberately flat shadow families and background colour scripting; US comics can choose brush blacks and reserved paper instead of universal crosshatching; Chinese animation can use wet/dry brush, carved contours or vivid flat opera colour where the scene calls for it. Choose only what supports the actual brief, not a mashup.
+        """
+        return shared+"\n"+(kind == .actor ?
+          "Character: begin with observed action, age, proportion, stance and asymmetry. Name the line of action and a concrete supporting force; turn ribcage relative to hips, place eyes on the turning skull and align pupils to a single gaze. Preserve believable hands at their task, a clear face/neck overlap, one arresting costume motif that comes from the person's life; choose where silhouette edges join or separate. Let near/far features differ by perspective, not by random skew. Use a small family of expressive line weights, reserve dark accents for meaningful occlusion and keep the light side open. Avoid trophy-pose mannequins, sticker eyes and parallel pipe limbs." :
+          "Environment: choose a camera height that expresses the story, a horizon and vanishing direction, a spatial route through three overlapping value masses, and a human-scale clue even if nobody is shown. Give one foreground material a specific worn edge; compress distant contrast and detail, preserve a quiet interval around the focal landmark. Light should describe the time, weather and architecture; avoid stock mountain layers, stacks of triangles, equally spaced trees, all-over windows or uniformly sprinkled texture.")
+    }
     struct Problem: LocalizedError {
         let message:String
         init(_ message:String) { self.message=message }
@@ -86,6 +107,7 @@ enum ArtStudio {
         let version:Int, kind:Kind, brief:String, plan:Plan, scope:UUID, model:String
         var master:NativeArtMaster
         var publishedDocument:String? = nil
+        var design:Choice?=nil
         /// Nil for all format-v1/ordinary drawings. One receipt per accepted pass,
         /// ordered globally: all base drawings, all lines/colour, then all materials.
         var refinementCursor:Int?=nil
@@ -98,6 +120,7 @@ enum ArtStudio {
         }
         func validate(scope:UUID,model:String) throws {
             try plan.validate(staged:refinementCursor != nil,canvas:(kind.width,kind.height))
+            if let design { _=try design.rough.master(kind,id:design.option.blockID) }
             guard version==1,self.scope==scope,self.model==model,brief.utf8.count <= 4800,!brief.isEmpty,
                   master.width==kind.width,master.height==kind.height,master.name==plan.name,(master.seams ?? [])==(plan.seams ?? []),
                   master.partIDs.count <= plan.parts.count,
@@ -133,10 +156,11 @@ enum ArtStudio {
         }
         func drawingInput(_ part:Part,revision:String? = nil) throws -> String {
             let data=try JSONEncoder().encode(plan)
-            var lines=["Brief: "+brief,"Canvas in pixels: \(kind.width) × \(kind.height), top left origin.",
+            var lines=["Creative direction: "+ArtStudio.atelier(kind),"Brief: "+brief,"Canvas in pixels: \(kind.width) × \(kind.height), top left origin.",
                        "Art direction and layout: "+String(decoding:data,as:UTF8.self),
                        "Paint exactly ONE native vector block with id "+part.id+"; use the whole shared coordinate system.",
                        "Target part: "+part.name+". "+part.direction]
+            if let design { lines.append(try design.rough.drawingGuide()) }
             if let seams=plan.seams,!seams.isEmpty {
                 lines.append("Native registration (canvas pixels). Paint a continuous opaque disk, respect local clip. Do not cover somebody else's registered contact with later marks. Only the named near part may cover its underpaint.")
                 for s in seams {
@@ -173,8 +197,7 @@ enum ArtStudio {
     /// Reuse the exact supported mark grammar but never invite the model to send
     /// a full old block, a mask or a proposed replacement in an additive request.
     static var patchInstructions:String {
-        let native=NativeArtMaster.blockInstructions
-        let grammar=native.range(of:"A path mark uses").map{String(native[$0.lowerBound...])} ?? native
+        let grammar=NativeArtMaster.markGrammar
         return """
         Append NEW native marks to precisely one already painted block. Output one JSON object only:
         {"id":"target-id","pass":"lineColor","baseCount":4,"marks":[{"path":"M 60 68 Q 66 64 71 68","stroke":"#353758","width":1.5}]}.
@@ -249,7 +272,7 @@ enum ArtStudio {
             if !approved,let part=draft.plan.parts.first(where:{$0.id==target}) { _=try correction(for:part) }
         }
         static let instructions = """
-        Review only the supplied newly generated editable still. Image 1 shows composition; following images are native-resolution crops at specified positions (not additional shots). Judge visual execution against the art direction: silhouettes, focal detail, line/colour hierarchy, perspective, anatomy and materials where actually visible. If ready return {"approved":true}. Otherwise identify ONE actionable defect and its owning part: {"approved":false,"target":"part-id","issue":"line","x":52,"y":38,"observation":"At the right eye the upper ink line floats above the corner."}. Allowed issues: silhouette, anatomy, registration, line, light, palette, perspective, material, contrast. Give integer x,y in 0–100 percent of the whole canvas (not of the crop), and a single factual visible observation of at most 200 characters, no commands. Do not infer invisible detail. No prose.
+        Review only the supplied newly generated editable still. Image 1 shows composition; following images are native-resolution crops at specified positions (not additional shots). First read the actual image at thumbnail scale: name the apparent story beat to yourself; where does the eye land, and what rival contrast, tangent or dead space pulls it away? At native crops check anatomy/feature construction and gaze, distinct depth planes, motivated shadow families and whether the material reads without indiscriminate texture. For environments distinguish deliberate haze from a washed-out focal plane; for figures distinguish purposeful stylisation from floating hands, dead symmetry, or broken overlap. Respect the user's stated look and intentional emptiness. Pick the most consequential VISIBLE defect, not a checklist score. Describe the observable relation and the change needed in the owning part; never invent missing anatomy outside frame. A structurally valid file is not evidence of strong design. If ready return {"approved":true}. Otherwise identify ONE actionable defect and its owning part: {"approved":false,"target":"part-id","issue":"line","x":52,"y":38,"observation":"At the right eye the upper ink line floats above the corner."}. Allowed issues: silhouette, anatomy, registration, line, light, palette, perspective, material, contrast. Give integer x,y in 0–100 percent of the whole canvas (not of the crop), and a single factual visible observation of at most 200 characters, no commands. Do not infer invisible detail. No prose.
         """
     }
 }

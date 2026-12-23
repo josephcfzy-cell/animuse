@@ -81,6 +81,16 @@ import Foundation
         let patch=try JSONDecoder().decode(NativeArtMaster.MarkPatch.self,from:Data(addition.utf8))
         try staged.acceptPatch(patch,part:staged.plan.parts[0],pass:.lineColor,previous:under)
         try check(staged.refinementCursor==1 && staged.master.block(for:"under")?.anchors==under.anchors,"additive pass preserves registration")
+        guard let composite=staged.master.block(for:"under") else {throw ArtRegistrationError("missing contact composite")}
+        let holder=try JSONDecoder().decode(NativeArtMaster.Pick.self,from:Data(#"{"id":"under","indexes":[1,2]}"#.utf8))
+        func edit(_ changes:String)throws->NativeArtMaster.Retouch {
+            try JSONDecoder().decode(NativeArtMaster.Retouch.self,from:Data(("{\"id\":\"under\",\"count\":2,\"changes\":"+changes+"}").utf8))
+        }
+        let saved=staged.master
+        try refuse {try staged.master.revise(edit(#"[{"index":1,"replace":[]}]"#),selected:holder,on:composite)}
+        try check(saved==staged.master,"reject removing registered underpaint as a targeted edit")
+        try staged.master.revise(edit(#"[{"index":2,"shift":[2,-1]}]"#),selected:holder,on:composite)
+        try check(staged.master.block(for:"under")?.anchors==under.anchors && staged.master.block(for:"under")?.clip==under.clip,"localized cleanup preserves original anchor and clip")
         // Real, external original block input is optional and never vendored as a fixture.
         if CommandLine.arguments.count==3 {try art(folder:CommandLine.arguments[1],out:CommandLine.arguments[2])}
         print("PASS \(count) native seam checks")

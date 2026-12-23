@@ -26,6 +26,17 @@ enum ProjectStore {
         let originalBytes=try ProjectStore.library.save(initial.master.project(),to:handle)
         initial.publishedDocument=handle.id
         var base=try ArtDraftFile(document:handle.id,task:task);try base.write(initial)
+        let ideaFile=try ArtIdeasFile(base:base),again=try ArtIdeasFile(base:base)
+        let hm=initial.master.block(for:"head")!,cm=initial.master.block(for:"coat")!
+        let diagram=ArtStudio.Rough(pitch:"one idea",sketch:.init(id:"rough-a",name:"a",marks:hm.marks,clip:nil,pivot:nil))
+        let alternate=ArtStudio.Rough(pitch:"other idea",sketch:.init(id:"rough-b",name:"b",marks:cm.marks,clip:nil,pivot:nil))
+        let examples=ArtStudio.Ideas(id:UUID(),scope:scope,model:key,document:handle.id,task:task,kind:.actor,brief:"private scratch I/O test",pair:.init(a:diagram,b:alternate))
+        try ideaFile.install(examples)
+        let stored=try ArtIdeasFile(base:base).load()
+        try check(stored?.id==examples.id && stored?.pair.a.sketch==diagram.sketch,"exact private rough bytes can be reopened without calling a model")
+        try reject {try again.install(examples)}
+        let noIdeas=try ArtIdeasFile(base:ArtDraftFile(document:handle.id,task:UUID()))
+        try check(try noIdeas.load()==nil,"a new task cannot read old rough proposals")
         let root=try ArtTurnStore(file:base,document:handle.id,task:task,scope:scope,model:key,from:.front,to:.profile)
         let layout=ArtTurn.Layout(head:"head",coat:"coat",rows:parts.map{.init(id:$0.id,x:50,y:50,direction:"Native layers")})
         var next=try ArtStudio.Draft(kind:.actor,brief:"new angle",plan:layout.plan(initial,target:.profile),scope:scope,model:key,review:false,staged:true)

@@ -356,6 +356,9 @@ struct ChatView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
+            .sheet(item:$vm.artStudioGallery) { sheet in
+                conceptGallery(sheet).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
+            }
             .sheet(isPresented:$showFilmReview) { FilmProductionReviewSheet().environmentObject(vm) }
             .alert(item:$visualSubmission) { ticket in
                 Alert(title:Text("生成并自动审片"),
@@ -438,6 +441,29 @@ struct ChatView: View {
         sendFromComposer(request)
     }
 
+    private func conceptGallery(_ sheet:ArtStudio.Gallery)->some View {
+        let current=vm.documentEpoch==sheet.document && vm.activeChatSessionID==sheet.task && vm.filmConfigurationID==sheet.modelConfig
+        return ScrollView {
+            if current {
+                VStack(alignment:.leading,spacing:12) {
+                    Text("先选构图，再精描").font(.title3.bold())
+                    Text("这两张是本机从模型实际画的矢量笔迹渲染的小稿，不是成品。选中后还要发送定稿指令。").font(.caption)
+                    ForEach([ArtStudio.Option.A,.B],id:\.rawValue) { option in
+                        let left=option == .A
+                        if let img=UIImage(data:left ? sheet.left:sheet.right) {
+                            Image(uiImage:img).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:300)
+                                .accessibilityLabel("构图 "+option.rawValue)
+                        }
+                        Text(option.rawValue+" · "+(left ? sheet.a:sheet.b)).font(.callout)
+                        Button("选 "+option.rawValue+"，准备三遍精描") {
+                            guard vm.documentEpoch==sheet.document,vm.activeChatSessionID==sheet.task,vm.filmConfigurationID==sheet.modelConfig else{return}
+                            vm.chatDraft="原画定稿："+option.rawValue+"："+sheet.id.uuidString;vm.artStudioGallery=nil
+                        }.buttonStyle(.bordered)
+                    }
+                }.padding()
+            } else {Text("任务或模型配置已变更，请在原任务重看小稿。").padding()}
+        }
+    }
     private func submitReviewedStory(_ ticket:VisualSubmission) {
         guard scenePhase == .active,canSubmit,!submitting,attachments.isEmpty,
               ticket.session==vm.activeChatSessionID,ticket.document==vm.documentEpoch,
@@ -561,6 +587,18 @@ struct ChatView: View {
                     if !raw.hasPrefix(kind.title+"：") { vm.chatDraft=kind.title+"："+raw }
                 }
             }
+            Menu("先看两张构图小稿") {
+                ForEach([ArtStudio.Kind.actor,.environment],id:\.self) { kind in
+                    Button(kind == .actor ? "人物比稿":"环境比稿") {
+                        prepareMenuAction();let prefix=kind == .actor ? "人物比稿：":"环境比稿："
+                        let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+                        if case .ideas(_,let brief)?=ArtStudio.Command.parse(raw) {vm.chatDraft=prefix+brief}
+                        else if case .start(_,let brief)?=ArtStudio.Command.parse(raw) {vm.chatDraft=prefix+brief}
+                        else {vm.chatDraft=prefix+raw}
+                    }
+                }
+                Button("重看本任务的小稿（不请求模型）") {prepareMenuAction();vm.chatDraft="重看原画小稿"}
+            }
             Menu("角色转面（在已完成人物工程中）") {
                 ForEach(ArtTurn.Angle.allCases,id:\.self) { from in
                     Menu("当前："+from.label) {
@@ -580,6 +618,9 @@ struct ChatView: View {
                         else { vm.chatDraft="精制"+kind.title+"："+raw }
                     }
                 }
+            }
+            Button("逐笔修型（选择后改笔，保留其余线稿）") {
+                prepareMenuAction();vm.chatDraft="原画修型：部件ID："+vm.chatDraft
             }
             Button("继续本任务的原画草稿") { prepareMenuAction(); vm.chatDraft="继续原画" }
             Button("审片并生成独立原画") {
