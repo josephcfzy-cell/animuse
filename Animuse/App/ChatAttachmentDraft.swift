@@ -151,6 +151,13 @@ final class ChatAttachmentDraft: ObservableObject {
         guard ready() else { vm.showToast(ChatAttachment.Issue.busy.localizedDescription,error:true); return true }
         let text = raw.trimmingCharacters(in:.whitespacesAndNewlines)
         let info = StudioReview.request(text)
+        #if os(iOS) && !ANIMUSE_CONTROLLER_HOST && !ANIMUSE_FILM_HOST
+        let artText = DirectorRequest.explicitAgentGoal(info.prompt) ?? DirectorRequest.withoutLocalPrefix(info.prompt)
+        if ArtStudio.Command.parse(DirectorVisualConsent.split(artText).story) != nil {
+            vm.showToast("独立原画只接受文字。请移除附件，未读取或发送素材。",error:true)
+            return true
+        }
+        #endif
         let kind = items[0].kind
         if kind == .switchTable {
             // Own the exact picker bytes; never route the table as scenery,

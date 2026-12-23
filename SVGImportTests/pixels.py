@@ -109,3 +109,17 @@ assert probe(paint,40)[1]==0 and probe(repaint,40)[1]>245
 assert probe(paint,97)[3]==0 and probe(repaint,97)[3]>245
 assert all(probe(paint,x,y)==probe(repaint,x,y) for x in range(108,182) for y in range(60,140))
 print("PASS svgArt pixels: selected source vs reopened channel MAE %.5f, transformed clip, 3-stop alpha, radial focus, mask moved +12px and stop colors edited; independent radial layer unchanged."%mae)
+# Restrict the denominator to changed/painted pixels: mostly transparent
+# canvas must not hide a reversed gradient or a solid line in place of dashes.
+if (root/"source-rich.svg").exists():
+    a,b=raster(root/"source-rich.svg"),raster(root/"rich.svg")
+    active=[i for i in range(0,len(a),4) if a[i+3] or b[i+3]]
+    error=[max(abs(a[i+k]-b[i+k]) for k in range(4)) for i in active]
+    assert len(active)>200 and max(error)<=8 and sum(error)/len(active)<0.75
+    print("PASS rotated/mirrored grouped paint and restarted dashes: %d painted pixels, maximum channel error %d/255."%(len(active),max(error)))
+if (root/"source-pen.svg").exists():
+    a,b=raster(root/"source-pen.svg"),raster(root/"pen.svg")
+    active=[i for i in range(0,len(a),4) if a[i+3] or b[i+3]]
+    error=[max(abs(a[i+k]-b[i+k]) for k in range(4)) for i in active]
+    assert len(active)>450 and sum(error)/len(active)<3 and sum(e>32 for e in error)<len(active)*.02
+    print("PASS editable gradient centreline: %d painted pixels, mean maximum channel error %.3f/255."%(len(active),sum(error)/len(active)))

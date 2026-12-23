@@ -179,7 +179,7 @@ let malformed = [
     ("<radialGradient ","<radialGradient gradientUnits=\"userSpaceOnUse\" "),
     ("<clipPath ","<clipPath clipPathUnits=\"objectBoundingBox\" "),
     ("id=\"panel\"","id=\"wash\""),("id=\"panel\"","id=\"panel\" clip-path=\"url(#window)\""),
-    ("translate(5,5)","rotate(20)"),("offset=\"50%\"","offset=\"150%\""),
+    ("translate(5,5)","matrix(1 0 0.5 1 0 0)"),("offset=\"50%\"","offset=\"150%\""),
     ("offset=\"1\"","offset=\"0.1\""),("stop-opacity:80%","stop-opacity:-5%"),
     ("fx=\"40%\"","fx=\"0\""),("r=\"35\"","r=\"0\""),
     ("<stop offset=\"50%\"","<stop onload=\"bad()\" offset=\"50%\""),
@@ -199,3 +199,62 @@ check((try? StudioMedia.selectedSVG(choice,file:URL(string:"https://example.inva
 check((try? StudioMedia.selectedSVG(choice,file:out.appendingPathComponent("source-motion.svg"),project:target,at:0.25)) == nil,"no animation in static route")
 check((try? StudioMedia.selectedSVG(.init(.svg),file:rawChoice,project:target,at:0.25)) == nil,"no static document in dynamic route")
 print("PASS svgArt selected: \(checks-selectedChecks) checks; typed chat intent, local snapshot, linear + radial gradient, editable clip, \(malformed.count) malformed files, two mode substitutions, project reopen and repaint.")
+
+// Strict artwork regression. This is synthetic test geometry, not a sample of
+// model-generated art. The private full-size original may be supplied separately.
+let richStart=checks
+let rich = ##"""
+<svg viewBox="0 0 320 180" stroke-linecap="round" stroke-linejoin="round">
+ <defs><linearGradient id="ink" x2="1" y2="1"><stop offset="0" stop-color="#142853"/><stop offset="1" stop-color="#ffba64"/></linearGradient></defs>
+ <g id="actor" transform="translate(200 40) rotate(17)"><g id="eye" transform="scale(-1 1.3)">
+  <ellipse id="iris" cx="5" cy="4" rx="10" ry="7" fill="url(#ink)"/>
+  <path id="seams" d="M0 0H13 M0 10H8" fill="none" stroke="#012345" stroke-dasharray="3 2"/>
+ </g></g>
+</svg>
+"""##
+func strictResult(_ source:String)->(SVGScene.Summary,Project) {
+    var p=base; let r=SVGScene.load(source,into:&p,options:staticOptions); return (r,p)
+}
+let (rs,rp)=strictResult(rich)
+check(rs.gradients==1 && rs.layers==5 && rp.layers.allSatisfy{$0.art?.shapes.allSatisfy{!$0.commands.isEmpty} ?? true},"live group/gradient hierarchy")
+let e=rp.layers.first{$0.name=="eye"}!, irisLayer=rp.layers.first{$0.name=="iris"}!
+check(irisLayer.parentID==e.id && e.anim.scaleY.value(at:0) < 0 && irisLayer.art?.shapes[0].gradient?.stops?.count==2,"mirrored editable coordinate frame")
+let seam=rp.layers.first{$0.name=="seams"}!.art!.shapes[0]
+let points:[Vec2]=[Vec2(0,0),Vec2(3,0),Vec2(5,0),Vec2(8,0),Vec2(10,0),Vec2(13,0),Vec2(0,10),Vec2(3,10),Vec2(5,10),Vec2(8,10)]
+check(seam.commands.count==points.count && zip(seam.commands,points).enumerated().allSatisfy { index,pair in
+    switch pair.0 { case .move(let p):return index.isMultiple(of:2) && p.distance(to:pair.1)<1e-8
+    case .line(let p):return !index.isMultiple(of:2) && p.distance(to:pair.1)<1e-8
+    default:return false }
+},"editable dash lengths, off gaps, phase reset at each M")
+let reopenedRich=try save(rp,"rich"); try write(rich,"source-rich.svg")
+try StandaloneSVG.encode(reopenedRich,time:0).write(to:out.appendingPathComponent("rich.svg"))
+for (a,b) in [("3 2","0.00001 2"),("H13 M0","H13Z M0"),("round","square"),("stroke-dasharray=","stroke-dashoffset=\"1\" stroke-dasharray="),
+              ("rotate(17)","spin(17)"),("rotate(17)","matrix(1 0 0.5 1 0 0)"),("rotate(17)","rotate(17)trailing"),("rotate(17)","scale(0 0)") ] {
+    let (r,p)=strictResult(rich.replacingOccurrences(of:a,with:b));check(r.rootID==nil && p==base,"atomic conservative refusal: \(b)")
+}
+func circles(_ n:Int)->String { "<svg viewBox=\"0 0 100 100\"><g id=\"marks\">" + String(repeating:"<circle cx=\"40\" cy=\"50\" r=\"4\"/>",count:n)+"</g></svg>" }
+check(strictResult(circles(550)).0.layers==552,"fine detail exceeds former 512 primitive cap")
+check(strictResult(circles(2049)).0.rootID==nil,"static paint budget")
+let excessNodes="<svg viewBox=\"0 0 10 10\"><rect width=\"1\" height=\"1\"/>"+String(repeating:"<g/>",count:4095)+"</svg>"
+check(strictResult(excessNodes).0.rootID==nil,"total static XML budget")
+let pathLimit="<svg viewBox=\"0 0 10 10\"><path d=\"M0 0"+String(repeating:" L1 1",count:8192)+"\"/></svg>"
+check(strictResult(pathLimit).0.rootID==nil,"per-path geometric budget")
+print("PASS detailed artwork: \(checks-richStart) checks; editable parent transforms, phase-reset round dashes, save/reopen and finite budgets.")
+let penDrawing=##"""
+<svg viewBox="0 0 320 180" stroke-linecap="round" stroke-linejoin="round"><defs>
+<linearGradient id="gold" x1="0" y1="0" x2=".9" y2=".65"><stop offset="0" stop-color="#defcff"/><stop offset=".4" stop-color="#855034"/><stop offset="1" stop-color="#ffd64f"/></linearGradient>
+</defs><g transform="translate(2 0)"><path id="ribbon" d="M35 34 Q220 14 200 98 M189 126 Q155 168 81 121" fill="none" stroke="url(#gold)" stroke-width="7"/></g></svg>
+"""##
+let penResult=strictResult(penDrawing)
+check(penResult.0.gradients==1,"editable gradient pen recognized")
+let mattePen=penResult.1.layers.first{$0.tags.contains("stroke-matte")}!, planePen=penResult.1.layers.first{$0.tags.contains("stroke-paint")}!
+check(!mattePen.visible && mattePen.art!.pointTopology==["MQMQ"] && mattePen.art!.shapes[0].strokeWidth==7 &&
+      planePen.maskLayerID==mattePen.id && planePen.art!.shapes[0].gradient!.stops?.count==3,"original curve and stroke width mask independently editable")
+let restoredPen=try save(penResult.1,"pen")
+try write(penDrawing,"source-pen.svg")
+try StandaloneSVG.encode(restoredPen,time:0).write(to:out.appendingPathComponent("pen.svg"))
+for (a,b) in [("fill=\"none\"","fill=\"#808080\""),("stroke-linecap=\"round\"","stroke-linecap=\"square\""),
+              ("stroke-width=\"7\"","stroke-width=\"7\" stroke-dasharray=\"3 4\""),("81 121","81 121Z")] {
+    let bad=strictResult(penDrawing.replacingOccurrences(of:a,with:b));check(bad.0.rootID==nil && bad.1==base,"refuse unimplemented gradient stroke combination")
+}
+print("PASS native gradient stroke: original multiple quadratic centreline + width, editable gradient and four unsupported combinations.")

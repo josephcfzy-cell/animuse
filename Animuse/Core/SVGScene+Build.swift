@@ -51,6 +51,8 @@ extension SVGScene {
         var order: Int
         var layers: [Layer] = []
         var clipEnd: Double = 0
+        var remainingGeometry = 65_536, remainingDashWork = 131_072
+        var indices = [UUID:Int]()
         var remainingKeys = 16_384, remainingPoints = 250_000
         var summary = Summary()
         var nameCount: [String: Int] = [:]
@@ -79,8 +81,8 @@ extension SVGScene {
         // MARK: Helpers
 
         func next() -> Int { let o = order; order += 10; return o }
-        func add(_ l: Layer) -> UUID { layers.append(l); return l.id }
-        func index(_ id: UUID) -> Int? { layers.firstIndex { $0.id == id } }
+        func add(_ l: Layer) -> UUID { indices[l.id] = layers.count; layers.append(l); return l.id }
+        func index(_ id: UUID) -> Int? { indices[id] }
         func orderOf(_ id: UUID) -> Int { index(id).map { layers[$0].order } ?? order }
 
         func unique(_ raw: String) -> String {
@@ -150,6 +152,7 @@ extension SVGScene {
                     r.childIDs.append(layers[i].id)
                 }
             }
+            if doc.localArtworkFrames { placeArtwork(doc.root,layer:&r) }
             if doc.strict { do { try declarative(doc.root,layer:&r) } catch { doc.invalid = true } }
             summary.parts = kids.compactMap { id in index(id).map { layers[$0].name } }
             return add(r)
@@ -191,8 +194,11 @@ extension SVGScene {
             var ids = entries.map { $0.id }
             for id in ids { if let i = index(id) { layers[i].parentID = parentID } }
             if !doc.strict { ids = collapseSwitches(ids, owner: node) }
-            if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: doc.strict ? node.toUser : node.toUser * node.local.inverted) {
+            if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: doc.localArtworkFrames ? .identity : (doc.strict ? node.toUser : node.toUser * node.local.inverted)) {
                 applyMask(maskID, to: ids)
+                if doc.localArtworkFrames, let i = index(maskID) {
+                    layers[i].parentID = parentID; ids.append(maskID)
+                }
             }
             return ids
         }
@@ -208,11 +214,16 @@ extension SVGScene {
                 g.childIDs = buildChildren(of: node, parentID: g.id)
                 applyAnimation(anim, node: node, to: &g)
                 applyOpacity(node, anim: anim, to: &g)
+                if doc.localArtworkFrames { placeArtwork(node,layer:&g) }
                 if doc.strict { do { try declarative(node,layer:&g) } catch { doc.invalid = true; return [] } }
                 if node.filterID != nil {
                     for id in g.childIDs { applyBlur(node, to: id) }
                 }
                 return [add(g)]
+            }
+            if doc.strict, let stroke=node.stroke, let id=TimedReader.fragment(stroke) {
+                guard let layer=gradientPen(node,name:name,tags:tags,definition:id) else { doc.invalid=true; return [] }
+                return [layer]
             }
             var ids: [UUID] = []
             let vectorShapes = shapes(of: node)
@@ -225,10 +236,15 @@ extension SVGScene {
                 applyAnimation(anim, node: node, to: &l)
                 if doc.strict {
                     guard PointEditing.points(in:art).allSatisfy({ VectorPointAnimation.valid($0.position) }) else { doc.invalid = true; return [] }
+                    if doc.localArtworkFrames { placeArtwork(node,layer:&l) }
                     do { try declarative(node,layer:&l) } catch { doc.invalid = true; return [] }
                 }
-                if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: doc.strict ? node.toUser : node.toUser * node.local.inverted) {
+                if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: doc.localArtworkFrames ? .identity : (doc.strict ? node.toUser : node.toUser * node.local.inverted)) {
                     l.maskLayerID = maskID
+                    if doc.localArtworkFrames, let i = index(maskID) {
+                        var mask = layers[i]; placeArtwork(node,layer:&mask)
+                        layers[i] = mask; ids.append(maskID)
+                    }
                 }
                 tagged.append((l.id, tags, l.bounds))
                 ids.append(add(l))
@@ -237,6 +253,25 @@ extension SVGScene {
                 ids.append(add(t))
             }
             return ids
+        }
+
+        /// Conjugate each local placement into design coordinates. Geometry,
+        /// gradients and strokes stay in the same intrinsic frame. Parent
+        /// multiplication also retains shear produced by nested R * S * R.
+        /// A single sheared matrix cannot be represented by one native TRS.
+        func placeArtwork(_ node:Node, layer:inout Layer) {
+            let x = m * node.local * m.inverted
+            guard x.array.allSatisfy({ $0.isFinite && abs($0)<=1_000_000 }) else { doc.invalid=true; return }
+            let sx=x.scaleX, sy=x.scaleY, det=x.a*x.d-x.b*x.c
+            guard sx>1e-8, sy>1e-8, sx<=4096, sy<=4096,
+                  abs(x.a*x.c+x.b*x.d)<=1e-8*sx*sy else { doc.invalid=true; return }
+            let p = x.apply(layer.pivot) - layer.pivot
+            func held(_ v:Double)->Track { Track(defaultValue:v,keys:[Keyframe(time:0,value:v)]) }
+            if abs(p.x)>1e-10 { layer.anim.x=held(p.x) }; if abs(p.y)>1e-10 { layer.anim.y=held(p.y) }
+            if abs(x.rotation)>1e-12 { layer.anim.rotation=held(x.rotation/Angle.deg2rad) }
+            if abs(sx-1)>1e-10 { layer.anim.scaleX=held(sx) }
+            let signedY = det < 0 ? -sy : sy
+            if abs(signedY-1)>1e-10 { layer.anim.scaleY=held(signedY) }
         }
 
         // MARK: Shapes
@@ -252,7 +287,18 @@ extension SVGScene {
             for raw in node.shapes where raw.tag != "text" {
                 let localCmds = SVGParser.shapeCommands(tag: raw.tag, attrs: raw.attrs)
                 guard !localCmds.isEmpty else { continue }
-                let world = m * node.toUser * raw.local
+                let world = doc.localArtworkFrames ? m * raw.local : m * node.toUser * raw.local
+                if doc.strict {
+                    guard localCmds.count <= 8192, localCmds.count <= remainingGeometry else { doc.invalid=true; return [] }
+                    remainingGeometry -= localCmds.count
+                    // Local-frame points will move again during playback. Validate the
+                    // fully placed silhouette too, not just the intrinsic storage points.
+                    if doc.localArtworkFrames {
+                        let placed = VectorArt.transformed(localCmds,by:m * node.toUser * raw.local)
+                        let check = VectorArt(shapes:[VectorShape(fillHex:"#000000",commands:placed)])
+                        guard PointEditing.points(in:check).allSatisfy({ VectorPointAnimation.valid($0.position) }) else { doc.invalid=true; return [] }
+                    }
+                }
                 let cmds = VectorArt.transformed(localCmds, by: world)
                 let isLine = raw.tag == "line" || raw.tag == "polyline"
                 let fillDecl = inheritedPaint(node, "fill", attrs: raw.attrs)
@@ -264,9 +310,9 @@ extension SVGScene {
                         let probe = VectorShape(fillHex: "#000000", commands: VectorArt.transformed(localCmds, by: node.toUser * raw.local))
                         let canvasProbe = VectorShape(fillHex: "#000000", commands: cmds)
                         if doc.strict {
-                            // Object-bounding-box gradients are stored in shape-relative
-                            // coordinates. Reject rotated or reflected axes, rather than
-                            // changing the direction of a fill when flattening transforms.
+                            // Object-bounding-box paints are relative to intrinsic
+                            // geometry. For rotated/mirrored art the editable layer
+                            // hierarchy, not the path coordinates, carries the transform.
                             guard world.a > 0, world.d > 0, world.b == 0, world.c == 0 else { doc.invalid = true; return [] }
                             let alpha = SVGParser.attribute("fill-opacity",in:raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
                             let stops = g.stops.map { stop in
@@ -298,7 +344,17 @@ extension SVGScene {
                 if strokeHex == nil { width = 0 }
                 let strokeOpacity = SVGParser.attribute("stroke-opacity", in: raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
                 if let sh = strokeHex, strokeOpacity < 1 { strokeHex = SVGParser.withAlpha(sh, alpha: SVGParser.alpha(of: sh) * strokeOpacity) }
-                out.append(VectorShape(fillHex: fillHex, strokeHex: strokeHex, strokeWidth: width * world.scaleX, commands: cmds, opacity: 1, gradient: gradient))
+                if doc.strict, let text=SVGParser.attribute("stroke-dasharray",in:raw.attrs),text != "none" {
+                    guard let pattern=TimedReader.dashPattern(text), let stroke=strokeHex, width>0,
+                          let dashed=Self.dashed(localCmds,pattern:pattern,worldScale:(m * node.toUser * raw.local).scaleX + (m * node.toUser * raw.local).scaleY,
+                                               work:&remainingDashWork), !dashed.isEmpty, dashed.count<=remainingGeometry else { doc.invalid=true; return [] }
+                    remainingGeometry -= dashed.count
+                    if HexColor.parse(fillHex).a > 0 || gradient != nil { out.append(VectorShape(fillHex:fillHex,commands:cmds,gradient:gradient)) }
+                    out.append(VectorShape(fillHex:"#00000000",strokeHex:stroke,strokeWidth:width*world.scaleX,
+                                           commands:VectorArt.transformed(dashed,by:world)))
+                } else {
+                    out.append(VectorShape(fillHex: fillHex, strokeHex: strokeHex, strokeWidth: width * world.scaleX, commands: cmds, opacity: 1, gradient: gradient))
+                }
             }
             return out
         }
@@ -692,6 +748,7 @@ extension SVGScene.Builder {
     /// external text, a playback interpreter, or sampled raster frames.
     func declarative(_ node: SVGScene.Node, layer: inout Layer) throws {
         let baseOpacity = min(1, max(0,node.ownOpacity))
+        if layer.kind == .group, baseOpacity < 1 { layer.isolatedGroup=true }
         if baseOpacity != 1 { layer.anim.opacity = Track(defaultValue:baseOpacity,keys:[Keyframe(time:0,value:baseOpacity)]) }
         for motion in node.motion {
             let offset = start + motion.begin
@@ -812,5 +869,149 @@ extension SVGScene {
             }
         }
         return !matches.isEmpty && complete() && gap(ns.length)
+    }
+}
+
+// A stroke-only gap remains a gap when the layer is moved or exported: store
+// true editable Bézier subcurves, not flattened pixels or tiny painted dots.
+extension SVGScene.Builder {
+    static func dashed(_ input: [PathCommand], pattern: [Double], worldScale: Double,
+                       work: inout Int) -> [PathCommand]? {
+        guard !pattern.isEmpty, let smallest = pattern.min(), smallest > 0,
+              worldScale.isFinite, worldScale > 0 else { return nil }
+        let tolerance = min(0.02, 0.08/worldScale, smallest*0.05)
+        var out = [PathCommand](), cursor: Vec2?, phase = 0, left = pattern[0], continuous = false
+        for command in input {
+            let p1: Vec2, p2: Vec2, end: Vec2, line: Bool
+            switch command {
+            case .move(let p): cursor=p; phase=0; left=pattern[0]; continuous=false; continue
+            case .close: return nil // closing seam combines first/last runs; don't change the seam.
+            case .line(let p):
+                guard let a=cursor else { return nil }; end=p; line=true; p1=a.lerp(p,1.0/3); p2=a.lerp(p,2.0/3)
+            case .quad(let b,let p):
+                guard let a=cursor else { return nil }; end=p; line=false; p1=a.lerp(b,2.0/3); p2=p.lerp(b,2.0/3)
+            case .cubic(let b,let c,let p): end=p; line=false; p1=b; p2=c
+            }
+            guard let start=cursor else { return nil }; cursor=end
+            // Each interval is parameter-linear to tolerance. Using just
+            // control polygon/chord length would give wrong t for a collinear
+            // cubic with nonlinear speed. Store cumulative source-space length.
+            var samples=[(t:0.0,s:0.0)], last=start, length=0.0
+            func visit(_ a:Vec2,_ b:Vec2,_ c:Vec2,_ d:Vec2,_ ta:Double,_ td:Double,_ depth:Int) -> Bool {
+                guard work>0 else { return false }; work-=1
+                if line || max(b.distance(to:a.lerp(d,1.0/3)),c.distance(to:a.lerp(d,2.0/3))) <= tolerance {
+                    length += last.distance(to:d); last=d
+                    guard length.isFinite else { return false }
+                    samples.append((td,length)); return true
+                }
+                guard depth<18 else { return false }
+                let (l,r)=PointEditing.splitCubic(a,b,c,d,0.5), tm=(ta+td)*0.5
+                return visit(a,l.0,l.1,l.2,ta,tm,depth+1) && visit(l.2,r.0,r.1,r.2,tm,td,depth+1)
+            }
+            guard visit(start,p1,p2,end,0,1,0) else { return nil }
+            if length < 1e-10 { continue }
+            var s=0.0, t0=0.0, idx=1
+            while s<length {
+                guard work>0, out.count<8191 else { return nil }; work-=1
+                let n=min(left,length-s), next=s+n
+                guard next>s else { return nil }
+                while idx+1<samples.count && samples[idx].s<next { idx+=1 }
+                let u=samples[idx-1], v=samples[idx]
+                let t1=next>=length ? 1.0 : u.t+(v.t-u.t)*(next-u.s)/max(1e-14,v.s-u.s)
+                if phase.isMultiple(of:2) {
+                    let at=PointEditing.splitCubic(start,p1,p2,end,t1).0
+                    let span=PointEditing.splitCubic(start,at.0,at.1,at.2,t0/max(t1,1e-14))
+                    if !continuous { out.append(.move(span.0.2)) }
+                    if line { out.append(.line(at.2)) }
+                    else { out.append(.cubic(c1:span.1.0,c2:span.1.1,to:span.1.2)) }
+                    continuous=true
+                } else { continuous=false }
+                left-=n
+                if left<=1e-10 { phase=(phase+1)%pattern.count; left=pattern[phase] }
+                s=next; t0=t1
+            }
+        }
+        return out
+    }
+}
+
+extension SVGScene.Builder {
+    /// Geometric bounds for an SVG paint server, without editor padding, pen width or Bézier handles.
+    static func centrelineBox(_ commands:[PathCommand]) -> Rect? {
+        var cursor = Vec2.zero, start = Vec2.zero, bounds: Rect?
+        func add(_ p: Vec2) {
+            let r = Rect(center:p,size:.zero)
+            bounds = bounds?.union(r) ?? r
+        }
+        func curve(_ a:Vec2,_ b:Vec2,_ c:Vec2,_ d:Vec2) {
+            add(a); add(d)
+            let e = b-a, f = c-b, g = d-c
+            func extrema(_ u:Double,_ v:Double,_ w:Double) {
+                let A = u-2*v+w, B = 2*(v-u), C = u
+                func include(_ t:Double) {
+                    guard t > 0 && t < 1 else { return }
+                    let ab = a.lerp(b,t), bc = b.lerp(c,t), cd = c.lerp(d,t)
+                    add(ab.lerp(bc,t).lerp(bc.lerp(cd,t),t))
+                }
+                if A == 0 { if B != 0 { include(-C/B) }; return }
+                let discriminant = B*B-4*A*C
+                guard discriminant >= 0 else { return }
+                let q = -0.5 * (B + (B < 0 ? -sqrt(discriminant) : sqrt(discriminant)))
+                include(q/A); if q != 0 { include(C/q) }
+            }
+            extrema(e.x,f.x,g.x); extrema(e.y,f.y,g.y)
+        }
+        for cmd in commands {
+            switch cmd {
+            case .move(let p): cursor = p; start = p
+            case .line(let p): add(cursor); add(p); cursor = p
+            case .quad(let q,let p):
+                curve(cursor,cursor.lerp(q,2.0/3),p.lerp(q,2.0/3),p)
+                cursor = p
+            case .cubic(let b,let c,let p): curve(cursor,b,c,p); cursor = p
+            case .close: cursor = start
+            }
+        }
+        guard let rect = bounds, rect.width > 1e-7, rect.height > 1e-7,
+              rect.width.isFinite, rect.height.isFinite else { return nil }
+        return rect
+    }
+    /// The original editable centreline masks a separate native gradient fill.
+    /// Pad the cover equally in normalized x/y so both the gradient axes and
+    /// rounded stroke caps are preserved. No tessellation or bitmap fallback.
+    func gradientPen(_ node:SVGScene.Node,name:String,tags:[String],definition:String)->UUID? {
+        guard let raw=node.shapes.first,node.shapes.count==1,raw.tag=="path",let ramp=doc.gradients[definition] else { return nil }
+        let local=SVGParser.shapeCommands(tag:raw.tag,attrs:raw.attrs)
+        guard !local.isEmpty, local.count<=8192,local.count+5<=remainingGeometry, !local.contains(.close) else { return nil }
+        remainingGeometry-=local.count+5
+        let world=m * raw.local, commands=VectorArt.transformed(local,by:world)
+        let width=(inheritedPaint(node,"stroke-width",attrs:raw.attrs).flatMap{Double($0)} ?? 1)*world.scaleX
+        guard width.isFinite,width>0,width<=4096,let box=Self.centrelineBox(commands) else { return nil }
+        let factor=1+(width+2)/min(box.width,box.height)
+        guard factor.isFinite, factor<=64 else { return nil }
+        let cover=Rect(center:box.center,size:box.size*factor)
+        func projected(_ p:Vec2)->Vec2 { Vec2(0.5+(p.x-0.5)/factor,0.5+(p.y-0.5)/factor) }
+        let alpha=SVGParser.attribute("stroke-opacity",in:raw.attrs).flatMap{Double($0)} ?? 1
+        guard (0...1).contains(alpha) else { return nil }
+        let stops=ramp.stops.map{GradientStop(offset:$0.offset,hex:SVGParser.withAlpha($0.hex,alpha:alpha*SVGParser.alpha(of:$0.hex)))}
+        let grad=Gradient(stops:stops,start:projected(ramp.linear ? ramp.p0 : ramp.center),end:projected(ramp.p1),
+                          radial:!ramp.linear,radius:ramp.linear ? nil : ramp.radius/factor)
+        do { try PaintStyle.check(grad) } catch { return nil }
+        let paint=VectorArt(shapes:[VectorShape(fillHex:stops[0].hex,commands:Shapes.rect(cover),gradient:grad)])
+        let stroke=VectorArt(shapes:[VectorShape(fillHex:"#00000000",strokeHex:"#FFFFFF",strokeWidth:width,commands:commands)])
+        let placed=m * node.toUser * m.inverted
+        for art in [paint,stroke] {
+            guard PointEditing.points(in:art).allSatisfy({VectorPointAnimation.valid($0.position) && VectorPointAnimation.valid(placed.apply($0.position))}) else { return nil }
+        }
+        var g=Layer(name:name,kind:.group,order:next(),tags:["svg","gradient-stroke"]+tags)
+        let matte=Layer(name:unique(name+" centreline"),kind:.vector,parentID:g.id,order:next(),visible:false,
+                        art:stroke,pivot:stroke.bounds.center,bounds:stroke.bounds,bindingMode:.rigid,tags:["svg","stroke-matte"]+tags)
+        var color=Layer(name:unique(name+" paint"),kind:.vector,parentID:g.id,order:next(),art:paint,
+                        pivot:paint.bounds.center,bounds:paint.bounds,bindingMode:.rigid,tags:["svg","stroke-paint"]+tags)
+        color.maskLayerID=matte.id
+        g.childIDs=[add(matte),add(color)]; placeArtwork(node,layer:&g)
+        do { try declarative(node,layer:&g) } catch { return nil }
+        summary.gradients+=1
+        return add(g)
     }
 }

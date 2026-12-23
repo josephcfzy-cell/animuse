@@ -359,7 +359,7 @@ struct ChatView: View {
             .sheet(isPresented:$showFilmReview) { FilmProductionReviewSheet().environmentObject(vm) }
             .alert(item:$visualSubmission) { ticket in
                 Alert(title:Text("生成并自动审片"),
-                      message:Text("本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"),
+                      message:Text(ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次原创母版的全图预览及最多两张原尺寸局部。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"),
                       primaryButton:.default(Text("同意并生成")) { submitReviewedStory(ticket) },
                       secondaryButton:.cancel())
             }
@@ -444,6 +444,11 @@ struct ChatView: View {
               ticket.draft==vm.chatDraft,ticket.configuration==vm.filmConfigurationID,
               vm.effectivePlannerKind == .cloud else {
             vm.showToast("草稿、附件或模型已变化，未发送。",error:true)
+            return
+        }
+        let art=DirectorVisualConsent.split(ticket.draft)
+        if let cmd=ArtStudio.Command.parse(art.story),cmd != .invalid {
+            sendFromComposer(art.story+"\n"+DirectorVisualConsent.marker,reviewConfiguration:ticket.configuration)
             return
         }
         guard let request=ChatStoryAction.reviewedMovie(ticket.draft) else {
@@ -548,6 +553,22 @@ struct ChatView: View {
             } label: { Label("沿用本任务角色",systemImage:"person.2") }
             .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
         } label: { Label("成片",systemImage:"movieclapper") }
+        Menu {
+            ForEach([ArtStudio.Kind.actor,.environment],id:\.self) { kind in
+                Button(kind.title) {
+                    prepareMenuAction()
+                    let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+                    if !raw.hasPrefix(kind.title+"：") { vm.chatDraft=kind.title+"："+raw }
+                }
+            }
+            Button("继续本任务的原画草稿") { prepareMenuAction(); vm.chatDraft="继续原画" }
+            Button("审片并生成独立原画") {
+                prepareMenuAction()
+                visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,
+                    document:vm.documentEpoch,configuration:vm.filmConfigurationID)
+            }.disabled(ArtStudio.Command.parse(DirectorVisualConsent.split(vm.chatDraft).story) == nil || vm.effectivePlannerKind != .cloud)
+        } label: { Label("独立原画",systemImage:"paintpalette") }
+        .disabled(!canSubmit || !attachments.isEmpty)
         Menu {
             StudioDirectoryButton(draft:$vm.chatDraft) {
                 prepareMenuAction()
@@ -880,7 +901,7 @@ struct ChatView: View {
             // Text-only turns do not enter the attachment importer at all.
             if media.isEmpty {
                 DiagLog.note("提交", "\(ticket) 进入文字指令路由")
-                await vm.sendChat(text)
+                await vm.sendChat(text,standaloneReviewConfiguration:reviewConfiguration)
                 return
             }
             DiagLog.note("提交", "\(ticket) 进入附件处理")

@@ -54,6 +54,7 @@ PRODUCTION = tuple(
         "testSeriesContinuityRestoresOldAssetsAndRejectsReopenedThreads",
     )
 ) + (
+    "AnimuseNativeTests/ArtStudioPreviewTests/testFullNativeCanvasAndDistinctUnscaledDetailWindows",
     "AnimuseNativeTests/StoryReviewPolicyTests/testSceneCleanupKeepsGradientTargetsAndRequiresVisibleFocusForeground",
     "AnimuseNativeTests/StoryReviewPolicyTests/testReasoningUsesProviderSettingsWithoutAnAppOutputCap",
     "AnimuseNativeTests/StoryReviewPolicyTests/testAnthropicUsesAdvertisedModelOutputAndEffort",

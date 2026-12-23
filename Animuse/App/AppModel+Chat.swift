@@ -185,13 +185,13 @@ extension AppModel {
         else { throw StudioToolSession.Problem.inconsistent }
     }
 
-    func sendChat(_ raw: String) async {
+    func sendChat(_ raw: String, standaloneReviewConfiguration: UUID? = nil) async {
         DiagLog.note("提交", "控制器收到文字指令 · \(raw.count) 字")
-        await generateAnimation(raw, inChat: true)
+        await generateAnimation(raw, inChat: true, standaloneReviewConfiguration:standaloneReviewConfiguration)
     }
 
     /// The conversation and optional tool drawer share a transaction and cannot interleave.
-    func generateAnimation(_ raw: String, inChat: Bool) async {
+    func generateAnimation(_ raw: String, inChat: Bool, standaloneReviewConfiguration: UUID? = nil) async {
         guard !chatBusy, !isPlanning, pendingStudioReview == nil,
               pendingStudioHandoff == nil, !Task.isCancelled else {
             if inChat { DiagLog.note("提交", "控制器拒绝：忙碌、待确认或已取消") }
@@ -238,6 +238,26 @@ extension AppModel {
             }
             resolvedCloudModel = ""
         }
+
+        #if os(iOS) && !ANIMUSE_CONTROLLER_HOST && !ANIMUSE_FILM_HOST
+        // Standalone artwork is a typed chat route, not an action inferred from a model reply.
+        let artGoal = DirectorRequest.explicitAgentGoal(prompt) ?? prompt
+        let artConsent = DirectorVisualConsent.split(artGoal)
+        if let cmd = ArtStudio.Command.parse(artConsent.story) {
+            answered = true
+            guard inChat, !input.preview, !localOnly else {
+                let note = "独立原画请在对话中使用已配置的模型 API；未发送或改动画布。"
+                if inChat { assistantNote(note) } else { showToast(note) }
+                return
+            }
+            // A transcript, a pasted marker, or an old draft is not fresh approval to send pixels.
+            guard !artConsent.enabled || standaloneReviewConfiguration == filmConfigurationID else {
+                assistantNote("发送原画给模型审片前，需要在「独立原画 → 审片并生成独立原画」重新确认本次授权。"); return
+            }
+            await runArtStudio(cmd, visual:artConsent.enabled, prompt:raw)
+            return
+        }
+        #endif
 
         // Use only the literal user request. A plan, repeated suggestion or
         // rewritten follow-up cannot evict frames or change playback mode.

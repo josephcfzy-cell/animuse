@@ -246,6 +246,8 @@ final class AppModel: ObservableObject {
     @Published var chatBusy = false {
         didSet { if oldValue && !chatBusy { flushChatTask() } }
     }
+    @Published var artStudioStatus: String?
+    @Published var artStudioPreview: Data?
     @Published var filmAgent = FilmAgentState()
     @Published var filmDubbingHold: FilmDubbingHold?
     var filmAgentTask: Task<Void,Never>?

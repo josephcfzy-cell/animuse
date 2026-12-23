@@ -43,6 +43,7 @@ public enum SVGScene {
         var stroke: String?
         var strokeWidth: Double?
         var color: String?
+        var lineCap: String?, lineJoin: String?
         var clipID: String?
         var filterID: String?
         var motion: [Motion] = []
@@ -121,6 +122,10 @@ public enum SVGScene {
     final class Document {
         let root = Node(name: "svg")
         var strict = false, invalid = false
+        /// When an illustration has rotated or mirrored axes, flattening path
+        /// coordinates alone loses objectBoundingBox gradients and stroke widths.
+        /// Preserve SVG coordinate systems as ordinary native layer transforms.
+        var localArtworkFrames = false
         var viewBox = Rect(minX: 0, minY: 0, maxX: 100, maxY: 100)
         var pixelWidth: Double = 0
         var pixelHeight: Double = 0
@@ -593,6 +598,9 @@ extension SVGScene {
         var artOnly = false
         var ids = Set<String>(), fills = Set<String>(), clips = [String]()
         var active: String?
+        // Budget *work*, not just XML nodes: static artwork has no animation
+        // expansion. Keep the tighter animated limits and byte/depth limits.
+        static let stillElementLimit = 4096, stillGeometryLimit = 2048
         func read(_ source: String, artwork:Bool = false) -> Document {
             artOnly = artwork
             doc.strict = true
@@ -618,10 +626,10 @@ extension SVGScene {
                     qualifiedName: String?, attributes a: [String: String]) {
             func reject() { doc.invalid = true; parser.abortParsing() }
             count += 1
-            guard count <= 1024, elements.count < 32, a.count <= 60, !doc.invalid,
+            guard count <= (artOnly ? Self.stillElementLimit : 1024), elements.count < 32, a.count <= 60, !doc.invalid,
                   a.keys.allSatisfy({ !$0.lowercased().hasPrefix("on") && !$0.lowercased().hasSuffix("href") }),
                   a.allSatisfy({ key, value in
-                      !value.lowercased().contains("url(") || (artOnly && ["style","fill","clip-path"].contains(key))
+                      !value.lowercased().contains("url(") || (artOnly && ["style","fill","stroke","clip-path"].contains(key))
                   }) else { reject(); return }
             if artOnly, let id = a["id"], !ids.insert(id).inserted { reject(); return }
             let parent = elements.last
@@ -653,16 +661,23 @@ extension SVGScene {
             var attrs = a
             if let css = attrs.removeValue(forKey:"style") {
                 let props = SVGScene.parseDeclarations(css)
-                guard Set(props.keys).isSubset(of:artOnly ? paints.union(["clip-path"]) : paints) else { reject(); return }
+                guard Set(props.keys).isSubset(of:artOnly ? paints.union(["clip-path","stroke-dasharray","stroke-linecap","stroke-linejoin"]) : paints) else { reject(); return }
                 attrs.merge(props) { _, new in new }
             }
             for (key,value) in attrs where value.lowercased().contains("url(") {
-                guard artOnly, ["fill","clip-path"].contains(key), Self.fragment(value) != nil else { reject(); return }
+                guard artOnly, ["fill","stroke","clip-path"].contains(key), Self.fragment(value) != nil else { reject(); return }
             }
             // Serialize only the bounded, inert geometry/paint fields consumed
             // by the shared primitive reader. Never retain markup or URLs.
-            let accepted = paints.union(["clip-path","id","data-name","data-role","d","points","transform","x","y","x1","y1","x2","y2","width","height","cx","cy","r","rx","ry"])
-            guard !["mask","filter","display","visibility","stroke-dasharray","fill-rule"].contains(where:{ attrs[$0] != nil }),
+            let accepted = paints.union(["stroke-dasharray","clip-path","id","data-name","data-role","d","points","transform","x","y","x1","y1","x2","y2","width","height","cx","cy","r","rx","ry"])
+            if let dash = attrs["stroke-dasharray"] {
+                guard artOnly, primitives.contains(tag),
+                      dash == "none" || Self.dashPattern(dash) != nil else { reject(); return }
+            }
+            if attrs["stroke-dashoffset"] != nil || attrs["pathLength"] != nil || attrs["vector-effect"] != nil {
+                reject(); return
+            }
+            guard !["mask","filter","display","visibility","fill-rule"].contains(where:{ attrs[$0] != nil }),
                   let current = nodes.last else { reject(); return }
             for key in ["x","y","x1","y1","x2","y2","cx","cy","r","rx","ry","stroke-width","opacity","stroke-opacity","fill-opacity"] {
                 if let value = attrs[key], SVGParser.finite(Double(value)) == nil { reject(); return }
@@ -677,6 +692,15 @@ extension SVGScene {
                     guard tag != "line", tag != "polyline" else { reject(); return }
                     fills.insert(id)
                     continue
+                }
+                if artOnly, key == "stroke", let raw=attrs[key], let id=Self.fragment(raw) {
+                    // Native round stroke mask + editable gradient plane. Composition with another clip
+                    // or dashed/filled pen needs a different hierarchy; never discard those effects.
+                    guard tag=="path", attrs["fill"]?.lowercased()=="none", attrs["clip-path"]==nil,
+                          !nodes.contains(where:{$0.clipID != nil}), attrs["stroke-dasharray"]==nil,
+                          (attrs["stroke-linecap"] ?? current.lineCap)=="round",
+                          (attrs["stroke-linejoin"] ?? current.lineJoin)=="round" else { reject(); return }
+                    fills.insert(id); doc.localArtworkFrames=true; continue
                 }
                 if let value = attrs[key], !["none","currentcolor"].contains(value.lowercased()),
                    SVGParser.colorHexOptional(value) == nil { reject(); return }
@@ -694,19 +718,27 @@ extension SVGScene {
                 guard let value = attrs[key], value.utf8.count <= 65536, !value.contains("\""), !value.contains("'") else { reject(); return }
                 text += " \(key)=\"\(value)\""
             }
+            if artOnly, let transform=attrs["transform"], !Self.validTransform(transform) { reject(); return }
             let local = SVGParser.transform(from:attrs["transform"])
+            if artOnly, abs(local.a*local.d-local.b*local.c) <= 1e-12 { reject(); return }
+            if artOnly, local.a < 0 || local.d < 0 || abs(local.b) > 1e-12 || abs(local.c) > 1e-12 || abs(local.a-local.d) > 1e-10 {
+                doc.localArtworkFrames = true
+            }
             let node = SVGScene.makeNode(attrs:text,counter:count,current:current,local:local)
             guard node.toUser.array.allSatisfy({ $0.isFinite && abs($0) <= 1_000_000 }) else { reject(); return }
             node.seq = count
+            node.lineCap = attrs["stroke-linecap"] ?? current.lineCap; node.lineJoin=attrs["stroke-linejoin"] ?? current.lineJoin
+            if attrs["stroke-dasharray"] != nil, attrs["stroke-dasharray"] != "none", node.lineCap != "round" { reject(); return }
             if tag == "svg" {
                 doc.root.fill = node.fill; doc.root.stroke = node.stroke; doc.root.strokeWidth = node.strokeWidth
+                doc.root.lineJoin=node.lineJoin; doc.root.lineCap = node.lineCap; doc.root.local = node.local
                 doc.root.color = node.color; doc.root.toUser = node.toUser; doc.root.ownOpacity = node.ownOpacity
                 return
             }
             node.parent = current; current.children.append(node); nodes.append(node)
             if tag != "g" {
                 geometry += 1
-                guard geometry <= 512 else { reject(); return }
+                guard geometry <= (artOnly ? Self.stillGeometryLimit : 512) else { reject(); return }
                 node.shapes = [RawShape(tag:tag,attrs:text,local:.identity,text:nil,seq:count)]
             }
         }
@@ -819,6 +851,43 @@ extension SVGScene.TimedReader {
         let result = percent ? n/100 : n
         guard (0...1).contains(result) else { throw SVGScene.ImportError.invalid }
         return result
+    }
+
+    /// A generic design-tool reader may discard unrecognized tokens. In an
+    /// editable fidelity import an unknown operation must not become identity.
+    static func validTransform(_ source:String) -> Bool {
+        guard source.utf8.count <= 2048 else { return false }
+        let full=source as NSString, whole=NSRange(location:0,length:full.length)
+        let gaps=CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:","))
+        var offset=0, count=0
+        for hit in transformToken.matches(in:source,range:whole) {
+            guard full.substring(with:NSRange(location:offset,length:hit.range.location-offset)).trimmingCharacters(in:gaps).isEmpty else { return false }
+            let params=full.substring(with:hit.range(at:2)), body=params as NSString
+            let vals=SVGParser.numberRegex.matches(in:params,range:NSRange(location:0,length:body.length))
+            var end=0
+            for v in vals {
+                guard body.substring(with:NSRange(location:end,length:v.range.location-end)).trimmingCharacters(in:gaps).isEmpty,
+                      SVGParser.finite(Double(body.substring(with:v.range))) != nil else { return false }
+                end=NSMaxRange(v.range)
+            }
+            guard body.substring(from:end).trimmingCharacters(in:gaps).isEmpty else { return false }
+            switch full.substring(with:hit.range(at:1)) {
+            case "matrix": guard vals.count==6 else { return false }
+            case "translate","scale": guard (1...2).contains(vals.count) else { return false }
+            case "rotate": guard vals.count==1 || vals.count==3 else { return false }
+            default: return false
+            }
+            offset=NSMaxRange(hit.range); count+=1
+            guard count<=32 else { return false }
+        }
+        return count>0 && full.substring(from:offset).trimmingCharacters(in:gaps).isEmpty
+    }
+    static let transformToken = try! NSRegularExpression(pattern: #"([A-Za-z]+)\s*\(([^()]*)\)"#)
+
+    static func dashPattern(_ text:String) -> [Double]? {
+        guard let n=SVGScene.Motion.numbers(text), (1...16).contains(n.count),
+              n.allSatisfy({ $0 >= 0.1 && $0 <= 16_384 }) else { return nil }
+        return n.count.isMultiple(of:2) ? n : n+n
     }
 
     func define(_ tag:String, in parent:String?, attrs a:[String:String]) throws {

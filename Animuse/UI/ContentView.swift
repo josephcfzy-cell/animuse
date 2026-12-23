@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var showRename = false
     @State private var renameText = ""
     @State private var preview: UIImage?
+    @State private var artPreview: UIImage?
     @State private var pinchBase = 1.0
     @State private var pinching = false
     @State private var rotationBase = 0.0
@@ -66,6 +67,9 @@ struct ContentView: View {
             // Decode once per new milestone, not on each playhead tick.
             preview = data.flatMap { UIImage(data: $0) }
         }
+        .onChange(of: vm.artStudioPreview, initial: true) { _, data in
+            artPreview = data.flatMap { UIImage(data:$0) }
+        }
         .onChange(of: inspecting) { _, _ in
             pinching = false; rotating = false; panBase = nil
         }
@@ -109,7 +113,13 @@ struct ContentView: View {
             ZStack {
                 Checkerboard()
                 MetalCanvas(renderer: vm.renderer)
-                if vm.filmAgent.isRunning, let preview {
+                if let artStatus=vm.artStudioStatus {
+                    Color.black
+                    if let artPreview { Image(uiImage:artPreview).resizable().scaledToFit().accessibilityLabel("独立原画草稿预览") }
+                    VStack { Spacer(); Text(artStatus).font(.caption).foregroundStyle(.white)
+                        .padding(6).background(.black.opacity(0.75),in:Capsule()) }
+                    .allowsHitTesting(false)
+                } else if vm.filmAgent.isRunning, let preview {
                     Color.black
                     Image(uiImage: preview)
                         .resizable().scaledToFit()
