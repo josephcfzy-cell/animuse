@@ -65,6 +65,36 @@ final class ArtStudioPreviewTests:XCTestCase {
         do {try await renderer.protect(d,escaped,box);XCTFail("escape outside local window")}
         catch let e as ArtStudio.Problem {XCTAssertTrue(e.message.contains("窗口以外"))}
     }
+    func testTwoStreetCamerasAreMeasuredFromNativePaint() async throws {
+        let bytes=Data(##"{"camera":{"x":0,"eye":16,"focal":850,"vp":800,"horizon":415},"near":{"part":"near","x":-95,"z":130,"width":42,"depth":50,"height":44,"edge":"#282F38","front":"#C79168","side":"#685147"},"middle":{"part":"middle","x":-70,"z":265,"width":25,"depth":75,"height":55,"edge":"#303440","front":"#C69E80","side":"#63554E"},"far":{"part":"far","x":16,"y":28,"z":470,"ink":"#504550"},"frontLit":true}"##.utf8),street=try JSONDecoder().decode(ArtStudio.Street.self,from:bytes)
+        let parts=["far","middle","near"].map{ArtStudio.Part(id:$0,name:$0,direction:"walls",x:50,y:40)}
+        var original=ArtStudio.Plan(name:"Street",look:"level",palette:["#FFFFFF","#282F38"],parts:parts)
+        original.street=street;original.proof=street.route
+        func art(_ plan:ArtStudio.Plan,geometry:ArtStudio.Street)throws->ArtStudio.Draft {
+            var d=try ArtStudio.Draft(kind:.environment,brief:"native test",plan:plan,scope:UUID(),model:"test",review:true,staged:true)
+            func draw(_ part:ArtStudio.Part,_ marks:[[String:Any]])throws {
+                let data=try JSONSerialization.data(withJSONObject:["id":part.id,"name":part.name,"marks":marks])
+                try d.accept(NativeArtMaster.decodeBlock(data),part:part,replacing:false)
+            }
+            func fmt(_ p:Vec2)->String {String(format:"%.2f %.2f",locale:Locale(identifier:"en_US_POSIX"),p.x,p.y)}
+            func path(_ pts:[Vec2],closed:Bool)->String {"M "+pts.map(fmt).joined(separator:" L ")+(closed ? " Z":"")}
+            let f=geometry.project(Double(geometry.far.x),Double(geometry.far.y),Double(geometry.far.z))
+            try draw(parts[0],[["path":path([f,f+Vec2(60,0),f+Vec2(60,50),f+Vec2(0,50)],closed:true),"fill":geometry.far.ink]])
+            for (i,a) in [geometry.middle,geometry.near].enumerated() {
+                let v=geometry.corners(a)
+                var marks:[[String:Any]]=[["path":path([v[0],v[1],v[7],v[6]],closed:true),"fill":a.front],["path":path([v[2],v[4],v[5],v[3]],closed:true),"fill":a.side]]
+                for (a1,b1) in [(0,1),(2,3),(2,4),(6,7)] {marks.append(["path":path([v[a1],v[b1]],closed:false),"stroke":a.edge,"width":6])}
+                try draw(parts[i+1],marks)
+            }
+            return d
+        }
+        let renderer=ArtStudioRender(),alternate=try street.cameraPlan(from:original,right:true)
+        let a=try art(original,geometry:street),b=try art(alternate,geometry:XCTUnwrap(alternate.street))
+        let base=try await renderer.measurement(a),target=try await renderer.measurement(b,reference:base.1)
+        XCTAssertTrue(base.0.isEmpty);XCTAssertEqual(base.1.count,12);XCTAssertTrue(target.0.isEmpty)
+        let stale=try art(alternate,geometry:street),bad=try await renderer.measurement(stale,reference:base.1)
+        XCTAssertFalse(bad.0.isEmpty,"copying old screen positions must not pass a new camera")
+    }
     func testNativeMetalFogPreservesTransparentFirstStopAndMarkOpacity() throws {
         let json=##"{"id":"mist","name":"Fog","marks":[{"path":"M 0 0 L 256 0 L 256 256 L 0 256 Z","opacity":0.5,"gradient":{"kind":"linear","from":[0,0],"to":[1,0],"stops":[{"at":0,"color":"#AABBCC00"},{"at":1,"color":"#AABBCCFF"}]}}]}"##
         var art=try NativeArtMaster(name:"Fog test",width:256,height:256)

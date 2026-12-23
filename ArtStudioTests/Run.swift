@@ -216,9 +216,49 @@ import Foundation
         try await rejects {try spot.verify(empty,empty,width:400,height:400)}
         center[((spot.y+spot.h)*400+spot.x+1)*4]=8
         try await rejects {try spot.verify(empty,center,width:400,height:400)}
+        checks += try streetCases()
         checks += try TurnSuite.run()
         checks += try await RevisionSuite.run()
         checks += try await RevisionSuite.designs()
         print("Art Studio: \(checks) assertions passed (scripted model, real native project and pipeline; no network/Metal).")
+    }
+}
+
+extension Suite {
+    static func streetCases()throws->Int {
+        typealias Art=ArtStudio;typealias SetPlan=Art.Street
+        let street=try JSONDecoder().decode(SetPlan.self,from:Data(contentsOf:URL(fileURLWithPath:"ArtStudioTests/street-fixture.json")))
+        let parts=["far","middle","near"].map{Art.Part(id:$0,name:$0,direction:"original material",x:50,y:50)}
+        var plan=Art.Plan(name:"Market lane",look:"warm afternoon",palette:["#303030","#CACACA"],parts:parts)
+        plan.street=street;plan.proof=street.route
+        var n=0;func ok(_ v:Bool,_ message:String)throws {guard v else {throw Art.Problem("space: "+message)};n+=1}
+        try street.validate(plan)
+        try ok(Art.Command.parse("建筑空间原画：街") == .street("街") && Art.Command.parse("环境换机位：右移") == .shift(true),"explicit commands")
+        let turn=try street.cameraPlan(from:plan,right:true),other=turn.street!
+        try ok(other.near==street.near && other.middle==street.middle && other.camera.x==street.camera.x+8 && street.camera.x==0,"world immutable when camera moves")
+        let dn=other.corners(other.near)[0]-street.corners(street.near)[0],dm=other.corners(other.middle)[0]-street.corners(street.middle)[0]
+        try ok(dn.x<dm.x && dm.x<0 && abs(dn.y)+abs(dm.y)<0.001,"parallax is depth dependent and horizon stationary")
+        let v=street.corners(street.near),a=v[2],b=v[4],vp=Vec2(Double(street.camera.vp),Double(street.camera.horizon))
+        try ok(abs((b.x-a.x)*(vp.y-a.y)-(b.y-a.y)*(vp.x-a.x))<0.001,"receding eave passes through measured VP")
+        try ok(street.probes.count==52 && street.finding(3)?.issue == .perspective && street.finding(23)?.issue == .material && street.finding(55)==nil,"diagnostics address actual part and window")
+        let w=800,h=450,blank=[UInt8](repeating:0,count:w*h*4)
+        func rgb(_ a:[Int],x:Int,y:Int,canvas:inout [UInt8]) {let i=(y*w+x)*4;for k in 0..<4 {canvas[i+k]=UInt8(a[k])}}
+        let edge=SetPlan.Probe(part:"near",ink:"#E04020",label:"cornice",p:Vec2(400,300),normal:Vec2(0,1))
+        var px=blank
+        for x in 180...220 {rgb([32,64,224,255],x:x,y:150,canvas:&px)}
+        try ok(SetPlan.evidence(edge,full:px,without:blank,w:w,h:h) != nil && SetPlan.evidence(edge,full:px,without:px,w:w,h:h)==nil,"real edge vs identical pigment in wrong owner")
+        var dot=blank;rgb([32,64,224,255],x:200,y:150,canvas:&dot)
+        try ok(SetPlan.evidence(edge,full:dot,without:blank,w:w,h:h)==nil,"isolated locator cannot pass")
+        let panel=SetPlan.Probe(part:"near",ink:"#E04020",label:"wall",p:Vec2(400,300),normal:nil)
+        for y in 148...152 {for x in 198...202 {rgb([32,64,224,255],x:x,y:y,canvas:&px)}}
+        try ok(SetPlan.evidence(panel,full:px,without:blank,w:w,h:h)==SetPlan.RGB(r:224,g:64,b:32) && SetPlan.evidence(panel,full:dot,without:blank,w:w,h:h)==nil,"material requires an actual patch")
+        var colors=[Int:SetPlan.RGB]()
+        for base in [0,26] {for k in 0..<3 {colors[base+20+2*k] = .init(r:150,g:150,b:150);colors[base+21+2*k] = .init(r:76,g:76,b:76)}}
+        try ok(street.materialFaults(colors,reference:colors).isEmpty,"same material and key light")
+        var reversed=colors;reversed[21] = .init(r:175,g:175,b:175)
+        try ok(street.materialFaults(reversed,reference:colors).contains(24),"reversed side light is rejected")
+        var tinted=colors;tinted[20] = .init(r:190,g:150,b:150)
+        try ok(street.materialFaults(tinted,reference:colors).contains(23),"source swatch drift even with same light direction")
+        return n
     }
 }

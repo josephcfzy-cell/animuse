@@ -26,6 +26,38 @@ struct ArtDraftFile {
     init(document:String,task:UUID) throws {
         url=try Self.location(document:document,task:task);previous=try Self.read(url)
     }
+    init(cameraOf base:ArtDraftFile,right:Bool)throws {
+        url=base.url.deletingPathExtension().appendingPathExtension(right ? "street-right.json":"street-left.json")
+        previous=try Self.read(url)
+    }
+    // Separate per-camera scratch, never replace the original source or a manual canvas.
+    mutating func publishCamera(_ final:ArtStudio.Draft,task:UUID)throws->DocumentLibrary.PublishedDocument {
+        guard let origin=final.alternate,origin.task==task,final.plan.street != nil,final.complete,final.study?.blocked==false,!final.needsVisualPass else {throw ArtStudio.Problem("新机位尚未通过复检。")}
+        let home=try ArtDraftFile(document:origin.document,task:task),src=try home.load()
+        try src.validate(scope:final.scope,model:final.model);try final.validate(scope:final.scope,model:final.model)
+        guard let bytes=home.previous,PortableMedia.fingerprint(bytes).sha256==origin.source,src.publishedHandle==origin.document,
+              src.alternate==nil,let scene=src.plan.street,src.study?.style==final.study?.style,
+              try ArtDraftFile(cameraOf:home,right:origin.right).url==url,
+              try scene.shifted(right:origin.right,plan:src.plan)==final.plan.street else {throw ArtStudio.Problem("发布机位与源工程、任务或原始空间约定不符。")}
+        if previous != nil {let saved=try load();guard saved.alternate==origin,saved.publishedHandle==nil else {throw ArtStudio.Problem("机位已发布或来源变化，未覆盖。")}}
+        try write(final)
+        let ru=url.appendingPathExtension("reservation"),library=ProjectStore.library
+        let reservation:DocumentLibrary.Publication
+        if let bytes=try Self.read(ru) {reservation=try JSONDecoder().decode(DocumentLibrary.Publication.self,from:bytes)}
+        else {
+            reservation=try library.stagePublication(final.master.project())
+            try JSONEncoder().encode(reservation).write(to:ru,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+        }
+        let pub=try library.publish(reservation)
+        guard try pub.project.layers==final.master.project().layers else {throw ArtStudio.Problem("新机位预留的母版不符，未覆盖。")}
+        var output=final;output.publishedDocument=pub.handle.id
+        var side=try ArtDraftFile(document:pub.handle.id,task:task)
+        if side.previous==nil {try side.write(output)}
+        else {let saved=try side.load();guard saved.publishedHandle==pub.handle.id,saved.master==output.master,saved.alternate==output.alternate else {throw ArtStudio.Problem("目标母版已变动，未覆盖。")}}
+        try write(output)
+        try? library.finishPublication(reservation)
+        return pub
+    }
     static func read(_ url:URL) throws -> Data? {
         guard FileManager.default.fileExists(atPath:url.path) else { return nil }
         let info=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])

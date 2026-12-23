@@ -396,7 +396,9 @@ struct ChatView: View {
 
     private func visualWarning(_ ticket:VisualSubmission)->String {
         if let style=ticket.studyStyle {
-            if ArtStudio.canStudy(ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story)) {
+            let cmd=ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story)
+            if case .shift?=cmd {return "从本任务已发布的原创空间母版读取布局、设计文字和本机实测材质；不发送源图、手工画布或附件。将已有场景横移机位，另画一个新工程。新作绘制中最多3次、复检最多3次各发新合成＋局部；至多2轮逐笔返修，可能额外计费。此次发送的母版画风："+(style.isEmpty ? "无":style)}
+            if ArtStudio.canStudy(cmd) {
                 return "仅当前任务模型新画的原生母版，不发当前画布、相册、附件、手工稿或转面来源。三遍绘制中最多3次随作画请求发一张合成和一张原尺寸局部；完稿最多3次全图＋局部复核、2轮指定窗口逐笔修型（每轮选笔＋改笔），可能额外计费。续作需重新同意相同画风。发送的工程画风文字："+(style.isEmpty ? "无":style)
             }
             return "仅本任务的模型原创合成稿，不含当前画布、相册、手工改稿和附件。绘制中最多3次发送合成预览及局部；完稿最多3次发送合成预览，返修复检可带局部。最多两轮局部返修，可能额外计费。续作须保持开稿时的约定；本次同意的工程画风文字："+(style.isEmpty ? "无":style)
@@ -683,13 +685,28 @@ struct ChatView: View {
                 }
             }
             Menu("三遍精制（每部件 3 次模型绘制）") {
+                Menu("建筑街景 · 空间母版与机位") {
+                    Button("准备建筑空间原画") {
+                        prepareMenuAction();let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+                        switch ArtStudio.Command.parse(raw) {
+                        case let .staged(.environment,brief)?,let .start(.environment,brief)?:vm.chatDraft="建筑空间原画："+brief
+                        case .street?:break
+                        default:vm.chatDraft="建筑空间原画："+raw
+                        }
+                    }
+                    Button("从已发布母版左移 0.8 米") {prepareMenuAction();vm.chatDraft="环境换机位：左移"}
+                    Button("从已发布母版右移 0.8 米") {prepareMenuAction();vm.chatDraft="环境换机位：右移"}
+                }
                 Button("编辑工程画风（仅本机）") {
                     prepareMenuAction();guard let id=vm.docID else {return}
                     styleText=storedStudyStyle(id);styleEditor=StudyStyleEditor(id:vm.documentEpoch,document:id)
                 }
                 Button("原生边画边看并精修（单独授权）") {
                     prepareMenuAction();guard let id=vm.docID else {return}
-                    visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,document:vm.documentEpoch,configuration:vm.filmConfigurationID,studyStyle:storedStudyStyle(id))
+                    var style=storedStudyStyle(id)
+                    if case .shift?=ArtStudio.Command.parse(DirectorVisualConsent.split(vm.chatDraft).story),
+                       let file=try? ArtDraftFile(document:id,task:vm.activeChatSessionID),let source=try? file.load(),source.publishedHandle==id,source.alternate==nil,source.plan.street != nil,let pinned=source.study?.style {style=pinned}
+                    visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,document:vm.documentEpoch,configuration:vm.filmConfigurationID,studyStyle:style)
                 }.disabled(!ArtStudio.canStudy(ArtStudio.Command.parse(DirectorVisualConsent.split(vm.chatDraft).story)) || vm.effectivePlannerKind != .cloud)
                 Button("准备带单侧衣装标记的人物原画") {
                     prepareMenuAction()

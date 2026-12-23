@@ -64,6 +64,31 @@ enum ProjectStore {
         try reject {try cold.checkpoint(next)}
         try ProjectStore.library.delete(id:pub.handle.id)
         try check(duplicate.published==reservation.id && ProjectStore.library.list().count==1,"deleted user document is not recreated")
+        // Camera storage fixture only: mocked approved masters, real disk, no model/renderer.
+        let street=try JSONDecoder().decode(ArtStudio.Street.self,from:Data(contentsOf:URL(fileURLWithPath:"ArtStudioTests/street-fixture.json")))
+        let rows=["far","middle","near"].map{ArtStudio.Part(id:$0,name:$0,direction:"wall",x:50,y:50)}
+        var layout0=ArtStudio.Plan(name:"Street",look:"warm",palette:["#FFFFFF","#223344"],parts:rows)
+        layout0.proof=street.route;layout0.street=street
+        var source=try ArtStudio.Draft(kind:.environment,brief:"storage",plan:layout0,scope:scope,model:key,review:false,staged:true)
+        source.study = .init(style:"warm",reviews:1);try fill(&source);source.refinementCursor=6
+        let rootHandle=DocumentLibrary.draft(name:"Street")
+        _=try ProjectStore.library.save(source.master.project(),to:rootHandle)
+        source.publishedDocument=rootHandle.id
+        var home=try ArtDraftFile(document:rootHandle.id,task:task);try home.write(source)
+        let sourceBytes=home.previous!,origin=ArtStudio.StreetOrigin(document:rootHandle.id,task:task,right:true,source:PortableMedia.fingerprint(sourceBytes).sha256)
+        var variant=try ArtStudio.Draft(kind:.environment,brief:"storage",plan:street.cameraPlan(from:layout0,right:true),scope:scope,model:key,review:false,staged:true)
+        variant.study = .init(style:"warm",reviews:1);variant.alternate=origin;try fill(&variant);variant.refinementCursor=6
+        var slot=try ArtDraftFile(cameraOf:home,right:true),wrongSlot=try ArtDraftFile(cameraOf:home,right:false)
+        try reject {_=try wrongSlot.publishCamera(variant,task:task)}
+        try slot.write(variant)
+        let pending=try ProjectStore.library.stagePublication(variant.master.project())
+        try JSONEncoder().encode(pending).write(to:slot.url.appendingPathExtension("reservation"))
+        _=try ProjectStore.library.publish(pending) // simulate interruption after insertion
+        var reopened=try ArtDraftFile(cameraOf:home,right:true)
+        let published=try reopened.publishCamera(variant,task:task),cached=try ArtDraftFile(cameraOf:home,right:true).load()
+        try check(!published.inserted && published.handle.id==pending.id && cached.publishedHandle==pending.id,"camera reuses reservation after cold restart")
+        try check(try ArtDraftFile.read(home.url)==sourceBytes && wrongSlot.previous==nil && cached.alternate==origin,"independent left/right camera tasks preserve original exact bytes")
+        try reject {_=try reopened.publishCamera(variant,task:task)}
         print("PASS \(count) actual disk family/DocumentLibrary checks (cold resume, byte-preserved original, stale/mismatched contexts; no network).")
     }
 }

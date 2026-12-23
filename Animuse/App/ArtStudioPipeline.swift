@@ -90,7 +90,7 @@ extension ArtStudio {
                 receipt.reviews+=1;try reserve();status("原生整图结构与画风复检 "+String(receipt.reviews)+"/3")
                 let (read,failed)=try await hooks.review(draft,detail,prior);try gate()
                 try read.verdict.check(draft)
-                guard failed.allSatisfy({proof.nodes.indices.contains($0)}) else {throw Problem("结构复核目标不在锁定的原生约定内。")}
+                guard failed.allSatisfy({proof.nodes.indices.contains($0) || draft.plan.street?.finding($0) != nil}) else {throw Problem("结构复核目标不在锁定的原生约定内。")}
                 let faults=Set(failed)
                 if prior != nil {
                     if read.priorFixed != true || !(lastFailed.map{faults.isSubset(of:$0)} ?? false) || (lastTarget.map{faults.contains($0)} ?? false) {
@@ -98,7 +98,7 @@ extension ArtStudio {
                     }
                 }
                 let local=failed.first
-                let verdict=local.map{proof.finding($0,kind:draft.kind)} ?? read.verdict
+                let verdict=local.flatMap{draft.plan.street?.finding($0)} ?? local.map{proof.finding($0,kind:draft.kind)} ?? read.verdict
                 if verdict.approved {draft.study=receipt;draft.needsVisualPass=false;return draft}
                 guard receipt.fixes<2,receipt.reviews<3,let id=verdict.target,let part=draft.plan.parts.first(where:{$0.id==id}),let sculptor else {
                     try stop("本次原生精修已用完允许的返修或复检次数。")

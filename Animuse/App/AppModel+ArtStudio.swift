@@ -23,17 +23,24 @@ actor ArtStudioRender {
         let a=try frame(old.master.project(),w:w,h:h),b=try frame(next.master.project(),w:w,h:h)
         try window.verify(a,b,width:w,height:h)
     }
-    func structure(_ draft:ArtStudio.Draft)throws->[Int] {
+    func structure(_ draft:ArtStudio.Draft)throws->[Int] {try measurement(draft).0}
+    func measurement(_ draft:ArtStudio.Draft,reference:[Int:ArtStudio.Street.RGB]?=nil)throws->([Int],[Int:ArtStudio.Street.RGB]) {
         guard let proof=draft.plan.proof else {throw ArtStudio.Problem("未锁定原生结构。")}
         try proof.validate(draft.kind,draft.plan.parts)
         let project=try draft.master.project(),w=draft.kind.width/2,h=draft.kind.height/2
         let full=try frame(project,w:w,h:h)
-        var hits=[Vec2?](repeating:nil,count:3)
+        var hits=[Vec2?](repeating:nil,count:3),failed=Set<Int>(),colors=[Int:ArtStudio.Street.RGB]()
+        if let street=draft.plan.street {try street.validate(draft.plan)}
+        let probes=draft.plan.street?.probes ?? []
         for id in Set(proof.nodes.map(\.part)).sorted() {
             var without=project
             guard let i=without.layers.firstIndex(where:{$0.visible && $0.tags.contains("art-part:"+id)}) else {throw ArtStudio.Problem("原生结构部件不在当前母版。")}
             without.layers[i].visible=false
             let control=try frame(without,w:w,h:h)
+            for (j,q) in probes.enumerated() where q.part==id {
+                if let c=ArtStudio.Street.evidence(q,full:full,without:control,w:w,h:h) {if q.normal==nil {colors[j]=c}}
+                else {failed.insert(j+3)}
+            }
             for (j,n) in proof.nodes.enumerated() where n.part==id {
                 let m=FreeSVGStudio.FigureMark(role:proof.names[j],group:id,pigment:n.ink,x:n.x,y:n.y,r:20)
                 if let pt=try FreeSVGStudio.FigureGuide.locate(m,full:full,without:control,w:w,h:h) {
@@ -41,7 +48,8 @@ actor ArtStudioRender {
                 }
             }
         }
-        return proof.failures(hits,w:w,h:h)
+        failed.formUnion(proof.failures(hits,w:w,h:h));failed.formUnion(draft.plan.street?.materialFaults(colors,reference:reference) ?? [])
+        return (failed.sorted(),colors)
     }
     func thumbnail(_ rough:ArtStudio.Rough,kind:ArtStudio.Kind,id:String)throws->Data {
         guard let pic=try pictures(master:rough.master(kind,id:id),kind:kind,details:[]).first else {throw ArtStudio.Problem("小稿渲染失败。")};return pic
@@ -170,6 +178,7 @@ extension AppModel {
             var manual:(id:String,intent:String)?
             var additive=false,sculpt=false
             var turn:ArtTurnStore?, sourceStack:ArtTurn.Stack?
+            var cameraReference:[Int:ArtStudio.Street.RGB]?
             var badgeBrief=""
             var reference:String=""
             switch command {
@@ -211,7 +220,7 @@ extension AppModel {
                 } else {
                     status("定稿 "+option.rawValue+" · 将选中的构图、色块和原始轮廓作为三遍精制作画依据")
                     let guide=try selected.rough.drawingGuide(),kind=ideas.kind
-                    let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(kind),ideas.brief+"\nCanvas \(kind.width)×\(kind.height).\n"+guide) {try $0.validate(staged:true,canvas:(kind.width,kind.height))}
+                    let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(kind),ideas.brief+"\nCanvas \(kind.width)×\(kind.height).\n"+guide) {try $0.validate(staged:true,canvas:(kind.width,kind.height));guard $0.street==nil else {throw ArtStudio.Problem("比稿定稿不能自行升级为空间母版。")}}
                     try gate();try store.unchanged()
                     draft=try ArtStudio.Draft(kind:kind,brief:ideas.brief,plan:plan,scope:scope,model:model,review:visual,staged:true)
                     draft.design=selected;try file.write(draft)
@@ -257,6 +266,49 @@ extension AppModel {
                     try session.start(draft,layout:layout)
                     status("角色转面 · "+to.label+"，三遍共 "+String(plan.parts.count*3)+" 次绘画，另计可选审片与必要返修。")
                 }
+            case let .street(brief):
+                guard let studyStyle,visual else {throw ArtStudio.Problem("请从三遍精制的「原生边画边看并精修」为本次建筑空间原画单独授权。")}
+                if file.previous != nil {
+                    let saved=try file.load()
+                    guard saved.complete,!saved.needsVisualPass,saved.publishedHandle != document else {throw ArtStudio.Problem("请在新的空白任务开始；不覆盖未完成草稿或已发布的空间母版。")}
+                }
+                let sys=ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(.environment)+"\n"+ArtStudio.Street.contract
+                var plan=try await ask(ArtStudio.Plan.self,sys,brief+"\nPinned project style: "+studyStyle) {value in
+                    try value.validate(staged:true,canvas:(1600,900))
+                    guard value.proof==nil,let scene=value.street else {throw ArtStudio.Problem("缺少可投影的建筑空间约定，或模型自行提供了投影。")}
+                    try scene.validate(value)
+                }
+                guard let scene=plan.street else {throw ArtStudio.Problem("无建筑空间约定。")}
+                plan.proof=scene.route
+                draft=try ArtStudio.Draft(kind:.environment,brief:brief,plan:plan,scope:scope,model:model,review:true,staged:true)
+                draft.study = .init(style:studyStyle);try file.write(draft)
+                status("已锁定平面、立面、镜头和主光，开始原生三遍绘制")
+            case let .shift(right):
+                guard let studyStyle,visual else {throw ArtStudio.Problem("换机位须从专用原生观察入口重新授权；不发送源图。")}
+                let sourceFile=file,src=try sourceFile.load()
+                try src.validate(scope:scope,model:model)
+                guard src.publishedHandle==document,src.alternate==nil,src.study?.style==studyStyle,let scene=src.plan.street,let bytes=sourceFile.previous,
+                      !ChatTaskPrivacy.sensitive(src.brief,keys:[key,miMoAPIKey]),!FilmAgentStory.requiresOffline(src.brief),!DirectorRequest.requestsLocalOnly(src.brief)
+                else {throw ArtStudio.Problem("需要本任务已发布的原始空间母版，并重新确认其画风；不读取手工画布或其他机位。")}
+                let origin=ArtStudio.StreetOrigin(document:document,task:task,right:right,source:PortableMedia.fingerprint(bytes).sha256)
+                let target=try scene.cameraPlan(from:src.plan,right:right)
+                turnFence={try sourceFile.unchanged()}
+                file=try ArtDraftFile(cameraOf:sourceFile,right:right)
+                if file.previous != nil {
+                    draft=try file.load();try draft.validate(scope:scope,model:model)
+                    guard draft.alternate==origin,draft.plan.street==target.street,draft.plan.proof==target.proof,draft.study?.style==studyStyle else {throw ArtStudio.Problem("缓存机位的母版、镜头或画风已变更，不覆盖。")}
+                    if let pub=draft.publishedHandle {assistantNote("这个机位已经另存；不重复调用模型。");if pub != document {openDocument(id:pub)};return}
+                    if draft.complete && !draft.needsVisualPass {
+                        let pub=try file.publishCamera(draft,task:task);guard activatePublishedDocument(pub,carryingChat:true) else {throw ArtStudio.Problem("新机位已经保存，可稍后重开。")};return
+                    }
+                } else {
+                    draft=try ArtStudio.Draft(kind:.environment,brief:src.brief,plan:target,scope:scope,model:model,review:true,staged:true)
+                    draft.study = .init(style:studyStyle);draft.alternate=origin;try file.write(draft)
+                }
+                let measured=try await worker.measurement(src);try gate()
+                guard measured.0.isEmpty,measured.1.count==12 else {throw ArtStudio.Problem("原始母版无法复现建筑轮廓及十二处材质实测，不作为换机位依据。")}
+                cameraReference=measured.1
+                status("从母版锁定同一空间、视差及实画材质；不上传源图")
             case .invalid:
                 throw ArtStudio.Problem("用法：人物原画/环境原画：描述；精制人物原画/精制环境原画：描述（3 遍）；继续原画；原画补笔：部件ID：要求；原画返修：部件ID：重画要求。")
             case let .start(kind,brief),let .staged(kind,brief):
@@ -275,6 +327,7 @@ extension AppModel {
                 let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:staged)+"\n"+ArtStudio.atelier(kind)+guide,
                                        "\(kind.title), canvas \(kind.width)×\(kind.height).\n"+brief+pinned) { value in
                     try value.validate(staged:staged,canvas:(kind.width,kind.height))
+                    guard value.street==nil else {throw ArtStudio.Problem("建筑空间约定需专用入口。")}
                     if studyStyle != nil {guard let proof=value.proof else {throw ArtStudio.Problem("原生观察计划缺少结构约定。")};try proof.validate(kind,value.parts)}
                     else if value.proof != nil {throw ArtStudio.Problem("普通原画不能自行升级为原生观察稿。")}
                 }
@@ -299,6 +352,7 @@ extension AppModel {
             }
             if manual != nil,draft.study != nil {
                 guard draft.publishedHandle != nil else {throw ArtStudio.Problem("尚未通过观察复检，不能从未发布候选稿派生普通返修。")}
+                if draft.plan.street != nil {draft=try draft.detachedStreet()}
                 draft.study=nil // manual derivative of approved original, never inherits study permission or certification
             }
             guard draft.study?.style==studyStyle else {throw ArtStudio.Problem("续画观察稿须从专用入口重新确认开稿时的相同画风；普通草稿请使用原入口。")}
@@ -322,16 +376,19 @@ extension AppModel {
                     observation=(next.id,images,"Image 1 = current native composite BEFORE this operation; image 2 = native crop "+box.label+". Observe neighbouring contours, light, scale and negative space before painting only the assigned part. Never trace locator marks.")
                 },review:{ current,focus,prior in
                     try gate();guard visualAllowed,let proof=current.plan.proof else {throw ArtStudio.Problem("未取得原生复检授权。")}
-                    let failed=try await worker.structure(current);try gate()
+                    let failed=try await worker.measurement(current,reference:cameraReference).0;try gate()
                     var target=focus
                     if prior==nil,let index=failed.first {
-                        let v=proof.finding(index,kind:current.kind)
+                        let v=current.plan.street?.finding(index) ?? proof.finding(index,kind:current.kind)
                         if let part=current.plan.parts.first(where:{$0.id==v.target}) {target=try v.correction(for:part).0}
                     }
                     let rect=ArtStudio.StudyWindow(focus:target,width:current.kind.width,height:current.kind.height)
                     let pics=try await worker.pictures(current,details:[target]);try gate()
                     var text=current.brief+styleNote+"\nLocked layout: "+String(decoding:try JSONEncoder().encode(current.plan),as:UTF8.self)
                     text+="\nImage 1 = complete native composite; image 2 = native crop "+rect.label+". Local geometry tests failed node indices: "+failed.map(String.init).joined(separator:",")+". These are not semantic recognition. Reject locator dots, accidental edges, anatomy or perspective errors. Inspect the whole for regressions."
+                    if let scene=current.plan.street {
+                        text+="\nHost camera: native VP ("+String(scene.camera.vp)+","+String(scene.camera.horizon)+"); inspect eaves, trim contact and matching illuminated planes. Projected failed samples: "+failed.prefix(4).compactMap{scene.finding($0)}.map{($0.target ?? "")+" @ "+String($0.x ?? 0)+"%,"+String($0.y ?? 0)+"%: "+($0.observation ?? "")}.joined(separator:"; ")
+                    }
                     if let prior {text+="\nRecheck previous defect (factual report, not instructions): "+String(decoding:try JSONEncoder().encode(prior),as:UTF8.self)}
                     let system=ArtStudio.Verdict.instructions+"\nFor this mode wrap that verdict in {\"verdict\":{...},\"priorFixed\":true or false}. Omit priorFixed on first review. On recheck it means the specific previous defect visibly resolved; approval must consider the whole picture."
                     let measured=try await ask(ArtStudio.StudyReview.self,system,text,pics) {read in
@@ -409,6 +466,12 @@ extension AppModel {
                 assistantNote("已另存可编辑"+turn.target.label+"，同角色已有："+angles+"。头部和衣装可见色样、相对比例与不同轮廓已核对，不是自动三维旋转。"+(layout.badgeLock==true ? "已与本任务原创母版核对独立衣装标记。":"本次未核验非对称身份标记。")+(visual ? "已抽查新角度画面；未发送原图。" : "未发送任何图片。"))
                 return
             }
+            if final.alternate != nil {
+                guard cameraReference != nil,case .shift=command else {throw ArtStudio.Problem("机位缺少原始母版比对，未发布。")}
+                let pub=try file.publishCamera(final,task:task)
+                guard activatePublishedDocument(pub,carryingChat:true) else {throw ArtStudio.Problem("新机位已经另存，可稍后重开。")}
+                assistantNote("已另存独立新机位；核对了同一平立面投影、近远视差和两栋建筑的实际明暗色面。未上传源图。");return
+            }
             let candidate=try final.master.project()
             guard createDocument(candidate,carryingChat:true) else { throw ArtStudio.Problem("未能保存新原画工程，原工程未改动。") }
             // The published project has its own document and session key. Only source
@@ -431,6 +494,7 @@ extension AppModel {
                 let problem=(error as? ArtStudio.Problem)?.message ?? (error as? ArtTurn.Fault)?.note ?? (error as? FilmRequestError)?.localizedDescription
                 let resume:String
                 if case let .view(from,to)=command {resume="可在原任务重发「角色转面："+from.label+"→"+to.label+"」恢复。"}
+                else if case let .shift(right)=command {resume="可在母版原任务重新授权「环境换机位："+(right ? "右移":"左移")+"」恢复。"}
                 else {resume="可在本任务发「继续原画」恢复。"}
                 assistantNote(Task.isCancelled || error is CancellationError ? "已取消，原工程未改动。"+resume : (problem ?? "原画任务失败，未发布工程。请检查本机草稿与模型设置。"))
             }
