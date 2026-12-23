@@ -4140,6 +4140,44 @@ public struct Project: Codable, Hashable {
     }
 
     public func bone(_ id: UUID?) -> Bone? { id.flatMap { b in bones.first { $0.id == b } } }
+    /// Opt-in for newly imported strict SVG artwork. Old documents (including archived
+    /// linked rigs and switch poses) retain their original flat parent-slot ordering.
+    static let svgPainterStackTag = "animuse:svg:surface-painter-stack"
+    private static func svgPainterOrder(_ ordinary: [Layer], roots: Set<UUID>) -> [Layer] {
+        guard !roots.isEmpty else { return ordinary }
+        // Inside an SVG painter stack, a group paints *all* its descendants before its next
+        // sibling. Merely sorting by a leaf's immediate parent's order lifts its details above
+        // a later opaque sibling. Use editable sibling order, not a baked immutable z-index.
+        var children = [UUID:[Layer]]()
+        for layer in ordinary {
+            if let p=layer.parentID { children[p, default: []].append(layer) }
+        }
+        for p in Array(children.keys) {
+            // The input already has a stable ordering for equal sibling order/name.
+            children[p]!.sort { $0.order < $1.order }
+        }
+        var members=Set<UUID>(), pending=roots.flatMap { (children[$0] ?? []).map(\.id) }
+        while let id=pending.popLast() {
+            guard members.insert(id).inserted else { continue }
+            pending.append(contentsOf:(children[id] ?? []).map(\.id))
+        }
+        var output=[Layer](), emitted=Set<UUID>()
+        output.reserveCapacity(ordinary.count)
+        for row in ordinary where !members.contains(row.id) {
+            output.append(row)
+            if roots.contains(row.id) {
+                var todo=Array((children[row.id] ?? []).reversed())
+                while let child=todo.popLast() {
+                    guard emitted.insert(child.id).inserted else { return ordinary }
+                    output.append(child)
+                    if let inner=children[child.id] {todo.append(contentsOf:inner.reversed())}
+                }
+            }
+        }
+        // A malformed parent cycle must not silently remove editable drawings.
+        return output.count == ordinary.count ? output : ordinary
+    }
+
     /// Draw order: children of a switch layer inherit their parent's position so they render in place.
     public var sortedLayers: [Layer] {
         let stacks = Set(layers.lazy.filter { $0.kind == .group && $0.tags.contains(LinkedScene.stackTag) }.map(\.id))
@@ -4161,7 +4199,8 @@ public struct Project: Codable, Hashable {
             if a.sub != b.sub { return a.sub < b.sub }
             return a.layer.name < b.layer.name
         }
-        let ordinary = pairs.map { $0.layer }
+        let svgRoots = Set(layers.lazy.filter { $0.kind == .group && $0.tags.contains(Self.svgPainterStackTag) }.map(\.id))
+        let ordinary = Self.svgPainterOrder(pairs.map { $0.layer }, roots:svgRoots)
         guard !stacks.isEmpty else { return ordinary }
         // A reference group is one host draw slot. Sort its contents as in
         // their source, including nested switch layers, not among host layers.

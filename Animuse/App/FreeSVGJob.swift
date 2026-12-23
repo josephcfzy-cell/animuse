@@ -46,7 +46,11 @@ extension FreeSVGStudio {
             try check();let result=try await generate(job.master,part,intent);try check()
             var next=job
             let effective=intent.flatMap{_ in job.master.groups.first(where:{$0.id==id})}.map{result.overlay(on:$0)} ?? result
-            if !effective.detailIDs.isEmpty {status("本机展开 "+String(effective.detailIDs.count)+" 条矢量细节 · "+id)}
+            if !effective.detailIDs.isEmpty {
+                let targets=Set(try effective.bindings().map(\.target))
+                let clipped=targets.isEmpty ? "" : " · 按 "+String(targets.count)+" 个轮廓裁切并保留前景遮挡"
+                status("本机展开 "+String(effective.detailIDs.count)+" 条矢量细节"+clipped+" · "+id)
+            }
             try next.master.accept(result,as:id,replacing:intent != nil)
             // Native project has already been validated, so checkpoint even if rendering is interrupted.
             if intent != nil {next.pending=nil};next.reviewed=false

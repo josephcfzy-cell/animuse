@@ -1,0 +1,4 @@
+# Surface-bound material and lighting integration
+`SWIFTC=/path/to/swiftc NativeSurfaceIntegrationTests/run.sh`. Python 3, NumPy, Pillow and the project's existing librsvg/Cairo test dependencies are required. Optional `SURFACE_ENGINE` selects an immutable source checkout; `SURFACE_OUTPUT` retains outputs in an empty directory.
+
+Fixed (not model-generated) JSON responses enter the native chat command, plan, group prompt, draw job, cold recovery, publish, native project readback and retouch route. Editing hides each generated native group. The independent pixel oracle rasterizes only the original target/foreground geometry to construct its expected support; it tests an unbound positive control to prove that marks really straddle the contour and foreground strap. It expects no leakage, isolated light retouch and byte-identical rendered restoration. This test does not emulate an iOS device, Metal, production model or artistic judgement.

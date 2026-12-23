@@ -57,19 +57,20 @@ enum FreeSVGStudio {
     struct Group:Codable,Equatable {
         let id:String,svg:String
         let characterDetails:[NativeCharacterDetails.Recipe]?,environmentDetails:[NativeEnvironmentDetails.Recipe]?
+        let surfaceLights:[NativeSurfaceLight.Recipe]?,surfaceBindings:[NativeSurfaceBinding.Binding]?
         static let perGroup=8,perMaster=32,expandedGroupBytes=192*1024
-        enum CodingKeys:String,CodingKey {case id,svg,characterDetails,environmentDetails}
-        init(id:String,svg:String,characterDetails:[NativeCharacterDetails.Recipe]?=nil,environmentDetails:[NativeEnvironmentDetails.Recipe]?=nil) {
-            self.id=id;self.svg=svg;self.characterDetails=characterDetails;self.environmentDetails=environmentDetails
+        enum CodingKeys:String,CodingKey {case id,svg,characterDetails,environmentDetails,surfaceLights,surfaceBindings}
+        init(id:String,svg:String,characterDetails:[NativeCharacterDetails.Recipe]?=nil,environmentDetails:[NativeEnvironmentDetails.Recipe]?=nil,surfaceLights:[NativeSurfaceLight.Recipe]?=nil,surfaceBindings:[NativeSurfaceBinding.Binding]?=nil) {
+            self.id=id;self.svg=svg;self.characterDetails=characterDetails;self.environmentDetails=environmentDetails;self.surfaceLights=surfaceLights;self.surfaceBindings=surfaceBindings
         }
         init(from decoder:Decoder)throws {
             let all=try decoder.container(keyedBy:DetailField.self)
-            guard all.allKeys.allSatisfy({CodingKeys(rawValue:$0.stringValue) != nil}) else {throw Problem("分组只接受 id、svg、characterDetails、environmentDetails；不接受程序、附件或预展开缓存。")}
+            guard all.allKeys.allSatisfy({CodingKeys(rawValue:$0.stringValue) != nil}) else {throw Problem("分组只接受 id、svg、characterDetails、environmentDetails、surfaceLights、surfaceBindings；不接受程序、附件或预展开缓存。")}
             let c=try decoder.container(keyedBy:CodingKeys.self)
             func list<T:Decodable>(_ key:CodingKeys,_ type:T.Type)throws->[T]? {
                 guard c.contains(key) else {return nil}
                 var u=try c.nestedUnkeyedContainer(forKey:key)
-                guard (u.count ?? 0)<=Self.perGroup else {throw Problem("单组的两类细节配方合计最多 8 条。")}
+                guard (u.count ?? 0)<=Self.perGroup else {throw Problem("单组内最多 8 条细节/光照配方和 8 项表面绑定。")}
                 var r=[T]()
                 while !u.isAtEnd {
                     guard r.count<Self.perGroup else {throw Problem("单组细节配方过多。")}
@@ -79,56 +80,92 @@ enum FreeSVGStudio {
                 return r
             }
             let char=try list(.characterDetails,NativeCharacterDetails.Recipe.self),env=try list(.environmentDetails,NativeEnvironmentDetails.Recipe.self)
-            guard (char?.count ?? 0)+(env?.count ?? 0)<=Self.perGroup else {throw Problem("单组的两类细节配方合计最多 8 条。")}
-            self.init(id:try c.decode(String.self,forKey:.id),svg:try c.decode(String.self,forKey:.svg),characterDetails:char,environmentDetails:env)
+            let lights=try list(.surfaceLights,NativeSurfaceLight.Recipe.self),bindings=try list(.surfaceBindings,NativeSurfaceBinding.Binding.self)
+            let materialCount=(char?.count ?? 0)+(env?.count ?? 0)
+            guard materialCount+(lights?.count ?? 0)<=Self.perGroup else {throw Problem("单组内最多 8 条细节/光照配方和 8 项表面绑定。")}
+            self.init(id:try c.decode(String.self,forKey:.id),svg:try c.decode(String.self,forKey:.svg),characterDetails:char,environmentDetails:env,surfaceLights:lights,surfaceBindings:bindings)
         }
-        var detailIDs:[String] {(characterDetails ?? []).map(\.id)+(environmentDetails ?? []).map(\.id)}
+        var materialIDs:[String] {(characterDetails ?? []).map(\.id)+(environmentDetails ?? []).map(\.id)}
+        var detailIDs:[String] {materialIDs+(surfaceLights ?? []).map(\.id)}
+        /// A light always belongs to a particular surface. Explicit bindings extend older material tools only.
+        func bindings()throws->[NativeSurfaceBinding.Binding] {
+            let explicit=surfaceBindings ?? [],ids=Set(materialIDs)
+            guard explicit.count<=Self.perGroup,explicit.allSatisfy({ids.contains($0.recipe) && key($0.target)}),Set(explicit.map(\.recipe)).count==explicit.count else {throw Problem("表面绑定必须引用本组的角色或环境配方及具名轮廓；不接受重复、过期或多余的绑定。")}
+            let implicit=(surfaceLights ?? []).map{NativeSurfaceBinding.Binding(recipe:$0.id,target:$0.target)}
+            guard implicit.allSatisfy({key($0.target)}) else {throw Problem("光照必须绑定有效的本组轮廓 ID。")}
+            return implicit+explicit
+        }
         // An omitted collection in a retake keeps that collection. An explicit [] clears it.
         func overlay(on old:Self)->Self {
-            .init(id:id,svg:svg,characterDetails:characterDetails ?? old.characterDetails,environmentDetails:environmentDetails ?? old.environmentDetails)
+            .init(id:id,svg:svg,characterDetails:characterDetails ?? old.characterDetails,environmentDetails:environmentDetails ?? old.environmentDetails,surfaceLights:surfaceLights ?? old.surfaceLights,surfaceBindings:surfaceBindings ?? old.surfaceBindings)
         }
-        func expanded(in f:Format)throws->String {
-            guard !detailIDs.isEmpty else {return svg} // byte-exact legacy source, including whitespace
-            var body=""
+        func composed(in f:Format)throws->(svg:String,definitions:String) {
+            let bindings=try bindings()
+            guard !detailIDs.isEmpty else {return (svg,"")} // byte-exact legacy source, including whitespace
+            var marks=[(id:String,content:String)](),estimated=svg.utf8.count
             func append(_ rid:String,_ geometry:()throws->String)throws {
                 let content:String
                 do {content=try geometry()}catch {throw Problem("本机细节 "+rid+" 无法展开："+String((error as NSError).localizedDescription.prefix(240)))}
-                let node="<g id=\""+rid+"\">"+content+"</g>"
-                guard !content.isEmpty,body.utf8.count+node.utf8.count+svg.utf8.count<=Self.expandedGroupBytes else {throw Problem("本机展开后单组最多 192 KiB，请减少当前组细节数量或密度。")}
-                body+=node
+                estimated+=content.utf8.count+rid.utf8.count+13
+                guard !content.isEmpty,estimated<=Self.expandedGroupBytes else {throw Problem("本机展开后单组最多 192 KiB，请减少当前组细节数量或密度。")}
+                marks.append((rid,content))
             }
+            // Paint illumination on the surface first; hair/seams/rain remain above it, under the next authored sibling.
+            for r in surfaceLights ?? [] {try append(r.id){try NativeSurfaceLight.expand(r,canvasWidth:f.width,canvasHeight:f.height)}}
             for r in characterDetails ?? [] {try append(r.id){try NativeCharacterDetails.expand(r,canvasWidth:f.width,canvasHeight:f.height)}}
             for r in environmentDetails ?? [] {try append(r.id){try NativeEnvironmentDetails.expand(r,canvasWidth:f.width,canvasHeight:f.height)}}
-            // Preserve literal bytes except the unavoidable opening of a self-closing empty root.
+            if !bindings.isEmpty {
+                let out:(svg:String,definitions:String)
+                do {out=try NativeSurfaceBinding.paint(svg:svg,marks:marks,bindings:bindings)}
+                catch {throw Problem("本机轮廓绑定失败："+String(error.localizedDescription.prefix(240)))}
+                guard out.svg.utf8.count+out.definitions.utf8.count<=Self.expandedGroupBytes else {throw Problem("包括轮廓裁切在内，单组原画不能超过 192 KiB。")}
+                return out
+            }
+            // No bindings: preserve the original expansion and bytes of previously saved source receipts.
+            let body=marks.map{"<g id=\""+$0.id+"\">"+$0.content+"</g>"}.joined()
             let tail=svg.lastIndex(where:{!$0.isWhitespace}).map{svg.index(after:$0)} ?? svg.endIndex
             let text=svg[..<tail],suffix=svg[tail...]
-            if text.hasSuffix("</g>") {return String(text.dropLast(4))+body+"</g>"+suffix}
-            if text.hasSuffix("/>") {return String(text.dropLast(2))+">"+body+"</g>"+suffix}
+            if text.hasSuffix("</g>") {return (String(text.dropLast(4))+body+"</g>"+suffix,"")}
+            if text.hasSuffix("/>") {return (String(text.dropLast(2))+">"+body+"</g>"+suffix,"")}
             throw Problem("带配方的原画组必须以 </g> 或 /> 结束。")
         }
         func recipeJSON()throws->String {
-            struct Recipes:Encodable {let characterDetails:[NativeCharacterDetails.Recipe]?,environmentDetails:[NativeEnvironmentDetails.Recipe]?}
+            struct Recipes:Encodable {let characterDetails:[NativeCharacterDetails.Recipe]?,environmentDetails:[NativeEnvironmentDetails.Recipe]?,surfaceLights:[NativeSurfaceLight.Recipe]?,surfaceBindings:[NativeSurfaceBinding.Binding]?}
             let enc=JSONEncoder();enc.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
-            return String(decoding:try enc.encode(Recipes(characterDetails:characterDetails,environmentDetails:environmentDetails)),as:UTF8.self)
+            return String(decoding:try enc.encode(Recipes(characterDetails:characterDetails,environmentDetails:environmentDetails,surfaceLights:surfaceLights,surfaceBindings:surfaceBindings)),as:UTF8.self)
         }
     }
     struct Master:Codable,Equatable {
         let id:UUID,brief:String,plan:Plan
         private(set) var groups:[Group]=[]
-        func fork()->Self {.init(id:UUID(),brief:brief,plan:plan,groups:groups)}
+        // Missing in pre-surface jobs. Do not silently reinterpret their authored native stacking
+        // on export/reopen. New jobs retain correct stacking even after removing their last light.
+        private(set) var surfaceStackVersion:Int?=1
+        func fork()->Self {.init(id:UUID(),brief:brief,plan:plan,groups:groups,surfaceStackVersion:surfaceStackVersion)}
         var complete:Bool {groups.count==plan.groups.count}
         private func validateStructure()throws {
             try plan.check(nil)
+            guard surfaceStackVersion==nil || surfaceStackVersion==1 else {throw Problem("不支持这份母版的绘制顺序版本。")}
             guard !brief.isEmpty,brief.utf8.count<=4800,groups.map(\.id)==Array(plan.groups.prefix(groups.count).map(\.id)) else {throw Problem("草稿和已接受的语义分组不符。")}
             var literalIDs=Set(plan.groups.map(\.id)),recipeIDs=Set<String>()
-            if !plan.defs.isEmpty {literalIDs.formUnion(try Fragment.check(plan.defs,root:"defs",id:nil))}
+            var authoredReferences=Set<String>(),generatedIDs=Set<String>()
+            if !plan.defs.isEmpty {
+                let defs=try Fragment.inspect(plan.defs,root:"defs",id:nil)
+                literalIDs.formUnion(defs.ids);authoredReferences.formUnion(defs.references)
+            }
             for g in groups {
                 guard g.svg.utf8.count<=65536,g.detailIDs.count<=Group.perGroup else {throw Problem("组原文或配方数超过预算。")}
-                literalIDs.formUnion(try Fragment.check(g.svg,root:"g",id:g.id,recipeRoot:!g.detailIDs.isEmpty))
+                let parsed=try Fragment.inspect(g.svg,root:"g",id:g.id,recipeRoot:!g.detailIDs.isEmpty)
+                literalIDs.formUnion(parsed.ids);authoredReferences.formUnion(parsed.references)
+                let clips=Set(try g.bindings().map{NativeSurfaceBinding.clipID(for:$0.target)})
+                guard generatedIDs.isDisjoint(with:clips) else {throw Problem("两个分组不能共用一个表面轮廓 ID。")}
+                generatedIDs.formUnion(clips)
                 for rid in g.detailIDs {
                     guard key(rid),recipeIDs.insert(rid).inserted,recipeIDs.count<=Group.perMaster else {throw Problem("配方 ID 必须合法且全稿唯一；整稿最多 32 条细节配方。")}
                 }
             }
+            guard generatedIDs.isEmpty || surfaceStackVersion==1 else {throw Problem("轮廓绑定需要已验证的绘制顺序版本。")}
+            guard generatedIDs.isDisjoint(with:literalIDs),generatedIDs.isDisjoint(with:recipeIDs),generatedIDs.isDisjoint(with:authoredReferences) else {throw Problem("软件生成的裁切 ID 不得被手绘 SVG 或配方重复声明、引用。")}
             guard recipeIDs.isDisjoint(with:literalIDs) else {throw Problem("配方 ID 与已有 SVG 元素、共用定义或语义组的 ID 冲突。")}
         }
         /// The SAME end product drives strict import, rendering, disk pin and user export; no fallback on error.
@@ -137,23 +174,26 @@ enum FreeSVGStudio {
             guard only==nil || groups.contains(where:{$0.id==only}) else {throw Problem("指定原画组不存在。")}
             let f=plan.format
             var src="<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(f.width)\" height=\"\(f.height)\" viewBox=\"0 0 \(f.width) \(f.height)\">\n"+plan.defs
+            var nodes="",definitions=""
             for g in groups where only==nil || g.id==only {
-                let node=try g.expanded(in:f)
-                guard src.utf8.count+node.utf8.count+8<=896*1024 else {throw Problem("展开后的完整 SVG 超过 896 KiB。")}
-                src+="\n"+node
+                let part=try g.composed(in:f)
+                nodes+="\n"+part.svg;definitions+=part.definitions
+                // Account for root close and, when present, the generated root-level <defs> wrapper.
+                guard src.utf8.count+nodes.utf8.count+definitions.utf8.count+(definitions.isEmpty ? 7 : 21)<=896*1024 else {throw Problem("展开后的完整 SVG 超过 896 KiB。")}
             }
-            return src+"\n</svg>"
+            if !definitions.isEmpty {src+="\n<defs>"+definitions+"</defs>"}
+            return src+nodes+"\n</svg>"
         }
         func checked()throws {_=try source()}
         func project(only:String?=nil)throws->Project {
             guard !groups.isEmpty else {throw Problem("没有可导入的原画组。")}
-            return try Self.compile(source(only:only),format:plan.format,title:plan.title)
+            return try Self.compile(source(only:only),format:plan.format,title:plan.title,surfacePainterStack:surfaceStackVersion==1)
         }
-        static func compile(_ source:String,format:Format,title:String)throws->Project {
+        static func compile(_ source:String,format:Format,title:String,surfacePainterStack:Bool=true)throws->Project {
             guard source.utf8.count<=896*1024 else {throw Problem("母版超过本地生成预算。")}
             var project=Project(name:title)
             project.canvasWidth=Double(format.width);project.canvasHeight=Double(format.height);project.transparentBackground=true
-            var o=SVGScene.Options();o.strictArtwork=true;o.makeRig=false
+            var o=SVGScene.Options();o.strictArtwork=true;o.makeRig=false;o.surfacePainterStack=surfacePainterStack
             o.center=Vec2(project.canvasWidth/2,project.canvasHeight/2);o.size=max(project.canvasWidth,project.canvasHeight);o.rootName=title
             let receipt=SVGScene.load(source,into:&project,options:o)
             guard receipt.rootID != nil,receipt.tracks==0,project.bones.isEmpty,project.layers.contains(where:{$0.visible && $0.kind == .vector && $0.art?.isEmpty==false}) else {throw Problem("SVG 未通过严格静态导入：请只使用本机支持的静态矢量、有效的本地引用和有限几何。")}
@@ -165,10 +205,23 @@ enum FreeSVGStudio {
             var candidate=self
             if replacing {
                 guard complete,let i=groups.firstIndex(where:{$0.id==target}) else {throw Problem("不能返修不存在的组。")}
-                let old=groups[i],replacement=group.overlay(on:old);guard replacement.svg != old.svg || (replacement.characterDetails ?? []) != (old.characterDetails ?? []) || (replacement.environmentDetails ?? []) != (old.environmentDetails ?? []) else {throw Problem("修订没有改变原画或配方。")}
+                let old=groups[i],replacement=group.overlay(on:old);guard replacement.svg != old.svg || (replacement.characterDetails ?? []) != (old.characterDetails ?? []) || (replacement.environmentDetails ?? []) != (old.environmentDetails ?? []) || (replacement.surfaceLights ?? []) != (old.surfaceLights ?? []) || (replacement.surfaceBindings ?? []) != (old.surfaceBindings ?? []) else {throw Problem("修订没有改变原画或配方。")}
                 candidate.groups[i]=replacement
             } else {
                 guard !complete,plan.groups[groups.count].id==target else {throw Problem("分组进度已变，不覆盖旧稿。")};candidate.groups.append(group)
+            }
+            if surfaceStackVersion==nil,let part=candidate.groups.first(where:{$0.id==target}),try !part.bindings().isEmpty {
+                // The first bound edit may upgrade a pre-feature master only if the previous
+                // artwork already paints in exactly the same order. Compare real layer UUIDs
+                // in ONE old native import; two fresh imports would mint unrelated UUIDs.
+                if !groups.isEmpty {
+                    var old=try project()
+                    let order=old.renderOrder.map(\.id)
+                    guard let root=old.layers.firstIndex(where:{$0.parentID==nil && $0.kind == .group && $0.tags.contains("import")}) else {throw Problem("无法验证旧稿的绘制顺序。")}
+                    if !old.layers[root].tags.contains(Project.svgPainterStackTag) {old.layers[root].tags.append(Project.svgPainterStackTag)}
+                    guard old.renderOrder.map(\.id)==order else {throw Problem("旧稿含顺序不同的重叠图层，新增轮廓绑定会改变原画。请新开 SVG 原画任务；原件和其他组未动。")}
+                }
+                candidate.surfaceStackVersion=1
             }
             // A globally nonempty picture is not evidence that this particular new group compiles.
             _=try candidate.project(only:target)
@@ -185,7 +238,7 @@ enum FreeSVGStudio {
                 result.append("Accepted "+g.id+" contour/paint excerpt: "+String(g.svg.prefix(650))+(g.detailIDs.isEmpty ? "" : " | occupied detail IDs: "+g.detailIDs.joined(separator:",")))
             }
             if let revision, let old=groups.first(where:{$0.id==target.id}) {
-                result.append("Exact old native recipe parameters (not expanded paths): "+(try old.recipeJSON())+". Omit each collection to retain it, [] to remove all in that collection, or return its COMPLETE replacement array. Keep IDs of retained material.")
+                result.append("Exact old native recipe parameters (not expanded paths): "+(try old.recipeJSON())+". Omit each collection to retain it, [] to remove all in that collection, or return its COMPLETE replacement array. Keep IDs of retained material and its surface targets. Changing a silhouette while retaining a binding regenerates its clip; clear or replace the binding when removing a target/recipe.")
                 result.append("Replace this entire named group, retain all unchanged good contours, frame and alignment. User/critic correction: "+revision+"\nExact old group:\n"+old.svg)
             }
             return result.joined(separator:"\n")
@@ -194,7 +247,7 @@ enum FreeSVGStudio {
     // Enforce fragment boundaries and a strict attribute allow-list BEFORE source can be retained
     // or shared. A native importer ignoring an unknown attribute isn't an export safety check.
     final class Fragment:NSObject,XMLParserDelegate {
-        var stack=[String](),seen=false,bad=false,badOuterAttributes=false,identifiers=Set<String>()
+        var stack=[String](),seen=false,bad=false,badOuterAttributes=false,identifiers=Set<String>(),references=Set<String>()
         let expected:String,id:String?,recipeRoot:Bool
         init(_ root:String,_ id:String?,_ recipeRoot:Bool){expected=root;self.id=id;self.recipeRoot=recipeRoot}
         static let allowed:Set<String>=["g","defs","linearGradient","radialGradient","stop","clipPath","path","rect","circle","ellipse","polygon","polyline","line","use","symbol"]
@@ -227,6 +280,9 @@ enum FreeSVGStudio {
             return true
         }
         @discardableResult static func check(_ text:String,root:String,id:String?,recipeRoot:Bool=false)throws->Set<String> {
+            return try inspect(text,root:root,id:id,recipeRoot:recipeRoot).ids
+        }
+        static func inspect(_ text:String,root:String,id:String?,recipeRoot:Bool=false)throws->(ids:Set<String>,references:Set<String>) {
             let lower=text.lowercased()
             guard text.utf8.count<=65536,!text.contains("<!"),!text.contains("<?"),!text.contains("&"),!text.utf8.contains(0),!lower.contains("javascript:") else {throw Problem("只接受静态内联 SVG；声明、实体或处理指令不可用。")}
             let reader=Fragment(root,id,recipeRoot),xml=XMLParser(data:Data(text.utf8))
@@ -234,7 +290,7 @@ enum FreeSVGStudio {
             let parsed=xml.parse()
             if reader.badOuterAttributes {throw Problem("带配方的最外层 <g> 只可保留 id/data-name/data-role；transform、stroke、opacity、clip-path 或 style 请移到里面的手绘子组。")}
             guard parsed,xml.parserError==nil,reader.seen,reader.stack.isEmpty,!reader.bad else {throw Problem("片段必须是唯一指定的 SVG 根/组，且只含许可的静态元素、属性与本地片段引用。")}
-            return reader.identifiers
+            return (reader.identifiers,reader.references)
         }
         func parser(_ parser:XMLParser,didStartElement tag:String,namespaceURI:String?,qualifiedName:String?,attributes a:[String:String]=[:]) {
             func no(){bad=true;parser.abortParsing()}
@@ -245,6 +301,8 @@ enum FreeSVGStudio {
                 seen=true
             } else if tag=="defs" {no();return}
             for (k,v) in a {
+                if k=="href",v.first=="#" {references.insert(String(v.dropFirst()))}
+                if let ref=SVGScene.TimedReader.fragment(v) {references.insert(ref)}
                 guard !v.contains("\\"),!v.contains("%2"),!v.contains("://"),!v.contains("//"),!v.lowercased().contains("data:") else {no();return}
                 if k=="href" {guard tag=="use",v.first=="#",SVGScene.TimedReader.validIdentifier(String(v.dropFirst())) else {no();return}}
                 if k=="style" {
@@ -254,6 +312,7 @@ enum FreeSVGStudio {
                         let parts=d.split(separator:":",maxSplits:1,omittingEmptySubsequences:false)
                         guard parts.count==2 else {no();return}
                         let prop=parts[0].trimmingCharacters(in:.whitespacesAndNewlines),val=parts[1].trimmingCharacters(in:.whitespacesAndNewlines)
+                        if let ref=SVGScene.TimedReader.fragment(val) {references.insert(ref)}
                         guard !val.isEmpty,Self.paint.contains(prop),keys.insert(prop).inserted,Self.safePaint(prop,val) else {no();return}
                     }
                 } else if Self.paint.contains(k) {
@@ -279,12 +338,15 @@ enum FreeSVGStudio {
         .init(system:drawingPrompt,user:try master.drawingInput(target:part,revision:revision))
     }
     static let planPrompt="""
-    Art-direct an original free-form editable SVG illustration, NOT an animation, template, rig, trait list or icon. Decide silhouette/acting or perspective, focal hierarchy, a story-specific light, controlled negative space and material handling. Return JSON {"title":"short human title","format":"portrait or landscape","look":"overall drawing direction, palette, shared anchor coordinates in pixels, gesture, perspective and shadow design","defs":"optional exact <defs>…</defs> or empty string","groups":[{"id":"lowercase-id","note":"specific composition, position, colour, overlap and artistic intention"}]}. Plan 1–12 semantic groups back to front; choose as few as composition needs. Portrait 1200×1600, landscape 1600×900. Centralize reusable gradient/clip definitions; local IDs start lower case letters, then lowercase letters/numbers/hyphens. No URL, CSS, executable content, text or bitmaps. Think in two scales: author unique large contours yourself; for repeated local hair/fabric/reflection/wood/rain microstructure, specify the intended region, direction, palette and optical density in the group note so the later draw request can use supported on-device recipes. No drawing yet. Keep shared defs within 18 KiB; do not define unused speculative effects.
+    Art-direct an original free-form editable SVG illustration, NOT an animation, template, rig, trait list or icon. Decide silhouette/acting or perspective, focal hierarchy, a story-specific light, controlled negative space and material handling. Return JSON {"title":"short human title","format":"portrait or landscape","look":"overall drawing direction, palette, shared anchor coordinates in pixels, gesture, perspective and shadow design","defs":"optional exact <defs>…</defs> or empty string","groups":[{"id":"lowercase-id","note":"specific composition, position, colour, overlap and artistic intention"}]}. Plan 1–12 semantic groups back to front; choose as few as composition needs. Portrait 1200×1600, landscape 1600×900. Centralize reusable gradient/clip definitions; local IDs start lower case letters, then lowercase letters/numbers/hyphens. No URL, CSS, executable content, text or bitmaps. Think in two scales: author unique large contours yourself; for repeated local hair/fabric/reflection/wood/rain microstructure, specify the intended region, direction, palette and optical density in the group note so the later draw request can use supported on-device recipes. For form lighting and clean texture edges, designate named opaque surfaces in painter order (e.g. cheek under fringe, wet wood behind railing), key direction, bounce tint and foreground occluders. No drawing yet. Keep shared defs within 18 KiB; do not define unused speculative effects.
     """
     static let drawingPrompt="""
     You are the original illustrator: compose a refined, intentional static vector painting, not data describing how to draw. Return JSON {"id":"assigned-id","svg":"<g id=\\"assigned-id\\">…</g>"} for exactly ONE top-level semantic group. Draw freely inside it with nested g, paths (including smooth/curved and relative SVG path commands), bounded basic primitives, transforms, solid paint or local gradients/clip paths from the supplied defs. First put down the actual silhouette/value shapes, then the few details that explain character, depth and material. Vary contour speed, shadow masses and edge handling with the brief: don't fill space with stock repetitive hatching. Use presentation attributes (or simple inline paint styles), #RRGGBB colours, opacity and url(#local-id). Supported shared definitions include objectBoundingBox gradients with 2–32 stops and userSpaceOnUse clip paths. When available, use an inline href="#local-id" only for a previously declared reusable shape/group in shared defs; if the strict native importer rejects it, draw the paths directly. No cross-group reference outside shared defs. Prefix nested IDs with this group id to avoid collisions. No extra root <svg>, defs, stylesheet, foreignObject, scripts, event handlers, external references, hyperlinks, images, text, SMIL, or filters. Do not emit JSON points/marks, Markdown or prose. Only documented primitives will import.
-    Optional built-in detail fields at group TOP LEVEL: characterDetails and environmentDetails (arrays). All coordinates refer to the WHOLE canvas, untransformed; when using any recipe the outer g may ONLY carry id/data-name/data-role. Put transforms, clipping or paint on inner authored groups, not the root. The locally executed, versioned Swift generators append editable static SVG children AFTER authored SVG marks: first characterDetails in order, then environmentDetails. They do not know the character, draw a composition or sample the canvas. Form the major silhouette yourself. Author only compact parameters; never supply executable snippets, expanded caches, canned art or external assets. No attachments or generated-source instructions. Position the bounded material band inside the intended visible surface; if an object should hide part of it, place that occluding object in a later planned group. Every recipe ID must be unique across plan IDs, defs, literal SVG element IDs and all recipes. 8 recipes total in one group; 32 across the whole drawing. On retake, omitting an array KEEPS its previous recipes; [] clears it; a supplied array replaces that collection. For recipe-only paint the svg can be <g id="assigned-id"></g>. Do not invent fields.
+    Optional TOP-LEVEL native arrays: characterDetails, environmentDetails, surfaceLights, surfaceBindings. Coordinates use the WHOLE untransformed canvas. With any recipe the outer g may ONLY carry id/data-name/data-role. Author all meaningful large shapes as literal SVG. Direct the local software with compact parameters only, never use a program or external asset to draw/expand details. No generated geometry caches. EVERY recipe id is unique throughout the whole drawing, including shared SVG definitions, shape/group ids and other recipes. 8 recipes (character + environment + light) total per group; 32 per master. Each retake array is independent: omitted retains the entire old collection, [] clears that collection, otherwise return its complete replacement. Keep or remove a material binding with its recipe.
+    For surface-bound paint give the opaque target its own id in the group's authored SVG, then put the object covering it (bangs crossing a face, a strap crossing a coat, a railing across water) AFTER it in paint order. Add surfaceBindings:[{"recipe":"coat-seam","target":"coat-panel"}] for existing characterDetails/environmentDetails entries. A surfaceLights recipe embeds its own mandatory target (do NOT also put it in surfaceBindings). Software copies the actual contour into an editable native mask, clips detail to it and inserts it right above that surface, UNDER later authored siblings. On a shared surface native light is below character material, then environmental material; array order within each class. Unbound legacy detail still paints above all authored nodes, useful for airborne rain, not for skin or cloth. Don't use generated mask ids in your SVG. Never invent a missing surface.
+    Target restrictions: direct child of the neutral outer g, not a nested g, symbol, use, transformed or already-clipped node. Unique id like "coat-panel" ([a-z][a-z0-9-]{0,39}), explicit solid fill="#RRGGBB" and no stroke/style/transform/translucency. Use rect without corner radius, ellipse, circle, polygon, or single closed M/L/H/V/C/S/Q/T path (relative allowed, no arcs/holes). The region is the canvas area of the painted volume, not a substitute rectangle mask: hug the real shape. Keep unbound recipe-only <g id="assigned-id"></g> if no named surface is needed.
     \(NativeCharacterDetails.instructions)
     \(NativeEnvironmentDetails.instructions)
+    \(NativeSurfaceLight.instructions)
     """
 }

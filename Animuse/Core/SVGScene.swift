@@ -16,6 +16,10 @@ public enum SVGScene {
         public var size: Double = 0
         public var makeRig = true
         var strictArtwork = false
+        /// New static editable art uses true SVG subtree stacking. Reserved/archived pre-feature
+        /// source masters can explicitly restore their old import semantics; native documents
+        /// already on disk retain their existing tags and never get silently migrated.
+        var surfacePainterStack = true
         public var rootName = "svg scene"
         public init() {}
     }

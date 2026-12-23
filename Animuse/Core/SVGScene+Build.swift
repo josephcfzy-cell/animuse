@@ -20,7 +20,7 @@ extension SVGScene {
         let s = max(1e-6, fit / max(vb.width, vb.height))
         let m = AffineTransform.translation(opts.center) * AffineTransform.scale(s, s) * AffineTransform.translation(-vb.center)
         let b = Builder(doc: doc, m: m, scale: s, start: options.start, order: project.maxOrder + 10)
-        let root = b.buildRoot(name: opts.rootName)
+        let root = b.buildRoot(name: opts.rootName, painterStack: opts.strictArtwork && opts.surfacePainterStack)
         guard !doc.invalid, !doc.strict || b.clipEnd <= 3600 else { return Summary() }
         b.renumber(from: root)
         if options.makeRig { b.makeRig() }
@@ -140,8 +140,10 @@ extension SVGScene {
 
         // MARK: Tree → layers
 
-        func buildRoot(name: String) -> UUID {
-            let root = Layer(name: name, kind: .group, order: next(), tags: ["svg", "import"])
+        func buildRoot(name: String, painterStack: Bool = false) -> UUID {
+            let surfaceStack = doc.strict && painterStack
+            let root = Layer(name: name, kind: .group, order: next(),
+                             tags: surfaceStack ? ["svg", "import", Project.svgPainterStackTag] : ["svg", "import"])
             let kids = buildChildren(of: doc.root, parentID: root.id)
             var r = root
             r.childIDs = kids
