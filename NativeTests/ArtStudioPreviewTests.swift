@@ -112,6 +112,55 @@ final class ArtStudioPreviewTests:XCTestCase {
             XCTAssertTrue(missing.0.contains(56),"an unpainted projected shadow cannot pass")
         }
     }
+    func testLakeTerrainAndReflectionUseActualNativeStack() async throws {
+        let lake=try JSONDecoder().decode(ArtStudio.Lake.self,from:Data(##"{"camera":{"eye":16,"focal":750,"center":800,"horizon":340},"haze":"#C9DCE0","far":{"part":"far","z":500,"xs":[-270,-210,-130,-62,-12],"ys":[0,48,103,55,0],"lit":"#A7C1C4","shade":"#9DB5BA"},"middle":{"part":"middle","z":260,"xs":[12,43,84,128,162],"ys":[0,30,63,33,0],"lit":"#789C8B","shade":"#52776C"},"bank":{"part":"bank","z":130,"xs":[-130,-119,-100,-89,-77],"ys":[0,23,43,22,0],"lit":"#798851","shade":"#354936"},"water":{"left":-290,"right":290,"near":24,"far":620,"color":"#284855","mix":32}}"##.utf8))
+        let parts=lake.sets.map{ArtStudio.Part(id:$0.part,name:$0.part,direction:"terrain",x:50,y:50)}
+        var plan=ArtStudio.Plan(name:"Lake",look:"haze",palette:[lake.haze,lake.water.color],parts:parts)
+        plan.lake=lake;plan.proof=lake.route;try lake.validate(plan)
+        func fill(_ poly:[Vec2],_ color:String)->[String:Any] {
+            let path="M "+poly.map{String(format:"%.2f %.2f",locale:Locale(identifier:"en_US_POSIX"),$0.x,$0.y)}.joined(separator:" L ")+" Z"
+            return ["path":path,"fill":color]
+        }
+        func clip(_ poly:[Vec2],axis:Int,bound:Double,above:Bool)->[Vec2] {
+            guard var a=poly.last else{return []};var out=[Vec2]()
+            func value(_ p:Vec2)->Double {axis==0 ? p.x:p.y}
+            func inside(_ p:Vec2)->Bool {above ? value(p)>=bound:value(p)<=bound}
+            for b in poly {
+                if inside(a) != inside(b) {let t=(bound-value(a))/(value(b)-value(a));out.append(a+(b-a)*t)}
+                if inside(b) {out.append(b)};a=b
+            };return out
+        }
+        func master(_ reflection:Bool)throws->ArtStudio.Draft {
+            var d=try ArtStudio.Draft(kind:.environment,brief:"test",plan:plan,scope:UUID(),model:"offline",review:true,staged:true)
+            func ridge(_ a:ArtStudio.Lake.Ridge,_ mirror:Bool)->[[String:Any]] {
+                let v=lake.line(a,mirror),o=lake.project(Double(a.xs[2]),0,a.z)
+                return [fill([v[0],v[1],v[2],o],mirror ? lake.tone(a.lit):a.lit),fill([v[2],v[3],v[4],o],mirror ? lake.tone(a.shade):a.shade)]
+            }
+            func add(_ index:Int,_ marks:[[String:Any]])throws {
+                let p=parts[index],bytes=try JSONSerialization.data(withJSONObject:["id":p.id,"name":p.name,"marks":marks])
+                try d.accept(NativeArtMaster.decodeBlock(bytes),part:p,replacing:false)
+            }
+            let rect=[Vec2(0,0),Vec2(1600,0),Vec2(1600,900),Vec2(0,900)]
+            try add(0,[fill(rect,lake.haze)]+ridge(lake.far,false));try add(1,ridge(lake.middle,false))
+            let w=lake.water
+            let surface=[lake.project(Double(w.left),0,w.far),lake.project(Double(w.right),0,w.far),lake.project(Double(w.right),0,w.near),lake.project(Double(w.left),0,w.near)]
+            let lands=[lake.line(lake.far),lake.line(lake.middle)]
+            let cuts=([0.0,1600.0]+lands.flatMap{[$0[0].x,$0[4].x]}).sorted()
+            var water=[[String:Any]]()
+            for (a,b) in zip(cuts,cuts.dropFirst()) {
+                let x=(a+b)/2,y=lands.filter{($0[0].x...$0[4].x).contains(x)}.map{$0[0].y}.max() ?? 0
+                var strip=clip(clip(surface,axis:0,bound:a,above:true),axis:0,bound:b,above:false)
+                strip=clip(clip(strip,axis:1,bound:y,above:true),axis:1,bound:900,above:false)
+                if strip.count>=3 {water.append(fill(strip,w.color))}
+            }
+            if reflection {water+=ridge(lake.far,true)+ridge(lake.middle,true)}
+            try add(2,water+ridge(lake.bank,false));return d
+        }
+        let worker=ArtStudioRender(),good=try await worker.measurement(master(true)),missing=try await worker.measurement(master(false))
+        XCTAssertTrue(good.0.isEmpty,"native lake fixture should pass all actual layer comparisons")
+        let i=try XCTUnwrap(lake.probes.firstIndex(where:{$0.key=="1mp1"}))
+        XCTAssertTrue(missing.0.contains(i+3));XCTAssertEqual(lake.finding(i+3)?.target,lake.bank.part)
+    }
     func testNativeMetalFogPreservesTransparentFirstStopAndMarkOpacity() throws {
         let json=##"{"id":"mist","name":"Fog","marks":[{"path":"M 0 0 L 256 0 L 256 256 L 0 256 Z","opacity":0.5,"gradient":{"kind":"linear","from":[0,0],"to":[1,0],"stops":[{"at":0,"color":"#AABBCC00"},{"at":1,"color":"#AABBCCFF"}]}}]}"##
         var art=try NativeArtMaster(name:"Fog test",width:256,height:256)

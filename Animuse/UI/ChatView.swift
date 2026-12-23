@@ -685,6 +685,14 @@ struct ChatView: View {
                 }
             }
             Menu("三遍精制（每部件 3 次模型绘制）") {
+                Button("准备湖山原画（三层地貌与静水倒影）") {
+                    prepareMenuAction();let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+                    switch ArtStudio.Command.parse(raw) {
+                    case let .staged(.environment,brief)?,let .start(.environment,brief)?:vm.chatDraft="湖山原画："+brief
+                    case .lake?:break
+                    default:vm.chatDraft="湖山原画："+raw
+                    }
+                }
                 Menu("建筑街景 · 空间母版与机位") {
                     Button("准备建筑空间原画") {
                         prepareMenuAction();let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)

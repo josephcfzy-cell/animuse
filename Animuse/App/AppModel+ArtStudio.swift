@@ -31,6 +31,8 @@ actor ArtStudioRender {
         let full=try frame(project,w:w,h:h)
         var hits=[Vec2?](repeating:nil,count:3),failed=Set<Int>(),colors=[Int:ArtStudio.Street.RGB]()
         if let street=draft.plan.street {try street.validate(draft.plan)}
+        if let lake=draft.plan.lake {try lake.validate(draft.plan)}
+        let terrain=draft.plan.lake?.probes ?? []
         let probes=draft.plan.street?.probes ?? []
         for id in Set(proof.nodes.map(\.part)).sorted() {
             var without=project
@@ -41,6 +43,12 @@ actor ArtStudioRender {
                 if let c=ArtStudio.Street.evidence(q,full:full,without:control,w:w,h:h) {if q.normal==nil {colors[j]=c}}
                 else {failed.insert(j+3)}
             }
+            if let lake=draft.plan.lake {
+                for (j,q) in terrain.enumerated() where q.part==id {
+                    if let c=lake.observe(q,full:full,without:control,w:w,h:h) {if q.normal==nil {colors[j]=c}}
+                    else {failed.insert(j+3)}
+                }
+            }
             for (j,n) in proof.nodes.enumerated() where n.part==id {
                 let m=FreeSVGStudio.FigureMark(role:proof.names[j],group:id,pigment:n.ink,x:n.x,y:n.y,r:20)
                 if let pt=try FreeSVGStudio.FigureGuide.locate(m,full:full,without:control,w:w,h:h) {
@@ -49,6 +57,7 @@ actor ArtStudioRender {
             }
         }
         failed.formUnion(proof.failures(hits,w:w,h:h));failed.formUnion(draft.plan.street?.materialFaults(colors,reference:reference) ?? [])
+        failed.formUnion(draft.plan.lake?.relations(colors,probes:terrain) ?? [])
         return (failed.sorted(),colors)
     }
     func thumbnail(_ rough:ArtStudio.Rough,kind:ArtStudio.Kind,id:String)throws->Data {
@@ -220,7 +229,7 @@ extension AppModel {
                 } else {
                     status("定稿 "+option.rawValue+" · 将选中的构图、色块和原始轮廓作为三遍精制作画依据")
                     let guide=try selected.rough.drawingGuide(),kind=ideas.kind
-                    let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(kind),ideas.brief+"\nCanvas \(kind.width)×\(kind.height).\n"+guide) {try $0.validate(staged:true,canvas:(kind.width,kind.height));guard $0.street==nil else {throw ArtStudio.Problem("比稿定稿不能自行升级为空间母版。")}}
+                    let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(kind),ideas.brief+"\nCanvas \(kind.width)×\(kind.height).\n"+guide) {try $0.validate(staged:true,canvas:(kind.width,kind.height));guard $0.street==nil,$0.lake==nil else {throw ArtStudio.Problem("比稿定稿不能自行升级为空间母版。")}}
                     try gate();try store.unchanged()
                     draft=try ArtStudio.Draft(kind:kind,brief:ideas.brief,plan:plan,scope:scope,model:model,review:visual,staged:true)
                     draft.design=selected;try file.write(draft)
@@ -266,6 +275,23 @@ extension AppModel {
                     try session.start(draft,layout:layout)
                     status("角色转面 · "+to.label+"，三遍共 "+String(plan.parts.count*3)+" 次绘画，另计可选审片与必要返修。")
                 }
+            case let .lake(brief):
+                guard let studyStyle,visual else {throw ArtStudio.Problem("湖山原画须从原生边画边看入口单独授权。")}
+                if file.previous != nil {
+                    let saved=try file.load()
+                    guard saved.complete,!saved.needsVisualPass,saved.publishedHandle != document else {throw ArtStudio.Problem("请在新的空白任务开稿，不覆盖现有母版。")}
+                }
+                let sys=ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(.environment)+"\n"+ArtStudio.Lake.contract
+                var plan=try await ask(ArtStudio.Plan.self,sys,brief+"\nPinned project style: "+studyStyle) {value in
+                    try value.validate(staged:true,canvas:(1600,900))
+                    guard value.street==nil,value.proof==nil,let lake=value.lake else {throw ArtStudio.Problem("缺少湖山世界位置和水面，或模型自行提供了投影。")}
+                    try lake.validate(value)
+                }
+                guard let lake=plan.lake else {throw ArtStudio.Problem("没有可测的湖山构图。")}
+                plan.proof=lake.route
+                draft=try .init(kind:.environment,brief:brief,plan:plan,scope:scope,model:model,review:true,staged:true)
+                draft.study = .init(style:studyStyle);try file.write(draft)
+                status("已锁定三层地貌、雾色与水平湖面，开始原生三遍绘制")
             case let .street(brief),let .litStreet(brief):
                 let lit:Bool;if case .litStreet=command {lit=true} else {lit=false}
                 guard let studyStyle,visual else {throw ArtStudio.Problem("请从三遍精制的「原生边画边看并精修」为本次建筑空间原画单独授权。")}
@@ -276,7 +302,7 @@ extension AppModel {
                 let sys=ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(.environment)+"\n"+ArtStudio.Street.contract+(lit ? "\n"+ArtStudio.Street.sunContract:"")
                 var plan=try await ask(ArtStudio.Plan.self,sys,brief+"\nPinned project style: "+studyStyle) {value in
                     try value.validate(staged:true,canvas:(1600,900))
-                    guard value.proof==nil,let scene=value.street,scene.camera.angle==nil,(scene.sun != nil)==lit else {throw ArtStudio.Problem("缺少可投影的建筑空间约定，或模型自行提供了投影。")}
+                    guard value.proof==nil,value.lake==nil,let scene=value.street,scene.camera.angle==nil,(scene.sun != nil)==lit else {throw ArtStudio.Problem("缺少可投影的建筑空间约定，或模型自行提供了投影。")}
                     try scene.validate(value)
                 }
                 guard let scene=plan.street else {throw ArtStudio.Problem("无建筑空间约定。")}
@@ -329,7 +355,7 @@ extension AppModel {
                 let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:staged)+"\n"+ArtStudio.atelier(kind)+guide,
                                        "\(kind.title), canvas \(kind.width)×\(kind.height).\n"+brief+pinned) { value in
                     try value.validate(staged:staged,canvas:(kind.width,kind.height))
-                    guard value.street==nil else {throw ArtStudio.Problem("建筑空间约定需专用入口。")}
+                    guard value.street==nil,value.lake==nil else {throw ArtStudio.Problem("建筑空间约定需专用入口。")}
                     if studyStyle != nil {guard let proof=value.proof else {throw ArtStudio.Problem("原生观察计划缺少结构约定。")};try proof.validate(kind,value.parts)}
                     else if value.proof != nil {throw ArtStudio.Problem("普通原画不能自行升级为原生观察稿。")}
                 }
@@ -354,7 +380,7 @@ extension AppModel {
             }
             if manual != nil,draft.study != nil {
                 guard draft.publishedHandle != nil else {throw ArtStudio.Problem("尚未通过观察复检，不能从未发布候选稿派生普通返修。")}
-                if draft.plan.street != nil {draft=try draft.detachedStreet()}
+                if draft.plan.street != nil || draft.plan.lake != nil {draft=try draft.detachedStreet()}
                 draft.study=nil // manual derivative of approved original, never inherits study permission or certification
             }
             guard draft.study?.style==studyStyle else {throw ArtStudio.Problem("续画观察稿须从专用入口重新确认开稿时的相同画风；普通草稿请使用原入口。")}
@@ -381,13 +407,16 @@ extension AppModel {
                     let failed=try await worker.measurement(current,reference:cameraReference).0;try gate()
                     var target=focus
                     if prior==nil,let index=failed.first {
-                        let v=current.plan.street?.finding(index) ?? proof.finding(index,kind:current.kind)
+                        let v=current.plan.street?.finding(index) ?? current.plan.lake?.finding(index) ?? proof.finding(index,kind:current.kind)
                         if let part=current.plan.parts.first(where:{$0.id==v.target}) {target=try v.correction(for:part).0}
                     }
                     let rect=ArtStudio.StudyWindow(focus:target,width:current.kind.width,height:current.kind.height)
                     let pics=try await worker.pictures(current,details:[target]);try gate()
                     var text=current.brief+styleNote+"\nLocked layout: "+String(decoding:try JSONEncoder().encode(current.plan),as:UTF8.self)
                     text+="\nImage 1 = complete native composite; image 2 = native crop "+rect.label+". Local geometry tests failed node indices: "+failed.map(String.init).joined(separator:",")+". These are not semantic recognition. Reject locator dots, accidental edges, anatomy or perspective errors. Inspect the whole for regressions."
+                    if let lake=current.plan.lake {
+                        text+="\nInspect actual ridgelines and negative space; validate atmospheric depth, consistent facet lighting and reflected contours in the water. Reject locator dots, flat diagram triangles and a single screen-space flip. Sample findings: "+failed.prefix(4).compactMap{lake.finding($0)}.map{($0.target ?? "")+": "+($0.observation ?? "")}.joined(separator:"; ")
+                    }
                     if let scene=current.plan.street {
                         text+="\nCamera: "+scene.lensGuide+" Inspect eaves, trim contact and matching illuminated planes. Projected failed samples: "+failed.prefix(4).compactMap{scene.finding($0)}.map{($0.target ?? "")+" @ "+String($0.x ?? 0)+"%,"+String($0.y ?? 0)+"%: "+($0.observation ?? "")}.joined(separator:"; ")
                     }
@@ -490,7 +519,7 @@ extension AppModel {
             if let destination=docID {
                 do { var sidecar=try ArtDraftFile(document:destination,task:activeChatSessionID);try sidecar.write(final);attached=true } catch { }
             }
-            assistantNote("已另存可编辑原画「"+final.plan.name+"」，原画布未覆盖；"+(final.study != nil ? "已通过锁定结构及整图/局部观察复检。" : (visual ? "已完成全图和局部抽查。" : "未向模型发送图片。"))+(attached ? "\n保留原笔迹：原画补笔：部件ID：要求；整件重绘：原画返修：部件ID：要求。逐笔修型：原画修型：部件ID：具体意见（选笔＋改笔，通常两次请求）。均从原创母版另存，不读取手工改稿。\n部件："+final.master.partIDs.joined(separator:"、") : "\n返修草稿未能附到新工程，原画图层已保存。")+(released ? "" : "\n来源任务的状态已变化，未覆盖其草稿。"))
+            assistantNote("已另存可编辑原画「"+final.plan.name+"」，原画布未覆盖；"+(final.study != nil ? (final.plan.lake != nil ? "已抽查三层地貌空气色与两层静水倒影，并完成整图复检。":"已通过锁定结构及整图/局部观察复检。") : (visual ? "已完成全图和局部抽查。" : "未向模型发送图片。"))+(attached ? "\n保留原笔迹：原画补笔：部件ID：要求；整件重绘：原画返修：部件ID：要求。逐笔修型：原画修型：部件ID：具体意见（选笔＋改笔，通常两次请求）。均从原创母版另存，不读取手工改稿。\n部件："+final.master.partIDs.joined(separator:"、") : "\n返修草稿未能附到新工程，原画图层已保存。")+(released ? "" : "\n来源任务的状态已变化，未覆盖其草稿。"))
         } catch {
             if documentEpoch==epoch,activeChatSessionID==task {
                 let problem=(error as? ArtStudio.Problem)?.message ?? (error as? ArtTurn.Fault)?.note ?? (error as? FilmRequestError)?.localizedDescription

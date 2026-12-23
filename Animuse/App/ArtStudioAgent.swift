@@ -8,10 +8,14 @@ enum ArtStudio {
         var height: Int { self == .actor ? 1600 : 900 }
     }
     enum Command: Equatable {
-        case street(String),litStreet(String),shift(Bool),oblique(StreetAngle) // true = move camera right
+        case lake(String),street(String),litStreet(String),shift(Bool),oblique(StreetAngle) // true = move camera right
         case ideas(Kind,String),showIdeas,choose(Option,UUID),view(ArtTurn.Angle,ArtTurn.Angle), start(Kind,String), staged(Kind,String), resume, repair(String,String), append(String,String), reshape(String,String), invalid
         static func parse(_ input: String) -> Self? {
             let s=input.trimmingCharacters(in:.whitespacesAndNewlines)
+            for prefix in ["湖山原画：","湖山原画:"] where s.hasPrefix(prefix) {
+                let brief=String(s.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
+                return brief.isEmpty || brief.utf8.count>4800 ? .invalid:.lake(brief)
+            }
             if s=="环境换机位：斜俯" {return .oblique(.high)}
             if s=="环境换机位：斜仰" {return .oblique(.low)}
             for prefix in ["光影建筑原画：","光影建筑原画:"] where s.hasPrefix(prefix) {
@@ -81,6 +85,7 @@ enum ArtStudio {
         var seams:[NativeArtSeam]? = nil
         var proof:StudyGuide? = nil
         var street:Street? = nil
+        var lake:Lake? = nil
         func validate(staged:Bool=false,canvas:(Int,Int)?=nil) throws {
             func clean(_ text:String,_ bytes:Int) -> Bool {
                 !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && text.utf8.count <= bytes
@@ -137,6 +142,10 @@ enum ArtStudio {
         }
         func validate(scope:UUID,model:String) throws {
             try plan.validate(staged:refinementCursor != nil,canvas:(kind.width,kind.height))
+            if let lake=plan.lake {
+                guard kind == .environment,plan.street==nil,alternate==nil,study != nil,needsVisualPass || (study?.reviews ?? 0)>0 else {throw Problem("湖山空间母版与任务类型或授权不符。")}
+                try lake.validate(plan);guard plan.proof==lake.route else {throw Problem("湖山锚点不是锁定镜头的投影。")}
+            }
             if let street=plan.street {guard kind == .environment,study != nil,street.camera.angle==alternate?.angle,needsVisualPass || (study?.reviews ?? 0)>0 else {throw Problem("空间稿缺少单独观察凭据。")};try street.validate(plan);guard plan.proof==street.route else {throw Problem("画面结构与锁定机位不符。")}}
             if alternate != nil && plan.street==nil {throw Problem("换机位缺少母版场景。")}
             if let study {guard refinementCursor != nil,study.valid,let proof=plan.proof else {throw Problem("原生观察稿缺少有效预算或结构约定。")};try proof.validate(kind,plan.parts)}
@@ -180,6 +189,7 @@ enum ArtStudio {
                        "Art direction and layout: "+String(decoding:data,as:UTF8.self),
                        "Paint exactly ONE native vector block with id "+part.id+"; use the whole shared coordinate system.",
                        "Target part: "+part.name+". "+part.direction]
+            if let lake=plan.lake {lines.append(lake.sheet(part.id))}
             if let street=plan.street {lines.append(street.sheet(part.id));lines.append(street.lensGuide);if let light=street.lightSheet(part.id) {lines.append(light)}}
             if let design { lines.append(try design.rough.drawingGuide()) }
             if let seams=plan.seams,!seams.isEmpty {
@@ -300,7 +310,7 @@ enum ArtStudio {
 
 extension ArtStudio {
     static func canStudy(_ command:Command?) -> Bool {
-        if case .street?=command {return true};if case .litStreet?=command {return true};if command?.cameraMove != nil {return true}
+        if case .lake?=command {return true};if case .street?=command {return true};if case .litStreet?=command {return true};if command?.cameraMove != nil {return true}
         switch command {case .staged?,.resume?:return true;default:return false}
     }
     struct StudyLedger:Codable {
@@ -589,7 +599,7 @@ extension ArtStudio.Street {
 
 extension ArtStudio.Draft {
     func detachedStreet()throws->Self {
-        var plain=plan;plain.street=nil;plain.proof=nil
+        var plain=plan;plain.street=nil;plain.lake=nil;plain.proof=nil
         var copy=try Self(kind:kind,brief:brief,plan:plain,scope:scope,model:model,review:needsVisualPass,staged:refinementCursor != nil)
         copy.master=master;copy.refinementCursor=refinementCursor;copy.design=design;copy.publishedDocument=publishedDocument
         return copy

@@ -217,6 +217,8 @@ import Foundation
         center[((spot.y+spot.h)*400+spot.x+1)*4]=8
         try await rejects {try spot.verify(empty,center,width:400,height:400)}
         checks += try streetCases()
+        checks += try lakeCases()
+        checks += try await lakeRepair()
         checks += try TurnSuite.run()
         checks += try await RevisionSuite.run()
         checks += try await RevisionSuite.designs()
@@ -285,5 +287,67 @@ extension Suite {
         var inverted=sunlight;inverted[53]=sunlight[54]
         try ok(lit.materialFaults(inverted,reference:sunlight).contains(56),"flat or inverted measured first shadow rejected")
         return n
+    }
+}
+
+extension Suite {
+    static func lakeCases()throws->Int {
+        typealias Study=ArtStudio;typealias Basin=Study.Lake
+        let lake=try JSONDecoder().decode(Basin.self,from:Data(contentsOf:URL(fileURLWithPath:"ArtStudioTests/lake-fixture.json")))
+        let parts=lake.sets.map{Study.Part(id:$0.part,name:$0.part,direction:"model-authored terrain",x:40,y:40)}
+        var plan=Study.Plan(name:"Lake",look:"haze and rock planes",palette:[lake.haze,lake.water.color],parts:parts)
+        plan.lake=lake;plan.proof=lake.route;try lake.validate(plan)
+        var n=0;func ok(_ v:Bool,_ m:String)throws {guard v else {throw Study.Problem("lake: "+m)};n+=1}
+        try ok(Study.Command.parse("湖山原画：山谷") == .lake("山谷") && Study.canStudy(.lake("山谷")),"real user command and separate study route")
+        let ps=lake.probes
+        try ok(ps.count==64 && Set(ps.map(\.key)).count==ps.count && Set(ps.map(\.part))==Set(parts.map(\.id)),"no extra owners or controls for lake")
+        for a in [lake.far,lake.middle] {
+            let s=lake.line(a),r=lake.line(a,true),shore=lake.project(0,0,a.z).y
+            try ok(zip(s,r).allSatisfy{pair in abs(pair.0.x-pair.1.x)<0.00001 && abs(pair.0.y+pair.1.y-2*shore)<0.00001},"world height reflection, not flip about optical horizon")
+        }
+        var colors=[Int:Basin.RGB]()
+        for (i,q) in ps.enumerated() where q.normal==nil {colors[i]=Basin.RGB.parse(q.ink)}
+        try ok(lake.relations(colors,probes:ps).isEmpty,"original and water pigments agree with measured depth progression")
+        let source=ps.firstIndex{$0.key=="1sp1"}!,target=ps.firstIndex{$0.key=="1mp1"}!
+        var raw=colors;raw[target]=colors[source]
+        try ok(lake.relations(raw,probes:ps).contains(target+3) && lake.finding(target+3)?.target==lake.bank.part,"wrong mirror colour targets water not original hill")
+        let flatA=ps.firstIndex{$0.key=="2sp2"}!,flatB=ps.firstIndex{$0.key=="2sp3"}!
+        raw=colors;raw[flatA]=colors[ps.firstIndex{$0.key=="2sp0"}!];raw[flatB]=raw[flatA]
+        try ok(lake.relations(raw,probes:ps).contains(flatA+3),"flat bank cannot pass on pigment declarations")
+        let data=try JSONEncoder().encode(lake)
+        var json=try JSONSerialization.jsonObject(with:data) as! [String:Any],water=json["water"] as! [String:Any]
+        water["near"]=145;json["water"]=water
+        let shallow=try JSONDecoder().decode(Basin.self,from:JSONSerialization.data(withJSONObject:json))
+        do {try shallow.validate(plan);throw NSError(domain:"bad fixture accepted",code:1)} catch is Study.Problem {n+=1}
+        return n
+    }
+}
+
+extension Suite {
+    // Exercise the exact native study transaction with a local reflection fault and a falsely
+    // approving scripted reviewer. Native rendered evidence is independently covered in hosted tests.
+    @MainActor static func lakeRepair()async throws->Int {
+        typealias A=ArtStudio
+        let lake=try JSONDecoder().decode(A.Lake.self,from:Data(contentsOf:URL(fileURLWithPath:"ArtStudioTests/lake-fixture.json")))
+        let parts=lake.sets.map{A.Part(id:$0.part,name:$0.part,direction:"terrain",x:50,y:50)}
+        var plan=A.Plan(name:"Lake",look:"haze",palette:[lake.haze,lake.water.color],parts:parts)
+        plan.lake=lake;plan.proof=lake.route
+        var base=try A.Draft(kind:.environment,brief:"lake",plan:plan,scope:UUID(),model:"mock",review:true,staged:true)
+        func block(_ id:String,_ ink:String)throws->NativeArtMaster.Block {
+            let obj:[String:Any]=["id":id,"name":id,"marks":[["path":"M 100 100 L 260 100 L 260 220 Z","fill":ink]]]
+            return try NativeArtMaster.decodeBlock(JSONSerialization.data(withJSONObject:obj))
+        }
+        for p in parts {try base.accept(block(p.id,"#408080"),part:p,replacing:false)}
+        base.refinementCursor=6;base.study = .init(style:"")
+        let id=lake.probes.firstIndex{$0.key=="1mp1"}!+3
+        var repairs=[String](),saved=[A.Draft](),protected=0
+        let hooks=A.StudyHooks(observe:{_,_ in throw A.Problem("unexpected observed paint")},review:{_,_,prior in
+            (.init(verdict:.init(approved:true),priorFixed:prior==nil ? nil:true),prior==nil ? [id]:[])
+        },protect:{_,_,_ in protected+=1})
+        let done=try await A.run(base,visual:true,studyHooks:hooks,checked:{},paint:{_,_,_ in throw A.Problem("unexpected base repaint")},sculptor:{d,p,_ in
+            repairs.append(p.id);var next=d;try next.accept(block(p.id,"#506080"),part:p,replacing:true);return next
+        },preview:{_,_ in},inspect:{_,_ in throw A.Problem("unexpected ordinary review")},checkpoint:{saved.append($0)},status:{_ in})
+        guard repairs==[lake.bank.part],protected==1,done.study?.reviews==2,!done.needsVisualPass,saved.allSatisfy({$0.master==base.master}) else {throw A.Problem("Lake targeted retake or rollback regression")}
+        return 1
     }
 }
