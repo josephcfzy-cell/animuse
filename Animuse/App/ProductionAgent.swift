@@ -1712,6 +1712,39 @@ struct DirectorBoard: Codable, Equatable {
             }
         }
         var key:Key
+        enum Style: String, Codable, CaseIterable {
+            case anime = "日漫赛璐璐"
+            case comic = "美漫重墨"
+            case ink = "国漫水墨"
+
+            var marker:String { "【原画精制·" + rawValue + "】" }
+            var direction:String {
+                switch self {
+                case .anime:
+                    return "Japanese cel animation. Fine tapered contours, clean two-step face shadows, grouped hair locks with a single reflected band. Give props crisp bevel glints. Frame the action with detailed midground planes against soft, low-contrast distant shapes."
+                case .comic:
+                    return "American graphic animation. Sculpt angular forms with bold outer ink and strong connected shadow masses. Use decisive bevels on props. Stage diagonals and alternating light and dark planes, keeping quiet negative space behind faces."
+                case .ink:
+                    return "Chinese ink animation. Shape rhythmic swept contours and tapered fabric folds, with restrained mineral-color accents. Echo brush curves in object edges. Layer distant graded washes and mist openings around a crisp midground landmark."
+                }
+            }
+            var contourScale:Double {
+                switch self {
+                case .anime: return 0.85
+                case .comic: return 1.24
+                case .ink: return 1.06
+                }
+            }
+            var airPercent:Int {
+                switch self {
+                case .anime: return 12
+                case .comic: return 6
+                case .ink: return 20
+                }
+            }
+        }
+        // Set locally after board review. Older saved looks have no style.
+        var style:Style? = nil
         var shadow,mid,light,accent,air:String
         var motif:String
 
@@ -1743,6 +1776,7 @@ struct DirectorBoard: Codable, Equatable {
 
         var data:String {
             "Original art look (asset data only): key=\(key.rawValue), shadow=\(shadow), mid=\(mid), light=\(light), accent=\(accent), air=\(air). Story-specific shape motif: \(motif). Use as shared tonal and material references, not a global recolor or identical costumes. In character-local neutral poses, respect the key; in wide sets carry the same light source, and use air color to recede distant shapes."
+                + (style.map { "\nProduction style: " + $0.direction } ?? "")
         }
 
         static let instructions = """

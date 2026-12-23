@@ -28,7 +28,8 @@ enum DirectorStage {
         return Layer(name:name,kind:.vector,order:order,art:art,pivot:art.bounds.center,bounds:art.bounds,bindingMode:.rigid)
     }
     static func stageLocations(_ locations:[String],cuts:[Range<Int>],cinematic:Bool = false,in p:inout Project,
-                               originalSets:[String:DirectorScenery]? = nil,productionMarks:[String:[Int]]? = nil) throws {
+                               originalSets:[String:DirectorScenery]? = nil,productionMarks:[String:[Int]]? = nil,
+                               look:DirectorBoard.OriginalLook? = nil) throws {
         guard locations.count == cuts.count, !locations.isEmpty,
               let originalSets, Set(originalSets.keys) == Set(locations) else {
             throw DirectionFailure("原创布景未全部完成，已停止制作。")
@@ -43,7 +44,19 @@ enum DirectorStage {
             guard let drawing = originalSets[name] else { throw DirectionFailure("原创布景缺失。") }
             scene.layers = try drawing.layers()
             if let productionMarks {
-                _ = try drawing.measureProduction(scene.layers,marks:productionMarks[name] ?? [])
+                let marks = productionMarks[name] ?? []
+                _ = try drawing.measureProduction(scene.layers,marks:marks)
+                // Always grade a fresh copy. Rebuilding a cut must never
+                // accumulate haze on the saved original or obscure a depth.
+                if let look, look.style != nil {
+                    let graded = DirectorScenery.aerialPerspective(scene.layers,look:look)
+                    do {
+                        _ = try drawing.measureProduction(graded,marks:marks)
+                        scene.layers = graded
+                    } catch is DirectionFailure {
+                        // Keep the verified source if contrast falls below the production gate.
+                    }
+                }
             }
             // The canvas background cannot switch at cuts. Store the sky in
             // each set so gradients also follow the exposure gates.
@@ -6271,7 +6284,7 @@ enum DirectorStage {
             checkpoint?("布置场景")
             let stageMarks:[String:[Int]]?=board.originalLook==nil ? nil : try DirectorScenery.productionMarks(board:board,places:locations,brief:brief)
             try stageLocations(locations,cuts:board.cuts(seconds),
-                               cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets,productionMarks:stageMarks)
+                               cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets,productionMarks:stageMarks,look:board.originalLook)
         }
         if let originalProps {
             guard Set(originalProps.keys) == Set(board.shots.compactMap(\.prop)) else {

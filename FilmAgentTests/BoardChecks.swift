@@ -478,7 +478,49 @@ extension FilmAgentTests {
         FilmFixture.reset()
     }
 
+    private static func originalStyleChecks() throws {
+        let story="小说成片：她指着纸上的【原画精制·国漫水墨】，轻轻点头。"
+        var draft=story+"\n"+FilmAgentStory.lockedAdaptationMarker+"\n"+DirectorVisualConsent.marker
+        var look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#102030",mid:"#708090",
+            light:"#F0F8FF",accent:"#EB3020",air:"#FFFFFF",motif:"斜切的竹叶")
+        try look.checked()
+        let shape=VectorShape(fillHex:"#000000",commands:Shapes.rect(Rect(minX:0,minY:0,maxX:50,maxY:50)),
+                              gradient:Gradient(fromHex:"#000000",toHex:"#FFFFFF"))
+        var far=DirectorStage.vector("山",[shape],-5)
+        far.tags.append("film-design-depth:far")
+        let mid=DirectorStage.vector("桥",[shape],-4)
+        let original=[far,mid]
+        let plain=DirectorScenery.aerialPerspective(original,look:look)
+        check(plain[0].art==far.art,"legacy palette is unchanged")
+        let samples:[(FilmAgentStory.FilmStyle,String)] = [
+            (.anime,"#1F1F1F"),(.comic,"#0F0F0F"),(.ink,"#333333")
+        ]
+        for (style,expected) in samples {
+            draft=FilmAgentStory.addingProductionControl(style.marker,to:draft)
+            let consent=DirectorVisualConsent.split(draft)
+            let controls=FilmAgentStory.productionControls(consent.story)
+            check(consent.enabled && controls.lockAdaptation && controls.originalArt && controls.style==style &&
+                  controls.story==story && !controls.reuseCast,"style replacement preserves prose and controls")
+            check(draft==story+"\n"+FilmAgentStory.lockedAdaptationMarker+"\n"+style.marker+"\n"+DirectorVisualConsent.marker,
+                  "only one trailing style")
+            look.style=style
+            let saved=try PropertyListEncoder().encode(look)
+            let restored=try PropertyListDecoder().decode(DirectorBoard.OriginalLook.self,from:saved)
+            check(restored==look && restored.data.contains(style.direction),"saved asset direction")
+            let graded=DirectorScenery.aerialPerspective(original,look:restored)
+            let paint=graded[0].art?.shapes.first
+            check(paint?.fillHex==expected && paint?.gradient?.fromHex==expected &&
+                  paint?.gradient?.toHex=="#FFFFFF" && graded[1].art==mid.art,"only far paint recedes")
+        }
+        let reset=FilmAgentStory.addingProductionControl(FilmAgentStory.originalArtMarker,to:draft)
+        let parsed=FilmAgentStory.productionControls(DirectorVisualConsent.split(reset).story)
+        check(parsed.style==nil && parsed.originalArt && parsed.story==story,"restore story direction")
+        let standalone=FilmAgentStory.addingProductionControl(FilmAgentStory.FilmStyle.ink.marker,to:story)
+        check(!DirectorVisualConsent.split(standalone).enabled,"style cannot enable uploads")
+    }
+
     static func boardChecks() async throws {
+        try originalStyleChecks()
         try await colourRelayChecks()
         try await timedGestureChecks()
         try await handshakeBeatChecks()

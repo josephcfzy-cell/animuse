@@ -2875,7 +2875,8 @@ struct DirectorDrawing:Decodable {
                 let color=leg ? "#202531" : DirectorCelPaint.colour((0..<3).map {
                     (rgb[$0]*24+shadow[$0]*42)/100
                 })
-                let weight=finger ? min(0.76,scale*0.48) : scale
+                let contour=min(1.8,scale*(look.style?.contourScale ?? 1))
+                let weight=finger ? min(0.76,scale*0.48) : contour
                 let nearby=painter.filter {
                     $0.bounds.maxX>=box.minX-3 && $0.bounds.minX<=box.maxX+3 &&
                         $0.bounds.maxY>=box.minY-3 && $0.bounds.minY<=box.maxY+3
@@ -3825,7 +3826,7 @@ struct DirectorScenery: Codable, Sendable {
     static let instructions = """
     Draw one ORIGINAL production background for the supplied story and location. Return strict JSON only.
     {"background":"334455","pieces":[{"name":"distant architecture","paths":["8899AA M 0 0 L 1920 0 L 1920 450 L 0 450 Z"]}]}
-    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, actor floor near y=790. Compose story-specific architecture, terrain, props, depth, lighting and shadows; do not include actors, captions or generic placeholder objects. Use distinct silhouettes and rich lighting. Keep the actor area clear. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places small edge framing or low foreground silhouettes in front of actors. Do not cover faces or the main action; foreground must be narrow at one side or low along the bottom. For an actual opening in a foreground piece (a window, railing or foliage gaps), optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha. For actual tinted glass or mist, optional piece "opacity" is an integer from 10 to 100 percent. Apply it to the whole piece so overlapping paths share one translucent sheet. Omit it for opaque art. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
+    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, actor floor near y=790 unless specific foot marks provide a different floor. Compose story-specific architecture, terrain, props, depth, lighting and shadows; do not include actors, captions or generic placeholder objects. Use distinct silhouettes and rich lighting. Keep the actor area clear. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places small edge framing or low foreground silhouettes in front of actors. Do not cover faces or the main action; foreground must be narrow at one side or low along the bottom. For an actual opening in a foreground piece (a window, railing or foliage gaps), optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha. For actual tinted glass or mist, optional piece "opacity" is an integer from 10 to 100 percent. Apply it to the whole piece so overlapping paths share one translucent sheet. Omit it for opaque art. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
     """
     struct FocusLayers: Sendable {
         var foreground = Set<String>()
@@ -4097,6 +4098,35 @@ extension DirectorScenery {
             }
         }
         return values.mapValues { $0.sorted() }
+    }
+
+    static func aerialPerspective(_ layers:[Layer],look:DirectorBoard.OriginalLook) -> [Layer] {
+        guard let percent=look.style?.airPercent,let air=DirectorCelPaint.rgb(look.air) else { return layers }
+        func mix(_ hex:String) -> String {
+            guard let rgb=DirectorCelPaint.rgb(hex) else { return hex }
+            let channels=(0..<3).map { i in
+                (rgb[i]*(100-percent) + air[i]*percent + 50)/100
+            }
+            return DirectorCelPaint.colour(channels)
+        }
+        var result=layers
+        for i in result.indices where result[i].tags.contains("film-design-depth:far") {
+            guard var art=result[i].art else { continue }
+            for j in art.shapes.indices {
+                var shape=art.shapes[j]
+                // Generated sets use opaque fills and two-stop gradients.
+                if var gradient=shape.gradient {
+                    guard gradient.stops == nil else { continue }
+                    gradient.fromHex=mix(gradient.fromHex)
+                    gradient.toHex=mix(gradient.toHex)
+                    shape.gradient=gradient
+                }
+                shape.fillHex=mix(shape.fillHex)
+                art.shapes[j]=shape
+            }
+            result[i].art=art
+        }
+        return result
     }
 
     func productionEvidence(marks:[Int],requiresFocusForeground:Bool = false,

@@ -646,10 +646,19 @@ struct ChatView: View {
                 } label: { Label("审阅与修正镜头",systemImage:"checkmark.rectangle.stack") }
                 .disabled(sending || vm.exportTask != nil)
             }
-            Button {
-                prepareMenuAction()
-                let text = ChatStoryAction.movie(vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines))
-                vm.chatDraft = FilmAgentStory.addingProductionControl(FilmAgentStory.originalArtMarker,to:text)
+            Menu {
+                Button("随故事设定") {
+                    prepareMenuAction()
+                    let text = ChatStoryAction.movie(vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines))
+                    vm.chatDraft = FilmAgentStory.addingProductionControl(FilmAgentStory.originalArtMarker,to:text)
+                }
+                ForEach(FilmAgentStory.FilmStyle.allCases,id:\.rawValue) { style in
+                    Button(style.rawValue) {
+                        prepareMenuAction()
+                        let text = ChatStoryAction.movie(vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines))
+                        vm.chatDraft = FilmAgentStory.addingProductionControl(style.marker,to:text)
+                    }
+                }
             } label: { Label("原画精制 · 从零绘制",systemImage:"paintpalette") }
             .disabled(!canSubmit || !attachments.isEmpty || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             Button {

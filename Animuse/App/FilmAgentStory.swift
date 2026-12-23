@@ -1657,25 +1657,41 @@ enum FilmAgentStory {
     static let lockedAdaptationMarker = "【锁定原文分镜】"
     static let originalArtMarker = "【原画精制】"
 
-    static func productionControls(_ raw:String) -> (story:String,reuseCast:Bool,lockAdaptation:Bool,originalArt:Bool) {
+    typealias FilmStyle = DirectorBoard.OriginalLook.Style
+
+    static func productionControls(_ raw:String) -> (story:String,reuseCast:Bool,lockAdaptation:Bool,originalArt:Bool,style:FilmStyle?) {
+        var style:FilmStyle?
         var lines = raw.components(separatedBy:"\n")
         var cast = false, locked = false, originalArt = false
         while let last = lines.last?.trimmingCharacters(in:.whitespacesAndNewlines) {
             if last == reuseCastMarker { cast = true }
             else if last == lockedAdaptationMarker { locked = true }
             else if last == originalArtMarker { originalArt = true }
+            else if let selected = FilmStyle.allCases.first(where:{ $0.marker == last }) {
+                if !originalArt { style = selected }
+                originalArt = true
+            }
             else { break }
             lines.removeLast()
         }
-        return (lines.joined(separator:"\n"),cast,locked,originalArt)
+        return (lines.joined(separator:"\n"),cast,locked,originalArt,style)
     }
 
     static func addingProductionControl(_ marker:String,to raw:String) -> String {
         let consent = DirectorVisualConsent.split(raw)
         let controls=productionControls(consent.story)
+        if marker == originalArtMarker || FilmStyle.allCases.contains(where:{ $0.marker == marker }) {
+            // Replace only terminal art choices. Keep the story, timing lock
+            // and separate visual review consent intact.
+            var lines = [controls.story]
+            if controls.reuseCast { lines.append(reuseCastMarker) }
+            if controls.lockAdaptation { lines.append(lockedAdaptationMarker) }
+            lines.append(marker)
+            if consent.enabled { lines.append(DirectorVisualConsent.marker) }
+            return lines.joined(separator:"\n")
+        }
         if (marker == reuseCastMarker && controls.reuseCast) ||
-            (marker == lockedAdaptationMarker && controls.lockAdaptation) ||
-            (marker == originalArtMarker && controls.originalArt) { return raw }
+            (marker == lockedAdaptationMarker && controls.lockAdaptation) { return raw }
         let body = consent.story + "\n" + marker
         return consent.enabled ? body + "\n" + DirectorVisualConsent.marker : body
     }
