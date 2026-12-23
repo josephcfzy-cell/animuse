@@ -66,7 +66,7 @@ actor ArtStudioRender {
     func headEvidence(_ d:ArtStudio.Draft,_ head:ArtStudio.HeadChart)throws->[Int] {
         try inspectHead(d,head).faults
     }
-    func inspectHead(_ d:ArtStudio.Draft,_ head:ArtStudio.HeadChart)throws->(faults:[Int],editable:Set<String>) {
+    func inspectHead(_ d:ArtStudio.Draft,_ head:ArtStudio.HeadChart)throws->(faults:[Int],editable:Set<String>,tonal:Set<ArtStudio.FaceLight.Site>) {
         try head.check(d.plan)
         let p=try d.master.project()
         guard let index=p.layers.firstIndex(where:{$0.tags.contains("art-part:"+head.part)}),
@@ -94,10 +94,28 @@ actor ArtStudioRender {
         surface.layers.removeAll{!keep.contains($0.id)}
         let silhouette=try frame(surface,w:w,h:h)
         var failed=Set(ArtStudio.headFaults(head,hits:hits))
+        var tonal=Set<ArtStudio.FaceLight.Site>()
+        if let light=head.relief {
+            // Base control retains the original pigment, geometry and mask. Each
+            // small plane gets its own ablation: similar hair or a neighbouring
+            // red cheek cannot serve as evidence for an entirely hidden nose.
+            var flat=p,baseShapes=art.shapes
+            guard baseShapes[0].gradient != nil,let pigment=block.marks[0].fill else {throw ArtStudio.Problem("缺少原面部底色，不能核实面部体积光。")}
+            baseShapes[0].gradient=nil;baseShapes[0].fillHex=pigment
+            flat.layers[index].art=VectorArt(shapes:baseShapes)
+            let broad=try ArtStudio.visibleFaceTone(full,frame(flat,w:w,h:h),w:w,h:h,chart:head)
+            for ix in light.sites.indices {
+                try Task.checkCancellation()
+                let n=head.reliefStart+ix
+                guard block.marks[n].gradient?.kind=="radial",block.marks[n].path != nil else {throw ArtStudio.Problem("约定的面部体积面不再可分离。")}
+                if try ArtStudio.visibleFaceTone(full,without(n..<(n+1)),w:w,h:h,chart:head) {tonal.insert(light.sites[ix])}
+            }
+            if !broad || tonal.count<2 {failed.insert(125)}
+        }
         if !ArtStudio.supportsHead(head,surface:silhouette,w:w,h:h) {failed.insert(100)}
         guard renderer?.setupError==nil else {throw ArtStudio.Problem("头部实画分层核对失败。")}
         let known=head.bands.filter{b in b.role != "head" && hits[b.role] != nil && (!b.role.hasSuffix("Eye") || b.range.count != 4 || hits[b.role+"Pupil"] != nil)}
-        return (failed.sorted(),Set(known.map(\.role)))
+        return (failed.sorted(),Set(known.map(\.role)),tonal)
     }
     /// Local regression: moving the faulty feature cannot paint over a previously
     /// visible unselected brow, eye, nose or lip, even within the authorised square.
@@ -109,6 +127,7 @@ actor ArtStudioRender {
         var ctrl=src;ctrl.layers[i].art=VectorArt(shapes:art.shapes.enumerated().compactMap{omit.contains($0.offset) ? nil:$0.element})
         let a=try frame(src,w:w,h:h),b=try frame(dst,w:w,h:h),off=try frame(ctrl,w:w,h:h)
         try window.verify(a,b,width:w,height:h)
+        if moving.isEmpty,head.relief != nil,!(try ArtStudio.visibleFaceTone(a,b,w:w,h:h,chart:head)) {throw ArtStudio.Problem("局部浓淡变化没有实画证据；保留原版。")}
         let quiet=old.automaticPortrait.map{ArtStudio.StudyWindow(focus:.init(id:head.part,name:"keep",direction:"",x:$0.aim.protectX,y:$0.aim.protectY),width:w,height:h)}
         for y in window.y..<(window.y+window.h) {try Task.checkCancellation();for x in window.x..<(window.x+window.w) {
             let j=(y*w+x)*4,locked=quiet.map{x >= $0.x && x < $0.x+$0.w && y >= $0.y && y < $0.y+$0.h} ?? false
@@ -783,7 +802,7 @@ extension AppModel {
                     let pics=try await worker.pictures(current,details:[target]);try gate()
                     var text=current.brief+styleNote+"\nLocked layout: "+String(decoding:try JSONEncoder().encode(current.plan),as:UTF8.self)
                     text+="\nImage 1 = complete native composite; image 2 = native crop "+rect.label+". Local geometry tests failed node indices: "+failed.map(String.init).joined(separator:",")+". These are not semantic recognition. Reject locator dots, accidental edges, anatomy or perspective errors. Inspect the whole for regressions."
-                    if let h=current.headChart {text+="\nHead structure (actual component ablations): "+String(decoding:try JSONEncoder().encode(h),as:UTF8.self)+". Check jaw volume versus the face turn; brow/lids, gaze, mouth and nose should belong to this individual. Flag stray or duplicate features in OTHER parts under their own part ID. Respect intended asymmetry, closed eyes and hair occlusion. A geometric pass is not a beauty verdict."}
+                    if let h=current.headChart {text+="\nHead structure (actual component ablations): "+String(decoding:try JSONEncoder().encode(h),as:UTF8.self)+". Check jaw volume versus the face turn; brow/lids, gaze, mouth and nose should belong to this individual. Flag stray or duplicate features in OTHER parts under their own part ID. Respect intended asymmetry, closed eyes and hair occlusion. A geometric pass is not a beauty verdict. When relief is chosen, inspect the actual turned cheek, orbital shelf, nose and lip/jaw planes against the same shot light and existing expression; flat/free is intentional, do not demand shading. Use light/contrast/palette for tonal corrections, not anatomy."}
                     if let lake=current.plan.lake {
                         if lake.wind != nil {text+="\nCheck opposite local displacement of the actual reflected pigment junction within each wind lane, not white decorative lines; inspect directional rock bedding and a rounded lit-to-shade foliage mass. Reject sampler charts and repetitive stripes."}
                         text+="\nInspect actual ridgelines and negative space; validate atmospheric depth, consistent facet lighting and reflected contours in the water. Reject locator dots, flat diagram triangles and a single screen-space flip. Sample findings: "+failed.prefix(4).compactMap{lake.finding($0)}.map{($0.target ?? "")+": "+($0.observation ?? "")}.joined(separator:"; ")
@@ -820,7 +839,7 @@ extension AppModel {
                     }
                     let block=try sheet.block(h,plan:current.plan);var trial=current;try trial.accept(block,part:part,replacing:false)
                     let issues=try await worker.headEvidence(trial,h);try gate()
-                    status(issues.isEmpty ? "首遍原脸：颌面、五官与视线已按同一转面落笔":"首遍原脸已保留，实画复检将复核遮挡或偏离的笔组")
+                    status(issues.isEmpty ? "首遍原脸：颌面、五官、视线及所选明暗已按同一转面落笔":"首遍原脸已保留，实画复检将核对遮挡、偏离或不可见的体积光")
                     return block
                 }
                 return try await ask(NativeArtMaster.Block.self,NativeArtMaster.blockInstructions,input+note,images) { block in
@@ -843,9 +862,11 @@ extension AppModel {
                         charged.headRepairSpent=true;charged.needsVisualPass=true;try gate();try file.write(charged)
                     }
                     let roi=ArtStudio.StudyWindow(focus:part,width:1200,height:1600)
-                    let input=guide+"\nActual face groups: "+h.bands.map{$0.role+" "+String($0.range.lowerBound+1)+"…"+String($0.range.upperBound)}.joined(separator:"; ")+"\nLocked typed window "+roi.label+"\n"+(try current.master.editLedger(original))
-                    let change=try await ask(ArtStudio.HeadAdjustment.self,ArtStudio.HeadAdjustment.contract,input){edit in
-                        guard edit.moves.allSatisfy({measured.editable.contains($0.role)}) else {throw ArtStudio.Problem("没有实际可见笔迹的五官不可脑补修型。")}
+                    let input=guide+"\nActually visible, editable local tone surfaces: "+measured.tonal.map(\.rawValue).sorted().joined(separator:", ")+". Do not alter geometry to address a tonal problem.\nActual face groups: "+h.bands.map{$0.role+" "+String($0.range.lowerBound+1)+"…"+String($0.range.upperBound)}.joined(separator:"; ")+"\nLocked typed window "+roi.label+"\n"+(try current.master.editLedger(original))
+                    let toneOnly=[ArtStudio.Defect.light,.palette,.contrast,.material].contains(where:{intent.hasPrefix($0.direction+" Inspect native composition")})
+                    let change=try await ask(ArtStudio.HeadAdjustment.self,ArtStudio.HeadAdjustment.contract,input+(toneOnly ? "\nLighting verdict: tones only, no feature motion.":"")){edit in
+                        guard !toneOnly || edit.moves.isEmpty else {throw ArtStudio.Problem("光色审片不允许修改五官形状。")}
+                        guard edit.moves.allSatisfy({measured.editable.contains($0.role)}),(edit.tones ?? []).allSatisfy({measured.tonal.contains($0.site)}) else {throw ArtStudio.Problem("没有实际可见笔迹的五官或明暗不可脑补修型。")}
                         _=try edit.apply(charged,focus:part)
                     }
                     let next=try change.apply(charged,focus:part);try await worker.protectFace(current,next,h,moving:Set(change.moves.map(\.role)),window:roi);try gate()
@@ -917,7 +938,8 @@ extension AppModel {
                 let images=try await worker.pictures(current,details:reviewTargets)
                 try gate()
                 let layout=try JSONEncoder().encode(current.plan)
-                let brief=current.brief+"\nLayout: "+String(decoding:layout,as:UTF8.self)+"\nNative pixel crops: "+reviewTargets.map{"\($0.id) at (\($0.x)%,\($0.y)%)"}.joined(separator:", ")
+                let faceNote=current.headChart.map{h in h.relief.map{"\nFace lighting: "+$0.finish.rawValue+", shot key "+$0.key.map(String.init).joined(separator:",")+". Judge the actual visible planes and acting; lighting problems are not anatomy defects."} ?? "\nDo not demand modelled shading for an intentionally free or flat face."} ?? ""
+                let brief=current.brief+faceNote+"\nLayout: "+String(decoding:layout,as:UTF8.self)+"\nNative pixel crops: "+reviewTargets.map{"\($0.id) at (\($0.x)%,\($0.y)%)"}.joined(separator:", ")
                 return try await ask(ArtStudio.Verdict.self,ArtStudio.Verdict.instructions,brief,images) { try $0.check(current) }
             },checkpoint:{ next in if let turn {try turn.checkpoint(next)} else {try file.write(next)} },status:status)
             try gate();try file.unchanged()

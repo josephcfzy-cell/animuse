@@ -1,6 +1,25 @@
 import Foundation
 
 extension ArtStudio {
+    /// A lighting verdict cannot authorize changing the brow pose, outline, mouth,
+    /// gaze, rig or even a single native path, regardless of the repair transport.
+    static func preserveFaceActing(_ old:Draft,_ next:Draft,after verdict:Verdict)throws {
+        guard let h=old.headChart,let light=h.relief,verdict.target==h.part,
+              let reason=verdict.issue,[Defect.light,.contrast,.palette,.material].contains(reason) else {return}
+        guard let a=old.master.block(for:h.part),let b=next.master.block(for:h.part),a.marks.count==b.marks.count,
+              a.clip==b.clip,a.pivot==b.pivot,a.anchors==b.anchors,old.master.partIDs==next.master.partIDs,
+              old.master.partIDs.filter({$0 != h.part}).allSatisfy({old.master.block(for:$0)==next.master.block(for:$0)}) else {throw Problem("面部明暗返修改变了原稿结构。")}
+        let permitted=h.reliefStart..<(h.reliefStart+light.sites.count)
+        for i in a.marks.indices {
+            let x=a.marks[i],y=b.marks[i]
+            if x==y {continue}
+            guard permitted.contains(i),x.path==y.path,x.fill==y.fill,x.stroke==y.stroke,x.width==y.width,x.points==y.points,
+                  x.brush==y.brush,x.pressure==y.pressure,x.pathPressure==y.pathPressure,x.seed==y.seed,x.angle==y.angle,x.spacing==y.spacing,
+                  x.gradient?.kind==y.gradient?.kind,x.gradient?.from==y.gradient?.from,x.gradient?.to==y.gradient?.to,
+                  x.gradient?.radius==y.gradient?.radius,x.gradient?.stops.map(\.color)==y.gradient?.stops.map(\.color) else {throw Problem("明暗修稿不得改五官、原轮廓、颜料或灯的朝向。")}
+        }
+    }
+
     /// This state machine is also used by the offline transport regression.
     /// No renderer/canvas is accepted from the caller: previews are requested with
     /// the private master alone. A failing repair never changes a committed project.
@@ -125,6 +144,7 @@ extension ArtStudio {
                 let window=StudyWindow(focus:focus,width:draft.kind.width,height:draft.kind.height)
                 receipt.fixes+=1;try reserve();status("原生局部逐笔精修 "+String(receipt.fixes)+"/2 · "+id)
                 let candidate=try await sculptor(draft,focus,note+"\nChange selected existing marks ONLY inside native rect "+window.label+". Preserve all paint outside it.");try gate()
+                try preserveFaceActing(draft,candidate,after:verdict)
                 guard candidate.master.partIDs==draft.master.partIDs,candidate.master.partIDs.filter({$0 != id}).allSatisfy({candidate.master.block(for:$0)==draft.master.block(for:$0)}) else {try stop("未经指定的原生部件发生变化。")}
                 do {try await hooks.protect(draft,candidate,window)} catch let v as Problem {try stop(v.message)}
                 try gate();draft=candidate;detail=focus;lastTarget=local;lastFailed=faults;prior=verdict
@@ -149,9 +169,11 @@ extension ArtStudio {
                 if let manual,manual.id != id { throw Problem("视觉审片指出另一部件有问题，未超出指定范围返修或发布。") }
                 status("视觉返修 · "+part.name)
                 let (focus,correction)=try verdict.correction(for:part)
-                if !additive && sculptor != nil && (sculpt || verdict.issue.map{[Defect.anatomy,.silhouette,.registration,.perspective,.line].contains($0)} == true) {try await reshape(focus,correction)}
+                let approvedBase=draft
+                if !additive && sculptor != nil && (sculpt || (draft.headChart?.relief != nil && draft.headChart?.part==id) || verdict.issue.map{[Defect.anatomy,.silhouette,.registration,.perspective,.line].contains($0)} == true) {try await reshape(focus,correction)}
                 else if draft.refinementCursor != nil || additive {try await add(part,.touchUp,correction,false)}
                 else {try await draw(part,correction,false)}
+                try preserveFaceActing(approvedBase,draft,after:verdict)
                 status("复检 · "+part.name+"原尺寸局部")
                 verdict=try await inspect(draft,[focus]); try gate(); try verdict.check(draft)
                 guard verdict.approved else { throw Problem("返修后的原画仍未通过复检；原工程与先前已保存的草稿未改动。") }

@@ -9,17 +9,28 @@ final class ArtStudioPreviewTests:XCTestCase {
         typealias A=ArtStudio;typealias D=A.HeadDrawing
         let head=A.Part(id:"head",name:"Head",direction:"original",x:50,y:32),cover=A.Part(id:"lock",name:"Hair",direction:"outside",x:65,y:30)
         let plan=A.Plan(name:"Head",look:"original",palette:["#382937","#C59680"],parts:[head,cover])
-        let ch=A.HeadChart(part:"head",cx:600,cy:500,width:256,height:300,yaw:24,pitch:3,roll:6,eyeY:42,noseY:62,mouthY:76,gap:45,eyeWidth:22,mouthWidth:34,gazeX:22,gazeY:0,left:.open,right:.open,planes:0)
+        var ch=A.HeadChart(part:"head",cx:600,cy:500,width:256,height:300,yaw:24,pitch:3,roll:6,eyeY:42,noseY:62,mouthY:76,gap:45,eyeWidth:22,mouthWidth:34,gazeX:22,gazeY:0,left:.open,right:.open,planes:0)
         let p:([[Double]],String,Double?)->D.Pen={.init(curve:$0,color:$1,width:$2,pressure:nil)}
         let shape=p([[50,0],[85,0,100,20,100,49],[100,76,73,98,52,100],[26,98,0,79,0,46],[0,19,18,0,50,0]],"#C59680",nil)
         let brow=p([[4,65],[39,23,65,23,96,58]],"#392C36",3)
         let eye=D.Eye(corners:[54,50],top:[27,7,70,9],bottom:[28,85,69,90],colors:["#EDDFD9","#6F7776","#261E29","#3B2E38"],radius:0.21,pupil:0.60,weight:2)
         let side=D.Side(brow:brow,open:eye,closed:nil)
-        let packet=D(skin:shape,planes:[],left:side,right:side,nose:p([[38,8],[52,54,68,74],[40,83]],"#764F50",3),lip:p([[5,52],[32,31,77,42,96,56],[75,85,29,83,5,52]],"#A9646E",nil),seam:p([[8,52],[33,54,73,57,93,56]],"#523943",2))
+        var packet=D(skin:shape,planes:[],left:side,right:side,nose:p([[38,8],[52,54,68,74],[40,83]],"#764F50",3),lip:p([[5,52],[32,31,77,42,96,56],[75,85,29,83,5,52]],"#A9646E",nil),seam:p([[8,52],[33,54,73,57,93,56]],"#523943",2))
+        ch.relief = .init(finish:.soft,key:[-65,-40,62],light:1,shade:0,strength:64,sites:[.leftSocket,.bridge,.rightCheek])
+        let boundary:[[Double]]=[[5,44],[18,6,68,4,94,40],[82,70,50,94,11,72],[3,62,5,44]]
+        packet.surfaces=[.init(site:.leftSocket,curve:boundary,normal:[43,35,46],shelter:65),
+                         .init(site:.bridge,curve:boundary,normal:[-86,-38,45],shelter:0),
+                         .init(site:.rightCheek,curve:boundary,normal:[81,32,42],shelter:18)]
         var d=try A.Draft(kind:.actor,brief:"mock",plan:plan,scope:UUID(),model:"offline",review:false,staged:true);d.standaloneHead=ch
         try d.accept(packet.block(ch,plan:plan),part:head,replacing:false)
         let worker=ArtStudioRender(),first=try await worker.inspectHead(d,ch)
         XCTAssertTrue(first.faults.isEmpty);XCTAssertTrue(first.editable.contains("rightEye"))
+        XCTAssertGreaterThanOrEqual(first.tonal.count,2)
+        var veiled=d
+        let veil=try JSONSerialization.data(withJSONObject:["id":"lock","name":"Hair","marks":[["path":"M 390 265 L 815 265 L 815 755 L 390 755 Z","fill":"#C59680"]]])
+        try veiled.accept(NativeArtMaster.decodeBlock(veil),part:cover,replacing:false)
+        let covered=try await worker.inspectHead(veiled,ch)
+        XCTAssertTrue(covered.faults.contains(125));XCTAssertTrue(covered.tonal.isEmpty)
         let c=ch.axis("rightEye").0,x=Int(c.x),y=Int(c.y)
         let path="M \(x-36) \(y-24) L \(x+36) \(y-24) L \(x+36) \(y+24) L \(x-36) \(y+24) Z"
         let block=try JSONSerialization.data(withJSONObject:["id":"lock","name":"Hair","marks":[["path":path,"fill":"#261E29"]]])

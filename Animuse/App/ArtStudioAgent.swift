@@ -723,6 +723,7 @@ extension ArtStudio {
         func check(_ plan:Plan)throws {
             try head?.check(plan)
             if let h=head,let identity=ensemble?.wardrobe?.identity,h.part != identity {throw Problem("服装比稿与脸部构形必须锁定同一面部身份部件。")}
+            if let light=head?.relief,let lamp=ensemble?.wardrobe?.lamp,!light.agrees(lamp) {throw Problem("脸部与全身衣料来光相反，请遵从同一场景灯位。")}
             try ensemble?.check(plan,lead:lead)
             guard plan.parts.contains(where:{$0.id==lead}),(0...100).contains(protectX),(0...100).contains(protectY),AutomaticPortrait.note(keep) else {throw Problem("角色视觉重点或受保护的留白/身份区无效。")}
         }
@@ -838,16 +839,45 @@ extension ArtStudio {
     /// Project an authored facial scaffold. Local X is screen-right when looking
     /// straight on, Y runs crown-to-chin. Depth belongs to the feature, not to a
     /// reference image. These bounds prevent impossible geometry, not unusual faces.
+    /// Optional lighting direction for a new face. The key is fixed in *canvas*
+    /// coordinates (+X right, +Y down, +Z toward the viewer); the face may turn.
+    struct FaceLight:Codable {
+        enum Finish:String,Codable {case soft,cel}
+        enum Site:String,Codable,Hashable {
+            case leftSocket,rightSocket,bridge,leftCheek,rightCheek,underLip,chin
+            var family:Int {switch self {case .leftSocket,.rightSocket:return 0;case .bridge:return 1;case .leftCheek,.rightCheek:return 2;case .underLip,.chin:return 3}}
+            var owner:String? {switch self {case .leftSocket:return "leftEye";case .rightSocket:return "rightEye";case .bridge:return "nose";case .underLip:return "mouth";default:return nil}}
+        }
+        let finish:Finish,key:[Int],light:Int,shade:Int,strength:Int,sites:[Site]
+        func check(_ h:HeadChart,_ p:Plan)throws {
+            guard key.count==3,key.allSatisfy({(-100...100).contains($0)}),key.map({$0*$0}).reduce(0,+)>=625,
+                  p.palette.indices.contains(light),p.palette.indices.contains(shade),p.palette[light].lowercased() != p.palette[shade].lowercased(),
+                  (12...68).contains(strength),(2...4).contains(sites.count),Set(sites).count==sites.count,Set(sites.map(\.family)).count>=2,
+                  !(h.left == .hidden && sites.contains(.leftSocket)),!(h.right == .hidden && sites.contains(.rightSocket)),
+                  !(h.yaw >= 62 && sites.contains(.rightCheek)),!(h.yaw <= -62 && sites.contains(.leftCheek))
+            else {throw Problem("面部来光、可见体积面或色板无效；不替换为预设肤色。")}
+        }
+        func agrees(_ lamp:NativeArtMaster.Wardrobe.Lamp)->Bool {
+            guard key.count==3 else {return false}
+            switch lamp {case .left:return key[0] < -8;case .right:return key[0]>8;case .above:return key[1] < -8;case .below:return key[1]>8}
+        }
+    }
+
     struct HeadChart:Codable {
         enum Lid:String,Codable {case open,closed,hidden}
         let part:String,cx:Int,cy:Int,width:Int,height:Int,yaw:Int,pitch:Int,roll:Int
         let eyeY:Int,noseY:Int,mouthY:Int,gap:Int,eyeWidth:Int,mouthWidth:Int,gazeX:Int,gazeY:Int
         let left:Lid,right:Lid,planes:Int
+        var relief:FaceLight?=nil,unlit:String?=nil // nil/nil is a valid legacy draft
+        var reliefStart:Int {1+planes}
+        func linkedRelief(_ role:String)->[Int] {
+            (relief?.sites ?? []).enumerated().compactMap{$0.element.owner==role ? reliefStart+$0.offset:nil}
+        }
         struct Band {let role:String,range:Range<Int>}
         var bands:[Band] {
             var a=[Band](),n=0
             func add(_ r:String,_ k:Int){a.append(.init(role:r,range:n..<(n+k)));n+=k}
-            add("head",1+planes)
+            add("head",reliefStart+(relief?.sites.count ?? 0))
             for (s,lid) in [("left",left),("right",right)] where lid != .hidden {
                 add(s+"Brow",1);add(s+"Eye",lid == .open ? 4:1)
             }
@@ -897,6 +927,8 @@ extension ArtStudio {
                   (-80...80).contains(gazeX),(-75...75).contains(gazeY),(0...3).contains(planes),
                   left != .hidden || right != .hidden,(yaw<62 || right == .hidden),(yaw > -62 || left == .hidden)
             else {throw Problem("头部投影、眼鼻嘴顺序或侧面可见性不适用。")}
+            try relief?.check(self,p)
+            guard unlit.map({["flat","free"].contains($0)}) != false,relief==nil || unlit==nil else {throw Problem("不能同时指定面部体积光和平涂。")}
             for (u,v) in [(-1.0,0.0),(1,0),(-1,1),(1,1)] {
                 let q=skull(u,v);guard q.x>=1,q.x<=1199,q.y>=1,q.y<=1599 else {throw Problem("构形头超出画幅。")}
             }
@@ -907,16 +939,21 @@ extension ArtStudio {
         }
         /// Facial defect namespace is disjoint from the original 0…2 structure track.
         func finding(_ i:Int)->Verdict? {
+            if i==125,relief != nil {
+                let (x,y)=target("head")
+                return .init(approved:false,target:part,issue:.light,x:x,y:y,observation:"The native face-light ablation cannot attribute broad modelling and two authored surface zones to the actual visible face. Do not move facial features to fake lighting evidence.")
+            }
             guard (100..<(100+bands.count)).contains(i) else {return nil}
             let role=bands[i-100].role,(x,y)=target(role)
             return .init(approved:false,target:part,issue:.anatomy,x:x,y:y,observation:"Native composite does not support the declared "+role+" at its projected place, pigment or aperture. Inspect occlusion and linked facial relationships.")
         }
         static func decision(_ h:HeadChart?,_ omitted:String?,_ p:Plan)throws {
-            if let h {guard omitted==nil else {throw Problem("不能同时省略和构形脸部。")};try h.check(p)}
+            if let h {guard omitted==nil,h.relief != nil || h.unlit != nil else {throw Problem("新构形脸请选择体积光或明确保留平涂／自由画法。")};try h.check(p)}
             else {guard let omitted,["tiny","hidden","nonhuman","outside","intentional"].contains(omitted) else {throw Problem("人物构图须选用头部构形或说明不适用原因。")}}
         }
         static let contract="""
         For a human-like uncovered face with a visible eye, include aim.head, not disconnected canvas coordinates. {"part":"single planned head+features owner","cx":600,"cy":430,"width":260,"height":310,"yaw":24,"pitch":-4,"roll":5,"eyeY":43,"noseY":62,"mouthY":76,"gap":43,"eyeWidth":21,"mouthWidth":36,"gazeX":-16,"gazeY":5,"left":"open","right":"open","planes":2}. Author unique proportions and expression; do not copy example. cx/cy/width/height are canvas pixels (96–700 x 110–820). yaw in degrees ±78 (+ looking screen-right), pitch ±32, roll ±38. Eyes/nose/mouth rows crown-to-chin percentages; gap=eye centre separation as % of head width, widths in %. Gaze shared in eye units (-80…80,-75…75). Each screen eye open/closed/hidden independently; at yaw>=62 hide screen-right far eye, <=-62 hide screen-left. 0…3 internal skin planes. Keep hair/props separately layered. Choose construction only where appropriate: for fully masked, tiny, deliberately impossible/faceless, non-human or out-of-frame heads omit head rather than fabricating anatomy. When omitted also set headOmission to EXACTLY tiny, hidden, nonhuman, outside, or intentional; omit headOmission when head is present. Other groups do NOT contain eye/nose/mouth ink.
+        On each new constructed head make an art choice: include head.relief={"finish":"soft","key":[-55,-40,70],"light":1,"shade":0,"strength":42,"sites":["leftSocket","bridge","rightCheek"]} OR head.unlit="flat" (intentional graphic flat colour) or "free" (identity/style needs artist-authored planes only). Do not copy these example values. Key points TOWARD light in canvas space: +x right, +y down, +z toward camera, each -100…100, length >=25. Tie it to the shot lighting including any wardrobe lamp; do not arbitrarily light every face from above. Light/shade are zero-based indices of DIFFERENT colours in the actual plan palette, not new skin tones. Strength 12…68. Choose soft (feathered) or cel (crisp with shorter transitions), 2–4 DISTINCT visible zones from at least two families: leftSocket/rightSocket, bridge, leftCheek/rightCheek, underLip/chin. Do not request a hidden socket or a far cheek at full profile. The first paint pass supplies original plane contours and normals; do not set relief when little or no modelling should be seen.
         """
     }
 }

@@ -55,6 +55,46 @@ extension Suite {
             if b.role.hasSuffix("Eye") {let a=c.point(b.role,50+Double(c.gazeX)*0.39,50);hits[b.role+"Pupil"] = .init(n:10,x:a.x,y:a.y)}}
         try ok(A.headFaults(c,hits:hits).isEmpty,"rolled relationships accepted without beauty scoring")
         hits["rightEyePupil"]=nil;try ok(!A.headFaults(c,hits:hits).isEmpty,"occlusion cannot masquerade as visible gaze")
+        // Same public three-pass state machine and first registered paint call, not a manual effect.
+        typealias Light=A.FaceLight;typealias Site=Light.Site
+        let litPlan=A.Plan(name:"Individual light",look:"side light",palette:["#42303D","#ECD3AB","#C89680"],parts:[parts[0]])
+        var lit=c;lit.relief=Light(finish:.soft,key:[-65,-42,62],light:1,shade:0,strength:57,sites:[.leftSocket,.bridge,.rightCheek])
+        func surf(_ site:Site,_ normal:[Int],_ recess:Int)->A.FacePatch {
+            .init(site:site,curve:[[8,44],[16,8,63,6,92,37],[83,61,52,92,16,74],[4,61,8,44]],normal:normal,shelter:recess)
+        }
+        var lightSheet=recipe(open,open);lightSheet.surfaces=[surf(.leftSocket,[28,35,53],62),surf(.bridge,[-83,-25,44],4),surf(.rightCheek,[73,36,50],12)]
+        var staged=try A.Draft(kind:.actor,brief:"tri-quarter face in side light",plan:litPlan,scope:UUID(),model:"fixture",review:false,staged:true)
+        staged.standaloneHead=lit;var draws=0
+        let painting=try await A.run(staged,visual:false,checked:{},paint:{now,part,_ in
+            guard let chart=now.headChart,chart.part==part.id else {throw A.Problem("detached chart")}
+            draws+=1;return try lightSheet.block(chart,plan:now.plan)
+        },preview:{_,_ in},inspect:{_,_ in throw A.Problem("unexpected visual request")},checkpoint:{_ in},status:{_ in})
+        let original=painting.master.block(for:"head")!,encoded=try JSONEncoder().encode(painting)
+        let reopened=try JSONDecoder().decode(A.Draft.self,from:encoded);try reopened.validate(scope:painting.scope,model:"fixture")
+        try ok(draws==1 && painting.complete && reopened.master==painting.master,"actual first paint contains round-trippable light; no extra painting turn")
+        try ok(original.marks[0].path==face.marks[0].path && original.marks[0].fill==face.marks[0].fill && original.marks[0].gradient?.stops.count==4,"base path/pigment preserved with editable opaque ramp")
+        let offset=lit.relief!.sites.count
+        try ok(Array(original.marks.dropFirst(1+offset))==Array(face.marks.dropFirst()),"every brow, eye, mouth and nose is authored exactly as before lighting")
+        try ok(try Light.pigment("#000000","#FFFFFF",0.5)=="#BCBCBC","no muddy sRGB midpoint")
+        let shift=A.HeadAdjustment(moves:[.init(role:"nose",dx:2,dy:-1,sx:102,sy:102)],observation:"Move whole nose slightly.")
+        let shifted=try shift.apply(reopened,focus:parts[0]).master.block(for:"head")!,bi=lit.reliefStart+1
+        try ok(shifted.marks[bi].path != original.marks[bi].path && shifted.marks[bi].gradient==original.marks[bi].gradient && shifted.marks[0]==original.marks[0],"bridge travels with nose while retaining light and original skull")
+        var grade=A.HeadAdjustment(moves:[],observation:"Soften the actual near socket without moving the eye.")
+        grade.tones=[.init(site:.leftSocket,gain:83,edge:-4)]
+        let revised=try grade.apply(reopened,focus:parts[0]),regraded=revised.master.block(for:"head")!
+        let verdict=A.Verdict(approved:false,target:lit.part,issue:.light,x:48,y:31,observation:"Socket too hard.")
+        try A.preserveFaceActing(reopened,revised,after:verdict)
+        try ok(regraded.marks[lit.reliefStart].opacity != original.marks[lit.reliefStart].opacity &&
+               zip(regraded.marks,original.marks).allSatisfy{$0.0.path==$0.1.path},"tonal repair changes pigment envelope, not geometry")
+        var geometryRejected=false;do {try A.preserveFaceActing(reopened,shift.apply(reopened,focus:parts[0]),after:verdict)}catch{geometryRejected=true}
+        try ok(geometryRejected,"even a valid facial move is not authorized by a light verdict")
+        var free=c;free.unlit="flat";try H.decision(free,nil,plan)
+        let originalFlat=try recipe(open,open).block(free,plan:plan);try ok(originalFlat==face,"explicit flat style byte-identical, including asymmetry")
+        var bad=false;do {_=try lightSheet.block(free,plan:plan)}catch{bad=true};try ok(bad,"flat plan cannot silently receive lighting paint")
+        var dark=lit;dark.relief = .init(finish:.cel,key:[0,0,-90],light:1,shade:0,strength:48,sites:lit.relief!.sites)
+        let rear=try lightSheet.block(dark,plan:litPlan)
+        try ok(rear.marks[0].gradient?.kind=="radial" && rear.marks[0].gradient != original.marks[0].gradient,"backlight is not a left-facing preset")
+        var prof=profile;prof.relief=lit.relief;bad=false;do{try prof.check(litPlan)}catch{bad=true};try ok(bad,"cannot require far cheek at profile")
         return count
     }
 }
