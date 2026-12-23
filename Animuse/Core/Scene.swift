@@ -2108,7 +2108,10 @@ struct SmartPaint {
             func width(_ w:Double) -> Double { w > 0 ? min(512,max(0.01,w+delta)) : 0 }
             var s = shapes[i]
             if var ink = s.ink {
-                for j in ink.stops.indices { ink.stops[j].width = width(ink.stops[j].width) }
+                for j in ink.stops.indices {
+                    ink.stops[j].width = width(ink.stops[j].width)
+                    ink.stops[j].segmentWidths = ink.stops[j].segmentWidths?.map(width)
+                }
                 s.ink = ink
                 s.strokeWidth = width(s.strokeWidth > 0 ? s.strokeWidth : 2)
             } else if s.strokeHex != nil { s.strokeWidth = width(s.strokeWidth) }

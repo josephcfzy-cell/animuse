@@ -359,7 +359,7 @@ struct ChatView: View {
             .sheet(isPresented:$showFilmReview) { FilmProductionReviewSheet().environmentObject(vm) }
             .alert(item:$visualSubmission) { ticket in
                 Alert(title:Text("生成并自动审片"),
-                      message:Text(ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次原创母版的全图预览及最多两张原尺寸局部。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"),
+                      message:Text(ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次新作的全图预览及最多两张原尺寸局部；角色转面只审新角度，不发送源图。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"),
                       primaryButton:.default(Text("同意并生成")) { submitReviewedStory(ticket) },
                       secondaryButton:.cancel())
             }
@@ -559,6 +559,15 @@ struct ChatView: View {
                     prepareMenuAction()
                     let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
                     if !raw.hasPrefix(kind.title+"：") { vm.chatDraft=kind.title+"："+raw }
+                }
+            }
+            Menu("角色转面（在已完成人物工程中）") {
+                ForEach(ArtTurn.Angle.allCases,id:\.self) { from in
+                    Menu("当前："+from.label) {
+                        ForEach([ArtTurn.Angle.front,.profile,.back].filter{$0 != from},id:\.self) { to in
+                            Button("另画"+to.label+"（三遍）") {prepareMenuAction();vm.chatDraft="角色转面："+from.label+"→"+to.label}
+                        }
+                    }
                 }
             }
             Menu("三遍精制（每部件 3 次模型绘制）") {

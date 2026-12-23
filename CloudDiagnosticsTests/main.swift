@@ -32,4 +32,42 @@ require(CloudWire.parseModels(data: Data(#"{"data":[{"id":"a"},{"id":"a"},{"id":
 require(!DiagLog.redacted("x-api-key: fixture-secret").contains("fixture-secret"), "header redaction")
 require(CloudWire.trimmedBase(glm + "/chat/completions/") == glm, "StudioDispatch compatibility")
 require(CloudWire.trimmedBase(open + "/v1/responses") == open + "/v1/responses", "preserve Responses endpoint")
-print("Cloud diagnostics tests passed")
+// Offline wire contract, not evidence of live model access or visual quality.
+// Construct the actual app request, but never hand a request to a URLSession.
+func checkZhipuArtWire() throws {
+    let base = "https://open.bigmodel.cn/api/anthropic"
+    let contract = "Return one editable native art block as JSON."
+    let brief = "画一片石壁。"
+    let drawing = ##"{"id":"cliff","name":"石壁","marks":[{"path":"M 4 8 L 24 5 L 19 21 Z","fill":"#736655"}]}"##
+    for provider in [CloudProvider.anthropic, .auto] {
+        let resolved = CloudProvider.resolved(provider, baseURL: base)
+        require(resolved == .anthropic, "Zhipu path must select Anthropic wire")
+        var input = CloudWire.ChatInput(provider: provider, baseURL: base, apiKey: "dummy-offline-only",
+                                        model: "glm-5.4", system: contract, user: brief)
+        input.drawingJSON = true
+        require(CloudWire.chatRequest(input).httpBody == nil, "missing required Anthropic output limit")
+        input.generation = .init(requiredMaxTokens: 4096) // fixture value, not a provider specification
+        let req = CloudWire.chatRequest(input)
+        require(req.url?.absoluteString == base + "/v1/messages" && req.httpMethod == "POST", "Zhipu Messages route")
+        require(req.value(forHTTPHeaderField: "x-api-key") == "dummy-offline-only" &&
+                req.value(forHTTPHeaderField: "Authorization") == nil &&
+                req.value(forHTTPHeaderField: "anthropic-version") == "2023-06-01", "Zhipu Messages headers")
+        guard let data = req.httpBody,
+              let body = try JSONSerialization.jsonObject(with: data) as? [String:Any] else { fatalError("missing request JSON") }
+        require(body["model"] as? String == "glm-5.4" && body["max_tokens"] as? Int == 4096, "Zhipu model and output budget")
+        require(body["system"] as? String == AnimuseTaskManual.cloud + contract, "manual must precede art contract exactly once")
+        require(body["messages"] as? [[String:String]] == [["role":"user","content":brief]], "separate user input")
+        require(body["response_format"] == nil, "OpenAI-only JSON option leaked into Anthropic")
+        let response = try JSONSerialization.data(withJSONObject:[
+            "type":"message", "stop_reason":"end_turn", "content":[
+                ["type":"thinking", "thinking":"fixture ignored", "text":"not art"],
+                ["type":"text", "text":drawing]
+            ]
+        ])
+        let returned = try CloudWire.extractText(provider: resolved, data: response)
+        require(returned == drawing && !CloudWire.stoppedAtLimit(provider: resolved, data: response),
+                "return only the native block's JSON text, never auxiliary blocks")
+    }
+}
+try checkZhipuArtWire()
+print("Cloud diagnostics tests passed (including offline glm-5.4 Anthropic Messages art contract)")

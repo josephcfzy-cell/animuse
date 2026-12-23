@@ -8,9 +8,15 @@ enum ArtStudio {
         var height: Int { self == .actor ? 1600 : 900 }
     }
     enum Command: Equatable {
-        case start(Kind,String), staged(Kind,String), resume, repair(String,String), append(String,String), invalid
+        case view(ArtTurn.Angle,ArtTurn.Angle), start(Kind,String), staged(Kind,String), resume, repair(String,String), append(String,String), invalid
         static func parse(_ input: String) -> Self? {
             let s=input.trimmingCharacters(in:.whitespacesAndNewlines)
+            if s.hasPrefix("角色转面：") || s.hasPrefix("角色转面:") {
+                let pair=s.dropFirst(5).split(separator:"→",omittingEmptySubsequences:false)
+                guard pair.count==2,let from=ArtTurn.Angle.read(pair[0]),let to=ArtTurn.Angle.read(pair[1]),
+                      from != to,to != .quarter else {return .invalid}
+                return .view(from,to)
+            }
             if s == "继续原画" { return .resume }
             for kind in [Kind.actor,.environment] {
                 for prefix in [kind.title,"精制"+kind.title] {
@@ -47,7 +53,8 @@ enum ArtStudio {
     }
     struct Plan: Codable, Equatable {
         let name:String, look:String, palette:[String], parts:[Part]
-        func validate(staged:Bool=false) throws {
+        var seams:[NativeArtSeam]? = nil
+        func validate(staged:Bool=false,canvas:(Int,Int)?=nil) throws {
             func clean(_ text:String,_ bytes:Int) -> Bool {
                 !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && text.utf8.count <= bytes
             }
@@ -58,6 +65,7 @@ enum ArtStudio {
                       isID($0.id) && label($0.name) && clean($0.direction,1000) &&
                       (0...100).contains($0.x) && (0...100).contains($0.y)
                   }) else { throw Problem("原画构图缺少可用的部件、色板或细节位置。") }
+            try NativeArtSeam.check(seams ?? [],width:canvas?.0 ?? 4096,height:canvas?.1 ?? 4096,order:parts.map(\.id))
         }
         static func instructions(staged:Bool) -> String {
             staged ? instructions.replacingOccurrences(of:"Plan 3–12",with:"Plan 1–16; choose only the number useful for this requested asset, usually 3–8. Plan independently refinable") : instructions
@@ -65,7 +73,7 @@ enum ArtStudio {
         static let instructions = """
         You are the art director of a single editable still, not a movie planner. Write JSON only:
         {"name":"title","look":"style, lens, perspective, key light, line rhythm, materials","palette":["#202432","#FEBC81"],"parts":[{"id":"face","name":"face","direction":"position in pixels, silhouette, colours, overlaps, anatomy and landmarks","x":50,"y":38}]}.
-        Plan 3–12 individually paintable parts in back-to-front order, unique short lower-case ASCII IDs. Give precise landmarks in the shared canvas coordinates for each part so independently drawn outlines register. x,y locate that part's most important detail as integer percentages from the top left. Describe the requested art direction as concrete line, lighting, shadow and colour choices. Preserve negative space and a strong silhouette. Actors: head, feature ink, hair and costume read distinctly; no typography. Environments: separate near/mid/far planes and a well-composed landmark; use a shared horizon and vanishing point. Pick 2–12 palette hex colours. No files, URLs or code. Do not invent a named style if none is requested.
+        Plan 3–12 individually paintable parts in back-to-front order, unique short lower-case ASCII IDs. Give precise landmarks in the shared canvas coordinates for each part so independently drawn outlines register. x,y locate that part's most important detail as integer percentages from the top left. Describe the requested art direction as concrete line, lighting, shadow and colour choices. Preserve negative space and a strong silhouette. Actors: head, feature ink, hair and costume read distinctly; no typography. Environments: separate near/mid/far planes and a well-composed landmark; use a shared horizon and vanishing point. For actual contact between two parts (e.g. fingers gripping a strap, sleeve covering wrist), include optional "seams":[{"id":"grip","behind":"strap","front":"hand","x":580,"y":534,"radius":3}]. Choose integer canvas coordinates inside BOTH painted parts (not a boundary), radius 2–12px. Plan 1–4 meaningful contacts when appropriate, max 24, none for non-touching parts. The rear and front must remain directly adjacent in optical coverage at this disk: no other layer can obscure it. Pick 2–12 palette hex colours. No files, URLs or code. Do not invent a named style if none is requested.
         """
     }
 
@@ -83,15 +91,15 @@ enum ArtStudio {
         var refinementCursor:Int?=nil
         var needsVisualPass:Bool
         init(kind:Kind,brief:String,plan:Plan,scope:UUID,model:String,review:Bool,staged:Bool=false) throws {
-            try plan.validate(staged:staged)
+            try plan.validate(staged:staged,canvas:(kind.width,kind.height))
             version=1; self.kind=kind; self.brief=brief; self.plan=plan; self.scope=scope; self.model=model
-            master=try NativeArtMaster(name:plan.name,width:kind.width,height:kind.height)
+            master=try NativeArtMaster(name:plan.name,width:kind.width,height:kind.height,seams:plan.seams)
             needsVisualPass=review; refinementCursor=staged ? 0 : nil
         }
         func validate(scope:UUID,model:String) throws {
-            try plan.validate(staged:refinementCursor != nil)
+            try plan.validate(staged:refinementCursor != nil,canvas:(kind.width,kind.height))
             guard version==1,self.scope==scope,self.model==model,brief.utf8.count <= 4800,!brief.isEmpty,
-                  master.width==kind.width,master.height==kind.height,master.name==plan.name,
+                  master.width==kind.width,master.height==kind.height,master.name==plan.name,(master.seams ?? [])==(plan.seams ?? []),
                   master.partIDs.count <= plan.parts.count,
                   refinementCursor.map({(0...plan.parts.count*2).contains($0) && ($0==0 || baseComplete)}) != false,
                   Array(plan.parts.prefix(master.partIDs.count).map(\.id))==master.partIDs else {
@@ -129,6 +137,14 @@ enum ArtStudio {
                        "Art direction and layout: "+String(decoding:data,as:UTF8.self),
                        "Paint exactly ONE native vector block with id "+part.id+"; use the whole shared coordinate system.",
                        "Target part: "+part.name+". "+part.direction]
+            if let seams=plan.seams,!seams.isEmpty {
+                lines.append("Native registration (canvas pixels). Paint a continuous opaque disk, respect local clip. Do not cover somebody else's registered contact with later marks. Only the named near part may cover its underpaint.")
+                for s in seams {
+                    let before = (plan.parts.firstIndex(where:{$0.id==part.id}) ?? Int.max) < (plan.parts.firstIndex(where:{$0.id==s.behind}) ?? 0)
+                    let role=part.id==s.front ? "FRONT":(part.id==s.behind ? "UNDERPAINT":(before ? "BELOW BOTH (ordinary background allowed)":"KEEP CLEAR"))
+                    lines.append("\(role): \(s.id)= [\(s.x),\(s.y)] r=\(s.radius); \(s.behind) → \(s.front); accepted rear=\(master.partIDs.contains(s.behind)), front=\(master.partIDs.contains(s.front)). If participating, echo this entry in anchors.")
+                }
+            }
             // Measured receipts come exclusively from the accepted generated master,
             // never from the user's edited document. They ground adjacent pieces even
             // when images are not permitted and avoid re-sending all prior paths.

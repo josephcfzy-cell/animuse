@@ -10,6 +10,7 @@ extension ArtStudio {
                     paint:(Draft,Part,String?) async throws -> NativeArtMaster.Block,
                     additive:Bool=false,
                     patch:((Draft,Part,NativeArtMaster.Pass,String?) async throws -> NativeArtMaster.MarkPatch)?=nil,
+                    beforeReview:((Draft) async throws -> Draft)?=nil,
                     preview:(Draft,Part) async throws -> Void,
                     inspect:(Draft,[Part]) async throws -> Verdict,
                     checkpoint:(Draft) throws -> Void,
@@ -59,6 +60,7 @@ extension ArtStudio {
         }
         try gate()
         guard draft.complete else { throw Problem("部件尚未画完，未发布工程。") }
+        if let beforeReview {draft=try await beforeReview(draft);try gate()}
         if visual {
             // Do not carry permission across sessions. This flag is a requirement,
             // never an authorization, including if the network drops during review.

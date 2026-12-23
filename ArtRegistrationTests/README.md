@@ -1,0 +1,10 @@
+# Named, registered paint contacts
+Plans can declare a real contact in design pixels:
+```json
+{"seams":[{"id":"strap-grip","behind":"satchel","front":"sleeve-hand","x":572,"y":540,"radius":3}]}
+```
+The corresponding two native blocks echo `"anchors":{"strap-grip":[572,540]}`; no other block may claim it. The rear part must precede the front. The rear layer must cover the complete registered disk after its own clip. Intervening parts may not cover its underpaint, the front layer must cover the disk, and any later layer must leave that foreground visible. The required conservative opacity contribution per owner is at least 0.8, not just an alpha at a sample point. Curves are adaptively flattened to 1/8px, with an additional conservative boundary margin. Compound fills use nonzero winding and local alpha masks participate. Mixed-alpha gradients use conservative min/max stop opacity: ambiguous contacts are refused instead of guessed. An isolated tiny dot cannot certify a large disk. Contacts certify local overlap/occlusion, not anatomical meaning or seam continuity away from the named region. Put distinct contacts at the two ends of a long shared edge if useful. Maximum 24 named disks, radius 2…12 px; a fixed geometry budget avoids unbounded rescans.
+
+Old unregistered masters are read and written as v1. Registered masters are v2 so an older reader cannot open and rewrite them without enforcing registration. The editable published Project needs no change; registrations belong to the master sidecar and plan. A registered retake cannot change its prior clip or pivot; additive patches inherit anchors and still undergo full validation. Each failed edit leaves accepted layers and camera untouched.
+
+`bash ArtRegistrationTests/run.sh` runs portable native tests. To reproduce the real original-art test without publishing user artwork, optionally pass its source folder (plan.json and blocks/) and an output folder. Then run `python3 ArtRegistrationTests/check-grip.py OUTPUT` for independent librsvg/Cairo verification. No paid API or iOS build is required.

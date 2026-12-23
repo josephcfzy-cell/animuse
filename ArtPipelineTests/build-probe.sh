@@ -13,6 +13,7 @@ cd "${ENGINE_ROOT:-"$here/.."}"
 cp Animuse/Core/{SVGScene,SVGScene+Build}.swift "$work/"
 extra=()
 if [[ -n "${NATIVE_ART_SOURCE:-}" || -f Animuse/Core/NativeArtMaster.swift ]]; then
+  [[ ! -f Animuse/Core/NativeArtRegistration.swift ]] || extra+=(Animuse/Core/NativeArtRegistration.swift)
   extra+=(-DART_MASTER "${NATIVE_ART_SOURCE:-Animuse/Core/NativeArtMaster.swift}" Animuse/Core/VectorBrush.swift "$here/protocol.swift")
 fi
 "${SWIFTC:-swiftc}" -parse-as-library -swift-version 5 -whole-module-optimization -num-threads 1 -module-cache-path "$work/modules" \

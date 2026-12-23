@@ -808,3 +808,116 @@ extension VectorBrush {
         }
     }
 }
+
+/// Art-directed surface marks, not a scene generator. A convex boundary is
+/// authored in canvas coordinates; even antialias-free geometry stays inside
+/// it. Each tuft or broken stroke remains a normal editable VectorShape.
+enum NativeSurfaceTexture {
+    enum Tip:String { case rock="stone-hatch", needle="needle-spray", dry="dry-rake" }
+    enum Problem:Error { case parameters, polygon, budget, empty }
+    static let instructions = """
+    For selective editable surface texture use brush="stone-hatch" (broken angled rock strokes), "needle-spray" (tapered needle fans), or "dry-rake" (broken parallel dry-ink fibres). points are the 3–12 vertices of ONE strictly convex unclosed face in boundary order, not a line; split a concave silhouette into smaller faces. Set stroke=#RRGGBB, width=4…128 (nominal motif length in canvas pixels), spacing=0.45…3.0 (larger = sparser), angle=-360…360 in degrees clockwise, seed=0…1000000, optional opacity. No path/fill/gradient/pressure. Use the form's tangent; vary angles, scale and colour between locally authored faces instead of covering the full image. The boundary is hard: leave negative space and overlap sparsely. Work is capped at 256 cells / 8192 commands per mark; shrink the face, increase width or space marks farther apart if rejected.
+    """
+    private struct Stream {
+        var state:UInt64
+        mutating func unit()->Double {
+            // Defined integer arithmetic for reproducible reopen and scoped retakes.
+            state=state &* 6364136223846793005 &+ 1442695040888963407
+            return Double(state >> 11) / 9007199254740992.0
+        }
+        mutating func signed()->Double { unit()*2-1 }
+    }
+    private static func cross(_ a:Vec2,_ b:Vec2)->Double { a.x*b.y-a.y*b.x }
+    private static func area2(_ p:[Vec2])->Double {
+        guard p.count>2 else {return 0};let o=p[0]
+        return (1..<(p.count-1)).reduce(0) { $0+cross(p[$1]-o,p[$1+1]-o) }
+    }
+    private static func boundary(_ v:[Vec2]) throws -> [Vec2] {
+        guard (3...12).contains(v.count),v.allSatisfy({$0.x.isFinite && $0.y.isFinite && abs($0.x)<=32768 && abs($0.y)<=32768}),
+              abs(area2(v))>=2 else {throw Problem.polygon}
+        let p=area2(v)>0 ? v : Array(v.reversed())
+        for i in p.indices {
+            let j=(i+1)%p.count, edge=p[j]-p[i]
+            guard edge.length>=0.25 else {throw Problem.polygon}
+            // Testing every vertex against every edge also rejects star/self-crossing lists.
+            for k in p.indices where k != i && k != j {
+                guard cross(edge,p[k]-p[i])>edge.length*0.00001 else {throw Problem.polygon}
+            }
+        }
+        return p
+    }
+    private static func clip(_ poly:[Vec2],to p:[Vec2])->[Vec2] {
+        var a=poly
+        for i in p.indices {
+            let o=p[i],e=p[(i+1)%p.count]-o
+            guard var last=a.last else {return []}
+            var dl=cross(e,last-o), b=[Vec2]()
+            for next in a {
+                let dn=cross(e,next-o)
+                if (dl>=0) != (dn>=0) { b.append(last.lerp(next,dl/(dl-dn))) }
+                if dn>=0 { b.append(next) }
+                last=next;dl=dn
+            }
+            a=b
+        }
+        return abs(area2(a))>=0.015 ? a : []
+    }
+    static func geometry(_ tip:Tip, polygon:[Vec2],width:Double,spacing:Double,angle:Double,
+                         color:String,seed:Int,opacity:Double) throws -> [VectorShape] {
+        guard width.isFinite,(4...128).contains(width),spacing.isFinite,(0.45...3).contains(spacing),
+              angle.isFinite,(-360...360).contains(angle),(0...1_000_000).contains(seed),
+              VectorBrush.colorIsValid(color),opacity>0,opacity<=1 else {throw Problem.parameters}
+        let p=try boundary(polygon), rad=angle * .pi/180, u=Vec2(cos(rad),sin(rad)),v=u.perpendicular
+        let box=Rect.bounding(points:p.map{Vec2($0.dot(u),$0.dot(v))})
+        let dx=width*spacing,dy=width*spacing*(tip == .rock ? 0.48 : tip == .dry ? 0.55 : 0.83)
+        let nx=max(1,Int(ceil(box.width/dx))),ny=max(1,Int(ceil(box.height/dy)))
+        guard nx<=256,ny<=256/nx else {throw Problem.budget}
+        var ink=[VectorShape](), commandCount=0
+        // Shift the phase by row. Independent cell jitter does not reorder drawings.
+        var rng=Stream(state:UInt64(seed)^0xB0721932)
+        let sx=box.width/Double(nx),sy=box.height/Double(ny)
+        for row in 0..<ny { for col in 0..<nx {
+            let phase=(row.isMultiple(of:2) ? -0.09 : 0.09)+rng.signed()*0.24
+            let ax=box.minX+(Double(col)+0.5+phase)*sx
+            let ay=box.minY+(Double(row)+0.5+rng.signed()*0.35)*sy
+            let center=u*ax+v*ay
+            let dir=u.rotated(by:rng.signed()*(tip == .needle ? 0.27 : 0.14)),side=dir.perpendicular
+            let len=width*(0.50+0.58*rng.unit()),thick=len*(0.032+0.047*rng.unit())
+            var paths=[[Vec2]]()
+            func point(_ x:Double,_ y:Double)->Vec2 { center+dir*(x*len)+side*y }
+            switch tip {
+            case .rock:
+                let bend=thick*(0.25+1.8*rng.unit()) * (rng.unit()<0.5 ? 1 : -1)
+                paths.append([point(-0.52,0),point(-0.10,-thick),point(0.10,bend-thick),
+                              point(0.51,bend*0.2),point(0.24,bend+thick*0.12),point(0.07,bend+thick*0.18),point(-0.19,thick*0.18)])
+                if rng.unit()<0.52 { paths.append([point(-0.29,thick*1.8),point(-0.03,thick*1.3),point(0.10,thick*1.8),point(-0.04,thick*1.9)]) }
+            case .needle:
+                let spread=0.11+0.12*rng.unit()
+                for blade in -1...1 {
+                    let lateral=(Double(blade)*spread+rng.signed()*0.04)*len
+                    let reach=0.40+0.18*rng.unit(),mid=lateral*0.45
+                    paths.append([point(-0.43,Double(blade)*thick*0.22),point(-0.10,mid-thick*0.41),
+                                  point(reach,lateral),point(0.04,mid+thick*0.44)])
+                }
+            case .dry:
+                for band in -1...1 {
+                    let y=Double(band)*thick*1.45,k=thick*(0.17+0.19*rng.unit())
+                    let gap=0.03+rng.unit()*0.13,start = -0.51+0.14*rng.unit(),stop=0.32+0.18*rng.unit()
+                    let mid = -0.15+0.25*rng.unit()
+                    paths.append([point(start,y+k),point(start+0.08,y-k),point(mid,y-k*0.4),point(mid-0.01,y+k)])
+                    paths.append([point(mid+gap,y-k*0.2),point(mid+gap+0.03,y-k),point(stop,y+k*0.15),point(mid+gap+0.04,y+k)])
+                }
+            }
+            var commands=[PathCommand]()
+            for path in paths {
+                let bounded=clip(path,to:p);guard let first=bounded.first else {continue}
+                commands.append(.move(first));commands += bounded.dropFirst().map{.line($0)};commands.append(.close)
+            }
+            if !commands.isEmpty {
+                commandCount+=commands.count;guard commandCount<=8192 else {throw Problem.budget}
+                ink.append(VectorShape(fillHex:color,commands:commands,opacity:opacity*(0.51+0.49*rng.unit())))
+            }
+        }}
+        guard !ink.isEmpty else {throw Problem.empty};return ink
+    }
+}

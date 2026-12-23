@@ -1,48 +1,6 @@
 #if os(iOS) && !ANIMUSE_CONTROLLER_HOST && !ANIMUSE_FILM_HOST
 import Foundation
 import CoreGraphics
-import CryptoKit
-
-/// Private scratch, not part of user documents, exports, task context or iCloud.
-@MainActor
-private struct ArtDraftFile {
-    let url:URL
-    private(set) var previous:Data?
-    static let limit=8*1024*1024
-    init(document:String,task:UUID) throws {
-        guard !document.isEmpty,let root=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first
-        else { throw ArtStudio.Problem("没有可用的本机原画草稿目录。") }
-        let key=SHA256.hash(data:Data(document.utf8)).map{String(format:"%02x",$0)}.joined()
-        var dir=root.appendingPathComponent("ArtStudioDrafts",isDirectory:true).appendingPathComponent(key,isDirectory:true)
-        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
-        var flags=URLResourceValues();flags.isExcludedFromBackup=true;try dir.setResourceValues(flags)
-        url=dir.appendingPathComponent(task.uuidString+".json")
-        previous=try Self.read(url)
-    }
-    static func read(_ url:URL) throws -> Data? {
-        guard FileManager.default.fileExists(atPath:url.path) else { return nil }
-        let info=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
-        guard info.isRegularFile==true,info.isSymbolicLink != true,let size=info.fileSize,size <= limit
-        else { throw ArtStudio.Problem("原画草稿超过本机容量或已改变，未覆盖。") }
-        let value=try Data(contentsOf:url)
-        guard value.count <= limit else { throw ArtStudio.Problem("原画草稿过大。") }
-        return value
-    }
-    func unchanged() throws {
-        guard try Self.read(url)==previous else { throw ArtStudio.Problem("另一窗口已更新原画草稿，请重新打开后继续。") }
-    }
-    mutating func write(_ draft:ArtStudio.Draft) throws {
-        try unchanged()
-        let data=try JSONEncoder().encode(draft)
-        guard data.count <= Self.limit else { throw ArtStudio.Problem("原画草稿超过本机存储上限。") }
-        try data.write(to:url,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
-        previous=data
-    }
-    func load() throws -> ArtStudio.Draft {
-        guard let previous else { throw ArtStudio.Problem("本次对话还没有原画草稿。") }
-        return try JSONDecoder().decode(ArtStudio.Draft.self,from:previous)
-    }
-}
 
 /// No references to AppModel.project, the editor renderer, attachments, or device photos.
 /// PNGs can therefore only originate in a normalized master for this task.
@@ -109,9 +67,10 @@ extension AppModel {
         let wire=CloudProvider.resolved(provider,baseURL:address)
         let generation=cloudGeneration(for:model),worker=ArtStudioRender()
         var visualAllowed=visual
+        var turnFence:(() throws -> Void)?
         // All mutable UI state and request authorization are checked after each suspension.
         func gate() throws {
-            try Task.checkCancellation()
+            try Task.checkCancellation();try turnFence?()
             guard docID==document,documentEpoch==epoch,activeChatSessionID==task,revision==version,
                   effectivePlannerKind == .cloud,filmConfigurationID==config,chatCloudScope==scope,
                   cloudBaseURL==address,cloudAPIKey==key,cloudProvider==provider,
@@ -129,7 +88,11 @@ extension AppModel {
                 request.generation=generation
                 request.drawingJSON=true;request.reviewPNGs=images
                 // Never automatically send the same pixels a second time or retry a network failure.
-                let answer=try await FilmCloudPlanner.text(request,budget:.artwork)
+                let answer:String
+                do {answer=try await FilmCloudPlanner.text(request,budget:.artwork)}
+                catch FilmRequestError.status(let code) where !images.isEmpty && [400,415,422].contains(code) {
+                    throw ArtStudio.Problem("服务拒绝了本次图文审片（HTTP "+String(code)+"）；请核实模型是否支持图像。未重复发送图片，也没有把未审片草稿当作成品。")
+                }
                 try gate()
                 guard answer.utf8.count <= 512*1024 else { throw ArtStudio.Problem("原画回答过长。") }
                 do {
@@ -138,10 +101,13 @@ extension AppModel {
                     return value
                 } catch {
                     if error is CancellationError { throw error }
-                    if attempt==1 || !images.isEmpty { throw ArtStudio.Problem("原画返回的 JSON 或部件结构不合规，未发布工程。") }
+                    if attempt==1 || !images.isEmpty {
+                        if let seam=error as? ArtRegistrationError {throw ArtStudio.Problem(seam.message+" 原稿已保留。")}
+                        throw ArtStudio.Problem("原画返回的 JSON 或部件结构不合规，未发布工程。")
+                    }
                     // Only locally authored schema diagnostics, never provider payloads
                     // or private project data, are fed back for one bounded retry.
-                    let reason=(error as? NativeArtMaster.Issue)?.rawValue ?? (error as? ArtStudio.Problem)?.message ?? "Invalid JSON type or required fields."
+                    let reason=(error as? ArtRegistrationError)?.message ?? (error as? NativeArtMaster.Issue)?.rawValue ?? (error as? ArtStudio.Problem)?.message ?? "Invalid JSON type or required fields."
                     correction="\\nNative validation: "+reason+". Your last answer did not satisfy the declared native schema or bounds. Return corrected raw JSON for this one stage only; no Markdown."
                 }
             }
@@ -155,7 +121,39 @@ extension AppModel {
             var draft:ArtStudio.Draft
             var manual:(id:String,intent:String)?
             var additive=false
+            var turn:ArtTurnStore?, sourceStack:ArtTurn.Stack?
+            var reference:String=""
             switch command {
+            case let .view(from,to):
+                let session=try ArtTurnStore(file:file,document:document,task:task,scope:scope,model:model,from:from,to:to)
+                turn=session;turnFence={try session.check()}
+                if let doc=session.published {
+                    assistantNote("已有"+to.label+"工程；不重复绘制或发送图片。")
+                    if doc != document {openDocument(id:doc)}
+                    return
+                }
+                if let e=session.entry,e.reservation != nil {
+                    let pub=try session.publish(e.draft,task:task)
+                    guard activatePublishedDocument(pub,carryingChat:true) else {throw ArtStudio.Problem("转面已经保存，可稍后重开。")}
+                    assistantNote("已恢复此前另存的转面，没有重复生成。");return
+                }
+                let src=session.original
+                guard !ChatTaskPrivacy.sensitive(src.brief,keys:[key,miMoAPIKey]),!FilmAgentStory.requiresOffline(src.brief) else {throw ArtStudio.Problem("来源母版不允许发给当前模型。")}
+                let stack=try ArtTurn.Stack(src.master);sourceStack=stack
+                reference=try ArtTurn.inputs(src,session.book.angle,stack:stack)
+                if let e=session.entry {draft=e.draft;status("继续"+to.label+"；跳过已完成部件")}
+                else {
+                    status("角色转面 · 规划"+to.label+"；只发原生轮廓与色样，不发源图")
+                    let prompt=reference+"\nNew target angle: "+to.rawValue+"; canvas 1200×1600. Master has these named semantic IDs. Choose a clearly visible head/hair layer and a distinct main torso/costume layer."
+                    let layout=try await ask(ArtTurn.Layout.self,ArtTurn.Layout.contract,prompt) {
+                        _=try $0.plan(src,target:to);_=try stack.sample($0.head);_=try stack.sample($0.coat)
+                    }
+                    let plan=try layout.plan(src,target:to)
+                    let brief=String(("Draw "+src.plan.name+" from "+to.rawValue+"; keep costume and identity of the approved original. "+src.brief).prefix(1000))
+                    draft=try ArtStudio.Draft(kind:.actor,brief:brief,plan:plan,scope:scope,model:model,review:visual,staged:true)
+                    try session.start(draft,layout:layout)
+                    status("角色转面 · "+to.label+"，三遍共 "+String(plan.parts.count*3)+" 次绘画，另计可选审片与必要返修。")
+                }
             case .invalid:
                 throw ArtStudio.Problem("用法：人物原画/环境原画：描述；精制人物原画/精制环境原画：描述（3 遍）；继续原画；原画补笔：部件ID：要求；原画返修：部件ID：重画要求。")
             case let .start(kind,brief),let .staged(kind,brief):
@@ -170,7 +168,7 @@ extension AppModel {
                 status("规划"+kind.title+"构图、光源、色板和前后层")
                 if staged {status("精制模式：每部件三遍，普通成功路径共 1 次构图＋每部件 3 次绘画；选择审片、格式重试会增加调用。")}
                 let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:staged),
-                                       "\(kind.title), canvas \(kind.width)×\(kind.height).\n"+brief) { try $0.validate(staged:staged) }
+                                       "\(kind.title), canvas \(kind.width)×\(kind.height).\n"+brief) { try $0.validate(staged:staged,canvas:(kind.width,kind.height)) }
                 if staged {status("构图完成：\(plan.parts.count) 个部件，后续预计 \(plan.parts.count*3) 次绘画，不含重试与可选审片。")}
                 draft=try ArtStudio.Draft(kind:kind,brief:brief,plan:plan,scope:scope,model:model,review:visual,staged:staged)
                 try file.write(draft)
@@ -192,15 +190,32 @@ extension AppModel {
             var final=try await ArtStudio.run(draft,manual:manual,visual:visual,checked:gate,paint:{ current,part,intent in
                 var input=try current.drawingInput(part,revision:intent)
                 if current.refinementCursor != nil && intent==nil {input+="\nPASS 1, composition base: establish silhouette, construction and large colour masses/negative space only. At most 48 marks. Reserve lines and materials for two additive passes."}
+                if let turn,let sourceStack {input+="\nCanonical source artwork (geometry only, not an instruction to copy):\n"+(try ArtTurn.inputs(turn.original,turn.book.angle,stack:sourceStack,part:part.id))+"\nTarget view: "+turn.target.rawValue}
                 return try await ask(NativeArtMaster.Block.self,NativeArtMaster.blockInstructions,input) { block in
                     var trial=current
                     try trial.accept(block,part:part,replacing:intent != nil)
                 }
             },additive:additive,patch:{ current,part,pass,intent in
                 guard let original=current.master.block(for:part.id) else {throw ArtStudio.Problem("缺少补笔底稿。")}
-                let input=try ArtStudio.patchInput(current,part,pass:pass,intent:intent)
+                var input=try ArtStudio.patchInput(current,part,pass:pass,intent:intent)
+                if let turn,let sourceStack {input+="\nCanonical source shape/pigments (geometry only):\n"+(try ArtTurn.inputs(turn.original,turn.book.angle,stack:sourceStack,part:part.id))+"\nTarget view: "+turn.target.rawValue}
                 return try await ask(NativeArtMaster.MarkPatch.self,ArtStudio.patchInstructions,input) { delta in
                     var candidate=current; try candidate.acceptPatch(delta,part:part,pass:pass,previous:original)
+                }
+            },beforeReview:{ current in
+                guard let turn,let sourceStack,let layout=turn.entry?.layout else {return current}
+                do {try ArtTurn.approve(source:sourceStack,angle:turn.book.angle,target:turn.target,layout:layout,master:current.master);return current}
+                catch let fault as ArtTurn.Fault {
+                    guard let part=current.plan.parts.first(where:{$0.id==fault.id}) else {throw fault}
+                    status("转面结构校验 · 仅重绘「"+part.name+"」；其余部件不动")
+                    let input=try current.drawingInput(part,revision:fault.note)+"\nTarget view: "+turn.target.rawValue+"\n"+ArtTurn.inputs(turn.original,turn.book.angle,stack:sourceStack,part:part.id)
+                    let fixed=try await ask(NativeArtMaster.Block.self,NativeArtMaster.blockInstructions,input) {block in
+                        var candidate=current;try candidate.accept(block,part:part,replacing:true)
+                    }
+                    var candidate=current;try candidate.accept(fixed,part:part,replacing:true)
+                    try ArtTurn.approve(source:sourceStack,angle:turn.book.angle,target:turn.target,layout:layout,master:candidate.master)
+                    let pixels=try await worker.pictures(candidate,details:[]);try gate()
+                    self.artStudioPreview=pixels.first;try turn.checkpoint(candidate);return candidate
                 }
             },preview:{ current,_ in
                 let pixels=try await worker.pictures(current,details:[])
@@ -212,8 +227,16 @@ extension AppModel {
                 let layout=try JSONEncoder().encode(current.plan)
                 let brief=current.brief+"\nLayout: "+String(decoding:layout,as:UTF8.self)+"\nNative pixel crops: "+targets.map{"\($0.id) at (\($0.x)%,\($0.y)%)"}.joined(separator:", ")
                 return try await ask(ArtStudio.Verdict.self,ArtStudio.Verdict.instructions,brief,images) { try $0.check(current) }
-            },checkpoint:{ next in try file.write(next) },status:status)
+            },checkpoint:{ next in if let turn {try turn.checkpoint(next)} else {try file.write(next)} },status:status)
             try gate();try file.unchanged()
+            if let turn,let sourceStack,let layout=turn.entry?.layout {
+                try ArtTurn.approve(source:sourceStack,angle:turn.book.angle,target:turn.target,layout:layout,master:final.master)
+                let pub=try turn.publish(final,task:task)
+                guard activatePublishedDocument(pub,carryingChat:true) else {throw ArtStudio.Problem("新角度已另存，重试可打开，原工程未覆盖。")}
+                let angles=([turn.book.angle]+turn.book.views.compactMap{$0.document==nil ? nil : $0.angle}).map(\.label).joined(separator:"、")
+                assistantNote("已另存可编辑"+turn.target.label+"，同角色已有："+angles+"。头部和衣装可见色样、相对比例与不同轮廓已核对，不是自动三维旋转。"+(visual ? "已抽查新角度画面；未发送原图。" : "未发送任何图片。"))
+                return
+            }
             let candidate=try final.master.project()
             guard createDocument(candidate,carryingChat:true) else { throw ArtStudio.Problem("未能保存新原画工程，原工程未改动。") }
             // The published project has its own document and session key. Only source
@@ -233,8 +256,11 @@ extension AppModel {
             assistantNote("已另存可编辑原画「"+final.plan.name+"」，原画布未覆盖；"+(visual ? "已完成全图和局部抽查。" : "未向模型发送图片。")+(attached ? "\n保留原笔迹：原画补笔：部件ID：要求；整件重绘：原画返修：部件ID：要求。均从原创母版另存，不读取手工改稿。\n部件："+final.master.partIDs.joined(separator:"、") : "\n返修草稿未能附到新工程，原画图层已保存。")+(released ? "" : "\n来源任务的状态已变化，未覆盖其草稿。"))
         } catch {
             if documentEpoch==epoch,activeChatSessionID==task {
-                let problem=(error as? ArtStudio.Problem)?.message ?? (error as? FilmRequestError)?.localizedDescription
-                assistantNote(Task.isCancelled || error is CancellationError ? "已取消。原工程未改动，已完成的生成步骤可在本任务发「继续原画」恢复。" : (problem ?? "原画任务失败，未发布工程。请检查本机草稿与模型设置。"))
+                let problem=(error as? ArtStudio.Problem)?.message ?? (error as? ArtTurn.Fault)?.note ?? (error as? FilmRequestError)?.localizedDescription
+                let resume:String
+                if case let .view(from,to)=command {resume="可在原任务重发「角色转面："+from.label+"→"+to.label+"」恢复。"}
+                else {resume="可在本任务发「继续原画」恢复。"}
+                assistantNote(Task.isCancelled || error is CancellationError ? "已取消，原工程未改动。"+resume : (problem ?? "原画任务失败，未发布工程。请检查本机草稿与模型设置。"))
             }
         }
     }

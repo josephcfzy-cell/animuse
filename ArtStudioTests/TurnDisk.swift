@@ -1,0 +1,58 @@
+// Real private family store + portable production DocumentLibrary, with application
+// directories redirected to one temporary test directory. No screenshot/model/Apple SDK.
+import Foundation
+enum ProjectStore {
+    static let artTestRoot=FileManager.default.temporaryDirectory.appendingPathComponent("original-turn-store-"+UUID().uuidString,isDirectory:true)
+    static let library=DocumentLibrary(directory:artTestRoot.appendingPathComponent("documents"))
+}
+@main struct DiskTest {
+    @MainActor static func main()throws {
+        defer {try? FileManager.default.removeItem(at:ProjectStore.artTestRoot)}
+        var count=0
+        func check(_ b:Bool,_ m:String)throws {guard b else {throw ArtStudio.Problem("turn store: "+m)};count+=1}
+        func reject(_ f:()throws->Void)throws {do {try f()} catch {count+=1;return};throw ArtStudio.Problem("turn store: unexpected success")}
+        let scope=UUID(),task=UUID(),key="test-provider"
+        let parts=["head","coat","gaze"].map{ArtStudio.Part(id:$0,name:$0,direction:"Fixture formation",x:50,y:50)}
+        var initial=try ArtStudio.Draft(kind:.actor,brief:"testing local journal",plan:.init(name:"Original",look:"warm",palette:["#EABB77","#224477"],parts:parts),scope:scope,model:key,review:false)
+        func fill(_ d:inout ArtStudio.Draft)throws {
+            for (i,p) in d.plan.parts.enumerated() {
+                let x=20+10*i
+                let json:[String:Any]=["name":p.name,"id":p.id,"marks":[["path":"M \(x) 40 L 180 40 L 180 140 L \(x) 140 Z","fill":i==0 ? "#EABB77":"#224477"]]]
+                try d.accept(NativeArtMaster.decodeBlock(JSONSerialization.data(withJSONObject:json)),part:p,replacing:false)
+            }
+        }
+        try fill(&initial)
+        let handle=DocumentLibrary.draft(name:"Original")
+        let originalBytes=try ProjectStore.library.save(initial.master.project(),to:handle)
+        initial.publishedDocument=handle.id
+        var base=try ArtDraftFile(document:handle.id,task:task);try base.write(initial)
+        let root=try ArtTurnStore(file:base,document:handle.id,task:task,scope:scope,model:key,from:.front,to:.profile)
+        let layout=ArtTurn.Layout(head:"head",coat:"coat",rows:parts.map{.init(id:$0.id,x:50,y:50,direction:"Native layers")})
+        var next=try ArtStudio.Draft(kind:.actor,brief:"new angle",plan:layout.plan(initial,target:.profile),scope:scope,model:key,review:false,staged:true)
+        try root.start(next,layout:layout);try fill(&next);next.refinementCursor=2*next.plan.parts.count
+        try root.checkpoint(next)
+        let reservation=try root.reserve(next)
+        try check(ProjectStore.library.list().map(\.id)==[handle.id],"reservation does not publish")
+        let cold=try ArtTurnStore(file:base,document:handle.id,task:task,scope:scope,model:key,from:.front,to:.profile)
+        try check(cold.entry?.reservation==reservation && cold.entry?.draft.master==next.master,"resume exact pending source draft")
+        _=try ProjectStore.library.publish(reservation) // interrupted immediately AFTER atomic document insertion.
+        let coldAgain=try ArtTurnStore(file:base,document:handle.id,task:task,scope:scope,model:key,from:.front,to:.profile)
+        let pub=try coldAgain.publish(next,task:task)
+        try check(!pub.inserted && pub.handle.id==reservation.id && ProjectStore.library.list().count==2,"idempotent after interrupted publication")
+        try check(try ProjectStore.library.openSnapshot(id:handle.id).2==originalBytes,"source document byte-for-byte unchanged")
+        let viewFile=try ArtDraftFile(document:pub.handle.id,task:task),delivered=try viewFile.load()
+        try check(delivered.publishedHandle==pub.handle.id && delivered.master==next.master,"new view has own editable master for further touches")
+        let fromVariant=try ArtTurnStore(file:viewFile,document:pub.handle.id,task:task,scope:scope,model:key,from:.profile,to:.front)
+        try check(fromVariant.published==handle.id && fromVariant.original.master==initial.master,"new view opens original without generation")
+        let duplicate=try ArtTurnStore(file:base,document:handle.id,task:task,scope:scope,model:key,from:.front,to:.profile)
+        try check(duplicate.published==pub.handle.id,"source reopens existing completed target")
+        try reject {_=try ArtTurnStore(file:viewFile,document:pub.handle.id,task:task,scope:scope,model:key,from:.back,to:.front)}
+        try reject {_=try ArtTurnStore(file:viewFile,document:pub.handle.id,task:task,scope:UUID(),model:key,from:.profile,to:.front)}
+        try reject {_=try ArtTurnStore(file:viewFile,document:pub.handle.id,task:task,scope:scope,model:"wrong",from:.profile,to:.front)}
+        try reject {_=try ArtTurnStore(file:ArtDraftFile(document:pub.handle.id,task:UUID()),document:pub.handle.id,task:UUID(),scope:scope,model:key,from:.profile,to:.front)}
+        try reject {try cold.checkpoint(next)}
+        try ProjectStore.library.delete(id:pub.handle.id)
+        try check(duplicate.published==reservation.id && ProjectStore.library.list().count==1,"deleted user document is not recreated")
+        print("PASS \(count) actual disk family/DocumentLibrary checks (cold resume, byte-preserved original, stale/mismatched contexts; no network).")
+    }
+}

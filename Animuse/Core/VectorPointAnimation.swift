@@ -1356,6 +1356,10 @@ public struct InkStop: Codable, Hashable {
         }
     }
     var pressure: Pressure? = nil
+    /// Optional static widths inside the segment whose endpoint owns this stop.
+    /// n values occur at Bézier t = 1/(n+1)...n/(n+1). They never alter point
+    /// topology or become keyframe addresses. Nil retains legacy arc-length interpolation.
+    public var segmentWidths: [Double]? = nil
 
     /// Never repaint an explicitly authored alpha or a timeline key, even
     /// if another editing route copied the provenance along with its value.
@@ -1602,6 +1606,10 @@ public struct InkProfile: Codable, Hashable {
         last = -1
         for s in stops {
             guard cmds.indices.contains(s.command), cmds[s.command].endPoint != nil else { throw InkError.path }
+            if let v=s.segmentWidths {
+                guard s.time==nil,(1...8).contains(v.count),v.allSatisfy({(0...512).contains($0)}) else { throw InkError.parameter }
+                switch cmds[s.command] { case .line,.quad,.cubic:break; default:throw InkError.path }
+            }
             let hex = s.hex.utf8
             guard s.pressure?.valid != false, (0...512).contains(s.width), s.hex.hasPrefix("#"), [7,9].contains(hex.count),
                   hex.dropFirst().allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
@@ -1652,7 +1660,7 @@ extension Layer {
                 keep?.pigment = nil // protect a hand-picked RGB, retain pressure opacity
             }
             p.stops.removeAll { $0.command == command && InkProfile.same($0.time, time) }
-            p.stops.append(InkStop(command: command, width: width, hex: hex.uppercased(), time: time, pressure:keep))
+            p.stops.append(InkStop(command: command, width: width, hex: hex.uppercased(), time: time, pressure:keep, segmentWidths:previous?.segmentWidths))
             p.stops.sort { a, b in
                 if a.command != b.command { return a.command < b.command }
                 return (a.time ?? -1) < (b.time ?? -1)
@@ -1749,6 +1757,15 @@ extension Layer {
         }
     }
 
+    /// Change only the interior widths at a command without resplitting its authored
+    /// quadratic/cubic. Pass nil to return to ordinary endpoint interpolation.
+    public mutating func setInkSegmentWidths(shape:Int, command:Int, widths:[Double]?) throws {
+        try changeInk(shape) { p in
+            guard let j=p.stops.firstIndex(where:{$0.command==command && $0.time==nil}) else { throw InkError.missing }
+            p.stops[j].segmentWidths=widths
+        }
+    }
+
     public mutating func removeInkStop(shape: Int, command: Int, time: Double? = nil) throws {
         try changeInk(shape) { p in
             guard let i = p.stops.firstIndex(where: { $0.command == command && InkProfile.same($0.time, time) }) else { throw InkError.missing }
@@ -1827,7 +1844,7 @@ extension VectorArt {
         }
     }
     func validateInk() throws {
-        var commands = 0, records = 0
+        var commands = 0, records = 0, interiorWidths = 0
         for i in shapes.indices {
             guard let p = shapes[i].ink else { continue }
             if shapes[i].liquidMode != .clipInk &&
@@ -1844,7 +1861,10 @@ extension VectorArt {
                 }
             }
             commands += shapes[i].commands.count
-            records += p.keys.count + p.stops.count + (p.brushKeys?.count ?? 0)
+            let added=p.stops.reduce(0){$0+($1.segmentWidths?.count ?? 0)}
+            interiorWidths += added
+            guard interiorWidths<=1024 else { throw InkError.complexity }
+            records += p.keys.count + p.stops.count + (p.brushKeys?.count ?? 0) + added
             guard commands <= 4096, records <= 16_384 else { throw InkError.complexity }
             try p.validate(on: shapes[i])
         }
@@ -2044,7 +2064,13 @@ private struct InkRibbon {
                 span = original.distance(to: q); minimum = 1
             }
             guard span.isFinite else { throw InkError.path }
-            let n = min(cap, max(minimum, Int(min(Double(cap), ceil(span / 3.5)))))
+            let baseSteps = min(cap, max(minimum, Int(min(Double(cap), ceil(span / 3.5)))))
+            let inner = stops[i]?.first(where:{$0.time == nil})?.segmentWidths ?? []
+            let divisions = inner.count+1
+            // Include every specified peak/tip exactly on the source Bézier, even
+            // on a short straight segment with zero-width ends. Additional steps
+            // are bounded by the global interiorWidths budget and stay stable on playback.
+            let n = ((baseSteps+divisions-1)/divisions)*divisions
             var points = [p], distances = [0.0]
             for j in 1...n {
                 let u = Double(j)/Double(n)
@@ -2071,7 +2097,15 @@ private struct InkRibbon {
                 let k = closes && j == n ? seam : index + j
                 var pt = points[j]
                 if intensity.jitter > 0 { pt += Vec2(noise(k, 1), noise(k, 2)) * intensity.jitter }
-                let w = (a.width + (b.width-a.width)*u)*window.widthScale
+                let w:Double
+                if inner.isEmpty { w=(a.width+(b.width-a.width)*u)*window.widthScale }
+                else {
+                    let stride=n/divisions, interval=min(divisions-1,j/stride)
+                    let ratio=Double(j-interval*stride)/Double(stride)
+                    let lo=interval==0 ? a.width : inner[interval-1]
+                    let hi=interval==inner.count ? b.width : inner[interval]
+                    w=(lo+(hi-lo)*ratio)*window.widthScale
+                }
                 let noiseScale = intensity.widthNoise > 0 ? 1+noise(k, 3)*intensity.widthNoise : 1
                 func channel(_ a: Double, _ b: Double, _ lane: UInt64) -> Double {
                     let delta = intensity.colorNoise > 0 ? noise(k,lane)*intensity.colorNoise : 0

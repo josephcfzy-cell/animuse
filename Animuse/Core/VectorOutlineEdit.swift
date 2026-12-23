@@ -69,6 +69,11 @@ enum VectorOutlineEdit {
                         let width = ink.stops[j].width * scale
                         guard (0...512).contains(width) else { throw Failure.relativeWidth }
                         ink.stops[j].width = width
+                        if let samples = ink.stops[j].segmentWidths {
+                            let adjusted = samples.map { $0 * scale }
+                            guard adjusted.allSatisfy({ (0...512).contains($0) }) else { throw Failure.relativeWidth }
+                            ink.stops[j].segmentWidths = adjusted
+                        }
                     }
                     art.shapes[shape].ink = ink
                 }

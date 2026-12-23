@@ -1120,7 +1120,11 @@ extension VectorAuthoring {
                 cursor += count
             }
             profile.stops = try old.stops.map { stop in
-                guard let index = ends[stop.command] else { throw Problem.indexed }
+                // Re-indexing an untouched edge keeps its parameterised nib profile.
+                // Splitting a profiled edge needs a knot remap, not arc-length
+                // endpoint interpolation. Refuse rather than changing the ink.
+                guard let index = ends[stop.command],
+                      stop.segmentWidths == nil || bySlot[stop.command] == nil else { throw Problem.indexed }
                 var next = stop; next.command = index; return next
             }
             profile.hiddenEdges = try old.hiddenEdges.flatMap { slot -> [Int] in

@@ -327,6 +327,11 @@ enum StyleBook {
                     let next = ink.stops[j].width * ratio
                     guard (0...512).contains(next) else { throw StyleProblem.fields }
                     ink.stops[j].width = next
+                    if let samples = ink.stops[j].segmentWidths {
+                        let adjusted = samples.map { $0 * ratio }
+                        guard adjusted.allSatisfy({ (0...512).contains($0) }) else { throw StyleProblem.fields }
+                        ink.stops[j].segmentWidths = adjusted
+                    }
                 }
                 shape.ink = ink
             }

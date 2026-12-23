@@ -21,6 +21,7 @@ struct NativeArtMaster: Codable, Hashable {
         var block: Block
     }
     private let version: Int
+    private(set) var seams:[NativeArtSeam]?
     let name: String
     let width: Int
     let height: Int
@@ -38,6 +39,7 @@ struct NativeArtMaster: Codable, Hashable {
         let clip: String?
         /// Optional pivot in the same canvas coordinates; an omitted pivot selects the artwork center.
         let pivot: [Double]?
+        var anchors:[String:[Int]]? = nil
     }
     struct Mark: Codable, Hashable {
         let path: String?
@@ -49,6 +51,8 @@ struct NativeArtMaster: Codable, Hashable {
         let brush: String?
         let points: [[Double]]?
         let pressure: [Double]?
+        /// One row per original path command. Intermediate values do not become geometry points.
+        var pathPressure: [[Double]]? = nil
         let spacing: Double?
         let angle: Double?
         let seed: Int?
@@ -65,19 +69,24 @@ struct NativeArtMaster: Codable, Hashable {
     static let blockInstructions = """
     Return ONE native art block as JSON only, in the host-assigned canvas, with this EXACT id. Write no files, scripts, URLs, SVG markup, layer UUIDs or animation. Canvas origin top-left, positive y down. Painter order back-to-front within marks; previously accepted blocks stay untouched. A replace returns the ENTIRE specified block. Stable ids use lower-case ASCII letters, digits and hyphen, start with a letter, max 40 characters. "name" is a short human-readable layer name. Optional "pivot":[x,y] anchors this part; optional "clip" is a closed path used as its own editable local alpha mask.
     Example structure (invent artwork, do not copy): {"id":"collar","name":"衣领","marks":[{"path":"M 40 40 Q 70 46 104 36 L 88 74 L 56 76 Z","fill":"#803F34","gradient":{"kind":"linear","from":[0,0],"to":[1,1],"stops":[{"at":0,"color":"#B66142"},{"at":1,"color":"#551F29"}]}},{"path":"M 46 44 Q 70 53 99 38","stroke":"#37242A","width":2.4},{"brush":"freehand","points":[[52,59],[59,60],[68,55]],"pressure":[0.14,0.8,0.11],"width":3,"stroke":"#362028"}]}
+    If the host assigns registered seams to this part, echo exactly "anchors":{"seam-id":[x,y]} and draw real paint over each specified disk. Do not supply other anchors. Names and transparent guide marks alone cannot certify contact.
     A path mark uses decimal absolute M/L/Q/C/Z commands, with all coordinates separated by whitespace or commas. Repeat the command letter for each segment. No exponent, implicit repeats, arcs or relative commands. Closed fills (including disjoint closed rings) use "fill":"#RRGGBB" or a gradient. Open curves require "stroke":"#RRGGBB","width": number in 0.05…256, no fill. Optional opacity (0…1 excluding 0). Gradient kind linear or radial; from/to are normalized bbox points 0…1 (linear start/end or radial center/focus), 2–16 ordered color stops at 0…1. Only each gradient stop accepts #RRGGBB or #RRGGBBAA (00 transparent, FF opaque); use a same-hue fade for fog or reflected light. Solid fill/stroke remain #RRGGBB, radial also needs radius 0.001…4 enclosing focus. First and last offsets must be 0 and 1.
+    For editable tapered ink use pathPressure on an open stroke-only M/L/Q/C path. One row per original command: M has [startForce]; every L/Q/C has 1–9 forces at evenly spaced Bézier parameters up to and including its endpoint (start is inherited). Forces are 0…1; width = pen width times force. Example: {"path":"M 40 80 C 80 54 112 54 151 82","stroke":"#222436","width":12,"pathPressure":[[0],[0.65,1,0.5,0]]}. Zero is a real pointed tip, not a minimum nib. A fresh M resets the hand. This doesn't flatten curves or insert anchors. Don't combine pathPressure with brush pressure, fill, gradients or Z.
     For brush marks use brush=freehand,bristle,chisel,blob or chalk; stroke RGB, width 1…256, points=2…64 canvas points, optional matching pressure 0…1, seed 0…1000000, angle -360…360, spacing 0.25…4. Use freehand pressure for editable line weight, bristle for dry ink, chalk for grain (short strokes), chisel for angular ink planes. Brush or path, never both. Clip and pivot use canvas coordinates. Aim for carefully placed, varied lines, grouped tonal planes, and clean silhouettes, not decorative filler. At most 128 marks per block; choose meaningful detail over volume. Never assume a national genre means only one drawing style.
-    """
+    """ + "\n" + NativeSurfaceTexture.instructions
 
-    private enum CodingKeys: String,CodingKey { case version,name,width,height,slots }
-    init(name: String, width: Int, height: Int) throws {
+    private enum CodingKeys: String,CodingKey { case version,name,width,height,slots,seams }
+    init(name: String, width: Int, height: Int,seams:[NativeArtSeam]?=nil) throws {
         guard Self.safeName(name), (64...4096).contains(width), (64...4096).contains(height) else { throw Issue.canvas }
-        self.name=name; self.width=width; self.height=height; version=1; slots=[]
+        try NativeArtSeam.check(seams ?? [],width:width,height:height)
+        self.seams=(seams?.isEmpty==false) ? seams:nil
+        self.name=name; self.width=width; self.height=height; version=self.seams==nil ? 1:2; slots=[]
     }
     init(from decoder:Decoder) throws {
         let c=try decoder.container(keyedBy:CodingKeys.self)
-        guard try c.decode(Int.self,forKey:.version) == 1 else { throw Issue.canvas }
-        try self.init(name:c.decode(String.self,forKey:.name),width:c.decode(Int.self,forKey:.width),height:c.decode(Int.self,forKey:.height))
+        let v=try c.decode(Int.self,forKey:.version), declared=try c.decodeIfPresent([NativeArtSeam].self,forKey:.seams)
+        guard (v==1 && declared==nil) || (v==2 && declared?.isEmpty==false) else {throw Issue.canvas}
+        try self.init(name:c.decode(String.self,forKey:.name),width:c.decode(Int.self,forKey:.width),height:c.decode(Int.self,forKey:.height),seams:declared)
         slots=try c.decode([Slot].self,forKey:.slots)
         _=try project()
     }
@@ -144,7 +153,7 @@ struct NativeArtMaster: Codable, Hashable {
         // Pin the implicit centre BEFORE adding any geometry. Otherwise an extension
         // of the bounds could silently move the pivot of the previously approved layer.
         let next=Block(id:expected.id,name:expected.name,marks:expected.marks+patch.marks,
-                       clip:expected.clip,pivot:expected.pivot ?? [base.pivot.x,base.pivot.y])
+                       clip:expected.clip,pivot:expected.pivot ?? [base.pivot.x,base.pivot.y],anchors:expected.anchors)
         try apply(next,expectedID:expected.id,replacing:true)
     }
     /// Build and validate the entire candidate before replacing the value. No
@@ -154,7 +163,17 @@ struct NativeArtMaster: Codable, Hashable {
         let found=slots.firstIndex { $0.block.id==expectedID }
         guard replacing == (found != nil), replacing || slots.count<64 else { throw Issue.scope }
         var candidate=self
-        if let index=found { candidate.slots[index].block=block }
+        if let index=found {
+            let previous=slots[index].block
+            if seams?.contains(where:{$0.behind==expectedID || $0.front==expectedID})==true {
+                guard let old=try project().layers.first(where:{$0.id==slots[index].layer}) else {throw Issue.scope}
+                let pivot=[old.pivot.x,old.pivot.y]
+                guard (block.clip==nil || block.clip==previous.clip),block.pivot == nil || block.pivot == pivot else {
+                    throw ArtRegistrationError("返修已登记部件不可改变已核准的轴心或局部遮罩。")
+                }
+                candidate.slots[index].block=Block(id:block.id,name:block.name,marks:block.marks,clip:previous.clip,pivot:pivot,anchors:block.anchors)
+            } else {candidate.slots[index].block=block}
+        }
         else { candidate.slots.append(Slot(layer:UUID(),mask:UUID(),block:block)) }
         _=try candidate.project()
         _=try candidate.archive()
@@ -206,6 +225,7 @@ struct NativeArtMaster: Codable, Hashable {
         }
         project.layers=layers
         try ProjectFile.validate(project)
+        try NativeArtRegistration.verify(seams ?? [],project:project,ids:partIDs,anchors:slots.map{$0.block.anchors})
         return project
     }
 
@@ -272,6 +292,7 @@ struct NativeArtMaster: Codable, Hashable {
     private func paint(_ m:Mark) throws -> [VectorShape] {
         let opacity=m.opacity ?? 1
         guard opacity>0,opacity<=1 else { throw Issue.paint }
+        if m.path == nil, m.pathPressure != nil { throw Issue.paint }
         if let d=m.path {
             guard m.brush==nil,m.points==nil,m.pressure==nil,m.spacing==nil,m.angle==nil,m.seed==nil,
                   m.fill != nil || m.stroke != nil || m.gradient != nil,
@@ -290,8 +311,31 @@ struct NativeArtMaster: Codable, Hashable {
                 try PaintStyle.check(grad);g=grad
             }
             let commands=try path(d,closed:m.fill != nil || g != nil)
-            return [VectorShape(fillHex:m.fill ?? g?.fromHex ?? "#00000000",strokeHex:m.stroke,
-                                strokeWidth:m.width ?? 0,commands:commands,opacity:opacity,gradient:g)]
+            var shape=VectorShape(fillHex:m.fill ?? g?.fromHex ?? "#00000000",strokeHex:m.stroke,
+                                  strokeWidth:m.width ?? 0,commands:commands,opacity:opacity,gradient:g)
+            if let rows=m.pathPressure {
+                guard m.fill==nil,g==nil,let pen=m.stroke,let w=m.width,rows.count==commands.count else { throw Issue.paint }
+                var ink=InkProfile(),samples=0,visible=false,open=false
+                for (i,row) in rows.enumerated() {
+                    guard (1...9).contains(row.count),row.allSatisfy({(0...1).contains($0)}),let end=row.last else { throw Issue.paint }
+                    if case .move=commands[i] {
+                        guard (!open || visible),row.count==1 else { throw Issue.paint }; open=true;visible=false
+                    } else if case .close=commands[i] { throw Issue.paint }
+                    visible = visible || row.contains(where:{$0>0})
+                    samples += row.count;guard samples<=1024 else { throw Issue.budget }
+                    let inner=row.count>1 ? row.dropLast().map{$0*w} : nil
+                    ink.stops.append(InkStop(command:i,width:end*w,hex:pen,time:nil,segmentWidths:inner))
+                }
+                guard visible else { throw Issue.paint }
+                shape.ink=ink
+            }
+            return [shape]
+        }
+        if let raw=m.brush,let texture=NativeSurfaceTexture.Tip(rawValue:raw) {
+            guard let points=m.points,(3...12).contains(points.count),let w=m.width,let color=m.stroke,
+                  m.fill==nil,m.gradient==nil,m.pressure==nil else { throw Issue.paint }
+            return try NativeSurfaceTexture.geometry(texture,polygon:points.map{try point($0)},width:w,
+                       spacing:m.spacing ?? 1,angle:m.angle ?? 0,color:color,seed:m.seed ?? 1,opacity:opacity)
         }
         guard let raw=m.brush,let tip=VectorBrush.Tip(rawValue:raw),
               [.freehand,.bristle,.chisel,.blob,.chalk].contains(tip),
@@ -331,17 +375,18 @@ private extension KeyedDecodingContainer where Key == MasterKey {
 }
 extension NativeArtMaster.Block {
     init(from decoder: Decoder) throws {
-        let c=try decoder.artKeys("id name marks clip pivot")
+        let c=try decoder.artKeys("id name marks clip pivot anchors")
         id=try c.required("id");name=try c.required("name");marks=try c.required("marks")
-        clip=try c.optional("clip");pivot=try c.optional("pivot")
+        clip=try c.optional("clip");pivot=try c.optional("pivot");anchors=try c.optional("anchors")
     }
 }
 extension NativeArtMaster.Mark {
     init(from decoder: Decoder) throws {
-        let c=try decoder.artKeys("path fill stroke width opacity gradient brush points pressure spacing angle seed")
+        let c=try decoder.artKeys("path fill stroke width opacity gradient brush points pressure pathPressure spacing angle seed")
         path=try c.optional("path");fill=try c.optional("fill");stroke=try c.optional("stroke")
         width=try c.optional("width");opacity=try c.optional("opacity");gradient=try c.optional("gradient")
         brush=try c.optional("brush");points=try c.optional("points");pressure=try c.optional("pressure")
+        pathPressure=try c.optional("pathPressure")
         spacing=try c.optional("spacing");angle=try c.optional("angle");seed=try c.optional("seed")
     }
 }

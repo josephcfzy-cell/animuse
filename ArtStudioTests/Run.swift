@@ -172,6 +172,7 @@ import Foundation
         }
         try await rejects {try masked.apply(NativeArtMaster.decodeBlock(Data(brown.replacingOccurrences(of:"#256B40",with:"#256B4080").utf8)),expectedID:"face",replacing:true)}
         try check(inspections==0,"text-only workflows never request rendered frames")
+        checks += try TurnSuite.run()
         print("Art Studio: \(checks) assertions passed (scripted model, real native project and pipeline; no network/Metal).")
     }
 }
