@@ -1,0 +1,5 @@
+{"id":"river","svg":"<g id=\"river\"></g>","environmentDetails":[
+{"id":"ferry-water","kind":"reflectionRuns","quad":[[800,120],[1090,136],[1135,284],[764,258]],"guide":[0.50,0.46,0.55],"palette":["#284B59","#D08A56","#F6DDA0"],"count":28,"seed":17,"spread":0.55,"strength":0.8},
+{"id":"plank-grain","kind":"woodGrain","quad":[[808,333],[1110,358],[1175,502],[773,464]],"guide":[0.27,0.41,0.63],"palette":["#263D48","#4D6870","#ABB9B5"],"count":23,"seed":54,"spread":0.61,"strength":0.76},
+{"id":"rain-lines","kind":"rainVeil","quad":[[835,551],[1100,570],[1185,787],[745,740]],"guide":[0.68,0.53,0.40],"palette":["#435F73","#94B2BA","#E1DDCF"],"count":32,"seed":37,"spread":0.62,"strength":0.84}
+]}

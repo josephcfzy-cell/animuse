@@ -10,6 +10,8 @@ extension FreeSVGStudio {
         var pending:Repair?=nil
         var requiresReview:Bool,reviewed=false,round=0
         var blocked:String?=nil,reserve:DocumentLibrary.Publication?=nil
+        // Only recipe jobs need to bind deterministic export bytes to a reserved native snapshot.
+        var reservedDetailSVG:Data?=nil
     }
     struct Receipt:Codable {let edit:Repair?,document:String}
     struct Record:Codable {
@@ -42,7 +44,10 @@ extension FreeSVGStudio {
         func piece(_ id:String,_ intent:String?)async throws {
             guard let part=job.master.plan.groups.first(where:{$0.id==id}) else {throw Problem("指定分组不存在。")}
             try check();let result=try await generate(job.master,part,intent);try check()
-            var next=job;try next.master.accept(result,as:id,replacing:intent != nil)
+            var next=job
+            let effective=intent.flatMap{_ in job.master.groups.first(where:{$0.id==id})}.map{result.overlay(on:$0)} ?? result
+            if !effective.detailIDs.isEmpty {status("本机展开 "+String(effective.detailIDs.count)+" 条矢量细节 · "+id)}
+            try next.master.accept(result,as:id,replacing:intent != nil)
             // Native project has already been validated, so checkpoint even if rendering is interrupted.
             if intent != nil {next.pending=nil};next.reviewed=false
             try checkpoint(next);job=next;try await preview(job.master.project());try check()
@@ -88,7 +93,7 @@ extension FreeSVGStudio {
     }
     var sourceURL:URL {url.deletingPathExtension().appendingPathExtension("svg")}
     private func pin(_ master:Studio.Master)throws {
-        let data=Data(master.source().utf8)
+        let data=Data(try master.source().utf8)
         if let old=try Self.bytes(sourceURL) {
             guard old==data else {throw Studio.Problem("源 SVG 文件与交付母版不符，已拒绝覆盖。")}
         } else {try data.write(to:sourceURL,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])}
@@ -118,7 +123,14 @@ extension FreeSVGStudio {
                  destination:(String)throws->SVGArtworkFile)throws->DocumentLibrary.PublishedDocument {
         guard job.master.complete,job.pending==nil,job.blocked==nil,(!job.requiresReview || job.reviewed) else {throw Studio.Problem("原画尚未完成或尚未通过要求的复检。")}
         try check();var ready=job
-        if ready.reserve==nil {ready.reserve=try library.stagePublication(ready.master.project());record.job=ready;try save(record)}
+        let hasDetails=ready.master.groups.contains(where:{!$0.detailIDs.isEmpty})
+        let sourceReceipt=(hasDetails || ready.reservedDetailSVG != nil) ? Data(try ready.master.source().utf8):nil
+        if ready.reserve==nil {
+            ready.reserve=try library.stagePublication(ready.master.project());ready.reservedDetailSVG=sourceReceipt
+            record.job=ready;try save(record)
+        } else if sourceReceipt != ready.reservedDetailSVG {
+            throw Studio.Problem("已预留的原生工程与这次本机细节展开不一致，未发布或覆盖文件。")
+        }
         guard let reserve=ready.reserve else {throw Studio.Problem("未能预留独立工程。")}
         let published=try library.publish(reserve),id=published.handle.id,owner=record.context
         let product=Studio.Product(document:id,master:ready.master)

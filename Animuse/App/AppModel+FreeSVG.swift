@@ -30,7 +30,7 @@ extension AppModel {
         if command == .export {
             do {
                 let p=try file(document).export(document:document,task:task)
-                freeSVGDownload = .init(title:p.master.plan.title,data:Data(p.master.source().utf8))
+                freeSVGDownload = .init(title:p.master.plan.title,data:Data(try p.master.source().utf8))
             } catch {assistantNote((error as? S.Problem)?.reason ?? "本任务没有可导出的已发布 SVG。")};return
         }
         if command == .invalid {assistantNote("用法：SVG艺术原画：描述；SVG修稿：组ID：意见；继续SVG原画；导出SVG母版。");return}
@@ -119,7 +119,7 @@ extension AppModel {
             }
             try gate();let deliver=try f.publish(job,record:&r,library:ProjectStore.library,destination:file)
             guard activatePublishedDocument(deliver,carryingChat:true) else {throw S.Problem("SVG 工程已另存；重复「继续SVG原画」可打开。")}
-            assistantNote("已另存可编辑 SVG 原画「"+job.master.plan.title+"」。原始矢量母版也已保存；发「导出SVG母版」可存到文件。组："+job.master.groups.map(\.id).joined(separator:"、")+"。当前画布和手工改稿没有作为模型参考。")
+            assistantNote("已另存可编辑 SVG 原画「"+job.master.plan.title+"」。矢量母版已保存；若使用了本机细节，导出 SVG 会包含实际展开的可编辑路径。发「导出SVG母版」可存到文件。组："+job.master.groups.map(\.id).joined(separator:"、")+"。当前画布和手工改稿没有作为模型参考。")
         } catch {
             guard documentEpoch==epoch,activeChatSessionID==task else {return}
             assistantNote(Task.isCancelled || error is CancellationError ? "SVG 原画已暂停，已接受分组保留。":((error as? S.Problem)?.reason ?? (error as? FilmRequestError)?.localizedDescription ?? "SVG 处理失败，工程未被覆盖。")+" 可用「继续SVG原画」查看进度。")

@@ -9,5 +9,5 @@ tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
 } > "$tmp/Profile.swift"
 "${SWIFTC:-swiftc}" -swift-version 5 -whole-module-optimization -num-threads 1 -module-cache-path "$tmp/cache" -parse-as-library \
   Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipWriter,ZipReader,SVGParser,SVGScene+Build,Editing,TimelineEditing,CelExposure,LinkedScenes,AnimatedLayerIndex,PortableMedia,AutoRigger}.swift \
-  "${FREE_SVG_SCENE_SOURCE:-Animuse/Core/SVGScene.swift}" Animuse/IO/DocumentLibrary.swift Animuse/App/{FreeSVGStudio,FreeSVGJob}.swift "$tmp/Profile.swift" FreeSVGStudioTests/Run.swift -o "$tmp/verify"
+  Animuse/Core/{NativeCharacterDetails,NativeEnvironmentDetails}.swift "${FREE_SVG_SCENE_SOURCE:-Animuse/Core/SVGScene.swift}" Animuse/IO/DocumentLibrary.swift Animuse/App/{FreeSVGStudio,FreeSVGJob}.swift "$tmp/Profile.swift" FreeSVGStudioTests/Run.swift -o "$tmp/verify"
 "$tmp/verify"

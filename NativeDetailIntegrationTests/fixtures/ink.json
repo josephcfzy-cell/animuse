@@ -1,0 +1,6 @@
+{"id":"ink","svg":"<g id=\"ink\"></g>","characterDetails":[
+{"id":"wet-fringe","kind":"hairLock","guide":[[151,112],[155,138],[136,182],[141,207]],"widths":[4,17,1],"region":[112,83,76,150],"palette":["#263547","#566B78","#A6B8BE"],"density":7,"seed":23},
+{"id":"sloping-fold","kind":"clothFold","guide":[[216,113],[221,149],[252,166],[254,209]],"widths":[4,28,2],"region":[190,80,96,155],"palette":["#37394B","#737981","#AFC2BE"],"density":6,"seed":14},
+{"id":"collar-seam","kind":"stitchedSeam","guide":[[316,116],[326,148],[338,172],[363,207]],"widths":[6,10,6],"region":[295,90,92,146],"palette":["#2A3E42","#547579","#D1B18F"],"density":11,"seed":31},
+{"id":"woven-cuff","kind":"fabricWeave","guide":[[438,117],[429,144],[450,167],[453,203]],"widths":[17,30,14],"region":[400,80,87,160],"palette":["#2B3848","#67838A","#B2A995"],"density":8,"seed":83}
+]}
