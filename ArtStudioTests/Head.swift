@@ -119,7 +119,7 @@ extension Suite {
             if let lock=src.faceSource?.fringe,lock.id==part.id {localBase+=1;return lock}
             remoteBase+=1;return painted
         },patch:{src,part,pass,_ in
-            let m=NativeArtMaster.Mark(path:"M 534 382 L 537 386",fill:nil,stroke:"#64505A",width:1.2,opacity:1,gradient:nil,brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
+            let m=NativeArtMaster.Mark(path:pass == .material ? "M 535 382 L 537 385":"M 534 382 L 537 386",fill:nil,stroke:"#64505A",width:1.2,opacity:1,gradient:nil,brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
             return .init(id:part.id,pass:pass,baseCount:src.master.block(for:part.id)!.marks.count,marks:[m])
         },faceSource:{_,_,_ in witness},preview:{_,_ in},inspect:{_,_ in throw A.Problem("unexpected image")},checkpoint:{try $0.validateFaceSource()},status:{_ in})
         let loaded=try JSONDecoder().decode(A.Draft.self,from:JSONEncoder().encode(combined));try loaded.validate(scope:act.scope,model:"offline")
@@ -149,7 +149,7 @@ extension Suite {
         let firstOptical=try await A.run(gd,visual:false,checked:{},paint:{src,part,_ in
             if let f=src.faceSource?.fringe,part.id==f.id{return f};return primary
         },patch:{src,part,pass,_ in
-            let m=NativeArtMaster.Mark(path:"M 530 379 L 534 382",fill:nil,stroke:"#64505A",width:1,opacity:1,gradient:nil,brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
+            let m=NativeArtMaster.Mark(path:pass == .material ? "M 532 378 L 535 381":"M 530 379 L 534 382",fill:nil,stroke:"#64505A",width:1,opacity:1,gradient:nil,brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
             return .init(id:part.id,pass:pass,baseCount:src.master.block(for:part.id)!.marks.count,marks:[m])
         },faceSource:{_,_,_ in stored},preview:{_,_ in},inspect:{_,_ in throw A.Problem("unexpected upload")},checkpoint:{try $0.validateFaceSource()},status:{_ in})
         let again=try JSONDecoder().decode(A.Draft.self,from:JSONEncoder().encode(firstOptical))
@@ -169,6 +169,42 @@ extension Suite {
         let winkResolved=try winkSheet.resolvedGlass(winkChart,plan:litPlan),w=try winkSheet.block(winkChart,plan:litPlan)
         try ok(winkResolved.bands.first{$0.role=="leftEye"}?.range.count==1 && winkResolved.opticalSlots["leftEye:tear"]==nil && w.marks.count==winkResolved.count,"no iris, tears or catch inserted behind a closed lid")
         var nondrawing=c;nondrawing.eyeStyle="asDrawn";bad=false;do{_=try lensSheet.block(nondrawing,plan:plan)}catch{bad=true};try ok(bad,"legacy/as-drawn cannot receive glass extras")
+        // A common focus, not two screen percent offsets. A distinct upper lid
+        // and an acted cheek cannot move the optical target or the pupil centre.
+        let leftFix=A.EyeFixation(resolved,"leftEye"),rightFix=A.EyeFixation(resolved,"rightEye")
+        func endpoint(_ f:A.EyeFixation)->Vec2 {
+            let k=(f.target.z-f.origin.z)/f.ray.z
+            return Vec2(f.origin.x+k*f.ray.x,f.origin.y+k*f.ray.y)
+        }
+        try ok(endpoint(leftFix).distance(to:endpoint(rightFix))<0.0000001 && abs(leftFix.dx-rightFix.dx)>0.10,"both eye lines actually intersect one finite target")
+        var close=resolved;close.gazeDepth=2
+        let nearL=A.EyeFixation(close,"leftEye"),nearR=A.EyeFixation(close,"rightEye")
+        try ok(nearL.ray.x-nearR.ray.x>leftFix.ray.x-rightFix.ray.x && endpoint(nearL).distance(to:endpoint(nearR))<0.0000001,"near target gives convergence without independent eyeball offsets")
+        let nearOrb=try A.OpticalEye(resolved,"leftEye",eye,ls),farOrb=try A.OpticalEye(resolved,"rightEye",eye,rs)
+        let farPhysical=farOrb.rx*farOrb.w,nearPhysical=nearOrb.rx*nearOrb.w
+        try ok(farPhysical/nearPhysical>farOrb.w/nearOrb.w && farOrb.lid.top != eye.top,"far aperture covers a globe; its iris is not a scale copy of the slit")
+        var noBeat=resolved;noBeat.beat=nil
+        let unposed=try A.OpticalEye(noBeat,"leftEye",eye,ls)
+        try ok(unposed.gx==nearOrb.gx && unposed.gy==nearOrb.gy && unposed.lid.top != nearOrb.lid.top,"lid expression cannot change the target")
+        try ok(again.headChart?.gazeRevision==1 && tuned.headChart?.gazeRevision==1,"new optical basis survives first paint, reopen and material repair")
+        var dishonest=glossy;dishonest.gazeRevision=1;bad=false
+        do{try H.decision(dishonest,nil,actPlan)}catch{bad=true};try ok(bad,"model cannot provide its own native optical revision")
+        var tooNear=glossy;tooNear.gazeDepth=1;bad=false;do{try tooNear.check(actPlan)}catch{bad=true};try ok(bad,"unsupported convergence rejected")
+        let blended=primary.marks[0]
+        try ok(blended.path==face.marks[0].path && blended.gradient?.kind=="radial" && primary.marks[resolved.reliefStart].gradient?.stops.last?.color.hasSuffix("00")==true,"whole soft turn on original skin; local paint falls to transparent")
+        var celChart=lit;celChart.relief = .init(finish:.cel,key:lit.relief!.key,light:1,shade:0,strength:57,sites:lit.relief!.sites)
+        let cel=try lightSheet.block(celChart,plan:litPlan)
+        try ok(cel.marks[0].gradient?.kind=="linear" && cel.marks[celChart.reliefStart].gradient?.stops.last?.color.hasSuffix("73")==true,"original graphic side-lit cel contour and edge survive")
+        let turnedSkin=pen([[51,0],[72,0,93,10,96,28],[100,38,98,50,95,58],[95,64,100,66,98,69],[95,75,90,85,80,90],[74,94,67,100,62,99],[53,98,44,95,37,91],[26,85,16,76,13,66],[4,64,0,55,2,48],[4,43,7,42,10,43],[7,27,14,5,38,1],[43,0,49,0,51,0]],"#E2B59B")
+        var custom=recipe(open,open);custom.skin=turnedSkin
+        var chart=head(31,.open,.open,-3)
+        // End of cheek arc must be within the chin station limit.
+        let join=try custom.joinedCheek([3,4],in:chart)
+        try ok(join.curve.count==turnedSkin.curve.count-1 && join.curve.prefix(3)==turnedSkin.curve.prefix(3) && Array(join.curve.dropFirst(4))==Array(turnedSkin.curve.dropFirst(5)),"only selected outer arc changes")
+        custom.cheekJoin=[3,4];let joined=try custom.block(chart,plan:plan);custom.cheekJoin=nil
+        let untouched=try custom.block(chart,plan:plan)
+        try ok(joined.clip != untouched.clip && joined.marks.dropFirst()==untouched.marks.dropFirst(),"optional join changes skin/mask, not eye, nose ink or mouth")
+        chart=head(72,.open,.hidden);bad=false;do{_=try custom.joinedCheek([3,4],in:chart)}catch{bad=true};try ok(bad,"a real profile nose is never smoothed away")
         return count
     }
 }

@@ -15,7 +15,7 @@ function reliefWire(read){
  ok(s.includes('0.78*(max(0,d)-max(0,flat))+0.22*(d-flat)')&&s.includes('-0.72*Double(patch.shelter)/100'),'inclination plus relative direct light and authored shelter');
  ok(s.includes('decode(a[$0])*(1-t)+decode(b[$0])*t')&&s.includes('p.palette[light]')&&s.includes('plan.palette[response>=0 ? light:shade]'),'original pigment and actual palette; linear-light mixing');
  ok(s.includes('if hypot(l.x,l.y)<0.23')&&s.includes('let colors=l.z<0 ?')&&s.includes('let x=l.x*(maxX-minX)')&&s.includes('from:[0.5+dx,0.5+dy]'),'frontal/backlight and canvas-fixed side key');
- ok(s.includes('radius:soft ? 0.71:0.86')&&s.includes('soft ? "00":"73"')&&s.includes('max(0.005,min(0.86'),'editable fades versus tighter cel edges and bounded optical density');
+ ok(s.includes('radius*0.92')&&s.includes('ink+"00"')&&s.includes('radius:0.86')&&s.includes('ink+"73"')&&s.includes('max(0.005,min(0.86'),'editable fades versus tighter cel edges and bounded optical density');
  ok(app.includes('baseShapes[0].gradient=nil;baseShapes[0].fillHex=pigment')&&app.includes('visibleFaceTone(full,frame(flat,w:w,h:h)')&&app.includes('visibleFaceTone(full,without(n..<(n+1))'),'control changes a real native pigment ramp or ONE attributed plane');
  ok(app.includes('if !broad || tonal.count<2 {failed.insert(125)}')&&ag.includes('if i==125,relief != nil')&&s.includes('row[k-1],last[k],last[k-1]'),'missing pass cannot be supplied by names, outlines or lookalike hair');
  ok(ag.includes('reliefStart+(relief?.sites.count ?? 0)')&&head.includes('for i in Array(slot.range)+relief')&&head.includes('(relief.isEmpty && !optical) || m.sx==m.sy'),'stable mark indexing; repair carries socket/bridge/under-lip, not everything');

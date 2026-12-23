@@ -77,6 +77,19 @@ extension ArtStudio.FaceLight {
             let c=[0.5+0.18*n.x,0.5+0.18*n.y]
             let colors=l.z<0 ? stops.indices.map{NativeArtMaster.Stop(at:stops[$0].at,color:stops[stops.count-1-$0].color)}:stops
             ramp = .init(kind:"radial",from:c,to:c,radius:0.72,stops:colors)
+        } else if soft {
+            // One continuous facial turn, in the skin's own silhouette. Locate
+            // the light mass between this person's brow and malar shelf; unlike
+            // independent spotlights it continues through the cheek into the jaw.
+            // Use rest stations so an eyelid beat never changes the base pigment.
+            let side=l.x < 0 ? -1.0:1.0
+            let eye=h.axis(side<0 ? "leftEye":"rightEye").0
+            let y=(Double(h.eyeY)*0.58+Double(h.mouthY)*0.42)/100
+            let malar=h.anchor(side*(Double(h.gap)/100+0.10),y,0.53)
+            let mass=eye*0.27+malar*0.73
+            let u=min(0.90,max(0.10,(mass.x-minX)/(maxX-minX)+0.15*l.x))
+            let v=min(0.90,max(0.10,(mass.y-minY)/(maxY-minY)+0.23*l.y))
+            ramp = .init(kind:"radial",from:[u,v],to:[u,v],radius:0.86,stops:stops)
         } else {
             // A single camera-space light, not one that spins with a tilted face.
             let x=l.x*(maxX-minX),y=l.y*(maxY-minY),m=max(abs(x),abs(y))
@@ -89,12 +102,12 @@ extension ArtStudio.FaceLight {
     func surface(_ patch:ArtStudio.FacePatch,_ h:ArtStudio.HeadChart,base:String,plan:ArtStudio.Plan)throws->NativeArtMaster.Mark {
         let err=ArtStudio.Problem("面部体积面缺少有效的可编辑轮廓或朝向。"),curve=patch.curve,v=patch.normal
         guard (3...12).contains(curve.count),curve[0].count==2,v.count==3,v.allSatisfy({(-100...100).contains($0)}),(8...100).contains(v[2]),(0...70).contains(patch.shelter) else {throw err}
-        var cmds=[String](),points=[Vec2](),outline=[Vec2]()
+        var cmds=[String](),points=[Vec2](),outline=[Vec2](),rows=[[Vec2]]()
         for (i,row) in curve.enumerated() {
             guard [2,4,6].contains(row.count),row.allSatisfy({$0.isFinite && (0...100).contains($0)}) else {throw err}
             let op=i==0 ? "M":(row.count==2 ? "L":(row.count==4 ? "Q":"C"))
             let q=stride(from:0,to:row.count,by:2).map{h.surfacePoint(patch.site,row[$0],row[$0+1])}
-            cmds.append(op+" "+q.map(ArtStudio.HeadDrawing.path).joined(separator:" "));points.append(contentsOf:q)
+            cmds.append(op+" "+q.map(ArtStudio.HeadDrawing.path).joined(separator:" "));points.append(contentsOf:q);rows.append(q)
             if i==0 {outline.append(q[0]);continue}
             let start=outline[outline.count-1],end=q[q.count-1],steps=q.count==1 ? 1:10
             for j in 1...steps {
@@ -124,9 +137,44 @@ extension ArtStudio.FaceLight {
         let opacity=max(0.005,min(0.86,abs(response)*Double(strength)*0.020))
         let sign=response>=0 ? 1.0 : -1.0
         let c=[0.5+0.16*sign*l.x+0.08*n.x,0.5+0.16*sign*l.y+0.08*n.y],soft=finish == .soft
-        let ramp=NativeArtMaster.Ramp(kind:"radial",from:c,to:c,radius:soft ? 0.71:0.86,stops:[
-            .init(at:0,color:ink+"FF"),.init(at:soft ? 0.24:0.62,color:ink+(soft ? "D9":"F4")),
-            .init(at:soft ? 0.68:0.70,color:ink+(soft ? "57":"B4")),.init(at:1,color:ink+(soft ? "00":"73"))])
+        if soft {
+            // Find an interior falloff which actually reaches zero BEFORE the
+            // Bézier edge. A conventional bbox ramp on a pointed/concave patch
+            // leaves a hard coloured seam inside the cheek. Retain the model's
+            // editable control polygon, with a wider painting envelope.
+            let lo=Vec2(outline.map(\.x).min()!,outline.map(\.y).min()!)
+            let hi=Vec2(outline.map(\.x).max()!,outline.map(\.y).max()!)
+            let span=hi-lo
+            guard span.x>1,span.y>1 else {throw err}
+            let loop=outline.map{Vec2(($0.x-lo.x)/span.x,($0.y-lo.y)/span.y)}
+            func clearance(_ q:Vec2)->Double {
+                var inside=false,distance=2.0
+                for i in loop.indices {let a=loop[i],b=loop[(i+1)%loop.count]
+                    if (a.y>q.y) != (b.y>q.y),q.x<(b.x-a.x)*(q.y-a.y)/(b.y-a.y)+a.x {inside.toggle()}
+                    distance=min(distance,q.distanceToSegment(a,b))
+                };return inside ? distance:0
+            }
+            var at=Vec2(0.5,0.5),radius=0.0,best = -Double.infinity
+            let wish=Vec2(c[0],c[1])
+            for iy in 1...17 {for ix in 1...17 {
+                let q=Vec2(Double(ix)/18,Double(iy)/18),room=clearance(q),score=room-0.17*q.distance(to:wish)
+                if room>0.025,score>best {at=q;radius=room;best=score}
+            }}
+            guard radius>0.025 else {throw ArtStudio.Problem("细长的软光面没有可靠的内部渐隐空间；请改用适合的色面或线。")}
+            let anchor=Vec2(lo.x+span.x*at.x,lo.y+span.y*at.y)
+            let spread:Double
+            switch patch.site {case .leftSocket,.rightSocket:spread=1.72;case .bridge:spread=1.95;case .underLip:spread=1.50;default:spread=2.05}
+            let curve=rows.enumerated().map{i,row -> String in
+                let op=i==0 ? "M":(row.count==1 ? "L":(row.count==2 ? "Q":"C"))
+                return op+" "+row.map{ArtStudio.HeadDrawing.path(anchor+($0-anchor)*spread)}.joined(separator:" ")
+            }.joined(separator:" ")+" Z"
+            let tone=NativeArtMaster.Ramp(kind:"radial",from:[at.x,at.y],to:[at.x,at.y],radius:max(0.012,radius*0.92),stops:[
+                .init(at:0,color:ink+"E6"),.init(at:0.25,color:ink+"C8"),.init(at:0.62,color:ink+"5C"),.init(at:1,color:ink+"00")])
+            return .init(path:curve,fill:nil,stroke:nil,width:nil,opacity:opacity*0.90,gradient:tone,brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
+        }
+        let ramp=NativeArtMaster.Ramp(kind:"radial",from:c,to:c,radius:0.86,stops:[
+            .init(at:0,color:ink+"FF"),.init(at:0.62,color:ink+"F4"),
+            .init(at:0.70,color:ink+"B4"),.init(at:1,color:ink+"73")])
         return .init(path:cmds.joined(separator:" ")+" Z",fill:nil,stroke:nil,width:nil,opacity:opacity,gradient:ramp,brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
     }
 }

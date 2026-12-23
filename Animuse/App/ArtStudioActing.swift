@@ -25,7 +25,19 @@ extension ArtStudio.HeadChart {
     /// Leave eye centres and the intended look vector fixed. Bend only the two
     /// control rows about their original corner chord. The curved aperture is
     /// used again to truly clip the unchanged eyeball and iris.
-    func actedEye(_ e:ArtStudio.HeadDrawing.Eye,left:Bool)->ArtStudio.HeadDrawing.Eye {
+    func actedEye(_ original:ArtStudio.HeadDrawing.Eye,left:Bool)->ArtStudio.HeadDrawing.Eye {
+        var e=original
+        if gazeRevision==1,optics?.side(left ? "leftEye":"rightEye") != nil {
+            // The far orbital rim covers a little more globe without erasing the
+            // artist's two curves. Its material itself does NOT shrink with the lid.
+            let k=1-0.34*max(0,(left ? -1.0:1.0)*sin(hTurn))
+            func cover(_ v:[Double])->[Double] {
+                var q=v
+                for i in [0,2] {let u=(v[i]-3)/94,c=original.corners[0]*(1-u)+original.corners[1]*u;q[i+1]=c+(v[i+1]-c)*k}
+                return q
+            }
+            e = .init(corners:original.corners,top:cover(original.top),bottom:cover(original.bottom),colors:original.colors,radius:original.radius,pupil:original.pupil,weight:original.weight)
+        }
         guard let beat else {return e}
         let s=left ? beat.left:beat.right
         let rise=Double(s.pull)*0.058,upper=Double(s.lid)*0.0048,lower=Double(s.lid)*0.0034+Double(s.pull)*0.0015
@@ -158,7 +170,7 @@ extension ArtStudio.HeadDrawing {
         var rest=fixed;rest.beat=nil;rest.acting="asDrawn"
         let neutral:NativeArtMaster.Block?
         if h.beat != nil {neutral=try block(rest,plan:plan)} else {neutral=nil}
-        return .init(neutral:neutral,fringe:try fringePair(h,plan:plan)?.0,opticalMask:fixed.opticalMask)
+        return .init(neutral:neutral,fringe:try fringePair(h,plan:plan)?.0,gazeRevision:fixed.gazeRevision,opticalMask:fixed.opticalMask)
     }
 }
 

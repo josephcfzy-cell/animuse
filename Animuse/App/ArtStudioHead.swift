@@ -12,11 +12,13 @@ extension ArtStudio {
             let corners:[Double],top:[Double],bottom:[Double],colors:[String],radius:Double,pupil:Double,weight:Double
         }
         struct Side:Decodable {let brow:Pen,open:Eye?,closed:Pen?}
-        let skin:Pen,planes:[Pen],left:Side?,right:Side?,nose:Pen,lip:Pen,seam:Pen
+        var skin:Pen
+        let planes:[Pen],left:Side?,right:Side?,nose:Pen,lip:Pen,seam:Pen
+        var cheekJoin:[Int]?=nil
         var surfaces:[FacePatch]?=nil,edges:[Edge]?=nil,lock:Pen?=nil,glass:OpticalPaint?=nil
         static let contract="""
         Return ONE editable head, not a block or an SVG. {"skin":Pen,"planes":[0–3 Pen as locked in chart],"left":{"brow":Pen,"open":Eye},"right":...,"nose":Pen,"lip":Pen,"seam":Pen}. Left/right are screen sides. Omit a hidden side entirely. For a closed eye use {"brow":Pen,"closed":Pen}, no open eye. Pen={"curve":[[x,y],[qx,qy,x,y],[c1x,c1y,c2x,c2y,x,y],...],"color":"#RRGGBB","width":OPTIONAL native px,"pressure":OPTIONAL rows}. First pair = move; next 2/4/6 numbers = line/quadratic/cubic segment. Without width draw closed coloured plane; with width draw open ink (0.35–12px) and optionally native pressure rows. Every role has its OWN 0–100 square, mapped by the host to this character's actual pose. No canvas coordinates. Start with one individual closed head/jaw contour in the entire head square, then the exact requested number of deliberate cheek/temple/skin planes in that same square, not additional eyes. Brows use their own expressive tracks; nose spans bridge-to-tip; lip and open seam share one mouth square. Make the contour, facial planes, brows, mouth tension, expression and palette specific to the actual person. Do not draw a generic symmetrical mask. Skin and lip must be closed fills, seam open ink. Never insert anatomy belonging to a different role.
-        Eye={"corners":[leftY,rightY],"top":[x1,y1,x2,y2],"bottom":[x1,y1,x2,y2],"colors":["sclera","iris","pupil","lash"],"radius":0.20,"pupil":0.45,"weight":1.8}. Four actual hex colours; upper/lower cubic controls run LEFT→RIGHT with 3<x1<=x2<97, endpoints x=3/97 and y 18…82. Keep upper controls above and lower below the corner chord at their x; open height at centre must be visible. Author the near and far lid shapes independently (heavy, restrained, smiling, tired etc). Radius 0.08…0.34 of projected eye width, pupil 0.20…0.76 of iris. Shared gaze, projected far-eye compression and iris clipping are host operations. No mandatory shine. Hair, glasses, neck and ears outside this silhouette belong in their allocated parts, not here.
+        Eye={"corners":[leftY,rightY],"top":[x1,y1,x2,y2],"bottom":[x1,y1,x2,y2],"colors":["sclera","iris","pupil","lash"],"radius":0.20,"pupil":0.45,"weight":1.8}. Four actual hex colours; upper/lower cubic controls run LEFT→RIGHT with 3<x1<=x2<97, endpoints x=3/97 and y 18…82. Keep upper controls above and lower below the corner chord at their x; open height at centre must be visible. Author the near and far lid shapes independently (heavy, restrained, smiling, tired etc). Radius 0.08…0.34 of projected eye width, pupil 0.20…0.76 of iris. Shared gaze, projected far-eye compression and iris clipping are host operations. No mandatory shine. Optional cheekJoin:[first,last] selects 2–4 consecutive SEGMENT rows of your skin curve (move row is 0) on the far cheek of a 15–58 degree human turn. Only ask for a smooth join when a small unintended OUTWARD bump echoes the separately inked nose; preserve identity-specific or deliberately angular cheeks, profile noses, ears, scars and exaggeration by omitting it. Endpoints, rest of head and all features are locked. Hair, glasses, neck and ears outside this silhouette belong in their allocated parts, not here.
         """ + "\n" + FacePatch.contract + "\n" + actingContract + "\n" + OpticalPaint.contract
         static func number(_ v:Double)->String {String(format:"%.3f",locale:Locale(identifier:"en_US_POSIX"),v)}
         static func path(_ p:Vec2)->String {number(p.x)+" "+number(p.y)}
@@ -24,7 +26,97 @@ extension ArtStudio {
         static func mark(_ d:String,_ c:String,_ w:Double?=nil,_ pressure:[[Double]]?=nil)->NativeArtMaster.Mark {
             .init(path:d,fill:w==nil ? c:nil,stroke:w==nil ? nil:c,width:w,opacity:1,gradient:nil,brush:nil,points:nil,pressure:nil,pathPressure:pressure,spacing:nil,angle:nil,seed:nil)
         }
+        /// Shape-preserving cubic Hermite fairing of an explicitly selected
+        /// short turn. Endpoints and all neighbouring original segments survive.
+        /// A profile nose/flat face/long arc/monotone cheek is not evidence of an
+        /// unwanted echo; a request outside scope fails, it never guesses a face.
+        func joinedCheek(_ j:[Int],in h:HeadChart)throws->Pen {
+            let err=Problem("选定的远颊不具备可安全连接的局部外凸证据，请保留原线或重画该段。")
+            let rows=skin.curve,side=h.yaw>0 ? 1.0 : -1.0
+            guard j.count==2,(15...58).contains(abs(h.yaw)),skin.width==nil,skin.pressure==nil,
+                  j[0]>=1,j[1]<rows.count,(2...4).contains(j[1]-j[0]+1),rows.count<=18,
+                  rows.allSatisfy({[2,4,6].contains($0.count) && $0.allSatisfy({$0.isFinite && (0...100).contains($0)})})
+            else {throw err}
+            func pts(_ r:[Double])->[Vec2] {stride(from:0,to:r.count,by:2).map{Vec2(r[$0],r[$0+1])}}
+            func last(_ r:[Double])->Vec2 {Vec2(r[r.count-2],r[r.count-1])}
+            let a=last(rows[j[0]-1]),b=last(rows[j[1]]),dy=b.y-a.y,direction=dy>0 ? 1.0 : -1.0
+            guard (12...39).contains(abs(dy)),side*(a.x-50)>19,side*(b.x-50)>16,
+                  min(a.y,b.y)>=Double(h.eyeY)-5,max(a.y,b.y)<=Double(h.mouthY)+17,
+                  side*(b.x-a.x)*direction < -0.5 else {throw err}
+            let slope=(b.x-a.x)/dy
+            func derivative(_ v:Vec2)->Double {
+                guard abs(v.y)>0.01 else {return 0}
+                return slope*min(2.1,max(0,(v.x/v.y)/slope))
+            }
+            var before=a-last(rows[max(0,j[0]-2)]),after=b-a
+            let previous=pts(rows[j[0]-1]);if previous.count>1 {before=a-previous[previous.count-2]}
+            if j[1]+1<rows.count {after=pts(rows[j[1]+1])[0]-b}
+            func sample(_ controls:[Vec2],_ t:Double)->Vec2 {
+                var ps=controls
+                while ps.count>1 {ps=zip(ps,ps.dropFirst()).map{$0.0*(1-t)+$0.1*t}};return ps[0]
+            }
+            let noseHull=nose.curve.flatMap{r->[Vec2] in
+                guard [2,4,6].contains(r.count),r.allSatisfy({$0.isFinite && (0...100).contains($0)}) else {return []}
+                return pts(r).map{h.point("nose",$0.x,$0.y)}
+            }
+            guard noseHull.count>=2 else {throw err}
+            var start=a,lastY=a.y,original=[a]
+            for i in j[0]...j[1] {
+                let controls=[start]+pts(rows[i]);start=controls.last!
+                for k in 1...24 {
+                    let old=sample(controls,Double(k)/24)
+                    guard direction*(old.y-lastY) >= -0.002 else {throw err}
+                    lastY=old.y;original.append(old)
+                }
+            }
+            var least=Double.infinity,rebound=0.0
+            for old in direction>0 ? original:Array(original.reversed()) {
+                least=min(least,side*old.x);rebound=max(rebound,side*old.x-least)
+            }
+            guard rebound>=0.7 else {throw err} // never "correct" a monotone jaw
+            let sa=derivative(before),sb=derivative(after),roll=Double(h.roll)*Double.pi/180
+            // Conservative roll-aligned bounding box encloses all nose Beziers.
+            // At the lower jaw a point can be near the nose *horizontally* but
+            // nowhere near its ink; account for that real vertical separation.
+            let lateral=noseHull.map{side*($0.x*cos(roll)+$0.y*sin(roll))}.max()!
+            let noseY=noseHull.map{-$0.x*sin(roll)+$0.y*cos(roll)}
+            let lowNose=noseY.min()!,highNose=noseY.max()!
+            var chosen:[Double]?,best=Double.infinity
+            // Directions stay fixed. Fit handle LENGTHS to the original artist's
+            // arc rather than relaxing the movement limit when a fit fails.
+            for ka in [0.16,0.30,0.44] {for kb in [0.16,0.30,0.44] {
+                let c1=a+Vec2(sa*dy*ka,dy*ka),c2=b-Vec2(sb*dy*kb,dy*kb)
+                guard [c1,c2].allSatisfy({(0...100).contains($0.x) && (0...100).contains($0.y)}) else {continue}
+                // The middle control may pass the first without the curve
+                // reversing. Test the quadratic derivative's actual minimum.
+                let sign=b.x>a.x ? 1.0 : -1.0,v0=sign*(c1.x-a.x),v1=sign*(c2.x-c1.x),v2=sign*(b.x-c2.x)
+                let den=v0-2*v1+v2,t=den>0 ? min(1,max(0,(v0-v1)/den)):0
+                guard min(v0,v2)>=0,v0*(1-t)*(1-t)+2*v1*t*(1-t)+v2*t*t >= 0 else {continue}
+                let cubic=[a,c1,c2,b];var peak=0.0,reversal=0.0,score=0.0,safe=true
+                for old in original {
+                    var low=0.0,high=1.0
+                    for _ in 0..<16 {let t=(low+high)/2;if direction*(sample(cubic,t).y-old.y)<0 {low=t}else{high=t}}
+                    let q=sample(cubic,(low+high)/2),delta=side*(old.x-q.x),on=h.point("head",q.x,q.y)
+                    peak=max(peak,delta);reversal=max(reversal,-delta);score+=delta*delta
+                    // Keep a strip between the complete authored nose-control
+                    // hull and the fitted cheek: a profile nose is not a bump.
+                    let horizontal=side*(on.x*cos(roll)+on.y*sin(roll))-lateral
+                    let y = -on.x*sin(roll)+on.y*cos(roll)
+                    if horizontal<=0 || hypot(horizontal,max(0,max(lowNose-y,y-highNose)))<=0.055*Double(h.width) {safe=false;break}
+                }
+                if safe,(1...6.5).contains(peak),reversal<=1.6,score<best {
+                    best=score;chosen=[c1.x,c1.y,c2.x,c2.y,b.x,b.y]
+                }
+            }}
+            guard let chosen else {throw err}
+            var curve=rows;curve.replaceSubrange(j[0]...j[1],with:[chosen])
+            return Pen(curve:curve,color:skin.color,width:nil,pressure:nil)
+        }
         func block(_ chart:HeadChart,plan:Plan)throws->NativeArtMaster.Block {
+            if let cheekJoin {
+                var next=self;next.skin=try joinedCheek(cheekJoin,in:chart);next.cheekJoin=nil
+                return try next.block(chart,plan:plan)
+            }
             let h=try resolvedGlass(chart,plan:plan)
             let err=Problem("脸部构形配方或笔迹不适用；不以失真的五官代替。")
             var marks=[NativeArtMaster.Mark]()
@@ -164,7 +256,7 @@ extension ArtStudio {
                 var control=old
                 try control.master.apply(ref,expectedID:ref.id,replacing:true)
                 let moved=try applyToBlock(control,focus:focus)
-                next.faceSource = .init(neutral:moved.master.block(for:ref.id),fringe:old.faceSource?.fringe,opticalMask:old.faceSource?.opticalMask)
+                next.faceSource = .init(neutral:moved.master.block(for:ref.id),fringe:old.faceSource?.fringe,gazeRevision:old.faceSource?.gazeRevision,opticalMask:old.faceSource?.opticalMask)
             };return next
         }
         private func applyToBlock(_ old:Draft,focus:Part)throws->Draft {
@@ -278,8 +370,11 @@ extension ArtStudio {
             if role.hasSuffix("Eye"),(role=="leftEye" ? h.left:h.right) == .open {
                 guard let pupil=hits[role+"Pupil"] else {bad.insert(code);continue}
                 let v=local(pupil.x-c.x,pupil.y-c.y),u=v.x/w
-                if abs(u-Double(h.gazeX)*0.0039)>0.19 || abs(v.y)>height*0.58 {bad.insert(code)}
-                pupils.append((code,u,local(pupil.x-hit.x,pupil.y-hit.y).y/height))
+                let paired=h.gazeRevision==1 && h.optics?.side(role) != nil
+                let expected=paired ? EyeFixation(h,role).dx/w:Double(h.gazeX)*0.0039
+                if abs(u-expected)>0.19 || abs(v.y)>height*0.58 {bad.insert(code)}
+                let residualY=local(pupil.x-hit.x,pupil.y-hit.y).y/height-(paired ? EyeFixation(h,role).dy/height:0)
+                pupils.append((code,u-expected,residualY))
             }
         }
         if pupils.count==2,(abs(pupils[0].u-pupils[1].u)>0.24 || abs(pupils[0].v-pupils[1].v)>0.35) {bad.formUnion(pupils.map(\.index))}

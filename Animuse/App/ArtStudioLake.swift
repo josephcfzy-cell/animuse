@@ -141,7 +141,11 @@ extension ArtStudio {
                 s+=" Water boundary polygon before canvas clipping "+shore.map(fmt).joined(separator:" ")+". Clip to the canvas before emitting paths. "
                 for r in [far,middle] {s+=r.part+" water-contact y "+String(Int(project(0,0,r.z).y.rounded()))+"; mirror: "+line(r,true).map(fmt).joined(separator:" ")+"; left/right reflection pigments "+tone(r.lit)+"/"+tone(r.shade)+". "}
             }
-            s+="Selected actual tonal areas for this part (native pixels): "+baseProbes.filter{$0.part==id && $0.normal==nil}.map{$0.label+" "+fmt($0.p)+" "+$0.ink}.joined(separator:"; ")+". Build observed rock strata, uneven edges and surface detail around these witnesses, never draw a test chart."
+            var areas=[String]()
+            for probe in baseProbes where probe.part==id && probe.normal==nil {
+                areas.append([probe.label,fmt(probe.p),probe.ink].joined(separator:" "))
+            }
+            s+="Selected actual tonal areas for this part (native pixels): "+areas.joined(separator:"; ")+". Build observed rock strata, uneven edges and surface detail around these witnesses, never draw a test chart."
             return s+windSheet(id)
         }
     }

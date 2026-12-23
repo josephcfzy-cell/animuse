@@ -38,6 +38,27 @@ extension ArtStudio {
         }
     }
 
+    /// A finite target in the unrolled camera frame. Both pupil vectors terminate
+    /// at this SAME point, rather than adding the same fraction of two different
+    /// eyelid widths. Axis positions are derived from this actor's skull.
+    struct EyeFixation {
+        let origin:FaceVector,target:FaceVector,ray:FaceVector,dx:Double,dy:Double,globeScale:Double
+        init(_ h:HeadChart,_ role:String) {
+            let side=role=="leftEye" ? -1.0:1.0
+            let half=Double(h.gap)/200,zt=h.hTurn,pt=h.vTurn
+            let z = -side*half*sin(zt)
+            origin=FaceVector(side*half*cos(zt),-z*sin(pt),z*cos(pt))
+            let pan=max(-70,min(70,Double(h.yaw)*0.32+Double(h.gazeX)*0.52))*Double.pi/180
+            let tilt=max(-58,min(58,-Double(h.pitch)*0.34+Double(h.gazeY)*0.46))*Double.pi/180
+            let depth=Double(h.gazeDepth ?? 9)
+            target=FaceVector(depth*tan(pan),depth*tan(tilt),depth)
+            ray=FaceVector(target.x-origin.x,target.y-origin.y,target.z-origin.z).unit
+            let w=Double(h.width)*Double(h.eyeWidth)/100
+            globeScale=1/(1-origin.z/3.2) // mild camera size change, not lid compression
+            dx=w*0.36*globeScale*ray.x;dy=w*0.36*globeScale*ray.y
+        }
+    }
+
     /// Every clipping operation uses the actual authored and acted cubic lids.
     /// Only visible material is serialized; no white dots or invisible dummy marks.
     struct OpticalEye {
@@ -50,12 +71,27 @@ extension ArtStudio {
             self.h=h;self.role=role;self.rest=rest;self.paint=paint
             lid=h.actedEye(rest,left:role=="leftEye")
             let (_,width,height)=h.axis(role);w=width;hh=height
-            let x=50+Double(h.gazeX)*0.39
-            let top=Self.row(x,rest,upper:true),bottom=Self.row(x,rest,upper:false)
-            gx=x;gy=top+(bottom-top)*(0.5+Double(h.gazeY)*0.0045)
-            let yaw=Double(h.yaw)*0.44+Double(h.gazeX)*0.36,pitch=Double(h.pitch)*0.38+Double(h.gazeY)*0.25
-            rx=100*rest.radius*max(0.49,cos(yaw*Double.pi/180));ry=100*rest.radius*width/height*max(0.68,cos(pitch*Double.pi/180))
-            guard (Self.row(x,lid,upper:false)-Self.row(x,lid,upper:true))*height/100>=2.5 else {throw ArtStudio.Problem("当前睑裂太窄，不能把不可见的眼球画成睁眼。")}
+            let x:Double
+            if h.gazeRevision==1 {
+                let fix=EyeFixation(h,role),base=Double(h.width)*Double(h.eyeWidth)/100
+                // The eye's rest centre belongs to the original globe, not to the
+                // cropped/acted opening at the displaced pupil x.
+                x=50+100*fix.dx/width
+                let mid=(Self.row(50,rest,upper:true)+Self.row(50,rest,upper:false))/2
+                gx=x;gy=mid+100*fix.dy/height
+                // Honour the iris-to-opening ratio the artist actually supplied,
+                // without scaling the entire globe down to the far slit.
+                let radius=(0.68*base+0.32*width)*rest.radius*fix.globeScale
+                rx=100*radius*sqrt(max(0.16,1-fix.ray.x*fix.ray.x))/width
+                ry=100*radius*sqrt(max(0.30,1-fix.ray.y*fix.ray.y))/height
+            } else {
+                x=50+Double(h.gazeX)*0.39
+                let top=Self.row(x,rest,upper:true),bottom=Self.row(x,rest,upper:false)
+                gx=x;gy=top+(bottom-top)*(0.5+Double(h.gazeY)*0.0045)
+                let yaw=Double(h.yaw)*0.44+Double(h.gazeX)*0.36,pitch=Double(h.pitch)*0.38+Double(h.gazeY)*0.25
+                rx=100*rest.radius*max(0.49,cos(yaw*Double.pi/180));ry=100*rest.radius*width/height*max(0.68,cos(pitch*Double.pi/180))
+            }
+            guard (3...97).contains(x),(Self.row(x,lid,upper:false)-Self.row(x,lid,upper:true))*height/100>=2.5 else {throw ArtStudio.Problem("当前睑裂太窄，不能把不可见的眼球画成睁眼。")}
         }
         static func row(_ x:Double,_ e:HeadDrawing.Eye,upper:Bool)->Double {
             let v=upper ? e.top:e.bottom
@@ -96,7 +132,7 @@ extension ArtStudio {
             let half=FaceVector(ray.x,ray.y,ray.z+1).unit,theta=Double(h.roll)*Double.pi/180,co=cos(theta),si=sin(theta)
             // Canvas-relative emitter, NOT mirrored in the far eye. The corneal
             // reflection moves less than a rotating iris when the actor looks aside.
-            let rr=rest.radius*w,px=(half.x*co+half.y*si)*rr,py=(-half.x*si+half.y*co)*rr
+            let rr=h.gazeRevision==1 ? rest.radius*(0.68*Double(h.width)*Double(h.eyeWidth)/100+0.32*w)*EyeFixation(h,role).globeScale : rest.radius*w,px=(half.x*co+half.y*si)*rr,py=(-half.x*si+half.y*co)*rr
             let cx=50+0.18*(gx-50)+px*100/w,cy=(rest.corners[0]+rest.corners[1])/2+py*100/hh
             let emitter=shape.map{v->Vec2 in let x=v[0]*rr*Double(size)/10000,y=v[1]*rr*Double(size)/10000
                 return Vec2(cx+(x*co+y*si)*100/w,cy+(-x*si+y*co)*100/hh)}
@@ -142,7 +178,7 @@ extension ArtStudio.OpticalEye {
             return .init(kind:"linear",from:[0.5+dx,0.5+dy],to:[0.5-dx,0.5-dy],radius:nil,stops:stops)
         }
         let scleraCenter=h.point(role,50,(rest.corners[0]+rest.corners[1])/2)
-        let core=h.point(role,gx,gy),radius=rest.radius*w
+        let core=h.point(role,gx,gy),radius=h.gazeRevision==1 ? rest.radius*(0.68*Double(h.width)*Double(h.eyeWidth)/100+0.32*w)*ArtStudio.EyeFixation(h,role).globeScale : rest.radius*w
         let volume=arc(sclera,scleraCenter+Vec2(light.x*w*0.19,light.y*hh*0.22),w*0.60,[
             .init(at:0,color:try ink(body,daylight,k*0.38)),.init(at:0.41,color:body),
             .init(at:0.76,color:try ink(body,shadow,k*0.28)),.init(at:1,color:try ink(body,shadow,k*0.68))])
@@ -176,12 +212,12 @@ extension ArtStudio.HeadDrawing {
         guard let glass,let lamp=design.shot(h) else {throw ArtStudio.Problem("没有本角色的光源／虹膜控制。")}
         try glass.check(h,plan)
         if h.opticalMask != nil {return h}
-        var result=h,mask=0
+        var result=h,mask=0;result.gazeRevision=1
         for (role,side,bit) in [("leftEye",left,1),("rightEye",right,2)] {
             guard design.side(role)?.catchlight==true else {continue}
             guard let e=side?.open,let paint=glass.side(role) else {throw ArtStudio.Problem("遮住的眼睛不可要求角膜反光。")}
-            let live=try ArtStudio.OpticalEye(h,role,e,paint)
-            var neutral=h;neutral.beat=nil
+            let live=try ArtStudio.OpticalEye(result,role,e,paint)
+            var neutral=result;neutral.beat=nil
             // Do not change mark indices across the stored two acting states.
             // If a highlight would disappear, omit that optional glint in both;
             // never move it into view or reserve a transparent placeholder.

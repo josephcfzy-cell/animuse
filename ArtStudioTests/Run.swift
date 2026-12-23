@@ -3,6 +3,10 @@ import Foundation
 // Mock model responses; the real policy, native art compiler, and checkpoint state machine are exercised.
 @main struct Suite {
     @MainActor static func main() async throws {
+        if Array(CommandLine.arguments.dropFirst())==["--face"] {
+            print("Face construction, acting and optics: \(try await headCases()) checks passed")
+            return
+        }
         var checks=0
         func check(_ value:Bool,_ reason:String) throws { if !value { throw ArtStudio.Problem("FAIL: "+reason) };checks+=1 }
         enum Stop:Error { case dropped }
