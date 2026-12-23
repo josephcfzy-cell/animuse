@@ -46,7 +46,7 @@ enum NativeFacialDetails {
         let i=Int((x*100).rounded()),m=abs(i),f=m%100
         return (i<0 ? "-":"")+String(m/100)+(f==0 ? "" : (f%10==0 ? "."+String(f/10):String(format:".%02d",f)))
     }
-    static func expand(_ r:Recipe,canvasWidth:Int,canvasHeight:Int)throws->String {
+    static func expand(_ r:Recipe,canvasWidth:Int,canvasHeight:Int,record:((String,String,Double)->Void)?=nil)throws->String {
         let fail=Issue("眼/唇轮廓或色阶参数无效：请按提示指定左右角、上/下弧与允许的宽度。")
         func validID(_ s:String)->Bool {let b=s.utf8;return (1...40).contains(b.count) && b.first.map{(97...122).contains($0)}==true && b.allSatisfy{(97...122).contains($0)||(48...57).contains($0)||$0==45}}
         guard validID(r.id), validID(r.target),r.id != r.target,r.guide.count==6,
@@ -77,7 +77,7 @@ enum NativeFacialDetails {
         var marks=[String](),total=0
         func emit(_ d:String,_ i:Int,_ alpha:Double)throws {
             let elem="<path d=\""+d+"\" fill=\""+r.palette[i]+"\" fill-opacity=\""+number(alpha)+"\"/>"
-            total+=elem.utf8.count;guard total<=42*1024,marks.count<24 else {throw fail};marks.append(elem)
+            total+=elem.utf8.count;guard total<=42*1024,marks.count<24 else {throw fail};marks.append(elem);record?(d,r.palette[i],(alpha*100).rounded()/100)
         }
         // The outer silhouette retains the author's literal cubic controls; secondary planes use
         // bounded slices fitted to the same two cubics, never arc/box intersections outside them.

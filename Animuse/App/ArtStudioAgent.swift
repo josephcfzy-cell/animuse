@@ -8,10 +8,19 @@ enum ArtStudio {
         var height: Int { self == .actor ? 1600 : 900 }
     }
     enum Command: Equatable {
+        case portraitFinish(String,Int,Int,String)
         case lake(String),windLake(String),street(String),litStreet(String),shift(Bool),oblique(StreetAngle) // true = move camera right
         case ideas(Kind,String),showIdeas,choose(Option,UUID),view(ArtTurn.Angle,ArtTurn.Angle), start(Kind,String), staged(Kind,String), resume, repair(String,String), append(String,String), reshape(String,String), invalid
         static func parse(_ input: String) -> Self? {
             let s=input.trimmingCharacters(in:.whitespacesAndNewlines)
+            for prefix in ["人物精描：","人物精描:"] where s.hasPrefix(prefix) {
+                let parts=s.dropFirst(prefix.count).split(maxSplits:2,omittingEmptySubsequences:false,whereSeparator:{$0==":" || $0=="："})
+                guard parts.count==3,ArtStudio.isID(String(parts[0])) else {return .invalid}
+                let pair=parts[1].split(omittingEmptySubsequences:false,whereSeparator:{$0=="," || $0=="，"})
+                guard pair.count==2,let x=Int(pair[0]),let y=Int(pair[1]),(0...100).contains(x),(0...100).contains(y) else {return .invalid}
+                let intent=String(parts[2]).trimmingCharacters(in:.whitespacesAndNewlines)
+                return intent.isEmpty || intent.utf8.count>800 ? .invalid:.portraitFinish(String(parts[0]),x,y,intent)
+            }
             for prefix in ["风纹湖山原画：","风纹湖山原画:"] where s.hasPrefix(prefix) {
                 let brief=String(s.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
                 return brief.isEmpty || brief.utf8.count>4800 ? .invalid:.windLake(brief)

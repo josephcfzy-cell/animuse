@@ -5,6 +5,32 @@ import CoreGraphics
 
 /// Hosted iOS/Metal diagnostic. No actual model is contacted, and this fixture is not an art sample.
 final class ArtStudioPreviewTests:XCTestCase {
+    func testPortraitFinishRendersVisibleInnerPlanesAndRejectsOccludedInk() async throws {
+        let face=ArtStudio.Part(id:"face",name:"Face",direction:"near eye",x:50,y:35)
+        let cover=ArtStudio.Part(id:"cover",name:"Foreground",direction:"hair",x:45,y:35)
+        let spec=##"{"part":"face","feature":"eye","face":{"id":"gaze","kind":"eyePlanes","target":"face","guide":[[531,551],[549,530],[578,528],[605,548],[576,568],[546,566]],"palette":["#302537","#DAE0D8","#746B7D","#8B7584","#FFE9C8"],"inkWidth":2,"light":[-0.8,-0.6],"iris":[0.57,0.53,0.21,0.36]}}"##
+        let recipe=try JSONDecoder().decode(ArtStudio.PortraitFinish.self,from:Data(spec.utf8))
+        func fixture(_ hidden:Bool)throws->ArtStudio.Draft {
+            let plan=ArtStudio.Plan(name:"Near",look:"fixture",palette:["#302537","#C59888"],parts:[face,cover])
+            var d=try ArtStudio.Draft(kind:.actor,brief:"fixture",plan:plan,scope:UUID(),model:"offline",review:false,staged:true)
+            for (p,shape,color) in [(face,"M 350 300 L 900 300 L 900 1000 L 350 1000 Z","#C59888"),
+                                    (cover,hidden ? "M 488 488 L 650 488 L 650 610 L 488 610 Z":"M 700 800 L 725 800 L 725 820 Z","#292735")] {
+                let block="{\"id\":\"\(p.id)\",\"name\":\"\(p.name)\",\"marks\":[{\"path\":\"\(shape)\",\"fill\":\"\(color)\"}]}"
+                try d.accept(NativeArtMaster.decodeBlock(Data(block.utf8)),part:p,replacing:false)
+            }
+            d.refinementCursor=4;return d
+        }
+        let old=try fixture(false),test=try recipe.candidate(old,focus:face)
+        let (before,after)=try await ArtStudioRender().portraitProof(old,test)
+        XCTAssertNotEqual(before,after)
+        for data in [before,after] {
+            let src=try XCTUnwrap(CGImageSourceCreateWithData(data as CFData,nil)),crop=try XCTUnwrap(CGImageSourceCreateImageAtIndex(src,0,nil))
+            XCTAssertEqual(crop.width,384);XCTAssertEqual(crop.height,384)
+        }
+        let hidden=try fixture(true),behind=try recipe.candidate(hidden,focus:face)
+        do {_=try await ArtStudioRender().portraitProof(hidden,behind);XCTFail("occluding foreground must hide the improvement")}
+        catch is ArtStudio.Problem {}
+    }
     func testFullNativeCanvasAndDistinctUnscaledDetailWindows() async throws {
         let parts=["left","right","ink"].enumerated().map { i,id in
             ArtStudio.Part(id:id,name:id,direction:"Test placement",x:[25,75,50][i],y:50)

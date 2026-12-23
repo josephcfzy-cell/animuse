@@ -127,6 +127,7 @@ enum NativeCharacterDetails {
     private struct Ink {
         let box:Box, palette:[String], opacity:Double
         var svg="",count=0
+        var record:((String,String,Double)->Void)?=nil
         func quantized(_ p:P)throws->P {
             guard box.has(p) else {throw Invalid("Expanded character-detail ink crosses region; enlarge the region or reduce its width.")}
             let x=Int((100*p.x).rounded()),y=Int((100*p.y).rounded())
@@ -160,7 +161,7 @@ enum NativeCharacterDetails {
             guard abs(area6)>=6,pct>0 else {throw Invalid("Detail mark collapses at native precision; enlarge its band or reduce density.")}
             let path="<path fill=\""+palette[color]+"\" fill-opacity=\""+decimal(pct)+"\" d=\""+d+"\"/>"
             guard count<128,svg.utf8.count+path.utf8.count<=52*1024 else {throw Invalid("Character-detail output budget exceeded; lower density or split the guide.")}
-            count+=1;svg+=path
+            count+=1;svg+=path;record?(d,palette[color],Double(pct)/100)
         }
 
         mutating func band(_ g:Guide,_ start:Double,_ end:Double,_ spine:(Double)->Double,
@@ -185,9 +186,9 @@ enum NativeCharacterDetails {
         }
     }
 
-    static func expand(_ recipe:Recipe,canvasWidth:Int,canvasHeight:Int)throws->String {
+    static func expand(_ recipe:Recipe,canvasWidth:Int,canvasHeight:Int,record:((String,String,Double)->Void)?=nil)throws->String {
         let r=recipe,b=try validate(r,canvasWidth,canvasHeight),g=try Guide(r),side=Double(r.lightSide ?? -1),n=r.density
-        var ink=Ink(box:b,palette:r.palette,opacity:r.opacity ?? 1),rng=Variation(state:r.seed)
+        var ink=Ink(box:b,palette:r.palette,opacity:r.opacity ?? 1,record:record),rng=Variation(state:r.seed)
         func taper(_ u:Double)->Double {sin(Double.pi*u)}
         switch r.kind {
         case .hairLock:

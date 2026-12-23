@@ -112,6 +112,9 @@ struct NativeArtMaster: Codable, Hashable {
     }
     struct MarkPatch:Codable {
         let id:String, pass:Pass, baseCount:Int, marks:[Mark]
+        init(id:String,pass:Pass,baseCount:Int,marks:[Mark]) {
+            self.id=id;self.pass=pass;self.baseCount=baseCount;self.marks=marks
+        }
         init(from decoder:Decoder) throws {
             let c=try decoder.artKeys("id pass baseCount marks")
             id=try c.required("id");pass=try c.required("pass");baseCount=try c.required("baseCount");marks=try c.required("marks")
@@ -446,6 +449,25 @@ extension NativeArtMaster {
             let box=[b.minX,b.minY,b.maxX,b.maxY].map{String(Int($0.rounded()))}.joined(separator:",")
             let signature=m.path.map{String($0.prefix(102))} ?? ((m.brush ?? "")+" points="+String(m.points?.count ?? 0))
             return "#\(n+1) [\(box)] "+(m.fill ?? m.gradient?.stops.first?.color ?? "no fill")+" / "+(m.stroke ?? "no stroke")+" "+signature
+        }.joined(separator:"\n")
+    }
+    /// Textual grounding, NOT a sampled image: exact accepted source marks near the owner's
+    /// crop. Keep one underlying broad plane and the nearest local shapes in painter order.
+    func portraitLedger(_ part:Block,window:Rect)throws->String {
+        guard block(for:part.id)==part else {throw Issue.scope}
+        let enc=JSONEncoder();enc.outputFormatting=[.sortedKeys]
+        var near=[(index:Int,box:Rect,distance:Double,area:Double)]()
+        for (i,m) in part.marks.enumerated() {
+            let b=VectorArt(shapes:try paint(m)).bounds
+            guard b.maxX>window.minX,b.minX<window.maxX,b.maxY>window.minY,b.minY<window.maxY else {continue}
+            near.append((i,b,b.center.distance(to:window.center),b.width*b.height))
+        }
+        guard let ground=near.max(by:{$0.area<$1.area}) else {throw Issue.scope}
+        let chosen=Set([ground.index]+near.sorted{$0.distance==$1.distance ? $0.index<$1.index:$0.distance<$1.distance}.prefix(12).map(\.index))
+        return try near.filter{chosen.contains($0.index)}.map{row in
+            let m=part.marks[row.index],s=String(decoding:try enc.encode(m),as:UTF8.self),b=row.box
+            let box=[b.minX,b.minY,b.maxX,b.maxY].map{String(Int($0.rounded()))}.joined(separator:",")
+            return "#\(row.index+1) [\(box)] "+String(s.prefix(1050))+(s.count>1050 ? " [excerpt]":"")
         }.joined(separator:"\n")
     }
     func selectedMarks(_ pick:Pick,in part:Block)throws->String {

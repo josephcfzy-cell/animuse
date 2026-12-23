@@ -228,7 +228,14 @@ final class AppModel: ObservableObject {
     @Published var toastIsError = false
     // Chat-first UI
     @Published var chatBook = ChatTaskBook() {
-        didSet { if chatBook.activeID != oldValue.activeID { filmDubbingHold = nil } }
+        didSet {
+            if chatBook.activeID != oldValue.activeID {
+                filmDubbingHold=nil
+                #if os(iOS) && !ANIMUSE_CONTROLLER_HOST && !ANIMUSE_FILM_HOST
+                portraitComparison=nil
+                #endif
+            }
+        }
     }
     var chatTaskStore = ChatTaskStore()
     var savedChatBook: ChatTaskBook?
@@ -248,6 +255,7 @@ final class AppModel: ObservableObject {
     }
     #if os(iOS) && !ANIMUSE_CONTROLLER_HOST && !ANIMUSE_FILM_HOST
     @Published var artStudioGallery: ArtStudio.Gallery?
+    @Published var portraitComparison: ArtStudio.PortraitComparison?
     @Published var freeSVGDownload: FreeSVGStudio.Download?
     #endif
     @Published var artStudioStatus: String?
@@ -401,6 +409,9 @@ final class AppModel: ObservableObject {
         didSet {
             // Revoke immediately, including before SwiftUI's next onChange pass.
             if documentEpoch != oldValue {
+                #if os(iOS) && !ANIMUSE_CONTROLLER_HOST && !ANIMUSE_FILM_HOST
+                portraitComparison=nil
+                #endif
                 renderer?.previewFrames.clear()
                 unregisterDraftReferenceWindow()
                 filmDubbingHold = nil

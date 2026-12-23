@@ -274,6 +274,7 @@ struct ChatView: View {
             if open { canvasFraction = max(canvasFraction, 0.74) }
         }
         .onChange(of: vm.activeChatSessionID) { _, _ in
+            vm.portraitComparison=nil
             inputFocused = false
             cancelVoice()
             attachments.reset()
@@ -374,6 +375,10 @@ struct ChatView: View {
                 document:vm.freeSVGDownload.map{OriginalSVGDownload($0.data)},contentType:.svg,defaultFilename:"Animuse-Original.svg") { result in
                     if case .success=result {vm.showToast("SVG 母版已保存。")}
                 }
+            .sheet(item:$vm.portraitComparison) { ticket in
+                PortraitFinishComparison(ticket:ticket).environmentObject(vm)
+                    .presentationDetents([.large]).presentationDragIndicator(.visible)
+            }
             .sheet(item:$vm.artStudioGallery) { sheet in
                 conceptGallery(sheet).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
             }
@@ -403,6 +408,7 @@ struct ChatView: View {
             }
             return "仅本任务的模型原创合成稿，不含当前画布、相册、手工改稿和附件。绘制中最多3次发送合成预览及局部；完稿最多3次发送合成预览，返修复检可带局部。最多两轮局部返修，可能额外计费。续作须保持开稿时的约定；本次同意的工程画风文字："+(style.isEmpty ? "无":style)
         }
+        if case .portraitFinish?=ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) {return "精描设计只发送本任务原创矢量和文字。本次额外审片发送候选新作全图和一个指定局部，不发送修前对照图；审片不通过不再补画。可能额外计费。"}
         return FreeSVGStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "本次新创作可向所选模型发送一张新作缩略图；组级修稿只发新画的那一组，不发原整图、附件或手工画布。未通过可局部重画一次，再发送一张复检。可能额外计费。" : ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次新作的全图预览及最多两张原尺寸局部；角色转面只审新角度，不发送源图。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"
     }
     private func studyStylePanel(_ target:StudyStyleEditor)->some View {
@@ -768,6 +774,12 @@ struct ChatView: View {
                         else { vm.chatDraft="精制"+kind.title+"："+raw }
                     }
                 }
+            }
+            Button("人物近景精描（部件＋画面位置）") {
+                prepareMenuAction()
+                let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+                let slot=vm.selectedLayer?.tags.first(where:{$0.hasPrefix("art-part:")}).map{String($0.dropFirst(9))}
+                vm.chatDraft="人物精描："+(slot ?? "部件ID")+"：50,35："+raw
             }
             Button("逐笔修型（选择后改笔，保留其余线稿）") {
                 prepareMenuAction();vm.chatDraft="原画修型：部件ID："+vm.chatDraft
@@ -2698,6 +2710,33 @@ private struct FilmSeriesWorkbench: View {
                 if !(error is CancellationError) { problem = error.localizedDescription }
                 progress = vm.filmSeriesProgress()
             }
+        }
+    }
+}
+
+@MainActor private struct PortraitFinishComparison:View {
+    @EnvironmentObject var vm:AppModel
+    let ticket:ArtStudio.PortraitComparison
+    @State private var newer=true
+    private var current:Bool {vm.docID==ticket.document && vm.documentEpoch==ticket.epoch && vm.activeChatSessionID==ticket.task && vm.revision==ticket.revision && vm.filmConfigurationID==ticket.config}
+    var body:some View {
+        NavigationStack {
+            ScrollView {
+                if current {
+                    VStack(alignment:.leading,spacing:12) {
+                        Text(ticket.focus.name+" · 原尺寸局部").font(.headline)
+                        Picker("同位置对照",selection:$newer) {Text("修前").tag(false);Text("修后").tag(true)}.pickerStyle(.segmented)
+                        if let img=UIImage(data:newer ? ticket.after:ticket.before) {
+                            Image(uiImage:img).resizable().aspectRatio(1,contentMode:.fit).accessibilityLabel(newer ? "修后同位置局部":"修前同位置局部")
+                        }
+                        Text("修后全图").font(.headline)
+                        if let img=UIImage(data:ticket.overview) {Image(uiImage:img).resizable().scaledToFit().frame(maxHeight:240)}
+                        Text("本机只核对笔迹是否看得见、有没有画出指定色面。哪一版神态、线色更合适，由你决定。").font(.caption)
+                        Button("另存修后可编辑人物原画"){vm.finishPortrait(ticket.id,save:true)}.buttonStyle(.borderedProminent)
+                        Button("保留原版，不保存这次精描"){vm.finishPortrait(ticket.id,save:false)}
+                    }.padding()
+                } else {Text("来源工程或任务已变更，这组对照不再适用。").padding()}
+            }.navigationTitle("人物近景对照")
         }
     }
 }
