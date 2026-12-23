@@ -204,6 +204,9 @@ enum ArtStudio {
                        "Art direction and layout: "+String(decoding:data,as:UTF8.self),
                        "Paint exactly ONE native vector block with id "+part.id+"; use the whole shared coordinate system.",
                        "Target part: "+part.name+". "+part.direction]
+            if let aim=automaticPortrait?.aim,let script=aim.ensemble {
+                lines.append("Fixed directing sheet: primary "+aim.lead+"; quieter echo "+script.echo+"; protect "+aim.keep+". "+script.lighting+" / "+script.material+". Use the planned hue family. Grade instructions apply only to subsequent accents, not the whole layer.")
+            }
             if let lake=plan.lake {lines.append(lake.sheet(part.id))}
             if let street=plan.street {lines.append(street.sheet(part.id));lines.append(street.lensGuide);if let light=street.lightSheet(part.id) {lines.append(light)}}
             if let design { lines.append(try design.rough.drawingGuide()) }
@@ -702,7 +705,9 @@ extension ArtStudio {
     }
     struct FocalAim:Codable {
         let lead:String,protectX:Int,protectY:Int,keep:String
+        var ensemble:EnsembleDirection?=nil // absent in all single-focus receipts
         func check(_ plan:Plan)throws {
+            try ensemble?.check(plan,lead:lead)
             guard plan.parts.contains(where:{$0.id==lead}),(0...100).contains(protectX),(0...100).contains(protectY),AutomaticPortrait.note(keep) else {throw Problem("角色视觉重点或受保护的留白/身份区无效。")}
         }
     }
@@ -734,11 +739,22 @@ extension ArtStudio {
         var phase:Phase = .drawing
         var choice:FocalChoice?=nil,chosen:FocalTarget?=nil
         var original:NativeArtMaster.Block?=nil,reason:String?=nil
+        var partner:FocalTarget?=nil,partnerOriginal:NativeArtMaster.Block?=nil
         static func note(_ t:String)->Bool {let s=t.trimmingCharacters(in:.whitespacesAndNewlines);return !s.isEmpty && s==t && s.utf8.count<=720 && s.count<=240 && s.rangeOfCharacter(from:.controlCharacters)==nil}
         func check(_ d:Draft)throws {
             try aim.check(d.plan)
             guard d.kind == .actor,d.refinementCursor != nil,let ledger=d.study,ledger.valid,d.plan.street==nil,d.plan.lake==nil else {throw Problem("自动精描只接受原生三遍人物观察稿。")}
             try choice?.check(d.plan)
+            if let partner {
+                guard let dir=aim.ensemble,let chosen,chosen.part==aim.lead,partner.part==dir.echo,
+                      choice?.options.contains(partner)==true,Self.separate(chosen,partner,in:d),
+                      phase != .drawing,phase != .selected else {throw Problem("协同精描的主次区域无效。")}
+            }
+            if aim.ensemble != nil,(phase == .reserved || phase == .applied),partner==nil {throw Problem("协同精描的共同预扣不完整。")}
+            if let second=partnerOriginal {
+                guard phase == .applied,second.id==partner?.part,let first=original else {throw Problem("缺少已采用的配焦还原记录。")}
+                _=try d.master.restoringPortrait(second).restoringPortrait(first)
+            }
             switch phase {
             case .drawing:guard choice==nil,chosen==nil,original==nil,reason==nil else {throw Problem("未开画的精描收据异常。")}
             case .selected,.reserved,.kept,.applied:
@@ -750,6 +766,11 @@ extension ArtStudio {
                 guard (phase == .applied)==(original != nil),terminal ? reason.map(Self.note)==true : reason==nil else {throw Problem("精描还原记录不完整。")}
                 if let original {guard original.id==chosen?.part else {throw Problem("精描的备份不是同一部件。")};_=try d.master.restoringPortrait(original)}
             }
+        }
+        static func separate(_ a:FocalTarget,_ b:FocalTarget,in d:Draft)->Bool {
+            guard a.part != b.part,let ap=a.point(d.plan),let bp=b.point(d.plan) else {return false}
+            let x=StudyWindow(focus:ap,width:d.kind.width,height:d.kind.height),y=StudyWindow(focus:bp,width:d.kind.width,height:d.kind.height)
+            return x.x+x.w<=y.x || y.x+y.w<=x.x || x.y+x.h<=y.y || y.y+y.h<=x.y
         }
         func ranked(in d:Draft)throws->[(FocalTarget,Part)] {
             var result=[(FocalTarget,Part)]()
@@ -763,6 +784,32 @@ extension ArtStudio {
                 if (try? d.master.portraitLedger(block,window:r)) != nil {result.append((q,p))}
             }
             return result
+        }
+    }
+}
+
+extension ArtStudio {
+    /// Role-specific native accents, not an image filter: original pigment is never recoloured.
+    struct EnsembleDirection:Codable {
+        let echo:String,key:Int,shade:Int,mix:Int,echoWeight:Int,echoOpacity:Int
+        let lighting:String,material:String
+        func check(_ p:Plan,lead:String)throws {
+            guard echo != lead,p.parts.contains(where:{$0.id==echo}),p.palette.indices.contains(key),
+                  p.palette.indices.contains(shade),key != shade,(0...28).contains(mix),
+                  (55...100).contains(echoWeight),(50...95).contains(echoOpacity),
+                  AutomaticPortrait.note(lighting),AutomaticPortrait.note(material)
+            else {throw Problem("协同精描需要独立主次部件、现有色板及有限的笔触层级。")}
+        }
+        static let contract="""
+        In aim also include "ensemble":{"echo":"different existing supporting part ID","key":0,"shade":1,"mix":12,"echoWeight":75,"echoOpacity":80,"lighting":"specific source/side and colour relation","material":"how the support material echoes without competing"}. key/shade are 0-based indices of light/shadow pigments in YOUR plan.palette. Mix 0…28% only on NEW accents: 0 preserves the artist's colours (including monochrome). Echo pressure-line width 55…100%, echo paint opacity 50…95%. Choose according to the brief, not a universal look. Identify a plausible pair in two disjoint native 384px squares; the quiet square is a third untouched area. Space comes from the character, not forced symmetric posing.
+        """
+    }
+    struct EnsembleVerdict:Decodable {
+        let choice:String,leadImproved:Bool,echoSupports:Bool,identityKept:Bool,styleKept:Bool,reason:String
+        func check()throws {
+            guard ["base","lead","both"].contains(choice),AutomaticPortrait.note(reason),
+                  choice=="base" || (leadImproved && identityKept && styleKept && (choice=="lead" || echoSupports))
+            else {throw Problem("组合审片须指出主焦改善、身份和画风；采用配焦还须确认其烘托整体。")}
         }
     }
 }

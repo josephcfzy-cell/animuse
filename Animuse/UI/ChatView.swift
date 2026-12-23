@@ -64,6 +64,7 @@ struct ChatView: View {
         let document:UUID
         let configuration:UUID
         var studyStyle:String?=nil // nil = original review permission only
+        var pairedPortrait=false // new, task-bound consent for BOTH detail rows and a three-way composition board
         var autoPortrait=false // only set by the separate, user-confirmed action below
     }
     @State private var visualSubmission:VisualSubmission?
@@ -400,7 +401,27 @@ struct ChatView: View {
             }
     }
 
+    private func preparePortraitTicket(paired:Bool) {
+        prepareMenuAction()
+        guard let doc=vm.docID else {return}
+        let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+        let text:String
+        switch ArtStudio.Command.parse(raw) {
+        case .resume?:text=raw
+        case let .start(.actor,b)?,let .staged(.actor,b)?:text="精制人物原画："+b
+        case nil:guard !raw.isEmpty else {return};text="精制人物原画："+raw
+        default:vm.showToast("请填人物创作描述，或用「继续原画」续作同一自动稿。",error:true);return
+        }
+        var style=storedStudyStyle(doc)
+        if case .resume?=ArtStudio.Command.parse(text),let f=try? ArtDraftFile(document:doc,task:vm.activeChatSessionID),
+           let d=try? f.load(),d.automaticPortrait != nil,let previous=d.study?.style {style=previous}
+        vm.chatDraft=text
+        visualSubmission=VisualSubmission(draft:text,session:vm.activeChatSessionID,document:vm.documentEpoch,configuration:vm.filmConfigurationID,studyStyle:style,pairedPortrait:paired,autoPortrait:true)
+    }
     private func visualWarning(_ ticket:VisualSubmission)->String {
+        if ticket.pairedPortrait {
+            return "一键三遍人物：选主焦和不同部件的配焦。模型可看本任务绘制中的整图＋局部；最终可看底稿／只改主焦／主次合画三幅并排，以及两处修前／修后原尺寸局部拼板和局部色调变化摘要。共同设计一次、对照一次，合用原预算，不单独为第二处增加调用。绘制中最多3次发图、审片最多3次，每次至多两张、每张≤768 KiB；结构与美术合计最多2次修正。只用本任务生成的矢量和画面，不发相册、手改画布或其他工程。可能计费。工程画风："+((ticket.studyStyle ?? "").isEmpty ? "未设定":(ticket.studyStyle ?? ""))
+        }
         if ticket.autoPortrait {
             return "将本次原创人物做原生三遍绘制。模型可看正在绘制的整图及局部，选出最多两个候选，最多取一处精描。为最终选择，可发送本次底稿与候选的并排整图和一对同位置局部。共享原生上限：绘制中最多3次发图、审片最多3次，每次至多两张；结构和美术合计最多2次修正。只用本任务生成的矢量和画面，不发相册、手工画布或其他工程。可能计费。工程画风："+((ticket.studyStyle ?? "").isEmpty ? "未设定":(ticket.studyStyle ?? ""))
         }
@@ -531,7 +552,7 @@ struct ChatView: View {
         }
         let art=DirectorVisualConsent.split(ticket.draft)
         if (ArtStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) || (FreeSVGStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) {
-            sendFromComposer(art.story+"\n"+DirectorVisualConsent.marker,reviewConfiguration:ticket.configuration,studyStyle:ticket.studyStyle,autoPortrait:ticket.autoPortrait)
+            sendFromComposer(art.story+"\n"+DirectorVisualConsent.marker,reviewConfiguration:ticket.configuration,studyStyle:ticket.studyStyle,autoPortrait:ticket.autoPortrait,pairedPortrait:ticket.pairedPortrait)
             return
         }
         guard let request=ChatStoryAction.reviewedMovie(ticket.draft) else {
@@ -779,23 +800,8 @@ struct ChatView: View {
                     }
                 }
             }
-            Button("一键三遍人物＋自动选焦精描（单独授权）") {
-                prepareMenuAction()
-                guard let doc=vm.docID else {return}
-                let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
-                let text:String
-                switch ArtStudio.Command.parse(raw) {
-                case .resume?:text=raw
-                case let .start(.actor,b)?,let .staged(.actor,b)?:text="精制人物原画："+b
-                case nil:guard !raw.isEmpty else {return};text="精制人物原画："+raw
-                default:vm.showToast("请填人物创作描述，或用「继续原画」续作同一自动稿。",error:true);return
-                }
-                var style=storedStudyStyle(doc)
-                if case .resume?=ArtStudio.Command.parse(text),let f=try? ArtDraftFile(document:doc,task:vm.activeChatSessionID),
-                   let d=try? f.load(),d.automaticPortrait != nil,let previous=d.study?.style {style=previous}
-                vm.chatDraft=text
-                visualSubmission=VisualSubmission(draft:text,session:vm.activeChatSessionID,document:vm.documentEpoch,configuration:vm.filmConfigurationID,studyStyle:style,autoPortrait:true)
-            }.disabled(vm.effectivePlannerKind != .cloud || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+            Button("一键三遍人物＋自动选焦精描（单独授权）") {preparePortraitTicket(paired:false)}.disabled(vm.effectivePlannerKind != .cloud || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+            Button("一键三遍人物＋主次双焦合画（单独授权）") {preparePortraitTicket(paired:true)}.disabled(vm.effectivePlannerKind != .cloud || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
             Button("另存此人物自动精描前的三遍底稿（仅本机）") {
                 prepareMenuAction();vm.copyAutomaticPortraitBase()
             }
@@ -1076,7 +1082,7 @@ struct ChatView: View {
         vm.play()
     }
 
-    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false) {
+    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false) {
         guard !submitting, !showTasks, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         closeMoreMenu()
@@ -1148,7 +1154,7 @@ struct ChatView: View {
             // Text-only turns do not enter the attachment importer at all.
             if media.isEmpty {
                 DiagLog.note("提交", "\(ticket) 进入文字指令路由")
-                await vm.sendChat(text,standaloneReviewConfiguration:reviewConfiguration,studyStyle:studyStyle,autoPortrait:autoPortrait)
+                await vm.sendChat(text,standaloneReviewConfiguration:reviewConfiguration,studyStyle:studyStyle,autoPortrait:autoPortrait,pairedPortrait:pairedPortrait)
                 return
             }
             DiagLog.note("提交", "\(ticket) 进入附件处理")

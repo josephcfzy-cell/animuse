@@ -3,7 +3,7 @@ import {readFileSync} from "node:fs";
 function autoWiring(read){
  const ui=read("Animuse/UI/ChatView.swift"),chat=read("Animuse/App/AppModel+Chat.swift"),app=read("Animuse/App/AppModel+ArtStudio.swift"),plan=read("Animuse/App/ArtStudioAgent.swift"),run=read("Animuse/App/ArtStudioPipeline.swift"),finish=read("Animuse/App/ArtStudioPortrait.swift"),native=read("Animuse/Core/NativeArtMaster.swift"),disk=read("Animuse/App/ArtStudioTurnStore.swift"),swift=read("ArtStudioTests/Portrait.swift"),gpu=read("NativeTests/ArtStudioPreviewTests.swift");
  let n=0;function ok(v,m){if(!v)throw Error(m);n++}
- ok(ui.includes('Button("一键三遍人物＋自动选焦精描（单独授权）")')&&ui.includes('studyStyle:style,autoPortrait:true')&&ui.includes('autoPortrait:ticket.autoPortrait'),'separate owner ticket');
+ ok(ui.includes('Button("一键三遍人物＋自动选焦精描（单独授权）")')&&ui.includes('preparePortraitTicket(paired:false)')&&ui.includes('studyStyle:style,pairedPortrait:paired,autoPortrait:true')&&ui.includes('autoPortrait:ticket.autoPortrait'),'separate owner ticket');
  ok(chat.includes('ArtStudio.canAutoPortrait(cmd) && artConsent.enabled && studyStyle != nil && standaloneReviewConfiguration==filmConfigurationID')&&app.includes('!autoPortrait || (visual && studyStyle != nil && ArtStudio.canAutoPortrait(command))'),'no implicit approval');
  ok(plan.includes('case .staged(.actor,_)?,.resume?:return true')&&app.includes('(draft.automaticPortrait != nil)==autoPortrait'),'native actor only; match on resume');
  ok(app.includes('!(autoPortrait && command == .resume)')&&app.includes('!autoPortrait || file.previous==nil'),'restart cannot reset budget');

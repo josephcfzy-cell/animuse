@@ -38,7 +38,7 @@ extension ArtStudio {
         For a face use the optional open pressure strokes for an interrupted brow or lid accent. Their first and last forces must taper; use M/L/Q/C with native pathPressure, no brush or fill, 0.15…12 px. Optional wash goes below the feature, exactly one closed radial shaded shape with a transparent final stop, opacity at most 0.65. Only add it when it supports local colour interaction. Return no XML, external data or full master. All controls and paint must stay inside the authorised rectangle and existing painted surface. Every expanded fill, wash and ink remains individually editable.
         """
         struct Candidate {let patch:NativeArtMaster.MarkPatch,full:Draft,shell:Draft,focus:Part,feature:Feature}
-        func candidate(_ old:Draft,focus:Part)throws->Candidate {
+        func candidate(_ old:Draft,focus:Part,direction:EnsembleDirection?=nil,support:Bool=false)throws->Candidate {
             guard old.kind == .actor,old.complete,focus.id==part,
                   let src=old.master.block(for:part),old.plan.parts.contains(where:{$0.id==part}) else {throw Problem("不是本人物母版中指定的已完成部件。")}
             let w=old.kind.width,h=old.kind.height,window=StudyWindow(focus:focus,width:w,height:h)
@@ -69,7 +69,17 @@ extension ArtStudio {
                       let tip=p.first?.first,let end=p.last?.last,tip<=0.35,end<=0.35,
                       p.joined().contains(where:{$0>max(tip,end)}) else {throw Problem("辅助眉线或游丝必须是带起收笔的原生压感曲线。")}
             }
-            let under=wash.map{[$0]} ?? [],marks=under+forms+ink
+            var washPaint=self.wash,inkPaint=self.ink
+            if let direction {
+                guard let aim=old.automaticPortrait?.aim else {throw Problem("缺少原始协同画风。")}
+                try direction.check(old.plan,lead:aim.lead)
+                guard part==(support ? direction.echo:aim.lead) else {throw Problem("新增线色不属于授权的美术角色。")}
+                func grade(_ mark:NativeArtMaster.Mark)throws->NativeArtMaster.Mark {
+                    try direction.accent(mark,palette:old.plan.palette,support:support)
+                }
+                forms=try forms.map(grade);washPaint=try washPaint.map(grade);inkPaint=try inkPaint.map(grade)
+            }
+            let under=washPaint.map{[$0]} ?? [],marks=under+forms+inkPaint
             guard marks.count<=NativeArtMaster.Pass.touchUp.allowance,marks.count+src.marks.count<=128 else {throw Problem("焦点笔迹超出当前部件补笔余量。")}
             func apply(_ list:[NativeArtMaster.Mark])throws->(Draft,NativeArtMaster.MarkPatch) {
                 let patch=NativeArtMaster.MarkPatch(id:part,pass:.touchUp,baseCount:src.marks.count,marks:list)
@@ -79,10 +89,10 @@ extension ArtStudio {
             let shell:Draft
             if let first=forms.first {
                 guard forms.count>1 else {throw Problem("所选细节没有可用的内部色面。")}
-                shell=try apply(under+[first]+ink).0
+                shell=try apply(under+[first]+inkPaint).0
             } else if feature == .gesture {
                 if under.isEmpty {shell=old} else {shell=try apply(under).0}
-            } else if let m=wash,let ramp=m.gradient,let mid=ramp.stops.first,let alpha=m.opacity {
+            } else if let m=washPaint,let ramp=m.gradient,let mid=ramp.stops.first,let alpha=m.opacity {
                 // Same support, one flat pigment. Unlike dropping the whole wash this
                 // distinguishes changing a plane's value from adding an interior falloff.
                 let gain=zip(ramp.stops,ramp.stops.dropFirst()).reduce(0.0){sum,p in
@@ -146,6 +156,7 @@ extension ArtStudio {
         try gate()
         guard authorized,var auto=start.automaticPortrait,var ledger=start.study else {throw Problem("需重新确认本次人物自动精描授权。")}
         try auto.check(start)
+        guard auto.aim.ensemble==nil else {throw Problem("双焦稿不能借用单焦授权。")}
         var base=start
         func keep(_ reason:String)throws->Draft {
             auto.phase = .kept;auto.original=nil;auto.reason=reason;base.automaticPortrait=auto
@@ -189,5 +200,121 @@ extension ArtStudio {
         chosen.automaticPortrait=auto;try auto.check(chosen);try gate()
         do {try checkpoint(chosen)} catch {try gate();return try keep("无法完整保存可还原的候选；保留已审底稿。")}
         return chosen
+    }
+}
+
+extension ArtStudio.EnsembleDirection {
+    /// Retain stop alpha, opacity falloff, pressure samples and all original geometry. The
+    /// two authored palette anchors guide the new coloured accents; no global LUT/face preset.
+    func accent(_ m:NativeArtMaster.Mark,palette:[String],support:Bool)throws->NativeArtMaster.Mark {
+        func rgb(_ s:String)throws->[Double] {
+            let a=Array(s.utf8)
+            guard (a.count==7 || a.count==9),a.first==35,
+                  a.dropFirst().allSatisfy({(48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)}) else {throw ArtStudio.Problem("新增笔迹的色值无效。")}
+            return try [1,3,5].map {i in
+                guard let n=Int(String(decoding:a[i..<i+2],as:UTF8.self),radix:16) else {throw ArtStudio.Problem("色板无效。")};return Double(n)
+            }
+        }
+        guard palette.indices.contains(key),palette.indices.contains(shade),(0...28).contains(mix) else {throw ArtStudio.Problem("无对应的明暗母色。")}
+        let light=try rgb(palette[key]),dark=try rgb(palette[shade]),amt=Double(mix)/100
+        func pigment(_ s:String)throws->String {
+            let v=try rgb(s);if mix==0 {return s}
+            let l=(0.2126*v[0]+0.7152*v[1]+0.0722*v[2])/255,t=l*l*(3-2*l)
+            let out=(0..<3).map {i -> String in
+                let anchor=dark[i]+(light[i]-dark[i])*t
+                let channel=Int((v[i]+(anchor-v[i])*amt).rounded())
+                return String(format:"%02X",max(0,min(255,channel)))
+            }.joined()
+            return "#"+out+(s.count==9 ? String(s.suffix(2)):"")
+        }
+        let ramp=try m.gradient.map { r in
+            NativeArtMaster.Ramp(kind:r.kind,from:r.from,to:r.to,radius:r.radius,stops:try r.stops.map { .init(at:$0.at,color:try pigment($0.color)) })
+        }
+        let alpha=m.opacity ?? 1
+        guard alpha.isFinite,alpha>0,alpha<=1 else {throw ArtStudio.Problem("原始颜料不透明度无效。")}
+        return .init(path:m.path,fill:try m.fill.map(pigment),stroke:try m.stroke.map(pigment),
+                     width:m.width.map{support ? $0*Double(echoWeight)/100:$0},
+                     opacity:support ? alpha*Double(echoOpacity)/100:m.opacity,
+                     gradient:ramp,brush:m.brush,points:m.points,pressure:m.pressure,pathPressure:m.pathPressure,
+                     spacing:m.spacing,angle:m.angle,seed:m.seed)
+    }
+}
+
+extension ArtStudio {
+    struct EnsembleRecipes:Decodable {let lead:PortraitFinish,echo:PortraitFinish}
+    typealias FocalSlot=(FocalTarget,Part)
+    /// An ensemble is optional and transactional. No fallback cloud round, no contact on
+    /// replay, no unreviewed single half if an echo cannot be produced or compared.
+    @MainActor static func ensembleFinish(_ start:Draft,authorized:Bool,checked:()throws->Void,
+        checkpoint:(Draft)throws->Void,visible:(Draft,[FocalSlot])async throws->[Bool],
+        design:(Draft,FocalSlot,FocalSlot)async throws->EnsembleRecipes,
+        compare:(Draft,PortraitFinish.Candidate,PortraitFinish.Candidate)async throws->EnsembleVerdict)async throws->Draft {
+        func gate()throws {try Task.checkCancellation();try checked()}
+        try gate()
+        guard authorized,var auto=start.automaticPortrait,let script=auto.aim.ensemble,var ledger=start.study else {throw Problem("双焦原画需单独重新授权。")}
+        try auto.check(start);var base=start
+        func keep(_ why:String)throws->Draft {
+            auto.phase = .kept;auto.original=nil;auto.partnerOriginal=nil;auto.reason=why
+            base.automaticPortrait=auto;try auto.check(base);try gate();try checkpoint(base);return base
+        }
+        switch auto.phase {
+        case .applied,.kept:return base
+        case .drawing:throw Problem("三遍人物尚未通过结构审片。")
+        case .reserved:return try keep("双焦已预扣；中断后不重发两处画面，保留底稿。")
+        case .selected:break
+        }
+        guard ledger.fixes<2,ledger.reviews<3 else {return try keep("结构审片已用完本次余量，保留底稿。")}
+        let ranked=try auto.ranked(in:base)
+        guard ranked.count==2,let lead=ranked.first(where:{$0.0.part==auto.aim.lead}),
+              let echo=ranked.first(where:{$0.0.part==script.echo}),AutomaticPortrait.separate(lead.0,echo.0,in:base),
+              let first=base.master.block(for:lead.1.id),let second=base.master.block(for:echo.1.id)
+        else {return try keep("没有两处独立、避开保护区且互相支持的焦点，不强行补画。")}
+        do {
+            let seen=try await visible(base,[lead,echo]);try gate()
+            guard seen == [true,true] else {return try keep("主焦或配焦在该位置不可见，不强行补画。")}
+        } catch is CancellationError {throw CancellationError()} catch {try gate();return try keep("缺少主次部件或光影母色的本机实画依据，不添未经支持的色彩。")}
+        ledger.fixes+=1;ledger.reviews+=1;auto.phase = .reserved;auto.chosen=lead.0;auto.partner=echo.0
+        base.study=ledger;base.automaticPortrait=auto;try auto.check(base);try gate();try checkpoint(base)
+        let a:PortraitFinish.Candidate,b:PortraitFinish.Candidate,v:EnsembleVerdict
+        do {
+            let pair=try await design(base,lead,echo);try gate()
+            guard pair.lead.part==first.id,pair.echo.part==second.id,pair.lead.feature.rawValue==lead.0.feature,
+                  pair.echo.feature.rawValue==echo.0.feature else {throw Problem("返回的配方擅自换了焦点。")}
+            a=try pair.lead.candidate(base,focus:lead.1,direction:script)
+            b=try pair.echo.candidate(a.full,focus:echo.1,direction:script,support:true)
+            guard try a.full.master.restoringPortrait(first)==base.master,
+                  try b.full.master.restoringPortrait(second)==a.full.master else {throw Problem("候选不能逐步完整还原。")}
+            v=try await compare(base,a,b);try gate();try v.check()
+        } catch is CancellationError {throw CancellationError()} catch {try gate();return try keep("主次焦点未通过本机实画或整幅美术复核，保留底稿。")}
+        guard v.choice != "base" else {return try keep(v.reason)}
+        var final=v.choice=="both" ? b.full:a.full
+        auto.phase = .applied;auto.reason=v.reason;auto.original=first;auto.partnerOriginal=v.choice=="both" ? second:nil
+        final.automaticPortrait=auto;try auto.check(final);try gate()
+        do {try checkpoint(final)} catch {try gate();return try keep("双焦还原资料未能完整保存，保留底稿。")}
+        return final
+    }
+}
+
+extension ArtStudio {
+    /// Descriptive pixel evidence around the intended feature, NEVER an attractiveness
+    /// score. BGRA here is the same premultiplied display buffer used for the review PNG.
+    struct FocalDelta {
+        let count:Int,value:Int,warmCool:Int
+        var note:String {"near-target changed pixels "+String(count)+", mean display-value change "+String(value)+", mean red-minus-blue change "+String(warmCool)}
+        static func measure(_ a:[UInt8],_ b:[UInt8],w:Int,h:Int,cx:Int,cy:Int)throws->Self {
+            guard (1...384).contains(w),(1...384).contains(h),(0..<w).contains(cx),(0..<h).contains(cy),
+                  a.count==w*h*4,b.count==a.count else {throw Problem("原尺寸主次焦点对照不完整。")}
+            var n=0,sum=0,temperature=0
+            let r=80
+            for y in max(0,cy-r)...min(h-1,cy+r) {for x in max(0,cx-r)...min(w-1,cx+r) {
+                let dx=x-cx,dy=y-cy,i=(y*w+x)*4
+                guard dx*dx+dy*dy<=r*r,min(a[i+3],b[i+3])>=224 else {continue}
+                let blue=Int(b[i])-Int(a[i]),green=Int(b[i+1])-Int(a[i+1]),red=Int(b[i+2])-Int(a[i+2])
+                guard max(abs(blue),max(abs(green),abs(red)))>3 else {continue}
+                n+=1;sum+=21*red+72*green+7*blue;temperature+=red-blue
+            }}
+            guard n>=8 else {throw Problem("虽在窗口内添了笔，但在所选主次焦点附近没有可辨的实画变化。")}
+            return .init(count:n,value:Int((Double(sum)/Double(100*n)).rounded()),warmCool:Int((Double(temperature)/Double(n)).rounded()))
+        }
     }
 }

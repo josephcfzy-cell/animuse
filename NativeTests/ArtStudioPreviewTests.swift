@@ -17,7 +17,7 @@ final class ArtStudioPreviewTests:XCTestCase {
             let plan=ArtStudio.Plan(name:"Near",look:"fixture",palette:["#302537","#C59888"],parts:[face,cover],proof:guide)
             var d=try ArtStudio.Draft(kind:.actor,brief:"fixture",plan:plan,scope:UUID(),model:"offline",review:false,staged:true)
             for (p,shape,color) in [(face,"M 350 300 L 900 300 L 900 1000 L 350 1000 Z","#C59888"),
-                                    (cover,hidden ? "M 488 488 L 650 488 L 650 610 L 488 610 Z":"M 700 800 L 725 800 L 725 820 Z","#292735")] {
+                                    (cover,hidden ? "M 488 488 L 650 488 L 650 610 L 488 610 Z":"M 620 1000 L 900 1000 L 900 1320 L 620 1320 Z","#292735")] {
                 let block="{\"id\":\"\(p.id)\",\"name\":\"\(p.name)\",\"marks\":[{\"path\":\"\(shape)\",\"fill\":\"\(color)\"}]}"
                 try d.accept(NativeArtMaster.decodeBlock(Data(block.utf8)),part:p,replacing:false)
             }
@@ -38,6 +38,23 @@ final class ArtStudioPreviewTests:XCTestCase {
         for (k,data) in pair.enumerated() {
             let src=try XCTUnwrap(CGImageSourceCreateWithData(data as CFData,nil)),img=try XCTUnwrap(CGImageSourceCreateImageAtIndex(src,0,nil))
             XCTAssertEqual(img.width,k==0 ? 600:768);XCTAssertEqual(img.height,k==0 ? 400:384);XCTAssertLessThanOrEqual(data.count,768*1024)
+        }
+        let scarf=ArtStudio.Part(id:"cover",name:"Cloth",direction:"quiet wool",x:62,y:73)
+        var ensemble=old
+        let look=ArtStudio.EnsembleDirection(echo:"cover",key:1,shade:0,mix:14,echoWeight:80,echoOpacity:75,lighting:"window light",material:"wool")
+        ensemble.automaticPortrait = .init(aim:.init(lead:"face",protectX:5,protectY:80,keep:"left silence",ensemble:look))
+        let eq=ArtStudio.FocalTarget(part:scarf.id,feature:"gesture",x:scarf.x,y:scarf.y,observed:"fold",intent:"echo")
+        let sources=try await worker.visibleFoci(ensemble,[(q,face),(eq,scarf)])
+        XCTAssertEqual(sources,[true,true])
+        let lead=try recipe.candidate(ensemble,focus:face,direction:look)
+        let line=##"{"part":"cover","feature":"gesture","ink":[{"path":"M 710 1168 Q 743 1155 775 1167","stroke":"#B89792","width":6,"pathPressure":[[0.1],[0.75,1,0.1]]}]}"##
+        let echo=try JSONDecoder().decode(ArtStudio.PortraitFinish.self,from:Data(line.utf8))
+        let layered=try echo.candidate(lead.full,focus:scarf,direction:look,support:true)
+        let triple=try await worker.ensembleBoards(ensemble,lead,layered)
+        XCTAssertEqual(triple.boards.count,2);XCTAssertTrue(triple.evidence.contains("supporting near-target"))
+        for (i,data) in triple.boards.enumerated() {
+            let src=try XCTUnwrap(CGImageSourceCreateWithData(data as CFData,nil)),img=try XCTUnwrap(CGImageSourceCreateImageAtIndex(src,0,nil))
+            XCTAssertEqual(img.width,i==0 ? 900:768);XCTAssertEqual(img.height,i==0 ? 400:768);XCTAssertLessThanOrEqual(data.count,768*1024)
         }
         let hidden=try fixture(true),behind=try recipe.candidate(hidden,focus:face)
         let noContribution=try await worker.visibleFoci(hidden,[(q,face)])

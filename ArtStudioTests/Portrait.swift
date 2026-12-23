@@ -115,3 +115,69 @@ extension Suite {
         return n
     }
 }
+
+extension Suite {
+    @MainActor static func ensemblePortraitCases()async throws->Int {
+        typealias A=ArtStudio
+        let face=A.Part(id:"face",name:"Face",direction:"upper left",x:32,y:28)
+        let collar=A.Part(id:"collar",name:"Collar",direction:"lower right",x:72,y:73)
+        let guide=A.StudyGuide(track:"face",nodes:[(350,290),(500,320),(650,290)].map{.init(part:"face",ink:"#AC8D78",x:$0.0,y:$0.1)})
+        let plan=A.Plan(name:"Source",look:"soft daylight",palette:["#EDCDB1","#423954"],parts:[face,collar],proof:guide)
+        let dir=A.EnsembleDirection(echo:"collar",key:0,shade:1,mix:20,echoWeight:70,echoOpacity:70,lighting:"Clouds above the window.",material:"Matte wool echoes the eyelid arc.")
+        var start=try A.Draft(kind:.actor,brief:"Waiting by the window",plan:plan,scope:UUID(),model:"fixture",review:true,staged:true)
+        start.study = .init(style:"quiet brow");start.automaticPortrait = .init(aim:.init(lead:"face",protectX:90,protectY:12,keep:"Keep the upper light quiet.",ensemble:dir))
+        let lead=A.FocalTarget(part:"face",feature:"gesture",x:32,y:28,observed:"The eyebrow ends abruptly.",intent:"A tapered edge.")
+        let echo=A.FocalTarget(part:"collar",feature:"gesture",x:72,y:73,observed:"Wool folds face the same light.",intent:"A quieter echo.")
+        let choice=A.FocalChoice(options:[echo,lead])
+        var n=0;func ok(_ condition:Bool,_ why:String)throws {guard condition else {throw A.Problem(why)};n+=1}
+        func native(_ p:A.Part,_ path:String,_ pigment:String)throws->NativeArtMaster.Block {
+            let data=try JSONSerialization.data(withJSONObject:["id":p.id,"name":p.name,"marks":[["path":path,"fill":pigment]]])
+            return try NativeArtMaster.decodeBlock(data)
+        }
+        let selected=try await A.run(start,visual:true,studyHooks:.init(observe:{_,_ in},review:{_,_,_ in
+            (.init(verdict:.init(approved:true),priorFixed:nil,focus:choice),[])
+        },protect:{_,_,_ in}),checked:{},paint:{_,p,_ in
+            try native(p,p.id=="face" ? "M 200 200 L 800 200 L 800 850 L 200 850 Z":"M 600 900 L 1100 900 L 1100 1480 L 600 1480 Z","#AC8D78")
+        },patch:{d,p,pass,_ in
+            let x=(p.id=="face" ? 300:800)+(pass == .material ? 18:0),y=p.id=="face" ? 500:1100
+            let m=try native(p,"M \(x) \(y) L \(x+5) \(y) L \(x) \(y+7) Z","#423954").marks[0]
+            return .init(id:p.id,pass:pass,baseCount:d.master.block(for:p.id)!.marks.count,marks:[m])
+        },preview:{_,_ in},inspect:{_,_ in throw A.Problem("ordinary inspector")},checkpoint:{_ in},status:{_ in})
+        let raw=##"{"lead":{"part":"face","feature":"gesture","ink":[{"path":"M 350 443 Q 386 430 415 449","stroke":"#593C47","width":5,"pathPressure":[[0.1],[0.8,1,0.1]]}]},"echo":{"part":"collar","feature":"gesture","ink":[{"path":"M 833 1168 Q 856 1155 884 1164","stroke":"#593C47","width":5,"pathPressure":[[0.1],[0.8,1,0.1]]}]}}"##
+        let recipes=try JSONDecoder().decode(A.EnsembleRecipes.self,from:Data(raw.utf8))
+        var calls=[String](),receipts=[A.Draft](),verdict="both",visible=true
+        func run(_ d:A.Draft,_ authorized:Bool=true)async throws->A.Draft {
+            try await A.ensembleFinish(d,authorized:authorized,checked:{},checkpoint:{receipts.append($0)},visible:{_,q in
+                try ok(q.map{$0.0.part}==["face","collar"],"reordered by art direction");return [true,visible]
+            },design:{_,_,_ in
+                try ok(receipts.last?.automaticPortrait?.phase == .reserved,"charged before text");calls.append("text");return recipes
+            },compare:{base,a,b in
+                calls.append("boards");let under=base.master.block(for:"collar")!
+                try ok(a.full.master.block(for:"collar")==under,"lead-only control is genuine")
+                let ink=b.patch.marks.last!
+                try ok(ink.path==recipes.echo.ink.last?.path && ink.width==3.5 && ink.opacity==0.7 && ink.stroke != recipes.echo.ink.last?.stroke,"native geometry, grade and hierarchy")
+                return .init(choice:verdict,leadImproved:true,echoSupports:verdict=="both",identityKept:true,styleKept:true,reason:"Wool answers the gaze without taking attention.")
+            })
+        }
+        let both=try await run(selected),receipt=both.automaticPortrait!
+        try ok(calls==["text","boards"] && both.study?.fixes==1 && both.study?.reviews==2,"one shared text and comparison charge")
+        let old=try both.master.restoringPortrait(receipt.partnerOriginal!).restoringPortrait(receipt.original!)
+        try ok(old==selected.master,"both native blocks, their pivots and IDs restored")
+        let reopened=try JSONDecoder().decode(A.Draft.self,from:JSONEncoder().encode(both));try reopened.validate(scope:both.scope,model:both.model)
+        _=try await run(reopened);try ok(calls.count==2,"no repeat on published choice")
+        let charged=receipts.first{$0.automaticPortrait?.phase == .reserved}!
+        let fallback=try await run(charged)
+        try ok(calls.count==2 && fallback.master==old && fallback.study?.reviews==2,"interrupted reservation never replays")
+        verdict="lead";let solo=try await run(selected)
+        try ok(solo.master.block(for:"collar")==selected.master.block(for:"collar") && solo.automaticPortrait?.partnerOriginal==nil && solo.master != old,"retain only reviewed lead")
+        verdict="base";let plain=try await run(selected);try ok(plain.master==old,"original is an artistic outcome")
+        visible=false;let pre=calls.count
+        let obscured=try await run(selected);try ok(obscured.master==old && calls.count==pre,"occluded echo not charged")
+        var denied=false;do {_=try await run(selected,false)}catch{denied=true}
+        try ok(denied && calls.count==pre,"no receipt as upload permission")
+        let wrong=A.FocalTarget(part:"collar",feature:"gesture",x:32,y:28,observed:"Same window.",intent:"Overlap.")
+        try ok(!A.AutomaticPortrait.separate(lead,wrong,in:selected),"disjoint ownership AND windows")
+        let bad=A.EnsembleVerdict(choice:"both",leadImproved:true,echoSupports:false,identityKept:true,styleKept:true,reason:"Distracts from gaze.")
+        do {try bad.check()}catch{n+=1;return n};throw A.Problem("competing echo cannot pass")
+    }
+}

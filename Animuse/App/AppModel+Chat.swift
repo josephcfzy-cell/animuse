@@ -185,13 +185,13 @@ extension AppModel {
         else { throw StudioToolSession.Problem.inconsistent }
     }
 
-    func sendChat(_ raw: String, standaloneReviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false) async {
+    func sendChat(_ raw: String, standaloneReviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false) async {
         DiagLog.note("提交", "控制器收到文字指令 · \(raw.count) 字")
-        await generateAnimation(raw, inChat: true, standaloneReviewConfiguration:standaloneReviewConfiguration,studyStyle:studyStyle,autoPortrait:autoPortrait)
+        await generateAnimation(raw, inChat: true, standaloneReviewConfiguration:standaloneReviewConfiguration,studyStyle:studyStyle,autoPortrait:autoPortrait,pairedPortrait:pairedPortrait)
     }
 
     /// The conversation and optional tool drawer share a transaction and cannot interleave.
-    func generateAnimation(_ raw: String, inChat: Bool, standaloneReviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false) async {
+    func generateAnimation(_ raw: String, inChat: Bool, standaloneReviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false) async {
         guard !chatBusy, !isPlanning, pendingStudioReview == nil,
               pendingStudioHandoff == nil, !Task.isCancelled else {
             if inChat { DiagLog.note("提交", "控制器拒绝：忙碌、待确认或已取消") }
@@ -243,6 +243,7 @@ extension AppModel {
         // Standalone artwork is a typed chat route, not an action inferred from a model reply.
         let artGoal = DirectorRequest.explicitAgentGoal(prompt) ?? prompt
         let artConsent = DirectorVisualConsent.split(artGoal)
+        if pairedPortrait && !autoPortrait {answered=true;assistantNote("双焦画面对照只能从专用入口确认。");return}
         if autoPortrait,!ArtStudio.canAutoPortrait(ArtStudio.Command.parse(artConsent.story)) {
             answered=true;assistantNote("人物对照授权不能用在其他任务。");return
         }
@@ -266,7 +267,7 @@ extension AppModel {
             }
             guard studyStyle==nil || (artConsent.enabled && ArtStudio.canStudy(cmd) && standaloneReviewConfiguration==filmConfigurationID) else {assistantNote("原生边画边看须从三遍精制的专用授权入口启动。");return}
             guard !autoPortrait || (ArtStudio.canAutoPortrait(cmd) && artConsent.enabled && studyStyle != nil && standaloneReviewConfiguration==filmConfigurationID) else {assistantNote("自动选焦、修前/修后对照须从人物专用入口重新授权。");return}
-            await runArtStudio(cmd, visual:artConsent.enabled, prompt:raw,studyStyle:studyStyle,autoPortrait:autoPortrait)
+            await runArtStudio(cmd, visual:artConsent.enabled, prompt:raw,studyStyle:studyStyle,autoPortrait:autoPortrait,pairedPortrait:pairedPortrait)
             return
         }
         #endif

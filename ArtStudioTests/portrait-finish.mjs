@@ -12,7 +12,7 @@ function portraitWire(read){
  ok(s.includes('(2...8).contains(f.density)')&&s.includes('NativeCharacterDetails.expand(f,canvasWidth:w,canvasHeight:h,record:fill)')&&c.includes('record?(d,palette[color],Double(pct)/100)'),'same colored hair/fold marks as native SVG');
  ok(s.includes('last.color.hasSuffix("00")')&&s.includes('opacity<=0.65')&&s.includes('let tip=p.first?.first,let end=p.last?.last')&&s.includes('p.joined().contains'),'alpha wash and expressive tapered ink');
  ok(s.includes('marks.count<=NativeArtMaster.Pass.touchUp.allowance')&&s.includes('marks.count+src.marks.count<=128')&&s.includes('Array(result.shapes.prefix(prior.shapes.count))==prior.shapes'),'old paint, IDs and budgets');
- ok(s.includes('apply(under+[first]+ink)')&&s.includes('b.maxX<=Double(window.x+window.w)')&&s.includes('b.maxY<=Double(window.y+window.h)'),'shell isolates actual internal design and confines even hidden geometry');
+ ok(s.includes('apply(under+[first]+inkPaint)')&&s.includes('b.maxX<=Double(window.x+window.w)')&&s.includes('b.maxY<=Double(window.y+window.h)'),'shell isolates actual internal design and confines even hidden geometry');
  ok(m.includes('surface.layers.removeAll{!keep.contains($0.id)}')&&m.includes('ink.maskLayerID=nil;ink.art=overlay')&&m.includes('delta.layers=[ink]'),'obtain independent unclipped additions and prior coverage');
  ok(m.includes('try frame(base,w:w,h:h),after=try frame(next,w:w,h:h),flat=try frame(shell,w:w,h:h)')&&m.includes('try frame(surface,w:w,h:h),extra=try frame(delta,w:w,h:h)'),'five actual full-resolution composites');
  ok(s.includes('try window.verify(original,full,width:w,height:h)')&&s.includes('a>3 && surface[i+3]<224')&&s.includes('visible>=8,inner>=4'),'no leakage; inner color contributes');
@@ -21,7 +21,7 @@ function portraitWire(read){
  ok(m.includes('createDocument(result,carryingChat:true)')&&m.includes('side.write(final)')&&m0.includes('portraitComparison=nil')&&u.includes('vm.portraitComparison=nil'),'separate editable master and no stale cross-task pictures');
  ok(m.includes('let reviewTargets=portraitFocus.map{[$0]} ?? targets')&&!m.includes('reviewPNGs=[imgs.0')&&u.includes('不发送修前对照图'),'optional review limited to new artwork');
  ok(manifest.includes('"ArtStudioPortrait.swift"')&&run.includes('NativeCharacterDetails,NativeFacialDetails')&&run.includes('ArtStudioAgent,ArtStudioPortrait,')&&sw.includes('reopened==result.full.master')&&ios.includes('testPortraitFinishRendersVisibleInnerPlanesAndRejectsOccludedInk'),'native and device coverage');
- ok(s.includes('if under.isEmpty {shell=old}')&&s.includes('apply(under+[first]+ink)')&&s.includes('自由眉线、眼线或游丝'),'gesture-only no boilerplate eye');
+ ok(s.includes('if under.isEmpty {shell=old}')&&s.includes('apply(under+[first]+inkPaint)')&&s.includes('自由眉线、眼线或游丝'),'gesture-only no boilerplate eye');
  ok(s.includes('flat=NativeArtMaster.Mark(path:m.path')&&s.includes('levels[Int(a)/8]+=1')&&s.includes('used.count>=3,last-first>=3')&&m.includes('checkFalloff:study.feature == .glaze'),'actual visible gradient interior vs flat paint');
  return nOK
 }
