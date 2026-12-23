@@ -104,7 +104,7 @@ final class ChatAttachmentDraft: ObservableObject {
         if case PortableMedia.Problem.size = error { return ChatAttachment.Issue.limit.localizedDescription }
         // Do not leak provider paths or raw file contents into the transcript.
         switch error {
-        case is ChatAttachment.Issue, is PortableMedia.Problem, is AudioArrangement.Problem, is ProjectFile.ReadError:
+        case is StudioMotionAsset.Fault, is ChatAttachment.Issue, is PortableMedia.Problem, is AudioArrangement.Problem, is ProjectFile.ReadError:
             return error.localizedDescription
         default: return ChatAttachment.Issue.decode.localizedDescription
         }
@@ -261,7 +261,7 @@ final class ChatAttachmentDraft: ObservableObject {
                 assets.continuing = continuing
                 assets.source = result.project
                 assets.actorIDs = result.actorIDs
-                assets.backdropCount = result.backdrops.count
+                assets.backdropCount = result.backdropCount
                 assets.previewOnly = preview
                 assets.decorate = { film,placements in
                     do { return try result.decorate(&film,assignments:placements) }
@@ -315,7 +315,7 @@ final class ChatAttachmentDraft: ObservableObject {
             if !text.isEmpty && !openOnly {
                 // Structured source layers can include arbitrary author text.
                 // Never forward those names to a cloud planner implicitly.
-                if vm.effectivePlannerKind == .cloud && basket.contains(where:{ $0.kind == .psd || $0.kind == .svg }) {
+                if vm.effectivePlannerKind == .cloud && basket.contains(where:{ $0.studio != nil || $0.kind == .psd || $0.kind == .svg }) {
                     vm.chatDraft = text
                     vm.assistantNote("素材留在本机。再次发送会向已配置的模型提供文字和图层名称。")
                 } else {

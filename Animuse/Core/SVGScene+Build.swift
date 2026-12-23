@@ -216,6 +216,10 @@ extension SVGScene {
                     liveWrappers[ObjectIdentifier(c)] = previousIDs[0]
                 }
                 let built=buildNode(c)
+                // Top-level strict artwork IDs, not presentation names or a semantic-tag guess.
+                if doc.strict,node === doc.root,let raw=c.rawID,!raw.isEmpty {
+                    for id in built {if let i=index(id) {layers[i].tags.append("art-svg-group:"+raw)}}
+                }
                 for id in built { entries.append((c.seq,tie,id));tie+=1 }
                 previous=c; previousIDs=built
             }

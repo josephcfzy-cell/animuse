@@ -93,6 +93,9 @@ struct ChatAttachmentImporter {
         for item in items {
             try Task.checkCancellation()
             let p = state.project
+            if let art=item.studio {
+                try account(item.byteCount);try state.stageArt(art,film:film,name:name("分层原画",in:p));continue
+            }
             guard let input = item.inputs.first else { throw Issue.decode }
             let label = name("对话" + item.title,in:p)
             if item.opensDocument && film { throw Issue.document }
@@ -158,7 +161,7 @@ struct ChatAttachmentImporter {
                 let plate = ChatPlate(frames:frames,stamps:[input.stamp],movie:true,hold:sample.hold,
                                       loopTicks:sample.loopTicks)
                 try state.stage(plate,film:film,role:.background,name:label)
-                let prefix = film ? "背景 \(state.backdrops.count)" : "视频"
+                let prefix = film ? "背景 \(state.backdropCount)" : "视频"
                 let cadence = sample.hold == 1 ? "每个工程帧取 1 张" : "每 \(sample.hold) 个工程帧取 1 张"
                 state.note("\(prefix) 为参考抽帧：\(width)×\(height)，\(cadence)，共 \(frames.count) 张，不含原声。"
                            + (truncated || sample.cut ? "仅取源视频前段。" : "")

@@ -8,6 +8,44 @@ import ImageIO
 /// Exercise the actual iOS decoders and GPU. No provider, subscription or
 /// prepopulated project is required. PhotosPicker itself needs a UI pass.
 final class ChatAttachmentAcceptanceTests: XCTestCase {
+    @MainActor func testNativePublicationRegistersOnceAndReopensFrozenLayerIdentity() throws {
+        let task=UUID(),doc="studio-motion-fixture-"+UUID().uuidString
+        let part=ArtStudio.Part(id:"coat",name:"Coat",direction:"flat colour",x:50,y:50)
+        let plan=ArtStudio.Plan(name:"Native source",look:"colour",palette:["#445566","#FFFFFF"],parts:[part])
+        var draft=try ArtStudio.Draft(kind:.actor,brief:"private scenario",plan:plan,scope:UUID(),model:"offline",review:false,staged:true)
+        let block=try NativeArtMaster.decodeBlock(Data(##"{"id":"coat","name":"Coat","marks":[{"path":"M 80 80 L 200 80 L 200 200 Z","fill":"#445566"}]}"##.utf8))
+        try draft.accept(block,part:part,replacing:false);draft.refinementCursor=2;draft.publishedDocument=doc
+        var file=try ArtDraftFile(document:doc,task:task);try file.write(draft)
+        defer { try? FileManager.default.removeItem(at:file.url) }
+        let h=try StudioMotionShelf.register(document:doc,task:task)
+        defer { try? StudioMotionShelf.remove(h.id) }
+        let frozen=try StudioMotionShelf.read(h.id).0,twice=try StudioMotionShelf.register(document:doc,task:task)
+        XCTAssertEqual(twice,h);XCTAssertEqual(frozen.header.role,.actor)
+        XCTAssertEqual(frozen.project.layers.first(where:{$0.tags.contains("art-semantic:coat")})?.id,h.origin)
+        XCTAssertEqual(try file.load().master,draft.master)
+        XCTAssertThrowsError(try StudioMotionShelf.register(document:doc,task:UUID()))
+    }
+    func testRegisteredLayeredArtMatchesNativeMaskPixelsAfterTransfer() throws {
+        let b=Rect(minX:120,minY:90,maxX:230,maxY:270),canvas=Rect(minX:0,minY:0,maxX:400,maxY:300)
+        var mask=DirectorStage.vector("matte",[.init(fillHex:"#FFFFFF",commands:Shapes.rect(b))],0);mask.visible=false
+        var ink=DirectorStage.vector("graded ink",[.init(fillHex:"#D05B53",commands:Shapes.rect(canvas),opacity:0.75)],1)
+        ink.maskLayerID=mask.id
+        var src=Project();src.canvasWidth=400;src.canvasHeight=300;src.transparentBackground=true;src.layers=[mask,ink]
+        let h=StudioMotionAsset.Header(id:UUID(),origin:ink.id,role:.background,title:"Fixture",document:"fixture",task:UUID())
+        let a=try StudioMotionAsset.build(src,header:h,semantic:[ink.id:"stone"])
+        var copy=Project();copy.canvasWidth=400;copy.canvasHeight=300;copy.transparentBackground=true
+        _=try a.paste(into:&copy,name:"背景",background:true)
+        let restored=try ProjectFile.decode(JSONEncoder().encode(copy))
+        let renderer=try XCTUnwrap(Renderer.make())
+        func pixels(_ p:Project)throws->[UInt8] {
+            renderer.prepare(project:p)
+            return try XCTUnwrap(renderer.renderBGRA(project:p,time:0,width:400,height:300))
+        }
+        let expected=try pixels(src),observed=try pixels(restored)
+        XCTAssertEqual(expected,observed);XCTAssertTrue(restored.assets.isEmpty)
+        XCTAssertEqual(observed[(10*400+10)*4+3],0)
+        XCTAssertGreaterThan(observed[(150*400+150)*4+3],120)
+    }
     func testMohoAttachmentCanStageAnEditableFilmActor() async throws {
         var source = Project(name:"Moho 角色")
         let root = Bone(name:"躯干",head:Vec2(400,300),length:80)

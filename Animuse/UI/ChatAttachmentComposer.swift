@@ -28,6 +28,7 @@ struct ChatAttachmentButton: View {
     @EnvironmentObject private var vm: AppModel
     @ObservedObject var draft: ChatAttachmentDraft
     let onOpen: () -> Void
+    @State private var artPick=false
     @State private var photos = false
     @State private var files = false
     @State private var selection = [PhotosPickerItem]()
@@ -38,6 +39,10 @@ struct ChatAttachmentButton: View {
 
     var body: some View {
         Menu {
+            Button {
+                onOpen();epoch=vm.documentEpoch;session=vm.activeChatSessionID;artPick=true
+            } label: {Label("本机分层原画",systemImage:"square.3.layers.3d")}
+            .accessibilityIdentifier("chat.attach.studio-art")
             Button { choose("photos") } label: { Label("照片或视频",systemImage:"photo.on.rectangle") }
                 .accessibilityIdentifier("chat.attach.photos")
             Button { choose("files") } label: { Label("文件、声音或工程",systemImage:"folder") }
@@ -56,7 +61,8 @@ struct ChatAttachmentButton: View {
         .photosPicker(isPresented:$photos,selection:$selection,maxSelectionCount:max(1,draft.available),
                       selectionBehavior:.ordered,matching:kind == "image" ? .images : .any(of:[.images,.videos]),
                       preferredItemEncoding:.current)
-        .onChange(of:photos || files) { _,shown in draft.isPresenting = shown }
+        .sheet(isPresented:$artPick) { StudioArtShelfSheet(draft:draft,epoch:epoch,session:session) }
+        .onChange(of:photos || files || artPick) { _,shown in draft.isPresenting = shown }
         .onChange(of:selection) { _,picked in
             guard !picked.isEmpty, let epoch, epoch == vm.documentEpoch, session == vm.activeChatSessionID else { return }
             selection = []
@@ -99,7 +105,7 @@ struct ChatAttachmentButton: View {
     }
 
     private func dismissPicker() {
-        epoch = nil; session = nil; selection = []; photos = false; files = false
+        epoch = nil; session = nil; selection = []; photos = false; files = false;artPick=false
     }
 
     private func choose(_ request: String) {
@@ -260,5 +266,52 @@ private struct ChatAttachmentThumbnail: View {
             }.value
             if !Task.isCancelled { image = thumbnail }
         }
+    }
+}
+
+@MainActor private struct StudioArtShelfSheet:View {
+    @EnvironmentObject private var vm:AppModel
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var draft:ChatAttachmentDraft
+    let epoch:UUID?,session:UUID?
+    @State private var rows=[StudioMotionAsset.Header]()
+    @State private var removing:StudioMotionAsset.Header?
+    func load(){do {rows=Array(try StudioMotionShelf.rows().reversed())}catch{vm.showToast("无法读取本机原画资产架。",error:true)}}
+    var body:some View {
+        NavigationStack {
+            List {
+                Section {Text("在原画原任务的「独立原画」登记后出现。加入附件不会发送图片；空文字发送可放入当前画布，配短片指令可用于分镜。静态角色不自动获得骨骼或口型。")}
+                if rows.isEmpty {Text("还没有登记原画。")}
+                ForEach(rows) { h in
+                    Section(h.title+" · "+(h.role == .actor ? "角色":"背景")) {
+                        Button("加入本次制作附件") {
+                            guard epoch==vm.documentEpoch,session==vm.activeChatSessionID,let epoch,vm.docID != h.document else {vm.showToast("请在另一动画工程取用，不改原母版。",error:true);return}
+                            dismiss();draft.load(epoch:epoch,vm:vm) { @MainActor in
+                                let (asset,bytes)=try StudioMotionShelf.read(h.id)
+                                return [try ChatAttachment(studio:asset,bytes:bytes)]
+                            }
+                        }.disabled(vm.docID==h.document)
+                        if let leaf=vm.selectedLayer,let base=StudioMotionAsset.tagID(leaf,StudioMotionAsset.edition),
+                           base != h.id,StudioMotionAsset.tagID(leaf,StudioMotionAsset.owner)==h.origin,draft.isEmpty {
+                            Button("仅把此版实色更新到选中分层（可撤销）") {
+                                guard epoch==vm.documentEpoch,session==vm.activeChatSessionID,vm.selectedLayer?.id==leaf.id,!vm.chatBusy,!vm.portableMediaBusy,!vm.filmAgent.isRunning,!vm.inputActive,!vm.baking,vm.drag==nil,vm.strokePoints.isEmpty else {return}
+                                do {
+                                    var next=vm.project
+                                    let old=try StudioMotionShelf.read(base).0,new=try StudioMotionShelf.read(h.id).0
+                                    try new.retint(from:old,leaf:leaf.id,in:&next)
+                                    vm.mutate(label:"回填原画分层实色",coalesce:0){$0=next}
+                                    dismiss();vm.showToast("已仅更新选中层的实色；绑定、其他层和关键帧未改。")
+                                } catch {vm.showToast(error.localizedDescription,error:true)}
+                            }
+                        }
+                        Button("移除登记副本",role:.destructive){removing=h}
+                    }
+                }
+            }.navigationTitle("本机分层原画").toolbar{ToolbarItem(placement:.cancellationAction){Button("关闭"){dismiss()}}}
+        }.onAppear{load()}
+        .confirmationDialog("从本机资产架移除？",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),presenting:removing){h in
+            Button("移除这一版",role:.destructive){do{try StudioMotionShelf.remove(h.id);load()}catch{vm.showToast(error.localizedDescription,error:true)}}
+            Button("取消",role:.cancel){}
+        } message:{ _ in Text("原画和已安装的镜头不变。依赖这版原色作对照的局部回填将被拒绝。")}
     }
 }

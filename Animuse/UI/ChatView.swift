@@ -684,6 +684,13 @@ struct ChatView: View {
                     }
                 }
             }
+            Button("登记已发布原画为动画素材（仅本机）") {
+                prepareMenuAction();guard let doc=vm.docID else {return}
+                do {
+                    let h=try StudioMotionShelf.register(document:doc,task:vm.activeChatSessionID)
+                    vm.showToast("已登记「"+h.title+"」。在另一动画工程点 ＋ → 本机分层原画。")
+                } catch {vm.showToast("未能登记：" + error.localizedDescription,error:true)}
+            }
             Menu("三遍精制（每部件 3 次模型绘制）") {
                 Menu("湖山母版另存时段光色（仅本机）") {
                     ForEach(ArtStudio.Lake.Hour.allCases,id:\.self) { hour in

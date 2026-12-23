@@ -81,11 +81,17 @@ struct ChatAttachment: Identifiable {
     let id = UUID()
     let kind: Kind
     let inputs: [PortableMediaFiles.Snapshot]
+    private(set) var studio:StudioMotionAsset?
+    private var studioBytes:Int=0
+    init(studio asset:StudioMotionAsset,bytes:Int)throws {
+        guard (1...8*1024*1024).contains(bytes) else {throw Issue.limit}
+        kind = .project;inputs=[];studio=asset;studioBytes=bytes;role=asset.header.role == .actor ? .actor:.background;roleWasChosen=true
+    }
     var role: Role
     var roleWasChosen = false
     var opensDocument: Bool { kind.document && role == .open }
-    var byteCount: Int { inputs.reduce(0) { $0 + $1.bytes.count } }
-    var title: String { kind == .sequence ? "\(inputs.count) 张序列" : kind.rawValue }
+    var byteCount: Int { inputs.reduce(studioBytes) { $0 + $1.bytes.count } }
+    var title: String { studio != nil ? "分层原画" : (kind == .sequence ? "\(inputs.count) 张序列" : kind.rawValue) }
     var summary: String { title + " · " + role.rawValue }
     static let maximum = 6
 
@@ -104,12 +110,13 @@ struct ChatAttachment: Identifiable {
 
     static func validate(_ items: [Self]) throws {
         guard (1...maximum).contains(items.count), items.reduce(0,{ $0+$1.byteCount }) <= MediaIdentity.byteLimit else { throw Issue.limit }
+        guard items.allSatisfy({v in guard let a=v.studio else {return true};return v.inputs.isEmpty && v.role==(a.header.role == .actor ? .actor:.background) && !v.opensDocument}) else {throw Issue.unsupported}
         guard !items.contains(where: { $0.kind == .switchTable }) || items.count == 1 else { throw Issue.switchTable }
         guard !items.contains(where: \.opensDocument) || items.count == 1 else { throw Issue.document }
         guard items.filter({ $0.role == .voice }).count <= 1 else { throw Issue.voice }
         guard items.allSatisfy({ $0.role == $0.kind.initial || ($0.kind == .photo && $0.role == .actor) ||
                                  ($0.kind == .audio && $0.role == .voice) ||
-                                 ($0.kind == .moho && $0.role == .actor) }) else {
+                                 ($0.kind == .moho && $0.role == .actor) || ($0.studio != nil && $0.role == ($0.studio?.header.role == .actor ? .actor:.background)) }) else {
             throw Issue.unsupported
         }
     }
@@ -268,7 +275,10 @@ struct ChatPlate {
 final class ChatAttachmentStage {
     private(set) var project: Project
     private(set) var actorIDs = [UUID]()
-    private(set) var backdrops = [ChatPlate]()
+    private enum Backdrop {case pixels(ChatPlate),vector(StudioMotionAsset)}
+    private var backgroundOrder=[Backdrop]()
+    var backdropCount:Int {backgroundOrder.count}
+    var backdrops:[ChatPlate] {backgroundOrder.compactMap{if case let .pixels(p)=$0 {return p};return nil}}
     private(set) var focus: UUID?
     private var references = [UUID]()
     private(set) var notes = [String]()
@@ -305,11 +315,20 @@ final class ChatAttachmentStage {
         actorIDs.append(id)
     }
     func stage(_ plate: ChatPlate, film: Bool, role: ChatAttachment.Role, name: String) throws {
-        if film, role == .background { backdrops.append(plate); return }
+        if film, role == .background { backgroundOrder.append(.pixels(plate)); return }
         let id = try plate.install(in:&project,name:name,fill:false)
         if film { try useActor(id) }
         if !film && plate.frames.count > 1 { references.append(id) }
         focus = id
+    }
+
+    func stageArt(_ asset:StudioMotionAsset,film:Bool,name:String)throws {
+        if film && asset.header.role == .background {backgroundOrder.append(.vector(asset));return}
+        var copy=project
+        let id=try asset.paste(into:&copy,name:name,background:asset.header.role == .background)
+        let old=project;project=copy
+        do {if film {try useActor(id);note("原画角色作为本机分层矢量使用；未生成骨骼或口型。")};focus=id}
+        catch {project=old;throw error}
     }
 
     /// Only a just-staged picture chosen as a film actor can take this
@@ -386,13 +405,13 @@ final class ChatAttachmentStage {
         let named = !assignments.isEmpty
         if named {
             guard FilmAgentStory.storyShots.contains(assignments.count),
-                  assignments.count == film.markers?.count, Set(assignments) == Set(backdrops.indices)
+                  assignments.count == film.markers?.count, Set(assignments) == Set(backgroundOrder.indices)
             else { throw ChatAttachment.Issue.plateClock }
         }
-        let spans = try Self.backdropSpans(named ? assignments.count : backdrops.count,in:film)
+        let spans = try Self.backdropSpans(named ? assignments.count : backdropCount,in:film)
         var notes = [String]()
         var p = film
-        for (i,plate) in backdrops.enumerated() {
+        for (i,entry) in backgroundOrder.enumerated() {
             try Task.checkCancellation()
             // One image/cache per attachment. A returning set reuses the
             // very same layer; its native source clock runs while off camera.
@@ -400,7 +419,19 @@ final class ChatAttachmentStage {
             let last = assignments.lastIndex(of:i) ?? i
             let span = StageLane.Span(start:spans[first].start,end:spans[last].end)
             let name = "对话背景 \(i+1)"
-            let id = try plate.install(in:&p,name:name,fill:true,order:-354+i,span:span)
+            let id:UUID,animated:ChatPlate?
+            switch entry {
+            case let .pixels(plate):
+                id=try plate.install(in:&p,name:name,fill:true,order:-354+i,span:span)
+                animated=(plate.movie || plate.frames.count>1) ? plate:nil
+            case let .vector(asset):
+                id=try asset.paste(into:&p,name:name,background:true);animated=nil
+                guard let k=p.layerIndex(id) else {throw StudioMotionAsset.Fault.loss}
+                p.layers[k].order = -354+i
+                if span.start>0 {p.layers[k].anim.opacity.setKey(time:0,value:0,easing:.segmentStep)}
+                p.layers[k].anim.opacity.setKey(time:span.start,value:1,easing:.segmentStep)
+                if span.end<p.duration {p.layers[k].anim.opacity.setKey(time:span.end,value:0,easing:.segmentStep)}
+            }
             if named {
                 guard let root = p.layerIndex(id) else { throw ChatAttachment.Issue.decode }
                 var gates = [TimelineBlock.Gate]()
@@ -411,10 +442,10 @@ final class ChatAttachmentStage {
                 }
                 if !gates.isEmpty {
                     p.layers[root].timelineBlock = TimelineBlock(gates:gates)
-                    if plate.movie || plate.frames.count > 1 { notes.append(name + " 切出后继续计时，切回不重播。") }
+                    if animated != nil { notes.append(name + " 切出后继续计时，切回不重播。") }
                 }
             }
-            if plate.movie || plate.frames.count > 1 {
+            if let plate=animated {
                 let samples = plate.loopTicks ?? (plate.frames.count * plate.hold)
                 let frames = Int(((span.end - span.start) * film.frameRate).rounded())
                 if samples < frames {

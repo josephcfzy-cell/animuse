@@ -329,7 +329,65 @@ private actor AttachmentDecodeGate {
         while draft.isBusy { await Task.yield() }
         check(!vm.note.contains("secret-file") && draft.isEmpty,"provider messages are sanitized")
         count += try await profile(root)
+        count += try await studioAssets()
         count += try await storyPlates(root)
         print("Attachment entry: \(count) passed, 144 in-app Pose frames, 24 unique decoded frames, audio pack + mixed document + undo")
+    }
+}
+
+extension ChatAttachmentChecks {
+    @MainActor static func studioAssets()async throws->Int {
+        typealias A=StudioMotionAsset
+        var n=0;func ok(_ b:Bool,_ m:String)throws {guard b else{throw DirectionFailure(m)};n+=1}
+        var src=Project(name:"原画");src.canvasWidth=1600;src.canvasHeight=900;src.transparentBackground=true
+        let box=Rect(minX:420,minY:190,maxX:840,maxY:680)
+        var matte=DirectorStage.vector("mask",[.init(fillHex:"#FFFFFF",commands:Shapes.rect(box))],0)
+        matte.visible=false
+        var layer=DirectorStage.vector("stone",[.init(fillHex:"#886644",commands:Shapes.rect(box))],1)
+        layer.maskLayerID=matte.id;src.layers=[matte,layer]
+        let original=src,tid=UUID()
+        func asset(_ p:Project,_ role:A.Role,_ edition:UUID)throws->A {
+            try A.build(p,header:.init(id:edition,origin:layer.id,role:role,title:"原画",document:"original",task:tid),semantic:[layer.id:"stone"])
+        }
+        let bg=try asset(src,.background,UUID()),actor=try asset(src,.actor,UUID())
+        let vm=AppModel(),draft=ChatAttachmentDraft()
+        draft.load(epoch:vm.documentEpoch,vm:vm){[try ChatAttachment(studio:actor,bytes:2048)]}
+        while draft.isBusy {await Task.yield()}
+        try ok(draft.items.count==1 && !draft.items[0].opensDocument,"studio picker left unopened explicit-role attachment")
+        _=await draft.submit("",to:vm)
+        try ok(vm.project.layers.contains(where:{A.tagID($0,A.slot)==layer.id}) && vm.project.assets.isEmpty,"composer pasted native vectors, not bitmap/document replacement")
+        let importer=ChatAttachmentImporter.apple
+        let stage=try await importer.stage([ChatAttachment(studio:actor,bytes:2048),ChatAttachment(studio:bg,bytes:2048),ChatAttachment(studio:bg,bytes:2048)],project:Project(),time:0,filmSeconds:6,audioDirectory:ProjectStore.audioDirectory)
+        try ok(stage.actorIDs.count==1 && stage.backdropCount==2 && stage.backdrops.isEmpty,"separate actor branch and ordered vector backdrop entries")
+        var film=Project();film.fps=24;film.duration=6;film.canvasWidth=1920;film.canvasHeight=1080
+        film.markers=[.init(time:0,name:"A"),.init(time:2,name:"B"),.init(time:4,name:"A again")]
+        let rig=try DirectorStage.install(.branch(stage.actorIDs[0]),name:"演员",index:0,original:stage.project,into:&film)
+        try ok(rig.joints.isEmpty && rig.reference==nil,"no fabricated facial/leg rig")
+        _=try stage.decorate(&film,assignments:[0,1,0])
+        let backgrounds=film.layers.filter{$0.name.hasPrefix("对话背景 ") && $0.parentID==nil}.sorted{$0.order<$1.order}
+        try ok(backgrounds.count==2 && backgrounds[0].timelineBlock?.gates.map(\.shown)==[false,true] && film.assets.isEmpty,"A-B-A reuses the same editable vector group")
+        let leaves=film.layers.filter{A.tagID($0,A.slot)==layer.id}
+        try ok(leaves.count==3 && Set(leaves.map(\.id)).count==3 && leaves.allSatisfy{l in
+            guard let m=l.maskLayerID,let mapped=film.layer(m) else{return false};return A.tagID(mapped,A.slot)==matte.id
+        },"separate actor/set local IDs and correct hidden-mask remaps through both transfers")
+        let dst=leaves.first(where:{A.tagID($0,A.edition)==bg.header.id})!.id,k=film.layerIndex(dst)!
+        film.layers[k].anim.x.setKey(time:3,value:14)
+        let before=film,motion=film.layers[k].anim
+        var corrected=src;corrected.layers[1].art!.shapes[0].fillHex="#386850"
+        let revised=try asset(corrected,.background,UUID())
+        try revised.retint(from:bg,leaf:dst,in:&film)
+        try ok(film.layer(dst)?.art==corrected.layers[1].art && film.layer(dst)?.anim==motion && film.layers.filter{$0.id != dst}==before.layers.filter{$0.id != dst} && original==src,"only one leaf repainted; motion/other instances/original unchanged")
+        let restored=try ProjectFile.decode(JSONEncoder().encode(film))
+        try ok(restored.layer(dst)?.art==film.layer(dst)?.art && A.tagID(restored.layer(dst)!,A.edition)==revised.header.id,"persistent project preserves slot and latest edition")
+        var conflict=before;conflict.layers[k].art!.shapes[0].fillHex="#FFFFFF";let user=conflict
+        do {try revised.retint(from:bg,leaf:dst,in:&conflict);throw DirectionFailure("unexpected local edit overwrite")}catch is A.Fault{try ok(conflict==user,"conflict rollback")}
+        var crossed=before
+        let alien=before.layers.first{l in A.tagID(l,A.slot)==matte.id && l.id != before.layers[k].maskLayerID}!
+        crossed.layers[k].maskLayerID=alien.id;let stale=crossed
+        do {try revised.retint(from:bg,leaf:dst,in:&crossed);throw DirectionFailure("unexpected cross-instance mask alias")}catch is A.Fault{try ok(crossed==stale,"cross-instance mask refusal")}
+        var moved=src;moved.layers[1].art!.shapes[0].commands=Shapes.ellipse(center:box.center,rx:80,ry:60)
+        let incompatible=try asset(moved,.background,UUID());var target=before
+        do {try incompatible.retint(from:bg,leaf:dst,in:&target);throw DirectionFailure("unexpected topology overwrite")}catch is A.Fault{try ok(target==before,"topology rollback")}
+        return n
     }
 }

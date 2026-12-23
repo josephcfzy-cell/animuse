@@ -18,6 +18,7 @@ struct LayerTransfer {
         }
     }
     let name: String
+    private let registeredPainterOrder:[UUID]
     private let center: Vec2
     private let contents: Clipboard
     private let controls: [SmartBone]
@@ -29,6 +30,7 @@ struct LayerTransfer {
         guard let item = source.layer(root), item.parentID == nil else { throw Problem.root }
         let scope = try LinkedScenes.sourceScope(source,root:root)
         name = item.name
+        registeredPainterOrder=source.layers.contains(where:{scope.layerIDs.contains($0.id) && StudioMotionAsset.tagID($0,StudioMotionAsset.slot) != nil}) ? source.sortedLayers.filter{scope.layerIDs.contains($0.id) && $0.kind == .vector && StudioMotionAsset.tagID($0,StudioMotionAsset.slot) != nil}.map(\.id):[]
         center = Vec2(source.canvasWidth / 2,source.canvasHeight / 2)
         var clip = Clipboard()
         clip.layers = source.layers.filter { scope.layerIDs.contains($0.id) }
@@ -186,6 +188,11 @@ struct LayerTransfer {
             }
         }
         try ProjectFile.validate(draft)
+        try StudioMotionAsset.verifyCopies(contents.layers,map:layers,in:draft)
+        if !registeredPainterOrder.isEmpty {
+            let expected=registeredPainterOrder.compactMap{layers[$0]},members=Set(expected)
+            guard expected.count==registeredPainterOrder.count,draft.sortedLayers.filter({members.contains($0.id)}).map(\.id)==expected else {throw StudioMotionAsset.Fault.loss}
+        }
         project = draft
         return group.id
     }
@@ -213,5 +220,126 @@ struct LayerTransfer {
         try ProjectFile.validate(draft)
         p = draft
         return group.id
+    }
+}
+
+// Bounded, locally registered key art. It is not a rig receipt, planner input or image plate.
+struct StudioMotionAsset:Codable {
+    enum Role:String,Codable {case actor,background}
+    enum Fault:String,LocalizedError {
+        case source="需要本任务已经发布的纯矢量原画；不使用手工画布、图片或音轨。"
+        case loss="复制会丢失原画的层级、绘制顺序、笔迹或蒙版连接，未应用。"
+        case conflict="部件身份、原色或笔迹结构不一致，不能安全回填；当前动画未更改。"
+        var errorDescription:String? {rawValue}
+    }
+    struct Header:Codable,Equatable,Identifiable {let id:UUID,origin:UUID,role:Role,title:String,document:String,task:UUID}
+    let header:Header,project:Project,root:UUID
+    static let slot="art-slot:",edition="art-edition:",owner="art-family:"
+    static let tag="animuse:registered-art"
+    static func tagID(_ layer:Layer,_ prefix:String)->UUID? {
+        let tags=layer.tags.filter{$0.hasPrefix(prefix)}
+        guard tags.count==1 else{return nil};return UUID(uuidString:String(tags[0].dropFirst(prefix.count)))
+    }
+    static func build(_ src:Project,header:Header,semantic:[UUID:String])throws->Self {
+        guard !src.layers.isEmpty,src.layers.count<=1024,src.assets.isEmpty,src.bones.isEmpty,
+              src.transparentBackground,src.audio==nil,src.audioArrangement==nil,src.linkedSceneList.isEmpty,
+              src.layers.allSatisfy({($0.kind == .vector || $0.kind == .group) && !$0.tags.contains(tag)}),
+              semantic.keys.allSatisfy({src.layer($0) != nil}),!semantic.isEmpty else {throw Fault.source}
+        try ProjectFile.validate(src)
+        let rest=src.sortedLayers.filter{$0.kind == .vector}.map(\.id)
+        var p=src
+        let bb=Rect(minX:0,minY:0,maxX:p.canvasWidth,maxY:p.canvasHeight)
+        var wrap=Layer(name:"原画分层",kind:.group,order:p.maxOrder+1,pivot:bb.center,bounds:bb,
+                       tags:[LinkedScene.stackTag,"animuse:branch-transform",tag])
+        for i in p.layers.indices {
+            let id=p.layers[i].id
+            p.layers[i].tags += [slot+id.uuidString,edition+header.id.uuidString,owner+header.origin.uuidString]
+            if let key=semantic[id] {p.layers[i].tags.append("art-semantic:"+key)}
+            if p.layers[i].parentID==nil {wrap.childIDs.append(id);p.layers[i].parentID=wrap.id}
+        }
+        p.layers.append(wrap)
+        guard rest==p.sortedLayers.filter({$0.kind == .vector}).map(\.id) else {throw Fault.loss}
+        try ProjectFile.validate(p)
+        return .init(header:header,project:p,root:wrap.id)
+    }
+    /// Also called on the director's SECOND transfer. Check actual remapped mask references,
+    /// art and surface following; matching layer counts alone cannot prove a lossless copy.
+    static func verifyCopies(_ old:[Layer],map:[UUID:UUID],in result:Project)throws {
+        for l in old where tagID(l,slot) != nil {
+            guard let id=map[l.id],let new=result.layer(id),new.art==l.art,new.visible==l.visible,
+                  new.followsMaterialSurface==l.followsMaterialSurface,new.kind==l.kind,
+                  tagID(new,slot)==tagID(l,slot),tagID(new,edition)==tagID(l,edition),tagID(new,owner)==tagID(l,owner),
+                  l.childIDs.count==new.childIDs.count,l.childIDs.compactMap({map[$0]})==new.childIDs,
+                  l.parentID.flatMap({map[$0]}).map({$0==new.parentID}) != false else {throw Fault.loss}
+            let mapped=try l.maskStencils.map{item -> MaskStencil in
+                guard let target=map[item.source] else {throw Fault.loss};var n=item;n.source=target;return n
+            }
+            guard mapped==new.maskStencils else {throw Fault.loss}
+        }
+    }
+    func paste(into host:inout Project,name:String,background:Bool=false)throws->UUID {
+        guard project.layer(root)?.tags.contains(Self.tag)==true else {throw Fault.source}
+        var candidate=host
+        let id=try LayerTransfer(root,from:project).paste(into:&candidate,as:name)
+        guard let pos=candidate.layerIndex(id) else {throw Fault.loss}
+        let instance=Set(candidate.descendants(ofLayer:id))
+        let expected=project.sortedLayers.filter{$0.kind == .vector}.map(\.id)
+        let copied=candidate.sortedLayers.filter{instance.contains($0.id) && $0.kind == .vector}.compactMap{Self.tagID($0,Self.slot)}
+        guard expected==copied else {throw Fault.loss}
+        if background {
+            let scale=max(host.canvasWidth/project.canvasWidth,host.canvasHeight/project.canvasHeight)
+            guard scale.isFinite,scale>0,scale<=64 else {throw Fault.loss}
+            candidate.layers[pos].anim.scaleX.setKey(time:0,value:scale)
+            candidate.layers[pos].anim.scaleY.setKey(time:0,value:scale)
+        }
+        try ProjectFile.validate(candidate);host=candidate;return id
+    }
+    /// A deliberate, one-leaf paint-only merge. No API guesses at correspondence for a new
+    /// SVG import, changed topology or a replaced rig. Never replace the animation's layer.
+    func retint(from prior:Self,leaf:UUID,in host:inout Project)throws {
+        guard header.id != prior.header.id,header.origin==prior.header.origin,header.role==prior.header.role,
+              let i=host.layerIndex(leaf),let slot=Self.tagID(host.layers[i],Self.slot),
+              Self.tagID(host.layers[i],Self.edition)==prior.header.id,Self.tagID(host.layers[i],Self.owner)==header.origin,
+              !host.paintReadOnlyLayers.contains(leaf),
+              let left=prior.project.layer(slot),let right=project.layer(slot),left.kind == .vector,right.kind == .vector,
+              left.maskStencils==right.maskStencils,left.followsMaterialSurface==right.followsMaterialSurface,
+              left.order==right.order,left.pivot==right.pivot,left.visible==right.visible,left.bounds==right.bounds,
+              (left.parentID==prior.root ? nil:left.parentID)==(right.parentID==root ? nil:right.parentID),
+              left.maskStencils.count==host.layers[i].maskStencils.count,
+              let old=left.art,let new=right.art,var dst=host.layers[i].art,
+              (1...256).contains(old.shapes.count),old.shapes.count==new.shapes.count,old.shapes.count==dst.shapes.count else {throw Fault.conflict}
+        func instance(_ l:Layer)->UUID? {
+            var next=l.parentID,seen=Set<UUID>()
+            while let id=next,seen.insert(id).inserted,let p=host.layer(id) {
+                if p.tags.contains(Self.tag) {return id};next=p.parentID
+            };return nil
+        }
+        guard let branch=instance(host.layers[i]) else {throw Fault.conflict}
+        for (source,applied) in zip(left.maskStencils,host.layers[i].maskStencils) {
+            guard let mask=host.layer(applied.source),instance(mask)==branch,Self.tagID(mask,Self.slot)==source.source,
+                  Self.tagID(mask,Self.owner)==header.origin,let a=prior.project.layer(source.source),let b=project.layer(source.source),
+                  a.art==b.art,mask.art==a.art else {throw Fault.conflict}
+            var remapped=source;remapped.source=applied.source
+            guard remapped==applied else {throw Fault.conflict}
+        }
+        var changed=false
+        for j in old.shapes.indices {
+            let a=old.shapes[j],b=new.shapes[j]
+            var check=dst.shapes[j];check.pointRig=a.pointRig;check.pointJunctions=a.pointJunctions;check.hiddenAnchors=a.hiddenAnchors
+            guard check==a else {throw Fault.conflict}
+            guard a != b else {continue}
+            guard !old.shapes.indices.contains(where:{$0 != j && old.shapes[$0].commands==a.commands}),
+                  a.gradient==nil,a.paintStyle==nil,a.styleLinks==nil,a.pointColors==nil,a.ink==nil,a.motionShade==nil,
+                  (a.strokeHex==nil)==(b.strokeHex==nil),HexColor.parse(a.fillHex).a==HexColor.parse(b.fillHex).a,
+                  a.strokeHex.map({HexColor.parse($0).a})==b.strokeHex.map({HexColor.parse($0).a}) else {throw Fault.conflict}
+            var candidate=a;candidate.fillHex=b.fillHex;candidate.strokeHex=b.strokeHex
+            guard candidate==b else {throw Fault.conflict}
+            dst.shapes[j].fillHex=b.fillHex;dst.shapes[j].strokeHex=b.strokeHex;changed=true
+        }
+        guard changed else {throw Fault.conflict}
+        var next=host;next.layers[i].art=dst
+        next.layers[i].tags.removeAll{$0.hasPrefix(Self.edition)}
+        next.layers[i].tags.append(Self.edition+header.id.uuidString)
+        try ProjectFile.validate(next);host=next
     }
 }
