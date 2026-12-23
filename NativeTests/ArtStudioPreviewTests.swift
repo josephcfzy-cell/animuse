@@ -5,6 +5,29 @@ import CoreGraphics
 
 /// Hosted iOS/Metal diagnostic. No actual model is contacted, and this fixture is not an art sample.
 final class ArtStudioPreviewTests:XCTestCase {
+    func testConstructedFaceUsesVisibleOwnedPupilsNotLookalikeHair() async throws {
+        typealias A=ArtStudio;typealias D=A.HeadDrawing
+        let head=A.Part(id:"head",name:"Head",direction:"original",x:50,y:32),cover=A.Part(id:"lock",name:"Hair",direction:"outside",x:65,y:30)
+        let plan=A.Plan(name:"Head",look:"original",palette:["#382937","#C59680"],parts:[head,cover])
+        let ch=A.HeadChart(part:"head",cx:600,cy:500,width:256,height:300,yaw:24,pitch:3,roll:6,eyeY:42,noseY:62,mouthY:76,gap:45,eyeWidth:22,mouthWidth:34,gazeX:22,gazeY:0,left:.open,right:.open,planes:0)
+        let p:([[Double]],String,Double?)->D.Pen={.init(curve:$0,color:$1,width:$2,pressure:nil)}
+        let shape=p([[50,0],[85,0,100,20,100,49],[100,76,73,98,52,100],[26,98,0,79,0,46],[0,19,18,0,50,0]],"#C59680",nil)
+        let brow=p([[4,65],[39,23,65,23,96,58]],"#392C36",3)
+        let eye=D.Eye(corners:[54,50],top:[27,7,70,9],bottom:[28,85,69,90],colors:["#EDDFD9","#6F7776","#261E29","#3B2E38"],radius:0.21,pupil:0.60,weight:2)
+        let side=D.Side(brow:brow,open:eye,closed:nil)
+        let packet=D(skin:shape,planes:[],left:side,right:side,nose:p([[38,8],[52,54,68,74],[40,83]],"#764F50",3),lip:p([[5,52],[32,31,77,42,96,56],[75,85,29,83,5,52]],"#A9646E",nil),seam:p([[8,52],[33,54,73,57,93,56]],"#523943",2))
+        var d=try A.Draft(kind:.actor,brief:"mock",plan:plan,scope:UUID(),model:"offline",review:false,staged:true);d.standaloneHead=ch
+        try d.accept(packet.block(ch,plan:plan),part:head,replacing:false)
+        let worker=ArtStudioRender(),first=try await worker.inspectHead(d,ch)
+        XCTAssertTrue(first.faults.isEmpty);XCTAssertTrue(first.editable.contains("rightEye"))
+        let c=ch.axis("rightEye").0,x=Int(c.x),y=Int(c.y)
+        let path="M \(x-36) \(y-24) L \(x+36) \(y-24) L \(x+36) \(y+24) L \(x-36) \(y+24) Z"
+        let block=try JSONSerialization.data(withJSONObject:["id":"lock","name":"Hair","marks":[["path":path,"fill":"#261E29"]]])
+        try d.accept(NativeArtMaster.decodeBlock(block),part:cover,replacing:false)
+        let obscured=try await worker.inspectHead(d,ch)
+        XCTAssertTrue(obscured.faults.contains(100+ch.bands.firstIndex(where:{$0.role=="rightEye"})!))
+        XCTAssertFalse(obscured.editable.contains("rightEye"))
+    }
     func testPortraitFinishRendersVisibleInnerPlanesAndRejectsOccludedInk() async throws {
         let face=ArtStudio.Part(id:"face",name:"Face",direction:"near eye",x:50,y:35)
         let cover=ArtStudio.Part(id:"cover",name:"Foreground",direction:"hair",x:45,y:35)

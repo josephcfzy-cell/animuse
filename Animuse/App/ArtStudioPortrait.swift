@@ -334,6 +334,7 @@ extension ArtStudio {
             d.master=try src.master.dressed(sheet,palette:src.plan.palette,key:direction.key,shade:direction.shade,
                                             lead:auto.aim.lead,prefix:prefix)
             // A local variation does not inherit any cloud grant, approval receipt or remote review.
+            d.standaloneHead=src.headChart
             d.automaticPortrait=nil;d.study=nil;d.publishedDocument=nil
             return d
         }

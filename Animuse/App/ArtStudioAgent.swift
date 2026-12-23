@@ -141,6 +141,9 @@ enum ArtStudio {
         var master:NativeArtMaster
         var publishedDocument:String? = nil
         var design:Choice?=nil
+        var headRepairSpent:Bool?=nil // only standalone optional final repair, never consent
+        var standaloneHead:HeadChart?=nil
+        var headChart:HeadChart? {automaticPortrait?.aim.head ?? standaloneHead}
         var automaticPortrait:AutomaticPortrait?=nil // optional local receipt; never image permission
         var alternate:StreetOrigin?=nil
         var study:StudyLedger?=nil // nil in old drafts; a receipt is NEVER permission
@@ -163,6 +166,8 @@ enum ArtStudio {
             if let street=plan.street {guard kind == .environment,study != nil,street.camera.angle==alternate?.angle,needsVisualPass || (study?.reviews ?? 0)>0 else {throw Problem("空间稿缺少单独观察凭据。")};try street.validate(plan);guard plan.proof==street.route else {throw Problem("画面结构与锁定机位不符。")}}
             if alternate != nil && plan.street==nil {throw Problem("换机位缺少母版场景。")}
             if let study {guard refinementCursor != nil,study.valid,let proof=plan.proof else {throw Problem("原生观察稿缺少有效预算或结构约定。")};try proof.validate(kind,plan.parts)}
+            if headRepairSpent==true {guard standaloneHead != nil,study==nil else {throw Problem("独立脸部修型计数不属于这份稿。")}}
+            if let standaloneHead {guard kind == .actor,refinementCursor != nil,automaticPortrait==nil else {throw Problem("整脸首稿必须隶属同一三遍人物。")};try standaloneHead.check(plan)}
             if let automaticPortrait {try automaticPortrait.check(self)}
             if let design { _=try design.rough.master(kind,id:design.option.blockID) }
             guard version==1,self.scope==scope,self.model==model,brief.utf8.count <= 4800,!brief.isEmpty,
@@ -204,6 +209,9 @@ enum ArtStudio {
                        "Art direction and layout: "+String(decoding:data,as:UTF8.self),
                        "Paint exactly ONE native vector block with id "+part.id+"; use the whole shared coordinate system.",
                        "Target part: "+part.name+". "+part.direction]
+            if let h=headChart {
+                lines.append("Constructed head owner="+h.part+". Only that part paints skin, jaw, brows, eyes, nose and mouth. Never add duplicate facial anatomy in hair/neck/accessories. Actual pose chart: "+String(decoding:try JSONEncoder().encode(h),as:UTF8.self))
+            }
             if let aim=automaticPortrait?.aim,let script=aim.ensemble {
                 if let fabric=script.wardrobe,let row=fabric.groups.first(where:{$0.parts.contains(part.id)}) {
                     let family=String(decoding:try JSONEncoder().encode(row),as:UTF8.self)
@@ -709,13 +717,18 @@ extension ArtStudio {
     }
     struct FocalAim:Codable {
         let lead:String,protectX:Int,protectY:Int,keep:String
+        var headOmission:String?=nil
+        var head:HeadChart?=nil // old drawings and unsuitable subjects remain freehand
         var ensemble:EnsembleDirection?=nil // absent in all single-focus receipts
         func check(_ plan:Plan)throws {
+            try head?.check(plan)
+            if let h=head,let identity=ensemble?.wardrobe?.identity,h.part != identity {throw Problem("服装比稿与脸部构形必须锁定同一面部身份部件。")}
             try ensemble?.check(plan,lead:lead)
             guard plan.parts.contains(where:{$0.id==lead}),(0...100).contains(protectX),(0...100).contains(protectY),AutomaticPortrait.note(keep) else {throw Problem("角色视觉重点或受保护的留白/身份区无效。")}
         }
     }
     struct FocalPlan:Decodable {let plan:Plan,aim:FocalAim}
+    struct OrdinaryHeadPlan:Decodable {let plan:Plan,head:HeadChart?,headOmission:String?}
     struct FocalTarget:Codable,Equatable {
         let part:String,feature:String,x:Int,y:Int,observed:String,intent:String
         func point(_ p:Plan)->Part? {
@@ -781,6 +794,7 @@ extension ArtStudio {
             try choice?.check(d.plan)
             let quiet=StudyWindow(focus:.init(id:aim.lead,name:"",direction:"",x:aim.protectX,y:aim.protectY),width:d.kind.width,height:d.kind.height)
             for q in choice?.options ?? [] {
+                if q.part==aim.head?.part,q.feature != "glaze" {continue} // do not stack a second eye or mouth on a finished face
                 guard let p=q.point(d.plan),let block=d.master.block(for:q.part),block.marks.count<128 else {continue}
                 let w=StudyWindow(focus:p,width:d.kind.width,height:d.kind.height)
                 guard w.x+w.w<=quiet.x || quiet.x+quiet.w<=w.x || w.y+w.h<=quiet.y || quiet.y+quiet.h<=w.y else {continue}
@@ -817,5 +831,92 @@ extension ArtStudio {
                   choice=="base" || (leadImproved && identityKept && styleKept && (choice=="lead" || echoSupports))
             else {throw Problem("组合审片须指出主焦改善、身份和画风；采用配焦还须确认其烘托整体。")}
         }
+    }
+}
+
+extension ArtStudio {
+    /// Project an authored facial scaffold. Local X is screen-right when looking
+    /// straight on, Y runs crown-to-chin. Depth belongs to the feature, not to a
+    /// reference image. These bounds prevent impossible geometry, not unusual faces.
+    struct HeadChart:Codable {
+        enum Lid:String,Codable {case open,closed,hidden}
+        let part:String,cx:Int,cy:Int,width:Int,height:Int,yaw:Int,pitch:Int,roll:Int
+        let eyeY:Int,noseY:Int,mouthY:Int,gap:Int,eyeWidth:Int,mouthWidth:Int,gazeX:Int,gazeY:Int
+        let left:Lid,right:Lid,planes:Int
+        struct Band {let role:String,range:Range<Int>}
+        var bands:[Band] {
+            var a=[Band](),n=0
+            func add(_ r:String,_ k:Int){a.append(.init(role:r,range:n..<(n+k)));n+=k}
+            add("head",1+planes)
+            for (s,lid) in [("left",left),("right",right)] where lid != .hidden {
+                add(s+"Brow",1);add(s+"Eye",lid == .open ? 4:1)
+            }
+            add("nose",1);add("mouth",2);return a
+        }
+        var count:Int {bands.last?.range.upperBound ?? 0}
+        var hTurn:Double {Double(yaw)*Double.pi/180}
+        var vTurn:Double {Double(pitch)*Double.pi/180}
+        func rotate(_ x:Double,_ y:Double)->Vec2 {
+            let r=Double(roll)*Double.pi/180
+            return Vec2(Double(cx)+x*cos(r)-y*sin(r),Double(cy)+x*sin(r)+y*cos(r))
+        }
+        /// u=-1…1, v=0…1. The skull maintains volume in profile; raised features
+        /// project further toward the face direction and rise/fall with pitch.
+        func skull(_ u:Double,_ v:Double)->Vec2 {
+            rotate(Double(width)*0.5*(u*(0.87+0.13*cos(hTurn))+0.23*sin(hTurn)*(v-0.3)),
+                   Double(height)*((v-0.5)*(0.9+0.1*cos(vTurn))))
+        }
+        func anchor(_ u:Double,_ v:Double,_ z:Double)->Vec2 {
+            rotate(Double(width)*0.5*(u*cos(hTurn)+z*sin(hTurn)),Double(height)*(v-0.5)*cos(vTurn)-Double(height)*0.24*z*sin(vTurn))
+        }
+        func axis(_ role:String)->(Vec2,Double,Double) {
+            let side=role.hasPrefix("left") ? -1.0:1.0,ey=Double(eyeY)/100
+            if role.hasSuffix("Eye") || role.hasSuffix("Brow") {
+                let brow=role.hasSuffix("Brow"),z=0.61
+                let w=Double(width)*Double(eyeWidth)/100*max(0.31,cos(hTurn)-0.47*side*sin(hTurn))
+                let c=anchor(side*Double(gap)/100,brow ? ey-0.087:ey,z)
+                return (c,w,Double(height)*(brow ? 0.10:0.13))
+            }
+            if role=="nose" {return (anchor(0,(ey+Double(noseY)/100)/2,0.83),Double(width)*0.30,Double(height)*(Double(noseY-eyeY)/100+0.07))}
+            return (anchor(0,Double(mouthY)/100,0.62),Double(width)*Double(mouthWidth)/100*max(0.45,cos(hTurn)),Double(height)*0.15)
+        }
+        func point(_ role:String,_ x:Double,_ y:Double)->Vec2 {
+            if role=="head" {return skull(x/50-1,y/100)}
+            let (c,w,h)=axis(role),v=rotate(w*(x-50)/100,h*(y-50)/100)
+            return Vec2(c.x+v.x-Double(cx),c.y+v.y-Double(cy))
+        }
+        func target(_ role:String)->(Int,Int) {
+            let c=role=="head" ? Vec2(Double(cx),Double(cy)):axis(role).0
+            return (min(100,max(0,Int((c.x/12).rounded()))),min(100,max(0,Int((c.y/16).rounded()))))
+        }
+        func check(_ p:Plan)throws {
+            guard p.parts.contains(where:{$0.id==part}),(96...700).contains(width),(110...820).contains(height),
+                  (0...1200).contains(cx),(0...1600).contains(cy),(-78...78).contains(yaw),(-32...32).contains(pitch),(-38...38).contains(roll),
+                  (22...63).contains(eyeY),(eyeY+8...87).contains(noseY),mouthY>=noseY+5,mouthY<=93,
+                  (20...66).contains(gap),(10...37).contains(eyeWidth),(12...57).contains(mouthWidth),
+                  (-80...80).contains(gazeX),(-75...75).contains(gazeY),(0...3).contains(planes),
+                  left != .hidden || right != .hidden,(yaw<62 || right == .hidden),(yaw > -62 || left == .hidden)
+            else {throw Problem("头部投影、眼鼻嘴顺序或侧面可见性不适用。")}
+            for (u,v) in [(-1.0,0.0),(1,0),(-1,1),(1,1)] {
+                let q=skull(u,v);guard q.x>=1,q.x<=1199,q.y>=1,q.y<=1599 else {throw Problem("构形头超出画幅。")}
+            }
+            if left != .hidden,right != .hidden {
+                let (a,wa,_)=axis("leftEye"),(b,wb,_)=axis("rightEye")
+                guard hypot(a.x-b.x,a.y-b.y)>(wa+wb)*0.46 else {throw Problem("双眼的投影互穿，请合理调整透视或隐藏远眼。")}
+            }
+        }
+        /// Facial defect namespace is disjoint from the original 0…2 structure track.
+        func finding(_ i:Int)->Verdict? {
+            guard (100..<(100+bands.count)).contains(i) else {return nil}
+            let role=bands[i-100].role,(x,y)=target(role)
+            return .init(approved:false,target:part,issue:.anatomy,x:x,y:y,observation:"Native composite does not support the declared "+role+" at its projected place, pigment or aperture. Inspect occlusion and linked facial relationships.")
+        }
+        static func decision(_ h:HeadChart?,_ omitted:String?,_ p:Plan)throws {
+            if let h {guard omitted==nil else {throw Problem("不能同时省略和构形脸部。")};try h.check(p)}
+            else {guard let omitted,["tiny","hidden","nonhuman","outside","intentional"].contains(omitted) else {throw Problem("人物构图须选用头部构形或说明不适用原因。")}}
+        }
+        static let contract="""
+        For a human-like uncovered face with a visible eye, include aim.head, not disconnected canvas coordinates. {"part":"single planned head+features owner","cx":600,"cy":430,"width":260,"height":310,"yaw":24,"pitch":-4,"roll":5,"eyeY":43,"noseY":62,"mouthY":76,"gap":43,"eyeWidth":21,"mouthWidth":36,"gazeX":-16,"gazeY":5,"left":"open","right":"open","planes":2}. Author unique proportions and expression; do not copy example. cx/cy/width/height are canvas pixels (96–700 x 110–820). yaw in degrees ±78 (+ looking screen-right), pitch ±32, roll ±38. Eyes/nose/mouth rows crown-to-chin percentages; gap=eye centre separation as % of head width, widths in %. Gaze shared in eye units (-80…80,-75…75). Each screen eye open/closed/hidden independently; at yaw>=62 hide screen-right far eye, <=-62 hide screen-left. 0…3 internal skin planes. Keep hair/props separately layered. Choose construction only where appropriate: for fully masked, tiny, deliberately impossible/faceless, non-human or out-of-frame heads omit head rather than fabricating anatomy. When omitted also set headOmission to EXACTLY tiny, hidden, nonhuman, outside, or intentional; omit headOmission when head is present. Other groups do NOT contain eye/nose/mouth ink.
+        """
     }
 }

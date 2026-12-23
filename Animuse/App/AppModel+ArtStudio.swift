@@ -56,9 +56,67 @@ actor ArtStudioRender {
                 }
             }
         }
+        if let head=draft.headChart {failed.formUnion(try headEvidence(draft,head))}
         failed.formUnion(proof.failures(hits,w:w,h:h));failed.formUnion(draft.plan.street?.materialFaults(colors,reference:reference) ?? [])
         failed.formUnion(draft.plan.lake?.relations(colors,probes:terrain) ?? [])
         return (failed.sorted(),colors)
+    }
+    /// Live composite minus each native facial component (plus pupil only). Do NOT
+    /// infer eyes from dark pixels in hair or from private editor/reference images.
+    func headEvidence(_ d:ArtStudio.Draft,_ head:ArtStudio.HeadChart)throws->[Int] {
+        try inspectHead(d,head).faults
+    }
+    func inspectHead(_ d:ArtStudio.Draft,_ head:ArtStudio.HeadChart)throws->(faults:[Int],editable:Set<String>) {
+        try head.check(d.plan)
+        let p=try d.master.project()
+        guard let index=p.layers.firstIndex(where:{$0.tags.contains("art-part:"+head.part)}),
+              let art=p.layers[index].art,art.shapes.count>=head.count,let block=d.master.block(for:head.part),block.marks.count>=head.count,
+              block.clip==block.marks.first?.path,block.pivot==[Double(head.cx),Double(head.cy)] else {throw ArtStudio.Problem("缺少同一头部的原生脸部笔组。")}
+        let scale=head.width<180 ? 1:2,w=1200/scale,h=1600/scale,full=try frame(p,w:w,h:h)
+        var hits=[String:ArtStudio.HeadHit]()
+        func without(_ range:Range<Int>)throws->[UInt8] {
+            var off=p
+            var shapes=art.shapes;shapes.removeSubrange(range)
+            if shapes.isEmpty {off.layers[index].visible=false} else {off.layers[index].art=VectorArt(shapes:shapes)}
+            return try frame(off,w:w,h:h)
+        }
+        for b in head.bands {
+            try Task.checkCancellation()
+            hits[b.role]=try ArtStudio.headHit(full,without(b.range),w:w,h:h,chart:head)
+            if b.role.hasSuffix("Eye"),b.range.count==4 {
+                let n=b.range.lowerBound+2
+                hits[b.role+"Pupil"]=try ArtStudio.headHit(full,without(n..<(n+1)),w:w,h:h,chart:head)
+            }
+        }
+        var surface=p
+        let leaf=surface.layers[index],keep=Set(leaf.maskStencils.map(\.source)+[leaf.id])
+        surface.layers[index].art=VectorArt(shapes:[art.shapes[0]])
+        surface.layers.removeAll{!keep.contains($0.id)}
+        let silhouette=try frame(surface,w:w,h:h)
+        var failed=Set(ArtStudio.headFaults(head,hits:hits))
+        if !ArtStudio.supportsHead(head,surface:silhouette,w:w,h:h) {failed.insert(100)}
+        guard renderer?.setupError==nil else {throw ArtStudio.Problem("头部实画分层核对失败。")}
+        let known=head.bands.filter{b in b.role != "head" && hits[b.role] != nil && (!b.role.hasSuffix("Eye") || b.range.count != 4 || hits[b.role+"Pupil"] != nil)}
+        return (failed.sorted(),Set(known.map(\.role)))
+    }
+    /// Local regression: moving the faulty feature cannot paint over a previously
+    /// visible unselected brow, eye, nose or lip, even within the authorised square.
+    func protectFace(_ old:ArtStudio.Draft,_ next:ArtStudio.Draft,_ head:ArtStudio.HeadChart,
+                     moving:Set<String>,window:ArtStudio.StudyWindow)throws {
+        let src=try old.master.project(),dst=try next.master.project(),w=1200,h=1600
+        guard let i=src.layers.firstIndex(where:{$0.tags.contains("art-part:"+head.part)}),let art=src.layers[i].art,art.shapes.count>=head.count else {throw ArtStudio.Problem("无法隔离面部的原有笔迹。")}
+        let omit=Set(head.bands.filter{$0.role != "head" && !moving.contains($0.role)}.flatMap{Array($0.range)})
+        var ctrl=src;ctrl.layers[i].art=VectorArt(shapes:art.shapes.enumerated().compactMap{omit.contains($0.offset) ? nil:$0.element})
+        let a=try frame(src,w:w,h:h),b=try frame(dst,w:w,h:h),off=try frame(ctrl,w:w,h:h)
+        try window.verify(a,b,width:w,height:h)
+        let quiet=old.automaticPortrait.map{ArtStudio.StudyWindow(focus:.init(id:head.part,name:"keep",direction:"",x:$0.aim.protectX,y:$0.aim.protectY),width:w,height:h)}
+        for y in window.y..<(window.y+window.h) {try Task.checkCancellation();for x in window.x..<(window.x+window.w) {
+            let j=(y*w+x)*4,locked=quiet.map{x >= $0.x && x < $0.x+$0.w && y >= $0.y && y < $0.y+$0.h} ?? false
+            guard a[j+3]==b[j+3] else {throw ArtStudio.Problem("修型改变原始透明轮廓。")}
+            if locked || (0..<4).contains(where:{abs(Int(a[j+$0])-Int(off[j+$0]))>2}) {
+                guard (0..<4).allSatisfy({a[j+$0]==b[j+$0]}) else {throw ArtStudio.Problem("修型挡住原本正确的五官或改变了受保护的身份区。")}
+            }
+        }}
     }
     private func portraitSamples(_ original:ArtStudio.Draft,_ study:ArtStudio.PortraitFinish.Candidate)throws->([UInt8],[UInt8]) {
         let base=try original.master.project(),next=try study.full.master.project(),shell=try study.shell.master.project()
@@ -406,10 +464,10 @@ extension AppModel {
             }
         }
         func ask<T:Decodable>(_ type:T.Type,_ system:String,_ text:String,_ images:[Data] = [],validate:(T)throws->Void) async throws -> T {
-            let duringStudy=studyStyle != nil && (type==NativeArtMaster.Block.self || type==NativeArtMaster.MarkPatch.self || type==ArtStudio.StudyReview.self || (autoPortrait && type==ArtStudio.FocalJudgment.self) || (pairedPortrait && type==ArtStudio.EnsembleVerdict.self))
+            let duringStudy=studyStyle != nil && (type==NativeArtMaster.Block.self || type==NativeArtMaster.MarkPatch.self || type==ArtStudio.StudyReview.self || type==ArtStudio.HeadDrawing.self || (autoPortrait && type==ArtStudio.FocalJudgment.self) || (pairedPortrait && type==ArtStudio.EnsembleVerdict.self))
             guard images.isEmpty || (visualAllowed && (type==ArtStudio.Verdict.self || duringStudy)),
                   images.count <= (duringStudy ? 2:3),images.allSatisfy({$0.count<=768*1024}) else { throw ArtStudio.Problem("没有本轮对应的原创画面授权或图片超出限额。") }
-            let singleStudyEdit=(studyStyle != nil && (type==NativeArtMaster.Pick.self || type==NativeArtMaster.Retouch.self)) || (autoPortrait && type==ArtStudio.PortraitFinish.self) || (pairedPortrait && type==ArtStudio.EnsembleRecipes.self)
+            let singleStudyEdit=(studyStyle != nil && (type==NativeArtMaster.Pick.self || type==NativeArtMaster.Retouch.self)) || (autoPortrait && type==ArtStudio.PortraitFinish.self) || (pairedPortrait && type==ArtStudio.EnsembleRecipes.self) || type==ArtStudio.HeadAdjustment.self
             var correction=""
             for attempt in 0..<2 {
                 try gate()
@@ -623,19 +681,28 @@ extension AppModel {
                 if staged {status("精制模式：每部件三遍，普通成功路径共 1 次构图＋每部件 3 次绘画；选择审片、格式重试会增加调用。")}
                 let guide=studyStyle==nil ? "" : "\n"+ArtStudio.StudyGuide.contract(kind)
                 let pinned=studyStyle.map{"\nOwner-approved project style for this draft: "+$0} ?? ""
-                var autoAim:ArtStudio.FocalAim?
+                var autoAim:ArtStudio.FocalAim?,standaloneHead:ArtStudio.HeadChart?
                 let plan:ArtStudio.Plan
                 if autoPortrait {
                     let system=ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(.actor)+guide+"\nWrap the standard plan as {\"plan\":{...},\"aim\":{\"lead\":\"existing part ID whose focus deserves a close look\",\"protectX\":75,\"protectY\":80,\"keep\":\"a concrete identity cue, negative space or quiet interval that must stay exactly as painted\"}}. Coordinates are whole canvas integer percentages. Choose the protected 384-pixel square away from likely focal changes. Do not prescribe a national face or mandatory glints."
                     let pairedDirection=pairedPortrait ? "\n"+ArtStudio.EnsembleDirection.contract+(wardrobePortrait ? "\n"+NativeArtMaster.Wardrobe.contract:"\nOmit wardrobe."):"\nOmit ensemble."
-                    let bundle=try await ask(ArtStudio.FocalPlan.self,system+pairedDirection,"Original actor 1200×1600. "+brief+pinned){v in
+                    let bundle=try await ask(ArtStudio.FocalPlan.self,system+pairedDirection+"\n"+ArtStudio.HeadChart.contract,"Original actor 1200×1600. "+brief+pinned){v in
                         try v.plan.validate(staged:true,canvas:(1200,1600));try v.aim.check(v.plan)
+                        try ArtStudio.HeadChart.decision(v.aim.head,v.aim.headOmission,v.plan)
                         guard (v.aim.ensemble?.wardrobe != nil)==wardrobePortrait else {throw ArtStudio.Problem("全身材质约定与本次入口不符。")}
                         guard (v.aim.ensemble != nil)==pairedPortrait else {throw ArtStudio.Problem("双焦画风与本次授权不符。")}
                         guard v.plan.street==nil,v.plan.lake==nil,let proof=v.plan.proof else {throw ArtStudio.Problem("自动人物构图缺少结构或焦点约定。")}
                         try proof.validate(.actor,v.plan.parts)
                     }
                     plan=bundle.plan;autoAim=bundle.aim
+                } else if kind == .actor,staged {
+                    let instructions=ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(kind)+guide+"\n"+ArtStudio.HeadChart.contract+"\nFor THIS non-auto route wrap it as {plan:{...},head:{...}} or {plan:{...},headOmission:reason}; do not return aim."
+                    let response=try await ask(ArtStudio.OrdinaryHeadPlan.self,instructions,brief+pinned){v in
+                        try v.plan.validate(staged:true,canvas:(1200,1600));try ArtStudio.HeadChart.decision(v.head,v.headOmission,v.plan)
+                        guard v.plan.street==nil,v.plan.lake==nil,(v.plan.proof != nil)==(studyStyle != nil) else {throw ArtStudio.Problem("三遍人物的结构约定与入口不符。")}
+                        try v.plan.proof?.validate(.actor,v.plan.parts)
+                    }
+                    standaloneHead=response.head;plan=response.plan
                 } else {plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:staged)+"\n"+ArtStudio.atelier(kind)+guide,
                                        "\(kind.title), canvas \(kind.width)×\(kind.height).\n"+brief+pinned) { value in
                     try value.validate(staged:staged,canvas:(kind.width,kind.height))
@@ -644,9 +711,10 @@ extension AppModel {
                     else if value.proof != nil {throw ArtStudio.Problem("普通原画不能自行升级为原生观察稿。")}
                 }
                 }
-                if staged {status("构图完成：\(plan.parts.count) 个部件，后续预计 \(plan.parts.count*3) 次绘画，不含重试与可选审片。")}
+                if staged {let calls=plan.parts.count*3-((autoAim?.head ?? standaloneHead)==nil ? 0:2);status("构图完成：\(plan.parts.count) 个部件，后续预计 \(calls) 次绘画，不含重试与可选审片。")}
                 draft=try ArtStudio.Draft(kind:kind,brief:brief,plan:plan,scope:scope,model:model,review:visual,staged:staged)
                 if let studyStyle {draft.study = .init(style:studyStyle)}
+                draft.standaloneHead=standaloneHead
                 if let autoAim {draft.automaticPortrait = .init(aim:autoAim)}
                 try file.write(draft)
             case .resume:
@@ -672,6 +740,8 @@ extension AppModel {
                 if published != document { openDocument(id:published) }
                 return
             }
+            if command == .resume,draft.headRepairSpent==true,draft.publishedHandle==nil {throw ArtStudio.Problem("上次整脸返修已预扣，不重传或重算；底稿已保留。")}
+            if manual != nil {draft.standaloneHead=nil;draft.headRepairSpent=nil} // explicit separate manual derivative
             if manual != nil,draft.study != nil {
                 guard draft.publishedHandle != nil else {throw ArtStudio.Problem("尚未通过观察复检，不能从未发布候选稿派生普通返修。")}
                 if draft.plan.street != nil || draft.plan.lake != nil {draft=try draft.detachedStreet()}
@@ -704,14 +774,16 @@ extension AppModel {
                     try gate();guard visualAllowed,let proof=current.plan.proof else {throw ArtStudio.Problem("未取得原生复检授权。")}
                     let failed=try await worker.measurement(current,reference:cameraReference).0;try gate()
                     var target=focus
+                    if prior==nil,let head=current.headChart,let part=current.plan.parts.first(where:{$0.id==head.part}) {let (x,y)=head.target("head");target = .init(id:part.id,name:part.name,direction:part.direction,x:x,y:y)}
                     if prior==nil,let index=failed.first {
-                        let v=current.plan.street?.finding(index) ?? current.plan.lake?.finding(index) ?? proof.finding(index,kind:current.kind)
+                        let v=current.headChart?.finding(index) ?? current.plan.street?.finding(index) ?? current.plan.lake?.finding(index) ?? proof.finding(index,kind:current.kind)
                         if let part=current.plan.parts.first(where:{$0.id==v.target}) {target=try v.correction(for:part).0}
                     }
                     let rect=ArtStudio.StudyWindow(focus:target,width:current.kind.width,height:current.kind.height)
                     let pics=try await worker.pictures(current,details:[target]);try gate()
                     var text=current.brief+styleNote+"\nLocked layout: "+String(decoding:try JSONEncoder().encode(current.plan),as:UTF8.self)
                     text+="\nImage 1 = complete native composite; image 2 = native crop "+rect.label+". Local geometry tests failed node indices: "+failed.map(String.init).joined(separator:",")+". These are not semantic recognition. Reject locator dots, accidental edges, anatomy or perspective errors. Inspect the whole for regressions."
+                    if let h=current.headChart {text+="\nHead structure (actual component ablations): "+String(decoding:try JSONEncoder().encode(h),as:UTF8.self)+". Check jaw volume versus the face turn; brow/lids, gaze, mouth and nose should belong to this individual. Flag stray or duplicate features in OTHER parts under their own part ID. Respect intended asymmetry, closed eyes and hair occlusion. A geometric pass is not a beauty verdict."}
                     if let lake=current.plan.lake {
                         if lake.wind != nil {text+="\nCheck opposite local displacement of the actual reflected pigment junction within each wind lane, not white decorative lines; inspect directional rock bedding and a rounded lit-to-shade foliage mass. Reject sampler charts and repetitive stripes."}
                         text+="\nInspect actual ridgelines and negative space; validate atmospheric depth, consistent facet lighting and reflected contours in the water. Reject locator dots, flat diagram triangles and a single screen-space flip. Sample findings: "+failed.prefix(4).compactMap{lake.finding($0)}.map{($0.target ?? "")+": "+($0.observation ?? "")}.joined(separator:"; ")
@@ -742,6 +814,15 @@ extension AppModel {
                 if !badgeBrief.isEmpty {input+="\n"+badgeBrief}
                 if let q=turn?.entry?.layout.quarter {input+="\n"+(try q.guide())}
                 let (images,note)=try consume(part)
+                if let h=current.headChart,h.part==part.id,intent==nil {
+                    let sheet=try await ask(ArtStudio.HeadDrawing.self,ArtStudio.HeadDrawing.contract,input+note,images){a in
+                        var trial=current;try trial.accept(a.block(h,plan:current.plan),part:part,replacing:false)
+                    }
+                    let block=try sheet.block(h,plan:current.plan);var trial=current;try trial.accept(block,part:part,replacing:false)
+                    let issues=try await worker.headEvidence(trial,h);try gate()
+                    status(issues.isEmpty ? "首遍原脸：颌面、五官与视线已按同一转面落笔":"首遍原脸已保留，实画复检将复核遮挡或偏离的笔组")
+                    return block
+                }
                 return try await ask(NativeArtMaster.Block.self,NativeArtMaster.blockInstructions,input+note,images) { block in
                     var trial=current
                     try trial.accept(block,part:part,replacing:intent != nil)
@@ -749,6 +830,27 @@ extension AppModel {
             },additive:additive,sculpt:sculpt,sculptor:{ current,part,intent in
                 guard let original=current.master.block(for:part.id) else {throw ArtStudio.Problem("不能修型：指定部件不在本次原创母版。")}
                 let guide=try current.drawingInput(part)+styleNote+"\nLocal correction: "+intent
+                if let h=current.headChart,h.part==part.id {
+                    // The study state machine has already reserved its repair. One
+                    // text-only proposal, never implicit permission for another image.
+                    let measured=try await worker.inspectHead(current,h);try gate()
+                    guard !measured.editable.isEmpty,measured.faults.allSatisfy({code in
+                        let j=code-100;return h.bands.indices.contains(j) && measured.editable.contains(h.bands[j].role)
+                    }) else {throw ArtStudio.Problem("头形或遮挡下的五官缺少可归属依据，不移动身份特征来迎合检测。")}
+                    var charged=current
+                    if current.study==nil {
+                        guard current.headRepairSpent != true,(try file.load()).headRepairSpent != true else {throw ArtStudio.Problem("本次整脸修型已用过，不重发。")}
+                        charged.headRepairSpent=true;charged.needsVisualPass=true;try gate();try file.write(charged)
+                    }
+                    let roi=ArtStudio.StudyWindow(focus:part,width:1200,height:1600)
+                    let input=guide+"\nActual face groups: "+h.bands.map{$0.role+" "+String($0.range.lowerBound+1)+"…"+String($0.range.upperBound)}.joined(separator:"; ")+"\nLocked typed window "+roi.label+"\n"+(try current.master.editLedger(original))
+                    let change=try await ask(ArtStudio.HeadAdjustment.self,ArtStudio.HeadAdjustment.contract,input){edit in
+                        guard edit.moves.allSatisfy({measured.editable.contains($0.role)}) else {throw ArtStudio.Problem("没有实际可见笔迹的五官不可脑补修型。")}
+                        _=try edit.apply(charged,focus:part)
+                    }
+                    let next=try change.apply(charged,focus:part);try await worker.protectFace(current,next,h,moving:Set(change.moves.map(\.role)),window:roi);try gate()
+                    return next
+                }
                 status("选笔 · 从「"+part.name+"」现有笔迹中定位问题")
                 let pick=try await ask(NativeArtMaster.Pick.self,NativeArtMaster.pickContract,guide+"\nOriginal mark ledger:\n"+current.master.editLedger(original)) {try $0.check(original)}
                 status("修型 · 仅开放「"+part.name+"」第 "+pick.indexes.map(String.init).joined(separator:"、")+" 笔")
@@ -783,6 +885,9 @@ extension AppModel {
                     var candidate=current; try candidate.acceptPatch(delta,part:part,pass:pass,previous:original)
                 }
             },beforeReview:{ current in
+                if !visualAllowed,let head=current.headChart,!((try await worker.headEvidence(current,head)).isEmpty) {
+                    throw ArtStudio.Problem("完整脸部的实画复检未通过；纯文字入口不发送图片或追加修稿，不发布。已保存底稿。")
+                }
                 guard let turn,let sourceStack,let layout=turn.entry?.layout else {return current}
                 do {try ArtTurn.approve(source:sourceStack,angle:turn.book.angle,target:turn.target,layout:layout,master:current.master);return current}
                 catch let fault as ArtTurn.Fault {
@@ -803,7 +908,12 @@ extension AppModel {
                 try gate();self.artStudioPreview=pixels.first
             },inspect:{ current,targets in
                 guard visualAllowed else { throw ArtStudio.Problem("审片需单独同意。") }
-                let reviewTargets=portraitFocus.map{[$0]} ?? targets
+                if let head=current.headChart,let index=try await worker.headEvidence(current,head).first,let fault=head.finding(index) {return fault}
+                var reviewTargets=portraitFocus.map{[$0]} ?? targets
+                if portraitFocus==nil,let chart=current.headChart,let face=current.plan.parts.first(where:{$0.id==chart.part}) {
+                    let (x,y)=chart.target("head"),f=ArtStudio.Part(id:face.id,name:face.name,direction:face.direction,x:x,y:y)
+                    if targets.count>1 {reviewTargets=[f]+Array(targets.filter{$0.id != f.id}.prefix(1))}
+                }
                 let images=try await worker.pictures(current,details:reviewTargets)
                 try gate()
                 let layout=try JSONEncoder().encode(current.plan)

@@ -78,7 +78,12 @@ extension ArtStudio {
             while let (part,pass)=draft.nextPass {
                 let progress=(draft.refinementCursor ?? 0) % draft.plan.parts.count+1
                 status("\(pass.label) \(progress)/\(draft.plan.parts.count) · "+part.name)
-                try await observe(part);try await add(part,pass,nil,true)
+                if let head=draft.headChart,head.part==part.id {
+                    // The compact first request already paints skin, contours, irises,
+                    // eyelids and material planes. Never stack generic second eyes on it.
+                    guard draft.master.block(for:part.id)?.marks.count==head.count,let n=draft.refinementCursor else {throw Problem("已构形的整脸底稿不完整。")}
+                    draft.refinementCursor=n+1;try gate();try checkpoint(draft)
+                } else {try await observe(part);try await add(part,pass,nil,true)}
             }
         }
         try gate()
@@ -95,7 +100,7 @@ extension ArtStudio {
                 receipt.reviews+=1;try reserve();status("原生整图结构与画风复检 "+String(receipt.reviews)+"/3")
                 let (read,failed)=try await hooks.review(draft,detail,prior);try gate()
                 try read.verdict.check(draft)
-                guard failed.allSatisfy({proof.nodes.indices.contains($0) || draft.plan.street?.finding($0) != nil || draft.plan.lake?.finding($0) != nil}) else {throw Problem("结构复核目标不在锁定的原生约定内。")}
+                guard failed.allSatisfy({proof.nodes.indices.contains($0) || draft.plan.street?.finding($0) != nil || draft.plan.lake?.finding($0) != nil || draft.headChart?.finding($0) != nil}) else {throw Problem("结构复核目标不在锁定的原生约定内。")}
                 let faults=Set(failed)
                 if prior != nil {
                     if read.priorFixed != true || !(lastFailed.map{faults.isSubset(of:$0)} ?? false) || (lastTarget.map{faults.contains($0)} ?? false) {
@@ -103,7 +108,7 @@ extension ArtStudio {
                     }
                 }
                 let local=failed.first
-                let verdict=local.flatMap{draft.plan.street?.finding($0) ?? draft.plan.lake?.finding($0)} ?? local.map{proof.finding($0,kind:draft.kind)} ?? read.verdict
+                let verdict=local.flatMap{draft.headChart?.finding($0) ?? draft.plan.street?.finding($0) ?? draft.plan.lake?.finding($0)} ?? local.map{proof.finding($0,kind:draft.kind)} ?? read.verdict
                 if verdict.approved {
                     draft.study=receipt;draft.needsVisualPass=false
                     if var auto=draft.automaticPortrait {
@@ -119,7 +124,7 @@ extension ArtStudio {
                 let (focus,note)=try verdict.correction(for:part)
                 let window=StudyWindow(focus:focus,width:draft.kind.width,height:draft.kind.height)
                 receipt.fixes+=1;try reserve();status("原生局部逐笔精修 "+String(receipt.fixes)+"/2 · "+id)
-                let candidate=try await sculptor(draft,part,note+"\nChange selected existing marks ONLY inside native rect "+window.label+". Preserve all paint outside it.");try gate()
+                let candidate=try await sculptor(draft,focus,note+"\nChange selected existing marks ONLY inside native rect "+window.label+". Preserve all paint outside it.");try gate()
                 guard candidate.master.partIDs==draft.master.partIDs,candidate.master.partIDs.filter({$0 != id}).allSatisfy({candidate.master.block(for:$0)==draft.master.block(for:$0)}) else {try stop("未经指定的原生部件发生变化。")}
                 do {try await hooks.protect(draft,candidate,window)} catch let v as Problem {try stop(v.message)}
                 try gate();draft=candidate;detail=focus;lastTarget=local;lastFailed=faults;prior=verdict
@@ -144,7 +149,7 @@ extension ArtStudio {
                 if let manual,manual.id != id { throw Problem("视觉审片指出另一部件有问题，未超出指定范围返修或发布。") }
                 status("视觉返修 · "+part.name)
                 let (focus,correction)=try verdict.correction(for:part)
-                if !additive && sculptor != nil && (sculpt || verdict.issue.map{[Defect.anatomy,.silhouette,.registration,.perspective,.line].contains($0)} == true) {try await reshape(part,correction)}
+                if !additive && sculptor != nil && (sculpt || verdict.issue.map{[Defect.anatomy,.silhouette,.registration,.perspective,.line].contains($0)} == true) {try await reshape(focus,correction)}
                 else if draft.refinementCursor != nil || additive {try await add(part,.touchUp,correction,false)}
                 else {try await draw(part,correction,false)}
                 status("复检 · "+part.name+"原尺寸局部")

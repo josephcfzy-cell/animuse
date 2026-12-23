@@ -1,0 +1,60 @@
+import Foundation
+extension Suite {
+    @MainActor static func headCases()async throws->Int {
+        typealias A=ArtStudio;typealias H=A.HeadChart;typealias D=A.HeadDrawing;typealias P=D.Pen
+        var count=0;func ok(_ value:Bool,_ why:String)throws {guard value else {throw A.Problem(why)};count+=1}
+        func head(_ yaw:Int=26,_ left:H.Lid = .open,_ right:H.Lid = .open,_ roll:Int=9)->H {
+            .init(part:"head",cx:580,cy:490,width:245,height:290,yaw:yaw,pitch:6,roll:roll,eyeY:40,noseY:62,mouthY:75,gap:45,eyeWidth:20,mouthWidth:39,gazeX:31,gazeY:-12,left:left,right:right,planes:0)
+        }
+        func pen(_ v:[[Double]],_ c:String,_ w:Double?=nil)->P {.init(curve:v,color:c,width:w,pressure:nil)}
+        let skin=pen([[50,0],[90,0,100,23,100,49],[100,75,77,96,54,99],[30,100,0,75,0,48],[0,18,18,1,50,0]],"#C89680")
+        let brow=pen([[4,56],[23,29,65,25,94,53]],"#42323E",3)
+        let eye=D.Eye(corners:[54,49],top:[27,13,68,12],bottom:[28,80,72,89],colors:["#DED4C8","#788074","#271F2E","#3A2D36"],radius:0.20,pupil:0.54,weight:2.1)
+        let open=D.Side(brow:brow,open:eye,closed:nil),closed=D.Side(brow:brow,open:nil,closed:pen([[6,48],[40,72,72,62,94,43]],"#42323E",2))
+        let nose=pen([[43,12],[42,46,66,69],[55,82,32,71]],"#835B58",2)
+        let lip=pen([[5,47],[42,28,76,40,96,55],[69,82,29,82,5,47]],"#A46C71"),seam=pen([[8,49],[37,50,68,55,94,55]],"#563C49",2)
+        func recipe(_ l:D.Side?,_ r:D.Side?)->D {.init(skin:skin,planes:[],left:l,right:r,nose:nose,lip:lip,seam:seam)}
+        let parts=["head","coat"].map{A.Part(id:$0,name:$0,direction:"test",x:48,y:31)}
+        let plan=A.Plan(name:"Head fixture",look:"rolled",palette:["#42323E","#C89680"],parts:parts)
+        let c=head();try c.check(plan)
+        try ok(c.axis("rightEye").1<c.axis("leftEye").1,"real projected far eye compression")
+        try ok(head(-26).axis("leftEye").1<head(-26).axis("rightEye").1,"mirrored turn without mirroring style")
+        var d=try A.Draft(kind:.actor,brief:"expressive face",plan:plan,scope:UUID(),model:"fixture",review:false,staged:true)
+        d.standaloneHead=c
+        let face=try recipe(open,open).block(c,plan:plan),profile=head(72,.open,.hidden)
+        let profileBlock=try recipe(open,nil).block(profile,plan:plan)
+        try ok(profileBlock.marks.count==profile.count && profile.count+5==c.count,"no far brow, eye, iris or pupil in profile")
+        let blink=head(0,.closed,.open),wink=try recipe(closed,open).block(blink,plan:plan)
+        try ok(wink.marks.count==face.marks.count-3,"closed lid is authored ink, not a white aperture")
+        var rejected=false;do {_=try recipe(open,open).block(profile,plan:plan)} catch {rejected=true};try ok(rejected,"extra side rejected")
+        var baseCalls=0,patches=[String](),states=[A.Draft]()
+        let finished=try await A.run(d,visual:false,checked:{},paint:{_,p,_ in
+            baseCalls+=1
+            if p.id=="head" {return face}
+            return try NativeArtMaster.decodeBlock(Data(##"{"id":"coat","name":"coat","marks":[{"path":"M 250 790 L 890 790 L 890 1380 L 250 1380 Z","fill":"#46515A"}]}"##.utf8))
+        },patch:{src,p,pass,_ in
+            patches.append(p.id);let x=pass == .material ? 481:475
+            let mark=NativeArtMaster.Mark(path:"M \(x) 970 L \(x+4) 970 L \(x) 975 Z",fill:"#5D6770",stroke:nil,width:nil,opacity:nil,gradient:nil,brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
+            return .init(id:p.id,pass:pass,baseCount:src.master.block(for:p.id)!.marks.count,marks:[mark])
+        },preview:{_,_ in},inspect:{_,_ in throw A.Problem("unexpected images")},checkpoint:{states.append($0)},status:{_ in})
+        try ok(baseCalls==2 && patches==["coat","coat"] && finished.complete && finished.master.block(for:"head")==face,"first face built once; no generic double-eye passes")
+        let reopen=try JSONDecoder().decode(A.Draft.self,from:JSONEncoder().encode(finished))
+        try reopen.validate(scope:finished.scope,model:finished.model)
+        let trim=A.HeadAdjustment(moves:[.init(role:"leftEye",dx:2,dy:1,sx:94,sy:105),.init(role:"leftBrow",dx:2,dy:1,sx:94,sy:105),.init(role:"mouth",dx:-1,dy:0,sx:102,sy:100)],observation:"Acting side against the nose.")
+        let fixed=try trim.apply(reopen,focus:parts[0]),new=fixed.master.block(for:"head")!
+        try ok(fixed.master.block(for:"coat")==finished.master.block(for:"coat") && new.marks[0]==face.marks[0] && new.clip==face.clip && new.pivot==face.pivot,"original silhouette and sibling unchanged")
+        for b in c.bands {
+            let selected=["leftEye","leftBrow","mouth"].contains(b.role)
+            try ok(b.range.allSatisfy{i in (face.marks[i].path != new.marks[i].path)==selected &&
+                face.marks[i].fill==new.marks[i].fill && face.marks[i].pathPressure==new.marks[i].pathPressure},"one edit carries every original curve in "+b.role)
+        }
+        var refused=false;do{_=try trim.apply(reopen,focus:.init(id:"head",name:"",direction:"",x:5,y:5))}catch{refused=true}
+        try ok(refused,"cross-window original controls cannot be moved")
+        var hits=[String:A.HeadHit]()
+        for b in c.bands {let q=b.role=="head" ? Vec2(Double(c.cx),Double(c.cy)):c.axis(b.role).0;hits[b.role] = .init(n:40,x:q.x,y:q.y)
+            if b.role.hasSuffix("Eye") {let a=c.point(b.role,50+Double(c.gazeX)*0.39,50);hits[b.role+"Pupil"] = .init(n:10,x:a.x,y:a.y)}}
+        try ok(A.headFaults(c,hits:hits).isEmpty,"rolled relationships accepted without beauty scoring")
+        hits["rightEyePupil"]=nil;try ok(!A.headFaults(c,hits:hits).isEmpty,"occlusion cannot masquerade as visible gaze")
+        return count
+    }
+}
