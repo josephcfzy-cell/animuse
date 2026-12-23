@@ -445,6 +445,36 @@
 			isa = PBXBuildFile;
 			fileRef = BDFE955BCC82D93F33DC034F;
 		};
+		9DF19CCEEBC854BBA471B120 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "AppModel+FreeSVG.swift";
+			sourceTree = "<group>";
+		};
+		9DF19CCEEBC854BBA471B121 = {
+			isa = PBXBuildFile;
+			fileRef = 9DF19CCEEBC854BBA471B120;
+		};
+		9DF19CCEEBC854BBA471B110 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "FreeSVGJob.swift";
+			sourceTree = "<group>";
+		};
+		9DF19CCEEBC854BBA471B111 = {
+			isa = PBXBuildFile;
+			fileRef = 9DF19CCEEBC854BBA471B110;
+		};
+		9DF19CCEEBC854BBA471B100 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "FreeSVGStudio.swift";
+			sourceTree = "<group>";
+		};
+		9DF19CCEEBC854BBA471B101 = {
+			isa = PBXBuildFile;
+			fileRef = 9DF19CCEEBC854BBA471B100;
+		};
 		AAC37E19FF12441AB517A511 = {
 			isa = PBXFileReference;
 			lastKnownFileType = "sourcecode.swift";
@@ -2199,6 +2229,9 @@
 				893A20E155A4ED942257137E,
 				B2E87D314DDE263B2713DE1D,
 				BDFE955BCC82D93F33DC034F,
+				9DF19CCEEBC854BBA471B120,
+				9DF19CCEEBC854BBA471B110,
+				9DF19CCEEBC854BBA471B100,
 				AAC37E19FF12441AB517A511,
 				207E0005ABAD36312C127A5B,
 				EA99E968DBB409200AC559D3,
@@ -5985,6 +6018,9 @@
 				ADF006BE6CA9F3616FFBD44B,
 				9337C1FE77CD918CCD9DFFEE,
 				932022CBE38371E651146DEA,
+				9DF19CCEEBC854BBA471B121,
+				9DF19CCEEBC854BBA471B111,
+				9DF19CCEEBC854BBA471B101,
 				AAC37E19FF12441AB517A512,
 				4A4DD006F4F685983B9A66AF,
 				98B4669234B9FD7A1043B483,

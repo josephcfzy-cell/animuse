@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="240" viewBox="0 0 400 240" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="400" height="240" fill="#192B31"/>
+  <use id="west" x="28" y="38" href="#sprig" fill="#D19667" color="#FAE2B5"/><!-- Forward reference. -->
+  <defs>
+    <linearGradient id="weave" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#B1C7AF"/><stop offset="1" stop-color="#617C70"/></linearGradient>
+    <clipPath id="cut"><circle cx="27" cy="18" r="12"/></clipPath>
+    <path id="leaf" d="M1 8Q11 -8 26 4Q13 16 1 8Z"/>
+    <g id="sprig">
+      <path d="M0 55 Q23 42 29 18 Q41 2 61 0" fill="none" stroke="currentColor" stroke-width="3"/>
+      <use href="#leaf" x="5" y="27"/>
+      <g id="woven" transform="rotate(-24 32 25)">
+        <use href="#leaf" x="20" y="17" fill="url(#weave)"/>
+        <circle clip-path="url(#cut)" cx="26" cy="17" r="12" fill="#DEB68D" opacity="0.64"/>
+      </g>
+      <use xlink:href="#leaf" x="42" y="3" transform="rotate(12 51 8)"/>
+    </g>
+    <symbol id="seal" viewBox="-3 -4 30 24" overflow="visible">
+      <ellipse cx="12" cy="8" rx="12" ry="9" fill="url(#weave)"/>
+      <path d="M0 15Q8 0 17 8L27 0" fill="none" stroke="currentColor" stroke-width="2"/>
+      <circle cx="27" cy="8" r="3" fill="#DA985F"/>
+    </symbol>
+    <symbol id="stretched" viewBox="-3 -4 30 24" preserveAspectRatio="none" overflow="visible">
+      <path d="M0 0Q8 -8 22 2Q25 16 11 16Q3 12 0 0Z" fill="url(#weave)"/>
+    </symbol>
+    <symbol id="clipped" viewBox="-3 -4 30 24">
+      <rect x="-48" y="-48" width="100" height="100" fill="#815C53"/>
+      <circle cx="25" cy="13" r="14" fill="url(#weave)"/>
+    </symbol>
+  </defs>
+  <use id="east" opacity="0.72" href="#sprig" x="217" y="46" transform="rotate(8 248 73)" fill="#93B9AA" color="#DFBE8D"/>
+  <g id="middle"><use href="#sprig" transform="translate(209 138) scale(-1 1)" fill="#C5756D" color="#F4D7A7"/></g>
+  <use id="round-seal" href="#seal" x="18" y="150" width="104" height="42" color="#71452D"/>
+  <use id="wide-seal" href="#stretched" x="246" y="144" width="113" height="55"/>
+  <use id="cropped-seal" href="#clipped" x="279" y="21" width="84" height="42"/>
+</svg>

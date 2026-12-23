@@ -28,6 +28,14 @@ private struct ReviewedSeriesArtifact: Transferable {
     }
 }
 
+private struct OriginalSVGDownload:FileDocument {
+    static var readableContentTypes:[UTType] { [.svg] }
+    let bytes:Data
+    init(_ bytes:Data){self.bytes=bytes}
+    init(configuration:ReadConfiguration)throws {throw FreeSVGStudio.Problem("此处只导出本机已核实的 SVG 母版。")}
+    func fileWrapper(configuration:WriteConfiguration)throws->FileWrapper {FileWrapper(regularFileWithContents:bytes)}
+}
+
 /// The conversation remains mounted when a tool is requested. There is one
 /// editing surface, one submit path, and one presenter for every review.
 struct ChatView: View {
@@ -356,13 +364,17 @@ struct ChatView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
+            .fileExporter(isPresented:Binding(get:{vm.freeSVGDownload != nil},set:{if !$0 {vm.freeSVGDownload=nil}}),
+                document:vm.freeSVGDownload.map{OriginalSVGDownload($0.data)},contentType:.svg,defaultFilename:"Animuse-Original.svg") { result in
+                    if case .success=result {vm.showToast("SVG 母版已保存。")}
+                }
             .sheet(item:$vm.artStudioGallery) { sheet in
                 conceptGallery(sheet).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
             }
             .sheet(isPresented:$showFilmReview) { FilmProductionReviewSheet().environmentObject(vm) }
             .alert(item:$visualSubmission) { ticket in
                 Alert(title:Text("生成并自动审片"),
-                      message:Text(ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次新作的全图预览及最多两张原尺寸局部；角色转面只审新角度，不发送源图。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"),
+                      message:Text(FreeSVGStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "本次新创作可向所选模型发送一张新作缩略图；组级修稿只发新画的那一组，不发原整图、附件或手工画布。未通过可局部重画一次，再发送一张复检。可能额外计费。" : ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次新作的全图预览及最多两张原尺寸局部；角色转面只审新角度，不发送源图。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"),
                       primaryButton:.default(Text("同意并生成")) { submitReviewedStory(ticket) },
                       secondaryButton:.cancel())
             }
@@ -473,7 +485,7 @@ struct ChatView: View {
             return
         }
         let art=DirectorVisualConsent.split(ticket.draft)
-        if let cmd=ArtStudio.Command.parse(art.story),cmd != .invalid {
+        if (ArtStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) || (FreeSVGStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) {
             sendFromComposer(art.story+"\n"+DirectorVisualConsent.marker,reviewConfiguration:ticket.configuration)
             return
         }
@@ -587,6 +599,13 @@ struct ChatView: View {
                     if !raw.hasPrefix(kind.title+"：") { vm.chatDraft=kind.title+"："+raw }
                 }
             }
+            Menu("自由 SVG 原画（独立母版）") {
+                Button("自由人物原画") {prepareMenuAction();if !vm.chatDraft.hasPrefix("SVG人物原画："){vm.chatDraft="SVG人物原画："+vm.chatDraft}}
+                Button("自由环境原画") {prepareMenuAction();if !vm.chatDraft.hasPrefix("SVG环境原画："){vm.chatDraft="SVG环境原画："+vm.chatDraft}}
+                Button("继续 SVG 草稿") {prepareMenuAction();vm.chatDraft="继续SVG原画"}
+                Button("仅重绘一个语义组") {prepareMenuAction();vm.chatDraft="SVG修稿：组ID："+vm.chatDraft}
+                Button("导出已发布的 SVG 母版") {prepareMenuAction();vm.chatDraft="导出SVG母版"}
+            }
             Menu("先看两张构图小稿") {
                 ForEach([ArtStudio.Kind.actor,.environment],id:\.self) { kind in
                     Button(kind == .actor ? "人物比稿":"环境比稿") {
@@ -627,7 +646,7 @@ struct ChatView: View {
                 prepareMenuAction()
                 visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,
                     document:vm.documentEpoch,configuration:vm.filmConfigurationID)
-            }.disabled(ArtStudio.Command.parse(DirectorVisualConsent.split(vm.chatDraft).story) == nil || vm.effectivePlannerKind != .cloud)
+            }.disabled((ArtStudio.Command.parse(DirectorVisualConsent.split(vm.chatDraft).story) == nil && FreeSVGStudio.Command.parse(DirectorVisualConsent.split(vm.chatDraft).story)==nil) || vm.effectivePlannerKind != .cloud)
         } label: { Label("独立原画",systemImage:"paintpalette") }
         .disabled(!canSubmit || !attachments.isEmpty)
         Menu {

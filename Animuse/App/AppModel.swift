@@ -248,6 +248,7 @@ final class AppModel: ObservableObject {
     }
     #if os(iOS) && !ANIMUSE_CONTROLLER_HOST && !ANIMUSE_FILM_HOST
     @Published var artStudioGallery: ArtStudio.Gallery?
+    @Published var freeSVGDownload: FreeSVGStudio.Download?
     #endif
     @Published var artStudioStatus: String?
     @Published var artStudioPreview: Data?

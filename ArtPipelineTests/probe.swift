@@ -11,7 +11,7 @@ func expect(_ yes: Bool, _ message:String) throws { if !yes { throw ArtPipelineP
         #if ART_MASTER
         if a.count == 2 && a[1]=="--protocol" { try verifyArtMasterFixtures(); return }
         #endif
-        guard a.count == 7, let w=Int(a[3]), let h=Int(a[4]), (16...4096).contains(w), (16...4096).contains(h),
+        guard (a.count == 7 || (a.count==8 && a[7]=="--move-instance")), let w=Int(a[3]), let h=Int(a[4]), (16...4096).contains(w), (16...4096).contains(h),
               ["accept","reject"].contains(a[6]) else { throw ArtPipelineProbeError.failed("expected: source.svg fresh-output width height edited-layer-name accept|reject") }
         let input=URL(fileURLWithPath:a[1]), out=URL(fileURLWithPath:a[2],isDirectory:true)
         let source=try String(contentsOf:input,encoding:.utf8)
@@ -51,6 +51,17 @@ func expect(_ yes: Bool, _ message:String) throws { if !yes { throw ArtPipelineP
         try expect(restored.layers[li].id==project.layers[li].id && restored.layers[li].anim.opacity.value(at:0.5)==0,"edit not persisted")
         try StandaloneSVG.encode(restored,time:0.5).write(to:out.appendingPathComponent("hidden.svg"))
         try StandaloneSVG.encode(restored,time:1).write(to:out.appendingPathComponent("restored.svg"))
+        if a.count==8 {
+            var moving=project
+            let x=moving.layers[li].anim.x.value(at:0), y=moving.layers[li].anim.y.value(at:0)
+            for (t,dx,dy) in [(0.0,0.0,0.0),(0.5,17.0,9.0),(1.0,0.0,0.0)] {
+                moving.layers[li].anim.x.setKey(time:t,value:x+dx,easing:.linear)
+                moving.layers[li].anim.y.setKey(time:t,value:y+dy,easing:.linear)
+            }
+            let moved=try ProjectFile.decode(JSONEncoder().encode(moving))
+            try expect(moved.layers.enumerated().filter{$0.offset != li}.map(\.element)==untouched,"moving one instance altered another")
+            try StandaloneSVG.encode(moved,time:0.5).write(to:out.appendingPathComponent("moved.svg"))
+        }
         print("PASS native editable SVG save/reopen + local opacity keys; \(reopened.layers.count) layers, \(drawings.count) vector drawings, \(imported.gradients) applied gradients, \(imported.masks) masks")
     }
 }

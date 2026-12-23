@@ -601,13 +601,43 @@ extension SVGScene {
         // Budget *work*, not just XML nodes: static artwork has no animation
         // expansion. Keep the tighter animated limits and byte/depth limits.
         static let stillElementLimit = 4096, stillGeometryLimit = 2048
-        func read(_ source: String, artwork:Bool = false) -> Document {
+        func read(_ source: String, artwork:Bool = false, expanded:Bool = false) -> Document {
             artOnly = artwork
             doc.strict = true
             guard source.utf8.count <= 1_048_576, !source.utf8.contains(0),
                   !["<!doctype","<!entity","javascript:","@import"].contains(where: source.lowercased().contains)
             else { doc.invalid = true; return doc }
-            let parser = XMLParser(data: Data(source.utf8))
+            // Only static svgArt uses this bounded local shadow-tree expansion.
+            // Neither the permissive design-file reader nor the animation reader
+            // is used to make an unsupported reference appear to succeed.
+            var material = source
+            if artwork, !expanded, source.range(of: #"<(?:use|symbol|defs)[\s/>]"#, options:.regularExpression) != nil {
+                do {
+                    let expanded=try SVGLocalArtworkReuse().expand(source)
+                    material=expanded.text; doc.uses=expanded.uses; doc.localArtworkFrames=expanded.uses>0
+                    if let trial=expanded.unused {
+                        // One separately bounded, discarded materialisation checks
+                        // dormant motifs, even when a staged painting has no use
+                        // for them yet. No diagnostic shape enters the user's project.
+                        let check=TimedReader().read(trial,artwork:true,expanded:true)
+                        guard !check.invalid else {throw ImportError.invalid}
+                        check.localArtworkFrames=true
+                        let b=SVGScene.Builder(doc:check,m:.identity,scale:1,start:0,order:0)
+                        _=b.buildRoot(name:"definitions")
+                        guard !check.invalid else {throw ImportError.invalid}
+                    }
+                } catch {
+                    if source.range(of: #"<(?:use|symbol)[\s/>]"#,options:.regularExpression) != nil {
+                        doc.invalid=true; return doc
+                    }
+                    // When a baseline (no-use) SVG contains an optional XML namespace
+                    // annotation, preserve its pre-existing strict import semantics.
+                    // A defs drawing/template that failed validation still cannot pass
+                    // this reader's original gradient/clip-only definition grammar.
+                    material=source;doc.uses=0;doc.localArtworkFrames=false
+                }
+            }
+            let parser = XMLParser(data: Data(material.utf8))
             parser.delegate = self
             parser.shouldResolveExternalEntities = false
             if !parser.parse() || parser.parserError != nil || !elements.isEmpty || geometry == 0 { doc.invalid = true }
@@ -964,5 +994,218 @@ extension SVGScene.TimedReader {
               !VectorArt.computeBounds([VectorShape(fillHex:"#FFFFFF",commands:commands)]).isEmpty else { throw error }
         clip.shapes.append(.init(commands:commands,toUser:.identity))
         doc.clips[id] = clip
+    }
+}
+
+// MARK: - Strict static, local, editable use instances
+// Expand a small local definition tree into native import input. Never fetch a
+// resource or evaluate CSS. The existing strict reader still validates every
+// emitted paint, transform, path, gradient and clip and builds the native layers.
+private final class SVGLocalArtworkReuse: NSObject, XMLParserDelegate {
+    private final class Element {
+        let tag:String, attrs:[String:String]
+        var children=[Element]()
+        init(_ tag:String,_ attrs:[String:String]) {self.tag=tag; self.attrs=attrs}
+    }
+    private typealias R=SVGScene.TimedReader
+    private let primitives:Set<String>=["path","circle","ellipse","rect","polygon","polyline","line"]
+    private let containers:Set<String>=["svg","defs","g","symbol","use","clipPath","linearGradient","radialGradient","stop","title","desc"]
+    private var root:Element?, stack=[Element](), ids=Set<String>(), definitions=[String:Element]()
+    private var touched=Set<String>(), sourceNodes=0, outNodes=0, outBytes=0, uses=0, clonedDraws=0, result="", prefix="", bad=false
+    private var viewportMasks=[String:(id:String, x:Double, y:Double, w:Double, h:Double)](), maskSerial=0
+    private let invalid=SVGScene.ImportError.invalid
+    private var hasUse=false
+
+    func expand(_ text:String)throws->(text:String,uses:Int,unused:String?) {
+        let xml=XMLParser(data:Data(text.utf8))
+        xml.delegate=self; xml.shouldResolveExternalEntities=false
+        guard xml.parse(),!bad,xml.parserError==nil,stack.isEmpty,let root,root.tag=="svg" else {throw invalid}
+        // Keep baseline gradient/clip-only files on their ordinary strict path.
+        if definitions.isEmpty, !hasUse {return (text,0,nil)}
+        guard !text.contains("__animuse_use_viewport_") else {throw invalid}
+        try emit(root,copy:false,chain:[],depth:0)
+        let visible=try finish()
+        let absent=Set(definitions.keys).subtracting(touched)
+        guard !absent.isEmpty else {return (visible,uses,nil)}
+        // Independent budget for validation only. This allows building one
+        // group at a time against a complete palette and motif library.
+        let trial=SVGLocalArtworkReuse()
+        trial.root=root; trial.ids=ids; trial.definitions=definitions
+        try trial.open("svg",root.attrs,0);trial.prefix=trial.result;trial.result=""
+        for d in root.children where d.tag=="defs" {try trial.emit(d,copy:false,chain:[],depth:1)}
+        for id in absent.sorted() where !trial.touched.contains(id) {
+            var a=["href":"#"+id]
+            if let n=definitions[id],n.tag=="symbol",let raw=n.attrs["viewBox"] {
+                guard let v=SVGScene.Motion.numbers(raw),v.count==4 else {throw invalid}
+                a["width"]=String(v[2]);a["height"]=String(v[3])
+            }
+            try trial.instance(Element("use",a),copy:false,chain:[],depth:1)
+        }
+        try trial.put("</svg>")
+        return (visible,uses,try trial.finish())
+    }
+    private func finish()throws->String {
+        let body=result;result=prefix
+        if !viewportMasks.isEmpty {
+            try open("defs",[:],1)
+            for m in viewportMasks.values.sorted(by:{$0.id<$1.id}) {
+                try open("clipPath",["id":m.id],2)
+                try open("rect",["x":String(m.x),"y":String(m.y),"width":String(m.w),"height":String(m.h)],3)
+                try put("</rect></clipPath>")
+            }
+            try put("</defs>")
+        }
+        result.append(body) // both prefix and body have already been budgeted
+        return result
+    }
+
+    func parser(_ p:XMLParser,didStartElement tag:String,namespaceURI:String?,qualifiedName:String?,attributes a:[String:String]) {
+        func reject(){bad=true;p.abortParsing()}
+        sourceNodes+=1
+        guard !bad,sourceNodes<=R.stillElementLimit,stack.count<32,a.count<=60,
+              containers.contains(tag) || primitives.contains(tag),
+              a.allSatisfy({ key,v in
+                  if key=="xmlns" {return stack.isEmpty && v=="http://www.w3.org/2000/svg"}
+                  if key=="xmlns:xlink" {return stack.isEmpty && v=="http://www.w3.org/1999/xlink"}
+                  if key=="xlink:href" {return tag=="use"}
+                  return !key.contains(":") && !key.lowercased().hasPrefix("on") &&
+                         (!key.lowercased().hasSuffix("href") || (tag=="use" && key=="href"))
+              }) else {reject();return}
+        if let id=a["id"], !ids.insert(id).inserted {reject();return}
+        let n=Element(tag,a)
+        if tag=="use" {hasUse=true}
+        if let parent=stack.last {
+            if parent.tag=="use" {reject();return}
+            if parent.tag=="defs" && (tag=="symbol" || tag=="g" || primitives.contains(tag)) {
+                guard stack.count==2,definitions.count<64,let id=a["id"],R.validIdentifier(id) else {reject();return}
+                definitions[id]=n
+            } else if tag=="symbol" {reject();return}
+            parent.children.append(n)
+        } else {guard root==nil,tag=="svg" else {reject();return};root=n}
+        stack.append(n)
+    }
+    func parser(_ p:XMLParser,didEndElement tag:String,namespaceURI:String?,qualifiedName:String?) {
+        guard stack.popLast()?.tag==tag else {bad=true;p.abortParsing();return}
+    }
+    func parser(_ p:XMLParser,foundCharacters s:String) {
+        guard ["title","desc"].contains(stack.last?.tag ?? "") || s.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {bad=true;p.abortParsing();return}
+    }
+    func parser(_ p:XMLParser,foundCDATA data:Data) {bad=true;p.abortParsing()}
+    func parser(_ p:XMLParser,foundProcessingInstructionWithTarget target:String,data:String?) {bad=true;p.abortParsing()}
+
+    private func put(_ s:String)throws {outBytes+=s.utf8.count;guard outBytes<=1_048_576 else {throw invalid};result.append(s)}
+    private func open(_ tag:String,_ a:[String:String],_ depth:Int)throws {
+        outNodes+=1;guard depth<32,outNodes<=R.stillElementLimit else {throw invalid}
+        try put("<"+tag)
+        for key in a.keys.sorted() {guard let value=a[key] else {throw invalid}
+            let escaped=value.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;")
+                .replacingOccurrences(of:">",with:"&gt;").replacingOccurrences(of:"\"",with:"&quot;")
+            try put(" "+key+"=\""+escaped+"\"")
+        }
+        try put(">")
+    }
+    private func copied(_ raw:[String:String],_ copy:Bool)->[String:String] {
+        var a=raw
+        if copy,let id=a.removeValue(forKey:"id"),a["data-name"]==nil {a["data-name"]=id}
+        return a
+    }
+    private func number(_ s:String?,default v:Double=0)throws->Double {
+        guard let s else {return v}
+        guard s.utf8.count<=64,let n=Double(s),n.isFinite,abs(n)<=1_000_000 else {throw invalid};return n
+    }
+    private func emit(_ n:Element,copy:Bool,chain:[String],depth:Int)throws {
+        if n.tag=="use" {try instance(n,copy:copy,chain:chain,depth:depth);return}
+        // For a referenced definition its members must be ordinary art or
+        // further local uses, not another viewport, metadata or a defs tree.
+        if copy && !(n.tag=="g" || primitives.contains(n.tag)) {throw invalid}
+        if (n.tag=="g" || n.tag=="svg") {
+            let keys=Set(n.attrs.keys).union(SVGScene.parseDeclarations(n.attrs["style"] ?? "").keys)
+            // Do not silently ignore inherited fill-opacity/stroke-opacity:
+            // these are distinct from isolated group opacity.
+            if !keys.isDisjoint(with:["fill-opacity","stroke-opacity"]) {throw invalid}
+        }
+        if copy,primitives.contains(n.tag){clonedDraws+=1}
+        try open(n.tag,copied(n.attrs,copy),depth)
+        if depth==0 {prefix=result;result=""}
+        for child in n.children {
+            if n.tag=="defs",let id=child.attrs["id"],let def=definitions[id],def===child {continue}
+            try emit(child,copy:copy,chain:chain,depth:depth+1)
+        }
+        try put("</"+n.tag+">")
+    }
+    private func instance(_ n:Element,copy:Bool,chain:[String],depth:Int)throws {
+        uses+=1
+        let a=n.attrs, keys:Set<String>=["id","data-name","data-role","href","xlink:href","x","y","width","height","transform","fill","stroke","stroke-width","color","stroke-linecap","stroke-linejoin","opacity"]
+        guard uses<=256,chain.count<8,n.children.isEmpty,Set(a.keys).isSubset(of:keys),
+              (a["href"]==nil) != (a["xlink:href"]==nil),
+              let frag=a["href"] ?? a["xlink:href"],frag.hasPrefix("#") else {throw invalid}
+        let id=String(frag.dropFirst())
+        guard R.validIdentifier(id),!chain.contains(id),let def=definitions[id] else {throw invalid}
+        touched.insert(id)
+        if a["xlink:href"] != nil,root?.attrs["xmlns:xlink"] != "http://www.w3.org/1999/xlink" {throw invalid}
+        if let op=a["opacity"], !(0...1).contains(try number(op)) {throw invalid}
+        let before=clonedDraws
+        let x=try number(a["x"]),y=try number(a["y"])
+        var outer=copied(a,copy)
+        for k in ["href","xlink:href","x","y","width","height"] {outer[k]=nil}
+        if outer["id"]==nil,outer["data-name"]==nil {outer["data-name"]=id+" instance"}
+        // SVG matrix order: the use's transform operates on the translated
+        // instance. Keep the explicit origin/viewport transform in a child,
+        // so nested rotations, mirrors and scales do not collapse to shear.
+        try open("g",outer,depth)
+        let lineage=chain+[id]
+        if def.tag=="symbol" {
+            try symbol(def,use:a,x:x,y:y,chain:lineage,depth:depth+1)
+        } else {
+            guard a["width"]==nil,a["height"]==nil else {throw invalid}
+            if x != 0 || y != 0 {
+                try open("g",["transform":"translate(\(x) \(y))"],depth+1)
+                try emit(def,copy:true,chain:lineage,depth:depth+2);try put("</g>")
+            } else {try emit(def,copy:true,chain:lineage,depth:depth+1)}
+        }
+        guard clonedDraws>before else {throw invalid}
+        try put("</g>")
+    }
+    private func viewportMask(x:Double,y:Double,w:Double,h:Double)throws->String {
+        let key="\(x):\(y):\(w):\(h)"
+        if let m=viewportMasks[key] {return m.id}
+        guard viewportMasks.count<32,[x,y,w,h].allSatisfy({$0.isFinite && abs($0)<=1_000_000}),w>0,h>0 else {throw invalid}
+        var id:String
+        repeat {maskSerial+=1;id="__animuse_use_viewport_\(maskSerial)"} while ids.contains(id)
+        viewportMasks[key]=(id,x,y,w,h)
+        return id
+    }
+    private func symbol(_ n:Element,use:[String:String],x:Double,y:Double,chain:[String],depth:Int)throws {
+        let a=n.attrs
+        let keys:Set<String>=["id","data-name","data-role","viewBox","preserveAspectRatio","overflow","fill","stroke","stroke-width","color","opacity","stroke-linecap","stroke-linejoin"]
+        let overflow=a["overflow"] ?? "hidden"
+        guard ["hidden","visible"].contains(overflow), Set(a.keys).isSubset(of:keys) else {throw invalid}
+        var attrs=copied(a,true)
+        for k in ["viewBox","preserveAspectRatio","overflow"] {attrs[k]=nil}
+        var dx=x,dy=y,sx=1.0,sy=1.0
+        if let vb=a["viewBox"] {
+            guard let v=SVGScene.Motion.numbers(vb),v.count==4,v.allSatisfy({abs($0)<=1_000_000}),
+                  v[2]>=0.001,v[3]>=0.001, use["width"] != nil,use["height"] != nil else {throw invalid}
+            let w=try number(use["width"]),h=try number(use["height"])
+            guard w>0,h>0 else {throw invalid}
+            sx=w/v[2];sy=h/v[3]
+            switch a["preserveAspectRatio"] ?? "xMidYMid meet" {
+            case "xMidYMid","xMidYMid meet":
+                let s=min(sx,sy);sx=s;sy=s;dx+=(w-v[2]*s)/2;dy+=(h-v[3]*s)/2
+            case "none":break
+            default:throw invalid
+            }
+            dx-=v[0]*sx;dy-=v[1]*sy
+            // SVG clips to the actual viewing rectangle, INCLUDING the
+            // letterbox margin in meet mode, not just to the symbol viewBox.
+            if overflow=="hidden" {
+                let mask=try viewportMask(x:(x-dx)/sx,y:(y-dy)/sy,w:w/sx,h:h/sy)
+                attrs["clip-path"]="url(#"+mask+")"
+            }
+        } else {guard overflow=="visible",use["width"]==nil,use["height"]==nil,a["preserveAspectRatio"]==nil else {throw invalid}}
+        attrs["transform"]="matrix(\(sx) 0 0 \(sy) \(dx) \(dy))"
+        try open("g",attrs,depth)
+        for child in n.children {try emit(child,copy:true,chain:chain,depth:depth+1)}
+        try put("</g>")
     }
 }

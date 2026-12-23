@@ -243,6 +243,12 @@ extension AppModel {
         // Standalone artwork is a typed chat route, not an action inferred from a model reply.
         let artGoal = DirectorRequest.explicitAgentGoal(prompt) ?? prompt
         let artConsent = DirectorVisualConsent.split(artGoal)
+        if let cmd=FreeSVGStudio.Command.parse(artConsent.story) {
+            answered=true
+            guard inChat,!input.preview,cmd == .export || !localOnly else {assistantNote("自由 SVG 原画请在文字对话内使用；没有生成或发送。");return}
+            guard !artConsent.enabled || standaloneReviewConfiguration==filmConfigurationID else {assistantNote("请用原画菜单重新授权本次 SVG 审片。");return}
+            await runFreeSVG(cmd,visual:artConsent.enabled,prompt:raw);return
+        }
         if let cmd = ArtStudio.Command.parse(artConsent.story) {
             answered = true
             guard inChat, !input.preview, !localOnly else {

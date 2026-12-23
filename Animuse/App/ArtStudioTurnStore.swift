@@ -7,7 +7,7 @@ struct ArtDraftFile {
     let url:URL
     private(set) var previous:Data?
     static let limit=8*1024*1024
-    init(document:String,task:UUID) throws {
+    static func location(document:String,task:UUID) throws->URL {
         #if ANIMUSE_ART_TURN_HOST
         let support:URL?=ProjectStore.artTestRoot
         #else
@@ -21,8 +21,10 @@ struct ArtDraftFile {
         #if os(iOS)
         var flags=URLResourceValues();flags.isExcludedFromBackup=true;try dir.setResourceValues(flags)
         #endif
-        url=dir.appendingPathComponent(task.uuidString+".json")
-        previous=try Self.read(url)
+        return dir.appendingPathComponent(task.uuidString+".json")
+    }
+    init(document:String,task:UUID) throws {
+        url=try Self.location(document:document,task:task);previous=try Self.read(url)
     }
     static func read(_ url:URL) throws -> Data? {
         guard FileManager.default.fileExists(atPath:url.path) else { return nil }
