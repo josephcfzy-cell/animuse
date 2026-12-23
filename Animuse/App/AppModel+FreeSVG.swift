@@ -2,6 +2,33 @@
 import Foundation
 
 extension ArtStudioRender {
+    /// The observation endpoint takes an ORIGINAL master, never AppModel.project, a
+    /// URL, a user attachment, or a mutable editor canvas. Local compare uses the
+    /// same Metal path at master resolution, never the downsampled review PNG.
+    private func studyPixels(_ master:FreeSVGStudio.Master)throws->([UInt8],Int,Int) {
+        try Task.checkCancellation()
+        let p=try master.project(),w=master.plan.format.width,h=master.plan.format.height
+        guard let r=renderer ?? Renderer.make(),r.setupError==nil else {throw FreeSVGStudio.Problem("无法启动观察渲染。")}
+        renderer=r;r.prepare(project:p)
+        guard let bgra=r.renderBGRA(project:p,time:0,width:w,height:h),bgra.count==w*h*4 else {throw FreeSVGStudio.Problem("原尺寸绘画观察不可用。")}
+        return (bgra,w,h)
+    }
+    func studyPictures(_ master:FreeSVGStudio.Master,window:FreeSVGStudio.Window?)throws->([Data],String) {
+        let full=try svgImage(master.project(),upload:true)
+        guard let window else {return ([full],"Image 1 = composite.")}
+        let (bgra,w,h)=try studyPixels(master)
+        let (l,t,r,b)=try window.pixels(w,h),cw=min(384,r-l),ch=min(384,b-t)
+        let x=l+(r-l-cw)/2,y=t+(b-t-ch)/2
+        var pixels=[UInt8]();pixels.reserveCapacity(cw*ch*4)
+        for row in y..<(y+ch) {let offset=(row*w+x)*4;pixels.append(contentsOf:bgra[offset..<(offset+cw*4)])}
+        guard let crop=Exporter.pngData(from:pixels,width:cw,height:ch),crop.count<=768*1024 else {throw FreeSVGStudio.Problem("原尺寸局部观察超过预算。")}
+        return ([full,crop],"Image 1 = current composite. Image 2 = unscaled crop at canvas pixels [\(x),\(y),\(cw),\(ch)] (x,y,width,height).")
+    }
+    func studyCompare(_ old:FreeSVGStudio.Master,_ next:FreeSVGStudio.Master,window:FreeSVGStudio.Window)throws {
+        let (a,w,h)=try studyPixels(old),(b,n,m)=try studyPixels(next)
+        guard w==n,h==m else {throw FreeSVGStudio.Problem("候选画幅变化。")}
+        try FreeSVGStudio.checkLocalPixels(a,b,width:w,height:h,window:window)
+    }
     /// Always the project's own native Metal image, never an SVG/browser snapshot.
     func svgImage(_ p:Project,upload:Bool)throws->Data {
         try Task.checkCancellation()
@@ -19,7 +46,7 @@ extension ArtStudioRender {
 }
 
 extension AppModel {
-    @MainActor func runFreeSVG(_ command:FreeSVGStudio.Command,visual:Bool,prompt:String)async {
+    @MainActor func runFreeSVG(_ command:FreeSVGStudio.Command,visual:Bool,prompt:String,studyStyle:String?=nil)async {
         typealias S=FreeSVGStudio
         guard let document=docID else {assistantNote("没有可用的独立工程。");return}
         let task=activeChatSessionID,epoch=documentEpoch
@@ -38,6 +65,9 @@ extension AppModel {
               case .cloud?=taskDestination(effectivePlannerKind),!filmAgent.isRunning,!isRecording,!baking,!inputActive,exportTask==nil,!renderQueue.isRunning else {
             assistantNote("SVG 原画需要本次普通文字指令与可用模型 API；当前不向模型发送内容。");return
         }
+        if let style=studyStyle {
+            guard visual,(style.isEmpty || S.clean(style,bytes:1200)),!ChatTaskPrivacy.sensitive(style,keys:[cloudAPIKey,miMoAPIKey]),!FilmAgentStory.requiresOffline(style),!DirectorRequest.requestsLocalOnly(style) else {assistantNote("画风约定或本轮图像授权不允许发送。");return}
+        }
         let scope=chatCloudScope,config=filmConfigurationID,revisionID=revision,address=cloudBaseURL,key=cloudAPIKey,provider=cloudProvider
         let override=cloudModel.trimmingCharacters(in:.whitespacesAndNewlines)
         guard let model=(override.isEmpty ? CloudWire.pickModel(detectedModels):override),!model.isEmpty else {assistantNote("请在设置中选择可用模型。");return}
@@ -54,12 +84,13 @@ extension AppModel {
                     cloudBaseURL==address,cloudAPIKey==key,cloudProvider==provider,!baking,!inputActive,!isRecording,exportTask==nil,!renderQueue.isRunning else {throw S.Problem("工程、任务、画布或模型设置已变，停止请求，旧稿保留。")}
             }
             func call<T:Decodable>(_ type:T.Type,_ system:String,_ text:String,_ pictures:[Data]=[],validate:(T)throws->Void)async throws->T {
-                guard pictures.isEmpty || (visual && type==S.Verdict.self && pictures.count==1) else {throw S.Problem("未获本次原创预览的上传许可。")}
+                let studyImages=studyStyle != nil && visual && (type==S.Group.self || type==S.Finding.self) && (1...2).contains(pictures.count)
+                guard pictures.isEmpty || (visual && type==S.Verdict.self && pictures.count==1) || studyImages else {throw S.Problem("未获本次原创预览的上传许可。")}
                 var correction=""
                 for i in 0..<2 {
                     try gate();var request=CloudWire.ChatInput(provider:wire,baseURL:address,apiKey:key,model:model,system:system+correction,user:text)
                     request.generation=generation;request.drawingJSON=true;request.reviewPNGs=pictures
-                    let phase = type==S.Plan.self ? "构图" : (type==S.Verdict.self ? "看图复检":"绘制语义组")
+                    let phase = type==S.Plan.self ? "构图" : ((type==S.Verdict.self || type==S.Finding.self) ? "看图复检":"绘制语义组")
                     DiagLog.note("SVG原画",phase+" · 请求模型 "+model+" · 协议 "+wire.rawValue+" · 第 "+String(i+1)+" 次")
                     let answer:String
                     do {answer=try await FilmCloudPlanner.text(request,budget:.artwork)}
@@ -83,12 +114,22 @@ extension AppModel {
             case let .start(fmt,brief):
                 guard r.job==nil,r.approved==nil else {throw S.Problem("当前任务已有 SVG 稿件；用「继续SVG原画」或新开任务，不覆盖。")}
                 status("规划构图、共用定义与原画组")
-                let plan=try await S.plan(fmt,brief:brief) { request in
-                    try await call(S.Plan.self,request.system,request.user) {
+                var plan=try await S.plan(fmt,brief:brief) { request in
+                    var system=request.system,user=request.user
+                    if let style=studyStyle {
+                        system += "\nReturn an additional direction object {line,values,space,identity,light}: each a concrete succinct string to LOCK for every group/review. Name measurable landmarks, viewpoint, depth/contacts and key shadow logic. Each groups entry must have focus:{x,y,w,h} in integer thousandths of canvas from top left, a valid box around its most important relationship, not uniformly the whole image. Do not supply pinnedStyle."
+                        if !style.isEmpty {user+="\nOwner's project visual direction: "+style}
+                    }
+                    return try await call(S.Plan.self,system,user) {
                         try $0.check(fmt);try S.probe($0)
+                        if studyStyle != nil {try $0.checkStudy()}
                     }
                 }
-                r.job = S.Job(master:.init(id:UUID(),brief:brief,plan:plan),userEdit:nil,requiresReview:visual);try f.save(r)
+                plan.pinnedStyle=studyStyle.flatMap{$0.isEmpty ? nil:$0}
+                if studyStyle==nil {plan.direction=nil}
+                r.job = S.Job(master:.init(id:UUID(),brief:brief,plan:plan),userEdit:nil,requiresReview:visual)
+                if studyStyle != nil {r.job?.study=S.StudyLedger()}
+                try f.save(r)
                 status("已定 "+String(plan.groups.count)+" 组，后续通常每组一次请求；另计格式重试、授权审片或必要返修")
             case let .retouch(id,note):
                 let edit=S.Repair(id:id,note:note)
@@ -104,7 +145,30 @@ extension AppModel {
             }
             guard var job=r.job else {throw S.Problem("本任务没有待续 SVG 草稿。")}
             guard !ChatTaskPrivacy.sensitive(job.master.brief,keys:[key,miMoAPIKey]),!FilmAgentStory.requiresOffline(job.master.brief) else {throw S.Problem("原任务要求本机处理，未发送。")}
-            if job.reserve==nil {
+            guard (job.study != nil) == (studyStyle != nil) else {throw S.Problem("观察草稿需在专用菜单重新授权；普通草稿不能升级为上传历史画面的观察稿。")}
+            if job.study != nil,(job.master.plan.pinnedStyle ?? "") != studyStyle {
+                throw S.Problem("本工程的画风约定与开稿时不同，未向模型发送旧约定。请恢复开稿时的约定再续作，或新开任务。")
+            }
+            if job.reserve==nil,job.study != nil {
+                job=try await S.studyDraw(job,authorized:studyStyle != nil && visual,gate:gate,paint:{ m,part,intent,focus in
+                    let input=try S.groupRequest(m,part:part,revision:intent)
+                    var images=[Data](),user=input.user
+                    if let pinned=m.plan.pinnedStyle {user+="\nOwner-approved project visual direction: "+pinned}
+                    if let focus {
+                        let observation=try await worker.studyPictures(m,window:focus);try gate()
+                        images=observation.0;user+="\n"+observation.1+" This is UNFINISHED. Observe existing lines, contacts, lighting and masses; fill only your assigned group. Do not trace the image."
+                    }
+                    return try await call(S.Group.self,input.system,user,images) {g in var trial=m;try trial.accept(g,as:part.id,replacing:intent != nil)}
+                },inspect:{ m,previous in
+                    let observation=try await worker.studyPictures(m,window:previous?.window);try gate()
+                    var user=m.brief+"\nLocked visual contract: "+(m.plan.direction?.note ?? "")+"\nProject direction: "+(m.plan.pinnedStyle ?? "")+"\n"+observation.1
+                    user+="\nPainter order and intended structure: "+m.plan.groups.map{$0.id+": "+$0.note}.joined(separator:" | ")
+                    if let previous {user+="\nRecheck this previous defect AND regressions across the entire composite: "+(previous.note ?? "")}
+                    return try await call(S.Finding.self,S.Finding.contract,user,observation.0) {try $0.validate(m,afterRepair:previous != nil)}
+                },verifyLocal:{ old,next,window in try await worker.studyCompare(old,next,window:window) },
+                preview:{ project in let pixels=try await worker.svgImage(project,upload:false);try gate();self.artStudioPreview=pixels },
+                checkpoint:{ next in r.job=next;try f.save(r)},status:status)
+            } else if job.reserve==nil {
                 job=try await S.draw(job,visual:visual,gate:gate,generate:{ m,p,intent in
                     let input=try S.groupRequest(m,part:p,revision:intent)
                     return try await call(S.Group.self,input.system,input.user) {g in var trial=m;try trial.accept(g,as:p.id,replacing:intent != nil)}

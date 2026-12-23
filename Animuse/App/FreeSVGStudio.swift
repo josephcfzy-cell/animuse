@@ -29,6 +29,9 @@ enum FreeSVGStudio {
             return nil
         }
     }
+    static func canStudy(_ text:String)->Bool {
+        switch Command.parse(text) {case .start?,.resume?:return true;default:return false}
+    }
     static func key(_ s:String)->Bool {
         (1...40).contains(s.utf8.count) && s.utf8.first.map{(97...122).contains($0)}==true && s.utf8.allSatisfy{(97...122).contains($0)||(48...57).contains($0)||$0==45}
     }
@@ -38,9 +41,31 @@ enum FreeSVGStudio {
         let fmt=plan.format,t="<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 "+String(fmt.width)+" "+String(fmt.height)+"\">"+plan.defs+"<path d=\"M1 1L3 1L3 3Z\" fill=\"#222222\"/></svg>"
         _=try Master.compile(t,format:fmt,title:plan.title)
     }
-    struct Part:Codable,Equatable {let id:String,note:String}
+    // Normalized canvas coordinates in thousandths. Integers make crop and locality checks
+    // identical on the server-independent Swift host and the device.
+    struct Window:Codable,Equatable {
+        let x:Int,y:Int,w:Int,h:Int
+        var valid:Bool {(0...999).contains(x) && (0...999).contains(y) && (1...1000).contains(w) && (1...1000).contains(h) && x+w<=1000 && y+h<=1000}
+        var local:Bool {valid && w*h<=400_000}
+        func pixels(_ width:Int,_ height:Int)throws->(Int,Int,Int,Int) {
+            guard valid,(1...4096).contains(width),(1...4096).contains(height) else {throw Problem("观察窗口超出画布。")}
+            return (x*width/1000,y*height/1000,((x+w)*width+999)/1000,((y+h)*height+999)/1000)
+        }
+        var label:String {"[\(x),\(y),\(w),\(h)] / 1000 (x,y,width,height from top left)"}
+    }
+    struct Direction:Codable,Equatable {
+        let line:String,values:String,space:String,identity:String,light:String
+        var valid:Bool {[line,values,space,identity,light].allSatisfy {FreeSVGStudio.clean($0,bytes:480)}}
+        var note:String {"Line/edge: "+line+"; value groups: "+values+"; perspective/overlap: "+space+"; identity landmarks: "+identity+"; lighting: "+light}
+    }
+    struct Part:Codable,Equatable {let id:String,note:String;var focus:Window?=nil}
     struct Plan:Codable,Equatable {
         let title:String,format:Format,look:String,defs:String,groups:[Part]
+        var direction:Direction?=nil
+        var pinnedStyle:String?=nil // host sets this from the project owner, never from the provider
+        func checkStudy()throws {
+            guard direction?.valid==true,pinnedStyle.map({FreeSVGStudio.clean($0,bytes:1200)}) != false,groups.allSatisfy({$0.focus?.valid==true}) else {throw Problem("观察工作流需要完整的线条、明度、空间、识别点、光照约定和逐组关注区域。")}
+        }
         func check(_ requested:Format?)throws {
             guard requested==nil || requested==format,clean(title,bytes:120),title.count<=64,clean(look,bytes:3200),
                   (1...12).contains(groups.count),Set(groups.map(\.id)).count==groups.count,
@@ -259,6 +284,10 @@ enum FreeSVGStudio {
             var result=["Original brief: "+brief,"Canvas \(fmt.width) × \(fmt.height). Keep one coordinate system.","Art direction: "+plan.look,
                         "Immutable shared definitions:\n"+plan.defs,"Painter order:\n"+plan.groups.map{$0.id+": "+$0.note}.joined(separator:"\n"),
                         "Draw ONLY <g id=\""+target.id+"\">…</g>: "+target.note]
+            if let direction=plan.direction {
+                result.append("Locked visual contract for this master: "+direction.note)
+                if let focus=target.focus {result.append("Target study window: "+focus.label)}
+            }
             for g in groups where g.id != target.id {
                 // Short bounded source excerpts for neighbours; not the editable current project.
                 result.append("Accepted "+g.id+" contour/paint excerpt: "+String(g.svg.prefix(650))+(g.detailIDs.isEmpty ? "" : " | occupied detail IDs: "+g.detailIDs.joined(separator:",")))

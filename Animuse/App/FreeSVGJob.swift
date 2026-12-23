@@ -12,6 +12,89 @@ extension FreeSVGStudio {
         var blocked:String?=nil,reserve:DocumentLibrary.Publication?=nil
         // Only recipe jobs need to bind deterministic export bytes to a reserved native snapshot.
         var reservedDetailSVG:Data?=nil
+        var study:StudyLedger?=nil // persistent counters, NEVER permission to upload
+    }
+    struct StudyLedger:Codable {
+        var observations=0,inspections=0,fixes=0
+        var valid:Bool {(0...3).contains(observations) && (0...3).contains(inspections) && (0...2).contains(fixes)}
+        static func observe(after count:Int,of total:Int)->Bool {
+            count>0 && count<total && [1,total/2,total-1].contains(count)
+        }
+    }
+    struct Finding:Codable {
+        let ready:Bool
+        var group:String?=nil,note:String?=nil,window:Window?=nil,resolvedPrevious:Bool?=nil
+        func validate(_ m:Master,afterRepair:Bool)throws {
+            guard afterRepair ? resolvedPrevious != nil : resolvedPrevious == nil else {throw Problem("需要明确核对此前缺陷。")}
+            if ready {guard group==nil,note==nil,window==nil else {throw Problem("通过与返修状态冲突。")};return}
+            guard let group,let note,window?.local==true,m.groups.contains(where:{$0.id==group}),clean(note,bytes:1000) else {throw Problem("返修必须指定已画分组、可见缺陷与有限改动范围。")}
+        }
+        static let contract="""
+        Inspect the actual composite against the locked line/value/space/identity/light contract. Check silhouette, gaze/contact, perspective, focal clarity, cast light and consistency, not the number of marks. ready=true only when acceptable. For a flaw return {"ready":false,"group":"id","note":"observed defect and precise correction","window":{"x":100,"y":100,"w":300,"h":200}}. Coordinates are canvas thousandths; box must contain ALL allowed changed pixels, area <=40%. Ask for ONE highest-impact local fix. For a recheck also return resolvedPrevious:true/false for the specified prior defect; do not claim a change outside your evidence. No other groups or user assets.
+        """
+    }
+    /// Temporary revisions are not checkpointed as accepted art. On cancellation, interruption,
+    /// local spill, unresolved fix or exhausted budget the original complete base is retained.
+    /// Counters ARE written before corresponding calls, so reconnect cannot reset the limits.
+    @MainActor static func studyDraw(_ initial:Job,authorized:Bool,gate:()throws->Void,
+        paint:(Master,Part,String?,Window?)async throws->Group,
+        inspect:(Master,Finding?)async throws->Finding,
+        verifyLocal:(Master,Master,Window)async throws->Void,
+        preview:(Project)async throws->Void,checkpoint:(Job)throws->Void,status:(String)->Void)async throws->Job {
+        var job=initial
+        guard authorized,var ledger=job.study,ledger.valid,job.userEdit==nil,job.pending==nil,job.reserve==nil,job.blocked==nil,job.requiresReview else {throw Problem("需要本轮单独的边画边看授权及匹配的原创草稿。")}
+        try job.master.plan.checkStudy();try job.master.checked()
+        func check()throws {try Task.checkCancellation();try gate()}
+        func save()throws {try check();job.study=ledger;try checkpoint(job)}
+        func stop(_ reason:String)throws->Never {
+            job.blocked=reason+" 可用「SVG修稿」从保留底稿另起局部修订。";try save();throw Problem(job.blocked!)
+        }
+        try check()
+        if job.reviewed {guard job.master.complete else {throw Problem("观察稿未画完。")};return job}
+        while !job.master.complete {
+            let n=job.master.groups.count,part=job.master.plan.groups[n]
+            let observe=ledger.observations<3 && StudyLedger.observe(after:n,of:job.master.plan.groups.count)
+            if observe {ledger.observations+=1;try save()}
+            status((observe ? "观察已画合成与原尺寸局部，再画 ":"按锁定画风绘制 ")+part.id)
+            let add=try await paint(job.master,part,nil,observe ? part.focus : nil);try check()
+            try job.master.accept(add,as:part.id,replacing:false);try save()
+            try await preview(job.master.project());try check()
+        }
+        var candidate=job.master,previous:Finding?
+        while ledger.inspections<3 {
+            ledger.inspections+=1;try save();status("整图结构与画风复检 "+String(ledger.inspections)+"/3")
+            let review=try await inspect(candidate,previous);try check();try review.validate(candidate,afterRepair:previous != nil)
+            if previous != nil && review.resolvedPrevious != true {try stop("模型未确认上一处缺陷已修好；候选改稿已撤回，保留完整底稿。")}
+            if review.ready {job.master=candidate;job.reviewed=true;try save();return job}
+            guard ledger.fixes<2,ledger.inspections<3,let id=review.group,let note=review.note,let window=review.window,
+                  let part=candidate.plan.groups.first(where:{$0.id==id}) else {break}
+            ledger.fixes+=1;try save()
+            let intent="Repair ONLY inside "+window.label+". Do not move any pixels outside it. "+note
+            status("局部候选返修 "+String(ledger.fixes)+"/2 · "+id)
+            let replacement=try await paint(candidate,part,intent,nil);try check()
+            var next=candidate;try next.accept(replacement,as:id,replacing:true)
+            do {try await verifyLocal(candidate,next,window)} catch let failure as Problem {try stop(failure.reason)}
+            try check()
+            previous=review;candidate=next
+        }
+        try stop("整图复检预算已用尽；未发布候选改稿。")
+    }
+
+    /// Genuine image regression: compare every native-resolution BGRA pixel, ignoring one
+    /// level of rounding per channel. Sibling source equality alone cannot catch overpainting.
+    static func checkLocalPixels(_ before:[UInt8],_ after:[UInt8],width:Int,height:Int,window:Window)throws {
+        guard window.local else {throw Problem("局部窗口无效。")}
+        let (l,t,r,b)=try window.pixels(width,height)
+        guard before.count==width*height*4,after.count==before.count else {throw Problem("无法核对候选像素。")}
+        var changed=false
+        for y in 0..<height {for x in 0..<width {
+            let p=(y*width+x)*4
+            if (0..<4).contains(where:{abs(Int(before[p+$0])-Int(after[p+$0]))>1}) {
+                guard x>=l,x<r,y>=t,y<b else {throw Problem("候选改动画到了保护区，未替换底稿。")}
+                changed=true
+            }
+        }}
+        guard changed else {throw Problem("返修没有产生可见变化，未宣称修复。")}
     }
     struct Receipt:Codable {let edit:Repair?,document:String}
     struct Record:Codable {
@@ -38,7 +121,7 @@ extension FreeSVGStudio {
         var job=initial
         func check()throws {try Task.checkCancellation();try gate()}
         try check()
-        guard job.reserve==nil,job.blocked==nil else {throw Problem(job.blocked ?? "已进入另存阶段，不能重新绘制。")}
+        guard job.study==nil,job.reserve==nil,job.blocked==nil else {throw Problem(job.blocked ?? "已进入另存阶段，不能重新绘制。")}
         if job.requiresReview && !job.reviewed && !visual {throw Problem("该任务要求看图复检。请在本次点击审片授权后继续，不会自动发送已存图片。")}
         if visual && !job.requiresReview {job.requiresReview=true;try checkpoint(job)}
         func piece(_ id:String,_ intent:String?)async throws {
@@ -125,6 +208,9 @@ extension FreeSVGStudio {
     /// Therefore cold recovery uses DocumentLibrary's reserved byte receipt, not a second import as a substitute.
     func publish(_ job:Studio.Job,record:inout Studio.Record,library:DocumentLibrary,
                  destination:(String)throws->SVGArtworkFile)throws->DocumentLibrary.PublishedDocument {
+        if let ledger=job.study {
+            guard job.requiresReview,job.reviewed,ledger.valid,ledger.inspections>0 else {throw Studio.Problem("不能发布未经完整复核的观察稿。")}
+        }
         guard job.master.complete,job.pending==nil,job.blocked==nil,(!job.requiresReview || job.reviewed) else {throw Studio.Problem("原画尚未完成或尚未通过要求的复检。")}
         try check();var ready=job
         let hasDetails=ready.master.groups.contains(where:{!$0.detailIDs.isEmpty})

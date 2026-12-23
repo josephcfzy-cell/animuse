@@ -185,13 +185,13 @@ extension AppModel {
         else { throw StudioToolSession.Problem.inconsistent }
     }
 
-    func sendChat(_ raw: String, standaloneReviewConfiguration: UUID? = nil) async {
+    func sendChat(_ raw: String, standaloneReviewConfiguration: UUID? = nil, studyStyle:String?=nil) async {
         DiagLog.note("提交", "控制器收到文字指令 · \(raw.count) 字")
-        await generateAnimation(raw, inChat: true, standaloneReviewConfiguration:standaloneReviewConfiguration)
+        await generateAnimation(raw, inChat: true, standaloneReviewConfiguration:standaloneReviewConfiguration,studyStyle:studyStyle)
     }
 
     /// The conversation and optional tool drawer share a transaction and cannot interleave.
-    func generateAnimation(_ raw: String, inChat: Bool, standaloneReviewConfiguration: UUID? = nil) async {
+    func generateAnimation(_ raw: String, inChat: Bool, standaloneReviewConfiguration: UUID? = nil, studyStyle:String?=nil) async {
         guard !chatBusy, !isPlanning, pendingStudioReview == nil,
               pendingStudioHandoff == nil, !Task.isCancelled else {
             if inChat { DiagLog.note("提交", "控制器拒绝：忙碌、待确认或已取消") }
@@ -247,7 +247,8 @@ extension AppModel {
             answered=true
             guard inChat,!input.preview,cmd == .export || !localOnly else {assistantNote("自由 SVG 原画请在文字对话内使用；没有生成或发送。");return}
             guard !artConsent.enabled || standaloneReviewConfiguration==filmConfigurationID else {assistantNote("请用原画菜单重新授权本次 SVG 审片。");return}
-            await runFreeSVG(cmd,visual:artConsent.enabled,prompt:raw);return
+            guard studyStyle==nil || (artConsent.enabled && FreeSVGStudio.canStudy(artConsent.story) && standaloneReviewConfiguration==filmConfigurationID) else {assistantNote("边画边看仅能从专用授权入口启动。");return}
+            await runFreeSVG(cmd,visual:artConsent.enabled,prompt:raw,studyStyle:studyStyle);return
         }
         if let cmd = ArtStudio.Command.parse(artConsent.story) {
             answered = true

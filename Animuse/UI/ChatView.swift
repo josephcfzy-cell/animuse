@@ -63,8 +63,14 @@ struct ChatView: View {
         let session:UUID
         let document:UUID
         let configuration:UUID
+        var studyStyle:String?=nil // nil = original review permission only
     }
     @State private var visualSubmission:VisualSubmission?
+    private struct StudyStyleEditor:Identifiable {let id:UUID;let document:String}
+    @State private var styleEditor:StudyStyleEditor?
+    @State private var styleText=""
+    private func styleKey(_ document:String)->String {"animuse.svg.study.style.v1."+document}
+    private func storedStudyStyle(_ document:String)->String {UserDefaults.standard.string(forKey:styleKey(document)) ?? ""}
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
     @State private var receiptVisible = true
@@ -372,9 +378,10 @@ struct ChatView: View {
                 conceptGallery(sheet).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
             }
             .sheet(isPresented:$showFilmReview) { FilmProductionReviewSheet().environmentObject(vm) }
+            .sheet(item:$styleEditor) { studyStylePanel($0) }
             .alert(item:$visualSubmission) { ticket in
-                Alert(title:Text("生成并自动审片"),
-                      message:Text(FreeSVGStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "本次新创作可向所选模型发送一张新作缩略图；组级修稿只发新画的那一组，不发原整图、附件或手工画布。未通过可局部重画一次，再发送一张复检。可能额外计费。" : ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次新作的全图预览及最多两张原尺寸局部；角色转面只审新角度，不发送源图。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"),
+                Alert(title:Text(ticket.studyStyle == nil ? "生成并自动审片":"授权本次 SVG 边画边看"),
+                      message:Text(visualWarning(ticket)),
                       primaryButton:.default(Text("同意并生成")) { submitReviewedStory(ticket) },
                       secondaryButton:.cancel())
             }
@@ -385,6 +392,29 @@ struct ChatView: View {
             .sheet(item: $movie, onDismiss: movieClosed) { movie in
                 AgentMoviePlayer(url: movie.url)
             }
+    }
+
+    private func visualWarning(_ ticket:VisualSubmission)->String {
+        if let style=ticket.studyStyle {
+            return "仅本任务的模型原创合成稿，不含当前画布、相册、手工改稿和附件。绘制中最多3次发送合成预览及局部；完稿最多3次发送合成预览，返修复检可带局部。最多两轮局部返修，可能额外计费。续作须保持开稿时的约定；本次同意的工程画风文字："+(style.isEmpty ? "无":style)
+        }
+        return FreeSVGStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "本次新创作可向所选模型发送一张新作缩略图；组级修稿只发新画的那一组，不发原整图、附件或手工画布。未通过可局部重画一次，再发送一张复检。可能额外计费。" : ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次新作的全图预览及最多两张原尺寸局部；角色转面只审新角度，不发送源图。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"
+    }
+    private func studyStylePanel(_ target:StudyStyleEditor)->some View {
+        VStack(alignment:.leading,spacing:16) {
+            Text("本工程的 SVG 画风约定").font(.headline)
+            Text("例如：外轮廓收锋，暗部只用两级；人物近黑、背景灰蓝；旧车票是唯一暖色。只存在本机。仅在另行确认「边画边看」时发给当前模型，普通原画不使用。留空可清除。").font(.footnote)
+            TextEditor(text:$styleText).frame(minHeight:100)
+            Button("保存到本工程") {
+                guard vm.documentEpoch==target.id,vm.docID==target.document else {styleEditor=nil;return}
+                let value=styleText.trimmingCharacters(in:.whitespacesAndNewlines)
+                guard value.isEmpty || FreeSVGStudio.clean(value,bytes:1200) else {vm.showToast("请使用不含换行的简短文字，最多1200字节。",error:true);return}
+                if value.isEmpty {UserDefaults.standard.removeObject(forKey:styleKey(target.document))}
+                else {UserDefaults.standard.set(value,forKey:styleKey(target.document))}
+                styleEditor=nil
+            }
+            Button("取消") {styleEditor=nil}
+        }.padding()
     }
 
     private func settingsClosed() {
@@ -486,7 +516,7 @@ struct ChatView: View {
         }
         let art=DirectorVisualConsent.split(ticket.draft)
         if (ArtStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) || (FreeSVGStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) {
-            sendFromComposer(art.story+"\n"+DirectorVisualConsent.marker,reviewConfiguration:ticket.configuration)
+            sendFromComposer(art.story+"\n"+DirectorVisualConsent.marker,reviewConfiguration:ticket.configuration,studyStyle:ticket.studyStyle)
             return
         }
         guard let request=ChatStoryAction.reviewedMovie(ticket.draft) else {
@@ -602,6 +632,14 @@ struct ChatView: View {
             Menu("自由 SVG 原画（独立母版）") {
                 Button("自由人物原画") {prepareMenuAction();if !vm.chatDraft.hasPrefix("SVG人物原画："){vm.chatDraft="SVG人物原画："+vm.chatDraft}}
                 Button("自由环境原画") {prepareMenuAction();if !vm.chatDraft.hasPrefix("SVG环境原画："){vm.chatDraft="SVG环境原画："+vm.chatDraft}}
+                Button("编辑本工程画风约定（仅本机）") {
+                    prepareMenuAction();guard let id=vm.docID else {return}
+                    styleText=storedStudyStyle(id);styleEditor=StudyStyleEditor(id:vm.documentEpoch,document:id)
+                }
+                Button("边画边看并精修（单独授权）") {
+                    prepareMenuAction();guard let id=vm.docID else {return}
+                    visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,document:vm.documentEpoch,configuration:vm.filmConfigurationID,studyStyle:storedStudyStyle(id))
+                }.disabled(!FreeSVGStudio.canStudy(DirectorVisualConsent.split(vm.chatDraft).story) || vm.effectivePlannerKind != .cloud)
                 Button("继续 SVG 草稿") {prepareMenuAction();vm.chatDraft="继续SVG原画"}
                 Button("仅重绘一个语义组") {prepareMenuAction();vm.chatDraft="SVG修稿：组ID："+vm.chatDraft}
                 Button("导出已发布的 SVG 母版") {prepareMenuAction();vm.chatDraft="导出SVG母版"}
@@ -909,7 +947,7 @@ struct ChatView: View {
         vm.play()
     }
 
-    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil) {
+    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil, studyStyle:String?=nil) {
         guard !submitting, !showTasks, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         closeMoreMenu()
@@ -981,7 +1019,7 @@ struct ChatView: View {
             // Text-only turns do not enter the attachment importer at all.
             if media.isEmpty {
                 DiagLog.note("提交", "\(ticket) 进入文字指令路由")
-                await vm.sendChat(text,standaloneReviewConfiguration:reviewConfiguration)
+                await vm.sendChat(text,standaloneReviewConfiguration:reviewConfiguration,studyStyle:studyStyle)
                 return
             }
             DiagLog.note("提交", "\(ticket) 进入附件处理")
